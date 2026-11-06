@@ -6,7 +6,7 @@ import { sleep } from '@aztec-labs/foundation/sleep';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/server';
 import { OnchainDeliveryMode, type PrivateLogsQuery, randomLogResult } from '@aztec-labs/stdlib/logs';
-import { randomAppTaggingSecret } from '@aztec-labs/stdlib/testing';
+import { randomMessagingSecret } from '@aztec-labs/stdlib/testing';
 import { BlockHeader } from '@aztec-labs/stdlib/tx';
 import { mkdir, writeFile } from 'fs/promises';
 import { type MockProxy, mock } from 'jest-mock-extended';
