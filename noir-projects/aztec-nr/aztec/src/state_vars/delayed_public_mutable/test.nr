@@ -4,6 +4,7 @@ use crate::{
     test::{helpers::test_environment::TestEnvironment, mocks::MockStruct},
 };
 use crate::protocol::{
+    address::AztecAddress,
     constants::DEFAULT_UPDATE_DELAY,
     delayed_public_mutable::{compute_delayed_public_mutable_time_horizon, DelayedPublicMutableValues},
     traits::{Empty, Packable},
@@ -12,6 +13,9 @@ use crate::protocol::{
 use std::mem::zeroed;
 
 global new_value: MockStruct = MockStruct { a: 17, b: 42 };
+
+// Without the `Option`, a zero address would read the same as a value that was never set.
+global new_option_value: Option<AztecAddress> = Option::some(AztecAddress::zero());
 
 global new_delay: u64 = 60 * 60 * 2;
 
@@ -36,6 +40,18 @@ unconstrained fn in_private(
 unconstrained fn in_utility(
     context: UtilityContext,
 ) -> DelayedPublicMutable<MockStruct, TEST_INITIAL_DELAY, UtilityContext> {
+    DelayedPublicMutable::new(context, storage_slot)
+}
+
+unconstrained fn option_in_public(
+    context: PublicContext,
+) -> DelayedPublicMutable<Option<AztecAddress>, TEST_INITIAL_DELAY, PublicContext> {
+    DelayedPublicMutable::new(context, storage_slot)
+}
+
+unconstrained fn option_in_private(
+    context: &mut PrivateContext,
+) -> DelayedPublicMutable<Option<AztecAddress>, TEST_INITIAL_DELAY, &mut PrivateContext> {
     DelayedPublicMutable::new(context, storage_slot)
 }
 
@@ -142,6 +158,36 @@ unconstrained fn get_current_value_in_public_after_scheduled_change() {
     env.public_context(|context| {
         let state_var = in_public(context);
         assert_eq(state_var.get_current_value(), new_value);
+    });
+}
+
+#[test]
+unconstrained fn get_current_option_value_in_public_initial_is_none() {
+    let env = TestEnvironment::new();
+
+    env.public_context(|context| {
+        let state_var = option_in_public(context);
+        assert_eq(state_var.get_current_value(), Option::none());
+    });
+}
+
+#[test]
+unconstrained fn get_current_option_value_in_public_after_scheduled_change() {
+    let env = TestEnvironment::new();
+
+    let (_, timestamp_of_change) = env.public_context(|context| {
+        let state_var = option_in_public(context);
+
+        state_var.schedule_value_change(new_option_value);
+
+        state_var.get_scheduled_value()
+    });
+
+    env.set_next_block_timestamp(timestamp_of_change + 10);
+
+    env.public_context(|context| {
+        let state_var = option_in_public(context);
+        assert_eq(state_var.get_current_value(), new_option_value);
     });
 }
 
@@ -274,6 +320,38 @@ unconstrained fn get_current_value_in_private_initial() {
             context.expiration_timestamp,
             context.get_anchor_block_header().timestamp() + TEST_INITIAL_DELAY - 1,
         );
+    });
+}
+
+#[test]
+unconstrained fn get_current_option_value_in_private_initial_is_none() {
+    let env = TestEnvironment::new();
+
+    env.private_context(|context| {
+        let state_var = option_in_private(context);
+
+        assert_eq(state_var.get_current_value(), Option::none());
+    });
+}
+
+#[test]
+unconstrained fn get_current_option_value_in_private_at_change() {
+    let env = TestEnvironment::new();
+
+    let (_, timestamp_of_change) = env.public_context(|context| {
+        let state_var = option_in_public(context);
+
+        state_var.schedule_value_change(new_option_value);
+
+        state_var.get_scheduled_value()
+    });
+
+    env.mine_block_at(timestamp_of_change);
+
+    env.private_context(|context| {
+        let state_var = option_in_private(context);
+
+        assert_eq(state_var.get_current_value(), new_option_value);
     });
 }
 
