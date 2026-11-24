@@ -162,153 +162,153 @@ contract AvmGadgetsTest {
         }
 
         pub fn keccak_hash(self, data: [u8; 10]) -> aztec::context::calls::PublicCall<11, 10, [u8; 32]> {
-            let serialized_params: [Field; 10 * 1] = <[u8; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::serialize(data);
+            let serialized_params: [Field; 10] = <[u8; 10] as aztec::protocol::traits::Serialize<N = 10>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(1352369823_Field);
-            aztec::context::calls::PublicCall::<11, 10 * 1, [u8; 32]>::new(self.target_contract, selector, "keccak_hash", serialized_params)
+            aztec::context::calls::PublicCall::<11, 10, [u8; 32]>::new(self.target_contract, selector, "keccak_hash", serialized_params)
         }
 
         pub fn keccak_hash_300(self, data: [u8; 300]) -> aztec::context::calls::PublicCall<15, 300, [u8; 32]> {
-            let serialized_params: [Field; 300 * 1] = <[u8; 300] as aztec::protocol::traits::Serialize<N = 300 * 1>>::serialize(data);
+            let serialized_params: [Field; 300] = <[u8; 300] as aztec::protocol::traits::Serialize<N = 300>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3065624740_Field);
-            aztec::context::calls::PublicCall::<15, 300 * 1, [u8; 32]>::new(self.target_contract, selector, "keccak_hash_300", serialized_params)
+            aztec::context::calls::PublicCall::<15, 300, [u8; 32]>::new(self.target_contract, selector, "keccak_hash_300", serialized_params)
         }
 
         pub fn keccak_hash_1400(self, data: [u8; 1400]) -> aztec::context::calls::PublicCall<16, 1400, [u8; 32]> {
-            let serialized_params: [Field; 1400 * 1] = <[u8; 1400] as aztec::protocol::traits::Serialize<N = 1400 * 1>>::serialize(data);
+            let serialized_params: [Field; 1400] = <[u8; 1400] as aztec::protocol::traits::Serialize<N = 1400>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(372001522_Field);
-            aztec::context::calls::PublicCall::<16, 1400 * 1, [u8; 32]>::new(self.target_contract, selector, "keccak_hash_1400", serialized_params)
+            aztec::context::calls::PublicCall::<16, 1400, [u8; 32]>::new(self.target_contract, selector, "keccak_hash_1400", serialized_params)
         }
 
         pub fn keccak_f1600(self, data: [u64; 25]) -> aztec::context::calls::PublicCall<12, 25, [u64; 25]> {
-            let serialized_params: [Field; 25 * 1] = <[u64; 25] as aztec::protocol::traits::Serialize<N = 25 * 1>>::serialize(data);
+            let serialized_params: [Field; 25] = <[u64; 25] as aztec::protocol::traits::Serialize<N = 25>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(1867977279_Field);
-            aztec::context::calls::PublicCall::<12, 25 * 1, [u64; 25]>::new(self.target_contract, selector, "keccak_f1600", serialized_params)
+            aztec::context::calls::PublicCall::<12, 25, [u64; 25]>::new(self.target_contract, selector, "keccak_f1600", serialized_params)
         }
 
         pub fn poseidon2_hash(self, data: [Field; 10]) -> aztec::context::calls::PublicCall<14, 10, Field> {
-            let serialized_params: [Field; 10 * 1] = <[Field; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::serialize(data);
+            let serialized_params: [Field; 10] = <[Field; 10] as aztec::protocol::traits::Serialize<N = 10>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3724082008_Field);
-            aztec::context::calls::PublicCall::<14, 10 * 1, Field>::new(self.target_contract, selector, "poseidon2_hash", serialized_params)
+            aztec::context::calls::PublicCall::<14, 10, Field>::new(self.target_contract, selector, "poseidon2_hash", serialized_params)
         }
 
         pub fn poseidon2_hash_1000fields(self, data: [Field; 1000]) -> aztec::context::calls::PublicCall<25, 1000, Field> {
-            let serialized_params: [Field; 1000 * 1] = <[Field; 1000] as aztec::protocol::traits::Serialize<N = 1000 * 1>>::serialize(data);
+            let serialized_params: [Field; 1000] = <[Field; 1000] as aztec::protocol::traits::Serialize<N = 1000>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(278602445_Field);
-            aztec::context::calls::PublicCall::<25, 1000 * 1, Field>::new(self.target_contract, selector, "poseidon2_hash_1000fields", serialized_params)
+            aztec::context::calls::PublicCall::<25, 1000, Field>::new(self.target_contract, selector, "poseidon2_hash_1000fields", serialized_params)
         }
 
         pub fn sha256_hash_10(self, data: [u8; 10]) -> aztec::context::calls::PublicCall<14, 10, [u8; 32]> {
-            let serialized_params: [Field; 10 * 1] = <[u8; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::serialize(data);
+            let serialized_params: [Field; 10] = <[u8; 10] as aztec::protocol::traits::Serialize<N = 10>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3545543018_Field);
-            aztec::context::calls::PublicCall::<14, 10 * 1, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_10", serialized_params)
+            aztec::context::calls::PublicCall::<14, 10, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_10", serialized_params)
         }
 
         pub fn sha256_hash_20(self, data: [u8; 20]) -> aztec::context::calls::PublicCall<14, 20, [u8; 32]> {
-            let serialized_params: [Field; 20 * 1] = <[u8; 20] as aztec::protocol::traits::Serialize<N = 20 * 1>>::serialize(data);
+            let serialized_params: [Field; 20] = <[u8; 20] as aztec::protocol::traits::Serialize<N = 20>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2926274626_Field);
-            aztec::context::calls::PublicCall::<14, 20 * 1, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_20", serialized_params)
+            aztec::context::calls::PublicCall::<14, 20, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_20", serialized_params)
         }
 
         pub fn sha256_hash_30(self, data: [u8; 30]) -> aztec::context::calls::PublicCall<14, 30, [u8; 32]> {
-            let serialized_params: [Field; 30 * 1] = <[u8; 30] as aztec::protocol::traits::Serialize<N = 30 * 1>>::serialize(data);
+            let serialized_params: [Field; 30] = <[u8; 30] as aztec::protocol::traits::Serialize<N = 30>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3609677267_Field);
-            aztec::context::calls::PublicCall::<14, 30 * 1, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_30", serialized_params)
+            aztec::context::calls::PublicCall::<14, 30, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_30", serialized_params)
         }
 
         pub fn sha256_hash_40(self, data: [u8; 40]) -> aztec::context::calls::PublicCall<14, 40, [u8; 32]> {
-            let serialized_params: [Field; 40 * 1] = <[u8; 40] as aztec::protocol::traits::Serialize<N = 40 * 1>>::serialize(data);
+            let serialized_params: [Field; 40] = <[u8; 40] as aztec::protocol::traits::Serialize<N = 40>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(900925045_Field);
-            aztec::context::calls::PublicCall::<14, 40 * 1, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_40", serialized_params)
+            aztec::context::calls::PublicCall::<14, 40, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_40", serialized_params)
         }
 
         pub fn sha256_hash_50(self, data: [u8; 50]) -> aztec::context::calls::PublicCall<14, 50, [u8; 32]> {
-            let serialized_params: [Field; 50 * 1] = <[u8; 50] as aztec::protocol::traits::Serialize<N = 50 * 1>>::serialize(data);
+            let serialized_params: [Field; 50] = <[u8; 50] as aztec::protocol::traits::Serialize<N = 50>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(256881939_Field);
-            aztec::context::calls::PublicCall::<14, 50 * 1, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_50", serialized_params)
+            aztec::context::calls::PublicCall::<14, 50, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_50", serialized_params)
         }
 
         pub fn sha256_hash_60(self, data: [u8; 60]) -> aztec::context::calls::PublicCall<14, 60, [u8; 32]> {
-            let serialized_params: [Field; 60 * 1] = <[u8; 60] as aztec::protocol::traits::Serialize<N = 60 * 1>>::serialize(data);
+            let serialized_params: [Field; 60] = <[u8; 60] as aztec::protocol::traits::Serialize<N = 60>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2495458303_Field);
-            aztec::context::calls::PublicCall::<14, 60 * 1, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_60", serialized_params)
+            aztec::context::calls::PublicCall::<14, 60, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_60", serialized_params)
         }
 
         pub fn sha256_hash_70(self, data: [u8; 70]) -> aztec::context::calls::PublicCall<14, 70, [u8; 32]> {
-            let serialized_params: [Field; 70 * 1] = <[u8; 70] as aztec::protocol::traits::Serialize<N = 70 * 1>>::serialize(data);
+            let serialized_params: [Field; 70] = <[u8; 70] as aztec::protocol::traits::Serialize<N = 70>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2200074453_Field);
-            aztec::context::calls::PublicCall::<14, 70 * 1, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_70", serialized_params)
+            aztec::context::calls::PublicCall::<14, 70, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_70", serialized_params)
         }
 
         pub fn sha256_hash_80(self, data: [u8; 80]) -> aztec::context::calls::PublicCall<14, 80, [u8; 32]> {
-            let serialized_params: [Field; 80 * 1] = <[u8; 80] as aztec::protocol::traits::Serialize<N = 80 * 1>>::serialize(data);
+            let serialized_params: [Field; 80] = <[u8; 80] as aztec::protocol::traits::Serialize<N = 80>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(4268069756_Field);
-            aztec::context::calls::PublicCall::<14, 80 * 1, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_80", serialized_params)
+            aztec::context::calls::PublicCall::<14, 80, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_80", serialized_params)
         }
 
         pub fn sha256_hash_90(self, data: [u8; 90]) -> aztec::context::calls::PublicCall<14, 90, [u8; 32]> {
-            let serialized_params: [Field; 90 * 1] = <[u8; 90] as aztec::protocol::traits::Serialize<N = 90 * 1>>::serialize(data);
+            let serialized_params: [Field; 90] = <[u8; 90] as aztec::protocol::traits::Serialize<N = 90>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(799349905_Field);
-            aztec::context::calls::PublicCall::<14, 90 * 1, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_90", serialized_params)
+            aztec::context::calls::PublicCall::<14, 90, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_90", serialized_params)
         }
 
         pub fn sha256_hash_100(self, data: [u8; 100]) -> aztec::context::calls::PublicCall<15, 100, [u8; 32]> {
-            let serialized_params: [Field; 100 * 1] = <[u8; 100] as aztec::protocol::traits::Serialize<N = 100 * 1>>::serialize(data);
+            let serialized_params: [Field; 100] = <[u8; 100] as aztec::protocol::traits::Serialize<N = 100>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2074027672_Field);
-            aztec::context::calls::PublicCall::<15, 100 * 1, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_100", serialized_params)
+            aztec::context::calls::PublicCall::<15, 100, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_100", serialized_params)
         }
 
         pub fn sha256_hash_255(self, data: [u8; 255]) -> aztec::context::calls::PublicCall<15, 255, [u8; 32]> {
-            let serialized_params: [Field; 255 * 1] = <[u8; 255] as aztec::protocol::traits::Serialize<N = 255 * 1>>::serialize(data);
+            let serialized_params: [Field; 255] = <[u8; 255] as aztec::protocol::traits::Serialize<N = 255>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3548859530_Field);
-            aztec::context::calls::PublicCall::<15, 255 * 1, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_255", serialized_params)
+            aztec::context::calls::PublicCall::<15, 255, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_255", serialized_params)
         }
 
         pub fn sha256_hash_256(self, data: [u8; 256]) -> aztec::context::calls::PublicCall<15, 256, [u8; 32]> {
-            let serialized_params: [Field; 256 * 1] = <[u8; 256] as aztec::protocol::traits::Serialize<N = 256 * 1>>::serialize(data);
+            let serialized_params: [Field; 256] = <[u8; 256] as aztec::protocol::traits::Serialize<N = 256>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3409224101_Field);
-            aztec::context::calls::PublicCall::<15, 256 * 1, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_256", serialized_params)
+            aztec::context::calls::PublicCall::<15, 256, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_256", serialized_params)
         }
 
         pub fn sha256_hash_511(self, data: [u8; 511]) -> aztec::context::calls::PublicCall<15, 511, [u8; 32]> {
-            let serialized_params: [Field; 511 * 1] = <[u8; 511] as aztec::protocol::traits::Serialize<N = 511 * 1>>::serialize(data);
+            let serialized_params: [Field; 511] = <[u8; 511] as aztec::protocol::traits::Serialize<N = 511>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(797967809_Field);
-            aztec::context::calls::PublicCall::<15, 511 * 1, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_511", serialized_params)
+            aztec::context::calls::PublicCall::<15, 511, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_511", serialized_params)
         }
 
         pub fn sha256_hash_512(self, data: [u8; 512]) -> aztec::context::calls::PublicCall<15, 512, [u8; 32]> {
-            let serialized_params: [Field; 512 * 1] = <[u8; 512] as aztec::protocol::traits::Serialize<N = 512 * 1>>::serialize(data);
+            let serialized_params: [Field; 512] = <[u8; 512] as aztec::protocol::traits::Serialize<N = 512>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2560938307_Field);
-            aztec::context::calls::PublicCall::<15, 512 * 1, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_512", serialized_params)
+            aztec::context::calls::PublicCall::<15, 512, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_512", serialized_params)
         }
 
         pub fn sha256_hash_1024(self, data: [u8; 1024]) -> aztec::context::calls::PublicCall<16, 1024, [u8; 32]> {
-            let serialized_params: [Field; 1024 * 1] = <[u8; 1024] as aztec::protocol::traits::Serialize<N = 1024 * 1>>::serialize(data);
+            let serialized_params: [Field; 1024] = <[u8; 1024] as aztec::protocol::traits::Serialize<N = 1024>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2235915052_Field);
-            aztec::context::calls::PublicCall::<16, 1024 * 1, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_1024", serialized_params)
+            aztec::context::calls::PublicCall::<16, 1024, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_1024", serialized_params)
         }
 
         pub fn sha256_hash_1536(self, data: [u8; 1536]) -> aztec::context::calls::PublicCall<16, 1536, [u8; 32]> {
-            let serialized_params: [Field; 1536 * 1] = <[u8; 1536] as aztec::protocol::traits::Serialize<N = 1536 * 1>>::serialize(data);
+            let serialized_params: [Field; 1536] = <[u8; 1536] as aztec::protocol::traits::Serialize<N = 1536>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(373006257_Field);
-            aztec::context::calls::PublicCall::<16, 1536 * 1, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_1536", serialized_params)
+            aztec::context::calls::PublicCall::<16, 1536, [u8; 32]>::new(self.target_contract, selector, "sha256_hash_1536", serialized_params)
         }
 
         pub fn pedersen_hash(self, data: [Field; 10]) -> aztec::context::calls::PublicCall<13, 10, Field> {
-            let serialized_params: [Field; 10 * 1] = <[Field; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::serialize(data);
+            let serialized_params: [Field; 10] = <[Field; 10] as aztec::protocol::traits::Serialize<N = 10>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2669406607_Field);
-            aztec::context::calls::PublicCall::<13, 10 * 1, Field>::new(self.target_contract, selector, "pedersen_hash", serialized_params)
+            aztec::context::calls::PublicCall::<13, 10, Field>::new(self.target_contract, selector, "pedersen_hash", serialized_params)
         }
 
         pub fn pedersen_hash_with_index(self, data: [Field; 10]) -> aztec::context::calls::PublicCall<24, 10, Field> {
-            let serialized_params: [Field; 10 * 1] = <[Field; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::serialize(data);
+            let serialized_params: [Field; 10] = <[Field; 10] as aztec::protocol::traits::Serialize<N = 10>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3265405934_Field);
-            aztec::context::calls::PublicCall::<24, 10 * 1, Field>::new(self.target_contract, selector, "pedersen_hash_with_index", serialized_params)
+            aztec::context::calls::PublicCall::<24, 10, Field>::new(self.target_contract, selector, "pedersen_hash_with_index", serialized_params)
         }
 
         pub fn offchain_receive(self, messages: BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 16>) -> aztec::context::calls::UtilityCall<16, 321, ()> {
-            let serialized_params: [Field; (16 * 20) + 1] = <BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 16> as aztec::protocol::traits::Serialize<N = (16 * 20) + 1>>::serialize(messages);
+            let serialized_params: [Field; 321] = <BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 16> as aztec::protocol::traits::Serialize<N = 321>>::serialize(messages);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(1396850735_Field);
-            aztec::context::calls::UtilityCall::<16, (16 * 20) + 1, ()>::new(self.target_contract, selector, "offchain_receive", serialized_params)
+            aztec::context::calls::UtilityCall::<16, 321, ()>::new(self.target_contract, selector, "offchain_receive", serialized_params)
         }
     }
 
@@ -353,218 +353,218 @@ contract AvmGadgetsTest {
 
     impl CallSelf<aztec::context::PublicContext> {
         pub fn keccak_hash(self, data: [u8; 10]) -> [u8; 32] {
-            let serialized_params: [Field; 10 * 1] = <[u8; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::serialize(data);
+            let serialized_params: [Field; 10] = <[u8; 10] as aztec::protocol::traits::Serialize<N = 10>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(1352369823_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<11, 10 * 1, [u8; 32]>::new(self.address, selector, "keccak_hash", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<11, 10, [u8; 32]>::new(self.address, selector, "keccak_hash", serialized_params).call(self.context)
             }
         }
 
         pub fn keccak_hash_300(self, data: [u8; 300]) -> [u8; 32] {
-            let serialized_params: [Field; 300 * 1] = <[u8; 300] as aztec::protocol::traits::Serialize<N = 300 * 1>>::serialize(data);
+            let serialized_params: [Field; 300] = <[u8; 300] as aztec::protocol::traits::Serialize<N = 300>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3065624740_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<15, 300 * 1, [u8; 32]>::new(self.address, selector, "keccak_hash_300", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<15, 300, [u8; 32]>::new(self.address, selector, "keccak_hash_300", serialized_params).call(self.context)
             }
         }
 
         pub fn keccak_hash_1400(self, data: [u8; 1400]) -> [u8; 32] {
-            let serialized_params: [Field; 1400 * 1] = <[u8; 1400] as aztec::protocol::traits::Serialize<N = 1400 * 1>>::serialize(data);
+            let serialized_params: [Field; 1400] = <[u8; 1400] as aztec::protocol::traits::Serialize<N = 1400>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(372001522_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<16, 1400 * 1, [u8; 32]>::new(self.address, selector, "keccak_hash_1400", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<16, 1400, [u8; 32]>::new(self.address, selector, "keccak_hash_1400", serialized_params).call(self.context)
             }
         }
 
         pub fn keccak_f1600(self, data: [u64; 25]) -> [u64; 25] {
-            let serialized_params: [Field; 25 * 1] = <[u64; 25] as aztec::protocol::traits::Serialize<N = 25 * 1>>::serialize(data);
+            let serialized_params: [Field; 25] = <[u64; 25] as aztec::protocol::traits::Serialize<N = 25>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(1867977279_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<12, 25 * 1, [u64; 25]>::new(self.address, selector, "keccak_f1600", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<12, 25, [u64; 25]>::new(self.address, selector, "keccak_f1600", serialized_params).call(self.context)
             }
         }
 
         pub fn poseidon2_hash(self, data: [Field; 10]) -> Field {
-            let serialized_params: [Field; 10 * 1] = <[Field; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::serialize(data);
+            let serialized_params: [Field; 10] = <[Field; 10] as aztec::protocol::traits::Serialize<N = 10>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3724082008_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<14, 10 * 1, Field>::new(self.address, selector, "poseidon2_hash", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<14, 10, Field>::new(self.address, selector, "poseidon2_hash", serialized_params).call(self.context)
             }
         }
 
         pub fn poseidon2_hash_1000fields(self, data: [Field; 1000]) -> Field {
-            let serialized_params: [Field; 1000 * 1] = <[Field; 1000] as aztec::protocol::traits::Serialize<N = 1000 * 1>>::serialize(data);
+            let serialized_params: [Field; 1000] = <[Field; 1000] as aztec::protocol::traits::Serialize<N = 1000>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(278602445_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<25, 1000 * 1, Field>::new(self.address, selector, "poseidon2_hash_1000fields", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<25, 1000, Field>::new(self.address, selector, "poseidon2_hash_1000fields", serialized_params).call(self.context)
             }
         }
 
         pub fn sha256_hash_10(self, data: [u8; 10]) -> [u8; 32] {
-            let serialized_params: [Field; 10 * 1] = <[u8; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::serialize(data);
+            let serialized_params: [Field; 10] = <[u8; 10] as aztec::protocol::traits::Serialize<N = 10>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3545543018_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<14, 10 * 1, [u8; 32]>::new(self.address, selector, "sha256_hash_10", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<14, 10, [u8; 32]>::new(self.address, selector, "sha256_hash_10", serialized_params).call(self.context)
             }
         }
 
         pub fn sha256_hash_20(self, data: [u8; 20]) -> [u8; 32] {
-            let serialized_params: [Field; 20 * 1] = <[u8; 20] as aztec::protocol::traits::Serialize<N = 20 * 1>>::serialize(data);
+            let serialized_params: [Field; 20] = <[u8; 20] as aztec::protocol::traits::Serialize<N = 20>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2926274626_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<14, 20 * 1, [u8; 32]>::new(self.address, selector, "sha256_hash_20", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<14, 20, [u8; 32]>::new(self.address, selector, "sha256_hash_20", serialized_params).call(self.context)
             }
         }
 
         pub fn sha256_hash_30(self, data: [u8; 30]) -> [u8; 32] {
-            let serialized_params: [Field; 30 * 1] = <[u8; 30] as aztec::protocol::traits::Serialize<N = 30 * 1>>::serialize(data);
+            let serialized_params: [Field; 30] = <[u8; 30] as aztec::protocol::traits::Serialize<N = 30>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3609677267_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<14, 30 * 1, [u8; 32]>::new(self.address, selector, "sha256_hash_30", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<14, 30, [u8; 32]>::new(self.address, selector, "sha256_hash_30", serialized_params).call(self.context)
             }
         }
 
         pub fn sha256_hash_40(self, data: [u8; 40]) -> [u8; 32] {
-            let serialized_params: [Field; 40 * 1] = <[u8; 40] as aztec::protocol::traits::Serialize<N = 40 * 1>>::serialize(data);
+            let serialized_params: [Field; 40] = <[u8; 40] as aztec::protocol::traits::Serialize<N = 40>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(900925045_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<14, 40 * 1, [u8; 32]>::new(self.address, selector, "sha256_hash_40", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<14, 40, [u8; 32]>::new(self.address, selector, "sha256_hash_40", serialized_params).call(self.context)
             }
         }
 
         pub fn sha256_hash_50(self, data: [u8; 50]) -> [u8; 32] {
-            let serialized_params: [Field; 50 * 1] = <[u8; 50] as aztec::protocol::traits::Serialize<N = 50 * 1>>::serialize(data);
+            let serialized_params: [Field; 50] = <[u8; 50] as aztec::protocol::traits::Serialize<N = 50>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(256881939_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<14, 50 * 1, [u8; 32]>::new(self.address, selector, "sha256_hash_50", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<14, 50, [u8; 32]>::new(self.address, selector, "sha256_hash_50", serialized_params).call(self.context)
             }
         }
 
         pub fn sha256_hash_60(self, data: [u8; 60]) -> [u8; 32] {
-            let serialized_params: [Field; 60 * 1] = <[u8; 60] as aztec::protocol::traits::Serialize<N = 60 * 1>>::serialize(data);
+            let serialized_params: [Field; 60] = <[u8; 60] as aztec::protocol::traits::Serialize<N = 60>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2495458303_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<14, 60 * 1, [u8; 32]>::new(self.address, selector, "sha256_hash_60", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<14, 60, [u8; 32]>::new(self.address, selector, "sha256_hash_60", serialized_params).call(self.context)
             }
         }
 
         pub fn sha256_hash_70(self, data: [u8; 70]) -> [u8; 32] {
-            let serialized_params: [Field; 70 * 1] = <[u8; 70] as aztec::protocol::traits::Serialize<N = 70 * 1>>::serialize(data);
+            let serialized_params: [Field; 70] = <[u8; 70] as aztec::protocol::traits::Serialize<N = 70>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2200074453_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<14, 70 * 1, [u8; 32]>::new(self.address, selector, "sha256_hash_70", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<14, 70, [u8; 32]>::new(self.address, selector, "sha256_hash_70", serialized_params).call(self.context)
             }
         }
 
         pub fn sha256_hash_80(self, data: [u8; 80]) -> [u8; 32] {
-            let serialized_params: [Field; 80 * 1] = <[u8; 80] as aztec::protocol::traits::Serialize<N = 80 * 1>>::serialize(data);
+            let serialized_params: [Field; 80] = <[u8; 80] as aztec::protocol::traits::Serialize<N = 80>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(4268069756_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<14, 80 * 1, [u8; 32]>::new(self.address, selector, "sha256_hash_80", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<14, 80, [u8; 32]>::new(self.address, selector, "sha256_hash_80", serialized_params).call(self.context)
             }
         }
 
         pub fn sha256_hash_90(self, data: [u8; 90]) -> [u8; 32] {
-            let serialized_params: [Field; 90 * 1] = <[u8; 90] as aztec::protocol::traits::Serialize<N = 90 * 1>>::serialize(data);
+            let serialized_params: [Field; 90] = <[u8; 90] as aztec::protocol::traits::Serialize<N = 90>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(799349905_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<14, 90 * 1, [u8; 32]>::new(self.address, selector, "sha256_hash_90", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<14, 90, [u8; 32]>::new(self.address, selector, "sha256_hash_90", serialized_params).call(self.context)
             }
         }
 
         pub fn sha256_hash_100(self, data: [u8; 100]) -> [u8; 32] {
-            let serialized_params: [Field; 100 * 1] = <[u8; 100] as aztec::protocol::traits::Serialize<N = 100 * 1>>::serialize(data);
+            let serialized_params: [Field; 100] = <[u8; 100] as aztec::protocol::traits::Serialize<N = 100>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2074027672_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<15, 100 * 1, [u8; 32]>::new(self.address, selector, "sha256_hash_100", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<15, 100, [u8; 32]>::new(self.address, selector, "sha256_hash_100", serialized_params).call(self.context)
             }
         }
 
         pub fn sha256_hash_255(self, data: [u8; 255]) -> [u8; 32] {
-            let serialized_params: [Field; 255 * 1] = <[u8; 255] as aztec::protocol::traits::Serialize<N = 255 * 1>>::serialize(data);
+            let serialized_params: [Field; 255] = <[u8; 255] as aztec::protocol::traits::Serialize<N = 255>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3548859530_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<15, 255 * 1, [u8; 32]>::new(self.address, selector, "sha256_hash_255", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<15, 255, [u8; 32]>::new(self.address, selector, "sha256_hash_255", serialized_params).call(self.context)
             }
         }
 
         pub fn sha256_hash_256(self, data: [u8; 256]) -> [u8; 32] {
-            let serialized_params: [Field; 256 * 1] = <[u8; 256] as aztec::protocol::traits::Serialize<N = 256 * 1>>::serialize(data);
+            let serialized_params: [Field; 256] = <[u8; 256] as aztec::protocol::traits::Serialize<N = 256>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3409224101_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<15, 256 * 1, [u8; 32]>::new(self.address, selector, "sha256_hash_256", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<15, 256, [u8; 32]>::new(self.address, selector, "sha256_hash_256", serialized_params).call(self.context)
             }
         }
 
         pub fn sha256_hash_511(self, data: [u8; 511]) -> [u8; 32] {
-            let serialized_params: [Field; 511 * 1] = <[u8; 511] as aztec::protocol::traits::Serialize<N = 511 * 1>>::serialize(data);
+            let serialized_params: [Field; 511] = <[u8; 511] as aztec::protocol::traits::Serialize<N = 511>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(797967809_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<15, 511 * 1, [u8; 32]>::new(self.address, selector, "sha256_hash_511", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<15, 511, [u8; 32]>::new(self.address, selector, "sha256_hash_511", serialized_params).call(self.context)
             }
         }
 
         pub fn sha256_hash_512(self, data: [u8; 512]) -> [u8; 32] {
-            let serialized_params: [Field; 512 * 1] = <[u8; 512] as aztec::protocol::traits::Serialize<N = 512 * 1>>::serialize(data);
+            let serialized_params: [Field; 512] = <[u8; 512] as aztec::protocol::traits::Serialize<N = 512>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2560938307_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<15, 512 * 1, [u8; 32]>::new(self.address, selector, "sha256_hash_512", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<15, 512, [u8; 32]>::new(self.address, selector, "sha256_hash_512", serialized_params).call(self.context)
             }
         }
 
         pub fn sha256_hash_1024(self, data: [u8; 1024]) -> [u8; 32] {
-            let serialized_params: [Field; 1024 * 1] = <[u8; 1024] as aztec::protocol::traits::Serialize<N = 1024 * 1>>::serialize(data);
+            let serialized_params: [Field; 1024] = <[u8; 1024] as aztec::protocol::traits::Serialize<N = 1024>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2235915052_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<16, 1024 * 1, [u8; 32]>::new(self.address, selector, "sha256_hash_1024", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<16, 1024, [u8; 32]>::new(self.address, selector, "sha256_hash_1024", serialized_params).call(self.context)
             }
         }
 
         pub fn sha256_hash_1536(self, data: [u8; 1536]) -> [u8; 32] {
-            let serialized_params: [Field; 1536 * 1] = <[u8; 1536] as aztec::protocol::traits::Serialize<N = 1536 * 1>>::serialize(data);
+            let serialized_params: [Field; 1536] = <[u8; 1536] as aztec::protocol::traits::Serialize<N = 1536>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(373006257_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<16, 1536 * 1, [u8; 32]>::new(self.address, selector, "sha256_hash_1536", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<16, 1536, [u8; 32]>::new(self.address, selector, "sha256_hash_1536", serialized_params).call(self.context)
             }
         }
 
         pub fn pedersen_hash(self, data: [Field; 10]) -> Field {
-            let serialized_params: [Field; 10 * 1] = <[Field; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::serialize(data);
+            let serialized_params: [Field; 10] = <[Field; 10] as aztec::protocol::traits::Serialize<N = 10>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2669406607_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<13, 10 * 1, Field>::new(self.address, selector, "pedersen_hash", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<13, 10, Field>::new(self.address, selector, "pedersen_hash", serialized_params).call(self.context)
             }
         }
 
         pub fn pedersen_hash_with_index(self, data: [Field; 10]) -> Field {
-            let serialized_params: [Field; 10 * 1] = <[Field; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::serialize(data);
+            let serialized_params: [Field; 10] = <[Field; 10] as aztec::protocol::traits::Serialize<N = 10>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3265405934_Field);
             // Safety: comment added by `nargo expand`
             unsafe {
-                aztec::context::calls::PublicCall::<24, 10 * 1, Field>::new(self.address, selector, "pedersen_hash_with_index", serialized_params).call(self.context)
+                aztec::context::calls::PublicCall::<24, 10, Field>::new(self.address, selector, "pedersen_hash_with_index", serialized_params).call(self.context)
             }
         }
     }
@@ -581,216 +581,216 @@ contract AvmGadgetsTest {
 
     impl EnqueueSelf<&mut aztec::context::PrivateContext> {
         pub fn keccak_hash(self, data: [u8; 10]) {
-            let serialized_params: [Field; 10 * 1] = <[u8; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::serialize(data);
+            let serialized_params: [Field; 10] = <[u8; 10] as aztec::protocol::traits::Serialize<N = 10>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(1352369823_Field);
-            let calldata: [Field; 1 + (10 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 11] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn keccak_hash_300(self, data: [u8; 300]) {
-            let serialized_params: [Field; 300 * 1] = <[u8; 300] as aztec::protocol::traits::Serialize<N = 300 * 1>>::serialize(data);
+            let serialized_params: [Field; 300] = <[u8; 300] as aztec::protocol::traits::Serialize<N = 300>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3065624740_Field);
-            let calldata: [Field; 1 + (300 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 301] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn keccak_hash_1400(self, data: [u8; 1400]) {
-            let serialized_params: [Field; 1400 * 1] = <[u8; 1400] as aztec::protocol::traits::Serialize<N = 1400 * 1>>::serialize(data);
+            let serialized_params: [Field; 1400] = <[u8; 1400] as aztec::protocol::traits::Serialize<N = 1400>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(372001522_Field);
-            let calldata: [Field; 1 + (1400 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 1401] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn keccak_f1600(self, data: [u64; 25]) {
-            let serialized_params: [Field; 25 * 1] = <[u64; 25] as aztec::protocol::traits::Serialize<N = 25 * 1>>::serialize(data);
+            let serialized_params: [Field; 25] = <[u64; 25] as aztec::protocol::traits::Serialize<N = 25>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(1867977279_Field);
-            let calldata: [Field; 1 + (25 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 26] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn poseidon2_hash(self, data: [Field; 10]) {
-            let serialized_params: [Field; 10 * 1] = <[Field; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::serialize(data);
+            let serialized_params: [Field; 10] = <[Field; 10] as aztec::protocol::traits::Serialize<N = 10>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3724082008_Field);
-            let calldata: [Field; 1 + (10 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 11] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn poseidon2_hash_1000fields(self, data: [Field; 1000]) {
-            let serialized_params: [Field; 1000 * 1] = <[Field; 1000] as aztec::protocol::traits::Serialize<N = 1000 * 1>>::serialize(data);
+            let serialized_params: [Field; 1000] = <[Field; 1000] as aztec::protocol::traits::Serialize<N = 1000>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(278602445_Field);
-            let calldata: [Field; 1 + (1000 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 1001] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn sha256_hash_10(self, data: [u8; 10]) {
-            let serialized_params: [Field; 10 * 1] = <[u8; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::serialize(data);
+            let serialized_params: [Field; 10] = <[u8; 10] as aztec::protocol::traits::Serialize<N = 10>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3545543018_Field);
-            let calldata: [Field; 1 + (10 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 11] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn sha256_hash_20(self, data: [u8; 20]) {
-            let serialized_params: [Field; 20 * 1] = <[u8; 20] as aztec::protocol::traits::Serialize<N = 20 * 1>>::serialize(data);
+            let serialized_params: [Field; 20] = <[u8; 20] as aztec::protocol::traits::Serialize<N = 20>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2926274626_Field);
-            let calldata: [Field; 1 + (20 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 21] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn sha256_hash_30(self, data: [u8; 30]) {
-            let serialized_params: [Field; 30 * 1] = <[u8; 30] as aztec::protocol::traits::Serialize<N = 30 * 1>>::serialize(data);
+            let serialized_params: [Field; 30] = <[u8; 30] as aztec::protocol::traits::Serialize<N = 30>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3609677267_Field);
-            let calldata: [Field; 1 + (30 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 31] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn sha256_hash_40(self, data: [u8; 40]) {
-            let serialized_params: [Field; 40 * 1] = <[u8; 40] as aztec::protocol::traits::Serialize<N = 40 * 1>>::serialize(data);
+            let serialized_params: [Field; 40] = <[u8; 40] as aztec::protocol::traits::Serialize<N = 40>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(900925045_Field);
-            let calldata: [Field; 1 + (40 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 41] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn sha256_hash_50(self, data: [u8; 50]) {
-            let serialized_params: [Field; 50 * 1] = <[u8; 50] as aztec::protocol::traits::Serialize<N = 50 * 1>>::serialize(data);
+            let serialized_params: [Field; 50] = <[u8; 50] as aztec::protocol::traits::Serialize<N = 50>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(256881939_Field);
-            let calldata: [Field; 1 + (50 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 51] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn sha256_hash_60(self, data: [u8; 60]) {
-            let serialized_params: [Field; 60 * 1] = <[u8; 60] as aztec::protocol::traits::Serialize<N = 60 * 1>>::serialize(data);
+            let serialized_params: [Field; 60] = <[u8; 60] as aztec::protocol::traits::Serialize<N = 60>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2495458303_Field);
-            let calldata: [Field; 1 + (60 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 61] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn sha256_hash_70(self, data: [u8; 70]) {
-            let serialized_params: [Field; 70 * 1] = <[u8; 70] as aztec::protocol::traits::Serialize<N = 70 * 1>>::serialize(data);
+            let serialized_params: [Field; 70] = <[u8; 70] as aztec::protocol::traits::Serialize<N = 70>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2200074453_Field);
-            let calldata: [Field; 1 + (70 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 71] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn sha256_hash_80(self, data: [u8; 80]) {
-            let serialized_params: [Field; 80 * 1] = <[u8; 80] as aztec::protocol::traits::Serialize<N = 80 * 1>>::serialize(data);
+            let serialized_params: [Field; 80] = <[u8; 80] as aztec::protocol::traits::Serialize<N = 80>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(4268069756_Field);
-            let calldata: [Field; 1 + (80 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 81] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn sha256_hash_90(self, data: [u8; 90]) {
-            let serialized_params: [Field; 90 * 1] = <[u8; 90] as aztec::protocol::traits::Serialize<N = 90 * 1>>::serialize(data);
+            let serialized_params: [Field; 90] = <[u8; 90] as aztec::protocol::traits::Serialize<N = 90>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(799349905_Field);
-            let calldata: [Field; 1 + (90 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 91] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn sha256_hash_100(self, data: [u8; 100]) {
-            let serialized_params: [Field; 100 * 1] = <[u8; 100] as aztec::protocol::traits::Serialize<N = 100 * 1>>::serialize(data);
+            let serialized_params: [Field; 100] = <[u8; 100] as aztec::protocol::traits::Serialize<N = 100>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2074027672_Field);
-            let calldata: [Field; 1 + (100 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 101] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn sha256_hash_255(self, data: [u8; 255]) {
-            let serialized_params: [Field; 255 * 1] = <[u8; 255] as aztec::protocol::traits::Serialize<N = 255 * 1>>::serialize(data);
+            let serialized_params: [Field; 255] = <[u8; 255] as aztec::protocol::traits::Serialize<N = 255>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3548859530_Field);
-            let calldata: [Field; 1 + (255 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 256] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn sha256_hash_256(self, data: [u8; 256]) {
-            let serialized_params: [Field; 256 * 1] = <[u8; 256] as aztec::protocol::traits::Serialize<N = 256 * 1>>::serialize(data);
+            let serialized_params: [Field; 256] = <[u8; 256] as aztec::protocol::traits::Serialize<N = 256>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3409224101_Field);
-            let calldata: [Field; 1 + (256 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 257] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn sha256_hash_511(self, data: [u8; 511]) {
-            let serialized_params: [Field; 511 * 1] = <[u8; 511] as aztec::protocol::traits::Serialize<N = 511 * 1>>::serialize(data);
+            let serialized_params: [Field; 511] = <[u8; 511] as aztec::protocol::traits::Serialize<N = 511>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(797967809_Field);
-            let calldata: [Field; 1 + (511 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 512] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn sha256_hash_512(self, data: [u8; 512]) {
-            let serialized_params: [Field; 512 * 1] = <[u8; 512] as aztec::protocol::traits::Serialize<N = 512 * 1>>::serialize(data);
+            let serialized_params: [Field; 512] = <[u8; 512] as aztec::protocol::traits::Serialize<N = 512>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2560938307_Field);
-            let calldata: [Field; 1 + (512 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 513] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn sha256_hash_1024(self, data: [u8; 1024]) {
-            let serialized_params: [Field; 1024 * 1] = <[u8; 1024] as aztec::protocol::traits::Serialize<N = 1024 * 1>>::serialize(data);
+            let serialized_params: [Field; 1024] = <[u8; 1024] as aztec::protocol::traits::Serialize<N = 1024>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2235915052_Field);
-            let calldata: [Field; 1 + (1024 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 1025] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn sha256_hash_1536(self, data: [u8; 1536]) {
-            let serialized_params: [Field; 1536 * 1] = <[u8; 1536] as aztec::protocol::traits::Serialize<N = 1536 * 1>>::serialize(data);
+            let serialized_params: [Field; 1536] = <[u8; 1536] as aztec::protocol::traits::Serialize<N = 1536>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(373006257_Field);
-            let calldata: [Field; 1 + (1536 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 1537] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn pedersen_hash(self, data: [Field; 10]) {
-            let serialized_params: [Field; 10 * 1] = <[Field; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::serialize(data);
+            let serialized_params: [Field; 10] = <[Field; 10] as aztec::protocol::traits::Serialize<N = 10>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2669406607_Field);
-            let calldata: [Field; 1 + (10 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 11] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
         }
 
         pub fn pedersen_hash_with_index(self, data: [Field; 10]) {
-            let serialized_params: [Field; 10 * 1] = <[Field; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::serialize(data);
+            let serialized_params: [Field; 10] = <[Field; 10] as aztec::protocol::traits::Serialize<N = 10>>::serialize(data);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3265405934_Field);
-            let calldata: [Field; 1 + (10 * 1)] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 11] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
@@ -812,170 +812,170 @@ contract AvmGadgetsTest {
 
     pub unconstrained fn public_dispatch(selector: Field) {
         if selector == 1352369823_Field {
-            let input_calldata: [Field; 10 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<10 * 1> = aztec::protocol::utils::reader::Reader::<10 * 1>::new(input_calldata);
-            let arg0: [u8; 10] = <[u8; 10] as aztec::protocol::traits::Deserialize<N = 10 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__keccak_hash(arg0));
+            let input_calldata: [Field; 10] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 10] as aztec::protocol::traits::Serialize<N = 10>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<10> = aztec::protocol::utils::reader::Reader::<10>::new(input_calldata);
+            let arg0: [u8; 10] = <[u8; 10] as aztec::protocol::traits::Deserialize<N = 10>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__keccak_hash(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 3065624740_Field {
-            let input_calldata: [Field; 300 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 300] as aztec::protocol::traits::Serialize<N = 300 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<300 * 1> = aztec::protocol::utils::reader::Reader::<300 * 1>::new(input_calldata);
-            let arg0: [u8; 300] = <[u8; 300] as aztec::protocol::traits::Deserialize<N = 300 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__keccak_hash_300(arg0));
+            let input_calldata: [Field; 300] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 300] as aztec::protocol::traits::Serialize<N = 300>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<300> = aztec::protocol::utils::reader::Reader::<300>::new(input_calldata);
+            let arg0: [u8; 300] = <[u8; 300] as aztec::protocol::traits::Deserialize<N = 300>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__keccak_hash_300(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 372001522_Field {
-            let input_calldata: [Field; 1400 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 1400] as aztec::protocol::traits::Serialize<N = 1400 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<1400 * 1> = aztec::protocol::utils::reader::Reader::<1400 * 1>::new(input_calldata);
-            let arg0: [u8; 1400] = <[u8; 1400] as aztec::protocol::traits::Deserialize<N = 1400 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__keccak_hash_1400(arg0));
+            let input_calldata: [Field; 1400] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 1400] as aztec::protocol::traits::Serialize<N = 1400>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<1400> = aztec::protocol::utils::reader::Reader::<1400>::new(input_calldata);
+            let arg0: [u8; 1400] = <[u8; 1400] as aztec::protocol::traits::Deserialize<N = 1400>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__keccak_hash_1400(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 1867977279_Field {
-            let input_calldata: [Field; 25 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u64; 25] as aztec::protocol::traits::Serialize<N = 25 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<25 * 1> = aztec::protocol::utils::reader::Reader::<25 * 1>::new(input_calldata);
-            let arg0: [u64; 25] = <[u64; 25] as aztec::protocol::traits::Deserialize<N = 25 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 25 * 1] = <[u64; 25] as aztec::protocol::traits::Serialize<N = 25 * 1>>::serialize(__aztec_nr_internals__keccak_f1600(arg0));
+            let input_calldata: [Field; 25] = aztec::oracle::avm::calldata_copy(1_u32, <[u64; 25] as aztec::protocol::traits::Serialize<N = 25>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<25> = aztec::protocol::utils::reader::Reader::<25>::new(input_calldata);
+            let arg0: [u64; 25] = <[u64; 25] as aztec::protocol::traits::Deserialize<N = 25>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 25] = <[u64; 25] as aztec::protocol::traits::Serialize<N = 25>>::serialize(__aztec_nr_internals__keccak_f1600(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 3724082008_Field {
-            let input_calldata: [Field; 10 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[Field; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<10 * 1> = aztec::protocol::utils::reader::Reader::<10 * 1>::new(input_calldata);
-            let arg0: [Field; 10] = <[Field; 10] as aztec::protocol::traits::Deserialize<N = 10 * 1>>::stream_deserialize(&mut reader);
+            let input_calldata: [Field; 10] = aztec::oracle::avm::calldata_copy(1_u32, <[Field; 10] as aztec::protocol::traits::Serialize<N = 10>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<10> = aztec::protocol::utils::reader::Reader::<10>::new(input_calldata);
+            let arg0: [Field; 10] = <[Field; 10] as aztec::protocol::traits::Deserialize<N = 10>>::stream_deserialize(&mut reader);
             let return_value: [Field; 1] = <Field as aztec::protocol::traits::Serialize>::serialize(__aztec_nr_internals__poseidon2_hash(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 278602445_Field {
-            let input_calldata: [Field; 1000 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[Field; 1000] as aztec::protocol::traits::Serialize<N = 1000 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<1000 * 1> = aztec::protocol::utils::reader::Reader::<1000 * 1>::new(input_calldata);
-            let arg0: [Field; 1000] = <[Field; 1000] as aztec::protocol::traits::Deserialize<N = 1000 * 1>>::stream_deserialize(&mut reader);
+            let input_calldata: [Field; 1000] = aztec::oracle::avm::calldata_copy(1_u32, <[Field; 1000] as aztec::protocol::traits::Serialize<N = 1000>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<1000> = aztec::protocol::utils::reader::Reader::<1000>::new(input_calldata);
+            let arg0: [Field; 1000] = <[Field; 1000] as aztec::protocol::traits::Deserialize<N = 1000>>::stream_deserialize(&mut reader);
             let return_value: [Field; 1] = <Field as aztec::protocol::traits::Serialize>::serialize(__aztec_nr_internals__poseidon2_hash_1000fields(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 3545543018_Field {
-            let input_calldata: [Field; 10 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<10 * 1> = aztec::protocol::utils::reader::Reader::<10 * 1>::new(input_calldata);
-            let arg0: [u8; 10] = <[u8; 10] as aztec::protocol::traits::Deserialize<N = 10 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__sha256_hash_10(arg0));
+            let input_calldata: [Field; 10] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 10] as aztec::protocol::traits::Serialize<N = 10>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<10> = aztec::protocol::utils::reader::Reader::<10>::new(input_calldata);
+            let arg0: [u8; 10] = <[u8; 10] as aztec::protocol::traits::Deserialize<N = 10>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__sha256_hash_10(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 2926274626_Field {
-            let input_calldata: [Field; 20 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 20] as aztec::protocol::traits::Serialize<N = 20 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<20 * 1> = aztec::protocol::utils::reader::Reader::<20 * 1>::new(input_calldata);
-            let arg0: [u8; 20] = <[u8; 20] as aztec::protocol::traits::Deserialize<N = 20 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__sha256_hash_20(arg0));
+            let input_calldata: [Field; 20] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 20] as aztec::protocol::traits::Serialize<N = 20>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<20> = aztec::protocol::utils::reader::Reader::<20>::new(input_calldata);
+            let arg0: [u8; 20] = <[u8; 20] as aztec::protocol::traits::Deserialize<N = 20>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__sha256_hash_20(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 3609677267_Field {
-            let input_calldata: [Field; 30 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 30] as aztec::protocol::traits::Serialize<N = 30 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<30 * 1> = aztec::protocol::utils::reader::Reader::<30 * 1>::new(input_calldata);
-            let arg0: [u8; 30] = <[u8; 30] as aztec::protocol::traits::Deserialize<N = 30 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__sha256_hash_30(arg0));
+            let input_calldata: [Field; 30] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 30] as aztec::protocol::traits::Serialize<N = 30>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<30> = aztec::protocol::utils::reader::Reader::<30>::new(input_calldata);
+            let arg0: [u8; 30] = <[u8; 30] as aztec::protocol::traits::Deserialize<N = 30>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__sha256_hash_30(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 900925045_Field {
-            let input_calldata: [Field; 40 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 40] as aztec::protocol::traits::Serialize<N = 40 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<40 * 1> = aztec::protocol::utils::reader::Reader::<40 * 1>::new(input_calldata);
-            let arg0: [u8; 40] = <[u8; 40] as aztec::protocol::traits::Deserialize<N = 40 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__sha256_hash_40(arg0));
+            let input_calldata: [Field; 40] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 40] as aztec::protocol::traits::Serialize<N = 40>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<40> = aztec::protocol::utils::reader::Reader::<40>::new(input_calldata);
+            let arg0: [u8; 40] = <[u8; 40] as aztec::protocol::traits::Deserialize<N = 40>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__sha256_hash_40(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 256881939_Field {
-            let input_calldata: [Field; 50 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 50] as aztec::protocol::traits::Serialize<N = 50 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<50 * 1> = aztec::protocol::utils::reader::Reader::<50 * 1>::new(input_calldata);
-            let arg0: [u8; 50] = <[u8; 50] as aztec::protocol::traits::Deserialize<N = 50 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__sha256_hash_50(arg0));
+            let input_calldata: [Field; 50] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 50] as aztec::protocol::traits::Serialize<N = 50>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<50> = aztec::protocol::utils::reader::Reader::<50>::new(input_calldata);
+            let arg0: [u8; 50] = <[u8; 50] as aztec::protocol::traits::Deserialize<N = 50>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__sha256_hash_50(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 2495458303_Field {
-            let input_calldata: [Field; 60 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 60] as aztec::protocol::traits::Serialize<N = 60 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<60 * 1> = aztec::protocol::utils::reader::Reader::<60 * 1>::new(input_calldata);
-            let arg0: [u8; 60] = <[u8; 60] as aztec::protocol::traits::Deserialize<N = 60 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__sha256_hash_60(arg0));
+            let input_calldata: [Field; 60] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 60] as aztec::protocol::traits::Serialize<N = 60>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<60> = aztec::protocol::utils::reader::Reader::<60>::new(input_calldata);
+            let arg0: [u8; 60] = <[u8; 60] as aztec::protocol::traits::Deserialize<N = 60>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__sha256_hash_60(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 2200074453_Field {
-            let input_calldata: [Field; 70 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 70] as aztec::protocol::traits::Serialize<N = 70 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<70 * 1> = aztec::protocol::utils::reader::Reader::<70 * 1>::new(input_calldata);
-            let arg0: [u8; 70] = <[u8; 70] as aztec::protocol::traits::Deserialize<N = 70 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__sha256_hash_70(arg0));
+            let input_calldata: [Field; 70] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 70] as aztec::protocol::traits::Serialize<N = 70>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<70> = aztec::protocol::utils::reader::Reader::<70>::new(input_calldata);
+            let arg0: [u8; 70] = <[u8; 70] as aztec::protocol::traits::Deserialize<N = 70>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__sha256_hash_70(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 4268069756_Field {
-            let input_calldata: [Field; 80 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 80] as aztec::protocol::traits::Serialize<N = 80 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<80 * 1> = aztec::protocol::utils::reader::Reader::<80 * 1>::new(input_calldata);
-            let arg0: [u8; 80] = <[u8; 80] as aztec::protocol::traits::Deserialize<N = 80 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__sha256_hash_80(arg0));
+            let input_calldata: [Field; 80] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 80] as aztec::protocol::traits::Serialize<N = 80>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<80> = aztec::protocol::utils::reader::Reader::<80>::new(input_calldata);
+            let arg0: [u8; 80] = <[u8; 80] as aztec::protocol::traits::Deserialize<N = 80>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__sha256_hash_80(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 799349905_Field {
-            let input_calldata: [Field; 90 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 90] as aztec::protocol::traits::Serialize<N = 90 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<90 * 1> = aztec::protocol::utils::reader::Reader::<90 * 1>::new(input_calldata);
-            let arg0: [u8; 90] = <[u8; 90] as aztec::protocol::traits::Deserialize<N = 90 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__sha256_hash_90(arg0));
+            let input_calldata: [Field; 90] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 90] as aztec::protocol::traits::Serialize<N = 90>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<90> = aztec::protocol::utils::reader::Reader::<90>::new(input_calldata);
+            let arg0: [u8; 90] = <[u8; 90] as aztec::protocol::traits::Deserialize<N = 90>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__sha256_hash_90(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 2074027672_Field {
-            let input_calldata: [Field; 100 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 100] as aztec::protocol::traits::Serialize<N = 100 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<100 * 1> = aztec::protocol::utils::reader::Reader::<100 * 1>::new(input_calldata);
-            let arg0: [u8; 100] = <[u8; 100] as aztec::protocol::traits::Deserialize<N = 100 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__sha256_hash_100(arg0));
+            let input_calldata: [Field; 100] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 100] as aztec::protocol::traits::Serialize<N = 100>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<100> = aztec::protocol::utils::reader::Reader::<100>::new(input_calldata);
+            let arg0: [u8; 100] = <[u8; 100] as aztec::protocol::traits::Deserialize<N = 100>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__sha256_hash_100(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 3548859530_Field {
-            let input_calldata: [Field; 255 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 255] as aztec::protocol::traits::Serialize<N = 255 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<255 * 1> = aztec::protocol::utils::reader::Reader::<255 * 1>::new(input_calldata);
-            let arg0: [u8; 255] = <[u8; 255] as aztec::protocol::traits::Deserialize<N = 255 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__sha256_hash_255(arg0));
+            let input_calldata: [Field; 255] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 255] as aztec::protocol::traits::Serialize<N = 255>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<255> = aztec::protocol::utils::reader::Reader::<255>::new(input_calldata);
+            let arg0: [u8; 255] = <[u8; 255] as aztec::protocol::traits::Deserialize<N = 255>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__sha256_hash_255(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 3409224101_Field {
-            let input_calldata: [Field; 256 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 256] as aztec::protocol::traits::Serialize<N = 256 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<256 * 1> = aztec::protocol::utils::reader::Reader::<256 * 1>::new(input_calldata);
-            let arg0: [u8; 256] = <[u8; 256] as aztec::protocol::traits::Deserialize<N = 256 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__sha256_hash_256(arg0));
+            let input_calldata: [Field; 256] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 256] as aztec::protocol::traits::Serialize<N = 256>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<256> = aztec::protocol::utils::reader::Reader::<256>::new(input_calldata);
+            let arg0: [u8; 256] = <[u8; 256] as aztec::protocol::traits::Deserialize<N = 256>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__sha256_hash_256(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 797967809_Field {
-            let input_calldata: [Field; 511 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 511] as aztec::protocol::traits::Serialize<N = 511 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<511 * 1> = aztec::protocol::utils::reader::Reader::<511 * 1>::new(input_calldata);
-            let arg0: [u8; 511] = <[u8; 511] as aztec::protocol::traits::Deserialize<N = 511 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__sha256_hash_511(arg0));
+            let input_calldata: [Field; 511] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 511] as aztec::protocol::traits::Serialize<N = 511>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<511> = aztec::protocol::utils::reader::Reader::<511>::new(input_calldata);
+            let arg0: [u8; 511] = <[u8; 511] as aztec::protocol::traits::Deserialize<N = 511>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__sha256_hash_511(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 2560938307_Field {
-            let input_calldata: [Field; 512 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 512] as aztec::protocol::traits::Serialize<N = 512 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<512 * 1> = aztec::protocol::utils::reader::Reader::<512 * 1>::new(input_calldata);
-            let arg0: [u8; 512] = <[u8; 512] as aztec::protocol::traits::Deserialize<N = 512 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__sha256_hash_512(arg0));
+            let input_calldata: [Field; 512] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 512] as aztec::protocol::traits::Serialize<N = 512>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<512> = aztec::protocol::utils::reader::Reader::<512>::new(input_calldata);
+            let arg0: [u8; 512] = <[u8; 512] as aztec::protocol::traits::Deserialize<N = 512>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__sha256_hash_512(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 2235915052_Field {
-            let input_calldata: [Field; 1024 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 1024] as aztec::protocol::traits::Serialize<N = 1024 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<1024 * 1> = aztec::protocol::utils::reader::Reader::<1024 * 1>::new(input_calldata);
-            let arg0: [u8; 1024] = <[u8; 1024] as aztec::protocol::traits::Deserialize<N = 1024 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__sha256_hash_1024(arg0));
+            let input_calldata: [Field; 1024] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 1024] as aztec::protocol::traits::Serialize<N = 1024>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<1024> = aztec::protocol::utils::reader::Reader::<1024>::new(input_calldata);
+            let arg0: [u8; 1024] = <[u8; 1024] as aztec::protocol::traits::Deserialize<N = 1024>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__sha256_hash_1024(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 373006257_Field {
-            let input_calldata: [Field; 1536 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 1536] as aztec::protocol::traits::Serialize<N = 1536 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<1536 * 1> = aztec::protocol::utils::reader::Reader::<1536 * 1>::new(input_calldata);
-            let arg0: [u8; 1536] = <[u8; 1536] as aztec::protocol::traits::Deserialize<N = 1536 * 1>>::stream_deserialize(&mut reader);
-            let return_value: [Field; 32 * 1] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32 * 1>>::serialize(__aztec_nr_internals__sha256_hash_1536(arg0));
+            let input_calldata: [Field; 1536] = aztec::oracle::avm::calldata_copy(1_u32, <[u8; 1536] as aztec::protocol::traits::Serialize<N = 1536>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<1536> = aztec::protocol::utils::reader::Reader::<1536>::new(input_calldata);
+            let arg0: [u8; 1536] = <[u8; 1536] as aztec::protocol::traits::Deserialize<N = 1536>>::stream_deserialize(&mut reader);
+            let return_value: [Field; 32] = <[u8; 32] as aztec::protocol::traits::Serialize<N = 32>>::serialize(__aztec_nr_internals__sha256_hash_1536(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 2669406607_Field {
-            let input_calldata: [Field; 10 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[Field; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<10 * 1> = aztec::protocol::utils::reader::Reader::<10 * 1>::new(input_calldata);
-            let arg0: [Field; 10] = <[Field; 10] as aztec::protocol::traits::Deserialize<N = 10 * 1>>::stream_deserialize(&mut reader);
+            let input_calldata: [Field; 10] = aztec::oracle::avm::calldata_copy(1_u32, <[Field; 10] as aztec::protocol::traits::Serialize<N = 10>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<10> = aztec::protocol::utils::reader::Reader::<10>::new(input_calldata);
+            let arg0: [Field; 10] = <[Field; 10] as aztec::protocol::traits::Deserialize<N = 10>>::stream_deserialize(&mut reader);
             let return_value: [Field; 1] = <Field as aztec::protocol::traits::Serialize>::serialize(__aztec_nr_internals__pedersen_hash(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
         if selector == 3265405934_Field {
-            let input_calldata: [Field; 10 * 1] = aztec::oracle::avm::calldata_copy(1_u32, <[Field; 10] as aztec::protocol::traits::Serialize<N = 10 * 1>>::N);
-            let mut reader: aztec::protocol::utils::reader::Reader<10 * 1> = aztec::protocol::utils::reader::Reader::<10 * 1>::new(input_calldata);
-            let arg0: [Field; 10] = <[Field; 10] as aztec::protocol::traits::Deserialize<N = 10 * 1>>::stream_deserialize(&mut reader);
+            let input_calldata: [Field; 10] = aztec::oracle::avm::calldata_copy(1_u32, <[Field; 10] as aztec::protocol::traits::Serialize<N = 10>>::N);
+            let mut reader: aztec::protocol::utils::reader::Reader<10> = aztec::protocol::utils::reader::Reader::<10>::new(input_calldata);
+            let arg0: [Field; 10] = <[Field; 10] as aztec::protocol::traits::Deserialize<N = 10>>::stream_deserialize(&mut reader);
             let return_value: [Field; 1] = <Field as aztec::protocol::traits::Serialize>::serialize(__aztec_nr_internals__pedersen_hash_with_index(arg0));
             aztec::oracle::avm::avm_return(return_value.as_vector());
         };
@@ -1242,168 +1242,168 @@ contract AvmGadgetsTest {
     }
 
     unconstrained fn __aztec_nr_internals__keccak_f1600(data: [u64; 25]) -> pub [u64; 25] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<25 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<25>();
         {
             std::hash::keccakf1600(data)
         }
     }
 
     unconstrained fn __aztec_nr_internals__keccak_hash(data: [u8; 10]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<10 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<10>();
         {
             keccak256::keccak256(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__keccak_hash_1400(data: [u8; 1400]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<1400 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<1400>();
         {
             keccak256::keccak256(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__keccak_hash_300(data: [u8; 300]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<300 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<300>();
         {
             keccak256::keccak256(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__pedersen_hash(data: [Field; 10]) -> pub Field {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<10 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<10>();
         {
             std::hash::pedersen_hash(data)
         }
     }
 
     unconstrained fn __aztec_nr_internals__pedersen_hash_with_index(data: [Field; 10]) -> pub Field {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<10 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<10>();
         {
             std::hash::pedersen_hash_with_separator(data, 20_u32)
         }
     }
 
     unconstrained fn __aztec_nr_internals__poseidon2_hash(data: [Field; 10]) -> pub Field {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<10 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<10>();
         {
             poseidon::poseidon2::Poseidon2::hash(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__poseidon2_hash_1000fields(data: [Field; 1000]) -> pub Field {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<1000 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<1000>();
         {
             poseidon::poseidon2::Poseidon2::hash(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__sha256_hash_10(data: [u8; 10]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<10 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<10>();
         {
             sha256::sha256_var(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__sha256_hash_100(data: [u8; 100]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<100 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<100>();
         {
             sha256::sha256_var(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__sha256_hash_1024(data: [u8; 1024]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<1024 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<1024>();
         {
             sha256::sha256_var(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__sha256_hash_1536(data: [u8; 1536]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<1536 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<1536>();
         {
             sha256::sha256_var(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__sha256_hash_20(data: [u8; 20]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<20 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<20>();
         {
             sha256::sha256_var(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__sha256_hash_255(data: [u8; 255]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<255 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<255>();
         {
             sha256::sha256_var(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__sha256_hash_256(data: [u8; 256]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<256 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<256>();
         {
             sha256::sha256_var(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__sha256_hash_30(data: [u8; 30]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<30 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<30>();
         {
             sha256::sha256_var(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__sha256_hash_40(data: [u8; 40]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<40 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<40>();
         {
             sha256::sha256_var(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__sha256_hash_50(data: [u8; 50]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<50 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<50>();
         {
             sha256::sha256_var(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__sha256_hash_511(data: [u8; 511]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<511 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<511>();
         {
             sha256::sha256_var(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__sha256_hash_512(data: [u8; 512]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<512 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<512>();
         {
             sha256::sha256_var(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__sha256_hash_60(data: [u8; 60]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<60 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<60>();
         {
             sha256::sha256_var(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__sha256_hash_70(data: [u8; 70]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<70 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<70>();
         {
             sha256::sha256_var(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__sha256_hash_80(data: [u8; 80]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<80 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<80>();
         {
             sha256::sha256_var(data, data.len())
         }
     }
 
     unconstrained fn __aztec_nr_internals__sha256_hash_90(data: [u8; 90]) -> pub [u8; 32] {
-        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<90 * 1>();
+        let mut self: aztec::contract_self::contract_self_public::ContractSelfPublic<(), CallSelf<aztec::context::PublicContext>, CallSelfStatic<aztec::context::PublicContext>, CallInternal<aztec::context::PublicContext>> = __aztec_nr_internals__create_public_self::<90>();
         {
             sha256::sha256_var(data, data.len())
         }

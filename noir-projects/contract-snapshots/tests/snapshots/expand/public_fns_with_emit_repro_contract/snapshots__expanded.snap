@@ -277,9 +277,9 @@ pub contract PublicFnsWithEmitRepro {
         }
 
         pub fn offchain_receive(self, messages: BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 16>) -> aztec::context::calls::UtilityCall<16, 321, ()> {
-            let serialized_params: [Field; (16 * 20) + 1] = <BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 16> as aztec::protocol::traits::Serialize<N = (16 * 20) + 1>>::serialize(messages);
+            let serialized_params: [Field; 321] = <BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 16> as aztec::protocol::traits::Serialize<N = 321>>::serialize(messages);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(1396850735_Field);
-            aztec::context::calls::UtilityCall::<16, (16 * 20) + 1, ()>::new(self.target_contract, selector, "offchain_receive", serialized_params)
+            aztec::context::calls::UtilityCall::<16, 321, ()>::new(self.target_contract, selector, "offchain_receive", serialized_params)
         }
     }
 
@@ -478,7 +478,7 @@ pub contract PublicFnsWithEmitRepro {
         pub fn fn_01(self, v: u64) {
             let serialized_params: [Field; 1] = <u64 as aztec::protocol::traits::Serialize>::serialize(v);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(1472103964_Field);
-            let calldata: [Field; 1 + 1] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 2] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
@@ -487,7 +487,7 @@ pub contract PublicFnsWithEmitRepro {
         pub fn fn_02(self, v: u64) {
             let serialized_params: [Field; 1] = <u64 as aztec::protocol::traits::Serialize>::serialize(v);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3685080997_Field);
-            let calldata: [Field; 1 + 1] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 2] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
@@ -496,7 +496,7 @@ pub contract PublicFnsWithEmitRepro {
         pub fn fn_03(self, v: u64) {
             let serialized_params: [Field; 1] = <u64 as aztec::protocol::traits::Serialize>::serialize(v);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2154571552_Field);
-            let calldata: [Field; 1 + 1] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 2] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
@@ -505,7 +505,7 @@ pub contract PublicFnsWithEmitRepro {
         pub fn fn_04(self, v: u64) {
             let serialized_params: [Field; 1] = <u64 as aztec::protocol::traits::Serialize>::serialize(v);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(1049101134_Field);
-            let calldata: [Field; 1 + 1] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 2] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
@@ -514,7 +514,7 @@ pub contract PublicFnsWithEmitRepro {
         pub fn fn_05(self, v: u64) {
             let serialized_params: [Field; 1] = <u64 as aztec::protocol::traits::Serialize>::serialize(v);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(1024449064_Field);
-            let calldata: [Field; 1 + 1] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 2] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
@@ -523,7 +523,7 @@ pub contract PublicFnsWithEmitRepro {
         pub fn fn_06(self, v: u64) {
             let serialized_params: [Field; 1] = <u64 as aztec::protocol::traits::Serialize>::serialize(v);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(4182861060_Field);
-            let calldata: [Field; 1 + 1] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 2] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
@@ -532,7 +532,7 @@ pub contract PublicFnsWithEmitRepro {
         pub fn fn_07(self, v: u64) {
             let serialized_params: [Field; 1] = <u64 as aztec::protocol::traits::Serialize>::serialize(v);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3759335427_Field);
-            let calldata: [Field; 1 + 1] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 2] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
@@ -541,7 +541,7 @@ pub contract PublicFnsWithEmitRepro {
         pub fn fn_08(self, v: u64) {
             let serialized_params: [Field; 1] = <u64 as aztec::protocol::traits::Serialize>::serialize(v);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(4192827894_Field);
-            let calldata: [Field; 1 + 1] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 2] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
@@ -550,7 +550,7 @@ pub contract PublicFnsWithEmitRepro {
         pub fn fn_09(self, v: u64) {
             let serialized_params: [Field; 1] = <u64 as aztec::protocol::traits::Serialize>::serialize(v);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(1901877638_Field);
-            let calldata: [Field; 1 + 1] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 2] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
@@ -559,7 +559,7 @@ pub contract PublicFnsWithEmitRepro {
         pub fn fn_10(self, v: u64) {
             let serialized_params: [Field; 1] = <u64 as aztec::protocol::traits::Serialize>::serialize(v);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2644440885_Field);
-            let calldata: [Field; 1 + 1] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 2] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
@@ -568,7 +568,7 @@ pub contract PublicFnsWithEmitRepro {
         pub fn fn_11(self, v: u64) {
             let serialized_params: [Field; 1] = <u64 as aztec::protocol::traits::Serialize>::serialize(v);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(3056031378_Field);
-            let calldata: [Field; 1 + 1] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 2] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
@@ -577,7 +577,7 @@ pub contract PublicFnsWithEmitRepro {
         pub fn fn_12(self, v: u64) {
             let serialized_params: [Field; 1] = <u64 as aztec::protocol::traits::Serialize>::serialize(v);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2749762129_Field);
-            let calldata: [Field; 1 + 1] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 2] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
@@ -586,7 +586,7 @@ pub contract PublicFnsWithEmitRepro {
         pub fn fn_13(self, v: u64) {
             let serialized_params: [Field; 1] = <u64 as aztec::protocol::traits::Serialize>::serialize(v);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2026372669_Field);
-            let calldata: [Field; 1 + 1] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 2] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
@@ -595,7 +595,7 @@ pub contract PublicFnsWithEmitRepro {
         pub fn fn_14(self, v: u64) {
             let serialized_params: [Field; 1] = <u64 as aztec::protocol::traits::Serialize>::serialize(v);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(1096580269_Field);
-            let calldata: [Field; 1 + 1] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 2] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);
@@ -604,7 +604,7 @@ pub contract PublicFnsWithEmitRepro {
         pub fn fn_15(self, v: u64) {
             let serialized_params: [Field; 1] = <u64 as aztec::protocol::traits::Serialize>::serialize(v);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(986670843_Field);
-            let calldata: [Field; 1 + 1] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
+            let calldata: [Field; 2] = [<aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::ToField>::to_field(selector)].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, false, false);

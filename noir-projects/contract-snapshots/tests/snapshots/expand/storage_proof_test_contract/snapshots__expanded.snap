@@ -136,8 +136,8 @@ contract StorageProofTest {
                 serialized_params[i + offset] = serialized_member[i];
             };
             offset = offset + serialized_member_len;
-            let serialized_member: [Field; 32 * 1] = slot_key.serialize();
-            let serialized_member_len: u32 = <[u8; 32] as Serialize<N = 32 * 1>>::N;
+            let serialized_member: [Field; 32] = slot_key.serialize();
+            let serialized_member_len: u32 = <[u8; 32] as Serialize<N = 32>>::N;
             for i in 0_u32..serialized_member_len {
                 serialized_params[i + offset] = serialized_member[i];
             };
@@ -148,8 +148,8 @@ contract StorageProofTest {
                 serialized_params[i + offset] = serialized_member[i];
             };
             offset = offset + serialized_member_len;
-            let serialized_member: [Field; 4 * 1] = eth_storage_root.serialize();
-            let serialized_member_len: u32 = <[u64; 4] as Serialize<N = 4 * 1>>::N;
+            let serialized_member: [Field; 4] = eth_storage_root.serialize();
+            let serialized_member_len: u32 = <[u64; 4] as Serialize<N = 4>>::N;
             for i in 0_u32..serialized_member_len {
                 serialized_params[i + offset] = serialized_member[i];
             };
@@ -179,14 +179,14 @@ contract StorageProofTest {
                 serialized_params[i + offset] = serialized_member[i];
             };
             offset = offset + serialized_member_len;
-            let serialized_member: [Field; 4 * 1] = parent_hash.serialize();
-            let serialized_member_len: u32 = <[u64; 4] as Serialize<N = 4 * 1>>::N;
+            let serialized_member: [Field; 4] = parent_hash.serialize();
+            let serialized_member_len: u32 = <[u64; 4] as Serialize<N = 4>>::N;
             for i in 0_u32..serialized_member_len {
                 serialized_params[i + offset] = serialized_member[i];
             };
             offset = offset + serialized_member_len;
-            let serialized_member: [Field; 64 * 1] = storage_trie_key_nibbles.serialize();
-            let serialized_member_len: u32 = <[u8; 64] as Serialize<N = 64 * 1>>::N;
+            let serialized_member: [Field; 64] = storage_trie_key_nibbles.serialize();
+            let serialized_member_len: u32 = <[u8; 64] as Serialize<N = 64>>::N;
             for i in 0_u32..serialized_member_len {
                 serialized_params[i + offset] = serialized_member[i];
             };
@@ -210,14 +210,14 @@ contract StorageProofTest {
                 serialized_params[i + offset] = serialized_member[i];
             };
             offset = offset + serialized_member_len;
-            let serialized_member: [Field; 4 * 1] = root.serialize();
-            let serialized_member_len: u32 = <[u64; 4] as Serialize<N = 4 * 1>>::N;
+            let serialized_member: [Field; 4] = root.serialize();
+            let serialized_member_len: u32 = <[u64; 4] as Serialize<N = 4>>::N;
             for i in 0_u32..serialized_member_len {
                 serialized_params[i + offset] = serialized_member[i];
             };
             offset = offset + serialized_member_len;
-            let serialized_member: [Field; 15 * 81] = nodes.serialize();
-            let serialized_member_len: u32 = <[Node; 15] as Serialize<N = 15 * 81>>::N;
+            let serialized_member: [Field; 1215] = nodes.serialize();
+            let serialized_member_len: u32 = <[Node; 15] as Serialize<N = 1215>>::N;
             for i in 0_u32..serialized_member_len {
                 serialized_params[i + offset] = serialized_member[i];
             };
@@ -233,9 +233,9 @@ contract StorageProofTest {
         }
 
         pub fn offchain_receive(self, messages: BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 16>) -> aztec::context::calls::UtilityCall<16, 321, ()> {
-            let serialized_params: [Field; (16 * 20) + 1] = messages.serialize();
+            let serialized_params: [Field; 321] = messages.serialize();
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(1396850735_Field);
-            aztec::context::calls::UtilityCall::<16, (16 * 20) + 1, ()>::new(self.target_contract, selector, "offchain_receive", serialized_params)
+            aztec::context::calls::UtilityCall::<16, 321, ()>::new(self.target_contract, selector, "offchain_receive", serialized_params)
         }
     }
 
@@ -288,8 +288,8 @@ contract StorageProofTest {
                 serialized_params[i + offset] = serialized_member[i];
             };
             offset = offset + serialized_member_len;
-            let serialized_member: [Field; 32 * 1] = slot_key.serialize();
-            let serialized_member_len: u32 = <[u8; 32] as Serialize<N = 32 * 1>>::N;
+            let serialized_member: [Field; 32] = slot_key.serialize();
+            let serialized_member_len: u32 = <[u8; 32] as Serialize<N = 32>>::N;
             for i in 0_u32..serialized_member_len {
                 serialized_params[i + offset] = serialized_member[i];
             };
@@ -300,8 +300,8 @@ contract StorageProofTest {
                 serialized_params[i + offset] = serialized_member[i];
             };
             offset = offset + serialized_member_len;
-            let serialized_member: [Field; 4 * 1] = eth_storage_root.serialize();
-            let serialized_member_len: u32 = <[u64; 4] as Serialize<N = 4 * 1>>::N;
+            let serialized_member: [Field; 4] = eth_storage_root.serialize();
+            let serialized_member_len: u32 = <[u64; 4] as Serialize<N = 4>>::N;
             for i in 0_u32..serialized_member_len {
                 serialized_params[i + offset] = serialized_member[i];
             };
@@ -334,14 +334,14 @@ contract StorageProofTest {
                 serialized_params[i + offset] = serialized_member[i];
             };
             offset = offset + serialized_member_len;
-            let serialized_member: [Field; 4 * 1] = parent_hash.serialize();
-            let serialized_member_len: u32 = <[u64; 4] as Serialize<N = 4 * 1>>::N;
+            let serialized_member: [Field; 4] = parent_hash.serialize();
+            let serialized_member_len: u32 = <[u64; 4] as Serialize<N = 4>>::N;
             for i in 0_u32..serialized_member_len {
                 serialized_params[i + offset] = serialized_member[i];
             };
             offset = offset + serialized_member_len;
-            let serialized_member: [Field; 64 * 1] = storage_trie_key_nibbles.serialize();
-            let serialized_member_len: u32 = <[u8; 64] as Serialize<N = 64 * 1>>::N;
+            let serialized_member: [Field; 64] = storage_trie_key_nibbles.serialize();
+            let serialized_member_len: u32 = <[u8; 64] as Serialize<N = 64>>::N;
             for i in 0_u32..serialized_member_len {
                 serialized_params[i + offset] = serialized_member[i];
             };
@@ -375,14 +375,14 @@ contract StorageProofTest {
                 serialized_params[i + offset] = serialized_member[i];
             };
             offset = offset + serialized_member_len;
-            let serialized_member: [Field; 4 * 1] = root.serialize();
-            let serialized_member_len: u32 = <[u64; 4] as Serialize<N = 4 * 1>>::N;
+            let serialized_member: [Field; 4] = root.serialize();
+            let serialized_member_len: u32 = <[u64; 4] as Serialize<N = 4>>::N;
             for i in 0_u32..serialized_member_len {
                 serialized_params[i + offset] = serialized_member[i];
             };
             offset = offset + serialized_member_len;
-            let serialized_member: [Field; 15 * 81] = nodes.serialize();
-            let serialized_member_len: u32 = <[Node; 15] as Serialize<N = 15 * 81>>::N;
+            let serialized_member: [Field; 1215] = nodes.serialize();
+            let serialized_member_len: u32 = <[Node; 15] as Serialize<N = 1215>>::N;
             for i in 0_u32..serialized_member_len {
                 serialized_params[i + offset] = serialized_member[i];
             };
@@ -421,14 +421,14 @@ contract StorageProofTest {
                 serialized_params[i + offset] = serialized_member[i];
             };
             offset = offset + serialized_member_len;
-            let serialized_member: [Field; 4 * 1] = root.serialize();
-            let serialized_member_len: u32 = <[u64; 4] as Serialize<N = 4 * 1>>::N;
+            let serialized_member: [Field; 4] = root.serialize();
+            let serialized_member_len: u32 = <[u64; 4] as Serialize<N = 4>>::N;
             for i in 0_u32..serialized_member_len {
                 serialized_params[i + offset] = serialized_member[i];
             };
             offset = offset + serialized_member_len;
-            let serialized_member: [Field; 15 * 81] = nodes.serialize();
-            let serialized_member_len: u32 = <[Node; 15] as Serialize<N = 15 * 81>>::N;
+            let serialized_member: [Field; 1215] = nodes.serialize();
+            let serialized_member_len: u32 = <[Node; 15] as Serialize<N = 1215>>::N;
             for i in 0_u32..serialized_member_len {
                 serialized_params[i + offset] = serialized_member[i];
             };
@@ -440,7 +440,7 @@ contract StorageProofTest {
             };
             offset = offset + serialized_member_len;
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(693284113_Field);
-            let calldata: [Field; 1 + 1290] = [selector.to_field()].concat(serialized_params);
+            let calldata: [Field; 1291] = [selector.to_field()].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
             aztec::oracle::execution_cache::store(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, true, false);
@@ -457,11 +457,11 @@ contract StorageProofTest {
 
     pub unconstrained fn public_dispatch(selector: Field) {
         if selector == 693284113_Field {
-            let input_calldata: [Field; 1290] = aztec::oracle::avm::calldata_copy(1_u32, ((<Account as Serialize<N = 70>>::N + <[u64; 4] as Serialize<N = 4 * 1>>::N) + <[Node; 15] as Serialize<N = 15 * 81>>::N) + <u32 as Serialize>::N);
+            let input_calldata: [Field; 1290] = aztec::oracle::avm::calldata_copy(1_u32, ((<Account as Serialize<N = 70>>::N + <[u64; 4] as Serialize<N = 4>>::N) + <[Node; 15] as Serialize<N = 1215>>::N) + <u32 as Serialize>::N);
             let mut reader: aztec::protocol::utils::reader::Reader<1290> = aztec::protocol::utils::reader::Reader::<1290>::new(input_calldata);
             let arg0: Account = <Account as Deserialize<N = 70>>::stream_deserialize(&mut reader);
-            let arg1: [u64; 4] = <[u64; 4] as Deserialize<N = 4 * 1>>::stream_deserialize(&mut reader);
-            let arg2: [Node; 15] = <[Node; 15] as Deserialize<N = 15 * 81>>::stream_deserialize(&mut reader);
+            let arg1: [u64; 4] = <[u64; 4] as Deserialize<N = 4>>::stream_deserialize(&mut reader);
+            let arg2: [Node; 15] = <[Node; 15] as Deserialize<N = 1215>>::stream_deserialize(&mut reader);
             let arg3: u32 = <u32 as Deserialize>::stream_deserialize(&mut reader);
             __aztec_nr_internals__account_proof(arg0, arg1, arg2, arg3);
             aztec::oracle::avm::avm_return([].as_vector());
@@ -520,8 +520,8 @@ contract StorageProofTest {
                 serialized_params[i + offset] = serialized_member[i];
             };
             offset = offset + serialized_member_len;
-            let serialized_member: [Field; 32 * 1] = slot_key.serialize();
-            let serialized_member_len: u32 = <[u8; 32] as Serialize<N = 32 * 1>>::N;
+            let serialized_member: [Field; 32] = slot_key.serialize();
+            let serialized_member_len: u32 = <[u8; 32] as Serialize<N = 32>>::N;
             for i in 0_u32..serialized_member_len {
                 serialized_params[i + offset] = serialized_member[i];
             };
@@ -532,8 +532,8 @@ contract StorageProofTest {
                 serialized_params[i + offset] = serialized_member[i];
             };
             offset = offset + serialized_member_len;
-            let serialized_member: [Field; 4 * 1] = eth_storage_root.serialize();
-            let serialized_member_len: u32 = <[u64; 4] as Serialize<N = 4 * 1>>::N;
+            let serialized_member: [Field; 4] = eth_storage_root.serialize();
+            let serialized_member_len: u32 = <[u64; 4] as Serialize<N = 4>>::N;
             for i in 0_u32..serialized_member_len {
                 serialized_params[i + offset] = serialized_member[i];
             };
@@ -561,7 +561,7 @@ contract StorageProofTest {
         let account_proof_capsule_key: Field = compute_account_proof_capsule_key(address_capsule_key);
         // Safety: comment added by `nargo expand`
         let (hinted_account_proof_length, hinted_nodes): (u32, [Node; 15]) = unsafe {
-            <(u32, [Node; 15]) as Deserialize<N = 1 + (15 * 81)>>::deserialize(capsules::load(self.address, account_proof_capsule_key, AztecAddress::zero()).unwrap())
+            <(u32, [Node; 15]) as Deserialize<N = 1216>>::deserialize(capsules::load(self.address, account_proof_capsule_key, AztecAddress::zero()).unwrap())
         };
         self.enqueue_self_static.account_proof(hinted_account, eth_storage_root, hinted_nodes, hinted_account_proof_length);
         let storage_proof_capsule_key: Field = compute_storage_proof_capsule_key(address_capsule_key, slot_key);
@@ -601,14 +601,14 @@ contract StorageProofTest {
                 serialized_params[i + offset] = serialized_member[i];
             };
             offset = offset + serialized_member_len;
-            let serialized_member: [Field; 4 * 1] = parent_hash.serialize();
-            let serialized_member_len: u32 = <[u64; 4] as Serialize<N = 4 * 1>>::N;
+            let serialized_member: [Field; 4] = parent_hash.serialize();
+            let serialized_member_len: u32 = <[u64; 4] as Serialize<N = 4>>::N;
             for i in 0_u32..serialized_member_len {
                 serialized_params[i + offset] = serialized_member[i];
             };
             offset = offset + serialized_member_len;
-            let serialized_member: [Field; 64 * 1] = storage_trie_key_nibbles.serialize();
-            let serialized_member_len: u32 = <[u8; 64] as Serialize<N = 64 * 1>>::N;
+            let serialized_member: [Field; 64] = storage_trie_key_nibbles.serialize();
+            let serialized_member_len: u32 = <[u8; 64] as Serialize<N = 64>>::N;
             for i in 0_u32..serialized_member_len {
                 serialized_params[i + offset] = serialized_member[i];
             };
@@ -657,7 +657,7 @@ contract StorageProofTest {
         } else {
             StorageProofTest::at(self.address).verify_storage_proof_path_recursively(new_num_processed_nodes, num_total_nodes, end_nibble_index, child_hash, storage_trie_key_nibbles, storage_proof_capsule_key).call(self.context)
         };
-        let serialized_params: [Field; (4 * 1) + 1] = macro__returned__values.serialize();
+        let serialized_params: [Field; 5] = macro__returned__values.serialize();
         self.context.set_return_hash(serialized_params);
         assert(within_revertible_phase == self.context.in_revertible_phase(), f"Phase change detected on function with phase check. If this is expected, use #[allow_phase_change]");
         self.context.finish()
@@ -1813,8 +1813,8 @@ mod storage_proofs {
 
             #[inline_always]
             fn stream_deserialize<let K: u32>(reader: &mut aztec::protocol::utils::reader::Reader<K>) -> Self {
-                let rows: [[u64; 4]; 16] = <[[u64; 4]; 16] as Deserialize<N = 16 * (4 * 1)>>::stream_deserialize(reader);
-                let row_exist: [bool; 16] = <[bool; 16] as Deserialize<N = 16 * 1>>::stream_deserialize(reader);
+                let rows: [[u64; 4]; 16] = <[[u64; 4]; 16] as Deserialize<N = 64>>::stream_deserialize(reader);
+                let row_exist: [bool; 16] = <[bool; 16] as Deserialize<N = 16>>::stream_deserialize(reader);
                 let node_type: u8 = <u8 as Deserialize>::stream_deserialize(reader);
                 Self { rows: rows, row_exist: row_exist, node_type: node_type}
             }
@@ -1863,13 +1863,13 @@ mod storage_proofs {
 
             #[inline_always]
             fn stream_deserialize<let K: u32>(reader: &mut aztec::protocol::utils::reader::Reader<K>) -> Self {
-                let nonce: [u8; 8] = <[u8; 8] as Deserialize<N = 8 * 1>>::stream_deserialize(reader);
-                let balance: [u8; 32] = <[u8; 32] as Deserialize<N = 32 * 1>>::stream_deserialize(reader);
-                let address: [u8; 20] = <[u8; 20] as Deserialize<N = 20 * 1>>::stream_deserialize(reader);
+                let nonce: [u8; 8] = <[u8; 8] as Deserialize<N = 8>>::stream_deserialize(reader);
+                let balance: [u8; 32] = <[u8; 32] as Deserialize<N = 32>>::stream_deserialize(reader);
+                let address: [u8; 20] = <[u8; 20] as Deserialize<N = 20>>::stream_deserialize(reader);
                 let nonce_length: u8 = <u8 as Deserialize>::stream_deserialize(reader);
                 let balance_length: u8 = <u8 as Deserialize>::stream_deserialize(reader);
-                let storage_hash: [u64; 4] = <[u64; 4] as Deserialize<N = 4 * 1>>::stream_deserialize(reader);
-                let code_hash: [u64; 4] = <[u64; 4] as Deserialize<N = 4 * 1>>::stream_deserialize(reader);
+                let storage_hash: [u64; 4] = <[u64; 4] as Deserialize<N = 4>>::stream_deserialize(reader);
+                let code_hash: [u64; 4] = <[u64; 4] as Deserialize<N = 4>>::stream_deserialize(reader);
                 Self { nonce: nonce, balance: balance, address: address, nonce_length: nonce_length, balance_length: balance_length, storage_hash: storage_hash, code_hash: code_hash}
             }
         }
@@ -1907,7 +1907,7 @@ mod storage_proofs {
 
             #[inline_always]
             fn stream_deserialize<let K: u32>(reader: &mut aztec::protocol::utils::reader::Reader<K>) -> Self {
-                let value: [u8; 32] = <[u8; 32] as Deserialize<N = 32 * 1>>::stream_deserialize(reader);
+                let value: [u8; 32] = <[u8; 32] as Deserialize<N = 32>>::stream_deserialize(reader);
                 let value_length: u8 = <u8 as Deserialize>::stream_deserialize(reader);
                 Self { value: value, value_length: value_length}
             }
