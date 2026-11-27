@@ -32,6 +32,14 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `BB_PROVING_BINARY_PATH` selects an alternate bb for proof generation
+
+Set `BB_PROVING_BINARY_PATH` (or `--proverAgent.bbProvingBinaryPath <path>`) to an operator-supplied bb binary to generate rollup and AVM proofs. Keep `BB_BINARY_PATH` pointed at vanilla bb: it still verifies every proof. If the alternate binary fails to produce a valid proof, the job fails without retrying on vanilla bb.
+
+With either binary, a draining agent now preserves the error’s retry flag instead of asking the broker to retry every failed job. Errors without a retry flag remain retryable.
+
+**Migration**: none. Leave the new path unset to keep using `BB_BINARY_PATH` for both proving and verification.
+
 ### Proposers wait out L1 gas prices above `L1_GAS_PRICE_MAX`
 
 Before building a checkpoint, a proposer now compares the latest L1 base fee plus the publisher's estimated tip with `L1_GAS_PRICE_MAX`. If it is higher, the publisher's bid could not get the checkpoint included, so the proposer does not build or gossip blocks, and checks again in the next L1 slot. If the price falls back under the cap while the slot's build window is still open, it builds as usual. Governance and slashing votes still go out. Each skipped check logs `Skipping block building for slot`, and the counter `aztec.sequencer.checkpoint.precheck_failed_count` counts it with the error type `l1_gas_price_above_cap`. The estimate uses the tip before the configured bump and minimum, so only a clear overshoot triggers the skip. If the comparison fails, the proposer builds anyway.
