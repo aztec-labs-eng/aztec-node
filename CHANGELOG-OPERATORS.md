@@ -32,6 +32,14 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `BB_PROVING_BINARY_PATH` selects an alternate bb for proof generation
+
+Set `BB_PROVING_BINARY_PATH` (or `--proverAgent.bbProvingBinaryPath <path>`) to an operator-supplied bb binary to generate rollup and AVM proofs. Keep `BB_BINARY_PATH` pointed at vanilla bb: it still verifies every proof. If the alternate binary fails to produce a valid proof, the job fails without retrying on vanilla bb.
+
+With either binary, a draining agent now preserves the error’s retry flag instead of asking the broker to retry every failed job. Errors without a retry flag remain retryable.
+
+**Migration**: none. Leave the new path unset to keep using `BB_BINARY_PATH` for both proving and verification.
+
 ### The node stops sending L1 requests to RPC URLs that fall behind ([#587](https://github.com/aztec-labs-eng/aztec-node/pull/587))
 
 With two or more URLs in `ETHEREUM_HOSTS`, the node used to send every request to the first one, and moved to the next only when a request failed. A URL that still answered but had fallen behind the chain kept getting all the traffic. The node now checks every URL's latest block every few seconds. It stops using a URL that falls behind the others or stops answering, and uses it again once it has caught up. A URL on a different L1 chain is never used, and the node logs an error naming it.
