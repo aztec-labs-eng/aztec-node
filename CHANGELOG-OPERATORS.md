@@ -32,6 +32,19 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### Prover node log lines moved to new logger names (PR link pending)
+
+The prover node's chain following, expiry sweep and failure uploads moved out of the `prover-node` logger. Their log lines now come from:
+
+- `prover-node:checkpoint-follower`: new checkpoints, skipped checkpoints, prunes.
+- `prover-node:epoch-expiry-sweep`: failures to release an expired epoch's chonk-verifier cache entries. The `Reaped N expired CheckpointProver(s)` line still comes from `prover-node:checkpoint-store`.
+- `prover-node:failure-uploader`: failed-epoch and failed-checkpoint uploads.
+- `prover-node:epoch-proof-status`: failed reads of the prover's own full-epoch proof registration, previously logged by `prover-node:session-manager`.
+
+The messages are unchanged except for one debug line: `Skipping checkpoint N for unprovable epoch E` is now `Skipping checkpoint N: epoch E is not to be proven`.
+
+**Migration**: update any log filter or alert that selects these lines by the `prover-node` or `prover-node:session-manager` logger name, or by that message.
+
 ### The RPC and admin servers listen on `127.0.0.1` by default ([#800](https://github.com/aztec-labs-eng/aztec-node/pull/800))
 
 `aztec start` now binds its JSON-RPC server and its admin JSON-RPC server to `127.0.0.1`, set by the new `--host` / `AZTEC_HOST` and `--admin-host` / `AZTEC_ADMIN_HOST` options. `AZTEC_HOST` also applies to the standby status server that `--node` and `--prover-broker` run while the canonical rollup is incompatible. Before, all of them listened on all interfaces. A node in a container, or one reached from another machine, is no longer reachable on either port until the host is set.
