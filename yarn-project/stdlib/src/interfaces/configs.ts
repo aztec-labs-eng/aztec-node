@@ -144,6 +144,11 @@ export interface SequencerConfig {
    */
   minPeersToPropose?: number;
   /**
+   * Skip a build-loop iteration when the L1 base fee plus the node's suggested tip exceeds `L1_GAS_PRICE_MAX`, or the
+   * blob base fee exceeds `L1_BLOB_FEE_PER_GAS_MAX`. The proposer checks again in the next L1 slot.
+   */
+  skipBuildingAboveL1FeeCaps?: boolean;
+  /**
    * Allow starting with fewer block opportunities per checkpoint than `MIN_BLOCKS_FOR_INBOX_CATCHUP`, which on a
    * real network leaves a proposer that can never clear a mandatory streaming-Inbox backlog and loses all of its
    * slots. Only sandbox, e2e and benchmark fixtures set this: they run one or two blocks per slot against an Inbox
@@ -205,6 +210,7 @@ export const SequencerConfigSchema = zodFor<SequencerConfig>()(
     skipBroadcastCheckpointProposal: z.boolean().optional(),
     pauseProposingForSlots: z.array(SlotNumberSchema).max(MAX_ADMIN_CONFIG_LIST_LEN).optional(),
     minPeersToPropose: z.number().nonnegative().optional(),
+    skipBuildingAboveL1FeeCaps: z.boolean().optional(),
     allowUnsafeInboxCatchupCapacity: z.boolean().optional(),
   }),
 );

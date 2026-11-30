@@ -71,6 +71,7 @@ export const DefaultSequencerConfig = {
   skipPublishingCheckpointsPercent: 0,
   maxBlocksPerCheckpoint: DEFAULT_MAX_BLOCKS_PER_CHECKPOINT,
   minPeersToPropose: 1,
+  skipBuildingAboveL1FeeCaps: true,
   allowUnsafeInboxCatchupCapacity: false,
 } satisfies ResolvedSequencerConfig;
 
@@ -294,6 +295,13 @@ export const sequencerConfigMappings: ConfigMappingsType<SequencerConfig> = {
       'Minimum number of connected p2p peers required to build and propose a checkpoint (zero to disable the check).' +
       ' Ignored when p2p is disabled by config.',
     ...numberConfigHelper(DefaultSequencerConfig.minPeersToPropose),
+  },
+  skipBuildingAboveL1FeeCaps: {
+    env: 'SEQ_SKIP_BUILDING_ABOVE_L1_FEE_CAPS',
+    description:
+      'Skip building while the L1 base fee plus the suggested tip exceeds L1_GAS_PRICE_MAX, or the blob base fee' +
+      ' exceeds L1_BLOB_FEE_PER_GAS_MAX, checking again each L1 slot.',
+    ...booleanConfigHelper(DefaultSequencerConfig.skipBuildingAboveL1FeeCaps),
   },
   allowUnsafeInboxCatchupCapacity: {
     // Deliberately not settable from the environment, like the other test-only flags here: a deployment must not

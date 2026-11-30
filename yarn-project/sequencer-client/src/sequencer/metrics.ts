@@ -132,6 +132,7 @@ export class SequencerMetrics {
           'slot_mismatch',
           'block_number_mismatch',
           'insufficient_publisher_balance',
+          'l1_fee_above_cap',
         ],
       },
     );
@@ -324,7 +325,8 @@ export class SequencerMetrics {
       | 'slot_mismatch'
       | 'block_number_mismatch'
       | 'no_peers'
-      | 'insufficient_publisher_balance',
+      | 'insufficient_publisher_balance'
+      | 'l1_fee_above_cap',
   ) {
     this.checkpointPrecheckFailed.add(1, { [Attributes.ERROR_TYPE]: checkType });
   }

@@ -32,6 +32,26 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### Proposers skip building while L1 fees are above `L1_GAS_PRICE_MAX` or `L1_BLOB_FEE_PER_GAS_MAX` (`SEQ_SKIP_BUILDING_ABOVE_L1_FEE_CAPS`)
+
+Before building a checkpoint, a proposer now compares the latest L1 base fee plus the L1 node's suggested tip (`eth_maxPriorityFeePerGas`) with `L1_GAS_PRICE_MAX`, and the blob base fee with `L1_BLOB_FEE_PER_GAS_MAX`. If either is higher, a proposal priced within the ceilings could not be included at current prices, so the proposer does not build or gossip blocks, and checks again in the next L1 slot. If fees fall back under the ceilings while the slot's build window is still open, it builds as usual. If the window closes first, the governance and slashing votes for the slot still go out. Each skipped check logs `Skipping block building for slot`, and the counter `aztec.sequencer.checkpoint.precheck_failed_count` counts it with the error type `l1_fee_above_cap`. A proposal priced at `L1_GAS_PRICE_MAX` still pays whatever tip fits under it, so the check does not skip just because the competitive tip the publisher bids would not fit. If the comparison fails, the proposer builds anyway.
+
+**Migration**: none. To build regardless of L1 fees, set `SEQ_SKIP_BUILDING_ABOVE_L1_FEE_CAPS=false`.
+
+### Checkpoint speed-ups bid the market tip, up to `L1_GAS_PRICE_MAX`
+
+A stalled checkpoint proposal is now sped up with the market tip that the publisher's fee strategy observes: the 75th percentile of pending and recently mined tips. The strategy's sanity cap of 100 times the RPC's `eth_maxPriorityFeePerGas` no longer applies to these speed-ups, so they can catch up during a tip spike. `L1_GAS_PRICE_MAX` still bounds the total price, and once the minimum replacement bump no longer fits under it, no further speed-ups are sent. Initial bids, cancellations and other transactions keep the sanity cap.
+
+**Migration**: none. To limit how much a checkpoint speed-up can pay, lower `L1_GAS_PRICE_MAX`.
+
+### L1 speed-ups respect the configured execution and blob fee ceilings; cancellations ignore them
+
+Previously a blob speed-up bump could exceed `L1_BLOB_FEE_PER_GAS_MAX`. Speed-ups now stay within `L1_GAS_PRICE_MAX` and `L1_BLOB_FEE_PER_GAS_MAX`. If the minimum replacement bump cannot fit, the speed-up is not sent and the reason is logged. A blocked speed-up does not stop monitoring the already-sent transaction.
+
+Cancellations of timed-out transactions, and their speed-ups, now ignore both ceilings. Before, a cancellation could still exceed `L1_BLOB_FEE_PER_GAS_MAX`. Now it can exceed `L1_GAS_PRICE_MAX` too. Without this, a transaction priced at the ceiling during a fee spike could not be replaced, and it would block every later transaction from that publisher. A cancellation is a 21,000-gas transfer to self, carrying one empty blob when it replaces a blob transaction, so it costs much less than the transaction it replaces.
+
+**Migration**: none.
+
 ### `PROVER_NODE_EARLY_BLOCK_PROVING` starts block-level proving before the checkpoint lands (PR link pending)
 
 A prover node started block-level proving for a block only once the block's checkpoint had landed on L1. With `PROVER_NODE_EARLY_BLOCK_PROVING=true` it starts as soon as the block is proposed, so more of a checkpoint's block proofs are done when a partial epoch proof is requested. When the checkpoint lands, the node proves it as before and the proving broker serves the jobs that were already started. A proposed block that is pruned before its checkpoint lands is dropped; its proofs are used only if a block with the same inputs is proposed again.

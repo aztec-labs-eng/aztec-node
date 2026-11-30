@@ -36,6 +36,7 @@ import { Delayer, createDelayer, wrapClientWithDelayer } from './tx_delayer.js';
 import {
   DroppedTransactionError,
   type L1BlobInputs,
+  L1ReplacementFeeCapError,
   type L1TxConfig,
   type L1TxRequest,
   type L1TxState,
@@ -56,6 +57,13 @@ const SEND_RETRY_BACKOFF_S = [0.15, 0.3, 0.6];
 // cancellation is fired in the background after a tx times out and is important (it frees the stuck
 // nonce), so a transient RPC failure while reading the pending nonce or gas price must not abandon it.
 const CANCELLATION_PREP_RETRY_BACKOFF_S = [1, 2, 4, 8];
+
+/**
+ * Fee settings for a cancellation and its speed-ups. A cancellation must replace the stuck tx to free its nonce for
+ * every later tx from the sender, so it ignores the configured fee ceilings: it is a 21k-gas transfer (with one empty
+ * blob for a blob tx) and costs far less than the tx it replaces would if it landed.
+ */
+const CANCELLATION_FEE_OVERRIDES = { maxGwei: 0, maxBlobGwei: 0, skipTipSanityCapOnSpeedUps: false } as const;
 
 export class L1TxUtils extends ReadOnlyL1TxUtils {
   protected txs: L1TxState[] = [];
@@ -560,9 +568,12 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
    */
   protected async monitorTransaction(state: L1TxState): Promise<TransactionReceipt> {
     const { nonce, gasLimit, blobInputs, txConfigOverrides: gasConfigOverrides } = state;
-    const gasConfig = merge(this.config, gasConfigOverrides);
-    const { maxSpeedUpAttempts, stallTimeMs } = gasConfig;
     const isCancelTx = state.cancelTxHashes.length > 0;
+    const gasConfig = {
+      ...merge(this.config, gasConfigOverrides),
+      ...(isCancelTx && CANCELLATION_FEE_OVERRIDES),
+    };
+    const { maxSpeedUpAttempts, stallTimeMs } = gasConfig;
     const txHashes = isCancelTx ? state.cancelTxHashes : state.txHashes;
     const isBlobTx = !!blobInputs;
     const account = this.getSenderAddress().toString();
@@ -570,6 +581,7 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     const initialTxHash = txHashes[0];
     let currentTxHash = txHashes.at(-1)!;
     let l1Timestamp = 0;
+    let speedUpBlockedByFeeCap = false;
 
     while (true) {
       try {
@@ -634,10 +646,8 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
 
         // Speed up the transaction if it appears to be stuck (exceeded stall time and still have retry attempts)
         const attempts = txHashes.length;
-        if (timePassed >= stallTimeMs && attempts <= maxSpeedUpAttempts) {
+        if (!speedUpBlockedByFeeCap && timePassed >= stallTimeMs && attempts <= maxSpeedUpAttempts) {
           const newFeesPerGas = await this.getFeesPerGas(gasConfig, isBlobTx, attempts, state.feesPerGas);
-          state.feesPerGas = newFeesPerGas;
-          state.feesPerGasHistory?.push(newFeesPerGas);
 
           this.logger.debug(
             `Tx ${currentTxHash} with nonce ${nonce} from ${account} appears stuck. ` +
@@ -652,10 +662,13 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
             },
           );
 
-          const txData = this.makeTxData(state, { isCancelTx });
+          // State keeps the pool tx's fees until this send succeeds, so a failed send cannot raise the next minimum bump.
+          const txData = this.makeTxData({ ...state, feesPerGas: newFeesPerGas }, { isCancelTx });
 
           const signedRequest = await this.prepareSignedTransaction(txData);
           const newHash = await this.sendSignedTransaction(signedRequest, nonce);
+          state.feesPerGas = newFeesPerGas;
+          state.feesPerGasHistory?.push(newFeesPerGas);
 
           this.logger.verbose(
             `Sent L1 speed-up tx ${newHash} replacing ${currentTxHash} for nonce ${nonce} from ${account}`,
@@ -708,8 +721,20 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
           throw err;
         }
 
-        const viemError = formatViemError(err);
-        this.logger.error(`Error while monitoring L1 tx ${currentTxHash}`, viemError, { nonce, account });
+        if (err instanceof L1ReplacementFeeCapError) {
+          speedUpBlockedByFeeCap = true;
+          this.logger.warn(`L1 transaction replacement exceeds configured fee cap`, {
+            txHash: currentTxHash,
+            nonce,
+            account,
+            fee: err.fee,
+            minimum: err.minimum,
+            limit: err.limit,
+          });
+        } else {
+          const viemError = formatViemError(err);
+          this.logger.error(`Error while monitoring L1 tx ${currentTxHash}`, viemError, { nonce, account });
+        }
         await sleep(gasConfig.checkIntervalMs!);
       }
     }
@@ -882,12 +907,11 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
       async () => {
         const currentNonce = await this.client.getTransactionCount({ address: account, blockTag: 'pending' });
         if (currentNonce >= nonce) {
-          // Get fees per gas with higher priority fee for cancellation
           const cancelFeesPerGas = await this.getFeesPerGas(
             {
-              ...this.config,
-              // Use high bump for cancellation to ensure it replaces the original tx
-              priorityFeeRetryBumpPercentage: 150, // 150% bump should be enough to replace any tx
+              ...merge(this.config, state.txConfigOverrides),
+              ...CANCELLATION_FEE_OVERRIDES,
+              priorityFeeRetryBumpPercentage: 150,
             },
             isBlobTx,
             state.txHashes.length,

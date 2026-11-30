@@ -22,6 +22,7 @@ import {
   AmsterdamForkDetector,
   type FeesPerGas,
   type L1BlobInputs,
+  type L1FeeAboveCap,
   type L1TxConfig,
   type L1TxRequest,
   L1TxTimeoutError,
@@ -490,6 +491,14 @@ export class SequencerPublisher implements Disposable {
   }
 
   /**
+   * Returns this publisher's L1 fee ceiling that a checkpoint proposal could not fit under at the latest prices. A
+   * proposal carries blobs, so the blob fee ceiling is checked too.
+   */
+  public getL1FeeAboveCap(): Promise<L1FeeAboveCap | undefined> {
+    return this.l1TxUtils.getFeeAboveCap(true);
+  }
+
+  /**
    * Gets the L1 fee analyzer instance (only available in fisherman mode)
    */
   public getL1FeeAnalyzer(): L1FeeAnalyzer | undefined {
@@ -653,7 +662,11 @@ export class SequencerPublisher implements Disposable {
       // Compute blobConfig from survivors (not original validRequests) so that if the propose
       // entry was dropped by bundleSimulate we don't attach a blob-typed config to a non-blob tx.
       const [blobConfig] = requests.filter(r => r.blobConfig).map(r => r.blobConfig);
-      const txConfig: RequestWithExpiry['gasConfig'] = { gasLimit, txTimeoutAt };
+      const txConfig: L1TxConfig = {
+        gasLimit,
+        txTimeoutAt,
+        ...(requests.some(request => request.action === 'propose') && { skipTipSanityCapOnSpeedUps: true }),
+      };
 
       this.log.debug('Forwarding transactions', {
         requests: requests.map(request => request.action),
@@ -867,7 +880,7 @@ export class SequencerPublisher implements Disposable {
    */
   private async forwardWithPublisherRotation(
     validRequests: RequestWithExpiry[],
-    txConfig: RequestWithExpiry['gasConfig'],
+    txConfig: L1TxConfig | undefined,
     blobConfig: L1BlobInputs | undefined,
     targetSlot?: SlotNumber,
     cost?: BundleCost,
@@ -875,7 +888,7 @@ export class SequencerPublisher implements Disposable {
     if (!txConfig?.gasLimit) {
       throw new Error('gasLimit is required for bundled transactions');
     }
-    const txConfigWithGasLimit = txConfig as L1TxConfig & { gasLimit: bigint };
+    const txConfigWithGasLimit = { ...txConfig, gasLimit: txConfig.gasLimit };
 
     const triedAddresses: EthAddress[] = [];
     let currentPublisher = this.l1TxUtils;
