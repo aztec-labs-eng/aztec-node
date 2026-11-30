@@ -253,6 +253,7 @@ export interface Ctx<C = Steps> extends Resolver {
    * this run", e.g. a mint gated on a fresh token: `done: (ctx) => !ctx.ran("goCoin")`.
    */
   ran(id: string): Promise<boolean>;
+  /** Callbacks must await all wallet operations they start, including on failure. */
   wallet: Wallet;
   node: AztecNode;
 }
