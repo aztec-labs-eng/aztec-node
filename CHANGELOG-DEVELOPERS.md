@@ -209,6 +209,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Fixes
 
+- **Deployment planning and execution close their temporary wallets**. `planDeployment` and `runDeployment` release the PXE and wallet databases before returning, including when setup or a deployment phase fails. A failed run drains parallel work and its started fund phase before closing the wallet; bridge waits can delay rejection by up to 30 minutes each. Single failures preserve the original error; multiple concurrent failures are reported as `AggregateError`. Repeated calls no longer leave those databases open.
 - **An ephemeral browser `EmbeddedWallet` keeps its PXE data in memory** ([#571](https://github.com/aztec-labs-eng/aztec-node/pull/571)). `EmbeddedWallet.create(node, { ephemeral: true })` persisted its PXE store in the browser, so a second ephemeral wallet on the same page failed with `SQLite-OPFS pool ... is already in use by another store instance`.
 
 ### CLI

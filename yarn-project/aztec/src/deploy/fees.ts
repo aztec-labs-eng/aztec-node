@@ -21,6 +21,7 @@ import { Fr } from '@aztec-labs/aztec.js/fields';
 import type { AztecNode } from '@aztec-labs/aztec.js/node';
 import { FeeJuiceContract } from '@aztec-labs/aztec.js/protocol';
 import type { Wallet } from '@aztec-labs/aztec.js/wallet';
+import { allToCompletion } from '@aztec-labs/foundation/promise';
 import type { GasFees } from '@aztec-labs/stdlib/gas';
 import type { Hex } from 'viem';
 
@@ -261,6 +262,7 @@ export async function prepareFeeSession(opts: PrepareFeeSessionOpts): Promise<Fe
   // mid-wait resumes it instead of stranding the bridged funds; a resumed claim skips the wait (by
   // resume time the message is available on any live network).
   const claims = new Map<string, FeeJuicePaymentMethodWithClaim>();
+  await using messageWaitCleanup = new AsyncDisposableStack();
   const messageWaits: Promise<void>[] = [];
   for (const { address, policy, funding } of accounts) {
     if (policy.kind !== 'fee-juice' || funding.kind === 'funded') {
@@ -298,6 +300,9 @@ export async function prepareFeeSession(opts: PrepareFeeSessionOpts): Promise<Fe
       if (local) {
         await wait;
       } else {
+        // Observe failures now and drain on exit without replacing a later bridge/setup error.
+        const completion = wait.catch(() => undefined);
+        messageWaitCleanup.defer(() => completion);
         messageWaits.push(wait);
       }
     }
@@ -310,7 +315,7 @@ export async function prepareFeeSession(opts: PrepareFeeSessionOpts): Promise<Fe
       }),
     );
   }
-  await Promise.all(messageWaits);
+  await allToCompletion(messageWaits);
 
   // Per-account dispenser state. A claim is single-use: the first `next()` for its account carries
   // it, and `onConsumed` (invoked by the runner once that tx mines) drops the persisted resume entry.

@@ -29,6 +29,7 @@ import { type AztecNode, createAztecNodeClient } from '@aztec-labs/aztec.js/node
 import { FeeJuiceContract } from '@aztec-labs/aztec.js/protocol';
 import { APP_MAX_CALLS } from '@aztec-labs/entrypoints/encoding';
 import { chunk, compactArray, partition } from '@aztec-labs/foundation/collection';
+import { allToCompletion } from '@aztec-labs/foundation/promise';
 import { Timer } from '@aztec-labs/foundation/timer';
 import { getPXEConfig } from '@aztec-labs/pxe/server';
 import { getContractClassFromArtifact, getContractInstanceFromInstantiationParams } from '@aztec-labs/stdlib/contract';
@@ -124,7 +125,7 @@ interface ExecutionUnit {
  * dependency layers. Idempotent — a re-run sends nothing when everything is already in place.
  */
 export async function runDeployment<C extends Steps>(spec: DeploymentSpec<C>): Promise<void> {
-  const run = await DeploymentRun.create(spec);
+  await using run = await DeploymentRun.create(spec);
   await run.resolveDeterministicContracts();
   await run.takeInventory();
   const plan = await run.reportPlan();
@@ -145,10 +146,10 @@ export async function runDeployment<C extends Steps>(spec: DeploymentSpec<C>): P
  * Inventory callbacks and the reporter's `onPlan` hook still run.
  */
 export async function planDeployment<C extends Steps>(spec: DeploymentSpec<C>): Promise<DeployPlan> {
-  const run = await DeploymentRun.create(spec);
+  await using run = await DeploymentRun.create(spec);
   await run.resolveDeterministicContracts();
   await run.takeInventory();
-  return run.reportPlan();
+  return await run.reportPlan();
 }
 
 /**
@@ -156,7 +157,7 @@ export async function planDeployment<C extends Steps>(spec: DeploymentSpec<C>): 
  * {@link DeploymentRun.create}, then call the phase methods in the order {@link runDeployment}
  * does — each phase reads state the earlier ones populated.
  */
-class DeploymentRun<C extends Steps> {
+class DeploymentRun<C extends Steps> implements AsyncDisposable {
   private readonly local: boolean;
   private readonly label: string;
   private readonly reporter: DeployReporter;
@@ -189,6 +190,7 @@ class DeploymentRun<C extends Steps> {
   private readonly fundGateCache = new Map<string, Promise<boolean>>();
   /** Which pending inventory checks each in-flight check is waiting on — see {@link memoizedCheck}. */
   private readonly waitingOn = new Map<string, Set<string>>();
+  private readonly pendingChecks = new Set<Promise<boolean>>();
 
   // Populated by the resolve / inventory / plan phases.
   private resolveOrder: string[] = [];
@@ -251,10 +253,23 @@ class DeploymentRun<C extends Steps> {
       ephemeral: true,
       pxeConfig: { ...getPXEConfig(), proverEnabled: !(spec.local ?? false) },
     });
-    const run = new DeploymentRun(spec, node, wallet);
-    await run.resolveAccounts();
-    await run.computeClassIds();
-    return run;
+    try {
+      const run = new DeploymentRun(spec, node, wallet);
+      await run.resolveAccounts();
+      await run.computeClassIds();
+      return run;
+    } catch (error) {
+      await wallet.stop();
+      throw error;
+    }
+  }
+
+  /** Releases the ephemeral wallet and its PXE stores. */
+  public async [Symbol.asyncDispose](): Promise<void> {
+    while (this.pendingChecks.size > 0) {
+      await Promise.allSettled([...this.pendingChecks]);
+    }
+    await this.wallet.stop();
   }
 
   /** Static spec validation — everything that can be rejected before touching the network. */
@@ -305,10 +320,10 @@ class DeploymentRun<C extends Steps> {
     const layers = topologicalLayers(deterministicAliases, this.contractRefs);
     this.resolveOrder = layers.flat();
     for (const layer of layers) {
-      await Promise.all(
-        layer.map(alias => {
+      await allToCompletion(
+        layer.map(async alias => {
           const step = getOrThrow(this.contractSteps, alias, 'contract');
-          return this.resolveContract(alias, step, step.initializerArgs?.(this.resolver) ?? []);
+          return await this.resolveContract(alias, step, step.initializerArgs?.(this.resolver) ?? []);
         }),
       );
     }
@@ -318,7 +333,7 @@ class DeploymentRun<C extends Steps> {
   public async takeInventory(): Promise<void> {
     // Deterministic publishes missing on-chain. The checks are independent node reads, so they run
     // concurrently.
-    const missing = await Promise.all(
+    const missing = await allToCompletion(
       this.resolveOrder.map(async alias => {
         const step = getOrThrow(this.contractSteps, alias, 'contract');
         return step.mode === 'publish' && !(await this.isPublished(alias)) ? alias : undefined;
@@ -389,7 +404,7 @@ class DeploymentRun<C extends Steps> {
     this.layers = this.buildLayers();
     const plan: DeployPlan = {
       label: this.label,
-      accounts: await Promise.all(
+      accounts: await allToCompletion(
         Object.keys(this.spec.accounts).map(async alias => {
           const address = getOrThrow(this.accountAddresses, alias, 'account');
           const policy = getOrThrow(this.policyByAddress, address.toString(), 'policy');
@@ -480,7 +495,7 @@ class DeploymentRun<C extends Steps> {
 
   /** Accounts are initializerless (no deploy tx). Per-account salt + fee policy override the spec. */
   private async resolveAccounts(): Promise<void> {
-    await Promise.all(
+    await allToCompletion(
       Object.entries(this.spec.accounts).map(async ([alias, account]) => {
         const derived = await this.wallet.createSchnorrInitializerlessAccount(
           account.secret,
@@ -502,7 +517,7 @@ class DeploymentRun<C extends Steps> {
    */
   private async computeClassIds(): Promise<void> {
     const idByArtifact = new Map<ContractArtifact, Promise<Fr>>();
-    await Promise.all(
+    await allToCompletion(
       [...this.contractSteps].map(async ([alias, step]) => {
         if (step.mode !== 'publish') {
           return;
@@ -698,13 +713,17 @@ class DeploymentRun<C extends Steps> {
     const references = new Set<string>();
     const waiter = inventory ? alias : undefined;
     let cycle: GateCycleError | undefined;
-    const surfaceCycle = (status: Promise<boolean>) =>
-      status.catch(error => {
+    const surfaceCycle = (status: Promise<boolean>) => {
+      const pending = status.catch(error => {
         if (error instanceof GateCycleError) {
           cycle ??= error;
         }
         throw error;
       });
+      this.pendingChecks.add(pending);
+      void pending.finally(() => this.pendingChecks.delete(pending)).catch(() => undefined);
+      return pending;
+    };
     const ctx: Ctx<C> = {
       ...this.ctx,
       done: id => surfaceCycle(this.done(id, waiter)),
@@ -983,7 +1002,7 @@ class DeploymentRun<C extends Steps> {
           kind: 'action',
           account,
           send: async fee => {
-            const interactions = await Promise.all(
+            const interactions = await allToCompletion(
               batch.map(alias =>
                 this.runRecorded(alias, `Call for action "${alias}"`, { inventory: false }, ctx =>
                   getOrThrow(this.actionSteps, alias, 'action').call(ctx),
@@ -1026,7 +1045,7 @@ class DeploymentRun<C extends Steps> {
     // Fund units run sequentially relative to each other: their send closures submit L1 bridge
     // txs, and two bridges signed by the same funder key would race on nonces.
     const [fundRest, parallelRest] = partition(rest, unit => unit.kind === 'fund');
-    const runParallel = () => Promise.all(parallelRest.map(unit => this.runUnit(unit, feeSession)));
+    const runParallel = () => parallelRest.map(unit => this.runUnit(unit, feeSession));
     const runFunds = async () => {
       for (const unit of fundRest) {
         await this.runUnit(unit, feeSession);
@@ -1035,10 +1054,10 @@ class DeploymentRun<C extends Steps> {
     if (this.local) {
       // Locally a fund unit warps L2 time, building blocks under any tx still in flight. A tx anchored to the genesis
       // block is only valid in block 1, so a warp that lands first leaves it unincludable.
-      await runParallel();
+      await allToCompletion(runParallel());
       await runFunds();
     } else {
-      await Promise.all([runParallel(), runFunds()]);
+      await allToCompletion([...runParallel(), runFunds()]);
     }
   }
 
