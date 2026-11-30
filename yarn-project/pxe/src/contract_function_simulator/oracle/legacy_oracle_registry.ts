@@ -11,6 +11,7 @@ import type { LogRetrievalResponse } from '../noir-structs/log_retrieval_respons
 import { ALL_MESSAGING_SECRET_KINDS } from '../noir-structs/messaging_secret_kind.js';
 import { Option } from '../noir-structs/option.js';
 import type { PendingTaggedLog } from '../noir-structs/pending_tagged_log.js';
+import type { RecipientInfo } from '../noir-structs/recipient_info.js';
 import type { ResolvedMessagingSecretStrategy } from '../noir-structs/resolved_messaging_secret_strategy.js';
 import type { ResolvedTx } from '../noir-structs/resolved_tx.js';
 import {
@@ -22,6 +23,7 @@ import {
 } from './oracle_registry.js';
 import {
   AZTEC_ADDRESS,
+  DELIVERY_MODE,
   EPHEMERAL_ARRAY,
   FIELD,
   FIXED_BOUNDED_VEC,
@@ -35,6 +37,8 @@ import {
 } from './oracle_type_mappings.js';
 
 const log = createLogger('simulator:legacy_oracle_registry');
+
+const NO_RECIPIENT_INFO: RecipientInfo = { existingHandshake: Option.none(), hasPostQuantumPublicKey: false };
 
 const LEGACY_LOG_RETRIEVAL_RESPONSE: TypeMapping<LegacyLogRetrievalResponse> = STRUCT([
   { name: 'logPayload', type: FIXED_BOUNDED_VEC(FIELD, PRIVATE_LOG_CIPHERTEXT_LEN) },
@@ -116,8 +120,31 @@ export const LEGACY_ORACLE_REGISTRY: Record<string, LegacyOracleEntry> = {
   aztec_prv_getAppAddressDerivedTaggingSecret: legacyOracle({
     modernOracle: 'aztec_prv_getAddressDerivedMessagingSecret',
   }),
+  // Contracts calling this name look up an existing handshake themselves, and only call it when there is none. They
+  // cannot use a post-quantum public key, so the recipient is reported as having none.
+  aztec_prv_resolveMessagingSecretStrategy: legacyOracle({
+    modernOracle: 'aztec_prv_resolveMessagingSecretStrategyV2',
+    params: {
+      legacyType: [
+        { name: 'sender', type: AZTEC_ADDRESS },
+        { name: 'recipient', type: AZTEC_ADDRESS },
+        { name: 'deliveryMode', type: DELIVERY_MODE },
+      ],
+      mapping: ([sender, recipient, deliveryMode]) => [sender, recipient, deliveryMode, NO_RECIPIENT_INFO],
+    },
+  }),
+  // Like `aztec_prv_resolveMessagingSecretStrategy`, contracts calling this name only call it when there is no existing
+  // handshake.
   aztec_prv_resolveTaggingStrategy: legacyOracle({
-    modernOracle: 'aztec_prv_resolveMessagingSecretStrategy',
+    modernOracle: 'aztec_prv_resolveMessagingSecretStrategyV2',
+    params: {
+      legacyType: [
+        { name: 'sender', type: AZTEC_ADDRESS },
+        { name: 'recipient', type: AZTEC_ADDRESS },
+        { name: 'deliveryMode', type: DELIVERY_MODE },
+      ],
+      mapping: ([sender, recipient, deliveryMode]) => [sender, recipient, deliveryMode, NO_RECIPIENT_INFO],
+    },
     returnType: {
       legacyType: RESOLVED_MESSAGING_SECRET_STRATEGY,
       // Contracts calling this name cannot parse the recipient-tsk kind. They can use its secret for unconstrained
@@ -134,7 +161,7 @@ export const LEGACY_ORACLE_REGISTRY: Record<string, LegacyOracleEntry> = {
               'Aztec.nr with oracle version 33.5 or later to use the recipient tsk.',
             { sender, recipient },
           );
-          return { type: 'non-interactive-handshake' };
+          return { type: 'new-non-interactive-handshake' };
         }
         return { type: 'unconstrained-secret', secret: result.secret };
       },

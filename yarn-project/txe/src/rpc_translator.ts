@@ -1269,12 +1269,12 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
-  aztec_prv_resolveMessagingSecretStrategy(...inputs: ForeignCallArgs) {
+  aztec_prv_resolveMessagingSecretStrategyV2(...inputs: ForeignCallArgs) {
     return callTxeHandler({
-      oracle: 'aztec_prv_resolveMessagingSecretStrategy',
+      oracle: 'aztec_prv_resolveMessagingSecretStrategyV2',
       inputs,
-      handler: ([sender, recipient, deliveryMode]) =>
-        this.handlerAsPrivate().resolveMessagingSecretStrategy(sender, recipient, deliveryMode),
+      handler: ([sender, recipient, deliveryMode, recipientInfo]) =>
+        this.handlerAsPrivate().resolveMessagingSecretStrategyV2(sender, recipient, deliveryMode, recipientInfo),
     });
   }
 

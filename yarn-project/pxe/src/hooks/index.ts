@@ -16,6 +16,8 @@ export { roundDownTxExpirationTimestamp } from '../private_kernel/hints/round_do
 export {
   defaultMessagingSecretStrategy,
   defaultTaggingSecretStrategy,
+  firstAvailableMessagingSecretStrategy,
+  isMessagingSecretStrategyAvailable,
   type ResolveMessagingSecretStrategy,
   type ResolveTaggingSecretStrategy,
   type MessagingSecretStrategy,

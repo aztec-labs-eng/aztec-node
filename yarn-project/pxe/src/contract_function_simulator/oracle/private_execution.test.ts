@@ -20,6 +20,8 @@ import { TestContractArtifact } from '@aztec-labs/noir-test-contracts.js/Test';
 import { WASMSimulator } from '@aztec-labs/simulator/client';
 import { HandshakeRegistryArtifact } from '@aztec-labs/standard-contracts/handshake-registry';
 import { STANDARD_HANDSHAKE_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/handshake-registry/constants';
+import { PostQuantumPublicKeyRegistryArtifact } from '@aztec-labs/standard-contracts/post-quantum-public-key-registry';
+import { STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/post-quantum-public-key-registry/constants';
 import {
   type ContractArtifact,
   FunctionCall,
@@ -323,6 +325,7 @@ describe('Private Execution test suite', () => {
     );
     contracts = {};
     contracts[STANDARD_HANDSHAKE_REGISTRY_ADDRESS.toString()] = HandshakeRegistryArtifact;
+    contracts[STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS.toString()] = PostQuantumPublicKeyRegistryArtifact;
     anchorBlockHeader = makeBlockHeader();
     capsuleStore.readCapsuleArray.mockResolvedValue([]);
 

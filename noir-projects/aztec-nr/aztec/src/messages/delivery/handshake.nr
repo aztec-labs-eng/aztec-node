@@ -44,6 +44,19 @@ pub struct AppSiloedHandshakeSecrets {
     pub sender_only: Field,
 }
 
+/// A handshake a sender has already established with a recipient.
+pub(crate) struct ExistingHandshake {
+    post_quantum: bool,
+}
+
+impl ExistingHandshake {
+    /// A handshake whose secret someone able to break elliptic curve keys, for example with a quantum computer, can
+    /// compute from publicly available information.
+    pub(crate) fn classical() -> Self {
+        Self { post_quantum: false }
+    }
+}
+
 pub(crate) global PROVIDED_SECRETS_ARRAY_BASE_SLOT: Field =
     sha256_to_field("AZTEC_NR::PROVIDED_SECRETS_ARRAY_BASE_SLOT".as_bytes());
 

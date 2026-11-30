@@ -33,6 +33,14 @@ export type Mode = 'constrained' | 'unconstrained';
 // exercises cross-mode handshake reuse: bootstrap in one mode, deliver in the other on the same handshake.
 export type DeliveryMode = Mode | { events: Mode; notes: Mode };
 
+// What a cell's additional tests can use.
+export type DeliveryCell = {
+  // Bound to the sender's wallet.
+  contract: OnchainDeliveryTestContract;
+  sender: AztecAddress;
+  recipient: AztecAddress;
+};
+
 const formatMode = (mode: DeliveryMode): string => (typeof mode === 'string' ? mode : `${mode.events}->${mode.notes}`);
 
 // Onchain private delivery has two orthogonal axes: the delivery MODE (constrained = nullifier-chained sequence;
@@ -72,8 +80,9 @@ export function buildMessageDeliveryTest(opts: {
   txs?: 'one per send' | 'one for all sends';
   // Extra `it()`s to register in this cell's suite, e.g. assertions against state a custom `senderHook` recorded.
   // Called inside the same `describe`, after the two baseline assertions below, so it shares their `beforeAll`
-  // instead of depending on Jest's cross-`describe` execution order.
-  additionalTests?: () => void;
+  // instead of depending on Jest's cross-`describe` execution order. `getCell` can only be called from within a test,
+  // as the `beforeAll` sets the cell up.
+  additionalTests?: (getCell: () => DeliveryCell) => void;
 }) {
   const {
     strategy,
@@ -260,6 +269,6 @@ export function buildMessageDeliveryTest(opts: {
       });
     }
 
-    additionalTests?.();
+    additionalTests?.(() => ({ contract: contractSender, sender, recipient }));
   });
 }
