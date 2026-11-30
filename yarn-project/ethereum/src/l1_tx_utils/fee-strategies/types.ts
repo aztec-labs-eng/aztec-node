@@ -15,6 +15,8 @@ export const HISTORICAL_BLOCK_COUNT = 5;
 export interface PriorityFeeStrategyResult {
   /** The calculated priority fee in wei */
   priorityFee: bigint;
+  /** The priority fee before any sanity cap the strategy applies, in wei. Absent when the strategy has no cap. */
+  uncappedPriorityFee?: bigint;
   /** The latest block (fetched as part of the strategy) */
   latestBlock: Block;
   /** The blob base fee (only present for blob transactions) */

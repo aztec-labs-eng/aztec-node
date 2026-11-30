@@ -474,6 +474,7 @@ describe('SequencerPublisher', () => {
       {
         gasLimit: expect.any(BigInt),
         txTimeoutAt: undefined,
+        skipTipSanityCapOnSpeedUps: true,
       },
       expect.objectContaining({
         blobs: expect.any(Array),
