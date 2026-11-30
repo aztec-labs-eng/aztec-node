@@ -3,11 +3,12 @@ import type { AztecAddress } from '@aztec-labs/aztec.js/addresses';
 import { getContractInstanceFromInstantiationParams } from '@aztec-labs/aztec.js/contracts';
 import { Fr } from '@aztec-labs/aztec.js/fields';
 import { FeeJuiceContract } from '@aztec-labs/aztec.js/protocol';
+import { getFeeJuiceBalance } from '@aztec-labs/aztec.js/utils';
 import { describeWithAnvil } from '@aztec-labs/ethereum/test';
 import { times } from '@aztec-labs/foundation/collection';
 import { TokenContract } from '@aztec-labs/noir-contracts.js/Token';
 import { deriveMasterMessageSigningSecretKey } from '@aztec-labs/stdlib/keys';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -19,11 +20,12 @@ import {
   type DeployPlan,
   type DeployReporter,
   type FundStep,
+  planDeployment,
   runDeployment,
 } from './index.js';
 
 describeWithAnvil('runDeployment', () => {
-  it('publishes a contract, runs an action, and is idempotent on re-run', async () => {
+  it('previews without side effects, deploys the plan, and is idempotent on re-run', async () => {
     // Admin account: the runner derives its Schnorr initializerless address from (secret, salt),
     // signing with deriveMasterMessageSigningSecretKey(secret). Pre-derive that same address here
     // so we can pre-fund it at genesis (funded above threshold ⇒ pays from its own Fee Juice, so
@@ -135,6 +137,7 @@ describeWithAnvil('runDeployment', () => {
     } satisfies FundStep;
 
     let tokenAddress: string | undefined;
+    let deferredAddress: AztecAddress | undefined;
     let mintedBalance: bigint | undefined;
     let defBalance: bigint | undefined;
     let operatorFeeJuice: bigint | undefined;
@@ -142,6 +145,7 @@ describeWithAnvil('runDeployment', () => {
     const capture = async (ctx: Ctx) => {
       const address = ctx.contract('token');
       tokenAddress = address.toString();
+      deferredAddress = ctx.contract('defToken');
       const { result } = await TokenContract.at(address, ctx.wallet)
         .methods.balance_of_public(ctx.account('admin'))
         .simulate({ from: ctx.account('admin') });
@@ -167,17 +171,76 @@ describeWithAnvil('runDeployment', () => {
       steps: { ...contracts, mint, ...extraMints, defToken, mintDef, fundOperator },
       output: capture,
     };
-
+    const previewSpec = {
+      ...base,
+      reporter: {},
+      output: (): never => {
+        throw new Error('Planning must not invoke output');
+      },
+    };
+    const balances = () => Promise.all([admin, operator].map(owner => getFeeJuiceBalance(owner, net.node)));
     try {
+      const initialBalances = await balances();
+      let reported: DeployPlan | undefined;
+      const preview = await planDeployment({
+        ...previewSpec,
+        fees: {
+          ...base.fees,
+          threshold: initialBalances[0] + 1n,
+          fundAmount: FUND_AMOUNT,
+          l1RpcUrl: net.l1RpcUrl,
+          l1ChainId: net.l1ChainId,
+        },
+        reporter: { onPlan: p => (reported = p) },
+      });
+      expect(preview).toEqual(reported);
+      expect(preview.accounts).toEqual([
+        {
+          alias: 'admin',
+          address: admin,
+          funding: {
+            kind: 'not-funded',
+            balance: initialBalances[0],
+            fundAmount: FUND_AMOUNT,
+          },
+        },
+      ]);
+      const plannedToken = preview.steps.find(s => s.id === 'token');
+      if (!plannedToken?.address) {
+        throw new Error('Missing planned token address');
+      }
+      expect(plannedToken.classId).toBeDefined();
+      expect(await net.node.getContract(plannedToken.address)).toBeUndefined();
+      expect(preview.steps.find(s => s.id === 'defToken')).toMatchObject({
+        status: 'to publish',
+        classId: plannedToken.classId,
+      });
+      expect(preview.steps.find(s => s.id === 'defToken')?.address).toBeUndefined();
+      expect(preview.steps.find(s => s.id === 'mint')?.status).toBe('to run');
+      expect(preview.steps.find(s => s.id === 'fundOperator')?.status).toBe('to fund');
+      for (const step of preview.steps.filter(s => s.kind !== 'contract')) {
+        expect(step.address).toBeUndefined();
+        expect(step.classId).toBeUndefined();
+      }
+      expect(await balances()).toEqual(initialBalances);
+      expect(await readdir(stateDir)).toEqual([]);
       // First run: publishes the token, mints, publishes the deferred contract, seeds it, and
       // funds the operator address with bridged Fee Juice.
       await runDeployment({ ...base, reporter: {} });
-      expect(tokenAddress).toBeDefined();
+      expect(tokenAddress).toEqual(plannedToken.address.toString());
+      expect(plannedToken.classId).toEqual((await net.node.getContract(plannedToken.address))?.originalContractClassId);
       expect(mintedBalance).toEqual(1000n);
       expect(defBalance).toEqual(7n);
       // The local faucet's mint amount wins over the requested amount, so assert the floor only.
       expect(operatorFeeJuice).toBeGreaterThanOrEqual(FUND_AMOUNT);
-
+      const stateBefore = await readFile(join(stateDir, 'state.json'));
+      const settledBalances = await balances();
+      const settled = await planDeployment(previewSpec);
+      expect(settled.layers).toEqual([]);
+      expect(settled.steps.every(s => ['published', 'done', 'funded'].includes(s.status))).toBe(true);
+      expect(settled.steps.find(s => s.id === 'defToken')?.address).toEqual(deferredAddress);
+      expect(await balances()).toEqual(settledBalances);
+      expect(await readFile(join(stateDir, 'state.json'))).toEqual(stateBefore);
       // Second run against the same state + chain: everything is already on-chain — including the
       // deferred contract, whose args now resolve at inventory time, and the funded recipient,
       // whose balance clears the threshold — so nothing runs.
@@ -495,8 +558,14 @@ describeWithAnvil('runDeployment', () => {
     };
 
     try {
+      const preview = await planDeployment({ ...base, reporter: {} });
       let plan: DeployPlan | undefined;
       await runDeployment({ ...base, reporter: { onPlan: p => (plan = p) } });
+      expect(plan).toEqual(preview);
+      for (const step of preview.steps) {
+        expect(step.address?.toString()).toEqual(addresses[step.id]);
+      }
+      expect(preview.steps.find(s => s.id === 'regToken')?.classId).toBeUndefined();
 
       // Interdependency: token2's args reference token, so its dependency is auto-derived.
       expect(plan?.steps.find(s => s.id === 'token2')?.dependsOn).toContain('token');

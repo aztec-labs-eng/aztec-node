@@ -7,11 +7,14 @@
  * executes only what's missing in dependency order — idempotently and resumably. The framework
  * never reads the environment; callers pipe in secrets and config.
  *
+ * Call {@link planDeployment} to return the plan, including resolved contract addresses and class IDs, without
+ * funding, executing, or writing deployment state. Inventory callbacks and the reporter's `onPlan` hook still run.
+ *
  * Node-only: pulls in the PXE-backed `EmbeddedWallet`, `@aztec-labs/noir-contracts.js`, and (for the
  * `fee-juice` policy) L1 bridging — none browser-safe. Lives under the `@aztec-labs/aztec/deploy` subpath
  * so it stays out of any browser bundle.
  */
-export { runDeployment } from './runner.js';
+export { planDeployment, runDeployment } from './runner.js';
 export { defaultFeePolicy } from './fees.js';
 export { consoleReporter } from './reporter.js';
 export type {
