@@ -32,6 +32,19 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### Prover node log lines moved to new logger names (PR link pending)
+
+The prover node's chain following, expiry sweep and failure uploads moved out of the `prover-node` logger. Their log lines now come from:
+
+- `prover-node:checkpoint-follower`: new checkpoints, skipped checkpoints, prunes.
+- `prover-node:epoch-expiry-sweep`: failures to release an expired epoch's chonk-verifier cache entries. The `Reaped N expired CheckpointProver(s)` line still comes from `prover-node:checkpoint-store`.
+- `prover-node:failure-uploader`: failed-epoch and failed-checkpoint uploads.
+- `prover-node:epoch-proof-status`: failed reads of the prover's own full-epoch proof registration, previously logged by `prover-node:session-manager`.
+
+The messages are unchanged except for one debug line: `Skipping checkpoint N for unprovable epoch E` is now `Skipping checkpoint N: epoch E is not to be proven`.
+
+**Migration**: update any log filter or alert that selects these lines by the `prover-node` or `prover-node:session-manager` logger name, or by that message.
+
 ### `BB_USE_BOOSTED` enables boosted bb for proof generation
 
 The amd64 release images now include [bb-boost](https://github.com/AztecProtocol/bb-boost) `v6.1.0-boost.2`, a experimental build of bb. Set `BB_USE_BOOSTED=true` on the prover agent to use it for rollup and AVM proof generation. Proofs are still verified with the stable version of bb.
