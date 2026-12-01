@@ -34,7 +34,9 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ### `BB_USE_BOOSTED` enables boosted bb for proof generation
 
-Set `BB_USE_BOOSTED=true` on the prover agent to use `BB_BOOSTED_BINARY_PATH` for rollup and AVM proof generation.
+The amd64 release images now include [bb-boost](https://github.com/AztecProtocol/bb-boost) `v6.1.0-boost.2`, a faster build of bb, and preset `BB_BOOSTED_BINARY_PATH` to it. Set `BB_USE_BOOSTED=true` on the prover agent to use it for rollup and AVM proof generation. Vanilla bb at `BB_BINARY_PATH` still verifies every proof. If the boosted binary fails to produce a valid proof, the agent logs an error, increments `aztec.circuit.proving.fallback_count`, and proves again with vanilla bb.
+
+The arm64 images do not include bb-boost: an arm64 agent with `BB_USE_BOOSTED=true` fails at startup unless `BB_BOOSTED_BINARY_PATH` points at a binary you supply.
 
 **Migration**: none. Leave `BB_USE_BOOSTED` unset to keep using vanilla bb.
 

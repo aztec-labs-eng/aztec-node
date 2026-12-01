@@ -23,8 +23,6 @@ TARGET_DIR=bin
 BB_BINARY=bb
 BB_AVM_BINARY=bb-avm
 BB_BOOSTED_BINARY=bb-boosted
-# TODO: Pin the platform-specific release asset once a compatible bb-boost release is published.
-BB_BOOSTED_URL=${BB_BOOSTED_URL:-}
 NARGO_BINARY=nargo
 NOIR_EXECUTE_BINARY=noir-execute
 NOIR_PROFILER_BINARY=noir-profiler
@@ -64,6 +62,11 @@ BB_AVM_PLATFORMS="linux-x64 linux-arm64"
 NOIR_TAG=$NOIR_VERSION
 [[ $NOIR_TAG == nightly-* ]] || NOIR_TAG=v$NOIR_TAG
 NOIR_RELEASE_URL=${NOIR_RELEASE_URL:-https://github.com/noir-lang/noir/releases/download}
+# bb-boost (github.com/AztecProtocol/bb-boost) rebuilds bb-avm from the BB_VERSION release, for
+# linux amd64 only. Its tag embeds BB_VERSION, so a bb bump fails this download until the pin
+# and checksum below are moved to a matching bb-boost release.
+BB_BOOSTED_RELEASE_URL=https://github.com/AztecProtocol/bb-boost/releases/download/v$BB_VERSION-boost.2/barretenberg-avm-amd64-linux.tar.gz
+BB_BOOSTED_RELEASE_SHA256=e73a03ca989f40ff9e7d34e9434a2ae1817d7c94ef35d2554fce0329a5d4cc6a
 
 function link_tool {
   local full_path=$1
@@ -205,6 +208,14 @@ function npm_platform {
 }
 NPM_PLATFORM=$(npm_platform || true)
 
+# Pinned mode on linux-x64 provisions the bb-boost release by default; an explicit
+# BB_BOOSTED_URL overrides it, and an empty one skips it. Foundation mode runs a locally built
+# bb, which the pinned release would not match, so there it only takes an explicit URL.
+if [ -z "${BB_BOOSTED_URL+set}" ] && [ -z "$FND_ROOT" ] && [ "$NPM_PLATFORM" = linux-x64 ]; then
+  BB_BOOSTED_URL=$BB_BOOSTED_RELEASE_URL
+fi
+BB_BOOSTED_URL=${BB_BOOSTED_URL:-}
+
 # The rust target triple noir names its release archives by, spelled from uname. Linux takes
 # the gnu triple, the one noir builds for every architecture.
 function noir_target {
@@ -267,11 +278,23 @@ function install_boosted_bb (
   local tmp
   tmp=$(mktemp -d "$TARGET_DIR/.bb-boosted.XXXXXX")
   trap 'rm -rf "$tmp"' EXIT
-  curl -fsSL "$BB_BOOSTED_URL" -o "$tmp/download"
+  echo "Installing $BB_BOOSTED_BINARY from $BB_BOOSTED_URL..."
+  if ! curl -fsSL "$BB_BOOSTED_URL" -o "$tmp/download"; then
+    echo_stderr "Could not download $BB_BOOSTED_URL."
+    exit 1
+  fi
+  if [ "$BB_BOOSTED_URL" = "$BB_BOOSTED_RELEASE_URL" ] &&
+    ! echo "$BB_BOOSTED_RELEASE_SHA256  $tmp/download" | sha256sum --check --quiet -; then
+    echo_stderr "$BB_BOOSTED_URL does not match BB_BOOSTED_RELEASE_SHA256."
+    exit 1
+  fi
   local binary=$tmp/download
   if [[ "$BB_BOOSTED_URL" == *.tar.gz ]]; then
-    binary=$tmp/bb
-    tar -xOzf "$tmp/download" bb > "$binary"
+    # Prefer bb-avm: the boosted binary also generates AVM proofs.
+    mkdir "$tmp/unpacked"
+    tar -xzf "$tmp/download" -C "$tmp/unpacked"
+    binary=$tmp/unpacked/bb-avm
+    [ -f "$binary" ] || binary=$tmp/unpacked/bb
   fi
   test -s "$binary"
   chmod 755 "$binary"
