@@ -9,9 +9,12 @@ use crate::{
     keys::{
         ecdh_shared_secret::derive_ecdh_shared_secret,
         ephemeral::generate_positive_ephemeral_key_pair,
-        post_quantum::mlkem768::{KemCiphertext, KemSharedSecret, PostQuantumPublicKey},
+        post_quantum::{
+            dummy_kem_ciphertext::dummy_kem_ciphertext,
+            mlkem768::{KemCiphertext, KemSharedSecret, PostQuantumPublicKey},
+        },
     },
-    oracle::mlkem_encapsulate::mlkem_encapsulate,
+    oracle::{mlkem_encapsulate::mlkem_encapsulate, random::random},
     protocol::{address::AztecAddress, hash::poseidon2_hash_with_separator, point::EmbeddedCurvePoint},
 };
 
@@ -69,6 +72,15 @@ pub(crate) unconstrained fn create_hybrid_shared_secret(
     })
 }
 
+/// Creates a random hybrid shared secret, which no recipient can derive.
+///
+/// Nobody can tell its `eph_pk` and `kem_ciphertext` apart from those that [`create_hybrid_shared_secret`] returns.
+/// Every call yields a different secret.
+pub(crate) unconstrained fn random_hybrid_shared_secret() -> HybridSharedSecret {
+    let (_, eph_pk) = generate_positive_ephemeral_key_pair();
+    HybridSharedSecret { secret: random(), eph_pk, kem_ciphertext: dummy_kem_ciphertext() }
+}
+
 /// Combines a KEM shared secret with an ECDH shared secret.
 ///
 /// `eph_pk` and `recipient_point` are the sender's ephemeral public key and the recipient's address point, the two
@@ -103,7 +115,7 @@ mod test {
     use crate::protocol::{address::AztecAddress, point::EmbeddedCurvePoint};
     use crate::test::helpers::{test_environment::TestEnvironment, txe_oracles::derive_post_quantum_public_key};
     use crate::utils::point::get_sign_of_point;
-    use super::{compute_hybrid_shared_secret, create_hybrid_shared_secret};
+    use super::{compute_hybrid_shared_secret, create_hybrid_shared_secret, random_hybrid_shared_secret};
     use std::ops::Neg;
 
     global KEM_SHARED_SECRET: KemSharedSecret = KemSharedSecret {
@@ -331,5 +343,51 @@ mod test {
         let invalid_public_key = PostQuantumPublicKey { fields };
 
         env.utility_context(|_| { assert(create_hybrid_shared_secret(recipient, invalid_public_key).is_none()); });
+    }
+
+    #[test]
+    unconstrained fn recipient_does_not_derive_the_messaging_secret_of_a_random_hybrid_shared_secret() {
+        let mut env = TestEnvironment::new();
+        let recipient = env.create_light_account();
+
+        env.utility_context(|context| {
+            let contract_address = context.this_address();
+            let hybrid_shared_secret = random_hybrid_shared_secret();
+
+            let derived = get_hybrid_messaging_secret(
+                recipient,
+                hybrid_shared_secret.eph_pk,
+                hybrid_shared_secret.kem_ciphertext,
+                contract_address,
+            )
+                .unwrap();
+            assert(derived != compute_hybrid_messaging_secret(hybrid_shared_secret.secret, contract_address));
+        });
+    }
+
+    #[test]
+    unconstrained fn random_hybrid_shared_secrets_differ() {
+        let env = TestEnvironment::new();
+
+        env.utility_context(|_| {
+            let hybrid_shared_secret = random_hybrid_shared_secret();
+            let other = random_hybrid_shared_secret();
+
+            assert(other.secret != hybrid_shared_secret.secret);
+            assert(other.eph_pk != hybrid_shared_secret.eph_pk);
+            assert(other.kem_ciphertext != hybrid_shared_secret.kem_ciphertext);
+        });
+    }
+
+    #[test]
+    unconstrained fn random_ephemeral_public_key_has_a_positive_y_coordinate() {
+        let env = TestEnvironment::new();
+
+        env.utility_context(|_| {
+            // About half of all points are negative, so a few tries give high confidence that none is.
+            for _ in 0..10 {
+                assert(get_sign_of_point(random_hybrid_shared_secret().eph_pk));
+            }
+        });
     }
 }

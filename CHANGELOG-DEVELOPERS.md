@@ -39,6 +39,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### New features
 
+- **Offchain messages can be post-quantum.** If the recipient has registered a post-quantum public key, `MessageDelivery::offchain()` encrypts the message with a hybrid secret, so that it stays private even if the recipient's address key is broken, for example with a quantum computer. If they have not registered, the message is encrypted with a secret derived from their address key, as before. The wallet can refuse the latter, as it is less secure, which makes the delivery fail. `MessageDelivery::offchain().via_hybrid_secret()` forces the message to be post-quantum: the delivery fails if the recipient has not registered a key. All offchain messages have 52 fields, so they don't reveal whether they are post-quantum.
 - **`do_sync_state_with_secrets` syncs with only the messaging secrets a custom sync handler selects**, in a `SyncSecretsOptions`. A contract that calls it needs a PXE on oracle interface 33.7 or later.
 - **`MessagingSecretStrategy::recipient_tsk()` selects the `recipient-tsk` strategy in Noir tests** ([#642](https://github.com/aztec-labs-eng/aztec-node/pull/642)), set with `with_default_messaging_secret_strategy`. It is also the default strategy PXE uses if the recipient keys are in scope, so unconstrained sends to any `TestEnvironment` account, self-sends included, also use it.
 - **`get_tx_effects_with_block` returns each settled transaction's effects with the block that included it** ([#550](https://github.com/aztec-labs-eng/aztec-node/pull/550)). A contract that calls it needs a PXE on oracle interface 33.1 or later.
@@ -51,6 +52,28 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
   ```diff
   - env.execute_utility(Token::at(token).balance_of_private(owner));
   + env.execute_utility([owner], Token::at(token).balance_of_private(owner));
+  ```
+
+- **`deliver_offchain_message` is renamed `deliver_offchain_message_with_ecdh_secret`, and is unconstrained**, so calling it takes an `unsafe` block.
+
+  ```diff
+  - deliver_offchain_message(ciphertext, recipient);
+  + // Safety: offchain messages are unconstrained.
+  + unsafe { deliver_offchain_message_with_ecdh_secret(ciphertext, recipient) };
+  ```
+
+- **`OffchainMessage.ciphertext` is renamed `payload` and has a larger capacity, and `OffchainMessageWithTx` has a new `messaging_secret` field.** The payload has 52 fields, or 15 in messages from contracts built with earlier versions, and `offchain_receive` rejects any other length. Code that spells out its capacity replaces `MESSAGE_CIPHERTEXT_LEN` with `OFFCHAIN_MESSAGE_PAYLOAD_LEN`, from `aztec::messages::offchain_messages`. Custom `OffchainInboxSync` functions get the ciphertext and the messaging secret of a message with `get_message_ciphertext` and `derive_hybrid_messaging_secret`, from `aztec::messages::processing::offchain`.
+
+  ```diff
+  - let ciphertext: BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN> = message.ciphertext;
+  + let payload: BoundedVec<Field, OFFCHAIN_MESSAGE_PAYLOAD_LEN> = message.payload;
+
+   OffchainMessageWithTx {
+  -    message_ciphertext: message.ciphertext,
+  +    message_ciphertext: get_message_ciphertext(message),
+  +    messaging_secret: derive_hybrid_messaging_secret(message, contract_address),
+       resolved_tx,
+   }
   ```
 
 - **`compute_secret_hash` is renamed `compute_private_content_hash`, and it returns a different hash** ([#689](https://github.com/aztec-labs-eng/aztec-node/pull/689)). The two application fields of an L1-to-L2 message are renamed for what they are: `content` is the message's public content hash, and its secret hash is its private content hash. The preimage a contract reveals to consume the message is its private content, which the application defines: a single claim secret, as in the fee juice and token bridges, or something richer. The hash now uses the `DOM_SEP__PRIVATE_CONTENT_HASH` domain separator, so a contract built with this version cannot consume a message whose hash was computed the old way: claim pending messages before upgrading, or send them again afterwards. `consume_l1_to_l2_message`, `compute_l1_to_l2_message_hash` and `compute_l1_to_l2_message_nullifier` keep their arguments in the same order, under the new names.
@@ -82,7 +105,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
   + let plaintext = aes128::decrypt_with_ecdh_secret(ciphertext, recipient, contract_address);
   ```
 
-- **Onchain messages are encrypted with the messaging secret that tags them** ([#651](https://github.com/aztec-labs-eng/aztec-node/pull/651)), instead of with a Diffie-Hellman exchange against the recipient's address keys. Offchain messages still use the address keys, and messages sent by earlier versions still decrypt. Contracts compiled with this version need a PXE on oracle interface 33.4 or later. `process_message_ciphertext` takes the message's messaging secret after the ciphertext: for a message found by a tag, pass the secret that produced the tag; `Option::none()` decrypts with the recipient's address keys only, which is right for offchain messages but misses onchain messages sent by this version. `EPH_PK_X_SIZE_IN_FIELDS` is renamed `SALT_OR_EPH_PK_X_SIZE_IN_FIELDS`.
+- **Onchain messages are encrypted with the messaging secret that tags them** ([#651](https://github.com/aztec-labs-eng/aztec-node/pull/651)), instead of with a Diffie-Hellman exchange against the recipient's address keys. Messages sent by earlier versions still decrypt. Contracts compiled with this version need a PXE on oracle interface 33.4 or later. `process_message_ciphertext` takes the message's messaging secret after the ciphertext: for a message found by a tag, pass the secret that produced the tag; for an offchain message, pass `OffchainMessageWithTx.messaging_secret`. `Option::none()` decrypts with the recipient's address keys only, which misses onchain messages sent by this version and offchain messages that are post-quantum. `EPH_PK_X_SIZE_IN_FIELDS` is renamed `SALT_OR_EPH_PK_X_SIZE_IN_FIELDS`.
 
   ```diff
    process_message_ciphertext(
@@ -132,6 +155,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### New features
 
+- **Offchain messages can be post-quantum**, which they are if their recipient has registered a post-quantum public key. If the recipient has not, the PXE calls the new `authorizeClassicalOffchainDelivery` hook, with which a wallet can refuse to deliver the message, making the execution fail. The delivery is authorized if there is no hook. Contracts compiled against an earlier Aztec.nr deliver messages that are not post-quantum, without calling the hook.
 - **The `recipient-tsk` messaging secret strategy derives a message's secret from the recipient's tagging secret key** ([#642](https://github.com/aztec-labs-eng/aztec-node/pull/642)). Unlike with an address-derived secret, an attacker who breaks the recipient's address key, for example with a quantum computer, cannot compute its tags. It can only be used for unconstrained delivery to a recipient whose keys the PXE holds and who is in the execution's scopes, which `MessagingSecretStrategyRequest.recipientTskAvailable` reports. The send fails otherwise.
 - **`getPrivateEvents` returns each event's commitment randomness**, in `PackedPrivateEvent.randomness` ([#618](https://github.com/aztec-labs-eng/aztec-node/pull/618)). Together with the event's selector and packed content it is the preimage of the event's commitment, so a user can disclose a single private event: anyone can recompute the commitment, silo it with the contract address and find it in the nullifier tree. `BaseWallet.getPrivateEvents` is unchanged, so apps behind a wallet do not receive it.
 - **The `resolveExpirationAndPadding` hook lets a wallet choose a transaction's expiration timestamp and side-effect padding** ([#601](https://github.com/aztec-labs-eng/aztec-node/pull/601)). The PXE calls it before the final reset and tail kernels, and in kernelless simulation, with the anchor block's timestamp, the latest expiration the kernels allow, and how many side effects of each kind the transaction creates. The hook returns the expiration timestamp to publish and the length to pad each side-effect array to. The PXE fills the padding with random values shaped like real side effects, and rejects answers the kernels cannot publish. Simulation pads the same way, so its gas estimate includes the padding. `roundDownTxExpirationTimestamp` is exported so a hook can keep the default expiration. Without the hook, proving behaves as before.
@@ -190,6 +214,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Deprecations
 
+- **`AuthorizationResponse` replaces `UtilityCallAuthorizationResponse`.** The old name still works and is deprecated.
 - **`computeMessagingSecretFromPoint` replaces `computeAppSiloedSharedSecretFromPoint` and `appSiloEcdhSharedSecretPoint`, and `computeEcdhMessagingSecret` replaces `appSiloEcdhSharedSecret`** in `@aztec-labs/stdlib/logs` ([#756](https://github.com/aztec-labs-eng/aztec-node/pull/756)). The old names still work and are deprecated.
 - **Tagging secrets are renamed messaging secrets** ([#646](https://github.com/aztec-labs-eng/aztec-node/pull/646)). The old names still work and are deprecated. On the PXE, `registerMessagingSecretSource`, `getMessagingSecretSources` and `removeMessagingSecretSource` replace `registerTaggingSecretSource`, `getTaggingSecretSources` and `removeTaggingSecretSource`, and the `MessagingSecretSource` and `RegisteredMessagingSecretSource` types replace `TaggingSecretSource` and `RegisteredTaggingSecretSource`. In `@aztec-labs/pxe/config`, `MessagingSecretStrategy`, `MessagingSecretStrategyRequest`, `ResolveMessagingSecretStrategy` and `defaultMessagingSecretStrategy` replace `TaggingSecretStrategy`, `TaggingSecretStrategyRequest`, `ResolveTaggingSecretStrategy` and `defaultTaggingSecretStrategy`. In `@aztec-labs/stdlib/logs`, `MessagingSecret`, `MessagingSecretSchema` and `messagingSecretFromString` replace `AppTaggingSecret`, `AppTaggingSecretSchema` and `appTaggingSecretFromString`, and `computeAddressDerivedSharedSecretPoint` replaces `computeSharedTaggingSecret`.
 - **`computeAppSiloedSharedSecretFromPoint` replaces `appSiloEcdhSharedSecretPoint`** in `@aztec-labs/stdlib/logs` ([#620](https://github.com/aztec-labs-eng/aztec-node/pull/620)). The old name still works and is deprecated.
@@ -211,6 +236,22 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 - **`getAllPublicEvents` returns every public event that matches a filter, oldest first** ([#624](https://github.com/aztec-labs-eng/aztec-node/pull/624)), from `@aztec-labs/aztec.js/events`. The filter is either a block range, whose `fromBlock` is required, or a `txHash`. Every page the read fetches comes from the fork of its `referenceBlock`, which defaults to the node's latest block when the read starts: the read throws if that block leaves the chain, and returns no events after it. One call can make many requests to the node and holds every event in memory, so split long ranges.
 
 #### Breaking changes
+
+- **`offchain_receive` takes a message's `payload` instead of its `ciphertext`** in contracts compiled with this version's Aztec.nr. The payload grows from 15 to 52 fields, so transports need room for about 1.6 kB per message instead of 480 bytes.
+
+  ```diff
+   await contract.methods
+     .offchain_receive([
+       {
+  -      ciphertext: message.payload,
+  +      payload: message.payload,
+         recipient: message.recipient,
+         tx_hash: txHash.hash,
+         anchor_block_timestamp: message.anchorBlockTimestamp,
+       },
+     ])
+     .simulate({ from: message.recipient });
+  ```
 
 - **`computePrivateContentHash` replaces `computeSecretHash`, takes an array, and returns a different hash** ([#689](https://github.com/aztec-labs-eng/aztec-node/pull/689)). It matches Aztec.nr's `compute_private_content_hash`, so a hash from the old helper no longer matches what contracts built with this version consume. `generateClaimSecret` is removed. `L1ToL2Message.content` and `L1ToL2Message.secretHash` are renamed `publicContentHash` and `privateContentHash`. `L2Claim.claimSecret` and `L2Claim.claimSecretHash` keep their names, and the hash is computed the new way. The L1 `Inbox` and `FeeJuicePortal` ABIs of this release rename the same fields, so code that reads `MessageSent` or `DepositToAztecPublic` logs by field name must read `publicContentHash` and `privateContentHash`.
 

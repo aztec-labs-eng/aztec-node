@@ -97,10 +97,10 @@
 use crate::{
     ephemeral::EphemeralArray,
     facts::{
-        delete_fact_collection, Fact, FactCollection, FactScope, get_fact_collection, get_fact_collections_by_type,
-        record_non_retractable_fact, record_retractable_fact,
+        delete_fact_collection, deserialize_payload, Fact, FactCollection, FactScope, get_fact_collection,
+        get_fact_collections_by_type, record_non_retractable_fact, record_retractable_fact,
     },
-    messages::processing::OffchainMessageWithTx,
+    messages::{encoding::MESSAGE_CIPHERTEXT_LEN, processing::OffchainMessageWithTx},
     oracle::{block_reference::BlockReference, tx_resolution::ResolvedTx},
     protocol::{
         address::AztecAddress,
@@ -109,7 +109,7 @@ use crate::{
         traits::{Deserialize, Serialize},
     },
 };
-use super::OffchainMessage;
+use super::{derive_hybrid_messaging_secret, get_message_ciphertext, OffchainMessage};
 
 /// Maximum time-to-live for a tx-bound offchain message.
 ///
@@ -182,12 +182,11 @@ impl OffchainReception {
     /// Reads and returns the message this reception carries, decoding it from its fact collection.
     pub(crate) unconstrained fn read_message(self) -> OffchainMessage {
         let message_fact = self.collection.facts.find(|f: Fact| f.fact_type_id == OFFCHAIN_MESSAGE_RECEIVED).unwrap();
-        let n = <OffchainMessage as Deserialize>::N;
-        let mut fields = [0; <OffchainMessage as Deserialize>::N];
-        for i in 0..n {
-            fields[i] = message_fact.payload.get(i);
+        if message_fact.payload.len() == <OffchainMessageWithoutKemCiphertext as Deserialize>::N {
+            deserialize_payload::<OffchainMessageWithoutKemCiphertext>(message_fact.payload).into()
+        } else {
+            deserialize_payload(message_fact.payload)
         }
-        Deserialize::deserialize(fields)
     }
 
     /// Computes the fact-collection id that identifies a message's reception machine in the [fact store](crate::facts).
@@ -195,6 +194,10 @@ impl OffchainReception {
     /// The id is a hash of the message, which makes duplicate receptions of the same message collapse onto a single
     /// reception.
     pub(crate) fn id_for(message: OffchainMessage) -> Field {
+        // A message that is received both before and after a contract upgrade that changes its serialization (e.g. when
+        // handling messages from before aztec.nr supported post-quantum encryption) gets two ids, and therefore two
+        // receptions. Each is processed and terminated as usual, so neither lingers, and processing a message twice is
+        // harmless.
         poseidon2_hash(message.serialize())
     }
 
@@ -231,7 +234,11 @@ impl OffchainReception {
             let resolved = maybe_resolved_tx.unwrap();
             self.mark_processed(resolved.block_number, resolved.block_hash);
             Option::some(
-                OffchainMessageWithTx { message_ciphertext: message.ciphertext, resolved_tx: resolved },
+                OffchainMessageWithTx {
+                    message_ciphertext: get_message_ciphertext(message),
+                    messaging_secret: derive_hybrid_messaging_secret(message, self.collection.contract_address),
+                    resolved_tx: resolved,
+                },
             )
         } else if processed_fact.is_some() {
             if processed_fact.unwrap().origin_block.unwrap().block_state.is_finalized() {
@@ -294,6 +301,32 @@ impl OffchainReception {
     }
 }
 
+/// An [`OffchainMessage`] whose payload is just a ciphertext.
+///
+/// Receptions started by a contract built with older Aztec.nr versions store their message in this layout, and outlive
+/// an upgrade of the contract.
+#[derive(Deserialize, Serialize)]
+struct OffchainMessageWithoutKemCiphertext {
+    ciphertext: BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN>,
+    recipient: AztecAddress,
+    tx_hash: Option<Field>,
+    anchor_block_timestamp: u64,
+}
+
+impl From<OffchainMessageWithoutKemCiphertext> for OffchainMessage {
+    fn from(message: OffchainMessageWithoutKemCiphertext) -> OffchainMessage {
+        let mut payload = BoundedVec::new();
+        payload.extend_from_bounded_vec(message.ciphertext);
+
+        OffchainMessage {
+            payload,
+            recipient: message.recipient,
+            tx_hash: message.tx_hash,
+            anchor_block_timestamp: message.anchor_block_timestamp,
+        }
+    }
+}
+
 /// Serializes an [`OffchainMessage`] into a fact payload.
 unconstrained fn to_payload(message: OffchainMessage) -> EphemeralArray<Field> {
     EphemeralArray::from_array(message.serialize())
@@ -301,12 +334,16 @@ unconstrained fn to_payload(message: OffchainMessage) -> EphemeralArray<Field> {
 
 mod test {
     use crate::{
-        messages::processing::offchain::OffchainMessage,
+        facts::{FactScope, record_non_retractable_fact, serialize_payload},
+        messages::{encoding::MESSAGE_CIPHERTEXT_LEN, processing::offchain::OffchainMessage},
         oracle::{random::random, tx_resolution::ResolvedTx},
-        protocol::address::AztecAddress,
+        protocol::{address::AztecAddress, hash::poseidon2_hash, traits::Serialize},
         test::helpers::test_environment::TestEnvironment,
     };
-    use super::{MAX_MSG_TTL, OffchainReception};
+    use super::{
+        MAX_MSG_TTL, OFFCHAIN_MESSAGE_RECEIVED, OFFCHAIN_RECEPTION_TYPE_ID, OffchainMessageWithoutKemCiphertext,
+        OffchainReception,
+    };
 
     unconstrained fn setup() -> (TestEnvironment, AztecAddress) {
         let mut env = TestEnvironment::new();
@@ -314,9 +351,9 @@ mod test {
         (env, scope)
     }
 
-    /// Creates an `OffchainMessage` with dummy ciphertext and the given scope as recipient.
+    /// Creates an `OffchainMessage` with a dummy payload and the given scope as recipient.
     fn make_msg(recipient: AztecAddress, tx_hash: Option<Field>, anchor_block_timestamp: u64) -> OffchainMessage {
-        OffchainMessage { ciphertext: BoundedVec::new(), recipient, tx_hash, anchor_block_timestamp }
+        OffchainMessage { payload: BoundedVec::new(), recipient, tx_hash, anchor_block_timestamp }
     }
 
     /// Builds the resolved-tx context PXE would return for `tx_hash`, found in `block_number`.
@@ -366,6 +403,36 @@ mod test {
             assert(reception.step(Option::none(), 100).is_none());
             assert(OffchainReception::is_active(address, scope, msg), "unresolved reception should stay active");
             assert(!OffchainReception::is_processed(address, scope, msg), "should still be unprocessed");
+        });
+    }
+
+    #[test]
+    unconstrained fn reads_a_stored_message_with_no_capacity_for_a_kem_ciphertext() {
+        let (env, scope) = setup();
+        let stored = OffchainMessageWithoutKemCiphertext {
+            ciphertext: BoundedVec::from_array([1; MESSAGE_CIPHERTEXT_LEN]),
+            recipient: scope,
+            tx_hash: Option::some(2),
+            anchor_block_timestamp: 3,
+        };
+
+        env.utility_context(|context| {
+            let address = context.this_address();
+            record_non_retractable_fact(
+                address,
+                FactScope::account(scope),
+                OFFCHAIN_RECEPTION_TYPE_ID,
+                poseidon2_hash(stored.serialize()),
+                OFFCHAIN_MESSAGE_RECEIVED,
+                serialize_payload(stored),
+            );
+
+            let message = OffchainReception::load_all(address, scope).get(0).read_message();
+
+            assert_eq(message.payload, BoundedVec::from_array([1; MESSAGE_CIPHERTEXT_LEN]));
+            assert_eq(message.recipient, scope);
+            assert_eq(message.tx_hash, Option::some(2));
+            assert_eq(message.anchor_block_timestamp, 3);
         });
     }
 

@@ -41,7 +41,7 @@ pub(crate) global KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES: u32 = 32;
 global KEM_CIPHERTEXT_SIZE_IN_BYTES: u32 = 1088;
 
 /// Size of a [`KemCiphertext`] in fields: one per 31-byte chunk of the ciphertext.
-global KEM_CIPHERTEXT_SIZE_IN_FIELDS: u32 = div_ceil(KEM_CIPHERTEXT_SIZE_IN_BYTES, 31);
+pub(crate) global KEM_CIPHERTEXT_SIZE_IN_FIELDS: u32 = div_ceil(KEM_CIPHERTEXT_SIZE_IN_BYTES, 31);
 
 /// The ciphertext of an ML-KEM-768 encapsulation.
 ///

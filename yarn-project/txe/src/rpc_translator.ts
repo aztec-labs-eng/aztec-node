@@ -1279,6 +1279,15 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
+  aztec_prv_authorizeClassicalOffchainDelivery(...inputs: ForeignCallArgs) {
+    return callTxeHandler({
+      oracle: 'aztec_prv_authorizeClassicalOffchainDelivery',
+      inputs,
+      handler: ([recipient]) => this.handlerAsPrivate().authorizeClassicalOffchainDelivery(recipient),
+    });
+  }
+
+  // eslint-disable-next-line camelcase
   aztec_prv_resolveCustomRequest(...inputs: ForeignCallArgs) {
     return callTxeHandler({
       oracle: 'aztec_prv_resolveCustomRequest',

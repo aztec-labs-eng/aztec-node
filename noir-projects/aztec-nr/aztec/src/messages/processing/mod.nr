@@ -46,6 +46,11 @@ global LOG_RETRIEVAL_REQUESTS_ARRAY_BASE_SLOT: Field = sha256_to_field(
 #[derive(Serialize, Deserialize)]
 pub struct OffchainMessageWithTx {
     pub message_ciphertext: BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN>,
+    /// The hybrid messaging secret that `message_ciphertext` may be encrypted with.
+    ///
+    /// It is `None` if PXE does not hold the recipient's keys, or if the message does not carry the ephemeral public
+    /// key and KEM ciphertext that the secret is derived from, or carries malformed ones.
+    pub messaging_secret: Option<Field>,
     pub resolved_tx: ResolvedTx,
 }
 
