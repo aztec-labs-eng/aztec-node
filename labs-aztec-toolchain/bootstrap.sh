@@ -62,10 +62,10 @@ BB_AVM_PLATFORMS="linux-x64 linux-arm64"
 NOIR_TAG=$NOIR_VERSION
 [[ $NOIR_TAG == nightly-* ]] || NOIR_TAG=v$NOIR_TAG
 NOIR_RELEASE_URL=${NOIR_RELEASE_URL:-https://github.com/noir-lang/noir/releases/download}
-# bb-boost (github.com/AztecProtocol/bb-boost) rebuilds bb-avm from the BB_VERSION release, for
-# linux amd64 only. Its tag embeds BB_VERSION, so a bb bump fails this download until the pin
-# and checksum below are moved to a matching bb-boost release.
-BB_BOOSTED_RELEASE_URL=https://github.com/AztecProtocol/bb-boost/releases/download/v$BB_VERSION-boost.2/barretenberg-avm-amd64-linux.tar.gz
+# bb-boost (github.com/AztecProtocol/bb-boost) publishes a faster bb-avm for linux amd64 only.
+# Its releases are versioned independently of BB_VERSION. Moving to another release means
+# updating the checksum with it.
+BB_BOOSTED_RELEASE_URL=https://github.com/AztecProtocol/bb-boost/releases/download/v6.1.0-boost.2/barretenberg-avm-amd64-linux.tar.gz
 BB_BOOSTED_RELEASE_SHA256=e73a03ca989f40ff9e7d34e9434a2ae1817d7c94ef35d2554fce0329a5d4cc6a
 
 function link_tool {
