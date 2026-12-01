@@ -18,10 +18,11 @@ unconstrained fn get_hybrid_messaging_secret_oracle(
 /// The returned Field is computed as:
 ///
 /// ```text
-/// S      = address_secret * eph_pk                               (raw ECDH point)
-/// K      = decapsulate(post_quantum_secret_key, kem_ciphertext)  (KEM shared secret)
-/// hybrid = h(DOM_SEP, K, S.x, S.y)                               (hybrid shared secret)
-/// secret = h(DOM_SEP, hybrid, contract)                          (messaging secret)
+/// S      = address_secret * eph_pk                                (raw ECDH point)
+/// K      = decapsulate(post_quantum_secret_key, kem_ciphertext)   (KEM shared secret)
+/// P      = address_secret * G                                     (address point)
+/// hybrid = h(DOM_SEP, K, S.x, S.y, eph_pk.x, eph_pk.y, P.x, P.y)  (hybrid shared secret)
+/// secret = h(DOM_SEP, hybrid, contract)                           (messaging secret)
 /// ```
 ///
 /// where `contract` is `contract_address`, which must be the address of the calling contract.

@@ -61,13 +61,30 @@ export const computeSharedTaggingSecret = computeAddressDerivedSharedSecretPoint
  * Combines a KEM shared secret with an ECDH shared secret.
  *
  * The resulting hybrid shared secret is secret for as long as either of the two is. It is
- * `h(DOM_SEP__HYBRID_SHARED_SECRET, kemSharedSecret, S.x, S.y)`, with the KEM shared secret hashed as 31-byte chunks.
+ * `h(DOM_SEP__HYBRID_SHARED_SECRET, kemSharedSecret, S.x, S.y, ephPk.x, ephPk.y, recipientPoint.x, recipientPoint.y)`,
+ * with the KEM shared secret hashed as 31-byte chunks.
  *
  * Mirrors `compute_hybrid_shared_secret` in aztec-nr.
+ *
+ * `ephPk` and `recipientPoint` are the sender's ephemeral public key and the recipient's address point, the two public
+ * keys of the ECDH exchange that yields `S`.
  */
-export function computeHybridSharedSecret(kemSharedSecret: KemSharedSecret, ecdhSharedSecret: Point): Promise<Fr> {
+export function computeHybridSharedSecret(
+  kemSharedSecret: KemSharedSecret,
+  ecdhSharedSecret: Point,
+  ephPk: Point,
+  recipientPoint: Point,
+): Promise<Fr> {
   return poseidon2HashWithSeparator(
-    [...kemSharedSecret.toFields(), ecdhSharedSecret.x, ecdhSharedSecret.y],
+    [
+      ...kemSharedSecret.toFields(),
+      ecdhSharedSecret.x,
+      ecdhSharedSecret.y,
+      ephPk.x,
+      ephPk.y,
+      recipientPoint.x,
+      recipientPoint.y,
+    ],
     DOM_SEP__HYBRID_SHARED_SECRET,
   );
 }

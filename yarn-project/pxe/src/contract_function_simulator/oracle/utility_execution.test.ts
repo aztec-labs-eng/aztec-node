@@ -802,9 +802,12 @@ describe('Utility Execution test suite', () => {
           ownerPublicKey,
           randomBytes(KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES),
         )!;
+        const ownerPoint = await owner.toAddressPoint();
         const secret = await computeHybridSharedSecret(
           sharedSecret,
-          await deriveEcdhSharedSecretPoint(ephSk, await owner.toAddressPoint()),
+          await deriveEcdhSharedSecretPoint(ephSk, ownerPoint),
+          ephPk,
+          ownerPoint,
         );
 
         return { secret, ephPk, kemCiphertext: { fields: ciphertext.toFields() } };

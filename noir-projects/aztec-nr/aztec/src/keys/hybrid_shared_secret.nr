@@ -56,7 +56,12 @@ pub(crate) unconstrained fn create_hybrid_shared_secret(
             let ecdh_shared_secret = derive_ecdh_shared_secret(eph_sk, recipient_point.inner);
 
             HybridSharedSecret {
-                secret: compute_hybrid_shared_secret(encapsulation.shared_secret, ecdh_shared_secret),
+                secret: compute_hybrid_shared_secret(
+                    encapsulation.shared_secret,
+                    ecdh_shared_secret,
+                    eph_pk,
+                    recipient_point.inner,
+                ),
                 eph_pk,
                 kem_ciphertext: encapsulation.ciphertext,
             }
@@ -65,17 +70,26 @@ pub(crate) unconstrained fn create_hybrid_shared_secret(
 }
 
 /// Combines a KEM shared secret with an ECDH shared secret.
+///
+/// `eph_pk` and `recipient_point` are the sender's ephemeral public key and the recipient's address point, the two
+/// public keys of the ECDH exchange.
 pub(crate) fn compute_hybrid_shared_secret(
     kem_shared_secret: KemSharedSecret,
     ecdh_shared_secret: EmbeddedCurvePoint,
+    eph_pk: EmbeddedCurvePoint,
+    recipient_point: EmbeddedCurvePoint,
 ) -> Field {
-    // X-Wing, which this follows, also hashes the ephemeral public key and the recipient's public key, since an X25519
-    // shared secret determines neither. Here the ECDH shared secret is a point of a prime order group, and so for a
-    // given recipient it determines the ephemeral public key. That takes both of its coordinates: negating the
-    // ephemeral public key negates the shared secret, which keeps its x-coordinate, so two ephemeral public keys share
-    // each x-coordinate.
+    // Like X-Wing, this hashes the public keys of the ECDH exchange along with its result, binding the secret to them.
+    // The ECDH shared secret alone does not: any recipient point yields the same one for some ephemeral key.
     poseidon2_hash_with_separator(
-        kem_shared_secret.fields.concat([ecdh_shared_secret.x, ecdh_shared_secret.y]),
+        kem_shared_secret.fields.concat([
+            ecdh_shared_secret.x,
+            ecdh_shared_secret.y,
+            eph_pk.x,
+            eph_pk.y,
+            recipient_point.x,
+            recipient_point.y,
+        ]),
         DOM_SEP__HYBRID_SHARED_SECRET,
     )
 }
@@ -104,36 +118,138 @@ mod test {
         y: 0x1e96887b117afca01c00468264f4f80b5bb16d94c1808a448595f115556e5c8e,
     };
 
+    global EPH_PK: EmbeddedCurvePoint = EmbeddedCurvePoint {
+        x: 0x2941b0928df1b9480273773b36397da3e495430a2a7a3857661bc7a446c94f4d,
+        y: 0x13ae7e938c892308bef0f45ee7386daa2d3b447349a7d0a11b5aa4cfbe69072c,
+    };
+
+    global RECIPIENT_POINT: EmbeddedCurvePoint = EmbeddedCurvePoint {
+        x: 0x0e602b9dd6a3e8d039a17f069add3f9c2a187a8f629a1de60a33a8067b9b2842,
+        y: 0x14cc8e83df1b5cbb163bd2c94005cb0707fe570def5a165242b1c1419cb014cb,
+    };
+
     // PXE derives the recipient's side in TypeScript, whose tests pin the same value for the same inputs.
     #[test]
     fn hybrid_shared_secret_matches_the_typescript_derivation() {
         assert_eq(
-            compute_hybrid_shared_secret(KEM_SHARED_SECRET, ECDH_SHARED_SECRET),
-            0x005544c74008185bb962f33f0d622977d48e33c73f1227283fe7ac4ee736d76f,
+            compute_hybrid_shared_secret(
+                KEM_SHARED_SECRET,
+                ECDH_SHARED_SECRET,
+                EPH_PK,
+                RECIPIENT_POINT,
+            ),
+            0x1309e38992ff8d7ddefcc7ec81a923f6566b6862d360ed6f821a83a7849f3bc7,
         );
     }
 
     #[test]
     fn hybrid_shared_secret_depends_on_every_field_of_the_kem_shared_secret() {
-        let hybrid_shared_secret = compute_hybrid_shared_secret(KEM_SHARED_SECRET, ECDH_SHARED_SECRET);
+        let hybrid_shared_secret = compute_hybrid_shared_secret(
+            KEM_SHARED_SECRET,
+            ECDH_SHARED_SECRET,
+            EPH_PK,
+            RECIPIENT_POINT,
+        );
 
         for i in 0..KEM_SHARED_SECRET.fields.len() {
             let mut other_kem_shared_secret = KEM_SHARED_SECRET;
             other_kem_shared_secret.fields[i] += 1;
 
-            assert(compute_hybrid_shared_secret(other_kem_shared_secret, ECDH_SHARED_SECRET) != hybrid_shared_secret);
+            assert(
+                compute_hybrid_shared_secret(
+                    other_kem_shared_secret,
+                    ECDH_SHARED_SECRET,
+                    EPH_PK,
+                    RECIPIENT_POINT,
+                )
+                    != hybrid_shared_secret,
+            );
         }
     }
 
     #[test]
     fn hybrid_shared_secret_depends_on_both_coordinates_of_the_ecdh_shared_secret() {
-        let hybrid_shared_secret = compute_hybrid_shared_secret(KEM_SHARED_SECRET, ECDH_SHARED_SECRET);
+        let hybrid_shared_secret = compute_hybrid_shared_secret(
+            KEM_SHARED_SECRET,
+            ECDH_SHARED_SECRET,
+            EPH_PK,
+            RECIPIENT_POINT,
+        );
 
         // The negated point has the same x-coordinate and a different y-coordinate.
-        assert(compute_hybrid_shared_secret(KEM_SHARED_SECRET, ECDH_SHARED_SECRET.neg()) != hybrid_shared_secret);
+        assert(
+            compute_hybrid_shared_secret(
+                KEM_SHARED_SECRET,
+                ECDH_SHARED_SECRET.neg(),
+                EPH_PK,
+                RECIPIENT_POINT,
+            )
+                != hybrid_shared_secret,
+        );
 
         let other_x = EmbeddedCurvePoint { x: ECDH_SHARED_SECRET.x + 1, y: ECDH_SHARED_SECRET.y };
-        assert(compute_hybrid_shared_secret(KEM_SHARED_SECRET, other_x) != hybrid_shared_secret);
+        assert(
+            compute_hybrid_shared_secret(KEM_SHARED_SECRET, other_x, EPH_PK, RECIPIENT_POINT) != hybrid_shared_secret,
+        );
+    }
+
+    #[test]
+    fn hybrid_shared_secret_depends_on_both_coordinates_of_the_ephemeral_public_key() {
+        let hybrid_shared_secret = compute_hybrid_shared_secret(
+            KEM_SHARED_SECRET,
+            ECDH_SHARED_SECRET,
+            EPH_PK,
+            RECIPIENT_POINT,
+        );
+
+        // The negated point has the same x-coordinate and a different y-coordinate.
+        assert(
+            compute_hybrid_shared_secret(
+                KEM_SHARED_SECRET,
+                ECDH_SHARED_SECRET,
+                EPH_PK.neg(),
+                RECIPIENT_POINT,
+            )
+                != hybrid_shared_secret,
+        );
+
+        let other_x = EmbeddedCurvePoint { x: EPH_PK.x + 1, y: EPH_PK.y };
+        assert(
+            compute_hybrid_shared_secret(
+                KEM_SHARED_SECRET,
+                ECDH_SHARED_SECRET,
+                other_x,
+                RECIPIENT_POINT,
+            )
+                != hybrid_shared_secret,
+        );
+    }
+
+    #[test]
+    fn hybrid_shared_secret_depends_on_both_coordinates_of_the_recipient_point() {
+        let hybrid_shared_secret = compute_hybrid_shared_secret(
+            KEM_SHARED_SECRET,
+            ECDH_SHARED_SECRET,
+            EPH_PK,
+            RECIPIENT_POINT,
+        );
+
+        // The negated point has the same x-coordinate and a different y-coordinate.
+        assert(
+            compute_hybrid_shared_secret(
+                KEM_SHARED_SECRET,
+                ECDH_SHARED_SECRET,
+                EPH_PK,
+                RECIPIENT_POINT.neg(),
+            )
+                != hybrid_shared_secret,
+        );
+
+        let other_x = EmbeddedCurvePoint { x: RECIPIENT_POINT.x + 1, y: RECIPIENT_POINT.y };
+        assert(
+            compute_hybrid_shared_secret(KEM_SHARED_SECRET, ECDH_SHARED_SECRET, EPH_PK, other_x)
+                != hybrid_shared_secret,
+        );
     }
 
     #[test]

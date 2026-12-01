@@ -1139,14 +1139,17 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       return Option.none();
     }
 
-    const [masterTaggingSecretKey, ecdhSharedSecret] = await Promise.all([
+    const [masterTaggingSecretKey, ecdhSharedSecret, recipientPoint] = await Promise.all([
       this.keyStore.getMasterTaggingSecretKey(address),
       deriveEcdhSharedSecretPoint(addressSecret, ephPkPoint),
+      address.toAddressPoint(),
     ]);
     const { secretKey } = derivePostQuantumKeyPair(masterTaggingSecretKey);
     const hybridSharedSecret = await computeHybridSharedSecret(
       mlKemDecapsulate(ciphertext, secretKey),
       ecdhSharedSecret,
+      ephPkPoint,
+      recipientPoint,
     );
 
     return Option.some(await computeHybridMessagingSecret(hybridSharedSecret, this.contractAddress));

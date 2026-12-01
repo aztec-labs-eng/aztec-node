@@ -13,11 +13,19 @@ describe('computeHybridSharedSecret', () => {
     Fr.fromString('0x2688431c705a5ff3e6c6f2573c9e3ba1c1026d2251d0dbbf2d810aa53fd1d186'),
     Fr.fromString('0x1e96887b117afca01c00468264f4f80b5bb16d94c1808a448595f115556e5c8e'),
   );
+  const ephPk = new Point(
+    Fr.fromString('0x2941b0928df1b9480273773b36397da3e495430a2a7a3857661bc7a446c94f4d'),
+    Fr.fromString('0x13ae7e938c892308bef0f45ee7386daa2d3b447349a7d0a11b5aa4cfbe69072c'),
+  );
+  const recipientPoint = new Point(
+    Fr.fromString('0x0e602b9dd6a3e8d039a17f069add3f9c2a187a8f629a1de60a33a8067b9b2842'),
+    Fr.fromString('0x14cc8e83df1b5cbb163bd2c94005cb0707fe570def5a165242b1c1419cb014cb'),
+  );
 
   // aztec-nr derives the sender's side in Noir, whose tests pin the same value for the same inputs.
   it('matches the aztec-nr derivation', async () => {
-    expect(await computeHybridSharedSecret(kemSharedSecret, ecdhSharedSecret)).toEqual(
-      Fr.fromString('0x005544c74008185bb962f33f0d622977d48e33c73f1227283fe7ac4ee736d76f'),
+    expect(await computeHybridSharedSecret(kemSharedSecret, ecdhSharedSecret, ephPk, recipientPoint)).toEqual(
+      Fr.fromString('0x1309e38992ff8d7ddefcc7ec81a923f6566b6862d360ed6f821a83a7849f3bc7'),
     );
   });
 
@@ -27,7 +35,12 @@ describe('computeHybridSharedSecret', () => {
     otherKemSharedSecretBytes[index] ^= 1;
 
     expect(
-      await computeHybridSharedSecret(KemSharedSecret.fromBuffer(otherKemSharedSecretBytes), ecdhSharedSecret),
-    ).not.toEqual(await computeHybridSharedSecret(kemSharedSecret, ecdhSharedSecret));
+      await computeHybridSharedSecret(
+        KemSharedSecret.fromBuffer(otherKemSharedSecretBytes),
+        ecdhSharedSecret,
+        ephPk,
+        recipientPoint,
+      ),
+    ).not.toEqual(await computeHybridSharedSecret(kemSharedSecret, ecdhSharedSecret, ephPk, recipientPoint));
   });
 });
