@@ -343,6 +343,7 @@ export const TXE_ORACLE_REGISTRY = {
       { name: 'targetContractAddress', type: AZTEC_ADDRESS },
       { name: 'functionSelector', type: FUNCTION_SELECTOR },
       { name: 'args', type: ARRAY(FIELD) },
+      { name: 'scopes', type: ARRAY(AZTEC_ADDRESS) },
       { name: 'authorizedUtilityCallTargets', type: ARRAY(AZTEC_ADDRESS) },
     ],
     returnType: ARRAY(FIELD),

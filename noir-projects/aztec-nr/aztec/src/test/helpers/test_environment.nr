@@ -312,10 +312,9 @@ impl CallPrivateOptions<0, 0> {
 }
 
 impl<let N: u32, let T: u32> CallPrivateOptions<N, T> {
-    /// Grants access to secrets of additional accounts.
+    /// Grants access to the notes and secrets of additional accounts.
     ///
-    /// By default only the secrets that belong to the `from` account can be accessed: this function lets contracts
-    /// retrieve private information from other accounts during execution.
+    /// By default only the notes and secrets of the `from` account can be accessed.
     ///
     /// Example usage includes accounts withdrawing from an escrow, which may require accessing the escrow's own notes
     /// and secrets.
@@ -430,10 +429,9 @@ impl ViewPrivateOptions<0, 0> {
 }
 
 impl<let S: u32, let T: u32> ViewPrivateOptions<S, T> {
-    /// Grants access to secrets of additional accounts.
+    /// Grants access to the notes and secrets of additional accounts.
     ///
-    /// By default only the secrets that belong to the `from` account can be accessed: this function lets contracts
-    /// retrieve private information from other accounts during execution.
+    /// By default only the notes and secrets of the `from` account can be accessed.
     ///
     /// Example usage includes accounts querying an escrow's balance, which may require accessing the escrow's own
     /// notes.
@@ -470,8 +468,9 @@ struct EventDiscoveryOptions {
 ///
 /// ```noir
 /// env.execute_utility_opts(
+///     [owner],
 ///     ExecuteUtilityOptions::new().with_from(caller).with_authorized_utility_call_targets([target]),
-///     SomeContract::at(addr).some_utility_function(),
+///     SomeContract::at(addr).some_utility_function(owner),
 /// );
 /// ```
 pub struct ExecuteUtilityOptions<let T: u32> {
@@ -490,6 +489,9 @@ impl<let T: u32> ExecuteUtilityOptions<T> {
     /// Sets the `msg_sender` simulating a cross-contract call.
     ///
     /// By default, an `Option::none` value is supplied to `maybe_msg_sender`.
+    ///
+    /// This does not grant access to the notes and secrets of `from`: for that, include it in the scopes passed to
+    /// [`TestEnvironment::execute_utility_opts`].
     pub fn with_from(&mut self, from: AztecAddress) -> Self {
         self.from = Option::some(from);
         *self
@@ -820,6 +822,8 @@ impl TestEnvironment {
     /// from this private context, neither private nor enqueued public calls - use `call_private` and `call_public` for
     /// testing contract calls (though usage of these is forbidden while inside `private_context`).
     ///
+    /// The context can access the notes and secrets of every account in the environment, i.e. they are all in scope.
+    ///
     /// Receives a callback function which is called with the created `PrivateContext` - this function is where testing
     /// logic is expected to reside. Any values returned by it are bubbled-up and returned to the caller of
     /// `private_context`. Do **NOT** return the `PrivateContext` from the callback function, or use it in any way
@@ -884,6 +888,8 @@ impl TestEnvironment {
 
     /// Creates a `UtilityContext`, which allows using aztec-nr features as if inside a utility contract function.
     /// Useful for low-level testing of private and public state variable utilities.
+    ///
+    /// The context can access the notes and secrets of every account in the environment, i.e. they are all in scope.
     ///
     /// Receives a callback function which is called with the created `Utility` - this function is where testing logic
     /// is expected to reside. Any values returned by it are bubbled-up and returned to the caller of
@@ -1207,8 +1213,8 @@ impl TestEnvironment {
     /// Unlike `call_private`, no transaction is created and no block is mined (since `#[view]` functions are only
     /// executable in a static context, and these produce no side effects).
     ///
-    /// The `from` parameter specifies the account from whose perspective the view is executed. This affects
-    /// scope isolation - only notes scoped to this account will be visible during execution.
+    /// The `from` parameter specifies the account from whose perspective the view is executed: only the notes and
+    /// secrets of this account can be accessed.
     pub unconstrained fn view_private<let M: u32, let N: u32, T>(
         self: Self,
         from: AztecAddress,
@@ -1253,23 +1259,35 @@ impl TestEnvironment {
 
     /// Performs a utility contract function call and returns the result of the called function.
     ///
+    /// The `scopes` are the accounts whose notes and secrets can be accessed: the notes of any other account are not
+    /// found, and requests for its secrets are denied. Pass `[]` if none are needed.
+    ///
     /// The `call` value can be obtained by calling the appropriate method on a contract type. E.g.:
     ///
     /// ```noir
+    /// let owner = env.create_light_account();
     /// let contract_addr = env.deploy("SampleContract").without_initializer();
-    /// let return_value = env.execute_utility(SampleContract::at(contract_addr).sample_utility_function());
+    /// let return_value = env.execute_utility(
+    ///     [owner],
+    ///     SampleContract::at(contract_addr).sample_utility_function(owner),
+    /// );
     /// ```
-    pub unconstrained fn execute_utility<let M: u32, let N: u32, T>(self: Self, call: UtilityCall<M, N, T>) -> T
+    pub unconstrained fn execute_utility<let M: u32, let N: u32, let S: u32, T>(
+        self: Self,
+        scopes: [AztecAddress; S],
+        call: UtilityCall<M, N, T>,
+    ) -> T
     where
         T: Deserialize,
     {
-        self.execute_utility_opts(ExecuteUtilityOptions::new(), call)
+        self.execute_utility_opts(scopes, ExecuteUtilityOptions::new(), call)
     }
 
     /// Variant of `execute_utility` which allows specifying configuration values via `ExecuteUtilityOptions`, such as
     /// `msg_sender` or authorizing cross-contract utility calls.
-    pub unconstrained fn execute_utility_opts<let M: u32, let N: u32, let U: u32, T>(
+    pub unconstrained fn execute_utility_opts<let M: u32, let N: u32, let S: u32, let U: u32, T>(
         _self: Self,
+        scopes: [AztecAddress; S],
         opts: ExecuteUtilityOptions<U>,
         call: UtilityCall<M, N, T>,
     ) -> T
@@ -1281,6 +1299,7 @@ impl TestEnvironment {
             call.target_contract,
             call.selector,
             call.args,
+            scopes,
             opts.authorized_utility_call_targets,
         );
 
@@ -1311,7 +1330,7 @@ impl TestEnvironment {
     /// let messages = env.offchain_messages();
     /// let mut batch: BoundedVec<_, MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL> = BoundedVec::new();
     /// for i in 0..messages.len() { batch.push(messages.get(i)); }
-    /// env.execute_utility(Token::at(token).offchain_receive(batch));
+    /// env.execute_utility([sender, recipient], Token::at(token).offchain_receive(batch));
     /// ```
     pub unconstrained fn offchain_messages(
         _self: Self,

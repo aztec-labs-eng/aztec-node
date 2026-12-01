@@ -45,6 +45,13 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Breaking changes
 
+- **`TestEnvironment::execute_utility` and `execute_utility_opts` take the accounts in scope as their first argument.** A utility function run from a Noir test now sees only the notes and secrets of those accounts, as it does when run from a wallet, instead of those of every account in the environment. Pass the accounts whose private information the function reads, or `[]` if it reads none. An address set with `ExecuteUtilityOptions::with_from` is not in scope unless it is also passed. Only the accounts in scope are synced, which makes these calls faster in tests with many accounts or contracts.
+
+  ```diff
+  - env.execute_utility(Token::at(token).balance_of_private(owner));
+  + env.execute_utility([owner], Token::at(token).balance_of_private(owner));
+  ```
+
 - **`compute_secret_hash` is renamed `compute_private_content_hash`, and it returns a different hash** ([#689](https://github.com/aztec-labs-eng/aztec-node/pull/689)). The two application fields of an L1-to-L2 message are renamed for what they are: `content` is the message's public content hash, and its secret hash is its private content hash. The preimage a contract reveals to consume the message is its private content, which the application defines: a single claim secret, as in the fee juice and token bridges, or something richer. The hash now uses the `DOM_SEP__PRIVATE_CONTENT_HASH` domain separator, so a contract built with this version cannot consume a message whose hash was computed the old way: claim pending messages before upgrading, or send them again afterwards. `consume_l1_to_l2_message`, `compute_l1_to_l2_message_hash` and `compute_l1_to_l2_message_nullifier` keep their arguments in the same order, under the new names.
 
   ```diff

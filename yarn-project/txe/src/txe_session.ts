@@ -163,6 +163,7 @@ export interface TXESessionStateHandler {
     targetContractAddress: AztecAddress,
     functionSelector: FunctionSelector,
     args: Fr[],
+    scopes: AztecAddress[],
     authorizedUtilityCallTargets: AztecAddress[],
   ): Promise<Fr[]>;
 
@@ -625,6 +626,7 @@ export class TXESession implements TXESessionStateHandler {
     targetContractAddress: AztecAddress,
     functionSelector: FunctionSelector,
     args: Fr[],
+    scopes: AztecAddress[],
     authorizedUtilityCallTargets: AztecAddress[],
   ): Promise<Fr[]> {
     const handler = this.handlerAsTxe();
@@ -634,6 +636,7 @@ export class TXESession implements TXESessionStateHandler {
         targetContractAddress,
         functionSelector,
         args,
+        scopes,
         this.currentChangeSetId,
         authorizedUtilityCallTargets,
       );

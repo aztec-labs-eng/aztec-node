@@ -151,7 +151,7 @@ mod test {
 
         let parent_address = env.deploy("TransientParent").without_initializer();
 
-        let result: [Field; 4] = env.execute_utility(TransientParent::at(parent_address).sharing_via_utility());
+        let result: [Field; 4] = env.execute_utility([], TransientParent::at(parent_address).sharing_via_utility());
 
         // The nested same-contract utility frame's push is visible: length 3, values [100, 200, 300].
         assert_eq(result[0], 3, "shared transient array length should be 3");
