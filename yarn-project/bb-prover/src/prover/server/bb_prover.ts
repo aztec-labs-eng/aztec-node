@@ -11,6 +11,7 @@ import {
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { isRetryableError, isSystemError } from '@aztec-labs/foundation/error';
 import { runInDirectory } from '@aztec-labs/foundation/fs';
+import { gunzip } from '@aztec-labs/foundation/gzip';
 import { createLogger } from '@aztec-labs/foundation/log';
 import {
   type ServerProtocolArtifact,
@@ -74,7 +75,6 @@ import { VerificationKeyData } from '@aztec-labs/stdlib/vks';
 import { Attributes, type TelemetryClient, getTelemetryClient, trackSpan } from '@aztec-labs/telemetry-client';
 import { Buffer } from 'buffer';
 import { promises as fs } from 'fs';
-import { ungzip } from 'pako';
 import * as path from 'path';
 
 import { BBJsFactory, type BBJsProofResult } from '../../bb/bb_js_backend.js';
@@ -416,7 +416,7 @@ export class BBNativeRollupProver implements ServerCircuitProver {
       witnessResult = await simulator.executeProtocolCircuit<Return>(convertInput(input), artifact, foreignCallHandler);
       output = convertOutput(witnessResult.returnValue);
       // Read and decompress the witness for bb.js
-      witness = ungzip(await fs.readFile(outputWitnessFile));
+      witness = await gunzip(await fs.readFile(outputWitnessFile));
     } catch (error) {
       // An OOM-killed or unspawnable noir-execute, or an OS error reading its witness, is retryable; a circuit that
       // cannot be solved for these inputs, or a witness that does not decode, is not.
@@ -438,7 +438,7 @@ export class BBNativeRollupProver implements ServerCircuitProver {
     } satisfies CircuitWitnessGenerationStats);
 
     // Decompress bytecode for bb.js
-    const bytecode = ungzip(Buffer.from(artifact.bytecode, 'base64'));
+    const bytecode = await gunzip(Buffer.from(artifact.bytecode, 'base64'));
 
     // Prove the circuit via bb.js API
     logger.debug(`Proving ${circuitType} via bb.js...`);

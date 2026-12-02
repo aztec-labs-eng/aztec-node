@@ -82,7 +82,6 @@
     "buffer": "^6.0.3",
     "commander": "^12.1.0",
     "msgpackr": "^1.11.2",
-    "pako": "^2.1.0",
     "source-map-support": "^0.5.21",
     "tslib": "^2.4.0"
   },
