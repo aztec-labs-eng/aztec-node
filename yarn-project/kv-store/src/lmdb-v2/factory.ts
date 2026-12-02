@@ -1,5 +1,5 @@
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
+import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import {
   DatabaseVersionManager,
   type SchemaVersionMismatchPolicy,
@@ -96,10 +96,10 @@ export async function openTmpStore(
 }
 
 /**
- * Open a fully-ephemeral store: a fresh tmpdir backing file, LMDB opened with
- * MDB_NOSYNC | MDB_NOMETASYNC (no fsync, kernel-only writeback), and the directory
- * unconditionally removed on close. Intended for tests and worker-local scratch
- * stores where durability is explicitly not desired.
+ * Open a fully-ephemeral store: a fresh tmpdir backing file, LMDB opened with MDB_NOSYNC | MDB_NOMETASYNC (no fsync,
+ * kernel-only writeback), and the directory removed as soon as the store is open, so its `dataDirectory` does not
+ * exist. The disk space is freed on close, or when the process dies. Intended for tests and worker-local scratch stores
+ * where durability is explicitly not desired.
  */
 export async function openEphemeralStore(
   name: string,
@@ -111,16 +111,24 @@ export async function openEphemeralStore(
   const dataDir = await mkdtemp(join(tmpdir(), name + '-'));
   log.debug(`Created ephemeral data store at: ${dataDir} with size: ${dbMapSizeKb} KB (LMDB v2)`);
 
-  const cleanup = async () => {
-    try {
-      await rm(dataDir, { recursive: true, force: true, maxRetries: 3 });
-      log.debug(`Deleted ephemeral data store: ${dataDir}`);
-    } catch (err) {
-      log.warn(`Failed to delete ephemeral data directory (LMDB v2) ${dataDir}: ${err}`);
-    }
-  };
+  try {
+    return await AztecLMDBStoreV2.new(dataDir, dbMapSizeKb, maxReaders, undefined, bindings, true);
+  } finally {
+    await removeEphemeralDirectory(dataDir, log);
+  }
+}
 
-  return AztecLMDBStoreV2.new(dataDir, dbMapSizeKb, maxReaders, cleanup, bindings, true);
+// Ephemeral stores are opened without a cleanup callback because a store runs it only on `delete()`: one that is
+// closed instead, or whose process dies, would leave its directory behind. Removing the directory as soon as the store
+// is open leaves nothing on disk however the store ends, and is safe because an open LMDB environment works through the
+// file handles it already holds.
+async function removeEphemeralDirectory(dataDir: string, log: Logger) {
+  try {
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 3 });
+    log.debug(`Deleted ephemeral data directory: ${dataDir}`);
+  } catch (err) {
+    log.warn(`Failed to delete ephemeral data directory (LMDB v2) ${dataDir}: ${err}`);
+  }
 }
 
 export async function openStoreAt(
@@ -135,10 +143,10 @@ export async function openStoreAt(
 }
 
 /**
- * Open a fully-ephemeral store seeded from an existing `data.mdb` file. Creates a fresh tmpdir,
- * copies `srcDataMdbPath` into it as `data.mdb`, opens with MDB_NOSYNC | MDB_NOMETASYNC, and
- * removes the tmpdir on close. Intended for worker clones of a main-thread-built store — the
- * source file is never written to.
+ * Open a fully-ephemeral store seeded from an existing `data.mdb` file. Creates a fresh tmpdir, copies `srcDataMdbPath`
+ * into it as `data.mdb`, opens with MDB_NOSYNC | MDB_NOMETASYNC, and removes the tmpdir as soon as the store is open,
+ * as `openEphemeralStore` does. Intended for worker clones of a main-thread-built store — the source file is never
+ * written to.
  */
 export async function cloneEphemeralStoreFrom(
   srcDataMdbPath: string,
@@ -149,19 +157,14 @@ export async function cloneEphemeralStoreFrom(
 ): Promise<AztecLMDBStoreV2> {
   const log = createLogger('kv-store:lmdb-v2:' + name, bindings);
   const dataDir = await mkdtemp(join(tmpdir(), name + '-'));
-  await copyFile(srcDataMdbPath, join(dataDir, 'data.mdb'));
-  log.debug(`Cloned ephemeral data store at: ${dataDir} from ${srcDataMdbPath} (LMDB v2)`);
 
-  const cleanup = async () => {
-    try {
-      await rm(dataDir, { recursive: true, force: true, maxRetries: 3 });
-      log.debug(`Deleted ephemeral data store: ${dataDir}`);
-    } catch (err) {
-      log.warn(`Failed to delete ephemeral data directory (LMDB v2) ${dataDir}: ${err}`);
-    }
-  };
-
-  return AztecLMDBStoreV2.new(dataDir, dbMapSizeKb, maxReaders, cleanup, bindings, true);
+  try {
+    await copyFile(srcDataMdbPath, join(dataDir, 'data.mdb'));
+    log.debug(`Cloned ephemeral data store at: ${dataDir} from ${srcDataMdbPath} (LMDB v2)`);
+    return await AztecLMDBStoreV2.new(dataDir, dbMapSizeKb, maxReaders, undefined, bindings, true);
+  } finally {
+    await removeEphemeralDirectory(dataDir, log);
+  }
 }
 
 export async function openVersionedStoreAt(

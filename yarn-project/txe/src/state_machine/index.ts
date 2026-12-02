@@ -42,13 +42,13 @@ export class TXEStateMachine {
     public txResolver: TxResolverService,
   ) {}
 
-  public static async create(
+  public static create(
+    synchronizer: TXESynchronizer,
     archiver: TXEArchiver,
     anchorBlockStore: AnchorBlockStore,
     contractStore: ContractStore,
     noteStore: NoteStore,
   ) {
-    const synchronizer = await TXESynchronizer.create();
     const aztecNodeConfig = {} as AztecNodeConfig;
 
     const log = createLogger('txe_node');
