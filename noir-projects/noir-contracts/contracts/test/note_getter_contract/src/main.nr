@@ -1,5 +1,6 @@
 use aztec::macros::aztec;
 mod multi_slot_note;
+mod option_and_vec_note;
 mod packed_note;
 
 /// Used to test note getter in e2e_note_getter.test.ts
