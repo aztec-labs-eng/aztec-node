@@ -2,11 +2,10 @@ import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { RevertCode } from '@aztec-labs/stdlib/avm';
-import { BlockHash } from '@aztec-labs/stdlib/block';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/client';
 import { type LogResult, OnchainDeliveryMode, PrivateLog } from '@aztec-labs/stdlib/logs';
 import { randomMessagingSecret, randomPrivateLogResult } from '@aztec-labs/stdlib/testing';
-import { type MinedTxStatus, TxEffect, TxExecutionResult, TxHash, TxStatus } from '@aztec-labs/stdlib/tx';
+import { BlockHeader, type MinedTxStatus, TxEffect, TxExecutionResult, TxHash, TxStatus } from '@aztec-labs/stdlib/tx';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
 import { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
@@ -16,7 +15,8 @@ import { computeSiloedTagForIndex, extractTags } from '../testing/tag_query_test
 import { syncSenderTaggingIndexes } from './sync_sender_tagging_indexes.js';
 import { minedReceipt } from './utils/test_utils.js';
 
-const MOCK_ANCHOR = { hash: BlockHash.random(), number: BlockNumber(100) };
+const ANCHOR_TIMESTAMP = 1_000_000n;
+const ANCHOR_BLOCK_HEADER = BlockHeader.random({ blockNumber: BlockNumber(100), timestamp: ANCHOR_TIMESTAMP });
 // The finalized tip the tests sync against, and log block numbers on either side of it.
 const MOCK_FINALIZED_BLOCK_NUMBER = BlockNumber(15);
 const FINALIZED_LOG_BLOCK = MOCK_FINALIZED_BLOCK_NUMBER - 1;
@@ -470,6 +470,36 @@ describe('syncSenderTaggingIndexes', () => {
     expect(await taggingStore.getLastUsedIndex(secret, 'test')).toBe(upperStraddleIndex);
   });
 
+  it('keeps the reservation of an index that can still be included after the anchor block', async () => {
+    await setUp();
+    await mockNodeLogs([]);
+    await taggingStore.reserveIndex(secret, 2, ANCHOR_TIMESTAMP, 'test');
+
+    await sync();
+
+    expect(await taggingStore.getLastUsedIndex(secret, 'test')).toBe(2);
+  });
+
+  it('drops the reservation of an index that was not emitted by the time it expired', async () => {
+    await setUp();
+    await mockNodeLogs([]);
+    await taggingStore.reserveIndex(secret, 2, ANCHOR_TIMESTAMP - 1n, 'test');
+
+    await sync();
+
+    expect(await taggingStore.getLastUsedIndex(secret, 'test')).toBeUndefined();
+  });
+
+  it('keeps using an index emitted before its reservation expired', async () => {
+    await setUp();
+    await mockNodeLogs([{ index: 2, txHash: TxHash.random(), blockNumber: UNFINALIZED_LOG_BLOCK }]);
+    await taggingStore.reserveIndex(secret, 2, ANCHOR_TIMESTAMP - 1n, 'test');
+
+    await sync();
+
+    expect(await taggingStore.getLastUsedIndex(secret, 'test')).toBe(2);
+  });
+
   /** Mocks the node into returning one log per entry at the secret's tag for that index, and nothing for other tags. */
   async function mockNodeLogs(logs: { index: number; txHash: TxHash; blockNumber: number }[]) {
     const logsByTag = new Map<string, LogResult[]>();
@@ -519,7 +549,7 @@ describe('syncSenderTaggingIndexes', () => {
       taggingStore,
       new SiloedTagCache(),
       finalizedAt,
-      MOCK_ANCHOR,
+      ANCHOR_BLOCK_HEADER,
       'test',
     );
   }

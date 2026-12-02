@@ -1,4 +1,5 @@
 import { BBBundlePrivateKernelProver } from '@aztec-labs/bb-prover/client/bundle';
+import { MAX_TX_LIFETIME } from '@aztec-labs/constants';
 import type { L1ContractAddresses } from '@aztec-labs/ethereum/l1-contract-addresses';
 import { BlockNumber, CheckpointNumber, IndexWithinCheckpoint } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
@@ -30,12 +31,18 @@ import {
 } from '@aztec-labs/stdlib/contract';
 import type { AztecNode, AztecNodeDebug, BlockResponse } from '@aztec-labs/stdlib/interfaces/client';
 import { computeAddressSecret, deriveKeys } from '@aztec-labs/stdlib/keys';
-import { deriveEcdhSharedSecretPoint, protectFromForgery } from '@aztec-labs/stdlib/logs';
+import {
+  MessagingSecret,
+  OnchainDeliveryMode,
+  deriveEcdhSharedSecretPoint,
+  protectFromForgery,
+} from '@aztec-labs/stdlib/logs';
 import {
   makeInvalidAztecAddress,
   randomContractArtifact,
   randomContractInstanceWithAddress,
   randomDeployedContract,
+  randomPrivateLogResult,
 } from '@aztec-labs/stdlib/testing';
 import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
 import { BlockHeader, GlobalVariables, TxHash } from '@aztec-labs/stdlib/tx';
@@ -46,12 +53,14 @@ import type { MockProxy } from 'jest-mock-extended/lib/Mock.js';
 import type { PXEConfig } from './config/index.js';
 import { PXE, type PackedPrivateEvent } from './pxe.js';
 import { PrivateEventStore } from './storage/private_event_store/private_event_store.js';
+import { computeSiloedTagForIndex, extractTags } from './tagging/testing/tag_query_test_utils.js';
 
 describe('PXE', () => {
   let pxe: PXE;
   let kvStore: AztecLMDBStoreV2;
   let node: MockProxy<AztecNode>;
   let nodeDebug: MockProxy<AztecNodeDebug>;
+  const lastKnownBlockNumber = BlockNumber(42);
 
   beforeAll(async () => {
     kvStore = await openTmpStore('test');
@@ -347,69 +356,142 @@ describe('PXE', () => {
     expect(nodeDebug.registerContractFunctionSignatures).toHaveBeenCalledWith(['my_public_fn()']);
   });
 
+  /** Mocks the node into serving a chain with no logs, whose tip is {@link lastKnownBlockNumber}. */
+  function mockChainWithNoLogs() {
+    const globalVariables = GlobalVariables.empty({
+      blockNumber: lastKnownBlockNumber,
+    });
+    const blockHeader = BlockHeader.empty({
+      globalVariables,
+    });
+    const blockHash = BlockHash.random();
+    const archive = AppendOnlyTreeSnapshot.empty();
+    const checkpointNumber = CheckpointNumber.fromBlockNumber(lastKnownBlockNumber);
+    const blockResponse: BlockResponse = {
+      header: blockHeader,
+      archive,
+      hash: blockHash,
+      checkpointNumber,
+      indexWithinCheckpoint: IndexWithinCheckpoint.ZERO,
+      number: lastKnownBlockNumber,
+    };
+    const blockData: BlockData = {
+      header: blockHeader,
+      archive,
+      blockHash,
+      checkpointNumber,
+      indexWithinCheckpoint: IndexWithinCheckpoint.ZERO,
+    };
+    node.getBlock.mockResolvedValue(blockResponse);
+    node.getBlockData.mockResolvedValue(blockData);
+
+    // Mock getChainTips which is needed for syncing tagged logs
+    const tipId = {
+      block: { number: lastKnownBlockNumber, hash: GENESIS_BLOCK_HEADER_HASH.toString() },
+      checkpoint: {
+        number: CheckpointNumber.fromBlockNumber(lastKnownBlockNumber),
+        hash: GENESIS_CHECKPOINT_HEADER_HASH.toString(),
+      },
+    };
+    node.getChainTips.mockResolvedValue({
+      proposed: { number: lastKnownBlockNumber, hash: GENESIS_BLOCK_HEADER_HASH.toString() },
+      checkpointed: tipId,
+      proven: tipId,
+      finalized: tipId,
+    });
+
+    // Used to sync private logs from the node - the return array needs to have the same length as the number of tags
+    // on the input.
+    node.getPrivateLogsByTags.mockImplementation(query => Promise.resolve(query.tags.map(() => [])));
+  }
+
+  describe('reserveTaggingIndex', () => {
+    let recipient: AztecAddress;
+    let contractAddress: AztecAddress;
+
+    beforeEach(async () => {
+      mockChainWithNoLogs();
+      ({ address: recipient } = await pxe.registerAccount(await deriveKeys(Fr.random()), Fr.random()));
+      contractAddress = await AztecAddress.random();
+    });
+
+    it('reserves an index until the last block that can include a tx anchored at the current one', async () => {
+      const { index, expirationTimestamp } = await pxe.reserveTaggingIndex({ recipient, contractAddress });
+
+      expect(index).toBe(0);
+      const anchorBlockHeader = await pxe.getSyncedBlockHeader();
+      expect(expirationTimestamp).toBe(anchorBlockHeader.globalVariables.timestamp + BigInt(MAX_TX_LIFETIME));
+    });
+
+    it('reserves a different index each time', async () => {
+      const first = await pxe.reserveTaggingIndex({ recipient, contractAddress });
+      const second = await pxe.reserveTaggingIndex({ recipient, contractAddress });
+
+      expect(second.index).toBe(first.index + 1);
+    });
+
+    it('reserves the indexes of each contract separately', async () => {
+      await pxe.reserveTaggingIndex({ recipient, contractAddress });
+
+      const { index } = await pxe.reserveTaggingIndex({ recipient, contractAddress: await AztecAddress.random() });
+      expect(index).toBe(0);
+    });
+
+    it('reserves the indexes of each recipient separately', async () => {
+      await pxe.reserveTaggingIndex({ recipient, contractAddress });
+
+      const { address: other } = await pxe.registerAccount(await deriveKeys(Fr.random()), Fr.random());
+      const { index } = await pxe.reserveTaggingIndex({ recipient: other, contractAddress });
+      expect(index).toBe(0);
+    });
+
+    it('skips an index found onchain', async () => {
+      const { masterTaggingSecretKey } = await pxe.getAccountSecretKeys(recipient);
+      const secret = await MessagingSecret.computeFromRecipientTsk(
+        masterTaggingSecretKey,
+        contractAddress,
+        recipient,
+        OnchainDeliveryMode.UNCONSTRAINED,
+      );
+      const usedIndex = 4;
+      const usedTag = await computeSiloedTagForIndex(secret, usedIndex);
+      node.getPrivateLogsByTags.mockImplementation(query =>
+        Promise.resolve(
+          extractTags(query).map(tag =>
+            tag.equals(usedTag)
+              ? [randomPrivateLogResult({ tag: tag.value, blockNumber: lastKnownBlockNumber, txHash: TxHash.random() })]
+              : [],
+          ),
+        ),
+      );
+
+      const { index } = await pxe.reserveTaggingIndex({ recipient, contractAddress });
+      expect(index).toBe(usedIndex + 1);
+    });
+
+    it('refuses to reserve an index for a recipient that is not an account', async () => {
+      const { address } = await CompleteAddress.random();
+
+      await expect(pxe.reserveTaggingIndex({ recipient: address, contractAddress })).rejects.toThrow(/not an account/);
+    });
+  });
+
   // These tests are meant to quickly exercise PXE as a frontier API so we don't need to rely on slower E2E tests
   // (which in turn are more meaningful for acceptance). For finer grained tests check out
   // storage/private_event_store.test.ts
   describe('getPrivateEvents', () => {
     let contractAddress: AztecAddress;
     let eventSelector: EventSelector;
-    let lastKnownBlockNumber: BlockNumber;
     let l2BlockHash: BlockHash;
     let scope: AztecAddress;
     let privateEventStore: PrivateEventStore;
 
     beforeEach(async () => {
-      // Set up basic state
-      lastKnownBlockNumber = BlockNumber(42);
-      const globalVariables = GlobalVariables.empty({
-        blockNumber: lastKnownBlockNumber,
-      });
-      const blockHeader = BlockHeader.empty({
-        globalVariables,
-      });
-      const blockHash = BlockHash.random();
-      const archive = AppendOnlyTreeSnapshot.empty();
-      const checkpointNumber = CheckpointNumber.fromBlockNumber(lastKnownBlockNumber);
-      const blockResponse: BlockResponse = {
-        header: blockHeader,
-        archive,
-        hash: blockHash,
-        checkpointNumber,
-        indexWithinCheckpoint: IndexWithinCheckpoint.ZERO,
-        number: lastKnownBlockNumber,
-      };
-      const blockData: BlockData = {
-        header: blockHeader,
-        archive,
-        blockHash,
-        checkpointNumber,
-        indexWithinCheckpoint: IndexWithinCheckpoint.ZERO,
-      };
-      node.getBlock.mockResolvedValue(blockResponse);
-      node.getBlockData.mockResolvedValue(blockData);
-
-      // Mock getChainTips which is needed for syncing tagged logs
-      const tipId = {
-        block: { number: lastKnownBlockNumber, hash: GENESIS_BLOCK_HEADER_HASH.toString() },
-        checkpoint: {
-          number: CheckpointNumber.fromBlockNumber(lastKnownBlockNumber),
-          hash: GENESIS_CHECKPOINT_HEADER_HASH.toString(),
-        },
-      };
-      node.getChainTips.mockResolvedValue({
-        proposed: { number: lastKnownBlockNumber, hash: GENESIS_BLOCK_HEADER_HASH.toString() },
-        checkpointed: tipId,
-        proven: tipId,
-        finalized: tipId,
-      });
+      mockChainWithNoLogs();
 
       // Read when PXE resolves the current class id of a contract instance at the anchor block. Returning undefined
       // makes the contract class service fall back to the local instance's originalContractClassId.
       node.getContract.mockResolvedValue(undefined);
-
-      // Used to sync private logs from the node - the return array needs to have the same length as the number of tags
-      // on the input.
-      node.getPrivateLogsByTags.mockImplementation(query => Promise.resolve(query.tags.map(() => [])));
 
       // Necessary to sync contract private state
       await pxe.registerContractClass(TestContractArtifact);

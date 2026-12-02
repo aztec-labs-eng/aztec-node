@@ -1,6 +1,29 @@
 //! Messaging secret resolution and discovery tag derivation for on-chain message delivery.
 //!
-//! Constrained derivation also emits the sequence nullifier; see [`super::constrained_delivery`].
+//! ## Tags
+//!
+//! A message delivered on-chain is emitted in a private log whose first field is a tag, which is how its recipient
+//! finds it: they compute the tags of the messages they expect, and ask the node for the logs that carry them. A tag is
+//! derived from the messaging secret the message is encrypted with, so only those who know the secret can compute it.
+//!
+//! ## Indexes
+//!
+//! The messages delivered with a messaging secret form a sequence, in which each takes the next index. A message's tag
+//! is derived from its index too, so that every message has a different tag: were two logs to share a tag, anyone could
+//! tell that they share a recipient. The sender's PXE hands out the next index of each sequence, and the recipient's
+//! PXE scans each sequence in index order.
+//!
+//! Unconstrained delivery does not guarantee that the recipient knows about the messaging secret, nor that the correct
+//! index is being used, and therefore that the recipient will find the message. Constrained delivery on the other hand
+//! proves both, see [`super::constrained_delivery`].
+//!
+//! ## Raw tags and domain separation
+//!
+//! A message's raw tag is derived from its messaging secret and index, with [`raw_tag_from_secret_and_index`]. Its log
+//! tag is the raw tag domain-separated by its delivery mode, so a messaging secret that backs both constrained and
+//! unconstrained delivery has a distinct sequence for each, such that they do not interfere with one another. The
+//! kernel then silos the log tag with the address of the contract that emits the log, and the result is the tag that
+//! appears on-chain.
 
 use crate::context::PrivateContext;
 use crate::keys::post_quantum::registry::get_post_quantum_public_key;
@@ -36,6 +59,7 @@ pub(crate) fn resolve_onchain_delivery_messaging_secret(
     )
 }
 
+/// Resolves the messaging secret of an on-chain delivery whose contract leaves the derivation to the wallet.
 fn default_messaging_secret(
     context: &mut PrivateContext,
     sender: AztecAddress,
@@ -65,7 +89,11 @@ fn default_messaging_secret(
     strategy.into_onchain_delivery_messaging_secret(context, sender, recipient, existing_handshake)
 }
 
-/// Derives the discovery log tag for an on-chain delivery from its messaging secret.
+/// Derives the log tag of the next message delivered with `onchain_delivery_messaging_secret` in `mode`, at the index
+/// that the sender's PXE hands out.
+///
+/// Under constrained delivery, it also constrains the messaging secret and the index, which emits the sequence
+/// nullifier: see [`super::constrained_delivery`].
 pub(crate) fn derive_log_tag(
     onchain_delivery_messaging_secret: OnchainDeliveryMessagingSecret,
     context: &mut PrivateContext,
@@ -87,18 +115,42 @@ pub(crate) fn derive_log_tag(
     tag_from_secret_and_index(secret, index, mode)
 }
 
+/// Returns the domain separator of the log tags of the messages delivered in `mode`.
 fn tag_domain_separator(mode: OnchainDeliveryMode) -> u32 {
     if mode == OnchainDeliveryMode::onchain_constrained() {
         DOM_SEP__CONSTRAINED_MSG_LOG_TAG
-    } else {
+    } else if mode == OnchainDeliveryMode::onchain_unconstrained() {
         DOM_SEP__UNCONSTRAINED_MSG_LOG_TAG
+    } else {
+        panic(f"unknown on-chain delivery mode: {mode}")
     }
 }
 
+/// Derives the log tag of the message at `index` among those delivered with `secret` in `mode`.
 fn tag_from_secret_and_index(secret: Field, index: u32, mode: OnchainDeliveryMode) -> Field {
     compute_log_tag(
-        poseidon2_hash([secret, index as Field]),
+        raw_tag_from_secret_and_index(secret, index),
         tag_domain_separator(mode),
+    )
+}
+
+/// Derives the tag of the log of the message at `index` among those delivered with `secret`, before its domain
+/// separation.
+///
+/// A raw tag is not safe to emit as is, since it is not domain-separated. It is meant for messages that one party
+/// creates and another emits: the creator computes the raw tag, and the emitter domain-separates it, for example into
+/// the tag of an unconstrained message with [`unconstrained_log_tag_from_raw_tag`]. As the emitter applies the domain
+/// separation, the creator cannot make them emit the tag of another delivery mode, such as that of a constrained
+/// message, which could interfere with a constrained sequence.
+pub fn raw_tag_from_secret_and_index(secret: Field, index: u32) -> Field {
+    poseidon2_hash([secret, index as Field])
+}
+
+/// Domain-separates the raw tag of an unconstrained message into its log tag.
+pub fn unconstrained_log_tag_from_raw_tag(raw_tag: Field) -> Field {
+    compute_log_tag(
+        raw_tag,
+        tag_domain_separator(OnchainDeliveryMode::onchain_unconstrained()),
     )
 }
 
@@ -127,7 +179,8 @@ mod test {
     };
     use crate::test::helpers::test_environment::TestEnvironment;
     use super::{
-        derive_log_tag, OnchainDeliveryMode, resolve_onchain_delivery_messaging_secret, tag_from_secret_and_index,
+        derive_log_tag, OnchainDeliveryMode, raw_tag_from_secret_and_index, resolve_onchain_delivery_messaging_secret,
+        tag_from_secret_and_index, unconstrained_log_tag_from_raw_tag,
     };
     use std::test::OracleMock;
 
@@ -147,6 +200,17 @@ mod test {
         assert_eq(
             tag_from_secret_and_index(secret, index, OnchainDeliveryMode::onchain_constrained()),
             compute_log_tag(raw_tag, DOM_SEP__CONSTRAINED_MSG_LOG_TAG),
+        );
+    }
+
+    #[test]
+    fn unconstrained_log_tag_from_raw_tag_is_the_unconstrained_delivery_tag() {
+        let secret: Field = 1234;
+        let index: u32 = 7;
+
+        assert_eq(
+            unconstrained_log_tag_from_raw_tag(raw_tag_from_secret_and_index(secret, index)),
+            tag_from_secret_and_index(secret, index, OnchainDeliveryMode::onchain_unconstrained()),
         );
     }
 

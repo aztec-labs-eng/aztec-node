@@ -4,6 +4,7 @@ import { poseidon2HashWithSeparator } from '@aztec-labs/foundation/crypto/poseid
 import { Schnorr, type SchnorrSignature } from '@aztec-labs/foundation/crypto/schnorr';
 import { Fq, Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { GrumpkinScalar } from '@aztec-labs/foundation/curves/grumpkin';
+import { HandshakeRegistryContract } from '@aztec-labs/noir-contracts.js/HandshakeRegistry';
 import type { CustomRequest } from '@aztec-labs/pxe/config';
 import {
   INTERACTIVE_HANDSHAKE_REQUEST_KIND,
@@ -11,11 +12,15 @@ import {
 } from '@aztec-labs/standard-contracts/handshake-registry/constants';
 import { type PublicKeys, derivePublicKeyFromSecretKey } from '@aztec-labs/stdlib/keys';
 
+import type { TestWallet } from '../../test-wallet/test_wallet.js';
+
 /**
  * The decoded payload of the registry's interactive-handshake signature request. Note it never carries the sender,
  * so the recipient authorizes the handshake without learning who initiated it.
  */
 export type InteractiveHandshakeRequest = {
+  /** The handshake registry that issued the request. */
+  registry: AztecAddress;
   /** The account whose authorization is being requested. */
   recipient: AztecAddress;
   chainId: Fr;
@@ -23,6 +28,9 @@ export type InteractiveHandshakeRequest = {
   /** The x-coordinate of the handshake's ephemeral public key (its y-coordinate is positive by construction). */
   ephPkX: Fr;
 };
+
+/** TypeScript counterpart of the registry contract's `InteractiveHandshakeMessage`. */
+export type InteractiveHandshakeMessage = { expirationTimestamp: bigint; rawTag: Fr; ciphertext: Fr[] };
 
 /**
  * The recipient's signed authorization for an interactive handshake. Mirrors the registry contract's
@@ -36,6 +44,8 @@ export type RecipientSignature = {
   mspkX: Fr;
   /** Whether that key's y-coordinate is positive, so the circuit can reconstruct the point from `mspkX`. */
   mspkYIsPositive: boolean;
+  /** The message from which the recipient discovers the handshake. */
+  interactiveHandshakeMessage: InteractiveHandshakeMessage;
   /** The schnorr signature over the handshake message. */
   signature: SchnorrSignature;
 };
@@ -60,7 +70,30 @@ export function parseInteractiveHandshakeRequest(request: CustomRequest): Intera
   }
 
   const [recipient, chainId, version, ephPkX] = request.payload;
-  return { recipient: new AztecAddress(recipient), chainId, version, ephPkX };
+  return { registry: request.contractAddress, recipient: new AztecAddress(recipient), chainId, version, ephPkX };
+}
+
+/**
+ * Creates the message from which the recipient discovers an interactive handshake, reserving in their PXE the tagging
+ * index of its log.
+ */
+export async function createInteractiveHandshakeMessage(
+  { registry, recipient, ephPkX }: InteractiveHandshakeRequest,
+  recipientWallet: TestWallet,
+): Promise<InteractiveHandshakeMessage> {
+  const { index, expirationTimestamp } = await recipientWallet.reserveTaggingIndex({
+    recipient,
+    contractAddress: registry,
+  });
+  const { result: message } = await HandshakeRegistryContract.at(registry, recipientWallet)
+    .methods.create_interactive_handshake_message(recipient, ephPkX, index, expirationTimestamp)
+    .simulate({ from: recipient });
+
+  return {
+    expirationTimestamp: BigInt(message.expiration_timestamp),
+    rawTag: new Fr(message.raw_tag),
+    ciphertext: message.ciphertext.map((field: bigint) => new Fr(field)),
+  };
 }
 
 /**
@@ -69,6 +102,7 @@ export function parseInteractiveHandshakeRequest(request: CustomRequest): Intera
  */
 export async function signInteractiveHandshake(
   request: InteractiveHandshakeRequest,
+  interactiveHandshakeMessage: InteractiveHandshakeMessage,
   completeAddress: CompleteAddress,
   masterMessageSigningSecretKey: GrumpkinScalar,
 ): Promise<RecipientSignature> {
@@ -78,8 +112,9 @@ export async function signInteractiveHandshake(
   const message = await computeInteractiveHandshakeSignatureMessage({
     chainId: request.chainId,
     version: request.version,
-    registry: STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
+    registry: request.registry,
     ephPkX: request.ephPkX,
+    interactiveHandshakeMessage,
   });
   const signature = await new Schnorr().constructSignature(message, masterMessageSigningSecretKey);
 
@@ -88,6 +123,7 @@ export async function signInteractiveHandshake(
     partialAddress: completeAddress.partialAddress,
     mspkX,
     mspkYIsPositive,
+    interactiveHandshakeMessage,
     signature,
   };
 }
@@ -101,6 +137,7 @@ export function recipientSignatureToFields(recipientSignature: RecipientSignatur
     recipientSignature.partialAddress,
     recipientSignature.mspkX,
     new Fr(recipientSignature.mspkYIsPositive),
+    ...interactiveHandshakeMessageToFields(recipientSignature.interactiveHandshakeMessage),
     s.lo,
     s.hi,
     e.lo,
@@ -109,17 +146,33 @@ export function recipientSignatureToFields(recipientSignature: RecipientSignatur
 }
 
 /**
- * The message an interactive-handshake authorization signs: the handshake's ephemeral key and chain context under
- * `DomainSeparator.INTERACTIVE_HANDSHAKE_SIGNATURE`, exactly as the registry recomputes it in-circuit.
+ * The message an interactive-handshake authorization signs: the handshake's ephemeral key, chain context and
+ * interactive handshake message under `DomainSeparator.INTERACTIVE_HANDSHAKE_SIGNATURE`, exactly as the registry
+ * recomputes it in-circuit.
  */
 function computeInteractiveHandshakeSignatureMessage(args: {
   chainId: Fr;
   version: Fr;
   registry: AztecAddress;
   ephPkX: Fr;
+  interactiveHandshakeMessage: InteractiveHandshakeMessage;
 }): Promise<Fr> {
   return poseidon2HashWithSeparator(
-    [args.chainId, args.version, args.registry, args.ephPkX],
+    [
+      args.chainId,
+      args.version,
+      args.registry,
+      args.ephPkX,
+      ...interactiveHandshakeMessageToFields(args.interactiveHandshakeMessage),
+    ],
     DomainSeparator.INTERACTIVE_HANDSHAKE_SIGNATURE,
   );
+}
+
+function interactiveHandshakeMessageToFields({
+  expirationTimestamp,
+  rawTag,
+  ciphertext,
+}: InteractiveHandshakeMessage): Fr[] {
+  return [new Fr(expirationTimestamp), rawTag, ...ciphertext];
 }

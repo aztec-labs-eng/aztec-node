@@ -1,7 +1,9 @@
+import { compactArray } from '@aztec-labs/foundation/collection';
 import { allToCompletion } from '@aztec-labs/foundation/promise';
 import type { AztecAsyncKVStore, AztecAsyncMap } from '@aztec-labs/kv-store';
 import { MessagingSecret, type TaggingIndexRange } from '@aztec-labs/stdlib/logs';
 import { TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
+import type { UInt64 } from '@aztec-labs/stdlib/types';
 
 import { UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN, unfinalizedTaggingIndexesWindowEnd } from '../../tagging/constants.js';
 import type { SiloedTagCache } from '../../tagging/siloed_tag_cache.js';
@@ -14,6 +16,9 @@ export type PendingTx = { txHash: string; highestIndex: number };
 /** Internal representation of a pending index range entry. */
 type PendingIndexesEntry = PendingTx & { lowestIndex: number };
 
+/** A reserved index, and the timestamp by which the tx with its log must be included. */
+type ReservedIndex = { index: number; expirationTimestamp: string };
+
 /**
  * Data provider of tagging data used when syncing the sender tagging indexes. The recipient counterpart of this class
  * is called RecipientTaggingStore. We have the data stores separate for sender and recipient because
@@ -24,9 +29,14 @@ export class SenderTaggingStore extends BaseStagingStore<SenderTaggingChangeSet,
     super({
       storeName: 'sender_tagging',
       store,
-      buildChangeSet: () => ({ pendingIndexes: new Map(), lastFinalizedIndexes: new Map() }),
+      buildChangeSet: () => ({
+        pendingIndexes: new Map(),
+        reservedIndexes: new Map(),
+        lastFinalizedIndexes: new Map(),
+      }),
       buildDb: db => ({
         pendingIndexes: db.openMap('pending_indexes'),
+        reservedIndexes: db.openMap('reserved_indexes'),
         lastFinalizedIndexes: db.openMap('last_finalized_indexes'),
       }),
     });
@@ -41,6 +51,18 @@ export class SenderTaggingStore extends BaseStagingStore<SenderTaggingChangeSet,
     // are no pending read requests). The staged value still takes precedence if it exists.
     const dbValue = await db.pendingIndexes.getAsync(secret);
     const staged = changeSet.pendingIndexes.get(secret);
+    return staged !== undefined ? staged : (dbValue ?? []);
+  }
+
+  async #readReservedIndexes(
+    changeSet: SenderTaggingChangeSet,
+    db: ReadonlyDb<SenderTaggingDb>,
+    secret: string,
+  ): Promise<ReservedIndex[]> {
+    // Always issue DB read to keep IndexedDB transaction alive (they auto-commit when a new micro-task starts and there
+    // are no pending read requests). The staged value still takes precedence if it exists.
+    const dbValue = await db.reservedIndexes.getAsync(secret);
+    const staged = changeSet.reservedIndexes.get(secret);
     return staged !== undefined ? staged : (dbValue ?? []);
   }
 
@@ -65,14 +87,22 @@ export class SenderTaggingStore extends BaseStagingStore<SenderTaggingChangeSet,
       }
     }
 
+    for (const [secret, reservedIndexes] of changeSet.reservedIndexes) {
+      if (reservedIndexes.length === 0) {
+        await db.reservedIndexes.delete(secret);
+      } else {
+        await db.reservedIndexes.set(secret, reservedIndexes);
+      }
+    }
+
     for (const [secret, lastFinalizedIndex] of changeSet.lastFinalizedIndexes) {
       await db.lastFinalizedIndexes.set(secret, lastFinalizedIndex);
     }
   }
 
   /**
-   * No-op: the last finalized index only ever advances from finalized blocks, and pending entries are keyed by tx
-   * hash rather than anchored to a block, so a prune removes neither.
+   * No-op: the last finalized index only ever advances from finalized blocks, pending entries are keyed by tx hash
+   * rather than anchored to a block, and reserved ones last until they expire, so a prune removes none of them.
    */
   protected applyRollback(): Promise<void> {
     return Promise.resolve();
@@ -238,27 +268,93 @@ export class SenderTaggingStore extends BaseStagingStore<SenderTaggingChangeSet,
   }
 
   /**
-   * Returns the last used index for a given directional messaging secret, considering both finalized and pending
+   * Returns the last used index for a given directional messaging secret, considering finalized, pending and reserved
    * indexes.
    * @param secret - The directional messaging secret to query the last used index for.
    * @returns The last used index.
    */
   getLastUsedIndex(secret: MessagingSecret, changeSetId: ChangeSetId): Promise<number | undefined> {
+    return this.withChangeSetAndDb(changeSetId, (changeSet, db) =>
+      this.#readLastUsedIndex(changeSet, db, secret.toString()),
+    );
+  }
+
+  async #readLastUsedIndex(
+    changeSet: SenderTaggingChangeSet,
+    db: ReadonlyDb<SenderTaggingDb>,
+    secret: string,
+  ): Promise<number | undefined> {
+    const [pendingEntries, reservedIndexes, lastFinalized] = await allToCompletion([
+      this.#readPendingIndexes(changeSet, db, secret),
+      this.#readReservedIndexes(changeSet, db, secret),
+      this.#readLastFinalizedIndex(changeSet, db, secret),
+    ]);
+
+    const usedIndexes = compactArray([
+      lastFinalized,
+      ...pendingEntries.map(entry => entry.highestIndex),
+      ...reservedIndexes.map(({ index }) => index),
+    ]);
+    return usedIndexes.length === 0 ? undefined : Math.max(...usedIndexes);
+  }
+
+  /**
+   * Reserves an index for a log that another party emits, in a tx included no later than `expirationTimestamp`. The
+   * index counts as used until {@link dropExpiredReservations} drops its reservation.
+   * @throws If the index is further than window length from the highest finalized index of the secret.
+   * @throws If the index is not higher than the last used one of the secret.
+   */
+  reserveIndex(
+    secret: MessagingSecret,
+    index: number,
+    expirationTimestamp: UInt64,
+    changeSetId: ChangeSetId,
+  ): Promise<void> {
     const secretStr = secret.toString();
 
     return this.withChangeSetAndDb(changeSetId, async (changeSet, db) => {
-      const pendingPromise = this.#readPendingIndexes(changeSet, db, secretStr);
-      const finalizedPromise = this.#readLastFinalizedIndex(changeSet, db, secretStr);
+      const [lastUsedIndex, lastFinalizedIndex, reservedIndexes] = await allToCompletion([
+        this.#readLastUsedIndex(changeSet, db, secretStr),
+        this.#readLastFinalizedIndex(changeSet, db, secretStr),
+        this.#readReservedIndexes(changeSet, db, secretStr),
+      ]);
 
-      const [pendingEntries, lastFinalized] = await allToCompletion([pendingPromise, finalizedPromise]);
-
-      if (pendingEntries.length === 0) {
-        return lastFinalized;
+      if (lastUsedIndex !== undefined && index <= lastUsedIndex) {
+        throw new Error(
+          `Cannot reserve index ${index} in contract ${secret.app}: it is lower than or equal to the last used index ${lastUsedIndex}`,
+        );
       }
 
-      // As the last used index we return the highest one from the pending index ranges. Note that this value will be
-      // always higher than the last finalized index because we prune lower pending indexes when a tx is finalized.
-      return Math.max(...pendingEntries.map(entry => entry.highestIndex));
+      const windowEnd = unfinalizedTaggingIndexesWindowEnd(lastFinalizedIndex);
+      if (index >= windowEnd) {
+        throw new Error(
+          `Cannot reserve index ${index} in contract ${secret.app}: it is at or past the window end ${windowEnd}. ` +
+            `${reservedIndexes.length} indexes are reserved. Retry once a log with one of the latest indexes is ` +
+            `finalized, or once their reservations expire.`,
+        );
+      }
+
+      changeSet.reservedIndexes.set(secretStr, [
+        ...reservedIndexes,
+        { index, expirationTimestamp: expirationTimestamp.toString() },
+      ]);
+    });
+  }
+
+  /**
+   * Drops the reservations of a secret's indexes that expired before `timestamp`, which must be that of a block up to
+   * which the secret's indexes have been synced: no later block can include the logs of these reservations, so any of
+   * them that exist have been found by the sync.
+   */
+  dropExpiredReservations(secret: MessagingSecret, timestamp: UInt64, changeSetId: ChangeSetId): Promise<void> {
+    const secretStr = secret.toString();
+
+    return this.withChangeSetAndDb(changeSetId, async (changeSet, db) => {
+      const reservedIndexes = await this.#readReservedIndexes(changeSet, db, secretStr);
+      const unexpired = reservedIndexes.filter(({ expirationTimestamp }) => BigInt(expirationTimestamp) >= timestamp);
+      if (unexpired.length !== reservedIndexes.length) {
+        changeSet.reservedIndexes.set(secretStr, unexpired);
+      }
     });
   }
 
@@ -516,11 +612,12 @@ export function windowExceededError(
 }
 
 /**
- * A change set's staged data, created and discarded as a unit: the pending index ranges and the last finalized index,
- * both keyed by directional messaging secret.
+ * A change set's staged data, created and discarded as a unit: the pending index ranges, the reserved indexes and the
+ * last finalized index, all keyed by directional messaging secret.
  */
 type SenderTaggingChangeSet = {
   pendingIndexes: Map<string, PendingIndexesEntry[]>;
+  reservedIndexes: Map<string, ReservedIndex[]>;
   lastFinalizedIndexes: Map<string, number>;
 };
 
@@ -535,6 +632,14 @@ type SenderTaggingDb = {
   //
   // directional messaging secret => { lowestIndex, highestIndex, txHash }[]
   pendingIndexes: AztecAsyncMap<string, PendingIndexesEntry[]>;
+
+  // Stores the indexes reserved in the stream of a recipient's recipient-tsk secret in a contract, keyed by that
+  // secret. This PXE does not use a reserved index, and expects to find it in a log like any other index it used.
+  // Unlike a pending index, though, it has no tx hash to track, as another party emits its log in a tx this PXE does
+  // not know: it counts as used until it expires, whether or not its log appears.
+  //
+  // directional messaging secret => { index, expirationTimestamp }[]
+  reservedIndexes: AztecAsyncMap<string, ReservedIndex[]>;
 
   // Stores the last (highest) finalized index for each directional messaging secret. We care only about the last
   // index because unlike the pending indexes, it will never happen that a finalized index would be removed and hence

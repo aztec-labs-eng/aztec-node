@@ -39,6 +39,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### New features
 
+- **A contract can create a message from an account to itself that another account emits**, with the newly public `get_recipient_tsk_messaging_secret` (in `aztec::messages::delivery::messaging_secret_derivation`), `raw_tag_from_secret_and_index` and `unconstrained_log_tag_from_raw_tag` (in `aztec::messages::delivery`), and `aes128::encrypt_with_messaging_secret` (in `aztec::messages::encryption`). A message encrypted with the account's recipient-tsk messaging secret, in a log tagged with `unconstrained_log_tag_from_raw_tag(raw_tag_from_secret_and_index(secret, index))`, is found like the messages delivered with `via_recipient_tsk_secret`. The index must be reserved first, with the PXE's `reserveTaggingIndex`.
 - **Offchain messages can be post-quantum.** If the recipient has registered a post-quantum public key, `MessageDelivery::offchain()` encrypts the message with a hybrid secret, so that it stays private even if the recipient's address key is broken, for example with a quantum computer. If they have not registered, the message is encrypted with a secret derived from their address key, as before. The wallet can refuse the latter, as it is less secure, which makes the delivery fail. `MessageDelivery::offchain().via_hybrid_secret()` forces the message to be post-quantum: the delivery fails if the recipient has not registered a key. All offchain messages have 52 fields, so they don't reveal whether they are post-quantum.
 - **`do_sync_state_with_secrets` syncs with only the messaging secrets a custom sync handler selects**, in a `SyncSecretsOptions`. A contract that calls it needs a PXE on oracle interface 33.7 or later.
 - **`MessagingSecretStrategy::recipient_tsk()` selects the `recipient-tsk` strategy in Noir tests** ([#642](https://github.com/aztec-labs-eng/aztec-node/pull/642)), set with `with_default_messaging_secret_strategy`. It is also the default strategy PXE uses if the recipient keys are in scope, so unconstrained sends to any `TestEnvironment` account, self-sends included, also use it.
@@ -155,12 +156,41 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### New features
 
+- **Recipients discover the interactive handshakes they sign**, with no need to register them. The sender emits a message that the recipient creates, from which the recipient's PXE discovers the handshake. A PXE restored from an account's keys therefore finds the messages of these handshakes too. `PXE.reserveTaggingIndex` reserves the tagging index that the recipient's wallet creates that message with: the PXE uses it for no other message until the reservation expires, 24 hours after the PXE's latest synced block. At most 84 indexes can be reserved or pending finalization at a time for each account and contract.
 - **Offchain messages can be post-quantum**, which they are if their recipient has registered a post-quantum public key. If the recipient has not, the PXE calls the new `authorizeClassicalOffchainDelivery` hook, with which a wallet can refuse to deliver the message, making the execution fail. The delivery is authorized if there is no hook. Contracts compiled against an earlier Aztec.nr deliver messages that are not post-quantum, without calling the hook.
 - **The `recipient-tsk` messaging secret strategy derives a message's secret from the recipient's tagging secret key** ([#642](https://github.com/aztec-labs-eng/aztec-node/pull/642)). Unlike with an address-derived secret, an attacker who breaks the recipient's address key, for example with a quantum computer, cannot compute its tags. It can only be used for unconstrained delivery to a recipient whose keys the PXE holds and who is in the execution's scopes, which `MessagingSecretStrategyRequest.recipientTskAvailable` reports. The send fails otherwise.
 - **`getPrivateEvents` returns each event's commitment randomness**, in `PackedPrivateEvent.randomness` ([#618](https://github.com/aztec-labs-eng/aztec-node/pull/618)). Together with the event's selector and packed content it is the preimage of the event's commitment, so a user can disclose a single private event: anyone can recompute the commitment, silo it with the contract address and find it in the nullifier tree. `BaseWallet.getPrivateEvents` is unchanged, so apps behind a wallet do not receive it.
 - **The `resolveExpirationAndPadding` hook lets a wallet choose a transaction's expiration timestamp and side-effect padding** ([#601](https://github.com/aztec-labs-eng/aztec-node/pull/601)). The PXE calls it before the final reset and tail kernels, and in kernelless simulation, with the anchor block's timestamp, the latest expiration the kernels allow, and how many side effects of each kind the transaction creates. The hook returns the expiration timestamp to publish and the length to pad each side-effect array to. The PXE fills the padding with random values shaped like real side effects, and rejects answers the kernels cannot publish. Simulation pads the same way, so its gas estimate includes the padding. `roundDownTxExpirationTimestamp` is exported so a hook can keep the default expiration. Without the hook, proving behaves as before.
 
 #### Breaking changes
+
+- **The response to an interactive handshake request includes a message from which the recipient discovers the handshake**, which a wallet that serves these requests must create and sign. The response's fields are the recipient's public keys, the partial address, the message-signing public key's x-coordinate and the sign of its y-coordinate, followed by that new message (its expiration timestamp, raw tag and ciphertext) and the signature. The signed message's fields are the chain id, the version, the registry's address, the ephemeral key's x-coordinate and the new message. The sender's transaction expires by the message's expiration timestamp. The wallet no longer needs to register the handshake as a messaging secret source, as the recipient's PXE discovers it from that message.
+
+  ```diff
+  + const { index, expirationTimestamp } = await pxe.reserveTaggingIndex({ recipient, contractAddress: registry.address });
+  + const { result: interactiveHandshakeMessage } = await registry.methods
+  +   .create_interactive_handshake_message(recipient, ephPkX, index, expirationTimestamp)
+  +   .simulate({ from: recipient });
+  + const interactiveHandshakeMessageFields = [
+  +   interactiveHandshakeMessage.expiration_timestamp,
+  +   interactiveHandshakeMessage.raw_tag,
+  +   ...interactiveHandshakeMessage.ciphertext,
+  + ].map(field => new Fr(field));
+    const message = await poseidon2HashWithSeparator(
+  -   [chainId, version, registry.address, ephPkX],
+  +   [chainId, version, registry.address, ephPkX, ...interactiveHandshakeMessageFields],
+      DomainSeparator.INTERACTIVE_HANDSHAKE_SIGNATURE,
+    );
+    const signature = await new Schnorr().constructSignature(message, masterMessageSigningSecretKey);
+    const response = [
+      ...publicKeys.toFields(),
+      partialAddress,
+      mspkX,
+      new Fr(mspkYIsPositive),
+  +   ...interactiveHandshakeMessageFields,
+      ...signatureFields,
+    ];
+  ```
 
 - **The `resolveMessagingSecretStrategy` hook also decides whether a message reuses a handshake its sender has established with the recipient.** The PXE used to reuse that handshake without calling the hook. It now calls the hook for every message whose contract does not choose the derivation, reports the handshake (if any) in the new `MessagingSecretStrategyRequest.existingHandshake` field, and reuses it only for the new `existing-handshake` strategy. `non-interactive-handshake` and `interactive-handshake` are renamed `new-non-interactive-handshake` and `new-interactive-handshake`, since they now establish a new handshake even when one exists, replacing it. Contracts compiled against an earlier Aztec.nr still reuse the handshake without calling the hook. The new `MessagingSecretStrategyRequest.recipientHasPostQuantumPublicKey` field reports whether the recipient has registered a post-quantum public key. `defaultMessagingSecretStrategy` reuses an existing handshake first, takes the whole request and returns a promise. The new `isMessagingSecretStrategyAvailable` tells which strategies a message can use, and `firstAvailableMessagingSecretStrategy` picks the first of a list that it can. Code that builds a `MessagingSecretStrategyRequest` must set `existingHandshake` and `recipientHasPostQuantumPublicKey`, and an exhaustive switch over `MessagingSecretStrategy` must handle `existing-handshake`. To keep reusing handshakes, prefer the existing one:
 
@@ -214,6 +244,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Deprecations
 
+- **The `handshake` kind of `MessagingSecretSource` is deprecated.** Recipients discover the handshakes of the standard handshake registry on their own, interactive ones included, so it is only needed for the interactive handshakes of an earlier registry.
 - **`AuthorizationResponse` replaces `UtilityCallAuthorizationResponse`.** The old name still works and is deprecated.
 - **`computeMessagingSecretFromPoint` replaces `computeAppSiloedSharedSecretFromPoint` and `appSiloEcdhSharedSecretPoint`, and `computeEcdhMessagingSecret` replaces `appSiloEcdhSharedSecret`** in `@aztec-labs/stdlib/logs` ([#756](https://github.com/aztec-labs-eng/aztec-node/pull/756)). The old names still work and are deprecated.
 - **Tagging secrets are renamed messaging secrets** ([#646](https://github.com/aztec-labs-eng/aztec-node/pull/646)). The old names still work and are deprecated. On the PXE, `registerMessagingSecretSource`, `getMessagingSecretSources` and `removeMessagingSecretSource` replace `registerTaggingSecretSource`, `getTaggingSecretSources` and `removeTaggingSecretSource`, and the `MessagingSecretSource` and `RegisteredMessagingSecretSource` types replace `TaggingSecretSource` and `RegisteredTaggingSecretSource`. In `@aztec-labs/pxe/config`, `MessagingSecretStrategy`, `MessagingSecretStrategyRequest`, `ResolveMessagingSecretStrategy` and `defaultMessagingSecretStrategy` replace `TaggingSecretStrategy`, `TaggingSecretStrategyRequest`, `ResolveTaggingSecretStrategy` and `defaultTaggingSecretStrategy`. In `@aztec-labs/stdlib/logs`, `MessagingSecret`, `MessagingSecretSchema` and `messagingSecretFromString` replace `AppTaggingSecret`, `AppTaggingSecretSchema` and `appTaggingSecretFromString`, and `computeAddressDerivedSharedSecretPoint` replaces `computeSharedTaggingSecret`.

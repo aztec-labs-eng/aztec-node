@@ -28,6 +28,7 @@ import {
   PXE,
   type PXECreationOptions,
   type PackedPrivateEvent,
+  type TaggingIndexReservation,
   createPXE,
 } from '@aztec-labs/pxe/server';
 import type { EventSelector } from '@aztec-labs/stdlib/abi';
@@ -429,6 +430,14 @@ export class TestWallet extends BaseWallet {
    */
   registerMessagingSecretSource(source: Exclude<MessagingSecretSource, { kind: 'address-derived' }>): Promise<void> {
     return this.pxe.registerMessagingSecretSource(source);
+  }
+
+  /** Test-only surface over {@link PXE.reserveTaggingIndex}, which the base `Wallet` does not expose. */
+  reserveTaggingIndex(args: {
+    recipient: AztecAddress;
+    contractAddress: AztecAddress;
+  }): Promise<TaggingIndexReservation> {
+    return this.pxe.reserveTaggingIndex(args);
   }
 
   stop(): Promise<void> {

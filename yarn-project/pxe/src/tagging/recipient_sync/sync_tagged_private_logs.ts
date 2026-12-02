@@ -53,6 +53,10 @@ import { findHighestIndexes } from './utils/find_highest_indexes.js';
  *    If that *other* device would anchor to a block older than `B_N` then that tx could never be included in a block
  * because it would already have been expired.
  *
+ * An index can also be reserved for a transaction that another party proves. It must be included at most
+ * `MAX_TX_LIFETIME` seconds after the timestamp of the block the index was reserved at, so the same reasoning applies
+ * with that block in place of the anchor block.
+ *
  * Therefore, once we see that index `I` has been used in a block that is at least `MAX_TX_LIFETIME`
  * seconds old, we can safely stop syncing logs for all indexes <= `I` and set highestAgedIndex = `I`.
  *

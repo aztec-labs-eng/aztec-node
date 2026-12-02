@@ -110,6 +110,10 @@
       "kind": "multimap"
     },
     {
+      "name": "reserved_indexes",
+      "kind": "map"
+    },
+    {
       "name": "senders",
       "kind": "map"
     }

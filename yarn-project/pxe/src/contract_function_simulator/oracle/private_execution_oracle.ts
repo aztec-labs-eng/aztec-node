@@ -1,7 +1,6 @@
 import { MAX_FR_CALLDATA_TO_ALL_ENQUEUED_CALLS, PRIVATE_CONTEXT_INPUTS_LENGTH } from '@aztec-labs/constants';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { createLogger } from '@aztec-labs/foundation/log';
-import { allToCompletion } from '@aztec-labs/foundation/promise';
 import { Timer } from '@aztec-labs/foundation/timer';
 import { toACVMWitness } from '@aztec-labs/simulator/client';
 import {
@@ -41,7 +40,7 @@ import {
 } from '../../hooks/resolve_messaging_secret_strategy.js';
 import { assertAllowedScope, isAllowedScope } from '../../storage/allowed_scopes.js';
 import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
-import { syncSenderTaggingIndexes } from '../../tagging/index.js';
+import { getNextTaggingIndex } from '../../tagging/index.js';
 import type { ExecutionNoteCache } from '../execution_note_cache.js';
 import { ExecutionTaggingIndexCache } from '../execution_tagging_index_cache.js';
 import type { HashedValuesCache } from '../hashed_values_cache.js';
@@ -421,34 +420,23 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
     return index;
   }
 
-  async #getIndexToUseForSecret(secret: MessagingSecret): Promise<number> {
-    // If we have the tagging index in the cache, we use it. If not we obtain it from the execution data provider.
+  #getIndexToUseForSecret(secret: MessagingSecret): Promise<number> {
+    // The store does not know the indexes used earlier in this tx, so those in the tx's cache take precedence.
     const lastUsedIndexInTx = this.taggingIndexCache.getLastUsedIndex(secret);
 
     if (lastUsedIndexInTx !== undefined) {
-      return lastUsedIndexInTx + 1;
+      return Promise.resolve(lastUsedIndexInTx + 1);
     } else {
-      // This is a messaging secret we've not yet used in this tx, so first sync our store to make sure its indices
-      // are up to date. We do this here because this store is not synced as part of the global sync because
-      // that'd be wasteful as most messaging secrets are not used in each tx.
-      const [{ finalized }, anchor] = await allToCompletion([
-        this.l2TipsStore.getL2Tips(),
-        this.anchorBlockHeader.toBlockParameter(),
-      ]);
-      await syncSenderTaggingIndexes(
+      // This is a messaging secret we've not yet used in this tx.
+      return getNextTaggingIndex(
         secret,
         this.aztecNode,
         this.senderTaggingStore,
         this.caches.siloedTags,
-        finalized.block.number,
-        anchor,
+        this.l2TipsStore,
+        this.anchorBlockHeader,
         this.changeSetId,
       );
-
-      const lastUsedIndex = await this.senderTaggingStore.getLastUsedIndex(secret, this.changeSetId);
-      // If lastUsedIndex is undefined, we've never used this secret, so start from 0
-      // Otherwise, the next index to use is one past the last used index
-      return lastUsedIndex === undefined ? 0 : lastUsedIndex + 1;
     }
   }
 

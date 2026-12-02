@@ -347,7 +347,7 @@ pub unconstrained fn decrypt_with_ecdh_secret(
 /// Anyone who knows `messaging_secret` can decrypt the result with [`decrypt_with_messaging_secret`]. The ciphertext
 /// has the same format and length as those of [`encrypt_with_ecdh_secret`], with a fresh random salt in place of the
 /// ephemeral public key, so the two are indistinguishable to observers.
-pub(crate) fn encrypt_with_messaging_secret<let PlaintextLen: u32>(
+pub fn encrypt_with_messaging_secret<let PlaintextLen: u32>(
     plaintext: [Field; PlaintextLen],
     messaging_secret: Field,
 ) -> [Field; MESSAGE_CIPHERTEXT_LEN] {
