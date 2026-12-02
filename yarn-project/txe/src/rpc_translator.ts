@@ -1208,12 +1208,13 @@ export class RPCTranslator {
     return callTxeHandler({
       oracle: 'aztec_txe_executeUtilityFunction',
       inputs,
-      handler: ([from, targetContractAddress, functionSelector, args, authorizedUtilityCallTargets]) =>
+      handler: ([from, targetContractAddress, functionSelector, args, scopes, authorizedUtilityCallTargets]) =>
         this.stateHandler.executeUtilityFunction(
           from,
           targetContractAddress,
           functionSelector,
           args,
+          scopes,
           authorizedUtilityCallTargets,
         ),
     });

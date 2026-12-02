@@ -111,6 +111,7 @@ export interface ITxeExecutionOracle {
     targetContractAddress: AztecAddress,
     functionSelector: FunctionSelector,
     args: Fr[],
+    scopes: AztecAddress[],
     changeSetId: ChangeSetId,
     authorizedUtilityCallTargets: AztecAddress[],
   ): Promise<Fr[]>;

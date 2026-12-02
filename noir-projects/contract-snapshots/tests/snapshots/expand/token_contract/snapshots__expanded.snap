@@ -2,7 +2,6 @@
 source: tests/snapshots.rs
 expression: stdout
 ---
-
 use aztec::macros::aztec;
 use aztec::macros::aztec;
 
@@ -3911,7 +3910,7 @@ mod test {
             for i in 0_u32..messages.len() {
                 batch.push(messages.get(i));
             };
-            env.execute_utility(Token::at(token_contract_address).offchain_receive(batch));
+            env.execute_utility([owner, recipient], Token::at(token_contract_address).offchain_receive(batch));
             utils::check_private_balance(env, token_contract_address, owner, mint_amount - transfer_amount);
             utils::check_private_balance(env, token_contract_address, recipient, transfer_amount);
         }
@@ -4275,7 +4274,7 @@ mod test {
         }
 
         pub unconstrained fn check_private_balance(env: TestEnvironment, token_contract_address: AztecAddress, address: AztecAddress, address_amount: u128) {
-            assert(env.execute_utility(Token::at(token_contract_address).balance_of_private(address)) == address_amount);
+            assert(env.execute_utility([address], Token::at(token_contract_address).balance_of_private(address)) == address_amount);
         }
 
         pub unconstrained fn setup_and_mint_to_private_with_proxy() -> (TestEnvironment, AztecAddress, AztecAddress, AztecAddress, u128, AztecAddress) {

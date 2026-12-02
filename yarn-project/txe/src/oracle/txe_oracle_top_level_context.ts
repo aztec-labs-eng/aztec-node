@@ -892,6 +892,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
     targetContractAddress: AztecAddress,
     functionSelector: FunctionSelector,
     args: Fr[],
+    scopes: AztecAddress[],
     changeSetId: ChangeSetId,
     authorizedUtilityCallTargets: AztecAddress[],
   ) {
@@ -916,7 +917,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
       },
       anchorBlockHeader: blockHeader,
       changeSetId,
-      scopes: await this.keyStore.getAccounts(),
+      scopes,
       triggeredBy: undefined,
     });
 
@@ -932,7 +933,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
 
     return this.executeUtilityCall(call, {
       from,
-      scopes: await this.keyStore.getAccounts(),
+      scopes,
       changeSetId,
       authorizedUtilityCallTargets,
     });
