@@ -253,6 +253,7 @@ describe('sequencer', () => {
     publisher.enqueueGovernanceCastSignal.mockResolvedValue(true);
     publisher.enqueueSlashingActions.mockResolvedValue(true);
     publisher.enqueuePruneIfPrunable.mockResolvedValue(false);
+    publisher.getL1GasPriceAboveCap.mockResolvedValue(undefined);
     publisher.sendRequestsAt.mockResolvedValue({
       result: { receipt: { status: 'success' } as any },
       successfulActions: ['propose'],
@@ -840,6 +841,67 @@ describe('sequencer', () => {
         expect.any(Function),
       );
       expect(publisher.sendRequestsAt).toHaveBeenCalledWith(SlotNumber(newSlotNumber));
+    });
+
+    describe('L1 gas price above the publisher cap', () => {
+      const aboveCap = { baseFee: 10n, priorityFee: 2n, limit: 11n };
+
+      it('skips building this iteration but still votes', async () => {
+        await setupSingleTxBlock();
+        publisher.getL1GasPriceAboveCap.mockResolvedValue(aboveCap);
+        const payload = EthAddress.random();
+        sequencer.updateConfig({ governanceProposerPayload: payload });
+        validatorClient.getValidatorAddresses.mockReturnValue([signer.address]);
+        epochCache.lookupProposer.mockResolvedValue(makeProposerLookup(signer.address));
+
+        await sequencer.work();
+        await sequencer.awaitLastProposalSubmission();
+
+        expect(checkpointBuilder.buildBlockCalls).toHaveLength(0);
+        expect(p2p.broadcastProposal).not.toHaveBeenCalled();
+        expect(publisher.enqueueProposeCheckpoint).not.toHaveBeenCalled();
+        expect(publisher.enqueueGovernanceCastSignal).toHaveBeenCalledWith(
+          payload,
+          SlotNumber(newSlotNumber),
+          expect.any(EthAddress),
+          expect.any(Function),
+        );
+      });
+
+      it('waits for the next L1 slot before checking the price again', async () => {
+        await setupSingleTxBlock();
+        publisher.getL1GasPriceAboveCap.mockResolvedValueOnce(aboveCap).mockResolvedValue(undefined);
+
+        await sequencer.work();
+        await sequencer.work();
+        await sequencer.awaitLastProposalSubmission();
+
+        expect(checkpointBuilder.buildBlockCalls).toHaveLength(0);
+        expect(publisher.enqueueProposeCheckpoint).not.toHaveBeenCalled();
+      });
+
+      it('builds for the same target slot once the price falls back under the cap', async () => {
+        await setupSingleTxBlock();
+        publisher.getL1GasPriceAboveCap.mockResolvedValueOnce(aboveCap).mockResolvedValue(undefined);
+
+        await sequencer.work();
+        dateProvider.advanceTime(l1Constants.ethereumSlotDuration);
+        await sequencer.work();
+        await sequencer.awaitLastProposalSubmission();
+
+        expectPublisherProposeL2Block();
+      });
+
+      it('builds above the cap when skipping is disabled', async () => {
+        sequencer.updateConfig({ skipBuildingAboveL1GasPriceMax: false });
+        await setupSingleTxBlock();
+        publisher.getL1GasPriceAboveCap.mockResolvedValue(aboveCap);
+
+        await sequencer.work();
+        await sequencer.awaitLastProposalSubmission();
+
+        expectPublisherProposeL2Block();
+      });
     });
 
     it('skips the slot without building or broadcasting when no publisher can afford the proposal', async () => {

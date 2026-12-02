@@ -140,6 +140,7 @@ export const P75AllTxsPriorityFeeStrategy: PriorityFeeStrategy = {
     );
     const estimateForCap = networkEstimate > minimumEstimateForCap ? networkEstimate : minimumEstimateForCap;
     const maxReasonableFee = estimateForCap * 100n;
+    const uncappedPriorityFee = competitiveFee;
     if (competitiveFee > maxReasonableFee) {
       logger?.debug('Competitive fee exceeds sanity cap, using capped value', {
         competitiveFee: formatGwei(competitiveFee),
@@ -162,6 +163,7 @@ export const P75AllTxsPriorityFeeStrategy: PriorityFeeStrategy = {
 
     return {
       priorityFee: competitiveFee,
+      uncappedPriorityFee,
       latestBlock,
       blobBaseFee,
       debugInfo,
