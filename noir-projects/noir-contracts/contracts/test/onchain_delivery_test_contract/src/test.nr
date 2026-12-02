@@ -82,6 +82,7 @@ unconstrained fn unconstrained_delivery_works_alongside_constrained_delivery() {
     assert_eq(next_unconstrained_index, 1);
 
     let maybe_handshake = env.execute_utility_opts(
+        [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
         registry.get_app_siloed_secrets(sender, recipient),
     );
@@ -91,6 +92,7 @@ unconstrained fn unconstrained_delivery_works_alongside_constrained_delivery() {
 
     let handshake = env
         .execute_utility_opts(
+            [sender],
             ExecuteUtilityOptions::new().with_from(test_address),
             registry.get_app_siloed_secrets(sender, recipient),
         )
@@ -113,6 +115,7 @@ unconstrained fn rehandshake_replaces_registry_secret_for_future_delivery() {
     env.call_private_opts(sender, authorizing(registry_address), test_contract.emit_event(recipient, 1));
     let first_secret = env
         .execute_utility_opts(
+            [sender],
             ExecuteUtilityOptions::new().with_from(test_address),
             registry.get_app_siloed_secrets(sender, recipient),
         )
@@ -122,6 +125,7 @@ unconstrained fn rehandshake_replaces_registry_secret_for_future_delivery() {
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
     let second_secret = env
         .execute_utility_opts(
+            [sender],
             ExecuteUtilityOptions::new().with_from(test_address),
             registry.get_app_siloed_secrets(sender, recipient),
         )
@@ -148,6 +152,7 @@ unconstrained fn a_tx_with_two_sends_reuses_the_handshake_of_the_first() {
 
     let secret = env
         .execute_utility_opts(
+            [sender],
             ExecuteUtilityOptions::new().with_from(test_address),
             registry.get_app_siloed_secrets(sender, recipient),
         )
@@ -184,6 +189,7 @@ unconstrained fn interactive_handshake_reuses_an_existing_registry_handshake() {
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
     let secret = env
         .execute_utility_opts(
+            [sender],
             ExecuteUtilityOptions::new().with_from(test_address),
             registry.get_app_siloed_secrets(sender, recipient),
         )
@@ -221,6 +227,7 @@ unconstrained fn recipient_tsk_secret_derivation_overrides_the_wallet_strategy()
     env.call_private(sender, test_contract.emit_event_via_recipient_tsk_secret(sender, 2));
 
     let maybe_handshake = env.execute_utility_opts(
+        [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
         registry.get_app_siloed_secrets(sender, sender),
     );
@@ -253,6 +260,7 @@ unconstrained fn fails_at_index_above_zero_without_prior_nullifier() {
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
     let secret = env
         .execute_utility_opts(
+            [sender],
             ExecuteUtilityOptions::new().with_from(test_address),
             registry.get_app_siloed_secrets(sender, recipient),
         )

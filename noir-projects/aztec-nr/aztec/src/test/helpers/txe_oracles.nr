@@ -21,7 +21,7 @@ use crate::protocol::{
 /// [`oracle::version`](crate::oracle::version), which covers oracles used during contract execution by PXE.
 ///
 /// The TypeScript counterparts are in `yarn-project/txe/src/oracle/txe_oracle_version.ts`.
-pub global TXE_ORACLE_VERSION_MAJOR: Field = 11;
+pub global TXE_ORACLE_VERSION_MAJOR: Field = 12;
 pub global TXE_ORACLE_VERSION_MINOR: Field = 0;
 
 /// Asserts that the TXE oracle interface version is compatible.
@@ -114,11 +114,12 @@ pub unconstrained fn set_private_txe_context(
     set_private_txe_context_oracle(contract_address, anchor_block_number, gas_settings)
 }
 
-pub unconstrained fn execute_utility_function<let M: u32, let N: u32, let T: u32>(
+pub unconstrained fn execute_utility_function<let M: u32, let N: u32, let S: u32, let T: u32>(
     from: Option<AztecAddress>,
     contract_address: AztecAddress,
     function_selector: FunctionSelector,
     args: [Field; M],
+    scopes: [AztecAddress; S],
     authorized_utility_call_targets: [AztecAddress; T],
 ) -> [Field; N] {
     execute_utility_function_oracle(
@@ -126,6 +127,7 @@ pub unconstrained fn execute_utility_function<let M: u32, let N: u32, let T: u32
         contract_address,
         function_selector,
         args,
+        scopes,
         authorized_utility_call_targets,
     )
 }
@@ -274,11 +276,12 @@ unconstrained fn public_call_new_flow_oracle<let M: u32, let N: u32>(
 ) -> [Field; N] {}
 
 #[oracle(aztec_txe_executeUtilityFunction)]
-unconstrained fn execute_utility_function_oracle<let M: u32, let N: u32, let T: u32>(
+unconstrained fn execute_utility_function_oracle<let M: u32, let N: u32, let S: u32, let T: u32>(
     from: Option<AztecAddress>,
     contract_address: AztecAddress,
     function_selector: FunctionSelector,
     args: [Field; M],
+    scopes: [AztecAddress; S],
     authorized_utility_call_targets: [AztecAddress; T],
 ) -> [Field; N] {}
 
