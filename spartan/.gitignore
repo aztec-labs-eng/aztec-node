@@ -25,10 +25,7 @@ environments/*
 !environments/source-env.sh
 !environments/staging-public.env
 !environments/staging-internal.env
-!environments/testnet-canary.env
 !environments/testnet.env
-!environments/testnet-v5.env
-!environments/testnet-v4.env
 !environments/mainnet.env
 !environments/mainnet-v4.env
 !environments/tps-scenario.env
