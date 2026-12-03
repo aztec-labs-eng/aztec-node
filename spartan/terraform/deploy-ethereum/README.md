@@ -20,11 +20,20 @@ instance's Helm releases, PVCs, PVs, and disks; see the
 before doing so.
 
 `local.mainnet_serving_slot` selects which slot backs the public mainnet Kong
-execution and beacon routes, the metrics collector, and the in-cluster
+execution, WebSocket and beacon routes, the metrics collector, and the in-cluster
 `mainnet-execution` (`:8545` HTTP, `:8546` WebSocket) and `mainnet-beacon` (`:5052`)
 Services. In-cluster consumers should use those Service names (listed in the
 `mainnet_serving_urls` output) so a swap needs no consumer change. Instance
 endpoints and storage identifiers are in the `mainnet_instances` output.
+
+Each chain also serves Reth's WebSocket API publicly at
+`wss://ws.eth-<chain>.rpc.aztec-labs.com`, behind the same API keys as the HTTP
+routes. Send the key in the `apikey` header of the upgrade request, or as the
+first path segment (`wss://ws.eth-mainnet.rpc.aztec-labs.com/<key>`) for clients
+that cannot set headers. The route uses its own `<chain>-execution-ws` Service,
+whose Kong timeouts match `local.ws_timeout_seconds`. That value is also the
+public load balancer's backend timeout, which closes every WebSocket after that
+long whether it is idle or not, so clients must reconnect and resubscribe.
 
 The legacy `mainnet` pair no longer provides private LoadBalancer endpoints.
 Deleting its PVCs also deletes their backing disks under the PVs' `Delete`
@@ -96,9 +105,11 @@ Changing the affinity before the switch can restart the serving blue pods.
    they recover.
 
 6. **Move public traffic** by setting `local.mainnet_serving_slot` to the new
-   slot. The plan should only change the backend Service of the two mainnet Kong
-   Ingresses, the metrics scrape targets, and the selectors of `mainnet-execution`
-   and `mainnet-beacon`. Node-local state does not move: clients must recreate
+   slot. The plan should only change the backend Service of the mainnet execution
+   and beacon Kong Ingresses, the metrics scrape targets, and the selectors of
+   `mainnet-execution`, `mainnet-execution-ws` and `mainnet-beacon`. Open
+   WebSocket connections stay on the old pair until they reconnect. Node-local
+   state does not move: clients must recreate
    filters and reconnect subscriptions. To roll back while the previous slot
    still exists, set it as the serving slot and apply again.
 

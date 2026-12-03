@@ -51,6 +51,9 @@ locals {
   storage_class_name  = "standard-rwo"
   irm_metric_catalog  = yamldecode(file("${path.module}/../../metrics/irm-ethereum.yaml"))
 
+  # The public load balancer closes a WebSocket once it has been open this long, idle or not.
+  ws_timeout_seconds = 3600
+
   ethereum_chains = {
     sepolia = {
       reth_image          = "ghcr.io/paradigmxyz/reth:v2.7.0"
@@ -68,8 +71,9 @@ locals {
         requests = { cpu = "1", memory = "8Gi" }
         limits   = { cpu = "4", memory = "16Gi" }
       }
-      execution_hosts = ["json-rpc.eth-sepolia.rpc.aztec-labs.com"]
-      beacon_hosts    = ["beacon.eth-sepolia.rpc.aztec-labs.com"]
+      execution_hosts    = ["json-rpc.eth-sepolia.rpc.aztec-labs.com"]
+      execution_ws_hosts = ["ws.eth-sepolia.rpc.aztec-labs.com"]
+      beacon_hosts       = ["beacon.eth-sepolia.rpc.aztec-labs.com"]
       # Glamsterdam state-creation repricing pushes L1 contract deploy estimates past reth's 50M default.
       reth_extra_args = [
         "--gpo.ignoreprice=2",
@@ -89,8 +93,9 @@ locals {
         requests = { cpu = "1", memory = "12Gi" }
         limits   = { cpu = "8", memory = "24Gi" }
       }
-      execution_hosts = ["json-rpc.eth-mainnet.rpc.aztec-labs.com"]
-      beacon_hosts    = ["beacon.eth-mainnet.rpc.aztec-labs.com"]
+      execution_hosts    = ["json-rpc.eth-mainnet.rpc.aztec-labs.com"]
+      execution_ws_hosts = ["ws.eth-mainnet.rpc.aztec-labs.com"]
+      beacon_hosts       = ["beacon.eth-mainnet.rpc.aztec-labs.com"]
       reth_extra_args = [
         "--gpo.ignoreprice=2",
         "--http.api=eth,net,web3,trace",
@@ -119,12 +124,14 @@ locals {
     mainnet = {
       reth_service       = local.mainnet_serving_clients.reth.service_name
       reth_port          = local.mainnet_serving_services.reth.ports.http-rpc
+      reth_ws_service    = kubernetes_service_v1.execution_ws["mainnet"].metadata[0].name
       lighthouse_service = local.mainnet_serving_clients.lighthouse.service_name
       lighthouse_port    = local.mainnet_serving_services.lighthouse.ports.http-api
     }
     sepolia = {
       reth_service       = module.ethereum_nodes["sepolia"].reth_service_name
       reth_port          = module.ethereum_nodes["sepolia"].reth_http_port
+      reth_ws_service    = kubernetes_service_v1.execution_ws["sepolia"].metadata[0].name
       lighthouse_service = module.ethereum_nodes["sepolia"].lighthouse_service_name
       lighthouse_port    = module.ethereum_nodes["sepolia"].lighthouse_http_port
     }
@@ -137,6 +144,17 @@ locals {
         route_namespace             = local.namespace
         upstream_service_name       = node.reth_service
         upstream_service_port       = node.reth_port
+        auth_mode                   = "keyed_only"
+        anonymous_rate_limit_minute = 0
+        path                        = "/"
+        path_type                   = "Prefix"
+        strip_path                  = false
+      }
+      "${chain}-execution-ws" = {
+        hosts                       = local.ethereum_chains[chain].execution_ws_hosts
+        route_namespace             = local.namespace
+        upstream_service_name       = node.reth_ws_service
+        upstream_service_port       = local.reth_ws_port
         auth_mode                   = "keyed_only"
         anonymous_rate_limit_minute = 0
         path                        = "/"
@@ -249,6 +267,48 @@ module "ethereum_nodes" {
   depends_on = [kubernetes_namespace_v1.ethereum]
 }
 
+locals {
+  reth_ws_port = 8546
+
+  execution_ws_reth_releases = {
+    mainnet = local.mainnet_serving_clients.reth.release_name
+    sepolia = module.ethereum_nodes["sepolia"].reth_release_name
+  }
+}
+
+# Kong takes upstream timeouts from Service annotations, so WebSocket traffic gets its own
+# Service to keep long timeouts off the HTTP routes.
+resource "kubernetes_service_v1" "execution_ws" {
+  provider = kubernetes.gke-cluster
+  for_each = local.execution_ws_reth_releases
+
+  metadata {
+    name      = "${each.key}-execution-ws"
+    namespace = local.namespace
+    annotations = {
+      "konghq.com/read-timeout"  = tostring(local.ws_timeout_seconds * 1000)
+      "konghq.com/write-timeout" = tostring(local.ws_timeout_seconds * 1000)
+    }
+  }
+
+  spec {
+    type = "ClusterIP"
+    selector = {
+      "app.kubernetes.io/instance" = each.value
+      "app.kubernetes.io/name"     = "reth"
+    }
+
+    port {
+      name        = "ws-rpc"
+      port        = local.reth_ws_port
+      protocol    = "TCP"
+      target_port = "ws-rpc"
+    }
+  }
+
+  depends_on = [kubernetes_namespace_v1.ethereum]
+}
+
 module "rpc_gateway" {
   source = "../modules/rpc-gateway"
 
@@ -291,6 +351,7 @@ module "rpc_gateway" {
   FRONTEND_STATIC_IP_ENABLED      = var.FRONTEND_STATIC_IP_ENABLED
   FRONTEND_STATIC_IP_NAME         = var.FRONTEND_STATIC_IP_NAME
   GCP_MANAGED_CERTIFICATE_ENABLED = var.GCP_MANAGED_CERTIFICATE_ENABLED
+  FRONTEND_BACKEND_TIMEOUT_SEC    = local.ws_timeout_seconds
 
   depends_on = [module.ethereum_nodes]
 }
