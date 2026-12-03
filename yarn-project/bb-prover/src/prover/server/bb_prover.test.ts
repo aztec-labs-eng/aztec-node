@@ -1,12 +1,17 @@
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { ProvingError } from '@aztec-labs/stdlib/errors';
+import { InboxParityPrivateInputs } from '@aztec-labs/stdlib/parity';
 import { makeInboxParityPrivateInputs } from '@aztec-labs/stdlib/testing';
-import { getTelemetryClient } from '@aztec-labs/telemetry-client';
+import { Attributes, Metrics, getTelemetryClient } from '@aztec-labs/telemetry-client';
+import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 import { jest } from '@jest/globals';
+import { Buffer } from 'buffer';
 import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { BBNativeRollupProver } from './bb_prover.js';
+import { BBJsInstance } from '../../bb/bb_js_backend.js';
+import { BBNativeRollupProver, type BBProverConfig } from './bb_prover.js';
 
 describe('BBNativeRollupProver', () => {
   let workingDirectory: string;
@@ -20,6 +25,20 @@ describe('BBNativeRollupProver', () => {
     await fs.rm(workingDirectory, { recursive: true, force: true });
   });
 
+  function makeProverConfig(noirExecuteBinaryPath: string): BBProverConfig {
+    return {
+      bbBinaryPath: path.join(workingDirectory, 'unused-bb'),
+      bbWorkingDirectory: path.join(workingDirectory, 'bb'),
+      bbSkipCleanup: false,
+      numConcurrentIVCVerifiers: 1,
+      bbIVCConcurrency: 1,
+      bbChonkVerifyMaxBatch: 1,
+      bbChonkVerifyConcurrency: 1,
+      noirExecuteBinaryPath,
+      noirExecuteWorkingDirectory: path.join(workingDirectory, 'acvm'),
+    };
+  }
+
   /**
    * Builds a prover whose `noir-execute` is a shell script, so proving fails during witness generation, before bb is
    * ever started. The script receives the prover file as `$5`, the output directory as `$8` and the witness name as
@@ -28,24 +47,10 @@ describe('BBNativeRollupProver', () => {
   async function makeProver(noirExecuteBody: string): Promise<BBNativeRollupProver> {
     const noirExecuteBinaryPath = path.join(workingDirectory, 'noir-execute.sh');
     await fs.writeFile(noirExecuteBinaryPath, `#!/bin/sh\n${noirExecuteBody}\n`, { mode: 0o755 });
-    const noirExecuteWorkingDirectory = path.join(workingDirectory, 'acvm');
-    const bbWorkingDirectory = path.join(workingDirectory, 'bb');
-    await fs.mkdir(noirExecuteWorkingDirectory);
-    await fs.mkdir(bbWorkingDirectory);
-    return new BBNativeRollupProver(
-      {
-        bbBinaryPath: path.join(workingDirectory, 'unused-bb'),
-        bbWorkingDirectory,
-        bbSkipCleanup: false,
-        numConcurrentIVCVerifiers: 1,
-        bbIVCConcurrency: 1,
-        bbChonkVerifyMaxBatch: 1,
-        bbChonkVerifyConcurrency: 1,
-        noirExecuteBinaryPath,
-        noirExecuteWorkingDirectory,
-      },
-      getTelemetryClient(),
-    );
+    const config = makeProverConfig(noirExecuteBinaryPath);
+    await fs.mkdir(config.noirExecuteWorkingDirectory);
+    await fs.mkdir(config.bbWorkingDirectory);
+    return new BBNativeRollupProver(config, getTelemetryClient());
   }
 
   async function proveWith(prover: BBNativeRollupProver): Promise<unknown> {
@@ -56,6 +61,69 @@ describe('BBNativeRollupProver', () => {
     }
     throw new Error('Expected proving to fail');
   }
+
+  describe('stable bb fallback', () => {
+    let config: BBProverConfig;
+    let telemetry: InMemoryMetrics;
+    const inputs = InboxParityPrivateInputs.fromMessages([Fr.ONE], Fr.ZERO, Fr.ONE);
+
+    beforeEach(async () => {
+      telemetry = new InMemoryMetrics();
+      const binDirectory = path.resolve('../../labs-aztec-toolchain/bin');
+      const bbBinaryPath = path.resolve(process.env.BB_BINARY_PATH || path.join(binDirectory, 'bb-avm'));
+      const bbBoostedBinaryPath = path.join(workingDirectory, 'boosted-bb');
+      await fs.symlink(bbBinaryPath, bbBoostedBinaryPath);
+      config = {
+        ...makeProverConfig(process.env.NOIR_EXECUTE_BINARY_PATH || path.join(binDirectory, 'noir-execute')),
+        bbBinaryPath,
+        bbBoostedBinaryPath,
+      };
+    });
+
+    afterEach(async () => {
+      await telemetry.stop();
+    });
+
+    it('returns a valid stable proof after rejecting an invalid boosted proof', async () => {
+      const create = BBJsInstance.create.bind(BBJsInstance);
+      jest.spyOn(BBJsInstance, 'create').mockImplementation(async (binaryPath, ...options) => {
+        const instance = await create(binaryPath, ...options);
+        if (binaryPath === config.bbBoostedBinaryPath) {
+          const generate = instance.generateProof.bind(instance);
+          jest.spyOn(instance, 'generateProof').mockImplementation(async (...args) => {
+            const result = await generate(...args);
+            const i = Math.floor(result.proofFields.length / 2);
+            result.proofFields[i] = Fr.fromBuffer(Buffer.from(result.proofFields[i])).add(Fr.ONE).toBuffer();
+            return result;
+          });
+        }
+        return instance;
+      });
+
+      const prover = await BBNativeRollupProver.new(config, telemetry);
+      const { proof } = await prover.getInboxParityProof(inputs);
+      await expect(prover.verifyProof('InboxParity4Artifact', proof.binaryProof)).resolves.toBeUndefined();
+      expect((await telemetry.collect())[Metrics.CIRCUIT_PROVING_FALLBACK_COUNT.name]).toEqual([
+        { value: 1, attributes: { [Attributes.PROTOCOL_CIRCUIT_NAME]: 'inbox-parity-4' } },
+      ]);
+    });
+
+    it('propagates a retryable stable verifier startup failure without proving again', async () => {
+      const startupError = new ProvingError('Failed to start bb process', undefined, true);
+      const create = BBJsInstance.create.bind(BBJsInstance);
+      jest.spyOn(BBJsInstance, 'create').mockImplementation((binaryPath, ...options) => {
+        return binaryPath === config.bbBinaryPath ? Promise.reject(startupError) : create(binaryPath, ...options);
+      });
+
+      const prover = await BBNativeRollupProver.new(config, telemetry);
+      await expect(prover.getInboxParityProof(inputs)).rejects.toMatchObject({
+        retry: true,
+        cause: startupError,
+        message: expect.stringMatching(/^Failed to verify proof\b/),
+      });
+      expect((await telemetry.collect())[Metrics.CIRCUIT_PROVING_FALLBACK_COUNT.name]).toBeUndefined();
+    });
+  });
 
   const parityReturn = {
     /* eslint-disable camelcase */

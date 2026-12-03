@@ -13,7 +13,15 @@ export interface L1TxRequest {
   abi?: Abi;
 }
 
-export type L1TxConfig = Partial<L1TxUtilsConfig> & { gasLimit?: bigint; txTimeoutAt?: Date };
+export type L1TxConfig = Partial<L1TxUtilsConfig> & {
+  gasLimit?: bigint;
+  txTimeoutAt?: Date;
+  /**
+   * Whether speed-ups of this transaction bid the fee strategy's market tip without its sanity cap. The configured
+   * `maxGwei` still bounds the price, and speed-ups stop once the minimum replacement bump no longer fits under it.
+   */
+  skipTipSanityCapOnSpeedUps?: boolean;
+};
 
 /** Options for sending a tx and monitoring it until it is mined. */
 export type SendAndMonitorOpts = {
@@ -90,6 +98,18 @@ export class UnknownMinedTxError extends Error {
   constructor(nonce: number, account: string) {
     super(`Nonce ${nonce} from account ${account} is MINED but not by one of our expected transactions`);
     this.name = 'UnknownMinedTxError';
+  }
+}
+
+/** The configured fee ceiling cannot accommodate the minimum replacement bump. */
+export class L1ReplacementFeeCapError extends Error {
+  constructor(
+    public readonly fee: 'maxFeePerGas' | 'maxFeePerBlobGas',
+    public readonly minimum: bigint,
+    public readonly limit: bigint,
+  ) {
+    super(`Cannot replace L1 transaction: minimum ${fee} ${minimum} wei exceeds configured limit ${limit} wei`);
+    this.name = 'L1ReplacementFeeCapError';
   }
 }
 

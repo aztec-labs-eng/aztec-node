@@ -45,6 +45,13 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Breaking changes
 
+- **`TestEnvironment::execute_utility` and `execute_utility_opts` take the accounts in scope as their first argument.** A utility function run from a Noir test now sees only the notes and secrets of those accounts, as it does when run from a wallet, instead of those of every account in the environment. Pass the accounts whose private information the function reads, or `[]` if it reads none. An address set with `ExecuteUtilityOptions::with_from` is not in scope unless it is also passed. Only the accounts in scope are synced, which makes these calls faster in tests with many accounts or contracts.
+
+  ```diff
+  - env.execute_utility(Token::at(token).balance_of_private(owner));
+  + env.execute_utility([owner], Token::at(token).balance_of_private(owner));
+  ```
+
 - **`compute_secret_hash` is renamed `compute_private_content_hash`, and it returns a different hash** ([#689](https://github.com/aztec-labs-eng/aztec-node/pull/689)). The two application fields of an L1-to-L2 message are renamed for what they are: `content` is the message's public content hash, and its secret hash is its private content hash. The preimage a contract reveals to consume the message is its private content, which the application defines: a single claim secret, as in the fee juice and token bridges, or something richer. The hash now uses the `DOM_SEP__PRIVATE_CONTENT_HASH` domain separator, so a contract built with this version cannot consume a message whose hash was computed the old way: claim pending messages before upgrading, or send them again afterwards. `consume_l1_to_l2_message`, `compute_l1_to_l2_message_hash` and `compute_l1_to_l2_message_nullifier` keep their arguments in the same order, under the new names.
 
   ```diff
@@ -105,6 +112,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Fixes
 
+- **Contracts discover notes faster.** Aztec.nr no longer looks for notes whose nonce doesn't match the position of their hash in the transaction, which the kernels cannot produce. Finding a note's nonce now takes two hashes per note hash in the transaction instead of a fixed 128. Contracts get the improvement once recompiled.
 - **A utility function called from a private function sees the notes and nullifiers the transaction created before the call**, as the private function itself does. These used to only see settled state, so e.g. several sends in one transaction to a recipient with no handshake each established a new handshake. The later sends now reuse the handshake the first one establishes instead of replacing it. The change is in the PXE, so contracts need no recompilation. A utility function's initialization check still fails in the transaction that initializes the contract, as the public part of initialization hasn't run yet, now with `Contract initialization is not yet settled`.
 - **A note owned by another account in the same PXE no longer breaks the recipient's sync.** When a note's message reached an account other than its owner, for example through `deliver_to`, and the owner was another account in the recipient's PXE, the recipient's sync of that contract failed with `Key validation request denied`, and every later sync failed the same way. Discovery now skips such a note, as it already did for owners the PXE doesn't know. Notes declared with `#[note]` and `UintNote` get the fix once their contract is recompiled, and the recompiled contract needs a PXE on oracle interface 33.6 or later. A note with its own `compute_nullifier_unconstrained` should get the key with the new `try_get_sk_app`, which returns `None` when no account in scope has it.
 
@@ -225,4 +233,5 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 #### Fixes
 
 - **A wallet can send a transaction right after a time warp of 24 hours on the local network** ([#769](https://github.com/aztec-labs-eng/aztec-node/pull/769)). On a network started with `aztec start --local-network`, after `warpL2TimeAtLeastTo` or `warpL2TimeAtLeastBy` moved the time by 24 hours or more, the first transaction of each wallet failed with `Highest aged index (57) must not exceed highest finalized index (49)` until about 32 more blocks were mined. The warp now also makes the earlier blocks final, so a test needs no extra blocks after it.
+- **`aztec-wallet` runs from the `azteclabs/aztec` image** ([#763](https://github.com/aztec-labs-eng/aztec-node/pull/763)). The image shipped the wallet's code without its `inquirer` dependency, so `node /usr/src/yarn-project/cli-wallet/dest/bin/index.js` failed with `ERR_MODULE_NOT_FOUND: Cannot find package 'inquirer'` before running any command. Every image up to this one is affected. The wallet installed from npm as `@aztec-labs/cli-wallet` was not.
 - **`aztec test` no longer crashes on a slow reader or hangs when the TXE dies** ([#592](https://github.com/aztec-labs-eng/aztec-node/pull/592)). When its output went to a pipe that filled up, nargo exited with code 101. It now also fails up front when port 8081 is taken, and reports the TXE's exit status if the TXE dies before it starts listening.

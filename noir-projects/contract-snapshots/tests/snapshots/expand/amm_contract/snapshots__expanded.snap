@@ -2,7 +2,6 @@
 source: tests/snapshots.rs
 expression: stdout
 ---
-
 use aztec::macros::aztec;
 use aztec::macros::aztec;
 
@@ -2176,19 +2175,19 @@ mod test {
             add_liquidity(env, amm_address, token0_address, token1_address, minter, liquidity_provider_2, expected_amount_0_in, amount1_max, DEFAULT_AMOUNT_0_MIN, DEFAULT_AMOUNT_1_MIN);
             assert(env.view_public(token0.balance_of_public(amm_address)) == (initial_amount0 + expected_amount_0_in));
             assert(env.view_public(token1.balance_of_public(amm_address)) == (initial_amount1 + expected_amount_1_in));
-            assert(env.execute_utility(token0.balance_of_private(liquidity_provider_2)) == 0_u128);
-            assert(env.execute_utility(token1.balance_of_private(liquidity_provider_2)) == expected_refund_amount1);
+            assert(env.execute_utility([liquidity_provider_2], token0.balance_of_private(liquidity_provider_2)) == 0_u128);
+            assert(env.execute_utility([liquidity_provider_2], token1.balance_of_private(liquidity_provider_2)) == expected_refund_amount1);
             let expected_liquidity_tokens: u128 = (expected_amount_0_in * initial_liquidity_token_supply) / initial_amount0;
-            assert(env.execute_utility(liquidity_token.balance_of_private(liquidity_provider_2)) == expected_liquidity_tokens);
+            assert(env.execute_utility([liquidity_provider_2], liquidity_token.balance_of_private(liquidity_provider_2)) == expected_liquidity_tokens);
             let liquidity_to_remove: u128 = AMM::INITIAL_LIQUIDITY / 2_u128;
             let amount0_min: u128 = 400_Field as u128;
             let amount1_min: u128 = 800_Field as u128;
             remove_liquidity(env, amm_address, liquidity_token_address, liquidity_provider_1, liquidity_to_remove, amount0_min, amount1_min);
             let expected_token0_back: u128 = (liquidity_to_remove * initial_amount0) / initial_liquidity_token_supply;
             let expected_token1_back: u128 = (liquidity_to_remove * initial_amount1) / initial_liquidity_token_supply;
-            assert(env.execute_utility(token0.balance_of_private(liquidity_provider_1)) == expected_token0_back);
-            assert(env.execute_utility(token1.balance_of_private(liquidity_provider_1)) == expected_token1_back);
-            assert(env.execute_utility(liquidity_token.balance_of_private(liquidity_provider_1)) == (AMM::INITIAL_LIQUIDITY / 2_u128));
+            assert(env.execute_utility([liquidity_provider_1], token0.balance_of_private(liquidity_provider_1)) == expected_token0_back);
+            assert(env.execute_utility([liquidity_provider_1], token1.balance_of_private(liquidity_provider_1)) == expected_token1_back);
+            assert(env.execute_utility([liquidity_provider_1], liquidity_token.balance_of_private(liquidity_provider_1)) == (AMM::INITIAL_LIQUIDITY / 2_u128));
         }
 
         #[test]
@@ -2207,8 +2206,8 @@ mod test {
             env.call_private(minter, token0.mint_to_private(swapper, amount_in));
             add_private_authwit_from_call(env, swapper, amm_address, token0.transfer_to_public(swapper, amm_address, amount_in, AUTHWIT_NONCE));
             env.call_private(swapper, amm.swap_exact_tokens_for_tokens(token0_address, token1_address, amount_in, amount_out_min, AUTHWIT_NONCE));
-            assert(env.execute_utility(token0.balance_of_private(swapper)) == 0_u128);
-            assert(env.execute_utility(token1.balance_of_private(swapper)) >= amount_out_min);
+            assert(env.execute_utility([swapper], token0.balance_of_private(swapper)) == 0_u128);
+            assert(env.execute_utility([swapper], token1.balance_of_private(swapper)) >= amount_out_min);
         }
 
         #[test]
@@ -2228,8 +2227,8 @@ mod test {
             let transfer_call: aztec::context::calls::PrivateCall<55, 4, uint_note::PartialUintNote> = token0.transfer_to_public_and_prepare_private_balance_increase(swapper, amm_address, amount_in_max, AUTHWIT_NONCE);
             add_private_authwit_from_call(env, swapper, amm_address, transfer_call);
             env.call_private(swapper, amm.swap_tokens_for_exact_tokens(token0_address, token1_address, amount_out, amount_in_max, AUTHWIT_NONCE));
-            assert(env.execute_utility(token1.balance_of_private(swapper)) == amount_out);
-            let swapper_token0_balance: u128 = env.execute_utility(token0.balance_of_private(swapper));
+            assert(env.execute_utility([swapper], token1.balance_of_private(swapper)) == amount_out);
+            let swapper_token0_balance: u128 = env.execute_utility([swapper], token0.balance_of_private(swapper));
             assert(swapper_token0_balance > 0_u128);
             assert(swapper_token0_balance < amount_in_max);
         }

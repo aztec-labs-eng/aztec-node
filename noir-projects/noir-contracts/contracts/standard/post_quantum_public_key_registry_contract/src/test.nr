@@ -65,7 +65,7 @@ unconstrained fn returns_none_for_an_account_that_has_not_registered() {
     let (env, registry_address, account, _) = setup();
     let registry = PostQuantumPublicKeyRegistry::at(registry_address);
 
-    assert(env.execute_utility(registry.get_post_quantum_public_key(account)).is_none());
+    assert(env.execute_utility([], registry.get_post_quantum_public_key(account)).is_none());
 }
 
 #[test]
@@ -76,7 +76,7 @@ unconstrained fn returns_the_registered_key() {
 
     env.call_private(account, registry.register(public_key));
 
-    assert_eq(env.execute_utility(registry.get_post_quantum_public_key(account)), Option::some(public_key));
+    assert_eq(env.execute_utility([], registry.get_post_quantum_public_key(account)), Option::some(public_key));
 }
 
 #[test]
@@ -87,11 +87,14 @@ unconstrained fn returns_each_account_its_own_key() {
     let other_public_key = make_public_key(2);
 
     env.call_private(account, registry.register(public_key));
-    assert(env.execute_utility(registry.get_post_quantum_public_key(other_account)).is_none());
+    assert(env.execute_utility([], registry.get_post_quantum_public_key(other_account)).is_none());
 
     env.call_private(other_account, registry.register(other_public_key));
-    assert_eq(env.execute_utility(registry.get_post_quantum_public_key(account)), Option::some(public_key));
-    assert_eq(env.execute_utility(registry.get_post_quantum_public_key(other_account)), Option::some(other_public_key));
+    assert_eq(env.execute_utility([], registry.get_post_quantum_public_key(account)), Option::some(public_key));
+    assert_eq(
+        env.execute_utility([], registry.get_post_quantum_public_key(other_account)),
+        Option::some(other_public_key),
+    );
 }
 
 #[test(should_fail_with = "duplicate nullifiers")]
@@ -111,7 +114,7 @@ unconstrained fn caches_the_key_from_the_block_it_was_registered_in() {
 
     env.call_private(account, registry.register(public_key));
     let registration_block = env.last_block_number();
-    let _ = env.execute_utility(registry.get_post_quantum_public_key(account));
+    let _ = env.execute_utility([], registry.get_post_quantum_public_key(account));
 
     env.utility_context_at(registry_address, |_| {
         assert_eq(get_cached_public_key(registry_address, account, registration_block), Option::some(public_key));
