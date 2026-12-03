@@ -22,6 +22,7 @@ FND_ROOT=${AZTEC_TOOLCHAIN_FND_ROOT-$(cat .fnd-root 2>/dev/null || true)}
 TARGET_DIR=bin
 BB_BINARY=bb
 BB_AVM_BINARY=bb-avm
+BB_BOOSTED_BINARY=bb-boosted
 NARGO_BINARY=nargo
 NOIR_EXECUTE_BINARY=noir-execute
 NOIR_PROFILER_BINARY=noir-profiler
@@ -61,6 +62,11 @@ BB_AVM_PLATFORMS="linux-x64 linux-arm64"
 NOIR_TAG=$NOIR_VERSION
 [[ $NOIR_TAG == nightly-* ]] || NOIR_TAG=v$NOIR_TAG
 NOIR_RELEASE_URL=${NOIR_RELEASE_URL:-https://github.com/noir-lang/noir/releases/download}
+# bb-boost (github.com/AztecProtocol/bb-boost) publishes a faster bb-avm for linux amd64 only.
+# Its releases are versioned independently of BB_VERSION. Moving to another release means
+# updating the checksum with it.
+BB_BOOSTED_RELEASE_URL=https://github.com/AztecProtocol/bb-boost/releases/download/v6.1.0-boost.2/barretenberg-avm-amd64-linux.tar.gz
+BB_BOOSTED_RELEASE_SHA256=e73a03ca989f40ff9e7d34e9434a2ae1817d7c94ef35d2554fce0329a5d4cc6a
 
 function link_tool {
   local full_path=$1
@@ -115,6 +121,12 @@ function build_fnd {
     fi
   done
 
+  if [ -n "$BB_BOOSTED_URL" ]; then
+    install_boosted_bb
+  else
+    drop_unprovisionable "$BB_BOOSTED_BINARY"
+  fi
+
   # Record the full noir version: the exact tag when the submodule sits on one,
   # otherwise the binary's base version (a bare commit is not installable, so
   # it is not a useful record). Tags may be missing in shallow CI checkouts.
@@ -139,7 +151,10 @@ function labs_pin_record {
   echo "bb=$BB_VERSION"
   echo "noir=$NOIR_VERSION"
   local name
-  for name in "$BB_BINARY" "$BB_AVM_BINARY" "$NARGO_BINARY" "$NOIR_PROFILER_BINARY" "$NOIR_EXECUTE_BINARY"; do
+  if [ -n "$BB_BOOSTED_URL" ]; then
+    echo "boosted_url=$BB_BOOSTED_URL"
+  fi
+  for name in "$BB_BINARY" "$BB_AVM_BINARY" "$BB_BOOSTED_BINARY" "$NARGO_BINARY" "$NOIR_PROFILER_BINARY" "$NOIR_EXECUTE_BINARY"; do
     if [ -f "$TARGET_DIR/$name" ]; then
       echo "${name}_hash=$(git hash-object "$TARGET_DIR/$name")"
     fi
@@ -167,7 +182,7 @@ function is_current {
 # foundation-mode symlink, a manual copy) is unrelated to what this flow installs, and
 # keeping it would leave the record attesting contents from a different provisioning.
 function drop_unprovisionable {
-  if [ -e "$TARGET_DIR/$1" ]; then
+  if [ -e "$TARGET_DIR/$1" ] || [ -L "$TARGET_DIR/$1" ]; then
     echo "Removing $1: cannot be provisioned here, and unrelated to what was just installed."
     rm -f "$TARGET_DIR/$1"
   fi
@@ -192,6 +207,14 @@ function npm_platform {
   echo "$platform-$arch"
 }
 NPM_PLATFORM=$(npm_platform || true)
+
+# Pinned mode on linux-x64 provisions the bb-boost release by default; an explicit
+# BB_BOOSTED_URL overrides it, and an empty one skips it. Foundation mode runs a locally built
+# bb, which the pinned release would not match, so there it only takes an explicit URL.
+if [ -z "${BB_BOOSTED_URL+set}" ] && [ -z "$FND_ROOT" ] && [ "$NPM_PLATFORM" = linux-x64 ]; then
+  BB_BOOSTED_URL=$BB_BOOSTED_RELEASE_URL
+fi
+BB_BOOSTED_URL=${BB_BOOSTED_URL:-}
 
 # The rust target triple noir names its release archives by, spelled from uname. Linux takes
 # the gnu triple, the one noir builds for every architecture.
@@ -249,6 +272,34 @@ function install_npm_binary {
   tar xzf "$archive" -C "$TARGET_DIR" --strip-components=2 "package/bin/$binary"
   chmod +x "$TARGET_DIR/$binary"
 }
+
+function install_boosted_bb (
+  set -e
+  local tmp
+  tmp=$(mktemp -d "$TARGET_DIR/.bb-boosted.XXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  echo "Installing $BB_BOOSTED_BINARY from $BB_BOOSTED_URL..."
+  if ! curl -fsSL "$BB_BOOSTED_URL" -o "$tmp/download"; then
+    echo_stderr "Could not download $BB_BOOSTED_URL."
+    exit 1
+  fi
+  if [ "$BB_BOOSTED_URL" = "$BB_BOOSTED_RELEASE_URL" ] &&
+    ! echo "$BB_BOOSTED_RELEASE_SHA256  $tmp/download" | sha256sum --check --quiet -; then
+    echo_stderr "$BB_BOOSTED_URL does not match BB_BOOSTED_RELEASE_SHA256."
+    exit 1
+  fi
+  local binary=$tmp/download
+  if [[ "$BB_BOOSTED_URL" == *.tar.gz ]]; then
+    # Prefer bb-avm: the boosted binary also generates AVM proofs.
+    mkdir "$tmp/unpacked"
+    tar -xzf "$tmp/download" -C "$tmp/unpacked"
+    binary=$tmp/unpacked/bb-avm
+    [ -f "$binary" ] || binary=$tmp/unpacked/bb
+  fi
+  test -s "$binary"
+  chmod 755 "$binary"
+  mv -f "$binary" "$TARGET_DIR/$BB_BOOSTED_BINARY"
+)
 
 # Installs the binaries the labs components use out of the noir release archive for this
 # machine. The archive carries the whole toolchain; noir-inspector is left in it.
@@ -316,7 +367,17 @@ function build_pinned {
     drop_unprovisionable "$BB_AVM_BINARY"
   fi
 
-  if ! $fetch_bb && ! $fetch_bb_avm && ! $fetch_noir; then
+  local fetch_boosted=false
+  if [ -n "$BB_BOOSTED_URL" ]; then
+    is_current "$BB_BOOSTED_BINARY" boosted_url "$BB_BOOSTED_URL" || fetch_boosted=true
+  else
+    drop_unprovisionable "$BB_BOOSTED_BINARY"
+  fi
+
+  if ! $fetch_bb && ! $fetch_bb_avm && ! $fetch_noir && ! $fetch_boosted; then
+    if [ -z "$BB_BOOSTED_URL" ] && [ -n "$(pin_value boosted_url)" ]; then
+      labs_pin_record > "$PIN_FILE"
+    fi
     echo "Toolchain matches pinned versions and hashes, nothing to download."
     return
   fi
@@ -334,6 +395,10 @@ function build_pinned {
     install_npm_binary "$tmp" "$BB_AVM_BINARY" "$BB_AVM_PLATFORMS"
   elif bb_avm_published_here; then
     echo "$BB_AVM_BINARY $BB_VERSION already provisioned."
+  fi
+
+  if $fetch_boosted; then
+    install_boosted_bb
   fi
 
   if $fetch_noir; then
@@ -428,6 +493,9 @@ function hash {
     if bb_avm_published_here; then
       expected+=" $BB_AVM_BINARY"
     fi
+  fi
+  if [ -n "$BB_BOOSTED_URL" ]; then
+    expected+=" $BB_BOOSTED_URL"
   fi
   hash_str "$content_hash" "$expected"
 }

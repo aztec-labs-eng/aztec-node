@@ -32,6 +32,12 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `BB_USE_BOOSTED` enables boosted bb for proof generation
+
+The amd64 release images now include [bb-boost](https://github.com/AztecProtocol/bb-boost) `v6.1.0-boost.2`, a experimental build of bb. Set `BB_USE_BOOSTED=true` on the prover agent to use it for rollup and AVM proof generation. Proofs are still verified with the stable version of bb.
+
+**Migration**: none. Leave `BB_USE_BOOSTED` unset to keep using vanilla bb.
+
 ### The node stops sending L1 requests to RPC URLs that fall behind ([#587](https://github.com/aztec-labs-eng/aztec-node/pull/587))
 
 With two or more URLs in `ETHEREUM_HOSTS`, the node used to send every request to the first one, and moved to the next only when a request failed. A URL that still answered but had fallen behind the chain kept getting all the traffic. The node now checks every URL's latest block every few seconds. It stops using a URL that falls behind the others or stops answering, and uses it again once it has caught up. A URL on a different L1 chain is never used, and the node logs an error naming it.

@@ -1,3 +1,5 @@
+import { BBApiException } from '@aztec-foundation/bb.js';
+import { abiEncode } from '@aztec-foundation/noir-noirc_abi';
 import type { InputMap } from '@aztec-foundation/noir-types';
 
 import {
@@ -12,6 +14,7 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { isRetryableError, isSystemError } from '@aztec-labs/foundation/error';
 import { runInDirectory } from '@aztec-labs/foundation/fs';
 import { createLogger } from '@aztec-labs/foundation/log';
+import { hexToBuffer } from '@aztec-labs/foundation/string';
 import {
   type ServerProtocolArtifact,
   convertBlockMergeRollupPrivateInputsToNoir,
@@ -69,7 +72,7 @@ import {
   type TxMergeRollupPrivateInputs,
   type TxRollupPublicInputs,
 } from '@aztec-labs/stdlib/rollup';
-import type { CircuitProvingStats, CircuitWitnessGenerationStats } from '@aztec-labs/stdlib/stats';
+import type { CircuitName, CircuitProvingStats, CircuitWitnessGenerationStats } from '@aztec-labs/stdlib/stats';
 import { VerificationKeyData } from '@aztec-labs/stdlib/vks';
 import { Attributes, type TelemetryClient, getTelemetryClient, trackSpan } from '@aztec-labs/telemetry-client';
 import { Buffer } from 'buffer';
@@ -85,7 +88,12 @@ import { constructRecursiveProofFromBuffers } from '../proof_utils.js';
 
 const logger = createLogger('bb-prover');
 
+/** Stable bb rejected the proof, rather than failing to run the verifier. */
+class InvalidProofError extends ProvingError {}
+
 export interface BBProverConfig extends BBConfig, ACVMConfig {
+  /** Optional boosted bb for proof generation only. Verification always uses bbBinaryPath. */
+  bbBoostedBinaryPath?: string;
   // list of circuits supported by this prover. defaults to all circuits if empty
   circuitFilter?: ServerProtocolArtifact[];
 }
@@ -95,14 +103,19 @@ export interface BBProverConfig extends BBConfig, ACVMConfig {
  */
 export class BBNativeRollupProver implements ServerCircuitProver {
   private instrumentation: ProverInstrumentation;
-  private bbJsFactory: BBJsFactory;
+  private readonly boostedFactory?: BBJsFactory;
+  private readonly stableFactory: BBJsFactory;
 
   constructor(
     private config: BBProverConfig,
     telemetry: TelemetryClient,
   ) {
     this.instrumentation = new ProverInstrumentation(telemetry, 'BBNativeRollupProver');
-    this.bbJsFactory = new BBJsFactory(config.bbBinaryPath, { logger, debugDir: config.bbDebugOutputDir });
+    const options = { logger, debugDir: config.bbDebugOutputDir };
+    this.stableFactory = new BBJsFactory(config.bbBinaryPath, options);
+    if (config.bbBoostedBinaryPath) {
+      this.boostedFactory = new BBJsFactory(config.bbBoostedBinaryPath, options);
+    }
   }
 
   get tracer() {
@@ -115,6 +128,12 @@ export class BBNativeRollupProver implements ServerCircuitProver {
     await fs.access(config.bbBinaryPath, fs.constants.R_OK);
     await fs.mkdir(config.bbWorkingDirectory, { recursive: true });
     logger.info(`Using bb.js API with binary at ${config.bbBinaryPath}`);
+    if (config.bbBoostedBinaryPath) {
+      await fs.access(config.bbBoostedBinaryPath, fs.constants.X_OK);
+      logger.info(`Using boosted bb at ${config.bbBoostedBinaryPath} for proof generation only`, {
+        bbBoostedBinaryPath: config.bbBoostedBinaryPath,
+      });
+    }
     logger.info(`Using noir-execute at ${config.noirExecuteBinaryPath}`, {
       noirExecuteBinaryPath: config.noirExecuteBinaryPath,
       noirExecuteWorkingDirectory: config.noirExecuteWorkingDirectory,
@@ -149,32 +168,26 @@ export class BBNativeRollupProver implements ServerCircuitProver {
   @trackSpan('BBNativeRollupProver.getAvmProof', inputs => ({
     [Attributes.APP_CIRCUIT_NAME]: inputs.hints.tx.hash,
   }))
-  public async getAvmProof(inputs: AvmCircuitInputs): Promise<RecursiveProof<typeof AVM_V2_PROOF_LENGTH_IN_FIELDS>> {
-    const proof = await this.createAvmProof(inputs);
-    await this.verifyAvmProof(proof.binaryProof, inputs.publicInputs);
-    return proof;
+  public getAvmProof(inputs: AvmCircuitInputs): Promise<RecursiveProof<typeof AVM_V2_PROOF_LENGTH_IN_FIELDS>> {
+    return this.proveWithFallback(
+      'avm-circuit',
+      factory => this.createAvmProof(inputs, factory),
+      proof => this.verifyAvmProof(proof.binaryProof, inputs.publicInputs),
+    );
   }
 
-  public async getPublicChonkVerifierProof(
+  public getPublicChonkVerifierProof(
     inputs: PublicChonkVerifierPrivateInputs,
   ): Promise<
     PublicInputsAndRecursiveProof<PublicChonkVerifierPublicInputs, typeof NESTED_RECURSIVE_ROLLUP_HONK_PROOF_LENGTH>
   > {
-    const artifactName = 'PublicChonkVerifier';
-
-    const { circuitOutput, proof } = await this.createRecursiveProof(
+    return this.createRecursiveProofAndVerify(
       inputs,
-      artifactName,
+      'PublicChonkVerifier',
       NESTED_RECURSIVE_ROLLUP_HONK_PROOF_LENGTH,
       convertPublicChonkVerifierPrivateInputsToNoir,
       mapPublicChonkVerifierPublicInputsFromNoir,
     );
-
-    const verificationKey = this.getVerificationKeyDataForCircuit(artifactName);
-
-    await this.verifyProof(artifactName, proof.binaryProof);
-
-    return makePublicInputsAndRecursiveProof(circuitOutput, proof, verificationKey);
   }
 
   /**
@@ -355,44 +368,47 @@ export class BBNativeRollupProver implements ServerCircuitProver {
     return { ...output, proof: recursiveProof };
   }
 
-  private async createRecursiveProofAndVerify<
-    PROOF_LENGTH extends number,
-    CircuitInputType extends { toBuffer: () => Buffer },
-    CircuitOutputType extends { toBuffer: () => Buffer },
-    CircuitReturnType,
-  >(
-    input: CircuitInputType,
-    artifactName: ServerProtocolArtifact,
-    proofLength: PROOF_LENGTH,
-    convertInput: (input: CircuitInputType) => InputMap,
-    convertOutput: (returnValue: CircuitReturnType) => CircuitOutputType,
-  ) {
-    const { circuitOutput, proof } = await this.createRecursiveProof(
-      input,
-      artifactName,
-      proofLength,
-      convertInput,
-      convertOutput,
-    );
+  private async proveWithFallback<T>(
+    circuitName: CircuitName,
+    generate: (factory: BBJsFactory) => Promise<T>,
+    verify: (result: T) => Promise<void>,
+  ): Promise<T> {
+    if (this.boostedFactory) {
+      let stage: 'generation' | 'verification' = 'generation';
+      try {
+        const result = await generate(this.boostedFactory);
+        stage = 'verification';
+        await verify(result);
+        return result;
+      } catch (error) {
+        if (stage === 'verification' && !(error instanceof InvalidProofError) && !(error instanceof BBApiException)) {
+          throw error;
+        }
+        logger.error('Boosted bb failed to produce a valid proof; retrying with stable bb', error, {
+          circuitName,
+          stage,
+          bbBoostedBinaryPath: this.config.bbBoostedBinaryPath,
+        });
+        this.instrumentation.recordProvingFallback(circuitName);
+      }
+    }
 
-    await this.verifyProof(artifactName, proof.binaryProof);
-
-    const verificationKey = this.getVerificationKeyDataForCircuit(artifactName);
-
-    return makePublicInputsAndRecursiveProof(circuitOutput, proof, verificationKey);
+    const result = await generate(this.stableFactory);
+    await verify(result);
+    return result;
   }
 
-  private async generateProofWithBB<
+  private async generateWitness<
     Input extends { toBuffer: () => Buffer },
     Output extends { toBuffer: () => Buffer },
-    Return,
+    Return extends InputMap,
   >(
     input: Input,
     circuitType: ServerProtocolArtifact,
     convertInput: (input: Input) => InputMap,
     convertOutput: (returnValue: Return) => Output,
     workingDirectory: string,
-  ): Promise<{ circuitOutput: Output; proofResult: BBJsProofResult }> {
+  ) {
     // Have the ACVM write the partial witness here (still needs a temp directory)
     const outputWitnessFile = path.join(workingDirectory, 'partial-witness.gz');
 
@@ -440,16 +456,33 @@ export class BBNativeRollupProver implements ServerCircuitProver {
     // Decompress bytecode for bb.js
     const bytecode = ungzip(Buffer.from(artifact.bytecode, 'base64'));
 
+    // Server circuits have private arguments and a public return. Bind the proof to this job's ACVM return,
+    // not to public inputs supplied by the alternate prover alongside its proof.
+    const expectedPublicInputs = this.config.bbBoostedBinaryPath
+      ? Array.from(abiEncode({ ...artifact.abi, parameters: [] }, {}, witnessResult.returnValue).values(), hexToBuffer)
+      : undefined;
+    return { output, witness, bytecode, expectedPublicInputs };
+  }
+
+  private async generateRollupProof<PROOF_LENGTH extends number>(
+    factory: BBJsFactory,
+    circuitType: ServerProtocolArtifact,
+    bytecode: Uint8Array,
+    witness: Uint8Array,
+    vkData: VerificationKeyData,
+    proofLength: PROOF_LENGTH,
+    expectedPublicInputs?: Uint8Array[],
+  ) {
     // Prove the circuit via bb.js API
     logger.debug(`Proving ${circuitType} via bb.js...`);
 
     let proofResult: BBJsProofResult;
     try {
-      await using instance = await this.bbJsFactory.getInstance();
+      await using instance = await factory.getInstance();
       proofResult = await instance.generateProof(
         circuitType,
         bytecode,
-        this.getVerificationKeyDataForCircuit(circuitType).keyAsBytes,
+        vkData.keyAsBytes,
         witness,
         getUltraHonkFlavorForCircuit(circuitType),
       );
@@ -460,16 +493,24 @@ export class BBNativeRollupProver implements ServerCircuitProver {
     }
 
     return {
-      circuitOutput: output,
-      proofResult,
+      proof: constructRecursiveProofFromBuffers(
+        proofResult.proofFields,
+        expectedPublicInputs ?? proofResult.publicInputFields,
+        vkData,
+        proofLength,
+      ),
+      durationMs: proofResult.durationMs,
     };
   }
 
-  private async createAvmProof(input: AvmCircuitInputs): Promise<RecursiveProof<typeof AVM_V2_PROOF_LENGTH_IN_FIELDS>> {
+  private async createAvmProof(
+    input: AvmCircuitInputs,
+    factory: BBJsFactory,
+  ): Promise<RecursiveProof<typeof AVM_V2_PROOF_LENGTH_IN_FIELDS>> {
     logger.info(`Proving avm-circuit for TX ${input.hints.tx.hash}...`);
 
     const inputsBuffer = input.serializeWithMessagePack();
-    await using instance = await this.bbJsFactory.getInstance();
+    await using instance = await factory.getInstance();
     const { proof: proofFieldArrays, durationMs } = await instance.generateAvmProof(inputsBuffer);
 
     // Convert Uint8Array[] (32-byte field elements) to Fr[]
@@ -512,21 +553,21 @@ export class BBNativeRollupProver implements ServerCircuitProver {
    * @param convertOutput - Function for parsing the output witness to it's corresponding object
    * @returns The circuits output object and it's proof
    */
-  private async createRecursiveProof<
+  private async createRecursiveProofAndVerify<
     PROOF_LENGTH extends number,
     CircuitInputType extends { toBuffer: () => Buffer },
     CircuitOutputType extends { toBuffer: () => Buffer },
-    CircuitReturnType,
+    CircuitReturnType extends InputMap,
   >(
     input: CircuitInputType,
     circuitType: ServerProtocolArtifact,
     proofLength: PROOF_LENGTH,
     convertInput: (input: CircuitInputType) => InputMap,
     convertOutput: (returnValue: CircuitReturnType) => CircuitOutputType,
-  ): Promise<{ circuitOutput: CircuitOutputType; proof: RecursiveProof<PROOF_LENGTH> }> {
+  ): Promise<PublicInputsAndRecursiveProof<CircuitOutputType, PROOF_LENGTH>> {
     // Still need runInDirectory for ACVM witness generation temp files
     const operation = async (workingDirectory: string) => {
-      const { proofResult, circuitOutput: output } = await this.generateProofWithBB(
+      const { witness, bytecode, output, expectedPublicInputs } = await this.generateWitness(
         input,
         circuitType,
         convertInput,
@@ -535,27 +576,24 @@ export class BBNativeRollupProver implements ServerCircuitProver {
       );
 
       const vkData = this.getVerificationKeyDataForCircuit(circuitType);
-      // Construct proof from in-memory buffers (no file I/O needed)
-      const proof = constructRecursiveProofFromBuffers(
-        proofResult.proofFields,
-        proofResult.publicInputFields,
-        vkData,
-        proofLength,
+      const circuitName = mapProtocolArtifactNameToCircuitName(circuitType);
+      const { proof, durationMs } = await this.proveWithFallback(
+        circuitName,
+        factory =>
+          this.generateRollupProof(factory, circuitType, bytecode, witness, vkData, proofLength, expectedPublicInputs),
+        result => this.verifyProof(circuitType, result.proof.binaryProof),
       );
 
-      const circuitName = mapProtocolArtifactNameToCircuitName(circuitType);
-      this.instrumentation.recordDuration('provingDuration', circuitName, proofResult.durationMs);
+      this.instrumentation.recordDuration('provingDuration', circuitName, durationMs);
       this.instrumentation.recordSize('proofSize', circuitName, proof.binaryProof.buffer.length);
       this.instrumentation.recordSize('circuitPublicInputCount', circuitName, vkData.numPublicInputs);
       this.instrumentation.recordSize('circuitSize', circuitName, vkData.circuitSize);
       logger.info(
-        `Generated proof for ${circuitType} in ${Math.ceil(proofResult.durationMs)} ms, size: ${
-          proof.proof.length
-        } fields`,
+        `Generated proof for ${circuitType} in ${Math.ceil(durationMs)} ms, size: ${proof.proof.length} fields`,
         {
           circuitName,
           circuitSize: vkData.circuitSize,
-          duration: proofResult.durationMs,
+          duration: durationMs,
           inputSize: output.toBuffer().length,
           proofSize: proof.binaryProof.buffer.length,
           eventName: 'circuit-proving',
@@ -563,10 +601,7 @@ export class BBNativeRollupProver implements ServerCircuitProver {
         } satisfies CircuitProvingStats,
       );
 
-      return {
-        circuitOutput: output,
-        proof,
-      };
+      return makePublicInputsAndRecursiveProof(output, proof, vkData);
     };
     return await this.runInDirectory(operation);
   }
@@ -587,7 +622,7 @@ export class BBNativeRollupProver implements ServerCircuitProver {
     let verified: boolean;
     let durationMs: number;
     try {
-      await using instance = await this.bbJsFactory.getInstance();
+      await using instance = await this.stableFactory.getInstance();
       ({ verified, durationMs } = await instance.verifyProof(
         proofFields,
         verificationKey.keyAsBytes,
@@ -597,11 +632,15 @@ export class BBNativeRollupProver implements ServerCircuitProver {
     } catch (error) {
       // Preserve retryability of the underlying failure (e.g. a transient bb startup error).
       const retry = isRetryableError(error);
-      throw new ProvingError(`Failed to verify proof for ${circuitType}: ${error}`, error, retry);
+      const message = `Failed to verify proof for ${circuitType}: ${error}`;
+      if (error instanceof BBApiException) {
+        throw new InvalidProofError(message, error, retry);
+      }
+      throw new ProvingError(message, error, retry);
     }
 
     if (!verified) {
-      throw new ProvingError('Failed to verify proof from key!');
+      throw new InvalidProofError('Failed to verify proof from key!');
     }
 
     logger.info(`Successfully verified proof from key in ${durationMs} ms`);
@@ -618,11 +657,11 @@ export class BBNativeRollupProver implements ServerCircuitProver {
     }
     const piBuffer = publicInputs.serializeWithMessagePack();
 
-    await using instance = await this.bbJsFactory.getInstance();
+    await using instance = await this.stableFactory.getInstance();
     const { verified, durationMs } = await instance.verifyAvmProof(proofFields, piBuffer);
 
     if (!verified) {
-      throw new ProvingError('Failed to verify AVM proof!');
+      throw new InvalidProofError('Failed to verify AVM proof!');
     }
 
     logger.info(`Successfully verified AVM proof in ${durationMs} ms`);
