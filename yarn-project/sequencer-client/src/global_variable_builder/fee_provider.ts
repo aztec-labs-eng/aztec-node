@@ -261,7 +261,7 @@ export class FeeProviderImpl implements FeeProvider {
       }
       const derived = this.derive(outcomes, clock, epochDuration);
       if ('entry' in derived) {
-        this.log.trace(`Read fees at L1 block ${syncPoint.blockNumber}`, { ...syncPoint, rounds: round });
+        this.logReadRounds(syncPoint, round, clock, derived);
         return { ...syncPoint, ...derived.entry };
       }
       if (derived.missing.length === 0) {
@@ -270,6 +270,33 @@ export class FeeProviderImpl implements FeeProvider {
       reads = derived.missing;
     }
     throw new Error(`Could not read the fee state at L1 block ${syncPoint.blockNumber} in ${MAX_READ_ROUNDS} requests`);
+  }
+
+  /**
+   * Logs how many L1 requests a refresh took. A cold start, a prune or tips that moved more than one checkpoint
+   * account for an extra request now and then; a node whose clock trails L1 (`clockBehindL1`) misses its first guesses
+   * on every refresh, which only shows up here.
+   */
+  private logReadRounds(
+    syncPoint: L1SyncPoint,
+    rounds: number,
+    clock: FeeClock,
+    derived: { entry: Pick<FeeEntry, 'tips'>; l1Slot: SlotNumber },
+  ): void {
+    const data = { ...syncPoint, rounds };
+    if (rounds === 1) {
+      this.log.trace(`Read fees at L1 block ${syncPoint.blockNumber} in one request`, data);
+      return;
+    }
+    this.log.debug(`Read fees at L1 block ${syncPoint.blockNumber} in ${rounds} requests`, {
+      ...data,
+      coldStart: this.entry === undefined,
+      previousTips: this.entry?.tips,
+      tips: derived.entry.tips,
+      clockSlot: clock.clockSlot,
+      l1Slot: derived.l1Slot,
+      clockBehindL1: derived.l1Slot > clock.clockSlot,
+    });
   }
 
   private readClock(): FeeClock {
@@ -329,7 +356,7 @@ export class FeeProviderImpl implements FeeProvider {
     outcomes: RollupReadOutcomes,
     clock: FeeClock,
     epochDuration: bigint,
-  ): { entry: Omit<FeeEntry, keyof L1SyncPoint> } | { missing: RollupRead<unknown>[] } {
+  ): { entry: Omit<FeeEntry, keyof L1SyncPoint>; l1Slot: SlotNumber } | { missing: RollupRead<unknown>[] } {
     const missing: RollupRead<unknown>[] = [];
     /** A read the derivation needs: its value, or undefined after recording it as missing. */
     const need = <T>(read: RollupRead<T>): T | undefined => {
@@ -418,6 +445,7 @@ export class FeeProviderImpl implements FeeProvider {
           l1FeesBySlot,
         },
       },
+      l1Slot: currentSlot,
     };
   }
 }

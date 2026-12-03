@@ -112,6 +112,8 @@ export class NextBlockFeeCache implements CheckpointOpeningFeeSource {
   private record: BoundaryFeeRecord | undefined;
   private refreshLoop: RunningPromise | undefined;
   private inFlightRefresh: Promise<void> | undefined;
+  /** The slot the refresh in flight plans its boundary for. */
+  private inFlightSlot: SlotNumber | undefined;
 
   constructor(deps: NextBlockFeeCacheDeps) {
     this.blockSource = deps.blockSource;
@@ -182,8 +184,9 @@ export class NextBlockFeeCache implements CheckpointOpeningFeeSource {
    * The gas fees the first block of a checkpoint at `slot` built on `parent` must carry, for checking a block proposal
    * against. Keyed on the proposal's slot and parent rather than on the slot this node's clock would plan: the frontier
    * must end at `parent`, and the boundary is planned for `slot` from it. A record priced for that boundary at the
-   * frontier's own L1 block is served from memory; on a miss the request joins the refresh in flight, or runs one
-   * planned on `slot`, and re-plans from a new snapshot, so it gets the exact price even if the chain moved meanwhile.
+   * frontier's own L1 block is served from memory; on a miss the request runs a refresh planned on `slot`, waiting out
+   * one in flight for another slot rather than joining it, and re-plans from a new snapshot, so it gets the exact price
+   * even if the chain moved meanwhile.
    *
    * Undefined when this node's view does not hold the data to produce the price the proposer computes yet: the
    * frontier does not end at `parent` (the parent's checkpoint proposal has not been processed, or the chain moved
@@ -235,8 +238,20 @@ export class NextBlockFeeCache implements CheckpointOpeningFeeSource {
         });
         return undefined;
       }
-      await this.refresh(slot);
+      await this.refreshForSlot(slot);
     }
+  }
+
+  /**
+   * Runs a refresh planned for `slot`. A refresh in flight for another slot cannot price this one, so it is waited out
+   * rather than joined; otherwise a reader whose slot differs from the clock's could spend every refresh it is allowed
+   * on the loop's passes while L1 keeps moving.
+   */
+  private async refreshForSlot(slot: SlotNumber): Promise<void> {
+    while (this.inFlightRefresh && this.inFlightSlot !== slot) {
+      await this.inFlightRefresh.catch(() => {});
+    }
+    await this.refresh(slot);
   }
 
   /**
@@ -249,13 +264,16 @@ export class NextBlockFeeCache implements CheckpointOpeningFeeSource {
     if (this.inFlightRefresh) {
       return this.inFlightRefresh;
     }
-    const refresh = this.runRefresh(slot).finally(() => {
+    const plannedSlot = slot ?? getClockSlot(this.epochCache);
+    const refresh = this.runRefresh(plannedSlot).finally(() => {
       this.inFlightRefresh = undefined;
+      this.inFlightSlot = undefined;
     });
     // Every caller awaits the returned promise and reports its failure, but the stored copy may only be awaited by
     // stop() after it has settled. Mark it handled now so a failure can never surface as an unhandled rejection.
     refresh.catch(() => {});
     this.inFlightRefresh = refresh;
+    this.inFlightSlot = plannedSlot;
     return refresh;
   }
 
@@ -282,9 +300,9 @@ export class NextBlockFeeCache implements CheckpointOpeningFeeSource {
     }
   }
 
-  private async runRefresh(slot?: SlotNumber): Promise<void> {
+  private async runRefresh(slot: SlotNumber): Promise<void> {
     const frontier = await this.blockSource.getL2Frontier();
-    const plan = planNextBlock(frontier, slot ?? getClockSlot(this.epochCache));
+    const plan = planNextBlock(frontier, slot);
     const key = computeBoundaryFeeKey(plan, frontier.pendingChainValidationStatus);
     if (!key || !plan.newCheckpoint) {
       // Mid-checkpoint: the fee is frozen in the in-progress checkpoint's header, so there is nothing to price.

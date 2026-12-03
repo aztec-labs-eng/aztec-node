@@ -628,6 +628,51 @@ describe('NextBlockFeeCache', () => {
       await expect(fees).resolves.toEqual(new GasFees(0, 20_002));
     });
 
+    describe('for a slot other than the one the background loop prices', () => {
+      // The loop prices clock slot 19 + the pipelining offset; the proposal is for the slot after.
+      const proposalSlot = SlotNumber(21);
+      const loopFee = new GasFees(0, 20_001);
+
+      const startLoop = async () => {
+        priceBySyncPoint();
+        setFrontier({ l1SyncPoint: syncPoint(1) });
+        cache.start(60_000);
+        await retryFastUntil(
+          async () => (await cache.lookupNextBlock(0)).record?.globals.gasFees.equals(loopFee),
+          'loop price',
+        );
+      };
+
+      it('prices the proposal slot next to the record the loop keeps for its own', async () => {
+        await startLoop();
+
+        const fees = await cache.getCheckpointOpeningGasFees(proposalSlot, parentOf(BlockNumber(5)));
+
+        expect(fees).toEqual(new GasFees(0, 21_001));
+      });
+
+      it('prices the proposal slot when L1 moves while it waits on a loop refresh', async () => {
+        await startLoop();
+
+        const loopPricing = gateNextPricing();
+        setFrontier({ l1SyncPoint: syncPoint(2) });
+        blockSource.events.emit(L2BlockSourceEvents.L1SyncPointUpdated, {
+          type: 'l1SyncPointUpdated',
+          l1SyncPoint: syncPoint(2),
+        });
+        await loopPricing.started;
+
+        const framesBefore = blockSource.getL2Frontier.mock.calls.length;
+        const fees = cache.getCheckpointOpeningGasFees(proposalSlot, parentOf(BlockNumber(5)));
+        await retryFastUntil(() => blockSource.getL2Frontier.mock.calls.length > framesBefore, 'validator planned');
+        // Another L1 block lands before the loop's refresh finishes, so the loop refreshes again straight after.
+        setFrontier({ l1SyncPoint: syncPoint(3) });
+        loopPricing.release();
+
+        await expect(fees).resolves.toEqual(new GasFees(0, 21_003));
+      });
+    });
+
     it('has no price when the proposed tip is not the proposal parent', async () => {
       setFrontier();
 
