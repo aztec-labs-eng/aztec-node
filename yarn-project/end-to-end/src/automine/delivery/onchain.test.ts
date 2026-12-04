@@ -136,11 +136,13 @@ describe('onchain delivery', () => {
         });
 
         it('fails to send a message if the signed shared secret was already stored', async () => {
-          const { sender, sendNote } = getCell();
+          const { contract, recipient, sender, sendNote } = getCell();
           reusesHandshake = false;
           sharedSecret = Fr.random();
 
-          await sendNote(90n).send({ from: sender });
+          // Each delivery mode numbers its messages separately, so after an unconstrained first send a constrained
+          // second send still starts at index 0, as a new handshake must, and only the stored shared secret rejects it.
+          await contract.methods.emit_note_unconstrained(recipient, 90n).send({ from: sender });
 
           await expect(sendNote(91n).send({ from: sender })).rejects.toThrow(TX_ERROR_EXISTING_NULLIFIER);
         });
