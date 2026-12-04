@@ -26,7 +26,7 @@ import {
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
-import { createEthereumChain, isAnvilTestChain } from './chain.js';
+import { createEthereumChain, disableReplacementDetectionOnAnvil, isAnvilTestChain } from './chain.js';
 import type { L1RpcGraderConfig } from './l1_reader.js';
 import { L1RpcGrader } from './l1_rpc_grader.js';
 import type { ExtendedViemWalletClient, ViemPublicClient } from './types.js';
@@ -374,7 +374,7 @@ export function createExtendedL1Client(
 
   const extendedClient = createWalletClient({
     account: hdAccount,
-    chain,
+    chain: disableReplacementDetectionOnAnvil(chain),
     transport: makeL1HttpTransport(rpcUrls, { timeout: opts?.httpTimeoutMS }),
     pollingInterval: pollingIntervalMS ?? (isAnvilTestChain(chain.id) ? 100 : defaultViemPollingIntervalMs()),
   }).extend(publicActions);
