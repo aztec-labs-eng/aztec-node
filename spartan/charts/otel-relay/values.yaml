@@ -14,19 +14,10 @@ resources:
     cpu: "1"
     memory: "1Gi"
 
-# Each enabled upstream receives a full copy of metrics and traces.
-upstreams:
-  # The GKE collector's unauthenticated internal receiver.
-  legacy:
-    enabled: true
-    endpoint: ""
-  # The central collector's authenticated OTLP/HTTP ingress.
-  argus:
-    enabled: false
-    endpoint: "https://argus.aztec-labs.com/otel"
+# Central collector's authenticated OTLP/HTTP ingress.
+upstream:
+  endpoint: "https://otel.aztec-labs.com"
 
-# Synced even while argus is disabled, so a missing key fails the rollout
-# rather than the later switch to argus.
 apiKey:
   gcpSecretName: "otel-collector-api-key"
 
@@ -51,7 +42,7 @@ memoryLimiter:
   spikeLimitPercentage: 20
 
 # In-cluster Prometheus holding only the metrics KEDA autoscaling queries.
-# The relay pushes them over OTLP regardless of which upstreams are enabled.
+# The relay tees them over OTLP alongside forwarding to the upstream collector.
 kedaPrometheus:
   enabled: false
   image: "prom/prometheus:v3.5.0"

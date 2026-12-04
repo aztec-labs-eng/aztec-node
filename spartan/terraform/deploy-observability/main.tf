@@ -60,15 +60,8 @@ resource "helm_release" "otel_relay" {
       fullnameOverride = "otel-relay"
       replicas         = var.RELAY_REPLICAS
       nodeSelector     = var.NODE_SELECTOR
-      upstreams = {
-        legacy = {
-          enabled  = var.LEGACY_ENABLED
-          endpoint = var.LEGACY_ENDPOINT
-        }
-        argus = {
-          enabled  = var.ARGUS_ENABLED
-          endpoint = var.ARGUS_ENDPOINT
-        }
+      upstream = {
+        endpoint = var.UPSTREAM_ENDPOINT
       }
       apiKey = {
         gcpSecretName = var.API_KEY_GCP_SECRET_NAME
