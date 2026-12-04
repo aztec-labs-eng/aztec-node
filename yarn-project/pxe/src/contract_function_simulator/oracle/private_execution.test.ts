@@ -48,7 +48,7 @@ import {
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/client';
 import type { MerkleTreeWriteOperations } from '@aztec-labs/stdlib/interfaces/server';
 import { KeyValidationRequest } from '@aztec-labs/stdlib/kernel';
-import { computeAppNullifierHidingKey, deriveKeys } from '@aztec-labs/stdlib/keys';
+import { computeAppNullifierHidingKey, computeAppTaggingSecretKey, deriveKeys } from '@aztec-labs/stdlib/keys';
 import { L1Actor, L1ToL2Message, L2Actor } from '@aztec-labs/stdlib/messaging';
 import { Note, NoteDao } from '@aztec-labs/stdlib/note';
 import { makeBlockHeader, makeL2Tips, randomContractInstanceWithAddress } from '@aztec-labs/stdlib/testing';
@@ -147,6 +147,9 @@ describe('Private Execution test suite', () => {
   let ownerIvskM: GrumpkinScalar;
   let recipientIvskM: GrumpkinScalar;
   let senderForTagsIvskM: GrumpkinScalar;
+  let ownerTskM: GrumpkinScalar;
+  let recipientTskM: GrumpkinScalar;
+  let senderForTagsTskM: GrumpkinScalar;
 
   const TEST_CHANGE_SET_ID = 'test-change-set-id';
 
@@ -260,24 +263,33 @@ describe('Private Execution test suite', () => {
 
     const ownerPartialAddress = Fr.random();
     ownerCompleteAddress = await CompleteAddress.fromSecretKeyAndPartialAddress(ownerSk, ownerPartialAddress);
-    ({ masterNullifierHidingSecretKey: ownerNhkM, masterIncomingViewingSecretKey: ownerIvskM } =
-      await deriveKeys(ownerSk));
+    ({
+      masterNullifierHidingSecretKey: ownerNhkM,
+      masterIncomingViewingSecretKey: ownerIvskM,
+      masterTaggingSecretKey: ownerTskM,
+    } = await deriveKeys(ownerSk));
 
     const recipientPartialAddress = Fr.random();
     recipientCompleteAddress = await CompleteAddress.fromSecretKeyAndPartialAddress(
       recipientSk,
       recipientPartialAddress,
     );
-    ({ masterNullifierHidingSecretKey: recipientNhkM, masterIncomingViewingSecretKey: recipientIvskM } =
-      await deriveKeys(recipientSk));
+    ({
+      masterNullifierHidingSecretKey: recipientNhkM,
+      masterIncomingViewingSecretKey: recipientIvskM,
+      masterTaggingSecretKey: recipientTskM,
+    } = await deriveKeys(recipientSk));
 
     const senderForTagsPartialAddress = Fr.random();
     senderForTagsCompleteAddress = await CompleteAddress.fromSecretKeyAndPartialAddress(
       senderForTagsSk,
       senderForTagsPartialAddress,
     );
-    ({ masterNullifierHidingSecretKey: senderForTagsNhkM, masterIncomingViewingSecretKey: senderForTagsIvskM } =
-      await deriveKeys(senderForTagsSk));
+    ({
+      masterNullifierHidingSecretKey: senderForTagsNhkM,
+      masterIncomingViewingSecretKey: senderForTagsIvskM,
+      masterTaggingSecretKey: senderForTagsTskM,
+    } = await deriveKeys(senderForTagsSk));
 
     owner = ownerCompleteAddress.address;
     recipient = recipientCompleteAddress.address;
@@ -370,46 +382,33 @@ describe('Private Execution test suite', () => {
 
     keyStore.getAccounts.mockResolvedValue([owner, recipient, senderForTags]);
 
-    keyStore.accountHasKey.mockImplementation((account: AztecAddress, pkMHash: Fr) => {
-      if (account.equals(owner)) {
-        return Promise.resolve(pkMHash.equals(ownerCompleteAddress.publicKeys.npkMHash));
-      }
-      if (account.equals(recipient)) {
-        return Promise.resolve(pkMHash.equals(recipientCompleteAddress.publicKeys.npkMHash));
-      }
-      if (account.equals(senderForTags)) {
-        return Promise.resolve(pkMHash.equals(senderForTagsCompleteAddress.publicKeys.npkMHash));
-      }
-      return Promise.resolve(false);
-    });
+    const appSecretKeys = [
+      { completeAddress: ownerCompleteAddress, nhkM: ownerNhkM, tskM: ownerTskM },
+      { completeAddress: recipientCompleteAddress, nhkM: recipientNhkM, tskM: recipientTskM },
+      { completeAddress: senderForTagsCompleteAddress, nhkM: senderForTagsNhkM, tskM: senderForTagsTskM },
+    ].flatMap(({ completeAddress: { address, publicKeys }, nhkM, tskM }) => [
+      {
+        account: address,
+        pkMHash: publicKeys.npkMHash,
+        computeSkApp: (app: AztecAddress) => computeAppNullifierHidingKey(nhkM, app),
+      },
+      {
+        account: address,
+        pkMHash: publicKeys.tpkMHash,
+        computeSkApp: (app: AztecAddress) => computeAppTaggingSecretKey(tskM, app),
+      },
+    ]);
+
+    keyStore.accountHasKey.mockImplementation((account: AztecAddress, pkMHash: Fr) =>
+      Promise.resolve(appSecretKeys.some(key => key.account.equals(account) && key.pkMHash.equals(pkMHash))),
+    );
 
     keyStore.getKeyValidationRequest.mockImplementation(async (pkMHash: Fr, contractAddress: AztecAddress) => {
-      if (pkMHash.equals(ownerCompleteAddress.publicKeys.npkMHash)) {
-        return Promise.resolve(
-          new KeyValidationRequest(
-            ownerCompleteAddress.publicKeys.npkMHash,
-            await computeAppNullifierHidingKey(ownerNhkM, contractAddress),
-          ),
-        );
+      const key = appSecretKeys.find(key => key.pkMHash.equals(pkMHash));
+      if (!key) {
+        throw new Error(`Unknown master public key hash: ${pkMHash}`);
       }
-      if (pkMHash.equals(recipientCompleteAddress.publicKeys.npkMHash)) {
-        return Promise.resolve(
-          new KeyValidationRequest(
-            recipientCompleteAddress.publicKeys.npkMHash,
-            await computeAppNullifierHidingKey(recipientNhkM, contractAddress),
-          ),
-        );
-      }
-      if (pkMHash.equals(senderForTagsCompleteAddress.publicKeys.npkMHash)) {
-        return Promise.resolve(
-          new KeyValidationRequest(
-            senderForTagsCompleteAddress.publicKeys.npkMHash,
-            await computeAppNullifierHidingKey(senderForTagsNhkM, contractAddress),
-          ),
-        );
-      }
-
-      throw new Error(`Unknown master public key hash: ${pkMHash}`);
+      return new KeyValidationRequest(pkMHash, await key.computeSkApp(contractAddress));
     });
 
     // We call insertLeaves here with no leaves to populate empty public data tree root --> this is necessary to be
