@@ -259,8 +259,8 @@ export class LogService {
         return this.#getAddressDerivedSecrets(recipient, contractAddress, storeReads);
       case MessagingSecretKind.REGISTERED_ARBITRARY_SECRET:
         return this.#getRegisteredArbitrarySecrets(recipient, contractAddress, storeReads);
-      case MessagingSecretKind.REGISTERED_HANDSHAKE:
-        return this.#getRegisteredHandshakeSecrets(recipient, contractAddress, storeReads);
+      case MessagingSecretKind.WALLET_REGISTERED_HANDSHAKE:
+        return this.#getWalletRegisteredHandshakeSecrets(recipient, contractAddress, storeReads);
       default: {
         const _exhaustive: never = kind;
         throw new Error(`Unhandled messaging secret kind: ${_exhaustive}`);
@@ -343,10 +343,10 @@ export class LogService {
   }
 
   /**
-   * Computes one secret per registered handshake and delivery mode. A handshake-backed sender tags messages with the
+   * Computes one secret per wallet registered handshake and delivery mode. A handshake-backed sender tags messages with the
    * bare app-siloed secret, one tag domain per delivery mode.
    */
-  async #getRegisteredHandshakeSecrets(
+  async #getWalletRegisteredHandshakeSecrets(
     recipient: AztecAddress,
     contractAddress: AztecAddress,
     storeReads: SharedStoreReads,
@@ -354,7 +354,10 @@ export class LogService {
     const registeredSecrets = await storeReads.registeredSecrets();
     return allToCompletion(
       registeredSecrets
-        .filter(({ kind }) => MESSAGING_SECRET_KIND_OF_SHARED_SECRET[kind] === MessagingSecretKind.REGISTERED_HANDSHAKE)
+        .filter(
+          ({ kind }) =>
+            MESSAGING_SECRET_KIND_OF_SHARED_SECRET[kind] === MessagingSecretKind.WALLET_REGISTERED_HANDSHAKE,
+        )
         .flatMap(({ secret }) => [
           MessagingSecret.computeFromHandshakeSecret(secret, contractAddress, OnchainDeliveryMode.UNCONSTRAINED),
           MessagingSecret.computeFromHandshakeSecret(secret, contractAddress, OnchainDeliveryMode.CONSTRAINED),
@@ -402,5 +405,5 @@ function once<T>(load: () => Promise<T>): () => Promise<T> {
 /** The kind that selects each registered secret. A registered secret kind without an entry fails the build. */
 const MESSAGING_SECRET_KIND_OF_SHARED_SECRET: Record<SharedSecretKind, MessagingSecretKind> = {
   'arbitrary-secret': MessagingSecretKind.REGISTERED_ARBITRARY_SECRET,
-  handshake: MessagingSecretKind.REGISTERED_HANDSHAKE,
+  handshake: MessagingSecretKind.WALLET_REGISTERED_HANDSHAKE,
 };

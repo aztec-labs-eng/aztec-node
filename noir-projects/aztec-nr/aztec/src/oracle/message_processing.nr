@@ -19,8 +19,11 @@ pub(crate) unconstrained fn get_pending_tagged_logs(
     scope: AztecAddress,
     sync_secrets: SyncSecretsOptions,
 ) -> EphemeralArray<PendingTaggedLog> {
-    let provided_secrets = sync_secrets.provided_secrets.unwrap_or_else(|| EphemeralArray::empty());
-    get_pending_tagged_logs_oracle(scope, sync_secrets.secret_kinds(), provided_secrets)
+    get_pending_tagged_logs_oracle(
+        scope,
+        sync_secrets.secret_kinds(),
+        sync_secrets.provided_secrets,
+    )
 }
 
 #[oracle(aztec_utl_getPendingTaggedLogsV4)]

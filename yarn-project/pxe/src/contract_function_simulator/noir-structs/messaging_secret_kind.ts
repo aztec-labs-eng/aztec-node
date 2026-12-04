@@ -1,6 +1,6 @@
 /**
  * A kind of messaging secret that PXE derives or stores itself, which a log search selects by listing it. The values
- * are the ones Aztec.nr sends.
+ * match those of `MessagingSecretKind` in Aztec.nr's `messages/discovery/sync_secrets_options.nr`.
  */
 export enum MessagingSecretKind {
   /** Secrets derived from the recipient's tagging secret key. */
@@ -9,15 +9,18 @@ export enum MessagingSecretKind {
   ADDRESS_DERIVED = 2,
   /** Arbitrary secrets registered for the recipient. */
   REGISTERED_ARBITRARY_SECRET = 3,
-  /** Handshakes registered for the recipient. */
-  REGISTERED_HANDSHAKE = 4,
+  /**
+   * Handshakes the recipient registered in their wallet by hand, not the ones a contract reads from the handshake
+   * registry. Aztec.nr has no such kind: only the previous oracle versions select it.
+   */
+  WALLET_REGISTERED_HANDSHAKE = 4,
 }
 
 export const ALL_MESSAGING_SECRET_KINDS: MessagingSecretKind[] = [
   MessagingSecretKind.RECIPIENT_TSK,
   MessagingSecretKind.ADDRESS_DERIVED,
   MessagingSecretKind.REGISTERED_ARBITRARY_SECRET,
-  MessagingSecretKind.REGISTERED_HANDSHAKE,
+  MessagingSecretKind.WALLET_REGISTERED_HANDSHAKE,
 ];
 
 /** Throws on a kind this PXE does not know, which a contract built with a newer Aztec.nr can send. */

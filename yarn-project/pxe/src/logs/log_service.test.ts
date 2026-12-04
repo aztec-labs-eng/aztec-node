@@ -515,7 +515,7 @@ describe('LogService', () => {
 
     it.each([
       ['recipient tsk', MessagingSecretKind.RECIPIENT_TSK, 'tsk'],
-      ['registered handshake', MessagingSecretKind.REGISTERED_HANDSHAKE, 'handshake'],
+      ['wallet registered handshake', MessagingSecretKind.WALLET_REGISTERED_HANDSHAKE, 'handshake'],
       ['registered arbitrary secret', MessagingSecretKind.REGISTERED_ARBITRARY_SECRET, 'arbitrary'],
     ] as const)('searches only with the %s secrets when that is the only kind selected', async (_, kind, expected) => {
       const arbitrarySecret = await Point.random();

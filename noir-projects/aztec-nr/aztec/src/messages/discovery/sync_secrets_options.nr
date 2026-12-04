@@ -10,18 +10,16 @@ pub struct SyncSecretsOptions {
     recipient_tsk: bool,
     address_derived: bool,
     registered_arbitrary_secrets: bool,
-    registered_handshakes: bool,
-    pub(crate) provided_secrets: Option<EphemeralArray<ProvidedSecret>>,
+    pub(crate) provided_secrets: EphemeralArray<ProvidedSecret>,
 }
 
 impl SyncSecretsOptions {
-    pub fn new() -> Self {
+    pub unconstrained fn new() -> Self {
         Self {
             recipient_tsk: false,
             address_derived: false,
             registered_arbitrary_secrets: false,
-            registered_handshakes: false,
-            provided_secrets: Option::none(),
+            provided_secrets: EphemeralArray::empty(),
         }
     }
 
@@ -29,7 +27,7 @@ impl SyncSecretsOptions {
     ///
     /// Provided secrets are not a kind: add them with [`Self::with_provided_secrets`].
     pub fn with_all_kinds(self) -> Self {
-        self.with_recipient_tsk().with_address_derived().with_registered_arbitrary_secrets().with_registered_handshakes()
+        self.with_recipient_tsk().with_address_derived().with_registered_arbitrary_secrets()
     }
 
     /// Adds the secrets derived from the recipient's tagging secret key.
@@ -50,17 +48,15 @@ impl SyncSecretsOptions {
         self
     }
 
-    /// Adds the handshakes registered for the recipient.
-    pub fn with_registered_handshakes(mut self) -> Self {
-        self.registered_handshakes = true;
-        self
-    }
-
     /// Adds secrets the contract obtained by its own means.
+    ///
+    /// The kinds above select secrets the wallet derives or stores. A contract can also know secrets of its own, which
+    /// it provides here. The main case is the handshakes of the handshake registry, which
+    /// [`get_handshake_secrets`](crate::messages::delivery::handshake::get_handshake_secrets) returns.
     ///
     /// A second call replaces the first.
     pub fn with_provided_secrets(mut self, provided_secrets: EphemeralArray<ProvidedSecret>) -> Self {
-        self.provided_secrets = Option::some(provided_secrets);
+        self.provided_secrets = provided_secrets;
         self
     }
 
@@ -75,9 +71,6 @@ impl SyncSecretsOptions {
         }
         if self.registered_arbitrary_secrets {
             kinds.push(MessagingSecretKind::registered_arbitrary_secret());
-        }
-        if self.registered_handshakes {
-            kinds.push(MessagingSecretKind::registered_handshake());
         }
         kinds
     }
@@ -99,10 +92,6 @@ impl MessagingSecretKind {
 
     fn registered_arbitrary_secret() -> Self {
         Self { inner: 3 }
-    }
-
-    fn registered_handshake() -> Self {
-        Self { inner: 4 }
     }
 }
 
@@ -128,10 +117,6 @@ mod test {
             SyncSecretsOptions::new().with_registered_arbitrary_secrets().secret_kinds(),
             BoundedVec::from_array([MessagingSecretKind::registered_arbitrary_secret()]),
         );
-        assert_eq(
-            SyncSecretsOptions::new().with_registered_handshakes().secret_kinds(),
-            BoundedVec::from_array([MessagingSecretKind::registered_handshake()]),
-        );
     }
 
     #[test]
@@ -142,7 +127,6 @@ mod test {
                 MessagingSecretKind::recipient_tsk(),
                 MessagingSecretKind::address_derived(),
                 MessagingSecretKind::registered_arbitrary_secret(),
-                MessagingSecretKind::registered_handshake(),
             ]),
         );
     }
