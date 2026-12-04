@@ -1,0 +1,74 @@
+fullnameOverride: ""
+
+image: "otel/opentelemetry-collector-contrib:0.154.0"
+
+replicas: 2
+
+nodeSelector: {}
+
+resources:
+  requests:
+    cpu: "100m"
+    memory: "256Mi"
+  limits:
+    cpu: "1"
+    memory: "1Gi"
+
+# Each enabled upstream receives a full copy of metrics and traces.
+upstreams:
+  # The GKE collector's unauthenticated internal receiver.
+  legacy:
+    enabled: true
+    endpoint: ""
+  # The central collector's authenticated OTLP/HTTP ingress.
+  argus:
+    enabled: false
+    endpoint: "https://argus.aztec-labs.com/otel"
+
+# Synced even while argus is disabled, so a missing key fails the rollout
+# rather than the later switch to argus.
+apiKey:
+  gcpSecretName: "otel-collector-api-key"
+
+externalSecret:
+  refreshInterval: "1h"
+  secretStore:
+    name: "gcp-secret-store"
+    kind: "ClusterSecretStore"
+
+exporter:
+  timeout: "10s"
+  retry:
+    initialInterval: "5s"
+    maxInterval: "30s"
+    maxElapsedTime: "5m"
+  queue:
+    numConsumers: 4
+    size: 2000
+
+memoryLimiter:
+  limitPercentage: 80
+  spikeLimitPercentage: 20
+
+# In-cluster Prometheus holding only the metrics KEDA autoscaling queries.
+# The relay pushes them over OTLP regardless of which upstreams are enabled.
+kedaPrometheus:
+  enabled: false
+  image: "prom/prometheus:v3.5.0"
+  retention: "6h"
+  nodeSelector: {}
+  # OTLP metric names to keep.
+  metrics:
+    - aztec.proving_queue.size
+    - aztec.proving_queue.active_jobs_count
+  # Resource attributes promoted to labels, e.g. k8s.namespace.name -> k8s_namespace_name.
+  promoteResourceAttributes:
+    - k8s.namespace.name
+    - service.name
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "256Mi"
+    limits:
+      cpu: "500m"
+      memory: "1Gi"

@@ -13,10 +13,6 @@ terraform {
 }
 
 locals {
-  irm_alloy_name              = "${var.RELEASE_PREFIX}-rpc-irm-alloy"
-  irm_metric_catalog          = yamldecode(file("${path.module}/../../../../metrics/irm-rpc-gateway.yaml"))
-  rpc_gateway_metrics_enabled = var.OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME != "" || var.IRM_METRICS_ENABLED
-
   routed_rpcs = {
     for name, rpc in var.RPCS : name => rpc
     if length(rpc.hosts) > 0
@@ -67,7 +63,7 @@ module "rpc" {
   L1_CONSENSUS_HOST_API_KEYS_SECRET_NAME        = each.value.l1_consensus_host_api_keys_secret_name
   L1_CONSENSUS_HOST_API_KEY_HEADERS_SECRET_NAME = each.value.l1_consensus_host_api_key_headers_secret_name
   STORAGE_SIZE                                  = each.value.storage_size
-  OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME       = var.OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME
+  OTEL_COLLECTOR_ENDPOINT                       = var.OTEL_COLLECTOR_ENDPOINT
 
   depends_on = [kubernetes_namespace_v1.rpc]
 }
@@ -89,24 +85,23 @@ module "rpc_gateway" {
   FRONTEND_ENABLED             = length(local.rpc_routes) > 0
   ROUTES                       = local.rpc_routes
   CONSUMERS                    = var.CONSUMERS
-  KONG_METRICS_SERVICE_ENABLED = local.rpc_gateway_metrics_enabled
+  KONG_METRICS_SERVICE_ENABLED = var.OTEL_COLLECTOR_ENDPOINT != ""
 
   depends_on = [module.rpc]
 }
 
 module "rpc_gateway_metrics_collector" {
-  count = var.OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME != "" ? 1 : 0
+  count = var.OTEL_COLLECTOR_ENDPOINT != "" ? 1 : 0
 
   source = "../../../modules/otel-metrics-collector"
 
   providers = {
-    helm       = helm
-    kubernetes = kubernetes
+    helm = helm
   }
 
-  NAMESPACE                               = var.NAMESPACE
-  RELEASE_NAME                            = "${var.RELEASE_PREFIX}-rpc-kong-otel-collector"
-  OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME = var.OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME
+  NAMESPACE               = var.NAMESPACE
+  RELEASE_NAME            = "${var.RELEASE_PREFIX}-rpc-kong-otel-collector"
+  OTEL_COLLECTOR_ENDPOINT = var.OTEL_COLLECTOR_ENDPOINT
   SCRAPE_CONFIGS = [
     {
       job_name        = "kong"
@@ -124,33 +119,6 @@ module "rpc_gateway_metrics_collector" {
     "network"         = var.RELEASE_PREFIX
     "aztec.component" = "kong"
   })
-  IRM_CONFIG = var.IRM_METRICS_ENABLED ? {
-    alloy_release_name = local.irm_alloy_name
-    job_name           = "rpc-kong"
-    grafana_cloud = {
-      secret_name      = var.IRM_GRAFANA_CLOUD_SECRET_NAME
-      remote_write_url = var.IRM_GRAFANA_CLOUD_REMOTE_WRITE_URL
-      username         = var.IRM_GRAFANA_CLOUD_USERNAME
-    }
-    resource_attributes = {
-      rpc_namespace = var.NAMESPACE
-    }
-    metric_catalog  = local.irm_metric_catalog
-    alloy_resources = var.IRM_ALLOY_RESOURCES
-  } : null
-  EXTERNAL_SECRET_STORE_NAME       = var.EXTERNAL_SECRET_STORE_NAME
-  EXTERNAL_SECRET_STORE_KIND       = var.EXTERNAL_SECRET_STORE_KIND
-  EXTERNAL_SECRET_REFRESH_INTERVAL = var.EXTERNAL_SECRET_REFRESH_INTERVAL
 
   depends_on = [module.rpc_gateway]
-}
-
-moved {
-  from = kubernetes_manifest.irm_grafana_cloud_secret[0]
-  to   = module.rpc_gateway_metrics_collector[0].kubernetes_manifest.irm_grafana_cloud_secret[0]
-}
-
-moved {
-  from = helm_release.irm_alloy[0]
-  to   = module.rpc_gateway_metrics_collector[0].helm_release.irm_alloy[0]
 }

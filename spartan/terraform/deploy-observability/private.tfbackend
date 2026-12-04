@@ -1,0 +1,2 @@
+bucket="aztec-terraform"
+prefix="terraform/state/deploy-observability/aztec-gke-private"

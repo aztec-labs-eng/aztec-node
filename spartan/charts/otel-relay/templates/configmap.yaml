@@ -1,0 +1,81 @@
+{{- $exporters := include "otel-relay.exporters" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "otel-relay.configName" . }}
+  labels:
+    {{- include "otel-relay.labels" . | nindent 4 }}
+data:
+  collector.yaml: |-
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+    receivers:
+      otlp:
+        protocols:
+          http:
+            endpoint: 0.0.0.0:4318
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_percentage: {{ .Values.memoryLimiter.limitPercentage }}
+        spike_limit_percentage: {{ .Values.memoryLimiter.spikeLimitPercentage }}
+      batch: {}
+      {{- if .Values.kedaPrometheus.enabled }}
+      filter/keda:
+        error_mode: propagate
+        metrics:
+          metric:
+            {{- $conditions := list }}
+            {{- range .Values.kedaPrometheus.metrics }}
+            {{- $conditions = append $conditions (printf "metric.name != %q" .) }}
+            {{- end }}
+            - {{ join " and " $conditions | quote }}
+      batch/keda: {}
+      {{- end }}
+    exporters:
+      {{- if .Values.kedaPrometheus.enabled }}
+      otlphttp/keda:
+        metrics_endpoint: {{ printf "http://%s:9090/api/v1/otlp/v1/metrics" (include "otel-relay.kedaPrometheusName" .) | quote }}
+        {{- include "otel-relay.exporterSettings" . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.upstreams.legacy.enabled }}
+      otlphttp/legacy:
+        endpoint: {{ required "upstreams.legacy.endpoint is required when upstreams.legacy.enabled=true" .Values.upstreams.legacy.endpoint | quote }}
+        {{- include "otel-relay.exporterSettings" . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.upstreams.argus.enabled }}
+      otlphttp/argus:
+        endpoint: {{ required "upstreams.argus.endpoint is required when upstreams.argus.enabled=true" .Values.upstreams.argus.endpoint | quote }}
+        headers:
+          Authorization: "Bearer ${env:OTEL_API_KEY}"
+        {{- include "otel-relay.exporterSettings" . | nindent 8 }}
+      {{- end }}
+    service:
+      extensions:
+        - health_check
+      # No logs pipeline: the legacy collector never accepted logs on its
+      # internal receiver, and enabling them would send node logs to Loki.
+      pipelines:
+        metrics:
+          receivers: [otlp]
+          processors: [memory_limiter, batch]
+          exporters: {{ $exporters }}
+        {{- if .Values.kedaPrometheus.enabled }}
+        metrics/keda:
+          receivers: [otlp]
+          processors: [memory_limiter, filter/keda, batch/keda]
+          exporters: [otlphttp/keda]
+        {{- end }}
+        traces:
+          receivers: [otlp]
+          processors: [memory_limiter, batch]
+          exporters: {{ $exporters }}
+      telemetry:
+        metrics:
+          readers:
+            - pull:
+                exporter:
+                  prometheus:
+                    host: 0.0.0.0
+                    port: 8888

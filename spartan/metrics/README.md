@@ -1,6 +1,4 @@
-Production metrics deployment is maintained in the sibling `aztec-observability` repository. This chart remains here for KIND; network-specific IRM tooling also remains here.
-
-This is a chart intended to be installed once per k8s cluster, and provides monitoring for all aztec network deployments within the cluster.
+This chart is the local metrics stack for KIND clusters. Deployed networks send telemetry to their cluster's relay, deployed by `terraform/deploy-observability`.
 
 ## Installation
 

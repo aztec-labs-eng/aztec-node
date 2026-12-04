@@ -912,7 +912,7 @@ module "rpc_gateway" {
   KONG_PROXY_SERVICE_ANNOTATIONS = var.RPC_GATEWAY_KONG_PROXY_SERVICE_ANNOTATIONS
   KONG_EXTRA_HELM_VALUES         = var.RPC_GATEWAY_KONG_EXTRA_HELM_VALUES
   KONG_SERVICE_MONITOR_ENABLED   = var.RPC_GATEWAY_KONG_SERVICE_MONITOR_ENABLED
-  KONG_METRICS_SERVICE_ENABLED   = var.RPC_GATEWAY_KONG_OTEL_METRICS_GCP_SECRET_NAME != ""
+  KONG_METRICS_SERVICE_ENABLED   = var.RPC_GATEWAY_KONG_OTEL_METRICS_ENDPOINT != ""
 
   API_KEY_HEADER_NAME              = var.RPC_GATEWAY_API_KEY_HEADER_NAME
   ROUTES                           = local.rpc_gateway_routes
@@ -934,18 +934,17 @@ module "rpc_gateway" {
 }
 
 module "rpc_gateway_metrics_collector" {
-  count = local.kong_gateway_enabled && var.RPC_GATEWAY_KONG_OTEL_METRICS_GCP_SECRET_NAME != "" ? 1 : 0
+  count = local.kong_gateway_enabled && var.RPC_GATEWAY_KONG_OTEL_METRICS_ENDPOINT != "" ? 1 : 0
 
   source = "../modules/otel-metrics-collector"
 
   providers = {
-    helm       = helm.gke-cluster
-    kubernetes = kubernetes.gke-cluster
+    helm = helm.gke-cluster
   }
 
-  NAMESPACE                               = module.rpc_gateway[0].metrics_service_namespace
-  RELEASE_NAME                            = "${var.RELEASE_PREFIX}-rpc-kong-otel-collector"
-  OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME = var.RPC_GATEWAY_KONG_OTEL_METRICS_GCP_SECRET_NAME
+  NAMESPACE               = module.rpc_gateway[0].metrics_service_namespace
+  RELEASE_NAME            = "${var.RELEASE_PREFIX}-rpc-kong-otel-collector"
+  OTEL_COLLECTOR_ENDPOINT = var.RPC_GATEWAY_KONG_OTEL_METRICS_ENDPOINT
   SCRAPE_CONFIGS = [
     {
       job_name        = "kong"
@@ -968,9 +967,6 @@ module "rpc_gateway_metrics_collector" {
     }, can(regex("-[a-z]$", var.GCP_REGION)) ? {
     "cloud.availability_zone" = var.GCP_REGION
   } : {}, local.network_attributes)
-  EXTERNAL_SECRET_STORE_NAME       = var.RPC_GATEWAY_EXTERNAL_SECRET_STORE_NAME
-  EXTERNAL_SECRET_STORE_KIND       = var.RPC_GATEWAY_EXTERNAL_SECRET_STORE_KIND
-  EXTERNAL_SECRET_REFRESH_INTERVAL = var.RPC_GATEWAY_EXTERNAL_SECRET_REFRESH_INTERVAL
 
   depends_on = [module.rpc_gateway]
 }

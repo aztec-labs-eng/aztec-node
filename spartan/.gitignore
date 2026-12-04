@@ -37,4 +37,4 @@ environments/*
 !environments/bench-inclusion-sweep.env
 *.tfvars
 !terraform/deploy-external-secrets/*.tfvars
-!terraform/modules/otel-metrics-collector/alloy-*.tgz
+!terraform/deploy-observability/*.tfvars
