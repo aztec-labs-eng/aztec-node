@@ -1,4 +1,7 @@
 use crate::ephemeral::EphemeralArray;
+use crate::messages::discovery::sync_secrets_options::{
+    MAX_MESSAGING_SECRET_KINDS, MessagingSecretKind, SyncSecretsOptions,
+};
 use crate::messages::processing::{
     event_validation_request::EventValidationRequest, log_retrieval_request::LogRetrievalRequest,
     log_retrieval_response::LogRetrievalResponse, NoteValidationRequest, pending_tagged_log::PendingTaggedLog,
@@ -11,20 +14,19 @@ use crate::protocol::traits::{Deserialize, Serialize};
 
 /// Finds new private logs that may have been sent to `scope` in the current contract.
 ///
-/// PXE searches for logs tagged with the secrets it manages for `scope` and with `provided_secrets`, which are secrets
-/// it cannot derive itself, such as those of the handshakes
-/// [`get_handshake_secrets`](crate::messages::delivery::handshake::get_handshake_secrets) discovers onchain. Each log
-/// comes with the messaging secret that found it.
+/// The search uses the secrets `sync_secrets` selects. Each log comes with the messaging secret that found it.
 pub(crate) unconstrained fn get_pending_tagged_logs(
     scope: AztecAddress,
-    provided_secrets: EphemeralArray<ProvidedSecret>,
+    sync_secrets: SyncSecretsOptions,
 ) -> EphemeralArray<PendingTaggedLog> {
-    get_pending_tagged_logs_oracle(scope, provided_secrets)
+    let provided_secrets = sync_secrets.provided_secrets.unwrap_or_else(|| EphemeralArray::empty());
+    get_pending_tagged_logs_oracle(scope, sync_secrets.secret_kinds(), provided_secrets)
 }
 
-#[oracle(aztec_utl_getPendingTaggedLogsV3)]
+#[oracle(aztec_utl_getPendingTaggedLogsV4)]
 unconstrained fn get_pending_tagged_logs_oracle(
     scope: AztecAddress,
+    secret_kinds: BoundedVec<MessagingSecretKind, MAX_MESSAGING_SECRET_KINDS>,
     provided_secrets: EphemeralArray<ProvidedSecret>,
 ) -> EphemeralArray<PendingTaggedLog> {}
 

@@ -1,0 +1,29 @@
+/**
+ * A kind of messaging secret that PXE derives or stores itself, which a log search selects by listing it. The values
+ * are the ones Aztec.nr sends.
+ */
+export enum MessagingSecretKind {
+  /** Secrets derived from the recipient's tagging secret key. */
+  RECIPIENT_TSK = 1,
+  /** Secrets the recipient shares with each registered sender, derived from their addresses. */
+  ADDRESS_DERIVED = 2,
+  /** Arbitrary secrets registered for the recipient. */
+  REGISTERED_ARBITRARY_SECRET = 3,
+  /** Handshakes registered for the recipient. */
+  REGISTERED_HANDSHAKE = 4,
+}
+
+export const ALL_MESSAGING_SECRET_KINDS: MessagingSecretKind[] = [
+  MessagingSecretKind.RECIPIENT_TSK,
+  MessagingSecretKind.ADDRESS_DERIVED,
+  MessagingSecretKind.REGISTERED_ARBITRARY_SECRET,
+  MessagingSecretKind.REGISTERED_HANDSHAKE,
+];
+
+/** Throws on a kind this PXE does not know, which a contract built with a newer Aztec.nr can send. */
+export function messagingSecretKindFromNumber(kind: number): MessagingSecretKind {
+  if (!(kind in MessagingSecretKind)) {
+    throw new Error(`Unrecognized messaging secret kind: ${kind}`);
+  }
+  return kind;
+}

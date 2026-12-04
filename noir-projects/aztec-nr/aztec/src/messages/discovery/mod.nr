@@ -1,12 +1,9 @@
-use crate::ephemeral::EphemeralArray;
 use crate::logging::{aztecnr_debug_log, aztecnr_debug_log_format, aztecnr_warn_log_format};
-use crate::messages::{
-    delivery::handshake::{get_handshake_secrets, PROVIDED_SECRETS_ARRAY_BASE_SLOT},
-    processing::provided_secret::ProvidedSecret,
-};
+use crate::messages::delivery::handshake::get_handshake_secrets;
 use crate::partial_notes;
 use crate::protocol::address::AztecAddress;
 
+pub mod sync_secrets_options;
 pub(crate) mod nonce_discovery;
 pub(crate) mod private_events;
 pub mod private_notes;
@@ -14,7 +11,7 @@ pub mod process_message;
 
 use crate::{
     messages::{
-        discovery::process_message::process_message_ciphertext,
+        discovery::{process_message::process_message_ciphertext, sync_secrets_options::SyncSecretsOptions},
         encoding::MAX_MESSAGE_CONTENT_LEN,
         logs::note::MAX_NOTE_PACKED_LEN,
         processing::{
@@ -140,15 +137,15 @@ pub unconstrained fn do_sync_state(
     offchain_inbox_sync: Option<OffchainInboxSync>,
     scope: AztecAddress,
 ) {
-    let provided_secrets = get_handshake_secrets(contract_address, scope);
-    sync_state_with_secrets(
+    let handshake_secrets = get_handshake_secrets(contract_address, scope);
+    do_sync_state_with_secrets(
         contract_address,
         compute_note_hash,
         compute_note_nullifier,
         process_custom_message,
         offchain_inbox_sync,
         scope,
-        provided_secrets,
+        SyncSecretsOptions::new().with_all_kinds().with_provided_secrets(handshake_secrets),
     );
 }
 
@@ -162,15 +159,14 @@ pub unconstrained fn do_sync_state_without_handshake_discovery(
     offchain_inbox_sync: Option<OffchainInboxSync>,
     scope: AztecAddress,
 ) {
-    let provided_secrets = EphemeralArray::<ProvidedSecret>::empty_at(PROVIDED_SECRETS_ARRAY_BASE_SLOT);
-    sync_state_with_secrets(
+    do_sync_state_with_secrets(
         contract_address,
         compute_note_hash,
         compute_note_nullifier,
         process_custom_message,
         offchain_inbox_sync,
         scope,
-        provided_secrets,
+        SyncSecretsOptions::new().with_all_kinds(),
     );
 }
 
@@ -187,18 +183,19 @@ pub unconstrained fn do_sync_state_no_op(
     _scope: AztecAddress,
 ) {}
 
-unconstrained fn sync_state_with_secrets(
+/// Variant of [`do_sync_state`] that searches logs with only the messaging secrets of `sync_secrets`.
+pub unconstrained fn do_sync_state_with_secrets(
     contract_address: AztecAddress,
     compute_note_hash: ComputeNoteHash,
     compute_note_nullifier: ComputeNoteNullifier,
     process_custom_message: Option<CustomMessageHandler>,
     offchain_inbox_sync: Option<OffchainInboxSync>,
     scope: AztecAddress,
-    provided_secrets: EphemeralArray<ProvidedSecret>,
+    sync_secrets: SyncSecretsOptions,
 ) {
     aztecnr_debug_log!("Performing state synchronization");
 
-    let logs = message_processing::get_pending_tagged_logs(scope, provided_secrets);
+    let logs = message_processing::get_pending_tagged_logs(scope, sync_secrets);
     logs.for_each(|_i, pending_tagged_log: PendingTaggedLog| {
         if pending_tagged_log.log.len() == 0 {
             aztecnr_warn_log_format!("Skipping empty log from tx {0}")([pending_tagged_log.context.tx_hash]);
@@ -279,7 +276,7 @@ mod test {
             // Mock the oracle call to return a known base slot, then populate an ephemeral
             // array at that slot so do_sync_state processes a non-empty log list.
             let base_slot = 42;
-            let mock = std::test::OracleMock::mock("aztec_utl_getPendingTaggedLogsV3");
+            let mock = std::test::OracleMock::mock("aztec_utl_getPendingTaggedLogsV4");
             let _ = mock.returns(base_slot);
 
             let logs: EphemeralArray<PendingTaggedLog> = EphemeralArray::at(base_slot);

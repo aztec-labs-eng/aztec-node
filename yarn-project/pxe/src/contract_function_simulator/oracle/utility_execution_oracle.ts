@@ -85,6 +85,7 @@ import type { EventValidationRequest } from '../noir-structs/event_validation_re
 import { type FactCollection, toNoirFactCollection } from '../noir-structs/fact_collection.js';
 import type { LogRetrievalRequest } from '../noir-structs/log_retrieval_request.js';
 import type { LogRetrievalResponse } from '../noir-structs/log_retrieval_response.js';
+import type { MessagingSecretKind } from '../noir-structs/messaging_secret_kind.js';
 import type { NoteData } from '../noir-structs/note_data.js';
 import type { NoteOrigin } from '../noir-structs/note_origin.js';
 import type { NoteValidationRequest } from '../noir-structs/note_validation_request.js';
@@ -728,8 +729,9 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   }
 
   /** Fetches pending tagged logs into a freshly allocated ephemeral array and returns it. */
-  public async getPendingTaggedLogsV3(
+  public async getPendingTaggedLogsV4(
     scope: AztecAddress,
+    secretKinds: BoundedVec<MessagingSecretKind>,
     providedSecrets: EphemeralArray<ProvidedSecret>,
   ): Promise<EphemeralArray<PendingTaggedLog>> {
     const secrets = providedSecrets
@@ -737,7 +739,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       .map(ps => new MessagingSecret(ps.secret, this.contractAddress, ps.mode));
 
     const logService = this.#createLogService();
-    const retrievedLogs = await logService.fetchTaggedLogs(this.contractAddress, scope, secrets);
+    const retrievedLogs = await logService.fetchTaggedLogs(this.contractAddress, scope, secretKinds.data, secrets);
 
     this.#cacheValidationTxData(retrievedLogs);
 

@@ -5,9 +5,12 @@ import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { KeyValidationRequest } from '@aztec-labs/stdlib/kernel';
 import { computeFeeJuiceMessageNullifier } from '@aztec-labs/stdlib/messaging';
 import { TxHash } from '@aztec-labs/stdlib/tx';
+import { jest } from '@jest/globals';
 
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
+import type { BoundedVec } from '../noir-structs/bounded_vec.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
+import { ALL_MESSAGING_SECRET_KINDS, type MessagingSecretKind } from '../noir-structs/messaging_secret_kind.js';
 import { Option } from '../noir-structs/option.js';
 import type { PendingTaggedLog } from '../noir-structs/pending_tagged_log.js';
 import type { ResolvedMessagingSecretStrategy } from '../noir-structs/resolved_messaging_secret_strategy.js';
@@ -192,7 +195,7 @@ describe('legacy oracle dispatch', () => {
     expect(legacyWire).toEqual(await resolvedStrategyWire({ type: 'non-interactive-handshake' }, inputs));
   });
 
-  it('serves the retired getPendingTaggedLogsV2 name with the V3 wire minus the messaging secret', async () => {
+  it('serves the retired getPendingTaggedLogsV2 name with the V4 wire minus the messaging secret', async () => {
     const service = new EphemeralArrayService();
     const pendingTaggedLog: PendingTaggedLog = {
       log: [Fr.random(), Fr.random()],
@@ -207,9 +210,15 @@ describe('legacy oracle dispatch', () => {
     };
     const handler = {
       isUtility: true,
-      getPendingTaggedLogsV3: () => Promise.resolve(EphemeralArray.fromValues(service, [pendingTaggedLog])),
+      getPendingTaggedLogsV4: () => Promise.resolve(EphemeralArray.fromValues(service, [pendingTaggedLog])),
     } as unknown as Handler;
-    const inputs = [[toACVMField(await AztecAddress.random())], [toACVMField(service.newArray([]))]];
+    const scope = [toACVMField(await AztecAddress.random())];
+    const providedSecrets = [toACVMField(service.newArray([]))];
+    const allKinds = [
+      ALL_MESSAGING_SECRET_KINDS.map(kind => toACVMField(kind)),
+      [toACVMField(ALL_MESSAGING_SECRET_KINDS.length)],
+    ];
+    const inputs = [scope, providedSecrets];
 
     const callback = buildACIRCallback(handler);
 
@@ -220,12 +229,32 @@ describe('legacy oracle dispatch', () => {
       const [element] = service.readArrayAt(Fr.fromString(slot));
       return element;
     };
-    const modernElement = readOnlyElement(await callback['aztec_utl_getPendingTaggedLogsV3'](...inputs));
+    const modernElement = readOnlyElement(
+      await callback['aztec_utl_getPendingTaggedLogsV4'](scope, ...allKinds, providedSecrets),
+    );
     const legacyElement = readOnlyElement(await callback['aztec_utl_getPendingTaggedLogsV2'](...inputs));
 
     expect(modernElement.at(-1)).toEqual(pendingTaggedLog.messagingSecret);
     expect(legacyElement).toEqual(modernElement.slice(0, -1));
   });
+
+  it.each(['aztec_utl_getPendingTaggedLogs', 'aztec_utl_getPendingTaggedLogsV2', 'aztec_utl_getPendingTaggedLogsV3'])(
+    'searches with every secret kind for the retired %s name, which cannot select them',
+    async retiredName => {
+      const service = new EphemeralArrayService();
+      const getPendingTaggedLogsV4 = jest.fn((..._args: unknown[]) =>
+        Promise.resolve(EphemeralArray.fromValues<PendingTaggedLog>(service, [])),
+      );
+      const handler = { isUtility: true, getPendingTaggedLogsV4 } as unknown as Handler;
+      const scope = await AztecAddress.random();
+
+      await buildACIRCallback(handler)[retiredName]([toACVMField(scope)], [toACVMField(service.newArray([]))]);
+
+      const [calledScope, secretKinds] = getPendingTaggedLogsV4.mock.calls[0];
+      expect(calledScope).toEqual(scope);
+      expect((secretKinds as BoundedVec<MessagingSecretKind>).data).toEqual(ALL_MESSAGING_SECRET_KINDS);
+    },
+  );
 
   it('serves the retired getKeyValidationRequest name the request the V2 handler finds', async () => {
     const request = KeyValidationRequest.random();

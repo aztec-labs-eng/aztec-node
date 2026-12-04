@@ -9,7 +9,7 @@ pub use note_validation_request::NoteValidationRequest;
 pub mod log_retrieval_request;
 pub mod log_retrieval_response;
 pub(crate) mod pending_tagged_log;
-pub(crate) mod provided_secret;
+pub mod provided_secret;
 
 use crate::{
     ephemeral::EphemeralArray,
