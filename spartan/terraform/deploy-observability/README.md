@@ -19,28 +19,19 @@ done
 
 ## Relay
 
-Producers send OTLP/HTTP to the relay without credentials. The relay holds the
-Argus API key and forwards metrics and traces to whichever upstreams are
-enabled, so moving telemetry between collectors changes only the relay, never
-the producers.
+Producers send OTLP/HTTP to the relay without credentials. The relay attaches
+the `otel-collector-api-key` bearer token from GCP Secret Manager and forwards
+metrics and traces to `UPSTREAM_ENDPOINT` (default
+`https://otel.aztec-labs.com`, which routes to the GCP collector until cutover
+switches its DNS to Argus).
 
-| Upstream | Variable | Target |
-| --- | --- | --- |
-| legacy | `LEGACY_ENABLED` | GKE collector internal receiver, `http://10.138.0.33:4318`. It mirrors everything it receives to Argus. |
-| argus | `ARGUS_ENABLED` | `https://argus.aztec-labs.com/otel`, authenticated with the `otel-collector-api-key` GCP secret. |
-
-Logs are not relayed. The legacy internal receiver never accepted them, and
-forwarding them to Argus would start shipping node logs into Loki.
-
-The pods read the API key even while `ARGUS_ENABLED=false`, so a missing or
-unsynced secret fails the rollout rather than the later switch.
+Logs are not relayed: forwarding them would ship node logs into Loki.
 
 ## KEDA Prometheus
 
 Prover-agent autoscaling queries Prometheus for the broker's queue depth. The
-relay pushes `aztec.proving_queue.size` and
-`aztec.proving_queue.active_jobs_count` to a single small Prometheus with a 6h
-in-memory retention, independent of the upstream switch. A network uses it by
+relay tees `aztec.proving_queue.size` and `aztec.proving_queue.active_jobs_count`
+to a single small Prometheus with a 6h in-memory retention. A network uses it by
 setting `PROVER_AGENT_KEDA_ENABLED=true`; `deploy_network.sh` supplies the
 address.
 
@@ -76,24 +67,6 @@ destroy from that old state.
 | Ethereum (reth, Lighthouse, Kong) collector | `deploy-ethereum` `OTEL_COLLECTOR_ENDPOINT` |
 | kubelet volume metrics | this root |
 
-## Swap to Argus
-
-Do this after every producer sends to the relay, and before the GKE stack is
-torn down:
-
-```bash
-terraform apply -var-file=$cluster.tfvars -var ARGUS_ENABLED=true -var LEGACY_ENABLED=false
-```
-
-Then set those two values in `$cluster.tfvars` so later applies keep them. The
-rollout surges a new pod before stopping an old one and gives the old pod 60s to
-drain its queues. Producers are not restarted.
-
-Do not run with both upstreams enabled while the legacy collector still mirrors
-to Argus: Argus would receive every sample and span twice.
-
-**Rollback:** reverse the two variables while the legacy collector still exists.
-
 ## Verify
 
 ```bash
@@ -101,9 +74,9 @@ kubectl -n observability port-forward svc/otel-relay 8888 &
 curl -s localhost:8888/metrics | grep -E 'otelcol_(receiver_accepted|exporter_sent|exporter_send_failed|exporter_queue_size)'
 ```
 
-`otelcol_exporter_send_failed_*` must stay at zero for each enabled exporter and
-`otelcol_exporter_queue_size` must not grow. After the swap, confirm in Argus
-that series from both clusters are still fresh, for example
+`otelcol_exporter_send_failed_*` must stay at zero and
+`otelcol_exporter_queue_size` must not grow. Confirm in the central collector
+that series from both clusters are fresh, for example
 `aztec_archiver_block_height` for each network.
 
 For KEDA, `kubectl -n observability port-forward svc/otel-relay-prometheus 9090`

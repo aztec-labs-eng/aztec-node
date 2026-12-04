@@ -1,4 +1,3 @@
-{{- $exporters := include "otel-relay.exporters" . -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -39,28 +38,20 @@ data:
         metrics_endpoint: {{ printf "http://%s:9090/api/v1/otlp/v1/metrics" (include "otel-relay.kedaPrometheusName" .) | quote }}
         {{- include "otel-relay.exporterSettings" . | nindent 8 }}
       {{- end }}
-      {{- if .Values.upstreams.legacy.enabled }}
-      otlphttp/legacy:
-        endpoint: {{ required "upstreams.legacy.endpoint is required when upstreams.legacy.enabled=true" .Values.upstreams.legacy.endpoint | quote }}
-        {{- include "otel-relay.exporterSettings" . | nindent 8 }}
-      {{- end }}
-      {{- if .Values.upstreams.argus.enabled }}
-      otlphttp/argus:
-        endpoint: {{ required "upstreams.argus.endpoint is required when upstreams.argus.enabled=true" .Values.upstreams.argus.endpoint | quote }}
+      otlphttp:
+        endpoint: {{ required "upstream.endpoint is required" .Values.upstream.endpoint | trimSuffix "/" | quote }}
         headers:
           Authorization: "Bearer ${env:OTEL_API_KEY}"
         {{- include "otel-relay.exporterSettings" . | nindent 8 }}
-      {{- end }}
     service:
       extensions:
         - health_check
-      # No logs pipeline: the legacy collector never accepted logs on its
-      # internal receiver, and enabling them would send node logs to Loki.
+      # No logs pipeline: enabling logs would forward node logs into Loki.
       pipelines:
         metrics:
           receivers: [otlp]
           processors: [memory_limiter, batch]
-          exporters: {{ $exporters }}
+          exporters: [otlphttp]
         {{- if .Values.kedaPrometheus.enabled }}
         metrics/keda:
           receivers: [otlp]
@@ -70,7 +61,7 @@ data:
         traces:
           receivers: [otlp]
           processors: [memory_limiter, batch]
-          exporters: {{ $exporters }}
+          exporters: [otlphttp]
       telemetry:
         metrics:
           readers:

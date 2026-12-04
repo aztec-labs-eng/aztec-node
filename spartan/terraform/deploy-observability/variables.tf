@@ -26,32 +26,14 @@ variable "RELAY_REPLICAS" {
   default     = 2
 }
 
-variable "LEGACY_ENABLED" {
-  description = "Forward to the GKE collector's internal receiver, which also mirrors to Argus"
-  type        = bool
-  default     = true
-}
-
-variable "LEGACY_ENDPOINT" {
-  description = "OTLP/HTTP base URL of the GKE collector's internal receiver"
+variable "UPSTREAM_ENDPOINT" {
+  description = "OTLP/HTTP base URL of the central collector"
   type        = string
-  default     = "http://10.138.0.33:4318"
-}
-
-variable "ARGUS_ENABLED" {
-  description = "Forward directly to Argus. While LEGACY_ENABLED is also true and the GKE collector mirrors to Argus, Argus receives every sample and span twice"
-  type        = bool
-  default     = false
-}
-
-variable "ARGUS_ENDPOINT" {
-  description = "OTLP/HTTP base URL of the Argus collector"
-  type        = string
-  default     = "https://argus.aztec-labs.com/otel"
+  default     = "https://otel.aztec-labs.com"
 }
 
 variable "API_KEY_GCP_SECRET_NAME" {
-  description = "GCP Secret Manager secret holding the raw Argus bearer token"
+  description = "GCP Secret Manager secret holding the bearer token for the central collector"
   type        = string
   default     = "otel-collector-api-key"
 }

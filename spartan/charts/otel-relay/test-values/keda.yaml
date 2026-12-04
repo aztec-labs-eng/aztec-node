@@ -1,7 +1,2 @@
-upstreams:
-  legacy:
-    enabled: false
-  argus:
-    enabled: true
 kedaPrometheus:
   enabled: true
