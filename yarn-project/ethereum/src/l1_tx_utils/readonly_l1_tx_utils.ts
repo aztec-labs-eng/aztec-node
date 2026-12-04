@@ -36,7 +36,14 @@ import {
   WEI_CONST,
 } from './constants.js';
 import { P75AllTxsPriorityFeeStrategy, type PriorityFeeStrategy } from './fee-strategies/index.js';
-import type { FeesPerGas, L1BlobInputs, L1TxRequest, TransactionStats } from './types.js';
+import {
+  type FeesPerGas,
+  type L1BlobInputs,
+  L1ReplacementFeeCapError,
+  type L1TxConfig,
+  type L1TxRequest,
+  type TransactionStats,
+} from './types.js';
 import { getCalldataGasUsage, tryGetCustomErrorNameContractFunction } from './utils.js';
 
 // Change this to the current strategy we want to use
@@ -44,6 +51,11 @@ const CurrentStrategy: PriorityFeeStrategy = P75AllTxsPriorityFeeStrategy;
 
 /** Error code returned by eth_simulateV1 for `insufficient funds for gas * price + value`. */
 const INSUFFICIENT_FUNDS_RPC_ERROR_CODE = -38014;
+
+function minimumReplacementFee(previous: bigint, bumpPercentage: number): bigint {
+  const increase = (previous * BigInt(bumpPercentage)) / 100n;
+  return previous + (increase || 1n);
+}
 
 /**
  * Returns true when an RPC transport error reports the node's upfront funds check
@@ -71,6 +83,16 @@ export type L1SimulationResult = {
   maxUsedGas?: bigint;
   /** Return data of the simulated call. */
   result: `0x${string}`;
+};
+
+/** A configured L1 fee ceiling that a bid could not fit under at the latest prices, in wei per gas. */
+export type L1FeeAboveCap = {
+  /** The fee field whose ceiling is too low. */
+  fee: 'maxFeePerGas' | 'maxFeePerBlobGas';
+  /** The lowest value of that field that could be included at the latest prices. */
+  required: bigint;
+  /** The configured ceiling: `L1_GAS_PRICE_MAX` or `L1_BLOB_FEE_PER_GAS_MAX`. */
+  limit: bigint;
 };
 
 export class ReadOnlyL1TxUtils {
@@ -108,10 +130,36 @@ export class ReadOnlyL1TxUtils {
   }
 
   /**
+   * Returns the configured fee ceiling that a bid could not fit under at the latest prices, or undefined when the
+   * ceilings fit or are off. A bid capped at `maxGwei` can still be included with a tip below the market tip the fee
+   * strategy bids, so `maxGwei` only has to cover the base fee plus the node's suggested tip
+   * (`eth_maxPriorityFeePerGas`). For a blob tx, `maxBlobGwei` also has to cover the blob base fee.
+   */
+  public async getFeeAboveCap(isBlobTx: boolean): Promise<L1FeeAboveCap | undefined> {
+    const maxFeePerGas = BigInt(Math.trunc(this.config.maxGwei * Number(WEI_CONST)));
+    const maxFeePerBlobGas = BigInt(Math.trunc(this.config.maxBlobGwei * Number(WEI_CONST)));
+    const [block, suggestedTip, blobBaseFee] = await Promise.all([
+      maxFeePerGas > 0n ? this.client.getBlock({ blockTag: 'latest' }) : undefined,
+      maxFeePerGas > 0n ? this.client.estimateMaxPriorityFeePerGas() : undefined,
+      isBlobTx && maxFeePerBlobGas > 0n ? this.client.getBlobBaseFee() : undefined,
+    ]);
+    if (block && suggestedTip !== undefined) {
+      const required = (block.baseFeePerGas ?? 0n) + suggestedTip;
+      if (required > maxFeePerGas) {
+        return { fee: 'maxFeePerGas', required, limit: maxFeePerGas };
+      }
+    }
+    if (blobBaseFee !== undefined && blobBaseFee > maxFeePerBlobGas) {
+      return { fee: 'maxFeePerBlobGas', required: blobBaseFee, limit: maxFeePerBlobGas };
+    }
+    return undefined;
+  }
+
+  /**
    * Gets the EIP-1559 fees per gas to send with, derived from the current network fees and bounded by the config
    */
   public async getFeesPerGas(
-    gasConfigOverrides?: L1TxUtilsConfig,
+    gasConfigOverrides?: L1TxConfig,
     isBlobTx: boolean = false,
     attempt: number = 0,
     previousFeesPerGas?: typeof attempt extends 0 ? never : FeesPerGas,
@@ -132,7 +180,7 @@ export class ReadOnlyL1TxUtils {
       true,
     );
 
-    const { latestBlock, blobBaseFee, priorityFee: strategyPriorityFee } = strategyResult;
+    const { latestBlock, blobBaseFee, priorityFee: strategyPriorityFee, uncappedPriorityFee } = strategyResult;
 
     // Extract base fee from latest block
     const baseFee = latestBlock.baseFeePerGas ?? 0n;
@@ -142,7 +190,9 @@ export class ReadOnlyL1TxUtils {
       this.logger?.warn('Failed to get L1 blob base fee', attempt);
     }
 
-    let priorityFee = strategyPriorityFee;
+    // A speed-up that opted out of the sanity cap bids the market tip; maxGwei below still bounds the whole price.
+    const skipSanityCap = attempt > 0 && gasConfigOverrides?.skipTipSanityCapOnSpeedUps;
+    let priorityFee = skipSanityCap && uncappedPriorityFee !== undefined ? uncappedPriorityFee : strategyPriorityFee;
 
     // Apply minimum priority fee floor if configured
     if (gasConfig.minimumPriorityFeePerGas) {
@@ -195,16 +245,16 @@ export class ReadOnlyL1TxUtils {
       });
 
       // Use maximum between competitive fee and minimum required bump
-      const finalPriorityFee = competitivePriorityFee > minPriorityFee ? competitivePriorityFee : minPriorityFee;
-      const feeSource = finalPriorityFee === competitivePriorityFee ? 'competitive' : 'minimum-bump';
+      priorityFee = competitivePriorityFee > minPriorityFee ? competitivePriorityFee : minPriorityFee;
+      const feeSource = priorityFee === competitivePriorityFee ? 'competitive' : 'minimum-bump';
 
-      priorityFee = finalPriorityFee;
       // Add the final priority fee to maxFeePerGas
-      maxFeePerGas += finalPriorityFee;
+      maxFeePerGas += priorityFee;
       maxFeePerGas = maxFeePerGas > minMaxFee ? maxFeePerGas : minMaxFee;
 
       this.logger?.debug(`Speed-up fee decision: using ${feeSource} fee`, {
-        finalPriorityFee: formatGwei(finalPriorityFee),
+        finalPriorityFee: formatGwei(priorityFee),
+        skipSanityCap,
       });
     } else {
       // First attempt: apply configured bump percentage to competitive fee
@@ -225,25 +275,38 @@ export class ReadOnlyL1TxUtils {
       maxFeePerGas = maxFeePerGas > effectiveMaxGwei ? effectiveMaxGwei : maxFeePerGas;
     }
 
-    // Ensure we don't exceed maxBlobGwei
-    if (maxFeePerBlobGas && effectiveMaxBlobGwei > 0n) {
-      maxFeePerBlobGas = maxFeePerBlobGas > effectiveMaxBlobGwei ? effectiveMaxBlobGwei : maxFeePerBlobGas;
+    if (attempt > 0 && previousFeesPerGas && effectiveMaxGwei > 0n) {
+      const bump = isBlobTx ? MIN_BLOB_REPLACEMENT_BUMP_PERCENTAGE : MIN_REPLACEMENT_BUMP_PERCENTAGE;
+      const minimum = minimumReplacementFee(previousFeesPerGas.maxFeePerGas, bump);
+      if (effectiveMaxGwei < minimum) {
+        throw new L1ReplacementFeeCapError('maxFeePerGas', minimum, effectiveMaxGwei);
+      }
     }
 
     // Ensure priority fee doesn't exceed max fee
     const maxPriorityFeePerGas = priorityFee > maxFeePerGas ? maxFeePerGas : priorityFee;
 
     if (attempt > 0 && previousFeesPerGas?.maxFeePerBlobGas) {
+      const previous = previousFeesPerGas.maxFeePerBlobGas;
+      const minimum = minimumReplacementFee(previous, MIN_BLOB_REPLACEMENT_BUMP_PERCENTAGE);
+      if (effectiveMaxBlobGwei > 0n && effectiveMaxBlobGwei < minimum) {
+        throw new L1ReplacementFeeCapError('maxFeePerBlobGas', minimum, effectiveMaxBlobGwei);
+      }
+
       const bumpPercentage =
         gasConfig.priorityFeeRetryBumpPercentage! > MIN_BLOB_REPLACEMENT_BUMP_PERCENTAGE
           ? gasConfig.priorityFeeRetryBumpPercentage!
           : MIN_BLOB_REPLACEMENT_BUMP_PERCENTAGE;
 
       // calculate min blob fee based on previous attempt
-      const minBlobFee = (previousFeesPerGas.maxFeePerBlobGas * (100_00n + BigInt(bumpPercentage * 1_00))) / 100_00n;
+      const minBlobFee = (previous * (100_00n + BigInt(bumpPercentage * 1_00))) / 100_00n;
 
       // use max between current network values and min required values
       maxFeePerBlobGas = maxFeePerBlobGas > minBlobFee ? maxFeePerBlobGas : minBlobFee;
+    }
+
+    if (effectiveMaxBlobGwei > 0n && maxFeePerBlobGas > effectiveMaxBlobGwei) {
+      maxFeePerBlobGas = effectiveMaxBlobGwei;
     }
 
     this.logger?.trace(

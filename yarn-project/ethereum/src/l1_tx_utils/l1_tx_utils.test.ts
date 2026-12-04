@@ -1394,6 +1394,68 @@ describeAcrossL1Forks('L1TxUtils', () => {
       await expect(l1Client.getTransaction({ hash: txHash })).rejects.toThrow();
     }, 10_000);
 
+    it('prices the next speed-up from the tx in the pool after a speed-up fails to send', async () => {
+      await cheatCodes.setAutomine(false);
+      await cheatCodes.setIntervalMining(0);
+      await cheatCodes.setBlockInterval(12);
+
+      const { txHash, state } = await gasUtils.sendTransaction(request);
+      const sentFees = (await l1Client.getTransaction({ hash: txHash })).maxFeePerGas!;
+      // Room for one replacement bump over the fees in the pool, but not over a bump of an unsent replacement.
+      const cap = (sentFees * 12n) / 10n;
+      state.txConfigOverrides.maxGwei = Number(cap) / Number(WEI_CONST);
+
+      using _ = jest.spyOn(l1Client, 'sendRawTransaction').mockRejectedValueOnce(new Error('send failed'));
+      const monitorPromise = gasUtils.monitorTransaction(state).catch(err => err);
+      await cheatCodes.mineEmptyBlock();
+
+      await retryUntil(() => state.txHashes.length > 1, 'speed-up sent', 5, 0.1);
+      const speedUp = await l1Client.getTransaction({ hash: state.txHashes[1] });
+      expect(speedUp.maxFeePerGas!).toBeGreaterThan(sentFees);
+      expect(speedUp.maxFeePerGas!).toBeLessThanOrEqual(cap);
+
+      gasUtils.interrupt();
+      await monitorPromise;
+    }, 15_000);
+
+    it('cancels a timed out tx even when the fee cap leaves no room for a replacement', async () => {
+      await cheatCodes.setIntervalMining(0);
+      await cheatCodes.setAutomine(false);
+      await cheatCodes.setBlockInterval(1);
+
+      const { txHash, state } = await gasUtils.sendTransaction({
+        to: '0x1234567890123456789012345678901234567890',
+        data: '0x',
+        value: 1n,
+      });
+      const initialTx = await l1Client.getTransaction({ hash: txHash });
+      const cap = initialTx.maxFeePerGas!;
+
+      const monitorPromise = gasUtils
+        .monitorTransaction({
+          ...state,
+          txConfigOverrides: { ...state.txConfigOverrides, txTimeoutMs: 100, maxGwei: Number(cap) / Number(WEI_CONST) },
+        })
+        .catch(err => err);
+      await cheatCodes.mineEmptyBlock();
+      await expect(monitorPromise).resolves.toBeInstanceOf(TimeoutError);
+
+      const cancelTx = await retryUntil(
+        async () => {
+          const pending = await l1Client.getBlock({ blockTag: 'pending', includeTransactions: true });
+          return pending.transactions.find(tx => tx.nonce === initialTx.nonce && tx.hash !== txHash);
+        },
+        'cancellation tx',
+        5,
+        0.1,
+      );
+      expect(cancelTx.maxFeePerGas!).toBeGreaterThan(cap);
+
+      await cheatCodes.evmMine();
+      expect(await l1Client.getTransactionCount({ address: l1Client.account.address })).toBe(initialTx.nonce + 1);
+      await expect(l1Client.getTransaction({ hash: txHash })).rejects.toThrow();
+    }, 15_000);
+
     it('monitors all sent txs', async () => {
       // Disable auto-mining to control block production
       await cheatCodes.setIntervalMining(0);

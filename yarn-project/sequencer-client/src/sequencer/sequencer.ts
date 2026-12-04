@@ -6,6 +6,7 @@ import {
   requireStableCommittee,
 } from '@aztec-labs/epoch-cache';
 import type { InboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
+import type { L1FeeAboveCap } from '@aztec-labs/ethereum/l1-tx-utils';
 import { NoAffordablePublisherError } from '@aztec-labs/ethereum/publisher-manager';
 import { BlockNumber, CheckpointNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { merge, omit, pick } from '@aztec-labs/foundation/collection';
@@ -120,6 +121,9 @@ export class Sequencer extends (EventEmitter as new () => TypedEventEmitter<Sequ
 
   /** The last slot for which we triggered a checkpoint proposal job, to prevent duplicate attempts. */
   protected lastSlotForCheckpointProposalJob: SlotNumber | undefined;
+
+  /** When L1 fees last exceeded the publisher's caps: building for this target slot waits until `retryAtMs`. */
+  private l1FeeAboveCapBackoff: { targetSlot: SlotNumber; retryAtMs: number } | undefined;
 
   /** Last successful checkpoint proposed */
   private lastCheckpointProposed: Checkpoint | undefined;
@@ -687,6 +691,12 @@ export class Sequencer extends (EventEmitter as new () => TypedEventEmitter<Sequ
       return undefined;
     }
 
+    // L1 fees change at most once per L1 block, so after finding them above the cap, wait for the next L1 slot.
+    const feeBackoff = this.l1FeeAboveCapBackoff;
+    if (feeBackoff?.targetSlot === targetSlot && this.dateProvider.now() < feeBackoff.retryAtMs) {
+      return undefined;
+    }
+
     // We now need to get ourselves a publisher.
     // The returned attestor will be the one we provided if we provided one.
     // Otherwise it will be a valid attestor for the returned publisher.
@@ -723,6 +733,31 @@ export class Sequencer extends (EventEmitter as new () => TypedEventEmitter<Sequ
     using cleanup = new DisposableStack();
     cleanup.use(publisher);
     this.log.verbose(`Created publisher at address ${publisher.getSenderAddress()} for attestor ${attestorAddress}`);
+
+    if (!this.config.fishermanMode && this.config.skipBuildingAboveL1FeeCaps) {
+      let aboveCap: L1FeeAboveCap | undefined;
+      try {
+        aboveCap = await publisher.getL1FeeAboveCap();
+      } catch (err) {
+        this.log.warn(`Failed to compare L1 fees against the publisher caps, building anyway`, { ...logCtx, err });
+      }
+      if (aboveCap) {
+        // Unlike the other prechecks, this does not give up the slot: fees may fall back under the cap in time. So it
+        // does not send the fallback votes either: a pending non-blob vote tx from this publisher can get its blob
+        // proposal rejected by the L1 node. If fees stay high, the build-start deadline gate above sends the votes.
+        this.l1FeeAboveCapBackoff = {
+          targetSlot,
+          retryAtMs: this.dateProvider.now() + this.l1Constants.ethereumSlotDuration * 1000,
+        };
+        this.log.info(`Skipping block building for slot ${targetSlot} until the next L1 slot: L1 fees above cap`, {
+          ...logCtx,
+          ...aboveCap,
+          publisher: publisher.getSenderAddress(),
+        });
+        this.metrics.recordCheckpointPrecheckFailed('l1_fee_above_cap');
+        return undefined;
+      }
+    }
 
     // Prepare invalidation request if the pending chain is invalid (returns undefined if no need).
     // Only simulate invalidation when there's no proposed parent, since we assume the proposed parent

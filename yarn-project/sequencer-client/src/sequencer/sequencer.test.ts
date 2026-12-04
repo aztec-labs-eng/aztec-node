@@ -252,6 +252,7 @@ describe('sequencer', () => {
     publisher.enqueueGovernanceCastSignal.mockResolvedValue(true);
     publisher.enqueueSlashingActions.mockResolvedValue(true);
     publisher.enqueuePruneIfPrunable.mockResolvedValue(false);
+    publisher.getL1FeeAboveCap.mockResolvedValue(undefined);
     publisher.sendRequestsAt.mockResolvedValue({
       result: { receipt: { status: 'success' } as any },
       successfulActions: ['propose'],
@@ -839,6 +840,79 @@ describe('sequencer', () => {
         expect.any(Function),
       );
       expect(publisher.sendRequestsAt).toHaveBeenCalledWith(SlotNumber(newSlotNumber));
+    });
+
+    describe('L1 fees above the publisher caps', () => {
+      const aboveCap = { fee: 'maxFeePerGas' as const, required: 12n, limit: 11n };
+      const governancePayload = EthAddress.random();
+
+      const setupGovernanceVote = () => {
+        sequencer.updateConfig({ governanceProposerPayload: governancePayload });
+        validatorClient.getValidatorAddresses.mockReturnValue([signer.address]);
+        epochCache.lookupProposer.mockResolvedValue(makeProposerLookup(signer.address));
+      };
+
+      it('skips building without voting while the slot can still be built, and votes once it cannot', async () => {
+        await setupSingleTxBlock();
+        setupGovernanceVote();
+        publisher.getL1FeeAboveCap.mockResolvedValue(aboveCap);
+
+        await sequencer.work();
+        expect(publisher.sendRequestsAt).not.toHaveBeenCalled();
+
+        const startDeadline = sequencer.getTimeTable().getBuildStartDeadline(SlotNumber(newSlotNumber));
+        dateProvider.setTime((startDeadline + 1) * 1000);
+        await sequencer.work();
+        await sequencer.awaitLastProposalSubmission();
+
+        expect(checkpointBuilder.buildBlockCalls).toHaveLength(0);
+        expect(p2p.broadcastProposal).not.toHaveBeenCalled();
+        expect(publisher.enqueueProposeCheckpoint).not.toHaveBeenCalled();
+        expect(publisher.enqueueGovernanceCastSignal).toHaveBeenCalledWith(
+          governancePayload,
+          SlotNumber(newSlotNumber),
+          expect.any(EthAddress),
+          expect.any(Function),
+        );
+        expect(publisher.sendRequestsAt).toHaveBeenCalledWith(SlotNumber(newSlotNumber));
+      });
+
+      it('waits for the next L1 slot before checking the fees again', async () => {
+        await setupSingleTxBlock();
+        publisher.getL1FeeAboveCap.mockResolvedValueOnce(aboveCap).mockResolvedValue(undefined);
+
+        await sequencer.work();
+        await sequencer.work();
+        await sequencer.awaitLastProposalSubmission();
+
+        expect(checkpointBuilder.buildBlockCalls).toHaveLength(0);
+        expect(publisher.enqueueProposeCheckpoint).not.toHaveBeenCalled();
+      });
+
+      it('builds for the same target slot once fees fall back under the caps, voting only with the proposal', async () => {
+        await setupSingleTxBlock();
+        setupGovernanceVote();
+        publisher.getL1FeeAboveCap.mockResolvedValueOnce(aboveCap).mockResolvedValue(undefined);
+
+        await sequencer.work();
+        dateProvider.advanceTime(l1Constants.ethereumSlotDuration);
+        await sequencer.work();
+        await sequencer.awaitLastProposalSubmission();
+
+        expectPublisherProposeL2Block();
+        expect(publisher.enqueueGovernanceCastSignal).toHaveBeenCalledTimes(1);
+      });
+
+      it('builds above the caps when skipping is disabled', async () => {
+        sequencer.updateConfig({ skipBuildingAboveL1FeeCaps: false });
+        await setupSingleTxBlock();
+        publisher.getL1FeeAboveCap.mockResolvedValue(aboveCap);
+
+        await sequencer.work();
+        await sequencer.awaitLastProposalSubmission();
+
+        expectPublisherProposeL2Block();
+      });
     });
 
     it('skips the slot without building or broadcasting when no publisher can afford the proposal', async () => {
