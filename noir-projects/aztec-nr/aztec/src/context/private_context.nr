@@ -965,11 +965,34 @@ impl PrivateContext {
     ///
     /// ## Safety
     ///
-    /// The `tag` should be domain-separated (e.g. via [`crate::protocol::hash::compute_log_tag`]) to prevent
-    /// collisions between logs from different sources. Without domain separation, two unrelated log types that
-    /// happen to share a raw tag value become indistinguishable. Prefer the higher-level APIs
-    /// ([`crate::messages::delivery::MessageDelivery`] for messages, `self.emit(event)` for events) which
-    /// handle tagging automatically.
+    /// Prefer the higher-level APIs ([`crate::messages::delivery::MessageDelivery`] for messages, `self.emit(event)`
+    /// for events), which handle tagging automatically.
+    ///
+    /// Otherwise, compute the `tag` in the contract and domain-separate it, as those APIs do: with
+    /// [`crate::protocol::hash::compute_log_tag`] and a domain separator for the kind of log. Without domain
+    /// separation, two unrelated log types that happen to share a raw tag value become indistinguishable. Never emit a
+    /// tag that a caller or another party chose as is: it could be the tag of a constrained message, which would
+    /// interfere with constrained delivery.
+    ///
+    /// ```noir
+    /// // A log of the contract's own, tagged under the domain separator of its order logs.
+    /// #[external("private")]
+    /// fn publish_order(order_id: Field, ciphertext: [Field; PRIVATE_LOG_CIPHERTEXT_LEN]) {
+    ///     self.context.emit_private_log_unsafe(
+    ///         compute_log_tag(order_id, ORDER_LOG_TAG_DOM_SEP),
+    ///         BoundedVec::from_array(ciphertext),
+    ///     );
+    /// }
+    ///
+    /// // A message that the caller created: the contract domain-separates its raw tag instead of emitting it as is.
+    /// #[external("private")]
+    /// fn relay_message(raw_tag: Field, ciphertext: [Field; MESSAGE_CIPHERTEXT_LEN]) {
+    ///     self.context.emit_private_log_unsafe(
+    ///         unconstrained_log_tag_from_raw_tag(raw_tag),
+    ///         BoundedVec::from_array(ciphertext),
+    ///     );
+    /// }
+    /// ```
     pub fn emit_private_log_unsafe(&mut self, tag: Field, log: BoundedVec<Field, PRIVATE_LOG_CIPHERTEXT_LEN>) {
         self.emit_raw_note_log_unsafe(tag, log, 0);
     }
@@ -996,7 +1019,7 @@ impl PrivateContext {
     ///
     /// ## Safety
     ///
-    /// Same as [`PrivateContext::emit_private_log_unsafe`]: the `tag` should be domain-separated.
+    /// Same as [`PrivateContext::emit_private_log_unsafe`]: compute and domain-separate the `tag` in the contract.
     pub fn emit_raw_note_log_unsafe(
         &mut self,
         tag: Field,

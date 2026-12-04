@@ -1,3 +1,4 @@
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { Point } from '@aztec-labs/foundation/curves/grumpkin';
 import {
   type MessagingSecretStrategy,
@@ -5,6 +6,7 @@ import {
   firstAvailableMessagingSecretStrategy,
 } from '@aztec-labs/pxe/config';
 import { deriveKeys } from '@aztec-labs/stdlib/keys';
+import { TX_ERROR_EXISTING_NULLIFIER } from '@aztec-labs/stdlib/tx';
 
 import {
   createInteractiveHandshakeMessage,
@@ -96,6 +98,7 @@ describe('onchain delivery', () => {
   // messages.
   function buildInteractiveHandshakeTest(mode: Mode) {
     let reusesHandshake = true;
+    let sharedSecret: Fr | undefined;
     let signedExpirationTimestamp: bigint | undefined;
 
     buildMessageDeliveryTest({
@@ -105,10 +108,14 @@ describe('onchain delivery', () => {
         reusesHandshake
           ? reusingAnExistingHandshakeOr({ type: 'new-interactive-handshake' })(request)
           : Promise.resolve({ type: 'new-interactive-handshake' }),
-      customRequestResponder: interactiveHandshakeResponder(() => signedExpirationTimestamp),
+      customRequestResponder: interactiveHandshakeResponder(
+        () => sharedSecret,
+        () => signedExpirationTimestamp,
+      ),
       additionalTests: getCell => {
         beforeEach(() => {
           reusesHandshake = true;
+          sharedSecret = undefined;
           signedExpirationTimestamp = undefined;
         });
 
@@ -126,6 +133,16 @@ describe('onchain delivery', () => {
           await expect(sendNote(70n).send({ from: sender })).rejects.toThrow(
             /Expiration timestamp must be greater than the anchor block/,
           );
+        });
+
+        it('fails to send a message if the signed shared secret was already stored', async () => {
+          const { sender, sendNote } = getCell();
+          reusesHandshake = false;
+          sharedSecret = Fr.random();
+
+          await sendNote(90n).send({ from: sender });
+
+          await expect(sendNote(91n).send({ from: sender })).rejects.toThrow(TX_ERROR_EXISTING_NULLIFIER);
         });
 
         it('the recipient PXE discovers the messages of a second handshake with the same sender', async () => {
@@ -147,21 +164,29 @@ describe('onchain delivery', () => {
     return request => firstAvailableMessagingSecretStrategy(request, [{ type: 'existing-handshake' }, strategy]);
   }
 
-  // Serves the registry's interactive-handshake signature request for the recipient: creates the interactive handshake
-  // message with the recipient's wallet, then answers with the signed response. `getSignedExpirationTimestamp`
-  // overrides the expiration timestamp that the recipient signs, if it returns one.
+  // Serves the registry's interactive-handshake signature request for the recipient: picks a random shared secret,
+  // creates the interactive handshake message with the recipient's wallet, then answers with the signed response.
+  // `getSharedSecret` and `getSignedExpirationTimestamp` override the shared secret and the expiration timestamp that
+  // the recipient signs, if they return one.
   function interactiveHandshakeResponder(
+    getSharedSecret: () => Fr | undefined,
     getSignedExpirationTimestamp: () => bigint | undefined,
   ): CustomRequestResponder {
     return (recipientWallet, recipientAccount, recipientCompleteAddress) => async request => {
       const parsed = parseInteractiveHandshakeRequest(request);
-      const interactiveHandshakeMessage = await createInteractiveHandshakeMessage(parsed, recipientWallet);
+      const sharedSecret = getSharedSecret() ?? Fr.random();
+      const interactiveHandshakeMessage = await createInteractiveHandshakeMessage(
+        parsed,
+        sharedSecret,
+        recipientWallet,
+      );
 
       // The master message-signing secret key is deliberately never held by PXE or the key store; the wallet
       // derives it client-side from the account secret.
       const { masterMessageSigningSecretKey } = await deriveKeys(recipientAccount.secret);
       const recipientSignature = await signInteractiveHandshake(
         parsed,
+        sharedSecret,
         {
           ...interactiveHandshakeMessage,
           expirationTimestamp: getSignedExpirationTimestamp() ?? interactiveHandshakeMessage.expirationTimestamp,

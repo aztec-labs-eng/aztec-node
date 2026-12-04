@@ -1,35 +1,71 @@
 //! Sender-side helpers for constrained message delivery.
 //!
-//! [`MessageDelivery::onchain_constrained`](super::MessageDelivery::onchain_constrained) describes the sequences that
-//! constrained messages form, and what they mean for the transactions that deliver them. This explains how they are
-//! enforced.
+//! These helpers provide the guarantees of
+//! [`MessageDelivery::onchain_constrained`](super::MessageDelivery::onchain_constrained), by constraining each message
+//! to its place in the sequence of its messaging secret (see [`super::tag`]).
 //!
-//! ## Sequences
+//! ## What a Sequence Must Ensure
 //!
-//! The send at index 0 anchors the sequence's messaging secret, proving that the recipient can derive it. Every send
-//! emits a sequence nullifier for its index, and every later send proves that its predecessor's exists. There are two
-//! kinds of sequences:
+//! - **The recipient can derive its messaging secret**, which its tags derive from.
+//! - **Each index is used exactly once, in order.** The recipient stops looking at an index once the message there is
+//!   finalized, and stops scanning the sequence at the first index with no message yet. A sender that could skip an
+//!   index, use one again or restart the sequence would fall out of step with the recipient: its messages would land
+//!   past the gap where the recipient stops scanning, or on indexes the recipient no longer looks at, and the
+//!   recipient would never find them.
+//! - **Only the sequence's senders can take its next index.** Anyone else who could would make a sender's send fail as
+//!   a duplicate, and could keep doing so on every retry.
 //!
-//! - per `(sender, recipient, handshake secrets)`, anchored to the handshake registry by
-//!   [`constrain_preexisting_handshake_secrets`], or by the registry call that creates the handshake.
-//! - per `(recipient, recipient-tsk messaging secret)`, anchored to the recipient's tagging key by
-//!   [`constrain_recipient_tsk_secret`]. Every sender to the recipient extends the same sequence.
+//! ## How Sequences Are Enforced
 //!
-//! Concurrent sends on one sequence collide on its nullifiers or fail the predecessor check. Concurrent first sends on
-//! different sequences can collide too: anchoring an existing handshake calls the registry's `validate_handshake`,
-//! which nullifies and recreates the handshake's note, so first sends for the same `(sender, recipient)` from different
-//! contracts collide on that note.
+//! Every send emits a nullifier for its index, the sequence nullifier. These provide each of the above:
 //!
-//! ## Protection from third parties
+//! - **The recipient can derive the messaging secret:** the send at index 0 checks it, and every later send continues
+//!   from that one, as it proves that the sequence nullifier of the index before it exists.
+//! - **No index is skipped:** every later send proves that the sequence nullifier of the index before it exists.
+//! - **No index is used twice:** a second send at an index would emit the same sequence nullifier again, which the
+//!   protocol rejects. This requires each messaging secret to be unique.
+//! - **Only the sequence's senders can take its next index:** each sequence nullifier includes a secret that only they
+//!   know, so nobody else can emit it.
 //!
-//! Anyone who could emit a sequence's next nullifier first would make the legitimate send fail as a duplicate, and
-//! could keep doing so on every retry. Each sequence nullifier therefore includes a secret that only the sequence's
-//! senders know: the handshake's sender-only secret for a handshake sequence (see
-//! [`compute_handshake_sequence_nullifier`]), and the messaging secret itself for a recipient-tsk sequence (see
-//! [`compute_recipient_tsk_sequence_nullifier`]).
+//! ## Kinds of Sequences
 //!
-//! The handshake registry also keeps a recipient from forging a second handshake with the same messaging secret (see
-//! [`protect_from_forgery`](crate::messages::delivery::handshake::protect_from_forgery)).
+//! ### Handshake Sequences
+//!
+//! The messaging secret is that of a handshake the sender established with the recipient, so each handshake has one
+//! sequence per contract.
+//!
+//! - **What the send at index 0 checks:** that the handshake registry holds the handshake, either via
+//!   [`constrain_preexisting_handshake_secrets`] or from the return value of the registry call that creates it.
+//! - **Who can take the next index:** only the handshake's sender, as the sequence nullifiers include the handshake's
+//!   sender-only secret, which only they know (see [`compute_handshake_sequence_nullifier`]).
+//! - **A single sequence per messaging secret:** the sequence nullifiers include the messaging secret, and because the
+//!   registry emits a nullifier for each handshake secret these are unique.
+//!
+//! ### Recipient-tsk Sequences
+//!
+//! The messaging secret derives from the recipient's (single) tagging key, so each recipient has one sequence per
+//! contract, whoever the sender is.
+//!
+//! - **What the send at index 0 checks:** that the messaging secret derives from the recipient's tagging key, with
+//!   [`constrain_recipient_tsk_secret`].
+//! - **Who can take the next index:** whoever holds the recipient's tagging key, as the sequence nullifiers include the
+//!   messaging secret itself, and deriving it takes that key (see [`compute_recipient_tsk_sequence_nullifier`]). Unlike
+//!   in a a handshake the recipient does know the secret, which is fine because the tagging key is meant to stay
+//!   tightly controlled: the sender is usually the recipient itself, or another contract in an execution on the
+//!  recipient's device.
+//! - **A single sequence per messaging secret:** the sequence nullifiers include nothing besides the messaging secret,
+//!   its recipient and the index, so every sender to the recipient extends the same sequence.
+//!
+//! ## Logs Emitted Outside Constrained Delivery
+//!
+//! This enforcement covers only the logs that constrained delivery emits, as it computes their tags itself. A log that
+//! a contract emits under a tag that someone else chose can take an index of a sequence before the sender's message
+//! does. Once such a log became finalized, the recipient would stop looking at the index, missing a message the
+//! sender would send there.
+//!
+//! Contracts must therefore domain-separate the tags of the logs they emit by other means, so that none can be the tag
+//! of a constrained message, as message delivery does for unconstrained messages (see [`super::tag`]).
+//! [`PrivateContext::emit_private_log_unsafe`](crate::context::PrivateContext::emit_private_log_unsafe) shows how.
 
 use crate::context::PrivateContext;
 use crate::keys::getters::get_public_keys;
@@ -67,7 +103,7 @@ pub(crate) fn constrain_preexisting_handshake_secrets(
         let _ = context.call_private_function(
             registry,
             VALIDATE_HANDSHAKE_SELECTOR,
-            [sender.to_field(), recipient.to_field(), secrets.shared, secrets.sender_only],
+            [sender.to_field(), recipient.to_field(), secrets.messaging_secret, secrets.sender_only],
         );
     } else {
         let prev_nullifier = compute_handshake_sequence_nullifier(sender, recipient, secrets, index - 1);
@@ -90,7 +126,8 @@ pub(crate) fn emit_handshake_sequence_nullifier(
 
 /// Computes a handshake sequence's nullifier at `index`.
 ///
-/// The shared secret binds the sequence to its tag stream, and the sender-only secret is the one only the sender knows
+/// The messaging secret binds the sequence to its tag stream, and the sender-only secret is the one only the sender
+/// knows
 /// (see [`AppSiloedHandshakeSecrets::sender_only`] and this module's documentation).
 pub(crate) fn compute_handshake_sequence_nullifier(
     sender: AztecAddress,
@@ -99,7 +136,7 @@ pub(crate) fn compute_handshake_sequence_nullifier(
     index: u32,
 ) -> Field {
     poseidon2_hash_with_separator(
-        [sender.to_field(), recipient.to_field(), secrets.shared, secrets.sender_only, index as Field],
+        [sender.to_field(), recipient.to_field(), secrets.messaging_secret, secrets.sender_only, index as Field],
         DOM_SEP__CONSTRAINED_MSG_NULLIFIER,
     )
 }
@@ -175,7 +212,7 @@ mod test {
         let env = TestEnvironment::new();
         let sender = AztecAddress::from_field(2);
         let recipient = AztecAddress::from_field(4);
-        let secrets = AppSiloedHandshakeSecrets { shared: 1234, sender_only: 5678 };
+        let secrets = AppSiloedHandshakeSecrets { messaging_secret: 1234, sender_only: 5678 };
         let index: u32 = 0;
 
         env.private_context(|context| {
@@ -197,7 +234,7 @@ mod test {
         let registry = AztecAddress::from_field(1);
         let sender = AztecAddress::from_field(2);
         let recipient = AztecAddress::from_field(4);
-        let secrets = AppSiloedHandshakeSecrets { shared: 1234, sender_only: 5678 };
+        let secrets = AppSiloedHandshakeSecrets { messaging_secret: 1234, sender_only: 5678 };
 
         env.private_context(|context| {
             // The real registry call is covered by integration tests; this unit test only needs a coherent child
@@ -221,7 +258,7 @@ mod test {
             assert_eq(
                 request.args_hash,
                 hash_args(
-                    [sender.to_field(), recipient.to_field(), secrets.shared, secrets.sender_only],
+                    [sender.to_field(), recipient.to_field(), secrets.messaging_secret, secrets.sender_only],
                 ),
             );
         });
@@ -233,7 +270,7 @@ mod test {
         let registry = AztecAddress::from_field(1);
         let sender = AztecAddress::from_field(2);
         let recipient = AztecAddress::from_field(4);
-        let secrets = AppSiloedHandshakeSecrets { shared: 1234, sender_only: 5678 };
+        let secrets = AppSiloedHandshakeSecrets { messaging_secret: 1234, sender_only: 5678 };
         let index: u32 = 3;
 
         env.private_context(|context| {
@@ -256,15 +293,16 @@ mod test {
         });
     }
 
-    // The shared secret must bind to the sender's chain: without it, a prover holding a fixed `sender_only` could
-    // extend a sequence at index > 0 using another valid sequence's predecessor but a different (malicious) shared
-    // secret, which then derives the log tag, so the recipient scans the wrong tag and never finds the note.
+    // The messaging secret must bind to the sender's chain: without it, a prover holding a fixed `sender_only`
+    // could extend a sequence at index > 0 using another valid sequence's predecessor but a different (malicious)
+    // messaging secret. The log tag would then derive from that secret, so the recipient would scan the wrong tag and
+    // never find the note.
     #[test]
-    fn shared_secret_changes_sequence_nullifier() {
+    fn messaging_secret_changes_sequence_nullifier() {
         let sender = AztecAddress::from_field(2);
         let recipient = AztecAddress::from_field(4);
-        let secrets_a = AppSiloedHandshakeSecrets { shared: 1234, sender_only: 5678 };
-        let secrets_b = AppSiloedHandshakeSecrets { shared: 8765, sender_only: secrets_a.sender_only };
+        let secrets_a = AppSiloedHandshakeSecrets { messaging_secret: 1234, sender_only: 5678 };
+        let secrets_b = AppSiloedHandshakeSecrets { messaging_secret: 8765, sender_only: secrets_a.sender_only };
 
         assert(
             compute_handshake_sequence_nullifier(sender, recipient, secrets_a, 0)
@@ -272,14 +310,14 @@ mod test {
         );
     }
 
-    // The sender-only secret is what keeps the recipient, who knows the shared secret, from emitting the sequence's
+    // The sender-only secret is what keeps the recipient, who knows the messaging secret, from emitting the sequence's
     // nullifiers.
     #[test]
     fn sender_only_secret_changes_sequence_nullifier() {
         let sender = AztecAddress::from_field(2);
         let recipient = AztecAddress::from_field(4);
-        let secrets_a = AppSiloedHandshakeSecrets { shared: 1234, sender_only: 5678 };
-        let secrets_b = AppSiloedHandshakeSecrets { shared: secrets_a.shared, sender_only: 9012 };
+        let secrets_a = AppSiloedHandshakeSecrets { messaging_secret: 1234, sender_only: 5678 };
+        let secrets_b = AppSiloedHandshakeSecrets { messaging_secret: secrets_a.messaging_secret, sender_only: 9012 };
 
         assert(
             compute_handshake_sequence_nullifier(sender, recipient, secrets_a, 0)
@@ -293,7 +331,7 @@ mod test {
     fn index_changes_sequence_nullifier() {
         let sender = AztecAddress::from_field(2);
         let recipient = AztecAddress::from_field(4);
-        let secrets = AppSiloedHandshakeSecrets { shared: 1234, sender_only: 5678 };
+        let secrets = AppSiloedHandshakeSecrets { messaging_secret: 1234, sender_only: 5678 };
 
         assert(
             compute_handshake_sequence_nullifier(sender, recipient, secrets, 0)

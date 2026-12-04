@@ -56,7 +56,8 @@ impl SyncSecretsOptions {
 
     /// Adds the handshakes the recipient registered in their wallet by hand.
     ///
-    /// The handshakes that [`get_handshake_secrets`](crate::messages::delivery::handshake::get_handshake_secrets)
+    /// The handshakes that
+    /// [`get_handshake_messaging_secrets`](crate::messages::delivery::handshake::get_handshake_messaging_secrets)
     /// returns are not a kind: add them with [`Self::with_provided_secrets`].
     pub fn with_wallet_registered_handshakes(mut self) -> Self {
         self.wallet_registered_handshakes = true;
@@ -67,7 +68,8 @@ impl SyncSecretsOptions {
     ///
     /// The kinds above select secrets the wallet derives or stores. A contract can also know secrets of its own, which
     /// it provides here. The main case is the handshakes of the handshake registry, which
-    /// [`get_handshake_secrets`](crate::messages::delivery::handshake::get_handshake_secrets) returns.
+    /// [`get_handshake_messaging_secrets`](crate::messages::delivery::handshake::get_handshake_messaging_secrets)
+    /// returns.
     ///
     /// A second call replaces the first.
     pub fn with_provided_secrets(mut self, provided_secrets: EphemeralArray<ProvidedSecret>) -> Self {

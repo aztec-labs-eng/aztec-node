@@ -31,7 +31,11 @@ pub(crate) struct OnchainDeliveryMessagingSecret {
 impl OnchainDeliveryMessagingSecret {
     /// Reuses the secrets of a handshake already registered for the pair.
     pub(crate) fn existing_handshake(secrets: AppSiloedHandshakeSecrets) -> Self {
-        Self { kind: EXISTING_HANDSHAKE, secret: secrets.shared, sender_only: Option::some(secrets.sender_only) }
+        Self {
+            kind: EXISTING_HANDSHAKE,
+            secret: secrets.messaging_secret,
+            sender_only: Option::some(secrets.sender_only),
+        }
     }
 
     /// Establishes a fresh non-interactive handshake (see
@@ -49,7 +53,7 @@ impl OnchainDeliveryMessagingSecret {
         );
         Self {
             kind: NEW_NON_INTERACTIVE_HANDSHAKE,
-            secret: secrets.shared,
+            secret: secrets.messaging_secret,
             sender_only: Option::some(secrets.sender_only),
         }
     }
@@ -67,7 +71,11 @@ impl OnchainDeliveryMessagingSecret {
             sender,
             recipient,
         );
-        Self { kind: NEW_INTERACTIVE_HANDSHAKE, secret: secrets.shared, sender_only: Option::some(secrets.sender_only) }
+        Self {
+            kind: NEW_INTERACTIVE_HANDSHAKE,
+            secret: secrets.messaging_secret,
+            sender_only: Option::some(secrets.sender_only),
+        }
     }
 
     /// A secret the contract cannot verify, which can only back unconstrained delivery (see
@@ -133,7 +141,7 @@ impl OnchainDeliveryMessagingSecret {
     fn handshake_secrets(self) -> AppSiloedHandshakeSecrets {
         let kind = self.kind;
         AppSiloedHandshakeSecrets {
-            shared: self.secret,
+            messaging_secret: self.secret,
             sender_only: self.sender_only.expect(f"delivery messaging secret kind {kind} is not a handshake"),
         }
     }
@@ -158,14 +166,14 @@ mod test {
     #[test]
     unconstrained fn existing_handshake_holds_and_constrains_its_secrets() {
         let env = TestEnvironment::new();
-        let secrets = AppSiloedHandshakeSecrets { shared: 42, sender_only: 7 };
+        let secrets = AppSiloedHandshakeSecrets { messaging_secret: 42, sender_only: 7 };
         let index: u32 = 3;
 
         env.private_context(|context| {
             let _ = OracleMock::mock("aztec_prv_isNullifierPending").returns(false).times(1);
 
             let onchain_delivery_messaging_secret = OnchainDeliveryMessagingSecret::existing_handshake(secrets);
-            assert_eq(onchain_delivery_messaging_secret.secret(), secrets.shared);
+            assert_eq(onchain_delivery_messaging_secret.secret(), secrets.messaging_secret);
 
             onchain_delivery_messaging_secret.constrain(context, SENDER, RECIPIENT, index);
             assert_emitted_sequence_nullifier(context, secrets, index);
@@ -203,14 +211,14 @@ mod test {
     #[test]
     unconstrained fn new_non_interactive_handshake_creates_and_constrains_the_newly_established_secrets() {
         let env = TestEnvironment::new();
-        let secrets = AppSiloedHandshakeSecrets { shared: 7, sender_only: 9 };
+        let secrets = AppSiloedHandshakeSecrets { messaging_secret: 7, sender_only: 9 };
 
         env.private_context(|context| {
             mock_handshake_creation(context, secrets);
 
             let onchain_delivery_messaging_secret =
                 OnchainDeliveryMessagingSecret::new_non_interactive_handshake(context, SENDER, RECIPIENT);
-            assert_eq(onchain_delivery_messaging_secret.secret(), secrets.shared);
+            assert_eq(onchain_delivery_messaging_secret.secret(), secrets.messaging_secret);
 
             onchain_delivery_messaging_secret.constrain(context, SENDER, RECIPIENT, 0);
             assert_emitted_sequence_nullifier(context, secrets, 0);
@@ -220,14 +228,14 @@ mod test {
     #[test]
     unconstrained fn new_interactive_handshake_creates_and_constrains_the_newly_established_secrets() {
         let env = TestEnvironment::new();
-        let secrets = AppSiloedHandshakeSecrets { shared: 12, sender_only: 34 };
+        let secrets = AppSiloedHandshakeSecrets { messaging_secret: 12, sender_only: 34 };
 
         env.private_context(|context| {
             mock_handshake_creation(context, secrets);
 
             let onchain_delivery_messaging_secret =
                 OnchainDeliveryMessagingSecret::new_interactive_handshake(context, SENDER, RECIPIENT);
-            assert_eq(onchain_delivery_messaging_secret.secret(), secrets.shared);
+            assert_eq(onchain_delivery_messaging_secret.secret(), secrets.messaging_secret);
 
             onchain_delivery_messaging_secret.constrain(context, SENDER, RECIPIENT, 0);
             assert_emitted_sequence_nullifier(context, secrets, 0);
@@ -241,7 +249,7 @@ mod test {
         env.private_context(|context| {
             mock_handshake_creation(
                 context,
-                AppSiloedHandshakeSecrets { shared: 0, sender_only: 0 },
+                AppSiloedHandshakeSecrets { messaging_secret: 0, sender_only: 0 },
             );
 
             OnchainDeliveryMessagingSecret::new_non_interactive_handshake(context, SENDER, RECIPIENT).constrain(
@@ -259,7 +267,7 @@ mod test {
         env.private_context(|context| {
             mock_handshake_creation(
                 context,
-                AppSiloedHandshakeSecrets { shared: 0, sender_only: 0 },
+                AppSiloedHandshakeSecrets { messaging_secret: 0, sender_only: 0 },
             );
 
             OnchainDeliveryMessagingSecret::new_interactive_handshake(context, SENDER, RECIPIENT).constrain(
