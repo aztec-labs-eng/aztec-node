@@ -74,7 +74,6 @@ destroy from that old state.
 | Aztec nodes, provers, bots, bootnodes | `OTEL_COLLECTOR_ENDPOINT` in `spartan/environments/*.env` |
 | Network Kong collectors | `RPC_GATEWAY_KONG_OTEL_METRICS_ENDPOINT` in the same env files |
 | Ethereum (reth, Lighthouse, Kong) collector | `deploy-ethereum` `OTEL_COLLECTOR_ENDPOINT` |
-| `deploy-rpc` RPC nodes and Kong collectors | `deploy-rpc` `OTEL_COLLECTOR_ENDPOINT` |
 | kubelet volume metrics | this root |
 
 ## Swap to Argus
