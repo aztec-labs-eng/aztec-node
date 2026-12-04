@@ -51,8 +51,9 @@ output "external_hosts" {
   description = "External Kong hostnames keyed by chain."
   value = {
     for chain, config in local.ethereum_chains : chain => {
-      execution = config.execution_hosts
-      beacon    = config.beacon_hosts
+      execution    = config.execution_hosts
+      execution_ws = config.execution_ws_hosts
+      beacon       = config.beacon_hosts
     }
   }
 }

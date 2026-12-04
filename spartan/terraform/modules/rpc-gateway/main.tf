@@ -220,16 +220,21 @@ resource "kubernetes_manifest" "frontend_backend_config" {
       name      = local.frontend_backend_config_name
       namespace = local.kong_namespace
     }
-    spec = {
-      healthCheck = {
-        type        = "HTTP"
-        requestPath = "/status"
-        port        = 8100
-      }
-      customRequestHeaders = {
-        headers = ["X-Forwarded-For:{client_ip_address},{server_ip_address}"]
-      }
-    }
+    spec = merge(
+      {
+        healthCheck = {
+          type        = "HTTP"
+          requestPath = "/status"
+          port        = 8100
+        }
+        customRequestHeaders = {
+          headers = ["X-Forwarded-For:{client_ip_address},{server_ip_address}"]
+        }
+      },
+      var.FRONTEND_BACKEND_TIMEOUT_SEC != null ? {
+        timeoutSec = var.FRONTEND_BACKEND_TIMEOUT_SEC
+      } : {}
+    )
   }
 
   depends_on = [helm_release.kong]
