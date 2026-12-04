@@ -28,6 +28,7 @@ import {
   LOG_RETRIEVAL_REQUEST,
   LOG_RETRIEVAL_RESPONSE,
   MEMBERSHIP_WITNESS,
+  MESSAGING_SECRET_KIND,
   type MaybePromise,
   NOTE,
   NOTE_ORIGIN,
@@ -74,6 +75,7 @@ export {
   LOG_RETRIEVAL_REQUEST,
   LOG_RETRIEVAL_RESPONSE,
   MEMBERSHIP_WITNESS,
+  MESSAGING_SECRET_KIND,
   NOTE_VALIDATION_REQUEST,
   OPTION,
   PENDING_TAGGED_LOG,
@@ -250,9 +252,10 @@ export const ORACLE_REGISTRY = {
     returnType: OPTION(NOTE_ORIGIN),
   }),
 
-  aztec_utl_getPendingTaggedLogsV3: makeEntry({
+  aztec_utl_getPendingTaggedLogsV4: makeEntry({
     params: [
       { name: 'scope', type: AZTEC_ADDRESS },
+      { name: 'secretKinds', type: BOUNDED_VEC(MESSAGING_SECRET_KIND) },
       { name: 'providedSecrets', type: EPHEMERAL_ARRAY(PROVIDED_SECRET) },
     ],
     returnType: EPHEMERAL_ARRAY(PENDING_TAGGED_LOG),

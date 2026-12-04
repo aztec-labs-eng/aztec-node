@@ -80,6 +80,7 @@ import { BoundedVec } from '../noir-structs/bounded_vec.js';
 import type { EmbeddedCurvePoint } from '../noir-structs/embedded_curve_point.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import { EventValidationRequest } from '../noir-structs/event_validation_request.js';
+import { ALL_MESSAGING_SECRET_KINDS } from '../noir-structs/messaging_secret_kind.js';
 import { NoteValidationRequest } from '../noir-structs/note_validation_request.js';
 import { Option } from '../noir-structs/option.js';
 import type { ProvidedSecret } from '../noir-structs/provided_secret.js';
@@ -738,7 +739,7 @@ describe('Utility Execution test suite', () => {
       });
     });
 
-    describe('getPendingTaggedLogsV3', () => {
+    describe('getPendingTaggedLogsV4', () => {
       const service = new EphemeralArrayService();
 
       it("uses the provided secret's delivery mode when querying pending log tags", async () => {
@@ -777,7 +778,11 @@ describe('Utility Execution test suite', () => {
         });
 
         const oracle = makeOracle({ scopes: [owner] });
-        const result = await oracle.getPendingTaggedLogsV3(owner, EphemeralArray.fromValues(service, providedSecrets));
+        const result = await oracle.getPendingTaggedLogsV4(
+          owner,
+          ALL_SECRET_KINDS,
+          EphemeralArray.fromValues(service, providedSecrets),
+        );
 
         const queried = aztecNode.getPrivateLogsByTags.mock.calls.flatMap(([query]) =>
           query.tags.map(entry => ('tag' in entry ? entry.tag.value.toString() : entry.value.toString())),
@@ -803,8 +808,9 @@ describe('Utility Execution test suite', () => {
       it('rejects a scope outside the allowed scopes', async () => {
         const outOfScope = await AztecAddress.random();
         await expect(
-          utilityExecutionOracle.getPendingTaggedLogsV3(
+          utilityExecutionOracle.getPendingTaggedLogsV4(
             outOfScope,
+            ALL_SECRET_KINDS,
             EphemeralArray.fromValues<ProvidedSecret>(service, []),
           ),
         ).rejects.toThrow(/not in the allowed scopes/);
@@ -1144,8 +1150,9 @@ describe('Utility Execution test suite', () => {
           Promise.resolve(query.tags.map(entry => (('tag' in entry ? entry.tag : entry).equals(tag) ? [log] : []))),
         );
 
-        await oracle.getPendingTaggedLogsV3(
+        await oracle.getPendingTaggedLogsV4(
           owner,
+          ALL_SECRET_KINDS,
           EphemeralArray.fromValues<ProvidedSecret>(service, [{ secret, mode }]),
         );
         await oracle.validateAndStoreEnqueuedNotesAndEvents(
@@ -1451,4 +1458,9 @@ describe('Utility Execution test suite', () => {
       });
     };
   });
+});
+
+const ALL_SECRET_KINDS = BoundedVec.from({
+  data: ALL_MESSAGING_SECRET_KINDS,
+  maxLength: ALL_MESSAGING_SECRET_KINDS.length,
 });

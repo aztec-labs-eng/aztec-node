@@ -69,6 +69,7 @@ import type { Fact } from '../noir-structs/fact.js';
 import type { FactCollection } from '../noir-structs/fact_collection.js';
 import { type LogRetrievalRequest, type LogSource, logSourceFromField } from '../noir-structs/log_retrieval_request.js';
 import type { LogRetrievalResponse } from '../noir-structs/log_retrieval_response.js';
+import { type MessagingSecretKind, messagingSecretKindFromNumber } from '../noir-structs/messaging_secret_kind.js';
 import type { NoteData } from '../noir-structs/note_data.js';
 import type { NoteOrigin } from '../noir-structs/note_origin.js';
 import { NoteValidationRequest } from '../noir-structs/note_validation_request.js';
@@ -618,6 +619,13 @@ export const PROVIDED_SECRET: TypeMapping<ProvidedSecret> = STRUCT([
   { name: 'secret', type: FIELD },
   { name: 'mode', type: DELIVERY_MODE },
 ]);
+
+export const MESSAGING_SECRET_KIND: TypeMapping<MessagingSecretKind> = SCALAR({
+  kind: 'messaging-secret-kind',
+  deserialization: {
+    fn: readers => messagingSecretKindFromNumber(U8.deserialization!.fn(readers)),
+  },
+});
 
 // ─── Combinator Type Mappings ────────────────────────────────────────────────
 

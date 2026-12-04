@@ -39,6 +39,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### New features
 
+- **`do_sync_state_with_secrets` syncs with only the messaging secrets a custom sync handler selects**, in a `SyncSecretsOptions`. A contract that calls it needs a PXE on oracle interface 33.7 or later.
 - **`MessagingSecretStrategy::recipient_tsk()` selects the `recipient-tsk` strategy in Noir tests** ([#642](https://github.com/aztec-labs-eng/aztec-node/pull/642)), set with `with_default_messaging_secret_strategy`. It is also the default strategy PXE uses if the recipient keys are in scope, so unconstrained sends to any `TestEnvironment` account, self-sends included, also use it.
 
 #### Breaking changes
