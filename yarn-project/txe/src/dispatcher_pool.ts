@@ -3,7 +3,7 @@ import { BackendType, Barretenberg, BarretenbergSync } from '@aztec-foundation/b
 import { getSchnorrAccountContractArtifact } from '@aztec-labs/accounts/schnorr/lazy';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { Timer } from '@aztec-labs/foundation/timer';
-import { openEphemeralStore } from '@aztec-labs/kv-store/lmdb-v2';
+import { type AztecLMDBStoreV2, openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { LazyProtocolContractsProvider } from '@aztec-labs/protocol-contracts/providers/lazy';
 import { ContractStore } from '@aztec-labs/pxe/client/lazy';
 import { getStandardAuthRegistry } from '@aztec-labs/standard-contracts/auth-registry/lazy';
@@ -25,13 +25,12 @@ void BarretenbergSync.initSingleton({ backend: BackendType.Wasm });
 /**
  * Opens a fresh LMDB in a tmp dir and writes the protocol contracts in
  * {@link TXE_REQUIRED_PROTOCOL_CONTRACTS} plus the standard AuthRegistry, HandshakeRegistry and
- * PostQuantumPublicKeyRegistry, and the SchnorrAccount artifact, returning the directory path and the SchnorrAccount class id (hex). The store handle is intentionally kept
- * alive: closing it would trigger the ephemeral-store cleanup hook and remove the tmp
- * directory, so any worker that has not yet cloned would find it missing.
+ * PostQuantumPublicKeyRegistry, and the SchnorrAccount artifact, returning the store and the SchnorrAccount class id
+ * (hex). Workers clone the store from its directory whenever they start, so the caller deletes it once no more workers
+ * can start.
  */
-export async function buildSharedContractStore(): Promise<{ dataDir: string; schnorrClassId: string }> {
-  const kvStore = await openEphemeralStore('txe-shared-contracts', undefined, 2);
-  const dataDir = kvStore.dataDirectory;
+export async function buildSharedContractStore(): Promise<{ kvStore: AztecLMDBStoreV2; schnorrClassId: string }> {
+  const kvStore = await openTmpStore('txe-shared-contracts', true, undefined, 2);
   const contractStore = new ContractStore(kvStore);
   const provider = new LazyProtocolContractsProvider();
   const [protocolContracts, standardContracts, schnorrArtifact] = await Promise.all([
@@ -47,7 +46,7 @@ export async function buildSharedContractStore(): Promise<{ dataDir: string; sch
     ]),
     contractStore.addContractArtifact(schnorrArtifact, schnorrClass),
   ]);
-  return { dataDir, schnorrClassId: schnorrClass.id.toString() };
+  return { kvStore, schnorrClassId: schnorrClass.id.toString() };
 }
 
 /**
@@ -84,6 +83,8 @@ type WorkerMessage =
 
 interface WorkerSlot {
   worker: Worker;
+  /** Resolves when the worker thread exits. */
+  exited: Promise<void>;
   sessions: Set<number>;
   inFlightRequestIds: Set<number>;
 }
@@ -132,7 +133,8 @@ export class TXEDispatcherPool {
   private nextRequestId = 0;
   private readonly maxWorkers: number;
   private readonly readyPromise: Promise<void>;
-  private contractStoreSourceDir?: string;
+  private sharedContractStore?: AztecLMDBStoreV2;
+  private shuttingDown = false;
   private schnorrClassId?: string;
   private workerPath?: URL;
 
@@ -152,12 +154,12 @@ export class TXEDispatcherPool {
 
   private async init(): Promise<void> {
     const timer = new Timer();
-    const { dataDir, schnorrClassId } = await buildSharedContractStore();
-    this.contractStoreSourceDir = dataDir;
+    const { kvStore, schnorrClassId } = await buildSharedContractStore();
+    this.sharedContractStore = kvStore;
     this.schnorrClassId = schnorrClassId;
     this.workerPath = resolveWorkerBundlePath();
     this.logger.debug(`TXE dispatcher pool ready (lazy spawn, cap=${this.maxWorkers})`, {
-      contractStoreSourceDir: dataDir,
+      contractStoreSourceDir: kvStore.dataDirectory,
       schnorrClassId,
       ms: timer.ms(),
     });
@@ -171,10 +173,14 @@ export class TXEDispatcherPool {
   private spawnWorker(): number {
     const workerIdx = this.workers.length;
     const w = new Worker(this.workerPath!, {
-      workerData: { contractStoreSourceDir: this.contractStoreSourceDir, schnorrClassId: this.schnorrClassId },
+      workerData: {
+        contractStoreSourceDir: this.sharedContractStore!.dataDirectory,
+        schnorrClassId: this.schnorrClassId,
+      },
     });
     const slot: WorkerSlot = {
       worker: w,
+      exited: new Promise<void>(resolve => w.once('exit', () => resolve())),
       sessions: new Set(),
       inFlightRequestIds: new Set(),
     };
@@ -193,11 +199,14 @@ export class TXEDispatcherPool {
     return workerIdx;
   }
 
-  /** Routes a session-dispose request to the worker that owns the session. Fire-and-forget. */
+  /**
+   * Routes a session-dispose request to the worker that owns the session. Fire-and-forget. No-op if no worker owns
+   * the session: it was refused because the TXE is shutting down, or its worker crashed.
+   */
   disposeSession(sessionId: number): void {
     const workerIdx = this.sessionToWorker.get(sessionId);
     if (workerIdx === undefined) {
-      throw new Error(`disposeSession: no worker mapped for session ${sessionId}`);
+      return;
     }
     this.sessionToWorker.delete(sessionId);
     const slot = this.workers[workerIdx];
@@ -215,6 +224,9 @@ export class TXEDispatcherPool {
     const sessionId = callData.session_id;
     let workerIdx = this.sessionToWorker.get(sessionId);
     if (workerIdx === undefined) {
+      if (this.shuttingDown) {
+        throw new Error(`Cannot create session ${sessionId}: the TXE is shutting down`);
+      }
       workerIdx = this.pickOrSpawnWorker();
       this.sessionToWorker.set(sessionId, workerIdx);
       this.workers[workerIdx].sessions.add(sessionId);
@@ -230,14 +242,22 @@ export class TXEDispatcherPool {
     });
   }
 
-  /** Terminates all workers. Used by tests; production TXE exits the process directly. */
+  /**
+   * Disposes of every session, including those still being created, stops the workers and deletes the shared
+   * protocol-contracts store. Refuses new sessions from the moment it is called.
+   */
   async shutdown(): Promise<void> {
-    const slots = this.workers.splice(0, this.workers.length);
-    await Promise.all(slots.map(s => s.worker.terminate()));
+    this.shuttingDown = true;
+    await this.readyPromise;
+    for (const slot of this.workers) {
+      slot.worker.postMessage({ type: 'stop' });
+    }
+    await Promise.all(this.workers.map(slot => slot.exited));
     for (const [requestId, pending] of this.pending) {
       pending.reject(new Error('TXE dispatcher pool was shut down'));
       this.pending.delete(requestId);
     }
+    await this.sharedContractStore!.delete();
   }
 
   /**
