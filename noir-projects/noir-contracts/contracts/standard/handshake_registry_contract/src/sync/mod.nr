@@ -2,7 +2,10 @@ pub(crate) mod cursor;
 pub(crate) mod discovered_handshakes;
 pub(crate) mod rewindable_register;
 
-use crate::sync::{cursor::SyncCursor, discovered_handshakes::record_discovered_handshake};
+use crate::{
+    interactive_handshake_message::process_interactive_handshake_message,
+    sync::{cursor::SyncCursor, discovered_handshakes::record_discovered_handshake},
+};
 use aztec::{
     context::UtilityContext,
     ephemeral::EphemeralArray,
@@ -39,7 +42,7 @@ global LOG_RETRIEVAL_REQUEST_ARRAY_SLOT: Field =
 /// whose origin is the block the log landed in, so a reorg pruning that block makes the handshake invisible again. It
 /// then falls through to [`do_sync_state_without_handshake_discovery`], which performs normal message discovery: it
 /// finds the notes of the handshakes `recipient` initiated, which they sent themselves, and passes the messages of
-/// the interactive handshakes `recipient` signed to `process_custom_message`.
+/// the interactive handshakes `recipient` signed to [`process_interactive_handshake_message`].
 ///
 /// `recipient` is the account PXE is syncing for: the recipient of the handshakes and messages discovered, and the
 /// scope facts are persisted under, so handshakes for one account never leak into another's list.
@@ -47,7 +50,7 @@ pub(crate) unconstrained fn handshake_registry_sync(
     contract_address: AztecAddress,
     compute_note_hash: ComputeNoteHash,
     compute_note_nullifier: ComputeNoteNullifier,
-    process_custom_message: Option<CustomMessageHandler>,
+    _process_custom_message: Option<CustomMessageHandler>,
     offchain_inbox_sync: Option<OffchainInboxSync>,
     recipient: AztecAddress,
 ) {
@@ -90,7 +93,7 @@ pub(crate) unconstrained fn handshake_registry_sync(
         contract_address,
         compute_note_hash,
         compute_note_nullifier,
-        process_custom_message,
+        Option::some(process_interactive_handshake_message),
         offchain_inbox_sync,
         recipient,
     );

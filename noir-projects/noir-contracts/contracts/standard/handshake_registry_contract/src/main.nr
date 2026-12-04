@@ -6,7 +6,6 @@ mod recipient_signature;
 mod sync;
 mod test;
 
-use interactive_handshake_message::process_interactive_handshake_message;
 use sync::handshake_registry_sync;
 
 /// Registry for the message-delivery handshake protocol.
@@ -26,11 +25,7 @@ use sync::handshake_registry_sync;
 /// alone, and [`HandshakeRegistry::interactive_handshake`], where the recipient signs the handshake at establishment
 /// time. Both store the same note for the sender to use during message delivery. Non-interactive handshakes are less
 /// private.
-#[aztec(
-    ::aztec::macros::AztecConfig::new().custom_sync_state(crate::handshake_registry_sync).custom_message_handler(
-        crate::process_interactive_handshake_message,
-    ),
-)]
+#[aztec(::aztec::macros::AztecConfig::new().custom_sync_state(crate::handshake_registry_sync))]
 pub contract HandshakeRegistry {
     use crate::{
         handshake_note::HandshakeNote, interactive_handshake_message::InteractiveHandshakeMessage,
