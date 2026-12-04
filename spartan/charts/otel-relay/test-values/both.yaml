@@ -1,0 +1,6 @@
+upstreams:
+  legacy:
+    enabled: true
+    endpoint: "http://10.0.0.1:4318"
+  argus:
+    enabled: true

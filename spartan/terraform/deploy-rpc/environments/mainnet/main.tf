@@ -86,10 +86,9 @@ module "environment" {
     google     = google
   }
 
-  NAMESPACE           = "mainnet-rpc"
-  RELEASE_PREFIX      = "mainnet"
-  RPCS                = local.rpcs
-  ALLOW_ANONYMOUS     = false
-  CONSUMERS           = local.consumers
-  IRM_METRICS_ENABLED = true
+  NAMESPACE       = "mainnet-rpc"
+  RELEASE_PREFIX  = "mainnet"
+  RPCS            = local.rpcs
+  ALLOW_ANONYMOUS = false
+  CONSUMERS       = local.consumers
 }

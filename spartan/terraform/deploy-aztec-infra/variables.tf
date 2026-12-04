@@ -903,8 +903,8 @@ variable "RPC_GATEWAY_KONG_SERVICE_MONITOR_ENABLED" {
   default     = false
 }
 
-variable "RPC_GATEWAY_KONG_OTEL_METRICS_GCP_SECRET_NAME" {
-  description = "GCP Secret Manager secret name containing the central OTLP/HTTP collector endpoint. When empty, no local Kong metrics collector is deployed by deploy-aztec-infra."
+variable "RPC_GATEWAY_KONG_OTEL_METRICS_ENDPOINT" {
+  description = "OTLP/HTTP base URL the local Kong metrics collector exports to, normally the cluster's otel-relay. When empty, no local Kong metrics collector is deployed by deploy-aztec-infra."
   type        = string
   default     = ""
 }

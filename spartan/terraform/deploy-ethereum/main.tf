@@ -49,7 +49,8 @@ locals {
   release_prefix      = "ethereum"
   api_key_header_name = "apikey"
   storage_class_name  = "standard-rwo"
-  irm_metric_catalog  = yamldecode(file("${path.module}/../../metrics/irm-ethereum.yaml"))
+
+  metrics_export_enabled = var.OTEL_COLLECTOR_ENDPOINT != ""
 
   # The public load balancer closes a WebSocket once it has been open this long, idle or not.
   ws_timeout_seconds = 3600
@@ -331,7 +332,7 @@ module "rpc_gateway" {
   KONG_NODE_SELECTOR             = { node-type = "infra" }
   KONG_TRUSTED_IP_RANGES         = var.KONG_TRUSTED_IP_RANGES
   KONG_SERVICE_MONITOR_ENABLED   = var.KONG_SERVICE_MONITOR_ENABLED
-  KONG_METRICS_SERVICE_ENABLED   = var.OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME != ""
+  KONG_METRICS_SERVICE_ENABLED   = local.metrics_export_enabled
 
   API_KEY_HEADER_NAME     = local.api_key_header_name
   ROUTES                  = local.gateway_routes
@@ -357,19 +358,18 @@ module "rpc_gateway" {
 }
 
 module "ethereum_metrics_collector" {
-  count = var.OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME != "" ? 1 : 0
+  count = local.metrics_export_enabled ? 1 : 0
 
   source = "../modules/otel-metrics-collector"
 
   providers = {
-    helm       = helm.gke-cluster
-    kubernetes = kubernetes.gke-cluster
+    helm = helm.gke-cluster
   }
 
-  NAMESPACE                               = local.namespace
-  RELEASE_NAME                            = "${local.release_prefix}-metrics-collector"
-  OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME = var.OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME
-  NODE_SELECTOR                           = { node-type = "infra" }
+  NAMESPACE               = local.namespace
+  RELEASE_NAME            = "${local.release_prefix}-metrics-collector"
+  OTEL_COLLECTOR_ENDPOINT = var.OTEL_COLLECTOR_ENDPOINT
+  NODE_SELECTOR           = { node-type = "infra" }
   SCRAPE_CONFIGS = concat(
     [
       {
@@ -441,20 +441,6 @@ module "ethereum_metrics_collector" {
     "network"                     = local.release_prefix
     "aztec.component"             = "ethereum-metrics"
   }
-  IRM_CONFIG = var.IRM_METRICS_ENABLED ? {
-    alloy_release_name = "${local.release_prefix}-irm-alloy"
-    job_name           = "ethereum"
-    grafana_cloud = {
-      secret_name      = var.IRM_GRAFANA_CLOUD_SECRET_NAME
-      remote_write_url = var.IRM_GRAFANA_CLOUD_REMOTE_WRITE_URL
-      username         = var.IRM_GRAFANA_CLOUD_USERNAME
-    }
-    metric_catalog  = local.irm_metric_catalog
-    alloy_resources = var.IRM_ALLOY_RESOURCES
-  } : null
-  EXTERNAL_SECRET_STORE_NAME       = var.EXTERNAL_SECRET_STORE_NAME
-  EXTERNAL_SECRET_STORE_KIND       = var.EXTERNAL_SECRET_STORE_KIND
-  EXTERNAL_SECRET_REFRESH_INTERVAL = var.EXTERNAL_SECRET_REFRESH_INTERVAL
 
   depends_on = [
     module.ethereum_nodes,

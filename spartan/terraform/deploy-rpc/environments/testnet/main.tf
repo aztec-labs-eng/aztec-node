@@ -115,6 +115,4 @@ module "environment" {
   RPCS            = local.rpcs
   ALLOW_ANONYMOUS = true
   CONSUMERS       = local.consumers
-
-  IRM_METRICS_ENABLED = false
 }

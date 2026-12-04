@@ -16,7 +16,6 @@ locals {
 
   workload_name        = "${var.RELEASE_NAME}-aztec-node"
   l1_secret_name       = "${var.RELEASE_NAME}-l1"
-  otel_secret_name     = "${var.RELEASE_NAME}-otel"
   upstream_policy_name = "${var.RELEASE_PREFIX}-rpc-upstream-policy"
 }
 
@@ -97,44 +96,7 @@ resource "helm_release" "rpc" {
               ]
             }
           }
-        ],
-        var.OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME != "" ? [
-          {
-            apiVersion = "external-secrets.io/v1"
-            kind       = "ExternalSecret"
-            metadata = {
-              name      = local.otel_secret_name
-              namespace = var.NAMESPACE
-            }
-            spec = {
-              refreshInterval = "1m"
-              secretStoreRef = {
-                name = "gcp-secret-store"
-                kind = "ClusterSecretStore"
-              }
-              target = {
-                name           = local.otel_secret_name
-                creationPolicy = "Owner"
-                template = {
-                  engineVersion = "v2"
-                  type          = "Opaque"
-                  data = {
-                    OTEL_EXPORTER_OTLP_METRICS_ENDPOINT = "{{`{{ .otelCollectorEndpoint | trimSuffix \"/\" }}`}}/v1/metrics"
-                    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT  = "{{`{{ .otelCollectorEndpoint | trimSuffix \"/\" }}`}}/v1/traces"
-                  }
-                }
-              }
-              data = [
-                {
-                  secretKey = "otelCollectorEndpoint"
-                  remoteRef = {
-                    key = var.OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME
-                  }
-                }
-              ]
-            }
-          }
-        ] : []
+        ]
       )
 
       global = {
@@ -153,14 +115,15 @@ resource "helm_release" "rpc" {
         startupProbe = {
           failureThreshold = 120
         }
-        env = {
-          OTEL_SERVICE_NAME = var.RELEASE_NAME
-        }
+        env = merge(
+          { OTEL_SERVICE_NAME = var.RELEASE_NAME },
+          var.OTEL_COLLECTOR_ENDPOINT != "" ? {
+            OTEL_EXPORTER_OTLP_METRICS_ENDPOINT = "${trimsuffix(var.OTEL_COLLECTOR_ENDPOINT, "/")}/v1/metrics"
+            OTEL_EXPORTER_OTLP_TRACES_ENDPOINT  = "${trimsuffix(var.OTEL_COLLECTOR_ENDPOINT, "/")}/v1/traces"
+          } : {}
+        )
         envFrom = {
-          secrets = concat(
-            [{ name = local.l1_secret_name }],
-            var.OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME != "" ? [{ name = local.otel_secret_name }] : []
-          )
+          secrets = [{ name = local.l1_secret_name }]
         }
         proverRealProofs = true
         updateStrategy = {

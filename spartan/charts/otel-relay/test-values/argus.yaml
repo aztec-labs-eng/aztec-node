@@ -1,0 +1,5 @@
+upstreams:
+  legacy:
+    enabled: false
+  argus:
+    enabled: true

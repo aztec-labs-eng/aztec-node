@@ -53,8 +53,8 @@ variable "STORAGE_SIZE" {
   type        = string
 }
 
-variable "OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME" {
-  description = "GCP Secret Manager secret containing the OpenTelemetry collector base URL."
+variable "OTEL_COLLECTOR_ENDPOINT" {
+  description = "OpenTelemetry collector OTLP/HTTP base URL, the cluster's otel-relay. Empty disables export."
   type        = string
-  default     = "otel-collector-url"
+  default     = "http://otel-relay.observability.svc.cluster.local:4318"
 }
