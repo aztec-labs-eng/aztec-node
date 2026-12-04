@@ -7,6 +7,7 @@ import { OnchainDeliveryMode, Tag } from '@aztec-labs/stdlib/logs';
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
 import { BoundedVec } from '../noir-structs/bounded_vec.js';
 import { type LogRetrievalRequest, LogSource } from '../noir-structs/log_retrieval_request.js';
+import { ALL_MESSAGING_SECRET_KINDS } from '../noir-structs/messaging_secret_kind.js';
 import { Option } from '../noir-structs/option.js';
 import type { ResolvedMessagingSecretStrategy } from '../noir-structs/resolved_messaging_secret_strategy.js';
 import {
@@ -18,6 +19,7 @@ import {
   FIELD,
   LOG_RETRIEVAL_REQUEST,
   MEMBERSHIP_WITNESS,
+  MESSAGING_SECRET_KIND,
   OPTION,
   POINT,
   RESOLVED_MESSAGING_SECRET_STRATEGY,
@@ -78,6 +80,23 @@ describe('oracle type mappings', () => {
 
     it('rejects a value above the maximum', () => {
       expect(() => deserialize(U8, new Fr(256))).toThrow('u8 overflow');
+    });
+  });
+
+  describe('MESSAGING_SECRET_KIND', () => {
+    it.each(ALL_MESSAGING_SECRET_KINDS)('deserializes the known kind %s', kind => {
+      expect(deserialize(MESSAGING_SECRET_KIND, new Fr(kind))).toEqual(kind);
+    });
+
+    it('rejects a kind this PXE does not know', () => {
+      const unknownKind = Math.max(...ALL_MESSAGING_SECRET_KINDS) + 1;
+      expect(() => deserialize(MESSAGING_SECRET_KIND, new Fr(unknownKind))).toThrow(
+        'Unrecognized messaging secret kind',
+      );
+    });
+
+    it('rejects zero, the padding of an unset kind', () => {
+      expect(() => deserialize(MESSAGING_SECRET_KIND, Fr.ZERO)).toThrow('Unrecognized messaging secret kind');
     });
   });
 

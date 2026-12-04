@@ -18,6 +18,10 @@ import {
   type LogRetrievalRequest,
   LogSource,
 } from '../contract_function_simulator/noir-structs/log_retrieval_request.js';
+import {
+  ALL_MESSAGING_SECRET_KINDS,
+  MessagingSecretKind,
+} from '../contract_function_simulator/noir-structs/messaging_secret_kind.js';
 import { Option } from '../contract_function_simulator/noir-structs/option.js';
 import { AddressStore } from '../storage/address_store/address_store.js';
 import { MessagingSecretSourcesStore } from '../storage/tagging_store/messaging_secret_sources_store.js';
@@ -344,7 +348,7 @@ describe('LogService', () => {
         ]),
       );
 
-      const logs = await logService.fetchTaggedLogs(contractAddress, recipient, []);
+      const logs = await logService.fetchTaggedLogs(contractAddress, recipient, ALL_MESSAGING_SECRET_KINDS, []);
 
       const txHashes = logs.map(l => l.txHash);
       expect(txHashes).toContainEqual(unconstrainedLog.txHash);
@@ -366,7 +370,7 @@ describe('LogService', () => {
         ]),
       );
 
-      const logs = await logService.fetchTaggedLogs(contractAddress, recipient, []);
+      const logs = await logService.fetchTaggedLogs(contractAddress, recipient, ALL_MESSAGING_SECRET_KINDS, []);
 
       const txHashes = logs.map(l => l.txHash);
       expect(txHashes).toContainEqual(directionalLog.txHash);
@@ -387,7 +391,7 @@ describe('LogService', () => {
         ]),
       );
 
-      const logs = await logService.fetchTaggedLogs(contractAddress, recipient, []);
+      const logs = await logService.fetchTaggedLogs(contractAddress, recipient, ALL_MESSAGING_SECRET_KINDS, []);
 
       const txHashes = logs.map(l => l.txHash);
       expect(txHashes).toContainEqual(handshakeStreamLog.txHash);
@@ -400,7 +404,7 @@ describe('LogService', () => {
         const log = randomPrivateLogResult({ includeEffects: true });
         servePrivateLogsByTag(aztecNode, new Map([[(await recipientTskTag(recipient, deliveryMode)).toString(), log]]));
 
-        const logs = await logService.fetchTaggedLogs(contractAddress, recipient, []);
+        const logs = await logService.fetchTaggedLogs(contractAddress, recipient, ALL_MESSAGING_SECRET_KINDS, []);
 
         expect(logs.map(l => l.txHash)).toEqual([log.txHash]);
       },
@@ -420,9 +424,16 @@ describe('LogService', () => {
         new Map([[(await recipientTskTag(secondAccount.address, OnchainDeliveryMode.UNCONSTRAINED)).toString(), log]]),
       );
 
-      expect(await logService.fetchTaggedLogs(contractAddress, firstAccount.address, [])).toEqual([]);
+      expect(
+        await logService.fetchTaggedLogs(contractAddress, firstAccount.address, ALL_MESSAGING_SECRET_KINDS, []),
+      ).toEqual([]);
 
-      const logs = await logService.fetchTaggedLogs(contractAddress, secondAccount.address, []);
+      const logs = await logService.fetchTaggedLogs(
+        contractAddress,
+        secondAccount.address,
+        ALL_MESSAGING_SECRET_KINDS,
+        [],
+      );
       expect(logs.map(l => l.txHash)).toEqual([log.txHash]);
     });
 
@@ -440,7 +451,9 @@ describe('LogService', () => {
         new Map([[(await SiloedTag.compute({ extendedSecret: providedSecret, index: 0 })).toString(), log]]),
       );
 
-      const logs = await logService.fetchTaggedLogs(contractAddress, recipient, [providedSecret]);
+      const logs = await logService.fetchTaggedLogs(contractAddress, recipient, ALL_MESSAGING_SECRET_KINDS, [
+        providedSecret,
+      ]);
 
       expect(logs.map(l => l.txHash)).toEqual([log.txHash]);
     });
@@ -457,7 +470,9 @@ describe('LogService', () => {
         ]),
       );
 
-      const logs = await logService.fetchTaggedLogs(contractAddress, recipient, [providedSecret]);
+      const logs = await logService.fetchTaggedLogs(contractAddress, recipient, ALL_MESSAGING_SECRET_KINDS, [
+        providedSecret,
+      ]);
 
       const recipientTskSecret = await MessagingSecret.computeFromRecipientTsk(
         await keyStore.getMasterTaggingSecretKey(recipient),
@@ -490,17 +505,65 @@ describe('LogService', () => {
         ]),
       );
 
-      const logs = await logService.fetchTaggedLogs(contractAddress, keylessRecipient, [providedSecret]);
+      const logs = await logService.fetchTaggedLogs(contractAddress, keylessRecipient, ALL_MESSAGING_SECRET_KINDS, [
+        providedSecret,
+      ]);
 
       expect(logs.map(l => l.txHash)).toEqual(expect.arrayContaining([registeredLog.txHash, providedLog.txHash]));
       expect(logs).toHaveLength(2);
     });
 
+    it.each([
+      ['recipient tsk', MessagingSecretKind.RECIPIENT_TSK, 'tsk'],
+      ['wallet registered handshake', MessagingSecretKind.WALLET_REGISTERED_HANDSHAKE, 'handshake'],
+      ['registered arbitrary secret', MessagingSecretKind.REGISTERED_ARBITRARY_SECRET, 'arbitrary'],
+    ] as const)('searches only with the %s secrets when that is the only kind selected', async (_, kind, expected) => {
+      const arbitrarySecret = await Point.random();
+      await messagingSecretSourcesStore.addSharedSecret(recipient, 'handshake', sharedSecret);
+      await messagingSecretSourcesStore.addSharedSecret(recipient, 'arbitrary-secret', arbitrarySecret);
+      const [handshakeTag] = await handshakeTags(sharedSecret, contractAddress);
+
+      const logs = {
+        tsk: randomPrivateLogResult({ includeEffects: true }),
+        handshake: randomPrivateLogResult({ includeEffects: true }),
+        arbitrary: randomPrivateLogResult({ includeEffects: true }),
+      };
+      servePrivateLogsByTag(
+        aztecNode,
+        new Map([
+          [(await recipientTskTag(recipient, OnchainDeliveryMode.UNCONSTRAINED)).toString(), logs.tsk],
+          [handshakeTag.toString(), logs.handshake],
+          [(await directionalTag(arbitrarySecret, contractAddress, recipient)).toString(), logs.arbitrary],
+        ]),
+      );
+
+      const found = await logService.fetchTaggedLogs(contractAddress, recipient, [kind], []);
+
+      expect(found.map(l => l.txHash)).toEqual([logs[expected].txHash]);
+    });
+
+    it('searches with provided secrets when no secret kind is selected', async () => {
+      const providedSecret = new MessagingSecret(Fr.random(), contractAddress, OnchainDeliveryMode.UNCONSTRAINED);
+      const tskLog = randomPrivateLogResult({ includeEffects: true });
+      const providedLog = randomPrivateLogResult({ includeEffects: true });
+      servePrivateLogsByTag(
+        aztecNode,
+        new Map([
+          [(await recipientTskTag(recipient, OnchainDeliveryMode.UNCONSTRAINED)).toString(), tskLog],
+          [(await SiloedTag.compute({ extendedSecret: providedSecret, index: 0 })).toString(), providedLog],
+        ]),
+      );
+
+      const found = await logService.fetchTaggedLogs(contractAddress, recipient, [], [providedSecret]);
+
+      expect(found.map(l => l.txHash)).toEqual([providedLog.txHash]);
+    });
+
     it('rejects a recipient outside the allowed scopes', async () => {
       const outOfScope = await AztecAddress.random();
-      await expect(logService.fetchTaggedLogs(contractAddress, outOfScope, [])).rejects.toThrow(
-        /not in the allowed scopes/,
-      );
+      await expect(
+        logService.fetchTaggedLogs(contractAddress, outOfScope, ALL_MESSAGING_SECRET_KINDS, []),
+      ).rejects.toThrow(/not in the allowed scopes/);
     });
 
     function handshakeTags(secret: Point, app: AztecAddress): Promise<SiloedTag[]> {
@@ -576,14 +639,14 @@ describe('LogService', () => {
     });
 
     it('does not discover messages from an unregistered sender', async () => {
-      const discovered = await logService.fetchTaggedLogs(contractAddress, recipient, []);
+      const discovered = await logService.fetchTaggedLogs(contractAddress, recipient, ALL_MESSAGING_SECRET_KINDS, []);
       expect(discovered).toEqual([]);
     });
 
     it('discovers the sender messages once the sender is registered', async () => {
       await messagingSecretSourcesStore.addSender(sender);
 
-      const discovered = await logService.fetchTaggedLogs(contractAddress, recipient, []);
+      const discovered = await logService.fetchTaggedLogs(contractAddress, recipient, ALL_MESSAGING_SECRET_KINDS, []);
 
       expect(discovered).toHaveLength(1);
       expect(discovered[0].txHash).toEqual(senderLog.txHash);
@@ -593,9 +656,35 @@ describe('LogService', () => {
       const selfLog = randomPrivateLogResult({ blockNumber: INITIAL_L2_BLOCK_NUM + 1, includeEffects: true });
       servePrivateLogsByTag(aztecNode, new Map([[(await addressDerivedTag(recipient)).toString(), selfLog]]));
 
-      const discovered = await logService.fetchTaggedLogs(contractAddress, recipient, []);
+      const discovered = await logService.fetchTaggedLogs(contractAddress, recipient, ALL_MESSAGING_SECRET_KINDS, []);
 
       expect(discovered.map(l => l.txHash)).toEqual([selfLog.txHash]);
+    });
+
+    it('does not discover address-derived messages when that kind is not selected', async () => {
+      await messagingSecretSourcesStore.addSender(sender);
+
+      const discovered = await logService.fetchTaggedLogs(
+        contractAddress,
+        recipient,
+        ALL_MESSAGING_SECRET_KINDS.filter(kind => kind !== MessagingSecretKind.ADDRESS_DERIVED),
+        [],
+      );
+
+      expect(discovered).toEqual([]);
+    });
+
+    it('discovers only address-derived messages when that is the only kind selected', async () => {
+      await messagingSecretSourcesStore.addSender(sender);
+
+      const discovered = await logService.fetchTaggedLogs(
+        contractAddress,
+        recipient,
+        [MessagingSecretKind.ADDRESS_DERIVED],
+        [],
+      );
+
+      expect(discovered.map(l => l.txHash)).toEqual([senderLog.txHash]);
     });
 
     async function addressDerivedTag(externalAddress: AztecAddress): Promise<SiloedTag> {

@@ -5,8 +5,10 @@ import type { KeyValidationRequest } from '@aztec-labs/stdlib/kernel';
 import { OnchainDeliveryMode } from '@aztec-labs/stdlib/logs';
 import { computeFeeJuiceMessageNullifier } from '@aztec-labs/stdlib/messaging';
 
+import { BoundedVec } from '../noir-structs/bounded_vec.js';
 import type { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import type { LogRetrievalResponse } from '../noir-structs/log_retrieval_response.js';
+import { ALL_MESSAGING_SECRET_KINDS } from '../noir-structs/messaging_secret_kind.js';
 import { Option } from '../noir-structs/option.js';
 import type { PendingTaggedLog } from '../noir-structs/pending_tagged_log.js';
 import type { ResolvedMessagingSecretStrategy } from '../noir-structs/resolved_messaging_secret_strategy.js';
@@ -24,6 +26,7 @@ import {
   FIELD,
   FIXED_BOUNDED_VEC,
   KEY_VALIDATION_REQUEST,
+  PROVIDED_SECRET,
   RESOLVED_MESSAGING_SECRET_STRATEGY,
   RESOLVED_TX,
   STRUCT,
@@ -96,22 +99,17 @@ export const LEGACY_ORACLE_REGISTRY: Record<string, LegacyOracleEntry> = {
       mapping: result => result as unknown as EphemeralArray<EphemeralArray<LegacyLogRetrievalResponse>>,
     },
   }),
-  aztec_utl_getPendingTaggedLogs: legacyOracle({
-    modernOracle: 'aztec_utl_getPendingTaggedLogsV3',
-    returnType: {
-      legacyType: EPHEMERAL_ARRAY(LEGACY_PENDING_TAGGED_LOG),
-      // We can map this directly, since `ResolvedTx` carries the legacy context's fields under the same names
-      mapping: result => result as unknown as EphemeralArray<LegacyPendingTaggedLog>,
-    },
+  aztec_utl_getPendingTaggedLogs: legacyPendingTaggedLogsOracle({
+    legacyType: EPHEMERAL_ARRAY(LEGACY_PENDING_TAGGED_LOG),
+    // We can map this directly, since `ResolvedTx` carries the legacy context's fields under the same names
+    mapping: result => result as unknown as EphemeralArray<LegacyPendingTaggedLog>,
   }),
-  aztec_utl_getPendingTaggedLogsV2: legacyOracle({
-    modernOracle: 'aztec_utl_getPendingTaggedLogsV3',
-    returnType: {
-      legacyType: EPHEMERAL_ARRAY(PENDING_TAGGED_LOG_V2),
-      // We can map this directly, since the new type is a superset of the old type
-      mapping: result => result as unknown as EphemeralArray<PendingTaggedLogV2>,
-    },
+  aztec_utl_getPendingTaggedLogsV2: legacyPendingTaggedLogsOracle({
+    legacyType: EPHEMERAL_ARRAY(PENDING_TAGGED_LOG_V2),
+    // We can map this directly, since the new type is a superset of the old type
+    mapping: result => result as unknown as EphemeralArray<PendingTaggedLogV2>,
   }),
+  aztec_utl_getPendingTaggedLogsV3: legacyPendingTaggedLogsOracle(),
   aztec_prv_getAppTaggingSecret: legacyOracle({
     modernOracle: 'aztec_prv_getAddressDerivedMessagingSecret',
   }),
@@ -215,4 +213,29 @@ function legacyOracle<K extends keyof Registry, W = never, const TLegacyParams e
   returnType?: { legacyType: TypeMapping<W>; mapping: (result: ReturnValueOf<K>, handlerArgs: HandlerArgsOf<K>) => W };
 }): LegacyOracleEntry {
   return entry;
+}
+
+/**
+ * An adapter for a retired `getPendingTaggedLogs` name. The old param wire could not select secret kinds, and searched
+ * with all of them.
+ */
+function legacyPendingTaggedLogsOracle<W = never>(returnType?: {
+  legacyType: TypeMapping<W>;
+  mapping: (result: ReturnValueOf<'aztec_utl_getPendingTaggedLogsV4'>) => W;
+}): LegacyOracleEntry {
+  return legacyOracle({
+    modernOracle: 'aztec_utl_getPendingTaggedLogsV4',
+    params: {
+      legacyType: [
+        { name: 'scope', type: AZTEC_ADDRESS },
+        { name: 'providedSecrets', type: EPHEMERAL_ARRAY(PROVIDED_SECRET) },
+      ],
+      mapping: ([scope, providedSecrets]) => [
+        scope,
+        BoundedVec.from({ data: [...ALL_MESSAGING_SECRET_KINDS], maxLength: ALL_MESSAGING_SECRET_KINDS.length }),
+        providedSecrets,
+      ],
+    },
+    returnType,
+  });
 }

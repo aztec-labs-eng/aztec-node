@@ -163,10 +163,11 @@ pub(crate) fn create_interactive_handshake(
         .get_preimage()
 }
 
-/// Fetches discovered handshakes from the HandshakeRegistry and derives app-siloed messaging secrets for each,
-/// returning them so that [`get_pending_tagged_logs`](crate::oracle::message_processing::get_pending_tagged_logs)
-/// searches for logs tagged with these secrets.
-pub(crate) unconstrained fn get_handshake_secrets(
+/// Fetches discovered handshakes from the HandshakeRegistry and derives app-siloed messaging secrets for each.
+///
+/// A sync searches for logs tagged with these secrets when it receives them through `with_provided_secrets` of
+/// [`SyncSecretsOptions`](crate::messages::discovery::sync_secrets_options::SyncSecretsOptions).
+pub unconstrained fn get_handshake_secrets(
     contract_address: AztecAddress,
     recipient: AztecAddress,
 ) -> EphemeralArray<ProvidedSecret> {
