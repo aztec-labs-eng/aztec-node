@@ -1,5 +1,7 @@
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
+import { existsSync } from 'fs';
 import { mock } from 'jest-mock-extended';
 
 import { type AvmContractsDBContext, AvmProcessDiedError } from './avm_simulator.js';
@@ -243,5 +245,36 @@ describe('AvmSimulatorPool', () => {
     blockedSim.resolve(RESULT);
     await expect(sim1).resolves.toEqual(RESULT);
     await destroyPromise;
+  });
+
+  describe('spawn', () => {
+    const spawnPool = (spawnProcess: AvmSimulatorPoolOptions['spawnProcess'], signal?: AbortSignal) =>
+      AvmSimulatorPool.spawn({ wsdbIpcPath: '/tmp/unused-wsdb.sock', spawnRetryIntervalMs: 1, spawnProcess }, signal);
+
+    it('stops retrying environmental failures of the first spawn when the caller aborts', async () => {
+      let attempts = 0;
+      const controller = new AbortController();
+      const spawning = spawnPool(() => {
+        attempts++;
+        return Promise.reject(processDeathError('spawn failed'));
+      }, controller.signal);
+      await sleep(30);
+      controller.abort();
+      await expect(spawning).rejects.toThrow(/aborted/);
+      const attemptsAtAbort = attempts;
+      await sleep(30);
+      expect(attempts).toBe(attemptsAtAbort);
+    });
+
+    it('closes the contracts DB server when the first spawn fails', async () => {
+      let cdbIpcPath: string | undefined;
+      const spawning = spawnPool(async options => {
+        cdbIpcPath = options.cdbIpcPath;
+        await retryFastUntil(() => existsSync(options.cdbIpcPath), 'contracts DB server to listen');
+        throw new Error('bb-avm-sim binary not found');
+      });
+      await expect(spawning).rejects.toThrow(/binary not found/);
+      expect(existsSync(cdbIpcPath!)).toBe(false);
+    });
   });
 });

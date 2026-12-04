@@ -4,7 +4,7 @@ import type { Logger } from '@aztec-labs/foundation/log';
 import type { Socket } from 'node:net';
 
 import { TXEDispatcherPool, buildSharedContractStore } from './dispatcher_pool.js';
-import { TXEDispatcher, TXEDispatcherApiSchema } from './index.js';
+import { TXEDispatcher, TXEDispatcherApiSchema, disposeAllSessions } from './index.js';
 
 /**
  * Symbol used to tag an incoming TCP socket with the `session_id` it has been associated with.
@@ -22,19 +22,28 @@ type TaggedSocket = Socket & { [SESSION_SYMBOL]?: number };
  * Each incoming TCP socket is tagged with the `session_id` of the first oracle call it carries —
  * nargo uses one HTTP client per test, so the socket-to-session mapping is 1:1. When the socket
  * closes (end of test), the dispatcher disposes the session and frees its world state + LMDB.
+ * The returned `shutdown` disposes of the sessions still open, stops the workers and deletes the
+ * shared protocol-contracts store, leaving nothing on disk.
  *
  * Lives in its own module so the worker bundle does not pull in the HTTP server stack.
  */
 export async function createTXERpcServer(logger: Logger) {
   const workerCount = Number(getEnv().TXE_WORKERS);
   let dispatcher: TXEDispatcher | TXEDispatcherPool;
+  let shutdown: () => Promise<void>;
   if (workerCount === 1) {
-    const { dataDir, schnorrClassId } = await buildSharedContractStore();
-    dispatcher = new TXEDispatcher(logger, { contractStoreSourceDir: dataDir, schnorrClassId });
+    const { kvStore, schnorrClassId } = await buildSharedContractStore();
+    dispatcher = new TXEDispatcher(logger, { contractStoreSourceDir: kvStore.dataDirectory, schnorrClassId });
+    shutdown = async () => {
+      await disposeAllSessions();
+      await kvStore.delete();
+    };
   } else {
-    dispatcher = new TXEDispatcherPool(logger, {
+    const pool = new TXEDispatcherPool(logger, {
       workers: Number.isFinite(workerCount) && workerCount > 1 ? workerCount : undefined,
     });
+    dispatcher = pool;
+    shutdown = () => pool.shutdown();
   }
   const server = createSafeJsonRpcServer(dispatcher, TXEDispatcherApiSchema, {
     http200OnError: true,
@@ -68,7 +77,7 @@ export async function createTXERpcServer(logger: Logger) {
       },
     ],
   });
-  return server;
+  return { server, shutdown };
 }
 
 // Extracts `session_id` from a JSON-RPC `params` array. Always a `number` because session_id

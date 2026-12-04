@@ -1,5 +1,6 @@
 import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { memoize } from '@aztec-labs/foundation/decorators';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { KeyStore } from '@aztec-labs/key-store';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
@@ -72,6 +73,7 @@ import { TXEPrivateExecutionOracle } from './oracle/txe_private_execution_oracle
 import { RPCTranslator, UnavailableOracleError } from './rpc_translator.js';
 import { TXEArchiver } from './state_machine/archiver.js';
 import { TXEStateMachine } from './state_machine/index.js';
+import { TXESynchronizer } from './state_machine/synchronizer.js';
 import { getSingleTxBlockRequestHash, insertTxEffectIntoWorldTrees, makeTXEBlock } from './utils/block_creation.js';
 import type { ForeignCallArgs, ForeignCallResult } from './utils/encoding.js';
 import { makeTxEffect } from './utils/tx_effect_creation.js';
@@ -249,8 +251,6 @@ export class TXESession implements TXESessionStateHandler {
   private lastCallInfo: LastCallState = emptyLastCallState();
   private txeOracleVersion: { major: number; minor: number } | undefined;
 
-  private disposed = false;
-
   private logger: Logger;
   private sessionStore: AztecAsyncKVStore;
   private stateMachine: TXEStateMachine;
@@ -311,129 +311,128 @@ export class TXESession implements TXESessionStateHandler {
   }
 
   /**
-   * Tears down the per-session AVM simulator (process pool + CDB server), the `NativeWorldStateService`,
-   * and the `txe-session` LMDB. Called via IPC when the dispatcher detects the end of a test. Idempotent.
+   * Tears down the per-session AVM simulator (process pool + CDB server), the `NativeWorldStateService`, and the
+   * `txe-session` LMDB. Later calls, including those made while the first is in progress, wait for the same disposal.
    */
+  @memoize
   async dispose(): Promise<void> {
-    if (this.disposed) {
-      return;
-    }
-    this.disposed = true;
-    // Dispose the AVM pool before the world state: it kills the bb-avm-sim processes so they release their
-    // connection to the WSDB server, letting it shut down cleanly. Skipping this leaks a bb-avm-sim process
-    // (and keeps its WSDB alive) per session.
-    try {
-      await this.stateMachine.synchronizer.closeIpc();
-    } catch (err) {
-      this.logger.warn(`Error closing AVM simulator during session dispose`, err);
-    }
-    try {
-      await this.stateMachine.synchronizer.nativeWorldStateService.close();
-    } catch (err) {
-      this.logger.warn(`Error closing native world state during session dispose`, err);
-    }
-    try {
-      await this.sessionStore.close();
-    } catch (err) {
-      this.logger.warn(`Error closing session LMDB during dispose`, err);
-    }
+    await closeSessionResources(this.logger, this.sessionStore, this.stateMachine.synchronizer);
   }
 
+  /**
+   * Creates the session of a test. `signal` aborts the wait for the session's AVM simulator; if creation fails, what it
+   * already opened is closed.
+   */
   static async init(
     contractStore: ContractStore,
     artifactResolver: TXEArtifactResolver,
     rootPath: string,
     packageName: string,
+    signal?: AbortSignal,
   ) {
+    const logger = createLogger('txe:session');
+
     // Size LMDB's reader slots to the libuv pool (capped to 2 in bin/index.ts via
     // HARDWARE_CONCURRENCY): each native LMDB read needs a libuv worker thread to run, so any
     // slot beyond the pool size would sit idle while still consuming a semaphore + reader-table
     // entry per session.
     const store = await openEphemeralStore('txe-session', undefined, 2);
 
-    const addressStore = new AddressStore(store);
-    const privateEventStore = new PrivateEventStore(store);
-    const noteStore = new NoteStore(store);
-    const senderTaggingStore = new SenderTaggingStore(store);
-    const recipientTaggingStore = new RecipientTaggingStore(store);
-    const messagingSecretSourcesStore = new MessagingSecretSourcesStore(store);
-    const caches = createPxeCaches();
-    const capsuleStore = new CapsuleStore(store);
-    const factStore = new FactStore(store);
-    const keyStore = new KeyStore(store);
-    const accountStore = new TXEAccountStore(store);
+    let synchronizer: TXESynchronizer | undefined;
+    try {
+      const addressStore = new AddressStore(store);
+      const privateEventStore = new PrivateEventStore(store);
+      const noteStore = new NoteStore(store);
+      const senderTaggingStore = new SenderTaggingStore(store);
+      const recipientTaggingStore = new RecipientTaggingStore(store);
+      const messagingSecretSourcesStore = new MessagingSecretSourcesStore(store);
+      const caches = createPxeCaches();
+      const capsuleStore = new CapsuleStore(store);
+      const factStore = new FactStore(store);
+      const keyStore = new KeyStore(store);
+      const accountStore = new TXEAccountStore(store);
 
-    const archiver = new TXEArchiver(store);
-    const anchorBlockStore = new AnchorBlockStore(store);
-    const stateMachine = await TXEStateMachine.create(archiver, anchorBlockStore, contractStore, noteStore);
+      const archiver = new TXEArchiver(store);
+      const anchorBlockStore = new AnchorBlockStore(store);
+      synchronizer = await TXESynchronizer.create(signal);
+      const stateMachine = TXEStateMachine.create(synchronizer, archiver, anchorBlockStore, contractStore, noteStore);
 
-    const stagedWriteCoordinator = new StagedWriteCoordinator({
-      kvStore: store,
-      stagedStores: [capsuleStore, factStore, senderTaggingStore, recipientTaggingStore, privateEventStore, noteStore],
-    });
+      const stagedWriteCoordinator = new StagedWriteCoordinator({
+        kvStore: store,
+        stagedStores: [
+          capsuleStore,
+          factStore,
+          senderTaggingStore,
+          recipientTaggingStore,
+          privateEventStore,
+          noteStore,
+        ],
+      });
 
-    const nextBlockTimestamp = BigInt(Math.floor(new Date().getTime() / 1000));
-    const version = new Fr(await stateMachine.node.getVersion());
-    const chainId = new Fr(await stateMachine.node.getChainId());
+      const nextBlockTimestamp = BigInt(Math.floor(new Date().getTime() / 1000));
+      const version = new Fr(await stateMachine.node.getVersion());
+      const chainId = new Fr(await stateMachine.node.getChainId());
 
-    const logger = createLogger('txe:session');
+      const initialChangeSetId = stagedWriteCoordinator.begin();
 
-    const initialChangeSetId = stagedWriteCoordinator.begin();
+      const topLevelOracleHandler = new TXEOracleTopLevelContext({
+        stateMachine,
+        contractStore,
+        noteStore,
+        keyStore,
+        addressStore,
+        accountStore,
+        senderTaggingStore,
+        recipientTaggingStore,
+        messagingSecretSourcesStore,
+        caches,
+        capsuleStore,
+        factStore,
+        privateEventStore,
+        nextBlockTimestamp,
+        chainId,
+        version,
+        authwits: new Map(),
+        messagingSecretStrategies: new Map(),
+        authorizeAllUtilityCallTargets: false,
+        artifactResolver,
+        rootPath,
+        packageName,
+      });
 
-    const topLevelOracleHandler = new TXEOracleTopLevelContext({
-      stateMachine,
-      contractStore,
-      noteStore,
-      keyStore,
-      addressStore,
-      accountStore,
-      senderTaggingStore,
-      recipientTaggingStore,
-      messagingSecretSourcesStore,
-      caches,
-      capsuleStore,
-      factStore,
-      privateEventStore,
-      nextBlockTimestamp,
-      chainId,
-      version,
-      authwits: new Map(),
-      messagingSecretStrategies: new Map(),
-      authorizeAllUtilityCallTargets: false,
-      artifactResolver,
-      rootPath,
-      packageName,
-    });
+      await topLevelOracleHandler.mineDeploymentNullifiers([STANDARD_AUTH_REGISTRY_ADDRESS]);
 
-    await topLevelOracleHandler.mineDeploymentNullifiers([STANDARD_AUTH_REGISTRY_ADDRESS]);
-
-    return new TXESession({
-      logger,
-      sessionStore: store,
-      stateMachine,
-      oracleHandler: topLevelOracleHandler,
-      contractStore,
-      noteStore,
-      keyStore,
-      addressStore,
-      accountStore,
-      senderTaggingStore,
-      recipientTaggingStore,
-      messagingSecretSourcesStore,
-      caches,
-      capsuleStore,
-      factStore,
-      privateEventStore,
-      stagedWriteCoordinator,
-      operationContributors: [stateMachine.contractSyncService],
-      currentChangeSetId: initialChangeSetId,
-      chainId,
-      version,
-      nextBlockTimestamp,
-      artifactResolver,
-      rootPath,
-      packageName,
-    });
+      return new TXESession({
+        logger,
+        sessionStore: store,
+        stateMachine,
+        oracleHandler: topLevelOracleHandler,
+        contractStore,
+        noteStore,
+        keyStore,
+        addressStore,
+        accountStore,
+        senderTaggingStore,
+        recipientTaggingStore,
+        messagingSecretSourcesStore,
+        caches,
+        capsuleStore,
+        factStore,
+        privateEventStore,
+        stagedWriteCoordinator,
+        operationContributors: [stateMachine.contractSyncService],
+        currentChangeSetId: initialChangeSetId,
+        chainId,
+        version,
+        nextBlockTimestamp,
+        artifactResolver,
+        rootPath,
+        packageName,
+      });
+    } catch (err) {
+      await closeSessionResources(logger, store, synchronizer);
+      throw err;
+    }
   }
 
   /**
@@ -1134,3 +1133,34 @@ type TXESessionCtorArgs = {
   rootPath: string;
   packageName: string;
 };
+
+/**
+ * Closes the resources of a session, or of a session whose creation failed before it had a synchronizer. Failures are
+ * logged rather than thrown, so that one resource failing to close does not keep the others open.
+ */
+async function closeSessionResources(
+  logger: Logger,
+  store: AztecAsyncKVStore,
+  synchronizer: TXESynchronizer | undefined,
+): Promise<void> {
+  if (synchronizer) {
+    // Dispose the AVM pool before the world state: it kills the bb-avm-sim processes so they release their
+    // connection to the WSDB server, letting it shut down cleanly. Skipping this leaks a bb-avm-sim process
+    // (and keeps its WSDB alive) per session.
+    try {
+      await synchronizer.closeIpc();
+    } catch (err) {
+      logger.warn(`Error closing the AVM simulator of a session`, err);
+    }
+    try {
+      await synchronizer.nativeWorldStateService.close();
+    } catch (err) {
+      logger.warn(`Error closing the native world state of a session`, err);
+    }
+  }
+  try {
+    await store.close();
+  } catch (err) {
+    logger.warn(`Error closing the LMDB of a session`, err);
+  }
+}

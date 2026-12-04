@@ -1,9 +1,12 @@
 import { times } from '@aztec-labs/foundation/collection';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { describe, expect, it } from '@jest/globals';
 import { Buffer } from 'buffer';
 import { spawn } from 'child_process';
 import { once } from 'events';
+import { mkdtemp, readdir, rm } from 'fs/promises';
 import { createServer } from 'net';
+import { tmpdir } from 'os';
 import { delimiter, dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -51,6 +54,25 @@ describe('aztec test', () => {
     expect(indices).toEqual(times(PAYLOAD_LINE_COUNT, i => i));
     expect(Buffer.byteLength(payload.join('\n'))).toBeGreaterThan(PIPE_CAPACITY_BYTES);
     expect(stdout).toContain('1 test passed');
+  }, 120_000);
+
+  it('leaves no databases in the temporary directory', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'aztec-test-command-'));
+    // Databases are directories; the native processes also write log files there, which stay behind.
+    const listDatabases = async () =>
+      (await readdir(tempDir, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name);
+    try {
+      const { status, stderr } = await runInBash('"$AZTEC_SH" test', {
+        env: { TMPDIR: tempDir },
+        timeoutMs: FULL_RUN_TIMEOUT_MS,
+      });
+
+      expect({ status, stderr }).toEqual({ status: 0, stderr: expect.any(String) });
+      // `aztec test` stops the TXE without waiting for it to exit.
+      await retryFastUntil(async () => (await listDatabases()).length === 0, 'the TXE to delete its databases');
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
   }, 120_000);
 
   it('fails instead of testing against another server that holds the TXE port', async () => {
