@@ -11,7 +11,7 @@ export enum MessagingSecretKind {
   REGISTERED_ARBITRARY_SECRET = 3,
   /**
    * Handshakes the recipient registered in their wallet by hand, not the ones a contract reads from the handshake
-   * registry. Aztec.nr has no such kind: only the previous oracle versions select it.
+   * registry.
    */
   WALLET_REGISTERED_HANDSHAKE = 4,
 }

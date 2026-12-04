@@ -10,6 +10,7 @@ pub struct SyncSecretsOptions {
     recipient_tsk: bool,
     address_derived: bool,
     registered_arbitrary_secrets: bool,
+    wallet_registered_handshakes: bool,
     pub(crate) provided_secrets: EphemeralArray<ProvidedSecret>,
 }
 
@@ -19,6 +20,7 @@ impl SyncSecretsOptions {
             recipient_tsk: false,
             address_derived: false,
             registered_arbitrary_secrets: false,
+            wallet_registered_handshakes: false,
             provided_secrets: EphemeralArray::empty(),
         }
     }
@@ -27,7 +29,11 @@ impl SyncSecretsOptions {
     ///
     /// Provided secrets are not a kind: add them with [`Self::with_provided_secrets`].
     pub fn with_all_kinds(self) -> Self {
-        self.with_recipient_tsk().with_address_derived().with_registered_arbitrary_secrets()
+        self
+            .with_recipient_tsk()
+            .with_address_derived()
+            .with_registered_arbitrary_secrets()
+            .with_wallet_registered_handshakes()
     }
 
     /// Adds the secrets derived from the recipient's tagging secret key.
@@ -45,6 +51,15 @@ impl SyncSecretsOptions {
     /// Adds the arbitrary secrets registered for the recipient.
     pub fn with_registered_arbitrary_secrets(mut self) -> Self {
         self.registered_arbitrary_secrets = true;
+        self
+    }
+
+    /// Adds the handshakes registered in the recipient's wallet, such as interactive handshakes.
+    ///
+    /// The handshakes that [`get_handshake_secrets`](crate::messages::delivery::handshake::get_handshake_secrets)
+    /// returns are not a kind: add them with [`Self::with_provided_secrets`].
+    pub fn with_wallet_registered_handshakes(mut self) -> Self {
+        self.wallet_registered_handshakes = true;
         self
     }
 
@@ -72,6 +87,9 @@ impl SyncSecretsOptions {
         if self.registered_arbitrary_secrets {
             kinds.push(MessagingSecretKind::registered_arbitrary_secret());
         }
+        if self.wallet_registered_handshakes {
+            kinds.push(MessagingSecretKind::wallet_registered_handshake());
+        }
         kinds
     }
 }
@@ -92,6 +110,10 @@ impl MessagingSecretKind {
 
     fn registered_arbitrary_secret() -> Self {
         Self { inner: 3 }
+    }
+
+    fn wallet_registered_handshake() -> Self {
+        Self { inner: 4 }
     }
 }
 
@@ -117,6 +139,10 @@ mod test {
             SyncSecretsOptions::new().with_registered_arbitrary_secrets().secret_kinds(),
             BoundedVec::from_array([MessagingSecretKind::registered_arbitrary_secret()]),
         );
+        assert_eq(
+            SyncSecretsOptions::new().with_wallet_registered_handshakes().secret_kinds(),
+            BoundedVec::from_array([MessagingSecretKind::wallet_registered_handshake()]),
+        );
     }
 
     #[test]
@@ -127,6 +153,7 @@ mod test {
                 MessagingSecretKind::recipient_tsk(),
                 MessagingSecretKind::address_derived(),
                 MessagingSecretKind::registered_arbitrary_secret(),
+                MessagingSecretKind::wallet_registered_handshake(),
             ]),
         );
     }
