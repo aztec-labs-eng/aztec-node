@@ -98,11 +98,6 @@ variable "EXTERNAL_SECRET_REFRESH_INTERVAL" {
   default     = "1m"
 }
 
-
-
-
-
-
 variable "CREATE_DNS" {
   description = "Whether to create A records for Ethereum gateway hosts."
   type        = bool
