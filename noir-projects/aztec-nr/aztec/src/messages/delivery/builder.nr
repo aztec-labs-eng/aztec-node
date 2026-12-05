@@ -217,9 +217,9 @@ impl MessageDeliveryBuilder for OffchainDelivery {
 ///
 /// ## Messaging secret
 ///
-/// The message is tagged and encrypted with a messaging secret that the sender and the recipient share. By default,
-/// delivery uses the handshake the sender has already registered with the recipient, if any, and otherwise lets the
-/// wallet choose how to derive the secret. PXE's default is the
+/// The message is tagged and encrypted with a messaging secret that the sender and the recipient share. The wallet
+/// chooses how to derive the secret, including whether to reuse a handshake the sender has already established with the
+/// recipient. PXE's default is to reuse such a handshake if there is one, then the
 /// [recipient's tagging key][`OnchainUnconstrainedDelivery::via_recipient_tsk_secret`] when it can use the recipient's
 /// keys, as it can for the sender itself, and a
 /// [non-interactive handshake][`OnchainUnconstrainedDelivery::via_non_interactive_handshake`] otherwise.

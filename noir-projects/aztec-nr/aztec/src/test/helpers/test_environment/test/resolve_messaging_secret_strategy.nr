@@ -1,15 +1,26 @@
 use crate::{
     messages::delivery::{
-        MessageDelivery, messaging_secret_derivation::get_recipient_tsk_messaging_secret, OnchainDeliveryMode,
-        ResolvedMessagingSecretStrategy,
+        handshake::ExistingHandshake, MessageDelivery, messaging_secret_derivation::get_recipient_tsk_messaging_secret,
+        OnchainDeliveryMode, ResolvedMessagingSecretStrategy,
     },
-    oracle::resolve_messaging_secret_strategy::resolve_messaging_secret_strategy,
+    oracle::resolve_messaging_secret_strategy::{RecipientInfo, resolve_messaging_secret_strategy},
     protocol::{address::AztecAddress, point::EmbeddedCurvePoint, traits::FromField},
     test::helpers::{
         messaging_secret_strategy::{compute_directional_app_secret, MessagingSecretStrategy},
         test_environment::{TestEnvironment, TestEnvironmentOptions},
     },
 };
+
+fn no_handshake() -> RecipientInfo {
+    RecipientInfo { existing_handshake: Option::none(), has_post_quantum_public_key: false }
+}
+
+fn classical_handshake() -> RecipientInfo {
+    RecipientInfo {
+        existing_handshake: Option::some(ExistingHandshake::classical()),
+        has_post_quantum_public_key: false,
+    }
+}
 
 #[test]
 unconstrained fn an_unset_constrained_mode_falls_back_to_the_default_strategy() {
@@ -27,8 +38,9 @@ unconstrained fn an_unset_constrained_mode_falls_back_to_the_default_strategy() 
             AztecAddress::from_field(1),
             recipient,
             OnchainDeliveryMode::onchain_constrained(),
+            no_handshake(),
         );
-        assert_eq(resolved, ResolvedMessagingSecretStrategy::non_interactive_handshake());
+        assert_eq(resolved, ResolvedMessagingSecretStrategy::new_non_interactive_handshake());
     });
 }
 
@@ -49,8 +61,9 @@ unconstrained fn an_unset_unconstrained_mode_falls_back_to_the_default_strategy(
             sender,
             recipient,
             OnchainDeliveryMode::onchain_unconstrained(),
+            no_handshake(),
         );
-        assert_eq(resolved, ResolvedMessagingSecretStrategy::non_interactive_handshake());
+        assert_eq(resolved, ResolvedMessagingSecretStrategy::new_non_interactive_handshake());
     });
 }
 
@@ -61,7 +74,12 @@ unconstrained fn defaults_an_unconstrained_self_send_to_the_recipient_tsk() {
     let sender = env.create_light_account();
 
     env.private_context_at(app, |_| {
-        let resolved = resolve_messaging_secret_strategy(sender, sender, OnchainDeliveryMode::onchain_unconstrained());
+        let resolved = resolve_messaging_secret_strategy(
+            sender,
+            sender,
+            OnchainDeliveryMode::onchain_unconstrained(),
+            no_handshake(),
+        );
 
         assert_eq(
             resolved,
@@ -82,6 +100,7 @@ unconstrained fn defaults_an_unconstrained_send_to_another_own_account_to_the_re
             sender,
             recipient,
             OnchainDeliveryMode::onchain_unconstrained(),
+            no_handshake(),
         );
 
         // The recipient's tsk is known and that account is in scope in this call - the sender is irrelevant.
@@ -105,11 +124,12 @@ unconstrained fn defaults_an_unconstrained_external_send_to_a_non_interactive_ha
             sender,
             recipient,
             OnchainDeliveryMode::onchain_unconstrained(),
+            no_handshake(),
         );
 
         // An unconstrained send to an external recipient defaults to a non-interactive handshake, since no
         // address-derived secret would be discoverable by a recipient that has not registered the sender.
-        assert_eq(resolved, ResolvedMessagingSecretStrategy::non_interactive_handshake());
+        assert_eq(resolved, ResolvedMessagingSecretStrategy::new_non_interactive_handshake());
     });
 }
 
@@ -120,7 +140,12 @@ unconstrained fn defaults_a_constrained_self_send_to_the_recipient_tsk() {
     let sender = env.create_light_account();
 
     env.private_context_at(app, |_| {
-        let resolved = resolve_messaging_secret_strategy(sender, sender, OnchainDeliveryMode::onchain_constrained());
+        let resolved = resolve_messaging_secret_strategy(
+            sender,
+            sender,
+            OnchainDeliveryMode::onchain_constrained(),
+            no_handshake(),
+        );
 
         assert_eq(
             resolved,
@@ -141,6 +166,7 @@ unconstrained fn defaults_a_constrained_send_to_another_own_account_to_the_recip
             sender,
             recipient,
             OnchainDeliveryMode::onchain_constrained(),
+            no_handshake(),
         );
 
         assert_eq(
@@ -162,9 +188,28 @@ unconstrained fn defaults_a_constrained_external_send_to_a_non_interactive_hands
             sender,
             recipient,
             OnchainDeliveryMode::onchain_constrained(),
+            no_handshake(),
         );
 
-        assert_eq(resolved, ResolvedMessagingSecretStrategy::non_interactive_handshake());
+        assert_eq(resolved, ResolvedMessagingSecretStrategy::new_non_interactive_handshake());
+    });
+}
+
+#[test]
+unconstrained fn defaults_a_constrained_self_send_to_the_existing_handshake() {
+    let mut env = TestEnvironment::new();
+    let app = env.create_contract_account();
+    let sender = env.create_light_account();
+
+    env.private_context_at(app, |_| {
+        let resolved = resolve_messaging_secret_strategy(
+            sender,
+            sender,
+            OnchainDeliveryMode::onchain_constrained(),
+            classical_handshake(),
+        );
+
+        assert_eq(resolved, ResolvedMessagingSecretStrategy::existing_handshake());
     });
 }
 
@@ -180,8 +225,9 @@ unconstrained fn constrained_delivery_succeeds_with_a_configured_strategy() {
             AztecAddress::from_field(1),
             recipient,
             OnchainDeliveryMode::onchain_constrained(),
+            no_handshake(),
         );
-        assert_eq(resolved, ResolvedMessagingSecretStrategy::non_interactive_handshake());
+        assert_eq(resolved, ResolvedMessagingSecretStrategy::new_non_interactive_handshake());
     });
 }
 
@@ -199,8 +245,9 @@ unconstrained fn applies_a_configured_interactive_handshake_strategy() {
             AztecAddress::from_field(1),
             recipient,
             OnchainDeliveryMode::onchain_constrained(),
+            no_handshake(),
         );
-        assert_eq(resolved, ResolvedMessagingSecretStrategy::interactive_handshake());
+        assert_eq(resolved, ResolvedMessagingSecretStrategy::new_interactive_handshake());
     });
 }
 
@@ -218,6 +265,7 @@ unconstrained fn applies_a_configured_recipient_tsk_strategy() {
             AztecAddress::from_field(1),
             recipient,
             OnchainDeliveryMode::onchain_unconstrained(),
+            no_handshake(),
         );
 
         assert_eq(
@@ -228,10 +276,11 @@ unconstrained fn applies_a_configured_recipient_tsk_strategy() {
 }
 
 #[test]
-unconstrained fn applies_the_strategy_set_in_the_options() {
+unconstrained fn applies_a_configured_arbitrary_secret_strategy() {
+    let point = EmbeddedCurvePoint { x: 7, y: 11 };
     let mut env = TestEnvironment::new_opts(TestEnvironmentOptions::new().with_default_messaging_secret_strategy(
         MessageDelivery::onchain_unconstrained(),
-        MessagingSecretStrategy::arbitrary_secret(EmbeddedCurvePoint { x: 7, y: 11 }),
+        MessagingSecretStrategy::arbitrary_secret(point),
     ));
     let app = env.create_contract_account();
     let recipient = AztecAddress::from_field(8);
@@ -241,38 +290,53 @@ unconstrained fn applies_the_strategy_set_in_the_options() {
             AztecAddress::from_field(1),
             recipient,
             OnchainDeliveryMode::onchain_unconstrained(),
+            no_handshake(),
         );
-        assert(resolved.is_unconstrained_secret());
+        assert_eq(
+            resolved,
+            ResolvedMessagingSecretStrategy::unconstrained_secret(compute_directional_app_secret(point, app, recipient)),
+        );
+    });
+}
+
+#[test(should_fail_with = "None of the messaging secret strategies [existing-handshake, arbitrary-secret] is available")]
+unconstrained fn fails_when_the_configured_strategy_is_not_available() {
+    let mut env = TestEnvironment::new_opts(TestEnvironmentOptions::new().with_default_messaging_secret_strategy(
+        MessageDelivery::onchain_constrained(),
+        MessagingSecretStrategy::arbitrary_secret(EmbeddedCurvePoint { x: 7, y: 11 }),
+    ));
+    let app = env.create_contract_account();
+
+    env.private_context_at(app, |_| {
+        let _ = resolve_messaging_secret_strategy(
+            AztecAddress::from_field(1),
+            AztecAddress::from_field(8),
+            OnchainDeliveryMode::onchain_constrained(),
+            no_handshake(),
+        );
     });
 }
 
 #[test]
-unconstrained fn app_silos_an_arbitrary_secret_point() {
-    // Both delivery modes resolve the configured arbitrary secret to the same app-siloed point. Mode-blindness
-    // is deliberate: PXE's tagging-strategy hook resolves whatever the wallet configured regardless of mode, and
-    // the TXE oracle must match that behavior. Constrained delivery rejects unsound secrets later, not here.
-    let point = EmbeddedCurvePoint { x: 7, y: 11 };
-    let mut env = TestEnvironment::new_opts(TestEnvironmentOptions::new()
-        .with_default_messaging_secret_strategy_all_modes(MessagingSecretStrategy::arbitrary_secret(point)));
+unconstrained fn reuses_an_existing_handshake_before_the_configured_strategy() {
+    let mut env = TestEnvironment::new_opts(TestEnvironmentOptions::new().with_default_messaging_secret_strategy(
+        MessageDelivery::onchain_constrained(),
+        MessagingSecretStrategy::interactive_handshake(),
+    ));
     let app = env.create_contract_account();
+    let sender = env.create_light_account();
     let recipient = AztecAddress::from_field(8);
 
     env.private_context_at(app, |_| {
-        let expected_secret = compute_directional_app_secret(point, app, recipient);
-
-        let resolved_unconstrained = resolve_messaging_secret_strategy(
-            AztecAddress::from_field(1),
-            recipient,
-            OnchainDeliveryMode::onchain_unconstrained(),
+        let mode = OnchainDeliveryMode::onchain_constrained();
+        assert_eq(
+            resolve_messaging_secret_strategy(sender, recipient, mode, classical_handshake()),
+            ResolvedMessagingSecretStrategy::existing_handshake(),
         );
-        assert_eq(resolved_unconstrained, ResolvedMessagingSecretStrategy::unconstrained_secret(expected_secret));
-
-        let resolved_constrained = resolve_messaging_secret_strategy(
-            AztecAddress::from_field(1),
-            recipient,
-            OnchainDeliveryMode::onchain_constrained(),
+        assert_eq(
+            resolve_messaging_secret_strategy(sender, recipient, mode, no_handshake()),
+            ResolvedMessagingSecretStrategy::new_interactive_handshake(),
         );
-        assert_eq(resolved_constrained, ResolvedMessagingSecretStrategy::unconstrained_secret(expected_secret));
     });
 }
 
@@ -287,7 +351,12 @@ unconstrained fn applies_a_configured_arbitrary_secret_to_an_unconstrained_self_
     let sender = env.create_light_account();
 
     env.private_context_at(app, |_| {
-        let resolved = resolve_messaging_secret_strategy(sender, sender, OnchainDeliveryMode::onchain_unconstrained());
+        let resolved = resolve_messaging_secret_strategy(
+            sender,
+            sender,
+            OnchainDeliveryMode::onchain_unconstrained(),
+            no_handshake(),
+        );
 
         let arbitrary_secret = compute_directional_app_secret(point, app, sender);
         assert_eq(resolved, ResolvedMessagingSecretStrategy::unconstrained_secret(arbitrary_secret));

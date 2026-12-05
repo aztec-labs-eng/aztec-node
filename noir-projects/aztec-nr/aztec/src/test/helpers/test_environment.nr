@@ -114,14 +114,12 @@ impl TestEnvironmentOptions {
         }
     }
 
-    /// Sets the default [`MessagingSecretStrategy`] the wallet reports for `mode` through the
+    /// Sets the default [`MessagingSecretStrategy`] reported for `mode` through the
     /// [`resolve_messaging_secret_strategy`](crate::oracle::resolve_messaging_secret_strategy) oracle, affecting
     /// message delivery in private executions that do not fix their own delivery derivation.
     ///
-    /// If no strategy is set for either mode, the wallet hook is left unconfigured and the private execution
-    /// environment applies its own default. A mode left unset while the other is configured falls back to the default
-    /// [`MessagingSecretStrategy::non_interactive_handshake`], the strategy a PXE `resolveMessagingSecretStrategy` hook
-    /// typically hardcodes for modes it does not customize.
+    /// `strategy` is only applied when the sender has not established a handshake with the recipient, otherwise an
+    /// existing handshake is simply reused.
     pub fn with_default_messaging_secret_strategy<M>(&mut self, mode: M, strategy: MessagingSecretStrategy) -> Self
     where
         M: Into<OnchainDeliveryMode>,

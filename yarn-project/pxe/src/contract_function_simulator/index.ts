@@ -101,6 +101,7 @@ export { packAsHintedNote } from './oracle/note_packing_utils.js';
 export { BoundedVec } from './noir-structs/bounded_vec.js';
 export type { ContractClassLogData } from './noir-structs/contract_class_log_data.js';
 export type { EmbeddedCurvePoint } from './noir-structs/embedded_curve_point.js';
+export type { ExistingHandshake } from './noir-structs/existing_handshake.js';
 export { EphemeralArray } from './noir-structs/ephemeral_array.js';
 export { Option } from './noir-structs/option.js';
 export type { UtilityContext } from './noir-structs/utility_context.js';
@@ -109,6 +110,7 @@ export type { LogRetrievalRequest } from './noir-structs/log_retrieval_request.j
 export type { LogRetrievalResponse } from './noir-structs/log_retrieval_response.js';
 export { NoteValidationRequest } from './noir-structs/note_validation_request.js';
 export type { PendingTaggedLog } from './noir-structs/pending_tagged_log.js';
+export type { RecipientInfo } from './noir-structs/recipient_info.js';
 export type { TxEffectData } from './noir-structs/tx_effect_data.js';
 export type { TxEffectWithBlockData } from './noir-structs/tx_effect_with_block_data.js';
 export type { ProvidedSecret } from './noir-structs/provided_secret.js';

@@ -65,6 +65,7 @@ import type { ContractClassLogData } from '../noir-structs/contract_class_log_da
 import type { EmbeddedCurvePoint } from '../noir-structs/embedded_curve_point.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import { EventValidationRequest } from '../noir-structs/event_validation_request.js';
+import type { ExistingHandshake } from '../noir-structs/existing_handshake.js';
 import type { Fact } from '../noir-structs/fact.js';
 import type { FactCollection } from '../noir-structs/fact_collection.js';
 import type { FieldChunks } from '../noir-structs/field_chunks.js';
@@ -81,6 +82,7 @@ import { Option } from '../noir-structs/option.js';
 import type { PendingTaggedLog } from '../noir-structs/pending_tagged_log.js';
 import type { ProvidedSecret } from '../noir-structs/provided_secret.js';
 import type { PublicDataWitnessData } from '../noir-structs/public_data_witness_data.js';
+import type { RecipientInfo } from '../noir-structs/recipient_info.js';
 import {
   type ResolvedMessagingSecretStrategy,
   resolvedMessagingSecretStrategyFromFields,
@@ -312,6 +314,13 @@ const TAG: TypeMapping<Tag> = ALIAS(FIELD, {
   wrap: f => new Tag(f),
   unwrap: v => v.value,
 });
+
+export const EXISTING_HANDSHAKE: TypeMapping<ExistingHandshake> = STRUCT([{ name: 'postQuantum', type: BOOL }]);
+
+export const RECIPIENT_INFO: TypeMapping<RecipientInfo> = STRUCT([
+  { name: 'existingHandshake', type: OPTION(EXISTING_HANDSHAKE) },
+  { name: 'hasPostQuantumPublicKey', type: BOOL },
+]);
 
 export const POINT: TypeMapping<EmbeddedCurvePoint> = STRUCT([
   { name: 'x', type: FIELD },

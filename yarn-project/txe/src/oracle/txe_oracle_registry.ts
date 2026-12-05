@@ -98,9 +98,13 @@ const MESSAGING_SECRET_STRATEGY: TypeMapping<MessagingSecretStrategy> = LEAF({
   serialization: {
     fn: strategy => {
       switch (strategy.type) {
-        case 'non-interactive-handshake':
+        case 'existing-handshake':
+          throw new Error(
+            'Noir TestEnvironment tests cannot configure the existing-handshake messaging secret strategy',
+          );
+        case 'new-non-interactive-handshake':
           return [new Fr(STRATEGY_NON_INTERACTIVE_HANDSHAKE), Fr.ZERO, Fr.ZERO];
-        case 'interactive-handshake':
+        case 'new-interactive-handshake':
           return [new Fr(STRATEGY_INTERACTIVE_HANDSHAKE), Fr.ZERO, Fr.ZERO];
         case 'address-derived':
           return [new Fr(STRATEGY_ADDRESS_DERIVED), Fr.ZERO, Fr.ZERO];
@@ -117,9 +121,9 @@ const MESSAGING_SECRET_STRATEGY: TypeMapping<MessagingSecretStrategy> = LEAF({
       const [x, y] = [xReader.readField(), yReader.readField()];
       switch (kind) {
         case STRATEGY_NON_INTERACTIVE_HANDSHAKE:
-          return { type: 'non-interactive-handshake' };
+          return { type: 'new-non-interactive-handshake' };
         case STRATEGY_INTERACTIVE_HANDSHAKE:
-          return { type: 'interactive-handshake' };
+          return { type: 'new-interactive-handshake' };
         case STRATEGY_ADDRESS_DERIVED:
           return { type: 'address-derived' };
         case STRATEGY_RECIPIENT_TSK:

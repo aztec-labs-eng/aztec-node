@@ -1,7 +1,12 @@
 import type { InitialAccountData } from '@aztec-labs/accounts/testing';
 import type { CompleteAddress } from '@aztec-labs/aztec.js/addresses';
 import { Point } from '@aztec-labs/foundation/curves/grumpkin';
-import type { ResolveCustomRequest } from '@aztec-labs/pxe/config';
+import {
+  type MessagingSecretStrategy,
+  type ResolveCustomRequest,
+  type ResolveMessagingSecretStrategy,
+  firstAvailableMessagingSecretStrategy,
+} from '@aztec-labs/pxe/config';
 import { deriveKeys } from '@aztec-labs/stdlib/keys';
 
 import type { TestWallet } from '../../test-wallet/test_wallet.js';
@@ -22,13 +27,13 @@ describe('onchain delivery', () => {
   buildMessageDeliveryTest({
     strategy: 'non-interactive handshake',
     mode: 'constrained',
-    senderHook: () => Promise.resolve({ type: 'non-interactive-handshake' }),
+    senderHook: reusingAnExistingHandshakeOr({ type: 'new-non-interactive-handshake' }),
   });
 
   buildMessageDeliveryTest({
     strategy: 'non-interactive handshake',
     mode: 'unconstrained',
-    senderHook: () => Promise.resolve({ type: 'non-interactive-handshake' }),
+    senderHook: reusingAnExistingHandshakeOr({ type: 'new-non-interactive-handshake' }),
   });
 
   buildMessageDeliveryTest({
@@ -90,16 +95,21 @@ describe('onchain delivery', () => {
   buildMessageDeliveryTest({
     strategy: 'interactive handshake',
     mode: 'constrained',
-    senderHook: () => Promise.resolve({ type: 'interactive-handshake' }),
+    senderHook: reusingAnExistingHandshakeOr({ type: 'new-interactive-handshake' }),
     customRequestResponder: interactiveHandshakeResponder,
   });
 
   buildMessageDeliveryTest({
     strategy: 'interactive handshake',
     mode: 'unconstrained',
-    senderHook: () => Promise.resolve({ type: 'interactive-handshake' }),
+    senderHook: reusingAnExistingHandshakeOr({ type: 'new-interactive-handshake' }),
     customRequestResponder: interactiveHandshakeResponder,
   });
+
+  // A cell's sends after the first reuse the handshake the first one establishes.
+  function reusingAnExistingHandshakeOr(strategy: MessagingSecretStrategy): ResolveMessagingSecretStrategy {
+    return request => firstAvailableMessagingSecretStrategy(request, [{ type: 'existing-handshake' }, strategy]);
+  }
 
   // Serves the registry's interactive-handshake signature request for the recipient: registers the handshake on the
   // recipient PXE, then answers with the signed response.
