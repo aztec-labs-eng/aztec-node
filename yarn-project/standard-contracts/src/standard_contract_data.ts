@@ -28,7 +28,7 @@ export const StandardContractAddress: Record<StandardContractName, AztecAddress>
   ),
   PublicChecks: AztecAddress.fromStringUnsafe('0x2097f8b30eed69e12abbb5107bcae325aa8b02ebf30a111d38f1ba89a15aa6a4'),
   HandshakeRegistry: AztecAddress.fromStringUnsafe(
-    '0x266138728b3d5f7ee2ee192a073b52a1ed662f2d5ea64d2117dbd1cabde1ca13',
+    '0x15b1c39e55430558877b52e534321b093dadfd7e70180f2e865b3a4e11d2582c',
   ),
   PostQuantumPublicKeyRegistry: AztecAddress.fromStringUnsafe(
     '0x21927b480566a7cd39035c2833fd6d74bf6d3d28a4436e9e2933efe8495c3750',
@@ -39,7 +39,7 @@ export const StandardContractClassId: Record<StandardContractName, Fr> = {
   AuthRegistry: Fr.fromString('0x280746c6b1377b8ca1414d898b0c1e63b02fc20f42b89c2e84fed4a615084a71'),
   MultiCallEntrypoint: Fr.fromString('0x1f658f0f5874d1f073e85182e9fe96d3f6fcf5501ee05988eccb63b655213906'),
   PublicChecks: Fr.fromString('0x0bcfd8eb97de32bf835c2202ce8dbbb61db9820c267f4d43200341840590e8b9'),
-  HandshakeRegistry: Fr.fromString('0x10308c8d2e63fc1a2b7e7630c2b589196038488baa2f9dfeb0a702d9c957396a'),
+  HandshakeRegistry: Fr.fromString('0x0b1a9daf7678e981478201343c6d6d6c49d380e7673870f1b2c61b5ebdf47ef3'),
   PostQuantumPublicKeyRegistry: Fr.fromString('0x2bd5e20af29bf5461017b87c19836626e9342679d1390970f87c62f328fb157b'),
 };
 
@@ -63,8 +63,8 @@ export const StandardContractClassIdPreimage: Record<
     publicBytecodeCommitment: Fr.fromString('0x24b3208d20769dfffffa03aa7c5a8d0def7cb568c70a36c6cdc41a09a5766dec'),
   },
   HandshakeRegistry: {
-    artifactHash: Fr.fromString('0x1507b63fcdba053732b99d2ca36708a69c14ede8256a399fc73403eb7ca73cac'),
-    privateFunctionsRoot: Fr.fromString('0x020635ca298aa045c09c00015d16dc2b178c20f06fdaa2fde07d48f2432bf84c'),
+    artifactHash: Fr.fromString('0x267d686f1f5eb872ae14bbd8952f7e448a54341a4c179d1fc7c9a1aa8eb6f131'),
+    privateFunctionsRoot: Fr.fromString('0x1f75b68cffd2923d51251ea2687393ad54b38d50eb333c3af0931f4b6fcd6d72'),
     publicBytecodeCommitment: Fr.fromString('0x0ce4c618c3ed7f3a20410e618c06bb701e150af7fe28a3e92f68e7733809f33e'),
   },
   PostQuantumPublicKeyRegistry: {
@@ -108,19 +108,19 @@ export const StandardContractPrivateFunctions: Record<
       selector: FunctionSelector.fromField(
         Fr.fromString('0x0000000000000000000000000000000000000000000000000000000019f8b409'),
       ),
-      vkHash: Fr.fromString('0x1fedcc820ece8e15989033e1a33bde98fb3f29ab72cb119e8fc411b5420ccc63'),
+      vkHash: Fr.fromString('0x2e0cbc531fa71fcc72091c9ef9477698219a0662b6774ece534ffa07bca46bd4'),
     },
     {
       selector: FunctionSelector.fromField(
         Fr.fromString('0x00000000000000000000000000000000000000000000000000000000db548fcf'),
       ),
-      vkHash: Fr.fromString('0x161fada47e71db24528bbd402d6f5b0933cb72a74a01efe951644706af5715d0'),
+      vkHash: Fr.fromString('0x029a97411cbf97595b1de3dd81df2052ba6ec309f79c94ca46e91a0ef032635f'),
     },
     {
       selector: FunctionSelector.fromField(
         Fr.fromString('0x00000000000000000000000000000000000000000000000000000000f1ff839b'),
       ),
-      vkHash: Fr.fromString('0x088c983dfbaeb3660ba967861fa366e09803f4fd0e8be988ba2ca4a824bc7ab4'),
+      vkHash: Fr.fromString('0x297ff27068b6e767e5caf16b5ce9cfba977349f2bad1179fa3e7a9192393097e'),
     },
   ],
   PostQuantumPublicKeyRegistry: [

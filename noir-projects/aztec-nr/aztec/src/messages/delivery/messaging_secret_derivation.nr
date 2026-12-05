@@ -1,8 +1,7 @@
 use crate::context::PrivateContext;
 use crate::keys::getters::{KeyType, try_get_sk_app};
 use crate::messages::delivery::{
-    handshake::get_existing_app_siloed_handshake_secrets,
-    onchain_delivery_messaging_secret::OnchainDeliveryMessagingSecret,
+    handshake::get_app_siloed_handshake, onchain_delivery_messaging_secret::OnchainDeliveryMessagingSecret,
 };
 use crate::oracle::{
     keys::get_public_keys_and_partial_address, notes::get_address_derived_messaging_secret, random::random,
@@ -98,8 +97,8 @@ impl MessagingSecretDerivation {
         assert_constant(self.kind as Field);
     }
 
-    /// Resolves this choice into the [`OnchainDeliveryMessagingSecret`] backing an on-chain message's tag and
-    /// encryption.
+    /// Resolves this choice into the [`OnchainDeliveryMessagingSecret`] that an on-chain message's tag and encryption
+    /// derive from.
     pub(crate) fn into_onchain_delivery_messaging_secret(
         self,
         context: &mut PrivateContext,
@@ -145,12 +144,11 @@ pub(crate) fn existing_handshake_secrets_or_else<Env>(
     recipient: AztecAddress,
     fallback: fn[Env]() -> OnchainDeliveryMessagingSecret,
 ) -> OnchainDeliveryMessagingSecret {
-    // Safety: this only selects which messaging secret backs the tag. A reused handshake's secrets are constrained
-    // against the registry before a constrained tag is emitted; the fallback constrains (or rejects) its own secret
-    // the same way.
-    let existing =
-        unsafe { get_existing_app_siloed_handshake_secrets(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, sender, recipient) };
-    existing.map_or_else(fallback, |secrets| OnchainDeliveryMessagingSecret::existing_handshake(secrets))
+    // Safety: this only selects which messaging secret the tag derives from. A reused handshake's secrets are
+    // constrained against the registry before a constrained tag is emitted; the fallback constrains (or rejects) its
+    // own secret the same way.
+    let existing = unsafe { get_app_siloed_handshake(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, sender, recipient) };
+    existing.map_or_else(fallback, |handshake| OnchainDeliveryMessagingSecret::existing_handshake(handshake.secrets))
 }
 
 /// Derives `recipient`'s recipient-tsk messaging secret for the executing contract.
@@ -169,7 +167,8 @@ mod test {
     use crate::hash::hash_args;
     use crate::keys::ecdh_shared_secret::derive_ecdh_shared_secret;
     use crate::messages::delivery::{
-        handshake::AppSiloedHandshakeSecrets, onchain_delivery_messaging_secret::OnchainDeliveryMessagingSecret,
+        handshake::{AppSiloedHandshake, AppSiloedHandshakeSecrets, HandshakeDetails},
+        onchain_delivery_messaging_secret::OnchainDeliveryMessagingSecret,
         OnchainDeliveryMode,
     };
     use crate::oracle::execution_cache;
@@ -353,7 +352,9 @@ mod test {
     }
 
     unconstrained fn mock_existing_handshake_secrets(maybe_secrets: Option<AppSiloedHandshakeSecrets>) {
-        let _ = OracleMock::mock("aztec_utl_callUtilityFunction").returns(maybe_secrets.serialize());
+        let _ = OracleMock::mock("aztec_utl_callUtilityFunction").returns(maybe_secrets
+            .map(|secrets| AppSiloedHandshake { secrets, details: HandshakeDetails::non_interactive() })
+            .serialize());
     }
 
     // The registry's handshake creation call returns the app-siloed secrets via the returns cache.

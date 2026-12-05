@@ -2,6 +2,7 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { Point } from '@aztec-labs/foundation/curves/grumpkin';
 import {
   type MessagingSecretStrategy,
+  type MessagingSecretStrategyRequest,
   type ResolveMessagingSecretStrategy,
   firstAvailableMessagingSecretStrategy,
 } from '@aztec-labs/pxe/config';
@@ -97,24 +98,24 @@ describe('onchain delivery', () => {
   // The recipient PXE registers nothing about the handshakes the recipient signs: it discovers them from their
   // messages.
   function buildInteractiveHandshakeTest(mode: Mode) {
-    let reusesHandshake = true;
+    const reusingTheHandshake = reusingAnExistingHandshakeOr({ type: 'new-interactive-handshake' });
+    const newInteractiveHandshake: ResolveMessagingSecretStrategy = () =>
+      Promise.resolve({ type: 'new-interactive-handshake' });
+    let senderHook = reusingTheHandshake;
     let sharedSecret: Fr | undefined;
     let signedExpirationTimestamp: bigint | undefined;
 
     buildMessageDeliveryTest({
       strategy: 'interactive handshake',
       mode,
-      senderHook: request =>
-        reusesHandshake
-          ? reusingAnExistingHandshakeOr({ type: 'new-interactive-handshake' })(request)
-          : Promise.resolve({ type: 'new-interactive-handshake' }),
+      senderHook: request => senderHook(request),
       customRequestResponder: interactiveHandshakeResponder(
         () => sharedSecret,
         () => signedExpirationTimestamp,
       ),
       additionalTests: getCell => {
         beforeEach(() => {
-          reusesHandshake = true;
+          senderHook = reusingTheHandshake;
           sharedSecret = undefined;
           signedExpirationTimestamp = undefined;
         });
@@ -127,7 +128,7 @@ describe('onchain delivery', () => {
 
         it('fails to send a message if the signed expiration timestamp has passed', async () => {
           const { sender, sendNote } = getCell();
-          reusesHandshake = false;
+          senderHook = newInteractiveHandshake;
           signedExpirationTimestamp = 1n;
 
           await expect(sendNote(70n).send({ from: sender })).rejects.toThrow(
@@ -137,7 +138,7 @@ describe('onchain delivery', () => {
 
         it('fails to send a message if the signed shared secret was already stored', async () => {
           const { contract, recipient, sender, sendNote } = getCell();
-          reusesHandshake = false;
+          senderHook = newInteractiveHandshake;
           sharedSecret = Fr.random();
 
           // Each delivery mode numbers its messages separately, so after an unconstrained first send a constrained
@@ -149,13 +150,41 @@ describe('onchain delivery', () => {
 
         it('the recipient PXE discovers the messages of a second handshake with the same sender', async () => {
           const { readNoteValues, sender, sendNote, walletRecipient } = getCell();
-          reusesHandshake = false;
+          senderHook = newInteractiveHandshake;
           const noteValuesBeforeSend = await readNoteValues(walletRecipient);
 
           await sendNote(80n).send({ from: sender });
 
           await walletRecipient.sync();
           expect(await readNoteValues(walletRecipient)).toEqual([...noteValuesBeforeSend, 80n]);
+        });
+
+        it('the hook is told whether the handshake is post-quantum, and can replace a classical one', async () => {
+          const { readNoteValues, sender, sendNote, walletRecipient } = getCell();
+          const existingHandshakes: MessagingSecretStrategyRequest['existingHandshake'][] = [];
+          const recordingExistingHandshake =
+            (choose: ResolveMessagingSecretStrategy): ResolveMessagingSecretStrategy =>
+            request => {
+              existingHandshakes.push(request.existingHandshake);
+              return choose(request);
+            };
+
+          senderHook = recordingExistingHandshake(() => Promise.resolve({ type: 'new-non-interactive-handshake' }));
+          await sendNote(100n).send({ from: sender });
+
+          senderHook = recordingExistingHandshake(request =>
+            request.existingHandshake?.postQuantum
+              ? Promise.resolve({ type: 'existing-handshake' })
+              : newInteractiveHandshake(request),
+          );
+          await sendNote(101n).send({ from: sender });
+          await sendNote(102n).send({ from: sender });
+
+          // The cell's interactive handshake, the non-interactive one replacing it, and the interactive one replacing
+          // that.
+          expect(existingHandshakes).toEqual([{ postQuantum: true }, { postQuantum: false }, { postQuantum: true }]);
+          await walletRecipient.sync();
+          expect(await readNoteValues(walletRecipient)).toEqual(expect.arrayContaining([100n, 101n, 102n]));
         });
       },
     });

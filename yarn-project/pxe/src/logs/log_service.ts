@@ -343,8 +343,8 @@ export class LogService {
   }
 
   /**
-   * Computes one secret per wallet registered handshake and delivery mode. A handshake-backed sender tags messages with the
-   * bare messaging secret, one tag domain per delivery mode.
+   * Computes one secret per wallet registered handshake and delivery mode. A sender that uses a handshake tags messages
+   * with the bare messaging secret, one tag domain per delivery mode.
    */
   async #getWalletRegisteredHandshakeSecrets(
     recipient: AztecAddress,
