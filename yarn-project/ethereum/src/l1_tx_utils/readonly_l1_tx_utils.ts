@@ -29,6 +29,7 @@ import { getL1RpcErrorCode } from '../client.js';
 import type { ViemClient } from '../types.js';
 import { type L1TxUtilsConfig, defaultL1TxUtilsConfig, l1TxUtilsConfigMappings } from './config.js';
 import {
+  ABSOLUTE_MAX_FEE_PER_GAS_WEI,
   BLOCK_TIME_MS,
   MAX_L1_TX_LIMIT,
   MIN_BLOB_REPLACEMENT_BUMP_PERCENTAGE,
@@ -55,6 +56,14 @@ const INSUFFICIENT_FUNDS_RPC_ERROR_CODE = -38014;
 function minimumReplacementFee(previous: bigint, bumpPercentage: number): bigint {
   const increase = (previous * BigInt(bumpPercentage)) / 100n;
   return previous + (increase || 1n);
+}
+
+function toEffectiveFeeCapWei(maxGwei: number | undefined): bigint {
+  if (maxGwei === undefined || !Number.isFinite(maxGwei) || maxGwei <= 0 || maxGwei >= Number.MAX_SAFE_INTEGER) {
+    return ABSOLUTE_MAX_FEE_PER_GAS_WEI;
+  }
+  const cap = BigInt(Math.trunc(maxGwei * Number(WEI_CONST)));
+  return cap > 0n && cap < ABSOLUTE_MAX_FEE_PER_GAS_WEI ? cap : ABSOLUTE_MAX_FEE_PER_GAS_WEI;
 }
 
 /**
@@ -266,16 +275,16 @@ export class ReadOnlyL1TxUtils {
       maxFeePerGas += priorityFee;
     }
 
-    // maxGwei and maxBlobGwei are hard limits
-    const effectiveMaxGwei = BigInt(Math.trunc(gasConfig.maxGwei! * Number(WEI_CONST)));
-    const effectiveMaxBlobGwei = BigInt(Math.trunc(gasConfig.maxBlobGwei! * Number(WEI_CONST)));
+    // maxGwei and maxBlobGwei are hard limits; when disabled (0), ABSOLUTE_MAX_FEE_PER_GAS_WEI still bounds fees.
+    const effectiveMaxGwei = toEffectiveFeeCapWei(gasConfig.maxGwei);
+    const effectiveMaxBlobGwei = toEffectiveFeeCapWei(gasConfig.maxBlobGwei);
 
     // Ensure we don't exceed maxGwei
-    if (effectiveMaxGwei > 0n) {
-      maxFeePerGas = maxFeePerGas > effectiveMaxGwei ? effectiveMaxGwei : maxFeePerGas;
+    if (maxFeePerGas > effectiveMaxGwei) {
+      maxFeePerGas = effectiveMaxGwei;
     }
 
-    if (attempt > 0 && previousFeesPerGas && effectiveMaxGwei > 0n) {
+    if (attempt > 0 && previousFeesPerGas) {
       const bump = isBlobTx ? MIN_BLOB_REPLACEMENT_BUMP_PERCENTAGE : MIN_REPLACEMENT_BUMP_PERCENTAGE;
       const minimum = minimumReplacementFee(previousFeesPerGas.maxFeePerGas, bump);
       if (effectiveMaxGwei < minimum) {
@@ -289,7 +298,7 @@ export class ReadOnlyL1TxUtils {
     if (attempt > 0 && previousFeesPerGas?.maxFeePerBlobGas) {
       const previous = previousFeesPerGas.maxFeePerBlobGas;
       const minimum = minimumReplacementFee(previous, MIN_BLOB_REPLACEMENT_BUMP_PERCENTAGE);
-      if (effectiveMaxBlobGwei > 0n && effectiveMaxBlobGwei < minimum) {
+      if (effectiveMaxBlobGwei < minimum) {
         throw new L1ReplacementFeeCapError('maxFeePerBlobGas', minimum, effectiveMaxBlobGwei);
       }
 
@@ -305,7 +314,7 @@ export class ReadOnlyL1TxUtils {
       maxFeePerBlobGas = maxFeePerBlobGas > minBlobFee ? maxFeePerBlobGas : minBlobFee;
     }
 
-    if (effectiveMaxBlobGwei > 0n && maxFeePerBlobGas > effectiveMaxBlobGwei) {
+    if (maxFeePerBlobGas > effectiveMaxBlobGwei) {
       maxFeePerBlobGas = effectiveMaxBlobGwei;
     }
 
@@ -345,11 +354,13 @@ export class ReadOnlyL1TxUtils {
       // 1. maxFeePerBlobGas >= blobBaseFee
       // 2. account balance >= gas * maxFeePerGas + maxFeePerBlobGas * blobCount + value
       const feesPerGas = await this.getFeesPerGas(gasConfig, true, 0);
+      const bufferedBlobFee = feesPerGas.maxFeePerBlobGas! * 2n;
       initialEstimate = await this.client.estimateGas({
         account,
         ...request,
         ..._blobInputs,
-        maxFeePerBlobGas: feesPerGas.maxFeePerBlobGas! * 2n,
+        maxFeePerBlobGas:
+          bufferedBlobFee > ABSOLUTE_MAX_FEE_PER_GAS_WEI ? ABSOLUTE_MAX_FEE_PER_GAS_WEI : bufferedBlobFee,
         gas: MAX_L1_TX_LIMIT,
         blockTag: 'latest',
       });

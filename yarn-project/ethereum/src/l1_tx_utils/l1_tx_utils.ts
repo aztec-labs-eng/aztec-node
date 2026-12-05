@@ -954,14 +954,13 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
       },
     );
 
-    // Send 0-value tx to self with higher gas price
-    state.feesPerGas = cancelFeesPerGas;
-    state.lastSentAtL1Ts = new Date(await this.getL1Timestamp());
-
-    const txData = this.makeTxData(state, { isCancelTx: true });
+    // Send 0-value tx to self with higher gas price; keep state unchanged until the send succeeds.
+    const txData = this.makeTxData({ ...state, feesPerGas: cancelFeesPerGas }, { isCancelTx: true });
     const signedRequest = await this.prepareSignedTransaction(txData);
     const cancelTxHash = await this.sendSignedTransaction(signedRequest, nonce);
 
+    state.feesPerGas = cancelFeesPerGas;
+    state.lastSentAtL1Ts = new Date(await this.getL1Timestamp());
     state.cancelTxHashes.push(cancelTxHash);
     await this.updateState(state, TxUtilsState.CANCELLED);
 

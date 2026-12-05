@@ -3,6 +3,10 @@
 // 1_000_000_000_000_000_000 Wei = 1 ETH
 export const WEI_CONST = 1_000_000_000n;
 
+// Absolute ceiling on any L1 fee per gas (in wei) when operator caps are disabled (0), such as during cancellations.
+// Well below uint256 and guarantees gwei conversions stay exact, finite IEEE 754 doubles.
+export const ABSOLUTE_MAX_FEE_PER_GAS_WEI = BigInt(Number.MAX_SAFE_INTEGER) * WEI_CONST;
+
 // Our conservative ceiling on the total gas limit of any L1 tx we send (2^24), matching the EIP-7825 cap.
 // EIP-8037 keeps 2^24 as the execution cap but would allow a higher total; see AMSTERDAM_MAX_L1_TX_LIMIT.
 export const MAX_L1_TX_LIMIT = 16_777_216n;
