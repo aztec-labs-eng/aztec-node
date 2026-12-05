@@ -1542,7 +1542,7 @@ const PREAUTHORIZED_UTILITY_CALLS: { contract: AztecAddress; signatures: string[
     signatures: [
       // Only exposes ephemeral public keys, from which the shared secret cannot be derived without the recipient's
       // secret keys.
-      'get_non_interactive_handshakes((Field),u32)',
+      'get_handshakes((Field),u32)',
       // Siloes every returned secret to `msg_sender`.
       'get_app_siloed_secrets((Field),(Field))',
     ],

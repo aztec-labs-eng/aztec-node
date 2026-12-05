@@ -2,7 +2,11 @@ import { type InitialAccountData, generateSchnorrAccounts } from '@aztec-labs/ac
 import type { FieldLike } from '@aztec-labs/aztec.js/abi';
 import { NO_FROM } from '@aztec-labs/aztec.js/account';
 import type { AztecAddress, CompleteAddress } from '@aztec-labs/aztec.js/addresses';
-import { BatchCall } from '@aztec-labs/aztec.js/contracts';
+import {
+  BatchCall,
+  type ContractFunctionInteraction,
+  type ContractInstanceWithAddress,
+} from '@aztec-labs/aztec.js/contracts';
 import type { AztecNode } from '@aztec-labs/aztec.js/node';
 import type { AccountManager } from '@aztec-labs/aztec.js/wallet';
 import { APP_MAX_CALLS } from '@aztec-labs/entrypoints/encoding';
@@ -39,6 +43,16 @@ export type DeliveryCell = {
   contract: OnchainDeliveryTestContract;
   sender: AztecAddress;
   recipient: AztecAddress;
+  // The recipient PXE.
+  walletRecipient: TestWallet;
+  // The values of the notes the baseline assertions expect the recipient to have.
+  noteValues: bigint[];
+  // Reads the values of the recipient's notes from a wallet that holds the recipient.
+  readNoteValues: (wallet: TestWallet) => Promise<bigint[]>;
+  // Creates a PXE that holds the recipient and nothing else, as if restored from their keys.
+  restoreRecipientWallet: () => Promise<TestWallet>;
+  // Builds the sender's call that sends the recipient a note of `value`, in the cell's note mode.
+  sendNote: (value: bigint) => ContractFunctionInteraction;
 };
 
 const formatMode = (mode: DeliveryMode): string => (typeof mode === 'string' ? mode : `${mode.events}->${mode.notes}`);
@@ -110,8 +124,10 @@ export function buildMessageDeliveryTest(opts: {
     let sender: AztecAddress;
     let recipient: AztecAddress;
     let contractSender: OnchainDeliveryTestContract;
+    let contractInstance: ContractInstanceWithAddress;
     let teardownSender: () => Promise<void>;
     let teardownRecipient: () => Promise<void>;
+    const teardownsOfRestoredRecipients: (() => Promise<void>)[] = [];
     // Discovery results captured in beforeAll, so the assertions in the actual tests below stay pure.
     // A failure during delivery fails beforeAll loudly instead of being swallowed as an expected red.
     let discoveredEvents: FieldLike[];
@@ -130,6 +146,33 @@ export function buildMessageDeliveryTest(opts: {
     let additionallyFundedAccounts: InitialAccountData[];
     let recipientAccount: AccountManager | undefined;
     let customRequestCount = 0;
+
+    const createRecipientAccount = (wallet: TestWallet) =>
+      wallet.createSchnorrAccount(
+        additionallyFundedAccounts[0].secret,
+        additionallyFundedAccounts[0].salt,
+        additionallyFundedAccounts[0].signingKey,
+      );
+
+    const readNoteValues = async (wallet: TestWallet): Promise<bigint[]> => {
+      const contract = OnchainDeliveryTestContract.at(contractSender.address, wallet);
+      const { result } = await contract.methods.get_note_values(recipient).simulate({ from: recipient });
+      return result.storage.slice(0, Number(result.len));
+    };
+
+    const restoreRecipientWallet = async (): Promise<TestWallet> => {
+      const { wallet, teardown } = await setupPXEAndGetWallet(
+        aztecNode,
+        aztecNode,
+        {},
+        undefined,
+        'pxe-restored-recipient',
+      );
+      teardownsOfRestoredRecipients.push(teardown);
+      await createRecipientAccount(wallet);
+      await wallet.registerContract(contractInstance, OnchainDeliveryTestContract.artifact);
+      return wallet;
+    };
 
     beforeAll(async () => {
       // The sender PXE holds the sender and carries this cell's messaging-secret-strategy hook. The recipient is funded
@@ -178,32 +221,23 @@ export function buildMessageDeliveryTest(opts: {
           undefined,
           'pxe-recipient',
         ));
-        recipientAccount = await walletRecipient.createSchnorrAccount(
-          additionallyFundedAccounts[0].secret,
-          additionallyFundedAccounts[0].salt,
-          additionallyFundedAccounts[0].signingKey,
-        );
+        recipientAccount = await createRecipientAccount(walletRecipient);
         await (await recipientAccount.getDeployMethod()).send({ from: NO_FROM });
         recipient = recipientAccount.address;
       }
 
       await ensureHandshakeRegistryPublished(walletSender, sender);
-      const { contract: deployed, instance } = await OnchainDeliveryTestContract.deploy(walletSender).send({
-        from: sender,
-      });
-      contractSender = deployed;
+      ({ contract: contractSender, instance: contractInstance } = await OnchainDeliveryTestContract.deploy(
+        walletSender,
+      ).send({ from: sender }));
 
       await ensureHandshakeRegistryPublished(walletRecipient, recipient);
-      await walletRecipient.registerContract(instance, OnchainDeliveryTestContract.artifact);
+      await walletRecipient.registerContract(contractInstance, OnchainDeliveryTestContract.artifact);
 
       await recipientRegistration?.(walletRecipient, recipient, sender);
 
       if (recipientSetup === 'recipient-and-sender-pxes') {
-        await walletSender.createSchnorrAccount(
-          additionallyFundedAccounts[0].secret,
-          additionallyFundedAccounts[0].salt,
-          additionallyFundedAccounts[0].signingKey,
-        );
+        await createRecipientAccount(walletSender);
       }
       const sendOpts = {
         from: sender,
@@ -242,12 +276,11 @@ export function buildMessageDeliveryTest(opts: {
       );
       discoveredEvents = events.map(e => e.event.value);
 
-      const contractRecipient = OnchainDeliveryTestContract.at(contractSender.address, walletRecipient);
-      const { result } = await contractRecipient.methods.get_note_values(recipient).simulate({ from: recipient });
-      readNotes = result.storage.slice(0, Number(result.len));
+      readNotes = await readNoteValues(walletRecipient);
     });
 
     afterAll(async () => {
+      await Promise.all(teardownsOfRestoredRecipients.map(teardown => teardown()));
       await teardownRecipient();
       await teardownSender();
     });
@@ -269,6 +302,15 @@ export function buildMessageDeliveryTest(opts: {
       });
     }
 
-    additionalTests?.(() => ({ contract: contractSender, sender, recipient }));
+    additionalTests?.(() => ({
+      contract: contractSender,
+      sender,
+      recipient,
+      walletRecipient,
+      noteValues,
+      readNoteValues,
+      restoreRecipientWallet,
+      sendNote,
+    }));
   });
 }

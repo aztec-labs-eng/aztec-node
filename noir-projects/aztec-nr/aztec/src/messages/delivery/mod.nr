@@ -33,6 +33,7 @@ pub use builder::{
 };
 pub use mode::OnchainDeliveryMode;
 pub use resolved_messaging_secret_strategy::ResolvedMessagingSecretStrategy;
+pub use tag::{raw_tag_from_secret_and_index, unconstrained_log_tag_from_raw_tag};
 
 /// Deprecated: use [`ResolvedMessagingSecretStrategy`].
 pub type ResolvedTaggingStrategy = ResolvedMessagingSecretStrategy;

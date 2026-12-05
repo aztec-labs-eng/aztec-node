@@ -2,7 +2,10 @@ pub(crate) mod cursor;
 pub(crate) mod discovered_handshakes;
 pub(crate) mod rewindable_register;
 
-use crate::sync::{cursor::SyncCursor, discovered_handshakes::record_discovered_handshake};
+use crate::{
+    interactive_handshake_message::process_interactive_handshake_message,
+    sync::{cursor::SyncCursor, discovered_handshakes::record_discovered_handshake},
+};
 use aztec::{
     context::UtilityContext,
     ephemeral::EphemeralArray,
@@ -32,25 +35,26 @@ use aztec::{
 global LOG_RETRIEVAL_REQUEST_ARRAY_SLOT: Field =
     sha256_to_field("HANDSHAKE_REGISTRY::LOG_RETRIEVAL_REQUEST_ARRAY".as_bytes());
 
-/// Discovers non-interactive handshakes addressed to the syncing account.
+/// Discovers handshakes addressed to the syncing account.
 ///
-/// On every sync, scans the recipient-keyed tag of handshake logs over the blocks mined since the previous sync,
-/// decrypts each matching log to recover the handshake `eph_pk`, and records it as a retractable fact whose origin is
-/// the block the log landed in, so a reorg pruning that block makes the handshake invisible again. It then falls
-/// through to [`do_sync_state_without_handshake_discovery`] so that normal note/event/partial-note discovery still
-/// happens.
+/// On every sync, scans the recipient-keyed tag of non-interactive handshake logs over the blocks mined since the
+/// previous sync, decrypts each matching log to recover the handshake `eph_pk`, and records it as a retractable fact
+/// whose origin is the block the log landed in, so a reorg pruning that block makes the handshake invisible again. It
+/// then falls through to [`do_sync_state_without_handshake_discovery`], which performs normal message discovery: it
+/// finds the notes of the handshakes `recipient` initiated, which they sent themselves, and passes the messages of
+/// the interactive handshakes `recipient` signed to [`process_interactive_handshake_message`].
 ///
-/// `scope` is the account PXE is syncing for, which doubles as both the recipient whose tag we scan and the fact
-/// scope we persist under, so handshakes for one account never leak into another's list.
+/// `recipient` is the account PXE is syncing for: the recipient of the handshakes and messages discovered, and the
+/// scope facts are persisted under, so handshakes for one account never leak into another's list.
 pub(crate) unconstrained fn handshake_registry_sync(
     contract_address: AztecAddress,
     compute_note_hash: ComputeNoteHash,
     compute_note_nullifier: ComputeNoteNullifier,
-    process_custom_message: Option<CustomMessageHandler>,
+    _process_custom_message: Option<CustomMessageHandler>,
     offchain_inbox_sync: Option<OffchainInboxSync>,
-    scope: AztecAddress,
+    recipient: AztecAddress,
 ) {
-    let cursor = SyncCursor::at(contract_address, scope);
+    let cursor = SyncCursor::at(contract_address, recipient);
     let from_block = cursor.next_block_to_scan();
     let anchor_block_header = UtilityContext::new().block_header();
     let anchor_block = anchor_block_header.block_number();
@@ -60,20 +64,23 @@ pub(crate) unconstrained fn handshake_registry_sync(
     let should_scan = from_block.map(|b| b != next_block).unwrap_or(true);
     if should_scan {
         // Find all handshakes for the given recipient
-        let tag = compute_log_tag(scope.to_field(), DOM_SEP__NON_INTERACTIVE_HANDSHAKE_LOG_TAG);
+        let tag = compute_log_tag(
+            recipient.to_field(),
+            DOM_SEP__NON_INTERACTIVE_HANDSHAKE_LOG_TAG,
+        );
         let logs = get_handshake_logs_in_range(contract_address, tag, from_block, Option::some(next_block));
 
         // Record all valid handshakes
         logs.for_each(|_i, log| {
             let ciphertext = aztec::utils::array::subbvec(log.log_payload, 0);
 
-            let _ = aes128::decrypt_with_ecdh_secret(ciphertext, scope, contract_address)
+            let _ = aes128::decrypt_with_ecdh_secret(ciphertext, recipient, contract_address)
                 .and_then(|pt| {
                     point_from_x_coord_and_sign(pt.get(0), true).map(|pk| DiscoveredHandshake { eph_pk: pk })
                 })
                 .map(|h| record_discovered_handshake(
                     contract_address,
-                    scope,
+                    recipient,
                     h,
                     BlockReference { block_number: log.block_number, block_hash: log.block_hash },
                 ));
@@ -86,9 +93,9 @@ pub(crate) unconstrained fn handshake_registry_sync(
         contract_address,
         compute_note_hash,
         compute_note_nullifier,
-        process_custom_message,
+        Option::some(process_interactive_handshake_message),
         offchain_inbox_sync,
-        scope,
+        recipient,
     );
 }
 

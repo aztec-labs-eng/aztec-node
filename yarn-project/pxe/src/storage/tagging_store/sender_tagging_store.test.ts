@@ -406,6 +406,173 @@ describe('SenderTaggingStore', () => {
     });
   });
 
+  describe('reserveIndex', () => {
+    const expirationTimestamp = 1_000n;
+
+    it('counts a reserved index as used', async () => {
+      await taggingStore.reserveIndex(secret1, 0, expirationTimestamp, 'test');
+
+      expect(await taggingStore.getLastUsedIndex(secret1, 'test')).toBe(0);
+    });
+
+    it('counts the highest of multiple reserved indexes as the last used one', async () => {
+      await taggingStore.reserveIndex(secret1, 2, expirationTimestamp, 'test');
+      await taggingStore.reserveIndex(secret1, 5, expirationTimestamp, 'test');
+
+      expect(await taggingStore.getLastUsedIndex(secret1, 'test')).toBe(5);
+    });
+
+    it('reserves indexes of each secret separately', async () => {
+      await taggingStore.reserveIndex(secret1, 2, expirationTimestamp, 'test');
+
+      expect(await taggingStore.getLastUsedIndex(secret2, 'test')).toBeUndefined();
+    });
+
+    it('counts a pending index above a reserved one as the last used one', async () => {
+      await taggingStore.reserveIndex(secret1, 2, expirationTimestamp, 'test');
+      await taggingStore.storePendingIndexes([range(secret1, 3)], TxHash.random(), 'test');
+
+      expect(await taggingStore.getLastUsedIndex(secret1, 'test')).toBe(3);
+    });
+
+    it('counts a finalized index above a reserved one as the last used one', async () => {
+      const txHash = TxHash.random();
+      await taggingStore.reserveIndex(secret1, 2, expirationTimestamp, 'test');
+      await taggingStore.storePendingIndexes([range(secret1, 3)], txHash, 'test');
+      await taggingStore.finalizePendingIndexes([txHash], 'test');
+
+      expect(await taggingStore.getLastUsedIndex(secret1, 'test')).toBe(3);
+    });
+
+    it('does not report a reserved index as a pending tx', async () => {
+      await taggingStore.reserveIndex(secret1, 2, expirationTimestamp, 'test');
+
+      expect(await pendingTxHashes(secret1, 0, 10, 'test')).toEqual([]);
+    });
+
+    it('lets the tx that uses a reserved index be merged and finalized', async () => {
+      const txHash = TxHash.random();
+      await taggingStore.reserveIndex(secret1, 2, expirationTimestamp, 'test');
+      await taggingStore.mergePendingIndexes([range(secret1, 2)], txHash, 'test');
+      await taggingStore.finalizePendingIndexes([txHash], 'test');
+
+      expect(await taggingStore.getLastFinalizedIndex(secret1, 'test')).toBe(2);
+      expect(await taggingStore.getLastUsedIndex(secret1, 'test')).toBe(2);
+    });
+
+    it.each([
+      ['reserved', () => taggingStore.reserveIndex(secret1, 2, expirationTimestamp, 'test')],
+      ['pending', () => taggingStore.storePendingIndexes([range(secret1, 2)], TxHash.random(), 'test')],
+    ] as const)('throws when reserving an index that is already %s', async (_state, useIndex) => {
+      await useIndex();
+
+      await expect(taggingStore.reserveIndex(secret1, 2, expirationTimestamp, 'test')).rejects.toThrow(
+        /lower than or equal to the last used index 2/,
+      );
+    });
+
+    it('permits reserving the last index of the window', async () => {
+      const lastIndex = unfinalizedTaggingIndexesWindowEnd(undefined) - 1;
+
+      await taggingStore.reserveIndex(secret1, lastIndex, expirationTimestamp, 'test');
+
+      expect(await taggingStore.getLastUsedIndex(secret1, 'test')).toBe(lastIndex);
+    });
+
+    it('throws when reserving an index past the window', async () => {
+      const windowEnd = unfinalizedTaggingIndexesWindowEnd(undefined);
+
+      await expect(taggingStore.reserveIndex(secret1, windowEnd, expirationTimestamp, 'test')).rejects.toThrow(
+        `it is at or past the window end ${windowEnd}`,
+      );
+    });
+
+    it('permits reserving an index past the window once a higher index finalizes', async () => {
+      const windowEnd = unfinalizedTaggingIndexesWindowEnd(undefined);
+      const txHash = TxHash.random();
+      await taggingStore.storePendingIndexes([range(secret1, 0)], txHash, 'test');
+      await taggingStore.finalizePendingIndexes([txHash], 'test');
+
+      await taggingStore.reserveIndex(secret1, windowEnd, expirationTimestamp, 'test');
+
+      expect(await taggingStore.getLastUsedIndex(secret1, 'test')).toBe(windowEnd);
+    });
+
+    it('persists reservations', async () => {
+      await taggingStore.reserveIndex(secret1, 2, expirationTimestamp, 'test');
+      await taggingStore.commitChangeSet('test');
+
+      taggingStore.beginChangeSet('next');
+      expect(await taggingStore.getLastUsedIndex(secret1, 'next')).toBe(2);
+    });
+
+    it('does not persist the reservations of a discarded change set', async () => {
+      await taggingStore.reserveIndex(secret1, 2, expirationTimestamp, 'test');
+      taggingStore.discardChangeSet('test');
+
+      taggingStore.beginChangeSet('next');
+      expect(await taggingStore.getLastUsedIndex(secret1, 'next')).toBeUndefined();
+    });
+  });
+
+  describe('dropExpiredReservations', () => {
+    it('drops only the reservations that expired before the timestamp', async () => {
+      await taggingStore.reserveIndex(secret1, 2, 1_000n, 'test');
+      await taggingStore.reserveIndex(secret1, 3, 999n, 'test');
+
+      await taggingStore.dropExpiredReservations(secret1, 1_000n, 'test');
+
+      expect(await taggingStore.getLastUsedIndex(secret1, 'test')).toBe(2);
+    });
+
+    it('drops only the reservations of the secret', async () => {
+      await taggingStore.reserveIndex(secret1, 2, 1_000n, 'test');
+      await taggingStore.reserveIndex(secret2, 3, 1_000n, 'test');
+
+      await taggingStore.dropExpiredReservations(secret1, 1_001n, 'test');
+
+      expect(await taggingStore.getLastUsedIndex(secret1, 'test')).toBeUndefined();
+      expect(await taggingStore.getLastUsedIndex(secret2, 'test')).toBe(3);
+    });
+
+    it('keeps the pending and finalized indexes of the secret', async () => {
+      const txHash = TxHash.random();
+      await taggingStore.storePendingIndexes([range(secret1, 2)], txHash, 'test');
+      await taggingStore.finalizePendingIndexes([txHash], 'test');
+      await taggingStore.storePendingIndexes([range(secret1, 3)], TxHash.random(), 'test');
+      await taggingStore.reserveIndex(secret1, 4, 1_000n, 'test');
+
+      await taggingStore.dropExpiredReservations(secret1, 1_001n, 'test');
+
+      expect(await taggingStore.getLastFinalizedIndex(secret1, 'test')).toBe(2);
+      expect(await taggingStore.getLastUsedIndex(secret1, 'test')).toBe(3);
+    });
+
+    it('persists dropping reservations', async () => {
+      await taggingStore.reserveIndex(secret1, 2, 1_000n, 'test');
+      await taggingStore.commitChangeSet('test');
+
+      taggingStore.beginChangeSet('next');
+      await taggingStore.dropExpiredReservations(secret1, 1_001n, 'next');
+      await taggingStore.commitChangeSet('next');
+
+      taggingStore.beginChangeSet('last');
+      expect(await taggingStore.getLastUsedIndex(secret1, 'last')).toBeUndefined();
+    });
+
+    it('does not persist dropping the reservations of a discarded change set', async () => {
+      await taggingStore.reserveIndex(secret1, 2, 1_000n, 'test');
+      await taggingStore.commitChangeSet('test');
+
+      taggingStore.beginChangeSet('next');
+      await taggingStore.dropExpiredReservations(secret1, 1_001n, 'next');
+      taggingStore.discardChangeSet('next');
+
+      taggingStore.beginChangeSet('last');
+      expect(await taggingStore.getLastUsedIndex(secret1, 'last')).toBe(2);
+    });
+  });
+
   describe('dropPendingIndexes', () => {
     it('removes all pending indexes for a given tx hash', async () => {
       const txHash1 = TxHash.random();

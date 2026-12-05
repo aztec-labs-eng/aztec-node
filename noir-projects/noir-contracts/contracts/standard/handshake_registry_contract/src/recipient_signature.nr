@@ -1,10 +1,11 @@
+use crate::interactive_handshake_message::InteractiveHandshakeMessage;
 use aztec::{
     protocol::{
         address::{AztecAddress, PartialAddress},
         constants::DOM_SEP__INTERACTIVE_HANDSHAKE_SIGNATURE,
         hash::poseidon2_hash_with_separator,
         public_keys::{hash_public_key, PublicKeys},
-        traits::{Deserialize, ToField},
+        traits::{Deserialize, Serialize, ToField},
     },
     utils::point::point_from_x_coord_and_sign,
 };
@@ -29,12 +30,16 @@ pub struct RecipientSignature {
     /// Whether that key's y-coordinate is positive, used to pick the correct y when reconstructing the point from
     /// `mspk_x`.
     pub mspk_y_is_positive: bool,
+    /// The message from which the recipient discovers the handshake, created with
+    /// [`HandshakeRegistry::create_interactive_handshake_message`].
+    pub interactive_handshake_message: InteractiveHandshakeMessage,
     /// The schnorr signature over the handshake message: its response scalar `s` and challenge `e`.
     pub signature: (EmbeddedCurveScalar, EmbeddedCurveScalar),
 }
 
 impl RecipientSignature {
-    /// Verifies that `recipient` authorized a handshake using ephemeral key `eph_pk.x` on this chain.
+    /// Verifies that `recipient` authorized a handshake using ephemeral key `eph_pk.x` on this chain, along with its
+    /// interactive handshake message.
     ///
     /// # Panics
     /// If the returned public keys do not derive `recipient`'s address, `mspk_x` is not on the curve, the signing
@@ -66,10 +71,10 @@ impl RecipientSignature {
         );
 
         // At this point `mspk` is proven to be the recipient's message-signing key, so a valid signature over the
-        // recomputed message can only come from the recipient. The message commits to the ephemeral key and chain
-        // context, never to the sender, so the recipient authorizes without learning who initiated it.
+        // recomputed message can only come from the recipient. The message commits to the ephemeral key, the chain
+        // context and the interactive handshake message, along with its expiration timestamp.
         let message = poseidon2_hash_with_separator(
-            [chain_id, version, registry.to_field(), eph_pk_x],
+            [chain_id, version, registry.to_field(), eph_pk_x].concat(self.interactive_handshake_message.serialize()),
             DOM_SEP__INTERACTIVE_HANDSHAKE_SIGNATURE,
         );
         assert(schnorr::verify_signature(mspk, self.signature, message), "invalid recipient handshake signature");
@@ -77,14 +82,65 @@ impl RecipientSignature {
 }
 
 mod test {
+    use crate::interactive_handshake_message::InteractiveHandshakeMessage;
     use super::RecipientSignature;
     use aztec::protocol::{
         address::{AztecAddress, PartialAddress},
         point::EmbeddedCurvePoint,
         public_keys::{IvpkM, PublicKeys},
-        traits::{FromField, ToField},
+        traits::{Deserialize, FromField, Serialize, ToField},
     };
     use std::embedded_curve_ops::EmbeddedCurveScalar;
+
+    // A real interactive-handshake response fixture generated offline: recipient keys, partial address,
+    // message-signing key, and a genuine schnorr signature over
+    // `[chain_id, version, registry, eph_pk_x, ...interactive_handshake_message]`.
+    unconstrained fn interactive_handshake_fixture() -> (RecipientSignature, AztecAddress, Field, Field, AztecAddress, Field) {
+        let public_keys = PublicKeys {
+            npk_m_hash: 0x11db5a83997eb9b8ea8c921a210549638936a39dc2620cb745a28419cb115bea,
+            ivpk_m: IvpkM {
+                inner: EmbeddedCurvePoint {
+                    x: 0x116f987cb9445ca1fcef4076b696369dbbd1e9d5f6abe7b7c59b860cd711594b,
+                    y: 0x0266f44a3f0eea78d0900fab6be968dcb637b83ddc7c0e6750e4ffe7c9882d28,
+                },
+            },
+            ovpk_m_hash: 0x0aa7fb38c6156752bcd86b4defd8b93ccad1eb99a79779ef0b7d8964f21b481d,
+            tpk_m_hash: 0x2c4cc0b3e7c1f96ab1b0f84711028da2d79e0a5452757c4e2e6e300194802d88,
+            mspk_m_hash: 0x0b282264eac5487e5952d6b02b135bb2f68b3cfc492d4380d13192fae3ea6cce,
+            fbpk_m_hash: 0x0cf376b4bae218ccb31f1208467ccbd080e3ce551013c14f3eea9b277dbaf955,
+        };
+        let response = RecipientSignature {
+            public_keys,
+            partial_address: PartialAddress::from_field(0x0fedcba987654321),
+            mspk_x: 0x09b33440c5470501bc85bcce8e71b26c23fa6c7c4c684b36e6a395c553b76550,
+            mspk_y_is_positive: true,
+            // The expiration timestamp, the raw tag and the ciphertext.
+            interactive_handshake_message: InteractiveHandshakeMessage::deserialize([
+                1800000000, 0x1357, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+            ]),
+            signature: (
+                EmbeddedCurveScalar { lo: 0x23c2e5ee78a2529fe5e9fd4ca4de4c93, hi: 0x00fc0a82495a463ad35b53e887e5968f },
+                EmbeddedCurveScalar { lo: 0xa612d50f7f6326d35e1a7235ca02d6f9, hi: 0x2cc98dbc5cbf907ad5778b267c0649bf },
+            ),
+        };
+        let recipient = AztecAddress::from_field(
+            0x0ddb136fbd0bef6d99b71e141f9962215f39c870f613df60c34b3af31a5d8fbe,
+        );
+        let chain_id = 0x7a69;
+        let version = 1;
+        let registry = AztecAddress::from_field(0x0abcabcabcabcabc);
+        let eph_pk_x = 0x2468ace2468ace;
+        (response, recipient, chain_id, version, registry, eph_pk_x)
+    }
+
+    unconstrained fn with_tampered_field(
+        message: InteractiveHandshakeMessage,
+        field_index: u32,
+    ) -> InteractiveHandshakeMessage {
+        let mut fields: [Field; <InteractiveHandshakeMessage as Serialize>::N] = message.serialize();
+        fields[field_index] += 1;
+        InteractiveHandshakeMessage::deserialize(fields)
+    }
 
     #[test]
     unconstrained fn interactive_signature_verifies_valid_fixture() {
@@ -129,6 +185,30 @@ mod test {
     }
 
     #[test(should_fail_with = "invalid recipient handshake signature")]
+    unconstrained fn interactive_signature_rejects_tampered_expiration_timestamp() {
+        let (mut response, recipient, chain_id, version, registry, eph_pk_x) = interactive_handshake_fixture();
+        response.interactive_handshake_message = with_tampered_field(response.interactive_handshake_message, 0);
+        response.verify(recipient, chain_id, version, registry, eph_pk_x);
+    }
+
+    #[test(should_fail_with = "invalid recipient handshake signature")]
+    unconstrained fn interactive_signature_rejects_tampered_interactive_handshake_message_tag() {
+        let (mut response, recipient, chain_id, version, registry, eph_pk_x) = interactive_handshake_fixture();
+        response.interactive_handshake_message = with_tampered_field(response.interactive_handshake_message, 1);
+        response.verify(recipient, chain_id, version, registry, eph_pk_x);
+    }
+
+    #[test(should_fail_with = "invalid recipient handshake signature")]
+    unconstrained fn interactive_signature_rejects_tampered_interactive_handshake_message_ciphertext() {
+        let (mut response, recipient, chain_id, version, registry, eph_pk_x) = interactive_handshake_fixture();
+        response.interactive_handshake_message = with_tampered_field(
+            response.interactive_handshake_message,
+            <InteractiveHandshakeMessage as Serialize>::N - 1,
+        );
+        response.verify(recipient, chain_id, version, registry, eph_pk_x);
+    }
+
+    #[test(should_fail_with = "invalid recipient handshake signature")]
     unconstrained fn interactive_signature_rejects_wrong_registry() {
         let (response, recipient, chain_id, version, registry, eph_pk_x) = interactive_handshake_fixture();
         let wrong_registry = AztecAddress::from_field(registry.to_field() + 1);
@@ -139,41 +219,5 @@ mod test {
     unconstrained fn interactive_signature_rejects_wrong_chain_context() {
         let (response, recipient, chain_id, version, registry, eph_pk_x) = interactive_handshake_fixture();
         response.verify(recipient, chain_id + 1, version, registry, eph_pk_x);
-    }
-
-    // A real interactive-handshake response fixture generated offline: recipient keys, partial address,
-    // message-signing key, and a genuine schnorr signature over `[chain_id, version, registry, eph_pk_x]`.
-    unconstrained fn interactive_handshake_fixture() -> (RecipientSignature, AztecAddress, Field, Field, AztecAddress, Field) {
-        let public_keys = PublicKeys {
-            npk_m_hash: 0x1b6146272d5dcb12676fa83f74475545fee7e36b4cb93e0e1ae4b2098f442de2,
-            ivpk_m: IvpkM {
-                inner: EmbeddedCurvePoint {
-                    x: 0x03e89026e063059e6069e82a81a3e16d28f94a900ed08dadbd8407bf472d16c4,
-                    y: 0x0c8a8b9ab39ea7563eb22a85905408a061e09bde12ff788a84e772b3e6af2130,
-                },
-            },
-            ovpk_m_hash: 0x279e44ade5739fdbdb91ea20489a20183fd6f38ddefafff8748bcfd8f72ad195,
-            tpk_m_hash: 0x124b66b8152df6debefebd7561f43ad0179f908b3b7b573963efb1685c80b0fc,
-            mspk_m_hash: 0x0e5480b4d52b9630b06e8d0e2ca8932457099274d522bb8ea6a60c1d7da871bf,
-            fbpk_m_hash: 0x26dbd06da054ead46dcf2232ac07be3ab5839d8287ac0f4ed69f62eb7ffaa2d0,
-        };
-        let response = RecipientSignature {
-            public_keys,
-            partial_address: PartialAddress::from_field(0x0fedcba987654321),
-            mspk_x: 0x22d507026547e1bd19b507a234a689833ab1604c00ff093574c44aea7176cfd5,
-            mspk_y_is_positive: true,
-            signature: (
-                EmbeddedCurveScalar { lo: 0xd88c1b23cafce3c85432b3393c8f1975, hi: 0x04f3972857d4b92ef44c2ea1d15e6abb },
-                EmbeddedCurveScalar { lo: 0x01b6f5567970c74d567270c239f235ab, hi: 0x0db0cf5e2cfba9c07df49a357b6dcb2c },
-            ),
-        };
-        let recipient = AztecAddress::from_field(
-            0x1866b3a27833a08ad11e6a93fc45227aca73ef01e8df719a11f078ab9bfef2c4,
-        );
-        let chain_id = 0x7a69;
-        let version = 1;
-        let registry = AztecAddress::from_field(0x0abcabcabcabcabc);
-        let eph_pk_x = 0x2468ace2468ace;
-        (response, recipient, chain_id, version, registry, eph_pk_x)
     }
 }

@@ -1,21 +1,18 @@
-import type { InitialAccountData } from '@aztec-labs/accounts/testing';
-import type { CompleteAddress } from '@aztec-labs/aztec.js/addresses';
 import { Point } from '@aztec-labs/foundation/curves/grumpkin';
 import {
   type MessagingSecretStrategy,
-  type ResolveCustomRequest,
   type ResolveMessagingSecretStrategy,
   firstAvailableMessagingSecretStrategy,
 } from '@aztec-labs/pxe/config';
 import { deriveKeys } from '@aztec-labs/stdlib/keys';
 
-import type { TestWallet } from '../../test-wallet/test_wallet.js';
 import {
+  createInteractiveHandshakeMessage,
   parseInteractiveHandshakeRequest,
   recipientSignatureToFields,
   signInteractiveHandshake,
 } from './interactive_handshake_responder.js';
-import { buildMessageDeliveryTest } from './onchain_delivery_harness.js';
+import { type CustomRequestResponder, type Mode, buildMessageDeliveryTest } from './onchain_delivery_harness.js';
 
 describe('onchain delivery', () => {
   let arbitrarySecret: Point;
@@ -92,47 +89,83 @@ describe('onchain delivery', () => {
     recipientSetup: 'sender',
   });
 
-  buildMessageDeliveryTest({
-    strategy: 'interactive handshake',
-    mode: 'constrained',
-    senderHook: reusingAnExistingHandshakeOr({ type: 'new-interactive-handshake' }),
-    customRequestResponder: interactiveHandshakeResponder,
-  });
+  buildInteractiveHandshakeTest('constrained');
+  buildInteractiveHandshakeTest('unconstrained');
 
-  buildMessageDeliveryTest({
-    strategy: 'interactive handshake',
-    mode: 'unconstrained',
-    senderHook: reusingAnExistingHandshakeOr({ type: 'new-interactive-handshake' }),
-    customRequestResponder: interactiveHandshakeResponder,
-  });
+  // The recipient PXE registers nothing about the handshakes the recipient signs: it discovers them from their
+  // messages.
+  function buildInteractiveHandshakeTest(mode: Mode) {
+    let reusesHandshake = true;
+    let signedExpirationTimestamp: bigint | undefined;
+
+    buildMessageDeliveryTest({
+      strategy: 'interactive handshake',
+      mode,
+      senderHook: request =>
+        reusesHandshake
+          ? reusingAnExistingHandshakeOr({ type: 'new-interactive-handshake' })(request)
+          : Promise.resolve({ type: 'new-interactive-handshake' }),
+      customRequestResponder: interactiveHandshakeResponder(() => signedExpirationTimestamp),
+      additionalTests: getCell => {
+        beforeEach(() => {
+          reusesHandshake = true;
+          signedExpirationTimestamp = undefined;
+        });
+
+        it('a PXE restored from the keys of the recipient discovers the messages', async () => {
+          const { noteValues, readNoteValues, restoreRecipientWallet } = getCell();
+
+          expect(await readNoteValues(await restoreRecipientWallet())).toEqual(expect.arrayContaining(noteValues));
+        });
+
+        it('fails to send a message if the signed expiration timestamp has passed', async () => {
+          const { sender, sendNote } = getCell();
+          reusesHandshake = false;
+          signedExpirationTimestamp = 1n;
+
+          await expect(sendNote(70n).send({ from: sender })).rejects.toThrow(
+            /Expiration timestamp must be greater than the anchor block/,
+          );
+        });
+
+        it('the recipient PXE discovers the messages of a second handshake with the same sender', async () => {
+          const { readNoteValues, sender, sendNote, walletRecipient } = getCell();
+          reusesHandshake = false;
+          const noteValuesBeforeSend = await readNoteValues(walletRecipient);
+
+          await sendNote(80n).send({ from: sender });
+
+          await walletRecipient.sync();
+          expect(await readNoteValues(walletRecipient)).toEqual([...noteValuesBeforeSend, 80n]);
+        });
+      },
+    });
+  }
 
   // A cell's sends after the first reuse the handshake the first one establishes.
   function reusingAnExistingHandshakeOr(strategy: MessagingSecretStrategy): ResolveMessagingSecretStrategy {
     return request => firstAvailableMessagingSecretStrategy(request, [{ type: 'existing-handshake' }, strategy]);
   }
 
-  // Serves the registry's interactive-handshake signature request for the recipient: registers the handshake on the
-  // recipient PXE, then answers with the signed response.
+  // Serves the registry's interactive-handshake signature request for the recipient: creates the interactive handshake
+  // message with the recipient's wallet, then answers with the signed response. `getSignedExpirationTimestamp`
+  // overrides the expiration timestamp that the recipient signs, if it returns one.
   function interactiveHandshakeResponder(
-    recipientWallet: TestWallet,
-    recipientAccount: InitialAccountData,
-    recipientCompleteAddress: CompleteAddress,
-  ): ResolveCustomRequest {
-    return async request => {
+    getSignedExpirationTimestamp: () => bigint | undefined,
+  ): CustomRequestResponder {
+    return (recipientWallet, recipientAccount, recipientCompleteAddress) => async request => {
       const parsed = parseInteractiveHandshakeRequest(request);
-
-      // Register before signing.
-      await recipientWallet.registerMessagingSecretSource({
-        kind: 'handshake',
-        recipient: parsed.recipient,
-        ephPk: parsed.ephPkX,
-      });
+      const interactiveHandshakeMessage = await createInteractiveHandshakeMessage(parsed, recipientWallet);
 
       // The master message-signing secret key is deliberately never held by PXE or the key store; the wallet
       // derives it client-side from the account secret.
       const { masterMessageSigningSecretKey } = await deriveKeys(recipientAccount.secret);
       const recipientSignature = await signInteractiveHandshake(
         parsed,
+        {
+          ...interactiveHandshakeMessage,
+          expirationTimestamp: getSignedExpirationTimestamp() ?? interactiveHandshakeMessage.expirationTimestamp,
+        },
         recipientCompleteAddress,
         masterMessageSigningSecretKey,
       );
