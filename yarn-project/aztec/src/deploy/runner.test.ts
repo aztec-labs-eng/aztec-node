@@ -1,11 +1,11 @@
 import { Fr } from '@aztec-labs/aztec.js/fields';
 import { TokenContract } from '@aztec-labs/noir-contracts.js/Token';
 
-import { type ActionStep, type ContractStep, type Resolver, runDeployment } from './index.js';
+import { type ActionStep, type ContractStep, type Resolver, planDeployment, runDeployment } from './index.js';
 
 // Spec validation happens before anything touches the network, so these run fast against a node
 // URL that points nowhere.
-describe('runDeployment spec validation', () => {
+describe.each([runDeployment, planDeployment])('%p spec validation', deploy => {
   const secret = new Fr(1);
   const base = {
     node: 'http://127.0.0.1:1',
@@ -35,7 +35,7 @@ describe('runDeployment spec validation', () => {
       dependsOn: ['tokn'],
       ...neverCalled,
     } satisfies ActionStep;
-    await expect(runDeployment({ ...base, steps: { token, mint } })).rejects.toThrow(
+    await expect(deploy({ ...base, steps: { token, mint } })).rejects.toThrow(
       'Unknown step "tokn" in dependsOn of "mint".',
     );
   });
@@ -43,7 +43,7 @@ describe('runDeployment spec validation', () => {
   it('rejects a dependsOn cycle', async () => {
     const step = (dependency: string) =>
       ({ kind: 'action', from: r => r.account('admin'), dependsOn: [dependency], ...neverCalled }) satisfies ActionStep;
-    await expect(runDeployment({ ...base, steps: { token, a: step('b'), b: step('a') } })).rejects.toThrow(
+    await expect(deploy({ ...base, steps: { token, a: step('b'), b: step('a') } })).rejects.toThrow(
       /Dependency cycle among: a, b/,
     );
   });
@@ -61,7 +61,7 @@ describe('runDeployment spec validation', () => {
       mode: 'publish',
       deferredInitializerArgs: () => [],
     });
-    await expect(runDeployment({ ...base, steps: { token, deferred } })).rejects.toThrow(/deferred args.*dependsOn/);
+    await expect(deploy({ ...base, steps: { token, deferred } })).rejects.toThrow(/deferred args.*dependsOn/);
   });
 
   it('accepts a deferred contract with an explicit empty dependsOn (nothing to reject before the network)', async () => {
@@ -74,7 +74,7 @@ describe('runDeployment spec validation', () => {
       deferredInitializerArgs: () => [],
     } satisfies ContractStep;
     // Validation passes; the run then fails on the unreachable node, not on the spec.
-    await expect(runDeployment({ ...base, steps: { token, deferred } })).rejects.not.toThrow(/dependsOn/);
+    await expect(deploy({ ...base, steps: { token, deferred } })).rejects.not.toThrow(/dependsOn/);
   });
 
   it('rejects a register-mode contract with deferred args', async () => {
@@ -86,7 +86,7 @@ describe('runDeployment spec validation', () => {
       dependsOn: ['token'],
       deferredInitializerArgs: () => [],
     });
-    await expect(runDeployment({ ...base, steps: { token, reg } })).rejects.toThrow(/register-mode with deferred/);
+    await expect(deploy({ ...base, steps: { token, reg } })).rejects.toThrow(/register-mode with deferred/);
   });
 
   it('rejects a contract declaring both deterministic and deferred args', async () => {
@@ -99,7 +99,7 @@ describe('runDeployment spec validation', () => {
       initializerArgs: (r: Resolver) => [r.account('admin')],
       deferredInitializerArgs: () => [],
     });
-    await expect(runDeployment({ ...base, steps: { token, both } })).rejects.toThrow(
+    await expect(deploy({ ...base, steps: { token, both } })).rejects.toThrow(
       /both initializerArgs and deferredInitializerArgs/,
     );
   });

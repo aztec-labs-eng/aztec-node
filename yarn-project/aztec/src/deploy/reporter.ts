@@ -7,6 +7,7 @@
  * events as data. Every hook is optional; an empty `{}` is a valid (silent) reporter.
  */
 import type { AztecAddress } from '@aztec-labs/aztec.js/addresses';
+import type { Fr } from '@aztec-labs/aztec.js/fields';
 import type { TxHash } from '@aztec-labs/stdlib/tx';
 
 import { formatLayers, formatList } from './graph.js';
@@ -56,6 +57,10 @@ export interface DeployPlanStep {
   status: 'published' | 'to publish' | 'registered' | 'done' | 'to run' | 'funded' | 'to fund';
   /** Steps it depends on (constructor-arg refs and explicit `dependsOn`). */
   dependsOn: string[];
+  /** Contract address, when resolved; unavailable while deferred initializer prerequisites are pending. */
+  address?: AztecAddress;
+  /** Class ID for a publish-mode contract, even before publication; unset for register-mode and non-contract steps. */
+  classId?: Fr;
 }
 
 export interface DeployPlan {

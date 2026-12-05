@@ -263,6 +263,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### New features
 
+- **Preview deployments with `planDeployment` from `@aztec-labs/aztec/deploy`**. It resolves accounts, inventories existing on-chain state and returns the same `DeployPlan` reported by `runDeployment`, without funding, sending transactions, writing deployment state or calling `output`. Plan steps now include `address` for resolved contracts and `classId` for publish-mode contracts; deferred addresses remain unavailable until their prerequisites exist. Inventory callbacks and `onPlan` still run.
 - **`EthCheatCodes.mineUntilFinalized` mines L1 blocks until a block is final** ([#768](https://github.com/aztec-labs-eng/aztec-node/pull/768)). `cheatCodes.eth.mineUntilFinalized(blockNumber)` mines blocks on anvil until the block that anvil reports as finalized is at or after `blockNumber`. An optional second argument sets the largest number of blocks to mine.
 - **`getAllPublicEvents` returns every public event that matches a filter, oldest first** ([#624](https://github.com/aztec-labs-eng/aztec-node/pull/624)), from `@aztec-labs/aztec.js/events`. The filter is either a block range, whose `fromBlock` is required, or a `txHash`. Every page the read fetches comes from the fork of its `referenceBlock`, which defaults to the node's latest block when the read starts: the read throws if that block leaves the chain, and returns no events after it. One call can make many requests to the node and holds every event in memory, so split long ranges.
 
