@@ -17,7 +17,7 @@ use crate::{
         discovery::{
             ComputeNoteHash, ComputeNoteNullifier, CustomMessageHandler, process_message::process_message_plaintext,
         },
-        encoding::{MESSAGE_CIPHERTEXT_LEN, MESSAGE_PLAINTEXT_LEN},
+        encoding::MESSAGE_PLAINTEXT_LEN,
         logs::{event::encode_private_event_message, note::encode_private_note_message},
         offchain_messages::OFFCHAIN_MESSAGE_IDENTIFIER,
         processing::{offchain::OffchainMessage, ResolvedTx, validate_and_store_enqueued_notes_and_events},
@@ -25,7 +25,7 @@ use crate::{
     note::{note_interface::{NoteHash, NoteType}, NoteMessage},
     oracle::version::assert_compatible_oracle_version,
     test::helpers::{messaging_secret_strategy::MessagingSecretStrategy, txe_oracles, utils::ContractDeployment},
-    utils::array::subarray,
+    utils::array::{subarray, subbvec},
 };
 
 mod test;
@@ -1340,21 +1340,17 @@ impl TestEnvironment {
             BoundedVec::new();
 
         for i in 0..raw_effects.len() {
-            let payload = raw_effects.get(i);
+            let effect = raw_effects.get(i);
 
-            // The raw payload layout produced by `deliver_offchain_message` is:
-            //   [OFFCHAIN_MESSAGE_IDENTIFIER, recipient, ...ciphertext]
+            // The layout of the effects that offchain messages are emitted in is:
+            //   [OFFCHAIN_MESSAGE_IDENTIFIER, recipient, ...payload]
             // A call may also emit offchain effects that are *not* `OffchainMessage`s (e.g. authwit requests
             // via `auth.nr::emit_offchain_effect`). We only concern ourselves with offchain messages here.
-            if payload.get(0) == OFFCHAIN_MESSAGE_IDENTIFIER {
-                let recipient = AztecAddress::from_field(payload.get(1));
+            if effect.get(0) == OFFCHAIN_MESSAGE_IDENTIFIER {
+                let recipient = AztecAddress::from_field(effect.get(1));
+                let payload = subbvec(effect, 2);
 
-                let mut ciphertext: BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN> = BoundedVec::new();
-                for j in 0..MESSAGE_CIPHERTEXT_LEN {
-                    ciphertext.push(payload.get(2 + j));
-                }
-
-                messages.push(OffchainMessage { ciphertext, recipient, tx_hash, anchor_block_timestamp });
+                messages.push(OffchainMessage { payload, recipient, tx_hash, anchor_block_timestamp });
             }
         }
 

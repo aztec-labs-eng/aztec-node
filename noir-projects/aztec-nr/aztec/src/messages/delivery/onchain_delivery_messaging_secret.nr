@@ -19,7 +19,7 @@ global RECIPIENT_TSK: u8 = 5;
 ///
 /// Records how the secret was obtained and, for constrained delivery, how it is constrained.
 #[derive(Eq)]
-pub(crate) struct DeliveryMessagingSecret {
+pub(crate) struct OnchainDeliveryMessagingSecret {
     kind: u8,
     /// The secret the message's tag and encryption derive from. Every kind resolves to exactly one.
     secret: Field,
@@ -28,7 +28,7 @@ pub(crate) struct DeliveryMessagingSecret {
     sender_only: Option<Field>,
 }
 
-impl DeliveryMessagingSecret {
+impl OnchainDeliveryMessagingSecret {
     /// Reuses the secrets of a handshake already registered for the pair.
     pub(crate) fn existing_handshake(secrets: AppSiloedHandshakeSecrets) -> Self {
         Self { kind: EXISTING_HANDSHAKE, secret: secrets.shared, sender_only: Option::some(secrets.sender_only) }
@@ -149,7 +149,7 @@ mod test {
     use crate::oracle::execution_cache;
     use crate::protocol::{address::AztecAddress, traits::{FromField, Serialize}};
     use crate::test::helpers::test_environment::TestEnvironment;
-    use super::DeliveryMessagingSecret;
+    use super::OnchainDeliveryMessagingSecret;
     use std::test::OracleMock;
 
     global SENDER: AztecAddress = AztecAddress::from_field(1);
@@ -164,17 +164,17 @@ mod test {
         env.private_context(|context| {
             let _ = OracleMock::mock("aztec_prv_isNullifierPending").returns(false).times(1);
 
-            let delivery_messaging_secret = DeliveryMessagingSecret::existing_handshake(secrets);
-            assert_eq(delivery_messaging_secret.secret(), secrets.shared);
+            let onchain_delivery_messaging_secret = OnchainDeliveryMessagingSecret::existing_handshake(secrets);
+            assert_eq(onchain_delivery_messaging_secret.secret(), secrets.shared);
 
-            delivery_messaging_secret.constrain(context, SENDER, RECIPIENT, index);
+            onchain_delivery_messaging_secret.constrain(context, SENDER, RECIPIENT, index);
             assert_emitted_sequence_nullifier(context, secrets, index);
         });
     }
 
     #[test]
     unconstrained fn unconstrained_secret_holds_its_secret() {
-        assert_eq(DeliveryMessagingSecret::unconstrained_secret(42).secret(), 42);
+        assert_eq(OnchainDeliveryMessagingSecret::unconstrained_secret(42).secret(), 42);
     }
 
     #[test]
@@ -186,10 +186,10 @@ mod test {
         env.private_context(|context| {
             let _ = OracleMock::mock("aztec_prv_isNullifierPending").returns(false).times(1);
 
-            let delivery_messaging_secret = DeliveryMessagingSecret::recipient_tsk(secret);
-            assert_eq(delivery_messaging_secret.secret(), secret);
+            let onchain_delivery_messaging_secret = OnchainDeliveryMessagingSecret::recipient_tsk(secret);
+            assert_eq(onchain_delivery_messaging_secret.secret(), secret);
 
-            delivery_messaging_secret.constrain(context, SENDER, RECIPIENT, index);
+            onchain_delivery_messaging_secret.constrain(context, SENDER, RECIPIENT, index);
 
             // The sequence nullifier binds no sender, so every sender to the recipient extends the same sequence.
             assert_eq(context.nullifiers.len(), 1);
@@ -208,11 +208,11 @@ mod test {
         env.private_context(|context| {
             mock_handshake_creation(context, secrets);
 
-            let delivery_messaging_secret =
-                DeliveryMessagingSecret::new_non_interactive_handshake(context, SENDER, RECIPIENT);
-            assert_eq(delivery_messaging_secret.secret(), secrets.shared);
+            let onchain_delivery_messaging_secret =
+                OnchainDeliveryMessagingSecret::new_non_interactive_handshake(context, SENDER, RECIPIENT);
+            assert_eq(onchain_delivery_messaging_secret.secret(), secrets.shared);
 
-            delivery_messaging_secret.constrain(context, SENDER, RECIPIENT, 0);
+            onchain_delivery_messaging_secret.constrain(context, SENDER, RECIPIENT, 0);
             assert_emitted_sequence_nullifier(context, secrets, 0);
         });
     }
@@ -225,11 +225,11 @@ mod test {
         env.private_context(|context| {
             mock_handshake_creation(context, secrets);
 
-            let delivery_messaging_secret =
-                DeliveryMessagingSecret::new_interactive_handshake(context, SENDER, RECIPIENT);
-            assert_eq(delivery_messaging_secret.secret(), secrets.shared);
+            let onchain_delivery_messaging_secret =
+                OnchainDeliveryMessagingSecret::new_interactive_handshake(context, SENDER, RECIPIENT);
+            assert_eq(onchain_delivery_messaging_secret.secret(), secrets.shared);
 
-            delivery_messaging_secret.constrain(context, SENDER, RECIPIENT, 0);
+            onchain_delivery_messaging_secret.constrain(context, SENDER, RECIPIENT, 0);
             assert_emitted_sequence_nullifier(context, secrets, 0);
         });
     }
@@ -244,7 +244,7 @@ mod test {
                 AppSiloedHandshakeSecrets { shared: 0, sender_only: 0 },
             );
 
-            DeliveryMessagingSecret::new_non_interactive_handshake(context, SENDER, RECIPIENT).constrain(
+            OnchainDeliveryMessagingSecret::new_non_interactive_handshake(context, SENDER, RECIPIENT).constrain(
                 context,
                 SENDER,
                 RECIPIENT,
@@ -262,7 +262,7 @@ mod test {
                 AppSiloedHandshakeSecrets { shared: 0, sender_only: 0 },
             );
 
-            DeliveryMessagingSecret::new_interactive_handshake(context, SENDER, RECIPIENT).constrain(
+            OnchainDeliveryMessagingSecret::new_interactive_handshake(context, SENDER, RECIPIENT).constrain(
                 context,
                 SENDER,
                 RECIPIENT,
@@ -275,7 +275,7 @@ mod test {
     unconstrained fn unconstrained_secret_cannot_back_constrained_delivery() {
         let env = TestEnvironment::new();
         env.private_context(|context| {
-            DeliveryMessagingSecret::unconstrained_secret(7).constrain(
+            OnchainDeliveryMessagingSecret::unconstrained_secret(7).constrain(
                 context,
                 AztecAddress::zero(),
                 AztecAddress::zero(),

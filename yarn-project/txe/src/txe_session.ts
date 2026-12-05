@@ -184,16 +184,11 @@ export interface TXESessionStateHandler {
   /** Syncs the target contract and returns the private events it emitted matching the given selector and scope. */
   getPrivateEvents(selector: EventSelector, contractAddress: AztecAddress, scope: AztecAddress): Promise<Fr[][]>;
 
-  /**
-   * Captures a raw offchain effect payload for consumption from test environment. Called by the `emit_offchain_effect`
-   * oracle handler whenever a contract function emits an offchain message, at any call depth.
-   */
+  /** Records an offchain effect emitted by a contract function, at any call depth. */
   recordOffchainEffect(data: Fr[]): void;
 
   /**
-   * Returns the raw offchain effect payloads emitted by the last top-level call. Each payload follows the protocol
-   * convention documented on `OFFCHAIN_MESSAGE_IDENTIFIER`, i.e. `[identifier, recipient, ...ciphertext]`. Decoding into
-   * `OffchainMessage` structs happens on the Noir side of the test helper. Marks the buffer as queried so the
+   * Returns the offchain effects emitted by the last top-level call. Marks the buffer as queried so the
    * unqueried-messages warning doesn't fire on the next reset.
    */
   getLastCallOffchainEffects(): Fr[][];
@@ -213,8 +208,8 @@ export interface TXESessionStateHandler {
  */
 interface LastCallState {
   /**
-   * Raw offchain effect payloads emitted by the currently-executing (or most recently completed) top-level call. Wiped
-   * at the start of every top-level entry point, appended to on every `emit_offchain_effect` oracle invocation.
+   * Offchain effects emitted by the currently-executing (or most recently completed) top-level call. Wiped at the start
+   * of every top-level entry point, appended to on every `emit_offchain_effect` oracle invocation.
    */
   offchainEffects: Fr[][];
   /**

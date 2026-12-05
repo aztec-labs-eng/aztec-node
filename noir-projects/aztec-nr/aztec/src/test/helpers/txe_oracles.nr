@@ -2,7 +2,7 @@ use crate::{
     context::inputs::PrivateContextInputs,
     event::EventSelector,
     keys::post_quantum::mlkem768::PostQuantumPublicKey,
-    messages::encoding::MESSAGE_CIPHERTEXT_LEN,
+    messages::offchain_messages::OFFCHAIN_MESSAGE_PAYLOAD_LEN,
     test::helpers::{messaging_secret_strategy::MessagingSecretStrategy, utils::TestAccount},
 };
 
@@ -22,8 +22,8 @@ use crate::protocol::{
 /// [`oracle::version`](crate::oracle::version), which covers oracles used during contract execution by PXE.
 ///
 /// The TypeScript counterparts are in `yarn-project/txe/src/oracle/txe_oracle_version.ts`.
-pub global TXE_ORACLE_VERSION_MAJOR: Field = 12;
-pub global TXE_ORACLE_VERSION_MINOR: Field = 1;
+pub global TXE_ORACLE_VERSION_MAJOR: Field = 13;
+pub global TXE_ORACLE_VERSION_MINOR: Field = 0;
 
 /// Asserts that the TXE oracle interface version is compatible.
 pub unconstrained fn assert_compatible_txe_oracle_version() {
@@ -38,7 +38,7 @@ unconstrained fn assert_compatible_txe_oracle_version_oracle_call(major: Field, 
 pub(crate) global MAX_OFFCHAIN_EFFECTS_PER_TXE_QUERY: u32 = 64;
 
 /// Maximum number of fields in a single raw offchain effect payload.
-pub(crate) global MAX_OFFCHAIN_EFFECT_LEN: u32 = 2 + MESSAGE_CIPHERTEXT_LEN;
+pub(crate) global MAX_OFFCHAIN_EFFECT_LEN: u32 = 2 + OFFCHAIN_MESSAGE_PAYLOAD_LEN;
 
 global MAX_PRIVATE_EVENTS_PER_TXE_QUERY: u32 = 5;
 global MAX_EVENT_SERIALIZATION_LENGTH: u32 = 10;

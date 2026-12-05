@@ -227,7 +227,7 @@ pub unconstrained fn do_sync_state_with_secrets(
                 compute_note_nullifier,
                 process_custom_message,
                 msg.message_ciphertext,
-                Option::none(),
+                msg.messaging_secret,
                 msg.resolved_tx,
                 scope,
             );

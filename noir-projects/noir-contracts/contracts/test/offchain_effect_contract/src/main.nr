@@ -8,7 +8,8 @@ contract OffchainEffect {
     use aztec::{
         macros::{events::event, functions::{external, view}, storage::storage},
         messages::{
-            delivery::MessageDelivery, encoding::MESSAGE_CIPHERTEXT_LEN, offchain_messages::deliver_offchain_message,
+            delivery::MessageDelivery, encoding::MESSAGE_CIPHERTEXT_LEN,
+            offchain_messages::deliver_offchain_message_with_ecdh_secret,
         },
         note::note_viewer_options::NoteViewerOptions,
         oracle::offchain_effect::emit_offchain_effect,
@@ -56,6 +57,11 @@ contract OffchainEffect {
     }
 
     #[external("private")]
+    fn emit_event_as_offchain_message_via_hybrid_secret(a: u64, b: u64, c: u64, recipient: AztecAddress) {
+        self.emit(TestEvent { a, b, c }).deliver_to(recipient, MessageDelivery::offchain().via_hybrid_secret());
+    }
+
+    #[external("private")]
     fn emit_note_as_offchain_message(value: u128, owner: AztecAddress) {
         let note = UintNote { value };
 
@@ -66,7 +72,8 @@ contract OffchainEffect {
     /// view function below lets tests contrast the two call shapes.
     #[external("private")]
     fn call_deliver_offchain_message(ciphertext: [Field; MESSAGE_CIPHERTEXT_LEN], recipient: AztecAddress) {
-        deliver_offchain_message(ciphertext, recipient);
+        // Safety: Offchain messages are by definition unconstrained.
+        unsafe { deliver_offchain_message_with_ecdh_secret(ciphertext, recipient) };
     }
 
     /// Static variant of `call_deliver_offchain_message`. Used to verify that TXE correctly captures and exposes the
@@ -75,7 +82,8 @@ contract OffchainEffect {
     #[external("private")]
     #[view]
     fn view_deliver_offchain_message(ciphertext: [Field; MESSAGE_CIPHERTEXT_LEN], recipient: AztecAddress) {
-        deliver_offchain_message(ciphertext, recipient);
+        // Safety: Offchain messages are by definition unconstrained.
+        unsafe { deliver_offchain_message_with_ecdh_secret(ciphertext, recipient) };
     }
 
     #[external("utility")]

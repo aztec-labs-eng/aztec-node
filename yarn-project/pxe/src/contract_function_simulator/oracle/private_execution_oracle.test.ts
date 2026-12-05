@@ -21,6 +21,10 @@ import { jest } from '@jest/globals';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
 import type { ContractSyncService } from '../../contract/contract_sync_service.js';
+import type {
+  AuthorizeClassicalOffchainDelivery,
+  ClassicalOffchainDeliveryAuthorizationRequest,
+} from '../../hooks/authorize_classical_offchain_delivery.js';
 import type { ResolveCustomRequest } from '../../hooks/resolve_custom_request.js';
 import {
   type MessagingSecretStrategy,
@@ -560,6 +564,66 @@ describe('PrivateExecutionOracle', () => {
 
       expect(statuses.map(status => status.exists)).toEqual([false, true, true, true]);
       expect(statuses.map(status => status.originBlock.isSome())).toEqual([false, false, true, false]);
+    });
+  });
+
+  describe('authorizeClassicalOffchainDelivery', () => {
+    it('authorizes the delivery when no hook is configured', async () => {
+      const recipient = await AztecAddress.random();
+      const oracle = makeOracle();
+
+      await expect(oracle.authorizeClassicalOffchainDelivery(recipient)).resolves.toBeUndefined();
+    });
+
+    it('authorizes the delivery when the hook does', async () => {
+      const recipient = await AztecAddress.random();
+      const oracle = makeOracle({
+        hooks: { authorizeClassicalOffchainDelivery: () => Promise.resolve({ authorized: true }) },
+      });
+
+      await expect(oracle.authorizeClassicalOffchainDelivery(recipient)).resolves.toBeUndefined();
+    });
+
+    it('throws when the hook denies the delivery', async () => {
+      const recipient = await AztecAddress.random();
+      const oracle = makeOracle({
+        hooks: { authorizeClassicalOffchainDelivery: () => Promise.resolve({ authorized: false }) },
+      });
+
+      await expect(oracle.authorizeClassicalOffchainDelivery(recipient)).rejects.toThrow(
+        `Classical offchain delivery denied. ${contractAddress} attempted to deliver a message to ${recipient}`,
+      );
+    });
+
+    it('includes the reason the hook gives for denying the delivery', async () => {
+      const recipient = await AztecAddress.random();
+      const oracle = makeOracle({
+        hooks: {
+          authorizeClassicalOffchainDelivery: () => Promise.resolve({ authorized: false, reason: 'post-quantum only' }),
+        },
+      });
+
+      await expect(oracle.authorizeClassicalOffchainDelivery(recipient)).rejects.toThrow(
+        'Classical offchain delivery denied: post-quantum only.',
+      );
+    });
+
+    it('gives the hook the recipient and the delivering contract', async () => {
+      const recipient = await AztecAddress.random();
+      const contractClassId = Fr.random();
+      const requests: ClassicalOffchainDeliveryAuthorizationRequest[] = [];
+      const authorizeClassicalOffchainDelivery: AuthorizeClassicalOffchainDelivery = request => {
+        requests.push(request);
+        return Promise.resolve({ authorized: true });
+      };
+      const oracle = makeOracle({
+        hooks: { authorizeClassicalOffchainDelivery },
+        anchoredContractData: makeAnchoredContractData(contractClassId),
+      });
+
+      await oracle.authorizeClassicalOffchainDelivery(recipient);
+
+      expect(requests).toEqual([{ contractAddress, contractClassId, recipient }]);
     });
   });
 

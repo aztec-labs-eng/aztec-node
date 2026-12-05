@@ -30,6 +30,7 @@ import {
   type TxContext,
 } from '@aztec-labs/stdlib/tx';
 
+import type { AuthorizeClassicalOffchainDelivery } from '../../hooks/authorize_classical_offchain_delivery.js';
 import type { ResolveCustomRequest } from '../../hooks/resolve_custom_request.js';
 import {
   type MessagingSecretStrategy,
@@ -200,6 +201,30 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
     }
     const contractClassId = await this.#getCurrentContractClassId(this.contractAddress);
     return hook({ contractAddress: this.contractAddress, contractClassId, kind, payload });
+  }
+
+  /**
+   * Asks the wallet's {@link AuthorizeClassicalOffchainDelivery} hook to authorize delivering a message to `recipient`
+   * offchain with no post-quantum secret. Authorizes it when no hook is configured.
+   *
+   * @throws If the hook denies the authorization.
+   */
+  public async authorizeClassicalOffchainDelivery(recipient: AztecAddress): Promise<void> {
+    const hook: AuthorizeClassicalOffchainDelivery | undefined = this.hooks?.authorizeClassicalOffchainDelivery;
+    if (!hook) {
+      return;
+    }
+
+    const contractClassId = await this.#getCurrentContractClassId(this.contractAddress);
+    const response = await hook({ contractAddress: this.contractAddress, contractClassId, recipient });
+    if (!response.authorized) {
+      const reason = response.reason ? `: ${response.reason}` : '';
+      throw new Error(
+        `Classical offchain delivery denied${reason}. ${this.contractAddress} attempted to deliver a message to ` +
+          `${recipient}, who has not registered a post-quantum public key. ` +
+          `See https://docs.aztec.network/errors/16`,
+      );
+    }
   }
 
   /**

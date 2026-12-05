@@ -28,8 +28,9 @@ use crate::protocol::address::AztecAddress;
 /// Events are processed by computing an event commitment from the serialized event data and its randomness field, then
 /// enqueueing the event data and commitment for validation.
 ///
-/// `messaging_secret` is the secret whose tag found the message, for messages delivered onchain, and `None` for
-/// messages delivered offchain.
+/// For messages delivered onchain `messaging_secret` is the secret whose tag found the message. For messages delivered
+/// offchain it is the `messaging_secret` of their
+/// [`OffchainMessageWithTx`](crate::messages::processing::OffchainMessageWithTx).
 pub unconstrained fn process_message_ciphertext(
     contract_address: AztecAddress,
     compute_note_hash: ComputeNoteHash,
@@ -70,20 +71,18 @@ unconstrained fn decrypt_message_ciphertext(
     contract_address: AztecAddress,
 ) -> Option<BoundedVec<Field, MESSAGE_PLAINTEXT_LEN>> {
     messaging_secret.and_then(|secret| aes128::decrypt_with_messaging_secret(message_ciphertext, secret)).or_else(|| {
-        // In most cases, we'd attempt decryption with the address keys only if the messaging secret is not present.
-        // There are some rare scenarios however in which we _do_ have a messaging secret, but decryption using it fails
-        // and so we fall back to this mechanism. These include contracts that are upgraded from a version that did not
-        // encrypt with messaging secrets to one that does, and therefore would need to process older messages.
+        // Having a messaging secret does not mean that the message is encrypted with it. Offchain messages don't reveal
+        // whether they are encrypted with their hybrid messaging secret or with the address keys, so those encrypted
+        // with the address keys come with a messaging secret too. Contracts that are upgraded from a version that did
+        // not encrypt onchain messages with messaging secrets to one that does also need to process older messages.
         //
         // However, this opens the door for an annoying situation: a message encrypted with no messaging secret might
         // still be successfully decrypted into garbage data which nonetheless has the right shape for a message. Its
         // processing would later fail (e.g. because it references a note that doesn't actually exist), but we'd be
         // skipping decryption with the address keys, which is the one path that would've yielded the correct result.
         //
-        // We consider this risk to be acceptable because a) the number of these messages that a contract would need to
-        // process is finite and bounded (as e.g. it'd not emit any more after the upgrade), and b) decrypting with the
-        // wrong messaging secret fails except with probability around 2^-112, which is how often a wrongly decrypted
-        // header has the exact length of a valid one.
+        // We consider this risk to be acceptable because decrypting with the wrong messaging secret fails except with
+        // probability around 2^-112, which is how often a wrongly decrypted header has the exact length of a valid one.
         aes128::decrypt_with_ecdh_secret(message_ciphertext, recipient, contract_address)
     })
 }

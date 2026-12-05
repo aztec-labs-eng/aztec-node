@@ -932,10 +932,6 @@ export class RPCTranslator {
       oracle: 'aztec_utl_emitOffchainEffect',
       inputs,
       handler: ([data]) => {
-        // Record the raw payload against the currently-executing top-level call. The Noir side
-        // (via `env.offchain_messages()`) is responsible for decoding the protocol-reserved prefix
-        // (`OFFCHAIN_MESSAGE_IDENTIFIER`, recipient) and turning each payload into an `OffchainMessage` struct suitable
-        // for `offchain_receive`.
         this.stateHandler.recordOffchainEffect(data);
       },
     });
@@ -1275,6 +1271,15 @@ export class RPCTranslator {
       inputs,
       handler: ([sender, recipient, deliveryMode, recipientInfo]) =>
         this.handlerAsPrivate().resolveMessagingSecretStrategyV2(sender, recipient, deliveryMode, recipientInfo),
+    });
+  }
+
+  // eslint-disable-next-line camelcase
+  aztec_prv_authorizeClassicalOffchainDelivery(...inputs: ForeignCallArgs) {
+    return callTxeHandler({
+      oracle: 'aztec_prv_authorizeClassicalOffchainDelivery',
+      inputs,
+      handler: ([recipient]) => this.handlerAsPrivate().authorizeClassicalOffchainDelivery(recipient),
     });
   }
 
