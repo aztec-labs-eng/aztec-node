@@ -1,6 +1,7 @@
 use crate::{
     context::inputs::PrivateContextInputs,
     event::EventSelector,
+    keys::post_quantum::mlkem768::PostQuantumPublicKey,
     messages::encoding::MESSAGE_CIPHERTEXT_LEN,
     test::helpers::{messaging_secret_strategy::MessagingSecretStrategy, utils::TestAccount},
 };
@@ -224,6 +225,9 @@ pub unconstrained fn create_account(secret: Field, partial_address: Field) -> Te
 
 #[oracle(aztec_txe_addAccount)]
 pub unconstrained fn add_account(secret: Field) -> TestAccount {}
+
+#[oracle(aztec_txe_derivePostQuantumPublicKey)]
+pub(crate) unconstrained fn derive_post_quantum_public_key(account: AztecAddress) -> PostQuantumPublicKey {}
 
 #[oracle(aztec_txe_addAuthWitness)]
 pub unconstrained fn add_authwit(address: AztecAddress, message_hash: Field) {}
