@@ -2,6 +2,7 @@ import {
   type MessagingSecretStrategy,
   type ResolveMessagingSecretStrategy,
   defaultMessagingSecretStrategy,
+  firstAvailableMessagingSecretStrategy,
 } from '@aztec-labs/pxe/server';
 import type { OnchainDeliveryMode } from '@aztec-labs/stdlib/logs';
 
@@ -15,6 +16,10 @@ export type TXEMessagingSecretStrategies = Map<OnchainDeliveryMode, MessagingSec
  * `undefined` when no strategy is configured, so PXE's own no-hook default path is exercised. When at least one mode
  * is configured, modes without an entry resolve to {@link defaultMessagingSecretStrategy}, matching what PXE would
  * apply without a hook.
+ *
+ * Unlike in PXE, a configured strategy only applies when the sender has not established a handshake with the recipient:
+ * the hook reuses the handshake otherwise. This improves test ergonomics, so that a test configuring a handshake
+ * strategy establishes it once rather than on every send.
  */
 export function makeResolveMessagingSecretStrategyHook(
   strategies: TXEMessagingSecretStrategies,
@@ -23,5 +28,10 @@ export function makeResolveMessagingSecretStrategyHook(
     return undefined;
   }
 
-  return request => Promise.resolve(strategies.get(request.deliveryMode) ?? defaultMessagingSecretStrategy(request));
+  return request => {
+    const strategy = strategies.get(request.deliveryMode);
+    return strategy
+      ? firstAvailableMessagingSecretStrategy(request, [{ type: 'existing-handshake' }, strategy])
+      : defaultMessagingSecretStrategy(request);
+  };
 }

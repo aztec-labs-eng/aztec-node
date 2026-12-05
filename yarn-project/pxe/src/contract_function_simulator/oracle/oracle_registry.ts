@@ -47,6 +47,7 @@ import {
   PROVIDED_SECRET,
   PUBLIC_DATA_WITNESS,
   PUBLIC_KEYS_AND_PARTIAL_ADDRESS,
+  RECIPIENT_INFO,
   RESOLVED_MESSAGING_SECRET_STRATEGY,
   RESOLVED_TX,
   STR,
@@ -616,11 +617,12 @@ export const ORACLE_REGISTRY = {
 
   aztec_prv_getSenderForTags: makeEntry({ returnType: OPTION(AZTEC_ADDRESS) }),
 
-  aztec_prv_resolveMessagingSecretStrategy: makeEntry({
+  aztec_prv_resolveMessagingSecretStrategyV2: makeEntry({
     params: [
       { name: 'sender', type: AZTEC_ADDRESS },
       { name: 'recipient', type: AZTEC_ADDRESS },
       { name: 'deliveryMode', type: DELIVERY_MODE },
+      { name: 'recipientInfo', type: RECIPIENT_INFO },
     ],
     returnType: RESOLVED_MESSAGING_SECRET_STRATEGY,
   }),

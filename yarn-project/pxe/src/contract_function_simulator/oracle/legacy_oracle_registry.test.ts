@@ -140,29 +140,36 @@ describe('legacy oracle dispatch', () => {
     },
   );
 
-  it('serves the retired resolveTaggingStrategy name from the messaging secret strategy handler over the same wire', async () => {
-    const secret = Fr.random();
-    const handler = {
-      isPrivate: true,
-      resolveMessagingSecretStrategy: () => Promise.resolve({ type: 'unconstrained-secret', secret }),
-    } as unknown as Handler;
-    const inputs = [
-      [toACVMField(await AztecAddress.random())],
-      [toACVMField(await AztecAddress.random())],
-      [toACVMField(new Fr(ONCHAIN_UNCONSTRAINED_DELIVERY_MODE))],
-    ];
+  it.each(['aztec_prv_resolveMessagingSecretStrategy', 'aztec_prv_resolveTaggingStrategy'])(
+    'serves the retired %s name from the messaging secret strategy handler, reporting no handshake or post-quantum key',
+    async retiredName => {
+      const secret = Fr.random();
+      const handlerCalls: unknown[][] = [];
+      const handler = {
+        isPrivate: true,
+        resolveMessagingSecretStrategyV2: (...args: unknown[]) => {
+          handlerCalls.push(args);
+          return Promise.resolve({ type: 'unconstrained-secret', secret });
+        },
+      } as unknown as Handler;
+      const inputs = [
+        [toACVMField(await AztecAddress.random())],
+        [toACVMField(await AztecAddress.random())],
+        [toACVMField(new Fr(ONCHAIN_UNCONSTRAINED_DELIVERY_MODE))],
+      ];
 
-    const callback = buildACIRCallback(handler);
+      const legacyWire = await buildACIRCallback(handler)[retiredName](...inputs);
 
-    const legacyWire = await callback['aztec_prv_resolveTaggingStrategy'](...inputs);
-    expect(legacyWire).toEqual(await callback['aztec_prv_resolveMessagingSecretStrategy'](...inputs));
-  });
+      expect(legacyWire).toEqual(await resolvedStrategyWire({ type: 'unconstrained-secret', secret }, inputs));
+      expect(handlerCalls[0].slice(3)).toEqual([{ existingHandshake: Option.none(), hasPostQuantumPublicKey: false }]);
+    },
+  );
 
   it('serves an unconstrained recipient-tsk secret to the retired resolveTaggingStrategy name as an unconstrained secret', async () => {
     const secret = Fr.random();
     const handler = {
       isPrivate: true,
-      resolveMessagingSecretStrategy: () => Promise.resolve({ type: 'recipient-tsk', secret }),
+      resolveMessagingSecretStrategyV2: () => Promise.resolve({ type: 'recipient-tsk', secret }),
     } as unknown as Handler;
     const inputs = [
       [toACVMField(await AztecAddress.random())],
@@ -181,7 +188,7 @@ describe('legacy oracle dispatch', () => {
   it('downgrades a constrained recipient-tsk secret to a non-interactive handshake for the retired resolveTaggingStrategy name', async () => {
     const handler = {
       isPrivate: true,
-      resolveMessagingSecretStrategy: () => Promise.resolve({ type: 'recipient-tsk', secret: Fr.random() }),
+      resolveMessagingSecretStrategyV2: () => Promise.resolve({ type: 'recipient-tsk', secret: Fr.random() }),
     } as unknown as Handler;
     const inputs = [
       [toACVMField(await AztecAddress.random())],
@@ -192,7 +199,7 @@ describe('legacy oracle dispatch', () => {
     const callback = buildACIRCallback(handler);
 
     const legacyWire = await callback['aztec_prv_resolveTaggingStrategy'](...inputs);
-    expect(legacyWire).toEqual(await resolvedStrategyWire({ type: 'non-interactive-handshake' }, inputs));
+    expect(legacyWire).toEqual(await resolvedStrategyWire({ type: 'new-non-interactive-handshake' }, inputs));
   });
 
   it('serves the retired getPendingTaggedLogsV2 name with the V4 wire minus the messaging secret', async () => {
@@ -313,14 +320,20 @@ describe('legacy oracle dispatch', () => {
   });
 
   /**
-   * The wire of `aztec_prv_resolveMessagingSecretStrategy`, which Aztec.nr calls from oracle version 33.3 on, for
-   * `resolved`.
+   * The wire of `aztec_prv_resolveMessagingSecretStrategyV2`, which Aztec.nr calls from oracle version 33.9 on, for
+   * `resolved`, given the inputs of a retired name, which lack the `recipientInfo` argument.
    */
-  function resolvedStrategyWire(resolved: ResolvedMessagingSecretStrategy, inputs: ACVMField[][]) {
+  function resolvedStrategyWire(resolved: ResolvedMessagingSecretStrategy, legacyInputs: ACVMField[][]) {
     const handler = {
       isPrivate: true,
-      resolveMessagingSecretStrategy: () => Promise.resolve(resolved),
+      resolveMessagingSecretStrategyV2: () => Promise.resolve(resolved),
     } as unknown as Handler;
-    return buildACIRCallback(handler)['aztec_prv_resolveMessagingSecretStrategy'](...inputs);
+    return buildACIRCallback(handler)['aztec_prv_resolveMessagingSecretStrategyV2'](
+      ...legacyInputs,
+      // No existing handshake (its discriminant and the zero padding for its value), and no post-quantum public key.
+      [toACVMField(false)],
+      [toACVMField(false)],
+      [toACVMField(false)],
+    );
   }
 });

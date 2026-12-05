@@ -161,7 +161,7 @@ mod test {
         delivery_messaging_secret::DeliveryMessagingSecret, handshake::AppSiloedHandshakeSecrets, OnchainDeliveryMode,
     };
     use crate::oracle::execution_cache;
-    use crate::oracle::resolve_messaging_secret_strategy::resolve_messaging_secret_strategy;
+    use crate::oracle::resolve_messaging_secret_strategy::{RecipientInfo, resolve_messaging_secret_strategy};
     use crate::protocol::{address::AztecAddress, scalar::Scalar, traits::{FromField, Serialize}};
     use crate::test::helpers::test_environment::TestEnvironment;
     use super::{compute_hybrid_messaging_secret, compute_messaging_secret_from_point, MessagingSecretDerivation};
@@ -211,11 +211,12 @@ mod test {
                 SENDER,
                 recipient,
                 OnchainDeliveryMode::onchain_unconstrained(),
+                RecipientInfo { existing_handshake: Option::none(), has_post_quantum_public_key: false },
             );
 
             assert_eq(
                 MessagingSecretDerivation::recipient_tsk().into_delivery_messaging_secret(context, SENDER, recipient),
-                resolved.into_delivery_messaging_secret(context, SENDER, recipient),
+                resolved.into_delivery_messaging_secret(context, SENDER, recipient, Option::none()),
             );
         });
     }

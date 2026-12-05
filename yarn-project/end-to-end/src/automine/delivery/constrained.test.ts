@@ -130,9 +130,9 @@ describe('delivery/constrained', () => {
     });
 
     // CAN batch (3): sends to a brand-new recipient in one contract call share the handshake the first one bootstraps.
-    // The registry lookup that decides reuse-vs-bootstrap sees that handshake while it is still pending, so both emits
-    // land on one sequence and the next index is 2. A re-handshake would mint a fresh secret holding a single log, at
-    // next index 1.
+    // The registry lookup finds that handshake while it is still pending, and the default strategy reuses it, so both
+    // emits land on one sequence and the next index is 2. A re-handshake would mint a fresh secret holding a single log,
+    // at next index 1.
     it('reuses the handshake the first send bootstraps for a new recipient in the same tx', async () => {
       await contract.methods.emit_two_events(batchRecipient3).send({ from: sender });
 
@@ -189,7 +189,7 @@ describe('delivery/constrained: rejects unsound sources', () => {
       await ensureHandshakeRegistryPublished(wallet, sender);
       const { contract } = await OnchainDeliveryTestContract.deploy(wallet).send({ from: sender });
       await expect(contract.methods.emit_event(recipient, 1).send({ from: sender })).rejects.toThrow(
-        'an unconstrained messaging secret cannot back constrained delivery',
+        'chose the arbitrary-secret strategy, which is not available for constrained delivery',
       );
     } finally {
       await teardown();

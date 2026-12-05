@@ -138,6 +138,17 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Breaking changes
 
+- **The `resolveMessagingSecretStrategy` hook also decides whether a message reuses a handshake its sender has established with the recipient.** The PXE used to reuse that handshake without calling the hook. It now calls the hook for every message whose contract does not choose the derivation, reports the handshake (if any) in the new `MessagingSecretStrategyRequest.existingHandshake` field, and reuses it only for the new `existing-handshake` strategy. `non-interactive-handshake` and `interactive-handshake` are renamed `new-non-interactive-handshake` and `new-interactive-handshake`, since they now establish a new handshake even when one exists, replacing it. Contracts compiled against an earlier Aztec.nr still reuse the handshake without calling the hook. The new `MessagingSecretStrategyRequest.recipientHasPostQuantumPublicKey` field reports whether the recipient has registered a post-quantum public key. `defaultMessagingSecretStrategy` reuses an existing handshake first, takes the whole request and returns a promise. The new `isMessagingSecretStrategyAvailable` tells which strategies a message can use, and `firstAvailableMessagingSecretStrategy` picks the first of a list that it can. Code that builds a `MessagingSecretStrategyRequest` must set `existingHandshake` and `recipientHasPostQuantumPublicKey`, and an exhaustive switch over `MessagingSecretStrategy` must handle `existing-handshake`. To keep reusing handshakes, prefer the existing one:
+
+  ```diff
+  - resolveMessagingSecretStrategy: () => Promise.resolve({ type: 'non-interactive-handshake' }),
+  + resolveMessagingSecretStrategy: request =>
+  +   firstAvailableMessagingSecretStrategy(request, [
+  +     { type: 'existing-handshake' },
+  +     { type: 'new-non-interactive-handshake' },
+  +   ]),
+  ```
+
 - **The `resolveTaggingSecretStrategy` hook is renamed `resolveMessagingSecretStrategy`** ([#646](https://github.com/aztec-labs-eng/aztec-node/pull/646)). The PXE no longer reads the old key. TypeScript rejects it in an object literal passed as `PXECreationOptions.hooks`, and in a hooks object that sets no other hook. A hooks object built elsewhere that also sets another hook still type-checks: the hook under the old key is ignored, and the PXE applies `defaultMessagingSecretStrategy` to every message instead.
 
   ```diff

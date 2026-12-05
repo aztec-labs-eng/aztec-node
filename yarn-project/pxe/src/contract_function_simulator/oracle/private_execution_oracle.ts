@@ -33,8 +33,10 @@ import {
 import type { ResolveCustomRequest } from '../../hooks/resolve_custom_request.js';
 import {
   type MessagingSecretStrategy,
+  type MessagingSecretStrategyRequest,
   type ResolveMessagingSecretStrategy,
   defaultMessagingSecretStrategy,
+  isMessagingSecretStrategyAvailable,
 } from '../../hooks/resolve_messaging_secret_strategy.js';
 import { assertAllowedScope, isAllowedScope } from '../../storage/allowed_scopes.js';
 import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
@@ -43,6 +45,7 @@ import type { ExecutionNoteCache } from '../execution_note_cache.js';
 import { ExecutionTaggingIndexCache } from '../execution_tagging_index_cache.js';
 import type { HashedValuesCache } from '../hashed_values_cache.js';
 import { Option } from '../noir-structs/option.js';
+import type { RecipientInfo } from '../noir-structs/recipient_info.js';
 import type { ResolvedMessagingSecretStrategy } from '../noir-structs/resolved_messaging_secret_strategy.js';
 import type { IPrivateExecutionOracle } from './interfaces.js';
 import { executePrivateFunction } from './private_execution.js';
@@ -204,41 +207,72 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
    * or {@link defaultMessagingSecretStrategy} when no hook is configured. The contract receives a ready-to-use
    * {@link ResolvedMessagingSecretStrategy}.
    */
-  public async resolveMessagingSecretStrategy(
+  public async resolveMessagingSecretStrategyV2(
     sender: AztecAddress,
     recipient: AztecAddress,
     deliveryMode: OnchainDeliveryMode,
+    { existingHandshake, hasPostQuantumPublicKey }: RecipientInfo,
   ): Promise<ResolvedMessagingSecretStrategy> {
-    const strategy = await this.#chooseMessagingSecretStrategy(sender, recipient, deliveryMode);
+    const strategy = await this.#chooseMessagingSecretStrategy({
+      contractAddress: this.contractAddress,
+      sender,
+      recipient,
+      deliveryMode,
+      existingHandshake: existingHandshake.value,
+      recipientTskAvailable: isAllowedScope(recipient, this.scopes) && (await this.keyStore.hasAccount(recipient)),
+      recipientHasPostQuantumPublicKey: hasPostQuantumPublicKey,
+    });
     return this.#toResolvedMessagingSecretStrategy(strategy, sender, recipient, deliveryMode);
   }
 
   async #chooseMessagingSecretStrategy(
-    sender: AztecAddress,
-    recipient: AztecAddress,
-    deliveryMode: OnchainDeliveryMode,
+    request: Omit<MessagingSecretStrategyRequest, 'contractClassId'>,
   ): Promise<MessagingSecretStrategy> {
-    const recipientTskAvailable = isAllowedScope(recipient, this.scopes) && (await this.keyStore.hasAccount(recipient));
-
     const hook: ResolveMessagingSecretStrategy | undefined = this.hooks?.resolveMessagingSecretStrategy;
     if (!hook) {
-      return defaultMessagingSecretStrategy({ recipientTskAvailable });
+      return defaultMessagingSecretStrategy(request);
     }
 
     const contractClassId = await this.#getCurrentContractClassId(this.contractAddress);
-    return hook({
-      contractAddress: this.contractAddress,
-      contractClassId,
-      sender,
-      recipient,
-      deliveryMode,
-      recipientTskAvailable,
-    });
+    const strategy = await hook({ ...request, contractClassId });
+    // This only gives the wallet a clear error before proving: the Noir circuit constrains the resolved strategy
+    // against the delivery mode, which is what keeps an unavailable strategy from backing a delivery.
+    if (!isMessagingSecretStrategyAvailable(request, strategy)) {
+      throw new Error(
+        `The resolveMessagingSecretStrategy hook chose the ${strategy.type} strategy, which ` +
+          `${this.#whyMessagingSecretStrategyIsUnavailable(request, strategy)}, for a message from ${request.sender} ` +
+          `to ${request.recipient} in contract ${request.contractAddress}`,
+      );
+    }
+    return strategy;
+  }
+
+  #whyMessagingSecretStrategyIsUnavailable(
+    request: Omit<MessagingSecretStrategyRequest, 'contractClassId'>,
+    strategy: MessagingSecretStrategy,
+  ): string {
+    switch (strategy.type) {
+      case 'existing-handshake':
+        return 'needs the sender to have established a handshake with the recipient';
+      case 'recipient-tsk':
+        return isAllowedScope(request.recipient, this.scopes)
+          ? "needs PXE to hold the recipient's keys"
+          : "needs the recipient to be in the execution's scopes";
+      case 'address-derived':
+      case 'arbitrary-secret':
+        return `is not available for ${request.deliveryMode} delivery`;
+      case 'new-non-interactive-handshake':
+      case 'new-interactive-handshake':
+        throw new Error(`The ${strategy.type} messaging secret strategy is always available`);
+      default: {
+        const _exhaustive: never = strategy;
+        throw new Error(`Unhandled messaging secret strategy: ${(_exhaustive as MessagingSecretStrategy).type}`);
+      }
+    }
   }
 
   /**
-   * Resolves the class id the given contract runs at this simulation's anchor block. The instance no longer carries
-   * its class id (it is chain-derived), so it is resolved via the anchored contract data instead.
+   * Resolves the class id the given contract runs at this simulation's anchor block.
    */
   async #getCurrentContractClassId(address: AztecAddress): Promise<Fr> {
     const classId = await this.anchoredContractData.getCurrentClassId(address);
@@ -249,8 +283,8 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
   }
 
   /**
-   * Resolves a wallet-provided {@link MessagingSecretStrategy} into either a handshake for the contract to establish or
-   * a messaging secret ready to use.
+   * Resolves a wallet-provided {@link MessagingSecretStrategy} into either a handshake for the contract to reuse or
+   * establish, or a messaging secret ready to use.
    */
   async #toResolvedMessagingSecretStrategy(
     strategy: MessagingSecretStrategy,
@@ -258,14 +292,13 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
     recipient: AztecAddress,
     deliveryMode: OnchainDeliveryMode,
   ): Promise<ResolvedMessagingSecretStrategy> {
-    // PXE only performs the derivation; it does not reject a strategy that is unsound for the delivery mode (e.g. an
-    // address-derived or arbitrary-secret strategy for constrained delivery). That soundness check belongs in the
-    // Noir circuit, which constrains the resolved strategy against the delivery mode.
     switch (strategy.type) {
-      case 'non-interactive-handshake':
-        return { type: 'non-interactive-handshake' };
-      case 'interactive-handshake':
-        return { type: 'interactive-handshake' };
+      case 'existing-handshake':
+        return { type: 'existing-handshake' };
+      case 'new-non-interactive-handshake':
+        return { type: 'new-non-interactive-handshake' };
+      case 'new-interactive-handshake':
+        return { type: 'new-interactive-handshake' };
       case 'address-derived': {
         const secret = await this.#computeAddressDerivedSecret(sender, recipient);
         if (secret === undefined) {

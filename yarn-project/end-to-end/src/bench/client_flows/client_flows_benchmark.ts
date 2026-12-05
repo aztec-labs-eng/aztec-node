@@ -23,10 +23,9 @@ import { AMMContract } from '@aztec-labs/noir-contracts.js/AMM';
 import { FPCContract } from '@aztec-labs/noir-contracts.js/FPC';
 import { SponsoredFPCContract } from '@aztec-labs/noir-contracts.js/SponsoredFPC';
 import { TestTokenContract as BananaCoin, TestTokenContract } from '@aztec-labs/noir-test-contracts.js/TestToken';
-import { type PXEConfig, getPXEConfig } from '@aztec-labs/pxe/server';
+import { type PXEConfig, firstAvailableMessagingSecretStrategy, getPXEConfig } from '@aztec-labs/pxe/server';
 import type { ContractInstanceWithAddress } from '@aztec-labs/stdlib/contract';
 import { Gas, GasSettings } from '@aztec-labs/stdlib/gas';
-import { OnchainDeliveryMode } from '@aztec-labs/stdlib/logs';
 
 import {
   AUTOMINE_E2E_OPTS,
@@ -232,16 +231,16 @@ export class ClientFlowsBenchmark {
       },
       // The benchmark measures steady-state app cost, not first-send discovery cost. Reproduce the pre-handshake-default
       // behavior of unconstrained delivery: derive the messaging secret from the (sender, recipient) key pair via ECDH
-      // instead of taking the current default (a non-interactive handshake, which injects two extra private app
-      // executions and a nullifier per cold chain). Constrained delivery is unaffected: the Noir circuit rejects
-      // address-derived for constrained, so the hook falls through to a handshake there.
+      // instead of establishing a non-interactive handshake, which injects two extra private app executions and a
+      // nullifier per cold chain. A registered handshake is still reused, and constrained delivery, for which
+      // address-derived is unavailable, establishes a handshake.
       hooks: {
-        resolveMessagingSecretStrategy: ({ deliveryMode }) =>
-          Promise.resolve(
-            deliveryMode === OnchainDeliveryMode.UNCONSTRAINED
-              ? { type: 'address-derived' }
-              : { type: 'non-interactive-handshake' },
-          ),
+        resolveMessagingSecretStrategy: request =>
+          firstAvailableMessagingSecretStrategy(request, [
+            { type: 'existing-handshake' },
+            { type: 'address-derived' },
+            { type: 'new-non-interactive-handshake' },
+          ]),
       },
     });
   }
