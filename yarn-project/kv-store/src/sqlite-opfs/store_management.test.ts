@@ -5,6 +5,7 @@ import { sleep } from '@aztec-labs/foundation/sleep';
 import { mockLogger } from '../interfaces/utils.js';
 import { AztecSQLiteOPFSStore, SqlitePoolBusyError, SqliteWebLocksUnavailableError } from './index.js';
 import { deleteStore, listStores, storePoolDirectory } from './manage.js';
+import type { WorkerRequest, WorkerResponse } from './messages.js';
 import { OPFS_QUARANTINE_ROOT_DIRECTORY, type PoolQuarantineMetadata } from './pool_integrity.js';
 import { acquirePoolLock } from './pool_lock.js';
 
@@ -174,6 +175,47 @@ describe('sqlite-opfs store management', () => {
     }
     const values = await toArray(reopened.openMap<number, string>('m').valuesAsync());
     expect(values).toEqual(times(entries, i => `v${i}`));
+    await reopened.close();
+    await deleteStore(name);
+  });
+
+  it('keeps the data of a store whose open cannot acquire its files', async () => {
+    const name = 'mech_failed_open';
+    const store = await openByName(name);
+    await store.openSingleton<string>('payload').set('data');
+    await store.close();
+
+    // @dependency ./held_pool_test_worker.ts
+    const worker = new Worker(new URL('./held_pool_test_worker.js', import.meta.url), {
+      type: 'module',
+      name: storePoolDirectory(name),
+    });
+    try {
+      const response = new Promise<WorkerResponse>((resolve, reject) => {
+        worker.onmessage = (event: MessageEvent<WorkerResponse>) => resolve(event.data);
+        worker.onerror = event => {
+          event.preventDefault();
+          reject(new Error(event.message));
+        };
+      });
+      const init: WorkerRequest = {
+        type: 'init',
+        id: 0,
+        dbName: name,
+        ephemeral: false,
+        poolDirectory: storePoolDirectory(name),
+      };
+      worker.postMessage(init);
+      expect(await response).toMatchObject({
+        type: 'err',
+        message: expect.stringContaining('Access Handles cannot be created'),
+      });
+    } finally {
+      worker.terminate();
+    }
+
+    const reopened = await openByName(name);
+    expect(await reopened.openSingleton<string>('payload').getAsync()).toEqual('data');
     await reopened.close();
     await deleteStore(name);
   });
