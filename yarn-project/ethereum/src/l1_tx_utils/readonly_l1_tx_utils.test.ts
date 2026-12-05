@@ -130,6 +130,27 @@ describe('ReadOnlyL1TxUtils speed-up fees', () => {
 
       expect(fees.maxFeePerBlobGas).toBe(cap);
     });
+
+    it('enforces an absolute ceiling even when fee caps are disabled (0)', async () => {
+      const huge = 10n ** 400n;
+      const uncappedInitial = await makeUtilsWithHistory(tips, { maxGwei: 0, maxBlobGwei: 0 }, huge).getFeesPerGas(
+        undefined,
+        true,
+        0,
+      );
+
+      expect(uncappedInitial.maxFeePerBlobGas).toBeDefined();
+      expect(Number.isFinite(Number(uncappedInitial.maxFeePerBlobGas) / Number(WEI_CONST))).toBe(true);
+      expect(uncappedInitial.maxFeePerBlobGas!).toBeLessThan(1n << 256n);
+
+      await expect(
+        makeUtilsWithHistory(tips, { maxGwei: 0, maxBlobGwei: 0 }).getFeesPerGas(undefined, true, 1, {
+          maxFeePerGas: WEI_CONST,
+          maxPriorityFeePerGas: lowTip,
+          maxFeePerBlobGas: huge,
+        }),
+      ).rejects.toBeInstanceOf(L1ReplacementFeeCapError);
+    });
   });
 });
 
