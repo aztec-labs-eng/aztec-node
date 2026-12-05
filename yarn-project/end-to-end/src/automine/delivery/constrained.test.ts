@@ -10,6 +10,11 @@ import { OnchainDeliveryTestContract } from '@aztec-labs/noir-test-contracts.js/
 import { UtilityExecutionOracle } from '@aztec-labs/pxe/simulator';
 import { STANDARD_HANDSHAKE_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/handshake-registry/constants';
 import { computeAddressSecret, deriveMasterIncomingViewingSecretKey } from '@aztec-labs/stdlib/keys';
+import {
+  computeMessagingSecretFromPoint,
+  deriveEcdhSharedSecretPoint,
+  protectFromForgery,
+} from '@aztec-labs/stdlib/logs';
 import { jest } from '@jest/globals';
 
 import { AUTOMINE_E2E_OPTS } from '../../fixtures/fixtures.js';
@@ -241,7 +246,7 @@ describe('constrained delivery handshake forgery', () => {
     await registry.methods.non_interactive_handshake(alice, bob).send({ from: alice });
 
     await wallet.sync();
-    const { result: page } = await registry.methods.get_non_interactive_handshakes(bob, 0).simulate({ from: bob });
+    const { result: page } = await registry.methods.get_handshakes(bob, 0).simulate({ from: bob });
     const aliceEphemeralPublicKey = page.items.storage[0].eph_pk;
 
     const { result: honestSecret } = await contract.methods
@@ -259,21 +264,42 @@ describe('constrained delivery handshake forgery', () => {
       .get_app_siloed_secrets(bob, forgedRecipient)
       .simulate({ from: bob });
 
+    // The premise of the test: the forgery's secret is the one that bob's forced ephemeral key yields.
+    const forgedRecipientPoint = await forgedRecipient.toAddressPoint();
+    const forgedSecretPoint = await protectFromForgery(
+      await deriveEcdhSharedSecretPoint(bobAddressSecret, forgedRecipientPoint),
+      await bob.toAddressPoint(),
+      forgedRecipientPoint,
+    );
+    const expectedSecret = await computeMessagingSecretFromPoint(forgedSecretPoint, contract.address);
+    expect(forgedSecret).toEqual(expectedSecret.toBigInt());
+
     // The forgery uses a different ephemeral key, so the forgery protection makes the two secrets diverge.
     expect(forgedSecret).not.toEqual(honestSecret);
   });
 });
 
 /**
- * Runs `fn` with the in-circuit `random()` oracle forced to `value`, so the ephemeral key the handshake generates is
- * `value`'s keypair. A real attacker controls this by running its own PXE; we intercept it at `getRandomField`.
+ * Runs `fn` with the first value that each function execution draws from the in-circuit `random()` oracle forced to
+ * `value`, so the ephemeral key the handshake generates is `value`'s keypair. A real attacker controls this by running
+ * its own PXE; we intercept it at `getRandomField`. The later values must stay random: one of them is an encryption
+ * salt, drawn until it is the x-coordinate of a curve point, which never ends if every draw yields the same invalid
+ * one.
  *
- * Asserts the interception actually happened: whether the ephemeral key is forced is the premise of the forgery
- * test, so if `getRandomField` ever stops carrying it the "forgery" silently degrades to an ordinary random
- * handshake and the caller's divergence assertion would pass vacuously.
+ * Asserts the interception actually happened, but not that the ephemeral key is what it forced.
  */
 async function withForcedEphemeral<T>(value: Fr, fn: () => Promise<T>): Promise<T> {
-  const spy = jest.spyOn(UtilityExecutionOracle.prototype, 'getRandomField').mockReturnValue(value);
+  const { getRandomField } = UtilityExecutionOracle.prototype;
+  const executionsWithForcedValue = new WeakSet<UtilityExecutionOracle>();
+  const spy = jest.spyOn(UtilityExecutionOracle.prototype, 'getRandomField').mockImplementation(function (
+    this: UtilityExecutionOracle,
+  ) {
+    if (executionsWithForcedValue.has(this)) {
+      return getRandomField.call(this);
+    }
+    executionsWithForcedValue.add(this);
+    return value;
+  });
   try {
     const result = await fn();
     expect(spy).toHaveBeenCalled();

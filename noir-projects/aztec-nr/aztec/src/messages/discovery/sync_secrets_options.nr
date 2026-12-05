@@ -54,7 +54,7 @@ impl SyncSecretsOptions {
         self
     }
 
-    /// Adds the handshakes registered in the recipient's wallet, such as interactive handshakes.
+    /// Adds the handshakes the recipient registered in their wallet by hand.
     ///
     /// The handshakes that [`get_handshake_secrets`](crate::messages::delivery::handshake::get_handshake_secrets)
     /// returns are not a kind: add them with [`Self::with_provided_secrets`].

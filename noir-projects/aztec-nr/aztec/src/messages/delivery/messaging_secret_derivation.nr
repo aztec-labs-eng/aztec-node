@@ -156,7 +156,7 @@ pub(crate) fn existing_handshake_secrets_or_else<Env>(
 /// Derives `recipient`'s recipient-tsk messaging secret for the executing contract.
 ///
 /// Fails if PXE does not hold `recipient`'s keys or `recipient` is not in the execution's scopes.
-pub(crate) unconstrained fn get_recipient_tsk_messaging_secret(recipient: AztecAddress) -> Field {
+pub unconstrained fn get_recipient_tsk_messaging_secret(recipient: AztecAddress) -> Field {
     let (public_keys, _) = get_public_keys_and_partial_address(recipient);
     let tsk_app = try_get_sk_app(public_keys.tpk_m_hash, KeyType::tagging()).expect(
         f"Key validation request denied: no scoped account has the tagging secret key of {recipient}",

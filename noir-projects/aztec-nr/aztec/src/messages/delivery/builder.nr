@@ -307,9 +307,9 @@ impl OnchainUnconstrainedDelivery {
     /// Derives the messaging secret from a handshake with the recipient, establishing an interactive one if none is
     /// registered.
     ///
-    /// Establishing the handshake reveals nothing about the sender or the recipient, unlike a non-interactive handshake
-    /// ([`OnchainUnconstrainedDelivery::via_non_interactive_handshake`]). It does however require the recipient's
-    /// cooperation: they must sign it, so the send fails if they cannot be reached.
+    /// Establishing the handshake reveals nothing about the sender or the recipient to others, unlike a non-interactive
+    /// handshake ([`OnchainUnconstrainedDelivery::via_non_interactive_handshake`]). It does however require the
+    /// recipient's cooperation: they must sign it, so the send fails if they cannot be reached.
     pub fn via_interactive_handshake(&mut self) -> Self {
         self.messaging_secret_derivation = Option::some(MessagingSecretDerivation::interactive_handshake());
         *self
