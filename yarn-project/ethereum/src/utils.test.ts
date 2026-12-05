@@ -1,6 +1,7 @@
-import type { Abi } from 'viem';
+import { getErrorCause } from '@aztec-labs/foundation/types';
+import { type Abi, InvalidRequestRpcError, RpcRequestError } from 'viem';
 
-import { mergeAbis } from './utils.js';
+import { formatViemError, mergeAbis } from './utils.js';
 
 describe('mergeAbis', () => {
   it('dedupes identical function items', () => {
@@ -57,5 +58,29 @@ describe('mergeAbis', () => {
     const merged = mergeAbis([[eventIndexed], [eventNonIndexed]]);
 
     expect(merged).toHaveLength(2);
+  });
+});
+
+describe('formatViemError', () => {
+  it('truncates huge raw tx payloads in serialized logs while preserving the original cause', () => {
+    const hugeRawTxHex = `0x${'ab'.repeat(250_000)}`;
+    const rpcErr = new RpcRequestError({
+      body: { method: 'eth_sendRawTransaction', params: [hugeRawTxHex] },
+      error: { code: -32600, message: 'JSON is not a valid request object' },
+      url: 'https://rpc.example.com',
+    });
+    const viemErr = new InvalidRequestRpcError(rpcErr);
+    viemErr.metaMessages = [`Raw tx payload: ${hugeRawTxHex}`];
+
+    const formatted = formatViemError(viemErr);
+
+    expect(getErrorCause(formatted, RpcRequestError)).toBe(rpcErr);
+    expect(formatted.message.length).toBeLessThan(2_500);
+
+    const toJson = (formatted as { toJSON?: () => unknown }).toJSON;
+    expect(typeof toJson).toBe('function');
+    const serialized = JSON.stringify({ message: formatted.message, ...(toJson!.call(formatted) as object) });
+    expect(serialized.length).toBeLessThan(10_000);
+    expect(serialized).not.toContain(hugeRawTxHex);
   });
 });
