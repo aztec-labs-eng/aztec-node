@@ -2209,7 +2209,7 @@ __metadata:
   resolution: "@aztec-labs/sqlite3mc-wasm@workspace:sqlite3mc-wasm"
   dependencies:
     "@jest/globals": "npm:^30.0.0"
-    "@sqlite.org/sqlite-wasm": "npm:3.50.4-build1"
+    "@sqlite.org/sqlite-wasm": "npm:3.54.1-build1"
     "@typescript/native-preview": "npm:7.0.0-dev.20260113.1"
     jest: "npm:^30.0.0"
     ts-node: "npm:^10.9.1"
@@ -7696,12 +7696,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@sqlite.org/sqlite-wasm@npm:3.50.4-build1":
-  version: 3.50.4-build1
-  resolution: "@sqlite.org/sqlite-wasm@npm:3.50.4-build1"
-  bin:
-    sqlite-wasm: bin/index.js
-  checksum: 10/5c486213552029065d8b90de823186465972d9a71b921e2303a6834d271e66fd5c2181c63c4452c2847e0745e8fde4b25b5f6baacf53f377093b16e27bacb2a6
+"@sqlite.org/sqlite-wasm@npm:3.54.1-build1":
+  version: 3.54.1-build1
+  resolution: "@sqlite.org/sqlite-wasm@npm:3.54.1-build1"
+  checksum: 10/f7260015e3ecb56f5213eea2280d9adb81802d92578db24b9fc6cc55726a213e65a39ff02c7993aa94685710761e9286645f4b2511cd064719638297aaf6e0f7
   languageName: node
   linkType: hard
 
