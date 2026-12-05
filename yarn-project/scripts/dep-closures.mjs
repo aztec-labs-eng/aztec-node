@@ -5,12 +5,20 @@
 //        node scripts/dep-closures.mjs --check
 //
 // Files are grouped by their containing package's tsconfig and one ts.Program is built per
-// group, so sweeping a whole package costs about the same as a single file (~2s). Each
-// input's individual closure is then recovered with a BFS over the program's per-file
-// resolved-import tables. Module resolution matches the compiler's: in-package imports
-// resolve to src/*.ts, cross-package imports resolve through package.json exports to the
-// dependency's dest/*.d.ts; those dest paths are mapped back to the src/*.ts they were
-// compiled from when it exists.
+// group, so sweeping a whole package costs about the same as a single file (a few seconds).
+// Each input's individual closure is then recovered with a BFS over the program's per-file
+// resolved-import tables.
+//
+// Closures follow the files a test loads at runtime, not the declarations the compiler
+// type-checks against. Module resolution is the compiler's, except that a resolved declaration
+// is replaced by the file it declares when that file exists: a cross-package import reaches the
+// dependency's dest/*.d.ts through package.json exports and is followed into the .ts it was
+// compiled from, and a JSON import that reaches an X.d.json.ts declaration is followed to X.json.
+// A declaration imports only what its exported types need, so walking it would miss the modules
+// used only inside function bodies, and every contract artifact's .d.json.ts is the same few
+// lines whatever the artifact holds. Other packages' sources are resolved with the entry
+// package's compiler options, which is only right while all packages share their module
+// resolution options.
 //
 // Dependencies the compiler cannot see (non-literal dynamic imports, worker entry points,
 // forked scripts) are declared at the loading site with a structured comment:
@@ -35,7 +43,8 @@
 // program's text (dependency .d.ts trees such as viem's) is skipped. The one visible effect:
 // node_modules dependencies appear only as direct-import leaves — their transitive imports are
 // not enumerated (for cache purposes they are covered by yarn.lock), so the "node_modules
-// files" counts are of direct imports only.
+// files" counts are of direct imports only. JSON files get the same empty stub: they import
+// nothing, so no closure loses an edge, and contract artifacts run to megabytes.
 //
 // By default only repo files are printed; node_modules files are summarized on stderr
 // (--all lists them too). With --diff-excluded, every package touched by a closure is shown
@@ -73,14 +82,25 @@ if (files.length === 0 && !checkMode) {
 
 const repoRoot = path.resolve(import.meta.dirname, '../..');
 
-const destToSrcCache = new Map();
-function destToSrc(file) {
-  if (!destToSrcCache.has(file)) {
-    const m = /^(.*)\/dest\/(.*)\.d\.ts$/.exec(file);
-    const src = m && `${m[1]}/src/${m[2]}.ts`;
-    destToSrcCache.set(file, src && existsSync(src) ? src : file);
+// The file that `file` declares, if it is a declaration and that file exists, or undefined. A package's dest/X.d.ts
+// declares the X.ts it was compiled from: dest/ mirrors the package's rootDir, which is either src/ or the package
+// directory. X.d.json.ts declares X.json.
+const declaredFileCache = new Map();
+function fileDeclaredBy(file) {
+  if (!declaredFileCache.has(file)) {
+    const json = /^(.*)\.d\.json\.ts$/.exec(file);
+    const dest = /^(.*)\/dest\/(.*)\.d\.ts$/.exec(file);
+    const candidates = json
+      ? [`${json[1]}.json`]
+      : dest
+        ? [`${dest[1]}/src/${dest[2]}.ts`, `${dest[1]}/${dest[2]}.ts`]
+        : [];
+    declaredFileCache.set(
+      file,
+      candidates.find(candidate => existsSync(candidate)),
+    );
   }
-  return destToSrcCache.get(file);
+  return declaredFileCache.get(file);
 }
 
 // ---------------------------------------------------------------------------
@@ -268,9 +288,50 @@ for (const [cfgPath, entries] of groups) {
     path.dirname(cfgPath),
   );
 
-  // BFS over the program's per-file resolution tables, yielding one root's closure.
-  // @dependency targets that are TS files but not in the program are reported through
-  // `missingRoots` so the caller can rebuild the program with them as extra roots.
+  // One file's outgoing edges in the program: the source files it pulls in, and the non-TS @dependency targets it adds
+  // as leaves. @dependency targets that are TS files but not in the program are reported through `missingRoots` so the
+  // caller can rebuild the program with them as extra roots.
+  function edges(program, sf, missingRoots) {
+    const sourceFiles = [];
+    const leaves = [];
+    // sf.imports is the compiler's collected specifier list: import/export-from clauses
+    // and literal dynamic imports.
+    for (const spec of sf.imports ?? []) {
+      const mode = ts.getModeForUsageLocation(sf, spec, cfg.options);
+      const resolved = program.getResolvedModule(sf, spec.text, mode)?.resolvedModule;
+      if (resolved) sourceFiles.push(program.getSourceFile(resolved.resolvedFileName));
+    }
+    // /// <reference path="..."> is relative to the referencing file.
+    for (const ref of sf.referencedFiles ?? []) {
+      sourceFiles.push(program.getSourceFile(path.resolve(path.dirname(sf.fileName), ref.fileName)));
+    }
+    // /// <reference types="..."> — rare in repo files; resolve via the public API.
+    for (const ref of sf.typeReferenceDirectives ?? []) {
+      const resolved = ts.resolveTypeReferenceDirective(
+        ref.fileName,
+        sf.fileName,
+        cfg.options,
+        ts.sys,
+      )?.resolvedTypeReferenceDirective;
+      if (resolved?.resolvedFileName) sourceFiles.push(program.getSourceFile(resolved.resolvedFileName));
+    }
+    // node_modules and JSON files never carry @dependency annotations — skip the disk lookups entirely.
+    if (sf.fileName.includes('/node_modules/') || sf.fileName.endsWith('.json')) return { sourceFiles, leaves };
+    for (const target of annotationTargets(path.resolve(sf.fileName))) {
+      if (/\.[cm]?tsx?$/.test(target)) {
+        const tsf = program.getSourceFile(target);
+        if (tsf) sourceFiles.push(tsf);
+        else missingRoots.add(target);
+      } else {
+        leaves.push(target); // non-TS leaf (JSON config, binary, bundle)
+      }
+    }
+    return { sourceFiles, leaves };
+  }
+
+  // BFS over the program's per-file edges, yielding one root's closure. `edgeCache` holds the edges of the current
+  // program: most files are shared by many entries' closures.
+  let edgeCache;
   function closure(program, rootPath, missingRoots) {
     const seen = new Set();
     const queue = [program.getSourceFile(rootPath)];
@@ -278,53 +339,52 @@ for (const [cfgPath, entries] of groups) {
       const sf = queue.pop();
       if (!sf || seen.has(sf.fileName)) continue;
       seen.add(sf.fileName);
-      // sf.imports is the compiler's collected specifier list: import/export-from clauses
-      // and literal dynamic imports.
-      for (const spec of sf.imports ?? []) {
-        const mode = ts.getModeForUsageLocation(sf, spec, cfg.options);
-        const resolved = program.getResolvedModule(sf, spec.text, mode)?.resolvedModule;
-        if (resolved) queue.push(program.getSourceFile(resolved.resolvedFileName));
-      }
-      // /// <reference path="..."> is relative to the referencing file.
-      for (const ref of sf.referencedFiles ?? []) {
-        queue.push(program.getSourceFile(path.resolve(path.dirname(sf.fileName), ref.fileName)));
-      }
-      // /// <reference types="..."> — rare in repo files; resolve via the public API.
-      for (const ref of sf.typeReferenceDirectives ?? []) {
-        const resolved = ts.resolveTypeReferenceDirective(
-          ref.fileName,
-          sf.fileName,
-          cfg.options,
-          ts.sys,
-        )?.resolvedTypeReferenceDirective;
-        if (resolved?.resolvedFileName) queue.push(program.getSourceFile(resolved.resolvedFileName));
-      }
-      // @dependency annotations live in the source file (dest d.ts are mapped back to it).
-      // node_modules files never carry them — skip the disk lookups entirely.
-      if (sf.fileName.includes('/node_modules/')) continue;
-      for (const target of annotationTargets(destToSrc(path.resolve(sf.fileName)))) {
-        if (/\.[cm]?tsx?$/.test(target)) {
-          const tsf = program.getSourceFile(target);
-          if (tsf) queue.push(tsf);
-          else missingRoots.add(target);
-        } else {
-          seen.add(target); // non-TS leaf (JSON config, binary, bundle)
-        }
-      }
+      if (!edgeCache.has(sf)) edgeCache.set(sf, edges(program, sf, missingRoots));
+      const { sourceFiles, leaves } = edgeCache.get(sf);
+      queue.push(...sourceFiles);
+      for (const leaf of leaves) seen.add(leaf);
     }
     return seen;
   }
 
-  // Stub host (see header): every /node_modules/ file parses as empty. Stubs are cached so
-  // fixpoint rebuilds can reuse program structure.
+  // Stub host (see header): every /node_modules/ file and every JSON file parses as empty.
+  // Stubs are cached so fixpoint rebuilds can reuse program structure.
   const host = ts.createCompilerHost(cfg.options);
   const realGetSourceFile = host.getSourceFile.bind(host);
   const stubs = new Map();
   host.getSourceFile = (fileName, languageVersion, ...rest) => {
-    if (!fileName.includes('/node_modules/')) return realGetSourceFile(fileName, languageVersion, ...rest);
+    if (!fileName.includes('/node_modules/') && !fileName.endsWith('.json')) {
+      return realGetSourceFile(fileName, languageVersion, ...rest);
+    }
     if (!stubs.has(fileName)) stubs.set(fileName, ts.createSourceFile(fileName, '', languageVersion, false));
     return stubs.get(fileName);
   };
+
+  // Module resolution (see header): the compiler's, with a resolved declaration replaced by the file it declares.
+  const resolutionCache = ts.createModuleResolutionCache(
+    host.getCurrentDirectory(),
+    fileName => host.getCanonicalFileName(fileName),
+    cfg.options,
+  );
+  host.getModuleResolutionCache = () => resolutionCache;
+  host.resolveModuleNameLiterals = (literals, containingFile, redirectedReference, options, containingSourceFile) =>
+    literals.map(literal => {
+      const mode = ts.getModeForUsageLocation(containingSourceFile, literal, options);
+      const result = ts.resolveModuleName(
+        literal.text,
+        containingFile,
+        options,
+        host,
+        resolutionCache,
+        redirectedReference,
+        mode,
+      );
+      const resolved = result.resolvedModule;
+      const declared = resolved && fileDeclaredBy(resolved.resolvedFileName);
+      if (!declared) return result;
+      const extension = declared.endsWith('.json') ? ts.Extension.Json : ts.Extension.Ts;
+      return { ...result, resolvedModule: { ...resolved, resolvedFileName: declared, extension } };
+    });
 
   // Fixpoint: annotation-discovered TS targets join the program as extra roots. Rebuilds
   // reuse the previous program, and in practice converge in zero or one extra iteration.
@@ -338,6 +398,7 @@ for (const [cfgPath, entries] of groups) {
       process.exit(1);
     }
     const missingRoots = new Set();
+    edgeCache = new Map();
     closures = new Map();
     for (const entry of entries) {
       closures.set(entry, program.getSourceFile(entry) ? closure(program, entry, missingRoots) : null);
@@ -363,7 +424,7 @@ for (const [cfgPath, entries] of groups) {
         if (all) repoFiles.add(path.relative(repoRoot, f));
         continue;
       }
-      repoFiles.add(path.relative(repoRoot, destToSrc(f)));
+      repoFiles.add(path.relative(repoRoot, f));
     }
 
     // Module resolution into a package is governed by its package.json (exports, main,
@@ -390,7 +451,7 @@ for (const [cfgPath, entries] of groups) {
         );
       }
     } else {
-      for (const f of [...repoFiles].sort()) console.log(f);
+      console.log([...repoFiles].sort().join('\n'));
       if (verbose) {
         console.error(
           `# ${path.relative(repoRoot, entry)}: ${repoFiles.size} files listed` +
