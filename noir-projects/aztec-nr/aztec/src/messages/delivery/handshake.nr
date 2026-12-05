@@ -1,18 +1,12 @@
-use crate::protocol::point::EmbeddedCurvePoint;
 use crate::protocol::traits::{Deserialize, Serialize};
-use std::embedded_curve_ops::{EmbeddedCurveScalar, multi_scalar_mul};
 
 use crate::{
     context::PrivateContext,
     ephemeral::EphemeralArray,
     messages::{delivery::OnchainDeliveryMode, processing::provided_secret::ProvidedSecret},
-    oracle::{call_utility_function::call_utility_function, ecdh_messaging_secret::get_ecdh_messaging_secrets},
+    oracle::call_utility_function::call_utility_function,
     protocol::{
-        abis::function_selector::FunctionSelector,
-        address::AztecAddress,
-        constants::DOM_SEP__HANDSHAKE_FORGERY_PROTECTION,
-        hash::{poseidon2_hash_with_separator, sha256_to_field},
-        traits::ToField,
+        abis::function_selector::FunctionSelector, address::AztecAddress, hash::sha256_to_field, traits::ToField,
     },
     standard_addresses::STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
 };
@@ -20,16 +14,11 @@ use crate::{
 /// Page size for handshake discovery pagination.
 pub global MAX_HANDSHAKES_PER_PAGE: u32 = 32;
 
-/// A handshake discovered during sync: the sender's ephemeral public key.
-#[derive(Deserialize, Eq, Serialize)]
-pub struct DiscoveredHandshake {
-    pub eph_pk: EmbeddedCurvePoint,
-}
-
-/// A paginated response of discovered handshakes.
+/// A paginated response of the handshakes discovered for a recipient.
 #[derive(Deserialize, Serialize)]
 pub struct HandshakePage {
-    pub items: BoundedVec<DiscoveredHandshake, MAX_HANDSHAKES_PER_PAGE>,
+    /// Each handshake's messaging secret for the calling contract.
+    pub items: BoundedVec<Field, MAX_HANDSHAKES_PER_PAGE>,
     pub total_count: u32,
 }
 
@@ -37,7 +26,7 @@ pub struct HandshakePage {
 #[derive(Deserialize, Eq, Serialize)]
 pub struct AppSiloedHandshakeSecrets {
     /// The handshake's messaging secret, which the recipient can also derive.
-    pub shared: Field,
+    pub messaging_secret: Field,
     /// A secret only the sender knows, which keeps anyone else from emitting the sender's constrained-delivery sequence
     /// nullifiers. It derives from a random secret stored in the sender's handshake note and never shared with the
     /// recipient.
@@ -60,8 +49,6 @@ impl ExistingHandshake {
 pub(crate) global PROVIDED_SECRETS_ARRAY_BASE_SLOT: Field =
     sha256_to_field("AZTEC_NR::PROVIDED_SECRETS_ARRAY_BASE_SLOT".as_bytes());
 
-global HANDSHAKE_EPH_PKS_SLOT: Field = sha256_to_field("AZTEC_NR::HANDSHAKE_EPH_PKS_SLOT".as_bytes());
-
 // This module cannot import the handshake registry interface because the registry contract depends on aztec-nr. These
 // selector constants pin the registry ABI surface this library calls. The registry's test suite compares them against
 // its macro-generated `HandshakeRegistry::at(...).method(...).selector` values so signature drift fails in tests.
@@ -75,55 +62,6 @@ pub global GET_HANDSHAKES_SELECTOR: FunctionSelector =
     comptime { FunctionSelector::from_signature("get_handshakes((Field),u32)") };
 pub global VALIDATE_HANDSHAKE_SELECTOR: FunctionSelector =
     comptime { FunctionSelector::from_signature("validate_handshake((Field),(Field),(Field,Field))") };
-
-/// Protects a handshake's shared secret from recipient forgery.
-///
-/// The handshake's ECDH shared secret is symmetric: `S = eph_sk * recipient_pub`, where `(eph_sk, eph_pk)` is the
-/// sender's ephemeral key pair, also equals `recipient_priv * eph_pk`. The recipient recomputing `S` this way is
-/// normal: it is how they derive the handshake's tags when scanning. The attack is minting a second handshake with the
-/// same secret: the ephemeral key is unconstrained, so a malicious recipient can register its own handshake crafted to
-/// land on `S` again, with a different sender-only secret, and emit logs under the honest handshake's
-/// constrained-delivery tags. That advances the honest sender's next index past a sequence nullifier they never
-/// emitted, so their next send fails its predecessor check.
-///
-/// The protection multiplies `S` by the scalar `k = hash(eph_pk, recipient_point)`: a forgery must use a different
-/// `eph_pk`, so the protected secrets diverge. The result is still a point and silos like `S`.
-///
-/// The recipient point must be part of `k`: were `k` independent of it, an attacker choosing the fake
-/// recipient point as a multiple of the honest protected secret could solve for the multiplier that makes the
-/// forged secret land exactly on it.
-///
-/// Concretely, on the sender's side:
-///   S  = eph_sk * recipient_point
-///   S' = protect_from_forgery(S, eph_pk, recipient_point) = k * S
-///
-/// See [`forgery_protected_eph_pk`] for how that arrives at the same `S'`.
-pub fn protect_from_forgery(
-    secret: EmbeddedCurvePoint,
-    eph_pk: EmbeddedCurvePoint,
-    recipient_point: EmbeddedCurvePoint,
-) -> EmbeddedCurvePoint {
-    let scalar = poseidon2_hash_with_separator(
-        [eph_pk.x, eph_pk.y, recipient_point.x, recipient_point.y],
-        DOM_SEP__HANDSHAKE_FORGERY_PROTECTION,
-    );
-    multi_scalar_mul([secret], [EmbeddedCurveScalar::from_field(scalar)])
-}
-
-/// Applies the forgery protection to a discovered ephemeral key.
-///
-/// The recipient never holds the raw `S` (its side of the ECDH happens inside PXE), so it cannot call
-/// [`protect_from_forgery`] on the secret directly. The protection is a scalar multiplication and therefore
-/// commutes through ECDH: protecting the ephemeral key before the shared-secret derivation yields the same
-/// protected secret `S'` the sender stored:
-///
-///   protected_eph_pk = forgery_protected_eph_pk(eph_pk, recipient_point) = k * eph_pk
-///   recipient_priv * protected_eph_pk = recipient_priv * (k * eph_pk) = k * (recipient_priv * eph_pk) = k * S = S'
-pub fn forgery_protected_eph_pk(eph_pk: EmbeddedCurvePoint, recipient_point: EmbeddedCurvePoint) -> EmbeddedCurvePoint {
-    // Passing `eph_pk` twice is deliberate: it is both the point being multiplied and an input to the scalar
-    // `k`, yielding `k * eph_pk` (see the algebra on [`protect_from_forgery`]).
-    protect_from_forgery(eph_pk, eph_pk, recipient_point)
-}
 
 /// Reads the existing app-siloed handshake secrets for `(sender, recipient)` from the registry.
 ///
@@ -176,20 +114,13 @@ pub(crate) fn create_interactive_handshake(
         .get_preimage()
 }
 
-/// Fetches discovered handshakes from the HandshakeRegistry and derives app-siloed messaging secrets for each.
+/// Fetches the messaging secrets of `recipient`'s discovered handshakes from the HandshakeRegistry.
 ///
-/// A sync searches for logs tagged with these secrets when it receives them through `with_provided_secrets` of
+/// The registry derives each messaging secret for the calling contract. A sync searches for logs tagged with these
+/// secrets when it receives them through `with_provided_secrets` of
 /// [`SyncSecretsOptions`](crate::messages::discovery::sync_secrets_options::SyncSecretsOptions).
-pub unconstrained fn get_handshake_secrets(
-    contract_address: AztecAddress,
-    recipient: AztecAddress,
-) -> EphemeralArray<ProvidedSecret> {
+pub unconstrained fn get_handshake_messaging_secrets(recipient: AztecAddress) -> EphemeralArray<ProvidedSecret> {
     let provided_secrets = EphemeralArray::<ProvidedSecret>::empty_at(PROVIDED_SECRETS_ARRAY_BASE_SLOT);
-
-    // Each ephemeral key gets the forgery protection applied (see [`forgery_protected_eph_pk`]) so the oracle's
-    // ECDH yields the protected secret the sender stored.
-    let protected_eph_pks: EphemeralArray<EmbeddedCurvePoint> = EphemeralArray::empty_at(HANDSHAKE_EPH_PKS_SLOT);
-    let recipient_point = recipient.to_address_point().expect(f"recipient address is not on the curve").inner;
 
     let mut page_offset: u32 = 0;
     let mut has_more = true;
@@ -197,21 +128,14 @@ pub unconstrained fn get_handshake_secrets(
         let page = fetch_handshake_page(recipient, page_offset);
 
         for j in 0..page.items.len() {
-            protected_eph_pks.push(forgery_protected_eph_pk(page.items.get(j).eph_pk, recipient_point));
-        }
-
-        page_offset += page.items.len();
-        has_more = page_offset < page.total_count;
-    }
-
-    if protected_eph_pks.len() > 0 {
-        let secrets = get_ecdh_messaging_secrets(recipient, protected_eph_pks, contract_address);
-        for j in 0..secrets.len() {
-            let secret = secrets.get(j);
+            let secret = page.items.get(j);
             // Handshakes are mode-agnostic; emit one entry per on-chain tag domain for PXE to scan.
             provided_secrets.push(ProvidedSecret { secret, mode: OnchainDeliveryMode::onchain_unconstrained() });
             provided_secrets.push(ProvidedSecret { secret, mode: OnchainDeliveryMode::onchain_constrained() });
         }
+
+        page_offset += page.items.len();
+        has_more = page_offset < page.total_count;
     }
 
     provided_secrets
@@ -229,37 +153,28 @@ unconstrained fn fetch_handshake_page(recipient: AztecAddress, page_offset: u32)
 }
 
 mod test {
-    use crate::ephemeral::EphemeralArray;
-    use crate::messages::delivery::handshake::{
-        DiscoveredHandshake, get_handshake_secrets, HandshakePage, MAX_HANDSHAKES_PER_PAGE,
-    };
+    use crate::messages::delivery::handshake::{get_handshake_messaging_secrets, HandshakePage, MAX_HANDSHAKES_PER_PAGE};
     use crate::messages::delivery::OnchainDeliveryMode;
     use crate::protocol::{address::AztecAddress, traits::{FromField, Serialize}};
     use crate::test::helpers::test_environment::TestEnvironment;
-    use crate::utils::point::point_from_x_coord;
     use std::test::OracleMock;
 
     #[test]
-    unconstrained fn get_handshake_secrets_returns_secrets_from_single_page() {
+    unconstrained fn get_handshake_messaging_secrets_returns_secrets_from_single_page() {
         let env = TestEnvironment::new();
         let recipient = AztecAddress::from_field(1);
         let contract_address = AztecAddress { inner: 0xdeadbeef };
 
         env.utility_context_at(contract_address, |_| {
-            let pk_a = point_from_x_coord(1).unwrap();
-            let pk_b = point_from_x_coord(2).unwrap();
-
-            let mut items: BoundedVec<DiscoveredHandshake, MAX_HANDSHAKES_PER_PAGE> = BoundedVec::new();
-            items.push(DiscoveredHandshake { eph_pk: pk_a });
-            items.push(DiscoveredHandshake { eph_pk: pk_b });
+            let secret_a: Field = 111;
+            let secret_b: Field = 222;
+            let mut items: BoundedVec<Field, MAX_HANDSHAKES_PER_PAGE> = BoundedVec::new();
+            items.push(secret_a);
+            items.push(secret_b);
             let page = HandshakePage { items, total_count: 2 };
             let _ = OracleMock::mock("aztec_utl_callUtilityFunction").returns(page.serialize());
 
-            let secret_a: Field = 111;
-            let secret_b: Field = 222;
-            mock_get_ecdh_messaging_secrets([secret_a, secret_b]);
-
-            let secrets = get_handshake_secrets(contract_address, recipient);
+            let secrets = get_handshake_messaging_secrets(recipient);
 
             assert_eq(secrets.len(), 4);
             assert_eq(secrets.get(0).secret, secret_a);
@@ -274,31 +189,25 @@ mod test {
     }
 
     #[test]
-    unconstrained fn get_handshake_secrets_fetches_multiple_pages() {
+    unconstrained fn get_handshake_messaging_secrets_fetches_multiple_pages() {
         let env = TestEnvironment::new();
         let recipient = AztecAddress::from_field(1);
         let contract_address = AztecAddress { inner: 0xdeadbeef };
 
         env.utility_context_at(contract_address, |_| {
-            let pk_a = point_from_x_coord(1).unwrap();
-            let pk_b = point_from_x_coord(2).unwrap();
-            let pk_c = point_from_x_coord(8).unwrap();
-
-            let mut page_1_items: BoundedVec<DiscoveredHandshake, MAX_HANDSHAKES_PER_PAGE> = BoundedVec::new();
-            page_1_items.push(DiscoveredHandshake { eph_pk: pk_a });
-            page_1_items.push(DiscoveredHandshake { eph_pk: pk_b });
+            let mut page_1_items: BoundedVec<Field, MAX_HANDSHAKES_PER_PAGE> = BoundedVec::new();
+            page_1_items.push(111);
+            page_1_items.push(222);
             let page_1 = HandshakePage { items: page_1_items, total_count: 3 };
 
-            let mut page_2_items: BoundedVec<DiscoveredHandshake, MAX_HANDSHAKES_PER_PAGE> = BoundedVec::new();
-            page_2_items.push(DiscoveredHandshake { eph_pk: pk_c });
+            let mut page_2_items: BoundedVec<Field, MAX_HANDSHAKES_PER_PAGE> = BoundedVec::new();
+            page_2_items.push(333);
             let page_2 = HandshakePage { items: page_2_items, total_count: 3 };
 
             let _ = OracleMock::mock("aztec_utl_callUtilityFunction").returns(page_1.serialize()).times(1);
             let _ = OracleMock::mock("aztec_utl_callUtilityFunction").returns(page_2.serialize()).times(1);
 
-            mock_get_ecdh_messaging_secrets([111, 222, 333]);
-
-            let secrets = get_handshake_secrets(contract_address, recipient);
+            let secrets = get_handshake_messaging_secrets(recipient);
             assert_eq(secrets.len(), 6);
             assert_eq(secrets.get(0).secret, 111);
             assert(secrets.get(0).mode == OnchainDeliveryMode::onchain_unconstrained());
@@ -316,31 +225,16 @@ mod test {
     }
 
     #[test]
-    unconstrained fn get_handshake_secrets_returns_empty_when_recipient_keys_not_held() {
+    unconstrained fn get_handshake_messaging_secrets_returns_empty_when_there_are_no_handshakes() {
         let env = TestEnvironment::new();
         let recipient = AztecAddress::from_field(1);
         let contract_address = AztecAddress { inner: 0xdeadbeef };
 
         env.utility_context_at(contract_address, |_| {
-            let mut items = BoundedVec::new();
-            items.push(DiscoveredHandshake { eph_pk: point_from_x_coord(1).unwrap() });
-            let page = HandshakePage { items, total_count: 1 };
+            let page = HandshakePage { items: BoundedVec::new(), total_count: 0 };
             let _ = OracleMock::mock("aztec_utl_callUtilityFunction").returns(page.serialize());
 
-            let empty: [Field; 0] = [];
-            mock_get_ecdh_messaging_secrets(empty);
-
-            let secrets = get_handshake_secrets(contract_address, recipient);
-            assert_eq(secrets.len(), 0);
+            assert_eq(get_handshake_messaging_secrets(recipient).len(), 0);
         });
-    }
-
-    unconstrained fn mock_get_ecdh_messaging_secrets<let N: u32>(response_values: [Field; N]) {
-        let response_slot: Field = 99;
-        let response_array: EphemeralArray<Field> = EphemeralArray::at(response_slot);
-        for value in response_values {
-            response_array.push(value);
-        }
-        let _ = OracleMock::mock("aztec_utl_getEcdhMessagingSecrets").returns(response_slot);
     }
 }

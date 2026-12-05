@@ -1540,8 +1540,7 @@ const PREAUTHORIZED_UTILITY_CALLS: { contract: AztecAddress; signatures: string[
     // Aztec.nr's message delivery and discovery read handshakes from the handshake registry.
     contract: STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
     signatures: [
-      // Only exposes ephemeral public keys, from which the shared secret cannot be derived without the recipient's
-      // secret keys.
+      // Siloes every returned secret to `msg_sender`.
       'get_handshakes((Field),u32)',
       // Siloes every returned secret to `msg_sender`.
       'get_app_siloed_secrets((Field),(Field))',
