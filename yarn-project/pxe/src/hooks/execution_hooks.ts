@@ -1,3 +1,4 @@
+import type { AuthorizeClassicalOffchainDelivery } from './authorize_classical_offchain_delivery.js';
 import type { AuthorizeUtilityCall } from './authorize_utility_call.js';
 import type { ResolveCustomRequest } from './resolve_custom_request.js';
 import type { ResolveExpirationAndPadding } from './resolve_expiration_and_padding.js';
@@ -45,6 +46,11 @@ import type { defaultMessagingSecretStrategy } from './resolve_messaging_secret_
 export interface ExecutionHooks {
   /** Called when a contract attempts a cross-contract utility call. Calls are denied when absent. */
   authorizeUtilityCall?: AuthorizeUtilityCall;
+  /**
+   * Called when a message cannot be delivered offchain with a post-quantum secret; see
+   * {@link AuthorizeClassicalOffchainDelivery}. The delivery is authorized when absent.
+   */
+  authorizeClassicalOffchainDelivery?: AuthorizeClassicalOffchainDelivery;
   /**
    * Chooses the messaging secret strategy for outgoing messages, letting the wallet apply per-recipient policy; see
    * {@link ResolveMessagingSecretStrategy} for when PXE calls it. PXE applies {@link defaultMessagingSecretStrategy}

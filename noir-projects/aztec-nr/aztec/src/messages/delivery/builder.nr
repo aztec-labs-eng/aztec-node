@@ -83,10 +83,15 @@ impl MessageDelivery {
     /// ## Privacy
     ///
     /// No information is revealed on-chain about sender, recipient, or the message contents. The message itself
-    /// reveals no information about the sender or recipient, and requires knowledge of the recipient's private address
-    /// keys in order to obtain the plaintext.
+    /// reveals no information about the sender or recipient, and requires knowledge of the recipient's private keys in
+    /// order to obtain the plaintext.
+    ///
+    /// If the recipient has registered a post-quantum public key, the message is post-quantum, as
+    /// [`OffchainDelivery::via_hybrid_secret`] describes. If the recipient has not, the message is encrypted with a
+    /// secret derived from their address key alone, and the delivery fails if the wallet refuses this. The message does
+    /// not reveal which is the case, as all off-chain messages have the same length and format.
     pub fn offchain() -> OffchainDelivery {
-        OffchainDelivery {}
+        OffchainDelivery::new()
     }
 
     /// Delivers the message on-chain, but with no guarantees on the content.
@@ -201,14 +206,45 @@ pub trait MessageDeliveryBuilder {
 }
 
 /// Off-chain delivery. Returned by [`MessageDelivery::offchain`].
-pub struct OffchainDelivery {}
+///
+/// ## Implementation Details
+///
+/// A hybrid messaging secret is created for each message, with a fresh ephemeral key pair and a fresh encapsulation to
+/// the recipient's post-quantum public key. The message carries the ephemeral public key and the KEM ciphertext, which
+/// the recipient derives the secret from. Messages encrypted with a secret derived from the recipient's address key
+/// alone carry dummy ones, so that they look no different.
+///
+/// If the recipient's address or post-quantum public key is invalid, the message is encrypted with a random secret. The
+/// delivery does not fail, but no one can decrypt the message.
+pub struct OffchainDelivery {
+    messaging_secret_derivation: Option<MessagingSecretDerivation>,
+}
+
+impl OffchainDelivery {
+    fn new() -> Self {
+        Self { messaging_secret_derivation: Option::none() }
+    }
+
+    /// Requires the message to be post-quantum.
+    ///
+    /// The message is encrypted with a hybrid messaging secret, which combines a Diffie-Hellman exchange with the
+    /// recipient's address key and an encapsulation to the post-quantum public key they registered (see
+    /// [`get_post_quantum_public_key`](crate::keys::post_quantum::registry::get_post_quantum_public_key)). It therefore
+    /// stays private even if the address key is broken, for example with a quantum computer.
+    ///
+    /// The delivery fails if the recipient has not registered a post-quantum public key.
+    pub fn via_hybrid_secret(&mut self) -> Self {
+        self.messaging_secret_derivation = Option::some(MessagingSecretDerivation::hybrid());
+        *self
+    }
+}
 
 impl MessageDeliveryBuilder for OffchainDelivery {
     fn build_message_delivery(self) -> MessageDelivery {
         MessageDelivery {
             mode: DeliveryMode::offchain(),
             sender_override: Option::none(),
-            messaging_secret_derivation: Option::none(),
+            messaging_secret_derivation: self.messaging_secret_derivation,
         }
     }
 }
@@ -445,8 +481,10 @@ mod test {
     fn messaging_secret_derivation_defaults_to_none_and_via_methods_populate_it() {
         let default_unconstrained = MessageDelivery::onchain_unconstrained().build_message_delivery();
         let default_constrained = MessageDelivery::onchain_constrained().build_message_delivery();
+        let default_offchain = MessageDelivery::offchain().build_message_delivery();
         assert(default_unconstrained.messaging_secret_derivation().is_none());
         assert(default_constrained.messaging_secret_derivation().is_none());
+        assert(default_offchain.messaging_secret_derivation().is_none());
 
         let unconstrained_delivery =
             MessageDelivery::onchain_unconstrained().via_address_derived_secret().build_message_delivery();
@@ -489,5 +527,8 @@ mod test {
             constrained_recipient_tsk.messaging_secret_derivation(),
             Option::some(MessagingSecretDerivation::recipient_tsk()),
         );
+
+        let offchain_hybrid = MessageDelivery::offchain().via_hybrid_secret().build_message_delivery();
+        assert_eq(offchain_hybrid.messaging_secret_derivation(), Option::some(MessagingSecretDerivation::hybrid()));
     }
 }

@@ -1,13 +1,12 @@
 import { generateSchnorrAccounts } from '@aztec-labs/accounts/testing';
 import { NO_FROM } from '@aztec-labs/aztec.js/account';
 import type { AztecAddress } from '@aztec-labs/aztec.js/addresses';
-import { RegisterPostQuantumPublicKeyInteraction } from '@aztec-labs/aztec.js/keys';
 import { OnchainDeliveryTestContract } from '@aztec-labs/noir-test-contracts.js/OnchainDeliveryTest';
 import { type ResolveMessagingSecretStrategy, defaultMessagingSecretStrategy } from '@aztec-labs/pxe/config';
-import { deriveKeys, derivePostQuantumKeyPair } from '@aztec-labs/stdlib/keys';
 import { jest } from '@jest/globals';
 
 import { AUTOMINE_E2E_OPTS } from '../../fixtures/fixtures.js';
+import { registerPostQuantumPublicKey } from '../../fixtures/post_quantum_public_key.js';
 import { ensureHandshakeRegistryPublished, setup } from '../../fixtures/setup.js';
 
 // Aztec.nr reads `recipientHasPostQuantumPublicKey` from the standard post-quantum public key registry, so this checks
@@ -55,9 +54,7 @@ describe('delivery/messaging secret strategy request', () => {
 
       await contract.methods.emit_event_unconstrained(recipient, 1).send({ from: sender });
 
-      const { masterTaggingSecretKey } = await deriveKeys(recipientAccount.secret);
-      const { publicKey } = derivePostQuantumKeyPair(masterTaggingSecretKey);
-      await new RegisterPostQuantumPublicKeyInteraction(wallet, recipient, publicKey).send();
+      await registerPostQuantumPublicKey(wallet, recipientAccount);
 
       await contract.methods.emit_event_unconstrained(recipient, 2).send({ from: sender });
 

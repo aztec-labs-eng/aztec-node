@@ -1,9 +1,17 @@
 use crate::{
     context::UtilityContext,
     ephemeral::EphemeralArray,
-    messages::{encoding::MESSAGE_CIPHERTEXT_LEN, processing::OffchainMessageWithTx},
-    oracle::{contract_sync::set_contract_sync_cache_invalid, tx_resolution::get_resolved_txs},
+    messages::{
+        encoding::MESSAGE_CIPHERTEXT_LEN,
+        offchain_messages::{OFFCHAIN_MESSAGE_PAYLOAD_LEN, split_offchain_message_payload},
+        processing::OffchainMessageWithTx,
+    },
+    oracle::{
+        contract_sync::set_contract_sync_cache_invalid, hybrid_messaging_secret::get_hybrid_messaging_secret,
+        tx_resolution::get_resolved_txs,
+    },
     protocol::{address::AztecAddress, traits::{Deserialize, Serialize}},
+    utils::{array, point::point_from_x_coord_and_sign},
 };
 
 mod reception;
@@ -26,6 +34,9 @@ pub global MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL: u32 = 16;
 ///
 /// The only current implementation of an [`OffchainInboxSync`] is [`sync_inbox`], which manages an inbox with
 /// expiration and finality-based eviction and automatic transaction context resolution.
+///
+/// Custom implementations get the ciphertext and the messaging secret of each [`OffchainMessageWithTx`] they return
+/// from the corresponding [`OffchainMessage`], with [`get_message_ciphertext`] and [`derive_hybrid_messaging_secret`].
 pub type OffchainInboxSync = unconstrained fn(
 /* contract_address */AztecAddress, /* scope */ AztecAddress) -> EphemeralArray<OffchainMessageWithTx>;
 
@@ -60,6 +71,14 @@ pub unconstrained fn receive(
         assert(
             msg.anchor_block_timestamp <= now + MAX_ANCHOR_FUTURE_SKEW,
             "offchain message anchor timestamp is implausibly far in the future",
+        );
+
+        // Payloads of `MESSAGE_CIPHERTEXT_LEN` fields are just a ciphertext. Contracts built with an Aztec.nr version
+        // without hybrid encryption emit them, so there may be some in transit when one is upgraded.
+        let len = msg.payload.len();
+        assert(
+            (len == OFFCHAIN_MESSAGE_PAYLOAD_LEN) | (len == MESSAGE_CIPHERTEXT_LEN),
+            f"offchain message payload has {len} fields, but should have {OFFCHAIN_MESSAGE_PAYLOAD_LEN}, or {MESSAGE_CIPHERTEXT_LEN} without hybrid encryption",
         );
     });
 
@@ -98,8 +117,8 @@ pub unconstrained fn sync_inbox(
 /// A message delivered via the `offchain_receive` utility function.
 #[derive(Serialize, Deserialize)]
 pub struct OffchainMessage {
-    /// The encrypted message payload.
-    pub ciphertext: BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN>,
+    /// The message as it was emitted, with what its recipient needs in order to decrypt it.
+    pub payload: BoundedVec<Field, OFFCHAIN_MESSAGE_PAYLOAD_LEN>,
     /// The intended recipient of the message.
     pub recipient: AztecAddress,
     /// The hash of the transaction that produced this message. `Option::none` indicates a tx-less message.
@@ -108,14 +127,55 @@ pub struct OffchainMessage {
     pub anchor_block_timestamp: u64,
 }
 
+/// Returns the ciphertext in `message`'s payload.
+///
+/// The payload must have one of the lengths that [`receive`] accepts.
+pub unconstrained fn get_message_ciphertext(message: OffchainMessage) -> BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN> {
+    split_offchain_message_payload(message.payload).map_or_else(|| array::subbvec(message.payload, 0), |parts| {
+        BoundedVec::from_array(parts.ciphertext)
+    })
+}
+
+/// Derives the hybrid messaging secret of `message` for its recipient.
+///
+/// The message's ciphertext may be encrypted with this secret. `contract_address` must be the address of the calling
+/// contract.
+///
+/// Returns `None` if the message does not carry what the secret is derived from, or carries malformed values, or if
+/// PXE does not hold the recipient's keys.
+pub unconstrained fn derive_hybrid_messaging_secret(
+    message: OffchainMessage,
+    contract_address: AztecAddress,
+) -> Option<Field> {
+    split_offchain_message_payload(message.payload).and_then(|parts| {
+        point_from_x_coord_and_sign(parts.eph_pk_x, true).and_then(|eph_pk| {
+            get_hybrid_messaging_secret(
+                message.recipient,
+                eph_pk,
+                parts.kem_ciphertext,
+                contract_address,
+            )
+        })
+    })
+}
+
 mod test {
     use crate::{
+        messages::{
+            encoding::MESSAGE_CIPHERTEXT_LEN,
+            offchain_messages::{deliver_offchain_message_with_ecdh_secret, OFFCHAIN_MESSAGE_PAYLOAD_LEN},
+        },
         oracle::random::random,
         protocol::{address::AztecAddress, constants::MAX_TX_LIFETIME},
         test::helpers::test_environment::TestEnvironment,
     };
-    use super::{MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL, OffchainMessage, receive, sync_inbox};
+    use super::{
+        derive_hybrid_messaging_secret, MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL, OffchainMessage, receive, sync_inbox,
+    };
     use super::reception::{MAX_ANCHOR_FUTURE_SKEW, MAX_MSG_TTL, OffchainReception};
+
+    /// The hash of a transaction that TXE resolves, which makes the messages that have it processable.
+    global KNOWN_TX_HASH: Field = 1;
 
     unconstrained fn setup() -> (TestEnvironment, AztecAddress) {
         let mut env = TestEnvironment::new();
@@ -123,9 +183,14 @@ mod test {
         (env, scope)
     }
 
-    /// Creates an `OffchainMessage` with dummy ciphertext and the given scope as recipient.
+    /// Creates an `OffchainMessage` with a dummy payload and the given scope as recipient.
     fn make_msg(recipient: AztecAddress, tx_hash: Option<Field>, anchor_block_timestamp: u64) -> OffchainMessage {
-        OffchainMessage { ciphertext: BoundedVec::new(), recipient, tx_hash, anchor_block_timestamp }
+        OffchainMessage {
+            payload: BoundedVec::from_array([0; OFFCHAIN_MESSAGE_PAYLOAD_LEN]),
+            recipient,
+            tx_hash,
+            anchor_block_timestamp,
+        }
     }
 
     /// Advances the TXE block timestamp by `offset` seconds and returns the resulting timestamp.
@@ -228,6 +293,116 @@ mod test {
         env.utility_context(|context| { receive(context.this_address(), BoundedVec::from_array([too_future])); });
     }
 
+    /// Creates an `OffchainMessage` with a payload of `LEN` fields and the given scope as recipient.
+    fn make_msg_with_payload_len<let LEN: u32>(recipient: AztecAddress) -> OffchainMessage {
+        OffchainMessage {
+            payload: BoundedVec::from_array([1; LEN]),
+            recipient,
+            tx_hash: Option::some(KNOWN_TX_HASH),
+            anchor_block_timestamp: 0,
+        }
+    }
+
+    #[test]
+    unconstrained fn accepts_messages_with_and_without_a_kem_ciphertext() {
+        let (env, scope) = setup();
+        let with_kem_ciphertext = make_msg_with_payload_len::<OFFCHAIN_MESSAGE_PAYLOAD_LEN>(scope);
+        let without_kem_ciphertext = make_msg_with_payload_len::<MESSAGE_CIPHERTEXT_LEN>(scope);
+
+        env.utility_context(|context| {
+            let address = context.this_address();
+            receive(
+                address,
+                BoundedVec::from_array([with_kem_ciphertext, without_kem_ciphertext]),
+            );
+
+            assert(OffchainReception::is_active(address, scope, with_kem_ciphertext));
+            assert(OffchainReception::is_active(address, scope, without_kem_ciphertext));
+        });
+    }
+
+    #[test(should_fail_with = "offchain message payload has 14 fields, but should have 52, or 15")]
+    unconstrained fn rejects_a_payload_shorter_than_a_ciphertext() {
+        let (env, scope) = setup();
+        let msg = make_msg_with_payload_len::<MESSAGE_CIPHERTEXT_LEN - 1>(scope);
+
+        env.utility_context(|context| { receive(context.this_address(), BoundedVec::from_array([msg])); });
+    }
+
+    #[test(should_fail_with = "offchain message payload has 16 fields, but should have 52, or 15")]
+    unconstrained fn rejects_a_payload_longer_than_a_ciphertext() {
+        let (env, scope) = setup();
+        let msg = make_msg_with_payload_len::<MESSAGE_CIPHERTEXT_LEN + 1>(scope);
+
+        env.utility_context(|context| { receive(context.this_address(), BoundedVec::from_array([msg])); });
+    }
+
+    #[test(should_fail_with = "offchain message payload has 51 fields, but should have 52, or 15")]
+    unconstrained fn rejects_a_truncated_payload() {
+        let (env, scope) = setup();
+        let msg = make_msg_with_payload_len::<OFFCHAIN_MESSAGE_PAYLOAD_LEN - 1>(scope);
+
+        env.utility_context(|context| { receive(context.this_address(), BoundedVec::from_array([msg])); });
+    }
+
+    #[test]
+    unconstrained fn syncs_a_message_with_its_ciphertext_and_messaging_secret() {
+        let (env, scope) = setup();
+        let ciphertext = [0; MESSAGE_CIPHERTEXT_LEN].mapi(|i, _| 100 + i as Field);
+
+        env.private_context(|_| deliver_offchain_message_with_ecdh_secret(ciphertext, scope));
+        let mut msg = env.offchain_messages().get(0);
+        msg.tx_hash = Option::some(KNOWN_TX_HASH);
+
+        env.utility_context(|context| {
+            let address = context.this_address();
+            receive(address, BoundedVec::from_array([msg]));
+            let result = sync_inbox(address, scope);
+
+            assert_eq(result.len(), 1);
+            assert_eq(result.get(0).message_ciphertext, BoundedVec::from_array(ciphertext));
+            assert(result.get(0).messaging_secret.is_some());
+            assert_eq(result.get(0).messaging_secret, derive_hybrid_messaging_secret(msg, address));
+        });
+    }
+
+    #[test]
+    unconstrained fn syncs_a_message_with_an_invalid_ephemeral_public_key_without_a_messaging_secret() {
+        let (env, scope) = setup();
+        // x = 3 is a non-residue for this curve
+        let msg = OffchainMessage {
+            payload: BoundedVec::from_array([3; OFFCHAIN_MESSAGE_PAYLOAD_LEN]),
+            recipient: scope,
+            tx_hash: Option::some(KNOWN_TX_HASH),
+            anchor_block_timestamp: 0,
+        };
+
+        env.utility_context(|context| {
+            let address = context.this_address();
+            receive(address, BoundedVec::from_array([msg]));
+            let result = sync_inbox(address, scope);
+
+            assert_eq(result.len(), 1);
+            assert(result.get(0).messaging_secret.is_none());
+        });
+    }
+
+    #[test]
+    unconstrained fn syncs_a_message_without_a_kem_ciphertext() {
+        let (env, scope) = setup();
+        let msg = make_msg_with_payload_len::<MESSAGE_CIPHERTEXT_LEN>(scope);
+
+        env.utility_context(|context| {
+            let address = context.this_address();
+            receive(address, BoundedVec::from_array([msg]));
+            let result = sync_inbox(address, scope);
+
+            assert_eq(result.len(), 1);
+            assert_eq(result.get(0).message_ciphertext, BoundedVec::from_array([1; MESSAGE_CIPHERTEXT_LEN]));
+            assert(result.get(0).messaging_secret.is_none());
+        });
+    }
+
     // -- Idempotent re-delivery (first-write-wins fact recording) ---------
 
     #[test]
@@ -252,9 +427,8 @@ mod test {
     #[test]
     unconstrained fn redelivery_after_processing_keeps_processed_guard() {
         let (env, scope) = setup();
-        let known_tx_hash: Field = 1;
         let anchor_ts = advance_by(env, 10);
-        let msg = make_msg(scope, Option::some(known_tx_hash), anchor_ts);
+        let msg = make_msg(scope, Option::some(KNOWN_TX_HASH), anchor_ts);
 
         env.utility_context(|context| { receive(context.this_address(), BoundedVec::from_array([msg])); });
 

@@ -627,6 +627,10 @@ export const ORACLE_REGISTRY = {
     returnType: RESOLVED_MESSAGING_SECRET_STRATEGY,
   }),
 
+  aztec_prv_authorizeClassicalOffchainDelivery: makeEntry({
+    params: [{ name: 'recipient', type: AZTEC_ADDRESS }],
+  }),
+
   aztec_prv_resolveCustomRequest: makeEntry({
     params: [
       { name: 'kind', type: FIELD },

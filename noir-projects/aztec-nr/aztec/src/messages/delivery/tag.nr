@@ -5,9 +5,9 @@
 use crate::context::PrivateContext;
 use crate::keys::post_quantum::registry::get_post_quantum_public_key;
 use crate::messages::delivery::{
-    delivery_messaging_secret::DeliveryMessagingSecret,
     handshake::{ExistingHandshake, get_existing_app_siloed_handshake_secrets},
     messaging_secret_derivation::MessagingSecretDerivation,
+    onchain_delivery_messaging_secret::OnchainDeliveryMessagingSecret,
     OnchainDeliveryMode,
 };
 use crate::oracle::notes::get_next_tagging_index;
@@ -23,16 +23,16 @@ use crate::standard_addresses::STANDARD_HANDSHAKE_REGISTRY_ADDRESS;
 ///
 /// `messaging_secret_derivation` is the contract's compile-time choice of messaging secret derivation, or `None` for
 /// the wallet-resolved default. It must be a compile-time constant so unused derivations are eliminated.
-pub(crate) fn resolve_delivery_messaging_secret(
+pub(crate) fn resolve_onchain_delivery_messaging_secret(
     context: &mut PrivateContext,
     mode: OnchainDeliveryMode,
     sender: AztecAddress,
     recipient: AztecAddress,
     messaging_secret_derivation: Option<MessagingSecretDerivation>,
-) -> DeliveryMessagingSecret {
+) -> OnchainDeliveryMessagingSecret {
     messaging_secret_derivation.map_or_else(
         || default_messaging_secret(context, sender, recipient, mode),
-        |derivation| derivation.into_delivery_messaging_secret(context, sender, recipient),
+        |derivation| derivation.into_onchain_delivery_messaging_secret(context, sender, recipient),
     )
 }
 
@@ -41,7 +41,7 @@ fn default_messaging_secret(
     sender: AztecAddress,
     recipient: AztecAddress,
     mode: OnchainDeliveryMode,
-) -> DeliveryMessagingSecret {
+) -> OnchainDeliveryMessagingSecret {
     // Safety: constrained delivery validates that the handshake exists, and unconstrained delivery needs no guarantees.
     let existing_handshake =
         unsafe { get_existing_app_siloed_handshake_secrets(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, sender, recipient) };
@@ -62,25 +62,25 @@ fn default_messaging_secret(
             },
         )
     };
-    strategy.into_delivery_messaging_secret(context, sender, recipient, existing_handshake)
+    strategy.into_onchain_delivery_messaging_secret(context, sender, recipient, existing_handshake)
 }
 
 /// Derives the discovery log tag for an on-chain delivery from its messaging secret.
 pub(crate) fn derive_log_tag(
-    delivery_messaging_secret: DeliveryMessagingSecret,
+    onchain_delivery_messaging_secret: OnchainDeliveryMessagingSecret,
     context: &mut PrivateContext,
     mode: OnchainDeliveryMode,
     sender: AztecAddress,
     recipient: AztecAddress,
 ) -> Field {
-    let secret = delivery_messaging_secret.secret();
+    let secret = onchain_delivery_messaging_secret.secret();
 
     // Safety: the index is untrusted. Constrained delivery constrains it below before emitting the tag; unconstrained
     // discovery tolerates gaps, so a wrong index only yields an undiscoverable tag.
     let index = unsafe { get_next_tagging_index(secret, mode) };
 
     if mode == OnchainDeliveryMode::onchain_constrained() {
-        delivery_messaging_secret.constrain(context, sender, recipient, index);
+        onchain_delivery_messaging_secret.constrain(context, sender, recipient, index);
     }
 
     // The discovery tag stays derived from the messaging secret only, so the recipient still finds every message.
@@ -126,7 +126,9 @@ mod test {
         STANDARD_HANDSHAKE_REGISTRY_ADDRESS, STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS,
     };
     use crate::test::helpers::test_environment::TestEnvironment;
-    use super::{derive_log_tag, OnchainDeliveryMode, resolve_delivery_messaging_secret, tag_from_secret_and_index};
+    use super::{
+        derive_log_tag, OnchainDeliveryMode, resolve_onchain_delivery_messaging_secret, tag_from_secret_and_index,
+    };
     use std::test::OracleMock;
 
     global SENDER: AztecAddress = AztecAddress::from_field(1);
@@ -411,13 +413,19 @@ mod test {
         mode: OnchainDeliveryMode,
         messaging_secret_derivation: Option<MessagingSecretDerivation>,
     ) -> Field {
-        let delivery_messaging_secret = resolve_delivery_messaging_secret(
+        let onchain_delivery_messaging_secret = resolve_onchain_delivery_messaging_secret(
             context,
             mode,
             SENDER,
             RECIPIENT,
             messaging_secret_derivation,
         );
-        derive_log_tag(delivery_messaging_secret, context, mode, SENDER, RECIPIENT)
+        derive_log_tag(
+            onchain_delivery_messaging_secret,
+            context,
+            mode,
+            SENDER,
+            RECIPIENT,
+        )
     }
 }

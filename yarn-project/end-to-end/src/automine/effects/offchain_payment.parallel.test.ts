@@ -1,12 +1,16 @@
 /* eslint-disable camelcase */
+import { type InitialAccountData, generateSchnorrAccounts } from '@aztec-labs/accounts/testing';
 import type { AztecNodeService } from '@aztec-labs/aztec-node';
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
-import { extractOffchainOutput } from '@aztec-labs/aztec.js/contracts';
+import { type OffchainMessage, extractOffchainOutput } from '@aztec-labs/aztec.js/contracts';
 import type { AztecNode } from '@aztec-labs/aztec.js/node';
+import type { TxHash } from '@aztec-labs/aztec.js/tx';
 import { retryUntil } from '@aztec-labs/foundation/retry';
 import { OffchainPaymentContract } from '@aztec-labs/noir-test-contracts.js/OffchainPayment';
+import type { ClassicalOffchainDeliveryAuthorizationRequest } from '@aztec-labs/pxe/config';
 import { jest } from '@jest/globals';
 
+import { registerPostQuantumPublicKey } from '../../fixtures/post_quantum_public_key.js';
 import { getLogger } from '../../fixtures/utils.js';
 import type { TestWallet } from '../../test-wallet/test_wallet.js';
 import { proveInteraction } from '../../test-wallet/utils.js';
@@ -16,23 +20,39 @@ const TIMEOUT = 300_000;
 
 // Tests the OffchainPayment contract's offchain message delivery mechanism. Uses a single node with the
 // AutomineSequencer so each tx mines a block immediately. Also exercises the AutomineSequencer's
-// revertToCheckpoint to simulate a reorg and verify that offchain-delivered notes are reprocessed correctly.
+// revertToCheckpoint to simulate a reorg and verify that offchain-delivered notes are reprocessed correctly, and the
+// authorizeClassicalOffchainDelivery hook. The accounts that setup creates have no post-quantum public key.
 describe('automine/effects/offchain_payment', () => {
   let contract: OffchainPaymentContract;
   let aztecNode: AztecNode;
   let aztecNodeService: AztecNodeService;
   let wallet: TestWallet;
   let accounts: AztecAddress[];
+  let postQuantumAccounts: InitialAccountData[];
   let teardown: () => Promise<void>;
   const logger = getLogger();
+
+  // What the wallet answers when asked to authorize a classical delivery, and what it was asked.
+  let authorizesClassicalDelivery: boolean;
+  let classicalDeliveryRequests: ClassicalOffchainDeliveryAuthorizationRequest[];
 
   jest.setTimeout(TIMEOUT);
 
   beforeAll(async () => {
+    postQuantumAccounts = await generateSchnorrAccounts(2);
     ({ teardown, wallet, accounts, aztecNode, aztecNodeService } = (
       await AutomineTestContext.setup({
         numberOfAccounts: 2,
         anvilSlotsInAnEpoch: 32,
+        additionallyFundedAccounts: postQuantumAccounts,
+        pxeCreationOptions: {
+          hooks: {
+            authorizeClassicalOffchainDelivery: request => {
+              classicalDeliveryRequests.push(request);
+              return Promise.resolve({ authorized: authorizesClassicalDelivery });
+            },
+          },
+        },
       })
     ).context);
   });
@@ -40,6 +60,8 @@ describe('automine/effects/offchain_payment', () => {
   afterAll(() => teardown());
 
   beforeEach(async () => {
+    authorizesClassicalDelivery = true;
+    classicalDeliveryRequests = [];
     ({ contract } = await OffchainPaymentContract.deploy(wallet).send({ from: accounts[0] }));
   });
 
@@ -68,6 +90,30 @@ describe('automine/effects/offchain_payment', () => {
       30,
       0.1,
     );
+  }
+
+  async function createPostQuantumAccount(account: InitialAccountData): Promise<AztecAddress> {
+    await wallet.createSchnorrInitializerlessAccount(account.secret, account.salt, account.signingKey);
+    await registerPostQuantumPublicKey(wallet, account);
+    return account.address;
+  }
+
+  // Delivers the message for `recipient` among the messages of a tx.
+  async function receive(messages: OffchainMessage[], recipient: AztecAddress, txHash: TxHash) {
+    const message = messages.find(msg => msg.recipient.equals(recipient));
+    if (!message) {
+      throw new Error(`Tx ${txHash} has no offchain message for ${recipient}`);
+    }
+    await contract.methods
+      .offchain_receive([
+        {
+          payload: message.payload,
+          recipient,
+          tx_hash: txHash.hash,
+          anchor_block_timestamp: message.anchorBlockTimestamp,
+        },
+      ])
+      .simulate({ from: recipient });
   }
 
   // Reverts the chain to `checkpointBeforeTx`. Pauses the AutomineSequencer first: reverting restores the
@@ -99,42 +145,59 @@ describe('automine/effects/offchain_payment', () => {
       .send({ from: alice });
     expect(offchainMessages.length).toBeGreaterThan(0);
 
-    const messageForBob = offchainMessages.find(msg => msg.recipient.equals(bob));
-    expect(messageForBob).toBeTruthy();
-
     // Deliver Bob's offchain message (the payment note).
-    await contract.methods
-      .offchain_receive([
-        {
-          ciphertext: messageForBob!.payload,
-          recipient: bob,
-          tx_hash: receipt.txHash.hash,
-          anchor_block_timestamp: messageForBob!.anchorBlockTimestamp,
-        },
-      ])
-      .simulate({ from: bob });
+    await receive(offchainMessages, bob, receipt.txHash);
 
     // TODO(F-324): until we implement F-324, we need Alice to self-deliver her own change note
-    const messageForAlice = offchainMessages.find(msg => msg.recipient.equals(alice));
-    expect(messageForAlice).toBeTruthy();
-
     // Deliver Alice's offchain message (the change note).
-    await contract.methods
-      .offchain_receive([
-        {
-          ciphertext: messageForAlice!.payload,
-          recipient: alice,
-          tx_hash: receipt.txHash.hash,
-          anchor_block_timestamp: messageForAlice!.anchorBlockTimestamp,
-        },
-      ])
-      .simulate({ from: alice });
+    await receive(offchainMessages, alice, receipt.txHash);
 
     const { result: bobBalance } = await contract.methods.get_balance(bob).simulate({ from: bob });
     expect(bobBalance).toBe(paymentAmount);
 
     const { result: aliceBalance } = await contract.methods.get_balance(alice).simulate({ from: alice });
     expect(aliceBalance).toBe(mintAmount - paymentAmount);
+  });
+
+  // The wallet authorizes no classical delivery, so the payment only goes through if both messages (the payment to dave,
+  // and carol's change) are post-quantum.
+  it('processes a post-quantum payment between accounts with post-quantum public keys', async () => {
+    const carol = await createPostQuantumAccount(postQuantumAccounts[0]);
+    const dave = await createPostQuantumAccount(postQuantumAccounts[1]);
+    authorizesClassicalDelivery = false;
+
+    const mintAmount = 100n;
+    const paymentAmount = 40n;
+    await contract.methods.mint(mintAmount, carol).send({ from: carol });
+
+    const { receipt, offchainMessages } = await contract.methods
+      .transfer_offchain(paymentAmount, dave)
+      .send({ from: carol });
+    await receive(offchainMessages, dave, receipt.txHash);
+    await receive(offchainMessages, carol, receipt.txHash);
+
+    const { result: daveBalance } = await contract.methods.get_balance(dave).simulate({ from: dave });
+    expect(daveBalance).toBe(paymentAmount);
+    const { result: carolBalance } = await contract.methods.get_balance(carol).simulate({ from: carol });
+    expect(carolBalance).toBe(mintAmount - paymentAmount);
+    expect(classicalDeliveryRequests).toEqual([]);
+  });
+
+  it('fails a payment whose classical delivery the wallet does not authorize', async () => {
+    const [alice, bob] = accounts;
+    await contract.methods.mint(100n, alice).send({ from: alice });
+    authorizesClassicalDelivery = false;
+
+    await expect(contract.methods.transfer_offchain(40n, bob).send({ from: alice })).rejects.toThrow(
+      'Classical offchain delivery denied',
+    );
+
+    // Alice's change is the first message of the payment, and they have no post-quantum public key either.
+    expect(classicalDeliveryRequests[0]).toEqual({
+      contractAddress: contract.address,
+      contractClassId: expect.anything(),
+      recipient: alice,
+    });
   });
 
   // Proves a private transfer that emits offchain messages, delivers notes, performs a checkpoint
@@ -166,35 +229,12 @@ describe('automine/effects/offchain_payment', () => {
       provenTx.offchainEffects,
       provenTx.data.constants.anchorBlockHeader.globalVariables.timestamp,
     );
-    const messageForBob = offchainMessages.find(msg => msg.recipient.equals(bob));
-    expect(messageForBob).toBeTruthy();
 
     // Deliver Bob's offchain message (the payment note).
-    await contract.methods
-      .offchain_receive([
-        {
-          ciphertext: messageForBob!.payload,
-          recipient: bob,
-          tx_hash: txHash.hash,
-          anchor_block_timestamp: messageForBob!.anchorBlockTimestamp,
-        },
-      ])
-      .simulate({ from: bob });
+    await receive(offchainMessages, bob, txHash);
 
     // Deliver Alice's offchain message (the change note).
-    const messageForAlice = offchainMessages.find(msg => msg.recipient.equals(alice));
-    expect(messageForAlice).toBeTruthy();
-
-    await contract.methods
-      .offchain_receive([
-        {
-          ciphertext: messageForAlice!.payload,
-          recipient: alice,
-          tx_hash: txHash.hash,
-          anchor_block_timestamp: messageForAlice!.anchorBlockTimestamp,
-        },
-      ])
-      .simulate({ from: alice });
+    await receive(offchainMessages, alice, txHash);
 
     // Check that Bob got the payment before a re-org
     const { result: bobBalance } = await contract.methods.get_balance(bob).simulate({ from: bob });

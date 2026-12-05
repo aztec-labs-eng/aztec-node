@@ -39,6 +39,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### New features
 
+- **Offchain messages can be post-quantum.** If the recipient has registered a post-quantum public key, `MessageDelivery::offchain()` encrypts the message with a hybrid secret, so that it stays private even if the recipient's address key is broken, for example with a quantum computer. If they have not registered, the message is encrypted with a secret derived from their address key, as before. The wallet can refuse the latter, as it is less secure, which makes the delivery fail. `MessageDelivery::offchain().via_hybrid_secret()` forces the message to be post-quantum: the delivery fails if the recipient has not registered a key. All offchain messages have 52 fields, so they don't reveal whether they are post-quantum.
 - **`do_sync_state_with_secrets` syncs with only the messaging secrets a custom sync handler selects**, in a `SyncSecretsOptions`. A contract that calls it needs a PXE on oracle interface 33.7 or later.
 - **`MessagingSecretStrategy::recipient_tsk()` selects the `recipient-tsk` strategy in Noir tests** ([#642](https://github.com/aztec-labs-eng/aztec-node/pull/642)), set with `with_default_messaging_secret_strategy`. It is also the default strategy PXE uses if the recipient keys are in scope, so unconstrained sends to any `TestEnvironment` account, self-sends included, also use it.
 
@@ -64,7 +65,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
   + let plaintext = aes128::decrypt_with_ecdh_secret(ciphertext, recipient, contract_address);
   ```
 
-- **Onchain messages are encrypted with the messaging secret that tags them** ([#651](https://github.com/aztec-labs-eng/aztec-node/pull/651)), instead of with a Diffie-Hellman exchange against the recipient's address keys. Offchain messages still use the address keys, and messages sent by earlier versions still decrypt. Contracts compiled with this version need a PXE on oracle interface 33.4 or later. `process_message_ciphertext` takes the message's messaging secret after the ciphertext: for a message found by a tag, pass the secret that produced the tag; `Option::none()` decrypts with the recipient's address keys only, which is right for offchain messages but misses onchain messages sent by this version. `EPH_PK_X_SIZE_IN_FIELDS` is renamed `SALT_OR_EPH_PK_X_SIZE_IN_FIELDS`.
+- **Onchain messages are encrypted with the messaging secret that tags them** ([#651](https://github.com/aztec-labs-eng/aztec-node/pull/651)), instead of with a Diffie-Hellman exchange against the recipient's address keys. Messages sent by earlier versions still decrypt. Contracts compiled with this version need a PXE on oracle interface 33.4 or later. `process_message_ciphertext` takes the message's messaging secret after the ciphertext: for a message found by a tag, pass the secret that produced the tag; for an offchain message, pass `OffchainMessageWithTx.messaging_secret`. `Option::none()` decrypts with the recipient's address keys only, which misses onchain messages sent by this version and offchain messages that are post-quantum. `EPH_PK_X_SIZE_IN_FIELDS` is renamed `SALT_OR_EPH_PK_X_SIZE_IN_FIELDS`.
 
   ```diff
    process_message_ciphertext(
@@ -113,6 +114,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### New features
 
+- **Offchain messages can be post-quantum**, which they are if their recipient has registered a post-quantum public key. If the recipient has not, the PXE calls the new `authorizeClassicalOffchainDelivery` hook, with which a wallet can refuse to deliver the message, making the execution fail. The delivery is authorized if there is no hook. Contracts compiled against an earlier Aztec.nr deliver messages that are not post-quantum, without calling the hook.
 - **The `recipient-tsk` messaging secret strategy derives a message's secret from the recipient's tagging secret key** ([#642](https://github.com/aztec-labs-eng/aztec-node/pull/642)). Unlike with an address-derived secret, an attacker who breaks the recipient's address key, for example with a quantum computer, cannot compute its tags. It can only be used for unconstrained delivery to a recipient whose keys the PXE holds and who is in the execution's scopes, which `MessagingSecretStrategyRequest.recipientTskAvailable` reports. The send fails otherwise.
 
 #### Breaking changes

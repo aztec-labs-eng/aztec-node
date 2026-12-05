@@ -128,7 +128,7 @@ pub fn forgery_protected_eph_pk(eph_pk: EmbeddedCurvePoint, recipient_point: Emb
 /// Reads the existing app-siloed handshake secrets for `(sender, recipient)` from the registry.
 ///
 /// Returns `None` when no handshake has been registered for the pair yet, in which case the caller decides how to
-/// source a messaging secret (see [`super::tag::resolve_delivery_messaging_secret`]).
+/// source a messaging secret (see [`super::tag::resolve_onchain_delivery_messaging_secret`]).
 pub(crate) unconstrained fn get_existing_app_siloed_handshake_secrets(
     registry: AztecAddress,
     sender: AztecAddress,

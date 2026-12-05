@@ -1,3 +1,4 @@
+import { type InitialAccountData, generateSchnorrAccounts } from '@aztec-labs/accounts/testing';
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
 import { Fr } from '@aztec-labs/aztec.js/fields';
 import { BlockNumber } from '@aztec-labs/foundation/branded-types';
@@ -5,6 +6,7 @@ import { times } from '@aztec-labs/foundation/collection';
 import { OffchainEffectContract, type TestEvent } from '@aztec-labs/noir-test-contracts.js/OffchainEffect';
 import { jest } from '@jest/globals';
 
+import { registerPostQuantumPublicKey } from '../../fixtures/post_quantum_public_key.js';
 import type { TestWallet } from '../../test-wallet/test_wallet.js';
 import { proveInteraction } from '../../test-wallet/utils.js';
 import { AutomineTestContext } from '../automine_test_context.js';
@@ -14,7 +16,7 @@ const TIMEOUT = 300_000;
 // Covers the offchain-effect mechanism: effects returned from send(), effects returned from
 // proveInteraction, and the offchain-message delivery flow (emitting an event or note as an
 // offchain message, then delivering it via offchain_receive and retrieving via getPrivateEvents).
-// Single automine node, one funded account, two OffchainEffectContract instances.
+// Single automine node, two funded accounts, two OffchainEffectContract instances.
 describe('automine/effects/offchain_effect', () => {
   let contract1: OffchainEffectContract;
   let contract2: OffchainEffectContract;
@@ -23,13 +25,17 @@ describe('automine/effects/offchain_effect', () => {
 
   let wallet: TestWallet;
   let defaultAccountAddress: AztecAddress;
+  let postQuantumAccount: InitialAccountData;
   let teardown: () => Promise<void>;
   beforeAll(async () => {
+    [postQuantumAccount] = await generateSchnorrAccounts(1);
     ({
       teardown,
       wallet,
       accounts: [defaultAccountAddress],
-    } = (await AutomineTestContext.setup({ numberOfAccounts: 1 })).context);
+    } = (
+      await AutomineTestContext.setup({ numberOfAccounts: 1, additionallyFundedAccounts: [postQuantumAccount] })
+    ).context);
     ({ contract: contract1 } = await OffchainEffectContract.deploy(wallet).send({ from: defaultAccountAddress }));
     ({ contract: contract2 } = await OffchainEffectContract.deploy(wallet).send({ from: defaultAccountAddress }));
   });
@@ -109,7 +115,7 @@ describe('automine/effects/offchain_effect', () => {
     await contract1.methods
       .offchain_receive([
         {
-          ciphertext: msg.payload,
+          payload: msg.payload,
           recipient,
           // eslint-disable-next-line camelcase
           tx_hash: receipt.txHash.hash,
@@ -142,6 +148,44 @@ describe('automine/effects/offchain_effect', () => {
     });
   });
 
+  // Sends emit_event_as_offchain_message_via_hybrid_secret to an account that registered its post-quantum public key,
+  // delivers the message via offchain_receive, and retrieves the event from PXE via getPrivateEvents.
+  it('should emit event as offchain message via a hybrid secret and process it', async () => {
+    const { secret, salt, signingKey, address: recipient } = postQuantumAccount;
+    await wallet.createSchnorrInitializerlessAccount(secret, salt, signingKey);
+    await registerPostQuantumPublicKey(wallet, postQuantumAccount);
+
+    const [a, b, c] = [4n, 5n, 6n];
+    const { receipt, offchainMessages } = await contract1.methods
+      .emit_event_as_offchain_message_via_hybrid_secret(a, b, c, recipient)
+      .send({ from: defaultAccountAddress });
+
+    expect(offchainMessages).toHaveLength(1);
+    const msg = offchainMessages[0];
+    expect(msg.recipient).toEqual(recipient);
+
+    await contract1.methods
+      .offchain_receive([
+        {
+          payload: msg.payload,
+          recipient,
+          // eslint-disable-next-line camelcase
+          tx_hash: receipt.txHash.hash,
+          // eslint-disable-next-line camelcase
+          anchor_block_timestamp: msg.anchorBlockTimestamp,
+        },
+      ])
+      .simulate({ from: recipient });
+
+    const events = await wallet.getPrivateEvents<TestEvent>(OffchainEffectContract.events.TestEvent, {
+      contractAddress: contract1.address,
+      fromBlock: BlockNumber(receipt.blockNumber!),
+      toBlock: BlockNumber(receipt.blockNumber! + 1),
+      scopes: [recipient],
+    });
+    expect(events.map(({ event }) => event)).toEqual([{ a, b, c }]);
+  });
+
   // Sends emit_note_as_offchain_message, delivers it via offchain_receive, and reads the note
   // value back via get_note_value to verify the note was properly committed.
   it('should emit note as offchain message and process it', async () => {
@@ -161,7 +205,7 @@ describe('automine/effects/offchain_effect', () => {
     await contract1.methods
       .offchain_receive([
         {
-          ciphertext: msg.payload,
+          payload: msg.payload,
           recipient,
           // eslint-disable-next-line camelcase
           tx_hash: receipt.txHash.hash,

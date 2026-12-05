@@ -1,6 +1,6 @@
 use crate::context::PrivateContext;
 use crate::protocol::{address::AztecAddress, traits::{Deserialize, Serialize}, utils::reader::Reader};
-use super::{delivery_messaging_secret::DeliveryMessagingSecret, handshake::AppSiloedHandshakeSecrets};
+use super::{handshake::AppSiloedHandshakeSecrets, onchain_delivery_messaging_secret::OnchainDeliveryMessagingSecret};
 
 global NEW_NON_INTERACTIVE_HANDSHAKE: u8 = 1;
 global UNCONSTRAINED_SECRET: u8 = 2;
@@ -54,28 +54,28 @@ impl ResolvedMessagingSecretStrategy {
         self.kind == UNCONSTRAINED_SECRET
     }
 
-    /// Resolves this strategy into the [`DeliveryMessagingSecret`] backing the message's tag and encryption.
+    /// Resolves this strategy into the [`OnchainDeliveryMessagingSecret`] backing the message's tag and encryption.
     ///
     /// `existing_handshake` holds the secrets of a handshake `sender` has already established with `recipient`, if any.
-    pub(crate) fn into_delivery_messaging_secret(
+    pub(crate) fn into_onchain_delivery_messaging_secret(
         self,
         context: &mut PrivateContext,
         sender: AztecAddress,
         recipient: AztecAddress,
         existing_handshake: Option<AppSiloedHandshakeSecrets>,
-    ) -> DeliveryMessagingSecret {
+    ) -> OnchainDeliveryMessagingSecret {
         if self.kind == EXISTING_HANDSHAKE {
-            DeliveryMessagingSecret::existing_handshake(existing_handshake.expect(
+            OnchainDeliveryMessagingSecret::existing_handshake(existing_handshake.expect(
                 f"the wallet chose to reuse a handshake from {sender} to {recipient}, but none is registered",
             ))
         } else if self.kind == NEW_NON_INTERACTIVE_HANDSHAKE {
-            DeliveryMessagingSecret::new_non_interactive_handshake(context, sender, recipient)
+            OnchainDeliveryMessagingSecret::new_non_interactive_handshake(context, sender, recipient)
         } else if self.kind == NEW_INTERACTIVE_HANDSHAKE {
-            DeliveryMessagingSecret::new_interactive_handshake(context, sender, recipient)
+            OnchainDeliveryMessagingSecret::new_interactive_handshake(context, sender, recipient)
         } else if self.kind == RECIPIENT_TSK {
-            DeliveryMessagingSecret::recipient_tsk(self.secret)
+            OnchainDeliveryMessagingSecret::recipient_tsk(self.secret)
         } else {
-            DeliveryMessagingSecret::unconstrained_secret(self.secret)
+            OnchainDeliveryMessagingSecret::unconstrained_secret(self.secret)
         }
     }
 
