@@ -114,12 +114,16 @@ export class AztecLMDBStoreV2 implements AztecAsyncKVStore, LMDBMessageChannel {
     return new ReadTransaction(this);
   }
 
+  /**
+   * Returns the enclosing write transaction. Inside a {@link readOnlyTransaction} it returns undefined, even when the
+   * snapshot fell back to running inside a write transaction, so that writes there reach {@link transactionAsync} and
+   * are rejected.
+   */
   public getCurrentWriteTx(): WriteTransaction | undefined {
     if (!this.open) {
       throw new Error('Store is closed');
     }
-    const currentWrite = this.writerCtx.getStore();
-    return currentWrite;
+    return this.readerCtx.getStore() ? undefined : this.writerCtx.getStore();
   }
 
   /**
@@ -161,7 +165,6 @@ export class AztecLMDBStoreV2 implements AztecAsyncKVStore, LMDBMessageChannel {
       throw new Error('Store is closed');
     }
 
-    // checked first: a read-only transaction that fell back to the writer queue runs inside a write transaction
     if (this.readerCtx.getStore()) {
       throw new Error('Cannot start a write transaction inside a read-only transaction');
     }
