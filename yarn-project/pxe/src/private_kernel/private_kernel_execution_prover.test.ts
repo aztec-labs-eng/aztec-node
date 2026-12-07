@@ -13,12 +13,18 @@ import { createLogger } from '@aztec-labs/foundation/log';
 import { MembershipWitness } from '@aztec-labs/foundation/trees';
 import { FunctionSelector } from '@aztec-labs/stdlib/abi';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import type { PrivateKernelProver } from '@aztec-labs/stdlib/interfaces/client';
-import { PrivateCircuitPublicInputs, PrivateKernelTailCircuitPublicInputs } from '@aztec-labs/stdlib/kernel';
+import type { ChonkStepSink, PrivateKernelProver } from '@aztec-labs/stdlib/interfaces/client';
+import {
+  PrivateCircuitPublicInputs,
+  type PrivateExecutionStep,
+  PrivateKernelTailCircuitPublicInputs,
+} from '@aztec-labs/stdlib/kernel';
 import { PublicKeys } from '@aztec-labs/stdlib/keys';
+import { ChonkProof } from '@aztec-labs/stdlib/proofs';
 import { makeTxRequest } from '@aztec-labs/stdlib/testing';
 import { PrivateCallExecutionResult, PrivateExecutionResult, type TxRequest } from '@aztec-labs/stdlib/tx';
 import { VerificationKeyData } from '@aztec-labs/stdlib/vks';
+import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
 import { mock } from 'jest-mock-extended';
 import times from 'lodash.times';
@@ -126,6 +132,41 @@ describe('Private Kernel Sequencer', () => {
   });
 
   const prove = (executionResult: PrivateExecutionResult) => prover.proveWithKernels(txRequest, executionResult);
+
+  /**
+   * Creates a tx whose key validation requests overflow after the first kernel iteration, so an inner reset runs before
+   * the next one.
+   */
+  const createInnerResetExecutionResult = () => {
+    // Inner-reset fires between kernel iterations. Use 6 apps so the planner fills init_5 with
+    // {a, b, c, d, e} and leaves f for a second iteration where the overflow check trips.
+    proofCreator.simulateInit5.mockResolvedValue(
+      simulateProofOutput(b => times(MAX_KEY_VALIDATION_REQUESTS_PER_TX, () => b.addKeyValidationRequest())),
+    );
+
+    // Leftover app f adds 1 key validation request → total exceeds MAX → inner reset needed.
+    const fBuilder = new PrivateCircuitPublicInputsBuilder(contractAddress);
+    fBuilder.addKeyValidationRequest();
+    const fPublicInputs = fBuilder.build();
+
+    // a { b c d e f } — DFS order a, b, c, d, e, f. First batch absorbs {a, b, c, d, e}; f is left
+    // for the second iteration.
+    dependencies = { a: ['b', 'c', 'd', 'e', 'f'] };
+
+    // Distinct empty PIs for b..e so the createCallExecutionResult helper doesn't mutate a
+    // shared callContext across siblings.
+    const entryExecResult = createCallExecutionResult('a', {
+      childPublicInputs: [
+        PrivateCircuitPublicInputs.empty(),
+        PrivateCircuitPublicInputs.empty(),
+        PrivateCircuitPublicInputs.empty(),
+        PrivateCircuitPublicInputs.empty(),
+        fPublicInputs,
+      ],
+    });
+
+    return new PrivateExecutionResult(entryExecResult, Fr.zero(), []);
+  };
 
   beforeEach(async () => {
     txRequest = makeTxRequest();
@@ -298,35 +339,7 @@ describe('Private Kernel Sequencer', () => {
   });
 
   it('runs inner reset before next iteration when key validation requests overflow', async () => {
-    // Inner-reset fires between kernel iterations. Use 6 apps so the planner fills init_5 with
-    // {a, b, c, d, e} and leaves f for a second iteration where the overflow check trips.
-    proofCreator.simulateInit5.mockResolvedValue(
-      simulateProofOutput(b => times(MAX_KEY_VALIDATION_REQUESTS_PER_TX, () => b.addKeyValidationRequest())),
-    );
-
-    // Leftover app f adds 1 key validation request → total exceeds MAX → inner reset needed.
-    const fBuilder = new PrivateCircuitPublicInputsBuilder(contractAddress);
-    fBuilder.addKeyValidationRequest();
-    const fPublicInputs = fBuilder.build();
-
-    // a { b c d e f } — DFS order a, b, c, d, e, f. First batch absorbs {a, b, c, d, e}; f is left
-    // for the second iteration.
-    dependencies = { a: ['b', 'c', 'd', 'e', 'f'] };
-
-    // Distinct empty PIs for b..e so the createCallExecutionResult helper doesn't mutate a
-    // shared callContext across siblings.
-    const entryExecResult = createCallExecutionResult('a', {
-      childPublicInputs: [
-        PrivateCircuitPublicInputs.empty(),
-        PrivateCircuitPublicInputs.empty(),
-        PrivateCircuitPublicInputs.empty(),
-        PrivateCircuitPublicInputs.empty(),
-        fPublicInputs,
-      ],
-    });
-
-    const executionResult = new PrivateExecutionResult(entryExecResult, Fr.zero(), []);
-    const result = await prove(executionResult);
+    const result = await prove(createInnerResetExecutionResult());
 
     const stepNames = result.executionSteps.map(s => s.functionName);
     expect(stepNames).toEqual([
@@ -522,5 +535,127 @@ describe('Private Kernel Sequencer', () => {
     expect(inputsProvider.getUpdatedClassIdHints).toHaveBeenCalledTimes(2);
     expect(inputsProvider.getUpdatedClassIdHints).toHaveBeenCalledWith(contractAddress);
     expect(inputsProvider.getUpdatedClassIdHints).toHaveBeenCalledWith(contractAddressB);
+  });
+
+  describe('when proving', () => {
+    /** What happened, in order: each kernel's witness generation, each step the sink took, and the proof. */
+    let events: string[];
+    /** The steps the sink took. */
+    let streamed: PrivateExecutionStep[];
+    let startChonkProof: jest.Mock<() => ChonkStepSink | undefined>;
+
+    /** Makes a kernel record its witness generation, then answer as its simulation does. */
+    const witgen =
+      <I, O>(name: string, simulate: (inputs: I) => Promise<O>) =>
+      (inputs: I) => {
+        events.push(`witgen ${name}`);
+        return simulate(inputs);
+      };
+
+    beforeEach(() => {
+      events = [];
+      streamed = [];
+      proofCreator.generateInitOutput.mockImplementation(witgen('init', proofCreator.simulateInit));
+      proofCreator.generateInit5Output.mockImplementation(witgen('init_5', proofCreator.simulateInit5));
+      proofCreator.generateInnerOutput.mockImplementation(witgen('inner', proofCreator.simulateInner));
+      proofCreator.generateResetOutput.mockImplementation(witgen('reset', proofCreator.simulateReset));
+      proofCreator.generateResetTailOutput.mockImplementation(witgen('reset_tail', proofCreator.simulateResetTail));
+      proofCreator.generateHidingToRollupOutput.mockImplementation(
+        witgen('hiding', () => Promise.resolve(simulateProofOutputFinal())),
+      );
+      proofCreator.createChonkProof.mockImplementation(steps => {
+        events.push(`prove ${steps.map(step => step.functionName).join(',')}`);
+        const publicInputs = PrivateKernelTailCircuitPublicInputs.empty().publicInputs().toFields();
+        return Promise.resolve(ChonkProof.random().attachPublicInputs(publicInputs));
+      });
+      startChonkProof = jest.fn(() => ({
+        addStep: (step: PrivateExecutionStep) => {
+          streamed.push(step);
+          events.push(step.functionName);
+        },
+      }));
+      proofCreator.startChonkProof = startChonkProof;
+      prover = new PrivateKernelExecutionProver(inputsProvider, proofCreator);
+    });
+
+    it('passes each step to the prover as it is made, then proves the same steps', async () => {
+      dependencies = { a: [] };
+
+      await prove(createExecutionResult('a'));
+
+      expect(startChonkProof).toHaveBeenCalledTimes(1);
+      expect(events).toEqual([
+        'a',
+        'witgen init',
+        'private_kernel_init',
+        'witgen reset_tail',
+        'private_kernel_reset_tail',
+        'witgen hiding',
+        'hiding_kernel',
+        'prove a,private_kernel_init,private_kernel_reset_tail,hiding_kernel',
+      ]);
+      const proved = proofCreator.createChonkProof.mock.calls[0][0];
+      expect(proved).toHaveLength(streamed.length);
+      proved.forEach((step, i) => expect(step).toBe(streamed[i]));
+    });
+
+    it('passes the prover the steps of every kernel, inner resets included', async () => {
+      const result = await prove(createInnerResetExecutionResult());
+
+      expect(streamed.map(step => step.functionName)).toEqual([
+        'a',
+        'b',
+        'c',
+        'd',
+        'e',
+        'private_kernel_init_5',
+        'private_kernel_reset',
+        'f',
+        'private_kernel_inner',
+        'private_kernel_reset_tail',
+        'hiding_kernel',
+      ]);
+      expect(result.executionSteps).toHaveLength(streamed.length);
+      result.executionSteps.forEach((step, i) => expect(step).toBe(streamed[i]));
+    });
+
+    it('ends the proof when the sink throws', async () => {
+      dependencies = { a: [] };
+      startChonkProof.mockReturnValue({
+        addStep: () => {
+          throw new Error('the sink failed');
+        },
+      });
+
+      await expect(prove(createExecutionResult('a'))).rejects.toThrow('the sink failed');
+      expect(proofCreator.createChonkProof).not.toHaveBeenCalled();
+    });
+
+    it('proves all steps at once when the prover starts no sink', async () => {
+      dependencies = { a: [] };
+      startChonkProof.mockReturnValue(undefined);
+
+      await prove(createExecutionResult('a'));
+
+      expect(startChonkProof).toHaveBeenCalledTimes(1);
+      expect(events.at(-1)).toEqual('prove a,private_kernel_init,private_kernel_reset_tail,hiding_kernel');
+    });
+
+    it.each([
+      ['a simulation', { simulate: true, profileMode: 'none' }, {}],
+      ['a profiled simulation', { simulate: true, profileMode: 'full' }, {}],
+      ['a fake proof', { simulate: false, profileMode: 'none' }, { fakeProofs: true }],
+    ] as const)('starts no sink for %s', async (_, { simulate, profileMode }, options) => {
+      dependencies = { a: [] };
+      prover = new PrivateKernelExecutionProver(inputsProvider, proofCreator, options);
+
+      await prover.proveWithKernels(txRequest, createExecutionResult('a'), {
+        simulate,
+        skipFeeEnforcement: false,
+        profileMode,
+      });
+
+      expect(startChonkProof).not.toHaveBeenCalled();
+    });
   });
 });

@@ -20,6 +20,16 @@ import type {
 } from '../kernel/index.js';
 import type { ChonkProofWithPublicInputs } from '../proofs/chonk_proof.js';
 
+/** Takes the execution steps of a tx being proven one at a time, in the order the PXE makes them. */
+export interface ChonkStepSink {
+  /**
+   * Takes the next step as soon as the PXE makes it. The PXE ignores what it returns and may change the step once it
+   * returns, so a sink copies or serializes what it needs first. A throw ends the proof. A sink that fails later, while
+   * folding, reports it from {@link PrivateKernelProver.createChonkProof}.
+   */
+  addStep(step: PrivateExecutionStep): void;
+}
+
 /**
  * PrivateKernelProver provides functionality to simulate and validate circuits, and retrieve
  * siloed commitments necessary for maintaining transaction privacy and security on the network.
@@ -285,6 +295,16 @@ export interface PrivateKernelProver {
    * @param witnessStack The witnessses for each program bytecode.
    */
   createChonkProof(executionSteps: PrivateExecutionStep[]): Promise<ChonkProofWithPublicInputs>;
+
+  /**
+   * Lets the prover take a tx's execution steps as the PXE makes them, so it can start folding them before kernel
+   * witness generation ends. The PXE calls it once for each tx it proves, before the first step, and never for a
+   * simulation or a fake proof. It then passes each step to the returned sink, and finally calls
+   * {@link createChonkProof} with the same step objects in the same order. A prover that returns undefined gets all the
+   * steps at once, from {@link createChonkProof} alone. If the PXE fails before it calls {@link createChonkProof}, it
+   * drops the sink without telling the prover.
+   */
+  startChonkProof?(): ChonkStepSink | undefined;
 
   /**
    * Compute the gate count for a given circuit.
