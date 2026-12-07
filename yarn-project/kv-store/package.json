@@ -63,7 +63,8 @@
   "files": [
     "dest",
     "src",
-    "!*.test.*"
+    "!*.test.*",
+    "!*_test_worker.*"
   ],
   "engines": {
     "node": ">=24"
