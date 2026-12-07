@@ -141,9 +141,24 @@ describe('createStore', () => {
     readTx.close();
   });
 
-  it.each([0, 1, 2.5])('rejects dataStoreMaxReaders=%s', async dataStoreMaxReaders => {
-    await expect(
-      createStore('max-readers-invalid-test', 1, { dataStoreMapSizeKb: 10 * 1024, dataStoreMaxReaders }),
-    ).rejects.toThrow('maxReaders must be an integer of at least 2');
+  describe('with an invalid dataStoreMaxReaders', () => {
+    let tmpDir: string;
+
+    beforeEach(async () => {
+      tmpDir = await mkdtemp(join(tmpdir(), 'max-readers-invalid-'));
+      vi.stubEnv('TMPDIR', tmpDir);
+    });
+
+    afterEach(async () => {
+      vi.unstubAllEnvs();
+      await rm(tmpDir, { recursive: true, force: true });
+    });
+
+    it.each([0, 1, 2.5])('rejects %s and leaves no temporary directory behind', async dataStoreMaxReaders => {
+      await expect(
+        createStore('max-readers-invalid-test', 1, { dataStoreMapSizeKb: 10 * 1024, dataStoreMaxReaders }),
+      ).rejects.toThrow('maxReaders must be an integer of at least 2');
+      expect(await readdir(tmpDir)).toEqual([]);
+    });
   });
 });

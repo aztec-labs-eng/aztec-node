@@ -91,7 +91,12 @@ export async function openTmpStore(
     }
   };
 
-  return AztecLMDBStoreV2.new(dataDir, dbMapSizeKb, maxReaders, cleanup, bindings, false);
+  try {
+    return await AztecLMDBStoreV2.new(dataDir, dbMapSizeKb, maxReaders, cleanup, bindings, false);
+  } catch (err) {
+    await cleanup();
+    throw err;
+  }
 }
 
 /**
