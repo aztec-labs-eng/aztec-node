@@ -67,6 +67,17 @@ describe('createLocalSignerWithProtection', () => {
     );
   });
 
+  it('opens the signing-protection store with dataStoreMaxReaders', async () => {
+    await expect(
+      createLocalSignerWithProtection({
+        ...baseConfig,
+        dataDirectory: undefined,
+        allowEphemeralSigningProtection: true,
+        dataStoreMaxReaders: 1,
+      }),
+    ).rejects.toThrow('maxReaders must be an integer of at least 2');
+  });
+
   it('boots against an ephemeral store when explicitly allowed', async () => {
     const { signer, db } = await createLocalSignerWithProtection({
       ...baseConfig,

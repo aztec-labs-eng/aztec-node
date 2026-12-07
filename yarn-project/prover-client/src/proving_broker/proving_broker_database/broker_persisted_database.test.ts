@@ -341,6 +341,30 @@ describe('ProvingBrokerPersistedDatabase', () => {
     expect(allJobs.length).toBe(0);
   });
 
+  describe('dataStoreMaxReaders', () => {
+    const invalidReaders = { dataStoreMaxReaders: 1 };
+    const makeJob = (): ProvingJob => ({
+      id: makeRandomProvingJobId(EpochNumber(42)),
+      epochNumber: EpochNumber(42),
+      type: ProvingRequestType.INBOX_PARITY,
+      inputsUri: makeInputsUri(),
+    });
+
+    it('applies to the database it creates for a new epoch', async () => {
+      await db.close();
+      db = await KVBrokerDatabase.new({ ...config, ...invalidReaders });
+      await expect(db.addProvingJob(makeJob())).rejects.toThrow('maxReaders must be an integer of at least 2');
+    });
+
+    it('applies to the epoch databases it loads on startup', async () => {
+      await db.addProvingJob(makeJob());
+      await db.close();
+      await expect(KVBrokerDatabase.new({ ...config, ...invalidReaders })).rejects.toThrow(
+        'maxReaders must be an integer of at least 2',
+      );
+    });
+  });
+
   describe('Batching', () => {
     let commitSpy: jest.SpiedFunction<KVBrokerDatabase['commitWrites']>;
     let batchSize: number;
