@@ -429,7 +429,7 @@ describe('AztecLMDBStoreV2', () => {
             await map.set(i, i);
           }
         });
-        const expected = Array.from({ length: count }, (_, i) => [i, i]);
+        const expected = times(count, i => [i, i]);
 
         // Cursors inside a snapshot read through its slot; if they waited for slots of their own, the only one would
         // already be held by the snapshot and every scan would wait forever.
@@ -437,7 +437,7 @@ describe('AztecLMDBStoreV2', () => {
           smallStore.readOnlyTransaction(() => Promise.all([1, 2, 3, 4].map(() => toArray(map.entriesAsync()))));
         const results = await Promise.all([query(), query(), query()]);
 
-        expect(results).toEqual(Array.from({ length: 3 }, () => Array.from({ length: 4 }, () => expected)));
+        expect(results).toEqual(times(3, () => times(4, () => expected)));
         // Scans outside a snapshot take the slot back once every snapshot has released it.
         await expect(toArray(map.entriesAsync())).resolves.toEqual(expected);
       });

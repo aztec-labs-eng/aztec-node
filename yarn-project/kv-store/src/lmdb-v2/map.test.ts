@@ -1,3 +1,4 @@
+import { times } from '@aztec-labs/foundation/collection';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { vi } from 'vitest';
 
@@ -32,7 +33,7 @@ describe('LMDBMap bulk reads', () => {
     const store = await openTmpStore('bulk-snapshot');
     try {
       const map = store.openMap<number, string>('test');
-      const keys = Array.from({ length: GET_CHUNK_SIZE + 1 }, (_, i) => i);
+      const keys = times(GET_CHUNK_SIZE + 1, i => i);
       await store.transactionAsync(async () => {
         for (const key of keys) {
           await map.set(key, 'old');
@@ -70,7 +71,7 @@ describe('LMDBMap bulk reads', () => {
     const store = await openTmpStore('bulk-inside-scan', true, 10 * 1024 * 1024, 2);
     try {
       const map = store.openMap<number, string>('test');
-      const keys = Array.from({ length: GET_CHUNK_SIZE + 1 }, (_, i) => i);
+      const keys = times(GET_CHUNK_SIZE + 1, i => i);
       await store.transactionAsync(async () => {
         for (const key of keys) {
           await map.set(key, 'v');
