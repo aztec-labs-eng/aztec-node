@@ -1,3 +1,4 @@
+import { times } from '@aztec-labs/foundation/collection';
 import { toArray } from '@aztec-labs/foundation/iterable';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { sleep } from '@aztec-labs/foundation/sleep';
@@ -304,8 +305,7 @@ describe('AztecLMDBStoreV2', () => {
     const ENTRIES = 300;
     const key = (i: number) => Buffer.from(String(i).padStart(3, '0'));
     const keysOf = (entries: [Uint8Array, unknown][]) => entries.map(([k]) => Buffer.from(k));
-    const keyRange = (from: number, count: number, step = 1) =>
-      Array.from({ length: count }, (_, i) => key(from + i * step));
+    const keyRange = (from: number, count: number, step = 1) => times(count, i => key(from + i * step));
 
     beforeEach(async () => {
       await store.transactionAsync(async tx => {
@@ -320,7 +320,7 @@ describe('AztecLMDBStoreV2', () => {
      * that kept its native cursor open would hold a slot while paused, and any further scan would then never start.
      */
     async function startPausedScans(scan: () => AsyncIterable<[Uint8Array, Uint8Array]>) {
-      const paused = Array.from({ length: testMaxReaders - 1 }, () => scan()[Symbol.asyncIterator]());
+      const paused = times(testMaxReaders - 1, () => scan()[Symbol.asyncIterator]());
       await Promise.all(paused.map(it => it.next()));
       return paused;
     }

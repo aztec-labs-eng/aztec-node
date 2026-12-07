@@ -12,7 +12,7 @@ import type { Logger } from '@aztec-labs/aztec.js/log';
 import type { AztecNode } from '@aztec-labs/aztec.js/node';
 import type { RollupCheatCodes } from '@aztec-labs/ethereum/test';
 import { BlockNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
-import { sum } from '@aztec-labs/foundation/collection';
+import { sum, times } from '@aztec-labs/foundation/collection';
 import { Timer } from '@aztec-labs/foundation/timer';
 import { TokenContract } from '@aztec-labs/noir-contracts.js/Token';
 import { BlockHash } from '@aztec-labs/stdlib/block';
@@ -625,10 +625,7 @@ describe('e2e_node_rpc_perf', () => {
       // The recipient-sync shape measured at the node boundary: ~100 tags per call, includeEffects on, and a
       // near-total miss rate (0.45% of tags matched anything) — one matching tag among 100 keeps the hit path
       // covered without over-weighting response serialization.
-      const tags = [
-        privateTags[0] ?? SiloedTag.random(),
-        ...Array.from({ length: TAGS_PER_CALL - 1 }, () => SiloedTag.random()),
-      ];
+      const tags = [privateTags[0] ?? SiloedTag.random(), ...times(TAGS_PER_CALL - 1, () => SiloedTag.random())];
       const { stats } = await benchmark(
         'getPrivateLogsByTags_100tags',
         () => aztecNode.getPrivateLogsByTags({ tags, referenceBlock, includeEffects: true }),
@@ -666,7 +663,7 @@ describe('e2e_node_rpc_perf', () => {
       const timings: number[] = [];
       for (let i = 0; i < BENCHMARK_ITERATIONS_FAST; i++) {
         const tags = cycleTags(TAGS_PER_CALL, privateTags, () => SiloedTag.random());
-        const inFlight = Array.from({ length: CONCURRENT_LOG_QUERIES }, () =>
+        const inFlight = times(CONCURRENT_LOG_QUERIES, () =>
           aztecNode.getPrivateLogsByTags({ tags, referenceBlock, includeEffects: true }),
         );
         const timer = new Timer();

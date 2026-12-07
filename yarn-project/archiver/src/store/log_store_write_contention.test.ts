@@ -1,3 +1,4 @@
+import { times } from '@aztec-labs/foundation/collection';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { GENESIS_BLOCK_HEADER_HASH, type L2Block } from '@aztec-labs/stdlib/block';
@@ -48,7 +49,7 @@ describe('LogStore write contention', () => {
     const harvested = blocks.flatMap(block =>
       block.body.txEffects.flatMap(txEffect => txEffect.privateLogs.map(log => new SiloedTag(log.fields[0]))),
     );
-    tags = Array.from({ length: TAGS_PER_QUERY }, (_, i) => harvested[i % harvested.length]);
+    tags = times(TAGS_PER_QUERY, i => harvested[i % harvested.length]);
   });
 
   afterEach(async () => {
@@ -68,7 +69,7 @@ describe('LogStore write contention', () => {
     const contended = await logStore.getPrivateLogsByTags({ tags, includeEffects: true });
     await Promise.all(writes);
 
-    const coherentStates = Array.from({ length: deletedBlocks.length + 1 }, (_, applied) => {
+    const coherentStates = times(deletedBlocks.length + 1, applied => {
       const deleted = new Set(deletedBlocks.slice(0, applied).map(block => block.number));
       return baseline.map(logs => logs.filter(log => !deleted.has(log.blockNumber)));
     });

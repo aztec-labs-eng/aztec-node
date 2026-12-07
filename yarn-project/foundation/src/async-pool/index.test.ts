@@ -1,3 +1,4 @@
+import { times } from '../collection/array.js';
 import { promiseWithResolvers } from '../promise/utils.js';
 import { sleep } from '../sleep/index.js';
 import { asyncPoolToCompletion } from './index.js';
@@ -17,7 +18,7 @@ describe('asyncPoolToCompletion', () => {
     let maxInFlight = 0;
     await asyncPoolToCompletion(
       3,
-      Array.from({ length: 10 }, (_, i) => i),
+      times(10, i => i),
       async i => {
         inFlight++;
         maxInFlight = Math.max(maxInFlight, inFlight);

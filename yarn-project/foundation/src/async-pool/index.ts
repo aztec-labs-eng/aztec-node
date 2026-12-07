@@ -24,6 +24,7 @@
  * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
  * OTHER DEALINGS IN THE SOFTWARE.
  */
+import { times } from '../collection/array.js';
 
 /** Executes the given async function over the iterable, up to a determined number of promises in parallel. */
 export function asyncPool<T, R>(poolLimit: number, iterable: T[], iteratorFn: (item: T, iterable: T[]) => Promise<R>) {
@@ -81,7 +82,7 @@ export async function asyncPoolToCompletion<T, R>(
     }
   };
 
-  await Promise.all(Array.from({ length: Math.min(poolLimit, items.length) }, worker));
+  await Promise.all(times(Math.min(poolLimit, items.length), worker));
   if (failure !== undefined) {
     throw failure.error;
   }
