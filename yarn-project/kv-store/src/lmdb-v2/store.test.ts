@@ -406,8 +406,9 @@ describe('AztecLMDBStoreV2', () => {
         await opened.promise;
 
         const queued = smallStore.readOnlyTransaction(() => Promise.resolve('never'));
+        const rejected = expect(queued).rejects.toThrow('Store is closed');
         await smallStore.close();
-        await expect(queued).rejects.toThrow('Store is closed');
+        await rejected;
 
         finish.resolve();
         await first;
