@@ -115,9 +115,9 @@ export class AztecLMDBStoreV2 implements AztecAsyncKVStore, LMDBMessageChannel {
   }
 
   /**
-   * Returns the enclosing write transaction. Inside a {@link readOnlyTransaction} it returns undefined, even when the
-   * snapshot fell back to running inside a write transaction, so that writes there reach {@link transactionAsync} and
-   * are rejected.
+   * Returns the enclosing write transaction. Inside a read-only snapshot opened by {@link readOnlyTransaction} it
+   * returns undefined, even when the snapshot fell back to running inside a write transaction, so that writes there
+   * reach {@link transactionAsync} and are rejected.
    */
   public getCurrentWriteTx(): WriteTransaction | undefined {
     if (!this.open) {
