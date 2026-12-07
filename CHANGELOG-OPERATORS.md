@@ -32,6 +32,12 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `DATA_STORE_MAX_READERS` sets how many reads a data store serves at once
+
+The archiver, p2p, slasher, sentinel and L1 transaction stores each open their LMDB environment with a reader table of `DATA_STORE_MAX_READERS` slots, 16 by default. One slot is kept back for point reads and every range scan in flight holds one of the others, so the setting bounds how many scans a store runs in parallel, such as the per-tag scans behind `getPrivateLogsByTags`. Further scans wait for a free slot. The node does not start with a value below 2 or one that is not a whole number.
+
+**Migration**: none. The default of 16 is the reader table size the stores already used.
+
 ### `BB_USE_BOOSTED` enables boosted bb for proof generation
 
 Set `BB_USE_BOOSTED=true` on the prover agent to use `BB_BOOSTED_BINARY_PATH` for rollup and AVM proof generation.
