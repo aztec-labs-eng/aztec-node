@@ -1,3 +1,4 @@
+import { times } from '@aztec-labs/foundation/collection';
 import { toArray } from '@aztec-labs/foundation/iterable';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { Buffer } from 'buffer';
@@ -57,7 +58,7 @@ describe('ReadTransaction', () => {
   });
 
   it('splits a large bulk read into bounded GET messages and keeps input order', async () => {
-    const keys = Array.from({ length: 2 * GET_CHUNK_SIZE + 3 }, (_, i) => Buffer.from(`key${i}`));
+    const keys = times(2 * GET_CHUNK_SIZE + 3, i => Buffer.from(`key${i}`));
     // Echo each requested key back as its value, leaving every odd-numbered key missing.
     channel.sendMessage.mockImplementation((_type, { keys: requested }: { keys: Buffer[] }) =>
       Promise.resolve({
