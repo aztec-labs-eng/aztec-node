@@ -1,6 +1,7 @@
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import { Semaphore, SerialQueue } from '@aztec-labs/foundation/queue';
 import { MsgpackChannel, NativeLMDBStore } from '@aztec-labs/native';
+import { DEFAULT_DATA_STORE_MAX_READERS } from '@aztec-labs/stdlib/kv-store';
 import { AsyncLocalStorage } from 'async_hooks';
 import { mkdir, rm } from 'fs/promises';
 
@@ -78,7 +79,7 @@ export class AztecLMDBStoreV2 implements AztecAsyncKVStore, LMDBMessageChannel {
   public static async new(
     dataDir: string,
     dbMapSizeKb: number = 10 * 1024 * 1024,
-    maxReaders: number = 16,
+    maxReaders: number = DEFAULT_DATA_STORE_MAX_READERS,
     cleanup?: () => Promise<void>,
     bindings?: LoggerBindings,
     ephemeral: boolean = false,
