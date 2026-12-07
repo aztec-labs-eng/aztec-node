@@ -34,7 +34,7 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ### `DATA_STORE_MAX_READERS` sets how many reads a data store serves at once
 
-The archiver, p2p, slasher, sentinel and L1 transaction stores, the validator's local signing-protection store and the prover broker's epoch databases each open their LMDB environment with a reader table of `DATA_STORE_MAX_READERS` slots, 16 by default. One slot is kept back for point reads and every range scan in flight holds one of the others, so the setting bounds how many scans a store runs in parallel, such as the per-tag scans behind `getPrivateLogsByTags`. Further scans wait for a free slot. The node does not start with a value below 2 or one that is not a whole number.
+The archiver, p2p, slasher, sentinel and L1 transaction stores, the validator's local signing-protection store and the prover broker's epoch databases each open their LMDB environment with a reader table of `DATA_STORE_MAX_READERS` slots, 16 by default. One slot is kept back for point reads and every range scan in flight holds one of the others, so the setting bounds how many scans a store runs in parallel, such as the per-tag scans behind `getPrivateLogsByTags`. Further scans wait for a free slot. A value below 2, or one that is not a whole number, is rejected when the configuration is read, so neither the node nor a standalone prover broker starts with it.
 
 **Migration**: none. The default of 16 is the reader table size the stores already used.
 

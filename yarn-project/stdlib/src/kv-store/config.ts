@@ -26,7 +26,11 @@ export const dataConfigMappings: ConfigMappingsType<DataStoreConfig> = {
   dataStoreMaxReaders: {
     env: 'DATA_STORE_MAX_READERS',
     description: 'Maximum number of concurrent readers (cursors) on a data store DB. Must be at least 2.',
-    ...numberConfigHelper(DEFAULT_DATA_STORE_MAX_READERS),
+    ...numberConfigHelper(DEFAULT_DATA_STORE_MAX_READERS, val => {
+      if (val < 2) {
+        throw new Error(`DATA_STORE_MAX_READERS must be at least 2, got ${val}`);
+      }
+    }),
   },
   ...pickL1ContractAddressMappings('rollupAddress'),
 };

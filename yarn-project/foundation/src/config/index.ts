@@ -132,11 +132,19 @@ export function omitConfigMappings<T, K extends keyof T>(
  * value (non-numeric, fractional, or outside the safe-integer range) throws rather than silently
  * falling back to the default.
  * @param defaultVal - The default value to use when the environment variable is unset
+ * @param validationFn - Optional extra validation applied to the parsed value; should throw on invalid input
  * @returns Object with parseEnv and default values for an integer config value
  */
-export function numberConfigHelper(defaultVal: number): Pick<ConfigMapping<number>, 'parseEnv' | 'defaultValue'> {
+export function numberConfigHelper(
+  defaultVal: number,
+  validationFn?: (val: number) => void,
+): Pick<ConfigMapping<number>, 'parseEnv' | 'defaultValue'> {
   return {
-    parseEnv: (val: string) => parseSafeInteger(val),
+    parseEnv: (val: string): number => {
+      const parsed = parseSafeInteger(val);
+      validationFn?.(parsed);
+      return parsed;
+    },
     defaultValue: defaultVal,
   };
 }
