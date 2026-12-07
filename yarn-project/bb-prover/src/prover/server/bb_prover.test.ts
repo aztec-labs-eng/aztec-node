@@ -125,6 +125,26 @@ describe('BBNativeRollupProver', () => {
     });
   });
 
+  const parityReturn = {
+    /* eslint-disable camelcase */
+    start_rolling_hash: '0x00',
+    end_rolling_hash: '0x00',
+    end_sponge: {
+      sponge: {
+        cache: ['0x00', '0x00', '0x00'],
+        state: ['0x00', '0x00', '0x00', '0x00'],
+        cache_size: '0x00',
+        squeeze_mode: false,
+      },
+      num_absorbed: '0x00',
+    },
+    prover_id: '0x00',
+    /* eslint-enable camelcase */
+  };
+
+  /** The `noir-execute` script line that reports the inbox parity circuit as solved, without writing its witness. */
+  const writeParityReturn = `echo '${JSON.stringify({ return: parityReturn })}' > "$5"`;
+
   it('retries a witness generation process killed by a signal', async () => {
     const err = await proveWith(await makeProver('kill -9 $$'));
     expect(err).toBeInstanceOf(ProvingError);
@@ -140,23 +160,7 @@ describe('BBNativeRollupProver', () => {
   });
 
   it('retries a failure to read the generated witness', async () => {
-    const parityReturn = {
-      /* eslint-disable camelcase */
-      start_rolling_hash: '0x00',
-      end_rolling_hash: '0x00',
-      end_sponge: {
-        sponge: {
-          cache: ['0x00', '0x00', '0x00'],
-          state: ['0x00', '0x00', '0x00', '0x00'],
-          cache_size: '0x00',
-          squeeze_mode: false,
-        },
-        num_absorbed: '0x00',
-      },
-      prover_id: '0x00',
-      /* eslint-enable camelcase */
-    };
-    const prover = await makeProver(`echo '${JSON.stringify({ return: parityReturn })}' > "$5"\ntouch "$8/\${10}.gz"`);
+    const prover = await makeProver(`${writeParityReturn}\ntouch "$8/\${10}.gz"`);
     const readFile = fs.readFile.bind(fs);
     jest.spyOn(fs, 'readFile').mockImplementation((file, options) => {
       if (typeof file === 'string' && file.endsWith('partial-witness.gz')) {
@@ -170,5 +174,14 @@ describe('BBNativeRollupProver', () => {
     const err = await proveWith(prover);
     expect(err).toBeInstanceOf(ProvingError);
     expect(err).toMatchObject({ retry: true, message: expect.stringContaining('EMFILE') });
+  });
+
+  it.each([
+    ['empty', 'touch "$8/${10}.gz"', 'unexpected end of file'],
+    ['not gzipped', 'echo "not gzipped" > "$8/${10}.gz"', 'incorrect header check'],
+  ])('does not retry a generated witness that is %s', async (_kind, writeWitness, reason) => {
+    const err = await proveWith(await makeProver(`${writeParityReturn}\n${writeWitness}`));
+    expect(err).toBeInstanceOf(ProvingError);
+    expect(err).toMatchObject({ retry: false, message: expect.stringContaining(reason) });
   });
 });

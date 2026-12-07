@@ -9,12 +9,12 @@ import {
 } from '@aztec-labs/constants';
 import { padArrayEnd } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { gunzip } from '@aztec-labs/foundation/gzip';
 import { applyStringFormatting, createLogger } from '@aztec-labs/foundation/log';
 import type { AvmCircuitPublicInputs } from '@aztec-labs/stdlib/avm';
 import type { RecursiveProof } from '@aztec-labs/stdlib/proofs';
 import { VerificationKeyAsFields } from '@aztec-labs/stdlib/vks';
 import { strict as assert } from 'assert';
-import { ungzip } from 'pako';
 
 import MockAppCreatorCircuit from '../artifacts/app_creator.json' with { type: 'json' };
 import MockAppReaderCircuit from '../artifacts/app_reader.json' with { type: 'json' };
@@ -399,8 +399,10 @@ export async function generateTestingIVCStack(
     }
     return bytes;
   }
-  const rawBytecodes = bytecodes.map(base64ToUint8Array).map((arr: Uint8Array) => ungzip(arr));
-  const rawWitnessStack = witnessStack.map((arr: Uint8Array) => ungzip(arr));
+  const [rawBytecodes, rawWitnessStack] = await Promise.all([
+    Promise.all(bytecodes.map(base64ToUint8Array).map((arr: Uint8Array) => gunzip(arr))),
+    Promise.all(witnessStack.map((arr: Uint8Array) => gunzip(arr))),
+  ]);
   const rawVks = vks.map(hexToUint8Array);
 
   return [rawBytecodes, rawWitnessStack, hidingWitnessGenResult.publicInputs, rawVks, circuitKinds];

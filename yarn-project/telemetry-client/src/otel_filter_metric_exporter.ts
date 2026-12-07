@@ -1,13 +1,39 @@
+import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { type ExportResult, ExportResultCode } from '@opentelemetry/core';
-import type { MetricData, PushMetricExporter, ResourceMetrics } from '@opentelemetry/sdk-metrics';
+import {
+  DataPointType,
+  type MetricData,
+  type PushMetricExporter,
+  type ResourceMetrics,
+} from '@opentelemetry/sdk-metrics';
 
 import { AZTEC_NODE_ROLE } from './attributes.js';
+
+function isFiniteDataPoint(metric: MetricData, dataPoint: MetricData['dataPoints'][number]): boolean {
+  switch (metric.dataPointType) {
+    case DataPointType.SUM:
+    case DataPointType.GAUGE:
+      return typeof dataPoint.value === 'number' && Number.isFinite(dataPoint.value);
+    case DataPointType.HISTOGRAM:
+    case DataPointType.EXPONENTIAL_HISTOGRAM: {
+      const value = dataPoint.value as { sum?: number; min?: number; max?: number };
+      return (
+        (value.sum === undefined || Number.isFinite(value.sum)) &&
+        (value.min === undefined || Number.isFinite(value.min)) &&
+        (value.max === undefined || Number.isFinite(value.max))
+      );
+    }
+    default:
+      return true;
+  }
+}
 
 export class OtelFilterMetricExporter implements PushMetricExporter {
   constructor(
     private readonly exporter: PushMetricExporter,
     private metricPrefix: string[],
     private readonly filter: 'allow' | 'deny' = 'deny',
+    private readonly log: Logger = createLogger('telemetry:otel-filter-metric-exporter'),
   ) {
     if (exporter.selectAggregation) {
       (this as PushMetricExporter).selectAggregation = exporter.selectAggregation.bind(exporter);
@@ -29,17 +55,27 @@ export class OtelFilterMetricExporter implements PushMetricExporter {
   }
 
   private filterMetrics(metrics: MetricData[]): MetricData[] {
-    return metrics.filter(metric => {
+    const result: MetricData[] = [];
+    for (const metric of metrics) {
       const matched = this.metricPrefix.some(prefix => metric.descriptor.name.startsWith(prefix));
-
-      if (this.filter === 'deny') {
-        return !matched;
+      const allowed = this.filter === 'deny' ? !matched : matched;
+      if (!allowed) {
+        continue;
       }
 
-      if (this.filter === 'allow') {
-        return matched;
+      const finiteDataPoints = metric.dataPoints.filter(dp => isFiniteDataPoint(metric, dp));
+      const droppedCount = metric.dataPoints.length - finiteDataPoints.length;
+      if (droppedCount > 0) {
+        this.log.warn(`Dropping non-finite metric data points before OTLP export`, {
+          metric: metric.descriptor.name,
+          droppedCount,
+        });
       }
-    });
+      if (finiteDataPoints.length > 0) {
+        result.push({ ...metric, dataPoints: finiteDataPoints } as MetricData);
+      }
+    }
+    return result;
   }
 
   public forceFlush(): Promise<void> {

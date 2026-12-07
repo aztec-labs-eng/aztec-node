@@ -98,8 +98,9 @@ export type AutomineSequencerDeps = {
   pollIntervalMs?: number;
   /**
    * When true, run a loop that synthetically settles epochs (writes outbox roots and advances the
-   * proven tip) as checkpoints land, replacing the standalone `EpochTestSettler`. Local-network only;
-   * e2e tests leave this off and drive proving explicitly.
+   * proven tip) as checkpoints land, replacing the standalone `EpochTestSettler`. A warp then also settles the
+   * checkpoints to date and makes them final before it moves the clock. Local-network only; e2e tests leave this
+   * off and drive proving explicitly.
    */
   autoSettle?: boolean;
   /** How often the auto-settle / clock-reconcile loop runs while {@link autoSettle} is enabled. Defaults to 200ms. */
@@ -401,7 +402,8 @@ export class AutomineSequencer {
    * mempool poller re-enqueues a build on its next tick (see {@link maybeEnqueueBuild}).
    */
   private async runBuild({ allowEmpty }: { allowEmpty: boolean }): Promise<L2Block | undefined> {
-    if (!this.running || !this.publisher || !this.attestorAddress) {
+    const publisher = this.publisher;
+    if (!this.running || !publisher || !this.attestorAddress) {
       return undefined;
     }
     await this.reconcileDateProvider();
@@ -416,6 +418,15 @@ export class AutomineSequencer {
       return undefined;
     }
 
+    // Anvil mines nothing from here until the propose is sent: an unrelated L1 tx would otherwise take the block pinned
+    // to the target slot, and each one after it would move L1 time on by the block-timestamp interval, carrying L1 time
+    // past the slot before the archiver insert or the propose. Unrelated txs wait in the pool and are mined together
+    // with the propose. Re-enabling automine at the end leaves nothing stranded when no propose is sent.
+    return await this.deps.ethCheatCodes.execWithPausedAnvil(() => this.buildAndPublish(publisher, allowEmpty));
+  }
+
+  /** Builds and publishes one checkpoint at the next slot, see {@link runBuild}. Must run with anvil mining paused. */
+  private async buildAndPublish(publisher: SequencerPublisher, allowEmpty: boolean): Promise<L2Block | undefined> {
     // Decide target slot from the pending block's timestamp — picks up any prior
     // `setNextBlockTimestamp` call (e.g. queued by runWarp) instead of assuming +1 over
     // the last mined block.
@@ -477,7 +488,7 @@ export class AutomineSequencer {
       log: this.log,
     });
 
-    const feeAssetPriceModifier = await this.publisher.getFeeAssetPriceModifier();
+    const feeAssetPriceModifier = await publisher.getFeeAssetPriceModifier();
 
     await using fork = await this.deps.worldState.fork(syncedToBlockNumber, { closeDelayMs: 0 });
 
@@ -570,19 +581,19 @@ export class AutomineSequencer {
       feeAssetPriceModifier,
     });
 
-    await this.publisher.enqueueProposeCheckpoint(
-      checkpoint,
-      emptyAttestations,
-      emptyAttestationsSignature,
-      bucketHint,
-    );
+    await publisher.enqueueProposeCheckpoint(checkpoint, emptyAttestations, emptyAttestationsSignature, bucketHint);
     // Automine publishes synchronously in the current slot via `sendRequests`. It must NOT use the
     // production `sendRequestsAt` (or `canProposeAt`), which always apply the one-slot pipelining
     // offset — automine is the deliberate non-pipelined exception and builds/publishes in place.
-    const result = await this.publisher.sendRequests(SlotNumber(targetSlot));
+    // Anvil mining is paused, so automine is re-enabled once the propose is sent: anvil then mines the whole pool, the
+    // propose and any unrelated L1 txs that queued up during the build, starting with a block at the pinned slot-start
+    // timestamp.
+    const result = await publisher.sendRequests(SlotNumber(targetSlot), {
+      onTxSent: () => this.deps.ethCheatCodes.setAutomine(true, { silent: true }),
+    });
 
     const proposeSucceeded = !!result?.successfulActions?.some(action => action === 'propose');
-    if (!proposeSucceeded) {
+    if (!result || !proposeSucceeded) {
       this.log.warn('Automine propose did not succeed; rolled back optimistic insert, will rebuild from the poller', {
         slot: targetSlot,
         checkpointNumber,
@@ -598,13 +609,18 @@ export class AutomineSequencer {
     // only advance when the archiver observes the L1-confirmed checkpoint via its sync loop.
     await this.deps.archiver.syncImmediate();
 
-    // Sync the date provider to the L1 block timestamp we just mined.
+    // Sync the date provider to the latest mined L1 block timestamp.
     const newL1Ts = await this.deps.ethCheatCodes.lastBlockTimestamp();
     this.deps.dateProvider.setTime(newL1Ts * 1000);
 
     // A successful propose is validated on-chain against the mined L1 block's slot, so the mined slot
     // should equal our target; warn (without rolling back — the checkpoint is on L1) if it ever differs.
-    const minedSlot = Number(getSlotAtTimestamp(BigInt(newL1Ts), this.deps.l1Constants));
+    // Read the propose's own block: automine is back on, so an unrelated L1 tx may have mined a later one since.
+    const proposeBlock = await this.deps.ethCheatCodes.publicClient.getBlock({
+      blockNumber: result.result.receipt.blockNumber,
+    });
+    const proposeL1Ts = Number(proposeBlock.timestamp);
+    const minedSlot = Number(getSlotAtTimestamp(BigInt(proposeL1Ts), this.deps.l1Constants));
     if (minedSlot !== targetSlot) {
       this.log.warn(`Automine checkpoint mined in slot ${minedSlot} but targeted ${targetSlot}`, {
         minedSlot,
@@ -619,7 +635,7 @@ export class AutomineSequencer {
       checkpointNumber,
       blockNumber: nextBlockNumber,
       slot: targetSlot,
-      l1Timestamp: newL1Ts,
+      l1Timestamp: proposeL1Ts,
       txCount: buildResult.numTxs,
     });
 
@@ -645,29 +661,63 @@ export class AutomineSequencer {
 
   /**
    * Warps L1 timestamp to (or past) `targetTimestampSec`, rounded up to the next aztec-slot
-   * boundary, by queuing an empty-checkpoint build at that slot. Mines exactly one L1 block
-   * (the propose tx auto-mined under anvil's automine mode), with the timestamp pre-set so
-   * the mined block lands on the slot boundary.
+   * boundary, by queuing an empty-checkpoint build at that slot. The L1 block that holds the
+   * propose tx has its timestamp pre-set, so it lands on the slot boundary. With
+   * {@link AutomineSequencerDeps.autoSettle}, the checkpoints from before the warp are settled and
+   * made final first (see {@link settleAndFinalize}).
    */
   private async runWarp(targetTimestampSec: number): Promise<void> {
     await this.reconcileDateProvider();
-    const currentL1Ts = await this.deps.ethCheatCodes.lastBlockTimestamp();
-    if (targetTimestampSec <= currentL1Ts) {
-      this.log.debug(`Warp target ${targetTimestampSec} is not in the future of current L1 ts ${currentL1Ts}`);
+    // Paused from before the timestamp pin through the propose, for the same reason as in runBuild, whose own pause
+    // nests inside this one.
+    await this.deps.ethCheatCodes.execWithPausedAnvil(async () => {
+      const currentL1Ts = await this.deps.ethCheatCodes.lastBlockTimestamp();
+      if (targetTimestampSec <= currentL1Ts) {
+        this.log.debug(`Warp target ${targetTimestampSec} is not in the future of current L1 ts ${currentL1Ts}`);
+        return;
+      }
+
+      if (this.deps.autoSettle) {
+        await this.settleAndFinalize(targetTimestampSec);
+      }
+
+      // Round up to the next aztec-slot boundary so the next build naturally lands on a new slot.
+      const targetSlot = Number(getSlotAtTimestamp(BigInt(targetTimestampSec), this.deps.l1Constants));
+      const slotBoundaryTs = Number(getTimestampForSlot(SlotNumber(targetSlot + 1), this.deps.l1Constants));
+
+      // Queue the next L1 block at the slot boundary timestamp, then build (and publish) an
+      // empty L2 checkpoint. The propose tx is mined in a single L1 block at slotBoundaryTs,
+      // and `runBuild` syncs the date provider to the new L1 timestamp.
+      await this.deps.ethCheatCodes.setNextBlockTimestamp(slotBoundaryTs);
+      await this.runBuild({ allowEmpty: true });
+
+      this.log.verbose(`Warped L1 to slot boundary`, { slot: targetSlot + 1, timestamp: slotBoundaryTs });
+    });
+  }
+
+  /**
+   * Settles the checkpoints to date and mines the L1 blocks that put the settlement at or before the L1 finalized
+   * block. L1 produces these blocks in the time that a warp skips. Without them, a warp leaves checkpoints that are
+   * old in L2 time but not final, and the PXE rejects a private log that is older than the maximum tx lifetime in a
+   * block that is not final.
+   *
+   * Mines only the L1 blocks whose timestamps are at or before `targetTimestampSec`: the next block takes the pending
+   * timestamp, and each later block adds one Ethereum slot. A warp shorter than the L1 finality depth can thus leave
+   * the newest checkpoints not final.
+   */
+  private async settleAndFinalize(targetTimestampSec: number): Promise<void> {
+    const { ethCheatCodes, l1Constants } = this.deps;
+    const l1BlocksThatFit = async () => {
+      const pendingTs = await ethCheatCodes.nextBlockTimestamp();
+      return pendingTs > targetTimestampSec
+        ? 0
+        : 1 + Math.floor((targetTimestampSec - pendingTs) / l1Constants.ethereumSlotDuration);
+    };
+    if ((await l1BlocksThatFit()) < 1) {
       return;
     }
-
-    // Round up to the next aztec-slot boundary so the next build naturally lands on a new slot.
-    const targetSlot = Number(getSlotAtTimestamp(BigInt(targetTimestampSec), this.deps.l1Constants));
-    const slotBoundaryTs = Number(getTimestampForSlot(SlotNumber(targetSlot + 1), this.deps.l1Constants));
-
-    // Queue the next L1 block at the slot boundary timestamp, then build (and publish) an
-    // empty L2 checkpoint. The propose tx auto-mines a single L1 block at slotBoundaryTs,
-    // and `runBuild` syncs the date provider to the new L1 timestamp.
-    await this.deps.ethCheatCodes.setNextBlockTimestamp(slotBoundaryTs);
-    await this.runBuild({ allowEmpty: true });
-
-    this.log.verbose(`Warped L1 to slot boundary`, { slot: targetSlot + 1, timestamp: slotBoundaryTs });
+    await this.runProve();
+    await ethCheatCodes.mineUntilFinalized(await ethCheatCodes.blockNumber(), await l1BlocksThatFit());
   }
 
   /**

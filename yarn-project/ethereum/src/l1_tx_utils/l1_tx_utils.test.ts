@@ -551,6 +551,50 @@ describeAcrossL1Forks('L1TxUtils', () => {
       expect(gasUtils.state).toBe(TxUtilsState.MINED);
     }, 10_000);
 
+    it('runs the onTxSent hook once the tx is in the pool and before awaiting its receipt', async () => {
+      await cheatCodes.setAutomine(false);
+      await cheatCodes.setIntervalMining(0);
+
+      let sentTxHash: Hex | undefined;
+      let inPoolWhenHookRan = false;
+      // Nothing mines blocks on its own, so the receipt can only come from the block the hook mines.
+      const { receipt } = await gasUtils.sendAndMonitorTransaction(request, undefined, undefined, {
+        onTxSent: async txHash => {
+          sentTxHash = txHash;
+          inPoolWhenHookRan = (await cheatCodes.getTxPoolContents()).some(tx => tx.hash === txHash);
+          await cheatCodes.evmMine();
+        },
+      });
+
+      expect(receipt.status).toBe('success');
+      expect(sentTxHash).toEqual(receipt.transactionHash);
+      expect(inPoolWhenHookRan).toBe(true);
+    }, 10_000);
+
+    it('monitors the tx to its receipt when the onTxSent hook throws', async () => {
+      const { receipt } = await gasUtils.sendAndMonitorTransaction(request, undefined, undefined, {
+        onTxSent: () => Promise.reject(new Error('hook failed')),
+      });
+
+      expect(receipt.status).toBe('success');
+      expect(gasUtils.state).toBe(TxUtilsState.MINED);
+    }, 10_000);
+
+    it('does not run the onTxSent hook when the tx is not sent', async () => {
+      gasUtils.interrupt();
+      let hookRan = false;
+
+      await expect(
+        gasUtils.sendAndMonitorTransaction(request, undefined, undefined, {
+          onTxSent: () => {
+            hookRan = true;
+            return Promise.resolve();
+          },
+        }),
+      ).rejects.toThrow();
+      expect(hookRan).toBe(false);
+    }, 10_000);
+
     it('handles gas price spikes by retrying with higher gas price', async () => {
       // Disable all forms of mining
       await cheatCodes.setAutomine(false);
@@ -1454,6 +1498,61 @@ describeAcrossL1Forks('L1TxUtils', () => {
       await cheatCodes.evmMine();
       expect(await l1Client.getTransactionCount({ address: l1Client.account.address })).toBe(initialTx.nonce + 1);
       await expect(l1Client.getTransaction({ hash: txHash })).rejects.toThrow();
+    }, 15_000);
+
+    it('does not mutate tracked feesPerGas when cancellation send fails', async () => {
+      await cheatCodes.setIntervalMining(0);
+      await cheatCodes.setAutomine(false);
+      await cheatCodes.setBlockInterval(1);
+
+      const { state } = await gasUtils.sendTransaction(request);
+      const originalFees = { ...state.feesPerGas };
+      const originalLastSent = state.lastSentAtL1Ts;
+
+      using _ = jest.spyOn(l1Client, 'sendRawTransaction').mockRejectedValue(new Error('rpc rejected cancel'));
+      state.txConfigOverrides.txTimeoutMs = 100;
+      const monitorPromise = gasUtils.monitorTransaction(state).catch(err => err);
+      await cheatCodes.mineEmptyBlock();
+      await expect(monitorPromise).resolves.toBeInstanceOf(TimeoutError);
+
+      await retryUntil(() => state.status === TxUtilsState.NOT_MINED, 'cancellation failed', 10, 0.1);
+      expect(state.feesPerGas).toEqual(originalFees);
+      expect(state.lastSentAtL1Ts).toEqual(originalLastSent);
+      expect(state.cancelTxHashes).toEqual([]);
+    }, 15_000);
+
+    it('keeps maxFeePerBlobGas bounded when blob speed-up sends repeatedly fail', async () => {
+      await cheatCodes.setAutomine(false);
+      await cheatCodes.setIntervalMining(0);
+      await cheatCodes.setBlockInterval(12);
+
+      const blobData = new Uint8Array(131072).fill(1);
+      const kzg = Blob.getViemKzgInstance();
+      const { state } = await gasUtils.sendTransaction(
+        request,
+        { checkIntervalMs: 50, stallTimeMs: 100 },
+        {
+          blobs: [blobData],
+          kzg,
+        },
+      );
+      const initialBlobFee = state.feesPerGas.maxFeePerBlobGas!;
+
+      let failedSends = 0;
+      using _ = jest.spyOn(l1Client, 'sendRawTransaction').mockImplementation(() => {
+        failedSends++;
+        return Promise.reject(new Error('rpc rejected speed-up'));
+      });
+
+      const monitorPromise = gasUtils.monitorTransaction(state).catch(err => err);
+      await cheatCodes.mineEmptyBlock();
+
+      await retryUntil(() => failedSends >= 3, 'repeated failed speed-ups', 10, 0.05);
+      expect(state.feesPerGas.maxFeePerBlobGas).toBe(initialBlobFee);
+      expect(state.txHashes).toHaveLength(1);
+
+      gasUtils.interrupt();
+      await monitorPromise;
     }, 15_000);
 
     it('monitors all sent txs', async () => {

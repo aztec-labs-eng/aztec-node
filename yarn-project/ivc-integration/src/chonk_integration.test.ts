@@ -1,9 +1,9 @@
 import { AztecClientBackend, BackendType, Barretenberg, CircuitKind } from '@aztec-foundation/bb.js';
 
+import { gunzip } from '@aztec-labs/foundation/gzip';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
-import { ungzip } from 'pako';
 
 import {
   MockAppCreatorCircuit,
@@ -81,14 +81,14 @@ describe.each([BackendType.Wasm, BackendType.NativeUnixSocket])('Client IVC Inte
 
     it('Should generate an array of gate numbers for the stack of programs being proved by ClientIVC', async () => {
       // Create ACIR bytecodes
-      const bytecodes = [
-        MockAppCreatorCircuit.bytecode,
-        MockPrivateKernelInitCircuit.bytecode,
-        MockPrivateKernelTailCircuit.bytecode,
-        MockHidingCircuit.bytecode,
-      ]
-        .map(base64 => Buffer.from(base64, 'base64'))
-        .map((arr: Uint8Array) => ungzip(arr));
+      const bytecodes = await Promise.all(
+        [
+          MockAppCreatorCircuit.bytecode,
+          MockPrivateKernelInitCircuit.bytecode,
+          MockPrivateKernelTailCircuit.bytecode,
+          MockHidingCircuit.bytecode,
+        ].map(base64 => gunzip(Buffer.from(base64, 'base64'))),
+      );
       const circuitKinds = [CircuitKind.App, CircuitKind.Kernel, CircuitKind.Kernel, CircuitKind.HidingKernel];
 
       // Initialize AztecClientBackend with the given bytecodes
