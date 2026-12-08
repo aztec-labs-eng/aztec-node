@@ -220,19 +220,7 @@ export class LogService {
     );
 
     const l2Tips = await this.l2TipsStore.getL2Tips();
-
-    const storeReads: SharedStoreReads = {
-      recipientKeys: once(() => this.#getRecipientKeys(recipient, contractAddress)),
-      registeredSecrets: once(() => this.messagingSecretSourcesStore.getSharedSecretsForRecipient(recipient)),
-    };
-    const secretsPerKind = await allToCompletion(
-      secretKinds.map(kind => this.#getSecretsOfKind(kind, recipient, contractAddress, storeReads)),
-    );
-
-    // These can overlap (a sender that is also a PXE account, or a registered secret that coincides with a key-derived
-    // or provided one), so we deduplicate the combined set.
-    const combinedSecrets = [...secretsPerKind.flat(), ...providedSecrets];
-    const secrets = Array.from(new Map(combinedSecrets.map(secret => [secret.toString(), secret])).values());
+    const secrets = await this.#getSecrets(contractAddress, recipient, secretKinds, providedSecrets);
 
     const logs = await syncTaggedPrivateLogs(
       secrets,
@@ -245,6 +233,74 @@ export class LogService {
     );
 
     return logs.map(({ log, messagingSecret }) => ({ ...LogService.#toRetrievedTaggedLog(log), messagingSecret }));
+  }
+
+  /**
+   * Finds the recipients that received tagged private logs in blocks after `afterBlock`. It scans the secrets of
+   * every query in one batched pass, with the same windows as {@link fetchTaggedLogs}. It does not persist tagging
+   * indexes, so a later {@link fetchTaggedLogs} still returns the logs it finds.
+   */
+  public async findRecipientsWithNewLogs(
+    queries: RecipientLogQuery[],
+    afterBlock: BlockNumber,
+  ): Promise<AztecAddress[]> {
+    for (const { recipient } of queries) {
+      assertAllowedScope(recipient, this.scopes);
+    }
+
+    const recipientsBySecret = new Map<string, { secret: MessagingSecret; recipients: Set<string> }>();
+    const secretsPerQuery = await allToCompletion(
+      queries.map(q => this.#getSecrets(q.contract, q.recipient, q.secretKinds, q.providedSecrets)),
+    );
+    queries.forEach(({ recipient }, i) => {
+      for (const secret of secretsPerQuery[i]) {
+        const key = secret.toString();
+        const entry = recipientsBySecret.get(key) ?? { secret, recipients: new Set<string>() };
+        entry.recipients.add(recipient.toString());
+        recipientsBySecret.set(key, entry);
+      }
+    });
+
+    const l2Tips = await this.l2TipsStore.getL2Tips();
+    const logs = await syncTaggedPrivateLogs(
+      Array.from(recipientsBySecret.values(), ({ secret }) => secret),
+      this.aztecNode,
+      this.recipientTaggingStore,
+      this.siloedTagCache,
+      this.anchorBlockHeader,
+      l2Tips.finalized.block.number,
+      this.changeSetId,
+      { persistIndexes: false },
+    );
+
+    const found = new Set<string>();
+    for (const { log, messagingSecret } of logs) {
+      if (log.blockNumber > afterBlock) {
+        recipientsBySecret.get(messagingSecret.toString())!.recipients.forEach(r => found.add(r));
+      }
+    }
+    return Array.from(found, AztecAddress.fromStringUnsafe);
+  }
+
+  /** The deduplicated messaging secrets of the given kinds for a recipient in a contract, plus the provided ones. */
+  async #getSecrets(
+    contractAddress: AztecAddress,
+    recipient: AztecAddress,
+    secretKinds: MessagingSecretKind[],
+    providedSecrets: MessagingSecret[],
+  ): Promise<MessagingSecret[]> {
+    const storeReads: SharedStoreReads = {
+      recipientKeys: once(() => this.#getRecipientKeys(recipient, contractAddress)),
+      registeredSecrets: once(() => this.messagingSecretSourcesStore.getSharedSecretsForRecipient(recipient)),
+    };
+    const secretsPerKind = await allToCompletion(
+      secretKinds.map(kind => this.#getSecretsOfKind(kind, recipient, contractAddress, storeReads)),
+    );
+
+    // These can overlap (a sender that is also a PXE account, or a registered secret that coincides with a key-derived
+    // or provided one), so we deduplicate the combined set.
+    const combinedSecrets = [...secretsPerKind.flat(), ...providedSecrets];
+    return Array.from(new Map(combinedSecrets.map(secret => [secret.toString(), secret])).values());
   }
 
   #getSecretsOfKind(
@@ -384,6 +440,15 @@ export class LogService {
     };
   }
 }
+
+/** The secrets to scan for one recipient in one contract. See {@link LogService.findRecipientsWithNewLogs}. */
+export type RecipientLogQuery = {
+  contract: AztecAddress;
+  recipient: AztecAddress;
+  secretKinds: MessagingSecretKind[];
+  /** App-siloed secrets that PXE cannot enumerate from its stores, as in {@link LogService.fetchTaggedLogs}. */
+  providedSecrets: MessagingSecret[];
+};
 
 /** A tagged log fetched from the node, together with the onchain context of the tx that emitted it. */
 export type RetrievedTaggedLog = TxOnchainContext & {

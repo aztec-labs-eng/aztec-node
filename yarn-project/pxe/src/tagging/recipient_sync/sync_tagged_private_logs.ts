@@ -88,6 +88,11 @@ import { findHighestIndexes } from './utils/find_highest_indexes.js';
  * unconstrained) into a single flat array, make one batched `getAllPrivateLogsByTags` call (which internally
  * chunks at MAX_RPC_LEN), then split results back per secret using tracked offsets. Only secrets whose window
  * advanced are kept for the next iteration.
+ *
+ * # Scanning without persisting
+ *
+ * With `persistIndexes: false` the scan reads the stored indexes but writes none, and advances the windows in memory
+ * only. It returns the same logs, and a later persisting sync still returns them too.
  */
 export async function syncTaggedPrivateLogs(
   secrets: MessagingSecret[],
@@ -97,6 +102,7 @@ export async function syncTaggedPrivateLogs(
   anchorBlockHeader: BlockHeader,
   finalizedBlockNumber: BlockNumber,
   changeSetId: ChangeSetId,
+  { persistIndexes = true }: { persistIndexes?: boolean } = {},
 ): Promise<LogWithMessagingSecret[]> {
   if (secrets.length === 0) {
     return [];
@@ -133,6 +139,7 @@ export async function syncTaggedPrivateLogs(
               currentTimestamp,
               finalizedBlockNumber,
               changeSetId,
+              persistIndexes,
             )
           : await processUnconstrainedResults(
               pendingSecret,
@@ -141,6 +148,7 @@ export async function syncTaggedPrivateLogs(
               currentTimestamp,
               finalizedBlockNumber,
               changeSetId,
+              persistIndexes,
             );
       }),
     );
@@ -247,6 +255,7 @@ async function processConstrainedResults(
   currentTimestamp: bigint,
   finalizedBlockNumber: BlockNumber,
   changeSetId: ChangeSetId,
+  persistIndexes: boolean,
 ): Promise<PendingSecret | undefined> {
   // Find where the contiguous run of indexes ends; all logs in the batch fall within this prefix.
   const indexesWithLogs = new Set(logsWithIndexes.map(l => l.taggingIndex));
@@ -259,7 +268,7 @@ async function processConstrainedResults(
   // transaction, guaranteeing the log cannot disappear once included, so we persist even when a gap stops the scan.
   // This lets the next sync round skip already-finalized indexes.
   const { highestFinalizedIndex } = findHighestIndexes(logsWithIndexes, currentTimestamp, finalizedBlockNumber);
-  if (highestFinalizedIndex !== undefined) {
+  if (highestFinalizedIndex !== undefined && persistIndexes) {
     await taggingStore.updateHighestFinalizedIndex(pending.secret, highestFinalizedIndex, changeSetId);
   }
 
@@ -304,6 +313,7 @@ async function processUnconstrainedResults(
   currentTimestamp: bigint,
   finalizedBlockNumber: BlockNumber,
   changeSetId: ChangeSetId,
+  persistIndexes: boolean,
 ): Promise<PendingSecret | undefined> {
   const { highestAgedIndex, highestFinalizedIndex } = findHighestIndexes(
     logsWithIndexes,
@@ -312,7 +322,7 @@ async function processUnconstrainedResults(
   );
 
   // Store updates in data provider and update local variables
-  if (highestAgedIndex !== undefined) {
+  if (highestAgedIndex !== undefined && persistIndexes) {
     await taggingStore.updateHighestAgedIndex(pending.secret, highestAgedIndex, changeSetId);
   }
 
@@ -328,7 +338,9 @@ async function processUnconstrainedResults(
     );
   }
 
-  await taggingStore.updateHighestFinalizedIndex(pending.secret, highestFinalizedIndex, changeSetId);
+  if (persistIndexes) {
+    await taggingStore.updateHighestFinalizedIndex(pending.secret, highestFinalizedIndex, changeSetId);
+  }
 
   // For the next iteration we want to look only at indexes for which we have not yet fetched logs while
   // ensuring that we do not look further than WINDOW_LEN ahead of the highest finalized index.
