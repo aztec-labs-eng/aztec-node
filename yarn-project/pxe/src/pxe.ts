@@ -78,8 +78,8 @@ import { PXEDebugUtils } from './debug/pxe_debug_utils.js';
 import { enrichPublicSimulationError, enrichSimulationError } from './error_enriching.js';
 import { PrivateEventFilterValidator } from './events/private_event_filter_validator.js';
 import type { ExecutionHooks } from './hooks/index.js';
-import { TxResolverService } from './messages/tx_resolver_service.js';
 import { type AccountsWithNewLogs, findAccountsWithNewLogs } from './logs/find_accounts_with_new_logs.js';
+import { TxResolverService } from './messages/tx_resolver_service.js';
 import { type CachingAztecNode, withCache } from './node/caching_aztec_node.js';
 import { OperationQueue, type SyncedOperationContext } from './operation_queue.js';
 import {
@@ -929,15 +929,19 @@ export class PXE {
    * @param contracts - The contracts whose logs to scan for.
    * @param accounts - The accounts to scan for. Defaults to every account this PXE holds.
    * @param since - The block after which logs count as new: the `anchorBlock` of the previous scan.
+   * @param deliveryModes - The delivery modes to scan for. Defaults to both. Scanning only constrained deliveries
+   * queries far fewer tags, but does not find interactive handshakes.
    */
   public async findAccountsWithNewLogs({
     contracts,
     accounts,
     since,
+    deliveryModes,
   }: {
     contracts: AztecAddress[];
     accounts?: AztecAddress[];
     since?: L2BlockId;
+    deliveryModes?: OnchainDeliveryMode[];
   }): Promise<AccountsWithNewLogs> {
     const pxeAccounts = await this.keyStore.getAccounts();
     const scanned = accounts ?? pxeAccounts;
@@ -959,7 +963,7 @@ export class PXE {
           caches: this.caches,
           implicitAccountSenders: this.implicitAccountSenders,
         },
-        { contracts, accounts: scanned, since, anchorBlockHeader, changeSetId },
+        { contracts, accounts: scanned, since, deliveryModes, anchorBlockHeader, changeSetId },
       ),
     );
   }

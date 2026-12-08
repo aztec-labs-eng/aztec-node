@@ -14,6 +14,7 @@ import {
   deriveEcdhSharedSecretPoint,
   protectFromForgery,
 } from '@aztec-labs/stdlib/logs';
+import { Buffer } from 'buffer';
 
 import type { FactStore } from '../storage/fact_store/fact_store.js';
 import { FactCollectionKey } from '../storage/fact_store/fact_store_keys.js';

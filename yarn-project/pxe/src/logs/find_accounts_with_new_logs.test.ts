@@ -18,6 +18,7 @@ import {
   protectFromForgery,
 } from '@aztec-labs/stdlib/logs';
 import { makeBlockHeader, makeL2Tips, randomPrivateLogResult } from '@aztec-labs/stdlib/testing';
+import { Buffer } from 'buffer';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
 import { createPxeCaches } from '../pxe_caches.js';
@@ -96,11 +97,12 @@ describe('findAccountsWithNewLogs', () => {
     return completeAddress.address;
   }
 
-  function find(sinceBlock: L2BlockId | undefined) {
+  function find(sinceBlock: L2BlockId | undefined, deliveryModes?: OnchainDeliveryMode[]) {
     return findAccountsWithNewLogs(deps, {
       contracts: [contract],
       accounts: [alice, bob],
       since: sinceBlock,
+      deliveryModes,
       anchorBlockHeader: ANCHOR_BLOCK_HEADER,
       changeSetId: CHANGE_SET_ID,
     });
@@ -111,14 +113,24 @@ describe('findAccountsWithNewLogs', () => {
     logsByTag.set(tag.toString(), randomPrivateLogResult({ blockNumber, includeEffects: true }));
   }
 
-  async function recipientTskSecret(recipient: AztecAddress) {
+  async function recipientTskSecret(
+    recipient: AztecAddress,
+    deliveryMode: OnchainDeliveryMode = OnchainDeliveryMode.CONSTRAINED,
+  ) {
     return MessagingSecret.computeFromRecipientTsk(
       await keyStore.getMasterTaggingSecretKey(recipient),
       contract,
       recipient,
-      OnchainDeliveryMode.CONSTRAINED,
+      deliveryMode,
     );
   }
+
+  it('scans only the secrets of the requested delivery modes', async () => {
+    await serveLog(await recipientTskSecret(alice, OnchainDeliveryMode.UNCONSTRAINED), 50);
+    await serveLog(await recipientTskSecret(bob, OnchainDeliveryMode.CONSTRAINED), 50);
+
+    expect((await find(since, [OnchainDeliveryMode.CONSTRAINED])).accounts).toEqual([bob]);
+  });
 
   it('returns the accounts that received a log after since', async () => {
     await serveLog(await recipientTskSecret(alice), 50);

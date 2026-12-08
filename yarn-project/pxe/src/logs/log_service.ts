@@ -239,10 +239,13 @@ export class LogService {
    * Finds the recipients that received tagged private logs in blocks after `afterBlock`. It scans the secrets of
    * every query in one batched pass, with the same windows as {@link fetchTaggedLogs}. It does not persist tagging
    * indexes, so a later {@link fetchTaggedLogs} still returns the logs it finds.
+   *
+   * @param deliveryModes - The delivery modes whose secrets to scan.
    */
   public async findRecipientsWithNewLogs(
     queries: RecipientLogQuery[],
     afterBlock: BlockNumber,
+    deliveryModes: OnchainDeliveryMode[],
   ): Promise<AztecAddress[]> {
     for (const { recipient } of queries) {
       assertAllowedScope(recipient, this.scopes);
@@ -253,7 +256,7 @@ export class LogService {
       queries.map(q => this.#getSecrets(q.contract, q.recipient, q.secretKinds, q.providedSecrets)),
     );
     queries.forEach(({ recipient }, i) => {
-      for (const secret of secretsPerQuery[i]) {
+      for (const secret of secretsPerQuery[i].filter(s => deliveryModes.includes(s.deliveryMode))) {
         const key = secret.toString();
         const entry = recipientsBySecret.get(key) ?? { secret, recipients: new Set<string>() };
         entry.recipients.add(recipient.toString());

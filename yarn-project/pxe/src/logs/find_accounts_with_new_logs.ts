@@ -7,6 +7,7 @@ import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import type { L2BlockId, L2TipsProvider } from '@aztec-labs/stdlib/block';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/server';
 import { computeAddressSecret } from '@aztec-labs/stdlib/keys';
+import { OnchainDeliveryMode } from '@aztec-labs/stdlib/logs';
 import type { BlockHeader } from '@aztec-labs/stdlib/tx';
 
 import {
@@ -68,6 +69,10 @@ export type AccountsWithNewLogs = {
  * account, and the secrets of the handshakes the standard HandshakeRegistry discovered for it. An account that
  * received a new handshake is also returned, as syncing it discovers the handshake and the messages sent with it.
  * Secrets that a contract's custom sync handler provides are not searched.
+ *
+ * Unconstrained secrets scan a whole window of tags each, constrained ones about two at steady state. A caller that
+ * only needs constrained deliveries can pass `deliveryModes: [OnchainDeliveryMode.CONSTRAINED]` to scan far fewer
+ * tags. Interactive handshakes are then not found, since the message that creates one is unconstrained.
  */
 export async function findAccountsWithNewLogs(
   deps: FindAccountsWithNewLogsDeps,
@@ -75,12 +80,14 @@ export async function findAccountsWithNewLogs(
     contracts,
     accounts,
     since,
+    deliveryModes = [OnchainDeliveryMode.UNCONSTRAINED, OnchainDeliveryMode.CONSTRAINED],
     anchorBlockHeader,
     changeSetId,
   }: {
     contracts: AztecAddress[];
     accounts: AztecAddress[];
     since: L2BlockId | undefined;
+    deliveryModes?: OnchainDeliveryMode[];
     anchorBlockHeader: BlockHeader;
     changeSetId: ChangeSetId;
   },
@@ -92,7 +99,7 @@ export async function findAccountsWithNewLogs(
 
   const groups = chunk(accounts, ACCOUNTS_PER_GROUP);
   const found = await asyncPool(MAX_CONCURRENT_GROUPS, groups, group =>
-    scanGroup(deps, group, contracts, afterBlock, anchorBlockHeader, changeSetId),
+    scanGroup(deps, group, contracts, afterBlock, deliveryModes, anchorBlockHeader, changeSetId),
   );
 
   return { accounts: found.flat(), anchorBlock, complete };
@@ -120,6 +127,7 @@ async function scanGroup(
   accounts: AztecAddress[],
   contracts: AztecAddress[],
   afterBlock: BlockNumber,
+  deliveryModes: OnchainDeliveryMode[],
   anchorBlockHeader: BlockHeader,
   changeSetId: ChangeSetId,
 ): Promise<AztecAddress[]> {
@@ -142,7 +150,7 @@ async function scanGroup(
   );
 
   const [withNewLogs, withNewHandshakes] = await Promise.all([
-    logService.findRecipientsWithNewLogs(queriesPerAccount.flat(), afterBlock),
+    logService.findRecipientsWithNewLogs(queriesPerAccount.flat(), afterBlock, deliveryModes),
     findAccountsWithNewHandshakes(deps.aztecNode, accounts, afterBlock, anchorBlockHeader),
   ]);
 

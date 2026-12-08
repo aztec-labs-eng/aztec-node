@@ -7,6 +7,7 @@ import { STANDARD_HANDSHAKE_REGISTRY_ADDRESS } from '@aztec-labs/standard-contra
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { computeAddressSecret, deriveKeys, derivePublicKeyFromSecretKey } from '@aztec-labs/stdlib/keys';
 import { deriveEcdhSharedSecretPoint, protectFromForgery } from '@aztec-labs/stdlib/logs';
+import { Buffer } from 'buffer';
 
 import { FactStore } from '../storage/fact_store/fact_store.js';
 import { FactCollectionKey } from '../storage/fact_store/fact_store_keys.js';
