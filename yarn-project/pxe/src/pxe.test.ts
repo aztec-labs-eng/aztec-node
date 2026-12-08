@@ -60,6 +60,7 @@ describe('PXE', () => {
   let kvStore: AztecLMDBStoreV2;
   let node: MockProxy<AztecNode>;
   let nodeDebug: MockProxy<AztecNodeDebug>;
+  let createTestPxe: (configOverrides?: Partial<PXEConfig>) => Promise<PXE>;
   const lastKnownBlockNumber = BlockNumber(42);
 
   beforeAll(async () => {
@@ -118,6 +119,17 @@ describe('PXE', () => {
       txsLimits: { gas: { daGas: 117_668, l2Gas: 6_540_000 } },
     });
 
+    createTestPxe = async (configOverrides = {}) =>
+      PXE.create({
+        node,
+        nodeDebug,
+        store: await openTmpStore('test'),
+        proofCreator: kernelProver,
+        simulator,
+        protocolContractsProvider,
+        preloadedContractsProvider,
+        config: { ...config, ...configOverrides },
+      });
     pxe = await PXE.create({
       node,
       nodeDebug,
@@ -160,6 +172,19 @@ describe('PXE', () => {
     const senders = await pxe.getMessagingSecretSources({ kind: 'address-derived' });
     const senderAddresses = senders.map(s => s.sender.toString());
     expect(senderAddresses).not.toContain(address.toString());
+  });
+
+  it('adds a keystore account as a sender when PXE does not treat its accounts as senders', async () => {
+    const explicitSendersPxe = await createTestPxe({ implicitAccountSenders: false });
+    try {
+      const { address } = await explicitSendersPxe.registerAccount(await deriveKeys(Fr.random()), Fr.random());
+      await explicitSendersPxe.registerMessagingSecretSource({ kind: 'address-derived', sender: address });
+
+      const senders = await explicitSendersPxe.getMessagingSecretSources({ kind: 'address-derived' });
+      expect(senders.map(s => s.sender)).toEqual([address]);
+    } finally {
+      await explicitSendersPxe.stop();
+    }
   });
 
   it('lists registered senders and arbitrary secrets together', async () => {

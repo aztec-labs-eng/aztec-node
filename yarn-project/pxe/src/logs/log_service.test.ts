@@ -602,13 +602,16 @@ describe('LogService', () => {
     let sender: AztecAddress;
     let senderIndex0Tag: SiloedTag;
     let senderLog: LogResult;
+    let testContext: Awaited<ReturnType<typeof createTestLogService>>;
+    let l2TipsProvider: MockProxy<L2TipsProvider>;
+    let scopes: AztecAddress[];
 
     beforeEach(async () => {
       contractAddress = await AztecAddress.random();
 
-      const l2TipsProvider = mock<L2TipsProvider>();
-      const scopes: AztecAddress[] = [];
-      const testContext = await createTestLogService(l2TipsProvider, scopes);
+      l2TipsProvider = mock<L2TipsProvider>();
+      scopes = [];
+      testContext = await createTestLogService(l2TipsProvider, scopes);
       ({ aztecNode, keyStore, messagingSecretSourcesStore, addressStore, logService } = testContext);
       l2TipsProvider.getL2Tips.mockResolvedValue(makeL2Tips(testContext.anchorBlockHeader.globalVariables.blockNumber));
 
@@ -687,6 +690,82 @@ describe('LogService', () => {
       expect(discovered.map(l => l.txHash)).toEqual([senderLog.txHash]);
     });
 
+    describe('messages from another account of the PXE', () => {
+      let otherAccount: AztecAddress;
+      let otherAccountLog: LogResult;
+
+      beforeEach(async () => {
+        otherAccount = (await keyStore.addAccount(await deriveKeys(new Fr(2)), Fr.random())).address;
+        otherAccountLog = randomPrivateLogResult({ blockNumber: INITIAL_L2_BLOCK_NUM + 1, includeEffects: true });
+        servePrivateLogsByTag(
+          aztecNode,
+          new Map([[(await addressDerivedTag(otherAccount)).toString(), otherAccountLog]]),
+        );
+      });
+
+      it('discovers them without registering the account as a sender', async () => {
+        const discovered = await logService.fetchTaggedLogs(contractAddress, recipient, ALL_MESSAGING_SECRET_KINDS, []);
+
+        expect(discovered.map(l => l.txHash)).toEqual([otherAccountLog.txHash]);
+      });
+
+      describe('without implicit account senders', () => {
+        beforeEach(() => {
+          logService = new LogService(
+            aztecNode,
+            testContext.anchorBlockHeader,
+            l2TipsProvider,
+            keyStore,
+            testContext.recipientTaggingStore,
+            new SiloedTagCache(),
+            messagingSecretSourcesStore,
+            addressStore,
+            scopes,
+            'test',
+            false,
+          );
+        });
+
+        it('does not discover them while the account is not a registered sender', async () => {
+          const discovered = await logService.fetchTaggedLogs(
+            contractAddress,
+            recipient,
+            ALL_MESSAGING_SECRET_KINDS,
+            [],
+          );
+
+          expect(discovered).toEqual([]);
+        });
+
+        it('discovers them once the account is a registered sender', async () => {
+          await messagingSecretSourcesStore.addSender(otherAccount);
+
+          const discovered = await logService.fetchTaggedLogs(
+            contractAddress,
+            recipient,
+            ALL_MESSAGING_SECRET_KINDS,
+            [],
+          );
+
+          expect(discovered.map(l => l.txHash)).toEqual([otherAccountLog.txHash]);
+        });
+
+        it('still discovers messages an account sends to itself', async () => {
+          const selfLog = randomPrivateLogResult({ blockNumber: INITIAL_L2_BLOCK_NUM + 1, includeEffects: true });
+          servePrivateLogsByTag(aztecNode, new Map([[(await addressDerivedTag(recipient)).toString(), selfLog]]));
+
+          const discovered = await logService.fetchTaggedLogs(
+            contractAddress,
+            recipient,
+            ALL_MESSAGING_SECRET_KINDS,
+            [],
+          );
+
+          expect(discovered.map(l => l.txHash)).toEqual([selfLog.txHash]);
+        });
+      });
+    });
+
     async function addressDerivedTag(externalAddress: AztecAddress): Promise<SiloedTag> {
       const appSecret = await MessagingSecret.computeAddressDerived({
         localAddress: recipientCompleteAddress,
@@ -728,6 +807,7 @@ async function createTestLogService(
     addressStore,
     scopes,
     'test',
+    true,
   );
 
   return {
