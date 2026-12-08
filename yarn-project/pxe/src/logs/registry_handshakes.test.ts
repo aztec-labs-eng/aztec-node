@@ -67,12 +67,7 @@ describe('registry handshakes', () => {
       const ephPk = await derivePublicKeyFromSecretKey(GrumpkinScalar.random());
       const handshakes = discoveredBlocks.map(originBlockNumber => ({ ephPk, originBlockNumber }));
 
-      expect(
-        hasUndiscoveredHandshakes(
-          logBlocks.map(blockNumber => ({ blockNumber })),
-          handshakes,
-        ),
-      ).toBe(undiscovered);
+      expect(hasUndiscoveredHandshakes(logBlocks, handshakes)).toBe(undiscovered);
     },
   );
 });

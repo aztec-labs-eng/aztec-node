@@ -236,37 +236,37 @@ export class LogService {
   }
 
   /**
-   * Finds the recipients that received tagged private logs in blocks after `afterBlock`. It scans the secrets of
-   * every query in one batched pass, with the same windows as {@link fetchTaggedLogs}. It does not persist tagging
-   * indexes, so a later {@link fetchTaggedLogs} still returns the logs it finds.
+   * Finds the blocks of the tagged private logs of each query. It scans the secrets of every query in one batched
+   * pass, with the same windows as {@link fetchTaggedLogs}. It does not persist tagging indexes, so a later
+   * {@link fetchTaggedLogs} still returns the logs it finds.
    *
    * @param deliveryModes - The delivery modes whose secrets to scan.
+   * @returns For each query, the block number of each log found with its secrets.
    */
-  public async findRecipientsWithNewLogs(
+  public async findLogBlocks(
     queries: RecipientLogQuery[],
-    afterBlock: BlockNumber,
     deliveryModes: OnchainDeliveryMode[],
-  ): Promise<AztecAddress[]> {
+  ): Promise<BlockNumber[][]> {
     for (const { recipient } of queries) {
       assertAllowedScope(recipient, this.scopes);
     }
 
-    const recipientsBySecret = new Map<string, { secret: MessagingSecret; recipients: Set<string> }>();
+    const queriesBySecret = new Map<string, { secret: MessagingSecret; queryIndexes: number[] }>();
     const secretsPerQuery = await allToCompletion(
       queries.map(q => this.#getSecrets(q.contract, q.recipient, q.secretKinds, q.providedSecrets)),
     );
-    queries.forEach(({ recipient }, i) => {
-      for (const secret of secretsPerQuery[i].filter(s => deliveryModes.includes(s.deliveryMode))) {
+    secretsPerQuery.forEach((secrets, i) => {
+      for (const secret of secrets.filter(s => deliveryModes.includes(s.deliveryMode))) {
         const key = secret.toString();
-        const entry = recipientsBySecret.get(key) ?? { secret, recipients: new Set<string>() };
-        entry.recipients.add(recipient.toString());
-        recipientsBySecret.set(key, entry);
+        const entry = queriesBySecret.get(key) ?? { secret, queryIndexes: [] };
+        entry.queryIndexes.push(i);
+        queriesBySecret.set(key, entry);
       }
     });
 
     const l2Tips = await this.l2TipsStore.getL2Tips();
     const logs = await syncTaggedPrivateLogs(
-      Array.from(recipientsBySecret.values(), ({ secret }) => secret),
+      Array.from(queriesBySecret.values(), ({ secret }) => secret),
       this.aztecNode,
       this.recipientTaggingStore,
       this.siloedTagCache,
@@ -276,13 +276,13 @@ export class LogService {
       { persistIndexes: false },
     );
 
-    const found = new Set<string>();
+    const blocksPerQuery: BlockNumber[][] = queries.map(() => []);
     for (const { log, messagingSecret } of logs) {
-      if (log.blockNumber > afterBlock) {
-        recipientsBySecret.get(messagingSecret.toString())!.recipients.forEach(r => found.add(r));
+      for (const i of queriesBySecret.get(messagingSecret.toString())!.queryIndexes) {
+        blocksPerQuery[i].push(log.blockNumber);
       }
     }
-    return Array.from(found, AztecAddress.fromStringUnsafe);
+    return blocksPerQuery;
   }
 
   /** The deduplicated messaging secrets of the given kinds for a recipient in a contract, plus the provided ones. */
@@ -444,7 +444,7 @@ export class LogService {
   }
 }
 
-/** The secrets to scan for one recipient in one contract. See {@link LogService.findRecipientsWithNewLogs}. */
+/** The secrets to scan for one recipient in one contract. See {@link LogService.findLogBlocks}. */
 export type RecipientLogQuery = {
   contract: AztecAddress;
   recipient: AztecAddress;

@@ -156,18 +156,31 @@ async function scanGroup(
     accounts.map((account, i) => getAccountQueries(deps, account, handshakesPerAccount[i], contracts)),
   );
 
-  const [withNewLogs, withUndiscoveredHandshakes] = await Promise.all([
-    logService.findRecipientsWithNewLogs(queriesPerAccount.flat(), afterBlock, deliveryModes),
-    findAccountsWithUndiscoveredHandshakes(deps.aztecNode, accounts, handshakesPerAccount, anchorBlockHeader),
+  const [blocksPerQuery, nonInteractiveHandshakeBlocks] = await Promise.all([
+    logService.findLogBlocks(queriesPerAccount.flat(), deliveryModes),
+    getNonInteractiveHandshakeLogBlocks(deps.aztecNode, accounts, anchorBlockHeader),
   ]);
 
-  const found = new Set([...withNewLogs, ...withUndiscoveredHandshakes].map(account => account.toString()));
-  return accounts.filter(account => found.has(account.toString()));
+  // Each account has one query per contract, then one for the registry (see `getAccountQueries`).
+  const blocksPerAccount = chunk(blocksPerQuery, contracts.length + 1);
+  return accounts.filter((_, i) => {
+    const contractLogBlocks = blocksPerAccount[i].slice(0, contracts.length).flat();
+    const interactiveHandshakeBlocks = blocksPerAccount[i][contracts.length];
+    // Handshake logs are checked whatever their block, not only after `since`, so an account with a handshake that
+    // no sync discovered is reported even if the handshake is older than `since`.
+    return (
+      contractLogBlocks.some(block => block > afterBlock) ||
+      hasUndiscoveredHandshakes(
+        [...interactiveHandshakeBlocks, ...nonInteractiveHandshakeBlocks[i]],
+        handshakesPerAccount[i],
+      )
+    );
+  });
 }
 
 /**
- * The queries for one account: each contract with every secret kind and the account's registry handshakes, and the
- * registry itself with the account's recipient-tsk secrets, which tag the interactive handshake messages it signs.
+ * The queries for one account: each contract with every secret kind and the account's registry handshakes, then the
+ * registry with the account's recipient-tsk secrets, which tag the messages that create its interactive handshakes.
  */
 async function getAccountQueries(
   { keyStore, addressStore }: FindAccountsWithNewLogsDeps,
@@ -207,19 +220,13 @@ async function getAccountQueries(
   ];
 }
 
-/**
- * The accounts with a non-interactive handshake log that the standard HandshakeRegistry has not discovered yet. The
- * scan cannot search with such a handshake's secrets, so it reports the account: syncing it discovers the handshake and
- * the messages sent with it. All of an account's handshake logs are checked, not only those after `since`, so an
- * account that a sync never covered is reported too.
- */
-async function findAccountsWithUndiscoveredHandshakes(
+/** The block of each non-interactive handshake log of each account, from which the registry discovers handshakes. */
+async function getNonInteractiveHandshakeLogBlocks(
   aztecNode: AztecNode,
   accounts: AztecAddress[],
-  handshakesPerAccount: DiscoveredHandshake[][],
   anchorBlockHeader: BlockHeader,
-): Promise<AztecAddress[]> {
+): Promise<BlockNumber[][]> {
   const tags = await Promise.all(accounts.map(getNonInteractiveHandshakeLogTag));
   const logsPerTag = await getAllPrivateLogsByTags(aztecNode, tags, await anchorBlockHeader.toBlockParameter());
-  return accounts.filter((_, i) => hasUndiscoveredHandshakes(logsPerTag[i], handshakesPerAccount[i]));
+  return logsPerTag.map(logs => logs.map(log => log.blockNumber));
 }

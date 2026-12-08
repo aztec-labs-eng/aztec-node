@@ -125,6 +125,21 @@ describe('findAccountsWithNewLogs', () => {
     );
   }
 
+  it('returns an account with an interactive handshake older than since that the registry has not discovered', async () => {
+    const messageSecret = await MessagingSecret.computeFromRecipientTsk(
+      await keyStore.getMasterTaggingSecretKey(alice),
+      STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
+      alice,
+      OnchainDeliveryMode.UNCONSTRAINED,
+    );
+    await serveLog(messageSecret, 35);
+
+    const result = await find(since);
+
+    expect(result.accounts).toEqual([alice]);
+    expect(result.complete).toBe(true);
+  });
+
   it('scans only the secrets of the requested delivery modes', async () => {
     await serveLog(await recipientTskSecret(alice, OnchainDeliveryMode.UNCONSTRAINED), 50);
     await serveLog(await recipientTskSecret(bob, OnchainDeliveryMode.CONSTRAINED), 50);

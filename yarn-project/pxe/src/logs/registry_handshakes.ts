@@ -75,21 +75,21 @@ export async function getHandshakeSecretPoints(
 }
 
 /**
- * Whether the registry has not yet discovered the handshake of one of `handshakeLogs`, the logs found with the
- * recipient's {@link getNonInteractiveHandshakeLogTag}. The registry records each handshake it discovers with the block
- * of its log, so a block with more handshake logs than discovered handshakes holds an undiscovered one.
+ * Whether the registry has not yet discovered the handshake of one of a recipient's handshake logs: its
+ * non-interactive handshake logs, and the messages that create its interactive handshakes. The registry records each
+ * handshake it discovers with the block of its log, so a block with more handshake logs than discovered handshakes
+ * holds an undiscovered one.
+ *
+ * @param handshakeLogBlocks - The block number of each handshake log.
  */
-export function hasUndiscoveredHandshakes(
-  handshakeLogs: { blockNumber: number }[],
-  handshakes: DiscoveredHandshake[],
-): boolean {
+export function hasUndiscoveredHandshakes(handshakeLogBlocks: number[], handshakes: DiscoveredHandshake[]): boolean {
   const discoveredPerBlock = new Map<number | undefined, number>();
   for (const { originBlockNumber } of handshakes) {
     discoveredPerBlock.set(originBlockNumber, (discoveredPerBlock.get(originBlockNumber) ?? 0) + 1);
   }
   const logsPerBlock = new Map<number, number>();
-  for (const { blockNumber } of handshakeLogs) {
-    logsPerBlock.set(blockNumber, (logsPerBlock.get(blockNumber) ?? 0) + 1);
+  for (const block of handshakeLogBlocks) {
+    logsPerBlock.set(block, (logsPerBlock.get(block) ?? 0) + 1);
   }
   return Array.from(logsPerBlock).some(([block, count]) => count > (discoveredPerBlock.get(block) ?? 0));
 }
