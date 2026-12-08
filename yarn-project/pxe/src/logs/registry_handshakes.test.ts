@@ -4,18 +4,17 @@ import { GrumpkinScalar } from '@aztec-labs/foundation/curves/grumpkin';
 import { KeyStore } from '@aztec-labs/key-store';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { STANDARD_HANDSHAKE_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/handshake-registry/constants';
-import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { computeAddressSecret, deriveKeys, derivePublicKeyFromSecretKey } from '@aztec-labs/stdlib/keys';
 import { deriveEcdhSharedSecretPoint, protectFromForgery } from '@aztec-labs/stdlib/logs';
 import { Buffer } from 'buffer';
 
 import { FactStore } from '../storage/fact_store/fact_store.js';
 import { FactCollectionKey } from '../storage/fact_store/fact_store_keys.js';
-import { getDiscoveredHandshakeSecretPoints } from './registry_handshakes.js';
+import { getDiscoveredHandshakes, getHandshakeSecretPoints, hasUndiscoveredHandshakes } from './registry_handshakes.js';
 
 const CHANGE_SET_ID = 'test';
 
-describe('getDiscoveredHandshakeSecretPoints', () => {
+describe('registry handshakes', () => {
   it('derives the shared secret the sender stored for each handshake the registry discovered', async () => {
     const keyStore = new KeyStore(await openTmpStore('test'));
     const factStore = new FactStore(await openTmpStore('test'));
@@ -51,22 +50,29 @@ describe('getDiscoveredHandshakeSecretPoints', () => {
       await recipientAddress.getPreaddress(),
       await keyStore.getMasterIncomingViewingSecretKey(recipient),
     );
-    const points = await getDiscoveredHandshakeSecretPoints(factStore, recipient, addressSecret, CHANGE_SET_ID);
+    const handshakes = await getDiscoveredHandshakes(factStore, recipient, CHANGE_SET_ID);
+    const points = await getHandshakeSecretPoints(recipient, addressSecret, handshakes);
 
     expect(points).toEqual([senderSecret]);
   });
 
-  it('returns no secrets for an account with no discovered handshakes', async () => {
-    const factStore = new FactStore(await openTmpStore('test'));
-    factStore.beginChangeSet(CHANGE_SET_ID);
+  it.each([
+    { logBlocks: [], discoveredBlocks: [], undiscovered: false },
+    { logBlocks: [20], discoveredBlocks: [20], undiscovered: false },
+    { logBlocks: [20, 20], discoveredBlocks: [20], undiscovered: true },
+    { logBlocks: [20], discoveredBlocks: [21], undiscovered: true },
+  ])(
+    'finds an undiscovered handshake from logs in blocks $logBlocks and handshakes discovered in $discoveredBlocks',
+    async ({ logBlocks, discoveredBlocks, undiscovered }) => {
+      const ephPk = await derivePublicKeyFromSecretKey(GrumpkinScalar.random());
+      const handshakes = discoveredBlocks.map(originBlockNumber => ({ ephPk, originBlockNumber }));
 
-    const points = await getDiscoveredHandshakeSecretPoints(
-      factStore,
-      await AztecAddress.random(),
-      GrumpkinScalar.random(),
-      CHANGE_SET_ID,
-    );
-
-    expect(points).toEqual([]);
-  });
+      expect(
+        hasUndiscoveredHandshakes(
+          logBlocks.map(blockNumber => ({ blockNumber })),
+          handshakes,
+        ),
+      ).toBe(undiscovered);
+    },
+  );
 });

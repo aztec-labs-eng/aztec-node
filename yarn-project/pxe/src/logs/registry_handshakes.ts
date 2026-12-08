@@ -25,19 +25,19 @@ import type { ChangeSetId } from '../storage/staged_write_coordinator.js';
 const DISCOVERED_HANDSHAKES_TYPE_ID = sha256ToField([Buffer.from('HANDSHAKE_REGISTRY::DISCOVERED_HANDSHAKES')]);
 const DISCOVERED_HANDSHAKES_COLLECTION_ID = Fr.ZERO;
 
-/**
- * The shared secret points of the handshakes that the standard HandshakeRegistry discovered for `recipient`, read from
- * its facts without running the registry. Mirrors `get_handshake_secrets` in aztec-nr, which derives the same points
- * from the registry's `get_handshakes`.
- *
- * @param addressSecret - The recipient's address secret.
- */
-export async function getDiscoveredHandshakeSecretPoints(
+/** A handshake that the standard HandshakeRegistry discovered for an account. */
+export type DiscoveredHandshake = {
+  ephPk: Point;
+  /** The number of the block of the log the registry discovered the handshake from. */
+  originBlockNumber: number | undefined;
+};
+
+/** The handshakes that the standard HandshakeRegistry discovered for `recipient`, read from its facts. */
+export async function getDiscoveredHandshakes(
   factStore: FactStore,
   recipient: AztecAddress,
-  addressSecret: GrumpkinScalar,
   changeSetId: ChangeSetId,
-): Promise<Point[]> {
+): Promise<DiscoveredHandshake[]> {
   const collection = await factStore.getFactCollection(
     new FactCollectionKey(
       STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
@@ -47,19 +47,51 @@ export async function getDiscoveredHandshakeSecretPoints(
     ),
     changeSetId,
   );
-  if (!collection) {
-    return [];
-  }
+  // A fact's payload is a serialized `DiscoveredHandshake`: the ephemeral public key's coordinates.
+  return (collection?.facts ?? []).map(({ payload, originBlock }) => ({
+    ephPk: new Point(payload[0], payload[1]),
+    originBlockNumber: originBlock?.blockNumber,
+  }));
+}
 
+/**
+ * The shared secret points of `recipient`'s handshakes. Mirrors `get_handshake_secrets` in aztec-nr, which derives the
+ * same points from the registry's `get_handshakes`.
+ *
+ * @param addressSecret - The recipient's address secret.
+ */
+export async function getHandshakeSecretPoints(
+  recipient: AztecAddress,
+  addressSecret: GrumpkinScalar,
+  handshakes: DiscoveredHandshake[],
+): Promise<Point[]> {
   const recipientPoint = await recipient.toAddressPoint();
   return Promise.all(
-    collection.facts.map(async ({ payload }) => {
-      // A fact's payload is a serialized `DiscoveredHandshake`: the ephemeral public key's coordinates.
-      const ephPk = new Point(payload[0], payload[1]);
+    handshakes.map(async ({ ephPk }) => {
       const protectedEphPk = await protectFromForgery(ephPk, ephPk, recipientPoint);
       return deriveEcdhSharedSecretPoint(addressSecret, protectedEphPk);
     }),
   );
+}
+
+/**
+ * Whether the registry has not yet discovered the handshake of one of `handshakeLogs`, the logs found with the
+ * recipient's {@link getNonInteractiveHandshakeLogTag}. The registry records each handshake it discovers with the block
+ * of its log, so a block with more handshake logs than discovered handshakes holds an undiscovered one.
+ */
+export function hasUndiscoveredHandshakes(
+  handshakeLogs: { blockNumber: number }[],
+  handshakes: DiscoveredHandshake[],
+): boolean {
+  const discoveredPerBlock = new Map<number | undefined, number>();
+  for (const { originBlockNumber } of handshakes) {
+    discoveredPerBlock.set(originBlockNumber, (discoveredPerBlock.get(originBlockNumber) ?? 0) + 1);
+  }
+  const logsPerBlock = new Map<number, number>();
+  for (const { blockNumber } of handshakeLogs) {
+    logsPerBlock.set(blockNumber, (logsPerBlock.get(blockNumber) ?? 0) + 1);
+  }
+  return Array.from(logsPerBlock).some(([block, count]) => count > (discoveredPerBlock.get(block) ?? 0));
 }
 
 /** The messaging secrets of handshake secret points in `contract`, one per delivery mode, as aztec-nr scans them. */

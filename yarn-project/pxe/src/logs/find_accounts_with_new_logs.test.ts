@@ -150,38 +150,53 @@ describe('findAccountsWithNewLogs', () => {
     expect((await find(since)).accounts).toEqual([]);
   });
 
-  it('finds a log tagged with a handshake that the registry discovered', async () => {
-    const recipientPoint = await alice.toAddressPoint();
+  /** Records a handshake of `recipient` as the registry does when it discovers it from a log in `blockNumber`. */
+  async function recordDiscoveredHandshake(recipient: AztecAddress, blockNumber: number) {
+    const recipientPoint = await recipient.toAddressPoint();
     const ephSk = GrumpkinScalar.random();
     const ephPk = await derivePublicKeyFromSecretKey(ephSk);
-    const handshakeSecret = await protectFromForgery(
-      await deriveEcdhSharedSecretPoint(ephSk, recipientPoint),
-      ephPk,
-      recipientPoint,
-    );
     await factStore.recordFact(
       new FactCollectionKey(
         STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
-        { type: 'account', account: alice },
+        { type: 'account', account: recipient },
         sha256ToField([Buffer.from('HANDSHAKE_REGISTRY::DISCOVERED_HANDSHAKES')]),
         Fr.ZERO,
       ),
       sha256ToField([Buffer.from('HANDSHAKE_REGISTRY::HANDSHAKE_DISCOVERED')]),
       [ephPk.x, ephPk.y],
-      { blockNumber: 1, blockHash: Fr.random() },
+      { blockNumber, blockHash: Fr.random() },
       CHANGE_SET_ID,
     );
+    logsByTag.set(
+      (await getNonInteractiveHandshakeLogTag(recipient)).toString(),
+      randomPrivateLogResult({ blockNumber }),
+    );
+    // The sender's side of the handshake: the secret it tags its messages with.
+    return protectFromForgery(await deriveEcdhSharedSecretPoint(ephSk, recipientPoint), ephPk, recipientPoint);
+  }
+
+  it('finds a log tagged with a handshake that the registry discovered', async () => {
+    const handshakeSecret = await recordDiscoveredHandshake(alice, 20);
     const [, constrainedSecret] = await getHandshakeMessagingSecrets([handshakeSecret], contract);
     await serveLog(constrainedSecret, 50);
 
     expect((await find(since)).accounts).toEqual([alice]);
   });
 
-  it('returns an account that received a new handshake', async () => {
-    const tag = await getNonInteractiveHandshakeLogTag(bob);
-    logsByTag.set(tag.toString(), randomPrivateLogResult({ blockNumber: 50 }));
+  it('does not return an account whose handshakes the registry discovered and that has no new log', async () => {
+    await recordDiscoveredHandshake(alice, 20);
 
-    expect((await find(since)).accounts).toEqual([bob]);
+    expect((await find(since)).accounts).toEqual([]);
+  });
+
+  it('returns an account with a handshake that the registry has not discovered, however old', async () => {
+    const tag = await getNonInteractiveHandshakeLogTag(bob);
+    logsByTag.set(tag.toString(), randomPrivateLogResult({ blockNumber: 20 }));
+
+    const result = await find(since);
+
+    expect(result.accounts).toEqual([bob]);
+    expect(result.complete).toBe(true);
   });
 
   it('does not write tagging indexes', async () => {
