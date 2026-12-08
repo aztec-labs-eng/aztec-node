@@ -29,8 +29,9 @@ import { findAccountsWithNewLogs } from './find_accounts_with_new_logs.js';
  * Benchmark for the multi-account scan of a PXE that holds many accounts, with implicit account senders off.
  *
  * Each scenario scans one contract for N accounts at steady state, with one account holding one new constrained log,
- * either for both delivery modes or for constrained deliveries only. It reports the tags queried, the node round trips, and the wall-clock time of the scan. The behaviour of the scan is
- * pinned by the unit tests; this only reports costs.
+ * either for both delivery modes or for constrained deliveries only. It reports the tags queried, the node round
+ * trips, and the wall-clock time of the scan. The behaviour of the scan is pinned by the unit tests; this only reports
+ * costs.
  *
  * Manual run:
  * ```bash
@@ -142,10 +143,7 @@ describeBench('findAccountsWithNewLogs bench', () => {
     for (const scenario of SCENARIOS) {
       const row = await runScenario(scenario);
       rows.push(row);
-      logger.info(
-        `${row.label.padEnd(30)} tag-queries=${String(row.tagQueries).padStart(9)} ` +
-          `round-trips=${String(row.rpcRoundTrips).padStart(5)} scan=${row.scanMs.toFixed(0).padStart(7)}ms`,
-      );
+      logger.info(`Account scan ${row.label}`, row);
     }
 
     if (process.env.BENCH_OUTPUT) {

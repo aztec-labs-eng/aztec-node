@@ -944,12 +944,14 @@ export class PXE {
     deliveryModes?: OnchainDeliveryMode[];
   }): Promise<AccountsWithNewLogs> {
     const pxeAccounts = await this.keyStore.getAccounts();
-    const scanned = accounts ?? pxeAccounts;
-    for (const account of scanned) {
-      if (!pxeAccounts.some(a => a.equals(account))) {
-        throw new Error(`Address ${account} is not an account of this PXE.`);
+    if (accounts) {
+      const pxeAccountSet = new Set(pxeAccounts.map(account => account.toString()));
+      const notAccount = accounts.find(account => !pxeAccountSet.has(account.toString()));
+      if (notAccount) {
+        throw new Error(`Address ${notAccount} is not an account of this PXE.`);
       }
     }
+    const scanned = accounts ?? pxeAccounts;
     return this.operationQueue.runSynced(({ changeSetId, anchorBlockHeader }) =>
       findAccountsWithNewLogs(
         {
