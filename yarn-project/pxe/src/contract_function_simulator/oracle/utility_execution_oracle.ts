@@ -44,8 +44,9 @@ import {
 import {
   FlatPublicLogs,
   MessagingSecret,
-  computeEcdhMessagingSecret,
-  computeHybridMessagingSecret,
+  type MessagingSecretKind,
+  appSiloEcdhSharedSecret,
+  computeHybridPreMessagingSecret,
   computeHybridSharedSecret,
   deriveEcdhSharedSecretPoint,
 } from '@aztec-labs/stdlib/logs';
@@ -102,7 +103,6 @@ import { type FactCollection, toNoirFactCollection } from '../noir-structs/fact_
 import type { FieldChunks } from '../noir-structs/field_chunks.js';
 import type { LogRetrievalRequest } from '../noir-structs/log_retrieval_request.js';
 import type { LogRetrievalResponse } from '../noir-structs/log_retrieval_response.js';
-import type { MessagingSecretKind } from '../noir-structs/messaging_secret_kind.js';
 import type { MlKemEncapsulationResultData } from '../noir-structs/ml_kem_encapsulation_result_data.js';
 import type { NoteData } from '../noir-structs/note_data.js';
 import type { NoteOrigin } from '../noir-structs/note_origin.js';
@@ -747,9 +747,10 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   }
 
   /** Fetches pending tagged logs into a freshly allocated ephemeral array and returns it. */
-  public async getPendingTaggedLogsV4(
+  public async getPendingTaggedLogsV5(
     scope: AztecAddress,
     secretKinds: BoundedVec<MessagingSecretKind>,
+    legacySecretKinds: BoundedVec<MessagingSecretKind>,
     providedSecrets: EphemeralArray<ProvidedSecret>,
   ): Promise<EphemeralArray<PendingTaggedLog>> {
     const secrets = providedSecrets
@@ -757,7 +758,13 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       .map(ps => new MessagingSecret(ps.secret, this.contractAddress, ps.mode));
 
     const logService = this.#createLogService();
-    const retrievedLogs = await logService.fetchTaggedLogs(this.contractAddress, scope, secretKinds.data, secrets);
+    const retrievedLogs = await logService.fetchTaggedLogs(
+      this.contractAddress,
+      scope,
+      secretKinds.data,
+      legacySecretKinds.data,
+      secrets,
+    );
 
     this.#cacheValidationTxData(retrievedLogs);
 
@@ -1045,15 +1052,15 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   }
 
   /**
-   * Computes the messaging secrets of `address`'s ECDH exchanges with multiple ephemeral public keys.
+   * Retrieves app-siloed shared secrets for multiple ephemeral public keys stored in an ephemeral array.
    * @param address - The recipient address.
    * @param ephPks - Ephemeral array containing the serialized Points.
    * @param contractAddress - The contract address for app-siloing (validated against execution context).
-   * @returns A new ephemeral array containing the computed messaging secrets, or an empty array when the PXE does not
+   * @returns A new ephemeral array containing the computed shared secrets, or an empty array when the PXE does not
    * hold the keys for `address`.
    * @throws If `address` is not in the execution's allowed scopes.
    */
-  public async getEcdhMessagingSecrets(
+  public async getSharedSecrets(
     address: AztecAddress,
     ephPks: EphemeralArray<EmbeddedCurvePoint>,
     contractAddress: AztecAddress,
@@ -1063,7 +1070,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     const addressSecret = await this.#getAddressSecret(address);
     if (!addressSecret) {
       this.logger.warn(
-        `Computing ECDH messaging secrets for address ${address} whose keys are not held - returning no secrets`,
+        `Computing shared secrets for address ${address} whose keys are not held - returning no secrets`,
         {
           address,
           contractAddress: this.contractAddress,
@@ -1074,7 +1081,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
 
     const ephPkPoints = ephPks.readAll(this.ephemeralArrayService);
     const secrets = await allToCompletion(
-      ephPkPoints.map(({ x, y }) => computeEcdhMessagingSecret(addressSecret, new Point(x, y), this.contractAddress)),
+      ephPkPoints.map(({ x, y }) => appSiloEcdhSharedSecret(addressSecret, new Point(x, y), this.contractAddress)),
     );
 
     return EphemeralArray.fromValues(this.ephemeralArrayService, secrets);
@@ -1105,10 +1112,10 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   }
 
   /**
-   * Computes `address`'s hybrid messaging secret for `ephPk` and `kemCiphertext`.
+   * Computes `address`'s hybrid pre messaging secret for `ephPk` and `kemCiphertext`.
    * @throws If `address` is not in the execution's allowed scopes.
    */
-  public async getHybridMessagingSecret(
+  public async getHybridPreMessagingSecret(
     address: AztecAddress,
     ephPk: EmbeddedCurvePoint,
     kemCiphertext: FieldChunks,
@@ -1119,7 +1126,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     const addressSecret = await this.#getAddressSecret(address);
     if (!addressSecret) {
       this.logger.warn(
-        `Computing a hybrid messaging secret for address ${address} whose keys are not held - returning no secret`,
+        `Computing a hybrid pre messaging secret for address ${address} whose keys are not held - returning no secret`,
         {
           address,
           contractAddress: this.contractAddress,
@@ -1152,7 +1159,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       recipientPoint,
     );
 
-    return Option.some(await computeHybridMessagingSecret(hybridSharedSecret, this.contractAddress));
+    return Option.some(await computeHybridPreMessagingSecret(hybridSharedSecret, this.contractAddress));
   }
 
   /**

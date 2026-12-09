@@ -14,10 +14,10 @@ use crate::keys::hybrid_shared_secret::DOM_SEP__HYBRID_SHARED_SECRET;
 use crate::keys::post_quantum::registry::DOM_SEP__POST_QUANTUM_PUBLIC_KEY_REGISTRY_LOG_TAG;
 use crate::macros::functions::initialization_utils::DOM_SEP__INITIALIZATION_NULLIFIER;
 use crate::messages::delivery::constrained_delivery::{
-    DOM_SEP__CONSTRAINED_MSG_NULLIFIER, DOM_SEP__RECIPIENT_TSK_SEQUENCE_NULLIFIER,
+    DOM_SEP__HANDSHAKE_SEQUENCE_NULLIFIER, DOM_SEP__RECIPIENT_TSK_SEQUENCE_NULLIFIER,
 };
 use crate::messages::delivery::messaging_secret_derivation::{
-    DOM_SEP__HYBRID_MESSAGING_SECRET, DOM_SEP__RECIPIENT_TSK_SECRET,
+    DOM_SEP__HYBRID_PRE_MESSAGING_SECRET, DOM_SEP__MESSAGING_SECRET, DOM_SEP__RECIPIENT_TSK_PRE_MESSAGING_SECRET,
 };
 use crate::messages::encryption::aes128::{
     DOM_SEP__ECDH_FIELD_MASK, DOM_SEP__ECDH_SUBKEY, DOM_SEP__SALTED_MESSAGING_SECRET,
@@ -147,11 +147,17 @@ unconstrained fn domain_separators_are_valid() {
     all = all
         .push_back(
             derived(
-                DOM_SEP__CONSTRAINED_MSG_NULLIFIER,
-                "constrained_msg_nullifier",
+                DOM_SEP__HANDSHAKE_SEQUENCE_NULLIFIER,
+                "handshake_sequence_nullifier",
             ),
         );
-    all = all.push_back(derived(DOM_SEP__RECIPIENT_TSK_SECRET, "recipient_tsk_secret"));
+    all = all
+        .push_back(
+            derived(
+                DOM_SEP__RECIPIENT_TSK_PRE_MESSAGING_SECRET,
+                "recipient_tsk_pre_messaging_secret",
+            ),
+        );
     all = all
         .push_back(
             derived(
@@ -165,7 +171,14 @@ unconstrained fn domain_separators_are_valid() {
         "post_quantum_public_key_registry_log_tag",
     ));
     all = all.push_back(derived(DOM_SEP__HYBRID_SHARED_SECRET, "hybrid_shared_secret"));
-    all = all.push_back(derived(DOM_SEP__HYBRID_MESSAGING_SECRET, "hybrid_messaging_secret"));
+    all = all
+        .push_back(
+            derived(
+                DOM_SEP__HYBRID_PRE_MESSAGING_SECRET,
+                "hybrid_pre_messaging_secret",
+            ),
+        );
+    all = all.push_back(derived(DOM_SEP__MESSAGING_SECRET, "messaging_secret"));
 
     assert_all_unique(all);
 }

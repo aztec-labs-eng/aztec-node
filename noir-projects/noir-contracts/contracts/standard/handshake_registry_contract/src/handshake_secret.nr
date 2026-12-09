@@ -6,8 +6,8 @@ global DOM_SEP__INTERACTIVE_HANDSHAKE_SECRET: u32 = 1404978265;
 /// Domain separator for the nullifier the registry emits for each handshake secret it stores.
 global DOM_SEP__HANDSHAKE_SECRET_NULLIFIER: u32 = 3572382212;
 
-/// Domain separator for the messaging secret a contract gets from a handshake secret.
-global DOM_SEP__HANDSHAKE_MESSAGING_SECRET: u32 = 2159961720;
+/// Domain separator for the pre messaging secret a contract gets from a handshake secret.
+global DOM_SEP__HANDSHAKE_PRE_MESSAGING_SECRET: u32 = 450544693;
 
 /// Computes the handshake secret of an interactive handshake with `recipient`.
 ///
@@ -23,7 +23,9 @@ pub(crate) fn compute_interactive_handshake_secret(shared_secret: Field, recipie
 
 /// Computes the nullifier the registry emits when it stores a handshake with `handshake_secret`.
 ///
-/// Each handshake secret can therefore be stored only once.
+/// Each handshake secret can therefore be stored only once, by either an interactive or a non-interactive handshake.
+/// The preimage leaves out the handshake's type because both types share [`compute_handshake_pre_messaging_secret`]:
+/// two handshakes with the same secret would share their tags whatever their types.
 pub(crate) fn compute_handshake_secret_nullifier(handshake_secret: Field) -> Field {
     // A second handshake with the same secret would have the same tags but (possibly) a different sender-only secret.
     // Its sender could then send constrained messages at indexes the first sender has yet to use: once the recipient
@@ -31,20 +33,26 @@ pub(crate) fn compute_handshake_secret_nullifier(handshake_secret: Field) -> Fie
     poseidon2_hash_with_separator([handshake_secret], DOM_SEP__HANDSHAKE_SECRET_NULLIFIER)
 }
 
-/// Computes a handshake secret's messaging secret for a contract.
+/// Computes a handshake secret's pre messaging secret for a contract (see
+/// [`messaging_secret_derivation`](aztec::messages::delivery::messaging_secret_derivation)).
 ///
-/// `h(DOM_SEP__HANDSHAKE_MESSAGING_SECRET, handshake_secret, contract_address)`
-pub(crate) fn compute_handshake_messaging_secret(handshake_secret: Field, contract_address: AztecAddress) -> Field {
+/// Hashing in `contract_address` siloes it to the contract, as the
+/// [requirements](aztec::messages::delivery::messaging_secret_derivation#requirements) ask. The registry only computes
+/// it for its caller.
+///
+/// `h(DOM_SEP__HANDSHAKE_PRE_MESSAGING_SECRET, handshake_secret, contract_address)`
+pub(crate) fn compute_handshake_pre_messaging_secret(handshake_secret: Field, contract_address: AztecAddress) -> Field {
     poseidon2_hash_with_separator(
         [handshake_secret, contract_address.to_field()],
-        DOM_SEP__HANDSHAKE_MESSAGING_SECRET,
+        DOM_SEP__HANDSHAKE_PRE_MESSAGING_SECRET,
     )
 }
 
 mod test {
     use super::{
-        compute_handshake_messaging_secret, compute_handshake_secret_nullifier, compute_interactive_handshake_secret,
-        DOM_SEP__HANDSHAKE_MESSAGING_SECRET, DOM_SEP__HANDSHAKE_SECRET_NULLIFIER, DOM_SEP__INTERACTIVE_HANDSHAKE_SECRET,
+        compute_handshake_pre_messaging_secret, compute_handshake_secret_nullifier,
+        compute_interactive_handshake_secret, DOM_SEP__HANDSHAKE_PRE_MESSAGING_SECRET,
+        DOM_SEP__HANDSHAKE_SECRET_NULLIFIER, DOM_SEP__INTERACTIVE_HANDSHAKE_SECRET,
     };
     use aztec::protocol::{address::AztecAddress, hash::poseidon2_hash_bytes, traits::FromField};
 
@@ -53,7 +61,7 @@ mod test {
     fn domain_separators_are_derived_from_their_names() {
         assert_eq(DOM_SEP__INTERACTIVE_HANDSHAKE_SECRET, derived("interactive_handshake_secret"));
         assert_eq(DOM_SEP__HANDSHAKE_SECRET_NULLIFIER, derived("handshake_secret_nullifier"));
-        assert_eq(DOM_SEP__HANDSHAKE_MESSAGING_SECRET, derived("handshake_messaging_secret"));
+        assert_eq(DOM_SEP__HANDSHAKE_PRE_MESSAGING_SECRET, derived("handshake_pre_messaging_secret"));
     }
 
     fn derived<let N: u32>(name: str<N>) -> u32 {
@@ -82,18 +90,18 @@ mod test {
     }
 
     #[test]
-    fn handshake_messaging_secret_differs_per_contract() {
+    fn handshake_pre_messaging_secret_differs_per_contract() {
         assert(
-            compute_handshake_messaging_secret(7, AztecAddress::from_field(42))
-                != compute_handshake_messaging_secret(7, AztecAddress::from_field(43)),
+            compute_handshake_pre_messaging_secret(7, AztecAddress::from_field(42))
+                != compute_handshake_pre_messaging_secret(7, AztecAddress::from_field(43)),
         );
     }
 
     #[test]
-    fn handshake_messaging_secret_differs_per_handshake_secret() {
+    fn handshake_pre_messaging_secret_differs_per_handshake_secret() {
         assert(
-            compute_handshake_messaging_secret(7, AztecAddress::from_field(42))
-                != compute_handshake_messaging_secret(8, AztecAddress::from_field(42)),
+            compute_handshake_pre_messaging_secret(7, AztecAddress::from_field(42))
+                != compute_handshake_pre_messaging_secret(8, AztecAddress::from_field(42)),
         );
     }
 }

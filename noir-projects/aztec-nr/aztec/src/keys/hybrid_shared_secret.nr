@@ -24,8 +24,8 @@ pub(crate) global DOM_SEP__HYBRID_SHARED_SECRET: u32 = 2111733946;
 /// A hybrid shared secret a sender created with a recipient.
 ///
 /// The sender gives `eph_pk` and `kem_ciphertext` to the recipient, who derives the secret from them (see
-/// [`get_hybrid_messaging_secret`](crate::oracle::hybrid_messaging_secret::get_hybrid_messaging_secret)). Nothing is
-/// revealed about the secret to anyone else.
+/// [`get_hybrid_pre_messaging_secret`](crate::oracle::hybrid_pre_messaging_secret::get_hybrid_pre_messaging_secret)).
+/// Nothing is revealed about the secret to anyone else.
 pub(crate) struct HybridSharedSecret {
     /// The hybrid shared secret, which only the sender and the recipient know.
     pub(crate) secret: Field,
@@ -42,8 +42,8 @@ pub(crate) struct HybridSharedSecret {
 /// [`get_post_quantum_public_key`](crate::keys::post_quantum::registry::get_post_quantum_public_key)). Every call
 /// yields a different secret.
 ///
-/// The secret is not a messaging secret: derive the one each contract uses from it with
-/// [`crate::messages::delivery::messaging_secret_derivation::compute_hybrid_messaging_secret`].
+/// A pre messaging secret can be derived from this secret for each contract via
+/// [`crate::messages::delivery::messaging_secret_derivation::compute_hybrid_pre_messaging_secret`].
 ///
 /// Returns `None` if `recipient` is not a valid address, or `recipient_post_quantum_public_key` is not a valid
 /// ML-KEM-768 public key.
@@ -110,8 +110,8 @@ mod test {
     use crate::keys::post_quantum::mlkem768::{
         KemSharedSecret, POST_QUANTUM_PUBLIC_KEY_SIZE_IN_FIELDS, PostQuantumPublicKey,
     };
-    use crate::messages::delivery::messaging_secret_derivation::compute_hybrid_messaging_secret;
-    use crate::oracle::hybrid_messaging_secret::get_hybrid_messaging_secret;
+    use crate::messages::delivery::messaging_secret_derivation::compute_hybrid_pre_messaging_secret;
+    use crate::oracle::hybrid_pre_messaging_secret::get_hybrid_pre_messaging_secret;
     use crate::protocol::{address::AztecAddress, point::EmbeddedCurvePoint};
     use crate::test::helpers::{test_environment::TestEnvironment, txe_oracles::derive_post_quantum_public_key};
     use crate::utils::point::get_sign_of_point;
@@ -265,7 +265,7 @@ mod test {
     }
 
     #[test]
-    unconstrained fn recipient_derives_the_messaging_secret_of_a_created_hybrid_shared_secret() {
+    unconstrained fn recipient_derives_the_pre_messaging_secret_of_a_created_hybrid_shared_secret() {
         let mut env = TestEnvironment::new();
         let recipient = env.create_light_account();
         let recipient_post_quantum_public_key = derive_post_quantum_public_key(recipient);
@@ -275,14 +275,14 @@ mod test {
             let created = create_hybrid_shared_secret(recipient, recipient_post_quantum_public_key).unwrap();
 
             assert_eq(
-                get_hybrid_messaging_secret(
+                get_hybrid_pre_messaging_secret(
                     recipient,
                     created.eph_pk,
                     created.kem_ciphertext,
                     contract_address,
                 )
                     .unwrap(),
-                compute_hybrid_messaging_secret(created.secret, contract_address),
+                compute_hybrid_pre_messaging_secret(created.secret, contract_address),
             );
         });
     }
@@ -346,7 +346,7 @@ mod test {
     }
 
     #[test]
-    unconstrained fn recipient_does_not_derive_the_messaging_secret_of_a_random_hybrid_shared_secret() {
+    unconstrained fn recipient_does_not_derive_the_pre_messaging_secret_of_a_random_hybrid_shared_secret() {
         let mut env = TestEnvironment::new();
         let recipient = env.create_light_account();
 
@@ -354,14 +354,14 @@ mod test {
             let contract_address = context.this_address();
             let hybrid_shared_secret = random_hybrid_shared_secret();
 
-            let derived = get_hybrid_messaging_secret(
+            let derived = get_hybrid_pre_messaging_secret(
                 recipient,
                 hybrid_shared_secret.eph_pk,
                 hybrid_shared_secret.kem_ciphertext,
                 contract_address,
             )
                 .unwrap();
-            assert(derived != compute_hybrid_messaging_secret(hybrid_shared_secret.secret, contract_address));
+            assert(derived != compute_hybrid_pre_messaging_secret(hybrid_shared_secret.secret, contract_address));
         });
     }
 

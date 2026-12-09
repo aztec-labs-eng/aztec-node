@@ -2,12 +2,13 @@ use crate::{
     context::UtilityContext,
     ephemeral::EphemeralArray,
     messages::{
+        delivery::messaging_secret_derivation::{compute_messaging_secret, MessagingSecretKind},
         encoding::MESSAGE_CIPHERTEXT_LEN,
         offchain_messages::{OFFCHAIN_MESSAGE_PAYLOAD_LEN, split_offchain_message_payload},
         processing::OffchainMessageWithTx,
     },
     oracle::{
-        contract_sync::set_contract_sync_cache_invalid, hybrid_messaging_secret::get_hybrid_messaging_secret,
+        contract_sync::set_contract_sync_cache_invalid, hybrid_pre_messaging_secret::get_hybrid_pre_messaging_secret,
         tx_resolution::get_resolved_txs,
     },
     protocol::{address::AztecAddress, traits::{Deserialize, Serialize}},
@@ -149,12 +150,15 @@ pub unconstrained fn derive_hybrid_messaging_secret(
 ) -> Option<Field> {
     split_offchain_message_payload(message.payload).and_then(|parts| {
         point_from_x_coord_and_sign(parts.eph_pk_x, true).and_then(|eph_pk| {
-            get_hybrid_messaging_secret(
+            get_hybrid_pre_messaging_secret(
                 message.recipient,
                 eph_pk,
                 parts.kem_ciphertext,
                 contract_address,
             )
+                .map(|pre_messaging_secret| {
+                    compute_messaging_secret(MessagingSecretKind::hybrid(), pre_messaging_secret)
+                })
         })
     })
 }

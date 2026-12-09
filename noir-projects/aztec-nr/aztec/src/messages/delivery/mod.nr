@@ -2,7 +2,7 @@ mod builder;
 mod mode;
 mod resolved_messaging_secret_strategy;
 mod tag;
-pub(crate) mod onchain_delivery_messaging_secret;
+pub(crate) mod onchain_delivery_secrets;
 pub(crate) mod constrained_delivery;
 
 pub mod handshake;
@@ -24,9 +24,11 @@ use crate::{
     utils::remove_constraints::remove_constraints_if,
 };
 use crate::protocol::{address::AztecAddress, traits::ToField};
-use messaging_secret_derivation::{compute_hybrid_messaging_secret, MessagingSecretDerivation};
+use messaging_secret_derivation::{
+    compute_hybrid_pre_messaging_secret, compute_messaging_secret, MessagingSecretDerivation, MessagingSecretKind,
+};
 use mode::DeliveryMode;
-use tag::{derive_log_tag, resolve_onchain_delivery_messaging_secret};
+use tag::{derive_log_tag, resolve_onchain_delivery_secrets};
 
 pub use builder::{
     MessageDelivery, MessageDeliveryBuilder, OffchainDelivery, OnchainConstrainedDelivery, OnchainUnconstrainedDelivery,
@@ -178,7 +180,10 @@ unconstrained fn encrypt_offchain_message<Env, let MESSAGE_PLAINTEXT_LEN: u32>(
                 random_hybrid_shared_secret()
             });
 
-        let messaging_secret = compute_hybrid_messaging_secret(hybrid_shared_secret.secret, contract_address);
+        let messaging_secret = compute_messaging_secret(
+            MessagingSecretKind::hybrid(),
+            compute_hybrid_pre_messaging_secret(hybrid_shared_secret.secret, contract_address),
+        );
         let ciphertext = aes128::encrypt_with_messaging_secret(encode_into_message_plaintext(), messaging_secret);
         (ciphertext, Option::some(hybrid_shared_secret))
     } else if requires_hybrid_secret {
@@ -215,7 +220,7 @@ fn do_onchain_private_message_delivery<Env, let MESSAGE_PLAINTEXT_LEN: u32>(
     let onchain_mode = to_onchain_delivery_mode(mode);
     let sender = resolve_sender(sender_override);
 
-    let onchain_delivery_messaging_secret = resolve_onchain_delivery_messaging_secret(
+    let onchain_delivery_secrets = resolve_onchain_delivery_secrets(
         context,
         onchain_mode,
         sender,
@@ -226,14 +231,14 @@ fn do_onchain_private_message_delivery<Env, let MESSAGE_PLAINTEXT_LEN: u32>(
     // The message is encrypted with the secret that tags it, which by definition is known to the recipient when they
     // find the log, and they can therefore decrypt it. Under constrained delivery the messaging secret is constrained
     // when deriving the tag below.
-    let messaging_secret = onchain_delivery_messaging_secret.secret();
+    let messaging_secret = onchain_delivery_secrets.messaging_secret();
     let ciphertext = remove_constraints_if(
         !is_constrained,
         || aes128::encrypt_with_messaging_secret(encode_into_message_plaintext(), messaging_secret),
     );
 
     let log_tag = derive_log_tag(
-        onchain_delivery_messaging_secret,
+        onchain_delivery_secrets,
         context,
         onchain_mode,
         sender,
