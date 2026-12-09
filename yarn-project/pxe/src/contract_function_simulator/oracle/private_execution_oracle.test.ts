@@ -699,6 +699,7 @@ describe('PrivateExecutionOracle', () => {
       senderTaggingStore: mock<SenderTaggingStore>(),
       recipientTaggingStore: mock<RecipientTaggingStore>(),
       messagingSecretSourcesStore: mock<MessagingSecretSourcesStore>(),
+      implicitAccountSenders: true,
       caches: createPxeCaches(),
       capsuleService: new CapsuleService(mock<CapsuleStore>(), []),
       factService: new FactService(mock<FactStore>(), []),

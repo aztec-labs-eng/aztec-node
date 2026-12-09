@@ -156,6 +156,8 @@ export type ContractFunctionSimulatorArgs = {
   senderTaggingStore: SenderTaggingStore;
   recipientTaggingStore: RecipientTaggingStore;
   messagingSecretSourcesStore: MessagingSecretSourcesStore;
+  /** Whether every account PXE holds counts as a sender in log discovery. See `LogDiscoveryConfig`. */
+  implicitAccountSenders: boolean;
   caches: PxeCaches;
   capsuleStore: CapsuleStore;
   factStore: FactStore;
@@ -182,6 +184,7 @@ export class ContractFunctionSimulator {
   private readonly senderTaggingStore: SenderTaggingStore;
   private readonly recipientTaggingStore: RecipientTaggingStore;
   private readonly messagingSecretSourcesStore: MessagingSecretSourcesStore;
+  private readonly implicitAccountSenders: boolean;
   private readonly caches: PxeCaches;
   private readonly capsuleStore: CapsuleStore;
   private readonly factStore: FactStore;
@@ -203,6 +206,7 @@ export class ContractFunctionSimulator {
     this.senderTaggingStore = args.senderTaggingStore;
     this.recipientTaggingStore = args.recipientTaggingStore;
     this.messagingSecretSourcesStore = args.messagingSecretSourcesStore;
+    this.implicitAccountSenders = args.implicitAccountSenders;
     this.caches = args.caches;
     this.capsuleStore = args.capsuleStore;
     this.factStore = args.factStore;
@@ -303,6 +307,7 @@ export class ContractFunctionSimulator {
       senderTaggingStore: this.senderTaggingStore,
       recipientTaggingStore: this.recipientTaggingStore,
       messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+      implicitAccountSenders: this.implicitAccountSenders,
       caches: this.caches,
       capsuleService: new CapsuleService(this.capsuleStore, scopes),
       factService: new FactService(this.factStore, scopes),
@@ -419,6 +424,7 @@ export class ContractFunctionSimulator {
       aztecNode: this.aztecNode,
       recipientTaggingStore: this.recipientTaggingStore,
       messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+      implicitAccountSenders: this.implicitAccountSenders,
       caches: this.caches,
       capsuleService: new CapsuleService(this.capsuleStore, scopes),
       factService: new FactService(this.factStore, scopes),

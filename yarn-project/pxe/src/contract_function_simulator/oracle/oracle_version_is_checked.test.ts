@@ -125,6 +125,7 @@ describe('Oracle Version Check test suite', () => {
         aztecNode,
         recipientTaggingStore,
         messagingSecretSourcesStore,
+        implicitAccountSenders: true,
         caches: createPxeCaches(),
         capsuleService: new CapsuleService(capsuleStore, []),
         factService: new FactService(factStore, []),

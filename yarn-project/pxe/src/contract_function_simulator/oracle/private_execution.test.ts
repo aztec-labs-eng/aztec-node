@@ -488,6 +488,7 @@ describe('Private Execution test suite', () => {
       senderTaggingStore,
       recipientTaggingStore,
       messagingSecretSourcesStore,
+      implicitAccountSenders: true,
       caches: createPxeCaches(),
       capsuleStore,
       factStore,
