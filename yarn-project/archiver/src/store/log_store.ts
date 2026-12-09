@@ -34,8 +34,9 @@ import {
 /**
  * How many per-tag range scans a single tag query runs concurrently. The scans all read through the query's read-only
  * snapshot, which takes one reader slot however many run at once, and the native store serves one snapshot's reads one
- * at a time; overlapping them hides the per-scan round trip between JS and the native store. On a 100-tag query, going
- * from 1 to 2 cuts latency by about a third and anything above 2 is flat.
+ * at a time; overlapping them hides the per-scan round trip between JS and the native store. On a 100-tag query against
+ * an otherwise idle store, going from 1 to 2 roughly halves latency, 2 to 4 cuts it by another quarter to a third, and
+ * anything above 4 is flat. With several queries in flight the value makes no measurable difference.
  */
 const TAG_SCAN_CONCURRENCY = 4;
 
