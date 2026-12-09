@@ -243,8 +243,6 @@ export class AztecLMDBStoreV2 implements AztecAsyncKVStore, LMDBMessageChannel {
   private async acquireReader() {
     await this.availableReaders.acquire();
     if (!this.open) {
-      // pass the slot on, so every other waiter wakes up and fails too
-      this.availableReaders.release();
       throw new Error('Store is closed');
     }
   }
@@ -307,7 +305,7 @@ export class AztecLMDBStoreV2 implements AztecAsyncKVStore, LMDBMessageChannel {
     }
     this.open = false;
     // wake the callers waiting for a reader slot, which fail now that the store is closed
-    this.availableReaders.release();
+    this.availableReaders.cancel();
     await this.writerQueue.cancel();
     await this.channel.sendMessage(LMDBMessageType.CLOSE, undefined);
   }
