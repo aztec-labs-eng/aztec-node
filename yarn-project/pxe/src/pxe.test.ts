@@ -187,6 +187,12 @@ describe('PXE', () => {
     }
   });
 
+  it('refuses to find new logs for an address that is not an account', async () => {
+    await expect(
+      pxe.findAccountsWithNewLogs({ contracts: [], accounts: [await AztecAddress.random()] }),
+    ).rejects.toThrow(/not an account of this PXE/);
+  });
+
   it('lists registered senders and arbitrary secrets together', async () => {
     const sender = (await CompleteAddress.random()).address;
     const recipient = (await CompleteAddress.random()).address;

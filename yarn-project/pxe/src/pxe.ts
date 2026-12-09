@@ -22,7 +22,7 @@ import {
 } from '@aztec-labs/stdlib/abi';
 import type { AuthWitness } from '@aztec-labs/stdlib/auth-witness';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { GENESIS_BLOCK_HEADER_HASH, type L2TipsProvider } from '@aztec-labs/stdlib/block';
+import { GENESIS_BLOCK_HEADER_HASH, type L2BlockId, type L2TipsProvider } from '@aztec-labs/stdlib/block';
 import {
   CompleteAddress,
   type ContractInstancePreimage,
@@ -78,6 +78,7 @@ import { PXEDebugUtils } from './debug/pxe_debug_utils.js';
 import { enrichPublicSimulationError, enrichSimulationError } from './error_enriching.js';
 import { PrivateEventFilterValidator } from './events/private_event_filter_validator.js';
 import type { ExecutionHooks } from './hooks/index.js';
+import { type AccountsWithNewLogs, findAccountsWithNewLogs } from './logs/find_accounts_with_new_logs.js';
 import { TxResolverService } from './messages/tx_resolver_service.js';
 import { type CachingAztecNode, withCache } from './node/caching_aztec_node.js';
 import { OperationQueue, type SyncedOperationContext } from './operation_queue.js';
@@ -259,6 +260,8 @@ export type RegisteredMessagingSecretSource =
   | Exclude<MessagingSecretSource, { kind: 'handshake' }>
   /** A handshake's resolved shared secret, derived at registration from the handshake's ephemeral key. */
   | { kind: 'handshake'; recipient: AztecAddress; secret: Point };
+
+export type { AccountsWithNewLogs } from './logs/find_accounts_with_new_logs.js';
 
 /** @deprecated Use {@link MessagingSecretSource}. */
 export type TaggingSecretSource = MessagingSecretSource;
@@ -912,6 +915,59 @@ export class PXE {
    */
   public sync(): Promise<void> {
     return this.operationQueue.run(() => this.blockStateSynchronizer.sync());
+  }
+
+  /**
+   * Finds the accounts that received tagged private logs of `contracts` in blocks after `since`, in one batched scan
+   * that runs no contract code. Use it to sync only the accounts that need it: for each returned account, run a utility
+   * function of each contract with the account in scope, which syncs the account's notes in that contract.
+   *
+   * The scan searches with the secrets the default `sync_state` uses, including the handshakes the standard
+   * HandshakeRegistry discovered for each account. It does not advance the tagging indexes that syncs use. If
+   * `complete` is false in the result, sync every account. See {@link AccountsWithNewLogs}.
+   *
+   * @param contracts - The contracts whose logs to scan for.
+   * @param accounts - The accounts to scan for. Defaults to every account this PXE holds.
+   * @param since - The block after which logs count as new: the `anchorBlock` of the previous scan.
+   * @param deliveryModes - The delivery modes to scan for. Defaults to both. Scanning only constrained deliveries
+   * queries far fewer tags, but does not find interactive handshakes.
+   */
+  public async findAccountsWithNewLogs({
+    contracts,
+    accounts,
+    since,
+    deliveryModes,
+  }: {
+    contracts: AztecAddress[];
+    accounts?: AztecAddress[];
+    since?: L2BlockId;
+    deliveryModes?: OnchainDeliveryMode[];
+  }): Promise<AccountsWithNewLogs> {
+    const pxeAccounts = await this.keyStore.getAccounts();
+    if (accounts) {
+      const pxeAccountSet = new Set(pxeAccounts.map(account => account.toString()));
+      const notAccount = accounts.find(account => !pxeAccountSet.has(account.toString()));
+      if (notAccount) {
+        throw new Error(`Address ${notAccount} is not an account of this PXE.`);
+      }
+    }
+    const scanned = accounts ?? pxeAccounts;
+    return this.operationQueue.runSynced(({ changeSetId, anchorBlockHeader }) =>
+      findAccountsWithNewLogs(
+        {
+          aztecNode: this.node,
+          l2TipsStore: this.l2TipsStore,
+          keyStore: this.keyStore,
+          addressStore: this.addressStore,
+          recipientTaggingStore: this.recipientTaggingStore,
+          messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+          factStore: this.factStore,
+          caches: this.caches,
+          implicitAccountSenders: this.implicitAccountSenders,
+        },
+        { contracts, accounts: scanned, since, deliveryModes, anchorBlockHeader, changeSetId },
+      ),
+    );
   }
 
   /**
