@@ -190,6 +190,17 @@ export class AztecSQLiteOPFSStore implements AztecAsyncKVStore {
     });
   }
 
+  /**
+   * Runs the callback in a regular transaction: SQLite here is single-connection, so there is no separate snapshot to
+   * open. While the transaction is open, every read and write on this store skips the queue and runs inside it, so a
+   * write from another caller can land between the callback's reads, and is rolled back if the callback throws even
+   * though that caller has already seen it succeed. A {@link transactionAsync} started elsewhere meanwhile joins too,
+   * so its writes commit or roll back with this transaction regardless of its own outcome.
+   */
+  readOnlyTransaction<T>(callback: () => Promise<T>): Promise<T> {
+    return this.transactionAsync(callback);
+  }
+
   async clear(): Promise<void> {
     await this.runAsync('DELETE FROM data');
   }
