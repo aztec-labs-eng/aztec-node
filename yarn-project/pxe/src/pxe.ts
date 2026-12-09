@@ -1178,8 +1178,7 @@ export class PXE {
       );
     }
 
-    const accounts = await this.keyStore.getAccounts();
-    if (this.implicitAccountSenders && accounts.some(a => a.equals(address))) {
+    if (this.implicitAccountSenders && (await this.keyStore.hasAccount(address))) {
       this.log.info(`Sender:\n "${address.toString()}"\n already registered.`);
       return false;
     }
