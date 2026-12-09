@@ -152,6 +152,7 @@ export async function createLocalSignerWithProtection(
     {
       dataDirectory: config.dataDirectory,
       dataStoreMapSizeKb: config.signingProtectionMapSizeKb ?? config.dataStoreMapSizeKb,
+      dataStoreMaxReaders: config.dataStoreMaxReaders,
       rollupAddress: config.rollupAddress,
     },
     undefined,

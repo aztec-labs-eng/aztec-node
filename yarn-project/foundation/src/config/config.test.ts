@@ -165,6 +165,16 @@ describe('Config', () => {
       expect(() => parseEnv!('Infinity')).toThrow();
     });
 
+    it('runs the validation function on the parsed value', () => {
+      const { parseEnv } = numberConfigHelper(5, val => {
+        if (val < 2) {
+          throw new Error('must be at least 2');
+        }
+      });
+      expect(parseEnv!('3')).toBe(3);
+      expect(() => parseEnv!('1')).toThrow('must be at least 2');
+    });
+
     it('applies the default only when the env var is unset, not when it is invalid', () => {
       const originalEnv = process.env;
       const envVar = 'L1_MINIMUM_PRIORITY_FEE_PER_GAS_GWEI';

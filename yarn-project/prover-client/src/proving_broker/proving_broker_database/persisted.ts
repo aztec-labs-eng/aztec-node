@@ -192,6 +192,7 @@ export class KVBrokerDatabase implements ProvingBrokerDatabase {
         SingleEpochDatabase.SCHEMA_VERSION,
         config.rollupAddress,
         config.dataStoreMapSizeKb,
+        config.dataStoreMaxReaders,
       );
       const epochDb = new SingleEpochDatabase(db);
       epochs.set(epochNumber, epochDb);
@@ -286,6 +287,7 @@ export class KVBrokerDatabase implements ProvingBrokerDatabase {
         SingleEpochDatabase.SCHEMA_VERSION,
         this.config.rollupAddress,
         this.config.dataStoreMapSizeKb,
+        this.config.dataStoreMaxReaders,
       );
       epochDb = new SingleEpochDatabase(db);
       this.epochs.set(epochNumber, epochDb);
