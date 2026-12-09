@@ -79,12 +79,10 @@ function require_dep_hash {
 # (batched into a single ts.Program by dep-closures.mjs) and prints one "<test> <hash>" line per
 # test, paths relative to yarn-project to match test_cmds. The hash is the final cache key:
 # hash_deps_base (passed as $base, hashed once per compute rather than once per test_cmds
-# line) plus the git blob hashes of the closure members in closure order (the closure is
-# path-sorted, so this is deterministic). Blobs come from $lstree, a single ls-tree dump shared
-# by all workers — memoized by the caller so the same file is never ls-tree'd once per test.
-# Closure members absent from the dump (untracked generated sources, dest/*.d.ts leaves)
-# contribute nothing and are covered by the other hash_deps_base components, matching
-# cache_content_hash's tracked-files-only behavior.
+# line) plus the content hashes of the closure members in closure order (the closure is
+# path-sorted, so this is deterministic). Tracked members hash as their blobs from $lstree, a
+# single ls-tree dump shared by all workers — memoized by the caller so the same file is never
+# ls-tree'd once per test. Untracked members hash as their working-tree content (below).
 function compute_package_dep_hashes {
   set -euo pipefail
   local pkg=$1 entries_file=$2 lstree=$3 base=$4
@@ -349,7 +347,7 @@ function compile_all {
   parallel --joblog joblog.txt --tag denoise ::: "${cmds[@]}"
   cat joblog.txt
 
-  # Runs after the block above: closure resolution walks the dest/*.d.ts that tsgo emits.
+  # Runs after the block above: closures resolve cross-package imports through the dest/*.d.ts that tsgo emits.
   # The map is gitignored, so the upload below carries it inside the build artifact.
   compute_dep_hashes
 
@@ -459,6 +457,7 @@ function test_cmds {
   done
 
   echo "$(cache_content_hash '^yarn-project/scripts/echo_test_cmd') yarn-project/scripts/echo_test_cmd.test.sh"
+  echo "$(cache_content_hash '^yarn-project/scripts/dep-closures' '^yarn-project/yarn.lock$') node --test yarn-project/scripts/dep-closures.test.mjs"
 
   local eslint_rules_hash=$(cache_content_hash '^yarn-project/foundation/eslint-rules/' '^yarn-project/yarn.lock$')
   echo "$eslint_rules_hash node --test yarn-project/foundation/eslint-rules/*.test.js"
