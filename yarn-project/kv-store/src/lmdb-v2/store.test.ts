@@ -396,7 +396,8 @@ describe('AztecLMDBStoreV2', () => {
         await write;
       });
 
-      it('rejects snapshots still waiting for the slot when the store closes', async () => {
+      it('rejects every snapshot and scan still waiting for the slot when the store closes', async () => {
+        const map = smallStore.openMap<number, number>('ro-waiters-on-close');
         const opened = promiseWithResolvers<void>();
         const finish = promiseWithResolvers<void>();
         const first = smallStore.readOnlyTransaction(async () => {
@@ -405,8 +406,12 @@ describe('AztecLMDBStoreV2', () => {
         });
         await opened.promise;
 
-        const queued = smallStore.readOnlyTransaction(() => Promise.resolve('never'));
-        const rejected = expect(queued).rejects.toThrow('Store is closed');
+        const queued = [
+          smallStore.readOnlyTransaction(() => Promise.resolve('never')),
+          toArray(map.entriesAsync()),
+          smallStore.readOnlyTransaction(() => Promise.resolve('never')),
+        ];
+        const rejected = Promise.all(queued.map(waiter => expect(waiter).rejects.toThrow('Store is closed')));
         await smallStore.close();
         await rejected;
 
