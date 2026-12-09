@@ -2,6 +2,7 @@ import type { ReadTransaction } from './read_transaction.js';
 import type { AztecLMDBStoreV2 } from './store.js';
 import type { WriteTransaction } from './write_transaction.js';
 
+/** Runs `fn` in the enclosing write transaction, or in a new one. Throws inside a read-only transaction. */
 export function execInWriteTx<T>(store: AztecLMDBStoreV2, fn: (tx: WriteTransaction) => Promise<T>): Promise<T> {
   const currentWrite = store.getCurrentWriteTx();
   if (currentWrite) {
@@ -15,9 +16,9 @@ export async function execInReadTx<T>(
   store: AztecLMDBStoreV2,
   fn: (tx: ReadTransaction) => T | Promise<T>,
 ): Promise<T> {
-  const currentWrite = store.getCurrentWriteTx();
-  if (currentWrite) {
-    return await fn(currentWrite);
+  const currentTx = store.getCurrentTx();
+  if (currentTx) {
+    return await fn(currentTx);
   } else {
     const tx = store.getReadTx();
     try {

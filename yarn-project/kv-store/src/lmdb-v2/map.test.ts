@@ -1,5 +1,10 @@
+import { times } from '@aztec-labs/foundation/collection';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { vi } from 'vitest';
+
 import { describeAztecMap } from '../interfaces/map_test_suite.js';
 import { openTmpStore } from './index.js';
+import { GET_CHUNK_SIZE, LMDBMessageType } from './message.js';
 
 describeAztecMap('LMDBMap', () => openTmpStore('test'), true);
 
@@ -19,6 +24,68 @@ describe('LMDBMap bulk reads', () => {
         }),
       ).rejects.toThrow('Rollback');
       expect(await map.getManyAsync(['a', 'b'])).toEqual(['old', 'deleted']);
+    } finally {
+      await store.delete();
+    }
+  });
+
+  it('reads every chunk of a multi-request call inside a read-only transaction from the same committed state', async () => {
+    const store = await openTmpStore('bulk-snapshot');
+    try {
+      const map = store.openMap<number, string>('test');
+      const keys = times(GET_CHUNK_SIZE + 1, i => i);
+      await store.transactionAsync(async () => {
+        for (const key of keys) {
+          await map.set(key, 'old');
+        }
+      });
+
+      // Hold the call after its first GET, commit a write to a key of the second chunk, then let it continue.
+      const firstChunkRead = promiseWithResolvers<void>();
+      const resume = promiseWithResolvers<void>();
+      const sendMessage = store.sendMessage.bind(store);
+      let gets = 0;
+      vi.spyOn(store, 'sendMessage').mockImplementation(async (msgType, body) => {
+        const response = await sendMessage(msgType, body);
+        if (msgType === LMDBMessageType.GET && ++gets === 1) {
+          firstChunkRead.resolve();
+          await resume.promise;
+        }
+        return response;
+      });
+
+      const read = store.readOnlyTransaction(() => map.getManyAsync(keys));
+      await firstChunkRead.promise;
+      await map.set(GET_CHUNK_SIZE, 'new');
+      resume.resolve();
+
+      expect(await read).toEqual(keys.map(() => 'old'));
+      expect(await map.getAsync(GET_CHUNK_SIZE)).toBe('new');
+    } finally {
+      vi.restoreAllMocks();
+      await store.delete();
+    }
+  });
+
+  it('reads more than one request worth of keys inside a scan that holds the only reader slot', async () => {
+    const store = await openTmpStore('bulk-inside-scan', true, 10 * 1024 * 1024, 2);
+    try {
+      const map = store.openMap<number, string>('test');
+      const keys = times(GET_CHUNK_SIZE + 1, i => i);
+      await store.transactionAsync(async () => {
+        for (const key of keys) {
+          await map.set(key, 'v');
+        }
+      });
+
+      const bulkReads: (string | undefined)[][] = [];
+      for await (const [key] of map.entriesAsync()) {
+        if (key === 0) {
+          bulkReads.push(await map.getManyAsync(keys));
+        }
+      }
+
+      expect(bulkReads).toEqual([keys.map(() => 'v')]);
     } finally {
       await store.delete();
     }

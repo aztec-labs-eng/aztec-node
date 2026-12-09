@@ -7,19 +7,49 @@ import {
   GET_CHUNK_SIZE,
   type LMDBMessageChannel,
   LMDBMessageType,
+  type LMDBRequestBody,
+  type LMDBResponseBody,
   SINGLE_PAGE_LIMIT,
 } from './message.js';
 
 export class ReadTransaction {
   protected open = true;
 
-  constructor(protected channel: LMDBMessageChannel) {}
+  /** Spread into every read request, so reads run against the native read transaction when there is one. */
+  private readonly txField: { txId?: number };
+  /** Cursors this transaction opened that are still open. */
+  private readonly openCursors = new Set<number>();
+  /** START_CURSOR requests still waiting for a response, whose cursors are not in {@link openCursors} yet. */
+  private readonly pendingCursorStarts = new Set<Promise<unknown>>();
+
+  /**
+   * @param channel - Channel to the native store.
+   * @param txId - Native read transaction, from START_READ_TX, to run every read against. Without one each request
+   * reads the latest committed state on its own.
+   */
+  constructor(
+    protected channel: LMDBMessageChannel,
+    txId?: number,
+  ) {
+    this.txField = txId === undefined ? {} : { txId };
+  }
 
   public close(): void {
     if (!this.open) {
       return;
     }
     this.open = false;
+  }
+
+  /**
+   * Closes every cursor this transaction still has open, such as one left by an iterator that was abandoned before it
+   * finished. An iterator whose cursor is closed this way throws on its next page. Errors closing a cursor are thrown.
+   */
+  public async closeOpenCursors(): Promise<void> {
+    await Promise.allSettled([...this.pendingCursorStarts]);
+    const cursors = [...this.openCursors];
+    this.openCursors.clear();
+    await Promise.all(cursors.map(cursor => this.channel.sendMessage(LMDBMessageType.CLOSE_CURSOR, { cursor })));
   }
 
   protected assertIsOpen() {
@@ -40,7 +70,11 @@ export class ReadTransaction {
     this.assertIsOpen();
     const results: (Uint8Array | undefined)[] = [];
     for (const keysChunk of chunk(keys, GET_CHUNK_SIZE)) {
-      const response = await this.channel.sendMessage(LMDBMessageType.GET, { keys: keysChunk, db: Database.DATA });
+      const response = await this.channel.sendMessage(LMDBMessageType.GET, {
+        keys: keysChunk,
+        db: Database.DATA,
+        ...this.txField,
+      });
       for (let i = 0; i < keysChunk.length; i++) {
         results.push(response.values[i]?.[0] ?? undefined);
       }
@@ -50,7 +84,11 @@ export class ReadTransaction {
 
   public async getIndex(key: Uint8Array): Promise<Uint8Array[]> {
     this.assertIsOpen();
-    const response = await this.channel.sendMessage(LMDBMessageType.GET, { keys: [key], db: Database.INDEX });
+    const response = await this.channel.sendMessage(LMDBMessageType.GET, {
+      keys: [key],
+      db: Database.INDEX,
+      ...this.txField,
+    });
     return response.values[0] ?? [];
   }
 
@@ -95,7 +133,7 @@ export class ReadTransaction {
       // A bounded scan asks for the whole limit up front: `endKey` is filtered client side, but in-range entries are
       // contiguous from `startKey`, so the first `limit` entries always contain every entry we may return.
       const singlePageLimit = typeof limit === 'number' && limit <= SINGLE_PAGE_LIMIT ? limit : undefined;
-      const response = await this.channel.sendMessage(LMDBMessageType.START_CURSOR, {
+      const response = await this.#startCursor({
         key: startKey,
         reverse,
         count: singlePageLimit ?? CURSOR_PAGE_SIZE,
@@ -132,6 +170,9 @@ export class ReadTransaction {
         if (typeof cursor !== 'number' || done) {
           break;
         }
+        if (!this.openCursors.has(cursor)) {
+          throw new Error('Cursor was closed with its transaction');
+        }
 
         const response = await this.channel.sendMessage(LMDBMessageType.ADVANCE_CURSOR, {
           cursor,
@@ -142,11 +183,35 @@ export class ReadTransaction {
         entries = response.entries;
       }
     } finally {
-      // we might not have anything to close
-      if (typeof cursor === 'number') {
+      // we might not have anything to close, or the transaction may have closed it already
+      if (typeof cursor === 'number' && this.openCursors.delete(cursor)) {
         await this.channel.sendMessage(LMDBMessageType.CLOSE_CURSOR, { cursor });
       }
     }
+  }
+
+  /**
+   * Opens a cursor and registers it in {@link openCursors} as soon as the response arrives, before any caller resumes,
+   * so {@link closeOpenCursors} cannot miss a cursor whose iterator has not run since starting it.
+   */
+  #startCursor(body: Omit<LMDBRequestBody[LMDBMessageType.START_CURSOR], 'txId'>) {
+    const start: Promise<LMDBResponseBody[LMDBMessageType.START_CURSOR]> = this.channel
+      .sendMessage(LMDBMessageType.START_CURSOR, { ...body, ...this.txField })
+      .then(
+        response => {
+          this.pendingCursorStarts.delete(start);
+          if (typeof response.cursor === 'number') {
+            this.openCursors.add(response.cursor);
+          }
+          return response;
+        },
+        err => {
+          this.pendingCursorStarts.delete(start);
+          throw err;
+        },
+      );
+    this.pendingCursorStarts.add(start);
+    return start;
   }
 
   async #countEntries(db: string, startKey: Uint8Array, endKey: Uint8Array, reverse: boolean): Promise<number> {
@@ -154,16 +219,10 @@ export class ReadTransaction {
 
     let cursor: number | undefined;
     try {
-      const response = await this.channel.sendMessage(LMDBMessageType.START_CURSOR, {
-        key: startKey,
-        reverse,
-        count: 0,
-        onePage: false,
-        db,
-      });
+      const response = await this.#startCursor({ key: startKey, reverse, count: 0, onePage: false, db });
 
       cursor = response.cursor ?? undefined;
-      if (!cursor) {
+      if (typeof cursor !== 'number') {
         return 0;
       }
 
@@ -174,8 +233,8 @@ export class ReadTransaction {
 
       return advanceResponse.count;
     } finally {
-      // we might not have anything to close
-      if (typeof cursor === 'number') {
+      // we might not have anything to close, or the transaction may have closed it already
+      if (typeof cursor === 'number' && this.openCursors.delete(cursor)) {
         await this.channel.sendMessage(LMDBMessageType.CLOSE_CURSOR, { cursor });
       }
     }
