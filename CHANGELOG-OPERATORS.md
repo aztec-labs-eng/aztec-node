@@ -34,7 +34,7 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ### `SLASH_UNPUBLISHED_CHECKPOINT_PENALTY` tracks and slashes unpublished checkpoints
 
-Nodes now record an `unpublished_checkpoint` (`OffenseType.UNPUBLISHED_CHECKPOINT`) slasher offense when a proposer broadcasts a valid checkpoint proposal on P2P whose parent landed on L1 and that reaches a quorum of committee attestations, yet fails to publish the checkpoint to L1. The penalty is configured with `SLASH_UNPUBLISHED_CHECKPOINT_PENALTY` (Helm value `node.slash.unpublishedCheckpointPenalty`) and defaults to `0` across all networks, which records detected offenses in the slasher store and logs (`Identified unpublished checkpoint offense`) without voting to slash. `SLASH_UNPUBLISHED_CHECKPOINT_PENALTY` is part of the network consensus configuration.
+Nodes now record an `unpublished_checkpoint` (`OffenseType.UNPUBLISHED_CHECKPOINT`) slasher offense when a proposer broadcasts a valid checkpoint proposal on P2P whose parent landed on L1, whose signed Inbox endpoint is still a live L1 bucket boundary opened before the slot ended (exempting proposals invalidated by an L1 Inbox reorg), and that reaches a quorum of committee attestations, yet fails to publish the checkpoint to L1. The penalty is configured with `SLASH_UNPUBLISHED_CHECKPOINT_PENALTY` (Helm value `node.slash.unpublishedCheckpointPenalty`) and defaults to `0` across all networks, which records detected offenses in the slasher store and logs (`Identified unpublished checkpoint offense`) without voting to slash. `SLASH_UNPUBLISHED_CHECKPOINT_PENALTY` is part of the network consensus configuration.
 
 **Migration**: none. The default of `0` records offenses without changing slashing votes.
 

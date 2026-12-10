@@ -141,8 +141,8 @@ List of all slashable offenses in the system:
 **Time Unit**: Slot-based offense.
 
 ### UNPUBLISHED_CHECKPOINT
-**Description**: A proposer broadcast a valid checkpoint proposal over P2P whose parent landed on L1 and that received a quorum of committee attestations, yet failed to publish it to L1.
-**Detection**: Sentinel classifies the slot as `checkpoint-unpublished` once two slots have elapsed and the archiver has synced past it, verifying that the proposal was re-executed as valid without equivocation, its parent is on L1 with a matching archive root, no earlier slot landed the same checkpoint number, and a quorum of committee members attested to its payload.
+**Description**: A proposer broadcast a valid checkpoint proposal over P2P whose parent landed on L1, whose signed Inbox endpoint is still a live L1 bucket boundary opened before the slot ended, and that received a quorum of committee attestations, yet failed to publish it to L1.
+**Detection**: Sentinel classifies the slot as `checkpoint-unpublished` once two slots have elapsed and the archiver has synced past it, verifying that the proposal was re-executed as valid without equivocation, its parent is on L1 with a matching archive root, no earlier slot landed the same checkpoint number, its signed Inbox endpoint is still valid on L1 (exempting L1 Inbox reorgs and unreadable/evicted L1 views), and a quorum of committee members attested to its payload.
 **Target**: Proposer who failed to publish the checkpoint.
 **Time Unit**: Slot-based offense.
 

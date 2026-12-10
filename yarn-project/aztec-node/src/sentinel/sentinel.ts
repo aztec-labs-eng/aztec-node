@@ -50,6 +50,7 @@ import type {
   ValidatorsEpochPerformance,
   ValidatorsStats,
 } from '@aztec-labs/stdlib/validators';
+import { type InboxEndpointReader, checkInboxEndpoint } from '@aztec-labs/validator-client';
 import EventEmitter from 'node:events';
 
 import type { SentinelConfig } from './config.js';
@@ -70,13 +71,19 @@ export type SentinelRuntimeConfig = Pick<
  * `unexpected-parent-appeared` matches the reason the sequencer gives when it discards its own pipelined checkpoint
  * for the same cause.
  */
-type OrphanedProposalReason = 'parent-not-on-l1' | 'parent-hash-mismatch' | 'unexpected-parent-appeared';
+type OrphanedProposalReason =
+  | 'parent-not-on-l1'
+  | 'parent-hash-mismatch'
+  | 'unexpected-parent-appeared'
+  | 'inbox-endpoint-invalidated';
 
 const ORPHANED_PROPOSAL_REASON_DESCRIPTIONS: Record<OrphanedProposalReason, string> = {
   'parent-not-on-l1': 'the parent checkpoint it built on never landed on L1',
   'parent-hash-mismatch': 'a different checkpoint landed on L1 in place of the parent it built on',
   'unexpected-parent-appeared':
     'a checkpoint from an earlier slot landed on L1 with its checkpoint number after it was built on the previous one',
+  'inbox-endpoint-invalidated':
+    'its signed Inbox endpoint was invalidated on L1 (for example by an L1 reorg changing the message prefix or bucket boundary)',
 };
 
 /** Refined status of a valid checkpoint proposal for a slot whose checkpoint never reached L1. */
@@ -85,19 +92,27 @@ type UnpublishedProposalClassification =
   | { status: 'checkpoint-orphaned'; reason: OrphanedProposalReason }
   | {
       status: 'checkpoint-valid';
-      reason: 'equivocation' | 'no-proposal-data' | 'below-quorum' | 'unexpected-parent-appeared';
+      reason:
+        | 'equivocation'
+        | 'no-proposal-data'
+        | 'below-quorum'
+        | 'unexpected-parent-appeared'
+        | 'inbox-endpoint-invalidated'
+        | 'inbox-endpoint-unverified';
     };
 
 /**
- * Whether the classification shows the proposal conflicts with a checkpoint that landed on L1, either in its parent's
- * position or in its own. A validator that already held the landed checkpoint's blocks rejects the proposal's blocks as
- * conflicting, so it is right not to attest.
+ * Whether the classification shows the proposal conflicts with L1 state — either a checkpoint that landed in its
+ * parent's or its own position, or an invalidated Inbox endpoint. A validator whose view already reflected that L1
+ * state rightly declines to attest.
  */
 function excusesMissingAttestations(classification: UnpublishedProposalClassification | undefined): boolean {
   return (
     classification !== undefined &&
     'reason' in classification &&
-    (classification.reason === 'parent-hash-mismatch' || classification.reason === 'unexpected-parent-appeared')
+    (classification.reason === 'parent-hash-mismatch' ||
+      classification.reason === 'unexpected-parent-appeared' ||
+      classification.reason === 'inbox-endpoint-invalidated')
   );
 }
 
@@ -228,6 +243,7 @@ export class Sentinel extends (EventEmitter as new () => WatcherEmitter) impleme
     protected p2p: P2PClient,
     protected store: SentinelStore,
     protected reexecutionTracker: CheckpointReexecutionTracker,
+    protected inbox: InboxEndpointReader,
     protected config: SentinelRuntimeConfig,
     protected logger = createLogger('node:sentinel'),
   ) {
@@ -737,7 +753,15 @@ export class Sentinel extends (EventEmitter as new () => WatcherEmitter) impleme
     const checkpointNumber = record?.checkpointNumber;
     const lastArchiveRoot = record?.lastArchiveRoot;
     const payloadHash = record?.payloadHash;
-    if (checkpointNumber === undefined || lastArchiveRoot === undefined || payloadHash === undefined) {
+    const inboxTotalMsgCount = record?.inboxTotalMsgCount;
+    const inboxRollingHash = record?.inboxRollingHash;
+    if (
+      checkpointNumber === undefined ||
+      lastArchiveRoot === undefined ||
+      payloadHash === undefined ||
+      inboxTotalMsgCount === undefined ||
+      inboxRollingHash === undefined
+    ) {
       return { status: 'checkpoint-valid', reason: 'no-proposal-data' };
     }
 
@@ -745,8 +769,9 @@ export class Sentinel extends (EventEmitter as new () => WatcherEmitter) impleme
     const orphaned = (
       reason: OrphanedProposalReason,
       extra: Record<string, unknown> = {},
+      level: 'info' | 'verbose' = 'verbose',
     ): UnpublishedProposalClassification => {
-      this.logger.verbose(
+      this.logger[level](
         `Valid checkpoint proposal for slot ${slot} was orphaned (${reason}): ${ORPHANED_PROPOSAL_REASON_DESCRIPTIONS[reason]}`,
         { ...logData, ...extra, reason },
       );
@@ -792,15 +817,79 @@ export class Sentinel extends (EventEmitter as new () => WatcherEmitter) impleme
       return orphaned('unexpected-parent-appeared', conflictData);
     }
 
+    // Confirm the proposal's signed Inbox endpoint is still a live bucket boundary on L1 that existed during `slot`.
+    // An L1 reorg between P2P broadcast and L1 submission can change the message prefix, shift bucket boundaries, or
+    // re-mine the bucket after `slot` ended, preventing an honest proposer from landing the checkpoint.
+    const endpointCheck = await checkInboxEndpoint(this.inbox, inboxTotalMsgCount, inboxRollingHash);
+    const nextSlotStart = getTimestampForSlot(SlotNumber(slot + 1), this.epochCache.getL1Constants());
+    const inboxBaseData = {
+      attestationCount,
+      quorum,
+      inboxTotalMsgCount,
+      inboxRollingHash: inboxRollingHash.toString(),
+      inboxL1BlockNumber: endpointCheck.l1BlockNumber,
+    };
+
+    const inboxInvalidationReason = !endpointCheck.verified
+      ? endpointCheck.reason === 'rolling_hash_mismatch' || endpointCheck.reason === 'interior_position'
+        ? endpointCheck.reason
+        : undefined
+      : endpointCheck.bucketTimestamp >= nextSlotStart
+        ? ('bucket_opened_after_slot' as const)
+        : undefined;
+
+    if (inboxInvalidationReason !== undefined) {
+      const invalidationData = {
+        ...inboxBaseData,
+        inboxCheckReason: inboxInvalidationReason,
+        ...(endpointCheck.verified
+          ? {
+              inboxBucketSeq: endpointCheck.bucketSeq,
+              inboxBucketTimestamp: endpointCheck.bucketTimestamp,
+              nextSlotStart,
+            }
+          : endpointCheck.reason !== 'unreadable'
+            ? { inboxEndpointTotal: endpointCheck.endpointTotal }
+            : {}),
+      };
+      if (attestationCount < quorum) {
+        this.logger.info(
+          `Valid checkpoint proposal for slot ${slot} fell short of quorum and its Inbox endpoint is no longer valid ` +
+            `on L1 (${inboxInvalidationReason}), so missing attestations are not counted`,
+          { ...logData, ...invalidationData, reason: 'inbox-endpoint-invalidated' },
+        );
+        return { status: 'checkpoint-valid', reason: 'inbox-endpoint-invalidated' };
+      }
+      return orphaned('inbox-endpoint-invalidated', invalidationData, 'info');
+    }
+
     if (attestationCount < quorum) {
       return { status: 'checkpoint-valid', reason: 'below-quorum' };
     }
 
-    this.logger.info(`Proposer did not publish checkpoint ${checkpointNumber} for slot ${slot} despite quorum`, {
-      ...logData,
-      attestationCount,
-      quorum,
-    });
+    if (!endpointCheck.verified) {
+      const logLevel = endpointCheck.reason === 'unreadable' ? 'warn' : 'verbose';
+      this.logger[logLevel](
+        `Skipping unpublished-checkpoint classification for slot ${slot}: Inbox endpoint could not be verified on L1 (${endpointCheck.reason})`,
+        {
+          ...logData,
+          ...inboxBaseData,
+          inboxCheckReason: endpointCheck.reason,
+          ...(endpointCheck.reason === 'unreadable' ? { err: endpointCheck.err } : {}),
+        },
+      );
+      return { status: 'checkpoint-valid', reason: 'inbox-endpoint-unverified' };
+    }
+
+    this.logger.info(
+      `Proposer did not publish checkpoint ${checkpointNumber} for slot ${slot} despite quorum and valid Inbox endpoint`,
+      {
+        ...logData,
+        ...inboxBaseData,
+        inboxBucketSeq: endpointCheck.bucketSeq,
+        inboxBucketTimestamp: endpointCheck.bucketTimestamp,
+      },
+    );
     return { status: 'checkpoint-unpublished' };
   }
 

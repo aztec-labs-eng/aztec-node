@@ -19,6 +19,7 @@ describe('checkInboxEndpoint', () => {
       verified: true,
       l1BlockNumber: 900n,
       bucketSeq: 7n,
+      bucketTimestamp: 1n,
     });
   });
 
@@ -28,7 +29,7 @@ describe('checkInboxEndpoint', () => {
     const result = await checkInboxEndpoint(inbox, 400n, hashAt400);
 
     expect(inbox.reads).toEqual([{ upperBound: 400n, blockNumber: 1234n }]);
-    expect(result).toEqual({ verified: true, l1BlockNumber: 1234n, bucketSeq: 8n });
+    expect(result).toEqual({ verified: true, l1BlockNumber: 1234n, bucketSeq: 8n, bucketTimestamp: 1n });
   });
 
   // The resolver answers with the closest boundary below the bound, so a lower result is a miss, not a match.
@@ -73,6 +74,7 @@ describe('checkInboxEndpoint', () => {
       verified: true,
       l1BlockNumber: 900n,
       bucketSeq: 0n,
+      bucketTimestamp: 1n,
     });
   });
 
