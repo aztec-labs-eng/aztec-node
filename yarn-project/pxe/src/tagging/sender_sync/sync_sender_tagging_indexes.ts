@@ -5,7 +5,11 @@ import type { BlockHeader } from '@aztec-labs/stdlib/tx';
 
 import type { ChangeSetId } from '../../storage/staged_write_coordinator.js';
 import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
-import { unfinalizedTaggingIndexesWindowEnd } from '../constants.js';
+import {
+  UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN,
+  isBoundedByWindow,
+  unfinalizedTaggingIndexesWindowEnd,
+} from '../constants.js';
 import type { SiloedTagCache } from '../siloed_tag_cache.js';
 import { loadAndStoreNewTaggingIndexes } from './utils/load_and_store_new_tagging_indexes.js';
 import { resolvePendingTxs } from './utils/resolve_pending_txs.js';
@@ -45,6 +49,10 @@ export async function syncSenderTaggingIndexes(
   // Stopping at that point is safe because of the limit described above - there can never be an index that is more
   // than WINDOW_LEN from the highest finalized index.
   //
+  // Constrained secrets have no such limit, as their indexes form a gapless sequence (see `isBoundedByWindow`). The
+  // loop moves to the next window as long as the last index of the current one is used, whether or not the finalized
+  // index moved.
+  //
   // # Note on performance
   // A window advance usually takes a single logs query: the finalization status of most txs the logs surface is
   // derived from the log block numbers and the locally-synced finalized tip, without a per-tx node call. See
@@ -54,7 +62,7 @@ export async function syncSenderTaggingIndexes(
   const finalizedIndex = await taggingStore.getLastFinalizedIndex(secret, changeSetId);
 
   let start = finalizedIndex === undefined ? 0 : finalizedIndex + 1;
-  // The loop only extends the window when the finalized index moves,
+  // For an unconstrained secret the loop only extends the window when the finalized index moves,
   // so this first window must cover the entire permitted range on its own.
   let end = unfinalizedTaggingIndexesWindowEnd(finalizedIndex);
 
@@ -93,7 +101,16 @@ export async function syncSenderTaggingIndexes(
 
     // We check if the finalized index has been updated.
     newFinalizedIndex = await taggingStore.getLastFinalizedIndex(secret, changeSetId);
-    if (previousFinalizedIndex !== newFinalizedIndex) {
+    if (!isBoundedByWindow(secret)) {
+      // A constrained stream is gapless, so it can only continue past this window if its last index is used. Pending
+      // txs of this PXE past the window end also need a scan, to resolve them if they were dropped.
+      const lastUsedIndex = await taggingStore.getLastUsedIndex(secret, changeSetId);
+      if (lastUsedIndex === undefined || lastUsedIndex < end - 1) {
+        break;
+      }
+      start = end;
+      end += UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN;
+    } else if (previousFinalizedIndex !== newFinalizedIndex) {
       // A new finalized index was found, so we'll run the loop again. For example:
       // - Previous finalized index: 10
       // - New finalized index: 13

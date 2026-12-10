@@ -357,6 +357,20 @@ describe('syncTaggedPrivateLogs', () => {
       expect(callSizes()).toEqual([2, 4, 8, 16, 32, 64, 84, 84]);
     });
 
+    it('finds an unfinalized run longer than the window', async () => {
+      const secret = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
+      const finalizedBlockNumber = BlockNumber(5);
+      const totalLogs = UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN * 2;
+
+      // Every log sits in a block past the finalized one, so no finalized index moves the scan forward.
+      mockNodeWithLogs(await computeSiloedTagRange(secret, totalLogs), 8, RECENT_TIMESTAMP);
+
+      const logs = await sync([secret], finalizedBlockNumber);
+
+      expect(logs).toHaveLength(totalLogs);
+      expect(await taggingStore.getHighestFinalizedIndex(secret, CHANGE_SET_ID)).toBeUndefined();
+    });
+
     it('batches tags from multiple constrained secrets into a single RPC call', async () => {
       const secrets = await makeSecrets(3, OnchainDeliveryMode.CONSTRAINED);
       mockNodeWithLogs([]);
@@ -499,8 +513,7 @@ describe('syncTaggedPrivateLogs', () => {
     it('constrained', async () => {
       const secret = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
 
-      // A cold-start run two indexes past one window. Reaching the tail is only possible because the scan bound
-      // re-anchors forward to each finalized index found.
+      // A cold-start run two indexes past one window.
       mockNodeWithLogs(await computeSiloedTagRange(secret, totalLogs));
 
       const logs = await sync([secret]);
@@ -516,7 +529,7 @@ describe('syncTaggedPrivateLogs', () => {
       expect(callSizes()).toEqual([2, 4, 8, 16, 32, 64]);
 
       // The final round spans indexes 62..125 (64 tags), reaching well past a full window (84) even though the run is
-      // only WINDOW_LEN+2 long: only possible because the scan bound re-anchored forward to each finalized index found.
+      // only WINDOW_LEN+2 long.
       expect(calledTags(5)).toEqual(await computeSiloedTagRange(secret, 64, 62));
     });
 

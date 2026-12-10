@@ -281,6 +281,24 @@ describe('SenderTaggingStore', () => {
           ),
         ).rejects.toThrow(/configured too low/);
       });
+
+      it.each([
+        ['', 'storePendingIndexes'],
+        [' when merging', 'mergePendingIndexes'],
+      ] as const)('does not bound a constrained secret by the window%s', async (_name, method) => {
+        const constrainedSecret = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
+        const finalizedTxHash = TxHash.random();
+        await taggingStore.storePendingIndexes([range(constrainedSecret, 1)], finalizedTxHash, 'test');
+        await taggingStore.finalizePendingIndexes([finalizedTxHash], 'test');
+
+        // A backlog of two-log txs, all mined but none finalized, runs past the window end.
+        const lastIndex = unfinalizedTaggingIndexesWindowEnd(1) + 2;
+        for (let index = 2; index < lastIndex; index += 2) {
+          await taggingStore[method]([range(constrainedSecret, index, index + 1)], TxHash.random(), 'test');
+        }
+
+        expect(await taggingStore.getLastUsedIndex(constrainedSecret, 'test')).toBe(lastIndex - 1);
+      });
     });
   });
 
