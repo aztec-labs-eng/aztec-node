@@ -5,7 +5,11 @@ import { MessagingSecret, type TaggingIndexRange } from '@aztec-labs/stdlib/logs
 import { TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 import type { UInt64 } from '@aztec-labs/stdlib/types';
 
-import { UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN, unfinalizedTaggingIndexesWindowEnd } from '../../tagging/constants.js';
+import {
+  UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN,
+  isBoundedByWindow,
+  unfinalizedTaggingIndexesWindowEnd,
+} from '../../tagging/constants.js';
 import type { SiloedTagCache } from '../../tagging/siloed_tag_cache.js';
 import { BaseStagingStore, type ReadonlyDb } from '../base_staging_store.js';
 import type { ChangeSetId } from '../staged_write_coordinator.js';
@@ -119,7 +123,8 @@ export class SenderTaggingStore extends BaseStagingStore<SenderTaggingChangeSet,
    * @param txHash - The tx in which the tagging indexes were used in private logs.
    * @param changeSetId - change set to stage this store's writes under. See {@link StagedWriteCoordinator} for more
    * details.
-   * @throws If the highestIndex is further than window length from the highest finalized index for the same secret.
+   * @throws If the highestIndex of an unconstrained secret is further than window length from its highest finalized
+   * index.
    * @throws If the lowestIndex is lower than or equal to the last finalized index for the same secret.
    * @throws If a different range already exists for the same (secret, txHash) pair.
    */
@@ -139,7 +144,8 @@ export class SenderTaggingStore extends BaseStagingStore<SenderTaggingChangeSet,
    * @param txHash - The tx in which the tagging indexes were used in private logs.
    * @param changeSetId - change set to stage this store's writes under. See {@link StagedWriteCoordinator} for more
    * details.
-   * @throws If the highestIndex is further than window length from the highest finalized index for the same secret.
+   * @throws If the highestIndex of an unconstrained secret is further than window length from its highest finalized
+   * index.
    * @throws If the lowestIndex is lower than or equal to the last finalized index for the same secret.
    */
   mergePendingIndexes(ranges: TaggingIndexRange[], txHash: TxHash, changeSetId: ChangeSetId): Promise<void> {
@@ -179,7 +185,7 @@ export class SenderTaggingStore extends BaseStagingStore<SenderTaggingChangeSet,
       // Process in memory and validate
       for (const { range, secretStr, pendingData, finalizedIndex } of rangeData) {
         const windowEnd = unfinalizedTaggingIndexesWindowEnd(finalizedIndex);
-        if (range.highestIndex >= windowEnd) {
+        if (isBoundedByWindow(range.extendedSecret) && range.highestIndex >= windowEnd) {
           throw windowExceededError(range.highestIndex, windowEnd, finalizedIndex);
         }
 
