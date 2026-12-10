@@ -64,6 +64,7 @@ describe('sentinel', () => {
     slashInactivityPenalty: 100n,
     slashInactivityTargetPercentage: 0.8,
     slashInactivityConsecutiveEpochThreshold: 1,
+    slashUnpublishedCheckpointPenalty: 0n,
     sentinelEpochEndBufferSlots: 2,
     l1ChainId: TEST_COORDINATION_SIGNATURE_CONTEXT.chainId,
     rollupAddress: TEST_COORDINATION_SIGNATURE_CONTEXT.rollupAddress,
@@ -575,6 +576,82 @@ describe('sentinel', () => {
 
         const activity = await sentinel.getSlotActivity(slot, epoch, proposer, committee);
         expect(activity[proposer.toString()]).toEqual('checkpoint-mined');
+      });
+
+      describe('unpublished checkpoint offense emission in processSlot', () => {
+        let emitted: WantToSlashArgs[][];
+
+        beforeEach(() => {
+          emitted = [];
+          sentinel.on(WANT_TO_SLASH_EVENT, args => emitted.push(args));
+          epochCache.getCommittee.mockResolvedValue(
+            makeCommitteeLookup({
+              committee,
+              seed: 0n,
+              epoch,
+              isEscapeHatchOpen: false,
+            }),
+          );
+          epochCache.computeProposerIndex.mockReturnValue(0n);
+          p2p.getCheckpointAttestationsForSlot.mockResolvedValue(attestations.slice(0, 3));
+        });
+
+        it('emits a zero-amount UNPUBLISHED_CHECKPOINT offense by default when checkpoint-unpublished is detected', async () => {
+          await sentinel.doProcessSlot(slot);
+
+          expect(emitted).toEqual([
+            [
+              {
+                validator: proposer,
+                amount: 0n,
+                offenseType: OffenseType.UNPUBLISHED_CHECKPOINT,
+                epochOrSlot: BigInt(slot),
+              },
+            ],
+          ]);
+        });
+
+        it('emits UNPUBLISHED_CHECKPOINT with the updated penalty after updateConfig', async () => {
+          sentinel.updateConfig({ slashUnpublishedCheckpointPenalty: 250n });
+
+          await sentinel.doProcessSlot(slot);
+
+          expect(emitted).toEqual([
+            [
+              {
+                validator: proposer,
+                amount: 250n,
+                offenseType: OffenseType.UNPUBLISHED_CHECKPOINT,
+                epochOrSlot: BigInt(slot),
+              },
+            ],
+          ]);
+        });
+
+        it('does not emit UNPUBLISHED_CHECKPOINT when the proposal is orphaned', async () => {
+          confirmedByNumber.delete(parent.number);
+
+          await sentinel.doProcessSlot(slot);
+
+          expect(emitted).toEqual([]);
+        });
+
+        it('does not emit UNPUBLISHED_CHECKPOINT when attestations are below quorum', async () => {
+          p2p.getCheckpointAttestationsForSlot.mockResolvedValue(attestations.slice(0, 2));
+
+          await sentinel.doProcessSlot(slot);
+
+          expect(emitted).toEqual([]);
+        });
+
+        it('does not emit UNPUBLISHED_CHECKPOINT when the checkpoint landed on L1', async () => {
+          const checkpoint = await Checkpoint.random(checkpointNumber, { numBlocks: 1, slotNumber: slot });
+          mineCheckpointForSlot(checkpoint);
+
+          await sentinel.doProcessSlot(slot);
+
+          expect(emitted).toEqual([]);
+        });
       });
     });
   });

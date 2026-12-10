@@ -323,6 +323,10 @@ spec:
         - name: SLASH_ATTEST_INVALID_CHECKPOINT_PROPOSAL_PENALTY
           value: {{ .Values.node.slash.attestInvalidCheckpointProposalPenalty | quote }}
         {{- end }}
+        {{- if .Values.node.slash.unpublishedCheckpointPenalty }}
+        - name: SLASH_UNPUBLISHED_CHECKPOINT_PENALTY
+          value: {{ .Values.node.slash.unpublishedCheckpointPenalty | quote }}
+        {{- end }}
         {{- if .Values.node.slash.unknownPenalty }}
         - name: SLASH_UNKNOWN_PENALTY
           value: {{ .Values.node.slash.unknownPenalty | quote }}

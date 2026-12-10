@@ -32,6 +32,7 @@ export const DefaultSlasherConfig: SlasherConfig = {
   slashAttestInvalidCheckpointProposalPenalty: BigInt(
     slasherDefaultEnv.SLASH_ATTEST_INVALID_CHECKPOINT_PROPOSAL_PENALTY,
   ),
+  slashUnpublishedCheckpointPenalty: BigInt(slasherDefaultEnv.SLASH_UNPUBLISHED_CHECKPOINT_PENALTY),
   slashUnknownPenalty: BigInt(slasherDefaultEnv.SLASH_UNKNOWN_PENALTY),
   slashOffenseExpirationRounds: slasherDefaultEnv.SLASH_OFFENSE_EXPIRATION_ROUNDS,
   slashMaxPayloadSize: slasherDefaultEnv.SLASH_MAX_PAYLOAD_SIZE,
@@ -143,6 +144,12 @@ export const slasherConfigMappings: ConfigMappingsType<SlasherConfig> = {
     env: 'SLASH_ATTEST_INVALID_CHECKPOINT_PROPOSAL_PENALTY',
     description: 'Penalty for attesting to an invalid checkpoint proposal (0 records offenses without slash votes).',
     ...bigintConfigHelper(DefaultSlasherConfig.slashAttestInvalidCheckpointProposalPenalty),
+  },
+  slashUnpublishedCheckpointPenalty: {
+    env: 'SLASH_UNPUBLISHED_CHECKPOINT_PENALTY',
+    description:
+      'Penalty for failing to publish a checkpoint to L1 after proposing it on P2P and reaching quorum (0 records offenses without slash votes).',
+    ...bigintConfigHelper(DefaultSlasherConfig.slashUnpublishedCheckpointPenalty),
   },
   slashUnknownPenalty: {
     env: 'SLASH_UNKNOWN_PENALTY',

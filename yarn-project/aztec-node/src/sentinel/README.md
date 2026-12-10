@@ -8,6 +8,7 @@ The Sentinel watches every committee member's behaviour each L2 slot, aggregates
 - Persist a sliding window of per-slot history per validator.
 - Roll up that history into per-epoch performance after each epoch ends.
 - Decide which validators have been inactive for `slashInactivityConsecutiveEpochThreshold` consecutive epochs and emit `WANT_TO_SLASH_EVENT` with `OffenseType.INACTIVITY`.
+- Emit `WANT_TO_SLASH_EVENT` with `OffenseType.UNPUBLISHED_CHECKPOINT` when a slot is classified as `checkpoint-unpublished`.
 - Expose validator stats to RPC consumers (`getValidatorStats`, `getValidatorStatsBatch`, `computeStats`).
 
 The sentinel is one of several watchers registered with the slasher; it does not vote or publish to L1 itself.
@@ -50,7 +51,7 @@ For each slot, the proposer is assigned one of six statuses, ranked highest-conf
 | # | Status | Trigger | Inactive party |
 |---|---|---|---|
 | 6 | `checkpoint-mined` | `archiver.getCheckpoint({ slot })` returns a checkpoint (one covering this slot has landed on L1) | Attestors who didn't attest |
-| 5a | `checkpoint-unpublished` | Case 5, and the proposal's parent is on L1 and a quorum of the committee attested | Attestors who didn't attest (proposer fault recorded, not yet penalized) |
+| 5a | `checkpoint-unpublished` | Case 5, and the proposal's parent is on L1 and a quorum of the committee attested | Attestors who didn't attest (proposer emits `OffenseType.UNPUBLISHED_CHECKPOINT`) |
 | 5b | `checkpoint-orphaned` | Case 5, and the parent the proposal built on never landed on L1 (missing or different archive root), or an earlier slot landed the proposal's checkpoint number after a quorum attested it | Attestors who didn't attest, unless a different checkpoint landed in the parent's position or an earlier slot took the checkpoint number |
 | 5 | `checkpoint-valid` | `tracker.getOutcomeForSlot(slot) === 'valid'`, not refined into 5a or 5b | Attestors who didn't attest |
 | 4 | `checkpoint-invalid` | `tracker.getOutcomeForSlot(slot) === 'invalid'` (re-executed and rejected) | Proposer |
@@ -72,7 +73,7 @@ Under proposer pipelining, the proposer for slot N+1 builds on slot N's gossiped
 
 A checkpoint from a later slot that holds the proposal's checkpoint number does not exempt the proposer: that slot only got the number because this proposer failed to land it.
 
-Neither `checkpoint-unpublished` nor `checkpoint-orphaned` counts toward `missedProposals` or inactivity slashing yet. Like `checkpoint-valid`, both only add to the proposer's slot total.
+Neither `checkpoint-unpublished` nor `checkpoint-orphaned` counts toward `missedProposals` or inactivity slashing; like `checkpoint-valid`, both only add to the proposer's slot total. However, `checkpoint-unpublished` emits a per-slot `WANT_TO_SLASH_EVENT` with `OffenseType.UNPUBLISHED_CHECKPOINT` using `slashUnpublishedCheckpointPenalty` (0 records the offense without voting to slash).
 
 Each non-proposer committee member is tagged:
 

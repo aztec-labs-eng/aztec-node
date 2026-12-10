@@ -57,7 +57,10 @@ import { SentinelStore } from './store.js';
 
 export type SentinelRuntimeConfig = Pick<
   SlasherConfig,
-  'slashInactivityTargetPercentage' | 'slashInactivityPenalty' | 'slashInactivityConsecutiveEpochThreshold'
+  | 'slashInactivityTargetPercentage'
+  | 'slashInactivityPenalty'
+  | 'slashInactivityConsecutiveEpochThreshold'
+  | 'slashUnpublishedCheckpointPenalty'
 > &
   Pick<SentinelConfig, 'sentinelEpochEndBufferSlots'> &
   Pick<ChainConfig, 'l1ChainId' | 'rollupAddress'>;
@@ -111,9 +114,10 @@ function statusToCategory(status: ValidatorStatusInSlot): ValidatorStatusType {
 
 /**
  * The Sentinel observes validator behaviour every L2 slot, classifies it into a per-slot status,
- * aggregates those statuses into per-epoch performance once each epoch is fully observed, and
- * emits inactivity slash payloads when a validator has been inactive for the configured number
- * of consecutive epochs.
+ * emits per-slot `OffenseType.UNPUBLISHED_CHECKPOINT` offenses when a proposer fails to land a
+ * valid checkpoint proposal that reached quorum, aggregates slot statuses into per-epoch
+ * performance once each epoch is fully observed, and emits inactivity slash payloads when a
+ * validator has been inactive for the configured number of consecutive epochs.
  *
  * ## Two cadences
  *
@@ -167,8 +171,10 @@ function statusToCategory(status: ValidatorStatusInSlot): ValidatorStatusType {
  * that landed on L1, in its parent's position or its own, is also exempt: a validator holding the landed
  * checkpoint's blocks rightly refuses it.
  *
- * `checkpoint-unpublished` and `checkpoint-orphaned` are neutral for the proposer, like
- * `checkpoint-valid`: neither counts toward `missedProposals` or inactivity slashing.
+ * Neither `checkpoint-unpublished` nor `checkpoint-orphaned` counts toward `missedProposals` or
+ * inactivity slashing. Instead, `checkpoint-unpublished` emits a per-slot
+ * `WANT_TO_SLASH_EVENT` with `OffenseType.UNPUBLISHED_CHECKPOINT` and
+ * `slashUnpublishedCheckpointPenalty` (0 records the offense without voting to slash).
  *
  * ## Re-execution tracker
  *
@@ -563,7 +569,26 @@ export class Sentinel extends (EventEmitter as new () => WatcherEmitter) impleme
     const stats = await this.getSlotActivity(slot, epoch, proposer, committee);
     this.logger.verbose(`Updating L2 slot ${slot} observed activity`, stats);
     await this.updateValidators(slot, stats);
+    if (stats[proposer.toString()] === 'checkpoint-unpublished') {
+      this.emitUnpublishedCheckpointOffense(proposer, slot);
+    }
     this.lastProcessedSlot = slot;
+  }
+
+  private emitUnpublishedCheckpointOffense(proposer: EthAddress, slot: SlotNumber) {
+    const offense: WantToSlashArgs = {
+      validator: proposer,
+      amount: this.config.slashUnpublishedCheckpointPenalty,
+      offenseType: OffenseType.UNPUBLISHED_CHECKPOINT,
+      epochOrSlot: BigInt(slot),
+    };
+    this.logger.info('Identified unpublished checkpoint offense', {
+      validator: offense.validator.toString(),
+      amount: offense.amount,
+      offenseType: getOffenseTypeName(offense.offenseType),
+      epochOrSlot: offense.epochOrSlot,
+    });
+    this.emit(WANT_TO_SLASH_EVENT, [offense]);
   }
 
   /**
