@@ -36,7 +36,7 @@ pub struct InteractiveHandshakeMessage {
     /// The expiration timestamp of the tagging index reservation the message was created with.
     expiration_timestamp: u64,
     /// The tag of the log that emits the message, before domain separation.
-    raw_tag: Field,
+    pub(crate) raw_tag: Field,
     ciphertext: [Field; MESSAGE_CIPHERTEXT_LEN],
 }
 

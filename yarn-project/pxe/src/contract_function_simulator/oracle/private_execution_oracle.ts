@@ -425,29 +425,18 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
 
   /** Resolves the next index for a given messaging secret, syncing from chain if it is missing from the in-tx cache. */
   async #reserveNextIndexForSecret(secret: MessagingSecret): Promise<number> {
-    const index = await this.#getIndexToUseForSecret(secret);
+    const index = await getNextTaggingIndex(
+      secret,
+      this.aztecNode,
+      this.senderTaggingStore,
+      this.caches.siloedTags,
+      this.l2TipsStore,
+      this.anchorBlockHeader,
+      this.changeSetId,
+      this.taggingIndexCache,
+    );
     this.taggingIndexCache.setLastUsedIndex(secret, index);
     return index;
-  }
-
-  #getIndexToUseForSecret(secret: MessagingSecret): Promise<number> {
-    // The store does not know the indexes used earlier in this tx, so those in the tx's cache take precedence.
-    const lastUsedIndexInTx = this.taggingIndexCache.getLastUsedIndex(secret);
-
-    if (lastUsedIndexInTx !== undefined) {
-      return Promise.resolve(lastUsedIndexInTx + 1);
-    } else {
-      // This is a messaging secret we've not yet used in this tx.
-      return getNextTaggingIndex(
-        secret,
-        this.aztecNode,
-        this.senderTaggingStore,
-        this.caches.siloedTags,
-        this.l2TipsStore,
-        this.anchorBlockHeader,
-        this.changeSetId,
-      );
-    }
   }
 
   /**

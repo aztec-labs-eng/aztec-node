@@ -258,6 +258,15 @@ export class RPCTranslator {
     });
   }
 
+  // eslint-disable-next-line camelcase
+  aztec_txe_setSignInteractiveHandshakes(...inputs: ForeignCallArgs) {
+    return callTxeHandler({
+      oracle: 'aztec_txe_setSignInteractiveHandshakes',
+      inputs,
+      handler: ([sign]) => this.handlerAsTxe().setSignInteractiveHandshakes(sign),
+    });
+  }
+
   // PXE oracles
 
   // eslint-disable-next-line camelcase

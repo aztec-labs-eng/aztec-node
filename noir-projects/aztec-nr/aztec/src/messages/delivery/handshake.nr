@@ -144,6 +144,13 @@ pub global VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR: FunctionSelecto
     )
 };
 
+/// Request kind the handshake registry passes to
+/// [`resolve_custom_request`](crate::oracle::resolve_custom_request::resolve_custom_request) to obtain a recipient's
+/// interactive-handshake signature.
+pub global INTERACTIVE_HANDSHAKE_REQUEST_KIND: Field = sha256_to_field(
+    "HANDSHAKE_REGISTRY::INTERACTIVE_HANDSHAKE_REQUEST".as_bytes(),
+);
+
 /// Reads the `(sender, recipient)` handshake a delivery in `mode` reuses.
 ///
 /// Constrained delivery only reuses a handshake that supports it, while unconstrained delivery reuses any. Of those, it

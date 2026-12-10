@@ -83,6 +83,15 @@ pub contract OnchainDeliveryTest {
     }
 
     #[external("private")]
+    fn emit_event_then_emit_self_event_via_interactive_handshake(recipient: AztecAddress) {
+        self.emit(DeliveryEvent { value: 1 }).deliver_to(recipient, MessageDelivery::onchain_constrained());
+        self.emit(DeliveryEvent { value: 2 }).deliver_to(
+            self.msg_sender(),
+            MessageDelivery::onchain_constrained().via_interactive_handshake(),
+        );
+    }
+
+    #[external("private")]
     fn emit_two_events(recipient: AztecAddress) {
         self.emit(DeliveryEvent { value: 1 }).deliver_to(recipient, MessageDelivery::onchain_constrained());
         self.emit(DeliveryEvent { value: 2 }).deliver_to(recipient, MessageDelivery::onchain_constrained());
