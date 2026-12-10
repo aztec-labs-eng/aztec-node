@@ -34,8 +34,6 @@ pub mod call_private_function;
 pub mod call_utility_function;
 #[generate_oracle_tests]
 pub mod capsules;
-// TODO: cover with oracle tests once the test resolver can serve EphemeralArray contents.
-pub mod ecdh_messaging_secret;
 #[generate_oracle_tests]
 pub(crate) mod ephemeral_oracles;
 #[generate_oracle_tests]
@@ -80,7 +78,7 @@ pub mod get_nullifier_membership_witness;
 #[generate_oracle_tests]
 pub mod get_public_data_witness;
 #[generate_oracle_tests]
-pub(crate) mod hybrid_messaging_secret;
+pub(crate) mod hybrid_pre_messaging_secret;
 #[generate_oracle_tests_excluding(
     @[
         // TODO: cover once the test resolver can serve EphemeralArray contents.
@@ -127,6 +125,7 @@ pub mod offchain_effect;
 pub mod version;
 #[generate_oracle_tests]
 pub mod random;
+// TODO: cover with oracle tests once the test resolver can serve EphemeralArray contents.
 pub mod shared_secret;
 #[generate_oracle_tests]
 pub mod storage;

@@ -33,11 +33,11 @@ pub(crate) unconstrained fn resolve_messaging_secret_strategy(
         )
     } else {
         // Unconstrained is best-effort: a random secret yields an undiscoverable tag instead of failing the send.
-        ResolvedMessagingSecretStrategy::unconstrained_secret(random())
+        ResolvedMessagingSecretStrategy::arbitrary_secret(random())
     }
 }
 
-#[oracle(aztec_prv_resolveMessagingSecretStrategyV2)]
+#[oracle(aztec_prv_resolveMessagingSecretStrategyV3)]
 unconstrained fn resolve_messaging_secret_strategy_oracle(
     _sender: AztecAddress,
     _recipient: AztecAddress,
@@ -58,8 +58,8 @@ mod test {
 
     #[test]
     unconstrained fn asks_the_wallet_for_a_valid_recipient() {
-        let resolved_secret = ResolvedMessagingSecretStrategy::unconstrained_secret(123);
-        let _ = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV2").returns(resolved_secret);
+        let resolved_secret = ResolvedMessagingSecretStrategy::address_derived(123);
+        let _ = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV3").returns(resolved_secret);
 
         let resolved = resolve_messaging_secret_strategy(
             AztecAddress::from_field(1),
@@ -74,7 +74,7 @@ mod test {
     unconstrained fn uses_a_random_secret_for_an_invalid_recipient_when_unconstrained() {
         let random_secret = 999;
         let _ = OracleMock::mock("aztec_misc_getRandomField").returns(random_secret);
-        let resolve_oracle = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV2").returns(
+        let resolve_oracle = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV3").returns(
             ResolvedMessagingSecretStrategy::new_non_interactive_handshake(),
         );
 
@@ -84,7 +84,7 @@ mod test {
             OnchainDeliveryMode::onchain_unconstrained(),
             NO_RECIPIENT_INFO,
         );
-        assert_eq(resolved, ResolvedMessagingSecretStrategy::unconstrained_secret(random_secret));
+        assert_eq(resolved, ResolvedMessagingSecretStrategy::arbitrary_secret(random_secret));
 
         // An invalid recipient must short-circuit to the random secret without consulting the wallet.
         assert_eq(resolve_oracle.times_called(), 0);

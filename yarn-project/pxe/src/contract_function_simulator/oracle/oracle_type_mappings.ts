@@ -29,6 +29,7 @@ import { KeyValidationRequest } from '@aztec-labs/stdlib/kernel';
 import { KemCiphertext, KemSharedSecret, PostQuantumPublicKey, type PublicKeys } from '@aztec-labs/stdlib/keys';
 import {
   type FlatPublicLogs,
+  type MessagingSecretKind,
   type OnchainDeliveryMode,
   PrivateLog,
   Tag,
@@ -71,7 +72,7 @@ import type { FactCollection } from '../noir-structs/fact_collection.js';
 import type { FieldChunks } from '../noir-structs/field_chunks.js';
 import { type LogRetrievalRequest, type LogSource, logSourceFromField } from '../noir-structs/log_retrieval_request.js';
 import type { LogRetrievalResponse } from '../noir-structs/log_retrieval_response.js';
-import { type MessagingSecretKind, messagingSecretKindFromNumber } from '../noir-structs/messaging_secret_kind.js';
+import { messagingSecretKindFromNumber } from '../noir-structs/messaging_secret_kind.js';
 import type { MlKemEncapsulationResultData } from '../noir-structs/ml_kem_encapsulation_result_data.js';
 import type { NoteData } from '../noir-structs/note_data.js';
 import type { NoteOrigin } from '../noir-structs/note_origin.js';
@@ -84,7 +85,9 @@ import type { ProvidedSecret } from '../noir-structs/provided_secret.js';
 import type { PublicDataWitnessData } from '../noir-structs/public_data_witness_data.js';
 import type { RecipientInfo } from '../noir-structs/recipient_info.js';
 import {
+  type LegacyResolvedMessagingSecretStrategy,
   type ResolvedMessagingSecretStrategy,
+  legacyResolvedMessagingSecretStrategyToFields,
   resolvedMessagingSecretStrategyFromFields,
   resolvedMessagingSecretStrategyToFields,
 } from '../noir-structs/resolved_messaging_secret_strategy.js';
@@ -242,6 +245,13 @@ export const RESOLVED_MESSAGING_SECRET_STRATEGY: TypeMapping<ResolvedMessagingSe
     fn: ([kindReader, secretReader]) =>
       resolvedMessagingSecretStrategyFromFields(kindReader.readField().toNumber(), secretReader.readField()),
   },
+  shape: ['scalar', 'scalar'],
+});
+
+/** The resolved strategy wire of Aztec.nr prior to 6.2, which only legacy oracles return. */
+export const LEGACY_RESOLVED_MESSAGING_SECRET_STRATEGY: TypeMapping<LegacyResolvedMessagingSecretStrategy> = LEAF({
+  kind: 'legacy-resolved-messaging-secret-strategy',
+  serialization: { fn: resolved => legacyResolvedMessagingSecretStrategyToFields(resolved) },
   shape: ['scalar', 'scalar'],
 });
 

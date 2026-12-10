@@ -1,8 +1,9 @@
 use crate::{
-    ephemeral::EphemeralArray, messages::processing::provided_secret::ProvidedSecret, protocol::traits::Serialize,
+    ephemeral::EphemeralArray,
+    messages::{delivery::messaging_secret_derivation::MessagingSecretKind, processing::provided_secret::ProvidedSecret},
 };
 
-/// Capacity of the kinds list sent to the oracle.
+/// Capacity of each kinds list sent to the oracle.
 pub(crate) global MAX_MESSAGING_SECRET_KINDS: u32 = 16;
 
 /// The messaging secrets a sync searches logs with.
@@ -10,7 +11,9 @@ pub struct SyncSecretsOptions {
     recipient_tsk: bool,
     address_derived: bool,
     registered_arbitrary_secrets: bool,
-    wallet_registered_handshakes: bool,
+    legacy_address_derived: bool,
+    legacy_registered_arbitrary_secrets: bool,
+    legacy_wallet_registered_handshakes: bool,
     pub(crate) provided_secrets: EphemeralArray<ProvidedSecret>,
 }
 
@@ -20,7 +23,9 @@ impl SyncSecretsOptions {
             recipient_tsk: false,
             address_derived: false,
             registered_arbitrary_secrets: false,
-            wallet_registered_handshakes: false,
+            legacy_address_derived: false,
+            legacy_registered_arbitrary_secrets: false,
+            legacy_wallet_registered_handshakes: false,
             provided_secrets: EphemeralArray::empty(),
         }
     }
@@ -29,11 +34,7 @@ impl SyncSecretsOptions {
     ///
     /// Provided secrets are not a kind: add them with [`Self::with_provided_secrets`].
     pub fn with_all_kinds(self) -> Self {
-        self
-            .with_recipient_tsk()
-            .with_address_derived()
-            .with_registered_arbitrary_secrets()
-            .with_wallet_registered_handshakes()
+        self.with_recipient_tsk().with_address_derived().with_registered_arbitrary_secrets()
     }
 
     /// Adds the secrets derived from the recipient's tagging secret key.
@@ -54,13 +55,33 @@ impl SyncSecretsOptions {
         self
     }
 
-    /// Adds the handshakes the recipient registered in their wallet by hand.
+    /// Adds the legacy streams of the address-derived secrets.
     ///
-    /// The handshakes that
-    /// [`get_handshake_messaging_secrets`](crate::messages::delivery::handshake::get_handshake_messaging_secrets)
-    /// returns are not a kind: add them with [`Self::with_provided_secrets`].
-    pub fn with_wallet_registered_handshakes(mut self) -> Self {
-        self.wallet_registered_handshakes = true;
+    /// These are the secrets derived from each registered sender's address (see
+    /// [legacy streams](crate::messages::delivery::messaging_secret_derivation#legacy-streams)).
+    #[deprecated("legacy streams only carry messages from contracts compiled against Aztec.nr prior to 6.2")]
+    pub fn with_legacy_address_derived(mut self) -> Self {
+        self.legacy_address_derived = true;
+        self
+    }
+
+    /// Adds the legacy streams of the registered arbitrary secrets.
+    ///
+    /// These are the arbitrary secrets registered for the recipient (see
+    /// [legacy streams](crate::messages::delivery::messaging_secret_derivation#legacy-streams)).
+    #[deprecated("legacy streams only carry messages from contracts compiled against Aztec.nr prior to 6.2")]
+    pub fn with_legacy_registered_arbitrary_secrets(mut self) -> Self {
+        self.legacy_registered_arbitrary_secrets = true;
+        self
+    }
+
+    /// Adds the streams of the wallet registered handshakes.
+    ///
+    /// These are the handshakes registered in the recipient's wallet by hand, which only have legacy streams (see
+    /// [legacy streams](crate::messages::delivery::messaging_secret_derivation#legacy-streams)).
+    #[deprecated("legacy streams only carry messages from contracts compiled against Aztec.nr prior to 6.2")]
+    pub fn with_legacy_wallet_registered_handshakes(mut self) -> Self {
+        self.legacy_wallet_registered_handshakes = true;
         self
     }
 
@@ -87,44 +108,36 @@ impl SyncSecretsOptions {
             kinds.push(MessagingSecretKind::address_derived());
         }
         if self.registered_arbitrary_secrets {
-            kinds.push(MessagingSecretKind::registered_arbitrary_secret());
+            kinds.push(MessagingSecretKind::arbitrary_secret());
         }
-        if self.wallet_registered_handshakes {
+        kinds
+    }
+
+    /// The kinds of secret whose legacy streams are selected.
+    pub(crate) fn legacy_secret_kinds(self) -> BoundedVec<MessagingSecretKind, MAX_MESSAGING_SECRET_KINDS> {
+        let mut kinds = BoundedVec::new();
+        if self.legacy_address_derived {
+            kinds.push(MessagingSecretKind::address_derived());
+        }
+        if self.legacy_registered_arbitrary_secrets {
+            kinds.push(MessagingSecretKind::arbitrary_secret());
+        }
+        if self.legacy_wallet_registered_handshakes {
             kinds.push(MessagingSecretKind::wallet_registered_handshake());
         }
         kinds
     }
 }
 
-#[derive(Eq, Serialize)]
-pub(crate) struct MessagingSecretKind {
-    inner: u8,
-}
-
-impl MessagingSecretKind {
-    fn recipient_tsk() -> Self {
-        Self { inner: 1 }
-    }
-
-    fn address_derived() -> Self {
-        Self { inner: 2 }
-    }
-
-    fn registered_arbitrary_secret() -> Self {
-        Self { inner: 3 }
-    }
-
-    fn wallet_registered_handshake() -> Self {
-        Self { inner: 4 }
-    }
-}
-
 mod test {
-    use super::{MessagingSecretKind, SyncSecretsOptions};
+    use crate::messages::delivery::messaging_secret_derivation::MessagingSecretKind;
+    use super::SyncSecretsOptions;
 
     #[test]
     unconstrained fn new_selects_no_kind() {
-        assert_eq(SyncSecretsOptions::new().secret_kinds().len(), 0);
+        let options = SyncSecretsOptions::new();
+        assert_eq(options.secret_kinds().len(), 0);
+        assert_eq(options.legacy_secret_kinds().len(), 0);
     }
 
     #[test]
@@ -139,24 +152,47 @@ mod test {
         );
         assert_eq(
             SyncSecretsOptions::new().with_registered_arbitrary_secrets().secret_kinds(),
-            BoundedVec::from_array([MessagingSecretKind::registered_arbitrary_secret()]),
-        );
-        assert_eq(
-            SyncSecretsOptions::new().with_wallet_registered_handshakes().secret_kinds(),
-            BoundedVec::from_array([MessagingSecretKind::wallet_registered_handshake()]),
+            BoundedVec::from_array([MessagingSecretKind::arbitrary_secret()]),
         );
     }
 
     #[test]
     unconstrained fn with_all_kinds_selects_every_kind() {
+        let options = SyncSecretsOptions::new().with_all_kinds();
         assert_eq(
-            SyncSecretsOptions::new().with_all_kinds().secret_kinds(),
+            options.secret_kinds(),
             BoundedVec::from_array([
                 MessagingSecretKind::recipient_tsk(),
                 MessagingSecretKind::address_derived(),
-                MessagingSecretKind::registered_arbitrary_secret(),
-                MessagingSecretKind::wallet_registered_handshake(),
+                MessagingSecretKind::arbitrary_secret(),
             ]),
+        );
+        assert_eq(options.legacy_secret_kinds().len(), 0);
+    }
+
+    // Calling the deprecated legacy methods would warn, which the aztec-nr build denies, so these set their fields.
+    #[test]
+    unconstrained fn each_legacy_selection_selects_only_its_legacy_kind() {
+        let mut address_derived = SyncSecretsOptions::new();
+        address_derived.legacy_address_derived = true;
+        assert_eq(
+            address_derived.legacy_secret_kinds(),
+            BoundedVec::from_array([MessagingSecretKind::address_derived()]),
+        );
+        assert_eq(address_derived.secret_kinds().len(), 0);
+
+        let mut arbitrary_secrets = SyncSecretsOptions::new();
+        arbitrary_secrets.legacy_registered_arbitrary_secrets = true;
+        assert_eq(
+            arbitrary_secrets.legacy_secret_kinds(),
+            BoundedVec::from_array([MessagingSecretKind::arbitrary_secret()]),
+        );
+
+        let mut wallet_registered_handshakes = SyncSecretsOptions::new();
+        wallet_registered_handshakes.legacy_wallet_registered_handshakes = true;
+        assert_eq(
+            wallet_registered_handshakes.legacy_secret_kinds(),
+            BoundedVec::from_array([MessagingSecretKind::wallet_registered_handshake()]),
         );
     }
 }

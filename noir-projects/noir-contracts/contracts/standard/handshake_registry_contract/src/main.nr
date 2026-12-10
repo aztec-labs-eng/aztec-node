@@ -37,7 +37,7 @@ pub contract HandshakeRegistry {
     use crate::{
         handshake_note::HandshakeNote,
         handshake_secret::{
-            compute_handshake_messaging_secret, compute_handshake_secret_nullifier,
+            compute_handshake_pre_messaging_secret, compute_handshake_secret_nullifier,
             compute_interactive_handshake_secret,
         },
         interactive_handshake_message::InteractiveHandshakeMessage,
@@ -46,14 +46,16 @@ pub contract HandshakeRegistry {
         sync::discovered_handshakes::get_all_discovered_handshakes,
     };
     use aztec::{
-        keys::{ecdh_shared_secret::derive_ecdh_shared_secret, ephemeral::generate_positive_ephemeral_key_pair},
+        keys::{
+            ecdh_shared_secret::{compute_app_siloed_shared_secret_from_point, derive_ecdh_shared_secret},
+            ephemeral::generate_positive_ephemeral_key_pair,
+        },
         macros::{functions::{external, internal}, storage::storage},
         messages::delivery::{
             handshake::{
                 AppSiloedHandshake, AppSiloedHandshakeSecrets, HandshakeDetails, HandshakePage, MAX_HANDSHAKES_PER_PAGE,
             },
             MessageDelivery,
-            messaging_secret_derivation::compute_messaging_secret_from_point,
         },
         oracle::{random::random, resolve_custom_request::resolve_custom_request},
         protocol::{address::AztecAddress, hash::sha256_to_field, traits::{Deserialize, ToField}},
@@ -190,9 +192,9 @@ pub contract HandshakeRegistry {
         InteractiveHandshakeMessage::new(recipient, shared_secret, index, expiration_timestamp)
     }
 
-    /// Returns a page of messaging secrets of `recipient`'s discovered handshakes.
+    /// Returns a page of pre messaging secrets of `recipient`'s discovered handshakes.
     ///
-    /// The messaging secrets are those for the caller (`msg_sender()`).
+    /// The pre messaging secrets are those for the caller (`msg_sender()`).
     ///
     /// `total_count` is the full list length, so callers can determine whether more pages remain.
     ///
@@ -210,7 +212,7 @@ pub contract HandshakeRegistry {
 
         let mut items = BoundedVec::new();
         for i in 0..page_len {
-            items.push(compute_handshake_messaging_secret(handshakes.get(offset + i).handshake_secret, caller));
+            items.push(compute_handshake_pre_messaging_secret(handshakes.get(offset + i).handshake_secret, caller));
         }
         HandshakePage { items, total_count }
     }
@@ -229,7 +231,7 @@ pub contract HandshakeRegistry {
         let (eph_sk, eph_pk) = generate_positive_ephemeral_key_pair();
         // The recipient's PXE reveals an ECDH secret only siloed to the contract that asks for it, so siloing `S` to
         // this contract is what lets the recipient's side of this contract derive the same handshake secret.
-        let handshake_secret = compute_messaging_secret_from_point(
+        let handshake_secret = compute_app_siloed_shared_secret_from_point(
             derive_ecdh_shared_secret(eph_sk, recipient_point.inner),
             self.context.this_address(),
         );

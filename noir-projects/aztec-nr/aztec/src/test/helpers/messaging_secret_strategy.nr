@@ -1,4 +1,5 @@
-use crate::messages::delivery::messaging_secret_derivation::compute_messaging_secret_from_point;
+use crate::keys::ecdh_shared_secret::compute_app_siloed_shared_secret_from_point;
+use crate::messages::delivery::messaging_secret_derivation::{compute_messaging_secret, MessagingSecretKind};
 use crate::protocol::{
     address::AztecAddress,
     hash::poseidon2_hash,
@@ -73,13 +74,35 @@ impl MessagingSecretStrategy {
     }
 }
 
-/// Computes the directional messaging secret PXE derives from an arbitrary shared secret point: the point is app-siloed
-/// and the recipient is folded in for direction. Mirrors `MessagingSecret.computeFromArbitrarySecret` on the PXE
-/// side; tests use it to derive the secret they expect an
-/// [`arbitrary_secret`](MessagingSecretStrategy::arbitrary_secret) strategy to produce.
+/// Computes the messaging secret of an arbitrary secret.
+///
+/// It is the secret that `app`'s messages to `recipient` are tagged with under an
+/// [`arbitrary_secret`](MessagingSecretStrategy::arbitrary_secret) strategy for `secret`.
+pub fn compute_arbitrary_secret_messaging_secret(
+    secret: EmbeddedCurvePoint,
+    app: AztecAddress,
+    recipient: AztecAddress,
+) -> Field {
+    compute_messaging_secret(
+        MessagingSecretKind::arbitrary_secret(),
+        compute_arbitrary_secret_pre_messaging_secret(secret, app, recipient),
+    )
+}
+
+#[deprecated("use compute_arbitrary_secret_messaging_secret")]
 pub fn compute_directional_app_secret(secret: EmbeddedCurvePoint, app: AztecAddress, recipient: AztecAddress) -> Field {
+    compute_arbitrary_secret_messaging_secret(secret, app, recipient)
+}
+
+/// Computes the pre messaging secret PXE derives from an arbitrary shared secret point: the point is app-siloed and the
+/// recipient is folded in for direction. Mirrors `computeArbitrarySecretPreMessagingSecret` on the PXE side.
+pub(crate) fn compute_arbitrary_secret_pre_messaging_secret(
+    secret: EmbeddedCurvePoint,
+    app: AztecAddress,
+    recipient: AztecAddress,
+) -> Field {
     poseidon2_hash(
-        [compute_messaging_secret_from_point(secret, app), recipient.to_field()],
+        [compute_app_siloed_shared_secret_from_point(secret, app), recipient.to_field()],
     )
 }
 

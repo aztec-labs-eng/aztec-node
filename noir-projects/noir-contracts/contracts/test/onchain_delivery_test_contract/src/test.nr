@@ -12,7 +12,7 @@ use aztec::{
     protocol::{address::AztecAddress, point::EmbeddedCurvePoint, traits::FromField},
     standard_addresses::STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
     test::helpers::{
-        messaging_secret_strategy::{compute_directional_app_secret, MessagingSecretStrategy},
+        messaging_secret_strategy::{compute_arbitrary_secret_messaging_secret, MessagingSecretStrategy},
         test_environment::{
             CallPrivateOptions, DeployOptions, ExecuteUtilityOptions, TestEnvironment, TestEnvironmentOptions,
         },
@@ -43,8 +43,7 @@ unconstrained fn setup_opts(
 }
 
 /// Constrained delivery resolves the current app secret through `HandshakeRegistry::get_app_siloed_handshake`, which
-/// TXE
-/// denies by default. Authorize the registry as a utility-call target for calls that emit constrained messages.
+/// TXE denies by default. Authorize the registry as a utility-call target for calls that emit constrained messages.
 unconstrained fn authorizing(registry_address: AztecAddress) -> CallPrivateOptions<0, 1> {
     CallPrivateOptions::new().with_authorized_utility_call_targets([registry_address])
 }
@@ -72,7 +71,7 @@ unconstrained fn unconstrained_delivery_works_alongside_constrained_delivery() {
 
     env.call_private(sender, test_contract.emit_event_unconstrained(recipient, 1));
 
-    let expected_unconstrained_secret = compute_directional_app_secret(point, test_address, recipient);
+    let expected_unconstrained_secret = compute_arbitrary_secret_messaging_secret(point, test_address, recipient);
     let next_unconstrained_index = env.call_private(
         sender,
         test_contract.next_index_for_secret(
@@ -99,11 +98,11 @@ unconstrained fn unconstrained_delivery_works_alongside_constrained_delivery() {
         )
         .expect(f"constrained delivery should have stored a handshake")
         .secrets;
-    assert(handshake.messaging_secret != expected_unconstrained_secret);
+    assert(handshake.messaging_secret() != expected_unconstrained_secret);
 
     let next_constrained_index = env.call_private(
         sender,
-        test_contract.next_index_for_secret(handshake.messaging_secret, MessageDelivery::onchain_constrained().into()),
+        test_contract.next_index_for_secret(handshake.messaging_secret(), MessageDelivery::onchain_constrained().into()),
     );
     assert_eq(next_constrained_index, 1);
 }
@@ -123,7 +122,7 @@ unconstrained fn rehandshake_replaces_registry_secret_for_future_delivery() {
         )
         .expect(f"first delivery should have stored a handshake")
         .secrets
-        .messaging_secret;
+        .messaging_secret();
 
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
     let second_secret = env
@@ -134,7 +133,7 @@ unconstrained fn rehandshake_replaces_registry_secret_for_future_delivery() {
         )
         .expect(f"re-handshake should have stored a replacement handshake")
         .secrets
-        .messaging_secret;
+        .messaging_secret();
     assert(first_secret != second_secret, "re-handshake should produce a distinct secret");
 
     env.call_private_opts(sender, authorizing(registry_address), test_contract.emit_event(recipient, 1));
@@ -162,7 +161,7 @@ unconstrained fn a_tx_with_two_sends_reuses_the_handshake_of_the_first() {
         )
         .expect(f"the first send should have stored a handshake")
         .secrets
-        .messaging_secret;
+        .messaging_secret();
     let next_index = env.call_private(
         sender,
         test_contract.next_index_for_secret(secret, MessageDelivery::onchain_constrained().into()),
@@ -200,7 +199,7 @@ unconstrained fn interactive_handshake_reuses_an_existing_registry_handshake() {
         )
         .expect(f"handshake should be siloed for the test contract")
         .secrets
-        .messaging_secret;
+        .messaging_secret();
 
     // No resolver is configured, so this only succeeds because the existing handshake is reused instead of
     // establishing a fresh interactive one.
@@ -272,7 +271,7 @@ unconstrained fn fails_at_index_above_zero_without_prior_nullifier() {
         )
         .expect(f"handshake should be siloed for the test contract")
         .secrets
-        .messaging_secret;
+        .messaging_secret();
 
     env.call_private(sender, test_contract.emit_constrained_log_without_nullifier(secret, 0));
 
