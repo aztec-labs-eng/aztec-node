@@ -102,7 +102,7 @@ describe('handshake_reuse', () => {
       });
 
       it.each(['constrained', 'unconstrained'])(
-        'a send with %s delivery replaces the handshake of the previous one',
+        'a send with %s delivery establishes the handshake later constrained sends reuse',
         async mode => {
           const { contract, sender, recipient } = getCell();
           const readHandshakeSecret = async () => {

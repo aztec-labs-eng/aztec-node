@@ -1,3 +1,4 @@
+use crate::handshake_note::{find_handshake_secret, HandshakeNote};
 use crate::handshake_secret::compute_handshake_secret_nullifier;
 use crate::HandshakeRegistry;
 use crate::sync::cursor::SyncCursor;
@@ -6,21 +7,23 @@ use crate::sync::discovered_handshakes::{get_all_discovered_handshakes, origin_b
 use aztec::{
     messages::delivery::{
         handshake::{
-            AppSiloedHandshakeSecrets, GET_APP_SILOED_HANDSHAKE_SELECTOR, GET_HANDSHAKES_SELECTOR, HandshakeDetails,
-            INTERACTIVE_HANDSHAKE_SELECTOR, MAX_HANDSHAKES_PER_PAGE, NON_INTERACTIVE_HANDSHAKE_SELECTOR,
-            VALIDATE_HANDSHAKE_SELECTOR,
+            AppSiloedHandshake, AppSiloedHandshakePage, AppSiloedHandshakeSecrets, GET_APP_SILOED_HANDSHAKES_SELECTOR,
+            GET_HANDSHAKES_SELECTOR, HandshakeDetails, INTERACTIVE_HANDSHAKE_SELECTOR, MAX_HANDSHAKES_PER_PAGE,
+            NON_INTERACTIVE_HANDSHAKE_SELECTOR, VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR,
         },
         messaging_secret_derivation::get_recipient_tsk_messaging_secret,
         raw_tag_from_secret_and_index,
         unconstrained_log_tag_from_raw_tag,
     },
+    note::constants::MAX_NOTES_PER_PAGE,
     oracle::nullifiers::check_nullifier_exists,
     protocol::{
         address::AztecAddress,
-        constants::{DOM_SEP__NON_INTERACTIVE_HANDSHAKE_LOG_TAG, PRIVATE_LOG_SIZE_IN_FIELDS},
+        constants::{DOM_SEP__NON_INTERACTIVE_HANDSHAKE_LOG_TAG, MAX_NOTE_HASHES_PER_CALL, PRIVATE_LOG_SIZE_IN_FIELDS},
         hash::{compute_log_tag, compute_siloed_private_log_first_field},
-        traits::{FromField, ToField},
+        traits::{Deserialize, FromField, ToField},
     },
+    state_vars::{Map, Owned, PrivateSet, StateVariable},
     test::helpers::{test_environment::{CallPrivateOptions, ExecuteUtilityOptions, TestEnvironment}, txe_oracles},
 };
 
@@ -57,20 +60,89 @@ unconstrained fn sender_note_siloed_tag(registry_address: AztecAddress, messagin
     )
 }
 
+unconstrained fn only_handshake(page: AppSiloedHandshakePage) -> AppSiloedHandshake {
+    assert_eq(page.total_count, 1);
+    page.items.get(0)
+}
+
 unconstrained fn get_handshake_details(
     env: TestEnvironment,
     registry: AztecAddress,
     sender: AztecAddress,
     recipient: AztecAddress,
 ) -> HandshakeDetails {
-    env
-        .execute_utility_opts(
-            [sender],
-            ExecuteUtilityOptions::new().with_from(sender),
-            HandshakeRegistry::at(registry).get_app_siloed_handshake(sender, recipient),
-        )
-        .expect(f"handshake should be present")
+    only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(sender),
+        HandshakeRegistry::at(registry).get_app_siloed_handshakes(sender, recipient, 0),
+    ))
         .details
+}
+
+/// Stores a handshake from `sender` to `recipient` that does not support constrained delivery, and returns its
+/// app-siloed secrets for `caller`.
+///
+/// The registry establishes no such handshake yet, so this stores its note directly.
+// TODO(F-1007): establish it with a post-quantum non-interactive handshake instead.
+unconstrained fn store_handshake_without_constrained_delivery_support(
+    env: TestEnvironment,
+    registry_address: AztecAddress,
+    sender: AztecAddress,
+    recipient: AztecAddress,
+    caller: AztecAddress,
+) -> AppSiloedHandshakeSecrets {
+    // The fields are the kind, whether it is post-quantum and whether it supports constrained delivery.
+    let details = HandshakeDetails::deserialize([1, 1, 0]);
+    assert(!details.supports_constrained_delivery());
+
+    let (note, note_message) = env.private_context_at(registry_address, |context| {
+        let note = HandshakeNote::new(
+            1234,
+            5678,
+            details,
+            context.get_anchor_block_header().block_number(),
+        );
+        let handshakes: Map<AztecAddress, Owned<PrivateSet<HandshakeNote, _>, _>, _> =
+            StateVariable::new(context, HandshakeRegistry::storage_layout().handshakes.slot);
+        (note, handshakes.at(recipient).at(sender).insert(note))
+    });
+    env.discover_note_at(registry_address, note_message);
+
+    note.app_siloed_secrets_for(caller)
+}
+
+/// The sender secret of every note [`store_handshake_notes`] stores.
+global STORED_NOTES_SENDER_SECRET: Field = 1;
+
+/// Stores `count` non-interactive handshakes from `sender` to `recipient` in one transaction by inserting their notes
+/// directly, with handshake secrets counting up from `first_handshake_secret`.
+unconstrained fn store_handshake_notes(
+    env: TestEnvironment,
+    registry_address: AztecAddress,
+    sender: AztecAddress,
+    recipient: AztecAddress,
+    first_handshake_secret: Field,
+    count: u32,
+) {
+    let note_messages = env.private_context_at(registry_address, |context| {
+        let anchor_block_number = context.get_anchor_block_header().block_number();
+        let handshakes: Map<AztecAddress, Owned<PrivateSet<HandshakeNote, _>, _>, _> =
+            StateVariable::new(context, HandshakeRegistry::storage_layout().handshakes.slot);
+        let mut note_messages = BoundedVec::<_, MAX_NOTE_HASHES_PER_CALL>::new();
+        for i in 0..count {
+            let note = HandshakeNote::new(
+                first_handshake_secret + i as Field,
+                STORED_NOTES_SENDER_SECRET,
+                HandshakeDetails::non_interactive(),
+                anchor_block_number,
+            );
+            note_messages.push(handshakes.at(recipient).at(sender).insert(note));
+        }
+        note_messages
+    });
+    for i in 0..note_messages.len() {
+        env.discover_note_at(registry_address, note_messages.get(i));
+    }
 }
 
 // aztec-nr's handshake module cannot import this contract because the contract depends on aztec-nr. Assert its selector
@@ -83,10 +155,13 @@ unconstrained fn selectors_match_the_aztec_nr_handshake_module() {
     let recipient = AztecAddress::from_field(3);
     let secrets = AppSiloedHandshakeSecrets { pre_messaging_secret: 0, sender_only: 0 };
 
-    assert_eq(registry.get_app_siloed_handshake(sender, recipient).selector, GET_APP_SILOED_HANDSHAKE_SELECTOR);
+    assert_eq(registry.get_app_siloed_handshakes(sender, recipient, 0).selector, GET_APP_SILOED_HANDSHAKES_SELECTOR);
     assert_eq(registry.non_interactive_handshake(sender, recipient).selector, NON_INTERACTIVE_HANDSHAKE_SELECTOR);
     assert_eq(registry.interactive_handshake(sender, recipient).selector, INTERACTIVE_HANDSHAKE_SELECTOR);
-    assert_eq(registry.validate_handshake(sender, recipient, secrets).selector, VALIDATE_HANDSHAKE_SELECTOR);
+    assert_eq(
+        registry.validate_handshake_for_constrained_delivery(sender, recipient, secrets).selector,
+        VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR,
+    );
     assert_eq(registry.get_handshakes(recipient, 0).selector, GET_HANDSHAKES_SELECTOR);
 }
 
@@ -97,20 +172,18 @@ unconstrained fn non_interactive_handshake_stores_handshake_for_sender_and_recip
 
     let returned_secrets = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
 
-    let utility_secrets = env
-        .execute_utility_opts(
-            [sender],
-            ExecuteUtilityOptions::new().with_from(sender),
-            registry.get_app_siloed_handshake(sender, recipient),
-        )
-        .expect(f"handshake secret should be present")
+    let utility_secrets = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_app_siloed_handshakes(sender, recipient, 0),
+    ))
         .secrets;
     assert_eq(utility_secrets.pre_messaging_secret, returned_secrets.pre_messaging_secret);
     assert_eq(utility_secrets.sender_only, returned_secrets.sender_only);
     assert(returned_secrets.pre_messaging_secret != 0, "returned pre messaging secret should be non-zero");
     assert(returned_secrets.sender_only != 0, "returned sender-only secret should be non-zero");
 
-    env.call_private(sender, registry.validate_handshake(sender, recipient, returned_secrets));
+    env.call_private(sender, registry.validate_handshake_for_constrained_delivery(sender, recipient, returned_secrets));
 }
 
 // TXE cannot serve the recipient signature that an interactive handshake needs, so only the non-interactive kind is
@@ -124,19 +197,6 @@ unconstrained fn non_interactive_handshake_is_classical_and_supports_constrained
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
 
     assert_eq(get_handshake_details(env, registry_address, sender, recipient), HandshakeDetails::non_interactive());
-}
-
-#[test]
-unconstrained fn validate_handshake_keeps_the_handshake_details() {
-    let (env, registry_address, sender, _, recipient) = setup();
-    let registry = HandshakeRegistry::at(registry_address);
-
-    let secrets = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
-    let details_before_validation = get_handshake_details(env, registry_address, sender, recipient);
-
-    env.call_private(sender, registry.validate_handshake(sender, recipient, secrets));
-
-    assert_eq(get_handshake_details(env, registry_address, sender, recipient), details_before_validation);
 }
 
 // The DH-direct flow lifts `recipient` to a curve point and fails loud if the address has no
@@ -196,10 +256,10 @@ unconstrained fn two_senders_to_same_recipient_share_tag() {
     assert(logs_first.get(0).get(1) != logs_second.get(0).get(1), "ciphertexts should differ across senders");
 }
 
-// Re-handshaking for the same `(sender, recipient)` replaces the prior current handshake and produces
+// Re-handshaking for the same `(sender, recipient)` keeps the prior handshake and produces
 // distinct `S` (hence distinct pre messaging secrets for the same caller).
 #[test]
-unconstrained fn rehandshake_replaces_previous_secret_and_returns_latest() {
+unconstrained fn rehandshake_keeps_previous_handshake_and_returns_latest_first() {
     let (env, registry_address, sender, _, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);
 
@@ -232,29 +292,309 @@ unconstrained fn rehandshake_replaces_previous_secret_and_returns_latest() {
         "successive handshakes should produce distinct pre messaging secrets",
     );
 
-    let retrieved = env
-        .execute_utility_opts(
-            [sender],
-            ExecuteUtilityOptions::new().with_from(sender),
-            registry.get_app_siloed_handshake(sender, recipient),
-        )
-        .expect(f"handshake secret should be present")
-        .secrets;
-    assert_eq(retrieved.pre_messaging_secret, secrets_second.pre_messaging_secret);
-    assert_eq(retrieved.sender_only, secrets_second.sender_only);
-
-    env.call_private(sender, registry.validate_handshake(sender, recipient, secrets_second));
+    let page = env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_app_siloed_handshakes(sender, recipient, 0),
+    );
+    assert_eq(page.total_count, 2);
+    assert_eq(page.items.get(0).secrets, secrets_second);
+    assert_eq(page.items.get(1).secrets, secrets_first);
 }
 
-#[test(should_fail_with = "no matching handshake")]
-unconstrained fn rehandshake_revokes_previous_secret() {
+#[test]
+unconstrained fn validate_handshake_accepts_an_earlier_handshake_of_the_pair() {
     let (env, registry_address, sender, _, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);
 
     let secrets_first = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
 
-    env.call_private(sender, registry.validate_handshake(sender, recipient, secrets_first));
+    env.call_private(sender, registry.validate_handshake_for_constrained_delivery(sender, recipient, secrets_first));
+}
+
+#[test]
+unconstrained fn storing_a_handshake_nullifies_no_earlier_handshake() {
+    let (env, registry_address, sender, _, recipient) = setup();
+    let registry = HandshakeRegistry::at(registry_address);
+
+    let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
+    let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
+
+    // The nullifiers every transaction emits and the handshake secret's.
+    assert_eq(txe_oracles::get_last_tx_effects().nullifiers.len(), 2);
+}
+
+#[test]
+unconstrained fn get_app_siloed_handshakes_returns_every_handshake_of_the_pair_newest_first() {
+    let (env, registry_address, sender, _, recipient) = setup();
+    let registry = HandshakeRegistry::at(registry_address);
+
+    let unconstrained_secrets =
+        store_handshake_without_constrained_delivery_support(env, registry_address, sender, recipient, sender);
+    let older_secrets = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
+    let newer_secrets = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
+
+    let page = env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_app_siloed_handshakes(sender, recipient, 0),
+    );
+    assert_eq(page.total_count, 3);
+    assert_eq(page.items.len(), 3);
+    assert_eq(page.items.get(0).secrets, newer_secrets);
+    assert_eq(page.items.get(1).secrets, older_secrets);
+    assert_eq(page.items.get(2).secrets, unconstrained_secrets);
+    assert(!page.items.get(2).details.supports_constrained_delivery());
+}
+
+#[test]
+unconstrained fn get_app_siloed_handshakes_paginates_across_full_pages() {
+    let (env, registry_address, sender, _, recipient) = setup();
+    let registry = HandshakeRegistry::at(registry_address);
+
+    let total_count = MAX_HANDSHAKES_PER_PAGE + 1;
+    let mut stored: u32 = 0;
+    while stored < total_count {
+        let count = std::cmp::min(MAX_NOTE_HASHES_PER_CALL, total_count - stored);
+        store_handshake_notes(
+            env,
+            registry_address,
+            sender,
+            recipient,
+            1000 + stored as Field,
+            count,
+        );
+        stored += count;
+    }
+
+    let first_page = env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_app_siloed_handshakes(sender, recipient, 0),
+    );
+    let last_page = env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_app_siloed_handshakes(sender, recipient, MAX_HANDSHAKES_PER_PAGE),
+    );
+    let page_at_the_end = env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_app_siloed_handshakes(sender, recipient, total_count),
+    );
+    let page_past_the_end = env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_app_siloed_handshakes(sender, recipient, total_count + 1),
+    );
+
+    assert_eq(first_page.total_count, total_count);
+    assert_eq(first_page.items.len(), MAX_HANDSHAKES_PER_PAGE);
+    assert_eq(last_page.total_count, total_count);
+    assert_eq(last_page.items.len(), 1);
+    for i in 0..first_page.items.len() {
+        assert(first_page.items.get(i).secrets != last_page.items.get(0).secrets);
+    }
+    assert_eq(page_at_the_end.total_count, total_count);
+    assert_eq(page_at_the_end.items.len(), 0);
+    assert_eq(page_past_the_end.total_count, total_count + 1);
+    assert_eq(page_past_the_end.items.len(), 0);
+}
+
+#[test(should_fail_with = "the handshake does not support constrained delivery")]
+unconstrained fn validate_handshake_rejects_a_handshake_that_does_not_support_constrained_delivery() {
+    let (env, registry_address, sender, _, recipient) = setup();
+    let registry = HandshakeRegistry::at(registry_address);
+
+    let secrets =
+        store_handshake_without_constrained_delivery_support(env, registry_address, sender, recipient, sender);
+
+    env.call_private(sender, registry.validate_handshake_for_constrained_delivery(sender, recipient, secrets));
+}
+
+#[test]
+unconstrained fn validate_handshake_accepts_the_matching_handshake_of_two() {
+    let (env, registry_address, sender, _, recipient) = setup();
+    let registry = HandshakeRegistry::at(registry_address);
+
+    let _ = store_handshake_without_constrained_delivery_support(env, registry_address, sender, recipient, sender);
+    let secrets = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
+
+    env.call_private(sender, registry.validate_handshake_for_constrained_delivery(sender, recipient, secrets));
+}
+
+#[test]
+unconstrained fn validate_handshake_finds_its_handshake_among_more_than_a_page_of_notes() {
+    let (env, registry_address, sender, _, recipient) = setup();
+    let registry = HandshakeRegistry::at(registry_address);
+
+    store_handshake_notes(
+        env,
+        registry_address,
+        sender,
+        recipient,
+        1000,
+        MAX_NOTES_PER_PAGE,
+    );
+    let secrets = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
+
+    env.call_private(sender, registry.validate_handshake_for_constrained_delivery(sender, recipient, secrets));
+}
+
+/// The app-siloed secrets for `caller` of the note [`store_handshake_notes`] stores with `handshake_secret`.
+unconstrained fn stored_note_secrets(handshake_secret: Field, caller: AztecAddress) -> AppSiloedHandshakeSecrets {
+    // The anchor block number takes no part in the app-siloed secrets.
+    HandshakeNote::new(
+        handshake_secret,
+        STORED_NOTES_SENDER_SECRET,
+        HandshakeDetails::non_interactive(),
+        0,
+    )
+        .app_siloed_secrets_for(caller)
+}
+
+/// Runs [`find_handshake_secret`] over the handshakes from `sender` to `recipient`, for `caller`.
+unconstrained fn find_handshake_secret_of_pair(
+    env: TestEnvironment,
+    registry_address: AztecAddress,
+    sender: AztecAddress,
+    recipient: AztecAddress,
+    caller: AztecAddress,
+    secrets: AppSiloedHandshakeSecrets,
+) -> Option<Field> {
+    env.utility_context_at(registry_address, |context| {
+        let handshakes: Map<AztecAddress, Owned<PrivateSet<HandshakeNote, _>, _>, _> =
+            StateVariable::new(context, HandshakeRegistry::storage_layout().handshakes.slot);
+        let pair = handshakes.at(recipient).at(sender);
+        find_handshake_secret(pair.storage_slot, pair.owner, caller, secrets)
+    })
+}
+
+#[test]
+unconstrained fn find_handshake_secret_finds_nothing_without_handshakes() {
+    let (env, registry_address, sender, _, recipient) = setup();
+
+    assert(find_handshake_secret_of_pair(
+        env,
+        registry_address,
+        sender,
+        recipient,
+        sender,
+        stored_note_secrets(1000, sender),
+    )
+        .is_none());
+}
+
+#[test]
+unconstrained fn find_handshake_secret_finds_the_handshake_whose_secrets_match() {
+    let (env, registry_address, sender, _, recipient) = setup();
+    store_handshake_notes(env, registry_address, sender, recipient, 1000, 3);
+
+    assert_eq(
+        find_handshake_secret_of_pair(
+            env,
+            registry_address,
+            sender,
+            recipient,
+            sender,
+            stored_note_secrets(1001, sender),
+        ),
+        Option::some(1001),
+    );
+}
+
+#[test]
+unconstrained fn find_handshake_secret_finds_a_handshake_past_the_first_page() {
+    let (env, registry_address, sender, _, recipient) = setup();
+    store_handshake_notes(
+        env,
+        registry_address,
+        sender,
+        recipient,
+        1000,
+        MAX_NOTES_PER_PAGE + 1,
+    );
+
+    let last_handshake_secret = 1000 + MAX_NOTES_PER_PAGE as Field;
+    assert_eq(
+        find_handshake_secret_of_pair(
+            env,
+            registry_address,
+            sender,
+            recipient,
+            sender,
+            stored_note_secrets(last_handshake_secret, sender),
+        ),
+        Option::some(last_handshake_secret),
+    );
+}
+
+#[test]
+unconstrained fn find_handshake_secret_finds_nothing_in_a_full_page_without_a_match() {
+    let (env, registry_address, sender, _, recipient) = setup();
+    store_handshake_notes(
+        env,
+        registry_address,
+        sender,
+        recipient,
+        1000,
+        MAX_NOTES_PER_PAGE,
+    );
+
+    assert(find_handshake_secret_of_pair(
+        env,
+        registry_address,
+        sender,
+        recipient,
+        sender,
+        stored_note_secrets(999, sender),
+    )
+        .is_none());
+}
+
+#[test]
+unconstrained fn find_handshake_secret_does_not_match_secrets_siloed_to_another_caller() {
+    let (env, registry_address, sender, other_sender, recipient) = setup();
+    store_handshake_notes(env, registry_address, sender, recipient, 1000, 1);
+
+    assert(find_handshake_secret_of_pair(
+        env,
+        registry_address,
+        sender,
+        recipient,
+        sender,
+        stored_note_secrets(1000, other_sender),
+    )
+        .is_none());
+}
+
+#[test]
+unconstrained fn find_handshake_secret_does_not_search_the_handshakes_of_another_sender() {
+    let (env, registry_address, sender, other_sender, recipient) = setup();
+    store_handshake_notes(env, registry_address, other_sender, recipient, 1000, 1);
+
+    assert(find_handshake_secret_of_pair(
+        env,
+        registry_address,
+        sender,
+        recipient,
+        sender,
+        stored_note_secrets(1000, sender),
+    )
+        .is_none());
+}
+
+#[test(should_fail_with = "the handshake does not support constrained delivery")]
+unconstrained fn validate_handshake_rejects_the_matching_handshake_of_two_without_constrained_delivery_support() {
+    let (env, registry_address, sender, _, recipient) = setup();
+    let registry = HandshakeRegistry::at(registry_address);
+
+    let secrets =
+        store_handshake_without_constrained_delivery_support(env, registry_address, sender, recipient, sender);
+    let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
+
+    env.call_private(sender, registry.validate_handshake_for_constrained_delivery(sender, recipient, secrets));
 }
 
 #[test]
@@ -288,19 +628,34 @@ unconstrained fn sender_note_is_delivered_with_the_sender_tsk_secret() {
     let (env, registry_address, sender, _, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);
 
-    let secrets = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
-    let handshake_logs = txe_oracles::get_last_tx_effects().private_logs;
-    assert_eq(handshake_logs.len(), 2);
+    let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
+    let first_logs = txe_oracles::get_last_tx_effects().private_logs;
+    assert_eq(first_logs.len(), 2);
 
-    env.call_private(sender, registry.validate_handshake(sender, recipient, secrets));
-    let validation_logs = txe_oracles::get_last_tx_effects().private_logs;
-    assert_eq(validation_logs.len(), 1);
+    let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
+    let second_logs = txe_oracles::get_last_tx_effects().private_logs;
+    assert_eq(second_logs.len(), 2);
 
     let messaging_secret = env.private_context_at(registry_address, |_| get_recipient_tsk_messaging_secret(sender));
-    // The handshake's transaction emits the handshake message and then the sender's note, which is the first message
-    // delivered with the sender's tsk secret. The replacement note that validation delivers is the second.
-    assert_eq(handshake_logs.get(1).get(0), sender_note_siloed_tag(registry_address, messaging_secret, 0));
-    assert_eq(validation_logs.get(0).get(0), sender_note_siloed_tag(registry_address, messaging_secret, 1));
+    // Each handshake's transaction emits the handshake message and then the sender's note, the next message delivered
+    // with the sender's tsk secret.
+    assert_eq(first_logs.get(1).get(0), sender_note_siloed_tag(registry_address, messaging_secret, 0));
+    assert_eq(second_logs.get(1).get(0), sender_note_siloed_tag(registry_address, messaging_secret, 1));
+}
+
+#[test]
+unconstrained fn validate_handshake_emits_no_notes_nullifiers_or_logs() {
+    let (env, registry_address, sender, _, recipient) = setup();
+    let registry = HandshakeRegistry::at(registry_address);
+
+    let secrets = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
+    env.call_private(sender, registry.validate_handshake_for_constrained_delivery(sender, recipient, secrets));
+
+    let effects = txe_oracles::get_last_tx_effects();
+    assert_eq(effects.note_hashes.len(), 0);
+    // The only nullifier is the one every transaction emits.
+    assert_eq(effects.nullifiers.len(), 1);
+    assert_eq(effects.private_logs.len(), 0);
 }
 
 #[test]
@@ -316,21 +671,17 @@ unconstrained fn one_sender_can_have_active_handshakes_with_many_recipients() {
         "separate recipient handshakes should produce distinct secrets",
     );
 
-    let retrieved_a = env
-        .execute_utility_opts(
-            [sender],
-            ExecuteUtilityOptions::new().with_from(sender),
-            registry.get_app_siloed_handshake(sender, recipient_a),
-        )
-        .expect(f"handshake secret should be present for recipient A")
+    let retrieved_a = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_app_siloed_handshakes(sender, recipient_a, 0),
+    ))
         .secrets;
-    let retrieved_b = env
-        .execute_utility_opts(
-            [sender],
-            ExecuteUtilityOptions::new().with_from(sender),
-            registry.get_app_siloed_handshake(sender, recipient_b),
-        )
-        .expect(f"handshake secret should be present for recipient B")
+    let retrieved_b = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_app_siloed_handshakes(sender, recipient_b, 0),
+    ))
         .secrets;
 
     assert_eq(retrieved_a.pre_messaging_secret, secrets_a.pre_messaging_secret);
@@ -338,40 +689,46 @@ unconstrained fn one_sender_can_have_active_handshakes_with_many_recipients() {
     assert_eq(retrieved_b.pre_messaging_secret, secrets_b.pre_messaging_secret);
     assert_eq(retrieved_b.sender_only, secrets_b.sender_only);
 
-    env.call_private(sender, registry.validate_handshake(sender, recipient_a, secrets_a));
-    env.call_private(sender, registry.validate_handshake(sender, recipient_b, secrets_b));
+    env.call_private(sender, registry.validate_handshake_for_constrained_delivery(sender, recipient_a, secrets_a));
+    env.call_private(sender, registry.validate_handshake_for_constrained_delivery(sender, recipient_b, secrets_b));
 }
 
 #[test]
-unconstrained fn get_app_siloed_handshake_returns_none_for_wrong_sender() {
+unconstrained fn get_app_siloed_handshakes_returns_empty_for_wrong_sender() {
     let (env, registry_address, sender, other_sender, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);
 
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
 
-    assert(env
-        .execute_utility_opts(
-            [sender, other_sender],
-            ExecuteUtilityOptions::new().with_from(sender),
-            registry.get_app_siloed_handshake(other_sender, recipient),
-        )
-        .is_none());
+    assert_eq(
+        env
+            .execute_utility_opts(
+                [sender, other_sender],
+                ExecuteUtilityOptions::new().with_from(sender),
+                registry.get_app_siloed_handshakes(other_sender, recipient, 0),
+            )
+            .total_count,
+        0,
+    );
 }
 
 #[test]
-unconstrained fn get_app_siloed_handshake_returns_none_for_wrong_recipient() {
+unconstrained fn get_app_siloed_handshakes_returns_empty_for_wrong_recipient() {
     let (env, registry_address, sender, recipient_a, recipient_b) = setup_with_two_recipients();
     let registry = HandshakeRegistry::at(registry_address);
 
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient_a));
 
-    assert(env
-        .execute_utility_opts(
-            [sender],
-            ExecuteUtilityOptions::new().with_from(sender),
-            registry.get_app_siloed_handshake(sender, recipient_b),
-        )
-        .is_none());
+    assert_eq(
+        env
+            .execute_utility_opts(
+                [sender],
+                ExecuteUtilityOptions::new().with_from(sender),
+                registry.get_app_siloed_handshakes(sender, recipient_b, 0),
+            )
+            .total_count,
+        0,
+    );
 }
 
 #[test(should_fail_with = "no matching handshake")]
@@ -385,7 +742,7 @@ unconstrained fn validate_handshake_rejects_wrong_sender() {
     env.call_private_opts(
         sender,
         CallPrivateOptions::new().with_additional_scopes([other_sender]),
-        registry.validate_handshake(other_sender, recipient, secrets),
+        registry.validate_handshake_for_constrained_delivery(other_sender, recipient, secrets),
     );
 }
 
@@ -397,13 +754,12 @@ unconstrained fn validate_handshake_rejects_wrong_recipient() {
     let secrets = env.call_private(sender, registry.non_interactive_handshake(sender, recipient_a));
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient_b));
 
-    env.call_private(sender, registry.validate_handshake(sender, recipient_b, secrets));
+    env.call_private(sender, registry.validate_handshake_for_constrained_delivery(sender, recipient_b, secrets));
 }
 
-// `PrivateMutable`'s init nullifier is derived from the owner's nullifier
-// hiding key, so a caller can only initialize the `(recipient, sender)` slot for a `sender`
-// whose keys it holds. Passing a different account as the `sender` therefore fails.
-#[test(should_fail_with = "Key validation request denied")]
+// Storing a handshake requires the nullifier hiding key of its `sender`, so a caller can only store a handshake for a
+// `sender` whose keys it holds. Passing a different account as the `sender` therefore fails.
+#[test(should_fail_with = "Key validation request denied: no scoped account has a key with hash")]
 unconstrained fn non_interactive_handshake_rejects_other_sender() {
     let (env, registry_address, sender, other_sender, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);
@@ -412,8 +768,7 @@ unconstrained fn non_interactive_handshake_rejects_other_sender() {
 }
 
 // Counterpart with `non_interactive_handshake_rejects_other_sender`: with `other_sender` added to additional scopes,
-// the caller has access to that account's nullifier hiding key, the init nullifier is producible,
-// and the call succeeds. The gate is key access, not anything in the contract itself.
+// the caller has access to that account's nullifier hiding key, and the call succeeds.
 #[test]
 unconstrained fn non_interactive_handshake_accepts_other_sender_in_additional_scopes() {
     let (env, registry_address, sender, other_sender, recipient) = setup();
@@ -427,18 +782,16 @@ unconstrained fn non_interactive_handshake_accepts_other_sender_in_additional_sc
 }
 
 #[test]
-unconstrained fn get_app_siloed_handshake_differs_per_msg_sender() {
+unconstrained fn get_app_siloed_handshakes_differs_per_msg_sender() {
     let (env, registry_address, sender, other_sender, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);
 
     let sender_secrets = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
-    let other_sender_secrets = env
-        .execute_utility_opts(
-            [sender],
-            ExecuteUtilityOptions::new().with_from(other_sender),
-            registry.get_app_siloed_handshake(sender, recipient),
-        )
-        .expect(f"handshake secret should be present for other caller")
+    let other_sender_secrets = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(other_sender),
+        registry.get_app_siloed_handshakes(sender, recipient, 0),
+    ))
         .secrets;
 
     assert(
@@ -457,21 +810,19 @@ unconstrained fn validate_handshake_accepts_secret_siloed_for_msg_sender() {
     let registry = HandshakeRegistry::at(registry_address);
 
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
-    let other_sender_secrets = env
-        .execute_utility_opts(
-            [sender],
-            ExecuteUtilityOptions::new().with_from(other_sender),
-            registry.get_app_siloed_handshake(sender, recipient),
-        )
-        .expect(f"handshake secret should be present for other caller")
+    let other_sender_secrets = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(other_sender),
+        registry.get_app_siloed_handshakes(sender, recipient, 0),
+    ))
         .secrets;
 
-    // `validate_handshake` calls `get_note` on a note owned by `sender`, which nullifies and
-    // recreates and therefore needs `sender`'s nsk. Other_sender's PXE gets it via scopes.
+    // `validate_handshake_for_constrained_delivery` reads a note owned by `sender`, which other_sender's PXE only sees
+    // with `sender` in its scopes.
     env.call_private_opts(
         other_sender,
         CallPrivateOptions::new().with_additional_scopes([sender]),
-        registry.validate_handshake(sender, recipient, other_sender_secrets),
+        registry.validate_handshake_for_constrained_delivery(sender, recipient, other_sender_secrets),
     );
 }
 
@@ -485,7 +836,7 @@ unconstrained fn validate_handshake_rejects_secret_siloed_for_different_msg_send
     env.call_private_opts(
         other_sender,
         CallPrivateOptions::new().with_additional_scopes([sender]),
-        registry.validate_handshake(sender, recipient, sender_secrets),
+        registry.validate_handshake_for_constrained_delivery(sender, recipient, sender_secrets),
     );
 }
 
@@ -500,7 +851,7 @@ unconstrained fn validate_handshake_rejects_wrong_secret() {
 
     env.call_private(
         sender,
-        registry.validate_handshake(
+        registry.validate_handshake_for_constrained_delivery(
             sender,
             recipient,
             AppSiloedHandshakeSecrets {
@@ -520,7 +871,7 @@ unconstrained fn validate_handshake_rejects_wrong_sender_only_secret() {
 
     env.call_private(
         sender,
-        registry.validate_handshake(
+        registry.validate_handshake_for_constrained_delivery(
             sender,
             recipient,
             AppSiloedHandshakeSecrets {
@@ -531,14 +882,14 @@ unconstrained fn validate_handshake_rejects_wrong_sender_only_secret() {
     );
 }
 
-#[test(should_fail_with = "Failed to get a note")]
+#[test(should_fail_with = "no matching handshake")]
 unconstrained fn validate_handshake_panics_when_no_handshake() {
     let (env, registry_address, sender, _, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);
 
     env.call_private(
         sender,
-        registry.validate_handshake(
+        registry.validate_handshake_for_constrained_delivery(
             sender,
             recipient,
             AppSiloedHandshakeSecrets { pre_messaging_secret: 1, sender_only: 1 },
@@ -564,15 +915,12 @@ unconstrained fn non_interactive_handshake_is_discovered_by_recipient() {
     assert_eq(discovered.total_count, 1);
     assert_eq(discovered.items.get(0), returned_secrets.pre_messaging_secret);
 
-    // The custom sync hook falls through to `do_sync_state_without_handshake_discovery`, so default note discovery
-    // still works.
-    let utility_secrets = env
-        .execute_utility_opts(
-            [sender],
-            ExecuteUtilityOptions::new().with_from(sender),
-            registry.get_app_siloed_handshake(sender, recipient),
-        )
-        .expect(f"handshake secret should be present")
+    // The custom sync hook also discovers the notes the registry delivers.
+    let utility_secrets = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_app_siloed_handshakes(sender, recipient, 0),
+    ))
         .secrets;
     assert_eq(utility_secrets.pre_messaging_secret, returned_secrets.pre_messaging_secret);
     assert_eq(utility_secrets.sender_only, returned_secrets.sender_only);

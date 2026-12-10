@@ -106,8 +106,8 @@ pub(crate) unconstrained fn process_interactive_handshake_message(
             let nullifier = compute_handshake_secret_nullifier(handshake_secret);
             let nullifier_status = get_nullifier_statuses(EphemeralArray::from_array([nullifier])).get(0);
 
-            // The handshake originates at the block of the nullifier, which the transaction that stored it emitted. The
-            // message's own transaction may be another one (e.g. in an offchain message).
+            // The handshake was created in the same transaction and therefore block as the ones in which its nullifier
+            // was emitted.
             if nullifier_status.origin_block.is_some() {
                 record_discovered_handshake(
                     contract_address,

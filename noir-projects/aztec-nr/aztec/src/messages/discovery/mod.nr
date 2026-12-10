@@ -149,27 +149,6 @@ pub unconstrained fn do_sync_state(
     );
 }
 
-/// Variant of [`do_sync_state`] that skips handshake secret discovery. Used by the HandshakeRegistry to avoid
-/// infinite recursion (the registry discovers handshakes for other contracts, not for itself).
-pub unconstrained fn do_sync_state_without_handshake_discovery(
-    contract_address: AztecAddress,
-    compute_note_hash: ComputeNoteHash,
-    compute_note_nullifier: ComputeNoteNullifier,
-    process_custom_message: Option<CustomMessageHandler>,
-    offchain_inbox_sync: Option<OffchainInboxSync>,
-    scope: AztecAddress,
-) {
-    do_sync_state_with_secrets(
-        contract_address,
-        compute_note_hash,
-        compute_note_nullifier,
-        process_custom_message,
-        offchain_inbox_sync,
-        scope,
-        SyncSecretsOptions::new().with_all_kinds(),
-    );
-}
-
 /// A [`CustomSyncHandler`] that skips state synchronization entirely.
 ///
 /// For contracts that hold no private state and emit no messages, there is nothing to discover: syncing would only

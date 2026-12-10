@@ -30,7 +30,8 @@
 //! ## Derivations
 //!
 //! - **Handshake**: the handshake registry siloes the handshake secret to the contract. Interactive and
-//!   non-interactive handshakes share this derivation. Supports both delivery modes.
+//!   non-interactive handshakes share this derivation. Supports unconstrained delivery, and constrained delivery for
+//!   the handshakes that support it (see [`HandshakeDetails`](super::handshake::HandshakeDetails)).
 //! - **Recipient tsk**: the recipient's tagging secret key, siloed to the contract, hashed with their address. Supports
 //!   both delivery modes.
 //! - **Address-derived**: the Diffie-Hellman exchange between the sender's and the recipient's address keys, siloed to
@@ -50,7 +51,9 @@
 
 use crate::context::PrivateContext;
 use crate::keys::getters::{KeyType, try_get_sk_app};
-use crate::messages::delivery::{handshake::get_app_siloed_handshake, onchain_delivery_secrets::OnchainDeliverySecrets};
+use crate::messages::delivery::{
+    handshake::get_app_siloed_handshake, onchain_delivery_secrets::OnchainDeliverySecrets, OnchainDeliveryMode,
+};
 use crate::oracle::{
     keys::get_public_keys_and_partial_address, notes::get_address_derived_pre_messaging_secret, random::random,
 };
@@ -193,23 +196,26 @@ impl MessagingSecretDerivation {
     }
 
     /// Resolves this choice into the [`OnchainDeliverySecrets`] that an on-chain message's tag and encryption
-    /// derive from.
+    /// derive from, for a message delivered in `mode`.
     pub(crate) fn into_onchain_delivery_secrets(
         self,
         context: &mut PrivateContext,
         sender: AztecAddress,
         recipient: AztecAddress,
+        mode: OnchainDeliveryMode,
     ) -> OnchainDeliverySecrets {
         if self.kind == NON_INTERACTIVE_HANDSHAKE {
             existing_handshake_secrets_or_else(
                 sender,
                 recipient,
+                mode,
                 || OnchainDeliverySecrets::new_non_interactive_handshake(context, sender, recipient),
             )
         } else if self.kind == INTERACTIVE_HANDSHAKE {
             existing_handshake_secrets_or_else(
                 sender,
                 recipient,
+                mode,
                 || OnchainDeliverySecrets::new_interactive_handshake(context, sender, recipient),
             )
         } else if self.kind == ADDRESS_DERIVED {
@@ -233,17 +239,18 @@ impl MessagingSecretDerivation {
     }
 }
 
-/// Resolves to the secrets of a handshake already registered for `(sender, recipient)` (handshakes of either type
-/// support both delivery modes), or to `fallback()` when none exists yet.
+/// Resolves to the secrets of a handshake already registered for `(sender, recipient)` that a delivery in `mode` can
+/// reuse, or to `fallback()` when there is none.
 pub(crate) fn existing_handshake_secrets_or_else<Env>(
     sender: AztecAddress,
     recipient: AztecAddress,
+    mode: OnchainDeliveryMode,
     fallback: fn[Env]() -> OnchainDeliverySecrets,
 ) -> OnchainDeliverySecrets {
     // Safety: this only selects which messaging secret the tag derives from. A reused handshake's secrets are
     // constrained against the registry before a constrained tag is emitted, the fallback constrains (or rejects) its
     // own secret the same way.
-    let existing = unsafe { get_app_siloed_handshake(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, sender, recipient) };
+    let existing = unsafe { get_app_siloed_handshake(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, sender, recipient, mode) };
     existing.map_or_else(fallback, |handshake| OnchainDeliverySecrets::existing_handshake(handshake.secrets))
 }
 
@@ -272,7 +279,12 @@ mod test {
     use crate::context::PrivateContext;
     use crate::hash::hash_args;
     use crate::messages::delivery::{
-        handshake::{AppSiloedHandshake, AppSiloedHandshakeSecrets, HandshakeDetails},
+        handshake::{
+            AppSiloedHandshake,
+            AppSiloedHandshakeSecrets,
+            HandshakeDetails,
+            test::{mock_app_siloed_handshakes, post_quantum_handshake_details_without_constrained_delivery_support},
+        },
         onchain_delivery_secrets::OnchainDeliverySecrets,
         OnchainDeliveryMode,
     };
@@ -296,8 +308,12 @@ mod test {
         env.private_context(|context| {
             let _ = OracleMock::mock("aztec_prv_getAddressDerivedPreMessagingSecret").returns(Option::some(secret));
 
-            let onchain_delivery_secrets =
-                MessagingSecretDerivation::address_derived().into_onchain_delivery_secrets(context, SENDER, RECIPIENT);
+            let onchain_delivery_secrets = MessagingSecretDerivation::address_derived().into_onchain_delivery_secrets(
+                context,
+                SENDER,
+                RECIPIENT,
+                OnchainDeliveryMode::onchain_unconstrained(),
+            );
             assert_eq(onchain_delivery_secrets, OnchainDeliverySecrets::address_derived(secret));
         });
     }
@@ -311,8 +327,12 @@ mod test {
             let _ = OracleMock::mock("aztec_prv_getAddressDerivedPreMessagingSecret").returns(Option::<Field>::none());
             let _ = OracleMock::mock("aztec_misc_getRandomField").returns(random_secret);
 
-            let onchain_delivery_secrets =
-                MessagingSecretDerivation::address_derived().into_onchain_delivery_secrets(context, SENDER, RECIPIENT);
+            let onchain_delivery_secrets = MessagingSecretDerivation::address_derived().into_onchain_delivery_secrets(
+                context,
+                SENDER,
+                RECIPIENT,
+                OnchainDeliveryMode::onchain_unconstrained(),
+            );
             assert_eq(onchain_delivery_secrets, OnchainDeliverySecrets::address_derived(random_secret));
         });
     }
@@ -333,7 +353,12 @@ mod test {
             );
 
             assert_eq(
-                MessagingSecretDerivation::recipient_tsk().into_onchain_delivery_secrets(context, SENDER, recipient),
+                MessagingSecretDerivation::recipient_tsk().into_onchain_delivery_secrets(
+                    context,
+                    SENDER,
+                    recipient,
+                    OnchainDeliveryMode::onchain_unconstrained(),
+                ),
                 resolved.into_onchain_delivery_secrets(context, SENDER, recipient, Option::none()),
             );
         });
@@ -344,8 +369,12 @@ mod test {
         let env = TestEnvironment::new();
 
         env.private_context(|context| {
-            let _ =
-                MessagingSecretDerivation::recipient_tsk().into_onchain_delivery_secrets(context, SENDER, RECIPIENT);
+            let _ = MessagingSecretDerivation::recipient_tsk().into_onchain_delivery_secrets(
+                context,
+                SENDER,
+                RECIPIENT,
+                OnchainDeliveryMode::onchain_unconstrained(),
+            );
         });
     }
 
@@ -358,7 +387,8 @@ mod test {
             mock_existing_handshake_secrets(Option::some(secrets));
 
             let onchain_delivery_secrets = MessagingSecretDerivation::non_interactive_handshake()
-                .into_onchain_delivery_secrets(context, SENDER, RECIPIENT);
+                .into_onchain_delivery_secrets(context, SENDER, RECIPIENT, OnchainDeliveryMode::onchain_unconstrained()
+                    );
             assert_eq(onchain_delivery_secrets, OnchainDeliverySecrets::existing_handshake(secrets));
         });
     }
@@ -373,7 +403,8 @@ mod test {
             mock_handshake_creation(context, secrets);
 
             let onchain_delivery_secrets = MessagingSecretDerivation::non_interactive_handshake()
-                .into_onchain_delivery_secrets(context, SENDER, RECIPIENT);
+                .into_onchain_delivery_secrets(context, SENDER, RECIPIENT, OnchainDeliveryMode::onchain_unconstrained()
+                    );
             assert_eq(onchain_delivery_secrets.messaging_secret(), secrets.messaging_secret());
         });
     }
@@ -387,7 +418,8 @@ mod test {
             mock_existing_handshake_secrets(Option::some(secrets));
 
             let onchain_delivery_secrets = MessagingSecretDerivation::interactive_handshake()
-                .into_onchain_delivery_secrets(context, SENDER, RECIPIENT);
+                .into_onchain_delivery_secrets(context, SENDER, RECIPIENT, OnchainDeliveryMode::onchain_unconstrained()
+                    );
             assert_eq(onchain_delivery_secrets, OnchainDeliverySecrets::existing_handshake(secrets));
         });
     }
@@ -402,7 +434,38 @@ mod test {
             mock_handshake_creation(context, secrets);
 
             let onchain_delivery_secrets = MessagingSecretDerivation::interactive_handshake()
-                .into_onchain_delivery_secrets(context, SENDER, RECIPIENT);
+                .into_onchain_delivery_secrets(context, SENDER, RECIPIENT, OnchainDeliveryMode::onchain_unconstrained()
+                    );
+            assert_eq(onchain_delivery_secrets.messaging_secret(), secrets.messaging_secret());
+        });
+    }
+
+    #[test]
+    unconstrained fn non_interactive_handshake_creates_a_fresh_one_for_constrained_delivery_if_none_supports_it() {
+        let env = TestEnvironment::new();
+        let secrets = AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 99 };
+
+        env.private_context(|context| {
+            mock_existing_handshake_without_constrained_delivery_support();
+            mock_handshake_creation(context, secrets);
+
+            let onchain_delivery_secrets = MessagingSecretDerivation::non_interactive_handshake()
+                .into_onchain_delivery_secrets(context, SENDER, RECIPIENT, OnchainDeliveryMode::onchain_constrained());
+            assert_eq(onchain_delivery_secrets.messaging_secret(), secrets.messaging_secret());
+        });
+    }
+
+    #[test]
+    unconstrained fn interactive_handshake_creates_a_fresh_one_for_constrained_delivery_if_none_supports_it() {
+        let env = TestEnvironment::new();
+        let secrets = AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 99 };
+
+        env.private_context(|context| {
+            mock_existing_handshake_without_constrained_delivery_support();
+            mock_handshake_creation(context, secrets);
+
+            let onchain_delivery_secrets = MessagingSecretDerivation::interactive_handshake()
+                .into_onchain_delivery_secrets(context, SENDER, RECIPIENT, OnchainDeliveryMode::onchain_constrained());
             assert_eq(onchain_delivery_secrets.messaging_secret(), secrets.messaging_secret());
         });
     }
@@ -472,9 +535,28 @@ mod test {
     }
 
     unconstrained fn mock_existing_handshake_secrets(maybe_secrets: Option<AppSiloedHandshakeSecrets>) {
-        let _ = OracleMock::mock("aztec_utl_callUtilityFunction").returns(maybe_secrets
-            .map(|secrets| AppSiloedHandshake { secrets, details: HandshakeDetails::non_interactive() })
-            .serialize());
+        mock_app_siloed_handshakes(
+            SENDER,
+            RECIPIENT,
+            maybe_secrets.map_or(BoundedVec::new(), |secrets| {
+                BoundedVec::from_array(
+                    [AppSiloedHandshake { secrets, details: HandshakeDetails::non_interactive() }],
+                )
+            }),
+        );
+    }
+
+    unconstrained fn mock_existing_handshake_without_constrained_delivery_support() {
+        mock_app_siloed_handshakes(
+            SENDER,
+            RECIPIENT,
+            BoundedVec::from_array([
+                AppSiloedHandshake {
+                    secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 1, sender_only: 2 },
+                    details: post_quantum_handshake_details_without_constrained_delivery_support(),
+                },
+            ]),
+        );
     }
 
     // The registry's handshake creation call returns the app-siloed secrets via the returns cache.

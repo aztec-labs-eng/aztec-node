@@ -20,8 +20,8 @@ export type MessagingSecretStrategy =
   | {
       /**
        * Reuse a handshake the sender has already established with the recipient, which
-       * {@link MessagingSecretStrategyRequest.existingHandshake} describes. Supports both constrained and
-       * unconstrained delivery modes. Does not reveal that a handshake was used, nor which one.
+       * {@link MessagingSecretStrategyRequest.existingHandshake} describes and which supports the message's delivery
+       * mode. Does not reveal that a handshake was used, nor which one.
        *
        * Only usable when {@link MessagingSecretStrategyRequest.existingHandshake} is set.
        */
@@ -29,8 +29,8 @@ export type MessagingSecretStrategy =
     }
   | {
       /**
-       * Establish a new non-interactive handshake through the onchain handshake registry, replacing any the sender has
-       * already established with the recipient. Supports both constrained and unconstrained delivery modes.
+       * Establish a new non-interactive handshake through the onchain handshake registry. Supports both constrained
+       * and unconstrained delivery modes.
        * Establishing it reveals to anyone who knows the recipient's address that someone performed a handshake with
        * them, though not who. As the handshake is established in the transaction that delivers the message, it also
        * reveals that this transaction likely carries a message for them, though nothing about the contents of that or
@@ -41,8 +41,8 @@ export type MessagingSecretStrategy =
     }
   | {
       /**
-       * Establish a new interactive handshake through the onchain handshake registry, replacing any the sender has
-       * already established with the recipient. Supports both constrained and unconstrained delivery modes.
+       * Establish a new interactive handshake through the onchain handshake registry. Supports both constrained and
+       * unconstrained delivery modes.
        * Establishing it reveals nothing about the sender or the recipient, unlike a `new-non-interactive-handshake`,
        * but requires the recipient to sign the handshake (served through the {@link ResolveCustomRequest} hook), so
        * the send fails when that request cannot be served.
@@ -99,8 +99,10 @@ export type MessagingSecretStrategyRequest = {
   recipient: AztecAddress;
   deliveryMode: OnchainDeliveryMode;
   /**
-   * A handshake the sender has already established with the recipient, which the `existing-handshake` strategy reuses,
-   * or `undefined` if there is none. This includes a handshake established earlier in the same transaction.
+   * A handshake the sender has already established with the recipient that supports the message's delivery mode,
+   * which the `existing-handshake` strategy reuses, or `undefined` if there is none. It is the newest such handshake
+   * that is post-quantum, or the newest if none is. This includes a handshake established earlier in the same
+   * transaction.
    */
   existingHandshake:
     | {

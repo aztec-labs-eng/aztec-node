@@ -166,8 +166,7 @@ impl MessageDelivery {
     /// ## Concurrent Deliveries
     ///
     /// Transactions that deliver messages from one contract with the same messaging secret must land one after another,
-    /// as concurrent ones can fail. So must transactions that make different contracts' first deliveries with the same
-    /// handshake. Several such deliveries can share a single transaction however.
+    /// as concurrent ones can fail. Several such deliveries can share a single transaction however.
     ///
     /// Transactions that deliver to different recipients do not affect each other.
     ///
@@ -380,8 +379,8 @@ impl OnchainConstrainedDelivery {
         *self
     }
 
-    /// Derives the messaging secret from a handshake with the recipient, establishing a non-interactive one if none is
-    /// registered.
+    /// Derives the messaging secret from a handshake with the recipient that supports constrained delivery,
+    /// establishing a non-interactive one if none is registered.
     ///
     /// See [`OnchainUnconstrainedDelivery::via_non_interactive_handshake`] for details.
     pub fn via_non_interactive_handshake(&mut self) -> Self {
@@ -389,8 +388,8 @@ impl OnchainConstrainedDelivery {
         *self
     }
 
-    /// Derives the messaging secret from a handshake with the recipient, establishing an interactive one if none is
-    /// registered.
+    /// Derives the messaging secret from a handshake with the recipient that supports constrained delivery,
+    /// establishing an interactive one if none is registered.
     ///
     /// See [`OnchainUnconstrainedDelivery::via_interactive_handshake`] for details.
     pub fn via_interactive_handshake(&mut self) -> Self {
