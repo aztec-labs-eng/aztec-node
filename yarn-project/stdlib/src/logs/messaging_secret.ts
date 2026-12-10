@@ -31,8 +31,8 @@ const DOM_SEP__HYBRID_MESSAGING_SECRET = 3760126800;
  * It bundles a secret siloed to an app contract with the delivery mode whose tag stream it backs. Each way of deriving
  * the secret has one constructor, so that the sending and the receiving side agree on it:
  * {@link computeAddressDerived}, {@link computeFromRecipientTsk}, {@link computeFromArbitrarySecret} and
- * {@link computeFromHandshakeSecret}. Only the receiving side derives a handshake secret, as the sender gets the
- * app-siloed secret from the handshake registry.
+ * {@link computeFromHandshakeSecret}. Both sides of a handshake get its messaging secret from the handshake registry,
+ * so only the recipient of a handshake of an older registry, which stores a point, derives a handshake secret.
  *
  * Secrets that arrive already derived, such as those supplied by a contract, are wrapped with the class constructor.
  *
@@ -53,8 +53,8 @@ const DOM_SEP__HYBRID_MESSAGING_SECRET = 3760126800;
  *   backs unconstrained delivery.
  * - **Arbitrary secret** ({@link computeFromArbitrarySecret}): the raw secret is a point the two parties agreed on
  *   themselves. It is app-siloed and directed to `recipient`. It only backs unconstrained delivery.
- * - **Handshake** ({@link computeFromHandshakeSecret}): the raw secret is the point the handshake registry stores for
- *   the pair. It is app-siloed, and backs both delivery modes.
+ * - **Handshake** ({@link computeFromHandshakeSecret}): the raw secret is the point an older handshake registry stores
+ *   for the pair. It is app-siloed, and backs both delivery modes.
  * - **Recipient tsk** ({@link computeFromRecipientTsk}): the raw secret is the recipient's master tagging secret key
  *   `tsk_m`. It is app-siloed into `tsk_app` and hashed with `recipient`'s address, and backs both delivery modes.
  *

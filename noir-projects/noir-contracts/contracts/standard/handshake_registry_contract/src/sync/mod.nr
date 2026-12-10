@@ -4,13 +4,12 @@ pub(crate) mod rewindable_register;
 
 use crate::{
     interactive_handshake_message::process_interactive_handshake_message,
-    sync::{cursor::SyncCursor, discovered_handshakes::record_discovered_handshake},
+    sync::{cursor::SyncCursor, discovered_handshakes::{DiscoveredHandshake, record_discovered_handshake}},
 };
 use aztec::{
     context::UtilityContext,
     ephemeral::EphemeralArray,
     messages::{
-        delivery::handshake::DiscoveredHandshake,
         discovery::{
             ComputeNoteHash, ComputeNoteNullifier, CustomMessageHandler, do_sync_state_without_handshake_discovery,
         },
@@ -21,7 +20,7 @@ use aztec::{
             offchain::OffchainInboxSync,
         },
     },
-    oracle::{block_reference::BlockReference, message_processing},
+    oracle::{block_reference::BlockReference, ecdh_messaging_secret::get_ecdh_messaging_secret, message_processing},
     protocol::{
         address::AztecAddress,
         constants::DOM_SEP__NON_INTERACTIVE_HANDSHAKE_LOG_TAG,
@@ -38,11 +37,12 @@ global LOG_RETRIEVAL_REQUEST_ARRAY_SLOT: Field =
 /// Discovers handshakes addressed to the syncing account.
 ///
 /// On every sync, scans the recipient-keyed tag of non-interactive handshake logs over the blocks mined since the
-/// previous sync, decrypts each matching log to recover the handshake `eph_pk`, and records it as a retractable fact
-/// whose origin is the block the log landed in, so a reorg pruning that block makes the handshake invisible again. It
-/// then falls through to [`do_sync_state_without_handshake_discovery`], which performs normal message discovery: it
-/// finds the notes of the handshakes `recipient` initiated, which they sent themselves, and passes the messages of
-/// the interactive handshakes `recipient` signed to [`process_interactive_handshake_message`].
+/// previous sync, decrypts each matching log to recover the handshake's ephemeral public key, derives the handshake
+/// secret from it, and records it as a retractable fact whose origin is the block the log landed in, so a reorg pruning
+/// that block makes the handshake invisible again. It then falls through to
+/// [`do_sync_state_without_handshake_discovery`], which performs normal message discovery: it finds the notes of the
+/// handshakes `recipient` initiated, which they sent themselves, and passes the messages of the interactive handshakes
+/// `recipient` signed to [`process_interactive_handshake_message`].
 ///
 /// `recipient` is the account PXE is syncing for: the recipient of the handshakes and messages discovered, and the
 /// scope facts are persisted under, so handshakes for one account never leak into another's list.
@@ -75,13 +75,14 @@ pub(crate) unconstrained fn handshake_registry_sync(
             let ciphertext = aztec::utils::array::subbvec(log.log_payload, 0);
 
             let _ = aes128::decrypt_with_ecdh_secret(ciphertext, recipient, contract_address)
-                .and_then(|pt| {
-                    point_from_x_coord_and_sign(pt.get(0), true).map(|pk| DiscoveredHandshake { eph_pk: pk })
-                })
-                .map(|h| record_discovered_handshake(
+                .and_then(|pt| point_from_x_coord_and_sign(pt.get(0), true))
+                // The handshake secret is the handshake's ECDH secret siloed to the registry, which is what PXE derives
+                // for the registry's own requests.
+                .and_then(|eph_pk| get_ecdh_messaging_secret(recipient, eph_pk, contract_address))
+                .map(|handshake_secret| record_discovered_handshake(
                     contract_address,
                     recipient,
-                    h,
+                    DiscoveredHandshake { handshake_secret },
                     BlockReference { block_number: log.block_number, block_hash: log.block_hash },
                 ));
         });

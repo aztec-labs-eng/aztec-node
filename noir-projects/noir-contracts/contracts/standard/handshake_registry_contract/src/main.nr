@@ -1,5 +1,6 @@
 use aztec::macros::aztec;
 mod handshake_note;
+mod handshake_secret;
 mod interactive_handshake_message;
 mod non_interactive_handshake_message;
 mod recipient_signature;
@@ -10,34 +11,45 @@ use sync::handshake_registry_sync;
 
 /// Registry for the message-delivery handshake protocol.
 ///
-/// The registry establishes a shared secret point `S'` between a sender and a recipient (their ECDH secret with the
-/// [forgery protection](aztec::messages::delivery::handshake::protect_from_forgery) applied), and stores one current
-/// note for each `(recipient, sender)` pair. A handshake backs both delivery modes. `S'` never leaves the registry: app
-/// contracts call [`HandshakeRegistry::non_interactive_handshake`] to receive the secret already siloed to the caller,
-/// call [`HandshakeRegistry::get_app_siloed_secrets`] offchain for an existing handshake, and use
-/// [`HandshakeRegistry::validate_handshake`] to check app-siloed secrets against the current stored handshake. All of
-/// these functions silo the secrets they return or check to the calling contract (`msg_sender()`), so a contract can
-/// only obtain or validate secrets siloed to itself. Re-handshaking does not revoke already-started
-/// constrained-delivery sequences; it only replaces the registry note used for
-/// [validation][`HandshakeRegistry::validate_handshake`].
+/// The registry establishes a handshake secret between a sender and a recipient, and stores one current note for each
+/// `(recipient, sender)` pair. A handshake backs both constrained and unconstrained delivery modes. The handshake
+/// secret never leaves the registry: contracts are only given app-siloed secrets, via
+/// [`HandshakeRegistry::non_interactive_handshake`] and [`HandshakeRegistry::interactive_handshake`] (when establishing
+/// a handshake), [`HandshakeRegistry::get_app_siloed_secrets`] (for an existing one) and
+/// [`HandshakeRegistry::get_handshakes`] (for the handshakes a recipient discovered).
+/// [`HandshakeRegistry::validate_handshake`] checks app-siloed secrets against an existing handshake.
+///
+/// Re-handshaking does not revoke already-started constrained-delivery sequences; it only replaces the registry note
+/// used for [validation][`HandshakeRegistry::validate_handshake`].
 ///
 /// A handshake can be established two ways: [`HandshakeRegistry::non_interactive_handshake`], where the sender acts
-/// alone, and [`HandshakeRegistry::interactive_handshake`], where the recipient signs the handshake at establishment
-/// time. Both store the same note for the sender to use during message delivery. Non-interactive handshakes are less
-/// private.
+/// alone and the handshake secret derives from an ECDH exchange, and [`HandshakeRegistry::interactive_handshake`],
+/// where the handshake secret derives from a shared secret that the recipient signs at establishment time. Both store
+/// the same note for the sender to use during message delivery. Non-interactive handshakes are less private.
+///
+/// Each handshake secret can be established only once: storing a handshake emits its
+/// [nullifier](crate::handshake_secret::compute_handshake_secret_nullifier), so a transaction that stores
+/// the same handshake secret again is invalid.
 #[aztec(::aztec::macros::AztecConfig::new().custom_sync_state(crate::handshake_registry_sync))]
 pub contract HandshakeRegistry {
     use crate::{
-        handshake_note::HandshakeNote, interactive_handshake_message::InteractiveHandshakeMessage,
-        non_interactive_handshake_message::NonInteractiveHandshakeMessage, recipient_signature::RecipientSignature,
+        handshake_note::HandshakeNote,
+        handshake_secret::{
+            compute_handshake_messaging_secret, compute_handshake_secret_nullifier,
+            compute_interactive_handshake_secret,
+        },
+        interactive_handshake_message::InteractiveHandshakeMessage,
+        non_interactive_handshake_message::NonInteractiveHandshakeMessage,
+        recipient_signature::RecipientSignature,
         sync::discovered_handshakes::get_all_discovered_handshakes,
     };
     use aztec::{
         keys::{ecdh_shared_secret::derive_ecdh_shared_secret, ephemeral::generate_positive_ephemeral_key_pair},
         macros::{functions::{external, internal}, storage::storage},
         messages::delivery::{
-            handshake::{AppSiloedHandshakeSecrets, HandshakePage, MAX_HANDSHAKES_PER_PAGE, protect_from_forgery},
+            handshake::{AppSiloedHandshakeSecrets, HandshakePage, MAX_HANDSHAKES_PER_PAGE},
             MessageDelivery,
+            messaging_secret_derivation::compute_messaging_secret_from_point,
         },
         oracle::{random::random, resolve_custom_request::resolve_custom_request},
         protocol::{address::AztecAddress, hash::sha256_to_field, traits::{Deserialize, ToField}},
@@ -75,19 +87,19 @@ pub contract HandshakeRegistry {
     /// If `recipient` is not a valid curve point.
     #[external("private")]
     fn non_interactive_handshake(sender: AztecAddress, recipient: AztecAddress) -> AppSiloedHandshakeSecrets {
-        let (eph_pk, s_protected) = self.internal._generate_shared_secret(recipient);
+        let (eph_pk, handshake_secret) = self.internal._generate_handshake_secret(recipient);
 
         NonInteractiveHandshakeMessage::new(recipient, eph_pk.x, self.context.this_address()).emit(self.context);
 
-        self.internal._store(sender, recipient, s_protected)
+        self.internal._store(sender, recipient, handshake_secret)
     }
 
     /// Performs an interactive handshake from `sender` to `recipient`.
     ///
     /// Returns the [app-siloed handshake secrets][AppSiloedHandshakeSecrets] for the calling contract. Like
-    /// [`HandshakeRegistry::non_interactive_handshake`], but the recipient must authorize the handshake by signing the
-    /// freshly generated ephemeral key, without learning who initiated it. They also sign a message that the sender
-    /// emits, from which they later discover the handshake.
+    /// [`HandshakeRegistry::non_interactive_handshake`], but the handshake secret derives from a shared secret that the
+    /// recipient signed, without learning who initiated the handshake. They also sign a message that the sender emits,
+    /// from which they later discover the handshake.
     ///
     /// ## Privacy
     ///
@@ -96,16 +108,19 @@ pub contract HandshakeRegistry {
     ///
     /// ## Panics
     ///
-    /// If `recipient` is not a valid curve point, if the returned public keys do not derive `recipient`'s address, or
-    /// if the signature does not verify.
+    /// If the returned public keys do not derive `recipient`'s address, or if the signature does not verify. A
+    /// transaction that stores a handshake with a shared secret that was already stored for `recipient` is invalid.
     #[external("private")]
     fn interactive_handshake(sender: AztecAddress, recipient: AztecAddress) -> AppSiloedHandshakeSecrets {
-        let (eph_pk, s_protected) = self.internal._generate_shared_secret(recipient);
-        let recipient_signature = self.internal._request_and_verify_signature(recipient, eph_pk);
+        let recipient_signature = self.internal._request_and_verify_signature(recipient);
 
         recipient_signature.interactive_handshake_message.emit(self.context);
 
-        self.internal._store(sender, recipient, s_protected)
+        self.internal._store(
+            sender,
+            recipient,
+            compute_interactive_handshake_secret(recipient_signature.shared_secret, recipient),
+        )
     }
 
     /// Asserts that `secrets` match the stored handshake from `sender` to `recipient`, for the caller (`msg_sender()`).
@@ -152,8 +167,8 @@ pub contract HandshakeRegistry {
 
     /// Creates the message from which `recipient` discovers an interactive handshake they are about to sign.
     ///
-    /// `recipient` signs the message along with `eph_pk_x`, the x-coordinate of the handshake's ephemeral public key.
-    /// The sender emits it when they establish the handshake, and `recipient` later discovers the handshake from it.
+    /// `recipient` signs the message along with `shared_secret`, the shared secret of the handshake. The sender emits
+    /// it when they establish the handshake, and `recipient` later discovers the handshake from it.
     ///
     /// `index` and `expiration_timestamp` must come from a tagging index reservation that `recipient`'s wallet made in
     /// PXE for this contract. Each reservation must be used for a single message: see
@@ -161,68 +176,74 @@ pub contract HandshakeRegistry {
     #[external("utility")]
     unconstrained fn create_interactive_handshake_message(
         recipient: AztecAddress,
-        eph_pk_x: Field,
+        shared_secret: Field,
         index: u32,
         expiration_timestamp: u64,
     ) -> InteractiveHandshakeMessage {
-        InteractiveHandshakeMessage::new(recipient, eph_pk_x, index, expiration_timestamp)
+        InteractiveHandshakeMessage::new(recipient, shared_secret, index, expiration_timestamp)
     }
 
-    /// Returns a page of discovered handshakes addressed to `recipient`.
+    /// Returns a page of messaging secrets of `recipient`'s discovered handshakes.
+    ///
+    /// The messaging secrets are those for the caller (`msg_sender()`).
     ///
     /// `total_count` is the full list length, so callers can determine whether more pages remain.
     ///
     /// # Privacy
     /// PXE authorizes this read for any calling contract without consulting the wallet's `authorizeUtilityCall`
-    /// hook, so any contract executing for `recipient` can see that account's discovered handshakes: their count and
-    /// their ephemeral public keys. This does not weaken message secrecy, as deriving the shared secret from an
-    /// ephemeral key requires the recipient's secret keys.
+    /// hook, so any contract executing for `recipient` can see how many handshakes that account discovered. As with
+    /// every function here, the secrets are siloed to the caller.
     #[external("utility")]
     unconstrained fn get_handshakes(recipient: AztecAddress, page_offset: u32) -> HandshakePage {
         let handshakes = get_all_discovered_handshakes(self.context.this_address(), recipient);
+        let caller = self.msg_sender();
         let total_count = handshakes.len();
         let offset = std::cmp::min(page_offset, total_count);
         let page_len = std::cmp::min(MAX_HANDSHAKES_PER_PAGE, total_count - offset);
 
         let mut items = BoundedVec::new();
         for i in 0..page_len {
-            items.push(handshakes.get(offset + i));
+            items.push(compute_handshake_messaging_secret(handshakes.get(offset + i).handshake_secret, caller));
         }
         HandshakePage { items, total_count }
     }
 
-    /// Generates the ephemeral key and shared secret for `recipient`.
+    /// Generates the ephemeral key and handshake secret of a non-interactive handshake with `recipient`.
     ///
-    /// Returns `(eph_pk, s_protected)`: the ephemeral public key the recipient learns, and the ECDH shared secret
-    /// `S = eph_sk * recipient_point` with the forgery protection applied (see [`protect_from_forgery`]).
+    /// Returns `(eph_pk, handshake_secret)`: the ephemeral public key the recipient learns, and the handshake secret,
+    /// which is the ECDH shared secret `S = eph_sk * recipient_point` siloed to this contract.
     ///
     /// # Panics
     /// If `recipient` is not a valid curve point.
     #[internal("private")]
-    fn _generate_shared_secret(recipient: AztecAddress) -> (EmbeddedCurvePoint, EmbeddedCurvePoint) {
+    fn _generate_handshake_secret(recipient: AztecAddress) -> (EmbeddedCurvePoint, Field) {
         let recipient_point = recipient.to_address_point().expect(f"recipient address is not on the curve");
 
         let (eph_sk, eph_pk) = generate_positive_ephemeral_key_pair();
-        let s_protected = protect_from_forgery(
+        // The recipient's PXE reveals an ECDH secret only siloed to the contract that asks for it, so siloing `S` to
+        // this contract is what lets the recipient's side of this contract derive the same handshake secret.
+        let handshake_secret = compute_messaging_secret_from_point(
             derive_ecdh_shared_secret(eph_sk, recipient_point.inner),
-            eph_pk,
-            recipient_point.inner,
+            self.context.this_address(),
         );
-        (eph_pk, s_protected)
+        (eph_pk, handshake_secret)
     }
 
-    /// Inserts or replaces the current [`HandshakeNote`] owned by `sender` for `recipient` and returns the
-    /// app-siloed secrets for the caller (`msg_sender()`).
+    /// Stores a handshake from `sender` to `recipient` with `handshake_secret`.
+    ///
+    /// Inserts or replaces the current [`HandshakeNote`] owned by `sender` for `recipient`, and returns the app-siloed
+    /// secrets for the caller (`msg_sender()`).
+    ///
+    /// Emits the nullifier of `handshake_secret`, so a transaction that stores a handshake secret that was already
+    /// stored is invalid.
     #[internal("private")]
-    fn _store(
-        sender: AztecAddress,
-        recipient: AztecAddress,
-        s_protected: EmbeddedCurvePoint,
-    ) -> AppSiloedHandshakeSecrets {
+    fn _store(sender: AztecAddress, recipient: AztecAddress, handshake_secret: Field) -> AppSiloedHandshakeSecrets {
+        self.context.push_nullifier_unsafe(compute_handshake_secret_nullifier(handshake_secret));
+
         // Safety: an uncooperative sender could pick a non-random value, but the sender-only secret only protects the
         // sender's own ability to advance their sequence, so a bad value only harms themselves.
         let sender_secret = unsafe { random() };
-        let note = HandshakeNote::new(s_protected, sender_secret);
+        let note = HandshakeNote::new(handshake_secret, sender_secret);
 
         // We deliver onchain unconstrained rather than offchain so the note is discoverable via normal PXE sync. This
         // is a self-send (the note is owned by and delivered to `sender`), so an address-derived secret needs no
@@ -241,28 +262,23 @@ pub contract HandshakeRegistry {
     ///
     /// Fetches the recipient's response through a
     /// [`resolve_custom_request`](aztec::oracle::resolve_custom_request::resolve_custom_request) oracle call. The
-    /// request payload carries `recipient` plus the chain context and `eph_pk.x`: it doesn't carry `sender`, so the
-    /// recipient authorizes the handshake without learning who initiated it. The response deserializes into a
-    /// [`RecipientSignature`], which contains all the data needed to verify the signature in-circuit.
+    /// request payload carries `recipient` plus the chain context: it doesn't carry `sender`, so the recipient
+    /// authorizes the handshake without learning who initiated it. The response deserializes into a
+    /// [`RecipientSignature`], which contains the shared secret and all the data needed to verify the signature
+    /// in-circuit.
     ///
     /// # Panics
     /// If the returned public keys do not derive `recipient`'s address, the signing key does not match, or the
     /// signature does not verify.
     #[internal("private")]
-    fn _request_and_verify_signature(recipient: AztecAddress, eph_pk: EmbeddedCurvePoint) -> RecipientSignature {
-        let payload = [recipient.to_field(), self.context.chain_id(), self.context.version(), eph_pk.x];
+    fn _request_and_verify_signature(recipient: AztecAddress) -> RecipientSignature {
+        let payload = [recipient.to_field(), self.context.chain_id(), self.context.version()];
         // Safety: the response is unconstrained, but `RecipientSignature::verify` fully constrains it below: it binds
         // the returned public keys to the recipient's address and verifies the signature over an in-circuit message.
         let response = RecipientSignature::deserialize(
             unsafe { resolve_custom_request(INTERACTIVE_HANDSHAKE_REQUEST_KIND, payload) },
         );
-        response.verify(
-            recipient,
-            self.context.chain_id(),
-            self.context.version(),
-            self.context.this_address(),
-            eph_pk.x,
-        );
+        response.verify(recipient, self.context.chain_id(), self.context.version(), self.context.this_address());
         response
     }
 }

@@ -223,7 +223,7 @@ mod test {
 
         env.private_context(|context| {
             mock_existing_handshake_secrets(Option::some(
-                AppSiloedHandshakeSecrets { shared: secret, sender_only: 99 },
+                AppSiloedHandshakeSecrets { messaging_secret: secret, sender_only: 99 },
             ));
             let _ = OracleMock::mock("aztec_prv_getNextTaggingIndex").returns(index);
             let resolve_oracle = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV2")
@@ -254,7 +254,7 @@ mod test {
 
         env.private_context(|context| {
             mock_existing_handshake_secrets(Option::some(
-                AppSiloedHandshakeSecrets { shared: handshake_secret, sender_only: 99 },
+                AppSiloedHandshakeSecrets { messaging_secret: handshake_secret, sender_only: 99 },
             ));
             let _ = OracleMock::mock("aztec_prv_getNextTaggingIndex").returns(index);
             let _ = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV2").returns(
@@ -379,7 +379,7 @@ mod test {
 
         env.private_context(|context| {
             mock_existing_handshake_secrets(Option::some(
-                AppSiloedHandshakeSecrets { shared: secret, sender_only: 99 },
+                AppSiloedHandshakeSecrets { messaging_secret: secret, sender_only: 99 },
             ));
             let _ = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV2").returns(
                 ResolvedMessagingSecretStrategy::existing_handshake(),

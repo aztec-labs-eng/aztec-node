@@ -1,14 +1,15 @@
+use crate::handshake_secret::compute_handshake_secret_nullifier;
 use crate::HandshakeRegistry;
 use crate::sync::cursor::SyncCursor;
-use crate::sync::discovered_handshakes::origin_block_numbers;
+use crate::sync::discovered_handshakes::{get_all_discovered_handshakes, origin_block_numbers};
 
 use aztec::{
     messages::delivery::handshake::{
-        AppSiloedHandshakeSecrets, forgery_protected_eph_pk, GET_APP_SILOED_SECRETS_SELECTOR, GET_HANDSHAKES_SELECTOR,
+        AppSiloedHandshakeSecrets, GET_APP_SILOED_SECRETS_SELECTOR, GET_HANDSHAKES_SELECTOR,
         INTERACTIVE_HANDSHAKE_SELECTOR, MAX_HANDSHAKES_PER_PAGE, NON_INTERACTIVE_HANDSHAKE_SELECTOR,
         VALIDATE_HANDSHAKE_SELECTOR,
     },
-    oracle::ecdh_messaging_secret::get_ecdh_messaging_secret,
+    oracle::nullifiers::check_nullifier_exists,
     protocol::{
         address::AztecAddress,
         constants::{DOM_SEP__NON_INTERACTIVE_HANDSHAKE_LOG_TAG, PRIVATE_LOG_SIZE_IN_FIELDS},
@@ -52,7 +53,7 @@ unconstrained fn selectors_match_the_aztec_nr_handshake_module() {
     let registry = HandshakeRegistry::at(AztecAddress::from_field(1));
     let sender = AztecAddress::from_field(2);
     let recipient = AztecAddress::from_field(3);
-    let secrets = AppSiloedHandshakeSecrets { shared: 0, sender_only: 0 };
+    let secrets = AppSiloedHandshakeSecrets { messaging_secret: 0, sender_only: 0 };
 
     assert_eq(registry.get_app_siloed_secrets(sender, recipient).selector, GET_APP_SILOED_SECRETS_SELECTOR);
     assert_eq(registry.non_interactive_handshake(sender, recipient).selector, NON_INTERACTIVE_HANDSHAKE_SELECTOR);
@@ -75,9 +76,9 @@ unconstrained fn non_interactive_handshake_stores_handshake_for_sender_and_recip
             registry.get_app_siloed_secrets(sender, recipient),
         )
         .expect(f"handshake secret should be present");
-    assert_eq(utility_secrets.shared, returned_secrets.shared);
+    assert_eq(utility_secrets.messaging_secret, returned_secrets.messaging_secret);
     assert_eq(utility_secrets.sender_only, returned_secrets.sender_only);
-    assert(returned_secrets.shared != 0, "returned app-siloed secret should be non-zero");
+    assert(returned_secrets.messaging_secret != 0, "returned messaging secret should be non-zero");
     assert(returned_secrets.sender_only != 0, "returned sender-only secret should be non-zero");
 
     env.call_private(sender, registry.validate_handshake(sender, recipient, returned_secrets));
@@ -97,15 +98,6 @@ unconstrained fn handshake_to_invalid_recipient_panics() {
     assert(!invalid_recipient.is_valid());
 
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, invalid_recipient));
-}
-
-#[test(should_fail_with = "recipient address is not on the curve")]
-unconstrained fn interactive_handshake_to_invalid_recipient_panics() {
-    let (env, registry_address, sender, _, _) = setup();
-    let registry = HandshakeRegistry::at(registry_address);
-
-    let invalid_recipient = AztecAddress::from_field(3);
-    let _ = env.call_private(sender, registry.interactive_handshake(sender, invalid_recipient));
 }
 
 // `interactive_handshake` must obtain the recipient's signature from a `resolveCustomRequest` resolver before
@@ -150,7 +142,7 @@ unconstrained fn two_senders_to_same_recipient_share_tag() {
 }
 
 // Re-handshaking for the same `(sender, recipient)` replaces the prior current handshake and produces
-// distinct `S` (hence distinct app-siloed secrets when siloed against the same caller).
+// distinct `S` (hence distinct messaging secrets for the same caller).
 #[test]
 unconstrained fn rehandshake_replaces_previous_secret_and_returns_latest() {
     let (env, registry_address, sender, _, recipient) = setup();
@@ -181,8 +173,8 @@ unconstrained fn rehandshake_replaces_previous_secret_and_returns_latest() {
 
     // Same caller and same `(sender, recipient)`, but two distinct raw `S` produce two distinct silos
     assert(
-        secrets_first.shared != secrets_second.shared,
-        "successive handshakes should produce distinct app-siloed secrets",
+        secrets_first.messaging_secret != secrets_second.messaging_secret,
+        "successive handshakes should produce distinct messaging secrets",
     );
 
     let retrieved = env
@@ -192,7 +184,7 @@ unconstrained fn rehandshake_replaces_previous_secret_and_returns_latest() {
             registry.get_app_siloed_secrets(sender, recipient),
         )
         .expect(f"handshake secret should be present");
-    assert_eq(retrieved.shared, secrets_second.shared);
+    assert_eq(retrieved.messaging_secret, secrets_second.messaging_secret);
     assert_eq(retrieved.sender_only, secrets_second.sender_only);
 
     env.call_private(sender, registry.validate_handshake(sender, recipient, secrets_second));
@@ -243,7 +235,10 @@ unconstrained fn one_sender_can_have_active_handshakes_with_many_recipients() {
     let secrets_a = env.call_private(sender, registry.non_interactive_handshake(sender, recipient_a));
     let secrets_b = env.call_private(sender, registry.non_interactive_handshake(sender, recipient_b));
 
-    assert(secrets_a.shared != secrets_b.shared, "separate recipient handshakes should produce distinct secrets");
+    assert(
+        secrets_a.messaging_secret != secrets_b.messaging_secret,
+        "separate recipient handshakes should produce distinct secrets",
+    );
 
     let retrieved_a = env
         .execute_utility_opts(
@@ -260,9 +255,9 @@ unconstrained fn one_sender_can_have_active_handshakes_with_many_recipients() {
         )
         .expect(f"handshake secret should be present for recipient B");
 
-    assert_eq(retrieved_a.shared, secrets_a.shared);
+    assert_eq(retrieved_a.messaging_secret, secrets_a.messaging_secret);
     assert_eq(retrieved_a.sender_only, secrets_a.sender_only);
-    assert_eq(retrieved_b.shared, secrets_b.shared);
+    assert_eq(retrieved_b.messaging_secret, secrets_b.messaging_secret);
     assert_eq(retrieved_b.sender_only, secrets_b.sender_only);
 
     env.call_private(sender, registry.validate_handshake(sender, recipient_a, secrets_a));
@@ -368,7 +363,7 @@ unconstrained fn get_app_siloed_secrets_differs_per_msg_sender() {
         .expect(f"handshake secret should be present for other caller");
 
     assert(
-        sender_secrets.shared != other_sender_secrets.shared,
+        sender_secrets.messaging_secret != other_sender_secrets.messaging_secret,
         "different callers should receive different siloed secrets",
     );
     assert(
@@ -428,7 +423,10 @@ unconstrained fn validate_handshake_rejects_wrong_secret() {
         registry.validate_handshake(
             sender,
             recipient,
-            AppSiloedHandshakeSecrets { shared: secrets.shared + 1, sender_only: secrets.sender_only },
+            AppSiloedHandshakeSecrets {
+                messaging_secret: secrets.messaging_secret + 1,
+                sender_only: secrets.sender_only,
+            },
         ),
     );
 }
@@ -445,7 +443,10 @@ unconstrained fn validate_handshake_rejects_wrong_sender_only_secret() {
         registry.validate_handshake(
             sender,
             recipient,
-            AppSiloedHandshakeSecrets { shared: secrets.shared, sender_only: secrets.sender_only + 1 },
+            AppSiloedHandshakeSecrets {
+                messaging_secret: secrets.messaging_secret,
+                sender_only: secrets.sender_only + 1,
+            },
         ),
     );
 }
@@ -457,7 +458,11 @@ unconstrained fn validate_handshake_panics_when_no_handshake() {
 
     env.call_private(
         sender,
-        registry.validate_handshake(sender, recipient, AppSiloedHandshakeSecrets { shared: 1, sender_only: 1 }),
+        registry.validate_handshake(
+            sender,
+            recipient,
+            AppSiloedHandshakeSecrets { messaging_secret: 1, sender_only: 1 },
+        ),
     );
 }
 
@@ -468,23 +473,16 @@ unconstrained fn non_interactive_handshake_is_discovered_by_recipient() {
 
     let returned_secrets = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
 
-    let discovered = env.execute_utility([recipient], registry.get_handshakes(recipient, 0));
+    let discovered = env.execute_utility_opts(
+        [recipient],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_handshakes(recipient, 0),
+    );
 
+    // The recipient's discovery yields the messaging secret that the sender got for the same caller.
     assert_eq(discovered.items.len(), 1);
     assert_eq(discovered.total_count, 1);
-
-    // The recipient derives the same app-siloed secret from the discovered eph_pk via ECDH, applying the forgery
-    // protection to the ephemeral key before the ECDH messaging secrets oracle the same way the discovery path does.
-    let handshake = discovered.items.get(0);
-    let recipient_point = recipient.to_address_point().unwrap().inner;
-    let recipient_secret = env.utility_context_at(sender, |_| {
-        get_ecdh_messaging_secret(
-            recipient,
-            forgery_protected_eph_pk(handshake.eph_pk, recipient_point),
-            sender,
-        )
-    });
-    assert_eq(recipient_secret.unwrap(), returned_secrets.shared);
+    assert_eq(discovered.items.get(0), returned_secrets.messaging_secret);
 
     // The custom sync hook falls through to `do_sync_state_without_handshake_discovery`, so default note discovery
     // still works.
@@ -495,8 +493,50 @@ unconstrained fn non_interactive_handshake_is_discovered_by_recipient() {
             registry.get_app_siloed_secrets(sender, recipient),
         )
         .expect(f"handshake secret should be present");
-    assert_eq(utility_secrets.shared, returned_secrets.shared);
+    assert_eq(utility_secrets.messaging_secret, returned_secrets.messaging_secret);
     assert_eq(utility_secrets.sender_only, returned_secrets.sender_only);
+}
+
+#[test]
+unconstrained fn non_interactive_handshake_emits_the_nullifier_of_its_handshake_secret() {
+    let (env, registry_address, sender, _, recipient) = setup();
+    let registry = HandshakeRegistry::at(registry_address);
+
+    let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
+    let _ = env.execute_utility_opts(
+        [recipient],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_handshakes(recipient, 0),
+    );
+
+    let nullifier_exists = env.utility_context_at(registry_address, |_| {
+        let handshakes = get_all_discovered_handshakes(registry_address, recipient);
+        check_nullifier_exists(
+            compute_handshake_secret_nullifier(handshakes.get(0).handshake_secret),
+        )
+    });
+    assert(nullifier_exists);
+}
+
+#[test]
+unconstrained fn get_handshakes_differs_per_msg_sender() {
+    let (env, registry_address, sender, other_sender, recipient) = setup();
+    let registry = HandshakeRegistry::at(registry_address);
+
+    let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
+
+    let sender_page = env.execute_utility_opts(
+        [recipient],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_handshakes(recipient, 0),
+    );
+    let other_sender_page = env.execute_utility_opts(
+        [recipient],
+        ExecuteUtilityOptions::new().with_from(other_sender),
+        registry.get_handshakes(recipient, 0),
+    );
+
+    assert(sender_page.items.get(0) != other_sender_page.items.get(0));
 }
 
 #[test]
@@ -506,8 +546,16 @@ unconstrained fn handshake_to_one_recipient_not_discovered_by_another() {
 
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient_a));
 
-    let discovered_a = env.execute_utility([recipient_a], registry.get_handshakes(recipient_a, 0));
-    let discovered_b = env.execute_utility([recipient_b], registry.get_handshakes(recipient_b, 0));
+    let discovered_a = env.execute_utility_opts(
+        [recipient_a],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_handshakes(recipient_a, 0),
+    );
+    let discovered_b = env.execute_utility_opts(
+        [recipient_b],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_handshakes(recipient_b, 0),
+    );
 
     assert_eq(discovered_a.items.len(), 1);
     assert_eq(discovered_b.items.len(), 0);
@@ -520,12 +568,20 @@ unconstrained fn repeated_sync_does_not_refetch_logs() {
 
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
 
-    let after_first = env.execute_utility([recipient], registry.get_handshakes(recipient, 0));
+    let after_first = env.execute_utility_opts(
+        [recipient],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_handshakes(recipient, 0),
+    );
     assert_eq(after_first.items.len(), 1);
 
     // Mock the log-retrieval oracle so we can assert it is never called on re-sync.
     let log_oracle = OracleMock::mock("aztec_utl_getLogsByTagV2");
-    let _ = env.execute_utility([recipient], registry.get_handshakes(recipient, 0));
+    let _ = env.execute_utility_opts(
+        [recipient],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_handshakes(recipient, 0),
+    );
     assert_eq(log_oracle.times_called(), 0);
     log_oracle.clear();
 }
@@ -537,11 +593,19 @@ unconstrained fn later_handshake_appends_after_cursor_advances() {
 
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
 
-    let after_first = env.execute_utility([recipient], registry.get_handshakes(recipient, 0));
+    let after_first = env.execute_utility_opts(
+        [recipient],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_handshakes(recipient, 0),
+    );
     assert_eq(after_first.items.len(), 1);
 
     let _ = env.call_private(other_sender, registry.non_interactive_handshake(other_sender, recipient));
-    let after_second = env.execute_utility([recipient], registry.get_handshakes(recipient, 0));
+    let after_second = env.execute_utility_opts(
+        [recipient],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_handshakes(recipient, 0),
+    );
     assert_eq(after_second.items.len(), 2);
 }
 
@@ -554,12 +618,16 @@ unconstrained fn multiple_senders_discovered_for_same_recipient() {
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
     let _ = env.call_private(other_sender, registry.non_interactive_handshake(other_sender, recipient));
 
-    let discovered = env.execute_utility([recipient], registry.get_handshakes(recipient, 0));
+    let discovered = env.execute_utility_opts(
+        [recipient],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_handshakes(recipient, 0),
+    );
 
     assert_eq(discovered.items.len(), 2);
     assert(
-        discovered.items.get(0).eph_pk.x != discovered.items.get(1).eph_pk.x,
-        "distinct senders should produce distinct ephemeral public keys",
+        discovered.items.get(0) != discovered.items.get(1),
+        "distinct senders should produce distinct messaging secrets",
     );
 }
 
@@ -573,8 +641,16 @@ unconstrained fn get_handshakes_paginates_across_full_pages() {
         let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
     }
 
-    let page_0 = env.execute_utility([recipient], registry.get_handshakes(recipient, 0));
-    let page_1 = env.execute_utility([recipient], registry.get_handshakes(recipient, MAX_HANDSHAKES_PER_PAGE));
+    let page_0 = env.execute_utility_opts(
+        [recipient],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_handshakes(recipient, 0),
+    );
+    let page_1 = env.execute_utility_opts(
+        [recipient],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_handshakes(recipient, MAX_HANDSHAKES_PER_PAGE),
+    );
 
     assert_eq(page_0.items.len(), MAX_HANDSHAKES_PER_PAGE);
     assert_eq(page_0.total_count, total_handshakes);
@@ -589,7 +665,11 @@ unconstrained fn get_handshakes_out_of_bounds_offset_returns_empty() {
 
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
 
-    let page = env.execute_utility([recipient], registry.get_handshakes(recipient, 999));
+    let page = env.execute_utility_opts(
+        [recipient],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_handshakes(recipient, 999),
+    );
     assert_eq(page.items.len(), 0);
     assert_eq(page.total_count, 1);
 }
@@ -601,7 +681,11 @@ unconstrained fn rescan_after_cursor_retraction_does_not_duplicate_handshakes() 
 
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
 
-    let after_first = env.execute_utility([recipient], registry.get_handshakes(recipient, 0));
+    let after_first = env.execute_utility_opts(
+        [recipient],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_handshakes(recipient, 0),
+    );
     assert_eq(after_first.items.len(), 1);
 
     // Emulate a reorg that pruned back past every recorded scan but not past the handshake log: scans anchor at the
@@ -611,9 +695,13 @@ unconstrained fn rescan_after_cursor_retraction_does_not_duplicate_handshakes() 
     env.mine_block();
 
     // With no cursor the rescan covers the full range again; re-recording the surviving handshake is a no-op.
-    let after_rescan = env.execute_utility([recipient], registry.get_handshakes(recipient, 0));
+    let after_rescan = env.execute_utility_opts(
+        [recipient],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_handshakes(recipient, 0),
+    );
     assert_eq(after_rescan.items.len(), 1);
-    assert_eq(after_rescan.items.get(0).eph_pk.x, after_first.items.get(0).eph_pk.x);
+    assert_eq(after_rescan.items.get(0), after_first.items.get(0));
 }
 
 #[test]
@@ -628,7 +716,11 @@ unconstrained fn handshake_fact_originates_at_the_log_block() {
     env.mine_block();
     env.mine_block();
 
-    let discovered = env.execute_utility([recipient], registry.get_handshakes(recipient, 0));
+    let discovered = env.execute_utility_opts(
+        [recipient],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_handshakes(recipient, 0),
+    );
     assert_eq(discovered.items.len(), 1);
 
     // Ephemeral arrays are frame-scoped, so read the origins and extract the value inside the registry's context.
