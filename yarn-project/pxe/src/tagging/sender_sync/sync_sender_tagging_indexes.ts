@@ -83,7 +83,9 @@ export async function syncSenderTaggingIndexes(
 
     // Pending txs for this window: prior syncs, txs this PXE itself sent, and what the logs just stored.
     const pendingTxs = await taggingStore.getPendingTxs(secret, start, end, changeSetId);
-    if (pendingTxs.length === 0) {
+    // An earlier drop can empty a constrained window while txs of this PXE past it are still pending, so only the
+    // last used index ends a constrained scan.
+    if (pendingTxs.length === 0 && isBoundedByWindow(secret)) {
       break;
     }
 

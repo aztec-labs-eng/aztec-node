@@ -113,6 +113,23 @@ describe('syncSenderTaggingIndexes', () => {
 
       expect(await taggingStore.getLastUsedIndex(secret, 'test')).toBe(minedEnd - 1);
     });
+
+    it('resolves a dropped tx past the window after the txs before it were dropped', async () => {
+      // An earlier sync, of this or another secret, already dropped the txs that held indexes below the window end.
+      await mockNodeLogs([]);
+      const droppedTxHash = TxHash.random();
+      const firstIndexPastWindow = UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN;
+      await taggingStore.storePendingIndexes(
+        [{ extendedSecret: secret, lowestIndex: firstIndexPastWindow, highestIndex: firstIndexPastWindow + 1 }],
+        droppedTxHash,
+        'test',
+      );
+      aztecNode.getTxReceipt.mockResolvedValue(new DroppedTxReceipt(droppedTxHash));
+
+      await sync();
+
+      expect(await taggingStore.getLastUsedIndex(secret, 'test')).toBeUndefined();
+    });
   });
 
   // These tests need to be run together in sequence.
