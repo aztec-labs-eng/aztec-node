@@ -6,15 +6,16 @@ import {
   type ResolveMessagingSecretStrategy,
   firstAvailableMessagingSecretStrategy,
 } from '@aztec-labs/pxe/config';
-import { deriveKeys } from '@aztec-labs/stdlib/keys';
-import { TX_ERROR_EXISTING_NULLIFIER } from '@aztec-labs/stdlib/tx';
-
+import { STANDARD_HANDSHAKE_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/handshake-registry/constants';
 import {
-  createInteractiveHandshakeMessage,
   parseInteractiveHandshakeRequest,
   recipientSignatureToFields,
   signInteractiveHandshake,
-} from './interactive_handshake_responder.js';
+} from '@aztec-labs/standard-contracts/handshake-registry/interactive-handshake';
+import { deriveKeys } from '@aztec-labs/stdlib/keys';
+import { TX_ERROR_EXISTING_NULLIFIER } from '@aztec-labs/stdlib/tx';
+
+import { createInteractiveHandshakeMessage } from './interactive_handshake_responder.js';
 import { type CustomRequestResponder, type Mode, buildMessageDeliveryTest } from './onchain_delivery_harness.js';
 
 describe('onchain delivery', () => {
@@ -199,6 +200,11 @@ describe('onchain delivery', () => {
   ): CustomRequestResponder {
     return (recipientWallet, recipientAccount, recipientCompleteAddress) => async request => {
       const parsed = parseInteractiveHandshakeRequest(request);
+      if (!parsed.registry.equals(STANDARD_HANDSHAKE_REGISTRY_ADDRESS)) {
+        throw new Error(
+          `Interactive-handshake signature request issued by ${parsed.registry}, expected the standard HandshakeRegistry at ${STANDARD_HANDSHAKE_REGISTRY_ADDRESS}`,
+        );
+      }
       const sharedSecret = getSharedSecret() ?? Fr.random();
       const interactiveHandshakeMessage = await createInteractiveHandshakeMessage(
         parsed,

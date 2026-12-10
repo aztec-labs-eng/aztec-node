@@ -10,3 +10,4 @@ mod notes;
 mod time;
 mod misc;
 mod resolve_messaging_secret_strategy;
+mod sign_interactive_handshakes;

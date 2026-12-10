@@ -8,14 +8,24 @@
 use crate::OnchainDeliveryTest;
 
 use aztec::{
-    messages::delivery::{handshake::{HandshakePage, OutgoingHandshake}, MessageDelivery},
-    protocol::{address::AztecAddress, point::EmbeddedCurvePoint, traits::FromField},
+    messages::delivery::{
+        handshake::{HandshakeDetails, HandshakePage, OutgoingHandshake},
+        MessageDelivery,
+        messaging_secret_derivation::get_recipient_tsk_messaging_secret,
+        raw_tag_from_secret_and_index,
+        unconstrained_log_tag_from_raw_tag,
+    },
+    protocol::{
+        address::AztecAddress, hash::compute_siloed_private_log_first_field, point::EmbeddedCurvePoint,
+        traits::FromField,
+    },
     standard_addresses::STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
     test::helpers::{
         messaging_secret_strategy::{compute_arbitrary_secret_messaging_secret, MessagingSecretStrategy},
         test_environment::{
             CallPrivateOptions, DeployOptions, ExecuteUtilityOptions, TestEnvironment, TestEnvironmentOptions,
         },
+        txe_oracles,
     },
 };
 use handshake_registry_contract::HandshakeRegistry;
@@ -166,19 +176,98 @@ unconstrained fn a_tx_with_two_sends_reuses_the_handshake_of_the_first() {
     assert_eq(next_index, 2);
 }
 
-// The TXE environment configures no `resolveCustomRequest` resolver, so a fresh interactive handshake fails at the
-// registry's signature request. Reaching that failure proves the builder option dispatches through the delivery stack
-// to the registry's `interactive_handshake` entrypoint.
-#[test(should_fail_with = "no resolveCustomRequest hook is configured")]
-unconstrained fn interactive_handshake_dispatches_to_the_registry() {
-    let (env, registry_address, test_address, sender, recipient) = setup();
+#[test]
+unconstrained fn via_interactive_handshake_establishes_an_interactive_handshake() {
+    let (env, registry_address, test_address, sender, recipient) = setup_opts(TestEnvironmentOptions::new()
+        .with_interactive_handshakes_signed());
     let test_contract = OnchainDeliveryTest::at(test_address);
+    let registry = HandshakeRegistry::at(registry_address);
 
-    let _ = env.call_private_opts(
+    env.call_private_opts(
         sender,
         authorizing(registry_address),
         test_contract.emit_event_via_interactive_handshake(recipient, 1),
     );
+
+    let handshake = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    ));
+    assert_eq(handshake.details, HandshakeDetails::interactive());
+
+    let next_index = env.call_private(
+        sender,
+        test_contract.next_index_for_secret(
+            handshake.secrets.messaging_secret(),
+            MessageDelivery::onchain_constrained().into(),
+        ),
+    );
+    assert_eq(next_index, 1);
+}
+
+#[test]
+unconstrained fn interactive_handshake_strategy_establishes_an_interactive_handshake() {
+    let options = TestEnvironmentOptions::new()
+        .with_default_messaging_secret_strategy(
+            MessageDelivery::onchain_constrained(),
+            MessagingSecretStrategy::interactive_handshake(),
+        )
+        .with_interactive_handshakes_signed();
+    let (env, registry_address, test_address, sender, recipient) = setup_opts(options);
+    let test_contract = OnchainDeliveryTest::at(test_address);
+    let registry = HandshakeRegistry::at(registry_address);
+
+    env.call_private_opts(sender, authorizing(registry_address), test_contract.emit_event(recipient, 1));
+
+    let handshake = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    ));
+    assert_eq(handshake.details, HandshakeDetails::interactive());
+
+    let next_index = env.call_private(
+        sender,
+        test_contract.next_index_for_secret(
+            handshake.secrets.messaging_secret(),
+            MessageDelivery::onchain_constrained().into(),
+        ),
+    );
+    assert_eq(next_index, 1);
+}
+
+// The transaction tags three logs with the sender's tsk secret in the registry, in this order: the sender's note of the
+// non-interactive handshake, then the message and the sender's note of the interactive handshake with the sender as
+// recipient. The message's index is reserved by the sender's wallet, acting as the recipient's, while the transaction
+// is built.
+#[test]
+unconstrained fn a_tx_that_establishes_two_handshakes_tags_each_log_with_its_own_index() {
+    let (env, registry_address, test_address, sender, recipient) = setup_opts(TestEnvironmentOptions::new()
+        .with_interactive_handshakes_signed());
+    let test_contract = OnchainDeliveryTest::at(test_address);
+
+    env.call_private_opts(
+        sender,
+        authorizing(registry_address),
+        test_contract.emit_event_then_emit_self_event_via_interactive_handshake(recipient),
+    );
+    let logs = txe_oracles::get_last_tx_effects().private_logs;
+
+    let messaging_secret = env.private_context_at(registry_address, |_| get_recipient_tsk_messaging_secret(sender));
+    for index in 0..3 {
+        let tag = compute_siloed_private_log_first_field(
+            registry_address,
+            unconstrained_log_tag_from_raw_tag(raw_tag_from_secret_and_index(messaging_secret, index)),
+        );
+        let mut logs_with_tag = 0;
+        for i in 0..logs.len() {
+            if logs.get(i).get(0) == tag {
+                logs_with_tag += 1;
+            }
+        }
+        assert_eq(logs_with_tag, 1);
+    }
 }
 
 #[test]

@@ -2221,6 +2221,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@aztec-labs/standard-contracts@workspace:standard-contracts"
   dependencies:
+    "@aztec-labs/constants": "workspace:^"
     "@aztec-labs/foundation": "workspace:^"
     "@aztec-labs/stdlib": "workspace:^"
     "@jest/globals": "npm:^30.0.0"

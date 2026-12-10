@@ -23,6 +23,7 @@ import {
   StagedWriteCoordinator,
   composeHooks,
   createPxeCaches,
+  reserveTaggingIndex,
   runOperation,
 } from '@aztec-labs/pxe/server';
 import type { ChangeSetId, OperationContributor, PxeCaches } from '@aztec-labs/pxe/server';
@@ -46,6 +47,7 @@ import {
   extractCallStack,
   resolveAssertionMessageFromError,
   toACVMWitness,
+  witnessMapToFields,
 } from '@aztec-labs/simulator/client';
 import { STANDARD_AUTH_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/auth-registry/constants';
 import { EventSelector, FunctionCall, FunctionSelector, FunctionType } from '@aztec-labs/stdlib/abi';
@@ -55,10 +57,17 @@ import { GasSettings } from '@aztec-labs/stdlib/gas';
 import { computeProtocolNullifier } from '@aztec-labs/stdlib/hash';
 import { PrivateContextInputs } from '@aztec-labs/stdlib/kernel';
 import { makeGlobalVariables } from '@aztec-labs/stdlib/testing';
-import { CallContext, GlobalVariables, OFFCHAIN_MESSAGE_IDENTIFIER, TxContext } from '@aztec-labs/stdlib/tx';
+import {
+  type BlockHeader,
+  CallContext,
+  GlobalVariables,
+  OFFCHAIN_MESSAGE_IDENTIFIER,
+  TxContext,
+} from '@aztec-labs/stdlib/tx';
 import { z } from 'zod';
 
 import { DEFAULT_ADDRESS } from './constants.js';
+import { makeResolveCustomRequestHook } from './oracle/interactive_handshake_responder.js';
 import type { IAvmExecutionOracle, ITxeExecutionOracle } from './oracle/interfaces.js';
 import {
   type TXEMessagingSecretStrategies,
@@ -243,6 +252,7 @@ export class TXESession implements TXESessionStateHandler {
   private authwits: Map<string, AuthWitness> = new Map();
   private messagingSecretStrategies: TXEMessagingSecretStrategies = new Map();
   private authorizeAllUtilityCallTargets = false;
+  private signInteractiveHandshakes = false;
   private lastCallInfo: LastCallState = emptyLastCallState();
   private txeOracleVersion: { major: number; minor: number } | undefined;
 
@@ -390,6 +400,7 @@ export class TXESession implements TXESessionStateHandler {
         authwits: new Map(),
         messagingSecretStrategies: new Map(),
         authorizeAllUtilityCallTargets: false,
+        signInteractiveHandshakes: false,
         artifactResolver,
         rootPath,
         packageName,
@@ -744,6 +755,7 @@ export class TXESession implements TXESessionStateHandler {
       authwits: this.authwits,
       messagingSecretStrategies: this.messagingSecretStrategies,
       authorizeAllUtilityCallTargets: this.authorizeAllUtilityCallTargets,
+      signInteractiveHandshakes: this.signInteractiveHandshakes,
       artifactResolver: this.artifactResolver,
       rootPath: this.rootPath,
       packageName: this.packageName,
@@ -825,7 +837,7 @@ export class TXESession implements TXESessionStateHandler {
       scopes: await this.keyStore.getAccounts(),
       txResolver: this.stateMachine.txResolver,
       simulator: new WASMSimulator(),
-      hooks: this.buildExecutionHooks(),
+      hooks: this.buildExecutionHooks(anchorBlock!, taggingIndexCache),
       transientArrayService,
     });
 
@@ -927,7 +939,7 @@ export class TXESession implements TXESessionStateHandler {
       scopes: await this.keyStore.getAccounts(),
       simulator: new WASMSimulator(),
       utilityExecutor: this.utilityExecutorForContractSync(anchorBlockHeader),
-      hooks: this.buildExecutionHooks(),
+      hooks: this.buildExecutionHooks(anchorBlockHeader),
       // Execution-tree root (top-level utility run): own store; nested frames inherit it.
       transientArrayService: new TransientArrayService(),
     });
@@ -961,6 +973,7 @@ export class TXESession implements TXESessionStateHandler {
       authwits: this.authwits,
       messagingSecretStrategies: this.messagingSecretStrategies,
       authorizeAllUtilityCallTargets: this.authorizeAllUtilityCallTargets,
+      signInteractiveHandshakes: this.signInteractiveHandshakes,
     } = (this.oracleHandler as TXEOracleTopLevelContext).close());
   }
 
@@ -1010,84 +1023,115 @@ export class TXESession implements TXESessionStateHandler {
 
   private utilityExecutorForContractSync(anchorBlock: any) {
     return async (call: FunctionCall, scopes: AztecAddress[]) => {
-      const anchoredContractData = new AnchoredContractData(
-        this.contractStore,
-        this.stateMachine.contractClassService,
-        anchorBlock!,
-      );
-      const entryPointArtifact = await anchoredContractData.getFunctionArtifactWithDebugMetadata(
-        call.to,
-        call.selector,
-      );
-      if (!entryPointArtifact) {
-        throw new Error(`Cannot run function ${call.selector} on ${call.to}: the contract is not registered.`);
-      }
-      if (entryPointArtifact.functionType !== FunctionType.UTILITY) {
-        throw new Error(`Cannot run ${entryPointArtifact.functionType} function as utility`);
-      }
-
-      try {
-        const simulator = new WASMSimulator();
-        const oracle = new UtilityExecutionOracle({
-          callContext: CallContext.from({
-            msgSender: AztecAddress.NULL_MSG_SENDER,
-            contractAddress: call.to,
-            functionSelector: call.selector,
-            isStaticCall: true,
-          }),
-          authWitnesses: [],
-          capsules: [],
-          anchorBlockHeader: anchorBlock!,
-          anchoredContractData,
-          noteStore: this.noteStore,
-          keyStore: this.keyStore,
-          addressStore: this.addressStore,
-          aztecNode: this.stateMachine.node,
-          recipientTaggingStore: this.recipientTaggingStore,
-          messagingSecretSourcesStore: this.messagingSecretSourcesStore,
-          caches: this.caches,
-          capsuleService: new CapsuleService(this.capsuleStore, scopes),
-          factService: new FactService(this.factStore, scopes),
-          privateEventStore: this.privateEventStore,
-          txResolver: this.stateMachine.txResolver,
-          contractSyncService: this.stateMachine.contractSyncService,
-          l2TipsStore: this.stateMachine.l2TipsProvider,
-          changeSetId: this.currentChangeSetId,
-          noteCache: undefined,
-          scopes,
-          simulator,
-          utilityExecutor: this.utilityExecutorForContractSync(anchorBlock),
-          hooks: this.buildExecutionHooks(),
-          // Top-level utility entrypoint: gets a fresh store. Nested frames inherit it via UtilityExecutionOracle.
-          transientArrayService: new TransientArrayService(),
-        });
-        // Running utility functions of protocol contracts is not currently supported: the callback is built without a
-        // contract address, so it does not serve the protocol oracles.
-        await simulator
-          .executeUserCircuit(toACVMWitness(0, call.args), entryPointArtifact, buildACIRCallback(oracle))
-          .catch((err: Error) => {
-            err.message = resolveAssertionMessageFromError(err, entryPointArtifact);
-            throw new ExecutionError(
-              err.message,
-              {
-                contractAddress: call.to,
-                functionSelector: call.selector,
-              },
-              extractCallStack(err, entryPointArtifact.debug),
-              { cause: err },
-            );
-          });
-      } catch (err) {
-        throw createSimulationError(err instanceof Error ? err : new Error('Unknown error contract data sync'));
-      }
+      await this.executeUtilityCall(call, scopes, anchorBlock);
     };
   }
 
-  /** Execution hooks for the oracles this session builds. Every oracle construction site must use this. */
-  private buildExecutionHooks() {
+  /**
+   * Runs the utility function `call` with access to the keys of the accounts in `scopes`, returning its return values.
+   */
+  private async executeUtilityCall(
+    call: FunctionCall,
+    scopes: AztecAddress[],
+    anchorBlock: BlockHeader,
+  ): Promise<Fr[]> {
+    const anchoredContractData = new AnchoredContractData(
+      this.contractStore,
+      this.stateMachine.contractClassService,
+      anchorBlock!,
+    );
+    const entryPointArtifact = await anchoredContractData.getFunctionArtifactWithDebugMetadata(call.to, call.selector);
+    if (!entryPointArtifact) {
+      throw new Error(`Cannot run function ${call.selector} on ${call.to}: the contract is not registered.`);
+    }
+    if (entryPointArtifact.functionType !== FunctionType.UTILITY) {
+      throw new Error(`Cannot run ${entryPointArtifact.functionType} function as utility`);
+    }
+
+    try {
+      const simulator = new WASMSimulator();
+      const oracle = new UtilityExecutionOracle({
+        callContext: CallContext.from({
+          msgSender: AztecAddress.NULL_MSG_SENDER,
+          contractAddress: call.to,
+          functionSelector: call.selector,
+          isStaticCall: true,
+        }),
+        authWitnesses: [],
+        capsules: [],
+        anchorBlockHeader: anchorBlock!,
+        anchoredContractData,
+        noteStore: this.noteStore,
+        keyStore: this.keyStore,
+        addressStore: this.addressStore,
+        aztecNode: this.stateMachine.node,
+        recipientTaggingStore: this.recipientTaggingStore,
+        messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+        caches: this.caches,
+        capsuleService: new CapsuleService(this.capsuleStore, scopes),
+        factService: new FactService(this.factStore, scopes),
+        privateEventStore: this.privateEventStore,
+        txResolver: this.stateMachine.txResolver,
+        contractSyncService: this.stateMachine.contractSyncService,
+        l2TipsStore: this.stateMachine.l2TipsProvider,
+        changeSetId: this.currentChangeSetId,
+        noteCache: undefined,
+        scopes,
+        simulator,
+        utilityExecutor: this.utilityExecutorForContractSync(anchorBlock),
+        hooks: this.buildExecutionHooks(anchorBlock),
+        // Top-level utility entrypoint: gets a fresh store. Nested frames inherit it via UtilityExecutionOracle.
+        transientArrayService: new TransientArrayService(),
+      });
+      // Running utility functions of protocol contracts is not currently supported: the callback is built without a
+      // contract address, so it does not serve the protocol oracles.
+      const acirExecutionResult = await simulator
+        .executeUserCircuit(toACVMWitness(0, call.args), entryPointArtifact, buildACIRCallback(oracle))
+        .catch((err: Error) => {
+          err.message = resolveAssertionMessageFromError(err, entryPointArtifact);
+          throw new ExecutionError(
+            err.message,
+            {
+              contractAddress: call.to,
+              functionSelector: call.selector,
+            },
+            extractCallStack(err, entryPointArtifact.debug),
+            { cause: err },
+          );
+        });
+      return witnessMapToFields(acirExecutionResult.returnWitness);
+    } catch (err) {
+      throw createSimulationError(err instanceof Error ? err : new Error('Unknown error during utility execution'));
+    }
+  }
+
+  /**
+   * Execution hooks for the oracles this session builds, anchored at `anchorBlock`. Every oracle construction site must
+   * use this, passing the tagging index cache of the private execution it builds, if any.
+   */
+  private buildExecutionHooks(anchorBlock: BlockHeader, taggingIndexCache?: ExecutionTaggingIndexCache) {
     return composeHooks({
       resolveMessagingSecretStrategy: makeResolveMessagingSecretStrategyHook(this.messagingSecretStrategies),
       authorizeUtilityCall: this.authorizeAllUtilityCallTargets ? authorizeAllUtilityCallsHook : undefined,
+      resolveCustomRequest: this.signInteractiveHandshakes
+        ? makeResolveCustomRequestHook({
+            accountStore: this.accountStore,
+            contractStore: this.contractStore,
+            reserveTaggingIndex: args =>
+              reserveTaggingIndex(
+                args,
+                this.keyStore,
+                this.stateMachine.node,
+                this.senderTaggingStore,
+                this.caches.siloedTags,
+                this.stateMachine.l2TipsProvider,
+                anchorBlock,
+                this.currentChangeSetId,
+                taggingIndexCache,
+              ),
+            executeUtilityCall: (call, scopes) => this.executeUtilityCall(call, scopes, anchorBlock),
+          })
+        : undefined,
     });
   }
 }

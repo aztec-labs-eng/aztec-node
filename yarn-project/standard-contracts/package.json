@@ -13,6 +13,7 @@
     "./public-checks/constants": "./dest/public-checks/constants.js",
     "./multi-call-entrypoint/constants": "./dest/multi-call-entrypoint/constants.js",
     "./handshake-registry/constants": "./dest/handshake-registry/constants.js",
+    "./handshake-registry/interactive-handshake": "./dest/handshake-registry/interactive_handshake.js",
     "./post-quantum-public-key-registry/constants": "./dest/post-quantum-public-key-registry/constants.js"
   },
   "typedocOptions": {
@@ -76,6 +77,7 @@
     ]
   },
   "dependencies": {
+    "@aztec-labs/constants": "workspace:^",
     "@aztec-labs/foundation": "workspace:^",
     "@aztec-labs/stdlib": "workspace:^",
     "buffer": "^6.0.3",

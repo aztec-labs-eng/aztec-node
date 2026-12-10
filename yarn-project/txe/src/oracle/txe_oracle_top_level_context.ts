@@ -26,6 +26,7 @@ import {
   SenderTaggingStore,
   composeHooks,
   enrichPublicSimulationError,
+  reserveTaggingIndex,
 } from '@aztec-labs/pxe/server';
 import {
   CONTRACT_INSTANCE,
@@ -103,6 +104,7 @@ import { getSingleTxBlockRequestHash, insertTxEffectIntoWorldTrees, makeTXEBlock
 import type { TXEAccountStore } from '../utils/txe_account_store.js';
 import type { TXEArtifactResolver } from '../utils/txe_artifact_resolver.js';
 import { TXEPublicContractDataSource } from '../utils/txe_public_contract_data_source.js';
+import { makeResolveCustomRequestHook } from './interactive_handshake_responder.js';
 import type { ITxeExecutionOracle } from './interfaces.js';
 import {
   type TXEMessagingSecretStrategies,
@@ -135,6 +137,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
   private authwits: Map<string, AuthWitness>;
   private messagingSecretStrategies: TXEMessagingSecretStrategies;
   private authorizeAllUtilityCallTargets: boolean;
+  private signInteractiveHandshakes: boolean;
   private readonly artifactResolver: TXEArtifactResolver;
   private readonly rootPath: string;
   private readonly packageName: string;
@@ -159,6 +162,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
     this.authwits = args.authwits;
     this.messagingSecretStrategies = args.messagingSecretStrategies;
     this.authorizeAllUtilityCallTargets = args.authorizeAllUtilityCallTargets;
+    this.signInteractiveHandshakes = args.signInteractiveHandshakes;
     this.artifactResolver = args.artifactResolver;
     this.rootPath = args.rootPath;
     this.packageName = args.packageName;
@@ -367,17 +371,13 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
     await this.contractStore.addContractInstance(instance);
     await this.contractStore.addContractArtifact(artifact);
 
-    const completeAddress = await this.keyStore.addAccount(await deriveKeys(secret), partialAddress);
-    await this.accountStore.setAccount(completeAddress.address, completeAddress);
-    await this.addressStore.addCompleteAddress(completeAddress);
-    this.logger.debug(`Created account ${completeAddress.address}`);
-
-    return completeAddress;
+    return this.createAccount(secret, partialAddress);
   }
 
   async createAccount(secret: Fr, partialAddress: Fr) {
-    const completeAddress = await this.keyStore.addAccount(await deriveKeys(secret), partialAddress);
-    await this.accountStore.setAccount(completeAddress.address, completeAddress);
+    const keys = await deriveKeys(secret);
+    const completeAddress = await this.keyStore.addAccount(keys, partialAddress);
+    await this.accountStore.setAccount(completeAddress, keys.masterMessageSigningSecretKey);
     await this.addressStore.addCompleteAddress(completeAddress);
     this.logger.debug(`Created account ${completeAddress.address}`);
 
@@ -419,6 +419,10 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
 
   setAuthorizeAllUtilityCallTargets(authorizeAll: boolean): void {
     this.authorizeAllUtilityCallTargets = authorizeAll;
+  }
+
+  setSignInteractiveHandshakes(sign: boolean): void {
+    this.signInteractiveHandshakes = sign;
   }
 
   async sendL1ToL2Message(
@@ -579,6 +583,26 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
           authorizedUtilityCallTargets,
         ),
         resolveMessagingSecretStrategy: makeResolveMessagingSecretStrategyHook(this.messagingSecretStrategies),
+        resolveCustomRequest: this.signInteractiveHandshakes
+          ? makeResolveCustomRequestHook({
+              accountStore: this.accountStore,
+              contractStore: this.contractStore,
+              reserveTaggingIndex: args =>
+                reserveTaggingIndex(
+                  args,
+                  this.keyStore,
+                  this.stateMachine.node,
+                  this.senderTaggingStore,
+                  this.caches.siloedTags,
+                  this.stateMachine.l2TipsProvider,
+                  blockHeader,
+                  changeSetId,
+                  taggingIndexCache,
+                ),
+              executeUtilityCall: (call, execScopes) =>
+                this.executeUtilityCall(call, { scopes: execScopes, changeSetId }),
+            })
+          : undefined,
       }),
       transientArrayService,
     });
@@ -1052,6 +1076,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
     authwits: Map<string, AuthWitness>;
     messagingSecretStrategies: TXEMessagingSecretStrategies;
     authorizeAllUtilityCallTargets: boolean;
+    signInteractiveHandshakes: boolean;
   } {
     this.logger.debug('Exiting Top Level Context');
     return {
@@ -1059,6 +1084,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
       authwits: this.authwits,
       messagingSecretStrategies: this.messagingSecretStrategies,
       authorizeAllUtilityCallTargets: this.authorizeAllUtilityCallTargets,
+      signInteractiveHandshakes: this.signInteractiveHandshakes,
     };
   }
 
@@ -1116,6 +1142,7 @@ type TXEOracleTopLevelContextCtorArgs = {
   authwits: Map<string, AuthWitness>;
   messagingSecretStrategies: TXEMessagingSecretStrategies;
   authorizeAllUtilityCallTargets: boolean;
+  signInteractiveHandshakes: boolean;
   artifactResolver: TXEArtifactResolver;
   rootPath: string;
   packageName: string;

@@ -54,8 +54,8 @@ pub contract HandshakeRegistry {
         macros::{functions::{external, internal}, storage::storage},
         messages::delivery::{
             handshake::{
-                AppSiloedHandshakeSecrets, HandshakeDetails, HandshakePage, IncomingHandshake, MAX_HANDSHAKES_PER_PAGE,
-                OutgoingHandshake,
+                AppSiloedHandshakeSecrets, HandshakeDetails, HandshakePage, IncomingHandshake,
+                INTERACTIVE_HANDSHAKE_REQUEST_KIND, MAX_HANDSHAKES_PER_PAGE, OutgoingHandshake,
             },
             MessageDelivery,
         },
@@ -66,18 +66,11 @@ pub contract HandshakeRegistry {
             note_viewer_options::NoteViewerOptions,
         },
         oracle::{random::random, resolve_custom_request::resolve_custom_request},
-        protocol::{address::AztecAddress, hash::sha256_to_field, traits::{Deserialize, ToField}},
+        protocol::{address::AztecAddress, traits::{Deserialize, ToField}},
         state_vars::{Map, Owned, PrivateSet},
         utils::comparison::Comparator,
     };
     use std::embedded_curve_ops::EmbeddedCurvePoint;
-
-    /// Request kind the registry passes to
-    /// [`resolve_custom_request`](aztec::oracle::resolve_custom_request::resolve_custom_request) to obtain a
-    /// recipient's interactive-handshake signature.
-    global INTERACTIVE_HANDSHAKE_REQUEST_KIND: Field = sha256_to_field(
-        "HANDSHAKE_REGISTRY::INTERACTIVE_HANDSHAKE_REQUEST".as_bytes(),
-    );
 
     #[storage]
     struct Storage<Context> {
