@@ -17,13 +17,13 @@ use crate::{
 /// Page size of the handshake registry's paginated responses.
 pub global MAX_HANDSHAKES_PER_PAGE: u32 = 32;
 
-/// A page of the handshakes discovered for a recipient, as the HandshakeRegistry's `get_handshakes` returns it (see
-/// [`GET_HANDSHAKES_SELECTOR`]).
+/// A page of handshakes, as the HandshakeRegistry returns it.
+///
+/// Its `get_outgoing_handshakes` returns pages of [`OutgoingHandshake`]s (see [`GET_OUTGOING_HANDSHAKES_SELECTOR`]),
+/// and its `get_incoming_handshakes` pages of [`IncomingHandshake`]s (see [`GET_INCOMING_HANDSHAKES_SELECTOR`]).
 #[derive(Deserialize, Serialize)]
-pub struct HandshakePage {
-    /// Each handshake's pre messaging secret for the calling contract (see
-    /// [`messaging_secret_derivation`](crate::messages::delivery::messaging_secret_derivation)).
-    pub items: BoundedVec<Field, MAX_HANDSHAKES_PER_PAGE>,
+pub struct HandshakePage<Item> {
+    pub items: BoundedVec<Item, MAX_HANDSHAKES_PER_PAGE>,
     pub total_count: u32,
 }
 
@@ -81,31 +81,37 @@ impl HandshakeDetails {
     }
 }
 
-/// A handshake the HandshakeRegistry stores, as its `get_app_siloed_handshakes` returns it to the calling contract.
+/// A handshake a sender delivers messages to a recipient with.
+///
+/// The HandshakeRegistry's `get_outgoing_handshakes` returns these to the calling contract, in a [`HandshakePage`].
 #[derive(Deserialize, Eq, Serialize)]
-pub struct AppSiloedHandshake {
+pub struct OutgoingHandshake {
     /// The handshake's secrets, siloed to the calling contract.
     pub secrets: AppSiloedHandshakeSecrets,
     pub details: HandshakeDetails,
 }
 
-/// A page of the handshakes from a sender to a recipient, newest first, as the HandshakeRegistry's
-/// `get_app_siloed_handshakes` returns it (see [`GET_APP_SILOED_HANDSHAKES_SELECTOR`]).
-#[derive(Deserialize, Serialize)]
-pub struct AppSiloedHandshakePage {
-    pub items: BoundedVec<AppSiloedHandshake, MAX_HANDSHAKES_PER_PAGE>,
-    pub total_count: u32,
+/// A handshake a recipient searches for messages with.
+///
+/// The HandshakeRegistry's `get_incoming_handshakes` returns these to the calling contract, in a [`HandshakePage`].
+#[derive(Deserialize, Eq, Serialize)]
+pub struct IncomingHandshake {
+    /// The handshake's pre messaging secret (see
+    /// [`messaging_secret_derivation`](crate::messages::delivery::messaging_secret_derivation)), siloed to the calling
+    /// contract.
+    pub pre_messaging_secret: Field,
+    pub details: HandshakeDetails,
 }
 
 /// Returns the handshake from `sender` to `recipient` that constrained delivery reuses, if any.
 ///
 /// It is the newest post-quantum handshake that supports constrained delivery, or the newest that supports it if none
 /// is post-quantum. Its secrets are siloed to the calling contract.
-pub unconstrained fn get_handshake_for_constrained_delivery(
+pub unconstrained fn get_preferred_outgoing_handshake_for_constrained_delivery(
     sender: AztecAddress,
     recipient: AztecAddress,
-) -> Option<AppSiloedHandshake> {
-    get_app_siloed_handshake(
+) -> Option<OutgoingHandshake> {
+    get_preferred_outgoing_handshake(
         STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
         sender,
         recipient,
@@ -124,14 +130,14 @@ pub(crate) global PROVIDED_SECRETS_ARRAY_BASE_SLOT: Field =
 // This module cannot import the handshake registry interface because the registry contract depends on aztec-nr. These
 // selector constants pin the registry ABI surface this library calls. The registry's test suite compares them against
 // its macro-generated `HandshakeRegistry::at(...).method(...).selector` values so signature drift fails in tests.
-pub global GET_APP_SILOED_HANDSHAKES_SELECTOR: FunctionSelector =
-    comptime { FunctionSelector::from_signature("get_app_siloed_handshakes((Field),(Field),u32)") };
+pub global GET_OUTGOING_HANDSHAKES_SELECTOR: FunctionSelector =
+    comptime { FunctionSelector::from_signature("get_outgoing_handshakes((Field),(Field),u32)") };
 pub global NON_INTERACTIVE_HANDSHAKE_SELECTOR: FunctionSelector =
     comptime { FunctionSelector::from_signature("non_interactive_handshake((Field),(Field))") };
 pub global INTERACTIVE_HANDSHAKE_SELECTOR: FunctionSelector =
     comptime { FunctionSelector::from_signature("interactive_handshake((Field),(Field))") };
-pub global GET_HANDSHAKES_SELECTOR: FunctionSelector =
-    comptime { FunctionSelector::from_signature("get_handshakes((Field),u32)") };
+pub global GET_INCOMING_HANDSHAKES_SELECTOR: FunctionSelector =
+    comptime { FunctionSelector::from_signature("get_incoming_handshakes((Field),u32)") };
 pub global VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR: FunctionSelector = comptime {
     FunctionSelector::from_signature(
         "validate_handshake_for_constrained_delivery((Field),(Field),(Field,Field))",
@@ -145,12 +151,12 @@ pub global VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR: FunctionSelecto
 ///
 /// Returns `None` when the pair has no handshake that `mode` can reuse, in which case the caller decides how to source
 /// a messaging secret (see [`super::tag::resolve_onchain_delivery_secrets`]).
-pub(crate) unconstrained fn get_app_siloed_handshake(
+pub(crate) unconstrained fn get_preferred_outgoing_handshake(
     registry: AztecAddress,
     sender: AztecAddress,
     recipient: AztecAddress,
     mode: OnchainDeliveryMode,
-) -> Option<AppSiloedHandshake> {
+) -> Option<OutgoingHandshake> {
     let requires_constrained_delivery_support = if mode == OnchainDeliveryMode::onchain_constrained() {
         true
     } else if mode == OnchainDeliveryMode::onchain_unconstrained() {
@@ -165,7 +171,7 @@ pub(crate) unconstrained fn get_app_siloed_handshake(
     let mut page_offset: u32 = 0;
     let mut has_more = true;
     while has_more & newest_post_quantum.is_none() {
-        let page = fetch_app_siloed_handshake_page(registry, sender, recipient, page_offset);
+        let page = get_outgoing_handshakes(registry, sender, recipient, page_offset);
 
         for i in 0..page.items.len() {
             let handshake = page.items.get(i);
@@ -185,16 +191,15 @@ pub(crate) unconstrained fn get_app_siloed_handshake(
     newest_post_quantum.or(newest)
 }
 
-/// Calls the HandshakeRegistry's `get_app_siloed_handshakes` utility function and deserializes the response.
-unconstrained fn fetch_app_siloed_handshake_page(
+unconstrained fn get_outgoing_handshakes(
     registry: AztecAddress,
     sender: AztecAddress,
     recipient: AztecAddress,
     page_offset: u32,
-) -> AppSiloedHandshakePage {
+) -> HandshakePage<OutgoingHandshake> {
     let args: [Field; 3] = [sender.to_field(), recipient.to_field(), page_offset as Field];
-    let response = call_utility_function(registry, GET_APP_SILOED_HANDSHAKES_SELECTOR, args);
-    AppSiloedHandshakePage::deserialize(response)
+    let response = call_utility_function(registry, GET_OUTGOING_HANDSHAKES_SELECTOR, args);
+    HandshakePage::deserialize(response)
 }
 
 /// Establishes a non-interactive handshake for `(sender, recipient)` and returns its app-siloed secrets.
@@ -227,25 +232,32 @@ pub(crate) fn create_interactive_handshake(
         .get_preimage()
 }
 
-/// Derives the messaging secrets of `recipient`'s handshakes that the HandshakeRegistry discovered.
+/// Derives the messaging secrets of `recipient`'s incoming handshakes.
 ///
-/// Pass these to `with_provided_secrets` of
+/// Each handshake's messaging secret appears once for unconstrained delivery, and once more for constrained delivery if
+/// the handshake supports it. Pass these to `with_provided_secrets` of
 /// [`SyncSecretsOptions`](crate::messages::discovery::sync_secrets_options::SyncSecretsOptions) to find the logs tagged
 /// with them.
-pub unconstrained fn get_handshake_messaging_secrets(recipient: AztecAddress) -> EphemeralArray<ProvidedSecret> {
+pub unconstrained fn get_incoming_handshake_messaging_secrets(
+    recipient: AztecAddress,
+) -> EphemeralArray<ProvidedSecret> {
     let provided_secrets = EphemeralArray::<ProvidedSecret>::empty_at(PROVIDED_SECRETS_ARRAY_BASE_SLOT);
 
     let mut page_offset: u32 = 0;
     let mut has_more = true;
     while has_more {
-        let page = fetch_handshake_page(recipient, page_offset);
+        let page = get_incoming_handshakes(recipient, page_offset);
 
         for j in 0..page.items.len() {
-            let secret = compute_messaging_secret(MessagingSecretKind::handshake(), page.items.get(j));
-            // The registry does not say which delivery modes each discovered handshake supports, so PXE scans the
-            // tags of both.
+            let handshake = page.items.get(j);
+            let secret = compute_messaging_secret(
+                MessagingSecretKind::handshake(),
+                handshake.pre_messaging_secret,
+            );
             provided_secrets.push(ProvidedSecret { secret, mode: OnchainDeliveryMode::onchain_unconstrained() });
-            provided_secrets.push(ProvidedSecret { secret, mode: OnchainDeliveryMode::onchain_constrained() });
+            if handshake.details.supports_constrained_delivery() {
+                provided_secrets.push(ProvidedSecret { secret, mode: OnchainDeliveryMode::onchain_constrained() });
+            }
         }
 
         page_offset += page.items.len();
@@ -255,12 +267,14 @@ pub unconstrained fn get_handshake_messaging_secrets(recipient: AztecAddress) ->
     provided_secrets
 }
 
-/// Calls the HandshakeRegistry's `get_handshakes` utility function and deserializes the response.
-unconstrained fn fetch_handshake_page(recipient: AztecAddress, page_offset: u32) -> HandshakePage {
+unconstrained fn get_incoming_handshakes(
+    recipient: AztecAddress,
+    page_offset: u32,
+) -> HandshakePage<IncomingHandshake> {
     let args: [Field; 2] = [recipient.to_field(), page_offset as Field];
     let response = call_utility_function(
         STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
-        GET_HANDSHAKES_SELECTOR,
+        GET_INCOMING_HANDSHAKES_SELECTOR,
         args,
     );
     HandshakePage::deserialize(response)
@@ -268,9 +282,9 @@ unconstrained fn fetch_handshake_page(recipient: AztecAddress, page_offset: u32)
 
 pub(crate) mod test {
     use crate::messages::delivery::handshake::{
-        AppSiloedHandshake, AppSiloedHandshakePage, AppSiloedHandshakeSecrets, get_app_siloed_handshake,
-        GET_APP_SILOED_HANDSHAKES_SELECTOR, get_handshake_messaging_secrets, HandshakeDetails, HandshakePage,
-        MAX_HANDSHAKES_PER_PAGE, NON_INTERACTIVE_HANDSHAKE_KIND,
+        AppSiloedHandshakeSecrets, get_incoming_handshake_messaging_secrets, GET_OUTGOING_HANDSHAKES_SELECTOR,
+        get_preferred_outgoing_handshake, HandshakeDetails, HandshakePage, IncomingHandshake, MAX_HANDSHAKES_PER_PAGE,
+        NON_INTERACTIVE_HANDSHAKE_KIND, OutgoingHandshake,
     };
     use crate::messages::delivery::{
         messaging_secret_derivation::{compute_messaging_secret, MessagingSecretKind},
@@ -295,36 +309,36 @@ pub(crate) mod test {
     }
 
     /// Mocks the registry's response with the handshakes from `sender` to `recipient`, newest first, as a single page.
-    pub(crate) unconstrained fn mock_app_siloed_handshakes(
+    pub(crate) unconstrained fn mock_outgoing_handshakes(
         sender: AztecAddress,
         recipient: AztecAddress,
-        handshakes: BoundedVec<AppSiloedHandshake, MAX_HANDSHAKES_PER_PAGE>,
+        handshakes: BoundedVec<OutgoingHandshake, MAX_HANDSHAKES_PER_PAGE>,
     ) {
-        mock_app_siloed_handshake_page(sender, recipient, 0, handshakes, handshakes.len());
+        mock_outgoing_handshake_page(sender, recipient, 0, handshakes, handshakes.len());
     }
 
     /// Mocks the registry's page at `page_offset` of the `total_count` handshakes from `sender` to `recipient`.
-    unconstrained fn mock_app_siloed_handshake_page(
+    unconstrained fn mock_outgoing_handshake_page(
         sender: AztecAddress,
         recipient: AztecAddress,
         page_offset: u32,
-        items: BoundedVec<AppSiloedHandshake, MAX_HANDSHAKES_PER_PAGE>,
+        items: BoundedVec<OutgoingHandshake, MAX_HANDSHAKES_PER_PAGE>,
         total_count: u32,
     ) {
         let _ = OracleMock::mock("aztec_utl_callUtilityFunction")
             .with_params((
-                STANDARD_HANDSHAKE_REGISTRY_ADDRESS, GET_APP_SILOED_HANDSHAKES_SELECTOR,
+                STANDARD_HANDSHAKE_REGISTRY_ADDRESS, GET_OUTGOING_HANDSHAKES_SELECTOR,
                 [sender.to_field(), recipient.to_field(), page_offset as Field],
             ))
-            .returns(AppSiloedHandshakePage { items, total_count }.serialize());
+            .returns(HandshakePage { items, total_count }.serialize());
     }
 
     /// A full page of classical handshakes that support constrained delivery, each with its own secrets.
-    unconstrained fn full_page_of_classical_handshakes() -> BoundedVec<AppSiloedHandshake, MAX_HANDSHAKES_PER_PAGE> {
+    fn full_page_of_classical_outgoing_handshakes() -> BoundedVec<OutgoingHandshake, MAX_HANDSHAKES_PER_PAGE> {
         let mut handshakes = BoundedVec::new();
         for i in 0..MAX_HANDSHAKES_PER_PAGE {
             handshakes.push(
-                AppSiloedHandshake {
+                OutgoingHandshake {
                     secrets: AppSiloedHandshakeSecrets {
                         pre_messaging_secret: 100 + i as Field,
                         sender_only: 200 + i as Field,
@@ -340,54 +354,58 @@ pub(crate) mod test {
         compute_messaging_secret(MessagingSecretKind::handshake(), pre_messaging_secret)
     }
 
-    fn handshake_with_constrained_delivery_support() -> AppSiloedHandshake {
-        AppSiloedHandshake {
+    fn incoming_handshake_with_constrained_delivery_support(pre_messaging_secret: Field) -> IncomingHandshake {
+        IncomingHandshake { pre_messaging_secret, details: HandshakeDetails::non_interactive() }
+    }
+
+    fn outgoing_handshake_with_constrained_delivery_support() -> OutgoingHandshake {
+        OutgoingHandshake {
             secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 1, sender_only: 2 },
             details: HandshakeDetails::non_interactive(),
         }
     }
 
-    fn post_quantum_handshake_without_constrained_delivery_support() -> AppSiloedHandshake {
-        AppSiloedHandshake {
+    fn post_quantum_outgoing_handshake_without_constrained_delivery_support() -> OutgoingHandshake {
+        OutgoingHandshake {
             secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 3, sender_only: 4 },
             details: post_quantum_handshake_details_without_constrained_delivery_support(),
         }
     }
 
-    fn post_quantum_handshake_with_constrained_delivery_support() -> AppSiloedHandshake {
-        AppSiloedHandshake {
+    fn post_quantum_outgoing_handshake_with_constrained_delivery_support() -> OutgoingHandshake {
+        OutgoingHandshake {
             secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 5, sender_only: 6 },
             details: HandshakeDetails::interactive(),
         }
     }
 
-    fn other_handshake_with_constrained_delivery_support() -> AppSiloedHandshake {
-        AppSiloedHandshake {
+    fn other_outgoing_handshake_with_constrained_delivery_support() -> OutgoingHandshake {
+        OutgoingHandshake {
             secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 8 },
             details: HandshakeDetails::non_interactive(),
         }
     }
 
-    unconstrained fn get_handshake_for(mode: OnchainDeliveryMode) -> Option<AppSiloedHandshake> {
-        get_app_siloed_handshake(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, SENDER, RECIPIENT, mode)
+    unconstrained fn get_preferred_outgoing_handshake_for(mode: OnchainDeliveryMode) -> Option<OutgoingHandshake> {
+        get_preferred_outgoing_handshake(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, SENDER, RECIPIENT, mode)
     }
 
     #[test]
     unconstrained fn constrained_delivery_reuses_the_handshake_that_supports_it() {
         let env = TestEnvironment::new();
         env.utility_context(|_| {
-            mock_app_siloed_handshakes(
+            mock_outgoing_handshakes(
                 SENDER,
                 RECIPIENT,
                 BoundedVec::from_array([
-                    post_quantum_handshake_without_constrained_delivery_support(),
-                    handshake_with_constrained_delivery_support(),
+                    post_quantum_outgoing_handshake_without_constrained_delivery_support(),
+                    outgoing_handshake_with_constrained_delivery_support(),
                 ]),
             );
 
             assert_eq(
-                get_handshake_for(OnchainDeliveryMode::onchain_constrained()),
-                Option::some(handshake_with_constrained_delivery_support()),
+                get_preferred_outgoing_handshake_for(OnchainDeliveryMode::onchain_constrained()),
+                Option::some(outgoing_handshake_with_constrained_delivery_support()),
             );
         });
     }
@@ -396,15 +414,15 @@ pub(crate) mod test {
     unconstrained fn constrained_delivery_does_not_reuse_a_handshake_that_does_not_support_it() {
         let env = TestEnvironment::new();
         env.utility_context(|_| {
-            mock_app_siloed_handshakes(
+            mock_outgoing_handshakes(
                 SENDER,
                 RECIPIENT,
                 BoundedVec::from_array(
-                    [post_quantum_handshake_without_constrained_delivery_support()],
+                    [post_quantum_outgoing_handshake_without_constrained_delivery_support()],
                 ),
             );
 
-            assert(get_handshake_for(OnchainDeliveryMode::onchain_constrained()).is_none());
+            assert(get_preferred_outgoing_handshake_for(OnchainDeliveryMode::onchain_constrained()).is_none());
         });
     }
 
@@ -412,18 +430,20 @@ pub(crate) mod test {
     unconstrained fn constrained_delivery_prefers_the_post_quantum_handshake() {
         let env = TestEnvironment::new();
         env.utility_context(|_| {
-            mock_app_siloed_handshakes(
+            mock_outgoing_handshakes(
                 SENDER,
                 RECIPIENT,
                 BoundedVec::from_array([
-                    handshake_with_constrained_delivery_support(),
-                    post_quantum_handshake_with_constrained_delivery_support(),
+                    outgoing_handshake_with_constrained_delivery_support(),
+                    post_quantum_outgoing_handshake_with_constrained_delivery_support(),
                 ]),
             );
 
             assert_eq(
-                get_handshake_for(OnchainDeliveryMode::onchain_constrained()),
-                Option::some(post_quantum_handshake_with_constrained_delivery_support()),
+                get_preferred_outgoing_handshake_for(OnchainDeliveryMode::onchain_constrained()),
+                Option::some(
+                    post_quantum_outgoing_handshake_with_constrained_delivery_support(),
+                ),
             );
         });
     }
@@ -432,19 +452,19 @@ pub(crate) mod test {
     unconstrained fn unconstrained_delivery_prefers_the_post_quantum_handshake() {
         let env = TestEnvironment::new();
         env.utility_context(|_| {
-            mock_app_siloed_handshakes(
+            mock_outgoing_handshakes(
                 SENDER,
                 RECIPIENT,
                 BoundedVec::from_array([
-                    handshake_with_constrained_delivery_support(),
-                    post_quantum_handshake_without_constrained_delivery_support(),
+                    outgoing_handshake_with_constrained_delivery_support(),
+                    post_quantum_outgoing_handshake_without_constrained_delivery_support(),
                 ]),
             );
 
             assert_eq(
-                get_handshake_for(OnchainDeliveryMode::onchain_unconstrained()),
+                get_preferred_outgoing_handshake_for(OnchainDeliveryMode::onchain_unconstrained()),
                 Option::some(
-                    post_quantum_handshake_without_constrained_delivery_support(),
+                    post_quantum_outgoing_handshake_without_constrained_delivery_support(),
                 ),
             );
         });
@@ -454,15 +474,15 @@ pub(crate) mod test {
     unconstrained fn unconstrained_delivery_reuses_a_handshake_that_is_not_post_quantum_if_there_is_no_other() {
         let env = TestEnvironment::new();
         env.utility_context(|_| {
-            mock_app_siloed_handshakes(
+            mock_outgoing_handshakes(
                 SENDER,
                 RECIPIENT,
-                BoundedVec::from_array([handshake_with_constrained_delivery_support()]),
+                BoundedVec::from_array([outgoing_handshake_with_constrained_delivery_support()]),
             );
 
             assert_eq(
-                get_handshake_for(OnchainDeliveryMode::onchain_unconstrained()),
-                Option::some(handshake_with_constrained_delivery_support()),
+                get_preferred_outgoing_handshake_for(OnchainDeliveryMode::onchain_unconstrained()),
+                Option::some(outgoing_handshake_with_constrained_delivery_support()),
             );
         });
     }
@@ -471,22 +491,22 @@ pub(crate) mod test {
     unconstrained fn delivery_reuses_the_newest_of_handshakes_that_are_equally_post_quantum() {
         let env = TestEnvironment::new();
         env.utility_context(|_| {
-            mock_app_siloed_handshakes(
+            mock_outgoing_handshakes(
                 SENDER,
                 RECIPIENT,
                 BoundedVec::from_array([
-                    other_handshake_with_constrained_delivery_support(),
-                    handshake_with_constrained_delivery_support(),
+                    other_outgoing_handshake_with_constrained_delivery_support(),
+                    outgoing_handshake_with_constrained_delivery_support(),
                 ]),
             );
 
             assert_eq(
-                get_handshake_for(OnchainDeliveryMode::onchain_constrained()),
-                Option::some(other_handshake_with_constrained_delivery_support()),
+                get_preferred_outgoing_handshake_for(OnchainDeliveryMode::onchain_constrained()),
+                Option::some(other_outgoing_handshake_with_constrained_delivery_support()),
             );
             assert_eq(
-                get_handshake_for(OnchainDeliveryMode::onchain_unconstrained()),
-                Option::some(other_handshake_with_constrained_delivery_support()),
+                get_preferred_outgoing_handshake_for(OnchainDeliveryMode::onchain_unconstrained()),
+                Option::some(other_outgoing_handshake_with_constrained_delivery_support()),
             );
         });
     }
@@ -496,24 +516,28 @@ pub(crate) mod test {
         let env = TestEnvironment::new();
         env.utility_context(|_| {
             let total_count = MAX_HANDSHAKES_PER_PAGE + 1;
-            mock_app_siloed_handshake_page(
+            mock_outgoing_handshake_page(
                 SENDER,
                 RECIPIENT,
                 0,
-                full_page_of_classical_handshakes(),
+                full_page_of_classical_outgoing_handshakes(),
                 total_count,
             );
-            mock_app_siloed_handshake_page(
+            mock_outgoing_handshake_page(
                 SENDER,
                 RECIPIENT,
                 MAX_HANDSHAKES_PER_PAGE,
-                BoundedVec::from_array([post_quantum_handshake_with_constrained_delivery_support()]),
+                BoundedVec::from_array(
+                    [post_quantum_outgoing_handshake_with_constrained_delivery_support()],
+                ),
                 total_count,
             );
 
             assert_eq(
-                get_handshake_for(OnchainDeliveryMode::onchain_constrained()),
-                Option::some(post_quantum_handshake_with_constrained_delivery_support()),
+                get_preferred_outgoing_handshake_for(OnchainDeliveryMode::onchain_constrained()),
+                Option::some(
+                    post_quantum_outgoing_handshake_with_constrained_delivery_support(),
+                ),
             );
         });
     }
@@ -523,17 +547,20 @@ pub(crate) mod test {
         let env = TestEnvironment::new();
         env.utility_context(|_| {
             let total_count = MAX_HANDSHAKES_PER_PAGE + 1;
-            let first_page = full_page_of_classical_handshakes();
-            mock_app_siloed_handshake_page(SENDER, RECIPIENT, 0, first_page, total_count);
-            mock_app_siloed_handshake_page(
+            let first_page = full_page_of_classical_outgoing_handshakes();
+            mock_outgoing_handshake_page(SENDER, RECIPIENT, 0, first_page, total_count);
+            mock_outgoing_handshake_page(
                 SENDER,
                 RECIPIENT,
                 MAX_HANDSHAKES_PER_PAGE,
-                BoundedVec::from_array([handshake_with_constrained_delivery_support()]),
+                BoundedVec::from_array([outgoing_handshake_with_constrained_delivery_support()]),
                 total_count,
             );
 
-            assert_eq(get_handshake_for(OnchainDeliveryMode::onchain_constrained()), Option::some(first_page.get(0)));
+            assert_eq(
+                get_preferred_outgoing_handshake_for(OnchainDeliveryMode::onchain_constrained()),
+                Option::some(first_page.get(0)),
+            );
         });
     }
 
@@ -541,15 +568,15 @@ pub(crate) mod test {
     unconstrained fn no_delivery_reuses_a_handshake_when_there_is_none() {
         let env = TestEnvironment::new();
         env.utility_context(|_| {
-            mock_app_siloed_handshakes(SENDER, RECIPIENT, BoundedVec::new());
+            mock_outgoing_handshakes(SENDER, RECIPIENT, BoundedVec::new());
 
-            assert(get_handshake_for(OnchainDeliveryMode::onchain_constrained()).is_none());
-            assert(get_handshake_for(OnchainDeliveryMode::onchain_unconstrained()).is_none());
+            assert(get_preferred_outgoing_handshake_for(OnchainDeliveryMode::onchain_constrained()).is_none());
+            assert(get_preferred_outgoing_handshake_for(OnchainDeliveryMode::onchain_unconstrained()).is_none());
         });
     }
 
     #[test]
-    unconstrained fn get_handshake_messaging_secrets_returns_secrets_from_single_page() {
+    unconstrained fn get_incoming_handshake_messaging_secrets_returns_secrets_from_single_page() {
         let env = TestEnvironment::new();
         let recipient = AztecAddress::from_field(1);
         let contract_address = AztecAddress { inner: 0xdeadbeef };
@@ -557,13 +584,16 @@ pub(crate) mod test {
         env.utility_context_at(contract_address, |_| {
             let secret_a: Field = 111;
             let secret_b: Field = 222;
-            let mut items: BoundedVec<Field, MAX_HANDSHAKES_PER_PAGE> = BoundedVec::new();
-            items.push(secret_a);
-            items.push(secret_b);
-            let page = HandshakePage { items, total_count: 2 };
+            let page = HandshakePage {
+                items: BoundedVec::from_array([
+                    incoming_handshake_with_constrained_delivery_support(secret_a),
+                    incoming_handshake_with_constrained_delivery_support(secret_b),
+                ]),
+                total_count: 2,
+            };
             let _ = OracleMock::mock("aztec_utl_callUtilityFunction").returns(page.serialize());
 
-            let secrets = get_handshake_messaging_secrets(recipient);
+            let secrets = get_incoming_handshake_messaging_secrets(recipient);
 
             assert_eq(secrets.len(), 4);
             assert_eq(secrets.get(0).secret, handshake_messaging_secret(secret_a));
@@ -578,25 +608,55 @@ pub(crate) mod test {
     }
 
     #[test]
-    unconstrained fn get_handshake_messaging_secrets_fetches_multiple_pages() {
+    unconstrained fn get_incoming_handshake_messaging_secrets_omits_constrained_delivery_for_a_handshake_that_does_not_support_it() {
         let env = TestEnvironment::new();
         let recipient = AztecAddress::from_field(1);
         let contract_address = AztecAddress { inner: 0xdeadbeef };
 
         env.utility_context_at(contract_address, |_| {
-            let mut page_1_items: BoundedVec<Field, MAX_HANDSHAKES_PER_PAGE> = BoundedVec::new();
-            page_1_items.push(111);
-            page_1_items.push(222);
-            let page_1 = HandshakePage { items: page_1_items, total_count: 3 };
+            let secret: Field = 111;
+            let page = HandshakePage {
+                items: BoundedVec::from_array([
+                    IncomingHandshake {
+                        pre_messaging_secret: secret,
+                        details: post_quantum_handshake_details_without_constrained_delivery_support(),
+                    },
+                ]),
+                total_count: 1,
+            };
+            let _ = OracleMock::mock("aztec_utl_callUtilityFunction").returns(page.serialize());
 
-            let mut page_2_items: BoundedVec<Field, MAX_HANDSHAKES_PER_PAGE> = BoundedVec::new();
-            page_2_items.push(333);
-            let page_2 = HandshakePage { items: page_2_items, total_count: 3 };
+            let secrets = get_incoming_handshake_messaging_secrets(recipient);
+
+            assert_eq(secrets.len(), 1);
+            assert_eq(secrets.get(0).secret, handshake_messaging_secret(secret));
+            assert(secrets.get(0).mode == OnchainDeliveryMode::onchain_unconstrained());
+        });
+    }
+
+    #[test]
+    unconstrained fn get_incoming_handshake_messaging_secrets_fetches_multiple_pages() {
+        let env = TestEnvironment::new();
+        let recipient = AztecAddress::from_field(1);
+        let contract_address = AztecAddress { inner: 0xdeadbeef };
+
+        env.utility_context_at(contract_address, |_| {
+            let page_1 = HandshakePage {
+                items: BoundedVec::from_array([
+                    incoming_handshake_with_constrained_delivery_support(111),
+                    incoming_handshake_with_constrained_delivery_support(222),
+                ]),
+                total_count: 3,
+            };
+            let page_2 = HandshakePage {
+                items: BoundedVec::from_array([incoming_handshake_with_constrained_delivery_support(333)]),
+                total_count: 3,
+            };
 
             let _ = OracleMock::mock("aztec_utl_callUtilityFunction").returns(page_1.serialize()).times(1);
             let _ = OracleMock::mock("aztec_utl_callUtilityFunction").returns(page_2.serialize()).times(1);
 
-            let secrets = get_handshake_messaging_secrets(recipient);
+            let secrets = get_incoming_handshake_messaging_secrets(recipient);
             assert_eq(secrets.len(), 6);
             assert_eq(secrets.get(0).secret, handshake_messaging_secret(111));
             assert(secrets.get(0).mode == OnchainDeliveryMode::onchain_unconstrained());
@@ -614,16 +674,16 @@ pub(crate) mod test {
     }
 
     #[test]
-    unconstrained fn get_handshake_messaging_secrets_returns_empty_when_there_are_no_handshakes() {
+    unconstrained fn get_incoming_handshake_messaging_secrets_returns_empty_when_there_are_no_handshakes() {
         let env = TestEnvironment::new();
         let recipient = AztecAddress::from_field(1);
         let contract_address = AztecAddress { inner: 0xdeadbeef };
 
         env.utility_context_at(contract_address, |_| {
-            let page = HandshakePage { items: BoundedVec::new(), total_count: 0 };
+            let page = HandshakePage::<IncomingHandshake> { items: BoundedVec::new(), total_count: 0 };
             let _ = OracleMock::mock("aztec_utl_callUtilityFunction").returns(page.serialize());
 
-            assert_eq(get_handshake_messaging_secrets(recipient).len(), 0);
+            assert_eq(get_incoming_handshake_messaging_secrets(recipient).len(), 0);
         });
     }
 }

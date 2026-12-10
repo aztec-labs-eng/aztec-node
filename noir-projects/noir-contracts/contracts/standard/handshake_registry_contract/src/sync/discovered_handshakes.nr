@@ -1,6 +1,7 @@
 use aztec::{
     ephemeral::EphemeralArray,
     facts::{deserialize_payload, FactScope, get_fact_collection, record_retractable_fact, serialize_payload},
+    messages::delivery::handshake::HandshakeDetails,
     oracle::block_reference::BlockReference,
     protocol::{address::AztecAddress, hash::sha256_to_field, traits::{Deserialize, Serialize}},
 };
@@ -8,8 +9,8 @@ use aztec::{
 /// A handshake discovered during sync.
 #[derive(Deserialize, Eq, Serialize)]
 pub(crate) struct DiscoveredHandshake {
-    /// The secret of the handshake, as the sender's [`HandshakeNote`](crate::handshake_note::HandshakeNote) stores it.
     pub(crate) handshake_secret: Field,
+    pub(crate) details: HandshakeDetails,
 }
 
 /// Fact-collection type id of the per-recipient discovered handshakes populated by [`record_discovered_handshake`]
@@ -48,7 +49,7 @@ pub(crate) unconstrained fn record_discovered_handshake(
 /// Returns the discovered handshakes for `recipient`.
 ///
 /// The order of facts within a collection is not specified, but it is stable, keeping
-/// [`HandshakeRegistry::get_handshakes`] pagination consistent across pages.
+/// [`HandshakeRegistry::get_incoming_handshakes`] pagination consistent across pages.
 pub(crate) unconstrained fn get_all_discovered_handshakes(
     contract_address: AztecAddress,
     recipient: AztecAddress,

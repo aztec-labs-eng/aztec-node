@@ -7,9 +7,9 @@ use crate::sync::discovered_handshakes::{get_all_discovered_handshakes, origin_b
 use aztec::{
     messages::delivery::{
         handshake::{
-            AppSiloedHandshake, AppSiloedHandshakePage, AppSiloedHandshakeSecrets, GET_APP_SILOED_HANDSHAKES_SELECTOR,
-            GET_HANDSHAKES_SELECTOR, HandshakeDetails, INTERACTIVE_HANDSHAKE_SELECTOR, MAX_HANDSHAKES_PER_PAGE,
-            NON_INTERACTIVE_HANDSHAKE_SELECTOR, VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR,
+            AppSiloedHandshakeSecrets, GET_INCOMING_HANDSHAKES_SELECTOR, GET_OUTGOING_HANDSHAKES_SELECTOR,
+            HandshakeDetails, HandshakePage, IncomingHandshake, INTERACTIVE_HANDSHAKE_SELECTOR, MAX_HANDSHAKES_PER_PAGE,
+            NON_INTERACTIVE_HANDSHAKE_SELECTOR, OutgoingHandshake, VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR,
         },
         messaging_secret_derivation::get_recipient_tsk_messaging_secret,
         raw_tag_from_secret_and_index,
@@ -60,7 +60,7 @@ unconstrained fn sender_note_siloed_tag(registry_address: AztecAddress, messagin
     )
 }
 
-unconstrained fn only_handshake(page: AppSiloedHandshakePage) -> AppSiloedHandshake {
+unconstrained fn only_handshake(page: HandshakePage<OutgoingHandshake>) -> OutgoingHandshake {
     assert_eq(page.total_count, 1);
     page.items.get(0)
 }
@@ -74,7 +74,7 @@ unconstrained fn get_handshake_details(
     only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(sender),
-        HandshakeRegistry::at(registry).get_app_siloed_handshakes(sender, recipient, 0),
+        HandshakeRegistry::at(registry).get_outgoing_handshakes(sender, recipient, 0),
     ))
         .details
 }
@@ -155,14 +155,14 @@ unconstrained fn selectors_match_the_aztec_nr_handshake_module() {
     let recipient = AztecAddress::from_field(3);
     let secrets = AppSiloedHandshakeSecrets { pre_messaging_secret: 0, sender_only: 0 };
 
-    assert_eq(registry.get_app_siloed_handshakes(sender, recipient, 0).selector, GET_APP_SILOED_HANDSHAKES_SELECTOR);
+    assert_eq(registry.get_outgoing_handshakes(sender, recipient, 0).selector, GET_OUTGOING_HANDSHAKES_SELECTOR);
     assert_eq(registry.non_interactive_handshake(sender, recipient).selector, NON_INTERACTIVE_HANDSHAKE_SELECTOR);
     assert_eq(registry.interactive_handshake(sender, recipient).selector, INTERACTIVE_HANDSHAKE_SELECTOR);
     assert_eq(
         registry.validate_handshake_for_constrained_delivery(sender, recipient, secrets).selector,
         VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR,
     );
-    assert_eq(registry.get_handshakes(recipient, 0).selector, GET_HANDSHAKES_SELECTOR);
+    assert_eq(registry.get_incoming_handshakes(recipient, 0).selector, GET_INCOMING_HANDSHAKES_SELECTOR);
 }
 
 #[test]
@@ -175,7 +175,7 @@ unconstrained fn non_interactive_handshake_stores_handshake_for_sender_and_recip
     let utility_secrets = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_app_siloed_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
     ))
         .secrets;
     assert_eq(utility_secrets.pre_messaging_secret, returned_secrets.pre_messaging_secret);
@@ -295,7 +295,7 @@ unconstrained fn rehandshake_keeps_previous_handshake_and_returns_latest_first()
     let page = env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_app_siloed_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
     );
     assert_eq(page.total_count, 2);
     assert_eq(page.items.get(0).secrets, secrets_second);
@@ -326,7 +326,7 @@ unconstrained fn storing_a_handshake_nullifies_no_earlier_handshake() {
 }
 
 #[test]
-unconstrained fn get_app_siloed_handshakes_returns_every_handshake_of_the_pair_newest_first() {
+unconstrained fn get_outgoing_handshakes_returns_every_handshake_of_the_pair_newest_first() {
     let (env, registry_address, sender, _, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);
 
@@ -338,7 +338,7 @@ unconstrained fn get_app_siloed_handshakes_returns_every_handshake_of_the_pair_n
     let page = env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_app_siloed_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
     );
     assert_eq(page.total_count, 3);
     assert_eq(page.items.len(), 3);
@@ -349,7 +349,7 @@ unconstrained fn get_app_siloed_handshakes_returns_every_handshake_of_the_pair_n
 }
 
 #[test]
-unconstrained fn get_app_siloed_handshakes_paginates_across_full_pages() {
+unconstrained fn get_outgoing_handshakes_paginates_across_full_pages() {
     let (env, registry_address, sender, _, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);
 
@@ -371,22 +371,22 @@ unconstrained fn get_app_siloed_handshakes_paginates_across_full_pages() {
     let first_page = env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_app_siloed_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
     );
     let last_page = env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_app_siloed_handshakes(sender, recipient, MAX_HANDSHAKES_PER_PAGE),
+        registry.get_outgoing_handshakes(sender, recipient, MAX_HANDSHAKES_PER_PAGE),
     );
     let page_at_the_end = env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_app_siloed_handshakes(sender, recipient, total_count),
+        registry.get_outgoing_handshakes(sender, recipient, total_count),
     );
     let page_past_the_end = env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_app_siloed_handshakes(sender, recipient, total_count + 1),
+        registry.get_outgoing_handshakes(sender, recipient, total_count + 1),
     );
 
     assert_eq(first_page.total_count, total_count);
@@ -674,13 +674,13 @@ unconstrained fn one_sender_can_have_active_handshakes_with_many_recipients() {
     let retrieved_a = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_app_siloed_handshakes(sender, recipient_a, 0),
+        registry.get_outgoing_handshakes(sender, recipient_a, 0),
     ))
         .secrets;
     let retrieved_b = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_app_siloed_handshakes(sender, recipient_b, 0),
+        registry.get_outgoing_handshakes(sender, recipient_b, 0),
     ))
         .secrets;
 
@@ -694,7 +694,7 @@ unconstrained fn one_sender_can_have_active_handshakes_with_many_recipients() {
 }
 
 #[test]
-unconstrained fn get_app_siloed_handshakes_returns_empty_for_wrong_sender() {
+unconstrained fn get_outgoing_handshakes_returns_empty_for_wrong_sender() {
     let (env, registry_address, sender, other_sender, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);
 
@@ -705,7 +705,7 @@ unconstrained fn get_app_siloed_handshakes_returns_empty_for_wrong_sender() {
             .execute_utility_opts(
                 [sender, other_sender],
                 ExecuteUtilityOptions::new().with_from(sender),
-                registry.get_app_siloed_handshakes(other_sender, recipient, 0),
+                registry.get_outgoing_handshakes(other_sender, recipient, 0),
             )
             .total_count,
         0,
@@ -713,7 +713,7 @@ unconstrained fn get_app_siloed_handshakes_returns_empty_for_wrong_sender() {
 }
 
 #[test]
-unconstrained fn get_app_siloed_handshakes_returns_empty_for_wrong_recipient() {
+unconstrained fn get_outgoing_handshakes_returns_empty_for_wrong_recipient() {
     let (env, registry_address, sender, recipient_a, recipient_b) = setup_with_two_recipients();
     let registry = HandshakeRegistry::at(registry_address);
 
@@ -724,7 +724,7 @@ unconstrained fn get_app_siloed_handshakes_returns_empty_for_wrong_recipient() {
             .execute_utility_opts(
                 [sender],
                 ExecuteUtilityOptions::new().with_from(sender),
-                registry.get_app_siloed_handshakes(sender, recipient_b, 0),
+                registry.get_outgoing_handshakes(sender, recipient_b, 0),
             )
             .total_count,
         0,
@@ -782,7 +782,7 @@ unconstrained fn non_interactive_handshake_accepts_other_sender_in_additional_sc
 }
 
 #[test]
-unconstrained fn get_app_siloed_handshakes_differs_per_msg_sender() {
+unconstrained fn get_outgoing_handshakes_differs_per_msg_sender() {
     let (env, registry_address, sender, other_sender, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);
 
@@ -790,7 +790,7 @@ unconstrained fn get_app_siloed_handshakes_differs_per_msg_sender() {
     let other_sender_secrets = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(other_sender),
-        registry.get_app_siloed_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
     ))
         .secrets;
 
@@ -813,7 +813,7 @@ unconstrained fn validate_handshake_accepts_secret_siloed_for_msg_sender() {
     let other_sender_secrets = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(other_sender),
-        registry.get_app_siloed_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
     ))
         .secrets;
 
@@ -907,19 +907,26 @@ unconstrained fn non_interactive_handshake_is_discovered_by_recipient() {
     let discovered = env.execute_utility_opts(
         [recipient],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_handshakes(recipient, 0),
+        registry.get_incoming_handshakes(recipient, 0),
     );
 
-    // The recipient's discovery yields the pre messaging secret that the sender got for the same caller.
+    // The recipient's discovery yields the pre messaging secret that the sender got for the same caller, and the
+    // details the registry stored the handshake with.
     assert_eq(discovered.items.len(), 1);
     assert_eq(discovered.total_count, 1);
-    assert_eq(discovered.items.get(0), returned_secrets.pre_messaging_secret);
+    assert_eq(
+        discovered.items.get(0),
+        IncomingHandshake {
+            pre_messaging_secret: returned_secrets.pre_messaging_secret,
+            details: get_handshake_details(env, registry_address, sender, recipient),
+        },
+    );
 
     // The custom sync hook also discovers the notes the registry delivers.
     let utility_secrets = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_app_siloed_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
     ))
         .secrets;
     assert_eq(utility_secrets.pre_messaging_secret, returned_secrets.pre_messaging_secret);
@@ -935,7 +942,7 @@ unconstrained fn non_interactive_handshake_emits_the_nullifier_of_its_handshake_
     let _ = env.execute_utility_opts(
         [recipient],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_handshakes(recipient, 0),
+        registry.get_incoming_handshakes(recipient, 0),
     );
 
     let nullifier_exists = env.utility_context_at(registry_address, |_| {
@@ -948,7 +955,7 @@ unconstrained fn non_interactive_handshake_emits_the_nullifier_of_its_handshake_
 }
 
 #[test]
-unconstrained fn get_handshakes_differs_per_msg_sender() {
+unconstrained fn get_incoming_handshakes_differs_per_msg_sender() {
     let (env, registry_address, sender, other_sender, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);
 
@@ -957,15 +964,15 @@ unconstrained fn get_handshakes_differs_per_msg_sender() {
     let sender_page = env.execute_utility_opts(
         [recipient],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_handshakes(recipient, 0),
+        registry.get_incoming_handshakes(recipient, 0),
     );
     let other_sender_page = env.execute_utility_opts(
         [recipient],
         ExecuteUtilityOptions::new().with_from(other_sender),
-        registry.get_handshakes(recipient, 0),
+        registry.get_incoming_handshakes(recipient, 0),
     );
 
-    assert(sender_page.items.get(0) != other_sender_page.items.get(0));
+    assert(sender_page.items.get(0).pre_messaging_secret != other_sender_page.items.get(0).pre_messaging_secret);
 }
 
 #[test]
@@ -978,12 +985,12 @@ unconstrained fn handshake_to_one_recipient_not_discovered_by_another() {
     let discovered_a = env.execute_utility_opts(
         [recipient_a],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_handshakes(recipient_a, 0),
+        registry.get_incoming_handshakes(recipient_a, 0),
     );
     let discovered_b = env.execute_utility_opts(
         [recipient_b],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_handshakes(recipient_b, 0),
+        registry.get_incoming_handshakes(recipient_b, 0),
     );
 
     assert_eq(discovered_a.items.len(), 1);
@@ -1000,7 +1007,7 @@ unconstrained fn repeated_sync_does_not_refetch_logs() {
     let after_first = env.execute_utility_opts(
         [recipient],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_handshakes(recipient, 0),
+        registry.get_incoming_handshakes(recipient, 0),
     );
     assert_eq(after_first.items.len(), 1);
 
@@ -1009,7 +1016,7 @@ unconstrained fn repeated_sync_does_not_refetch_logs() {
     let _ = env.execute_utility_opts(
         [recipient],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_handshakes(recipient, 0),
+        registry.get_incoming_handshakes(recipient, 0),
     );
     assert_eq(log_oracle.times_called(), 0);
     log_oracle.clear();
@@ -1025,7 +1032,7 @@ unconstrained fn later_handshake_appends_after_cursor_advances() {
     let after_first = env.execute_utility_opts(
         [recipient],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_handshakes(recipient, 0),
+        registry.get_incoming_handshakes(recipient, 0),
     );
     assert_eq(after_first.items.len(), 1);
 
@@ -1033,7 +1040,7 @@ unconstrained fn later_handshake_appends_after_cursor_advances() {
     let after_second = env.execute_utility_opts(
         [recipient],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_handshakes(recipient, 0),
+        registry.get_incoming_handshakes(recipient, 0),
     );
     assert_eq(after_second.items.len(), 2);
 }
@@ -1050,7 +1057,7 @@ unconstrained fn multiple_senders_discovered_for_same_recipient() {
     let discovered = env.execute_utility_opts(
         [recipient],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_handshakes(recipient, 0),
+        registry.get_incoming_handshakes(recipient, 0),
     );
 
     assert_eq(discovered.items.len(), 2);
@@ -1061,7 +1068,7 @@ unconstrained fn multiple_senders_discovered_for_same_recipient() {
 }
 
 #[test]
-unconstrained fn get_handshakes_paginates_across_full_pages() {
+unconstrained fn get_incoming_handshakes_paginates_across_full_pages() {
     let (env, registry_address, sender, _, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);
 
@@ -1073,12 +1080,12 @@ unconstrained fn get_handshakes_paginates_across_full_pages() {
     let page_0 = env.execute_utility_opts(
         [recipient],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_handshakes(recipient, 0),
+        registry.get_incoming_handshakes(recipient, 0),
     );
     let page_1 = env.execute_utility_opts(
         [recipient],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_handshakes(recipient, MAX_HANDSHAKES_PER_PAGE),
+        registry.get_incoming_handshakes(recipient, MAX_HANDSHAKES_PER_PAGE),
     );
 
     assert_eq(page_0.items.len(), MAX_HANDSHAKES_PER_PAGE);
@@ -1088,7 +1095,7 @@ unconstrained fn get_handshakes_paginates_across_full_pages() {
 }
 
 #[test]
-unconstrained fn get_handshakes_out_of_bounds_offset_returns_empty() {
+unconstrained fn get_incoming_handshakes_out_of_bounds_offset_returns_empty() {
     let (env, registry_address, sender, _, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);
 
@@ -1097,7 +1104,7 @@ unconstrained fn get_handshakes_out_of_bounds_offset_returns_empty() {
     let page = env.execute_utility_opts(
         [recipient],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_handshakes(recipient, 999),
+        registry.get_incoming_handshakes(recipient, 999),
     );
     assert_eq(page.items.len(), 0);
     assert_eq(page.total_count, 1);
@@ -1113,7 +1120,7 @@ unconstrained fn rescan_after_cursor_retraction_does_not_duplicate_handshakes() 
     let after_first = env.execute_utility_opts(
         [recipient],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_handshakes(recipient, 0),
+        registry.get_incoming_handshakes(recipient, 0),
     );
     assert_eq(after_first.items.len(), 1);
 
@@ -1127,7 +1134,7 @@ unconstrained fn rescan_after_cursor_retraction_does_not_duplicate_handshakes() 
     let after_rescan = env.execute_utility_opts(
         [recipient],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_handshakes(recipient, 0),
+        registry.get_incoming_handshakes(recipient, 0),
     );
     assert_eq(after_rescan.items.len(), 1);
     assert_eq(after_rescan.items.get(0), after_first.items.get(0));
@@ -1148,7 +1155,7 @@ unconstrained fn handshake_fact_originates_at_the_log_block() {
     let discovered = env.execute_utility_opts(
         [recipient],
         ExecuteUtilityOptions::new().with_from(sender),
-        registry.get_handshakes(recipient, 0),
+        registry.get_incoming_handshakes(recipient, 0),
     );
     assert_eq(discovered.items.len(), 1);
 

@@ -7,8 +7,8 @@ use aztec::{
     ephemeral::EphemeralArray,
     messages::{
         delivery::{
-            messaging_secret_derivation::get_recipient_tsk_messaging_secret, raw_tag_from_secret_and_index,
-            unconstrained_log_tag_from_raw_tag,
+            handshake::HandshakeDetails, messaging_secret_derivation::get_recipient_tsk_messaging_secret,
+            raw_tag_from_secret_and_index, unconstrained_log_tag_from_raw_tag,
         },
         encoding::{encode_message, MAX_MESSAGE_CONTENT_LEN, MESSAGE_CIPHERTEXT_LEN},
         encryption::aes128,
@@ -112,7 +112,9 @@ pub(crate) unconstrained fn process_interactive_handshake_message(
                 record_discovered_handshake(
                     contract_address,
                     recipient,
-                    DiscoveredHandshake { handshake_secret },
+                    // We know the handshake is an interactive one because we've validated that it's secret was created
+                    // via `compute_interactive_handshake_secret`.
+                    DiscoveredHandshake { handshake_secret, details: HandshakeDetails::interactive() },
                     nullifier_status.origin_block.unwrap(),
                 );
             } else {
@@ -141,13 +143,13 @@ mod test {
         interactive_handshake_message::{
             INTERACTIVE_HANDSHAKE_MSG_TYPE_ID, InteractiveHandshakeMessage, process_interactive_handshake_message,
         },
-        sync::discovered_handshakes::{get_all_discovered_handshakes, origin_block_numbers},
+        sync::discovered_handshakes::{DiscoveredHandshake, get_all_discovered_handshakes, origin_block_numbers},
     };
     use aztec::{
         context::{PrivateContext, UtilityContext},
         messages::{
             delivery::{
-                do_private_message_delivery, MessageDelivery,
+                do_private_message_delivery, handshake::HandshakeDetails, MessageDelivery,
                 messaging_secret_derivation::get_recipient_tsk_messaging_secret,
             },
             discovery::process_message::process_message_ciphertext,
@@ -296,8 +298,11 @@ mod test {
             let handshakes = get_all_discovered_handshakes(registry_address, recipient);
             assert_eq(handshakes.len(), 1);
             assert_eq(
-                handshakes.get(0).handshake_secret,
-                compute_interactive_handshake_secret(SHARED_SECRET, recipient),
+                handshakes.get(0),
+                DiscoveredHandshake {
+                    handshake_secret: compute_interactive_handshake_secret(SHARED_SECRET, recipient),
+                    details: HandshakeDetails::interactive(),
+                },
             );
         });
     }
@@ -332,8 +337,11 @@ mod test {
             let handshakes = get_all_discovered_handshakes(registry_address, recipient);
             assert_eq(handshakes.len(), 1);
             assert_eq(
-                handshakes.get(0).handshake_secret,
-                compute_interactive_handshake_secret(SHARED_SECRET, recipient),
+                handshakes.get(0),
+                DiscoveredHandshake {
+                    handshake_secret: compute_interactive_handshake_secret(SHARED_SECRET, recipient),
+                    details: HandshakeDetails::interactive(),
+                },
             );
         });
     }
