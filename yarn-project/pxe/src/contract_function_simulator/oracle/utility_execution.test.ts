@@ -578,8 +578,8 @@ describe('Utility Execution test suite', () => {
           address: STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
           artifact: HandshakeRegistryArtifact,
           preauthorizedCalls: new Map<string, Fr[]>([
-            ['get_handshakes', []],
-            ['get_app_siloed_handshakes', [Fr.random(), Fr.random(), Fr.ZERO]],
+            ['get_incoming_handshakes', []],
+            ['get_outgoing_handshakes', [Fr.random(), Fr.random(), Fr.ZERO]],
           ]),
         },
         {

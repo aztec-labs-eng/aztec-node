@@ -28,7 +28,7 @@
 use crate::context::PrivateContext;
 use crate::keys::post_quantum::registry::get_post_quantum_public_key;
 use crate::messages::delivery::{
-    handshake::{ExistingHandshake, get_app_siloed_handshake},
+    handshake::{ExistingHandshake, get_preferred_outgoing_handshake},
     messaging_secret_derivation::MessagingSecretDerivation,
     onchain_delivery_secrets::OnchainDeliverySecrets,
     OnchainDeliveryMode,
@@ -68,7 +68,7 @@ fn default_messaging_secret(
 ) -> OnchainDeliverySecrets {
     // Safety: constrained delivery validates that the handshake exists, and unconstrained delivery needs no guarantees.
     let existing_handshake =
-        unsafe { get_app_siloed_handshake(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, sender, recipient, mode) };
+        unsafe { get_preferred_outgoing_handshake(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, sender, recipient, mode) };
     // Safety: the choice of strategy is unconstrained and up to the wallet, but constrained delivery verifies the
     // resulting secret, and rejects those it cannot verify.
     let strategy = unsafe {
@@ -168,11 +168,11 @@ mod test {
     };
     use crate::messages::delivery::constrained_delivery::compute_recipient_tsk_sequence_nullifier;
     use crate::messages::delivery::handshake::{
-        AppSiloedHandshake,
         AppSiloedHandshakeSecrets,
         ExistingHandshake,
         HandshakeDetails,
-        test::{mock_app_siloed_handshakes, post_quantum_handshake_details_without_constrained_delivery_support},
+        OutgoingHandshake,
+        test::{mock_outgoing_handshakes, post_quantum_handshake_details_without_constrained_delivery_support},
     };
     use crate::messages::delivery::{
         messaging_secret_derivation::{compute_messaging_secret, MessagingSecretDerivation, MessagingSecretKind},
@@ -232,7 +232,7 @@ mod test {
 
         env.private_context(|context| {
             mock_existing_handshake(Option::some(
-                AppSiloedHandshake {
+                OutgoingHandshake {
                     secrets: AppSiloedHandshakeSecrets { pre_messaging_secret, sender_only: 99 },
                     details: HandshakeDetails::non_interactive(),
                 },
@@ -268,7 +268,7 @@ mod test {
 
         env.private_context(|context| {
             mock_existing_handshake(Option::some(
-                AppSiloedHandshake {
+                OutgoingHandshake {
                     secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 99 },
                     details: HandshakeDetails::interactive(),
                 },
@@ -297,7 +297,7 @@ mod test {
 
         env.private_context(|context| {
             mock_existing_handshake(Option::some(
-                AppSiloedHandshake {
+                OutgoingHandshake {
                     secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 99 },
                     details: post_quantum_handshake_details_without_constrained_delivery_support(),
                 },
@@ -326,7 +326,7 @@ mod test {
 
         env.private_context(|context| {
             mock_existing_handshake(Option::some(
-                AppSiloedHandshake {
+                OutgoingHandshake {
                     secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: handshake_secret, sender_only: 99 },
                     details: HandshakeDetails::non_interactive(),
                 },
@@ -458,7 +458,7 @@ mod test {
 
         env.private_context(|context| {
             mock_existing_handshake(Option::some(
-                AppSiloedHandshake {
+                OutgoingHandshake {
                     secrets: AppSiloedHandshakeSecrets { pre_messaging_secret, sender_only: 99 },
                     details: HandshakeDetails::non_interactive(),
                 },
@@ -556,8 +556,8 @@ mod test {
         });
     }
 
-    unconstrained fn mock_existing_handshake(maybe_handshake: Option<AppSiloedHandshake>) {
-        mock_app_siloed_handshakes(
+    unconstrained fn mock_existing_handshake(maybe_handshake: Option<OutgoingHandshake>) {
+        mock_outgoing_handshakes(
             SENDER,
             RECIPIENT,
             maybe_handshake.map_or(BoundedVec::new(), |handshake| BoundedVec::from_array([handshake])),

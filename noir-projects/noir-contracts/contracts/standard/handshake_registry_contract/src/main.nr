@@ -14,9 +14,10 @@ use sync::handshake_registry_sync;
 /// The registry establishes handshake secrets between a sender and a recipient. The handshake secrets never leaves the
 /// registry: contracts are only given app-siloed secrets, via [`HandshakeRegistry::non_interactive_handshake`] and
 /// [`HandshakeRegistry::interactive_handshake`] (when establishing a handshake),
-/// [`HandshakeRegistry::get_app_siloed_handshakes`] (for the existing ones) and [`HandshakeRegistry::get_handshakes`]
-/// (for the handshakes a recipient discovered). [`HandshakeRegistry::validate_handshake_for_constrained_delivery`]
-/// checks app-siloed secrets against an existing handshake.
+/// [`HandshakeRegistry::get_outgoing_handshakes`] (for the ones a sender established) and
+/// [`HandshakeRegistry::get_incoming_handshakes`] (for the ones a recipient discovered).
+/// [`HandshakeRegistry::validate_handshake_for_constrained_delivery`] checks app-siloed secrets against an existing
+/// handshake.
 ///
 /// Handshakes cannot be revoked: once created they remain valid forever.
 ///
@@ -24,8 +25,9 @@ use sync::handshake_registry_sync;
 /// alone and the handshake secret derives from an ECDH exchange, and [`HandshakeRegistry::interactive_handshake`],
 /// where the handshake secret derives from a shared secret that the recipient signs at establishment time. Both store
 /// the same note for the sender to use during message delivery. Non-interactive handshakes are less private. The note
-/// records which way the handshake was established and what it guarantees, in [`HandshakeDetails`] that
-/// [`HandshakeRegistry::get_app_siloed_handshakes`] returns.
+/// records which way the handshake was established and what it guarantees, in [`HandshakeDetails`], and the recipient
+/// records the same details when they discover the handshake. [`HandshakeRegistry::get_outgoing_handshakes`] and
+/// [`HandshakeRegistry::get_incoming_handshakes`] return them.
 ///
 /// Each handshake secret can be established only once: storing a handshake emits its
 /// [nullifier](crate::handshake_secret::compute_handshake_secret_nullifier), so a transaction that stores
@@ -52,8 +54,8 @@ pub contract HandshakeRegistry {
         macros::{functions::{external, internal}, storage::storage},
         messages::delivery::{
             handshake::{
-                AppSiloedHandshake, AppSiloedHandshakePage, AppSiloedHandshakeSecrets, HandshakeDetails, HandshakePage,
-                MAX_HANDSHAKES_PER_PAGE,
+                AppSiloedHandshakeSecrets, HandshakeDetails, HandshakePage, IncomingHandshake, MAX_HANDSHAKES_PER_PAGE,
+                OutgoingHandshake,
             },
             MessageDelivery,
         },
@@ -180,7 +182,10 @@ pub contract HandshakeRegistry {
         assert(note.details().supports_constrained_delivery(), "the handshake does not support constrained delivery");
     }
 
-    /// Returns a page of the handshakes from `sender` to `recipient`, newest first.
+    /// Returns a page of `sender`'s handshakes with `recipient`, newest first.
+    ///
+    /// These are the handshakes `sender` can deliver messages to `recipient` with.
+    /// [`HandshakeRegistry::get_incoming_handshakes`] returns those `recipient` searches for messages with.
     ///
     /// The handshakes are ordered by the number of the anchor block of the transaction that stored each, and those
     /// with the same anchor block in no particular order. The page holds up to [`MAX_HANDSHAKES_PER_PAGE`] of them,
@@ -194,11 +199,11 @@ pub contract HandshakeRegistry {
     /// some app-siloed secrets match a stored handshake call
     /// [`HandshakeRegistry::validate_handshake_for_constrained_delivery`].
     #[external("utility")]
-    unconstrained fn get_app_siloed_handshakes(
+    unconstrained fn get_outgoing_handshakes(
         sender: AztecAddress,
         recipient: AztecAddress,
         page_offset: u32,
-    ) -> AppSiloedHandshakePage {
+    ) -> HandshakePage<OutgoingHandshake> {
         let caller = self.msg_sender();
         let handshakes = self.storage.handshakes.at(recipient).at(sender);
 
@@ -215,7 +220,7 @@ pub contract HandshakeRegistry {
                 if items.len() < MAX_HANDSHAKES_PER_PAGE {
                     let note = notes.get(i);
                     items.push(
-                        AppSiloedHandshake { secrets: note.app_siloed_secrets_for(caller), details: note.details() },
+                        OutgoingHandshake { secrets: note.app_siloed_secrets_for(caller), details: note.details() },
                     );
                 }
             }
@@ -223,7 +228,7 @@ pub contract HandshakeRegistry {
             has_more = notes.len() == MAX_NOTES_PER_PAGE;
         }
 
-        AppSiloedHandshakePage { items, total_count: page_offset + read }
+        HandshakePage { items, total_count: page_offset + read }
     }
 
     /// Creates the message from which `recipient` discovers an interactive handshake they are about to sign.
@@ -244,19 +249,25 @@ pub contract HandshakeRegistry {
         InteractiveHandshakeMessage::new(recipient, shared_secret, index, expiration_timestamp)
     }
 
-    /// Returns a page of pre messaging secrets of `recipient`'s discovered handshakes.
+    /// Returns a page of the handshakes `recipient` discovered.
     ///
-    /// The pre messaging secrets are those for the caller (`msg_sender()`).
+    /// These are the handshakes `recipient` searches for messages with, from every sender.
+    /// [`HandshakeRegistry::get_outgoing_handshakes`] returns those a sender delivers messages with.
+    ///
+    /// Each handshake's pre messaging secret is the one for the caller (`msg_sender()`).
     ///
     /// `total_count` is the full list length, so callers can determine whether more pages remain.
     ///
     /// ## Privacy
     ///
     /// PXE authorizes this read for any calling contract without consulting the wallet's `authorizeUtilityCall`
-    /// hook, so any contract executing for `recipient` can see how many handshakes that account discovered. As with
-    /// every function here, the secrets are siloed to the caller.
+    /// hook, so any contract executing for `recipient` can see how many handshakes that account discovered, and the
+    /// details of each. As with every function here, the secrets are siloed to the caller.
     #[external("utility")]
-    unconstrained fn get_handshakes(recipient: AztecAddress, page_offset: u32) -> HandshakePage {
+    unconstrained fn get_incoming_handshakes(
+        recipient: AztecAddress,
+        page_offset: u32,
+    ) -> HandshakePage<IncomingHandshake> {
         let handshakes = get_all_discovered_handshakes(self.context.this_address(), recipient);
         let caller = self.msg_sender();
         let total_count = handshakes.len();
@@ -265,7 +276,13 @@ pub contract HandshakeRegistry {
 
         let mut items = BoundedVec::new();
         for i in 0..page_len {
-            items.push(compute_handshake_pre_messaging_secret(handshakes.get(offset + i).handshake_secret, caller));
+            let handshake = handshakes.get(offset + i);
+            items.push(
+                IncomingHandshake {
+                    pre_messaging_secret: compute_handshake_pre_messaging_secret(handshake.handshake_secret, caller),
+                    details: handshake.details,
+                },
+            );
         }
         HandshakePage { items, total_count }
     }

@@ -8,7 +8,7 @@
 use crate::OnchainDeliveryTest;
 
 use aztec::{
-    messages::delivery::{handshake::{AppSiloedHandshake, AppSiloedHandshakePage}, MessageDelivery},
+    messages::delivery::{handshake::{HandshakePage, OutgoingHandshake}, MessageDelivery},
     protocol::{address::AztecAddress, point::EmbeddedCurvePoint, traits::FromField},
     standard_addresses::STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
     test::helpers::{
@@ -42,13 +42,13 @@ unconstrained fn setup_opts(
     (env, registry_address, test_address, sender, recipient)
 }
 
-/// Constrained delivery looks up an existing handshake through `HandshakeRegistry::get_app_siloed_handshakes`, which
+/// Constrained delivery looks up an existing handshake through `HandshakeRegistry::get_outgoing_handshakes`, which
 /// TXE denies by default. Authorize the registry as a utility-call target for calls that emit constrained messages.
 unconstrained fn authorizing(registry_address: AztecAddress) -> CallPrivateOptions<0, 1> {
     CallPrivateOptions::new().with_authorized_utility_call_targets([registry_address])
 }
 
-unconstrained fn only_handshake(page: AppSiloedHandshakePage) -> AppSiloedHandshake {
+unconstrained fn only_handshake(page: HandshakePage<OutgoingHandshake>) -> OutgoingHandshake {
     assert_eq(page.total_count, 1);
     page.items.get(0)
 }
@@ -89,7 +89,7 @@ unconstrained fn unconstrained_delivery_works_alongside_constrained_delivery() {
     let handshakes = env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_app_siloed_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
     );
     assert_eq(handshakes.total_count, 0);
 
@@ -98,7 +98,7 @@ unconstrained fn unconstrained_delivery_works_alongside_constrained_delivery() {
     let handshake = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_app_siloed_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
     ))
         .secrets;
     assert(handshake.messaging_secret() != expected_unconstrained_secret);
@@ -120,7 +120,7 @@ unconstrained fn future_delivery_reuses_the_newest_handshake() {
     let first_secret = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_app_siloed_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
     ))
         .secrets
         .messaging_secret();
@@ -129,7 +129,7 @@ unconstrained fn future_delivery_reuses_the_newest_handshake() {
     let handshakes = env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_app_siloed_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
     );
     assert_eq(handshakes.total_count, 2);
     let second_secret = handshakes.items.get(0).secrets.messaging_secret();
@@ -155,7 +155,7 @@ unconstrained fn a_tx_with_two_sends_reuses_the_handshake_of_the_first() {
     let secret = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_app_siloed_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
     ))
         .secrets
         .messaging_secret();
@@ -191,7 +191,7 @@ unconstrained fn interactive_handshake_reuses_an_existing_registry_handshake() {
     let secret = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_app_siloed_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
     ))
         .secrets
         .messaging_secret();
@@ -229,7 +229,7 @@ unconstrained fn recipient_tsk_secret_derivation_overrides_the_wallet_strategy()
     let handshakes = env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_app_siloed_handshakes(sender, sender, 0),
+        registry.get_outgoing_handshakes(sender, sender, 0),
     );
     assert_eq(handshakes.total_count, 0);
 }
@@ -261,7 +261,7 @@ unconstrained fn fails_at_index_above_zero_without_prior_nullifier() {
     let secret = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_app_siloed_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
     ))
         .secrets
         .messaging_secret();

@@ -1548,9 +1548,9 @@ const PREAUTHORIZED_UTILITY_CALLS: { contract: AztecAddress; signatures: string[
     contract: STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
     signatures: [
       // Siloes every returned secret to `msg_sender`.
-      'get_handshakes((Field),u32)',
+      'get_incoming_handshakes((Field),u32)',
       // Siloes every returned secret to `msg_sender`.
-      'get_app_siloed_handshakes((Field),(Field),u32)',
+      'get_outgoing_handshakes((Field),(Field),u32)',
     ],
   },
   {
