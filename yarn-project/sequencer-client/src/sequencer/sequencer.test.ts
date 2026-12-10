@@ -902,6 +902,28 @@ describe('sequencer', () => {
 
         expectPublisherProposeL2Block();
       });
+
+      it('skips gossiping the built checkpoint when L1 gas rises above the cap while building', async () => {
+        await setupSingleTxBlock();
+        publisher.getL1GasPriceAboveCap.mockResolvedValueOnce(undefined).mockResolvedValueOnce(aboveCap);
+        const payload = EthAddress.random();
+        sequencer.updateConfig({ governanceProposerPayload: payload });
+        validatorClient.getValidatorAddresses.mockReturnValue([signer.address]);
+        epochCache.lookupProposer.mockResolvedValue(makeProposerLookup(signer.address));
+
+        await sequencer.work();
+        await sequencer.awaitLastProposalSubmission();
+
+        expect(checkpointBuilder.buildBlockCalls).toHaveLength(1);
+        expect(p2p.broadcastCheckpointProposal).not.toHaveBeenCalled();
+        expect(publisher.enqueueProposeCheckpoint).not.toHaveBeenCalled();
+        expect(publisher.enqueueGovernanceCastSignal).toHaveBeenCalledWith(
+          payload,
+          SlotNumber(newSlotNumber),
+          expect.any(EthAddress),
+          expect.any(Function),
+        );
+      });
     });
 
     it('skips the slot without building or broadcasting when no publisher can afford the proposal', async () => {

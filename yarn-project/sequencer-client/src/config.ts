@@ -306,7 +306,7 @@ export const sequencerConfigMappings: ConfigMappingsType<SequencerConfig> = {
   skipBuildingAboveL1GasPriceMax: {
     env: 'SEQ_SKIP_BUILDING_ABOVE_L1_GAS_PRICE_MAX',
     description:
-      'Skip building while the L1 base fee plus the estimated tip exceeds L1_GAS_PRICE_MAX, checking again each L1 slot.',
+      'Skip building and checkpoint broadcast while the L1 base fee plus the estimated tip exceeds L1_GAS_PRICE_MAX, checking again each L1 slot.',
     ...booleanConfigHelper(DefaultSequencerConfig.skipBuildingAboveL1GasPriceMax),
   },
   allowUnsafeInboxCatchupCapacity: {
