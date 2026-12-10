@@ -41,6 +41,7 @@ import {
 import { assertAllowedScope, isAllowedScope } from '../../storage/allowed_scopes.js';
 import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
 import { getNextTaggingIndex } from '../../tagging/index.js';
+import { EphemeralArrayService } from '../ephemeral_array_service.js';
 import type { ExecutionNoteCache } from '../execution_note_cache.js';
 import { ExecutionTaggingIndexCache } from '../execution_tagging_index_cache.js';
 import type { HashedValuesCache } from '../hashed_values_cache.js';
@@ -673,6 +674,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
       hooks: this.hooks,
       l2TipsStore: this.l2TipsStore,
       transientArrayService: this.transientArrayService,
+      ephemeralArrayService: new EphemeralArrayService(),
     });
 
     const setupTime = simulatorSetupTimer.ms();

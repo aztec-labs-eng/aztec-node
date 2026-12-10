@@ -50,6 +50,14 @@ export class RPCTranslator {
     return this.oracleHandler;
   }
 
+  private handlerAsUtilityOrTxe(): IUtilityExecutionOracle | ITxeExecutionOracle {
+    if (!('isUtility' in this.oracleHandler) && !('isTxe' in this.oracleHandler)) {
+      throw new UnavailableOracleError('Utility');
+    }
+
+    return this.oracleHandler;
+  }
+
   private handlerAsPrivate(): IPrivateExecutionOracle {
     if (!('isPrivate' in this.oracleHandler)) {
       throw new UnavailableOracleError('Private');
@@ -367,6 +375,44 @@ export class RPCTranslator {
       oracle: 'aztec_utl_getPublicDataWitness',
       inputs,
       handler: ([blockHash, leafSlot]) => this.handlerAsUtility().getPublicDataWitness(blockHash, leafSlot),
+    });
+  }
+
+  // eslint-disable-next-line camelcase
+  aztec_utl_getAllNotes(...inputs: ForeignCallArgs) {
+    return callTxeHandler({
+      oracle: 'aztec_utl_getAllNotes',
+      inputs,
+      handler: ([
+        owner,
+        storageSlot,
+        numSelects,
+        selectByIndexes,
+        selectByOffsets,
+        selectByLengths,
+        selectValues,
+        selectComparators,
+        sortByIndexes,
+        sortByOffsets,
+        sortByLengths,
+        sortOrder,
+        status,
+      ]) =>
+        this.handlerAsUtility().getAllNotes(
+          owner,
+          storageSlot,
+          numSelects,
+          selectByIndexes,
+          selectByOffsets,
+          selectByLengths,
+          selectValues,
+          selectComparators,
+          sortByIndexes,
+          sortByOffsets,
+          sortByLengths,
+          sortOrder,
+          status,
+        ),
     });
   }
 
@@ -753,7 +799,7 @@ export class RPCTranslator {
     return callTxeHandler({
       oracle: 'aztec_utl_pushEphemeral',
       inputs,
-      handler: ([slot, elements]) => this.handlerAsUtility().pushEphemeral(slot, elements),
+      handler: ([slot, elements]) => this.handlerAsUtilityOrTxe().pushEphemeral(slot, elements),
     });
   }
 
@@ -762,7 +808,7 @@ export class RPCTranslator {
     return callTxeHandler({
       oracle: 'aztec_utl_popEphemeral',
       inputs,
-      handler: ([slot]) => this.handlerAsUtility().popEphemeral(slot),
+      handler: ([slot]) => this.handlerAsUtilityOrTxe().popEphemeral(slot),
     });
   }
 
@@ -771,7 +817,7 @@ export class RPCTranslator {
     return callTxeHandler({
       oracle: 'aztec_utl_getEphemeral',
       inputs,
-      handler: ([slot, index]) => this.handlerAsUtility().getEphemeral(slot, index),
+      handler: ([slot, index]) => this.handlerAsUtilityOrTxe().getEphemeral(slot, index),
     });
   }
 
@@ -780,7 +826,7 @@ export class RPCTranslator {
     return callTxeHandler({
       oracle: 'aztec_utl_setEphemeral',
       inputs,
-      handler: ([slot, index, elements]) => this.handlerAsUtility().setEphemeral(slot, index, elements),
+      handler: ([slot, index, elements]) => this.handlerAsUtilityOrTxe().setEphemeral(slot, index, elements),
     });
   }
 
@@ -789,7 +835,7 @@ export class RPCTranslator {
     return callTxeHandler({
       oracle: 'aztec_utl_getEphemeralLen',
       inputs,
-      handler: ([slot]) => this.handlerAsUtility().getEphemeralLen(slot),
+      handler: ([slot]) => this.handlerAsUtilityOrTxe().getEphemeralLen(slot),
     });
   }
 
@@ -798,7 +844,7 @@ export class RPCTranslator {
     return callTxeHandler({
       oracle: 'aztec_utl_removeEphemeral',
       inputs,
-      handler: ([slot, index]) => this.handlerAsUtility().removeEphemeral(slot, index),
+      handler: ([slot, index]) => this.handlerAsUtilityOrTxe().removeEphemeral(slot, index),
     });
   }
 
@@ -807,7 +853,7 @@ export class RPCTranslator {
     return callTxeHandler({
       oracle: 'aztec_utl_clearEphemeral',
       inputs,
-      handler: ([slot]) => this.handlerAsUtility().clearEphemeral(slot),
+      handler: ([slot]) => this.handlerAsUtilityOrTxe().clearEphemeral(slot),
     });
   }
 

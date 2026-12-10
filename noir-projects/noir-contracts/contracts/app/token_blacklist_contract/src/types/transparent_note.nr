@@ -2,7 +2,7 @@ use aztec::{
     context::PrivateContext,
     macros::notes::custom_note,
     note::{note_interface::NoteHash, utils::{compute_note_hash, compute_note_nullifier}},
-    protocol::{address::AztecAddress, traits::Packable},
+    protocol::{address::AztecAddress, traits::{Deserialize, Packable, Serialize}},
 };
 use std::mem::zeroed;
 
@@ -10,7 +10,7 @@ use std::mem::zeroed;
 // that know the preimage of the "secret_hash" (the secret). This is typically used when shielding a token balance.
 // Owner of the tokens provides a "secret_hash" as an argument to the public "shield" function and then the tokens
 // can be redeemed in private by presenting the preimage of the "secret_hash" (the secret).
-#[derive(Eq, Packable)]
+#[derive(Deserialize, Eq, Packable, Serialize)]
 #[custom_note]
 pub struct TransparentNote {
     pub amount: u128,

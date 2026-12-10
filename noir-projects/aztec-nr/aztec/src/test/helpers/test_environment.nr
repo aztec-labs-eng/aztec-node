@@ -10,6 +10,7 @@ use crate::{
         PrivateCall, PrivateContext, PrivateStaticCall, PublicCall, PublicContext, PublicStaticCall, UtilityCall,
         UtilityContext,
     },
+    ephemeral::EphemeralArray,
     event::{event_interface::EventInterface, EventMessage},
     hash::{compute_private_content_hash, hash_args},
     messages::{
@@ -1306,8 +1307,8 @@ impl TestEnvironment {
 
     /// Returns offchain messages emitted by the last top-level call into TXE.
     ///
-    /// The returned `BoundedVec<OffchainMessage, _>` can be passed directly to a contract's `offchain_receive`
-    /// utility function to ingest the messages into the recipient's private state.
+    /// The returned messages can be passed to a contract's `offchain_receive` utility function to ingest them into the
+    /// recipient's private state.
     ///
     /// Each returned message is populated with:
     /// - `ciphertext`, `recipient`: decoded from the raw emitted payload.
@@ -1317,27 +1318,21 @@ impl TestEnvironment {
     /// - `anchor_block_timestamp`: the timestamp of the block the top-level call was
     ///   anchored against, matching the value the production flow would produce.
     ///
-    /// Returns up to `MAX_OFFCHAIN_EFFECTS_PER_TXE_QUERY` messages. The caller is responsible for
-    /// splitting the result into batches that fit `MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL` before
-    /// forwarding each batch to `offchain_receive`.
+    /// The caller is responsible for splitting the result into batches that fit
+    /// `MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL` before forwarding each batch to `offchain_receive`.
     ///
     /// # Example
     ///
     /// ```noir
     /// env.call_private(sender, Token::at(token).transfer_in_private_with_offchain_delivery(...));
-    /// let messages = env.offchain_messages();
-    /// let mut batch: BoundedVec<_, MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL> = BoundedVec::new();
-    /// for i in 0..messages.len() { batch.push(messages.get(i)); }
+    /// let batch: BoundedVec<_, MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL> = env.offchain_messages().to_bounded_vec();
     /// env.execute_utility([sender, recipient], Token::at(token).offchain_receive(batch));
     /// ```
-    pub unconstrained fn offchain_messages(
-        _self: Self,
-    ) -> BoundedVec<OffchainMessage, txe_oracles::MAX_OFFCHAIN_EFFECTS_PER_TXE_QUERY> {
+    pub unconstrained fn offchain_messages(_self: Self) -> EphemeralArray<OffchainMessage> {
         let raw_effects = txe_oracles::get_last_call_offchain_effects();
         let txe_oracles::TXECallContext { tx_hash, anchor_block_timestamp } = txe_oracles::get_last_call_context();
 
-        let mut messages: BoundedVec<OffchainMessage, txe_oracles::MAX_OFFCHAIN_EFFECTS_PER_TXE_QUERY> =
-            BoundedVec::new();
+        let messages = EphemeralArray::empty();
 
         for i in 0..raw_effects.len() {
             let effect = raw_effects.get(i);

@@ -15,7 +15,9 @@ import {
   BLOCK_HEADER,
   BLOCK_NUMBER,
   BOOL,
+  EPHEMERAL_ARRAY,
   ETH_ADDRESS,
+  type EphemeralArray,
   FIELD,
   FIXED_ARRAY,
   FIXED_BOUNDED_VEC,
@@ -48,12 +50,7 @@ import { CompleteAddress } from '@aztec-labs/stdlib/contract';
 import type { PrivateContextInputs } from '@aztec-labs/stdlib/kernel';
 import type { CallContext, TxContext } from '@aztec-labs/stdlib/tx';
 
-import {
-  MAX_OFFCHAIN_EFFECTS_PER_TXE_QUERY,
-  MAX_OFFCHAIN_EFFECT_LEN,
-  MAX_PRIVATE_EVENTS_PER_TXE_QUERY,
-  MAX_PRIVATE_EVENT_LEN,
-} from '../constants.js';
+import { MAX_OFFCHAIN_EFFECT_LEN, MAX_PRIVATE_EVENT_LEN } from '../constants.js';
 import type { ForeignCallArgs, ForeignCallResult } from '../utils/encoding.js';
 import type { GasData, GasSettingsData } from './noir-structs/gas_settings_data.js';
 import type { TxEffectsData } from './noir-structs/tx_effects_data.js';
@@ -174,9 +171,8 @@ const TXE_TX_EFFECTS: TypeMapping<TxEffectsData> = STRUCT([
   },
 ]);
 
-const TXE_OFFCHAIN_EFFECTS: TypeMapping<Fr[][]> = FIXED_BOUNDED_VEC(
+const TXE_OFFCHAIN_EFFECTS: TypeMapping<EphemeralArray<Fr[]>> = EPHEMERAL_ARRAY(
   FIXED_BOUNDED_VEC(FIELD, MAX_OFFCHAIN_EFFECT_LEN),
-  MAX_OFFCHAIN_EFFECTS_PER_TXE_QUERY,
 );
 
 const TXE_CALL_CONTEXT: TypeMapping<{ txHash: Option<Fr>; anchorBlockTimestamp: bigint }> = STRUCT([
@@ -198,9 +194,8 @@ export const EVENT_SELECTOR: TypeMapping<EventSelector> = SCALAR({
   deserialization: { fn: ([reader]) => EventSelector.fromField(reader.readField()) },
 });
 
-const TXE_PRIVATE_EVENTS: TypeMapping<Fr[][]> = FIXED_BOUNDED_VEC(
+const TXE_PRIVATE_EVENTS: TypeMapping<EphemeralArray<Fr[]>> = EPHEMERAL_ARRAY(
   FIXED_BOUNDED_VEC(FIELD, MAX_PRIVATE_EVENT_LEN),
-  MAX_PRIVATE_EVENTS_PER_TXE_QUERY,
 );
 
 export const TXE_ORACLE_REGISTRY = {

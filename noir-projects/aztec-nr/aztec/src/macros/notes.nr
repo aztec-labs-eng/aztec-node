@@ -219,7 +219,7 @@ comptime fn generate_note_properties(s: TypeDefinition) -> Quoted {
 /// # Requirements
 ///
 /// The note struct must:
-/// - Implement the `Packable` trait
+/// - Implement the `Packable`, `Serialize` and `Deserialize` traits
 /// - Not exceed `MAX_NOTE_PACKED_LEN` when packed
 ///
 /// # Registration
@@ -234,6 +234,7 @@ comptime fn generate_note_properties(s: TypeDefinition) -> Quoted {
 /// - `generate_note_hash_trait_impl()`
 pub comptime fn note(s: TypeDefinition) -> Quoted {
     assert_has_packable(s);
+    assert_has_serialize_and_deserialize(s);
 
     // We register the note in the global `NOTES` BoundedVec because we need that information inside the #[aztec] macro
     // to generate note processing functionality.
@@ -260,7 +261,7 @@ pub comptime fn note(s: TypeDefinition) -> Quoted {
 /// # Requirements
 ///
 /// The note struct must:
-/// - Implement the `Packable` trait
+/// - Implement the `Packable`, `Serialize` and `Deserialize` traits
 /// - Not exceed `MAX_NOTE_PACKED_LEN` when packed
 ///
 /// # Registration
@@ -294,6 +295,7 @@ pub comptime fn note(s: TypeDefinition) -> Quoted {
 /// ```
 pub comptime fn custom_note(s: TypeDefinition) -> Quoted {
     assert_has_packable(s);
+    assert_has_serialize_and_deserialize(s);
 
     // We register the note in the global `NOTES` BoundedVec because we need that information inside the #[aztec] macro
     // to generate note processing functionality.
@@ -320,5 +322,26 @@ comptime fn assert_has_packable(note: TypeDefinition) {
     assert(
         note.as_type().implements(packable_constraint),
         f"{note_name} does not implement Packable trait. Either implement it manually or place #[derive(Packable)] on the note struct before #[note] macro invocation.",
+    );
+}
+
+/// Asserts that the given note implements the [`Serialize`](crate::protocol::traits::Serialize) and
+/// [`Deserialize`](crate::protocol::traits::Deserialize) traits.
+///
+/// We require them because [`view_notes`](crate::note::note_getter::view_notes) returns notes in an
+/// [`EphemeralArray`](crate::ephemeral::EphemeralArray), which stores its elements serialized.
+comptime fn assert_has_serialize_and_deserialize(note: TypeDefinition) {
+    let note_name = note.name();
+
+    let serialize_constraint = quote { crate::protocol::traits::Serialize }.as_trait_constraint();
+    assert(
+        note.as_type().implements(serialize_constraint),
+        f"{note_name} does not implement Serialize trait. Either implement it manually or place #[derive(Serialize)] on the note struct before #[note] macro invocation.",
+    );
+
+    let deserialize_constraint = quote { crate::protocol::traits::Deserialize }.as_trait_constraint();
+    assert(
+        note.as_type().implements(deserialize_constraint),
+        f"{note_name} does not implement Deserialize trait. Either implement it manually or place #[derive(Deserialize)] on the note struct before #[note] macro invocation.",
     );
 }

@@ -118,4 +118,5 @@ export type { MessagingSecretKind } from './noir-structs/messaging_secret_kind.j
 export type { ResolvedTx } from './noir-structs/resolved_tx.js';
 export type { NullifierMembershipWitnessData } from './noir-structs/nullifier_membership_witness_data.js';
 export type { PublicDataWitnessData } from './noir-structs/public_data_witness_data.js';
+export { EphemeralArrayService } from './ephemeral_array_service.js';
 export { TransientArrayService } from './transient_array_service.js';

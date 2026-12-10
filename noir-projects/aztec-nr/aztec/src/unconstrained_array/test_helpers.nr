@@ -614,6 +614,47 @@ where
     });
 }
 
+pub(crate) unconstrained fn to_bounded_vec_of_empty_array_is_empty<Oracle>()
+where
+    Oracle: ArrayOracles,
+{
+    let env = TestEnvironment::new();
+    env.utility_context(|_| {
+        let array: UnconstrainedArray<Field, Oracle> = UnconstrainedArray::at(SLOT);
+
+        let vec: BoundedVec<Field, 5> = array.to_bounded_vec();
+        assert_eq(vec.len(), 0);
+    });
+}
+
+pub(crate) unconstrained fn to_bounded_vec_fills_its_capacity<Oracle>()
+where
+    Oracle: ArrayOracles,
+{
+    let env = TestEnvironment::new();
+    env.utility_context(|_| {
+        let array: UnconstrainedArray<Field, Oracle> = UnconstrainedArray::from_array([7, 8, 9]);
+
+        let vec: BoundedVec<Field, 3> = array.to_bounded_vec();
+        assert_eq(vec, BoundedVec::from_array([7, 8, 9]));
+    });
+}
+
+#[crate::unconstrained_array::test_suite::should_fail_test(
+    quote { "Cannot copy an array of length 4 into a BoundedVec of capacity 3" },
+)]
+pub(crate) unconstrained fn should_fail_to_bounded_vec_past_its_capacity<Oracle>()
+where
+    Oracle: ArrayOracles,
+{
+    let env = TestEnvironment::new();
+    env.utility_context(|_| {
+        let array: UnconstrainedArray<Field, Oracle> = UnconstrainedArray::from_array([7, 8, 9, 10]);
+
+        let _: BoundedVec<Field, 3> = array.to_bounded_vec();
+    });
+}
+
 pub(crate) unconstrained fn empty_at_wipes_previous_data<Oracle>()
 where
     Oracle: ArrayOracles,

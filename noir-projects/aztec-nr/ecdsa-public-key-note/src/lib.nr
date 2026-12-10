@@ -3,8 +3,8 @@
 use aztec::{macros::notes::note, protocol::traits::{Deserialize, Packable, Serialize}};
 
 /// Stores an ECDSA public key composed of two 32-byte elements.
-#[note]
 #[derive(Deserialize, Eq, Serialize)]
+#[note]
 pub struct EcdsaPublicKeyNote {
     pub x: [u8; 32],
     pub y: [u8; 32],

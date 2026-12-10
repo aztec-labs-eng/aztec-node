@@ -111,6 +111,7 @@ pub(crate) mod mlkem_encapsulate;
     @[
         // TODO: implement once the test resolver can serve EphemeralArray contents.
         quote { get_notes_oracle },
+        quote { get_all_notes_oracle },
     ],
 )]
 pub mod notes;

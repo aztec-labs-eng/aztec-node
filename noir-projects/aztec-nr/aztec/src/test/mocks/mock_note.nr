@@ -7,10 +7,10 @@ use crate::{
 
 use crate::{
     note::utils::{compute_note_hash, compute_note_nullifier},
-    protocol::{address::AztecAddress, traits::{Packable, ToField}},
+    protocol::{address::AztecAddress, traits::{Deserialize, Packable, Serialize, ToField}},
 };
 
-#[derive(Eq, Packable)]
+#[derive(Deserialize, Eq, Packable, Serialize)]
 pub(crate) struct MockNote {
     pub(crate) value: Field,
 }

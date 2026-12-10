@@ -1,3 +1,4 @@
+use crate::ephemeral::EphemeralArray;
 use crate::messages::delivery::OnchainDeliveryMode;
 use crate::note::{HintedNote, note_interface::NoteType};
 use crate::oracle::block_reference::BlockReference;
@@ -175,6 +176,28 @@ where
 
     notes_array
 }
+
+/// Returns every note at `storage_slot` that matches the selection, sorted as requested, as packed hinted notes.
+#[oracle(aztec_utl_getAllNotes)]
+pub(crate) unconstrained fn get_all_notes_oracle<Note, let M: u32>(
+    _owner: Option<AztecAddress>,
+    _storage_slot: Field,
+    _num_selects: u8,
+    _select_by_indexes: [u8; M],
+    _select_by_offsets: [u8; M],
+    _select_by_lengths: [u8; M],
+    _select_values: [Field; M],
+    _select_comparators: [u8; M],
+    _sort_by_indexes: [u8; M],
+    _sort_by_offsets: [u8; M],
+    _sort_by_lengths: [u8; M],
+    _sort_order: [u8; M],
+    _status: u8,
+) -> EphemeralArray<[Field; <HintedNote<Note> as Packable>::N]>
+where
+    // TODO(https://github.com/noir-lang/noir/issues/9399): `Note: Packable` should work here.
+    HintedNote<Note>: Packable,
+{}
 
 /// Where a settled note was created.
 ///
