@@ -10,7 +10,8 @@ You are the orchestrator. You collect the flakes, filter out the ones already fi
 
 Reuse these instead of re-implementing them:
 
-- **`ci-logs`** skill and the **`identify-ci-failures`** / **`analyze-logs`** agents: downloading CI logs with `yarn ci dlog`, finding a passing run through the test's `history_*` log, and building timelines. Never WebFetch or curl a ci.aztec-labs.com URL.
+- Use the `ci-logs` skill to read CI logs.
+- Use `identify-ci-failures` for `history_*` lookups and `analyze-logs` for timelines.
 - **`writing-e2e-tests`** skill (yarn-project), section *Flakiness*: the recurring root causes, and `end-to-end/scripts/deflaker.sh` for repeat runs.
 - **`codex`** skill (user-level, may be absent): the adversarial reviewer. Fallback is a Fable agent.
 - **`create-pr`** skill (user-level, may be absent): opening the PR. The body must still follow `pr-template.md`.
@@ -19,7 +20,7 @@ Files in this skill: `agent-brief.md` (the prompt each fix agent gets) and `pr-t
 
 ## Step 0: Prerequisites
 
-- `CI_PASSWORD` must be set (see `ci-logs`). If `[ -z "$CI_PASSWORD" ]`, ask the user for it before dispatching anything, and pass it to the agents. Agents cannot ask the user for it themselves.
+- Use the log tool available in the session. See `ci-logs` for setup.
 - With no argument you need the Slack MCP (`slack_read_channel`). If it is not connected, ask the user for the runs or tests instead of guessing.
 - `git fetch origin` so every comparison against `main` is fresh.
 
@@ -49,7 +50,7 @@ For each group, look for a fix before spending an agent on it:
 
 Classify each group:
 
-- **Fixed**: a fix merged *after* the failing commit, and no report came in after the merge. Check with `git merge-base --is-ancestor <failing commit> <fix commit>`. The failing commit is on the `Commit:` line at the top of the test's log (`yarn ci dlog <hash> | head`), next to its `History:` link. Report it; no agent.
+- **Fixed**: a fix merged *after* the failing commit, and no report came in after the merge. Check with `git merge-base --is-ancestor <failing commit> <fix commit>`. The failing commit is on the `Commit:` line on the first page, next to its `History:` link. Report it; no agent.
 - **Covered by an open PR**: the PR's diagnosis matches. If the flake was reported again after the PR was opened, the PR hasn't merged yet. Dispatch a *verify-only* agent (see `agent-brief.md`) to confirm the new failure is the same mode. Do not push to someone else's PR branch.
 - **Open**: nothing found. Dispatch a fix agent.
 
