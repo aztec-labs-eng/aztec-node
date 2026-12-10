@@ -29,6 +29,7 @@ import {
 } from '@aztec-labs/pxe/server';
 import {
   CONTRACT_INSTANCE,
+  EphemeralArrayService,
   ExecutionNoteCache,
   ExecutionTaggingIndexCache,
   HashedValuesCache,
@@ -97,7 +98,7 @@ import {
 import type { UInt64 } from '@aztec-labs/stdlib/types';
 import { ForkCheckpoint } from '@aztec-labs/world-state/native';
 
-import { DEFAULT_ADDRESS, MAX_PRIVATE_EVENTS_PER_TXE_QUERY, MAX_PRIVATE_EVENT_LEN } from '../constants.js';
+import { DEFAULT_ADDRESS, MAX_PRIVATE_EVENT_LEN } from '../constants.js';
 import type { TXEStateMachine } from '../state_machine/index.js';
 import { getSingleTxBlockRequestHash, insertTxEffectIntoWorldTrees, makeTXEBlock } from '../utils/block_creation.js';
 import type { TXEAccountStore } from '../utils/txe_account_store.js';
@@ -135,6 +136,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
   private authwits: Map<string, AuthWitness>;
   private messagingSecretStrategies: TXEMessagingSecretStrategies;
   private authorizeAllUtilityCallTargets: boolean;
+  private readonly ephemeralArrayService: EphemeralArrayService;
   private readonly artifactResolver: TXEArtifactResolver;
   private readonly rootPath: string;
   private readonly packageName: string;
@@ -159,6 +161,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
     this.authwits = args.authwits;
     this.messagingSecretStrategies = args.messagingSecretStrategies;
     this.authorizeAllUtilityCallTargets = args.authorizeAllUtilityCallTargets;
+    this.ephemeralArrayService = args.ephemeralArrayService;
     this.artifactResolver = args.artifactResolver;
     this.rootPath = args.rootPath;
     this.packageName = args.packageName;
@@ -202,6 +205,34 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
 
     this.logger.createChild('debug_log')[levelName](applyStringFormatting(message, fields));
     return Promise.resolve();
+  }
+
+  pushEphemeral(slot: Fr, elements: Fr[]): number {
+    return this.ephemeralArrayService.push(slot, elements);
+  }
+
+  popEphemeral(slot: Fr): Fr[] {
+    return this.ephemeralArrayService.pop(slot);
+  }
+
+  getEphemeral(slot: Fr, index: number): Fr[] {
+    return this.ephemeralArrayService.get(slot, index);
+  }
+
+  setEphemeral(slot: Fr, index: number, elements: Fr[]): void {
+    this.ephemeralArrayService.set(slot, index, elements);
+  }
+
+  getEphemeralLen(slot: Fr): number {
+    return this.ephemeralArrayService.len(slot);
+  }
+
+  removeEphemeral(slot: Fr, index: number): void {
+    this.ephemeralArrayService.remove(slot, index);
+  }
+
+  clearEphemeral(slot: Fr): void {
+    this.ephemeralArrayService.clear(slot);
   }
 
   getDefaultAddress(): AztecAddress {
@@ -278,9 +309,6 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
       )
     ).map(e => e.packedEvent);
 
-    if (events.length > MAX_PRIVATE_EVENTS_PER_TXE_QUERY) {
-      throw new Error(`Array of length ${events.length} larger than maxLen ${MAX_PRIVATE_EVENTS_PER_TXE_QUERY}`);
-    }
     if (events.some(e => e.length > MAX_PRIVATE_EVENT_LEN)) {
       throw new Error(`Some private event has length larger than maxLen ${MAX_PRIVATE_EVENT_LEN}`);
     }
@@ -581,6 +609,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
         resolveMessagingSecretStrategy: makeResolveMessagingSecretStrategyHook(this.messagingSecretStrategies),
       }),
       transientArrayService,
+      ephemeralArrayService: new EphemeralArrayService(),
     });
 
     // Note: This is a slight modification of simulator.run without any of the checks. Maybe we should modify simulator.run with a boolean value to skip checks.
@@ -1022,6 +1051,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
         utilityExecutor,
         // Execution-tree root (top-level utility run or contract sync): own store; nested frames inherit it.
         transientArrayService: new TransientArrayService(),
+        ephemeralArrayService: new EphemeralArrayService(),
       });
       // Running utility functions of protocol contracts is not currently supported: the callback is built without a
       // contract address, so it does not serve the protocol oracles.
@@ -1116,6 +1146,8 @@ type TXEOracleTopLevelContextCtorArgs = {
   authwits: Map<string, AuthWitness>;
   messagingSecretStrategies: TXEMessagingSecretStrategies;
   authorizeAllUtilityCallTargets: boolean;
+  /** Holds the ephemeral arrays of the test's top level. */
+  ephemeralArrayService: EphemeralArrayService;
   artifactResolver: TXEArtifactResolver;
   rootPath: string;
   packageName: string;

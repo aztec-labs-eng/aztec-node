@@ -1,5 +1,6 @@
 use crate::{
     context::PrivateContext,
+    ephemeral::EphemeralArray,
     note::{
         ConfirmedNote,
         HintedNote,
@@ -15,7 +16,7 @@ use crate::{
 use crate::protocol::{
     address::AztecAddress,
     constants::MAX_NOTE_HASH_READ_REQUESTS_PER_CALL,
-    traits::{Packable, ToField},
+    traits::{Packable, Serialize, ToField},
 };
 
 pub use crate::note::constants::MAX_NOTES_PER_PAGE;
@@ -325,22 +326,21 @@ where
     )
 }
 
-/// Unconstrained variant of `get_notes`, meant to be used in unconstrained execution contexts. Notably only the note
-/// content is returned, and not any of the information used when proving its existence (e.g. note nonce, note hash,
-/// etc.).
+/// Unconstrained variant of [`get_notes`] which returns every note that matches `options`.
+///
+/// Meant to be used in unconstrained execution contexts. Notably only the note content is returned, and not any of the
+/// information used when proving its existence (e.g. note nonce, note hash, etc.).
 pub unconstrained fn view_notes<Note, let M: u32>(
     storage_slot: Field,
     options: NoteViewerOptions<Note, M>,
-) -> BoundedVec<Note, MAX_NOTES_PER_PAGE>
+) -> EphemeralArray<Note>
 where
-    Note: NoteType + Packable<N = M> + Eq,
+    Note: NoteType + Packable<N = M> + Serialize,
 {
     let (num_selects, select_by_indexes, select_by_offsets, select_by_lengths, select_values, select_comparators, sort_by_indexes, sort_by_offsets, sort_by_lengths, sort_order) =
         flatten_options(options.selects, options.sorts);
 
-    // We fetch the notes from the same oracle we use in the constrained case, except we don't bother inspecting the
-    // metadata in order to prove existence.
-    let maybe_hinted_notes = oracle::notes::get_notes(
+    let packed_hinted_notes = oracle::notes::get_all_notes_oracle::<Note, M>(
         options.owner,
         storage_slot,
         num_selects,
@@ -353,17 +353,11 @@ where
         sort_by_offsets,
         sort_by_lengths,
         sort_order,
-        options.limit,
-        options.offset,
         options.status,
     );
 
-    // Even though we don't expect for the maybe_hinted_notes array to be sparse, collapse is still useful in this case
-    // to convert it into a BoundedVec.
-    array::collapse(maybe_hinted_notes).map(
-        // view_notes just returns the actual note, so we drop the metadata
-        |hinted_note| hinted_note.note,
-    )
+    // view_notes just returns the actual note, so we drop the metadata
+    packed_hinted_notes.map(|packed_hinted_note| HintedNote::<Note>::unpack(packed_hinted_note).note)
 }
 
 unconstrained fn flatten_options<let N: u32>(

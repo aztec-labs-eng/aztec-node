@@ -710,6 +710,7 @@ describe('PrivateExecutionOracle', () => {
       scopes: [],
       simulator: new WASMSimulator(),
       transientArrayService: new TransientArrayService(),
+      ephemeralArrayService: new EphemeralArrayService(),
       ...overrides,
     });
   };

@@ -58,7 +58,7 @@ import {
   computeHybridSharedSecret,
   deriveEcdhSharedSecretPoint,
 } from '@aztec-labs/stdlib/logs';
-import { Note, NoteDao, NoteStatus } from '@aztec-labs/stdlib/note';
+import { Comparator, Note, NoteDao, NoteStatus } from '@aztec-labs/stdlib/note';
 import { makeL2Tips, randomContractInstanceWithAddress } from '@aztec-labs/stdlib/testing';
 import {
   BlockHeader,
@@ -100,9 +100,11 @@ import type { EmbeddedCurvePoint } from '../noir-structs/embedded_curve_point.js
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import { EventValidationRequest } from '../noir-structs/event_validation_request.js';
 import { ALL_MESSAGING_SECRET_KINDS } from '../noir-structs/messaging_secret_kind.js';
+import type { NoteData } from '../noir-structs/note_data.js';
 import { NoteValidationRequest } from '../noir-structs/note_validation_request.js';
 import { Option } from '../noir-structs/option.js';
 import type { ProvidedSecret } from '../noir-structs/provided_secret.js';
+import { SortOrder } from '../pick_notes.js';
 import { TransientArrayService } from '../transient_array_service.js';
 import { ORACLE_REGISTRY } from './oracle_registry.js';
 import { FACT } from './oracle_type_mappings.js';
@@ -1052,6 +1054,66 @@ describe('Utility Execution test suite', () => {
       });
     });
 
+    describe('getAllNotes', () => {
+      const service = new EphemeralArrayService();
+      const storageSlot = new Fr(13);
+      const storedValues = [5, 11, 0, 8, 3, 1, 10, 7, 2, 9, 4, 6];
+      const wholeField = Fr.SIZE_IN_BYTES;
+
+      const valuesOf = (notes: EphemeralArray<NoteData>) =>
+        notes.readAll(service).map(({ note }) => Number(note.items[0].toBigInt()));
+
+      beforeEach(async () => {
+        noteStore.getNotes.mockResolvedValue(
+          await Promise.all(
+            storedValues.map(value =>
+              NoteDao.random({ contractAddress, storageSlot, note: new Note([new Fr(value)]) }),
+            ),
+          ),
+        );
+      });
+
+      it('returns every note when nothing is selected', async () => {
+        const notes = await utilityExecutionOracle.getAllNotes(
+          Option.none(),
+          storageSlot,
+          0,
+          [0],
+          [0],
+          [0],
+          [Fr.ZERO],
+          [0],
+          [0],
+          [0],
+          [0],
+          [SortOrder.NADA],
+          NoteStatus.ACTIVE,
+        );
+
+        expect(valuesOf(notes)).toEqual(storedValues);
+      });
+
+      it('returns every selected note, sorted as requested', async () => {
+        const notes = await utilityExecutionOracle.getAllNotes(
+          Option.none(),
+          storageSlot,
+          1,
+          [0],
+          [0],
+          [wholeField],
+          [new Fr(3)],
+          [Comparator.GTE],
+          [0],
+          [0],
+          [wholeField],
+          [SortOrder.ASC],
+          NoteStatus.ACTIVE,
+        );
+
+        expect(valuesOf(notes)).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11]);
+      });
+    });
+
     describe('getNullifierStatuses', () => {
       const service = new EphemeralArrayService();
       const settled = new Fr(1);
@@ -1668,6 +1730,7 @@ describe('Utility Execution test suite', () => {
         simulator,
         utilityExecutor: () => Promise.resolve(),
         transientArrayService: new TransientArrayService(),
+        ephemeralArrayService: new EphemeralArrayService(),
         ...rest,
       });
     };

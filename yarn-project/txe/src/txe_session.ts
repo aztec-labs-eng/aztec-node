@@ -27,6 +27,8 @@ import {
 } from '@aztec-labs/pxe/server';
 import type { ChangeSetId, OperationContributor, PxeCaches } from '@aztec-labs/pxe/server';
 import {
+  EphemeralArray,
+  EphemeralArrayService,
   ExecutionNoteCache,
   ExecutionTaggingIndexCache,
   HashedValuesCache,
@@ -127,7 +129,13 @@ type MethodNames<T> = {
  */
 export type TXEOracleFunctionName = Exclude<
   MethodNames<RPCTranslator>,
-  'constructor' | 'handlerAsMisc' | 'handlerAsUtility' | 'handlerAsPrivate' | 'handlerAsAvm' | 'handlerAsTxe'
+  | 'constructor'
+  | 'handlerAsMisc'
+  | 'handlerAsUtility'
+  | 'handlerAsUtilityOrTxe'
+  | 'handlerAsPrivate'
+  | 'handlerAsAvm'
+  | 'handlerAsTxe'
 >;
 
 export interface TXESessionStateHandler {
@@ -182,16 +190,20 @@ export interface TXESessionStateHandler {
   ): Promise<Fr[]>;
 
   /** Syncs the target contract and returns the private events it emitted matching the given selector and scope. */
-  getPrivateEvents(selector: EventSelector, contractAddress: AztecAddress, scope: AztecAddress): Promise<Fr[][]>;
+  getPrivateEvents(
+    selector: EventSelector,
+    contractAddress: AztecAddress,
+    scope: AztecAddress,
+  ): Promise<EphemeralArray<Fr[]>>;
 
   /** Records an offchain effect emitted by a contract function, at any call depth. */
   recordOffchainEffect(data: Fr[]): void;
 
   /**
    * Returns the offchain effects emitted by the last top-level call. Marks the buffer as queried so the
-   * unqueried-messages warning doesn't fire on the next reset.
+   * unqueried-messages warning doesn't fire on the next reset. Only available at the test's top level.
    */
-  getLastCallOffchainEffects(): Fr[][];
+  getLastCallOffchainEffects(): EphemeralArray<Fr[]>;
 
   /**
    * Returns the context of the last top-level call: its tx hash (absent if the call was tx-less) and the anchor
@@ -245,6 +257,11 @@ export class TXESession implements TXESessionStateHandler {
   private authorizeAllUtilityCallTargets = false;
   private lastCallInfo: LastCallState = emptyLastCallState();
   private txeOracleVersion: { major: number; minor: number } | undefined;
+  /**
+   * Holds the ephemeral arrays of the test's top level, shared by every top-level oracle handler of the session and by
+   * the private and utility contexts of the test's closures. Contract functions the test calls get one per call frame.
+   */
+  private readonly topLevelEphemeralArrayService: EphemeralArrayService;
 
   private logger: Logger;
   private sessionStore: AztecAsyncKVStore;
@@ -300,6 +317,7 @@ export class TXESession implements TXESessionStateHandler {
     this.chainId = args.chainId;
     this.version = args.version;
     this.nextBlockTimestamp = args.nextBlockTimestamp;
+    this.topLevelEphemeralArrayService = args.topLevelEphemeralArrayService;
     this.artifactResolver = args.artifactResolver;
     this.rootPath = args.rootPath;
     this.packageName = args.packageName;
@@ -369,6 +387,7 @@ export class TXESession implements TXESessionStateHandler {
       const chainId = new Fr(await stateMachine.node.getChainId());
 
       const initialChangeSetId = stagedWriteCoordinator.begin();
+      const topLevelEphemeralArrayService = new EphemeralArrayService();
 
       const topLevelOracleHandler = new TXEOracleTopLevelContext({
         stateMachine,
@@ -390,6 +409,7 @@ export class TXESession implements TXESessionStateHandler {
         authwits: new Map(),
         messagingSecretStrategies: new Map(),
         authorizeAllUtilityCallTargets: false,
+        ephemeralArrayService: topLevelEphemeralArrayService,
         artifactResolver,
         rootPath,
         packageName,
@@ -420,6 +440,7 @@ export class TXESession implements TXESessionStateHandler {
         chainId,
         version,
         nextBlockTimestamp,
+        topLevelEphemeralArrayService,
         artifactResolver,
         rootPath,
         packageName,
@@ -557,11 +578,11 @@ export class TXESession implements TXESessionStateHandler {
     return result;
   }
 
-  getLastCallOffchainEffects(): Fr[][] {
+  getLastCallOffchainEffects(): EphemeralArray<Fr[]> {
     this.lastCallInfo.queried = true;
     const effects = this.lastCallInfo.offchainEffects;
 
-    return effects;
+    return EphemeralArray.fromValues(this.topLevelEphemeralArrayService, effects);
   }
 
   getLastCallContext(): { txHash: Option<Fr>; anchorBlockTimestamp: bigint } {
@@ -669,12 +690,16 @@ export class TXESession implements TXESessionStateHandler {
     });
   }
 
-  async getPrivateEvents(selector: EventSelector, contractAddress: AztecAddress, scope: AztecAddress): Promise<Fr[][]> {
+  async getPrivateEvents(
+    selector: EventSelector,
+    contractAddress: AztecAddress,
+    scope: AztecAddress,
+  ): Promise<EphemeralArray<Fr[]>> {
     const handler = this.handlerAsTxe();
     await handler.syncContractNonOracleMethod(contractAddress, scope, this.currentChangeSetId);
     const events = await handler.getPrivateEvents(selector, contractAddress, scope, this.currentChangeSetId);
     await this.cycleOperation();
-    return events;
+    return EphemeralArray.fromValues(this.topLevelEphemeralArrayService, events);
   }
 
   private handlerAsTxe(): ITxeExecutionOracle {
@@ -744,6 +769,7 @@ export class TXESession implements TXESessionStateHandler {
       authwits: this.authwits,
       messagingSecretStrategies: this.messagingSecretStrategies,
       authorizeAllUtilityCallTargets: this.authorizeAllUtilityCallTargets,
+      ephemeralArrayService: this.topLevelEphemeralArrayService,
       artifactResolver: this.artifactResolver,
       rootPath: this.rootPath,
       packageName: this.packageName,
@@ -827,6 +853,8 @@ export class TXESession implements TXESessionStateHandler {
       simulator: new WASMSimulator(),
       hooks: this.buildExecutionHooks(),
       transientArrayService,
+      // Shares the top level's ephemeral arrays, so that they pass into and out of the closure.
+      ephemeralArrayService: this.topLevelEphemeralArrayService,
     });
 
     // We store the note and tagging index caches fed into the PrivateExecutionOracle (along with some other auxiliary
@@ -930,6 +958,8 @@ export class TXESession implements TXESessionStateHandler {
       hooks: this.buildExecutionHooks(),
       // Execution-tree root (top-level utility run): own store; nested frames inherit it.
       transientArrayService: new TransientArrayService(),
+      // Shares the top level's ephemeral arrays, so that they pass into and out of the closure.
+      ephemeralArrayService: this.topLevelEphemeralArrayService,
     });
 
     this.state = { name: 'UTILITY' };
@@ -1060,6 +1090,7 @@ export class TXESession implements TXESessionStateHandler {
           hooks: this.buildExecutionHooks(),
           // Top-level utility entrypoint: gets a fresh store. Nested frames inherit it via UtilityExecutionOracle.
           transientArrayService: new TransientArrayService(),
+          ephemeralArrayService: new EphemeralArrayService(),
         });
         // Running utility functions of protocol contracts is not currently supported: the callback is built without a
         // contract address, so it does not serve the protocol oracles.
@@ -1124,6 +1155,7 @@ type TXESessionCtorArgs = {
   chainId: Fr;
   version: Fr;
   nextBlockTimestamp: bigint;
+  topLevelEphemeralArrayService: EphemeralArrayService;
   artifactResolver: TXEArtifactResolver;
   rootPath: string;
   packageName: string;

@@ -1,9 +1,10 @@
 use aztec::{
     macros::notes::note,
     messages::logs::note::MAX_NOTE_PACKED_LEN,
-    protocol::traits::Packable,
+    protocol::traits::{Deserialize, Packable, Serialize},
 };
 
+#[derive(Deserialize, Serialize)]
 #[note]
 pub struct InvalidNote {
 }

@@ -1,6 +1,6 @@
-use aztec::{macros::notes::note, protocol::traits::Packable};
+use aztec::{macros::notes::note, protocol::traits::{Deserialize, Packable, Serialize}};
 
-#[derive(Eq)]
+#[derive(Deserialize, Eq, Serialize)]
 #[note]
 pub struct SubscriptionNote {
     pub expiry_block_number: u32,

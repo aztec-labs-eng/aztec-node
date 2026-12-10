@@ -1,7 +1,7 @@
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { Point } from '@aztec-labs/foundation/curves/grumpkin';
 import type { MessagingSecretStrategy } from '@aztec-labs/pxe/server';
-import { Option } from '@aztec-labs/pxe/simulator';
+import { EphemeralArrayService, Option } from '@aztec-labs/pxe/simulator';
 
 import { TXE_ORACLE_REGISTRY } from './oracle/txe_oracle_registry.js';
 import type { TXEOracleFunctionName } from './txe_session.js';
@@ -34,6 +34,7 @@ describe('TXESession.processFunction', () => {
       chainId: new Fr(1),
       version: new Fr(1),
       nextBlockTimestamp: 0n,
+      topLevelEphemeralArrayService: new EphemeralArrayService(),
       artifactResolver: {} as any,
       rootPath: '',
       packageName: '',
@@ -50,7 +51,14 @@ describe('TXESession.processFunction', () => {
   });
 
   it('rejects calling internal translator helpers (handlerAs*) with the expected error message', () => {
-    const illegalNames = ['handlerAsMisc', 'handlerAsUtility', 'handlerAsPrivate', 'handlerAsAvm', 'handlerAsTxe'];
+    const illegalNames = [
+      'handlerAsMisc',
+      'handlerAsUtility',
+      'handlerAsUtilityOrTxe',
+      'handlerAsPrivate',
+      'handlerAsAvm',
+      'handlerAsTxe',
+    ];
 
     for (const name of illegalNames) {
       expect(() => session.processFunction(name as any, [])).toThrow(`Unknown oracle '${name}'.`);

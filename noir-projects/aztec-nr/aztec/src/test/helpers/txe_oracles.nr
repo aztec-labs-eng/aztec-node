@@ -1,5 +1,6 @@
 use crate::{
     context::inputs::PrivateContextInputs,
+    ephemeral::EphemeralArray,
     event::EventSelector,
     keys::post_quantum::mlkem768::PostQuantumPublicKey,
     messages::offchain_messages::OFFCHAIN_MESSAGE_PAYLOAD_LEN,
@@ -22,7 +23,7 @@ use crate::protocol::{
 /// [`oracle::version`](crate::oracle::version), which covers oracles used during contract execution by PXE.
 ///
 /// The TypeScript counterparts are in `yarn-project/txe/src/oracle/txe_oracle_version.ts`.
-pub global TXE_ORACLE_VERSION_MAJOR: Field = 13;
+pub global TXE_ORACLE_VERSION_MAJOR: Field = 14;
 pub global TXE_ORACLE_VERSION_MINOR: Field = 0;
 
 /// Asserts that the TXE oracle interface version is compatible.
@@ -33,14 +34,9 @@ pub unconstrained fn assert_compatible_txe_oracle_version() {
 #[oracle(aztec_txe_assertCompatibleOracleVersion)]
 unconstrained fn assert_compatible_txe_oracle_version_oracle_call(major: Field, minor: Field) {}
 
-/// Upper bound on the number of raw offchain effects the TXE test environment will surface
-/// to Noir in a single `get_last_call_offchain_effects` query.
-pub(crate) global MAX_OFFCHAIN_EFFECTS_PER_TXE_QUERY: u32 = 64;
-
 /// Maximum number of fields in a single raw offchain effect payload.
 pub(crate) global MAX_OFFCHAIN_EFFECT_LEN: u32 = 2 + OFFCHAIN_MESSAGE_PAYLOAD_LEN;
 
-global MAX_PRIVATE_EVENTS_PER_TXE_QUERY: u32 = 5;
 global MAX_EVENT_SERIALIZATION_LENGTH: u32 = 10;
 
 pub unconstrained fn deploy<let M: u32, let N: u32, let P: u32>(
@@ -173,7 +169,7 @@ pub unconstrained fn get_last_tx_effects() -> TxEffects {}
 /// Each effect is a variable-length field array (e.g. offchain messages have a different size
 /// than authwit authorization requests).
 #[oracle(aztec_txe_getLastCallOffchainEffects)]
-pub unconstrained fn get_last_call_offchain_effects() -> BoundedVec<BoundedVec<Field, MAX_OFFCHAIN_EFFECT_LEN>, MAX_OFFCHAIN_EFFECTS_PER_TXE_QUERY> {}
+pub unconstrained fn get_last_call_offchain_effects() -> EphemeralArray<BoundedVec<Field, MAX_OFFCHAIN_EFFECT_LEN>> {}
 
 /// The context of the last top-level call into TXE, as captured by the call executor. Refreshed on
 /// every top-level call.
@@ -201,7 +197,7 @@ pub(crate) unconstrained fn get_private_events(
     selector: EventSelector,
     contract_address: AztecAddress,
     scope: AztecAddress,
-) -> BoundedVec<BoundedVec<Field, MAX_EVENT_SERIALIZATION_LENGTH>, MAX_PRIVATE_EVENTS_PER_TXE_QUERY> {}
+) -> EphemeralArray<BoundedVec<Field, MAX_EVENT_SERIALIZATION_LENGTH>> {}
 
 #[oracle(aztec_txe_advanceBlocksBy)]
 pub unconstrained fn advance_blocks_by(blocks: u32) {}

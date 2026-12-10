@@ -74,6 +74,24 @@ unconstrained fn repeats_contract_address() {
 }
 
 #[test]
+unconstrained fn reads_ephemeral_arrays_created_at_the_top_level() {
+    let env = TestEnvironment::new();
+
+    let array = EphemeralArray::from_array([1, 2]);
+
+    env.utility_context(|_| { assert_eq(array.to_bounded_vec::<2>(), BoundedVec::from_array([1, 2])); });
+}
+
+#[test]
+unconstrained fn creates_ephemeral_arrays_readable_at_the_top_level() {
+    let env = TestEnvironment::new();
+
+    let array: EphemeralArray<Field> = env.utility_context(|_| EphemeralArray::from_array([1, 2]));
+
+    assert_eq(array.to_bounded_vec::<2>(), BoundedVec::from_array([1, 2]));
+}
+
+#[test]
 unconstrained fn check_nullifier_exists_nonexistent() {
     let env = TestEnvironment::new();
 

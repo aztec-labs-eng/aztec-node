@@ -3905,11 +3905,7 @@ mod test {
             let transfer_amount: u128 = 1000_Field as u128;
             let transfer_call: aztec::context::calls::PrivateCall<42, 4, ()> = Token::at(token_contract_address).transfer_in_private_with_offchain_delivery(owner, recipient, transfer_amount, 0_Field);
             env.call_private(owner, transfer_call);
-            let messages: BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 64> = env.offchain_messages();
-            let mut batch: BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 16> = BoundedVec::<aztec::messages::processing::offchain::OffchainMessage, 16>::new();
-            for i in 0_u32..messages.len() {
-                batch.push(messages.get(i));
-            };
+            let batch: BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 16> = env.offchain_messages().to_bounded_vec();
             env.execute_utility([owner, recipient], Token::at(token_contract_address).offchain_receive(batch));
             utils::check_private_balance(env, token_contract_address, owner, mint_amount - transfer_amount);
             utils::check_private_balance(env, token_contract_address, recipient, transfer_amount);

@@ -2,10 +2,7 @@ use aztec::{
     context::{PrivateContext, UtilityContext},
     keys::getters::get_public_keys,
     messages::delivery::MessageDelivery,
-    note::{
-        constants::MAX_NOTES_PER_PAGE, HintedNote, note_getter_options::NoteGetterOptions,
-        note_viewer_options::NoteViewerOptions,
-    },
+    note::{HintedNote, note_getter_options::NoteGetterOptions, note_viewer_options::NoteViewerOptions},
     protocol::{
         address::AztecAddress,
         constants::MAX_NOTE_HASH_READ_REQUESTS_PER_CALL,
@@ -169,12 +166,22 @@ impl Deck<&mut PrivateContext> {
     }
 }
 
-impl Deck<UtilityContext> {
-    pub unconstrained fn view_cards(self, owner: AztecAddress, offset: u32) -> BoundedVec<Card, MAX_NOTES_PER_PAGE> {
-        let options = NoteViewerOptions::new().set_offset(offset);
-        let notes = self.owned_set.at(owner).view_notes(options);
+/// The most cards [`Deck::view_cards`] returns at once. A utility function's return value has a fixed size, so the
+/// cards are returned in pages of this many.
+pub global CARDS_PER_PAGE: u32 = 10;
 
-        notes.map(|note| Card::from_field(note.value))
+impl Deck<UtilityContext> {
+    /// Returns up to [`CARDS_PER_PAGE`] of `owner`'s cards, starting at index `offset`.
+    pub unconstrained fn view_cards(self, owner: AztecAddress, offset: u32) -> BoundedVec<Card, CARDS_PER_PAGE> {
+        let notes = self.owned_set.at(owner).view_notes(NoteViewerOptions::new());
+
+        let mut cards = BoundedVec::new();
+        let mut i = offset;
+        while (i < notes.len()) & (cards.len() < CARDS_PER_PAGE) {
+            cards.push(Card::from_field(notes.get(i).value));
+            i += 1;
+        }
+        cards
     }
 }
 

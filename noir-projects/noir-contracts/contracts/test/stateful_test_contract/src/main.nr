@@ -82,27 +82,11 @@ pub contract StatefulTest {
     #[external("utility")]
     unconstrained fn summed_values(owner: AztecAddress) -> pub Field {
         // Return the sum of all notes in the set.
-        get_balance_with_offset(self.storage.notes.at(owner), 0)
-    }
-
-    #[contract_library_method]
-    unconstrained fn get_balance_with_offset(
-        set: PrivateSet<FieldNote, aztec::context::UtilityContext>,
-        offset: u32,
-    ) -> Field {
+        let notes = self.storage.notes.at(owner).view_notes(NoteViewerOptions::new());
         let mut balance = 0;
-        let options = NoteViewerOptions::new().set_offset(offset);
-        let notes = set.view_notes(options);
-        for i in 0..options.limit {
-            if i < notes.len() {
-                balance += notes.get_unchecked(i).value;
-            }
+        for i in 0..notes.len() {
+            balance += notes.get(i).value;
         }
-
-        if (notes.len() == options.limit) {
-            balance += get_balance_with_offset(set, offset + options.limit);
-        }
-
         balance
     }
 

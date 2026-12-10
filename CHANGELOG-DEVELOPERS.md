@@ -48,6 +48,33 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Breaking changes
 
+- **`view_notes` and `PrivateSet::view_notes` return every matching note, in an `EphemeralArray`**, so contracts no longer read notes in pages of `MAX_NOTES_PER_PAGE` with one call per page. `NoteViewerOptions` loses `limit`, `offset`, `set_limit` and `set_offset`. Read the notes with `len()` and `get(i)`, or with `for_each`, `map` and `filter`. A utility function that returns notes converts them with `to_bounded_vec()`, or copies one page from an offset itself. Contracts built with this version need a PXE on oracle interface 33.12 or later.
+
+  ```diff
+  - let options = NoteViewerOptions::new().set_offset(offset);
+  - let notes = set.view_notes(options);
+  - for i in 0..options.limit {
+  -     if i < notes.len() {
+  -         balance += notes.get_unchecked(i).value;
+  -     }
+  - }
+  + let notes = set.view_notes(NoteViewerOptions::new());
+  + for i in 0..notes.len() {
+  +     balance += notes.get(i).value;
+  + }
+  ```
+
+- **Notes must implement `Serialize` and `Deserialize`**, or `#[note]` and `#[custom_note]` fail to compile, since `view_notes` returns notes in an `EphemeralArray`. Derive them above the note macro:
+
+  ```diff
+  - #[derive(Eq, Packable)]
+  + #[derive(Deserialize, Eq, Packable, Serialize)]
+    #[note]
+    pub struct MyNote {
+  ```
+
+- **`TestEnvironment::offchain_messages` returns every message the last call emitted, in an `EphemeralArray<OffchainMessage>`**, instead of at most 64 in a `BoundedVec`. Code that reads it with `len()` and `get(i)` needs no change. Tests built with this version need a test environment on TXE oracle version 14.
+
 - **`TestEnvironment::execute_utility` and `execute_utility_opts` take the accounts in scope as their first argument.** A utility function run from a Noir test now sees only the notes and secrets of those accounts, as it does when run from a wallet, instead of those of every account in the environment. Pass the accounts whose private information the function reads, or `[]` if it reads none. An address set with `ExecuteUtilityOptions::with_from` is not in scope unless it is also passed. Only the accounts in scope are synced, which makes these calls faster in tests with many accounts or contracts.
 
   ```diff
@@ -125,6 +152,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Deprecations
 
+- **`MAX_NOTES_PER_PAGE` and `BalanceSet::balance_of_with_offset` are deprecated**, since `view_notes` returns every note. A contract that returns notes in pages defines its own page size, and `balance_of` replaces `balance_of_with_offset`. Noir does not warn on `MAX_NOTES_PER_PAGE`.
 - **App-siloed shared secrets are renamed messaging secrets** ([#756](https://github.com/aztec-labs-eng/aztec-node/pull/756)). The old names still work and are deprecated. `aztec::oracle::ecdh_messaging_secret`'s `get_ecdh_messaging_secret` and `get_ecdh_messaging_secrets` replace `aztec::oracle::shared_secret`'s `get_shared_secret` and `get_shared_secrets`. `aztec::messages::delivery::messaging_secret_derivation::compute_messaging_secret_from_point` replaces `compute_app_siloed_shared_secret_from_point` and `compute_app_siloed_shared_secret` in `aztec::keys::ecdh_shared_secret`. In `aztec::messages::encryption::aes128`, `derive_aes_symmetric_key_and_iv_from_encryption_secret` replaces `derive_aes_symmetric_key_and_iv_from_shared_secret`. Contracts built with this version call the ECDH messaging secrets oracle by its new name, so they need a PXE on oracle interface 33.8 or later to decrypt their messages.
 - **`try_get_sk_app` replaces `get_nhk_app`, `get_ovsk_app` and `get_key_validation_request`.** The old functions still work and are deprecated. `try_get_sk_app`, in `aztec::keys::getters`, takes the type of the key (`KeyType::nullifier_hiding()`, `incoming_viewing()`, `outgoing_viewing()` or `tagging()`), and returns `None` instead of failing when no account in scope has the key. Code that relied on the failure calls `expect` on the result.
 
