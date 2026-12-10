@@ -273,6 +273,7 @@ describe('CheckpointProposalJob', () => {
     // The integrated header and Inbox preflight resolves the checkpoint's final position to a live bucket; the job
     // publishes with the sequence it returns.
     publisher.validateCheckpointHeaderAndInbox.mockResolvedValue(0n);
+    publisher.getL1GasPriceAboveCap.mockResolvedValue(undefined);
 
     l2BlockSource = mock<L2BlockSource>();
     l2BlockSource.getCheckpointsData.mockResolvedValue([]);
@@ -3536,6 +3537,75 @@ describe('CheckpointProposalJob', () => {
       expect(validatorClient.createCheckpointProposal).not.toHaveBeenCalled();
       // Should not publish anything
       expect(publisher.enqueueProposeCheckpoint).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('L1 gas price above the publisher cap before broadcast', () => {
+    const aboveCap = { baseFee: 10n, priorityFee: 2n, limit: 11n };
+
+    beforeEach(() => {
+      timetable = makeSingleBlockTimetable();
+      job.setTimetable(timetable);
+      dateProvider.setTime(buildFrameStartSeconds() * 1000);
+    });
+
+    it('abandons the checkpoint before signing or gossiping when L1 gas price exceeds the cap', async () => {
+      publisher.getL1GasPriceAboveCap.mockResolvedValue(aboveCap);
+      const { txs, block } = await setupTxsAndBlock(p2p, globalVariables, 1, chainId);
+      checkpointBuilder.seedBlocks([block], [txs]);
+      validatorClient.collectAttestations.mockResolvedValue(getAttestations(block));
+
+      const checkpoint = await job.executeAndAwait();
+
+      expect(checkpoint).toBeUndefined();
+      expect(checkpointBuilder.buildBlockCalls).toHaveLength(1);
+      expect(validatorClient.createCheckpointProposal).not.toHaveBeenCalled();
+      expect(blockSink.addProposedCheckpoint).not.toHaveBeenCalled();
+      expect(p2p.broadcastCheckpointProposal).not.toHaveBeenCalled();
+      expect(publisher.enqueueProposeCheckpoint).not.toHaveBeenCalled();
+      expect(blockSink.pruneAbandonedProposedBlocks).toHaveBeenCalledTimes(1);
+      expect(publisher.sendRequestsAt).toHaveBeenCalledWith(SlotNumber(newSlotNumber));
+      expect(metrics.recordCheckpointProposalFailed).toHaveBeenCalledWith('l1_gas_price_above_cap');
+    });
+
+    it('broadcasts and proposes above the cap when skipping is disabled', async () => {
+      job.updateConfig({ skipBuildingAboveL1GasPriceMax: false });
+      publisher.getL1GasPriceAboveCap.mockResolvedValue(aboveCap);
+      const { txs, block } = await setupTxsAndBlock(p2p, globalVariables, 1, chainId);
+      checkpointBuilder.seedBlocks([block], [txs]);
+      validatorClient.collectAttestations.mockResolvedValue(getAttestations(block));
+
+      const checkpoint = await job.executeAndAwait();
+
+      expect(checkpoint).toBeDefined();
+      expect(p2p.broadcastCheckpointProposal).toHaveBeenCalledTimes(1);
+      expect(publisher.enqueueProposeCheckpoint).toHaveBeenCalledTimes(1);
+      expect(publisher.getL1GasPriceAboveCap).not.toHaveBeenCalled();
+    });
+
+    it('broadcasts and proposes anyway when comparing the L1 gas price fails', async () => {
+      publisher.getL1GasPriceAboveCap.mockRejectedValue(new Error('rpc unavailable'));
+      const { txs, block } = await setupTxsAndBlock(p2p, globalVariables, 1, chainId);
+      checkpointBuilder.seedBlocks([block], [txs]);
+      validatorClient.collectAttestations.mockResolvedValue(getAttestations(block));
+
+      const checkpoint = await job.executeAndAwait();
+
+      expect(checkpoint).toBeDefined();
+      expect(p2p.broadcastCheckpointProposal).toHaveBeenCalledTimes(1);
+      expect(publisher.enqueueProposeCheckpoint).toHaveBeenCalledTimes(1);
+    });
+
+    it('still returns the built checkpoint in fisherman mode when L1 gas price exceeds the cap', async () => {
+      job.updateConfig({ fishermanMode: true });
+      publisher.getL1GasPriceAboveCap.mockResolvedValue(aboveCap);
+      const { txs, block } = await setupTxsAndBlock(p2p, globalVariables, 1, chainId);
+      checkpointBuilder.seedBlocks([block], [txs]);
+
+      const checkpoint = await job.executeAndAwait();
+
+      expect(checkpoint).toBeDefined();
+      expect(publisher.getL1GasPriceAboveCap).not.toHaveBeenCalled();
     });
   });
 });

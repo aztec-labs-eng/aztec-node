@@ -1,6 +1,7 @@
 import { type EpochCache, PROPOSER_PIPELINING_SLOT_OFFSET, requireStableCommittee } from '@aztec-labs/epoch-cache';
 import { SimulationOverridesBuilder, type SimulationOverridesPlan } from '@aztec-labs/ethereum/contracts';
 import type { L1FeeAnalyzer } from '@aztec-labs/ethereum/l1-fee-analysis';
+import type { L1GasPriceAboveCap } from '@aztec-labs/ethereum/l1-tx-utils';
 import {
   BlockNumber,
   CheckpointNumber,
@@ -320,7 +321,7 @@ export class CheckpointProposalJob implements Traceable {
     event: 'build-failed' | 'publish-failed' | 'block-build-failed',
     message: string,
     context: LogData & { reason: string },
-    log: { level: 'verbose' | 'warn' } | { level: 'error'; err: unknown },
+    log: { level: 'verbose' | 'info' | 'warn' } | { level: 'error'; err: unknown },
   ): void {
     const eventMessages = {
       'build-failed': `Checkpoint build failed for slot ${this.targetSlot}`,
@@ -1281,6 +1282,38 @@ export class CheckpointProposalJob implements Traceable {
         );
         this.metrics.recordCheckpointSuccess();
         return { kind: 'built-only', checkpoint };
+      }
+
+      // Re-check L1 gas against the publisher cap after building: if fees rose above the cap while the checkpoint was
+      // built, the L1 proposal is unlikely to mine, so abandon before gossiping so the next slot does not pipeline on
+      // top of a checkpoint that will not land.
+      if (this.config.skipBuildingAboveL1GasPriceMax) {
+        let aboveCap: L1GasPriceAboveCap | undefined;
+        try {
+          aboveCap = await this.publisher.getL1GasPriceAboveCap();
+        } catch (err) {
+          this.log.warn(`Failed to compare L1 gas price against the publisher cap, broadcasting anyway`, {
+            slot: this.targetSlot,
+            checkpointNumber: this.checkpointNumber,
+            err,
+          });
+        }
+        if (aboveCap) {
+          this.reportCheckpointFailure(
+            'build-failed',
+            `Skipping checkpoint broadcast for slot ${this.targetSlot}: L1 gas above cap`,
+            {
+              slot: this.targetSlot,
+              checkpointNumber: this.checkpointNumber,
+              ...aboveCap,
+              publisher: this.publisher.getSenderAddress(),
+              reason: 'l1_gas_price_above_cap',
+            },
+            { level: 'info' },
+          );
+          this.metrics.recordCheckpointProposalFailed('l1_gas_price_above_cap');
+          return undefined;
+        }
       }
 
       // Validate the header and the Inbox consumption against L1 state before broadcasting: the parent the header

@@ -149,8 +149,8 @@ export interface SequencerConfig {
    */
   minPeersToPropose?: number;
   /**
-   * Skip a build-loop iteration when the L1 base fee plus the publisher's estimated tip exceeds `L1_GAS_PRICE_MAX`.
-   * The proposer checks again in the next L1 slot.
+   * Skip a build-loop iteration (and checkpoint broadcast if fees rise while building) when the L1 base fee plus the
+   * publisher's estimated tip exceeds `L1_GAS_PRICE_MAX`. The proposer checks again in the next L1 slot before building.
    */
   skipBuildingAboveL1GasPriceMax?: boolean;
   /**
