@@ -47,8 +47,9 @@
 //! The pre messaging secret is that of a handshake the sender established with the recipient, so each handshake has
 //! one sequence per contract.
 //!
-//! - **What the send at index 0 checks:** that the handshake registry holds the handshake, either via
-//!   [`constrain_preexisting_handshake_secrets`] or from the return value of the registry call that creates it.
+//! - **What the send at index 0 checks:** that the handshake registry stored the handshake and that it supports
+//!   constrained delivery, either via [`constrain_preexisting_handshake_secrets`] or from the return value of the
+//!   registry call that creates it.
 //! - **Who can take the next index:** only the handshake's sender, as the sequence nullifiers include the handshake's
 //!   sender-only secret, which only they know (see [`compute_handshake_sequence_nullifier`]).
 //! - **A single sequence per messaging secret:** relies on the handshake registry storing each handshake secret only
@@ -85,7 +86,9 @@
 
 use crate::context::PrivateContext;
 use crate::keys::getters::get_public_keys;
-use crate::messages::delivery::handshake::{AppSiloedHandshakeSecrets, VALIDATE_HANDSHAKE_SELECTOR};
+use crate::messages::delivery::handshake::{
+    AppSiloedHandshakeSecrets, VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR,
+};
 use crate::messages::delivery::messaging_secret_derivation::{
     compute_messaging_secret, compute_recipient_tsk_pre_messaging_secret, MessagingSecretKind,
 };
@@ -102,7 +105,9 @@ pub(crate) global DOM_SEP__RECIPIENT_TSK_SEQUENCE_NULLIFIER: u32 = 3135815231;
 /// Anchors a pre-existing handshake's untrusted `(secrets, index)` to the registry before its constrained tag is
 /// emitted.
 ///
-/// - at index 0: `validate_handshake` binds the oracle-supplied secrets to the stored handshake.
+/// - at index 0: `validate_handshake_for_constrained_delivery` binds the oracle-supplied secrets to a stored handshake
+/// that supports
+///   constrained delivery.
 /// - at index > 0: the prior sequence nullifier must exist, anchoring back to the index-0 check.
 pub(crate) fn constrain_preexisting_handshake_secrets(
     context: &mut PrivateContext,
@@ -115,7 +120,7 @@ pub(crate) fn constrain_preexisting_handshake_secrets(
     if index == 0 {
         let _ = context.call_private_function(
             registry,
-            VALIDATE_HANDSHAKE_SELECTOR,
+            VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR,
             [sender.to_field(), recipient.to_field(), secrets.pre_messaging_secret, secrets.sender_only],
         );
     } else {
@@ -216,7 +221,9 @@ mod test {
     use crate::hash::hash_args;
     use crate::history::nullifier::assert_nullifier_existed_by;
     use crate::keys::getters::get_public_keys;
-    use crate::messages::delivery::handshake::{AppSiloedHandshakeSecrets, VALIDATE_HANDSHAKE_SELECTOR};
+    use crate::messages::delivery::handshake::{
+        AppSiloedHandshakeSecrets, VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR,
+    };
     use crate::messages::delivery::messaging_secret_derivation::get_recipient_tsk_pre_messaging_secret;
     use crate::protocol::{address::AztecAddress, hash::compute_siloed_nullifier, traits::{FromField, ToField}};
     use crate::test::helpers::test_environment::TestEnvironment;
@@ -273,7 +280,7 @@ mod test {
             let request = context.private_call_requests.get(0);
             assert_eq(request.call_context.msg_sender, context.this_address());
             assert_eq(request.call_context.contract_address, registry);
-            assert_eq(request.call_context.function_selector, VALIDATE_HANDSHAKE_SELECTOR);
+            assert_eq(request.call_context.function_selector, VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR);
             assert(!request.call_context.is_static_call);
             assert_eq(
                 request.args_hash,

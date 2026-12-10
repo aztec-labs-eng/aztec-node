@@ -55,7 +55,7 @@ pub(crate) fn resolve_onchain_delivery_secrets(
 ) -> OnchainDeliverySecrets {
     messaging_secret_derivation.map_or_else(
         || default_messaging_secret(context, sender, recipient, mode),
-        |derivation| derivation.into_onchain_delivery_secrets(context, sender, recipient),
+        |derivation| derivation.into_onchain_delivery_secrets(context, sender, recipient, mode),
     )
 }
 
@@ -68,7 +68,7 @@ fn default_messaging_secret(
 ) -> OnchainDeliverySecrets {
     // Safety: constrained delivery validates that the handshake exists, and unconstrained delivery needs no guarantees.
     let existing_handshake =
-        unsafe { get_app_siloed_handshake(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, sender, recipient) };
+        unsafe { get_app_siloed_handshake(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, sender, recipient, mode) };
     // Safety: the choice of strategy is unconstrained and up to the wallet, but constrained delivery verifies the
     // resulting secret, and rejects those it cannot verify.
     let strategy = unsafe {
@@ -168,8 +168,11 @@ mod test {
     };
     use crate::messages::delivery::constrained_delivery::compute_recipient_tsk_sequence_nullifier;
     use crate::messages::delivery::handshake::{
-        AppSiloedHandshake, AppSiloedHandshakeSecrets, ExistingHandshake, GET_APP_SILOED_HANDSHAKE_SELECTOR,
+        AppSiloedHandshake,
+        AppSiloedHandshakeSecrets,
+        ExistingHandshake,
         HandshakeDetails,
+        test::{mock_app_siloed_handshakes, post_quantum_handshake_details_without_constrained_delivery_support},
     };
     use crate::messages::delivery::{
         messaging_secret_derivation::{compute_messaging_secret, MessagingSecretDerivation, MessagingSecretKind},
@@ -182,9 +185,7 @@ mod test {
         hash::{compute_log_tag, poseidon2_hash},
         traits::{FromField, Serialize, ToField},
     };
-    use crate::standard_addresses::{
-        STANDARD_HANDSHAKE_REGISTRY_ADDRESS, STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS,
-    };
+    use crate::standard_addresses::STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS;
     use crate::test::helpers::test_environment::TestEnvironment;
     use super::{
         derive_log_tag, OnchainDeliveryMode, raw_tag_from_secret_and_index, resolve_onchain_delivery_secrets,
@@ -282,6 +283,33 @@ mod test {
                     },
                 ))
                 .returns(ResolvedMessagingSecretStrategy::existing_handshake());
+
+            let _ = resolve_and_derive_log_tag(context, mode, Option::none());
+
+            assert_eq(resolve_oracle.times_called(), 1);
+        });
+    }
+
+    #[test]
+    unconstrained fn tells_the_wallet_there_is_no_handshake_for_constrained_delivery_if_none_supports_it() {
+        let env = TestEnvironment::new();
+        let mode = OnchainDeliveryMode::onchain_constrained();
+
+        env.private_context(|context| {
+            mock_existing_handshake(Option::some(
+                AppSiloedHandshake {
+                    secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 99 },
+                    details: post_quantum_handshake_details_without_constrained_delivery_support(),
+                },
+            ));
+            let _ = OracleMock::mock("aztec_prv_getNextTaggingIndex").returns(3);
+            let _ = OracleMock::mock("aztec_prv_isNullifierPending").returns(false);
+            let resolve_oracle = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV3")
+                .with_params((
+                    SENDER, RECIPIENT, mode,
+                    RecipientInfo { existing_handshake: Option::none(), has_post_quantum_public_key: false },
+                ))
+                .returns(ResolvedMessagingSecretStrategy::recipient_tsk(8));
 
             let _ = resolve_and_derive_log_tag(context, mode, Option::none());
 
@@ -529,12 +557,11 @@ mod test {
     }
 
     unconstrained fn mock_existing_handshake(maybe_handshake: Option<AppSiloedHandshake>) {
-        let _ = OracleMock::mock("aztec_utl_callUtilityFunction")
-            .with_params((
-                STANDARD_HANDSHAKE_REGISTRY_ADDRESS, GET_APP_SILOED_HANDSHAKE_SELECTOR,
-                [SENDER.to_field(), RECIPIENT.to_field()],
-            ))
-            .returns(maybe_handshake.serialize());
+        mock_app_siloed_handshakes(
+            SENDER,
+            RECIPIENT,
+            maybe_handshake.map_or(BoundedVec::new(), |handshake| BoundedVec::from_array([handshake])),
+        );
     }
 
     /// Resolves the delivery's messaging secret and derives its tag, as on-chain delivery does.

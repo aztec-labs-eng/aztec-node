@@ -7,7 +7,7 @@ mod test;
 pub contract OnchainDeliveryTest {
     use aztec::{
         macros::{events::event, functions::external, storage::storage},
-        messages::delivery::{MessageDelivery, OnchainDeliveryMode},
+        messages::delivery::{handshake::get_handshake_for_constrained_delivery, MessageDelivery, OnchainDeliveryMode},
         note::note_viewer_options::NoteViewerOptions,
         oracle::notes::get_next_tagging_index,
         protocol::{
@@ -15,12 +15,10 @@ pub contract OnchainDeliveryTest {
             constants::DOM_SEP__CONSTRAINED_MSG_LOG_TAG,
             hash::{compute_log_tag, poseidon2_hash},
         },
-        standard_addresses::STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
         state_vars::{Owned, PrivateSet},
     };
     use balance_set::BalanceSet;
     use field_note::FieldNote;
-    use handshake_registry_contract::HandshakeRegistry;
 
     #[event]
     struct DeliveryEvent {
@@ -88,14 +86,12 @@ pub contract OnchainDeliveryTest {
         self.emit(DeliveryEvent { value: 2 }).deliver_to(recipient, MessageDelivery::onchain_constrained());
     }
 
-    /// Test reads go through this wrapper so the registry sees this contract as
-    /// [HandshakeRegistry::get_app_siloed_handshake]'s msg_sender.
+    /// Returns the messaging secret of the handshake from `sender` to `recipient` that constrained delivery reuses.
+    ///
+    /// Test reads go through this wrapper so the registry silos the secrets to this contract.
     #[external("utility")]
     unconstrained fn get_messaging_secret(sender: AztecAddress, recipient: AztecAddress) -> Option<Field> {
-        let registry = HandshakeRegistry::at(STANDARD_HANDSHAKE_REGISTRY_ADDRESS);
-        self.call(registry.get_app_siloed_handshake(sender, recipient)).map(|handshake| {
-            handshake.secrets.messaging_secret()
-        })
+        get_handshake_for_constrained_delivery(sender, recipient).map(|handshake| handshake.secrets.messaging_secret())
     }
 
     /// Returns the values of all `FieldNote`s discovered for `owner`. The e2e test derives both the count and the
