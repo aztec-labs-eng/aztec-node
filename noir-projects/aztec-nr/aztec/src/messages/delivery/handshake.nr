@@ -1,4 +1,4 @@
-use crate::protocol::traits::{Deserialize, Serialize};
+use crate::protocol::traits::{Deserialize, Packable, Serialize};
 
 use crate::{
     context::PrivateContext,
@@ -33,17 +33,48 @@ pub struct AppSiloedHandshakeSecrets {
     pub sender_only: Field,
 }
 
-/// A handshake a sender has already established with a recipient.
-pub(crate) struct ExistingHandshake {
+global NON_INTERACTIVE_HANDSHAKE_KIND: u8 = 1;
+global INTERACTIVE_HANDSHAKE_KIND: u8 = 2;
+
+/// How a handshake was established and what it guarantees.
+#[derive(Deserialize, Eq, Packable, Serialize)]
+pub struct HandshakeDetails {
+    kind: u8,
     post_quantum: bool,
+    supports_constrained_delivery: bool,
 }
 
-impl ExistingHandshake {
-    /// A handshake whose secret someone able to break elliptic curve keys, for example with a quantum computer, can
-    /// compute from publicly available information.
-    pub(crate) fn classical() -> Self {
-        Self { post_quantum: false }
+impl HandshakeDetails {
+    /// The details of a handshake the sender established alone. It supports constrained delivery, but is not
+    /// post-quantum.
+    pub fn non_interactive() -> Self {
+        Self { kind: NON_INTERACTIVE_HANDSHAKE_KIND, post_quantum: false, supports_constrained_delivery: true }
     }
+
+    /// The details of a handshake the recipient signed. It supports constrained delivery, and is post-quantum provided
+    /// that the wallets agreed on its shared secret over a post-quantum channel.
+    pub fn interactive() -> Self {
+        Self { kind: INTERACTIVE_HANDSHAKE_KIND, post_quantum: true, supports_constrained_delivery: true }
+    }
+
+    /// Whether the handshake's secret stays private from someone able to break elliptic curve keys, for example with a
+    /// quantum computer.
+    pub(crate) fn is_post_quantum(self) -> bool {
+        self.post_quantum
+    }
+}
+
+/// A handshake the registry stores, as the calling contract sees it.
+#[derive(Deserialize, Eq, Serialize)]
+pub struct AppSiloedHandshake {
+    /// The handshake's secrets, siloed to the calling contract.
+    pub secrets: AppSiloedHandshakeSecrets,
+    pub details: HandshakeDetails,
+}
+
+/// A handshake a sender has already established with a recipient.
+pub(crate) struct ExistingHandshake {
+    pub(crate) post_quantum: bool,
 }
 
 pub(crate) global PROVIDED_SECRETS_ARRAY_BASE_SLOT: Field =
@@ -52,8 +83,8 @@ pub(crate) global PROVIDED_SECRETS_ARRAY_BASE_SLOT: Field =
 // This module cannot import the handshake registry interface because the registry contract depends on aztec-nr. These
 // selector constants pin the registry ABI surface this library calls. The registry's test suite compares them against
 // its macro-generated `HandshakeRegistry::at(...).method(...).selector` values so signature drift fails in tests.
-pub global GET_APP_SILOED_SECRETS_SELECTOR: FunctionSelector =
-    comptime { FunctionSelector::from_signature("get_app_siloed_secrets((Field),(Field))") };
+pub global GET_APP_SILOED_HANDSHAKE_SELECTOR: FunctionSelector =
+    comptime { FunctionSelector::from_signature("get_app_siloed_handshake((Field),(Field))") };
 pub global NON_INTERACTIVE_HANDSHAKE_SELECTOR: FunctionSelector =
     comptime { FunctionSelector::from_signature("non_interactive_handshake((Field),(Field))") };
 pub global INTERACTIVE_HANDSHAKE_SELECTOR: FunctionSelector =
@@ -63,18 +94,18 @@ pub global GET_HANDSHAKES_SELECTOR: FunctionSelector =
 pub global VALIDATE_HANDSHAKE_SELECTOR: FunctionSelector =
     comptime { FunctionSelector::from_signature("validate_handshake((Field),(Field),(Field,Field))") };
 
-/// Reads the existing app-siloed handshake secrets for `(sender, recipient)` from the registry.
+/// Reads the existing handshake for `(sender, recipient)` from the registry.
 ///
 /// Returns `None` when no handshake has been registered for the pair yet, in which case the caller decides how to
 /// source a messaging secret (see [`super::tag::resolve_onchain_delivery_messaging_secret`]).
-pub(crate) unconstrained fn get_existing_app_siloed_handshake_secrets(
+pub(crate) unconstrained fn get_app_siloed_handshake(
     registry: AztecAddress,
     sender: AztecAddress,
     recipient: AztecAddress,
-) -> Option<AppSiloedHandshakeSecrets> {
+) -> Option<AppSiloedHandshake> {
     let returns = call_utility_function(
         registry,
-        GET_APP_SILOED_SECRETS_SELECTOR,
+        GET_APP_SILOED_HANDSHAKE_SELECTOR,
         [sender.to_field(), recipient.to_field()],
     );
     Deserialize::deserialize(returns)
