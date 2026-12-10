@@ -25,7 +25,7 @@ import {
   L1PublishedData,
   PublishedCheckpoint,
 } from '@aztec-labs/stdlib/checkpoint';
-import { type L1RollupConstants, getSlotRangeForEpoch } from '@aztec-labs/stdlib/epoch-helpers';
+import { type L1RollupConstants, getSlotRangeForEpoch, getTimestampForSlot } from '@aztec-labs/stdlib/epoch-helpers';
 import type { CheckpointAttestation } from '@aztec-labs/stdlib/p2p';
 import {
   TEST_COORDINATION_SIGNATURE_CONTEXT,
@@ -39,6 +39,7 @@ import type {
   ValidatorsEpochPerformance,
   ValidatorsStats,
 } from '@aztec-labs/stdlib/validators';
+import type { InboxEndpointReader } from '@aztec-labs/validator-client';
 import { jest } from '@jest/globals';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
@@ -50,6 +51,7 @@ describe('sentinel', () => {
   let archiver: MockProxy<L2BlockSource>;
   let p2p: MockProxy<P2PClient>;
   let reexecutionTracker: CheckpointReexecutionTracker;
+  let inbox: MockProxy<InboxEndpointReader>;
 
   let kvStore: AztecLMDBStoreV2;
   let store: SentinelStore;
@@ -64,6 +66,7 @@ describe('sentinel', () => {
     slashInactivityPenalty: 100n,
     slashInactivityTargetPercentage: 0.8,
     slashInactivityConsecutiveEpochThreshold: 1,
+    slashUnpublishedCheckpointPenalty: 0n,
     sentinelEpochEndBufferSlots: 2,
     l1ChainId: TEST_COORDINATION_SIGNATURE_CONTEXT.chainId,
     rollupAddress: TEST_COORDINATION_SIGNATURE_CONTEXT.rollupAddress,
@@ -75,6 +78,13 @@ describe('sentinel', () => {
     archiver.getGenesisBlockHash.mockReturnValue(GENESIS_BLOCK_HEADER_HASH);
     p2p = mock<P2PClient>();
     reexecutionTracker = new CheckpointReexecutionTracker();
+    inbox = {
+      client: { getBlockNumber: jest.fn<() => Promise<bigint>>().mockResolvedValue(900n) },
+      getBucketAtOrBeforeTotal: jest.fn<InboxEndpointReader['getBucketAtOrBeforeTotal']>().mockResolvedValue({
+        seq: 0n,
+        bucket: { rollingHash: Fr.ZERO, totalMsgCount: 0n, timestamp: 1n, msgCount: 0 },
+      }),
+    } as unknown as MockProxy<InboxEndpointReader>;
 
     kvStore = await openTmpStore('sentinel-test');
     store = new SentinelStore(kvStore, { historyLength: 10, historicEpochPerformanceLength: 5 });
@@ -102,7 +112,7 @@ describe('sentinel', () => {
     epochCache.getEpochNow.mockReturnValue(epoch);
     epochCache.getL1Constants.mockReturnValue(l1Constants);
 
-    sentinel = new TestSentinel(epochCache, archiver, p2p, store, reexecutionTracker, config);
+    sentinel = new TestSentinel(epochCache, archiver, p2p, store, reexecutionTracker, inbox, config);
   });
 
   afterEach(async () => {
@@ -411,6 +421,8 @@ describe('sentinel', () => {
 
     describe('valid proposal that never reached L1 (cases 5a and 5b)', () => {
       const checkpointNumber = CheckpointNumber(5);
+      const inboxTotalMsgCount = 7n;
+      let inboxRollingHash: Fr;
       let parent: Checkpoint;
       let confirmedByNumber: Map<CheckpointNumber, Checkpoint>;
 
@@ -428,13 +440,29 @@ describe('sentinel', () => {
       });
 
       /** Records a valid outcome for the slot's proposal, built on the given parent archive root. */
-      const recordValidProposal = (number: CheckpointNumber, lastArchiveRoot: Fr | undefined) =>
+      const recordValidProposal = (
+        number: CheckpointNumber,
+        lastArchiveRoot: Fr | undefined,
+        inboxOverrides: { totalMsgCount?: bigint; rollingHash?: Fr } = {},
+      ) =>
         reexecutionTracker.recordOutcome(slot, block.archive.root, 'valid', number, {
           lastArchiveRoot,
           payloadHash: attestations[0].getPayloadHash(),
+          inboxTotalMsgCount: 'totalMsgCount' in inboxOverrides ? inboxOverrides.totalMsgCount : inboxTotalMsgCount,
+          inboxRollingHash: 'rollingHash' in inboxOverrides ? inboxOverrides.rollingHash : inboxRollingHash,
         });
 
       beforeEach(async () => {
+        inboxRollingHash = Fr.random();
+        inbox.getBucketAtOrBeforeTotal.mockResolvedValue({
+          seq: 4n,
+          bucket: {
+            rollingHash: inboxRollingHash,
+            totalMsgCount: inboxTotalMsgCount,
+            timestamp: getTimestampForSlot(slot, l1Constants),
+            msgCount: 7,
+          },
+        });
         parent = await Checkpoint.random(CheckpointNumber(checkpointNumber - 1), {
           numBlocks: 1,
           slotNumber: SlotNumber(slot - 2),
@@ -569,12 +597,207 @@ describe('sentinel', () => {
         expect(activity[proposer.toString()]).toEqual('checkpoint-valid');
       });
 
+      it('stays checkpoint-valid when the tracker record has no Inbox endpoint data', async () => {
+        recordValidProposal(checkpointNumber, parent.archive.root, { totalMsgCount: undefined });
+
+        const activity = await sentinel.getSlotActivity(slot, epoch, proposer, committee);
+        expect(activity[proposer.toString()]).toEqual('checkpoint-valid');
+      });
+
+      describe('Inbox endpoint verification on L1', () => {
+        it('flags checkpoint-orphaned and excuses missing attestations when L1 rolling hash no longer matches', async () => {
+          inbox.getBucketAtOrBeforeTotal.mockResolvedValue({
+            seq: 4n,
+            bucket: {
+              rollingHash: Fr.random(),
+              totalMsgCount: inboxTotalMsgCount,
+              timestamp: getTimestampForSlot(slot, l1Constants),
+              msgCount: 7,
+            },
+          });
+          p2p.getCheckpointAttestationsForSlot.mockResolvedValue(attestations.slice(0, 3));
+
+          const activity = await sentinel.getSlotActivity(slot, epoch, proposer, committee);
+          expect(activity[proposer.toString()]).toEqual('checkpoint-orphaned');
+          expect(activity[committee[3].toString()]).toBeUndefined();
+        });
+
+        it('flags checkpoint-orphaned and excuses missing attestations when position is now inside a bucket', async () => {
+          inbox.getBucketAtOrBeforeTotal.mockResolvedValue({
+            seq: 3n,
+            bucket: {
+              rollingHash: Fr.random(),
+              totalMsgCount: inboxTotalMsgCount - 2n,
+              timestamp: getTimestampForSlot(slot, l1Constants),
+              msgCount: 5,
+            },
+          });
+          p2p.getCheckpointAttestationsForSlot.mockResolvedValue(attestations.slice(0, 3));
+
+          const activity = await sentinel.getSlotActivity(slot, epoch, proposer, committee);
+          expect(activity[proposer.toString()]).toEqual('checkpoint-orphaned');
+          expect(activity[committee[3].toString()]).toBeUndefined();
+        });
+
+        it('flags checkpoint-orphaned and excuses missing attestations when matching bucket opened after the slot ended', async () => {
+          inbox.getBucketAtOrBeforeTotal.mockResolvedValue({
+            seq: 4n,
+            bucket: {
+              rollingHash: inboxRollingHash,
+              totalMsgCount: inboxTotalMsgCount,
+              timestamp: getTimestampForSlot(SlotNumber(slot + 1), l1Constants),
+              msgCount: 7,
+            },
+          });
+          p2p.getCheckpointAttestationsForSlot.mockResolvedValue(attestations.slice(0, 3));
+
+          const activity = await sentinel.getSlotActivity(slot, epoch, proposer, committee);
+          expect(activity[proposer.toString()]).toEqual('checkpoint-orphaned');
+          expect(activity[committee[3].toString()]).toBeUndefined();
+        });
+
+        it('stays checkpoint-valid without tagging missed attestations when below quorum and Inbox endpoint is invalidated', async () => {
+          inbox.getBucketAtOrBeforeTotal.mockResolvedValue({
+            seq: 4n,
+            bucket: {
+              rollingHash: Fr.random(),
+              totalMsgCount: inboxTotalMsgCount,
+              timestamp: getTimestampForSlot(slot, l1Constants),
+              msgCount: 7,
+            },
+          });
+          p2p.getCheckpointAttestationsForSlot.mockResolvedValue(attestations.slice(0, 2));
+
+          const activity = await sentinel.getSlotActivity(slot, epoch, proposer, committee);
+          expect(activity[proposer.toString()]).toEqual('checkpoint-valid');
+          expect(activity[committee[1].toString()]).toEqual('attestation-sent');
+          expect(activity[committee[2].toString()]).toBeUndefined();
+          expect(activity[committee[3].toString()]).toBeUndefined();
+        });
+
+        it('fails safe to checkpoint-valid when the Inbox bucket ring has evicted the endpoint', async () => {
+          inbox.getBucketAtOrBeforeTotal.mockResolvedValue(undefined);
+          p2p.getCheckpointAttestationsForSlot.mockResolvedValue(attestations.slice(0, 3));
+
+          const activity = await sentinel.getSlotActivity(slot, epoch, proposer, committee);
+          expect(activity[proposer.toString()]).toEqual('checkpoint-valid');
+        });
+
+        it('fails safe to checkpoint-valid when L1 Inbox cannot be read', async () => {
+          inbox.getBucketAtOrBeforeTotal.mockRejectedValue(new Error('rpc timeout'));
+          p2p.getCheckpointAttestationsForSlot.mockResolvedValue(attestations.slice(0, 3));
+
+          const activity = await sentinel.getSlotActivity(slot, epoch, proposer, committee);
+          expect(activity[proposer.toString()]).toEqual('checkpoint-valid');
+        });
+      });
+
       it('prefers L1-mined over an unpublished or orphaned classification', async () => {
         const checkpoint = await Checkpoint.random(checkpointNumber, { numBlocks: 1, slotNumber: slot });
         mineCheckpointForSlot(checkpoint);
 
         const activity = await sentinel.getSlotActivity(slot, epoch, proposer, committee);
         expect(activity[proposer.toString()]).toEqual('checkpoint-mined');
+      });
+
+      describe('unpublished checkpoint offense emission in processSlot', () => {
+        let emitted: WantToSlashArgs[][];
+
+        beforeEach(() => {
+          emitted = [];
+          sentinel.on(WANT_TO_SLASH_EVENT, args => emitted.push(args));
+          epochCache.getCommittee.mockResolvedValue(
+            makeCommitteeLookup({
+              committee,
+              seed: 0n,
+              epoch,
+              isEscapeHatchOpen: false,
+            }),
+          );
+          epochCache.computeProposerIndex.mockReturnValue(0n);
+          p2p.getCheckpointAttestationsForSlot.mockResolvedValue(attestations.slice(0, 3));
+        });
+
+        it('emits a zero-amount UNPUBLISHED_CHECKPOINT offense by default when checkpoint-unpublished is detected', async () => {
+          await sentinel.doProcessSlot(slot);
+
+          expect(emitted).toEqual([
+            [
+              {
+                validator: proposer,
+                amount: 0n,
+                offenseType: OffenseType.UNPUBLISHED_CHECKPOINT,
+                epochOrSlot: BigInt(slot),
+              },
+            ],
+          ]);
+        });
+
+        it('emits UNPUBLISHED_CHECKPOINT with the updated penalty after updateConfig', async () => {
+          sentinel.updateConfig({ slashUnpublishedCheckpointPenalty: 250n });
+
+          await sentinel.doProcessSlot(slot);
+
+          expect(emitted).toEqual([
+            [
+              {
+                validator: proposer,
+                amount: 250n,
+                offenseType: OffenseType.UNPUBLISHED_CHECKPOINT,
+                epochOrSlot: BigInt(slot),
+              },
+            ],
+          ]);
+        });
+
+        it('does not emit UNPUBLISHED_CHECKPOINT when the proposal is orphaned', async () => {
+          confirmedByNumber.delete(parent.number);
+
+          await sentinel.doProcessSlot(slot);
+
+          expect(emitted).toEqual([]);
+        });
+
+        it('does not emit UNPUBLISHED_CHECKPOINT when attestations are below quorum', async () => {
+          p2p.getCheckpointAttestationsForSlot.mockResolvedValue(attestations.slice(0, 2));
+
+          await sentinel.doProcessSlot(slot);
+
+          expect(emitted).toEqual([]);
+        });
+
+        it('does not emit UNPUBLISHED_CHECKPOINT when the checkpoint landed on L1', async () => {
+          const checkpoint = await Checkpoint.random(checkpointNumber, { numBlocks: 1, slotNumber: slot });
+          mineCheckpointForSlot(checkpoint);
+
+          await sentinel.doProcessSlot(slot);
+
+          expect(emitted).toEqual([]);
+        });
+
+        it('does not emit UNPUBLISHED_CHECKPOINT when the Inbox endpoint was invalidated on L1', async () => {
+          inbox.getBucketAtOrBeforeTotal.mockResolvedValue({
+            seq: 4n,
+            bucket: {
+              rollingHash: Fr.random(),
+              totalMsgCount: inboxTotalMsgCount,
+              timestamp: getTimestampForSlot(slot, l1Constants),
+              msgCount: 7,
+            },
+          });
+
+          await sentinel.doProcessSlot(slot);
+
+          expect(emitted).toEqual([]);
+        });
+
+        it('does not emit UNPUBLISHED_CHECKPOINT when L1 Inbox cannot be read', async () => {
+          inbox.getBucketAtOrBeforeTotal.mockRejectedValue(new Error('rpc timeout'));
+
+          await sentinel.doProcessSlot(slot);
+
+          expect(emitted).toEqual([]);
+        });
       });
     });
   });

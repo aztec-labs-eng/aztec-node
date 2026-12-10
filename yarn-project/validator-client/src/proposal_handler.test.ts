@@ -2120,6 +2120,8 @@ describe('ProposalHandler checkpoint validation', () => {
           archiveRoot: proposal.archive.toString(),
           lastArchiveRoot: header.lastArchiveRoot.toString(),
           payloadHash: proposal.getPayloadHash(),
+          inboxTotalMsgCount: 7n,
+          inboxRollingHash,
         });
       });
 

@@ -68,12 +68,18 @@ describe('CheckpointReexecutionTracker', () => {
     expect(tracker.getOutcomeForSlot(SlotNumber(99))).toBeUndefined();
   });
 
-  it('returns the full record for a slot, including the parent archive root and payload hash', () => {
+  it('returns the full record for a slot, including the parent archive root, payload hash, and Inbox endpoint', () => {
     const slot = SlotNumber(42);
     const archive = Fr.random();
     const lastArchive = Fr.random();
     const payloadHash = CheckpointProposalHash(Fr.random().toString());
-    tracker.recordOutcome(slot, archive, 'valid', CheckpointNumber(7), { lastArchiveRoot: lastArchive, payloadHash });
+    const inboxRollingHash = Fr.random();
+    tracker.recordOutcome(slot, archive, 'valid', CheckpointNumber(7), {
+      lastArchiveRoot: lastArchive,
+      payloadHash,
+      inboxTotalMsgCount: 15n,
+      inboxRollingHash,
+    });
 
     expect(tracker.getRecordForSlot(slot)).toEqual({
       outcome: 'valid',
@@ -81,6 +87,8 @@ describe('CheckpointReexecutionTracker', () => {
       archiveRoot: archive.toString(),
       lastArchiveRoot: lastArchive.toString(),
       payloadHash,
+      inboxTotalMsgCount: 15n,
+      inboxRollingHash,
     });
     expect(tracker.getRecordForSlot(SlotNumber(43))).toBeUndefined();
   });

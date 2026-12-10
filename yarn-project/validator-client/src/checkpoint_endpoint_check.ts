@@ -25,7 +25,7 @@ export type InboxEndpointRejection =
  * checkpoint was signed.
  */
 export type InboxEndpointCheckResult =
-  | { verified: true; l1BlockNumber: bigint; bucketSeq: bigint }
+  | { verified: true; l1BlockNumber: bigint; bucketSeq: bigint; bucketTimestamp: bigint }
   | { verified: false; reason: InboxEndpointRejection; l1BlockNumber: bigint; endpointTotal?: bigint }
   /** A read threw: the provider is unreachable, erroring or unsynced. */
   | { verified: false; reason: 'unreadable'; l1BlockNumber?: bigint; err: unknown };
@@ -63,7 +63,7 @@ export async function checkInboxEndpoint(
     if (!found.bucket.rollingHash.equals(inboxRollingHash)) {
       return { verified: false, reason: 'rolling_hash_mismatch', l1BlockNumber, endpointTotal };
     }
-    return { verified: true, l1BlockNumber, bucketSeq: found.seq };
+    return { verified: true, l1BlockNumber, bucketSeq: found.seq, bucketTimestamp: found.bucket.timestamp };
   } catch (err) {
     return { verified: false, reason: 'unreadable', l1BlockNumber, err };
   }

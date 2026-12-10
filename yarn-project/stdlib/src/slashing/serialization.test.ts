@@ -171,6 +171,7 @@ describe('slashing/serialization', () => {
         OffenseType.PROPOSED_DESCENDANT_OF_CHECKPOINT_WITH_INVALID_ATTESTATIONS,
         OffenseType.ATTESTED_TO_INVALID_CHECKPOINT_PROPOSAL,
         OffenseType.BROADCASTED_INVALID_BLOCK_PROPOSAL,
+        OffenseType.UNPUBLISHED_CHECKPOINT,
       ];
 
       [...epochOffenses, ...slotOffenses].forEach((offenseType, index) => {

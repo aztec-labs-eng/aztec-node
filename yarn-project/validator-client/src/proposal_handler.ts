@@ -677,8 +677,21 @@ export class ProposalHandler {
     checkpointNumber: CheckpointNumber,
     lastArchiveRoot: Fr,
     payloadHash: CheckpointProposalHash,
+    inboxRollingHash?: Fr,
+    inboxTotalMsgCount?: bigint,
   ): void {
-    this.reexecutionTracker.recordOutcome(slot, archive, 'valid', checkpointNumber, { lastArchiveRoot, payloadHash });
+    this.reexecutionTracker.recordOutcome(slot, archive, 'valid', checkpointNumber, {
+      lastArchiveRoot,
+      payloadHash,
+      inboxRollingHash,
+      inboxTotalMsgCount,
+    });
+  }
+
+  /** Returns the cumulative L1-to-L2 message leaf count of a locally stored block by archive root, if present. */
+  public async getBlockLeafCountByArchive(archive: Fr): Promise<bigint | undefined> {
+    const block = await this.blockSource.getBlockData({ archive });
+    return block !== undefined ? this.blockLeafCount(block) : undefined;
   }
 
   /**
@@ -2290,6 +2303,8 @@ export class ProposalHandler {
       this.reexecutionTracker.recordOutcome(slot, proposal.archive, outcome, result.checkpointNumber, {
         lastArchiveRoot: proposal.checkpointHeader.lastArchiveRoot,
         payloadHash,
+        inboxTotalMsgCount: lastBlock !== undefined ? this.blockLeafCount(lastBlock) : undefined,
+        inboxRollingHash: proposal.checkpointHeader.inboxRollingHash,
       });
     }
 

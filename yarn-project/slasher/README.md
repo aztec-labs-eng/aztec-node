@@ -140,6 +140,12 @@ List of all slashable offenses in the system:
 **Target**: Proposer who broadcast the invalid checkpoint proposal.
 **Time Unit**: Slot-based offense.
 
+### UNPUBLISHED_CHECKPOINT
+**Description**: A proposer broadcast a valid checkpoint proposal over P2P whose parent landed on L1, whose signed Inbox endpoint is still a live L1 bucket boundary opened before the slot ended, and that received a quorum of committee attestations, yet failed to publish it to L1.
+**Detection**: Sentinel classifies the slot as `checkpoint-unpublished` once two slots have elapsed and the archiver has synced past it, verifying that the proposal was re-executed as valid without equivocation, its parent is on L1 with a matching archive root, no earlier slot landed the same checkpoint number, its signed Inbox endpoint is still valid on L1 (exempting L1 Inbox reorgs and unreadable/evicted L1 views), and a quorum of committee members attested to its payload.
+**Target**: Proposer who failed to publish the checkpoint.
+**Time Unit**: Slot-based offense.
+
 ## Configuration
 
 ### L1 System Settings (L1ContractsConfig)
@@ -183,6 +189,7 @@ with divergent validation limits.
 - `slashProposeInvalidAttestationsPenalty`: Penalty for PROPOSED_INSUFFICIENT_ATTESTATIONS and PROPOSED_INCORRECT_ATTESTATIONS
 - `slashProposeDescendantOfCheckpointWithInvalidAttestationsPenalty`: Penalty for PROPOSED_DESCENDANT_OF_CHECKPOINT_WITH_INVALID_ATTESTATIONS
 - `slashAttestInvalidCheckpointProposalPenalty`: Penalty for ATTESTED_TO_INVALID_CHECKPOINT_PROPOSAL
+- `slashUnpublishedCheckpointPenalty`: Penalty for UNPUBLISHED_CHECKPOINT
 - `slashUnknownPenalty`: Default penalty for unknown offense types
 - `slashMaxPayloadSize`: Limits the number of **unique validators** (across all committees and epochs in a round) that receive non-zero votes. When this cap is hit, the lowest-severity validator-epoch pairs are zeroed out first, so the most severe slashes are always preserved. Note that multiple offenses for the same validator in the same epoch are summed and counted as a single validator entry against this limit.
 
@@ -217,7 +224,7 @@ Each non-proposer committee member is assigned one of:
 - `attestation-missed` if the proposer status was `checkpoint-mined`, `checkpoint-unpublished`, `checkpoint-orphaned` or `checkpoint-valid` but no checkpoint attestation was seen, unless a different checkpoint landed in the parent's position or an earlier slot landed the proposal's checkpoint number
 - none in any other case
 
-`blocks-missed`, `checkpoint-missed`, `checkpoint-invalid`, and `checkpoint-unvalidated` all count as proposer inactivity for the slot. `checkpoint-unpublished` and `checkpoint-orphaned` do not count toward inactivity yet: they are recorded in the sentinel's history and stats only.
+`blocks-missed`, `checkpoint-missed`, `checkpoint-invalid`, and `checkpoint-unvalidated` all count as proposer inactivity for the slot. `checkpoint-unpublished` and `checkpoint-orphaned` do not count toward inactivity: `checkpoint-orphaned` is recorded in the sentinel's history and stats only, while `checkpoint-unpublished` emits a per-slot `UNPUBLISHED_CHECKPOINT` offense with `slashUnpublishedCheckpointPenalty`.
 
 The sentinel evaluates an epoch once `sentinelEpochEndBufferSlots` (default 2) L2 slots have elapsed past the epoch's last slot AND the per-slot recorder has covered that last slot. Epoch evaluation does not wait for an L1 proof — it relies on local-state evidence (the re-execution tracker plus L1 checkpoint landings) — so inactive validators are slashed promptly regardless of prover availability.
 
