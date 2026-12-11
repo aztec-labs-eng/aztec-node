@@ -279,6 +279,7 @@ pub fn encrypt_with_ecdh_secret<let PlaintextLen: u32>(
     recipient: AztecAddress,
     contract_address: AztecAddress,
 ) -> [Field; MESSAGE_CIPHERTEXT_LEN] {
+    // TODO(F-1021): create the ephemeral key and the app-siloed secret in one call, like the hybrid shared secret.
     // Derive ECDH shared secret with recipient using a fresh ephemeral keypair.
     let (eph_sk, eph_pk) = generate_positive_ephemeral_key_pair();
 

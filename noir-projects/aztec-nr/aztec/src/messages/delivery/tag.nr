@@ -67,8 +67,15 @@ fn default_messaging_secret(
     mode: OnchainDeliveryMode,
 ) -> OnchainDeliverySecrets {
     // Safety: constrained delivery validates that the handshake exists, and unconstrained delivery needs no guarantees.
-    let existing_handshake =
-        unsafe { get_preferred_outgoing_handshake(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, sender, recipient, mode) };
+    let existing_handshake = unsafe {
+        get_preferred_outgoing_handshake(
+            STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
+            sender,
+            recipient,
+            mode,
+            false,
+        )
+    };
     // Safety: the choice of strategy is unconstrained and up to the wallet, but constrained delivery verifies the
     // resulting secret, and rejects those it cannot verify.
     let strategy = unsafe {
@@ -168,11 +175,8 @@ mod test {
     };
     use crate::messages::delivery::constrained_delivery::compute_recipient_tsk_sequence_nullifier;
     use crate::messages::delivery::handshake::{
-        AppSiloedHandshakeSecrets,
-        ExistingHandshake,
-        HandshakeDetails,
-        OutgoingHandshake,
-        test::{mock_outgoing_handshakes, post_quantum_handshake_details_without_constrained_delivery_support},
+        AppSiloedHandshakeSecrets, ExistingHandshake, HandshakeDetails, OutgoingHandshake,
+        test::mock_outgoing_handshakes,
     };
     use crate::messages::delivery::{
         messaging_secret_derivation::{compute_messaging_secret, MessagingSecretDerivation, MessagingSecretKind},
@@ -299,7 +303,7 @@ mod test {
             mock_existing_handshake(Option::some(
                 OutgoingHandshake {
                     secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 99 },
-                    details: post_quantum_handshake_details_without_constrained_delivery_support(),
+                    details: HandshakeDetails::post_quantum_non_interactive(),
                 },
             ));
             let _ = OracleMock::mock("aztec_prv_getNextTaggingIndex").returns(3);

@@ -49,6 +49,7 @@ impl AppSiloedHandshakeSecrets {
 
 global NON_INTERACTIVE_HANDSHAKE_KIND: u8 = 1;
 global INTERACTIVE_HANDSHAKE_KIND: u8 = 2;
+global POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_KIND: u8 = 3;
 
 /// How a handshake was established and what it guarantees.
 #[derive(Deserialize, Eq, Packable, Serialize)]
@@ -67,6 +68,15 @@ impl HandshakeDetails {
     /// The details of a handshake the recipient signed.
     pub fn interactive() -> Self {
         Self { kind: INTERACTIVE_HANDSHAKE_KIND, post_quantum: true, supports_constrained_delivery: true }
+    }
+
+    /// The details of a post-quantum handshake the sender established alone.
+    pub fn post_quantum_non_interactive() -> Self {
+        Self {
+            kind: POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_KIND,
+            post_quantum: true,
+            supports_constrained_delivery: false,
+        }
     }
 
     /// Whether the handshake's secret stays private from someone able to break elliptic curve keys, for example with a
@@ -116,6 +126,7 @@ pub unconstrained fn get_preferred_outgoing_handshake_for_constrained_delivery(
         sender,
         recipient,
         OnchainDeliveryMode::onchain_constrained(),
+        false,
     )
 }
 
@@ -136,6 +147,8 @@ pub global NON_INTERACTIVE_HANDSHAKE_SELECTOR: FunctionSelector =
     comptime { FunctionSelector::from_signature("non_interactive_handshake((Field),(Field))") };
 pub global INTERACTIVE_HANDSHAKE_SELECTOR: FunctionSelector =
     comptime { FunctionSelector::from_signature("interactive_handshake((Field),(Field))") };
+pub global POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_SELECTOR: FunctionSelector =
+    comptime { FunctionSelector::from_signature("post_quantum_non_interactive_handshake((Field),(Field))") };
 pub global GET_INCOMING_HANDSHAKES_SELECTOR: FunctionSelector =
     comptime { FunctionSelector::from_signature("get_incoming_handshakes((Field),u32)") };
 pub global VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR: FunctionSelector = comptime {
@@ -146,16 +159,18 @@ pub global VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR: FunctionSelecto
 
 /// Reads the `(sender, recipient)` handshake a delivery in `mode` reuses.
 ///
-/// Constrained delivery only reuses a handshake that supports it, while unconstrained delivery reuses any. Of those, it
-/// reuses the newest post-quantum handshake, or the newest if none is post-quantum.
+/// Constrained delivery only reuses a handshake that supports it, while unconstrained delivery reuses any. If
+/// `requires_post_quantum`, only a post-quantum handshake is reused. Of those, it reuses the newest post-quantum
+/// handshake, or the newest if none is post-quantum.
 ///
-/// Returns `None` when the pair has no handshake that `mode` can reuse, in which case the caller decides how to source
+/// Returns `None` when the pair has no handshake the delivery can reuse, in which case the caller decides how to source
 /// a messaging secret (see [`super::tag::resolve_onchain_delivery_secrets`]).
 pub(crate) unconstrained fn get_preferred_outgoing_handshake(
     registry: AztecAddress,
     sender: AztecAddress,
     recipient: AztecAddress,
     mode: OnchainDeliveryMode,
+    requires_post_quantum: bool,
 ) -> Option<OutgoingHandshake> {
     let requires_constrained_delivery_support = if mode == OnchainDeliveryMode::onchain_constrained() {
         true
@@ -175,7 +190,9 @@ pub(crate) unconstrained fn get_preferred_outgoing_handshake(
 
         for i in 0..page.items.len() {
             let handshake = page.items.get(i);
-            if !requires_constrained_delivery_support | handshake.details.supports_constrained_delivery() {
+            let can_reuse = (!requires_constrained_delivery_support | handshake.details.supports_constrained_delivery())
+                & (!requires_post_quantum | handshake.details.is_post_quantum());
+            if can_reuse {
                 newest = newest.or(Option::some(handshake));
                 if handshake.details.is_post_quantum() {
                     newest_post_quantum = Option::some(handshake);
@@ -202,34 +219,30 @@ unconstrained fn get_outgoing_handshakes(
     HandshakePage::deserialize(response)
 }
 
-/// Establishes a non-interactive handshake for `(sender, recipient)` and returns its app-siloed secrets.
+/// Establishes a handshake with `details` for `(sender, recipient)` and returns its app-siloed secrets.
 ///
 /// The registry inserts a fresh handshake note and returns the app-siloed secrets. The constrained return value is the
 /// source of truth for the secrets, so constrained delivery anchoring a newly established handshake needs no separate
 /// call to the registry's `validate_handshake_for_constrained_delivery`.
-pub(crate) fn create_non_interactive_handshake(
+pub(crate) fn create_handshake(
     context: &mut PrivateContext,
     registry: AztecAddress,
     sender: AztecAddress,
     recipient: AztecAddress,
+    details: HandshakeDetails,
 ) -> AppSiloedHandshakeSecrets {
-    context
-        .call_private_function(registry, NON_INTERACTIVE_HANDSHAKE_SELECTOR, [sender.to_field(), recipient.to_field()])
-        .get_preimage()
-}
-
-/// Establishes an interactive handshake for `(sender, recipient)` and returns its app-siloed secrets.
-///
-/// As with [`create_non_interactive_handshake`], the constrained return value is the source of truth for the secrets.
-pub(crate) fn create_interactive_handshake(
-    context: &mut PrivateContext,
-    registry: AztecAddress,
-    sender: AztecAddress,
-    recipient: AztecAddress,
-) -> AppSiloedHandshakeSecrets {
-    context
-        .call_private_function(registry, INTERACTIVE_HANDSHAKE_SELECTOR, [sender.to_field(), recipient.to_field()])
-        .get_preimage()
+    let selector = if details == HandshakeDetails::non_interactive() {
+        NON_INTERACTIVE_HANDSHAKE_SELECTOR
+    } else if details == HandshakeDetails::interactive() {
+        INTERACTIVE_HANDSHAKE_SELECTOR
+    } else if details == HandshakeDetails::post_quantum_non_interactive() {
+        POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_SELECTOR
+    } else {
+        panic(
+            f"no handshake registry function establishes a handshake with details {details}",
+        )
+    };
+    context.call_private_function(registry, selector, [sender.to_field(), recipient.to_field()]).get_preimage()
 }
 
 /// Derives the messaging secrets of `recipient`'s incoming handshakes.
@@ -281,32 +294,29 @@ unconstrained fn get_incoming_handshakes(
 }
 
 pub(crate) mod test {
+    use crate::context::PrivateContext;
+    use crate::hash::hash_args;
     use crate::messages::delivery::handshake::{
         AppSiloedHandshakeSecrets, get_incoming_handshake_messaging_secrets, GET_OUTGOING_HANDSHAKES_SELECTOR,
         get_preferred_outgoing_handshake, HandshakeDetails, HandshakePage, IncomingHandshake, MAX_HANDSHAKES_PER_PAGE,
-        NON_INTERACTIVE_HANDSHAKE_KIND, OutgoingHandshake,
+        OutgoingHandshake,
     };
     use crate::messages::delivery::{
         messaging_secret_derivation::{compute_messaging_secret, MessagingSecretKind},
         OnchainDeliveryMode,
     };
-    use crate::protocol::{address::AztecAddress, traits::{FromField, Serialize, ToField}};
+    use crate::oracle::execution_cache;
+    use crate::protocol::{
+        abis::function_selector::FunctionSelector,
+        address::AztecAddress,
+        traits::{FromField, Serialize, ToField},
+    };
     use crate::standard_addresses::STANDARD_HANDSHAKE_REGISTRY_ADDRESS;
     use crate::test::helpers::test_environment::TestEnvironment;
     use std::test::OracleMock;
 
     global SENDER: AztecAddress = AztecAddress::from_field(1);
     global RECIPIENT: AztecAddress = AztecAddress::from_field(8);
-
-    /// The details of a post-quantum handshake that does not support constrained delivery.
-    // TODO(F-1007): use the details of a post-quantum non-interactive handshake instead.
-    pub(crate) fn post_quantum_handshake_details_without_constrained_delivery_support() -> HandshakeDetails {
-        HandshakeDetails {
-            kind: NON_INTERACTIVE_HANDSHAKE_KIND,
-            post_quantum: true,
-            supports_constrained_delivery: false,
-        }
-    }
 
     /// Mocks the registry's response with the handshakes from `sender` to `recipient`, newest first, as a single page.
     pub(crate) unconstrained fn mock_outgoing_handshakes(
@@ -315,6 +325,26 @@ pub(crate) mod test {
         handshakes: BoundedVec<OutgoingHandshake, MAX_HANDSHAKES_PER_PAGE>,
     ) {
         mock_outgoing_handshake_page(sender, recipient, 0, handshakes, handshakes.len());
+    }
+
+    /// Mocks the registry establishing a handshake from `sender` to `recipient` with `secrets`, when called through
+    /// `selector` as the next call of `context`.
+    pub(crate) unconstrained fn mock_handshake_creation(
+        context: &mut PrivateContext,
+        selector: FunctionSelector,
+        sender: AztecAddress,
+        recipient: AztecAddress,
+        secrets: AppSiloedHandshakeSecrets,
+    ) {
+        let returns = secrets.serialize();
+        let returns_hash = hash_args(returns);
+        execution_cache::store(returns, returns_hash);
+        let start_side_effect_counter = context.get_side_effect_counter();
+        let args_hash = hash_args([sender.to_field(), recipient.to_field()]);
+        let _ = OracleMock::mock("aztec_prv_callPrivateFunction")
+            .with_params((STANDARD_HANDSHAKE_REGISTRY_ADDRESS, selector, args_hash, start_side_effect_counter, false))
+            .returns((start_side_effect_counter + 1, returns_hash))
+            .times(1);
     }
 
     /// Mocks the registry's page at `page_offset` of the `total_count` handshakes from `sender` to `recipient`.
@@ -368,7 +398,7 @@ pub(crate) mod test {
     fn post_quantum_outgoing_handshake_without_constrained_delivery_support() -> OutgoingHandshake {
         OutgoingHandshake {
             secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 3, sender_only: 4 },
-            details: post_quantum_handshake_details_without_constrained_delivery_support(),
+            details: HandshakeDetails::post_quantum_non_interactive(),
         }
     }
 
@@ -387,7 +417,25 @@ pub(crate) mod test {
     }
 
     unconstrained fn get_preferred_outgoing_handshake_for(mode: OnchainDeliveryMode) -> Option<OutgoingHandshake> {
-        get_preferred_outgoing_handshake(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, SENDER, RECIPIENT, mode)
+        get_preferred_outgoing_handshake(
+            STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
+            SENDER,
+            RECIPIENT,
+            mode,
+            false,
+        )
+    }
+
+    unconstrained fn get_preferred_post_quantum_outgoing_handshake_for(
+        mode: OnchainDeliveryMode,
+    ) -> Option<OutgoingHandshake> {
+        get_preferred_outgoing_handshake(
+            STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
+            SENDER,
+            RECIPIENT,
+            mode,
+            true,
+        )
     }
 
     #[test]
@@ -484,6 +532,69 @@ pub(crate) mod test {
                 get_preferred_outgoing_handshake_for(OnchainDeliveryMode::onchain_unconstrained()),
                 Option::some(outgoing_handshake_with_constrained_delivery_support()),
             );
+        });
+    }
+
+    #[test]
+    unconstrained fn delivery_requiring_post_quantum_reuses_the_post_quantum_handshake() {
+        let env = TestEnvironment::new();
+        env.utility_context(|_| {
+            mock_outgoing_handshakes(
+                SENDER,
+                RECIPIENT,
+                BoundedVec::from_array([
+                    outgoing_handshake_with_constrained_delivery_support(),
+                    post_quantum_outgoing_handshake_with_constrained_delivery_support(),
+                ]),
+            );
+
+            assert_eq(
+                get_preferred_post_quantum_outgoing_handshake_for(OnchainDeliveryMode::onchain_constrained()),
+                Option::some(
+                    post_quantum_outgoing_handshake_with_constrained_delivery_support(),
+                ),
+            );
+            assert_eq(
+                get_preferred_post_quantum_outgoing_handshake_for(OnchainDeliveryMode::onchain_unconstrained()),
+                Option::some(
+                    post_quantum_outgoing_handshake_with_constrained_delivery_support(),
+                ),
+            );
+        });
+    }
+
+    #[test]
+    unconstrained fn delivery_requiring_post_quantum_does_not_reuse_a_handshake_that_is_not_post_quantum() {
+        let env = TestEnvironment::new();
+        env.utility_context(|_| {
+            mock_outgoing_handshakes(
+                SENDER,
+                RECIPIENT,
+                BoundedVec::from_array([outgoing_handshake_with_constrained_delivery_support()]),
+            );
+
+            assert(get_preferred_post_quantum_outgoing_handshake_for(OnchainDeliveryMode::onchain_constrained())
+                .is_none());
+            assert(get_preferred_post_quantum_outgoing_handshake_for(OnchainDeliveryMode::onchain_unconstrained())
+                .is_none());
+        });
+    }
+
+    #[test]
+    unconstrained fn constrained_delivery_requiring_post_quantum_does_not_reuse_a_handshake_meeting_one_requirement() {
+        let env = TestEnvironment::new();
+        env.utility_context(|_| {
+            mock_outgoing_handshakes(
+                SENDER,
+                RECIPIENT,
+                BoundedVec::from_array([
+                    post_quantum_outgoing_handshake_without_constrained_delivery_support(),
+                    outgoing_handshake_with_constrained_delivery_support(),
+                ]),
+            );
+
+            assert(get_preferred_post_quantum_outgoing_handshake_for(OnchainDeliveryMode::onchain_constrained())
+                .is_none());
         });
     }
 
@@ -619,7 +730,7 @@ pub(crate) mod test {
                 items: BoundedVec::from_array([
                     IncomingHandshake {
                         pre_messaging_secret: secret,
-                        details: post_quantum_handshake_details_without_constrained_delivery_support(),
+                        details: HandshakeDetails::post_quantum_non_interactive(),
                     },
                 ]),
                 total_count: 1,

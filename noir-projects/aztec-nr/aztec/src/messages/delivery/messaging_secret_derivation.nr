@@ -29,9 +29,9 @@
 //!
 //! ## Derivations
 //!
-//! - **Handshake**: the handshake registry siloes the handshake secret to the contract. Interactive and
-//!   non-interactive handshakes share this derivation. Supports unconstrained delivery, and constrained delivery for
-//!   the handshakes that support it (see [`HandshakeDetails`](super::handshake::HandshakeDetails)).
+//! - **Handshake**: the handshake registry siloes the handshake secret to the contract. Every kind of handshake
+//!   shares this derivation. All support unconstrained delivery, and some also support constrained delivery (see
+//!   [`HandshakeDetails`](super::handshake::HandshakeDetails)).
 //! - **Recipient tsk**: the recipient's tagging secret key, siloed to the contract, hashed with their address. Supports
 //!   both delivery modes.
 //! - **Address-derived**: the Diffie-Hellman exchange between the sender's and the recipient's address keys, siloed to
@@ -45,14 +45,16 @@
 //! Contracts compiled using versions of aztec.nr prior to 6.2 do not use [`compute_messaging_secret`]: their messaging
 //! secrets are the address-derived and arbitrary-secret pre messaging secrets themselves, and those of
 //! the handshakes registered in a wallet by hand are the handshakes' points siloed to the contract. PXE does not search
-//! for these legacy streams on contracts using 6.2 or later: todo so they need to opt into them with the deprecated
+//! for these legacy streams on contracts using 6.2 or later: to do so they need to opt into them with the deprecated
 //! `with_legacy_*` methods of
 //! [`SyncSecretsOptions`](crate::messages::discovery::sync_secrets_options::SyncSecretsOptions).
 
 use crate::context::PrivateContext;
 use crate::keys::getters::{KeyType, try_get_sk_app};
 use crate::messages::delivery::{
-    handshake::get_preferred_outgoing_handshake, onchain_delivery_secrets::OnchainDeliverySecrets, OnchainDeliveryMode,
+    handshake::{get_preferred_outgoing_handshake, HandshakeDetails},
+    onchain_delivery_secrets::OnchainDeliverySecrets,
+    OnchainDeliveryMode,
 };
 use crate::oracle::{
     keys::get_public_keys_and_partial_address, notes::get_address_derived_pre_messaging_secret, random::random,
@@ -65,6 +67,7 @@ global ADDRESS_DERIVED: u8 = 2;
 global INTERACTIVE_HANDSHAKE: u8 = 3;
 global RECIPIENT_TSK: u8 = 4;
 global HYBRID: u8 = 5;
+global POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE: u8 = 6;
 
 /// Domain separator for the messaging secrets that [`compute_messaging_secret`] derives.
 pub(crate) global DOM_SEP__MESSAGING_SECRET: u32 = 569875836;
@@ -98,7 +101,7 @@ impl MessagingSecretKind {
         Self { inner: 4 }
     }
 
-    /// Derived from a handshake of the handshake registry, of either type.
+    /// Derived from a handshake of the handshake registry, of any kind.
     pub(crate) fn handshake() -> Self {
         Self { inner: 5 }
     }
@@ -135,27 +138,6 @@ pub(crate) fn compute_recipient_tsk_pre_messaging_secret(tsk_app: Field, recipie
     )
 }
 
-/// Domain separator for the pre messaging secret a contract gets from a hybrid shared secret.
-pub(crate) global DOM_SEP__HYBRID_PRE_MESSAGING_SECRET: u32 = 4017572592;
-
-/// Computes a hybrid shared secret's pre messaging secret for a contract.
-///
-/// The hybrid shared secret is one made with
-/// [`create_hybrid_shared_secret`](crate::keys::hybrid_shared_secret::create_hybrid_shared_secret). Hashing in
-/// `contract_address` siloes it to the contract, as the
-/// [requirements](crate::messages::delivery::messaging_secret_derivation#requirements) ask.
-///
-/// `h(DOM_SEP__HYBRID_PRE_MESSAGING_SECRET, hybrid_shared_secret, contract_address)`
-pub(crate) fn compute_hybrid_pre_messaging_secret(
-    hybrid_shared_secret: Field,
-    contract_address: AztecAddress,
-) -> Field {
-    poseidon2_hash_with_separator(
-        [hybrid_shared_secret, contract_address.to_field()],
-        DOM_SEP__HYBRID_PRE_MESSAGING_SECRET,
-    )
-}
-
 /// A contract's choice of messaging secret derivation, made with the delivery builders' `via_*` methods (see
 /// [`OnchainUnconstrainedDelivery`](super::OnchainUnconstrainedDelivery) and
 /// [`OffchainDelivery`](super::OffchainDelivery)).
@@ -173,6 +155,12 @@ impl MessagingSecretDerivation {
     /// See [`via_interactive_handshake`](super::OnchainUnconstrainedDelivery::via_interactive_handshake).
     pub(crate) fn interactive_handshake() -> Self {
         Self { kind: INTERACTIVE_HANDSHAKE }
+    }
+
+    /// See [`via_post_quantum_non_interactive_handshake`](
+    /// super::OnchainUnconstrainedDelivery::via_post_quantum_non_interactive_handshake).
+    pub(crate) fn post_quantum_non_interactive_handshake() -> Self {
+        Self { kind: POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE }
     }
 
     /// See [`via_address_derived_secret`](super::OnchainUnconstrainedDelivery::via_address_derived_secret).
@@ -204,20 +192,31 @@ impl MessagingSecretDerivation {
         recipient: AztecAddress,
         mode: OnchainDeliveryMode,
     ) -> OnchainDeliverySecrets {
-        if self.kind == NON_INTERACTIVE_HANDSHAKE {
-            existing_handshake_secrets_or_else(
-                sender,
-                recipient,
-                mode,
-                || OnchainDeliverySecrets::new_non_interactive_handshake(context, sender, recipient),
-            )
-        } else if self.kind == INTERACTIVE_HANDSHAKE {
-            existing_handshake_secrets_or_else(
-                sender,
-                recipient,
-                mode,
-                || OnchainDeliverySecrets::new_interactive_handshake(context, sender, recipient),
-            )
+        let new_handshake_details = self.new_handshake_details();
+        if new_handshake_details.is_some() {
+            let requires_post_quantum = self.kind == POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE;
+            // Safety: this only selects which messaging secret the tag derives from. A reused handshake's secrets are
+            // constrained against the registry before a constrained tag is emitted, and a new handshake's are
+            // constrained (or rejected) similarly.
+            let existing = unsafe {
+                get_preferred_outgoing_handshake(
+                    STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
+                    sender,
+                    recipient,
+                    mode,
+                    requires_post_quantum,
+                )
+            };
+            if existing.is_some() {
+                OnchainDeliverySecrets::existing_handshake(existing.unwrap_unchecked().secrets)
+            } else {
+                OnchainDeliverySecrets::new_handshake(
+                    context,
+                    sender,
+                    recipient,
+                    new_handshake_details.unwrap_unchecked(),
+                )
+            }
         } else if self.kind == ADDRESS_DERIVED {
             // Safety: the secret is untrusted, but address-derived tagging is unconstrained-only, where a wrong
             // secret only yields an undiscoverable tag. An invalid recipient has no shared secret, so we fall back
@@ -237,22 +236,19 @@ impl MessagingSecretDerivation {
             )
         }
     }
-}
 
-/// Resolves to the secrets of a handshake already registered for `(sender, recipient)` that a delivery in `mode` can
-/// reuse, or to `fallback()` when there is none.
-pub(crate) fn existing_handshake_secrets_or_else<Env>(
-    sender: AztecAddress,
-    recipient: AztecAddress,
-    mode: OnchainDeliveryMode,
-    fallback: fn[Env]() -> OnchainDeliverySecrets,
-) -> OnchainDeliverySecrets {
-    // Safety: this only selects which messaging secret the tag derives from. A reused handshake's secrets are
-    // constrained against the registry before a constrained tag is emitted, the fallback constrains (or rejects) its
-    // own secret the same way.
-    let existing =
-        unsafe { get_preferred_outgoing_handshake(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, sender, recipient, mode) };
-    existing.map_or_else(fallback, |handshake| OnchainDeliverySecrets::existing_handshake(handshake.secrets))
+    /// The details of the handshake this choice establishes when there is none to reuse, if it is a handshake.
+    fn new_handshake_details(self) -> Option<HandshakeDetails> {
+        if self.kind == NON_INTERACTIVE_HANDSHAKE {
+            Option::some(HandshakeDetails::non_interactive())
+        } else if self.kind == INTERACTIVE_HANDSHAKE {
+            Option::some(HandshakeDetails::interactive())
+        } else if self.kind == POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE {
+            Option::some(HandshakeDetails::post_quantum_non_interactive())
+        } else {
+            Option::none()
+        }
+    }
 }
 
 /// Derives `recipient`'s recipient-tsk messaging secret for the executing contract.
@@ -277,25 +273,23 @@ pub(crate) unconstrained fn get_recipient_tsk_pre_messaging_secret(recipient: Az
 }
 
 mod test {
-    use crate::context::PrivateContext;
-    use crate::hash::hash_args;
     use crate::messages::delivery::{
         handshake::{
             AppSiloedHandshakeSecrets,
             HandshakeDetails,
+            INTERACTIVE_HANDSHAKE_SELECTOR,
+            NON_INTERACTIVE_HANDSHAKE_SELECTOR,
             OutgoingHandshake,
-            test::{mock_outgoing_handshakes, post_quantum_handshake_details_without_constrained_delivery_support},
+            POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_SELECTOR,
+            test::{mock_handshake_creation, mock_outgoing_handshakes},
         },
         onchain_delivery_secrets::OnchainDeliverySecrets,
         OnchainDeliveryMode,
     };
-    use crate::oracle::execution_cache;
     use crate::oracle::resolve_messaging_secret_strategy::{RecipientInfo, resolve_messaging_secret_strategy};
-    use crate::protocol::{address::AztecAddress, traits::{FromField, Serialize}};
+    use crate::protocol::{address::AztecAddress, traits::FromField};
     use crate::test::helpers::test_environment::TestEnvironment;
-    use super::{
-        compute_hybrid_pre_messaging_secret, compute_messaging_secret, MessagingSecretDerivation, MessagingSecretKind,
-    };
+    use super::{compute_messaging_secret, MessagingSecretDerivation, MessagingSecretKind};
     use std::test::OracleMock;
 
     global SENDER: AztecAddress = AztecAddress::from_field(1);
@@ -401,7 +395,13 @@ mod test {
 
         env.private_context(|context| {
             mock_existing_handshake_secrets(Option::none());
-            mock_handshake_creation(context, secrets);
+            mock_handshake_creation(
+                context,
+                NON_INTERACTIVE_HANDSHAKE_SELECTOR,
+                SENDER,
+                RECIPIENT,
+                secrets,
+            );
 
             let onchain_delivery_secrets = MessagingSecretDerivation::non_interactive_handshake()
                 .into_onchain_delivery_secrets(context, SENDER, RECIPIENT, OnchainDeliveryMode::onchain_unconstrained()
@@ -432,9 +432,81 @@ mod test {
 
         env.private_context(|context| {
             mock_existing_handshake_secrets(Option::none());
-            mock_handshake_creation(context, secrets);
+            mock_handshake_creation(
+                context,
+                INTERACTIVE_HANDSHAKE_SELECTOR,
+                SENDER,
+                RECIPIENT,
+                secrets,
+            );
 
             let onchain_delivery_secrets = MessagingSecretDerivation::interactive_handshake()
+                .into_onchain_delivery_secrets(context, SENDER, RECIPIENT, OnchainDeliveryMode::onchain_unconstrained()
+                    );
+            assert_eq(onchain_delivery_secrets.messaging_secret(), secrets.messaging_secret());
+        });
+    }
+
+    #[test]
+    unconstrained fn post_quantum_non_interactive_handshake_reuses_an_existing_post_quantum_handshake() {
+        let env = TestEnvironment::new();
+        let secrets = AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 99 };
+
+        env.private_context(|context| {
+            mock_outgoing_handshakes(
+                SENDER,
+                RECIPIENT,
+                BoundedVec::from_array([
+                    OutgoingHandshake { secrets, details: HandshakeDetails::post_quantum_non_interactive() },
+                ]),
+            );
+
+            let onchain_delivery_secrets = MessagingSecretDerivation::post_quantum_non_interactive_handshake()
+                .into_onchain_delivery_secrets(context, SENDER, RECIPIENT, OnchainDeliveryMode::onchain_unconstrained()
+                    );
+            assert_eq(onchain_delivery_secrets, OnchainDeliverySecrets::existing_handshake(secrets));
+        });
+    }
+
+    #[test]
+    unconstrained fn post_quantum_non_interactive_handshake_creates_a_fresh_one_when_none_is_post_quantum() {
+        let env = TestEnvironment::new();
+        let existing_secrets = AppSiloedHandshakeSecrets { pre_messaging_secret: 1, sender_only: 2 };
+        let secrets = AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 99 };
+
+        env.private_context(|context| {
+            mock_existing_handshake_secrets(Option::some(existing_secrets));
+            mock_handshake_creation(
+                context,
+                POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_SELECTOR,
+                SENDER,
+                RECIPIENT,
+                secrets,
+            );
+
+            let onchain_delivery_secrets = MessagingSecretDerivation::post_quantum_non_interactive_handshake()
+                .into_onchain_delivery_secrets(context, SENDER, RECIPIENT, OnchainDeliveryMode::onchain_unconstrained()
+                    );
+            assert_eq(onchain_delivery_secrets.messaging_secret(), secrets.messaging_secret());
+        });
+    }
+
+    #[test]
+    unconstrained fn post_quantum_non_interactive_handshake_creates_a_fresh_one_when_none_exists() {
+        let env = TestEnvironment::new();
+        let secrets = AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 99 };
+
+        env.private_context(|context| {
+            mock_existing_handshake_secrets(Option::none());
+            mock_handshake_creation(
+                context,
+                POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_SELECTOR,
+                SENDER,
+                RECIPIENT,
+                secrets,
+            );
+
+            let onchain_delivery_secrets = MessagingSecretDerivation::post_quantum_non_interactive_handshake()
                 .into_onchain_delivery_secrets(context, SENDER, RECIPIENT, OnchainDeliveryMode::onchain_unconstrained()
                     );
             assert_eq(onchain_delivery_secrets.messaging_secret(), secrets.messaging_secret());
@@ -448,7 +520,13 @@ mod test {
 
         env.private_context(|context| {
             mock_existing_handshake_without_constrained_delivery_support();
-            mock_handshake_creation(context, secrets);
+            mock_handshake_creation(
+                context,
+                NON_INTERACTIVE_HANDSHAKE_SELECTOR,
+                SENDER,
+                RECIPIENT,
+                secrets,
+            );
 
             let onchain_delivery_secrets = MessagingSecretDerivation::non_interactive_handshake()
                 .into_onchain_delivery_secrets(context, SENDER, RECIPIENT, OnchainDeliveryMode::onchain_constrained());
@@ -463,7 +541,13 @@ mod test {
 
         env.private_context(|context| {
             mock_existing_handshake_without_constrained_delivery_support();
-            mock_handshake_creation(context, secrets);
+            mock_handshake_creation(
+                context,
+                INTERACTIVE_HANDSHAKE_SELECTOR,
+                SENDER,
+                RECIPIENT,
+                secrets,
+            );
 
             let onchain_delivery_secrets = MessagingSecretDerivation::interactive_handshake()
                 .into_onchain_delivery_secrets(context, SENDER, RECIPIENT, OnchainDeliveryMode::onchain_constrained());
@@ -510,31 +594,6 @@ mod test {
         assert(compute_messaging_secret(MessagingSecretKind::handshake(), 7) != 7);
     }
 
-    // PXE derives the recipient's side in TypeScript, whose tests pin the same value for the same inputs.
-    #[test]
-    fn hybrid_pre_messaging_secret_matches_the_typescript_derivation() {
-        assert_eq(
-            compute_hybrid_pre_messaging_secret(7, AztecAddress::from_field(42)),
-            0x0bcbcdd9adc94927209cbb886f68a35ddf8f876f5b35d26931ec44cbd01e661f,
-        );
-    }
-
-    #[test]
-    fn hybrid_pre_messaging_secret_differs_per_contract() {
-        assert(
-            compute_hybrid_pre_messaging_secret(7, AztecAddress::from_field(42))
-                != compute_hybrid_pre_messaging_secret(7, AztecAddress::from_field(43)),
-        );
-    }
-
-    #[test]
-    fn hybrid_pre_messaging_secret_differs_per_hybrid_shared_secret() {
-        assert(
-            compute_hybrid_pre_messaging_secret(7, AztecAddress::from_field(42))
-                != compute_hybrid_pre_messaging_secret(8, AztecAddress::from_field(42)),
-        );
-    }
-
     unconstrained fn mock_existing_handshake_secrets(maybe_secrets: Option<AppSiloedHandshakeSecrets>) {
         mock_outgoing_handshakes(
             SENDER,
@@ -554,19 +613,9 @@ mod test {
             BoundedVec::from_array([
                 OutgoingHandshake {
                     secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 1, sender_only: 2 },
-                    details: post_quantum_handshake_details_without_constrained_delivery_support(),
+                    details: HandshakeDetails::post_quantum_non_interactive(),
                 },
             ]),
         );
-    }
-
-    // The registry's handshake creation call returns the app-siloed secrets via the returns cache.
-    unconstrained fn mock_handshake_creation(context: &mut PrivateContext, secrets: AppSiloedHandshakeSecrets) {
-        let returns = secrets.serialize();
-        let returns_hash = hash_args(returns);
-        execution_cache::store(returns, returns_hash);
-        let child_call_end_counter = context.get_side_effect_counter() + 1;
-        let _ =
-            OracleMock::mock("aztec_prv_callPrivateFunction").returns((child_call_end_counter, returns_hash)).times(1);
     }
 }

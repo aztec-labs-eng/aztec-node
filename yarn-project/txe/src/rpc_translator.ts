@@ -907,12 +907,12 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
-  aztec_utl_getHybridPreMessagingSecret(...inputs: ForeignCallArgs) {
+  aztec_utl_getHybridSharedSecret(...inputs: ForeignCallArgs) {
     return callTxeHandler({
-      oracle: 'aztec_utl_getHybridPreMessagingSecret',
+      oracle: 'aztec_utl_getHybridSharedSecret',
       inputs,
       handler: ([address, ephPk, kemCiphertext, contractAddress]) =>
-        this.handlerAsUtility().getHybridPreMessagingSecret(address, ephPk, kemCiphertext, contractAddress),
+        this.handlerAsUtility().getHybridSharedSecret(address, ephPk, kemCiphertext, contractAddress),
     });
   }
 

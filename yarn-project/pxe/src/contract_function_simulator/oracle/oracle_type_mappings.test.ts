@@ -131,6 +131,7 @@ describe('oracle type mappings', () => {
     it.each([
       ['non-interactive handshake', new Fr(1)],
       ['interactive handshake', new Fr(3)],
+      ['post-quantum non-interactive handshake', new Fr(7)],
     ])('rejects %s with a nonzero secret', (_name, kind) => {
       expect(() => deserializeStrategy(kind, secret)).toThrow(`Resolved messaging secret strategy ${kind.toNumber()}`);
     });
@@ -139,6 +140,7 @@ describe('oracle type mappings', () => {
       { type: 'existing-handshake' },
       { type: 'new-non-interactive-handshake' },
       { type: 'new-interactive-handshake' },
+      { type: 'new-post-quantum-non-interactive-handshake' },
       { type: 'address-derived', preMessagingSecret: secret },
       { type: 'arbitrary-secret', preMessagingSecret: secret },
       { type: 'recipient-tsk', preMessagingSecret: secret },

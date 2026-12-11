@@ -250,7 +250,9 @@ impl MessageDeliveryBuilder for OffchainDelivery {
 /// chooses how to derive the secret, including whether to reuse a handshake the sender has already established with the
 /// recipient. PXE's default is to reuse such a handshake if there is one, then the
 /// [recipient's tagging key][`OnchainUnconstrainedDelivery::via_recipient_tsk_secret`] when it can use the recipient's
-/// keys, as it can for the sender itself, and a
+/// keys, as it can for the sender itself, then a
+/// [post-quantum non-interactive handshake][`OnchainUnconstrainedDelivery::via_post_quantum_non_interactive_handshake`]
+/// when the recipient has registered a post-quantum public key, and a
 /// [non-interactive handshake][`OnchainUnconstrainedDelivery::via_non_interactive_handshake`] otherwise.
 ///
 /// The `via_*` methods choose the derivation instead, overriding the wallet. Each one describes what it reveals and
@@ -287,9 +289,13 @@ impl OnchainUnconstrainedDelivery {
     /// registered.
     ///
     /// Establishing the handshake reveals to anyone who knows the recipient's address that someone performed a
-    /// handshake with them, though not who. As the handshake is established in the transaction that delivers the first
-    /// message, it also reveals that this transaction likely carries a message for them, though nothing about the
-    /// contents of that or any later message. An interactive handshake
+    /// non-interactive handshake with them, though not who, and that the handshake is not post-quantum. As the
+    /// handshake is established in the transaction that delivers the first message, it also reveals that this
+    /// transaction likely carries a message for them, though nothing about the contents of that or any later message.
+    ///
+    /// Anyone able to break the recipient's address key, for example with a quantum computer, can compute its secret,
+    /// unlike that of a post-quantum non-interactive handshake
+    /// ([`OnchainUnconstrainedDelivery::via_post_quantum_non_interactive_handshake`]). An interactive handshake
     /// ([`OnchainUnconstrainedDelivery::via_interactive_handshake`]) reveals nothing, but requires the recipient's
     /// cooperation.
     pub fn via_non_interactive_handshake(&mut self) -> Self {
@@ -305,6 +311,24 @@ impl OnchainUnconstrainedDelivery {
     /// recipient's cooperation: they must sign it, so the send fails if they cannot be reached.
     pub fn via_interactive_handshake(&mut self) -> Self {
         self.messaging_secret_derivation = Option::some(MessagingSecretDerivation::interactive_handshake());
+        *self
+    }
+
+    /// Derives the messaging secret from a post-quantum handshake with the recipient, establishing a post-quantum
+    /// non-interactive one if none is registered.
+    ///
+    /// Establishing the handshake reveals as much as a non-interactive handshake
+    /// ([`OnchainUnconstrainedDelivery::via_non_interactive_handshake`]) does, except that it shows the handshake is
+    /// post-quantum.
+    ///
+    /// Unlike that of a non-interactive handshake, its secret stays private even to someone able to break the
+    /// recipient's address key, for example with a quantum computer.
+    ///
+    /// Establishing the handshake fails if the recipient has not registered a post-quantum public key.
+    pub fn via_post_quantum_non_interactive_handshake(&mut self) -> Self {
+        self.messaging_secret_derivation = Option::some(
+            MessagingSecretDerivation::post_quantum_non_interactive_handshake(),
+        );
         *self
     }
 
@@ -498,6 +522,16 @@ mod test {
         assert_eq(
             unconstrained_interactive.messaging_secret_derivation(),
             Option::some(MessagingSecretDerivation::interactive_handshake()),
+        );
+
+        let unconstrained_post_quantum_non_interactive = MessageDelivery::onchain_unconstrained()
+            .via_post_quantum_non_interactive_handshake()
+            .build_message_delivery();
+        assert_eq(
+            unconstrained_post_quantum_non_interactive.messaging_secret_derivation(),
+            Option::some(
+                MessagingSecretDerivation::post_quantum_non_interactive_handshake(),
+            ),
         );
 
         let constrained_interactive =

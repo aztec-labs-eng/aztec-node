@@ -7,15 +7,16 @@
 
 use crate::{
     keys::{
-        ecdh_shared_secret::derive_ecdh_shared_secret,
+        ecdh_shared_secret::{compute_app_siloed_shared_secret_from_point, derive_ecdh_shared_secret},
         ephemeral::generate_positive_ephemeral_key_pair,
         post_quantum::{
             dummy_kem_ciphertext::dummy_kem_ciphertext,
             mlkem768::{KemCiphertext, KemSharedSecret, PostQuantumPublicKey},
         },
     },
+    logging::aztecnr_warn_log_format,
     oracle::{mlkem_encapsulate::mlkem_encapsulate, random::random},
-    protocol::{address::AztecAddress, hash::poseidon2_hash_with_separator, point::EmbeddedCurvePoint},
+    protocol::{address::AztecAddress, hash::poseidon2_hash_with_separator, point::EmbeddedCurvePoint, traits::ToField},
 };
 
 /// Domain separator for hybrid shared secrets.
@@ -23,16 +24,74 @@ pub(crate) global DOM_SEP__HYBRID_SHARED_SECRET: u32 = 2111733946;
 
 /// A hybrid shared secret a sender created with a recipient.
 ///
-/// The sender gives `eph_pk` and `kem_ciphertext` to the recipient, who derives the secret from them (see
-/// [`get_hybrid_pre_messaging_secret`](crate::oracle::hybrid_pre_messaging_secret::get_hybrid_pre_messaging_secret)).
-/// Nothing is revealed about the secret to anyone else.
-pub(crate) struct HybridSharedSecret {
-    /// The hybrid shared secret, which only the sender and the recipient know.
-    pub(crate) secret: Field,
+/// Recipients cannot compute this secret, as doing so would require performing ECDH with their address key and
+/// decapsulation with their post-quantum secret key, and PXE only exposes the result of these operations app-siloed
+/// (via [`get_hybrid_shared_secret`](crate::oracle::hybrid_shared_secret::get_hybrid_shared_secret)) to prevent
+/// contracts from learning global secrets that they could then use to learn about private activity of other contracts.
+///
+/// Instead, contracts use [`AppSiloedHybridSharedSecret`].
+struct HybridSharedSecret {
+    // The unsiloed hybrid shared secret.
+    secret: Field,
+    // The unsiloed ECDH shared secret.
+    ecdh_shared_secret: EmbeddedCurvePoint,
+    eph_pk: EmbeddedCurvePoint,
+    kem_ciphertext: KemCiphertext,
+}
+
+/// A hybrid shared secret a sender created with a recipient, siloed to a contract.
+///
+/// The recipient, given `eph_pk` and `kem_ciphertext`, can derive `secret` and `ecdh_shared_secret` by calling
+/// [`get_hybrid_shared_secret`](crate::oracle::hybrid_shared_secret::get_hybrid_shared_secret) and
+/// [`get_shared_secret`](crate::oracle::shared_secret::get_shared_secret) from the contract the secrets are siloed to.
+pub struct AppSiloedHybridSharedSecret {
+    /// The hybrid shared secret siloed to the contract, which only the sender and the recipient know.
+    pub secret: Field,
+    /// The ECDH shared secret of `eph_pk` and the recipient's address, siloed to the contract. Unlike `secret`, someone
+    /// able to break the recipient's address key can derive it.
+    pub ecdh_shared_secret: Field,
     /// The sender's ephemeral public key.
-    pub(crate) eph_pk: EmbeddedCurvePoint,
+    pub eph_pk: EmbeddedCurvePoint,
     /// The ciphertext of the sender's encapsulation to the recipient's post-quantum public key.
-    pub(crate) kem_ciphertext: KemCiphertext,
+    pub kem_ciphertext: KemCiphertext,
+}
+
+/// Creates a hybrid shared secret with `recipient`, siloed to `contract_address`.
+///
+/// Every call to this function yields a different secret.
+///
+/// `recipient_post_quantum_public_key` is the key `recipient` registered (see
+/// [`get_post_quantum_public_key`](crate::keys::post_quantum::registry::get_post_quantum_public_key)).
+///
+/// If `recipient` is not a valid address, or `recipient_post_quantum_public_key` is not a valid ML-KEM-768 public key,
+/// a random secret is instead returned which `recipient` cannot derive.
+pub unconstrained fn create_app_siloed_hybrid_shared_secret(
+    recipient: AztecAddress,
+    recipient_post_quantum_public_key: PostQuantumPublicKey,
+    contract_address: AztecAddress,
+) -> AppSiloedHybridSharedSecret {
+    let hybrid_shared_secret = create_hybrid_shared_secret(recipient, recipient_post_quantum_public_key)
+        .unwrap_or_else(|| {
+            // The registry does not validate the keys that accounts register, so recipients can cause this. Failing
+            // would let them keep anyone from creating a secret with them, while a random one looks no different from
+            // others.
+            aztecnr_warn_log_format!(
+                "Using a random hybrid shared secret with {0}, whose address or post-quantum public key is invalid",
+            )(
+                [recipient.to_field()],
+            );
+            random_hybrid_shared_secret()
+        });
+
+    AppSiloedHybridSharedSecret {
+        secret: compute_app_siloed_hybrid_shared_secret(hybrid_shared_secret.secret, contract_address),
+        ecdh_shared_secret: compute_app_siloed_shared_secret_from_point(
+            hybrid_shared_secret.ecdh_shared_secret,
+            contract_address,
+        ),
+        eph_pk: hybrid_shared_secret.eph_pk,
+        kem_ciphertext: hybrid_shared_secret.kem_ciphertext,
+    }
 }
 
 /// Creates a hybrid shared secret with `recipient`.
@@ -42,12 +101,11 @@ pub(crate) struct HybridSharedSecret {
 /// [`get_post_quantum_public_key`](crate::keys::post_quantum::registry::get_post_quantum_public_key)). Every call
 /// yields a different secret.
 ///
-/// A pre messaging secret can be derived from this secret for each contract via
-/// [`crate::messages::delivery::messaging_secret_derivation::compute_hybrid_pre_messaging_secret`].
+/// [`compute_app_siloed_hybrid_shared_secret`] silos it to a contract.
 ///
 /// Returns `None` if `recipient` is not a valid address, or `recipient_post_quantum_public_key` is not a valid
 /// ML-KEM-768 public key.
-pub(crate) unconstrained fn create_hybrid_shared_secret(
+unconstrained fn create_hybrid_shared_secret(
     recipient: AztecAddress,
     recipient_post_quantum_public_key: PostQuantumPublicKey,
 ) -> Option<HybridSharedSecret> {
@@ -67,6 +125,7 @@ pub(crate) unconstrained fn create_hybrid_shared_secret(
                 ),
                 eph_pk,
                 kem_ciphertext: encapsulation.ciphertext,
+                ecdh_shared_secret,
             }
         })
     })
@@ -76,16 +135,17 @@ pub(crate) unconstrained fn create_hybrid_shared_secret(
 ///
 /// Nobody can tell its `eph_pk` and `kem_ciphertext` apart from those that [`create_hybrid_shared_secret`] returns.
 /// Every call yields a different secret.
-pub(crate) unconstrained fn random_hybrid_shared_secret() -> HybridSharedSecret {
+unconstrained fn random_hybrid_shared_secret() -> HybridSharedSecret {
     let (_, eph_pk) = generate_positive_ephemeral_key_pair();
-    HybridSharedSecret { secret: random(), eph_pk, kem_ciphertext: dummy_kem_ciphertext() }
+    let (_, ecdh_shared_secret) = generate_positive_ephemeral_key_pair();
+    HybridSharedSecret { secret: random(), eph_pk, kem_ciphertext: dummy_kem_ciphertext(), ecdh_shared_secret }
 }
 
 /// Combines a KEM shared secret with an ECDH shared secret.
 ///
 /// `eph_pk` and `recipient_point` are the sender's ephemeral public key and the recipient's address point, the two
 /// public keys of the ECDH exchange.
-pub(crate) fn compute_hybrid_shared_secret(
+fn compute_hybrid_shared_secret(
     kem_shared_secret: KemSharedSecret,
     ecdh_shared_secret: EmbeddedCurvePoint,
     eph_pk: EmbeddedCurvePoint,
@@ -106,16 +166,32 @@ pub(crate) fn compute_hybrid_shared_secret(
     )
 }
 
+/// Domain separator for app-siloed hybrid shared secrets.
+pub(crate) global DOM_SEP__APP_SILOED_HYBRID_SHARED_SECRET: u32 = 634416668;
+
+/// Computes a hybrid shared secret's app-siloed hybrid shared secret for a contract.
+///
+/// `h(DOM_SEP__APP_SILOED_HYBRID_SHARED_SECRET, hybrid_shared_secret, contract_address)`
+fn compute_app_siloed_hybrid_shared_secret(hybrid_shared_secret: Field, contract_address: AztecAddress) -> Field {
+    poseidon2_hash_with_separator(
+        [hybrid_shared_secret, contract_address.to_field()],
+        DOM_SEP__APP_SILOED_HYBRID_SHARED_SECRET,
+    )
+}
+
 mod test {
-    use crate::keys::post_quantum::mlkem768::{
-        KemSharedSecret, POST_QUANTUM_PUBLIC_KEY_SIZE_IN_FIELDS, PostQuantumPublicKey,
+    use crate::keys::post_quantum::mlkem768::KemSharedSecret;
+    use crate::oracle::{hybrid_shared_secret::get_hybrid_shared_secret, shared_secret::get_shared_secret};
+    use crate::protocol::{address::AztecAddress, point::EmbeddedCurvePoint, traits::FromField};
+    use crate::test::helpers::{
+        post_quantum::make_invalid_post_quantum_public_key, test_environment::TestEnvironment,
+        txe_oracles::derive_post_quantum_public_key,
     };
-    use crate::messages::delivery::messaging_secret_derivation::compute_hybrid_pre_messaging_secret;
-    use crate::oracle::hybrid_pre_messaging_secret::get_hybrid_pre_messaging_secret;
-    use crate::protocol::{address::AztecAddress, point::EmbeddedCurvePoint};
-    use crate::test::helpers::{test_environment::TestEnvironment, txe_oracles::derive_post_quantum_public_key};
     use crate::utils::point::get_sign_of_point;
-    use super::{compute_hybrid_shared_secret, create_hybrid_shared_secret, random_hybrid_shared_secret};
+    use super::{
+        compute_app_siloed_hybrid_shared_secret, compute_hybrid_shared_secret, create_app_siloed_hybrid_shared_secret,
+        create_hybrid_shared_secret, random_hybrid_shared_secret,
+    };
     use std::ops::Neg;
 
     global KEM_SHARED_SECRET: KemSharedSecret = KemSharedSecret {
@@ -265,7 +341,7 @@ mod test {
     }
 
     #[test]
-    unconstrained fn recipient_derives_the_pre_messaging_secret_of_a_created_hybrid_shared_secret() {
+    unconstrained fn recipient_derives_the_app_siloed_secret_of_a_created_hybrid_shared_secret() {
         let mut env = TestEnvironment::new();
         let recipient = env.create_light_account();
         let recipient_post_quantum_public_key = derive_post_quantum_public_key(recipient);
@@ -275,14 +351,72 @@ mod test {
             let created = create_hybrid_shared_secret(recipient, recipient_post_quantum_public_key).unwrap();
 
             assert_eq(
-                get_hybrid_pre_messaging_secret(
+                get_hybrid_shared_secret(
                     recipient,
                     created.eph_pk,
                     created.kem_ciphertext,
                     contract_address,
                 )
                     .unwrap(),
-                compute_hybrid_pre_messaging_secret(created.secret, contract_address),
+                compute_app_siloed_hybrid_shared_secret(created.secret, contract_address),
+            );
+        });
+    }
+
+    #[test]
+    unconstrained fn recipient_derives_a_created_app_siloed_hybrid_shared_secret() {
+        let mut env = TestEnvironment::new();
+        let recipient = env.create_light_account();
+        let recipient_post_quantum_public_key = derive_post_quantum_public_key(recipient);
+
+        env.utility_context(|context| {
+            let contract_address = context.this_address();
+            let created = create_app_siloed_hybrid_shared_secret(
+                recipient,
+                recipient_post_quantum_public_key,
+                contract_address,
+            );
+
+            assert_eq(
+                get_hybrid_shared_secret(
+                    recipient,
+                    created.eph_pk,
+                    created.kem_ciphertext,
+                    contract_address,
+                )
+                    .unwrap(),
+                created.secret,
+            );
+            assert_eq(
+                get_shared_secret(recipient, created.eph_pk, contract_address).unwrap(),
+                created.ecdh_shared_secret,
+            );
+        });
+    }
+
+    #[test]
+    unconstrained fn recipient_does_not_derive_an_app_siloed_hybrid_shared_secret_created_with_an_invalid_public_key() {
+        let mut env = TestEnvironment::new();
+        let recipient = env.create_light_account();
+
+        env.utility_context(|context| {
+            let contract_address = context.this_address();
+            let created = create_app_siloed_hybrid_shared_secret(
+                recipient,
+                make_invalid_post_quantum_public_key(),
+                contract_address,
+            );
+
+            let derived = get_hybrid_shared_secret(
+                recipient,
+                created.eph_pk,
+                created.kem_ciphertext,
+                contract_address,
+            )
+                .unwrap();
+            assert(derived != created.secret);
+            assert(
+                get_shared_secret(recipient, created.eph_pk, contract_address).unwrap() != created.ecdh_shared_secret,
             );
         });
     }
@@ -300,6 +434,7 @@ mod test {
             assert(other_created.secret != created.secret);
             assert(other_created.eph_pk != created.eph_pk);
             assert(other_created.kem_ciphertext != created.kem_ciphertext);
+            assert(other_created.ecdh_shared_secret != created.ecdh_shared_secret);
         });
     }
 
@@ -337,16 +472,13 @@ mod test {
         let mut env = TestEnvironment::new();
         let recipient = env.create_light_account();
 
-        // The first coefficients of this key are 4095, and ML-KEM-768 allows none above 3328.
-        let mut fields = [0; POST_QUANTUM_PUBLIC_KEY_SIZE_IN_FIELDS];
-        fields[0] = 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff;
-        let invalid_public_key = PostQuantumPublicKey { fields };
-
-        env.utility_context(|_| { assert(create_hybrid_shared_secret(recipient, invalid_public_key).is_none()); });
+        env.utility_context(|_| {
+            assert(create_hybrid_shared_secret(recipient, make_invalid_post_quantum_public_key()).is_none());
+        });
     }
 
     #[test]
-    unconstrained fn recipient_does_not_derive_the_pre_messaging_secret_of_a_random_hybrid_shared_secret() {
+    unconstrained fn recipient_does_not_derive_the_app_siloed_secret_of_a_random_hybrid_shared_secret() {
         let mut env = TestEnvironment::new();
         let recipient = env.create_light_account();
 
@@ -354,15 +486,40 @@ mod test {
             let contract_address = context.this_address();
             let hybrid_shared_secret = random_hybrid_shared_secret();
 
-            let derived = get_hybrid_pre_messaging_secret(
+            let derived = get_hybrid_shared_secret(
                 recipient,
                 hybrid_shared_secret.eph_pk,
                 hybrid_shared_secret.kem_ciphertext,
                 contract_address,
             )
                 .unwrap();
-            assert(derived != compute_hybrid_pre_messaging_secret(hybrid_shared_secret.secret, contract_address));
+            assert(derived != compute_app_siloed_hybrid_shared_secret(hybrid_shared_secret.secret, contract_address));
         });
+    }
+
+    // PXE derives the recipient's side in TypeScript, whose tests pin the same value for the same inputs.
+    #[test]
+    fn app_siloed_hybrid_shared_secret_matches_the_typescript_derivation() {
+        assert_eq(
+            compute_app_siloed_hybrid_shared_secret(7, AztecAddress::from_field(42)),
+            0x295b261995b6e61517e1ef2bb9d06bbdc7736d3de068b6a84b9948d1d856c0e4,
+        );
+    }
+
+    #[test]
+    fn app_siloed_hybrid_shared_secret_differs_per_contract() {
+        assert(
+            compute_app_siloed_hybrid_shared_secret(7, AztecAddress::from_field(42))
+                != compute_app_siloed_hybrid_shared_secret(7, AztecAddress::from_field(43)),
+        );
+    }
+
+    #[test]
+    fn app_siloed_hybrid_shared_secret_differs_per_hybrid_shared_secret() {
+        assert(
+            compute_app_siloed_hybrid_shared_secret(7, AztecAddress::from_field(42))
+                != compute_app_siloed_hybrid_shared_secret(8, AztecAddress::from_field(42)),
+        );
     }
 
     #[test]
@@ -376,6 +533,7 @@ mod test {
             assert(other.secret != hybrid_shared_secret.secret);
             assert(other.eph_pk != hybrid_shared_secret.eph_pk);
             assert(other.kem_ciphertext != hybrid_shared_secret.kem_ciphertext);
+            assert(other.ecdh_shared_secret != hybrid_shared_secret.ecdh_shared_secret);
         });
     }
 

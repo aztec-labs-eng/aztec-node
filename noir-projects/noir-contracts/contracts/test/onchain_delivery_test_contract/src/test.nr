@@ -8,14 +8,16 @@
 use crate::OnchainDeliveryTest;
 
 use aztec::{
-    messages::delivery::{handshake::{HandshakePage, OutgoingHandshake}, MessageDelivery},
+    messages::delivery::{handshake::{HandshakeDetails, HandshakePage, OutgoingHandshake}, MessageDelivery},
     protocol::{address::AztecAddress, point::EmbeddedCurvePoint, traits::FromField},
     standard_addresses::STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
     test::helpers::{
         messaging_secret_strategy::{compute_arbitrary_secret_messaging_secret, MessagingSecretStrategy},
+        post_quantum::register_post_quantum_public_key,
         test_environment::{
             CallPrivateOptions, DeployOptions, ExecuteUtilityOptions, TestEnvironment, TestEnvironmentOptions,
         },
+        txe_oracles,
     },
 };
 use handshake_registry_contract::HandshakeRegistry;
@@ -55,6 +57,128 @@ unconstrained fn only_handshake(page: HandshakePage<OutgoingHandshake>) -> Outgo
 
 unconstrained fn external_recipient() -> AztecAddress {
     AztecAddress::from_field(8)
+}
+
+#[test]
+unconstrained fn post_quantum_non_interactive_handshake_establishes_a_post_quantum_handshake() {
+    let (env, registry_address, test_address, sender, recipient) = setup();
+    register_post_quantum_public_key(
+        env,
+        recipient,
+        txe_oracles::derive_post_quantum_public_key(recipient),
+    );
+    let test_contract = OnchainDeliveryTest::at(test_address);
+    let registry = HandshakeRegistry::at(registry_address);
+
+    env.call_private(sender, test_contract.emit_event_via_post_quantum_non_interactive_handshake(recipient, 1));
+
+    let handshake = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    ));
+    assert_eq(handshake.details, HandshakeDetails::post_quantum_non_interactive());
+    let next_index = env.call_private(
+        sender,
+        test_contract.next_index_for_secret(
+            handshake.secrets.messaging_secret(),
+            MessageDelivery::onchain_unconstrained().into(),
+        ),
+    );
+    assert_eq(next_index, 1);
+}
+
+#[test]
+unconstrained fn post_quantum_non_interactive_handshake_does_not_reuse_a_handshake_that_is_not_post_quantum() {
+    let (env, registry_address, test_address, sender, recipient) = setup();
+    register_post_quantum_public_key(
+        env,
+        recipient,
+        txe_oracles::derive_post_quantum_public_key(recipient),
+    );
+    let test_contract = OnchainDeliveryTest::at(test_address);
+    let registry = HandshakeRegistry::at(registry_address);
+
+    env.call_private_opts(sender, authorizing(registry_address), test_contract.emit_event(recipient, 1));
+    env.call_private(sender, test_contract.emit_event_via_post_quantum_non_interactive_handshake(recipient, 2));
+
+    let handshakes = env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    );
+    assert_eq(handshakes.total_count, 2);
+    assert_eq(handshakes.items.get(0).details, HandshakeDetails::post_quantum_non_interactive());
+    assert_eq(handshakes.items.get(1).details, HandshakeDetails::non_interactive());
+}
+
+#[test(should_fail_with = "has not registered a post-quantum public key")]
+unconstrained fn post_quantum_non_interactive_handshake_requires_the_recipient_post_quantum_public_key() {
+    let (env, _, test_address, sender, recipient) = setup();
+    let test_contract = OnchainDeliveryTest::at(test_address);
+
+    env.call_private(sender, test_contract.emit_event_via_post_quantum_non_interactive_handshake(recipient, 1));
+}
+
+#[test]
+unconstrained fn unconstrained_delivery_to_a_post_quantum_recipient_defaults_to_a_post_quantum_handshake() {
+    let (env, registry_address, test_address, sender, recipient) = setup();
+    register_post_quantum_public_key(
+        env,
+        recipient,
+        txe_oracles::derive_post_quantum_public_key(recipient),
+    );
+    let test_contract = OnchainDeliveryTest::at(test_address);
+    let registry = HandshakeRegistry::at(registry_address);
+
+    env.call_private(sender, test_contract.emit_event_unconstrained(recipient, 1));
+
+    let handshake = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    ));
+    assert_eq(handshake.details, HandshakeDetails::post_quantum_non_interactive());
+}
+
+#[test]
+unconstrained fn unconstrained_delivery_to_a_non_post_quantum_recipient_defaults_to_a_non_interactive_handshake() {
+    let (env, registry_address, test_address, sender, recipient) = setup();
+    let test_contract = OnchainDeliveryTest::at(test_address);
+    let registry = HandshakeRegistry::at(registry_address);
+
+    env.call_private(sender, test_contract.emit_event_unconstrained(recipient, 1));
+
+    let handshake = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    ));
+    assert_eq(handshake.details, HandshakeDetails::non_interactive());
+}
+
+#[test]
+unconstrained fn constrained_delivery_after_a_post_quantum_handshake_establishes_a_non_interactive_one() {
+    let (env, registry_address, test_address, sender, recipient) = setup();
+    register_post_quantum_public_key(
+        env,
+        recipient,
+        txe_oracles::derive_post_quantum_public_key(recipient),
+    );
+    let test_contract = OnchainDeliveryTest::at(test_address);
+    let registry = HandshakeRegistry::at(registry_address);
+
+    env.call_private(sender, test_contract.emit_event_via_post_quantum_non_interactive_handshake(recipient, 1));
+    env.call_private_opts(sender, authorizing(registry_address), test_contract.emit_event(recipient, 2));
+
+    let handshakes = env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    );
+    assert_eq(handshakes.total_count, 2);
+    assert_eq(handshakes.items.get(0).details, HandshakeDetails::non_interactive());
+    assert_eq(handshakes.items.get(1).details, HandshakeDetails::post_quantum_non_interactive());
 }
 
 #[test]

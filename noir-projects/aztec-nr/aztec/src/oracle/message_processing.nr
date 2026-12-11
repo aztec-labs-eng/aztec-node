@@ -54,6 +54,14 @@ unconstrained fn validate_and_store_enqueued_notes_and_events_oracle(
 ///
 /// Each element in the outer array is an inner `EphemeralArray<LogRetrievalResponse>` containing all matching logs for
 /// the request at the same index (which may be empty if no logs were found).
+///
+/// A request's public logs come before its private ones, and the logs of each source come in the order they were
+/// emitted: by block, then by their transaction's position in the block, then by their position in the transaction.
+///
+/// For example, say block 1 has two transactions that emit logs under a request's tag: the first emits the private
+/// log `a` and the public log `p`, and the second the private logs `b` and `c`, in that order. If block 2 then has a
+/// transaction that emits the private log `d` and the public log `q` under it, the request's logs are
+/// `[p, q, a, b, c, d]`.
 pub unconstrained fn get_logs_by_tag(
     requests: EphemeralArray<LogRetrievalRequest>,
 ) -> EphemeralArray<EphemeralArray<LogRetrievalResponse>> {

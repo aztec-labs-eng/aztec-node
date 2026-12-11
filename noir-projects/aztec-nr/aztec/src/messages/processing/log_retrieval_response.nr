@@ -1,4 +1,5 @@
 use crate::messages::logs::note::MAX_NOTE_PACKED_LEN;
+use crate::oracle::block_reference::BlockReference;
 use crate::protocol::{
     constants::{MAX_NOTE_HASHES_PER_TX, PRIVATE_LOG_CIPHERTEXT_LEN},
     traits::{Deserialize, Serialize},
@@ -28,4 +29,11 @@ pub struct LogRetrievalResponse {
     pub block_timestamp: u64,
     /// The hash of the block in which `tx_hash` was included
     pub block_hash: Field,
+}
+
+impl LogRetrievalResponse {
+    /// The block in which `tx_hash` was included.
+    pub fn block_reference(self) -> BlockReference {
+        BlockReference { block_number: self.block_number, block_hash: self.block_hash }
+    }
 }

@@ -3,6 +3,7 @@ mod handshake_note;
 mod handshake_secret;
 mod interactive_handshake_message;
 mod non_interactive_handshake_message;
+mod post_quantum_non_interactive_handshake_message;
 mod recipient_signature;
 mod sync;
 mod test;
@@ -12,21 +13,24 @@ use sync::handshake_registry_sync;
 /// Registry for the message-delivery handshake protocol.
 ///
 /// The registry establishes handshake secrets between a sender and a recipient. The handshake secrets never leaves the
-/// registry: contracts are only given app-siloed secrets, via [`HandshakeRegistry::non_interactive_handshake`] and
-/// [`HandshakeRegistry::interactive_handshake`] (when establishing a handshake),
-/// [`HandshakeRegistry::get_outgoing_handshakes`] (for the ones a sender established) and
+/// registry: contracts are only given app-siloed secrets, via [`HandshakeRegistry::non_interactive_handshake`],
+/// [`HandshakeRegistry::post_quantum_non_interactive_handshake`] and [`HandshakeRegistry::interactive_handshake`] (when
+/// establishing a handshake), [`HandshakeRegistry::get_outgoing_handshakes`] (for the ones a sender established) and
 /// [`HandshakeRegistry::get_incoming_handshakes`] (for the ones a recipient discovered).
 /// [`HandshakeRegistry::validate_handshake_for_constrained_delivery`] checks app-siloed secrets against an existing
 /// handshake.
 ///
 /// Handshakes cannot be revoked: once created they remain valid forever.
 ///
-/// A handshake can be established two ways: [`HandshakeRegistry::non_interactive_handshake`], where the sender acts
-/// alone and the handshake secret derives from an ECDH exchange, and [`HandshakeRegistry::interactive_handshake`],
-/// where the handshake secret derives from a shared secret that the recipient signs at establishment time. Both store
-/// the same note for the sender to use during message delivery. Non-interactive handshakes are less private. The note
-/// records which way the handshake was established and what it guarantees, in [`HandshakeDetails`], and the recipient
-/// records the same details when they discover the handshake. [`HandshakeRegistry::get_outgoing_handshakes`] and
+/// A handshake can be established three ways: [`HandshakeRegistry::non_interactive_handshake`], where the sender acts
+/// alone and the handshake secret derives from an ECDH exchange,
+/// [`HandshakeRegistry::post_quantum_non_interactive_handshake`], where the sender acts alone and the handshake secret
+/// derives from a hybrid shared secret, and [`HandshakeRegistry::interactive_handshake`], where the handshake secret
+/// derives from a shared secret that the recipient signs at establishment time. All of them store the same note for the
+/// sender to use during message delivery. Non-interactive handshakes are less private, and post-quantum non-interactive
+/// handshakes, unlike the other two, do not support constrained delivery. The note records which way the handshake was
+/// established and what it guarantees, in [`HandshakeDetails`], and the recipient records the same details when they
+/// discover the handshake. [`HandshakeRegistry::get_outgoing_handshakes`] and
 /// [`HandshakeRegistry::get_incoming_handshakes`] return them.
 ///
 /// Each handshake secret can be established only once: storing a handshake emits its
@@ -42,6 +46,7 @@ pub contract HandshakeRegistry {
         },
         interactive_handshake_message::InteractiveHandshakeMessage,
         non_interactive_handshake_message::NonInteractiveHandshakeMessage,
+        post_quantum_non_interactive_handshake_message::create_post_quantum_non_interactive_handshake,
         recipient_signature::RecipientSignature,
         sync::discovered_handshakes::get_all_discovered_handshakes,
     };
@@ -95,7 +100,8 @@ pub contract HandshakeRegistry {
     ///
     /// Anyone who knows `recipient`'s address can tell that the transaction establishes a handshake with them, though
     /// not who `sender` is: the recipient finds the message by a tag derived from their address alone, which anyone can
-    /// compute. An [interactive handshake][`HandshakeRegistry::interactive_handshake`] does not reveal this.
+    /// compute. They can also tell that the handshake is not post-quantum. An
+    /// [interactive handshake][`HandshakeRegistry::interactive_handshake`] reveals neither.
     ///
     /// ## Panics
     ///
@@ -107,6 +113,43 @@ pub contract HandshakeRegistry {
         NonInteractiveHandshakeMessage::new(recipient, eph_pk.x, self.context.this_address()).emit(self.context);
 
         self.internal._store(sender, recipient, handshake_secret, HandshakeDetails::non_interactive())
+    }
+
+    /// Performs a post-quantum non-interactive handshake from `sender` to `recipient`.
+    ///
+    /// Returns the [app-siloed handshake secrets][AppSiloedHandshakeSecrets] for the calling contract. Like
+    /// [`HandshakeRegistry::non_interactive_handshake`], but the handshake secret derives from a hybrid shared secret
+    /// with the recipient (see [`create_app_siloed_hybrid_shared_secret`](
+    /// aztec::keys::hybrid_shared_secret::create_app_siloed_hybrid_shared_secret)), so it stays private even to someone
+    /// able to break `sender`'s or `recipient`'s address key, for example with a quantum computer. The recipient does
+    /// not participate: they discover the handshake later from the [`PostQuantumNonInteractiveHandshakeMessage`](
+    /// crate::post_quantum_non_interactive_handshake_message::PostQuantumNonInteractiveHandshakeMessage) emitted here.
+    ///
+    /// The handshake does not support constrained delivery.
+    ///
+    /// ## Privacy
+    ///
+    /// As with [`HandshakeRegistry::non_interactive_handshake`], anyone who knows `recipient`'s address can tell that
+    /// the transaction establishes a handshake with them, though not who `sender` is. They can also tell that the
+    /// handshake is post-quantum.
+    ///
+    /// ## Panics
+    ///
+    /// If `recipient` is not a valid curve point or has not registered a post-quantum public key, or if the
+    /// transaction has no access to `sender`'s keys.
+    #[external("private")]
+    fn post_quantum_non_interactive_handshake(
+        sender: AztecAddress,
+        recipient: AztecAddress,
+    ) -> AppSiloedHandshakeSecrets {
+        // Safety: the handshake does not support constrained delivery, so nothing relies on the handshake secret nor
+        // the message being correct: a malicious sender only keeps the recipient from discovering the handshake.
+        let (message, handshake_secret) =
+            unsafe { create_post_quantum_non_interactive_handshake(recipient, self.context.this_address()) };
+
+        message.emit(self.context);
+
+        self.internal._store(sender, recipient, handshake_secret, HandshakeDetails::post_quantum_non_interactive())
     }
 
     /// Performs an interactive handshake from `sender` to `recipient`.
@@ -297,8 +340,10 @@ pub contract HandshakeRegistry {
     /// If `recipient` is not a valid curve point.
     #[internal("private")]
     fn _generate_handshake_secret(recipient: AztecAddress) -> (EmbeddedCurvePoint, Field) {
-        let recipient_point = recipient.to_address_point().expect(f"recipient address is not on the curve");
+        let recipient_point =
+            recipient.to_address_point().expect(f"recipient address is not on the curve: {recipient}");
 
+        // TODO(F-1021): create the ephemeral key and the app-siloed secret in one call, like the hybrid shared secret.
         let (eph_sk, eph_pk) = generate_positive_ephemeral_key_pair();
         // The recipient's PXE reveals an ECDH secret only siloed to the contract that asks for it, so siloing `S` to
         // this contract is what lets the recipient's side of this contract derive the same handshake secret.

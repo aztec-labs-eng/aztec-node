@@ -13,6 +13,9 @@ import type { PublicKey } from '../keys/public_key.js';
 /** Domain separator for hybrid shared secrets. Mirrors the separator of the same name in aztec-nr. */
 const DOM_SEP__HYBRID_SHARED_SECRET = 2111733946;
 
+/** Domain separator for app-siloed hybrid shared secrets. Mirrors the separator of the same name in aztec-nr. */
+const DOM_SEP__APP_SILOED_HYBRID_SHARED_SECRET = 634416668;
+
 /**
  * Derives the raw ECDH shared secret point `S = secretKey * publicKey`.
  *
@@ -122,6 +125,15 @@ export function computeHybridSharedSecret(
     ],
     DOM_SEP__HYBRID_SHARED_SECRET,
   );
+}
+
+/**
+ * App-silos a hybrid shared secret: `h(DOM_SEP__APP_SILOED_HYBRID_SHARED_SECRET, hybridSharedSecret, app)`.
+ *
+ * Mirrors `compute_app_siloed_hybrid_shared_secret` in aztec-nr.
+ */
+export function computeAppSiloedHybridSharedSecret(hybridSharedSecret: Fr, app: AztecAddress): Promise<Fr> {
+  return poseidon2HashWithSeparator([hybridSharedSecret, app], DOM_SEP__APP_SILOED_HYBRID_SHARED_SECRET);
 }
 
 /**
