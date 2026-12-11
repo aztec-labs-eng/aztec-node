@@ -15,6 +15,7 @@ import {
 import { deriveKeys } from '@aztec-labs/stdlib/keys';
 import { TX_ERROR_EXISTING_NULLIFIER } from '@aztec-labs/stdlib/tx';
 
+import { registerPostQuantumPublicKey } from '../../fixtures/post_quantum_public_key.js';
 import { createInteractiveHandshakeMessage } from './interactive_handshake_responder.js';
 import { type CustomRequestResponder, type Mode, buildMessageDeliveryTest } from './onchain_delivery_harness.js';
 
@@ -35,6 +36,15 @@ describe('onchain delivery', () => {
     strategy: 'non-interactive handshake',
     mode: 'unconstrained',
     senderHook: reusingAnExistingHandshakeOr({ type: 'new-non-interactive-handshake' }),
+  });
+
+  // Senders can only establish these handshakes with a recipient who has registered a post-quantum public key.
+  buildMessageDeliveryTest({
+    strategy: 'post-quantum non-interactive handshake',
+    mode: 'unconstrained',
+    senderHook: reusingAnExistingHandshakeOr({ type: 'new-post-quantum-non-interactive-handshake' }),
+    recipientRegistration: (recipientWallet, _recipientAddress, _sender, recipientAccount) =>
+      registerPostQuantumPublicKey(recipientWallet, recipientAccount),
   });
 
   buildMessageDeliveryTest({

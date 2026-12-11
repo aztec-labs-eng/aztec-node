@@ -1,5 +1,6 @@
 import { INITIAL_L2_BLOCK_NUM } from '@aztec-labs/constants';
 import { BlockNumber } from '@aztec-labs/foundation/branded-types';
+import { times } from '@aztec-labs/foundation/collection';
 import { randomInt } from '@aztec-labs/foundation/crypto/random';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { Point } from '@aztec-labs/foundation/curves/grumpkin';
@@ -8,6 +9,7 @@ import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import type { L2TipsProvider } from '@aztec-labs/stdlib/block';
 import type { CompleteAddress } from '@aztec-labs/stdlib/contract';
+import { MAX_LOGS_PER_TAG } from '@aztec-labs/stdlib/interfaces/api-limit';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/server';
 import { deriveKeys } from '@aztec-labs/stdlib/keys';
 import {
@@ -96,6 +98,20 @@ describe('LogService', () => {
       expect(responses[0][1].txHash).toEqual(scopedLog2.txHash);
     });
 
+    // Contracts pair the logs of a message emitted under several tags by their position in each tag's logs.
+    it("keeps the node's order of a tag's private logs across pages", async () => {
+      const logs = times(MAX_LOGS_PER_TAG + 3, () => randomPrivateLogResult({ includeEffects: true }));
+
+      aztecNode.getPrivateLogsByTags
+        .mockResolvedValueOnce([logs.slice(0, MAX_LOGS_PER_TAG)])
+        .mockResolvedValueOnce([logs.slice(MAX_LOGS_PER_TAG)]);
+
+      const request = makeLogRetrievalRequest(contractAddress, tag, LogSource.PRIVATE);
+      const responses = await logService.fetchLogsByTag(contractAddress, [request]);
+
+      expect(responses[0].map(log => log.txHash)).toEqual(logs.map(log => log.txHash));
+    });
+
     it('returns combined public and private logs for a single tag', async () => {
       const publicLog = randomPrivateLogResult({ includeEffects: true });
       const privateLog = randomPrivateLogResult({ includeEffects: true });
@@ -109,6 +125,20 @@ describe('LogService', () => {
       expect(responses[0]).toHaveLength(2);
       expect(responses[0][0].txHash).toEqual(publicLog.txHash);
       expect(responses[0][1].txHash).toEqual(privateLog.txHash);
+    });
+
+    it('returns every public log before the private ones, each source in the order its logs were emitted', async () => {
+      // Block 1 has two transactions: the first emits the private log `a` and the public log `p`, the second the
+      // private logs `b` and `c`. Block 2 has one, which emits the private log `d` and the public log `q`. The node
+      // returns the logs of each source in the order they were emitted.
+      const [a, b, c, d, p, q] = times(6, () => randomPrivateLogResult({ includeEffects: true }));
+      aztecNode.getPublicLogsByTags.mockResolvedValue([[p, q]]);
+      aztecNode.getPrivateLogsByTags.mockResolvedValue([[a, b, c, d]]);
+
+      const request = makeLogRetrievalRequest(contractAddress, tag);
+      const responses = await logService.fetchLogsByTag(contractAddress, [request]);
+
+      expect(responses[0].map(log => log.logData)).toEqual([p, q, a, b, c, d].map(log => log.logData));
     });
 
     it('threads the origin block number, timestamp and hash from the source log', async () => {

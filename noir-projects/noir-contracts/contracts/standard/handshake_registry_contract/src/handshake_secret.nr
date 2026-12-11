@@ -48,7 +48,7 @@ pub(crate) fn compute_handshake_pre_messaging_secret(handshake_secret: Field, co
     )
 }
 
-mod test {
+pub(crate) mod test {
     use super::{
         compute_handshake_pre_messaging_secret, compute_handshake_secret_nullifier,
         compute_interactive_handshake_secret, DOM_SEP__HANDSHAKE_PRE_MESSAGING_SECRET,
@@ -64,7 +64,8 @@ mod test {
         assert_eq(DOM_SEP__HANDSHAKE_PRE_MESSAGING_SECRET, derived("handshake_pre_messaging_secret"));
     }
 
-    fn derived<let N: u32>(name: str<N>) -> u32 {
+    /// The domain separator derived from `name`.
+    pub(crate) fn derived<let N: u32>(name: str<N>) -> u32 {
         poseidon2_hash_bytes("az_dom_sep__".as_bytes().concat(name.as_bytes())) as u32
     }
 

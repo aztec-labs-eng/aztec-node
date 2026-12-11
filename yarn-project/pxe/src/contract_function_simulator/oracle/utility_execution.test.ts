@@ -54,7 +54,7 @@ import {
   MessagingSecret,
   OnchainDeliveryMode,
   SiloedTag,
-  computeHybridPreMessagingSecret,
+  computeAppSiloedHybridSharedSecret,
   computeHybridSharedSecret,
   deriveEcdhSharedSecretPoint,
 } from '@aztec-labs/stdlib/logs';
@@ -790,7 +790,7 @@ describe('Utility Execution test suite', () => {
       });
     });
 
-    describe('getHybridPreMessagingSecret', () => {
+    describe('getHybridSharedSecret', () => {
       let oracle: UtilityExecutionOracle;
       let ownerPublicKey: PostQuantumPublicKey;
 
@@ -833,107 +833,82 @@ describe('Utility Execution test suite', () => {
         oracle = makeOracle({ contractAddress, scopes: [owner] });
       });
 
-      it('derives the pre messaging secret of a hybrid shared secret created with the recipient', async () => {
+      it('derives the app-siloed secret of a hybrid shared secret created with the recipient', async () => {
         const { secret, ephPk, kemCiphertext } = await createHybridSharedSecret();
 
-        const preMessagingSecret = await oracle.getHybridPreMessagingSecret(
-          owner,
-          ephPk,
-          kemCiphertext,
-          contractAddress,
-        );
+        const appSiloedSecret = await oracle.getHybridSharedSecret(owner, ephPk, kemCiphertext, contractAddress);
 
-        expect(preMessagingSecret.value).toEqual(await computeHybridPreMessagingSecret(secret, contractAddress));
+        expect(appSiloedSecret.value).toEqual(await computeAppSiloedHybridSharedSecret(secret, contractAddress));
       });
 
-      it('returns different pre messaging secrets for different contract addresses', async () => {
+      it('returns different app-siloed secrets for different contract addresses', async () => {
         const { ephPk, kemCiphertext } = await createHybridSharedSecret();
         const otherContractAddress = await AztecAddress.random();
         const otherOracle = makeOracle({ contractAddress: otherContractAddress, scopes: [owner] });
 
-        const preMessagingSecret = await oracle.getHybridPreMessagingSecret(
-          owner,
-          ephPk,
-          kemCiphertext,
-          contractAddress,
-        );
-        const otherPreMessagingSecret = await otherOracle.getHybridPreMessagingSecret(
+        const appSiloedSecret = await oracle.getHybridSharedSecret(owner, ephPk, kemCiphertext, contractAddress);
+        const otherAppSiloedSecret = await otherOracle.getHybridSharedSecret(
           owner,
           ephPk,
           kemCiphertext,
           otherContractAddress,
         );
 
-        expect(otherPreMessagingSecret.value).not.toEqual(preMessagingSecret.value);
+        expect(otherAppSiloedSecret.value).not.toEqual(appSiloedSecret.value);
       });
 
-      it('derives a different pre messaging secret from another ephemeral public key', async () => {
+      it('derives a different app-siloed secret from another ephemeral public key', async () => {
         const { ephPk, kemCiphertext } = await createHybridSharedSecret();
         const { ephPk: otherEphPk } = await createHybridSharedSecret();
 
-        const preMessagingSecret = await oracle.getHybridPreMessagingSecret(
-          owner,
-          ephPk,
-          kemCiphertext,
-          contractAddress,
-        );
-        const otherPreMessagingSecret = await oracle.getHybridPreMessagingSecret(
+        const appSiloedSecret = await oracle.getHybridSharedSecret(owner, ephPk, kemCiphertext, contractAddress);
+        const otherAppSiloedSecret = await oracle.getHybridSharedSecret(
           owner,
           otherEphPk,
           kemCiphertext,
           contractAddress,
         );
 
-        expect(otherPreMessagingSecret.isSome()).toBe(true);
-        expect(otherPreMessagingSecret.value).not.toEqual(preMessagingSecret.value);
+        expect(otherAppSiloedSecret.isSome()).toBe(true);
+        expect(otherAppSiloedSecret.value).not.toEqual(appSiloedSecret.value);
       });
 
-      it('derives a different pre messaging secret from another KEM ciphertext', async () => {
+      it('derives a different app-siloed secret from another KEM ciphertext', async () => {
         const { ephPk, kemCiphertext } = await createHybridSharedSecret();
         const { kemCiphertext: otherKemCiphertext } = await createHybridSharedSecret();
 
-        const preMessagingSecret = await oracle.getHybridPreMessagingSecret(
-          owner,
-          ephPk,
-          kemCiphertext,
-          contractAddress,
-        );
-        const otherPreMessagingSecret = await oracle.getHybridPreMessagingSecret(
+        const appSiloedSecret = await oracle.getHybridSharedSecret(owner, ephPk, kemCiphertext, contractAddress);
+        const otherAppSiloedSecret = await oracle.getHybridSharedSecret(
           owner,
           ephPk,
           otherKemCiphertext,
           contractAddress,
         );
 
-        expect(otherPreMessagingSecret.isSome()).toBe(true);
-        expect(otherPreMessagingSecret.value).not.toEqual(preMessagingSecret.value);
+        expect(otherAppSiloedSecret.isSome()).toBe(true);
+        expect(otherAppSiloedSecret.value).not.toEqual(appSiloedSecret.value);
       });
 
       it('returns none for an ephemeral public key that is not on the curve', async () => {
         const { ephPk, kemCiphertext } = await createHybridSharedSecret();
         const offCurve = { x: ephPk.x, y: ephPk.y.add(Fr.ONE) };
 
-        const preMessagingSecret = await oracle.getHybridPreMessagingSecret(
-          owner,
-          offCurve,
-          kemCiphertext,
-          contractAddress,
-        );
+        const appSiloedSecret = await oracle.getHybridSharedSecret(owner, offCurve, kemCiphertext, contractAddress);
 
-        expect(preMessagingSecret.isNone()).toBe(true);
+        expect(appSiloedSecret.isNone()).toBe(true);
       });
 
       it('returns none for an ephemeral public key at infinity', async () => {
         const { kemCiphertext } = await createHybridSharedSecret();
 
-        const preMessagingSecret = await oracle.getHybridPreMessagingSecret(
+        const appSiloedSecret = await oracle.getHybridSharedSecret(
           owner,
           Point.INFINITY,
           kemCiphertext,
           contractAddress,
         );
 
-        expect(preMessagingSecret.isNone()).toBe(true);
+        expect(appSiloedSecret.isNone()).toBe(true);
       });
 
       it('returns none for fields that do not encode a KEM ciphertext', async () => {
@@ -941,30 +916,30 @@ describe('Utility Execution test suite', () => {
         const fields = [...kemCiphertext.fields];
         fields[0] = fields[0].add(new Fr(1n << 248n));
 
-        const preMessagingSecret = await oracle.getHybridPreMessagingSecret(owner, ephPk, { fields }, contractAddress);
+        const appSiloedSecret = await oracle.getHybridSharedSecret(owner, ephPk, { fields }, contractAddress);
 
-        expect(preMessagingSecret.isNone()).toBe(true);
+        expect(appSiloedSecret.isNone()).toBe(true);
       });
 
       it('returns none for a recipient whose keys are not held', async () => {
         const { ephPk, kemCiphertext } = await createHybridSharedSecret();
 
         // `scope` is in the allowed scopes of this oracle, but was never registered as an account.
-        const preMessagingSecret = await utilityExecutionOracle.getHybridPreMessagingSecret(
+        const appSiloedSecret = await utilityExecutionOracle.getHybridSharedSecret(
           scope,
           ephPk,
           kemCiphertext,
           contractAddress,
         );
 
-        expect(preMessagingSecret.isNone()).toBe(true);
+        expect(appSiloedSecret.isNone()).toBe(true);
       });
 
       it('rejects when contract address does not match execution context', async () => {
         const { ephPk, kemCiphertext } = await createHybridSharedSecret();
         const wrongAddress = await AztecAddress.random();
 
-        await expect(oracle.getHybridPreMessagingSecret(owner, ephPk, kemCiphertext, wrongAddress)).rejects.toThrow(
+        await expect(oracle.getHybridSharedSecret(owner, ephPk, kemCiphertext, wrongAddress)).rejects.toThrow(
           `Contract ${contractAddress} is not allowed to act as ${wrongAddress}`,
         );
       });
@@ -973,7 +948,7 @@ describe('Utility Execution test suite', () => {
         const { ephPk, kemCiphertext } = await createHybridSharedSecret();
 
         await expect(
-          utilityExecutionOracle.getHybridPreMessagingSecret(owner, ephPk, kemCiphertext, contractAddress),
+          utilityExecutionOracle.getHybridSharedSecret(owner, ephPk, kemCiphertext, contractAddress),
         ).rejects.toThrow(/not in the allowed scopes/);
       });
     });
