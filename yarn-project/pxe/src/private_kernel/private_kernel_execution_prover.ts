@@ -72,6 +72,8 @@ export interface PrivateKernelExecutionProverConfig {
 export interface PrivateKernelExecutionProverOptions {
   /** Returns a random proof instead of proving, as when PXE runs with proving disabled. */
   fakeProofs?: boolean;
+  /** Passes each execution step to the prover's `startChonkProof` sink as it is made. Off by default. */
+  streamChonkSteps?: boolean;
   bindings?: LoggerBindings;
   /** The wallet's hook choosing each tx's expiry and padding. PXE's default applies when absent. */
   resolveExpirationAndPadding?: ResolveExpirationAndPadding;
@@ -88,6 +90,7 @@ export interface PrivateKernelExecutionProverOptions {
 export class PrivateKernelExecutionProver {
   private log: Logger;
   private readonly fakeProofs: boolean;
+  private readonly streamChonkSteps: boolean;
   private readonly resolveExpirationAndPadding: ResolveExpirationAndPadding | undefined;
   private readonly maxBatchSize: number;
 
@@ -96,6 +99,7 @@ export class PrivateKernelExecutionProver {
     private proofCreator: PrivateKernelProver,
     {
       fakeProofs = false,
+      streamChonkSteps = false,
       bindings,
       resolveExpirationAndPadding,
       maxBatchSize = MAX_APPS_PER_KERNEL,
@@ -103,6 +107,7 @@ export class PrivateKernelExecutionProver {
   ) {
     this.log = createLogger('pxe:private-kernel-execution-prover', bindings);
     this.fakeProofs = fakeProofs;
+    this.streamChonkSteps = streamChonkSteps;
     this.resolveExpirationAndPadding = resolveExpirationAndPadding;
     this.maxBatchSize = maxBatchSize;
   }
@@ -142,7 +147,8 @@ export class PrivateKernelExecutionProver {
     let output = NULL_SIMULATE_OUTPUT;
 
     const executionSteps: PrivateExecutionStep[] = [];
-    const stepSink = skipProofGeneration ? undefined : this.proofCreator.startChonkProof?.();
+    const stepSink =
+      this.streamChonkSteps && !skipProofGeneration ? this.proofCreator.startChonkProof?.() : undefined;
     const addStep = (step: PrivateExecutionStep) => {
       executionSteps.push(step);
       stepSink?.addStep(step);

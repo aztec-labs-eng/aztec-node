@@ -298,11 +298,11 @@ export interface PrivateKernelProver {
 
   /**
    * Lets the prover take a tx's execution steps as the PXE makes them, so it can start folding them before kernel
-   * witness generation ends. The PXE calls it once for each tx it proves, before the first step, and never for a
-   * simulation or a fake proof. It then passes each step to the returned sink, and finally calls
-   * {@link createChonkProof} with the same step objects in the same order. A prover that returns undefined gets all the
-   * steps at once, from {@link createChonkProof} alone. If the PXE fails before it calls {@link createChonkProof}, it
-   * drops the sink without telling the prover.
+   * witness generation ends. The PXE calls it once for each tx it proves, before the first step, only when its
+   * `streamChonkSteps` config is on, and never for a simulation or a fake proof. It then passes each step to the
+   * returned sink, and finally calls {@link createChonkProof} with the same step objects in the same order. A prover
+   * that returns undefined gets all the steps at once, from {@link createChonkProof} alone. If the PXE fails before it
+   * calls {@link createChonkProof}, it drops the sink without telling the prover.
    */
   startChonkProof?(): ChonkStepSink | undefined;
 

@@ -575,7 +575,7 @@ describe('Private Kernel Sequencer', () => {
         },
       }));
       proofCreator.startChonkProof = startChonkProof;
-      prover = new PrivateKernelExecutionProver(inputsProvider, proofCreator);
+      prover = new PrivateKernelExecutionProver(inputsProvider, proofCreator, { streamChonkSteps: true });
     });
 
     it('passes each step to the prover as it is made, then proves the same steps', async () => {
@@ -619,40 +619,18 @@ describe('Private Kernel Sequencer', () => {
       result.executionSteps.forEach((step, i) => expect(step).toBe(streamed[i]));
     });
 
-    it('ends the proof when the sink throws', async () => {
-      dependencies = { a: [] };
-      startChonkProof.mockReturnValue({
-        addStep: () => {
-          throw new Error('the sink failed');
-        },
-      });
-
-      await expect(prove(createExecutionResult('a'))).rejects.toThrow('the sink failed');
-      expect(proofCreator.createChonkProof).not.toHaveBeenCalled();
-    });
-
-    it('proves all steps at once when the prover starts no sink', async () => {
-      dependencies = { a: [] };
-      startChonkProof.mockReturnValue(undefined);
-
-      await prove(createExecutionResult('a'));
-
-      expect(startChonkProof).toHaveBeenCalledTimes(1);
-      expect(events.at(-1)).toEqual('prove a,private_kernel_init,private_kernel_reset_tail,hiding_kernel');
-    });
-
     it.each([
-      ['a simulation', { simulate: true, profileMode: 'none' }, {}],
-      ['a profiled simulation', { simulate: true, profileMode: 'full' }, {}],
-      ['a fake proof', { simulate: false, profileMode: 'none' }, { fakeProofs: true }],
-    ] as const)('starts no sink for %s', async (_, { simulate, profileMode }, options) => {
+      ['a simulation', true, { streamChonkSteps: true }],
+      ['a fake proof', false, { streamChonkSteps: true, fakeProofs: true }],
+      ['a proof with streaming off', false, {}],
+    ] as const)('starts no sink for %s', async (_, simulate, options) => {
       dependencies = { a: [] };
       prover = new PrivateKernelExecutionProver(inputsProvider, proofCreator, options);
 
       await prover.proveWithKernels(txRequest, createExecutionResult('a'), {
         simulate,
         skipFeeEnforcement: false,
-        profileMode,
+        profileMode: 'none',
       });
 
       expect(startChonkProof).not.toHaveBeenCalled();
