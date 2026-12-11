@@ -46,7 +46,7 @@ import {
   MessagingSecret,
   type MessagingSecretKind,
   appSiloEcdhSharedSecret,
-  computeHybridPreMessagingSecret,
+  computeAppSiloedHybridSharedSecret,
   computeHybridSharedSecret,
   deriveEcdhSharedSecretPoint,
 } from '@aztec-labs/stdlib/logs';
@@ -1112,10 +1112,10 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   }
 
   /**
-   * Computes `address`'s hybrid pre messaging secret for `ephPk` and `kemCiphertext`.
+   * Computes `address`'s app-siloed hybrid shared secret for `ephPk` and `kemCiphertext`.
    * @throws If `address` is not in the execution's allowed scopes.
    */
-  public async getHybridPreMessagingSecret(
+  public async getHybridSharedSecret(
     address: AztecAddress,
     ephPk: EmbeddedCurvePoint,
     kemCiphertext: FieldChunks,
@@ -1126,7 +1126,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     const addressSecret = await this.#getAddressSecret(address);
     if (!addressSecret) {
       this.logger.warn(
-        `Computing a hybrid pre messaging secret for address ${address} whose keys are not held - returning no secret`,
+        `Computing a hybrid shared secret for address ${address} whose keys are not held - returning no secret`,
         {
           address,
           contractAddress: this.contractAddress,
@@ -1159,7 +1159,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       recipientPoint,
     );
 
-    return Option.some(await computeHybridPreMessagingSecret(hybridSharedSecret, this.contractAddress));
+    return Option.some(await computeAppSiloedHybridSharedSecret(hybridSharedSecret, this.contractAddress));
   }
 
   /**

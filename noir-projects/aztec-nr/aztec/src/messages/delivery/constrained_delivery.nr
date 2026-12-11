@@ -106,8 +106,7 @@ pub(crate) global DOM_SEP__RECIPIENT_TSK_SEQUENCE_NULLIFIER: u32 = 3135815231;
 /// emitted.
 ///
 /// - at index 0: `validate_handshake_for_constrained_delivery` binds the oracle-supplied secrets to a stored handshake
-/// that supports
-///   constrained delivery.
+///   that supports constrained delivery.
 /// - at index > 0: the prior sequence nullifier must exist, anchoring back to the index-0 check.
 pub(crate) fn constrain_preexisting_handshake_secrets(
     context: &mut PrivateContext,

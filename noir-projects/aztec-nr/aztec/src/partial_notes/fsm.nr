@@ -333,7 +333,7 @@ impl PartialNoteFsm {
             });
         }
 
-        self.mark_completed(BlockReference { block_number: log.block_number, block_hash: log.block_hash });
+        self.mark_completed(log.block_reference());
     }
 }
 

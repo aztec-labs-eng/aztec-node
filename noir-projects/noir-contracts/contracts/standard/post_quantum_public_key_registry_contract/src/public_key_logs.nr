@@ -99,10 +99,9 @@ pub(crate) unconstrained fn find_public_key(
             }
         }
 
-        Option::some((
-            PostQuantumPublicKey { fields },
-            BlockReference { block_number: first_log.block_number, block_hash: first_log.block_hash },
-        ))
+        Option::some(
+            (PostQuantumPublicKey { fields }, first_log.block_reference()),
+        )
     }
 }
 

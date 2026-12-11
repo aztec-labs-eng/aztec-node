@@ -92,6 +92,7 @@ const STRATEGY_ARBITRARY_SECRET = 2;
 const STRATEGY_ADDRESS_DERIVED = 3;
 const STRATEGY_INTERACTIVE_HANDSHAKE = 4;
 const STRATEGY_RECIPIENT_TSK = 5;
+const STRATEGY_POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE = 6;
 
 const MESSAGING_SECRET_STRATEGY: TypeMapping<MessagingSecretStrategy> = LEAF({
   kind: 'messaging-secret-strategy',
@@ -106,6 +107,8 @@ const MESSAGING_SECRET_STRATEGY: TypeMapping<MessagingSecretStrategy> = LEAF({
           return [new Fr(STRATEGY_NON_INTERACTIVE_HANDSHAKE), Fr.ZERO, Fr.ZERO];
         case 'new-interactive-handshake':
           return [new Fr(STRATEGY_INTERACTIVE_HANDSHAKE), Fr.ZERO, Fr.ZERO];
+        case 'new-post-quantum-non-interactive-handshake':
+          return [new Fr(STRATEGY_POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE), Fr.ZERO, Fr.ZERO];
         case 'address-derived':
           return [new Fr(STRATEGY_ADDRESS_DERIVED), Fr.ZERO, Fr.ZERO];
         case 'recipient-tsk':
@@ -124,6 +127,8 @@ const MESSAGING_SECRET_STRATEGY: TypeMapping<MessagingSecretStrategy> = LEAF({
           return { type: 'new-non-interactive-handshake' };
         case STRATEGY_INTERACTIVE_HANDSHAKE:
           return { type: 'new-interactive-handshake' };
+        case STRATEGY_POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE:
+          return { type: 'new-post-quantum-non-interactive-handshake' };
         case STRATEGY_ADDRESS_DERIVED:
           return { type: 'address-derived' };
         case STRATEGY_RECIPIENT_TSK:

@@ -363,7 +363,7 @@ export const ORACLE_REGISTRY = {
     returnType: OPTION(ML_KEM_ENCAPSULATION_RESULT),
   }),
 
-  aztec_utl_getHybridPreMessagingSecret: makeEntry({
+  aztec_utl_getHybridSharedSecret: makeEntry({
     params: [
       { name: 'address', type: AZTEC_ADDRESS },
       { name: 'ephPk', type: POINT },

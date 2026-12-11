@@ -10,14 +10,14 @@
 
 use crate::authwit::account::DOM_SEP__TX_NULLIFIER;
 use crate::authwit::auth::DOM_SEP__AUTHWIT_NULLIFIER;
-use crate::keys::hybrid_shared_secret::DOM_SEP__HYBRID_SHARED_SECRET;
+use crate::keys::hybrid_shared_secret::{DOM_SEP__APP_SILOED_HYBRID_SHARED_SECRET, DOM_SEP__HYBRID_SHARED_SECRET};
 use crate::keys::post_quantum::registry::DOM_SEP__POST_QUANTUM_PUBLIC_KEY_REGISTRY_LOG_TAG;
 use crate::macros::functions::initialization_utils::DOM_SEP__INITIALIZATION_NULLIFIER;
 use crate::messages::delivery::constrained_delivery::{
     DOM_SEP__HANDSHAKE_SEQUENCE_NULLIFIER, DOM_SEP__RECIPIENT_TSK_SEQUENCE_NULLIFIER,
 };
 use crate::messages::delivery::messaging_secret_derivation::{
-    DOM_SEP__HYBRID_PRE_MESSAGING_SECRET, DOM_SEP__MESSAGING_SECRET, DOM_SEP__RECIPIENT_TSK_PRE_MESSAGING_SECRET,
+    DOM_SEP__MESSAGING_SECRET, DOM_SEP__RECIPIENT_TSK_PRE_MESSAGING_SECRET,
 };
 use crate::messages::encryption::aes128::{
     DOM_SEP__ECDH_FIELD_MASK, DOM_SEP__ECDH_SUBKEY, DOM_SEP__SALTED_MESSAGING_SECRET,
@@ -174,8 +174,8 @@ unconstrained fn domain_separators_are_valid() {
     all = all
         .push_back(
             derived(
-                DOM_SEP__HYBRID_PRE_MESSAGING_SECRET,
-                "hybrid_pre_messaging_secret",
+                DOM_SEP__APP_SILOED_HYBRID_SHARED_SECRET,
+                "app_siloed_hybrid_shared_secret",
             ),
         );
     all = all.push_back(derived(DOM_SEP__MESSAGING_SECRET, "messaging_secret"));

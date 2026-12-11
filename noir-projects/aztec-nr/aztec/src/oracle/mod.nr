@@ -78,7 +78,7 @@ pub mod get_nullifier_membership_witness;
 #[generate_oracle_tests]
 pub mod get_public_data_witness;
 #[generate_oracle_tests]
-pub(crate) mod hybrid_pre_messaging_secret;
+pub mod hybrid_shared_secret;
 #[generate_oracle_tests_excluding(
     @[
         // TODO: cover once the test resolver can serve EphemeralArray contents.

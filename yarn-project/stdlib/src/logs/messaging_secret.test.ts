@@ -17,7 +17,6 @@ import {
   MessagingSecretSchema,
   computeAddressDerivedPreMessagingSecret,
   computeArbitrarySecretPreMessagingSecret,
-  computeHybridPreMessagingSecret,
   computeMessagingSecret,
   computeRecipientTskPreMessagingSecret,
 } from './messaging_secret.js';
@@ -477,12 +476,6 @@ describe('pinned aztec-nr derivations', () => {
       Fr.fromString('0x193d120d8af0a7167e356307f160bb3345984268548ee8259c3bf803fe9892fb'),
     );
   });
-
-  it('computeHybridPreMessagingSecret', async () => {
-    expect(await computeHybridPreMessagingSecret(new Fr(7), AztecAddress.fromNumberUnsafe(42))).toEqual(
-      Fr.fromString('0x0bcbcdd9adc94927209cbb886f68a35ddf8f876f5b35d26931ec44cbd01e661f'),
-    );
-  });
 });
 
 describe('computeMessagingSecret', () => {
@@ -491,20 +484,6 @@ describe('computeMessagingSecret', () => {
       await poseidon2HashWithSeparator(
         [new Fr(MessagingSecretKind.HYBRID), new Fr(7)],
         await domainSeparatorOf('messaging_secret'),
-      ),
-    );
-  });
-});
-
-describe('computeHybridPreMessagingSecret', () => {
-  const hybridSharedSecret = new Fr(7);
-  const app = AztecAddress.fromNumberUnsafe(42);
-
-  it('separates the pre messaging secret with the separator derived from its name', async () => {
-    expect(await computeHybridPreMessagingSecret(hybridSharedSecret, app)).toEqual(
-      await poseidon2HashWithSeparator(
-        [hybridSharedSecret, app],
-        await domainSeparatorOf('hybrid_pre_messaging_secret'),
       ),
     );
   });
