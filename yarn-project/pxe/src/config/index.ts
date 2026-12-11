@@ -19,6 +19,8 @@ export * from '../hooks/index.js';
 export interface KernelProverConfig {
   /** Whether we are running with real proofs */
   proverEnabled?: boolean;
+  /** Whether PXE streams each execution step to a prover that implements `startChonkProof`. */
+  streamChonkSteps?: boolean;
 }
 
 /**
@@ -81,6 +83,12 @@ export const pxeConfigMappings: ConfigMappingsType<PXEConfig> = {
     env: 'PXE_PROVER_ENABLED',
     description: 'Enable real proofs',
     ...booleanConfigHelper(true),
+  },
+  streamChonkSteps: {
+    env: 'PXE_STREAM_CHONK_STEPS',
+    description:
+      'Whether PXE passes each execution step to the prover as it makes it, so a prover that supports it can start the chonk proof early. Off by default.',
+    ...booleanConfigHelper(false),
   },
   syncChainTip: {
     env: 'PXE_SYNC_CHAIN_TIP',
