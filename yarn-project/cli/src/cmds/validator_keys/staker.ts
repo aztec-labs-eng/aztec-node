@@ -13,6 +13,7 @@ import { computeBn254G1PublicKey, computeBn254G2PublicKey } from '@aztec-labs/fo
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { LogFn } from '@aztec-labs/foundation/log';
+import { KeystoreManager } from '@aztec-labs/node-keystore';
 import { loadKeystoreFile } from '@aztec-labs/node-keystore/loader';
 import type {
   AttesterAccount,
@@ -20,6 +21,7 @@ import type {
   BLSAccount,
   EncryptedKeyFileConfig,
   EthAccount,
+  KeyStore,
   MnemonicConfig,
 } from '@aztec-labs/node-keystore/types';
 import { Wallet } from '@ethersproject/wallet';
@@ -29,6 +31,8 @@ import { createPublicClient, fallback, http } from 'viem';
 import { privateKeyToAddress } from 'viem/accounts';
 
 import { LATEST_BLS_KEY_DERIVATION } from './bls_key_derivation.js';
+import { type CoinbaseRouterRegistration, addRouterRegistrations } from './coinbase_router.js';
+import { validateCoinbaseRouterOptions } from './utils.js';
 
 export type StakerOptions = {
   from: string;
@@ -37,6 +41,8 @@ export type StakerOptions = {
   gseAddress: EthAddress;
   l1RpcUrls: string[];
   l1ChainId: number;
+  coinbaseRouter?: EthAddress;
+  providerId?: number;
 };
 
 export type StakerOutput = {
@@ -55,6 +61,8 @@ export type StakerOutput = {
     x: string;
     y: string;
   };
+  /** Present with `--coinbase-router`: what the dashboard or provider submits to register the attester there. */
+  coinbaseRouter?: CoinbaseRouterRegistration;
 };
 
 /**
@@ -302,10 +310,38 @@ export async function assertWithinProofOfPossessionGasLimit(gse: GSEContract, ou
 }
 
 /**
+ * Returns `keystore` with `password` on every encrypted attester key file that has none, matching how the BLS and ETH
+ * keys are decrypted for the staker output.
+ */
+function withAttesterPassword(keystore: KeyStore, password?: string): KeyStore {
+  if (!password) {
+    return keystore;
+  }
+  const fill = (account: EthAccount): EthAccount =>
+    isEncryptedKeyFileConfig(account) && !account.password ? { ...account, password } : account;
+  const fillAttester = (attester: AttesterAccount): AttesterAccount =>
+    typeof attester === 'object' && attester !== null && 'eth' in attester
+      ? { ...attester, eth: fill(attester.eth) }
+      : fill(attester);
+  return {
+    ...keystore,
+    validators: keystore.validators?.map(v => ({
+      ...v,
+      attester: isMnemonicConfig(v.attester)
+        ? v.attester
+        : Array.isArray(v.attester)
+          ? v.attester.map(fillAttester)
+          : fillAttester(v.attester),
+    })),
+  };
+}
+
+/**
  * Main staker command function
  */
 export async function generateStakerJson(options: StakerOptions, log: LogFn): Promise<void> {
-  const { from, password, gseAddress, l1RpcUrls, l1ChainId, output } = options;
+  const { from, password, gseAddress, l1RpcUrls, l1ChainId, output, coinbaseRouter, providerId } = options;
+  validateCoinbaseRouterOptions({ stakerOutput: true, coinbaseRouter, providerId });
 
   // Load the keystore file
   const keystore = loadKeystoreFile(from);
@@ -348,6 +384,12 @@ export async function generateStakerJson(options: StakerOptions, log: LogFn): Pr
   }
 
   await assertWithinProofOfPossessionGasLimit(gse, allOutputs);
+
+  if (coinbaseRouter) {
+    const manager = new KeystoreManager(withAttesterPassword(keystore, password));
+    const signers = keystore.validators.flatMap((_, i) => manager.createAttesterSigners(i));
+    await addRouterRegistrations(allOutputs, signers, publicClient, { router: coinbaseRouter, providerId: providerId ?? 0 });
+  }
 
   // Write a single JSON file with all staker outputs
   const stakerOutputPath = join(outputDir, `${keystoreBaseName}_staker_output.json`);

@@ -32,6 +32,17 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `validator-keys new` and `staker` can sign coinbase router registrations
+
+`aztec validator-keys new --staker-output` and `aztec validator-keys staker` take two new options:
+
+- `--coinbase-router <address>`: each entry of `keyN_staker_output.json` gains a `coinbaseRouter` field with the router address, the provider ID, the attester's router coinbase and the attester key's signature over the router's `registrationMessage(providerId)`. `new` also writes that router coinbase into each validator's `coinbase` in the keystore, so the sequencer's rewards go through the router from its first proposal; it refuses `--coinbase` alongside `--coinbase-router`.
+- `--provider-id <id>`: the StakingRegistry provider the attesters run for, for providers queueing keys. It defaults to 0, a sequencer staking for itself.
+
+The same file then stakes the sequencer and registers it with the router. A solo staker uploads it to the staking dashboard as before, and the dashboard submits the registration next to the deposit. A provider queues the keys with `addKeysToProvider` as before and submits `registerKeys(providerId, attesters, signatures)` from the same file, from any funded account, and no longer sets each delegated attester's coinbase when a delegation arrives. The signature is a standard Ethereum personal message signed by the attester key: `new` signs with the keys it derives from the mnemonic, and `staker` uses the keystore's own signers, including a remote signer through `eth_sign`. The command reads the message from the router, and stops before writing anything if `--provider-id` names a provider the router doesn't know.
+
+**Migration**: none. Without `--coinbase-router` the staker output is unchanged.
+
 ### `DATA_STORE_MAX_READERS` sets how many reads a data store serves at once
 
 The archiver, p2p, slasher, sentinel and L1 transaction stores, the validator's local signing-protection store and the prover broker's epoch databases each open their LMDB environment with a reader table of `DATA_STORE_MAX_READERS` slots, 16 by default. One slot is kept back for point reads. Each of the others is held by a read-only snapshot, such as a `getPrivateLogsByTags` query together with all of its per-tag scans, or by a range scan that runs outside a snapshot. The setting therefore bounds how many such reads a store runs in parallel, and further ones wait for a free slot. A value below 2, or one that is not a whole number, is rejected when the configuration is read, so neither the node nor a standalone prover broker starts with it.

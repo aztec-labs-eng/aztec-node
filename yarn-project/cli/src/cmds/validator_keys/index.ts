@@ -6,6 +6,20 @@ import { parseAztecAddress, parseEthereumAddress, parseHex, parseOptionalInteger
 import { BLS_KEY_DERIVATION_V6 } from './bls_key_derivation.js';
 import { defaultBlsPath } from './utils.js';
 
+function coinbaseRouterOption() {
+  return new Option(
+    '--coinbase-router <address>',
+    'Coinbase router address. Adds to each staker output entry the attester key signature that registers it with the router, so the same file also registers its rewards',
+  ).argParser(parseEthereumAddress);
+}
+
+function providerIdOption() {
+  return new Option(
+    '--provider-id <id>',
+    'StakingRegistry provider ID the attesters run for, for providers adding them to their queue. Defaults to 0: a sequencer staking for itself',
+  ).argParser(value => parseOptionalInteger(value, 0));
+}
+
 function blsKeyDerivationV6Option() {
   return new Option(
     '--bls-key-derivation-v6',
@@ -87,6 +101,8 @@ export function injectCommands(program: Command, log: LogFn) {
     .option('--json', 'Echo resulting JSON to stdout')
     .option('--staker-output', 'Generate a single staker output JSON file with an array of validator entries')
     .option('--gse-address <address>', 'GSE contract address (required with --staker-output)', parseEthereumAddress)
+    .addOption(coinbaseRouterOption())
+    .addOption(providerIdOption())
     .option('--l1-rpc-urls <urls>', 'L1 RPC URLs (comma-separated, required with --staker-output)', value =>
       value.split(','),
     )
@@ -185,6 +201,8 @@ export function injectCommands(program: Command, log: LogFn) {
     ])
     .option('-c, --l1-chain-id <number>', 'L1 chain ID', value => parseInt(value), 31337)
     .option('--output <file>', 'Output file path (if not specified, JSON is written to stdout)')
+    .addOption(coinbaseRouterOption())
+    .addOption(providerIdOption())
     .action(async options => {
       const { generateStakerJson } = await import('./staker.js');
       await generateStakerJson(options, log);

@@ -1,7 +1,10 @@
+import { Buffer } from 'buffer';
 import { prettyPrintJSON } from '@aztec-labs/cli/utils';
 import { createEthereumChain } from '@aztec-labs/ethereum/chain';
 import { GSEContract } from '@aztec-labs/ethereum/contracts';
-import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { Buffer32 } from '@aztec-labs/foundation/buffer';
+import { times } from '@aztec-labs/foundation/collection';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { LogFn } from '@aztec-labs/foundation/log';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
@@ -10,7 +13,10 @@ import { basename, dirname, join } from 'path';
 import { createPublicClient, fallback, http } from 'viem';
 import { generateMnemonic, mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
+import { LocalSigner } from '@aztec-labs/node-keystore';
+
 import { type BlsKeyDerivationOptions, resolveBlsKeyDerivationPolicy } from './bls_key_derivation.js';
+import { addRouterRegistrations } from './coinbase_router.js';
 import {
   buildValidatorEntries,
   encryptFundingAccountToFile,
@@ -27,6 +33,7 @@ import {
 import { type StakerOutput, assertWithinProofOfPossessionGasLimit, processAttesterAccounts } from './staker.js';
 import {
   validateBlsPathOptions,
+  validateCoinbaseRouterOptions,
   validateFundingAccountOptions,
   validatePublisherOptions,
   validateRemoteSignerOptions,
@@ -62,6 +69,8 @@ export type NewValidatorKeystoreOptions = {
   gseAddress?: EthAddress;
   l1RpcUrls?: string[];
   l1ChainId?: number;
+  coinbaseRouter?: EthAddress;
+  providerId?: number;
 } & BlsKeyDerivationOptions;
 
 type PasswordSourceOptions = Pick<
@@ -149,6 +158,7 @@ export async function newValidatorKeystore(options: NewValidatorKeystoreOptions,
   validateBlsPathOptions(options);
   // validate staker output options before proceeding with key generation
   validateStakerOutputOptions(options);
+  validateCoinbaseRouterOptions(options);
   // validate publisher options
   validatePublisherOptions(options);
   // validate remote signer options
@@ -184,6 +194,8 @@ export async function newValidatorKeystore(options: NewValidatorKeystoreOptions,
     gseAddress,
     l1RpcUrls,
     l1ChainId,
+    coinbaseRouter,
+    providerId,
   } = options;
 
   const { ethPassword, blsPassword } = await resolvePasswords({
@@ -249,6 +261,31 @@ export async function newValidatorKeystore(options: NewValidatorKeystoreOptions,
     }
 
     await assertWithinProofOfPossessionGasLimit(gse, allStakerOutputs);
+
+    if (coinbaseRouter) {
+      // Attester keys always come from the mnemonic, so sign with them here even when the keystore points at a remote
+      // signer that may not hold the new keys yet.
+      const signers = times(
+        validatorCount,
+        i =>
+          new LocalSigner(
+            Buffer32.fromBuffer(
+              Buffer.from(mnemonicToAccount(mnemonic, { accountIndex, addressIndex: addressIndex + i }).getHdKey().privateKey!),
+            ),
+          ),
+      );
+      await addRouterRegistrations(allStakerOutputs, signers, publicClient, {
+        router: coinbaseRouter,
+        providerId: providerId ?? 0,
+      });
+      // Propose with the router coinbase from the start, so rewards go through the router with no later edit.
+      for (const [i, validator] of validators.entries()) {
+        const output = allStakerOutputs.find(o => signers[i].address.equals(EthAddress.fromString(o.attester)));
+        if (output?.coinbaseRouter) {
+          validator.coinbase = EthAddress.fromString(output.coinbaseRouter.coinbase);
+        }
+      }
+    }
   }
 
   let resolvedFundingAccount = fundingAccount ? resolveFundingAccount(fundingAccount, remoteSigner) : undefined;
