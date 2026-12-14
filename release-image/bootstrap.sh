@@ -2,7 +2,7 @@
 "$(git rev-parse --show-toplevel)/bootstrap.sh" init || exit 1
 source $(git rev-parse --show-toplevel)/ci3/source_bootstrap
 
-hash=$(cache_content_hash ^release-image/Dockerfile ^release-image/Dockerfile.base.dockerignore ^release-image/Dockerfile.dockerignore ^build-images/src/Dockerfile ^labs-aztec-toolchain/bootstrap.sh ^yarn-project/yarn.lock)
+hash=$(hash_str $(cache_content_hash ^release-image/Dockerfile ^release-image/Dockerfile.base.dockerignore ^release-image/Dockerfile.dockerignore ^build-images/src/Dockerfile ^labs-aztec-toolchain/bootstrap.sh ^yarn-project/yarn.lock) "$BUILD_IMAGE")
 
 function prepare_crs {
   echo_header "prepare crs for prover-agent image"
@@ -123,7 +123,7 @@ function build {
       [ -z "${NPM_USERNAME:-}" ] || base_secret+=" --secret id=npmuser,env=NPM_USERNAME"
       [ -z "${NPM_PASSWORD:-}" ] || base_secret+=" --secret id=npmpass,env=NPM_PASSWORD"
     fi
-    denoise "cd .. && DOCKER_BUILDKIT=1 docker build --pull $base_secret -f release-image/Dockerfile.base -t azteclabs/release-image-base ."
+    denoise "cd .. && DOCKER_BUILDKIT=1 docker build --pull $base_secret --build-arg BUILD_IMAGE=\"$BUILD_IMAGE\" -f release-image/Dockerfile.base -t azteclabs/release-image-base ."
     docker save azteclabs/release-image-base:latest > release-image-base
     cache_upload release-image-base-$hash.zst release-image-base
   else

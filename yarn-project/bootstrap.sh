@@ -31,6 +31,7 @@ function hash_deps_base {
   hash_str \
     $(../labs-aztec-toolchain/bootstrap.sh hash) \
     $(cache_content_hash '^build-images/src/Dockerfile$') \
+    "$BUILD_IMAGE" \
     $(cache_content_hash '^yarn-project/' \
         '!^yarn-project/.*\.(ts|md|tf|svg|png)$' \
         '!^yarn-project/[^/]+/package\.json$')
