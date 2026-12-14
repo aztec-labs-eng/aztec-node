@@ -32,17 +32,13 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
-<<<<<<< HEAD
-### Proposers skip building while L1 fees are above `L1_GAS_PRICE_MAX` or `L1_BLOB_FEE_PER_GAS_MAX` (`SEQ_SKIP_BUILDING_ABOVE_L1_FEE_CAPS`)
-=======
 ### `DATA_STORE_MAX_READERS` sets how many reads a data store serves at once
 
 The archiver, p2p, slasher, sentinel and L1 transaction stores, the validator's local signing-protection store and the prover broker's epoch databases each open their LMDB environment with a reader table of `DATA_STORE_MAX_READERS` slots, 16 by default. One slot is kept back for point reads and every range scan in flight holds one of the others, so the setting bounds how many scans a store runs in parallel, such as the per-tag scans behind `getPrivateLogsByTags`. Further scans wait for a free slot. A value below 2, or one that is not a whole number, is rejected when the configuration is read, so neither the node nor a standalone prover broker starts with it.
 
 **Migration**: none. The default of 16 is the reader table size the stores already used.
 
-### `BB_USE_BOOSTED` enables boosted bb for proof generation
->>>>>>> fe53c098c4 (refactor(archiver): run log store reads in readOnlyTransaction (#442))
+### Proposers skip building while L1 fees are above `L1_GAS_PRICE_MAX` or `L1_BLOB_FEE_PER_GAS_MAX` (`SEQ_SKIP_BUILDING_ABOVE_L1_FEE_CAPS`)
 
 Before building a checkpoint, a proposer now compares the latest L1 base fee plus the L1 node's suggested tip (`eth_maxPriorityFeePerGas`) with `L1_GAS_PRICE_MAX`, and the blob base fee with `L1_BLOB_FEE_PER_GAS_MAX`. If either is higher, a proposal priced within the ceilings could not be included at current prices, so the proposer does not build or gossip blocks, and checks again in the next L1 slot. If fees fall back under the ceilings while the slot's build window is still open, it builds as usual. If the window closes first, the governance and slashing votes for the slot still go out. Each skipped check logs `Skipping block building for slot`, and the counter `aztec.sequencer.checkpoint.precheck_failed_count` counts it with the error type `l1_fee_above_cap`. A proposal priced at `L1_GAS_PRICE_MAX` still pays whatever tip fits under it, so the check does not skip just because the competitive tip the publisher bids would not fit. If the comparison fails, the proposer builds anyway.
 
