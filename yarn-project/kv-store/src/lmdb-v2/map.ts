@@ -70,7 +70,11 @@ export class LMDBMap<K extends Key, V extends Value> implements AztecAsyncMap<K,
     });
   }
 
-  /** Reads values in input order using one native database request. */
+  /**
+   * Reads values in input order. Keys are sent `GET_CHUNK_SIZE` per request. Outside a transaction a call that
+   * needs more than one request is not atomic: a commit can land between two requests. Call it inside
+   * `readOnlyTransaction` to read every key from one committed state.
+   */
   getManyAsync(keys: K[]): Promise<(V | undefined)[]> {
     return execInReadTx(this.store, async tx => {
       const values = await tx.getMany(keys.map(key => serializeKey(this.prefix, key)));
@@ -98,7 +102,7 @@ export class LMDBMap<K extends Key, V extends Value> implements AztecAsyncMap<K,
     const endKey =
       range?.end !== undefined ? serializeKey(this.prefix, range.end) : reverse ? maxKey(this.prefix) : undefined;
 
-    let tx: ReadTransaction | undefined = this.store.getCurrentWriteTx();
+    let tx: ReadTransaction | undefined = this.store.getCurrentTx();
     const shouldClose = !tx;
     tx ??= this.store.getReadTx();
 
