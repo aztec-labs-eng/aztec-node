@@ -13,7 +13,6 @@
     "iac",
     "ci3",
     "metrics",
-    "build-images",
     "release-image"
   ],
   "rules": [

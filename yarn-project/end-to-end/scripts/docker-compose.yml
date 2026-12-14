@@ -60,7 +60,7 @@ services:
       ANVIL_HARDFORK: ${ANVIL_HARDFORK:-}
       L1_VIEM_POLLING_INTERVAL_MS: 100
       # Allow git usage despite different ownership. Relevant for script tests.
-      GIT_CONFIG_GLOBAL: /root/aztec-node/build-images/src/home/.gitconfig
+      GIT_CONFIG_GLOBAL: /root/aztec-node/ci3/build-images/src/home/.gitconfig
       # For debugging scripts that were passed as TEST.
       BUILD_SYSTEM_DEBUG: ${BUILD_SYSTEM_DEBUG:-}
     # Voodoo explanation.
