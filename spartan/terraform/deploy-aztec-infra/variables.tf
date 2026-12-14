@@ -1013,6 +1013,18 @@ variable "PROVER_FAILED_PROOF_STORE" {
   default     = ""
 }
 
+variable "PROVER_NODE_EARLY_BLOCK_PROVING" {
+  description = "Whether the prover node starts block-level proving when a block is proposed, before its checkpoint lands"
+  type        = bool
+  default     = false
+}
+
+variable "BB_USE_BOOSTED" {
+  description = "Whether prover agents use the boosted bb (BB_BOOSTED_BINARY_PATH in the image) for proof generation"
+  type        = bool
+  default     = false
+}
+
 variable "L1_TX_FAILED_STORE" {
   description = "Optional GCS/URI to store failed L1 transaction inputs (e.g. gs://bucket/path)"
   type        = string

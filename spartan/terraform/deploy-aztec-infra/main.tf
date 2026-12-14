@@ -477,6 +477,7 @@ locals {
           "node.node.proverRealProofs"                          = var.PROVER_REAL_PROOFS
           "node.node.env.PROVER_FAILED_PROOF_STORE"             = var.PROVER_FAILED_PROOF_STORE
           "node.node.env.PROVER_PROOF_STORE"                    = var.PROVER_PROOF_STORE
+          "node.node.env.PROVER_NODE_EARLY_BLOCK_PROVING"       = var.PROVER_NODE_EARLY_BLOCK_PROVING
           "node.node.env.L1_TX_FAILED_STORE"                    = var.L1_TX_FAILED_STORE
           "node.node.env.DEBUG_FORCE_TX_PROOF_VERIFICATION"     = var.DEBUG_FORCE_TX_PROOF_VERIFICATION
           "node.node.env.KEY_INDEX_START"                       = coalesce(var.PROVER_ID_MNEMONIC_INDEX, tonumber(var.PROVER_PUBLISHER_MNEMONIC_START_INDEX))
@@ -501,6 +502,7 @@ locals {
           "agent.node.env.PROVER_TEST_DELAY_TYPE"               = var.PROVER_TEST_DELAY_TYPE
           "agent.node.env.PROVER_AGENT_PROOF_TYPES"             = join(",", var.PROVER_AGENT_PROOF_TYPES)
           "agent.node.env.PROVER_PROOF_STORE"                   = var.PROVER_PROOF_STORE
+          "agent.node.env.BB_USE_BOOSTED"                       = var.BB_USE_BOOSTED
           "agent.node.otelIncludeMetrics"                       = var.PROVER_AGENT_INCLUDE_METRICS
           "node.node.env.L1_PRIORITY_FEE_BUMP_PERCENTAGE"       = var.PROVER_L1_PRIORITY_FEE_BUMP_PERCENTAGE
           "node.node.env.L1_PRIORITY_FEE_RETRY_BUMP_PERCENTAGE" = var.PROVER_L1_PRIORITY_FEE_RETRY_BUMP_PERCENTAGE
