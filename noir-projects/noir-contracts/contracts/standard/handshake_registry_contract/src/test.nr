@@ -4,10 +4,15 @@ use crate::sync::cursor::SyncCursor;
 use crate::sync::discovered_handshakes::{get_all_discovered_handshakes, origin_block_numbers};
 
 use aztec::{
-    messages::delivery::handshake::{
-        AppSiloedHandshakeSecrets, GET_APP_SILOED_SECRETS_SELECTOR, GET_HANDSHAKES_SELECTOR,
-        INTERACTIVE_HANDSHAKE_SELECTOR, MAX_HANDSHAKES_PER_PAGE, NON_INTERACTIVE_HANDSHAKE_SELECTOR,
-        VALIDATE_HANDSHAKE_SELECTOR,
+    messages::delivery::{
+        handshake::{
+            AppSiloedHandshakeSecrets, GET_APP_SILOED_SECRETS_SELECTOR, GET_HANDSHAKES_SELECTOR,
+            INTERACTIVE_HANDSHAKE_SELECTOR, MAX_HANDSHAKES_PER_PAGE, NON_INTERACTIVE_HANDSHAKE_SELECTOR,
+            VALIDATE_HANDSHAKE_SELECTOR,
+        },
+        messaging_secret_derivation::get_recipient_tsk_messaging_secret,
+        raw_tag_from_secret_and_index,
+        unconstrained_log_tag_from_raw_tag,
     },
     oracle::nullifiers::check_nullifier_exists,
     protocol::{
@@ -43,6 +48,13 @@ unconstrained fn setup_with_two_recipients() -> (TestEnvironment, AztecAddress, 
     let registry_address = env.deploy("HandshakeRegistry").without_initializer();
 
     (env, registry_address, sender, recipient_a, recipient_b)
+}
+
+unconstrained fn sender_note_siloed_tag(registry_address: AztecAddress, messaging_secret: Field, index: u32) -> Field {
+    compute_siloed_private_log_first_field(
+        registry_address,
+        unconstrained_log_tag_from_raw_tag(raw_tag_from_secret_and_index(messaging_secret, index)),
+    )
 }
 
 // aztec-nr's handshake module cannot import this contract because the contract depends on aztec-nr. Assert its selector
@@ -225,6 +237,26 @@ unconstrained fn different_recipients_have_different_tags() {
     assert(tag_a != tag_b, "recipient-keyed tags must differ");
 
     assert(logs_a.get(0).get(0) != logs_b.get(0).get(0), "tags in logs differ");
+}
+
+#[test]
+unconstrained fn sender_note_is_delivered_with_the_sender_tsk_secret() {
+    let (env, registry_address, sender, _, recipient) = setup();
+    let registry = HandshakeRegistry::at(registry_address);
+
+    let secrets = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
+    let handshake_logs = txe_oracles::get_last_tx_effects().private_logs;
+    assert_eq(handshake_logs.len(), 2);
+
+    env.call_private(sender, registry.validate_handshake(sender, recipient, secrets));
+    let validation_logs = txe_oracles::get_last_tx_effects().private_logs;
+    assert_eq(validation_logs.len(), 1);
+
+    let messaging_secret = env.private_context_at(registry_address, |_| get_recipient_tsk_messaging_secret(sender));
+    // The handshake's transaction emits the handshake message and then the sender's note, which is the first message
+    // delivered with the sender's tsk secret. The replacement note that validation delivers is the second.
+    assert_eq(handshake_logs.get(1).get(0), sender_note_siloed_tag(registry_address, messaging_secret, 0));
+    assert_eq(validation_logs.get(0).get(0), sender_note_siloed_tag(registry_address, messaging_secret, 1));
 }
 
 #[test]
