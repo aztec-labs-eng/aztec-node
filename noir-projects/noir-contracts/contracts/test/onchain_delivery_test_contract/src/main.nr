@@ -94,7 +94,7 @@ pub contract OnchainDeliveryTest {
     unconstrained fn get_messaging_secret(sender: AztecAddress, recipient: AztecAddress) -> Option<Field> {
         let registry = HandshakeRegistry::at(STANDARD_HANDSHAKE_REGISTRY_ADDRESS);
         self.call(registry.get_app_siloed_handshake(sender, recipient)).map(|handshake| {
-            handshake.secrets.messaging_secret
+            handshake.secrets.messaging_secret()
         })
     }
 

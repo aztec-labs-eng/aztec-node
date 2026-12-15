@@ -1,12 +1,13 @@
 use crate::{
     messages::delivery::{
-        handshake::ExistingHandshake, MessageDelivery, messaging_secret_derivation::get_recipient_tsk_messaging_secret,
-        OnchainDeliveryMode, ResolvedMessagingSecretStrategy,
+        handshake::ExistingHandshake, MessageDelivery,
+        messaging_secret_derivation::get_recipient_tsk_pre_messaging_secret, OnchainDeliveryMode,
+        ResolvedMessagingSecretStrategy,
     },
     oracle::resolve_messaging_secret_strategy::{RecipientInfo, resolve_messaging_secret_strategy},
     protocol::{address::AztecAddress, point::EmbeddedCurvePoint, traits::FromField},
     test::helpers::{
-        messaging_secret_strategy::{compute_directional_app_secret, MessagingSecretStrategy},
+        messaging_secret_strategy::{compute_arbitrary_secret_pre_messaging_secret, MessagingSecretStrategy},
         test_environment::{TestEnvironment, TestEnvironmentOptions},
     },
 };
@@ -83,7 +84,7 @@ unconstrained fn defaults_an_unconstrained_self_send_to_the_recipient_tsk() {
 
         assert_eq(
             resolved,
-            ResolvedMessagingSecretStrategy::recipient_tsk(get_recipient_tsk_messaging_secret(sender)),
+            ResolvedMessagingSecretStrategy::recipient_tsk(get_recipient_tsk_pre_messaging_secret(sender)),
         );
     });
 }
@@ -106,7 +107,7 @@ unconstrained fn defaults_an_unconstrained_send_to_another_own_account_to_the_re
         // The recipient's tsk is known and that account is in scope in this call - the sender is irrelevant.
         assert_eq(
             resolved,
-            ResolvedMessagingSecretStrategy::recipient_tsk(get_recipient_tsk_messaging_secret(recipient)),
+            ResolvedMessagingSecretStrategy::recipient_tsk(get_recipient_tsk_pre_messaging_secret(recipient)),
         );
     });
 }
@@ -149,7 +150,7 @@ unconstrained fn defaults_a_constrained_self_send_to_the_recipient_tsk() {
 
         assert_eq(
             resolved,
-            ResolvedMessagingSecretStrategy::recipient_tsk(get_recipient_tsk_messaging_secret(sender)),
+            ResolvedMessagingSecretStrategy::recipient_tsk(get_recipient_tsk_pre_messaging_secret(sender)),
         );
     });
 }
@@ -171,7 +172,7 @@ unconstrained fn defaults_a_constrained_send_to_another_own_account_to_the_recip
 
         assert_eq(
             resolved,
-            ResolvedMessagingSecretStrategy::recipient_tsk(get_recipient_tsk_messaging_secret(recipient)),
+            ResolvedMessagingSecretStrategy::recipient_tsk(get_recipient_tsk_pre_messaging_secret(recipient)),
         );
     });
 }
@@ -270,7 +271,7 @@ unconstrained fn applies_a_configured_recipient_tsk_strategy() {
 
         assert_eq(
             resolved,
-            ResolvedMessagingSecretStrategy::recipient_tsk(get_recipient_tsk_messaging_secret(recipient)),
+            ResolvedMessagingSecretStrategy::recipient_tsk(get_recipient_tsk_pre_messaging_secret(recipient)),
         );
     });
 }
@@ -294,7 +295,11 @@ unconstrained fn applies_a_configured_arbitrary_secret_strategy() {
         );
         assert_eq(
             resolved,
-            ResolvedMessagingSecretStrategy::unconstrained_secret(compute_directional_app_secret(point, app, recipient)),
+            ResolvedMessagingSecretStrategy::arbitrary_secret(compute_arbitrary_secret_pre_messaging_secret(
+                point,
+                app,
+                recipient,
+            )),
         );
     });
 }
@@ -358,7 +363,7 @@ unconstrained fn applies_a_configured_arbitrary_secret_to_an_unconstrained_self_
             no_handshake(),
         );
 
-        let arbitrary_secret = compute_directional_app_secret(point, app, sender);
-        assert_eq(resolved, ResolvedMessagingSecretStrategy::unconstrained_secret(arbitrary_secret));
+        let pre_messaging_secret = compute_arbitrary_secret_pre_messaging_secret(point, app, sender);
+        assert_eq(resolved, ResolvedMessagingSecretStrategy::arbitrary_secret(pre_messaging_secret));
     });
 }

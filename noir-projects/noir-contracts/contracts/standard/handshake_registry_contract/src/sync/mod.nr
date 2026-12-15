@@ -20,7 +20,7 @@ use aztec::{
             offchain::OffchainInboxSync,
         },
     },
-    oracle::{block_reference::BlockReference, ecdh_messaging_secret::get_ecdh_messaging_secret, message_processing},
+    oracle::{block_reference::BlockReference, message_processing, shared_secret::get_shared_secret},
     protocol::{
         address::AztecAddress,
         constants::DOM_SEP__NON_INTERACTIVE_HANDSHAKE_LOG_TAG,
@@ -78,7 +78,7 @@ pub(crate) unconstrained fn handshake_registry_sync(
                 .and_then(|pt| point_from_x_coord_and_sign(pt.get(0), true))
                 // The handshake secret is the handshake's ECDH secret siloed to the registry, which is what PXE derives
                 // for the registry's own requests.
-                .and_then(|eph_pk| get_ecdh_messaging_secret(recipient, eph_pk, contract_address))
+                .and_then(|eph_pk| get_shared_secret(recipient, eph_pk, contract_address))
                 .map(|handshake_secret| record_discovered_handshake(
                     contract_address,
                     recipient,

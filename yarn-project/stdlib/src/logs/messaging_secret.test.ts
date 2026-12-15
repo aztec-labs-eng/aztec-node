@@ -11,7 +11,16 @@ import { CompleteAddress } from '../contract/complete_address.js';
 import { computeLogTag, computeSiloedPrivateLogFirstField } from '../hash/hash.js';
 import { computeAppTaggingSecretKey, deriveMasterIncomingViewingSecretKey } from '../keys/derivation.js';
 import { makeInvalidAztecAddress, randomMessagingSecret } from '../tests/factories.js';
-import { MessagingSecret, MessagingSecretSchema, computeHybridMessagingSecret } from './messaging_secret.js';
+import {
+  MessagingSecret,
+  MessagingSecretKind,
+  MessagingSecretSchema,
+  computeAddressDerivedPreMessagingSecret,
+  computeArbitrarySecretPreMessagingSecret,
+  computeHybridPreMessagingSecret,
+  computeMessagingSecret,
+  computeRecipientTskPreMessagingSecret,
+} from './messaging_secret.js';
 import { OnchainDeliveryMode } from './onchain_delivery_mode.js';
 import { computeAddressDerivedSharedSecretPoint } from './shared_secret_derivation.js';
 import { SiloedTag } from './siloed_tag.js';
@@ -70,8 +79,68 @@ describe('MessagingSecret', () => {
     });
   });
 
-  // Tags are computed from these secrets, so a changed value stops PXE from finding messages that were already sent.
-  describe('pinned secret values', () => {
+  // Legacy streams use these as their messaging secrets, so a changed value stops PXE from finding messages that were
+  // already sent using them.
+  describe('pinned legacy stream secrets', () => {
+    const app = AztecAddress.fromNumberUnsafe(42);
+
+    it('keeps the address-derived pre messaging secret in both directions', async () => {
+      const aliceSecretKey = new Fr(1);
+      const alice = await CompleteAddress.fromSecretKeyAndPartialAddress(aliceSecretKey, new Fr(2));
+      const bobSecretKey = new Fr(3);
+      const bob = await CompleteAddress.fromSecretKeyAndPartialAddress(bobSecretKey, new Fr(4));
+
+      const toBob = await computeAddressDerivedPreMessagingSecret({
+        localAddress: alice,
+        localIvsk: deriveMasterIncomingViewingSecretKey(aliceSecretKey),
+        externalAddress: bob.address,
+        app,
+        recipient: bob.address,
+      });
+      const toAlice = await computeAddressDerivedPreMessagingSecret({
+        localAddress: bob,
+        localIvsk: deriveMasterIncomingViewingSecretKey(bobSecretKey),
+        externalAddress: alice.address,
+        app,
+        recipient: alice.address,
+      });
+
+      expect(toBob).toEqual(Fr.fromString('0x1d459a547ae9f4f9722f87f546f68f95c39f8a8d5e39b1c74987861f022d8996'));
+      expect(toAlice).toEqual(Fr.fromString('0x13248ff9c26fb866d1e19fb9751a63de581e3da206ad9852fb7adeb8a778f272'));
+    });
+
+    it('keeps the arbitrary-secret pre messaging secret in both directions', async () => {
+      const alice = AztecAddress.fromNumberUnsafe(43);
+      const bob = AztecAddress.fromNumberUnsafe(44);
+
+      expect(await computeArbitrarySecretPreMessagingSecret(Grumpkin.generator, app, alice)).toEqual(
+        Fr.fromString('0x13dab2df9c5620bf35513fd9507f3e1fde9e3216f9aaf8f81e63a734100001e2'),
+      );
+      expect(await computeArbitrarySecretPreMessagingSecret(Grumpkin.generator, app, bob)).toEqual(
+        Fr.fromString('0x058478bb8005f81e295a50ff31f199b9823d5c2dbd2ba7d4bdd45a6103baae25'),
+      );
+    });
+
+    it.each([OnchainDeliveryMode.UNCONSTRAINED, OnchainDeliveryMode.CONSTRAINED])(
+      'keeps the wallet registered handshake secret under %s delivery',
+      async deliveryMode => {
+        const secret = await MessagingSecret.computeFromHandshakeSecret(Grumpkin.generator, app, deliveryMode);
+
+        expect(secret).toEqual(
+          new MessagingSecret(
+            Fr.fromString('0x1468ba5a8215f9b6144892815d1e629017837b65534223792f1840485f5aff80'),
+            app,
+            deliveryMode,
+          ),
+        );
+      },
+    );
+  });
+
+  // Current streams use these as their messaging secrets, so a changed value stops PXE from finding messages that were
+  // already sent using them. They are computed from a pre messaging secret and its kind, so they never share tags with
+  // the legacy streams above.
+  describe('pinned current stream secrets', () => {
     const app = AztecAddress.fromNumberUnsafe(42);
 
     it('keeps the address-derived secret in both directions', async () => {
@@ -97,14 +166,14 @@ describe('MessagingSecret', () => {
 
       expect(toBob).toEqual(
         new MessagingSecret(
-          Fr.fromString('0x1d459a547ae9f4f9722f87f546f68f95c39f8a8d5e39b1c74987861f022d8996'),
+          Fr.fromString('0x0454cb1e98bb4861a0543869550a7ebe19d41f0269439543a68bd6c4098011b2'),
           app,
           OnchainDeliveryMode.UNCONSTRAINED,
         ),
       );
       expect(toAlice).toEqual(
         new MessagingSecret(
-          Fr.fromString('0x13248ff9c26fb866d1e19fb9751a63de581e3da206ad9852fb7adeb8a778f272'),
+          Fr.fromString('0x071b31d07bf2fa7a0b954a9ec05ffd5fed13a0429783752af6e4d6e811bb6746'),
           app,
           OnchainDeliveryMode.UNCONSTRAINED,
         ),
@@ -116,21 +185,18 @@ describe('MessagingSecret', () => {
       const alice = AztecAddress.fromNumberUnsafe(43);
       const bob = AztecAddress.fromNumberUnsafe(44);
 
-      const toAlice = await MessagingSecret.computeFromRecipientTsk(tsk, app, alice, OnchainDeliveryMode.UNCONSTRAINED);
-      const toBob = await MessagingSecret.computeFromRecipientTsk(tsk, app, bob, OnchainDeliveryMode.UNCONSTRAINED);
-
-      expect(toAlice).toEqual(
+      expect(await MessagingSecret.computeFromRecipientTsk(tsk, app, alice, OnchainDeliveryMode.CONSTRAINED)).toEqual(
         new MessagingSecret(
-          Fr.fromString('0x1fb21a244a36cc14cfcf44a11fe2d0f3965309ad678715aebf405cabad862848'),
+          Fr.fromString('0x056cf8931a6d18362fc314056e75e416a2c5a25df6439303726afa9fa334c2e3'),
           app,
-          OnchainDeliveryMode.UNCONSTRAINED,
+          OnchainDeliveryMode.CONSTRAINED,
         ),
       );
-      expect(toBob).toEqual(
+      expect(await MessagingSecret.computeFromRecipientTsk(tsk, app, bob, OnchainDeliveryMode.CONSTRAINED)).toEqual(
         new MessagingSecret(
-          Fr.fromString('0x252eb528c954d640dd1e1039f1e8de12f56b08fe3cdfd1742e2c56c5fdbb202b'),
+          Fr.fromString('0x076a6e4ca0b66e5660ab887131e4bef865b0f6123d6aff76570bcdfe936f5719'),
           app,
-          OnchainDeliveryMode.UNCONSTRAINED,
+          OnchainDeliveryMode.CONSTRAINED,
         ),
       );
     });
@@ -139,39 +205,21 @@ describe('MessagingSecret', () => {
       const alice = AztecAddress.fromNumberUnsafe(43);
       const bob = AztecAddress.fromNumberUnsafe(44);
 
-      const toAlice = await MessagingSecret.computeFromArbitrarySecret(Grumpkin.generator, app, alice);
-      const toBob = await MessagingSecret.computeFromArbitrarySecret(Grumpkin.generator, app, bob);
-
-      expect(toAlice).toEqual(
+      expect(await MessagingSecret.computeFromArbitrarySecret(Grumpkin.generator, app, alice)).toEqual(
         new MessagingSecret(
-          Fr.fromString('0x13dab2df9c5620bf35513fd9507f3e1fde9e3216f9aaf8f81e63a734100001e2'),
+          Fr.fromString('0x1e751b136169ee101583d527673661dc3a6cd9e6b71ab60a9aeb7ab3dbb1b777'),
           app,
           OnchainDeliveryMode.UNCONSTRAINED,
         ),
       );
-      expect(toBob).toEqual(
+      expect(await MessagingSecret.computeFromArbitrarySecret(Grumpkin.generator, app, bob)).toEqual(
         new MessagingSecret(
-          Fr.fromString('0x058478bb8005f81e295a50ff31f199b9823d5c2dbd2ba7d4bdd45a6103baae25'),
+          Fr.fromString('0x2e542cbe76e60a0676f74a6e21a763ef883c3bda03000ffc2dd645bf45180922'),
           app,
           OnchainDeliveryMode.UNCONSTRAINED,
         ),
       );
     });
-
-    it.each([OnchainDeliveryMode.UNCONSTRAINED, OnchainDeliveryMode.CONSTRAINED])(
-      'keeps the handshake secret under %s delivery',
-      async deliveryMode => {
-        const secret = await MessagingSecret.computeFromHandshakeSecret(Grumpkin.generator, app, deliveryMode);
-
-        expect(secret).toEqual(
-          new MessagingSecret(
-            Fr.fromString('0x1468ba5a8215f9b6144892815d1e629017837b65534223792f1840485f5aff80'),
-            app,
-            deliveryMode,
-          ),
-        );
-      },
-    );
   });
 
   describe('computeFromArbitrarySecret', () => {
@@ -192,26 +240,23 @@ describe('MessagingSecret', () => {
     });
   });
 
-  describe('computeFromRecipientTsk', () => {
-    it('separates the secret with the separator derived from its name', async () => {
+  describe('computeRecipientTskPreMessagingSecret', () => {
+    it('separates the pre messaging secret with the separator derived from its name', async () => {
       const tsk = GrumpkinScalar.random();
       const app = await AztecAddress.random();
       const recipient = await AztecAddress.random();
-      // A domain separator is the low 32 bits of the hash of its prefixed name.
-      const nameHash = await poseidon2HashBytes(Buffer.from('az_dom_sep__recipient_tsk_secret'));
-      const separator = Number(nameHash.toBigInt() & 0xffffffffn);
-
-      const { secret } = await MessagingSecret.computeFromRecipientTsk(
-        tsk,
-        app,
-        recipient,
-        OnchainDeliveryMode.UNCONSTRAINED,
-      );
 
       const tskApp = await computeAppTaggingSecretKey(tsk, app);
-      expect(secret).toEqual(await poseidon2HashWithSeparator([tskApp, recipient], separator));
+      expect(await computeRecipientTskPreMessagingSecret(tsk, app, recipient)).toEqual(
+        await poseidon2HashWithSeparator(
+          [tskApp, recipient],
+          await domainSeparatorOf('recipient_tsk_pre_messaging_secret'),
+        ),
+      );
     });
+  });
 
+  describe('computeFromRecipientTsk', () => {
     it('derives a different secret for each account sharing a tagging key', async () => {
       const tsk = GrumpkinScalar.random();
       const app = await AztecAddress.random();
@@ -313,10 +358,9 @@ describe('MessagingSecret', () => {
       expect(toRecipient!.secret).not.toEqual(toSender!.secret);
     });
 
-    // Registering a shared secret point directly must yield the same directional secret as the ECDH-derived
-    // sender path. Both sides of the Diffie-Hellman exchange compute the same shared point, so a recipient that
-    // registers that point discovers exactly the tags a sender would emit.
-    it('a directly registered shared point matches the ECDH-derived sender secret', async () => {
+    // Both sides of the Diffie-Hellman exchange compute the same shared point, so a registered arbitrary secret can
+    // equal the point an address-derived secret comes from. Their kinds still keep the two streams apart.
+    it('keeps a directly registered shared point apart from the ECDH-derived sender secret', async () => {
       const pointFromRecipient = await computeAddressDerivedSharedSecretPoint(recipient, recipientIvsk, sender.address);
 
       const secretViaEcdh = await MessagingSecret.computeAddressDerived({
@@ -332,7 +376,7 @@ describe('MessagingSecret', () => {
         recipient.address,
       );
 
-      expect(secretViaRegistration).toEqual(secretViaEcdh);
+      expect(secretViaRegistration.secret).not.toEqual(secretViaEcdh!.secret);
     });
 
     it('returns undefined for an invalid external address', async () => {
@@ -425,14 +469,49 @@ describe('MessagingSecret', () => {
   });
 });
 
-describe('computeHybridMessagingSecret', () => {
-  const hybridSharedSecret = new Fr(7);
-  const app = AztecAddress.fromNumberUnsafe(42);
+// Contracts compute these in aztec-nr when they send, and PXE computes them here to find the messages, so aztec-nr's
+// tests pin the same values for the same inputs.
+describe('pinned aztec-nr derivations', () => {
+  it('computeMessagingSecret', async () => {
+    expect(await computeMessagingSecret(MessagingSecretKind.RECIPIENT_TSK, new Fr(7))).toEqual(
+      Fr.fromString('0x193d120d8af0a7167e356307f160bb3345984268548ee8259c3bf803fe9892fb'),
+    );
+  });
 
-  // aztec-nr derives the sender's side in Noir, whose tests pin the same value for the same inputs.
-  it('matches the aztec-nr derivation', async () => {
-    expect(await computeHybridMessagingSecret(hybridSharedSecret, app)).toEqual(
-      Fr.fromString('0x2163cd6fceadd9f938bdb1fa6237cecf0fb8cf5ee2a2aaea150354f705754d29'),
+  it('computeHybridPreMessagingSecret', async () => {
+    expect(await computeHybridPreMessagingSecret(new Fr(7), AztecAddress.fromNumberUnsafe(42))).toEqual(
+      Fr.fromString('0x0bcbcdd9adc94927209cbb886f68a35ddf8f876f5b35d26931ec44cbd01e661f'),
     );
   });
 });
+
+describe('computeMessagingSecret', () => {
+  it('separates messaging secrets with the separator derived from its name', async () => {
+    expect(await computeMessagingSecret(MessagingSecretKind.HYBRID, new Fr(7))).toEqual(
+      await poseidon2HashWithSeparator(
+        [new Fr(MessagingSecretKind.HYBRID), new Fr(7)],
+        await domainSeparatorOf('messaging_secret'),
+      ),
+    );
+  });
+});
+
+describe('computeHybridPreMessagingSecret', () => {
+  const hybridSharedSecret = new Fr(7);
+  const app = AztecAddress.fromNumberUnsafe(42);
+
+  it('separates the pre messaging secret with the separator derived from its name', async () => {
+    expect(await computeHybridPreMessagingSecret(hybridSharedSecret, app)).toEqual(
+      await poseidon2HashWithSeparator(
+        [hybridSharedSecret, app],
+        await domainSeparatorOf('hybrid_pre_messaging_secret'),
+      ),
+    );
+  });
+});
+
+/** A domain separator is the low 32 bits of the hash of its prefixed name. */
+async function domainSeparatorOf(name: string): Promise<number> {
+  const nameHash = await poseidon2HashBytes(Buffer.from(`az_dom_sep__${name}`));
+  return Number(nameHash.toBigInt() & 0xffffffffn);
+}

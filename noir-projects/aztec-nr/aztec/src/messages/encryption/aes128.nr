@@ -3,10 +3,12 @@ use crate::protocol::{
 };
 
 use crate::{
-    keys::{ecdh_shared_secret::derive_ecdh_shared_secret, ephemeral::generate_positive_ephemeral_key_pair},
+    keys::{
+        ecdh_shared_secret::{compute_app_siloed_shared_secret_from_point, derive_ecdh_shared_secret},
+        ephemeral::generate_positive_ephemeral_key_pair,
+    },
     logging::aztecnr_warn_log_format,
     messages::{
-        delivery::messaging_secret_derivation::compute_messaging_secret_from_point,
         encoding::{
             HEADER_CIPHERTEXT_SIZE_IN_BYTES, MESSAGE_CIPHERTEXT_LEN, MESSAGE_PLAINTEXT_LEN,
             MESSAGE_PLAINTEXT_SIZE_IN_BYTES, SALT_OR_EPH_PK_X_SIZE_IN_FIELDS,
@@ -15,7 +17,7 @@ use crate::{
             get_arr_of_size__message_bytes__from_PT, get_arr_of_size__message_bytes_padding__from_PT,
         },
     },
-    oracle::{aes128_decrypt::try_aes128_decrypt, ecdh_messaging_secret::get_ecdh_messaging_secret, random::random},
+    oracle::{aes128_decrypt::try_aes128_decrypt, random::random, shared_secret::get_shared_secret},
     utils::{
         array,
         conversion::{
@@ -268,10 +270,10 @@ pub fn derive_aes_symmetric_key_and_iv_from_shared_secret<let N: u32>(
 ///
 /// ## Key Derivation
 ///
-/// The raw ECDH shared secret point is first app-siloed into a messaging secret by hashing with the contract address
-/// (see [`crate::messages::delivery::messaging_secret_derivation::compute_messaging_secret_from_point`]), which is
-/// used as the message's encryption secret. Two (key, IV) pairs are then derived from the encryption secret via
-/// indexed Poseidon2 hashing: one pair for the body ciphertext and one for the header ciphertext.
+/// The raw ECDH shared secret point is first app-siloed by hashing with the contract address (see
+/// [`compute_app_siloed_shared_secret_from_point`]), and the result is used as the message's encryption secret. Two
+/// (key, IV) pairs are then derived from the encryption secret via indexed Poseidon2 hashing: one pair for the body
+/// ciphertext and one for the header ciphertext.
 pub fn encrypt_with_ecdh_secret<let PlaintextLen: u32>(
     plaintext: [Field; PlaintextLen],
     recipient: AztecAddress,
@@ -308,12 +310,12 @@ pub fn encrypt_with_ecdh_secret<let PlaintextLen: u32>(
             .inner,
     );
 
-    let messaging_secret = compute_messaging_secret_from_point(raw_shared_secret, contract_address);
+    let app_siloed_shared_secret = compute_app_siloed_shared_secret_from_point(raw_shared_secret, contract_address);
 
-    // It is safe to use the ECDH messaging secret as the encryption secret because it was derived from an ECDH shared
-    // secret using a fresh ephemeral key and an AztecAddress (the recipient). See the block comment in
+    // It is safe to use the app-siloed shared secret as the encryption secret because it was derived from an ECDH
+    // shared secret using a fresh ephemeral key and an AztecAddress (the recipient). See the block comment in
     // `extract_many_close_to_uniformly_random_256_bits_using_poseidon2` for more info.
-    encrypt_with_encryption_secret(plaintext, messaging_secret, eph_pk.x)
+    encrypt_with_encryption_secret(plaintext, app_siloed_shared_secret, eph_pk.x)
 }
 
 /// Decrypts a message ciphertext into its original plaintext.
@@ -337,8 +339,10 @@ pub unconstrained fn decrypt_with_ecdh_secret(
         // hold the recipient's keys (e.g. when syncing the scope of an address we don't control), in which
         // case the message is undecryptable and equally skipped.
         point_from_x_coord_and_sign(eph_pk_x, true)
-            .and_then(|eph_pk| get_ecdh_messaging_secret(recipient, eph_pk, contract_address))
-            .and_then(|messaging_secret| decrypt_with_encryption_secret(masked_fields, messaging_secret))
+            .and_then(|eph_pk| get_shared_secret(recipient, eph_pk, contract_address))
+            .and_then(|app_siloed_shared_secret| {
+                decrypt_with_encryption_secret(masked_fields, app_siloed_shared_secret)
+            })
     })
 }
 
@@ -626,13 +630,10 @@ unconstrained fn random_address_point() -> AddressPoint {
 mod test {
     use crate::{
         ephemeral::EphemeralArray,
-        keys::ecdh_shared_secret::derive_ecdh_shared_secret,
-        messages::{
-            delivery::messaging_secret_derivation::compute_messaging_secret_from_point,
-            encoding::{
-                AES128_PKCS7_EXPANSION_IN_BYTES, HEADER_CIPHERTEXT_SIZE_IN_BYTES, MESSAGE_PLAINTEXT_LEN,
-                MESSAGE_PLAINTEXT_SIZE_IN_BYTES,
-            },
+        keys::ecdh_shared_secret::{compute_app_siloed_shared_secret_from_point, derive_ecdh_shared_secret},
+        messages::encoding::{
+            AES128_PKCS7_EXPANSION_IN_BYTES, HEADER_CIPHERTEXT_SIZE_IN_BYTES, MESSAGE_PLAINTEXT_LEN,
+            MESSAGE_PLAINTEXT_SIZE_IN_BYTES,
         },
         test::helpers::test_environment::TestEnvironment,
         utils::point::point_from_x_coord_and_sign,
@@ -671,20 +672,21 @@ mod test {
                 contract_address,
             ));
 
-            // Compute the same messaging secret that the oracle would return
+            // Compute the same app-siloed shared secret that the oracle would return
             let raw_shared_secret = derive_ecdh_shared_secret(
                 EmbeddedCurveScalar::from_field(eph_sk),
                 recipient.to_address_point().unwrap().inner,
             );
-            let messaging_secret = compute_messaging_secret_from_point(raw_shared_secret, contract_address);
+            let app_siloed_shared_secret =
+                compute_app_siloed_shared_secret_from_point(raw_shared_secret, contract_address);
 
-            // The ECDH messaging secrets oracle is batched: it returns a slot pointing at an EphemeralArray
-            // populated with the per-key results. Set up that array with the single expected secret
-            // and mock the oracle to return its slot.
+            // The shared secrets oracle is batched: it returns a slot pointing at an EphemeralArray populated with the
+            // per-key results. Set up that array with the single expected secret and mock the oracle to return its
+            // slot.
             let response_slot: Field = 99;
             let response_array: EphemeralArray<Field> = EphemeralArray::at(response_slot);
-            response_array.push(messaging_secret);
-            let _ = OracleMock::mock("aztec_utl_getEcdhMessagingSecrets").returns(response_slot);
+            response_array.push(app_siloed_shared_secret);
+            let _ = OracleMock::mock("aztec_utl_getSharedSecrets").returns(response_slot);
 
             // Decrypt the message
             let decrypted = decrypt_with_ecdh_secret(encrypted_message, recipient, contract_address).unwrap();
