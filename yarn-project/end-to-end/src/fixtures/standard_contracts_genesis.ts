@@ -1,11 +1,11 @@
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { ProtocolContractAddress } from '@aztec-labs/protocol-contracts';
-import { getPublishableStandardContracts } from '@aztec-labs/standard-contracts';
+import { getStandardContracts, publishableStandardContracts } from '@aztec-labs/standard-contracts';
 import { siloNullifier } from '@aztec-labs/stdlib/hash';
 
 /**
- * Computes the genesis nullifiers that pre-publish the standard contracts (AuthRegistry, PublicChecks,
- * HandshakeRegistry) in e2e environments, mirroring the nullifiers their on-chain publish txs would emit. Per contract:
+ * Computes the genesis nullifiers that pre-publish every version of the {@link publishableStandardContracts} in e2e
+ * environments, mirroring the nullifiers their on-chain publish txs would emit. Per version:
  * - `siloNullifier(ContractClassRegistry, classId)` — the class-registration nullifier that `ContractClassRegistry.publish` pushes.
  * - `siloNullifier(ContractInstanceRegistry, instanceAddress)` — the instance-deployment nullifier that
  *   `ContractInstanceRegistry.publish_for_public_execution` pushes, using the contract's real derived address (standard
@@ -21,7 +21,7 @@ export async function getStandardContractGenesisNullifiers(): Promise<Fr[]> {
   const classRegistry = ProtocolContractAddress.ContractClassRegistry;
   const instanceRegistry = ProtocolContractAddress.ContractInstanceRegistry;
   const nullifiers: Fr[] = [];
-  for (const { contractClass, address } of await getPublishableStandardContracts()) {
+  for (const { contractClass, address } of await getStandardContracts(publishableStandardContracts)) {
     nullifiers.push(await siloNullifier(classRegistry, contractClass.id));
     nullifiers.push(await siloNullifier(instanceRegistry, address.toField()));
   }

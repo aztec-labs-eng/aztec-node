@@ -21,7 +21,6 @@ import type { NotesFilter } from '@aztec-labs/pxe/client/lazy';
 import type { PXEConfig } from '@aztec-labs/pxe/config';
 import type { PXE } from '@aztec-labs/pxe/server';
 import { createPXE, getPXEConfig } from '@aztec-labs/pxe/server';
-import { getStandardAuthRegistry } from '@aztec-labs/standard-contracts/auth-registry';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import type { Gas, GasUsed } from '@aztec-labs/stdlib/gas';
 import { NoteDao } from '@aztec-labs/stdlib/note';
@@ -62,14 +61,7 @@ export class CLIWallet extends BaseWallet {
     const pxe = await createPXE(node, pxeConfig);
     const wallet = new CLIWallet(pxe, node, log, db);
     await wallet.initStubClasses();
-    await wallet.registerAuthRegistry();
     return wallet;
-  }
-
-  private async registerAuthRegistry(): Promise<void> {
-    const { instance, artifact } = await getStandardAuthRegistry();
-    await this.pxe.registerContractClass(artifact);
-    await this.pxe.registerContract(instance);
   }
 
   /**

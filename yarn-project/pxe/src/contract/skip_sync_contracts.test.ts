@@ -1,9 +1,5 @@
 import { ProtocolContractAddress } from '@aztec-labs/protocol-contracts';
-import { STANDARD_AUTH_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/auth-registry/constants';
-import { STANDARD_HANDSHAKE_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/handshake-registry/constants';
-import { STANDARD_MULTI_CALL_ENTRYPOINT_ADDRESS } from '@aztec-labs/standard-contracts/multi-call-entrypoint/constants';
-import { STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/post-quantum-public-key-registry/constants';
-import { STANDARD_PUBLIC_CHECKS_ADDRESS } from '@aztec-labs/standard-contracts/public-checks/constants';
+import { LatestStandardContractAddress, StandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import type { FunctionCall } from '@aztec-labs/stdlib/abi';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import type { BlockHeader } from '@aztec-labs/stdlib/tx';
@@ -16,13 +12,11 @@ import { syncScope } from './helpers.js';
 import { isSkipSyncContract } from './skip_sync_contracts.js';
 
 describe('isSkipSyncContract', () => {
-  it('skips the protocol contracts and the standard contracts that hold no private state', () => {
+  it('skips the protocol contracts and every version of the standard contracts that hold no private state', () => {
+    const { HandshakeRegistry: _, ...stateless } = StandardContractAddress;
     const skipped = [
       ...Object.values(ProtocolContractAddress),
-      STANDARD_AUTH_REGISTRY_ADDRESS,
-      STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS,
-      STANDARD_MULTI_CALL_ENTRYPOINT_ADDRESS,
-      STANDARD_PUBLIC_CHECKS_ADDRESS,
+      ...Object.values(stateless).flatMap(versions => Object.values(versions)),
     ];
     for (const address of skipped) {
       expect(isSkipSyncContract(address)).toBe(true);
@@ -31,7 +25,9 @@ describe('isSkipSyncContract', () => {
 
   it('does not skip contracts that hold private state', async () => {
     // The handshake registry declares a note, so its private state must still be synced.
-    expect(isSkipSyncContract(STANDARD_HANDSHAKE_REGISTRY_ADDRESS)).toBe(false);
+    for (const address of Object.values(StandardContractAddress.HandshakeRegistry)) {
+      expect(isSkipSyncContract(address)).toBe(false);
+    }
     expect(isSkipSyncContract(await AztecAddress.random())).toBe(false);
   });
 });
@@ -49,7 +45,7 @@ describe('syncScope', () => {
 
   it('does not run sync_state for a skipped contract', async () => {
     await syncScope(
-      STANDARD_MULTI_CALL_ENTRYPOINT_ADDRESS,
+      LatestStandardContractAddress.MultiCallEntrypoint,
       contractStore,
       contractClassService,
       mock<BlockHeader>(),

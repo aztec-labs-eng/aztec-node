@@ -8,7 +8,7 @@ import { Point } from '@aztec-labs/foundation/curves/grumpkin';
 import { HandshakeRegistryContract } from '@aztec-labs/noir-contracts.js/HandshakeRegistry';
 import { OnchainDeliveryTestContract } from '@aztec-labs/noir-test-contracts.js/OnchainDeliveryTest';
 import { UtilityExecutionOracle } from '@aztec-labs/pxe/simulator';
-import { STANDARD_HANDSHAKE_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/handshake-registry/constants';
+import { LatestStandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import {
   computeAddressSecret,
   deriveMasterIncomingViewingSecretKey,
@@ -49,7 +49,7 @@ describe('delivery/constrained', () => {
 
     await ensureHandshakeRegistryPublished(wallet, sender);
     ({ contract } = await OnchainDeliveryTestContract.deploy(wallet).send({ from: sender }));
-    registry = HandshakeRegistryContract.at(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, wallet);
+    registry = HandshakeRegistryContract.at(LatestStandardContractAddress.HandshakeRegistry, wallet);
   });
 
   afterAll(() => teardown());
@@ -238,7 +238,7 @@ describe('constrained delivery handshake forgery', () => {
     );
 
     await ensureHandshakeRegistryPublished(wallet, alice);
-    registry = HandshakeRegistryContract.at(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, wallet);
+    registry = HandshakeRegistryContract.at(LatestStandardContractAddress.HandshakeRegistry, wallet);
   });
 
   afterAll(() => teardown());

@@ -20,6 +20,7 @@ import { readFile } from 'fs/promises';
 import type { HDAccount, Hex, PrivateKeyAccount } from 'viem';
 
 import { encodeArgs } from './encoding.js';
+import { standardContractVersions } from './standard_contracts.js';
 
 const logger = createLogger('cli:utils:aztec');
 
@@ -103,8 +104,9 @@ export async function getExampleContractNames(): Promise<string[]> {
 }
 
 /**
- * Reads a file and converts it to an Aztec Contract ABI.
- * @param fileDir - The directory of the compiled contract ABI.
+ * Loads the ABI of an Aztec contract.
+ * @param fileDir - The path of the compiled contract, or the name of a contract in \@aztec-labs/noir-contracts.js or of
+ * a version of a standard contract, such as HandshakeRegistryV6_0_0.
  * @returns The parsed contract artifact.
  */
 export async function getContractArtifact(fileDir: string, log: LogFn) {
@@ -124,6 +126,13 @@ export async function getContractArtifact(fileDir: string, log: LogFn) {
       );
     }
     return artifact;
+  }
+
+  const standardContract = standardContractVersions.find(({ name }) => name === contractName);
+  if (standardContract) {
+    const { getStandardContracts } = await import('@aztec-labs/standard-contracts');
+    const versions = await getStandardContracts([standardContract.contract]);
+    return versions.find(({ address }) => address.equals(standardContract.address))!.artifact;
   }
 
   let contents: string;

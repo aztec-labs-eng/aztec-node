@@ -7,30 +7,26 @@
  *   - protocol-contracts `class-registry` / `instance-registry`: the archiver, simulator, and
  *     aztec-node import these subpaths only for event classes (`ContractClassPublishedEvent`,
  *     `ContractInstancePublishedEvent`, …) which the `/lazy` barrel also re-exports.
- *   - standard-contracts `auth-registry` / `handshake-registry` / `post-quantum-public-key-registry` /
- *     `multi-call-entrypoint`: pulled in eagerly by `@aztec-labs/pxe/server` (node entrypoint), which
- *     calls only the async `getStandard*()` getters — those exist identically on the `/lazy` barrels.
+ *   - standard-contracts: pulled in eagerly by `@aztec-labs/pxe/server` (node entrypoint), which
+ *     calls only the async `getStandardContracts()` — it exists identically on the `/lazy` barrel.
  *
  * `fee-juice/index.js` is intentionally NOT rewritten: the eager barrel exposes synchronous
  * utilities (`computeFeePayerBalanceStorageSlot`) the simulator calls on every public tx, and
- * those need `storageLayout.balances.slot` from the loaded artifact. The standard-contracts
- * `*Artifact` eager consts are likewise only imported by `@aztec-labs/p2p` / `@aztec-labs/aztec`, which are
- * stubbed or absent in the TXE bundle, so rewriting their barrels here is safe.
+ * those need `storageLayout.balances.slot` from the loaded artifact.
  *
  * Two filters per family handle the two specifier forms seen by esbuild:
- *   - the package subpath (e.g. `@aztec-labs/protocol-contracts/class-registry`), before esbuild does
+ *   - the package path (e.g. `@aztec-labs/protocol-contracts/class-registry`), before esbuild does
  *     package.json `exports` resolution. We delegate back to esbuild via `build.resolve()` with
  *     `/lazy` appended so it picks the right per-package file.
  *   - the relative-path form after resolution (e.g.
  *     `.../protocol-contracts/(dest|src)/class-registry/index.(js|ts)`), swapped to `lazy.(js|ts)`
  *     in place.
  */
+// Each entry swaps an import of `@aztec-labs/<pkg><subpath>` for `@aztec-labs/<pkg><subpath>/lazy`.
 const eagerBarrels = [
-  { pkg: 'protocol-contracts', subpaths: ['class-registry', 'instance-registry'] },
-  {
-    pkg: 'standard-contracts',
-    subpaths: ['auth-registry', 'handshake-registry', 'post-quantum-public-key-registry', 'multi-call-entrypoint'],
-  },
+  { pkg: 'protocol-contracts', subpaths: ['/class-registry', '/instance-registry'] },
+  // The empty subpath is the package's main import, `@aztec-labs/standard-contracts`.
+  { pkg: 'standard-contracts', subpaths: [''] },
 ];
 
 export const protocolContractsEagerToLazyPlugin = {
@@ -38,8 +34,8 @@ export const protocolContractsEagerToLazyPlugin = {
   setup(build) {
     for (const { pkg, subpaths } of eagerBarrels) {
       const alt = subpaths.join('|');
-      const bareSpecifier = new RegExp(`^@aztec-labs\\/${pkg}\\/(${alt})$`);
-      const resolvedPath = new RegExp(`${pkg}\\/(dest|src)\\/(${alt})\\/index\\.(js|ts)$`);
+      const bareSpecifier = new RegExp(`^@aztec-labs\\/${pkg}(${alt})$`);
+      const resolvedPath = new RegExp(`${pkg}\\/(dest|src)(${alt})\\/index\\.(js|ts)$`);
 
       build.onResolve({ filter: bareSpecifier }, async args => {
         const result = await build.resolve(`${args.path}/lazy`, {

@@ -20,7 +20,7 @@ import { ProtocolContractAddress } from '@aztec-labs/protocol-contracts';
 import { ContractClassPublishedEvent } from '@aztec-labs/protocol-contracts/class-registry';
 import { ContractInstancePublishedEvent } from '@aztec-labs/protocol-contracts/instance-registry';
 import { BundledProtocolContractsProvider } from '@aztec-labs/protocol-contracts/providers/bundle';
-import { getPublishableStandardContracts } from '@aztec-labs/standard-contracts';
+import { getStandardContracts, publishableStandardContracts } from '@aztec-labs/standard-contracts';
 import { bufferAsFields } from '@aztec-labs/stdlib/abi';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { CommitteeAttestationsAndSigners, GENESIS_BLOCK_HEADER_HASH, L2Block } from '@aztec-labs/stdlib/block';
@@ -235,7 +235,7 @@ describe('ArchiverDataStoreUpdater', () => {
     });
 
     it('preloads standard contract classes and instances via registerStandardContracts', async () => {
-      const standardContracts = await getPublishableStandardContracts();
+      const standardContracts = await getStandardContracts(publishableStandardContracts);
       expect(standardContracts.length).toBeGreaterThan(0);
 
       // Not present before the preload.
