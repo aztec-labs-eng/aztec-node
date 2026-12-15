@@ -35,46 +35,6 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 ## Unreleased
 
-### Aztec.nr
-
-#### New features
-
-#### Breaking changes
-
-#### Deprecations
-
-#### Fixes
-
-### PXE
-
-#### New features
-
-#### Breaking changes
-
-#### Deprecations
-
-#### Fixes
-
-### Aztec.js
-
-#### New features
-
-#### Breaking changes
-
-#### Deprecations
-
-#### Fixes
-
-### CLI
-
-#### New features
-
-#### Breaking changes
-
-#### Deprecations
-
-#### Fixes
-
 ## 6.2.0
 
 ### Aztec.nr
