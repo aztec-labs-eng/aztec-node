@@ -10,6 +10,7 @@ use aztec::{
     context::UtilityContext,
     ephemeral::EphemeralArray,
     messages::{
+        delivery::handshake::HandshakeDetails,
         discovery::{
             ComputeNoteHash, ComputeNoteNullifier, CustomMessageHandler, do_sync_state_with_secrets,
             sync_secrets_options::SyncSecretsOptions,
@@ -35,17 +36,7 @@ use aztec::{
 global LOG_RETRIEVAL_REQUEST_ARRAY_SLOT: Field =
     sha256_to_field("HANDSHAKE_REGISTRY::LOG_RETRIEVAL_REQUEST_ARRAY".as_bytes());
 
-/// Discovers handshakes addressed to the syncing account.
-///
-/// On every sync, scans the recipient-keyed tag of non-interactive handshake logs over the blocks mined since the
-/// previous sync, decrypts each matching log to recover the handshake's ephemeral public key, derives the handshake
-/// secret from it, and records it as a retractable fact whose origin is the block the log landed in, so a reorg pruning
-/// that block makes the handshake invisible again. It then performs normal message discovery (limited to the delivery
-/// mechanisms used by it): it finds the notes of the handshakes `recipient` initiated, which they sent themselves, and
-/// passes the messages of the interactive handshakes `recipient` signed to [`process_interactive_handshake_message`].
-///
-/// `recipient` is the account PXE is syncing for: the recipient of the handshakes and messages discovered, and the
-/// scope facts are persisted under, so handshakes for one account never leak into another's list.
+/// Discovers handshakes addressed to `recipient`.
 pub(crate) unconstrained fn handshake_registry_sync(
     contract_address: AztecAddress,
     compute_note_hash: ComputeNoteHash,
@@ -54,6 +45,15 @@ pub(crate) unconstrained fn handshake_registry_sync(
     _offchain_inbox_sync: Option<OffchainInboxSync>,
     recipient: AztecAddress,
 ) {
+    // Handshakes are delivered to their recipients via two different mechanisms:
+    //  - non-interactive ones are encrypted for the recipient by the sender, and placed in a log with a public tag
+    //    (i.e. with no secrets other than the recipient's address). This is what makes them less private.
+    //  - interactive ones are encrypted and tagged by the recipient, who hands the raw payload to the sender, and are
+    //    processed as standard custom messages.
+    //
+    // We must therefore manually scan these recipient-keyed tags of non-interactive handshakes. We do it over the
+    // blocks mined since the previous sync, decrypting each matching log to recover the handshake's ephemeral public
+    // key, deriving the handshake secret from it, and recording it as a retractable fact.
     let cursor = SyncCursor::at(contract_address, recipient);
     let from_block = cursor.next_block_to_scan();
     let anchor_block_header = UtilityContext::new().block_header();
@@ -82,7 +82,9 @@ pub(crate) unconstrained fn handshake_registry_sync(
                 .map(|handshake_secret| record_discovered_handshake(
                     contract_address,
                     recipient,
-                    DiscoveredHandshake { handshake_secret },
+                    // We know the handshake is a non-interactive one because we've validated that it originated from a
+                    // log tagged using the appropriate domain separator.
+                    DiscoveredHandshake { handshake_secret, details: HandshakeDetails::non_interactive() },
                     BlockReference { block_number: log.block_number, block_hash: log.block_hash },
                 ));
         });

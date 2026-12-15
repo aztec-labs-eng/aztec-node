@@ -7,7 +7,9 @@ mod test;
 pub contract OnchainDeliveryTest {
     use aztec::{
         macros::{events::event, functions::external, storage::storage},
-        messages::delivery::{handshake::get_handshake_for_constrained_delivery, MessageDelivery, OnchainDeliveryMode},
+        messages::delivery::{
+            handshake::get_preferred_outgoing_handshake_for_constrained_delivery, MessageDelivery, OnchainDeliveryMode,
+        },
         note::note_viewer_options::NoteViewerOptions,
         oracle::notes::get_next_tagging_index,
         protocol::{
@@ -91,7 +93,9 @@ pub contract OnchainDeliveryTest {
     /// Test reads go through this wrapper so the registry silos the secrets to this contract.
     #[external("utility")]
     unconstrained fn get_messaging_secret(sender: AztecAddress, recipient: AztecAddress) -> Option<Field> {
-        get_handshake_for_constrained_delivery(sender, recipient).map(|handshake| handshake.secrets.messaging_secret())
+        get_preferred_outgoing_handshake_for_constrained_delivery(sender, recipient).map(|handshake| {
+            handshake.secrets.messaging_secret()
+        })
     }
 
     /// Returns the values of all `FieldNote`s discovered for `owner`. The e2e test derives both the count and the
