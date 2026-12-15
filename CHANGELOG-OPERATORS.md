@@ -32,25 +32,25 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
-### `DATA_STORE_MAX_READERS` sets how many reads a data store serves at once
+### `DATA_STORE_MAX_READERS` sets how many reads a data store serves at once ([#442](https://github.com/aztec-labs-eng/aztec-node/pull/442), [#498](https://github.com/aztec-labs-eng/aztec-node/pull/498))
 
 The archiver, p2p, slasher, sentinel and L1 transaction stores, the validator's local signing-protection store and the prover broker's epoch databases each open their LMDB environment with a reader table of `DATA_STORE_MAX_READERS` slots, 16 by default. One slot is kept back for point reads. Each of the others is held by a read-only snapshot, such as a `getPrivateLogsByTags` query together with all of its per-tag scans, or by a range scan that runs outside a snapshot. The setting therefore bounds how many such reads a store runs in parallel, and further ones wait for a free slot. A value below 2, or one that is not a whole number, is rejected when the configuration is read, so neither the node nor a standalone prover broker starts with it.
 
 **Migration**: none. The default of 16 is the reader table size the stores already used.
 
-### Proposers skip building while L1 fees are above `L1_GAS_PRICE_MAX` or `L1_BLOB_FEE_PER_GAS_MAX` (`SEQ_SKIP_BUILDING_ABOVE_L1_FEE_CAPS`)
+### Proposers skip building while L1 fees are above `L1_GAS_PRICE_MAX` or `L1_BLOB_FEE_PER_GAS_MAX` (`SEQ_SKIP_BUILDING_ABOVE_L1_FEE_CAPS`) ([#805](https://github.com/aztec-labs-eng/aztec-node/pull/805))
 
 Before building a checkpoint, a proposer now compares the latest L1 base fee plus the L1 node's suggested tip (`eth_maxPriorityFeePerGas`) with `L1_GAS_PRICE_MAX`, and the blob base fee with `L1_BLOB_FEE_PER_GAS_MAX`. If either is higher, a proposal priced within the ceilings could not be included at current prices, so the proposer does not build or gossip blocks, and checks again in the next L1 slot. If fees fall back under the ceilings while the slot's build window is still open, it builds as usual. If the window closes first, the governance and slashing votes for the slot still go out. Each skipped check logs `Skipping block building for slot`, and the counter `aztec.sequencer.checkpoint.precheck_failed_count` counts it with the error type `l1_fee_above_cap`. A proposal priced at `L1_GAS_PRICE_MAX` still pays whatever tip fits under it, so the check does not skip just because the competitive tip the publisher bids would not fit. If the comparison fails, the proposer builds anyway.
 
 **Migration**: none. To build regardless of L1 fees, set `SEQ_SKIP_BUILDING_ABOVE_L1_FEE_CAPS=false`.
 
-### Checkpoint speed-ups bid the market tip, up to `L1_GAS_PRICE_MAX`
+### Checkpoint speed-ups bid the market tip, up to `L1_GAS_PRICE_MAX` ([#805](https://github.com/aztec-labs-eng/aztec-node/pull/805))
 
 A stalled checkpoint proposal is now sped up with the market tip that the publisher's fee strategy observes: the 75th percentile of pending and recently mined tips. The strategy's sanity cap of 100 times the RPC's `eth_maxPriorityFeePerGas` no longer applies to these speed-ups, so they can catch up during a tip spike. `L1_GAS_PRICE_MAX` still bounds the total price, and once the minimum replacement bump no longer fits under it, no further speed-ups are sent. Initial bids, cancellations and other transactions keep the sanity cap.
 
 **Migration**: none. To limit how much a checkpoint speed-up can pay, lower `L1_GAS_PRICE_MAX`.
 
-### L1 speed-ups respect the configured execution and blob fee ceilings; cancellations ignore them
+### L1 speed-ups respect the configured execution and blob fee ceilings; cancellations ignore them ([#805](https://github.com/aztec-labs-eng/aztec-node/pull/805))
 
 Previously a blob speed-up bump could exceed `L1_BLOB_FEE_PER_GAS_MAX`. Speed-ups now stay within `L1_GAS_PRICE_MAX` and `L1_BLOB_FEE_PER_GAS_MAX`. If the minimum replacement bump cannot fit, the speed-up is not sent and the reason is logged. A blocked speed-up does not stop monitoring the already-sent transaction.
 
@@ -58,7 +58,7 @@ Cancellations of timed-out transactions, and their speed-ups, now ignore both ce
 
 **Migration**: none.
 
-### `PROVER_NODE_EARLY_BLOCK_PROVING` starts block-level proving before the checkpoint lands (PR link pending)
+### `PROVER_NODE_EARLY_BLOCK_PROVING` starts block-level proving before the checkpoint lands ([#751](https://github.com/aztec-labs-eng/aztec-node/pull/751))
 
 A prover node started block-level proving for a block only once the block's checkpoint had landed on L1. With `PROVER_NODE_EARLY_BLOCK_PROVING=true` it starts as soon as the block is proposed, so more of a checkpoint's block proofs are done when a partial epoch proof is requested. When the checkpoint lands, the node proves it as before and the proving broker serves the jobs that were already started. A proposed block that is pruned before its checkpoint lands is dropped; its proofs are used only if a block with the same inputs is proposed again.
 
@@ -74,7 +74,7 @@ The default is `false`, which keeps the previous behaviour. With the flag on:
 
 **Migration**: none. Set the variable to turn the feature on.
 
-### The proving broker hands out block-level jobs before checkpoint roots, and the jobs of earlier slots first (PR link pending)
+### The proving broker hands out block-level jobs before checkpoint roots, and the jobs of earlier slots first ([#750](https://github.com/aztec-labs-eng/aztec-node/pull/750), [#753](https://github.com/aztec-labs-eng/aztec-node/pull/753))
 
 Within one epoch the broker used to give agents checkpoint root and checkpoint merge jobs before transaction-level jobs: transaction merges, base rollups, AVM and chonk verifier. It gave them the inbox parity proof last. A partial epoch proof makes the checkpoint roots of all earlier checkpoints runnable at once. The newest checkpoint's transactions and parity proof then waited until every one of those roots had an agent.
 
@@ -105,19 +105,19 @@ The prover node sends the slot with each job. Both the prover node and the broke
 
 **Migration**: none.
 
-### The prover node no longer publishes the proof of a cancelled proving session (PR link pending)
+### The prover node no longer publishes the proof of a cancelled proving session ([#749](https://github.com/aztec-labs-eng/aztec-node/pull/749))
 
 A proving session is cancelled when a prune changes its checkpoints or when its proof-submission window closes. Its epoch proof could still be sent to L1 in two cases. In the first, the session was cancelled just as its proof became ready. In the second, its queued proof was withdrawn or expired while the node was acquiring a publisher. After a prune, the stale proof could also be chosen over the replacement session's proof and then fail L1's checks. Cancelled sessions no longer submit these proofs.
 
 **Migration**: none.
 
-### `startProof` no longer fails after a prune shortened a running partial proof (PR link pending)
+### `startProof` no longer fails after a prune shortened a running partial proof ([#748](https://github.com/aztec-labs-eng/aztec-node/pull/748))
 
 The prover node's `startProof` admin method threw `Failed to schedule partial proof` in one case: a partial proof of the epoch was already running, and a prune had removed the last checkpoint it was requested with. The node was proving the requested checkpoints, but the call looked the session up under a different slot range. It now returns the id of the running session.
 
 **Migration**: none.
 
-### Prover node log lines moved to new logger names (PR link pending)
+### Prover node log lines moved to new logger names ([#746](https://github.com/aztec-labs-eng/aztec-node/pull/746), [#747](https://github.com/aztec-labs-eng/aztec-node/pull/747))
 
 The prover node's chain following, expiry sweep and failure uploads moved out of the `prover-node` logger. Their log lines now come from:
 
@@ -133,7 +133,7 @@ The messages are unchanged except for these debug lines:
 
 **Migration**: update any log filter or alert that selects these lines by the `prover-node` or `prover-node:session-manager` logger name, or by those messages.
 
-### `BB_USE_BOOSTED` enables boosted bb for proof generation
+### `BB_USE_BOOSTED` enables boosted bb for proof generation ([#794](https://github.com/aztec-labs-eng/aztec-node/pull/794), [#797](https://github.com/aztec-labs-eng/aztec-node/pull/797), [#812](https://github.com/aztec-labs-eng/aztec-node/pull/812))
 
 The amd64 release images now include [bb-boost](https://github.com/AztecProtocol/bb-boost) `v6.1.0-boost.2`, a experimental build of bb. Set `BB_USE_BOOSTED=true` on the prover agent to use it for rollup and AVM proof generation. Proofs are still verified with the stable version of bb.
 
@@ -181,7 +181,7 @@ Check the published snapshot before deciding whether to start another operation.
 **Migration**: existing one-argument calls remain supported. To track uploads and recover from lost responses,
 generate and save a UUID before calling start, then poll that UUID on the same node using the authenticated admin API.
 
-### Blob filestore uploads retry transient storage errors
+### Blob filestore uploads retry transient storage errors ([#716](https://github.com/aztec-labs-eng/aztec-node/pull/716))
 
 Blob uploads from proposers, validators and blob retrieval now share a retry policy: after the first failure,
 retry after 1, 2, 4, 8 and 16 seconds. Existing blobs are skipped when retrying a partially successful batch.
@@ -235,7 +235,7 @@ A node that leaves `WS_HISTORY_RETENTION` unset, along with the deprecated `WS_N
 
 **Migration**: none. A prover that set `WS_HISTORY_RETENTION` only to satisfy the startup check can unset it to follow the rollup's window.
 
-### Prover nodes reject insufficient rolling `WS_HISTORY_RETENTION`
+### Prover nodes reject insufficient rolling `WS_HISTORY_RETENTION` ([#714](https://github.com/aztec-labs-eng/aztec-node/pull/714))
 
 Prover nodes previously accepted rolling world-state retention shorter than the proof submission window, which could prune checkpoints still needed for proving after another prover's proof finalized. Startup now rejects `rolling:N` when N is less than `(proofSubmissionEpochs + 1) * epochDuration`, using the rollup's on-chain parameters. Non-prover nodes and archive or pinned retention are unchanged.
 
