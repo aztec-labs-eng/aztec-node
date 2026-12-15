@@ -72,6 +72,8 @@ export interface PrivateKernelExecutionProverConfig {
 export interface PrivateKernelExecutionProverOptions {
   /** Returns a random proof instead of proving, as when PXE runs with proving disabled. */
   fakeProofs?: boolean;
+  /** Passes each execution step to the prover's `startChonkProof` sink as it is made. Off by default. */
+  streamChonkSteps?: boolean;
   bindings?: LoggerBindings;
   /** The wallet's hook choosing each tx's expiry and padding. PXE's default applies when absent. */
   resolveExpirationAndPadding?: ResolveExpirationAndPadding;
@@ -88,6 +90,7 @@ export interface PrivateKernelExecutionProverOptions {
 export class PrivateKernelExecutionProver {
   private log: Logger;
   private readonly fakeProofs: boolean;
+  private readonly streamChonkSteps: boolean;
   private readonly resolveExpirationAndPadding: ResolveExpirationAndPadding | undefined;
   private readonly maxBatchSize: number;
 
@@ -96,6 +99,7 @@ export class PrivateKernelExecutionProver {
     private proofCreator: PrivateKernelProver,
     {
       fakeProofs = false,
+      streamChonkSteps = false,
       bindings,
       resolveExpirationAndPadding,
       maxBatchSize = MAX_APPS_PER_KERNEL,
@@ -103,6 +107,7 @@ export class PrivateKernelExecutionProver {
   ) {
     this.log = createLogger('pxe:private-kernel-execution-prover', bindings);
     this.fakeProofs = fakeProofs;
+    this.streamChonkSteps = streamChonkSteps;
     this.resolveExpirationAndPadding = resolveExpirationAndPadding;
     this.maxBatchSize = maxBatchSize;
   }
@@ -142,6 +147,12 @@ export class PrivateKernelExecutionProver {
     let output = NULL_SIMULATE_OUTPUT;
 
     const executionSteps: PrivateExecutionStep[] = [];
+    const stepSink =
+      this.streamChonkSteps && !skipProofGeneration ? this.proofCreator.startChonkProof?.() : undefined;
+    const addStep = (step: PrivateExecutionStep) => {
+      executionSteps.push(step);
+      stepSink?.addStep(step);
+    };
 
     const noteHashNullifierCounterMap = collectNoteHashNullifierCounterMap(executionResult);
     const minRevertibleSideEffectCounter = getFinalMinRevertibleSideEffectCounter(executionResult);
@@ -171,7 +182,7 @@ export class PrivateKernelExecutionProver {
           output = generateWitnesses
             ? await this.proofCreator.generateResetOutput(privateInputs)
             : await this.proofCreator.simulateReset(privateInputs);
-          executionSteps.push({
+          addStep({
             functionName: 'private_kernel_reset',
             bytecode: output.bytecode,
             witness: output.outputWitness,
@@ -193,7 +204,7 @@ export class PrivateKernelExecutionProver {
       const batchSize = planner.decideBatchSize(output.publicInputs, executionStack);
       const apps: PrivateCallData[] = [];
       for (let i = 0; i < batchSize; i++) {
-        apps.push(await this.consumeNextApp(executionStack, executionSteps, updatedClassIdHintsMap));
+        apps.push(await this.consumeNextApp(executionStack, addStep, updatedClassIdHintsMap));
       }
 
       output = await this.runBatchedKernel({
@@ -203,7 +214,7 @@ export class PrivateKernelExecutionProver {
         txRequest,
         isPrivateOnlyTx,
         minRevertibleSideEffectCounter,
-        executionSteps,
+        addStep,
         generateWitnesses,
       });
 
@@ -259,7 +270,7 @@ export class PrivateKernelExecutionProver {
       ? await this.proofCreator.generateResetTailOutput(mergedInputs)
       : await this.proofCreator.simulateResetTail(mergedInputs);
 
-    executionSteps.push({
+    addStep({
       functionName: mergedInputs.isForPublic() ? 'private_kernel_reset_tail_to_public' : 'private_kernel_reset_tail',
       bytecode: tailOutput.bytecode,
       witness: tailOutput.outputWitness,
@@ -291,7 +302,7 @@ export class PrivateKernelExecutionProver {
         hidingOutput = await this.proofCreator.generateHidingToRollupOutput(privateInputs);
       }
 
-      executionSteps.push({
+      addStep({
         functionName: 'hiding_kernel',
         bytecode: hidingOutput.bytecode,
         witness: hidingOutput.outputWitness,
@@ -390,7 +401,7 @@ export class PrivateKernelExecutionProver {
    */
   private async consumeNextApp(
     executionStack: PrivateCallExecutionResult[],
-    executionSteps: PrivateExecutionStep[],
+    addStep: (step: PrivateExecutionStep) => void,
     updatedClassIdHintsMap: Map<string, UpdatedClassIdHints>,
   ): Promise<PrivateCallData> {
     const next = executionStack.pop()!;
@@ -401,7 +412,7 @@ export class PrivateKernelExecutionProver {
       next.publicInputs.callContext.functionSelector,
     );
 
-    executionSteps.push({
+    addStep({
       functionName: functionName!,
       bytecode: next.acir,
       witness: next.partialWitness,
@@ -462,7 +473,7 @@ export class PrivateKernelExecutionProver {
     txRequest: TxRequest;
     isPrivateOnlyTx: boolean;
     minRevertibleSideEffectCounter: number;
-    executionSteps: PrivateExecutionStep[];
+    addStep: (step: PrivateExecutionStep) => void;
     generateWitnesses: boolean;
   }): Promise<PrivateKernelSimulateOutput<PrivateKernelCircuitPublicInputs>> {
     const {
@@ -472,7 +483,7 @@ export class PrivateKernelExecutionProver {
       txRequest,
       isPrivateOnlyTx,
       minRevertibleSideEffectCounter,
-      executionSteps,
+      addStep,
       generateWitnesses,
     } = args;
 
@@ -648,7 +659,7 @@ export class PrivateKernelExecutionProver {
       }
     }
 
-    executionSteps.push({
+    addStep({
       functionName,
       bytecode: output.bytecode,
       witness: output.outputWitness,

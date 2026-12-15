@@ -293,6 +293,7 @@ export class PXE {
     private l2TipsStore: L2TipsProvider,
     private simulator: CircuitSimulator,
     private proverEnabled: boolean,
+    private streamChonkSteps: boolean,
     private proofCreator: PrivateKernelProver,
     private protocolContractsProvider: ProtocolContractsProvider,
     private preloadedContractsProvider: PreloadedContractsProvider,
@@ -431,6 +432,7 @@ export class PXE {
       l2TipsStore,
       simulator,
       proverEnabled,
+      config.streamChonkSteps ?? false,
       proofCreator,
       protocolContractsProvider,
       preloadedContractsProvider,
@@ -684,6 +686,7 @@ export class PXE {
     );
     const kernelTraceProver = new PrivateKernelExecutionProver(kernelInputsProvider, proofCreator, {
       fakeProofs: !this.proverEnabled,
+      streamChonkSteps: this.streamChonkSteps,
       bindings: this.log.getBindings(),
       resolveExpirationAndPadding: this.hooks?.resolveExpirationAndPadding,
     });
