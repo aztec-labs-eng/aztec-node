@@ -413,10 +413,11 @@ export class Archiver extends ArchiverDataSourceBase implements L2BlockSink, L1P
    * Called at the beginning of each sync iteration.
    * Items are processed in the order they were queued.
    */
-  private async processInboundQueue(): Promise<L2Block[]> {
+  private async processInboundQueue(): Promise<{ blocksAdded: L2Block[]; proposedCheckpointsAdded: number }> {
     const blocksAdded: L2Block[] = [];
+    let proposedCheckpointsAdded = 0;
     if (this.inboundQueue.length === 0) {
-      return blocksAdded;
+      return { blocksAdded, proposedCheckpointsAdded };
     }
 
     // Take all items from the queue
@@ -469,6 +470,7 @@ export class Archiver extends ArchiverDataSourceBase implements L2BlockSink, L1P
           blocksAdded.push(item.block);
         } else {
           await this.updater.addProposedCheckpoint(item.checkpoint);
+          proposedCheckpointsAdded++;
         }
         this.log.debug(`Added ${type} ${itemNumber} to store`);
         resolve();
@@ -480,7 +482,7 @@ export class Archiver extends ArchiverDataSourceBase implements L2BlockSink, L1P
         reject(err);
       }
     }
-    return blocksAdded;
+    return { blocksAdded, proposedCheckpointsAdded };
   }
 
   /**
@@ -564,7 +566,8 @@ export class Archiver extends ArchiverDataSourceBase implements L2BlockSink, L1P
     // Accumulate the blocks added across the pass's sub-steps (queued proposals + L1 checkpoint payloads).
     const blocksAdded: L2Block[] = [];
     // Process any queued blocks first, before doing L1 sync
-    blocksAdded.push(...(await this.processInboundQueue()));
+    const inbound = await this.processInboundQueue();
+    blocksAdded.push(...inbound.blocksAdded);
     // Now perform L1 sync
     blocksAdded.push(...(await this.syncFromL1()));
     // Prune proposed blocks with no corresponding proposed checkpoint after the appropriate materialization deadline.
@@ -572,10 +575,10 @@ export class Archiver extends ArchiverDataSourceBase implements L2BlockSink, L1P
 
     // Emit a single aggregate update event after all pass work has committed and the tips cache has refreshed,
     // so `toTips` and the source state observed by listeners are consistent with the event payload. The pass
-    // mutated state if the tips moved (added blocks, a prune, or a thin tier movement) or blocks were added; a
-    // fully-synced no-op pass emits nothing.
+    // mutated state if the tips moved (added blocks, a prune, or a thin tier movement), blocks were added, or a
+    // proposed checkpoint was stored; a fully-synced no-op pass emits nothing.
     const toTips = await this.getL2Tips();
-    if (!l2TipsEqual(fromTips, toTips) || blocksAdded.length > 0) {
+    if (!l2TipsEqual(fromTips, toTips) || blocksAdded.length > 0 || inbound.proposedCheckpointsAdded > 0) {
       this.events.emit(L2BlockSourceEvents.L2BlockSourceUpdated, {
         type: L2BlockSourceEvents.L2BlockSourceUpdated,
         fromTips,

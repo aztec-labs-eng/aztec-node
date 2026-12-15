@@ -794,6 +794,78 @@ describe('ProverNode', () => {
     expect(proverNode.getEarlyBlockProver()).toBeUndefined();
   });
 
+  it('registers an early proposed checkpoint when early proving is enabled and promotes it on L1 confirmation', async () => {
+    proverNode = createProverNode({ proverNodeEarlyBlockProving: true });
+    setupNotFullyProven();
+    l2BlockSource.getL1Constants.mockResolvedValue({
+      ...EmptyL1RollupConstants,
+      epochDuration: 4,
+      proofSubmissionEpochs: 1,
+    });
+
+    const cp1 = makeCheckpoint(1, 1, 1);
+    await follower.handleBlockStreamEvent(mineCheckpoint(cp1));
+    const cp1Prover = proverNode.getCheckpointStore().getByCheckpoint(cp1);
+    expect(cp1Prover?.isConfirmed()).toBe(true);
+
+    const cp2 = makeCheckpoint(2, 2, 2);
+    (cp2.blocks[0] as any).archive = cp2.archive;
+    l2BlockSource.getBlockNumber.mockImplementation(((query?: any) =>
+      Promise.resolve(query && 'tag' in query && query.tag === 'checkpointed' ? BlockNumber(1) : undefined)) as any);
+    l2BlockSource.getBlockData.mockImplementation(query => {
+      if ('number' in query && query.number === BlockNumber(1)) {
+        return Promise.resolve({
+          header: BlockHeader.empty({ globalVariables: GlobalVariables.empty({ slotNumber: SlotNumber(1) }) }),
+        } as BlockData);
+      }
+      return Promise.resolve({ header: BlockHeader.empty() } as BlockData);
+    });
+    l2BlockSource.getProposedCheckpointData.mockResolvedValue({
+      checkpointNumber: cp2.number,
+      header: cp2.header,
+      archive: cp2.archive,
+      checkpointOutHash: Fr.ZERO,
+      startBlock: cp2.blocks[0].number,
+      blockCount: cp2.blocks.length,
+      totalManaUsed: 0n,
+      feeAssetPriceModifier: 0n,
+      inboxMsgTotal: 0n,
+    });
+    l2BlockSource.getBlocks.mockResolvedValue(cp2.blocks);
+    l1ToL2MessageSource.getL1ToL2MessageRange.mockResolvedValue({
+      messages: [],
+      start: { rollingHash: Fr.ZERO, totalMessageCount: 0n },
+      end: { rollingHash: cp2.header.inboxRollingHash, totalMessageCount: 0n },
+    });
+
+    await follower.syncProposedCheckpoint();
+
+    const earlyProver = proverNode.getCheckpointStore().getByCheckpoint(cp2);
+    expect(earlyProver).toBeDefined();
+    expect(earlyProver!.isConfirmed()).toBe(false);
+
+    // Simulate the race where the archiver promotes cp2 to L1 (clearing proposedCheckpointData and advancing the
+    // checkpointed tip) and syncProposedCheckpoint runs before the block stream delivers chain-checkpointed.
+    l2BlockSource.getProposedCheckpointData.mockResolvedValue(undefined);
+    l2BlockSource.getL2Tips.mockResolvedValue({
+      checkpointed: {
+        checkpoint: { number: cp2.number, hash: '0x02' },
+        block: { number: BlockNumber(2), hash: '0x02' },
+      },
+    } as any);
+    await follower.syncProposedCheckpoint();
+
+    expect(earlyProver!.isCancelled()).toBe(false);
+    expect(proverNode.getCheckpointStore().getByCheckpoint(cp2)).toBe(earlyProver);
+
+    // When the matching checkpoint lands on L1, the same prover is promoted in place.
+    await follower.handleBlockStreamEvent(mineCheckpoint(cp2));
+
+    const confirmedProver = proverNode.getCheckpointStore().getByCheckpoint(cp2);
+    expect(confirmedProver).toBe(earlyProver);
+    expect(confirmedProver!.isConfirmed()).toBe(true);
+  });
+
   // ---------------- checkEpochExpiry: latestEpoch < offset is a no-op ----------------
 
   it('the expiry sweep does nothing before the first proof-submission window has closed', async () => {
