@@ -545,6 +545,33 @@ describe('syncTaggedPrivateLogs', () => {
     });
   });
 
+  describe('without persisting indexes', () => {
+    it.each([OnchainDeliveryMode.CONSTRAINED, OnchainDeliveryMode.UNCONSTRAINED])(
+      'returns a run longer than the window, and a later sync still returns it (%s)',
+      async deliveryMode => {
+        const secret = await randomMessagingSecret(deliveryMode);
+        const totalLogs = UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN + 2;
+        mockNodeWithLogs(await computeSiloedTagRange(secret, totalLogs));
+
+        const scanned = await syncTaggedPrivateLogs(
+          [secret],
+          aztecNode,
+          taggingStore,
+          new SiloedTagCache(),
+          ANCHOR_BLOCK_HEADER,
+          FINALIZED_BLOCK_NUMBER,
+          CHANGE_SET_ID,
+          { persistIndexes: false },
+        );
+
+        expect(scanned).toHaveLength(totalLogs);
+        expect(await taggingStore.getHighestFinalizedIndex(secret, CHANGE_SET_ID)).toBeUndefined();
+        expect(await taggingStore.getHighestAgedIndex(secret, CHANGE_SET_ID)).toBeUndefined();
+        expect(await sync([secret])).toHaveLength(totalLogs);
+      },
+    );
+  });
+
   describe('mixed constrained and unconstrained secrets', () => {
     it('batches both delivery modes into a single RPC call with different stop conditions', async () => {
       const constrainedSecret = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
