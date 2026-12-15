@@ -9,7 +9,7 @@
 #
 services:
   fork:
-    image: aztecprotocol/build:3.2
+    image: ${BUILD_IMAGE:?set BUILD_IMAGE, run source ci3/source first}
     cpus: 1
     cpuset: ${CPU_LIST:-}
     mem_limit: 2G
