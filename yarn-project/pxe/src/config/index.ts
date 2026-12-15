@@ -51,11 +51,27 @@ export interface ContractSyncConfig {
   concurrentContractSyncEnabled: boolean;
 }
 
+/**
+ * Configuration settings for the discovery of tagged private logs.
+ */
+export interface LogDiscoveryConfig {
+  /**
+   * Whether PXE treats every account it holds as a sender to every other account it holds, and scans for the
+   * address-derived messages between them. When disabled, PXE scans only for the senders registered with
+   * `registerMessagingSecretSource` and for an account's messages to itself. Disable it in a PXE that holds many
+   * unrelated accounts: there, each account sync derives one secret per account, so a full sync costs O(N^2).
+   *
+   * Defaults to enabled.
+   */
+  implicitAccountSenders?: boolean;
+}
+
 export type PXEConfig = KernelProverConfig &
   DataStoreConfig &
   ChainConfig &
   BlockSynchronizerConfig &
-  ContractSyncConfig;
+  ContractSyncConfig &
+  LogDiscoveryConfig;
 
 export type CliPXEOptions = {
   /** Custom Aztec Node URL to connect to  */
@@ -98,6 +114,12 @@ export const pxeConfigMappings: ConfigMappingsType<PXEConfig> = {
     description:
       'Whether PXE speculatively syncs contracts it predicts will follow the one requested, running them concurrently with it. Repeated flows sync faster, but a wrong prediction spends unnecessary node requests. Experimental, off by default.',
     ...booleanConfigHelper(false),
+  },
+  implicitAccountSenders: {
+    env: 'PXE_IMPLICIT_ACCOUNT_SENDERS',
+    description:
+      'Whether PXE treats every account it holds as a sender to every other account it holds. Disable it in a PXE that holds many unrelated accounts, and register the senders of each account instead.',
+    ...booleanConfigHelper(true),
   },
 };
 

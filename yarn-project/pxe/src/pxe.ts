@@ -300,6 +300,7 @@ export class PXE {
     private operationQueue: OperationQueue,
     public debug: PXEDebugUtils,
     private hooks: ExecutionHooks | undefined,
+    private implicitAccountSenders: boolean,
   ) {}
 
   /**
@@ -438,6 +439,7 @@ export class PXE {
       operationQueue,
       debugUtils,
       hooks,
+      config.implicitAccountSenders ?? true,
     );
 
     debugUtils.setPXEHelpers(
@@ -468,6 +470,7 @@ export class PXE {
       senderTaggingStore: this.senderTaggingStore,
       recipientTaggingStore: this.recipientTaggingStore,
       messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+      implicitAccountSenders: this.implicitAccountSenders,
       caches: this.caches,
       capsuleStore: this.capsuleStore,
       factStore: this.factStore,
@@ -1164,7 +1167,10 @@ export class PXE {
     return filter ? this.getMessagingSecretSources(filter) : this.getMessagingSecretSources();
   }
 
-  /** Registers a sender, skipping addresses that belong to a local account. Returns whether it was newly added. */
+  /**
+   * Registers a sender. Returns whether it was newly added. With implicit account senders, it skips addresses that
+   * belong to a local account, since every local account is already a sender.
+   */
   async #registerSender(address: AztecAddress): Promise<boolean> {
     if (!(await address.isValid())) {
       throw new Error(
@@ -1172,8 +1178,7 @@ export class PXE {
       );
     }
 
-    const accounts = await this.keyStore.getAccounts();
-    if (accounts.some(a => a.equals(address))) {
+    if (this.implicitAccountSenders && (await this.keyStore.hasAccount(address))) {
       this.log.info(`Sender:\n "${address.toString()}"\n already registered.`);
       return false;
     }

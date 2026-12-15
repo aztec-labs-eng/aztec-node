@@ -62,6 +62,7 @@ export class LogService {
     private readonly addressStore: AddressStore,
     private readonly scopes: AztecAddress[],
     private readonly changeSetId: ChangeSetId,
+    private readonly implicitAccountSenders: boolean,
     bindings?: LoggerBindings,
   ) {
     this.log = createLogger('pxe:log_service', bindings);
@@ -296,11 +297,12 @@ export class LogService {
       return [];
     }
 
-    // We implicitly add all PXE accounts as senders, so that we find address-derived messages between them, including
-    // those an account sends to itself (recipient = us, sender = us).
+    // By default we implicitly add all PXE accounts as senders, so that we find address-derived messages between them,
+    // including those an account sends to itself (recipient = us, sender = us). Without the implicit senders, the
+    // recipient is still a sender, so that its messages to itself are found.
     const allSenders = [
       ...(await this.messagingSecretSourcesStore.getSenders()),
-      ...(await this.keyStore.getAccounts()),
+      ...(this.implicitAccountSenders ? await this.keyStore.getAccounts() : [recipient]),
     ];
 
     return allToCompletion(

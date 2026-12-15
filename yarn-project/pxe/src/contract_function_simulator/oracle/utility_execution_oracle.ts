@@ -139,6 +139,8 @@ export type UtilityExecutionOracleArgs = {
   aztecNode: AztecNode;
   recipientTaggingStore: RecipientTaggingStore;
   messagingSecretSourcesStore: MessagingSecretSourcesStore;
+  /** Whether every account PXE holds counts as a sender in log discovery. See `LogDiscoveryConfig`. */
+  implicitAccountSenders: boolean;
   caches: PxeCaches;
   capsuleService: CapsuleService;
   factService: FactService;
@@ -197,6 +199,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   protected readonly aztecNode: AztecNode;
   protected readonly recipientTaggingStore: RecipientTaggingStore;
   protected readonly messagingSecretSourcesStore: MessagingSecretSourcesStore;
+  protected readonly implicitAccountSenders: boolean;
   protected readonly caches: PxeCaches;
   protected readonly capsuleService: CapsuleService;
   protected readonly factService: FactService;
@@ -224,6 +227,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     this.aztecNode = args.aztecNode;
     this.recipientTaggingStore = args.recipientTaggingStore;
     this.messagingSecretSourcesStore = args.messagingSecretSourcesStore;
+    this.implicitAccountSenders = args.implicitAccountSenders;
     this.caches = args.caches;
     this.capsuleService = args.capsuleService;
     this.factService = args.factService;
@@ -776,6 +780,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       this.addressStore,
       this.scopes,
       this.changeSetId,
+      this.implicitAccountSenders,
       this.logger.getBindings(),
     );
   }
@@ -1320,6 +1325,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       aztecNode: this.aztecNode,
       recipientTaggingStore: this.recipientTaggingStore,
       messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+      implicitAccountSenders: this.implicitAccountSenders,
       caches: this.caches,
       capsuleService: this.capsuleService,
       factService: this.factService,
