@@ -315,6 +315,10 @@ export const TXE_ORACLE_REGISTRY = {
     params: [{ name: 'authorizeAll', type: BOOL }],
   }),
 
+  aztec_txe_setSignInteractiveHandshakes: makeEntry({
+    params: [{ name: 'sign', type: BOOL }],
+  }),
+
   aztec_txe_getLastBlockTimestamp: makeEntry({
     returnType: U64,
   }),

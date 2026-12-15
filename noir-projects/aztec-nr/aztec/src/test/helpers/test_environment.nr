@@ -102,6 +102,7 @@ pub struct TestEnvironmentOptions {
     default_unconstrained_messaging_secret_strategy: Option<MessagingSecretStrategy>,
     default_constrained_messaging_secret_strategy: Option<MessagingSecretStrategy>,
     authorize_all_utility_call_targets: bool,
+    sign_interactive_handshakes: bool,
 }
 
 impl TestEnvironmentOptions {
@@ -111,6 +112,7 @@ impl TestEnvironmentOptions {
             default_unconstrained_messaging_secret_strategy: Option::none(),
             default_constrained_messaging_secret_strategy: Option::none(),
             authorize_all_utility_call_targets: false,
+            sign_interactive_handshakes: false,
         }
     }
 
@@ -163,6 +165,19 @@ impl TestEnvironmentOptions {
     /// this in tests that do not care about utility call authorization.
     pub fn with_all_utility_call_targets_authorized(&mut self) -> Self {
         self.authorize_all_utility_call_targets = true;
+        *self
+    }
+
+    /// Signs interactive handshakes for their recipients for the entire test.
+    ///
+    /// The handshake registry requests a recipient's signature to establish an interactive handshake, and the test
+    /// environment then signs as the recipient's wallet would. The recipient must be an account created in the test.
+    ///
+    /// This lets the test establish interactive handshakes, e.g. by delivering messages with
+    /// [`MessagingSecretStrategy::interactive_handshake`]. By default, these requests fail, mirroring a wallet that
+    /// answers no such request.
+    pub fn with_interactive_handshakes_signed(&mut self) -> Self {
+        self.sign_interactive_handshakes = true;
         *self
     }
 }
@@ -727,6 +742,8 @@ impl TestEnvironment {
         );
 
         txe_oracles::set_authorize_all_utility_call_targets(options.authorize_all_utility_call_targets);
+
+        txe_oracles::set_sign_interactive_handshakes(options.sign_interactive_handshakes);
 
         Self {
             // Use an offset to avoid secret collision with account secrets. Without this, when

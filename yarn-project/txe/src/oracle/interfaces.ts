@@ -93,6 +93,10 @@ export interface ITxeExecutionOracle {
    * Configures whether the test's simulated wallet authorizes every cross-contract utility call target.
    */
   setAuthorizeAllUtilityCallTargets(authorizeAll: boolean): void;
+  /**
+   * Configures whether the test's simulated wallet signs interactive handshakes for their recipients.
+   */
+  setSignInteractiveHandshakes(sign: boolean): void;
   getLastBlockTimestamp(): Promise<bigint>;
   getLastTxEffects(): Promise<TxEffectsData>;
   getPrivateEvents(
