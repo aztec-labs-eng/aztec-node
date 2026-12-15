@@ -1,6 +1,10 @@
-use crate::messages::delivery::messaging_secret_derivation::compute_messaging_secret_from_point;
 use crate::protocol::{
-    address::aztec_address::AztecAddress, point::EmbeddedCurvePoint, scalar::Scalar, traits::FromField,
+    address::aztec_address::AztecAddress,
+    constants::DOM_SEP__APP_SILOED_ECDH_SHARED_SECRET,
+    hash::poseidon2_hash_with_separator,
+    point::EmbeddedCurvePoint,
+    scalar::Scalar,
+    traits::{FromField, ToField},
 };
 use std::{embedded_curve_ops::multi_scalar_mul, ops::Neg};
 
@@ -18,17 +22,23 @@ pub fn derive_ecdh_shared_secret(secret: Scalar, public_key: EmbeddedCurvePoint)
     multi_scalar_mul([public_key], [secret])
 }
 
-#[deprecated("use compute_messaging_secret_from_point from messages::delivery::messaging_secret_derivation")]
+/// Computes a shared secret point's app-siloed shared secret for a contract.
+///
+/// `h(DOM_SEP__APP_SILOED_ECDH_SHARED_SECRET, S.x, S.y, contract_address)`
 pub fn compute_app_siloed_shared_secret_from_point(
     shared_secret: EmbeddedCurvePoint,
     contract_address: AztecAddress,
 ) -> Field {
-    compute_messaging_secret_from_point(shared_secret, contract_address)
+    // The separator name is ECDH-specific, but this silos any shared secret point, not only ECDH ones.
+    poseidon2_hash_with_separator(
+        [shared_secret.x, shared_secret.y, contract_address.to_field()],
+        DOM_SEP__APP_SILOED_ECDH_SHARED_SECRET,
+    )
 }
 
-#[deprecated("use compute_messaging_secret_from_point from messages::delivery::messaging_secret_derivation")]
+#[deprecated("use compute_app_siloed_shared_secret_from_point")]
 pub fn compute_app_siloed_shared_secret(shared_secret: EmbeddedCurvePoint, contract_address: AztecAddress) -> Field {
-    compute_messaging_secret_from_point(shared_secret, contract_address)
+    compute_app_siloed_shared_secret_from_point(shared_secret, contract_address)
 }
 
 #[test]
@@ -96,4 +106,17 @@ unconstrained fn test_shared_secret_computation_from_address_in_both_directions(
     let shared_secret_alt = derive_ecdh_shared_secret(secret_b, pk_a);
 
     assert_eq(shared_secret, shared_secret_alt);
+}
+
+#[test]
+unconstrained fn test_app_siloed_shared_secret_differs_per_contract() {
+    let secret_a = Scalar { lo: 0x1234, hi: 0x2345 };
+    let pk_b = std::embedded_curve_ops::fixed_base_scalar_mul(Scalar { lo: 0x3456, hi: 0x4567 });
+
+    let shared_secret = derive_ecdh_shared_secret(secret_a, pk_b);
+
+    assert(
+        compute_app_siloed_shared_secret_from_point(shared_secret, AztecAddress::from_field(0xAAAA))
+            != compute_app_siloed_shared_secret_from_point(shared_secret, AztecAddress::from_field(0xBBBB)),
+    );
 }

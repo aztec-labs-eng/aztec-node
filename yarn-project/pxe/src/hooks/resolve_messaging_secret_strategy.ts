@@ -11,7 +11,8 @@ import type { ResolveCustomRequest } from './resolve_custom_request.js';
 /**
  * The wallet's choice of how to derive a message's messaging secret, returned by
  * {@link ResolveMessagingSecretStrategy}. This is intent (plus, for an arbitrary secret, the raw material) - PXE
- * resolves it into either a handshake for the contract to reuse or establish, or a messaging secret ready to use.
+ * resolves it into either a handshake for the contract to reuse or establish, or a pre messaging secret of its kind,
+ * which the contract derives the messaging secret from.
  *
  * Not every strategy is usable for every message: see {@link isMessagingSecretStrategyAvailable}.
  */

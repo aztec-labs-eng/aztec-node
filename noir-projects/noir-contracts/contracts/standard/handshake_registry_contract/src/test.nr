@@ -81,7 +81,7 @@ unconstrained fn selectors_match_the_aztec_nr_handshake_module() {
     let registry = HandshakeRegistry::at(AztecAddress::from_field(1));
     let sender = AztecAddress::from_field(2);
     let recipient = AztecAddress::from_field(3);
-    let secrets = AppSiloedHandshakeSecrets { messaging_secret: 0, sender_only: 0 };
+    let secrets = AppSiloedHandshakeSecrets { pre_messaging_secret: 0, sender_only: 0 };
 
     assert_eq(registry.get_app_siloed_handshake(sender, recipient).selector, GET_APP_SILOED_HANDSHAKE_SELECTOR);
     assert_eq(registry.non_interactive_handshake(sender, recipient).selector, NON_INTERACTIVE_HANDSHAKE_SELECTOR);
@@ -105,9 +105,9 @@ unconstrained fn non_interactive_handshake_stores_handshake_for_sender_and_recip
         )
         .expect(f"handshake secret should be present")
         .secrets;
-    assert_eq(utility_secrets.messaging_secret, returned_secrets.messaging_secret);
+    assert_eq(utility_secrets.pre_messaging_secret, returned_secrets.pre_messaging_secret);
     assert_eq(utility_secrets.sender_only, returned_secrets.sender_only);
-    assert(returned_secrets.messaging_secret != 0, "returned messaging secret should be non-zero");
+    assert(returned_secrets.pre_messaging_secret != 0, "returned pre messaging secret should be non-zero");
     assert(returned_secrets.sender_only != 0, "returned sender-only secret should be non-zero");
 
     env.call_private(sender, registry.validate_handshake(sender, recipient, returned_secrets));
@@ -197,7 +197,7 @@ unconstrained fn two_senders_to_same_recipient_share_tag() {
 }
 
 // Re-handshaking for the same `(sender, recipient)` replaces the prior current handshake and produces
-// distinct `S` (hence distinct messaging secrets for the same caller).
+// distinct `S` (hence distinct pre messaging secrets for the same caller).
 #[test]
 unconstrained fn rehandshake_replaces_previous_secret_and_returns_latest() {
     let (env, registry_address, sender, _, recipient) = setup();
@@ -228,8 +228,8 @@ unconstrained fn rehandshake_replaces_previous_secret_and_returns_latest() {
 
     // Same caller and same `(sender, recipient)`, but two distinct raw `S` produce two distinct silos
     assert(
-        secrets_first.messaging_secret != secrets_second.messaging_secret,
-        "successive handshakes should produce distinct messaging secrets",
+        secrets_first.pre_messaging_secret != secrets_second.pre_messaging_secret,
+        "successive handshakes should produce distinct pre messaging secrets",
     );
 
     let retrieved = env
@@ -240,7 +240,7 @@ unconstrained fn rehandshake_replaces_previous_secret_and_returns_latest() {
         )
         .expect(f"handshake secret should be present")
         .secrets;
-    assert_eq(retrieved.messaging_secret, secrets_second.messaging_secret);
+    assert_eq(retrieved.pre_messaging_secret, secrets_second.pre_messaging_secret);
     assert_eq(retrieved.sender_only, secrets_second.sender_only);
 
     env.call_private(sender, registry.validate_handshake(sender, recipient, secrets_second));
@@ -312,7 +312,7 @@ unconstrained fn one_sender_can_have_active_handshakes_with_many_recipients() {
     let secrets_b = env.call_private(sender, registry.non_interactive_handshake(sender, recipient_b));
 
     assert(
-        secrets_a.messaging_secret != secrets_b.messaging_secret,
+        secrets_a.pre_messaging_secret != secrets_b.pre_messaging_secret,
         "separate recipient handshakes should produce distinct secrets",
     );
 
@@ -333,9 +333,9 @@ unconstrained fn one_sender_can_have_active_handshakes_with_many_recipients() {
         .expect(f"handshake secret should be present for recipient B")
         .secrets;
 
-    assert_eq(retrieved_a.messaging_secret, secrets_a.messaging_secret);
+    assert_eq(retrieved_a.pre_messaging_secret, secrets_a.pre_messaging_secret);
     assert_eq(retrieved_a.sender_only, secrets_a.sender_only);
-    assert_eq(retrieved_b.messaging_secret, secrets_b.messaging_secret);
+    assert_eq(retrieved_b.pre_messaging_secret, secrets_b.pre_messaging_secret);
     assert_eq(retrieved_b.sender_only, secrets_b.sender_only);
 
     env.call_private(sender, registry.validate_handshake(sender, recipient_a, secrets_a));
@@ -442,7 +442,7 @@ unconstrained fn get_app_siloed_handshake_differs_per_msg_sender() {
         .secrets;
 
     assert(
-        sender_secrets.messaging_secret != other_sender_secrets.messaging_secret,
+        sender_secrets.pre_messaging_secret != other_sender_secrets.pre_messaging_secret,
         "different callers should receive different siloed secrets",
     );
     assert(
@@ -504,7 +504,7 @@ unconstrained fn validate_handshake_rejects_wrong_secret() {
             sender,
             recipient,
             AppSiloedHandshakeSecrets {
-                messaging_secret: secrets.messaging_secret + 1,
+                pre_messaging_secret: secrets.pre_messaging_secret + 1,
                 sender_only: secrets.sender_only,
             },
         ),
@@ -524,7 +524,7 @@ unconstrained fn validate_handshake_rejects_wrong_sender_only_secret() {
             sender,
             recipient,
             AppSiloedHandshakeSecrets {
-                messaging_secret: secrets.messaging_secret,
+                pre_messaging_secret: secrets.pre_messaging_secret,
                 sender_only: secrets.sender_only + 1,
             },
         ),
@@ -541,7 +541,7 @@ unconstrained fn validate_handshake_panics_when_no_handshake() {
         registry.validate_handshake(
             sender,
             recipient,
-            AppSiloedHandshakeSecrets { messaging_secret: 1, sender_only: 1 },
+            AppSiloedHandshakeSecrets { pre_messaging_secret: 1, sender_only: 1 },
         ),
     );
 }
@@ -559,10 +559,10 @@ unconstrained fn non_interactive_handshake_is_discovered_by_recipient() {
         registry.get_handshakes(recipient, 0),
     );
 
-    // The recipient's discovery yields the messaging secret that the sender got for the same caller.
+    // The recipient's discovery yields the pre messaging secret that the sender got for the same caller.
     assert_eq(discovered.items.len(), 1);
     assert_eq(discovered.total_count, 1);
-    assert_eq(discovered.items.get(0), returned_secrets.messaging_secret);
+    assert_eq(discovered.items.get(0), returned_secrets.pre_messaging_secret);
 
     // The custom sync hook falls through to `do_sync_state_without_handshake_discovery`, so default note discovery
     // still works.
@@ -574,7 +574,7 @@ unconstrained fn non_interactive_handshake_is_discovered_by_recipient() {
         )
         .expect(f"handshake secret should be present")
         .secrets;
-    assert_eq(utility_secrets.messaging_secret, returned_secrets.messaging_secret);
+    assert_eq(utility_secrets.pre_messaging_secret, returned_secrets.pre_messaging_secret);
     assert_eq(utility_secrets.sender_only, returned_secrets.sender_only);
 }
 
@@ -708,7 +708,7 @@ unconstrained fn multiple_senders_discovered_for_same_recipient() {
     assert_eq(discovered.items.len(), 2);
     assert(
         discovered.items.get(0) != discovered.items.get(1),
-        "distinct senders should produce distinct messaging secrets",
+        "distinct senders should produce distinct pre messaging secrets",
     );
 }
 

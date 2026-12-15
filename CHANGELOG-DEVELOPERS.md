@@ -62,20 +62,20 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
   + env.execute_utility([owner], Token::at(token).balance_of_private(owner));
   ```
 
-- **The `shared` field of `AppSiloedHandshakeSecrets`, in `aztec::messages::delivery::handshake`, is renamed `messaging_secret`.** The old name is removed, so code still using it no longer compiles.
+- **The `shared` field of `AppSiloedHandshakeSecrets`, in `aztec::messages::delivery::handshake`, is replaced by `pre_messaging_secret`, and its new `messaging_secret()` returns the messaging secret of the handshake's messages.** The old field is removed, so code still using it no longer compiles.
 
   ```diff
   - let secret = secrets.shared;
-  + let secret = secrets.messaging_secret;
+  + let secret = secrets.messaging_secret();
   ```
 
-- **The handshake registry protects each handshake from forgery with a nullifier, so `protect_from_forgery`, `forgery_protected_eph_pk` and `DiscoveredHandshake` are removed from `aztec::messages::delivery::handshake`, and `HandshakePage.items` holds messaging secrets.** Each handshake the registry stores is a single field, its handshake secret, and storing it emits a nullifier, so a transaction that stores the same handshake secret again is rejected. The registry's `get_handshakes` returns, for each handshake discovered for the recipient, its messaging secret for the calling contract instead of its ephemeral public key. Contracts compiled with this version use a standard handshake registry at a new address, which holds none of the handshakes established through the earlier one.
+- **The handshake registry protects each handshake from forgery with a nullifier, so `protect_from_forgery`, `forgery_protected_eph_pk` and `DiscoveredHandshake` are removed from `aztec::messages::delivery::handshake`, and `HandshakePage.items` holds pre messaging secrets.** Each handshake the registry stores is a single field, its handshake secret, and storing it emits a nullifier, so a transaction that stores the same handshake secret again is rejected. The registry's `get_handshakes` returns, for each handshake discovered for the recipient, its pre messaging secret for the calling contract instead of its ephemeral public key. Contracts compiled with this version use a standard handshake registry at a new address, which holds none of the handshakes established through the earlier one.
 
   ```diff
   - let handshake = page.items.get(i);
   - let eph_pk = forgery_protected_eph_pk(handshake.eph_pk, recipient_point);
-  - let secret = get_ecdh_messaging_secret(recipient, eph_pk, contract_address).unwrap();
-  + let secret = page.items.get(i);
+  - let secret = get_shared_secret(recipient, eph_pk, contract_address).unwrap();
+  + let pre_messaging_secret = page.items.get(i);
   ```
 
 - **`deliver_offchain_message` is renamed `deliver_offchain_message_with_ecdh_secret`, and is unconstrained**, so calling it takes an `unsafe` block.
@@ -148,7 +148,8 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Deprecations
 
-- **App-siloed shared secrets are renamed messaging secrets** ([#756](https://github.com/aztec-labs-eng/aztec-node/pull/756)). The old names still work and are deprecated. `aztec::oracle::ecdh_messaging_secret`'s `get_ecdh_messaging_secret` and `get_ecdh_messaging_secrets` replace `aztec::oracle::shared_secret`'s `get_shared_secret` and `get_shared_secrets`. `aztec::messages::delivery::messaging_secret_derivation::compute_messaging_secret_from_point` replaces `compute_app_siloed_shared_secret_from_point` and `compute_app_siloed_shared_secret` in `aztec::keys::ecdh_shared_secret`. In `aztec::messages::encryption::aes128`, `derive_aes_symmetric_key_and_iv_from_encryption_secret` replaces `derive_aes_symmetric_key_and_iv_from_shared_secret`. Contracts built with this version call the ECDH messaging secrets oracle by its new name, so they need a PXE on oracle interface 33.8 or later to decrypt their messages.
+- **`compute_arbitrary_secret_messaging_secret` replaces `compute_directional_app_secret`** in `test::helpers::messaging_secret_strategy`. The old name still works and is deprecated.
+- **`derive_aes_symmetric_key_and_iv_from_encryption_secret` replaces `derive_aes_symmetric_key_and_iv_from_shared_secret`** in `aztec::messages::encryption::aes128` ([#756](https://github.com/aztec-labs-eng/aztec-node/pull/756)). The old name still works and is deprecated.
 - **`try_get_sk_app` replaces `get_nhk_app`, `get_ovsk_app` and `get_key_validation_request`.** The old functions still work and are deprecated. `try_get_sk_app`, in `aztec::keys::getters`, takes the type of the key (`KeyType::nullifier_hiding()`, `incoming_viewing()`, `outgoing_viewing()` or `tagging()`), and returns `None` instead of failing when no account in scope has the key. Code that relied on the failure calls `expect` on the result.
 
   ```diff
@@ -187,6 +188,9 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 - **The `resolveExpirationAndPadding` hook lets a wallet choose a transaction's expiration timestamp and side-effect padding** ([#601](https://github.com/aztec-labs-eng/aztec-node/pull/601)). The PXE calls it before the final reset and tail kernels, and in kernelless simulation, with the anchor block's timestamp, the latest expiration the kernels allow, and how many side effects of each kind the transaction creates. The hook returns the expiration timestamp to publish and the length to pad each side-effect array to. The PXE fills the padding with random values shaped like real side effects, and rejects answers the kernels cannot publish. Simulation pads the same way, so its gas estimate includes the padding. `roundDownTxExpirationTimestamp` is exported so a hook can keep the default expiration. Without the hook, proving behaves as before.
 
 #### Breaking changes
+
+- **Contracts compiled against Aztec.nr prior to 6.2 get a non-interactive handshake where the `recipient-tsk` messaging secret strategy is resolved**, since they cannot use it, whether the default strategy or a `resolveMessagingSecretStrategy` hook chose it. Their sends to local accounts in scope, self-sends included, therefore establish a handshake with the recipient, and PXE logs a warning to recompile the contract.
+- **`MessagingSecret.computeAddressDerived`, `computeFromArbitrarySecret` and `computeFromRecipientTsk`, in `@aztec-labs/stdlib/logs`, return the messaging secrets of contracts compiled with this version's Aztec.nr**, which derive from the kind of secret they are (`MessagingSecretKind`) with the new `computeMessagingSecret`. The new `computeAddressDerivedPreMessagingSecret` and `computeArbitrarySecretPreMessagingSecret` return the secrets they derive from, which are the messaging secrets of contracts compiled against an earlier Aztec.nr, and `computeRecipientTskPreMessagingSecret` the one `computeFromRecipientTsk` derives from.
 
 - **An interactive handshake is established with a shared secret that the recipient signs, and the response to its request includes a message from which the recipient discovers the handshake**, both of which a wallet that serves these requests must provide. The request no longer carries an ephemeral key: its payload is the recipient's address, the chain id and the version. The wallet returns the handshake's shared secret, a field it agrees on with the sender's wallet however they choose. Whoever knows the shared secret can compute the handshake's messaging secrets, so it must be unpredictable, and the channel that carries the response to the sender's PXE must keep it confidential. A shared secret can be used for a single handshake with each recipient: a transaction that stores one again is rejected. The response's fields are the recipient's public keys, the partial address, the message-signing public key's x-coordinate and the sign of its y-coordinate, the shared secret, the new message (its expiration timestamp, raw tag and ciphertext) and the signature. The signed message's fields are the chain id, the version, the registry's address, the shared secret and the new message. The sender's transaction expires by the message's expiration timestamp. The wallet no longer needs to register the handshake as a messaging secret source, as the recipient's PXE discovers it from that message.
 
@@ -272,9 +276,9 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Deprecations
 
+- **`MessagingSecret.computeFromHandshakeSecret`, in `@aztec-labs/stdlib/logs`, is deprecated.** It derives the secret of a handshake registered with the deprecated `handshake` kind of `MessagingSecretSource`, which only contracts compiled against an earlier Aztec.nr tag messages with.
 - **The `handshake` kind of `MessagingSecretSource` is deprecated.** Recipients discover the handshakes of the standard handshake registry on their own, interactive ones included, so it is only needed for the interactive handshakes of an earlier registry.
 - **`AuthorizationResponse` replaces `UtilityCallAuthorizationResponse`.** The old name still works and is deprecated.
-- **`computeMessagingSecretFromPoint` replaces `computeAppSiloedSharedSecretFromPoint` and `appSiloEcdhSharedSecretPoint`, and `computeEcdhMessagingSecret` replaces `appSiloEcdhSharedSecret`** in `@aztec-labs/stdlib/logs` ([#756](https://github.com/aztec-labs-eng/aztec-node/pull/756)). The old names still work and are deprecated.
 - **Tagging secrets are renamed messaging secrets** ([#646](https://github.com/aztec-labs-eng/aztec-node/pull/646)). The old names still work and are deprecated. On the PXE, `registerMessagingSecretSource`, `getMessagingSecretSources` and `removeMessagingSecretSource` replace `registerTaggingSecretSource`, `getTaggingSecretSources` and `removeTaggingSecretSource`, and the `MessagingSecretSource` and `RegisteredMessagingSecretSource` types replace `TaggingSecretSource` and `RegisteredTaggingSecretSource`. In `@aztec-labs/pxe/config`, `MessagingSecretStrategy`, `MessagingSecretStrategyRequest`, `ResolveMessagingSecretStrategy` and `defaultMessagingSecretStrategy` replace `TaggingSecretStrategy`, `TaggingSecretStrategyRequest`, `ResolveTaggingSecretStrategy` and `defaultTaggingSecretStrategy`. In `@aztec-labs/stdlib/logs`, `MessagingSecret`, `MessagingSecretSchema` and `messagingSecretFromString` replace `AppTaggingSecret`, `AppTaggingSecretSchema` and `appTaggingSecretFromString`, and `computeAddressDerivedSharedSecretPoint` replaces `computeSharedTaggingSecret`.
 - **`computeAppSiloedSharedSecretFromPoint` replaces `appSiloEcdhSharedSecretPoint`** in `@aztec-labs/stdlib/logs` ([#620](https://github.com/aztec-labs-eng/aztec-node/pull/620)). The old name still works and is deprecated.
 

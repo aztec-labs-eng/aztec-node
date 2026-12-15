@@ -1,7 +1,6 @@
 use crate::ephemeral::EphemeralArray;
-use crate::messages::discovery::sync_secrets_options::{
-    MAX_MESSAGING_SECRET_KINDS, MessagingSecretKind, SyncSecretsOptions,
-};
+use crate::messages::delivery::messaging_secret_derivation::MessagingSecretKind;
+use crate::messages::discovery::sync_secrets_options::{MAX_MESSAGING_SECRET_KINDS, SyncSecretsOptions};
 use crate::messages::processing::{
     event_validation_request::EventValidationRequest, log_retrieval_request::LogRetrievalRequest,
     log_retrieval_response::LogRetrievalResponse, NoteValidationRequest, pending_tagged_log::PendingTaggedLog,
@@ -22,14 +21,16 @@ pub(crate) unconstrained fn get_pending_tagged_logs(
     get_pending_tagged_logs_oracle(
         scope,
         sync_secrets.secret_kinds(),
+        sync_secrets.legacy_secret_kinds(),
         sync_secrets.provided_secrets,
     )
 }
 
-#[oracle(aztec_utl_getPendingTaggedLogsV4)]
+#[oracle(aztec_utl_getPendingTaggedLogsV5)]
 unconstrained fn get_pending_tagged_logs_oracle(
     scope: AztecAddress,
     secret_kinds: BoundedVec<MessagingSecretKind, MAX_MESSAGING_SECRET_KINDS>,
+    legacy_secret_kinds: BoundedVec<MessagingSecretKind, MAX_MESSAGING_SECRET_KINDS>,
     provided_secrets: EphemeralArray<ProvidedSecret>,
 ) -> EphemeralArray<PendingTaggedLog> {}
 

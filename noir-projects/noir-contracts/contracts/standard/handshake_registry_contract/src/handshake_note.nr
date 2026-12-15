@@ -1,4 +1,4 @@
-use crate::handshake_secret::compute_handshake_messaging_secret;
+use crate::handshake_secret::compute_handshake_pre_messaging_secret;
 use aztec::{
     macros::notes::note,
     messages::delivery::handshake::{AppSiloedHandshakeSecrets, HandshakeDetails},
@@ -38,7 +38,7 @@ impl HandshakeNote {
     /// different values for the same note.
     pub(crate) fn app_siloed_secrets_for(self, caller: AztecAddress) -> AppSiloedHandshakeSecrets {
         AppSiloedHandshakeSecrets {
-            messaging_secret: compute_handshake_messaging_secret(self.handshake_secret, caller),
+            pre_messaging_secret: compute_handshake_pre_messaging_secret(self.handshake_secret, caller),
             sender_only: poseidon2_hash_with_separator(
                 [self.sender_secret, caller.to_field()],
                 DOM_SEP__CONSTRAINED_MSG_SENDER_SECRET,

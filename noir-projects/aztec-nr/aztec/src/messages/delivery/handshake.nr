@@ -3,7 +3,10 @@ use crate::protocol::traits::{Deserialize, Packable, Serialize};
 use crate::{
     context::PrivateContext,
     ephemeral::EphemeralArray,
-    messages::{delivery::OnchainDeliveryMode, processing::provided_secret::ProvidedSecret},
+    messages::{
+        delivery::{messaging_secret_derivation::{compute_messaging_secret, MessagingSecretKind}, OnchainDeliveryMode},
+        processing::provided_secret::ProvidedSecret,
+    },
     oracle::call_utility_function::call_utility_function,
     protocol::{
         abis::function_selector::FunctionSelector, address::AztecAddress, hash::sha256_to_field, traits::ToField,
@@ -17,7 +20,8 @@ pub global MAX_HANDSHAKES_PER_PAGE: u32 = 32;
 /// A paginated response of the handshakes discovered for a recipient.
 #[derive(Deserialize, Serialize)]
 pub struct HandshakePage {
-    /// Each handshake's messaging secret for the calling contract.
+    /// Each handshake's pre messaging secret for the calling contract (see
+    /// [`messaging_secret_derivation`](crate::messages::delivery::messaging_secret_derivation)).
     pub items: BoundedVec<Field, MAX_HANDSHAKES_PER_PAGE>,
     pub total_count: u32,
 }
@@ -25,12 +29,21 @@ pub struct HandshakePage {
 /// The app-siloed handshake secrets the registry returns for a `(sender, recipient)` pair.
 #[derive(Deserialize, Eq, Serialize)]
 pub struct AppSiloedHandshakeSecrets {
-    /// The handshake's messaging secret, which the recipient can also derive.
-    pub messaging_secret: Field,
+    /// The handshake's pre messaging secret (see
+    /// [`messaging_secret_derivation`](crate::messages::delivery::messaging_secret_derivation)), which the recipient
+    /// can also derive.
+    pub pre_messaging_secret: Field,
     /// A secret only the sender knows, which keeps anyone else from emitting the sender's constrained-delivery sequence
     /// nullifiers. It derives from a random secret stored in the sender's handshake note and never shared with the
     /// recipient.
     pub sender_only: Field,
+}
+
+impl AppSiloedHandshakeSecrets {
+    /// Returns the messaging secret of the handshake's messages.
+    pub fn messaging_secret(self) -> Field {
+        compute_messaging_secret(MessagingSecretKind::handshake(), self.pre_messaging_secret)
+    }
 }
 
 global NON_INTERACTIVE_HANDSHAKE_KIND: u8 = 1;
@@ -45,14 +58,12 @@ pub struct HandshakeDetails {
 }
 
 impl HandshakeDetails {
-    /// The details of a handshake the sender established alone. It supports constrained delivery, but is not
-    /// post-quantum.
+    /// The details of a handshake the sender established alone.
     pub fn non_interactive() -> Self {
         Self { kind: NON_INTERACTIVE_HANDSHAKE_KIND, post_quantum: false, supports_constrained_delivery: true }
     }
 
-    /// The details of a handshake the recipient signed. It supports constrained delivery, and is post-quantum provided
-    /// that the wallets agreed on its shared secret over a post-quantum channel.
+    /// The details of a handshake the recipient signed.
     pub fn interactive() -> Self {
         Self { kind: INTERACTIVE_HANDSHAKE_KIND, post_quantum: true, supports_constrained_delivery: true }
     }
@@ -97,7 +108,7 @@ pub global VALIDATE_HANDSHAKE_SELECTOR: FunctionSelector =
 /// Reads the existing handshake for `(sender, recipient)` from the registry.
 ///
 /// Returns `None` when no handshake has been registered for the pair yet, in which case the caller decides how to
-/// source a messaging secret (see [`super::tag::resolve_onchain_delivery_messaging_secret`]).
+/// source a messaging secret (see [`super::tag::resolve_onchain_delivery_secrets`]).
 pub(crate) unconstrained fn get_app_siloed_handshake(
     registry: AztecAddress,
     sender: AztecAddress,
@@ -145,11 +156,11 @@ pub(crate) fn create_interactive_handshake(
         .get_preimage()
 }
 
-/// Fetches the messaging secrets of `recipient`'s discovered handshakes from the HandshakeRegistry.
+/// Derives the messaging secrets of `recipient`'s handshakes that the HandshakeRegistry discovered.
 ///
-/// The registry derives each messaging secret for the calling contract. A sync searches for logs tagged with these
-/// secrets when it receives them through `with_provided_secrets` of
-/// [`SyncSecretsOptions`](crate::messages::discovery::sync_secrets_options::SyncSecretsOptions).
+/// Pass these to `with_provided_secrets` of
+/// [`SyncSecretsOptions`](crate::messages::discovery::sync_secrets_options::SyncSecretsOptions) to find the logs tagged
+/// with them.
 pub unconstrained fn get_handshake_messaging_secrets(recipient: AztecAddress) -> EphemeralArray<ProvidedSecret> {
     let provided_secrets = EphemeralArray::<ProvidedSecret>::empty_at(PROVIDED_SECRETS_ARRAY_BASE_SLOT);
 
@@ -159,7 +170,7 @@ pub unconstrained fn get_handshake_messaging_secrets(recipient: AztecAddress) ->
         let page = fetch_handshake_page(recipient, page_offset);
 
         for j in 0..page.items.len() {
-            let secret = page.items.get(j);
+            let secret = compute_messaging_secret(MessagingSecretKind::handshake(), page.items.get(j));
             // Handshakes are mode-agnostic; emit one entry per on-chain tag domain for PXE to scan.
             provided_secrets.push(ProvidedSecret { secret, mode: OnchainDeliveryMode::onchain_unconstrained() });
             provided_secrets.push(ProvidedSecret { secret, mode: OnchainDeliveryMode::onchain_constrained() });
@@ -185,10 +196,17 @@ unconstrained fn fetch_handshake_page(recipient: AztecAddress, page_offset: u32)
 
 mod test {
     use crate::messages::delivery::handshake::{get_handshake_messaging_secrets, HandshakePage, MAX_HANDSHAKES_PER_PAGE};
-    use crate::messages::delivery::OnchainDeliveryMode;
+    use crate::messages::delivery::{
+        messaging_secret_derivation::{compute_messaging_secret, MessagingSecretKind},
+        OnchainDeliveryMode,
+    };
     use crate::protocol::{address::AztecAddress, traits::{FromField, Serialize}};
     use crate::test::helpers::test_environment::TestEnvironment;
     use std::test::OracleMock;
+
+    fn handshake_messaging_secret(pre_messaging_secret: Field) -> Field {
+        compute_messaging_secret(MessagingSecretKind::handshake(), pre_messaging_secret)
+    }
 
     #[test]
     unconstrained fn get_handshake_messaging_secrets_returns_secrets_from_single_page() {
@@ -208,13 +226,13 @@ mod test {
             let secrets = get_handshake_messaging_secrets(recipient);
 
             assert_eq(secrets.len(), 4);
-            assert_eq(secrets.get(0).secret, secret_a);
+            assert_eq(secrets.get(0).secret, handshake_messaging_secret(secret_a));
             assert(secrets.get(0).mode == OnchainDeliveryMode::onchain_unconstrained());
-            assert_eq(secrets.get(1).secret, secret_a);
+            assert_eq(secrets.get(1).secret, handshake_messaging_secret(secret_a));
             assert(secrets.get(1).mode == OnchainDeliveryMode::onchain_constrained());
-            assert_eq(secrets.get(2).secret, secret_b);
+            assert_eq(secrets.get(2).secret, handshake_messaging_secret(secret_b));
             assert(secrets.get(2).mode == OnchainDeliveryMode::onchain_unconstrained());
-            assert_eq(secrets.get(3).secret, secret_b);
+            assert_eq(secrets.get(3).secret, handshake_messaging_secret(secret_b));
             assert(secrets.get(3).mode == OnchainDeliveryMode::onchain_constrained());
         });
     }
@@ -240,17 +258,17 @@ mod test {
 
             let secrets = get_handshake_messaging_secrets(recipient);
             assert_eq(secrets.len(), 6);
-            assert_eq(secrets.get(0).secret, 111);
+            assert_eq(secrets.get(0).secret, handshake_messaging_secret(111));
             assert(secrets.get(0).mode == OnchainDeliveryMode::onchain_unconstrained());
-            assert_eq(secrets.get(1).secret, 111);
+            assert_eq(secrets.get(1).secret, handshake_messaging_secret(111));
             assert(secrets.get(1).mode == OnchainDeliveryMode::onchain_constrained());
-            assert_eq(secrets.get(2).secret, 222);
+            assert_eq(secrets.get(2).secret, handshake_messaging_secret(222));
             assert(secrets.get(2).mode == OnchainDeliveryMode::onchain_unconstrained());
-            assert_eq(secrets.get(3).secret, 222);
+            assert_eq(secrets.get(3).secret, handshake_messaging_secret(222));
             assert(secrets.get(3).mode == OnchainDeliveryMode::onchain_constrained());
-            assert_eq(secrets.get(4).secret, 333);
+            assert_eq(secrets.get(4).secret, handshake_messaging_secret(333));
             assert(secrets.get(4).mode == OnchainDeliveryMode::onchain_unconstrained());
-            assert_eq(secrets.get(5).secret, 333);
+            assert_eq(secrets.get(5).secret, handshake_messaging_secret(333));
             assert(secrets.get(5).mode == OnchainDeliveryMode::onchain_constrained());
         });
     }
