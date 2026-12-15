@@ -139,10 +139,11 @@ pub contract HandshakeRegistry {
         assert(note.app_siloed_secrets_for(self.msg_sender()) == secrets, "no matching handshake");
 
         // `PrivateMutable::get_note` proves the current note by nullifying and recreating it. Deliver the
-        // replacement to the sender so later validation calls can prove the same current handshake again. As in
-        // `_store`, the tag derivation is fixed to address-derived so the registry does not reference its own address
-        // when re-tagging its own note.
-        replacement_note_message.deliver(MessageDelivery::onchain_unconstrained().via_address_derived_secret());
+        // replacement to the sender so later validation calls can prove the same current handshake again. It is
+        // delivered the same way as `_store` delivers the note it stores, for the same reasons.
+        replacement_note_message.deliver(MessageDelivery::onchain_unconstrained()
+            .with_sender(sender)
+            .via_recipient_tsk_secret());
     }
 
     /// Returns the app-siloed secrets of the current handshake from `sender` to `recipient`, or `None` if there is
@@ -246,13 +247,16 @@ pub contract HandshakeRegistry {
         let note = HandshakeNote::new(handshake_secret, sender_secret);
 
         // We deliver onchain unconstrained rather than offchain so the note is discoverable via normal PXE sync. This
-        // is a self-send (the note is owned by and delivered to `sender`), so an address-derived secret needs no
-        // handshake. Pinning that derivation here at compile time, rather than leaving it to the wallet, keeps a
-        // wallet that picks a handshake for this delivery from recursing into the registry. It also lets this
-        // contract, the handshake registry itself, skip the default flow's runtime registry check, which would
-        // otherwise embed the registry's own address in its bytecode and make its deploy address depend on itself.
+        // is a self-send (the note is owned by and delivered to `sender`), so a secret derived from `sender`'s tagging
+        // key needs no handshake. Unlike one derived from their address key, it also keeps the handshake secret private
+        // from someone able to break that key, for example with a quantum computer. Pinning that derivation here at
+        // compile time, rather than leaving it to the wallet, keeps a wallet that picks a handshake for this delivery
+        // from recursing into the registry. It also lets this contract, the handshake registry itself, skip the default
+        // flow's runtime registry check, which would otherwise embed the registry's own address in its bytecode and
+        // make its deploy address depend on itself. The tagging key derivation uses no sender, but delivery still needs
+        // one: `with_sender` keeps it from depending on the wallet supplying a default.
         self.storage.handshakes.at(recipient).at(sender).initialize_or_replace(|_| note).deliver(
-            MessageDelivery::onchain_unconstrained().with_sender(sender).via_address_derived_secret(),
+            MessageDelivery::onchain_unconstrained().with_sender(sender).via_recipient_tsk_secret(),
         );
 
         note.app_siloed_secrets_for(self.msg_sender())
