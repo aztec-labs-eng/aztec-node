@@ -8,7 +8,7 @@ use crate::{
         processing::OffchainMessageWithTx,
     },
     oracle::{
-        contract_sync::set_contract_sync_cache_invalid, hybrid_pre_messaging_secret::get_hybrid_pre_messaging_secret,
+        contract_sync::set_contract_sync_cache_invalid, hybrid_shared_secret::get_hybrid_shared_secret,
         tx_resolution::get_resolved_txs,
     },
     protocol::{address::AztecAddress, traits::{Deserialize, Serialize}},
@@ -150,7 +150,7 @@ pub unconstrained fn derive_hybrid_messaging_secret(
 ) -> Option<Field> {
     split_offchain_message_payload(message.payload).and_then(|parts| {
         point_from_x_coord_and_sign(parts.eph_pk_x, true).and_then(|eph_pk| {
-            get_hybrid_pre_messaging_secret(
+            get_hybrid_shared_secret(
                 message.recipient,
                 eph_pk,
                 parts.kem_ciphertext,

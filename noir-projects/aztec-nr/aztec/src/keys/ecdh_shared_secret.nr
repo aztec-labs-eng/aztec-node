@@ -8,6 +8,8 @@ use crate::protocol::{
 };
 use std::{embedded_curve_ops::multi_scalar_mul, ops::Neg};
 
+// TODO(F-1021): mirror the hybrid shared secret API.
+
 /// Computes a standard ECDH shared secret: secret * public_key = shared_secret.
 ///
 /// The input secret is known only to one party. The output shared secret can be derived given knowledge of

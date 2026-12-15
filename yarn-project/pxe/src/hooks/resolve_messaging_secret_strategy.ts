@@ -31,13 +31,28 @@ export type MessagingSecretStrategy =
       /**
        * Establish a new non-interactive handshake through the onchain handshake registry. Supports both constrained
        * and unconstrained delivery modes.
-       * Establishing it reveals to anyone who knows the recipient's address that someone performed a handshake with
-       * them, though not who. As the handshake is established in the transaction that delivers the message, it also
-       * reveals that this transaction likely carries a message for them, though nothing about the contents of that or
-       * any later message.
+       * Establishing it reveals to anyone who knows the recipient's address that someone performed a non-interactive
+       * handshake with them, though not who, and that the handshake is not post-quantum. As the handshake is
+       * established in the transaction that delivers the message, it also reveals that this transaction likely carries
+       * a message for them, though nothing about the contents of that or any later message.
+       * Anyone able to break the recipient's address key, for example with a quantum computer, can compute its secret,
+       * unlike that of a `new-post-quantum-non-interactive-handshake`.
        * A `new-interactive-handshake` reveals nothing, but requires the recipient's cooperation.
        */
       type: 'new-non-interactive-handshake';
+    }
+  | {
+      /**
+       * Establish a new post-quantum non-interactive handshake through the onchain handshake registry.
+       * Establishing it reveals as much as a `new-non-interactive-handshake` does, except that it shows the handshake
+       * is post-quantum.
+       * Unlike that of a `new-non-interactive-handshake`, its secret stays private even to someone able to break the
+       * recipient's address key, for example with a quantum computer.
+       *
+       * Only usable for unconstrained delivery, and when
+       * {@link MessagingSecretStrategyRequest.recipientHasPostQuantumPublicKey} is set.
+       */
+      type: 'new-post-quantum-non-interactive-handshake';
     }
   | {
       /**
@@ -108,8 +123,8 @@ export type MessagingSecretStrategyRequest = {
     | {
         /**
          * Whether the handshake's secret stays private from someone able to break elliptic curve keys, for example with
-         * a quantum computer. This is `true` for an interactive handshake, which stays private provided that the
-         * wallets agreed on its shared secret over a post-quantum channel, and `false` for a non-interactive one.
+         * a quantum computer. This is `true` for a post-quantum non-interactive handshake and for an interactive one,
+         * and `false` for a non-interactive handshake that is not post-quantum.
          */
         postQuantum: boolean;
       }
@@ -144,6 +159,8 @@ export function isMessagingSecretStrategyAvailable(
       return true;
     case 'recipient-tsk':
       return request.recipientTskAvailable;
+    case 'new-post-quantum-non-interactive-handshake':
+      return request.deliveryMode === OnchainDeliveryMode.UNCONSTRAINED && request.recipientHasPostQuantumPublicKey;
     case 'address-derived':
     case 'arbitrary-secret':
       return request.deliveryMode === OnchainDeliveryMode.UNCONSTRAINED;
@@ -187,13 +204,14 @@ export function firstAvailableMessagingSecretStrategy(
 const DEFAULT_MESSAGING_SECRET_STRATEGY_PREFERENCES: MessagingSecretStrategy[] = [
   { type: 'existing-handshake' },
   { type: 'recipient-tsk' },
+  { type: 'new-post-quantum-non-interactive-handshake' },
   { type: 'new-non-interactive-handshake' },
 ];
 
 /**
  * The strategy PXE applies when no {@link ResolveMessagingSecretStrategy} hook is configured, for a hook to fall back
- * to: `existing-handshake` when there is one, then `recipient-tsk` when it is available, and
- * `new-non-interactive-handshake` otherwise.
+ * to: `existing-handshake` when there is one, then `recipient-tsk` when it is available, then
+ * `new-post-quantum-non-interactive-handshake` when it is available, and `new-non-interactive-handshake` otherwise.
  */
 export function defaultMessagingSecretStrategy(
   request: Omit<MessagingSecretStrategyRequest, 'contractClassId'>,
@@ -214,8 +232,8 @@ export const defaultTaggingSecretStrategy = defaultMessagingSecretStrategy;
  * - Overrides: special-case some messages and return {@link defaultMessagingSecretStrategy} for the rest.
  * - Custom logic, such as asking the user, based on the request's fields.
  *
- * @example Ask the user before establishing a non-interactive handshake, which reveals that someone performed a
- * handshake with the recipient:
+ * @example Ask the user before establishing a non-interactive handshake that is not post-quantum, whose secret someone
+ * able to break elliptic curve keys can compute:
  * ```ts
  * resolveMessagingSecretStrategy: async request => {
  *   const strategy = await defaultMessagingSecretStrategy(request);

@@ -179,6 +179,45 @@ describe('PrivateExecutionOracle', () => {
       ).resolves.toEqual({ type: 'new-non-interactive-handshake' });
     });
 
+    it('defaults to a post-quantum non-interactive handshake for unconstrained delivery to a post-quantum recipient', async () => {
+      const oracle = makeOracle({ scopes: [sender] });
+
+      await expect(
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          recipientInfo({ hasPostQuantumPublicKey: true }),
+        ),
+      ).resolves.toEqual({ type: 'new-post-quantum-non-interactive-handshake' });
+    });
+
+    it('defaults to a non-interactive handshake for unconstrained delivery to a recipient without a post-quantum public key', async () => {
+      const oracle = makeOracle({ scopes: [sender] });
+
+      await expect(
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          recipientInfo({ hasPostQuantumPublicKey: false }),
+        ),
+      ).resolves.toEqual({ type: 'new-non-interactive-handshake' });
+    });
+
+    it('defaults to a non-interactive handshake for constrained delivery to a post-quantum recipient', async () => {
+      const oracle = makeOracle({ scopes: [sender] });
+
+      await expect(
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.CONSTRAINED,
+          recipientInfo({ hasPostQuantumPublicKey: true }),
+        ),
+      ).resolves.toEqual({ type: 'new-non-interactive-handshake' });
+    });
+
     it('defaults to a non-interactive handshake for a recipient in scope whose keys are not held', async () => {
       const oracle = makeOracle({ scopes: [recipient], keyStore: await makeEmptyKeyStore() });
 
@@ -407,6 +446,50 @@ describe('PrivateExecutionOracle', () => {
         `The resolveMessagingSecretStrategy hook chose the existing-handshake strategy, which needs the sender to ` +
           `have established a handshake with the recipient, for a message from ${sender} to ${recipient} in contract ` +
           `${contractAddress}`,
+      );
+    });
+
+    it('keeps a hooked post-quantum non-interactive handshake for unconstrained delivery to a post-quantum recipient', async () => {
+      const { oracle } = makeHookedOracle({ strategy: { type: 'new-post-quantum-non-interactive-handshake' } });
+
+      await expect(
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          recipientInfo({ hasPostQuantumPublicKey: true }),
+        ),
+      ).resolves.toEqual({ type: 'new-post-quantum-non-interactive-handshake' });
+    });
+
+    it('rejects a hooked post-quantum non-interactive handshake to a recipient without a post-quantum public key', async () => {
+      const { oracle } = makeHookedOracle({ strategy: { type: 'new-post-quantum-non-interactive-handshake' } });
+
+      await expect(
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          NO_RECIPIENT_INFO,
+        ),
+      ).rejects.toThrow(
+        'chose the new-post-quantum-non-interactive-handshake strategy, which needs the recipient to have registered ' +
+          'a post-quantum public key',
+      );
+    });
+
+    it('rejects a hooked post-quantum non-interactive handshake for constrained delivery', async () => {
+      const { oracle } = makeHookedOracle({ strategy: { type: 'new-post-quantum-non-interactive-handshake' } });
+
+      await expect(
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.CONSTRAINED,
+          recipientInfo({ hasPostQuantumPublicKey: true }),
+        ),
+      ).rejects.toThrow(
+        'chose the new-post-quantum-non-interactive-handshake strategy, which is not available for constrained delivery',
       );
     });
 

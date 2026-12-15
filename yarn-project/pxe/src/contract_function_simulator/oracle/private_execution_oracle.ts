@@ -17,7 +17,7 @@ import {
   ContractClassLog,
   ContractClassLogFields,
   MessagingSecret,
-  type OnchainDeliveryMode,
+  OnchainDeliveryMode,
   type TaggingIndexRange,
   computeAddressDerivedPreMessagingSecret,
   computeArbitrarySecretPreMessagingSecret,
@@ -285,6 +285,10 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
         return isAllowedScope(request.recipient, this.scopes)
           ? "needs PXE to hold the recipient's keys"
           : "needs the recipient to be in the execution's scopes";
+      case 'new-post-quantum-non-interactive-handshake':
+        return request.deliveryMode === OnchainDeliveryMode.UNCONSTRAINED
+          ? 'needs the recipient to have registered a post-quantum public key'
+          : `is not available for ${request.deliveryMode} delivery`;
       case 'address-derived':
       case 'arbitrary-secret':
         return `is not available for ${request.deliveryMode} delivery`;
@@ -325,6 +329,8 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
         return { type: 'new-non-interactive-handshake' };
       case 'new-interactive-handshake':
         return { type: 'new-interactive-handshake' };
+      case 'new-post-quantum-non-interactive-handshake':
+        return { type: 'new-post-quantum-non-interactive-handshake' };
       case 'address-derived': {
         const preMessagingSecret = await this.#computeAddressDerivedPreMessagingSecret(sender, recipient);
         if (preMessagingSecret === undefined) {

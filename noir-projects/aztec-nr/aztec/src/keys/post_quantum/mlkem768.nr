@@ -41,13 +41,13 @@ pub(crate) global KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES: u32 = 32;
 global KEM_CIPHERTEXT_SIZE_IN_BYTES: u32 = 1088;
 
 /// Size of a [`KemCiphertext`] in fields: one per 31-byte chunk of the ciphertext.
-pub(crate) global KEM_CIPHERTEXT_SIZE_IN_FIELDS: u32 = div_ceil(KEM_CIPHERTEXT_SIZE_IN_BYTES, 31);
+pub global KEM_CIPHERTEXT_SIZE_IN_FIELDS: u32 = div_ceil(KEM_CIPHERTEXT_SIZE_IN_BYTES, 31);
 
 /// The ciphertext of an ML-KEM-768 encapsulation.
 ///
 /// The owner of the [`PostQuantumPublicKey`] can perform decapsulation on this to recover [`KemSharedSecret`]. It
 /// reveals nothing about the secret to anyone else, including an attacker with a quantum computer.
 #[derive(Eq)]
-pub(crate) struct KemCiphertext {
-    pub(crate) fields: [Field; KEM_CIPHERTEXT_SIZE_IN_FIELDS],
+pub struct KemCiphertext {
+    pub fields: [Field; KEM_CIPHERTEXT_SIZE_IN_FIELDS],
 }
