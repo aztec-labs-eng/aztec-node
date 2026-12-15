@@ -1,23 +1,25 @@
-use crate::sync::discovered_handshakes::record_discovered_handshake;
+use crate::{
+    handshake_secret::{compute_handshake_secret_nullifier, compute_interactive_handshake_secret},
+    sync::discovered_handshakes::{DiscoveredHandshake, record_discovered_handshake},
+};
 use aztec::{
     context::PrivateContext,
+    ephemeral::EphemeralArray,
     messages::{
         delivery::{
-            handshake::DiscoveredHandshake, messaging_secret_derivation::get_recipient_tsk_messaging_secret,
-            raw_tag_from_secret_and_index, unconstrained_log_tag_from_raw_tag,
+            messaging_secret_derivation::get_recipient_tsk_messaging_secret, raw_tag_from_secret_and_index,
+            unconstrained_log_tag_from_raw_tag,
         },
         encoding::{encode_message, MAX_MESSAGE_CONTENT_LEN, MESSAGE_CIPHERTEXT_LEN},
         encryption::aes128,
         msg_type::custom_msg_type_id,
         processing::ResolvedTx,
     },
-    oracle::block_reference::BlockReference,
+    oracle::nullifiers::get_nullifier_statuses,
     protocol::{address::AztecAddress, logging::warn_log_format, traits::{Deserialize, Serialize}},
-    utils::point::point_from_x_coord_and_sign,
 };
 
-/// Message type of [`InteractiveHandshakeMessage`]. Its content is the x-coordinate of the handshake's ephemeral
-/// public key.
+/// Message type of [`InteractiveHandshakeMessage`]. Its content is the shared secret of the handshake.
 global INTERACTIVE_HANDSHAKE_MSG_TYPE_ID: u64 = custom_msg_type_id(0);
 
 /// The message from which a recipient discovers an interactive handshake they signed.
@@ -39,8 +41,7 @@ pub struct InteractiveHandshakeMessage {
 }
 
 impl InteractiveHandshakeMessage {
-    /// Creates the message from which `recipient` discovers the interactive handshake with ephemeral public key
-    /// `eph_pk_x`.
+    /// Creates the message from which `recipient` discovers the interactive handshake with `shared_secret`.
     ///
     /// `index` and `expiration_timestamp` must come from a tagging index reservation that `recipient`'s wallet made in
     /// PXE for this contract.
@@ -55,13 +56,18 @@ impl InteractiveHandshakeMessage {
     /// ## Panics
     ///
     /// If PXE does not hold `recipient`'s keys or `recipient` is not in the execution's scopes.
-    pub unconstrained fn new(recipient: AztecAddress, eph_pk_x: Field, index: u32, expiration_timestamp: u64) -> Self {
+    pub unconstrained fn new(
+        recipient: AztecAddress,
+        shared_secret: Field,
+        index: u32,
+        expiration_timestamp: u64,
+    ) -> Self {
         let secret = get_recipient_tsk_messaging_secret(recipient);
         Self {
             expiration_timestamp,
             raw_tag: raw_tag_from_secret_and_index(secret, index),
             ciphertext: aes128::encrypt_with_messaging_secret(
-                encode_message(INTERACTIVE_HANDSHAKE_MSG_TYPE_ID, 0, [eph_pk_x]),
+                encode_message(INTERACTIVE_HANDSHAKE_MSG_TYPE_ID, 0, [shared_secret]),
                 secret,
             ),
         }
@@ -82,8 +88,7 @@ impl InteractiveHandshakeMessage {
 
 /// Records the handshake of an [`InteractiveHandshakeMessage`].
 ///
-/// This is the registry's [`CustomMessageHandler`](aztec::messages::discovery::CustomMessageHandler). Messages that are
-/// not valid interactive handshake messages are ignored, since anyone can send one.
+/// This is the registry's [`CustomMessageHandler`](aztec::messages::discovery::CustomMessageHandler).
 pub(crate) unconstrained fn process_interactive_handshake_message(
     contract_address: AztecAddress,
     msg_type_id: u64,
@@ -93,47 +98,50 @@ pub(crate) unconstrained fn process_interactive_handshake_message(
     recipient: AztecAddress,
 ) {
     if msg_type_id == INTERACTIVE_HANDSHAKE_MSG_TYPE_ID {
-        // TODO(F-1002): check that `recipient` signed the handshake. Anyone can send this message, for example
-        // offchain, so this may record a handshake that `recipient` did not sign.
-        let handshake = decode_handshake(msg_content);
-        if handshake.is_some() {
-            record_discovered_handshake(
-                contract_address,
-                recipient,
-                handshake.unwrap(),
-                BlockReference { block_number: resolved_tx.block_number, block_hash: resolved_tx.block_hash },
-            );
+        if msg_content.len() == 1 {
+            let shared_secret = msg_content.get(0);
+            // We validate the shared secret by recomputing the handshake secret and checking that its nullifier exists.
+            // This in turn validates that this is a handshake established with `recipient`.
+            let handshake_secret = compute_interactive_handshake_secret(shared_secret, recipient);
+            let nullifier = compute_handshake_secret_nullifier(handshake_secret);
+            let nullifier_status = get_nullifier_statuses(EphemeralArray::from_array([nullifier])).get(0);
+
+            // The handshake originates at the block of the nullifier, which the transaction that stored it emitted. The
+            // message's own transaction may be another one (e.g. in an offchain message).
+            if nullifier_status.origin_block.is_some() {
+                record_discovered_handshake(
+                    contract_address,
+                    recipient,
+                    DiscoveredHandshake { handshake_secret },
+                    nullifier_status.origin_block.unwrap(),
+                );
+            } else {
+                warn_log_format(
+                    "Ignoring interactive handshake message from tx {0}: the registry did not store its handshake, as the nullifier {1} of its handshake secret does not exist",
+                    [resolved_tx.tx_hash, nullifier],
+                );
+            }
         } else {
             warn_log_format(
-                "Ignoring interactive handshake message from tx {0}: its content is not a valid ephemeral public key",
-                [resolved_tx.tx_hash],
+                "Ignoring interactive handshake message from tx {0}: its content has {1} fields instead of a single shared secret",
+                [resolved_tx.tx_hash, msg_content.len() as Field],
             );
         }
     } else {
         warn_log_format(
-            "Ignoring message of unknown type {0} from tx {1}",
-            [msg_type_id as Field, resolved_tx.tx_hash],
+            "Ignoring message of unknown type {0} and content length {1} from tx {2}",
+            [msg_type_id as Field, msg_content.len() as Field, resolved_tx.tx_hash],
         );
-    }
-}
-
-unconstrained fn decode_handshake(
-    msg_content: BoundedVec<Field, MAX_MESSAGE_CONTENT_LEN>,
-) -> Option<DiscoveredHandshake> {
-    if msg_content.len() == 1 {
-        // The y-coordinate is always positive, as the registry generates its ephemeral keys that way.
-        point_from_x_coord_and_sign(msg_content.get(0), true).map(|eph_pk| DiscoveredHandshake { eph_pk })
-    } else {
-        Option::none()
     }
 }
 
 mod test {
     use crate::{
+        handshake_secret::{compute_handshake_secret_nullifier, compute_interactive_handshake_secret},
         interactive_handshake_message::{
             INTERACTIVE_HANDSHAKE_MSG_TYPE_ID, InteractiveHandshakeMessage, process_interactive_handshake_message,
         },
-        sync::discovered_handshakes::get_all_discovered_handshakes,
+        sync::discovered_handshakes::{get_all_discovered_handshakes, origin_block_numbers},
     };
     use aztec::{
         context::{PrivateContext, UtilityContext},
@@ -149,14 +157,10 @@ mod test {
         },
         protocol::{address::AztecAddress, traits::Hash},
         test::helpers::test_environment::TestEnvironment,
-        utils::point::point_from_x_coord,
     };
     use std::test::OracleMock;
 
-    /// The x-coordinate of a point on the curve.
-    global EPH_PK_X: Field = 1;
-    /// There is no point on the curve with this x-coordinate.
-    global INVALID_EPH_PK_X: Field = 3;
+    global SHARED_SECRET: Field = 1;
     global INDEX: u32 = 5;
 
     unconstrained fn setup() -> (TestEnvironment, AztecAddress, AztecAddress) {
@@ -168,7 +172,20 @@ mod test {
 
     unconstrained fn emit_message(context: &mut PrivateContext, recipient: AztecAddress) {
         let expiration_timestamp = context.get_anchor_block_header().timestamp() + 1;
-        InteractiveHandshakeMessage::new(recipient, EPH_PK_X, INDEX, expiration_timestamp).emit(context);
+        InteractiveHandshakeMessage::new(recipient, SHARED_SECRET, INDEX, expiration_timestamp).emit(context);
+    }
+
+    // Emits the nullifier the registry emits when it stores the interactive handshake with `recipient` over
+    // `shared_secret`.
+    unconstrained fn emit_handshake_secret_nullifier(
+        context: &mut PrivateContext,
+        recipient: AztecAddress,
+        shared_secret: Field,
+    ) {
+        context.push_nullifier_unsafe(compute_handshake_secret_nullifier(compute_interactive_handshake_secret(
+            shared_secret,
+            recipient,
+        )));
     }
 
     unconstrained fn process_message(
@@ -254,6 +271,7 @@ mod test {
         // their sync does once it finds it.
         let (ciphertext, messaging_secret) = env.private_context_at(registry_address, |context| {
             emit_message(context, recipient);
+            emit_handshake_secret_nullifier(context, recipient, SHARED_SECRET);
 
             let log = (*context).finish().private_logs.array[0].inner.log;
             let mut ciphertext: BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN> = BoundedVec::new();
@@ -277,7 +295,10 @@ mod test {
 
             let handshakes = get_all_discovered_handshakes(registry_address, recipient);
             assert_eq(handshakes.len(), 1);
-            assert_eq(handshakes.get(0).eph_pk.x, EPH_PK_X);
+            assert_eq(
+                handshakes.get(0).handshake_secret,
+                compute_interactive_handshake_secret(SHARED_SECRET, recipient),
+            );
         });
     }
 
@@ -287,14 +308,65 @@ mod test {
 
         env.private_context_at(registry_address, |context| {
             let expiration_timestamp = context.get_anchor_block_header().timestamp() + 1;
-            InteractiveHandshakeMessage::new(recipient, EPH_PK_X, INDEX, expiration_timestamp).emit(context);
+            InteractiveHandshakeMessage::new(recipient, SHARED_SECRET, INDEX, expiration_timestamp).emit(context);
 
             assert_eq((*context).finish().expiration_timestamp, expiration_timestamp);
         });
     }
 
     #[test]
-    unconstrained fn records_the_handshake() {
+    unconstrained fn records_a_stored_handshake() {
+        let (env, registry_address, recipient) = setup();
+        env.private_context_at(registry_address, |context| {
+            emit_handshake_secret_nullifier(context, recipient, SHARED_SECRET)
+        });
+
+        env.utility_context_at(registry_address, |_| {
+            process_message(
+                registry_address,
+                recipient,
+                INTERACTIVE_HANDSHAKE_MSG_TYPE_ID,
+                BoundedVec::from_array([SHARED_SECRET]),
+            );
+
+            let handshakes = get_all_discovered_handshakes(registry_address, recipient);
+            assert_eq(handshakes.len(), 1);
+            assert_eq(
+                handshakes.get(0).handshake_secret,
+                compute_interactive_handshake_secret(SHARED_SECRET, recipient),
+            );
+        });
+    }
+
+    #[test]
+    unconstrained fn records_the_handshake_at_the_block_of_its_nullifier() {
+        let (env, registry_address, recipient) = setup();
+        env.private_context_at(registry_address, |context| {
+            emit_handshake_secret_nullifier(context, recipient, SHARED_SECRET)
+        });
+        let nullifier_block = env.last_block_number();
+
+        // The message's transaction, which `resolved_tx` places at the anchor block, is later than the nullifier's.
+        env.mine_block();
+        env.mine_block();
+
+        let origin_block_number = env.utility_context_at(registry_address, |_| {
+            process_message(
+                registry_address,
+                recipient,
+                INTERACTIVE_HANDSHAKE_MSG_TYPE_ID,
+                BoundedVec::from_array([SHARED_SECRET]),
+            );
+
+            let origins = origin_block_numbers(registry_address, recipient);
+            assert_eq(origins.len(), 1);
+            origins.get(0)
+        });
+        assert_eq(origin_block_number, nullifier_block);
+    }
+
+    #[test]
+    unconstrained fn ignores_a_message_whose_handshake_was_not_stored() {
         let (env, registry_address, recipient) = setup();
 
         env.utility_context_at(registry_address, |_| {
@@ -302,25 +374,46 @@ mod test {
                 registry_address,
                 recipient,
                 INTERACTIVE_HANDSHAKE_MSG_TYPE_ID,
-                BoundedVec::from_array([EPH_PK_X]),
+                BoundedVec::from_array([SHARED_SECRET]),
             );
 
-            let handshakes = get_all_discovered_handshakes(registry_address, recipient);
-            assert_eq(handshakes.len(), 1);
-            assert_eq(handshakes.get(0).eph_pk.x, EPH_PK_X);
+            assert_eq(get_all_discovered_handshakes(registry_address, recipient).len(), 0);
+        });
+    }
+
+    #[test]
+    unconstrained fn ignores_a_message_whose_handshake_was_stored_with_another_recipient() {
+        let (mut env, registry_address, recipient) = setup();
+        let other_recipient = env.create_light_account();
+        env.private_context_at(registry_address, |context| {
+            emit_handshake_secret_nullifier(context, other_recipient, SHARED_SECRET)
+        });
+
+        env.utility_context_at(registry_address, |_| {
+            process_message(
+                registry_address,
+                recipient,
+                INTERACTIVE_HANDSHAKE_MSG_TYPE_ID,
+                BoundedVec::from_array([SHARED_SECRET]),
+            );
+
+            assert_eq(get_all_discovered_handshakes(registry_address, recipient).len(), 0);
         });
     }
 
     #[test]
     unconstrained fn ignores_a_message_of_another_type() {
         let (env, registry_address, recipient) = setup();
+        env.private_context_at(registry_address, |context| {
+            emit_handshake_secret_nullifier(context, recipient, SHARED_SECRET)
+        });
 
         env.utility_context_at(registry_address, |_| {
             process_message(
                 registry_address,
                 recipient,
                 INTERACTIVE_HANDSHAKE_MSG_TYPE_ID + 1,
-                BoundedVec::from_array([EPH_PK_X]),
+                BoundedVec::from_array([SHARED_SECRET]),
             );
 
             assert_eq(get_all_discovered_handshakes(registry_address, recipient).len(), 0);
@@ -346,30 +439,16 @@ mod test {
     #[test]
     unconstrained fn ignores_a_message_with_extra_content() {
         let (env, registry_address, recipient) = setup();
-
-        env.utility_context_at(registry_address, |_| {
-            process_message(
-                registry_address,
-                recipient,
-                INTERACTIVE_HANDSHAKE_MSG_TYPE_ID,
-                BoundedVec::from_array([EPH_PK_X, 0]),
-            );
-
-            assert_eq(get_all_discovered_handshakes(registry_address, recipient).len(), 0);
+        env.private_context_at(registry_address, |context| {
+            emit_handshake_secret_nullifier(context, recipient, SHARED_SECRET)
         });
-    }
-
-    #[test]
-    unconstrained fn ignores_a_message_whose_ephemeral_key_is_not_on_the_curve() {
-        let (env, registry_address, recipient) = setup();
 
         env.utility_context_at(registry_address, |_| {
-            assert(point_from_x_coord(INVALID_EPH_PK_X).is_none());
             process_message(
                 registry_address,
                 recipient,
                 INTERACTIVE_HANDSHAKE_MSG_TYPE_ID,
-                BoundedVec::from_array([INVALID_EPH_PK_X]),
+                BoundedVec::from_array([SHARED_SECRET, 0]),
             );
 
             assert_eq(get_all_discovered_handshakes(registry_address, recipient).len(), 0);

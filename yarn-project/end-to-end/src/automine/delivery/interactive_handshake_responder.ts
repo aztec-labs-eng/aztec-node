@@ -25,8 +25,6 @@ export type InteractiveHandshakeRequest = {
   recipient: AztecAddress;
   chainId: Fr;
   version: Fr;
-  /** The x-coordinate of the handshake's ephemeral public key (its y-coordinate is positive by construction). */
-  ephPkX: Fr;
 };
 
 /** TypeScript counterpart of the registry contract's `InteractiveHandshakeMessage`. */
@@ -44,6 +42,8 @@ export type RecipientSignature = {
   mspkX: Fr;
   /** Whether that key's y-coordinate is positive, so the circuit can reconstruct the point from `mspkX`. */
   mspkYIsPositive: boolean;
+  /** The shared secret of the handshake, which the sender's and the recipient's wallets agreed on. */
+  sharedSecret: Fr;
   /** The message from which the recipient discovers the handshake. */
   interactiveHandshakeMessage: InteractiveHandshakeMessage;
   /** The schnorr signature over the handshake message. */
@@ -65,20 +65,21 @@ export function parseInteractiveHandshakeRequest(request: CustomRequest): Intera
       `Interactive-handshake signature request issued by ${request.contractAddress}, expected the standard HandshakeRegistry at ${STANDARD_HANDSHAKE_REGISTRY_ADDRESS}`,
     );
   }
-  if (request.payload.length !== 4) {
-    throw new Error(`Interactive-handshake signature request payload has ${request.payload.length} fields, expected 4`);
+  if (request.payload.length !== 3) {
+    throw new Error(`Interactive-handshake signature request payload has ${request.payload.length} fields, expected 3`);
   }
 
-  const [recipient, chainId, version, ephPkX] = request.payload;
-  return { registry: request.contractAddress, recipient: new AztecAddress(recipient), chainId, version, ephPkX };
+  const [recipient, chainId, version] = request.payload;
+  return { registry: request.contractAddress, recipient: new AztecAddress(recipient), chainId, version };
 }
 
 /**
- * Creates the message from which the recipient discovers an interactive handshake, reserving in their PXE the tagging
- * index of its log.
+ * Creates the message from which the recipient discovers the interactive handshake with `sharedSecret`, reserving in
+ * their PXE the tagging index of its log.
  */
 export async function createInteractiveHandshakeMessage(
-  { registry, recipient, ephPkX }: InteractiveHandshakeRequest,
+  { registry, recipient }: InteractiveHandshakeRequest,
+  sharedSecret: Fr,
   recipientWallet: TestWallet,
 ): Promise<InteractiveHandshakeMessage> {
   const { index, expirationTimestamp } = await recipientWallet.reserveTaggingIndex({
@@ -86,7 +87,7 @@ export async function createInteractiveHandshakeMessage(
     contractAddress: registry,
   });
   const { result: message } = await HandshakeRegistryContract.at(registry, recipientWallet)
-    .methods.create_interactive_handshake_message(recipient, ephPkX, index, expirationTimestamp)
+    .methods.create_interactive_handshake_message(recipient, sharedSecret, index, expirationTimestamp)
     .simulate({ from: recipient });
 
   return {
@@ -97,11 +98,12 @@ export async function createInteractiveHandshakeMessage(
 }
 
 /**
- * Produces the recipient's signed authorization for an interactive handshake, signing with the master
- * message-signing secret key.
+ * Produces the recipient's signed authorization for an interactive handshake with `sharedSecret`, signing with the
+ * master message-signing secret key.
  */
 export async function signInteractiveHandshake(
   request: InteractiveHandshakeRequest,
+  sharedSecret: Fr,
   interactiveHandshakeMessage: InteractiveHandshakeMessage,
   completeAddress: CompleteAddress,
   masterMessageSigningSecretKey: GrumpkinScalar,
@@ -113,7 +115,7 @@ export async function signInteractiveHandshake(
     chainId: request.chainId,
     version: request.version,
     registry: request.registry,
-    ephPkX: request.ephPkX,
+    sharedSecret,
     interactiveHandshakeMessage,
   });
   const signature = await new Schnorr().constructSignature(message, masterMessageSigningSecretKey);
@@ -123,6 +125,7 @@ export async function signInteractiveHandshake(
     partialAddress: completeAddress.partialAddress,
     mspkX,
     mspkYIsPositive,
+    sharedSecret,
     interactiveHandshakeMessage,
     signature,
   };
@@ -137,6 +140,7 @@ export function recipientSignatureToFields(recipientSignature: RecipientSignatur
     recipientSignature.partialAddress,
     recipientSignature.mspkX,
     new Fr(recipientSignature.mspkYIsPositive),
+    recipientSignature.sharedSecret,
     ...interactiveHandshakeMessageToFields(recipientSignature.interactiveHandshakeMessage),
     s.lo,
     s.hi,
@@ -146,7 +150,7 @@ export function recipientSignatureToFields(recipientSignature: RecipientSignatur
 }
 
 /**
- * The message an interactive-handshake authorization signs: the handshake's ephemeral key, chain context and
+ * The message an interactive-handshake authorization signs: the chain context, the handshake's shared secret and the
  * interactive handshake message under `DomainSeparator.INTERACTIVE_HANDSHAKE_SIGNATURE`, exactly as the registry
  * recomputes it in-circuit.
  */
@@ -154,7 +158,7 @@ function computeInteractiveHandshakeSignatureMessage(args: {
   chainId: Fr;
   version: Fr;
   registry: AztecAddress;
-  ephPkX: Fr;
+  sharedSecret: Fr;
   interactiveHandshakeMessage: InteractiveHandshakeMessage;
 }): Promise<Fr> {
   return poseidon2HashWithSeparator(
@@ -162,7 +166,7 @@ function computeInteractiveHandshakeSignatureMessage(args: {
       args.chainId,
       args.version,
       args.registry,
-      args.ephPkX,
+      args.sharedSecret,
       ...interactiveHandshakeMessageToFields(args.interactiveHandshakeMessage),
     ],
     DomainSeparator.INTERACTIVE_HANDSHAKE_SIGNATURE,

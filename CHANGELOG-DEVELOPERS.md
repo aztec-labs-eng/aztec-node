@@ -55,6 +55,22 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
   + env.execute_utility([owner], Token::at(token).balance_of_private(owner));
   ```
 
+- **The `shared` field of `AppSiloedHandshakeSecrets`, in `aztec::messages::delivery::handshake`, is renamed `messaging_secret`.** The old name is removed, so code still using it no longer compiles.
+
+  ```diff
+  - let secret = self.call(registry.get_app_siloed_secrets(sender, recipient)).map(|secrets| secrets.shared);
+  + let secret = self.call(registry.get_app_siloed_secrets(sender, recipient)).map(|secrets| secrets.messaging_secret);
+  ```
+
+- **The handshake registry protects each handshake from forgery with a nullifier, so `protect_from_forgery`, `forgery_protected_eph_pk` and `DiscoveredHandshake` are removed from `aztec::messages::delivery::handshake`, and `HandshakePage.items` holds messaging secrets.** Each handshake the registry stores is a single field, its handshake secret, and storing it emits a nullifier, so a transaction that stores the same handshake secret again is rejected. The registry's `get_handshakes` returns, for each handshake discovered for the recipient, its messaging secret for the calling contract instead of its ephemeral public key. Contracts compiled with this version use a standard handshake registry at a new address, which holds none of the handshakes established through the earlier one.
+
+  ```diff
+  - let handshake = page.items.get(i);
+  - let eph_pk = forgery_protected_eph_pk(handshake.eph_pk, recipient_point);
+  - let secret = get_ecdh_messaging_secret(recipient, eph_pk, contract_address).unwrap();
+  + let secret = page.items.get(i);
+  ```
+
 - **`deliver_offchain_message` is renamed `deliver_offchain_message_with_ecdh_secret`, and is unconstrained**, so calling it takes an `unsafe` block.
 
   ```diff
@@ -164,12 +180,15 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Breaking changes
 
-- **The response to an interactive handshake request includes a message from which the recipient discovers the handshake**, which a wallet that serves these requests must create and sign. The response's fields are the recipient's public keys, the partial address, the message-signing public key's x-coordinate and the sign of its y-coordinate, followed by that new message (its expiration timestamp, raw tag and ciphertext) and the signature. The signed message's fields are the chain id, the version, the registry's address, the ephemeral key's x-coordinate and the new message. The sender's transaction expires by the message's expiration timestamp. The wallet no longer needs to register the handshake as a messaging secret source, as the recipient's PXE discovers it from that message.
+- **An interactive handshake is established with a shared secret that the recipient signs, and the response to its request includes a message from which the recipient discovers the handshake**, both of which a wallet that serves these requests must provide. The request no longer carries an ephemeral key: its payload is the recipient's address, the chain id and the version. The wallet returns the handshake's shared secret, a field it agrees on with the sender's wallet however they choose. Whoever knows the shared secret can compute the handshake's messaging secrets, so it must be unpredictable, and the channel that carries the response to the sender's PXE must keep it confidential. A shared secret can back a single handshake with each recipient: a transaction that stores one again is rejected. The response's fields are the recipient's public keys, the partial address, the message-signing public key's x-coordinate and the sign of its y-coordinate, the shared secret, the new message (its expiration timestamp, raw tag and ciphertext) and the signature. The signed message's fields are the chain id, the version, the registry's address, the shared secret and the new message. The sender's transaction expires by the message's expiration timestamp. The wallet no longer needs to register the handshake as a messaging secret source, as the recipient's PXE discovers it from that message.
 
   ```diff
+  - const [recipient, chainId, version, ephPkX] = request.payload;
+  + const [recipient, chainId, version] = request.payload;
+  + const sharedSecret = Fr.random();
   + const { index, expirationTimestamp } = await pxe.reserveTaggingIndex({ recipient, contractAddress: registry.address });
   + const { result: interactiveHandshakeMessage } = await registry.methods
-  +   .create_interactive_handshake_message(recipient, ephPkX, index, expirationTimestamp)
+  +   .create_interactive_handshake_message(recipient, sharedSecret, index, expirationTimestamp)
   +   .simulate({ from: recipient });
   + const interactiveHandshakeMessageFields = [
   +   interactiveHandshakeMessage.expiration_timestamp,
@@ -178,7 +197,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
   + ].map(field => new Fr(field));
     const message = await poseidon2HashWithSeparator(
   -   [chainId, version, registry.address, ephPkX],
-  +   [chainId, version, registry.address, ephPkX, ...interactiveHandshakeMessageFields],
+  +   [chainId, version, registry.address, sharedSecret, ...interactiveHandshakeMessageFields],
       DomainSeparator.INTERACTIVE_HANDSHAKE_SIGNATURE,
     );
     const signature = await new Schnorr().constructSignature(message, masterMessageSigningSecretKey);
@@ -187,6 +206,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
       partialAddress,
       mspkX,
       new Fr(mspkYIsPositive),
+  +   sharedSecret,
   +   ...interactiveHandshakeMessageFields,
       ...signatureFields,
     ];

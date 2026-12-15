@@ -14,7 +14,7 @@ pub global STANDARD_PUBLIC_CHECKS_ADDRESS: AztecAddress = AztecAddress::from_fie
 );
 
 pub global STANDARD_HANDSHAKE_REGISTRY_ADDRESS: AztecAddress = AztecAddress::from_field(
-    0x25432f8cad3ffb6cead66d62ac5df04e9e3d0f90c778afd70a1e75d6ac8b1777,
+    0x2c901468f7d08bcfd960c406adcefbbe52ea551267a1e1d9580f69affff5fb9b,
 );
 
 pub global STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS: AztecAddress = AztecAddress::from_field(

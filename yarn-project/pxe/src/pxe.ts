@@ -1187,9 +1187,8 @@ export class PXE {
 
   /**
    * Derives the shared secret of a handshake from its ephemeral public key: the raw ECDH secret
-   * `S = addressSecret(recipient) * ephPk` with the forgery protection applied,
-   * matching the protected secret the registry stores and the derivation the recipient-side scan uses for
-   * handshakes discovered onchain. The ephemeral key is reconstructed from its x-coordinate with a positive y,
+   * `S = addressSecret(recipient) * ephPk` with the forgery protection applied, matching the secret that the older
+   * registries this source serves store. The ephemeral key is reconstructed from its x-coordinate with a positive y,
    * matching how the protocol generates it.
    *
    * @throws If `ephPk` is not the x-coordinate of a Grumpkin curve point, or if `recipient` is not an account of

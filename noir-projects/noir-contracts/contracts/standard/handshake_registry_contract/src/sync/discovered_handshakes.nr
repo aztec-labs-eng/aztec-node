@@ -1,10 +1,16 @@
 use aztec::{
     ephemeral::EphemeralArray,
     facts::{deserialize_payload, FactScope, get_fact_collection, record_retractable_fact, serialize_payload},
-    messages::delivery::handshake::DiscoveredHandshake,
     oracle::block_reference::BlockReference,
-    protocol::{address::AztecAddress, hash::sha256_to_field},
+    protocol::{address::AztecAddress, hash::sha256_to_field, traits::{Deserialize, Serialize}},
 };
+
+/// A handshake discovered during sync.
+#[derive(Deserialize, Eq, Serialize)]
+pub(crate) struct DiscoveredHandshake {
+    /// The secret of the handshake, as the sender's [`HandshakeNote`](crate::handshake_note::HandshakeNote) stores it.
+    pub(crate) handshake_secret: Field,
+}
 
 /// Fact-collection type id of the per-recipient discovered handshakes populated by [`record_discovered_handshake`]
 /// and read by [`get_all_discovered_handshakes`]. Each recipient (the fact scope) has a single collection of this
@@ -19,7 +25,7 @@ global HANDSHAKE_DISCOVERED: Field = sha256_to_field("HANDSHAKE_REGISTRY::HANDSH
 
 /// Records a discovered handshake for `recipient`.
 ///
-/// The handshake originates at the block of the transaction it was discovered from, so a reorg pruning that block makes
+/// The handshake originates at the block of the transaction that stored it, so a reorg pruning that block makes
 /// the handshake invisible again. Fact identity covers the payload and origin block, so re-recording the same handshake
 /// at the same origin is a no-op.
 pub(crate) unconstrained fn record_discovered_handshake(
@@ -57,7 +63,7 @@ pub(crate) unconstrained fn get_all_discovered_handshakes(
 }
 
 /// Returns the origin block number of each of `recipient`'s discovered handshakes. Only used by tests, to assert
-/// that handshake facts originate at the log's block rather than the sync anchor.
+/// that handshake facts originate at the block of the transaction that stored them rather than the sync anchor.
 pub(crate) unconstrained fn origin_block_numbers(
     contract_address: AztecAddress,
     recipient: AztecAddress,
