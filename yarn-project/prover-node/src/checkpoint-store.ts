@@ -103,6 +103,9 @@ export class CheckpointStore {
 
     const registered = this.provers.get(id);
     if (registered) {
+      if (data.confirmedOnL1 !== false && !registered.isConfirmed()) {
+        registered.markConfirmed(data.verbatimAttestations);
+      }
       return registered;
     }
 
@@ -112,6 +115,9 @@ export class CheckpointStore {
     // calls for one checkpoint would each construct a prover.
     const existing = this.provers.get(id);
     if (existing) {
+      if (data.confirmedOnL1 !== false && !existing.isConfirmed()) {
+        existing.markConfirmed(data.verbatimAttestations);
+      }
       return existing;
     }
 
@@ -161,6 +167,23 @@ export class CheckpointStore {
     for (const [id, prover] of Array.from(this.provers.entries())) {
       const lastBlockNumber = prover.checkpoint.blocks.at(-1)!.number;
       if (lastBlockNumber > targetBlockNumber) {
+        prover.cancel();
+        this.trackTeardown(prover);
+        this.provers.delete(id);
+        affected.push(prover);
+      }
+    }
+    return affected;
+  }
+
+  /**
+   * Cancels and removes unconfirmed (proposed-only) provers matching `predicate` (or all unconfirmed provers if
+   * omitted). Used when a proposed checkpoint is cleared, replaced, or contradicted by L1.
+   */
+  public cancelAndRemoveUnconfirmed(predicate?: (prover: CheckpointProver) => boolean): CheckpointProver[] {
+    const affected: CheckpointProver[] = [];
+    for (const [id, prover] of Array.from(this.provers.entries())) {
+      if (!prover.isConfirmed() && (!predicate || predicate(prover))) {
         prover.cancel();
         this.trackTeardown(prover);
         this.provers.delete(id);

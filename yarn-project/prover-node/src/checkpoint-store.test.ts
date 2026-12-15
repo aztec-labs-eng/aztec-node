@@ -32,7 +32,7 @@ describe('CheckpointStore', () => {
       {} as any,
       undefined,
       (args, _deps) => {
-        const stub = makeStubProver(args.checkpoint, args.epochNumber, args.prioritySlot);
+        const stub = makeStubProver(args.checkpoint, args.epochNumber, args.prioritySlot, args.confirmedOnL1);
         stubs.push(stub);
         return stub as unknown as CheckpointProver;
       },
@@ -246,6 +246,35 @@ describe('CheckpointStore', () => {
     expect(epoch10.map(p => p.checkpoint.number)).toEqual([1]);
     expect(epoch11.map(p => p.checkpoint.number)).toEqual([2]);
   });
+
+  it('addOrUpdate promotes an unconfirmed early prover in place when L1 confirms the same checkpoint', async () => {
+    const cp = await Checkpoint.random(CheckpointNumber(1), { numBlocks: 1 });
+    const attestations = CommitteeAttestationsAndSigners.packAttestations([]);
+
+    const early = await store.addOrUpdate(cp, makeRegisterData({ confirmedOnL1: false }));
+    expect(early.isConfirmed()).toBe(false);
+    expect(stubs.length).toBe(1);
+
+    const confirmed = await store.addOrUpdate(cp, makeRegisterData({ verbatimAttestations: attestations }));
+    expect(confirmed).toBe(early);
+    expect(confirmed.isConfirmed()).toBe(true);
+    expect(stubs.length).toBe(1);
+  });
+
+  it('cancelAndRemoveUnconfirmed removes only unconfirmed provers', async () => {
+    const confirmedCp = await Checkpoint.random(CheckpointNumber(1), { numBlocks: 1, slotNumber: SlotNumber(1) });
+    const proposedCp = await Checkpoint.random(CheckpointNumber(2), { numBlocks: 1, slotNumber: SlotNumber(2) });
+
+    const confirmed = await store.addOrUpdate(confirmedCp, makeRegisterData());
+    const proposed = await store.addOrUpdate(proposedCp, makeRegisterData({ confirmedOnL1: false }));
+
+    const removed = store.cancelAndRemoveUnconfirmed();
+    expect(removed).toEqual([proposed]);
+    expect(proposed.isCancelled()).toBe(true);
+    expect(confirmed.isCancelled()).toBe(false);
+    expect(store.getByCheckpoint(confirmedCp)).toBe(confirmed);
+    expect(store.getByCheckpoint(proposedCp)).toBeUndefined();
+  });
 });
 
 /** Minimal CheckpointProver-shaped stub for store-level tests. */
@@ -256,12 +285,20 @@ type StubProver = {
   prioritySlot: SlotNumber | undefined;
   epochNumber: EpochNumber;
   cancelled: boolean;
+  confirmed: boolean;
+  isConfirmed(): boolean;
+  markConfirmed(attestations: any): void;
   isCancelled(): boolean;
   cancel(opts?: { routine?: boolean }): void;
   whenDone(): Promise<void>;
 };
 
-function makeStubProver(checkpoint: Checkpoint, epochNumber: EpochNumber, prioritySlot?: SlotNumber): StubProver {
+function makeStubProver(
+  checkpoint: Checkpoint,
+  epochNumber: EpochNumber,
+  prioritySlot?: SlotNumber,
+  confirmedOnL1 = true,
+): StubProver {
   const id = `${checkpoint.number}:${checkpoint.header.slotNumber}:${checkpoint.archive.root.toString()}`;
   return {
     id,
@@ -270,6 +307,13 @@ function makeStubProver(checkpoint: Checkpoint, epochNumber: EpochNumber, priori
     prioritySlot,
     epochNumber,
     cancelled: false,
+    confirmed: confirmedOnL1,
+    isConfirmed() {
+      return this.confirmed;
+    },
+    markConfirmed() {
+      this.confirmed = true;
+    },
     isCancelled() {
       return this.cancelled;
     },
@@ -282,9 +326,13 @@ function makeStubProver(checkpoint: Checkpoint, epochNumber: EpochNumber, priori
   };
 }
 
-function makeRegisterData() {
+function makeRegisterData(overrides: { verbatimAttestations?: any; confirmedOnL1?: boolean } = {}) {
   return {
-    verbatimAttestations: CommitteeAttestationsAndSigners.packAttestations([]),
+    verbatimAttestations:
+      'verbatimAttestations' in overrides
+        ? overrides.verbatimAttestations
+        : CommitteeAttestationsAndSigners.packAttestations([]),
+    confirmedOnL1: overrides.confirmedOnL1 ?? true,
     previousBlockHeader: {} as any,
     l1ToL2Messages: [],
     previousInboxRollingHash: Fr.ZERO,
