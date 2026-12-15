@@ -506,7 +506,7 @@ describe('PrivateExecutionOracle', () => {
       return secret!.secret;
     };
 
-    // The secret does not depend on the delivery mode, which only labels the tag stream it backs.
+    // The secret does not depend on the delivery mode, which only labels the tag stream it derives.
     const recipientTskSecret = async (account: Account) =>
       (
         await MessagingSecret.computeFromRecipientTsk(

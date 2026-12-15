@@ -15,7 +15,7 @@ global EXISTING_HANDSHAKE: u8 = 5;
 /// material.
 ///
 /// PXE's `MessagingSecretStrategy` documents the strategies themselves: what each one reveals and requires, and which
-/// delivery modes it backs.
+/// delivery modes it supports.
 #[derive(Eq, Serialize)]
 pub struct ResolvedMessagingSecretStrategy {
     kind: u8,
@@ -54,7 +54,8 @@ impl ResolvedMessagingSecretStrategy {
         self.kind == UNCONSTRAINED_SECRET
     }
 
-    /// Resolves this strategy into the [`OnchainDeliveryMessagingSecret`] backing the message's tag and encryption.
+    /// Resolves this strategy into the [`OnchainDeliveryMessagingSecret`] that the message's tag and encryption derive
+    /// from.
     ///
     /// `existing_handshake` holds the secrets of a handshake `sender` has already established with `recipient`, if any.
     pub(crate) fn into_onchain_delivery_messaging_secret(

@@ -1,7 +1,7 @@
 use crate::handshake_secret::compute_handshake_messaging_secret;
 use aztec::{
     macros::notes::note,
-    messages::delivery::handshake::AppSiloedHandshakeSecrets,
+    messages::delivery::handshake::{AppSiloedHandshakeSecrets, HandshakeDetails},
     protocol::{
         address::AztecAddress,
         constants::DOM_SEP__CONSTRAINED_MSG_SENDER_SECRET,
@@ -22,11 +22,16 @@ pub struct HandshakeNote {
     /// The random secret the [sender-only secret][AppSiloedHandshakeSecrets::sender_only] derives from, generated when
     /// the handshake is stored and never shared with the recipient.
     sender_secret: Field,
+    details: HandshakeDetails,
 }
 
 impl HandshakeNote {
-    pub(crate) fn new(handshake_secret: Field, sender_secret: Field) -> Self {
-        Self { handshake_secret, sender_secret }
+    pub(crate) fn new(handshake_secret: Field, sender_secret: Field, details: HandshakeDetails) -> Self {
+        Self { handshake_secret, sender_secret, details }
+    }
+
+    pub(crate) fn details(self) -> HandshakeDetails {
+        self.details
     }
 
     /// Returns the [app-siloed handshake secrets][AppSiloedHandshakeSecrets] for `caller`, so that each contract gets

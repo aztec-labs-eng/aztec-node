@@ -8,7 +8,7 @@ import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
  */
 export type SharedSecretKind = 'arbitrary-secret' | 'handshake';
 
-/** A shared secret registered for a recipient, with the kind that determines which tag streams it backs. */
+/** A shared secret registered for a recipient, with the kind that determines which tag streams it derives. */
 export type SharedSecret = { kind: SharedSecretKind; secret: Point };
 
 /**

@@ -78,7 +78,7 @@ impl OnchainDeliveryMessagingSecret {
         }
     }
 
-    /// A secret the contract cannot verify, which can only back unconstrained delivery (see
+    /// A secret the contract cannot verify, which only supports unconstrained delivery (see
     /// [`unconstrained_secret`](super::ResolvedMessagingSecretStrategy::unconstrained_secret)).
     pub(crate) fn unconstrained_secret(secret: Field) -> Self {
         Self { kind: UNCONSTRAINED_SECRET, secret, sender_only: Option::none() }
@@ -96,7 +96,7 @@ impl OnchainDeliveryMessagingSecret {
     }
 
     /// Constrains `(messaging secret, index)` for constrained delivery and emits the sequence nullifier, each kind
-    /// proving its secrets its own way. A kind that cannot back constrained delivery rejects it here. Only called
+    /// proving its secrets its own way. A kind that does not support constrained delivery rejects it here. Only called
     /// for constrained delivery.
     pub(crate) fn constrain(
         self,
@@ -110,7 +110,7 @@ impl OnchainDeliveryMessagingSecret {
             emit_recipient_tsk_sequence_nullifier(context, recipient, self.secret, index);
         } else if self.kind == UNCONSTRAINED_SECRET {
             panic(
-                "an unconstrained messaging secret cannot back constrained delivery",
+                "an unconstrained messaging secret does not support constrained delivery",
             );
         } else if (self.kind == EXISTING_HANDSHAKE)
             | (self.kind == NEW_NON_INTERACTIVE_HANDSHAKE)
@@ -279,8 +279,8 @@ mod test {
         });
     }
 
-    #[test(should_fail_with = "an unconstrained messaging secret cannot back constrained delivery")]
-    unconstrained fn unconstrained_secret_cannot_back_constrained_delivery() {
+    #[test(should_fail_with = "an unconstrained messaging secret does not support constrained delivery")]
+    unconstrained fn unconstrained_secret_does_not_support_constrained_delivery() {
         let env = TestEnvironment::new();
         env.private_context(|context| {
             OnchainDeliveryMessagingSecret::unconstrained_secret(7).constrain(
