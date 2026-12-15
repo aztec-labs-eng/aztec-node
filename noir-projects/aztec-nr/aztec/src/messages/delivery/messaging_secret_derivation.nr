@@ -52,7 +52,7 @@
 use crate::context::PrivateContext;
 use crate::keys::getters::{KeyType, try_get_sk_app};
 use crate::messages::delivery::{
-    handshake::get_app_siloed_handshake, onchain_delivery_secrets::OnchainDeliverySecrets, OnchainDeliveryMode,
+    handshake::get_preferred_outgoing_handshake, onchain_delivery_secrets::OnchainDeliverySecrets, OnchainDeliveryMode,
 };
 use crate::oracle::{
     keys::get_public_keys_and_partial_address, notes::get_address_derived_pre_messaging_secret, random::random,
@@ -250,7 +250,8 @@ pub(crate) fn existing_handshake_secrets_or_else<Env>(
     // Safety: this only selects which messaging secret the tag derives from. A reused handshake's secrets are
     // constrained against the registry before a constrained tag is emitted, the fallback constrains (or rejects) its
     // own secret the same way.
-    let existing = unsafe { get_app_siloed_handshake(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, sender, recipient, mode) };
+    let existing =
+        unsafe { get_preferred_outgoing_handshake(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, sender, recipient, mode) };
     existing.map_or_else(fallback, |handshake| OnchainDeliverySecrets::existing_handshake(handshake.secrets))
 }
 
@@ -280,10 +281,10 @@ mod test {
     use crate::hash::hash_args;
     use crate::messages::delivery::{
         handshake::{
-            AppSiloedHandshake,
             AppSiloedHandshakeSecrets,
             HandshakeDetails,
-            test::{mock_app_siloed_handshakes, post_quantum_handshake_details_without_constrained_delivery_support},
+            OutgoingHandshake,
+            test::{mock_outgoing_handshakes, post_quantum_handshake_details_without_constrained_delivery_support},
         },
         onchain_delivery_secrets::OnchainDeliverySecrets,
         OnchainDeliveryMode,
@@ -535,23 +536,23 @@ mod test {
     }
 
     unconstrained fn mock_existing_handshake_secrets(maybe_secrets: Option<AppSiloedHandshakeSecrets>) {
-        mock_app_siloed_handshakes(
+        mock_outgoing_handshakes(
             SENDER,
             RECIPIENT,
             maybe_secrets.map_or(BoundedVec::new(), |secrets| {
                 BoundedVec::from_array(
-                    [AppSiloedHandshake { secrets, details: HandshakeDetails::non_interactive() }],
+                    [OutgoingHandshake { secrets, details: HandshakeDetails::non_interactive() }],
                 )
             }),
         );
     }
 
     unconstrained fn mock_existing_handshake_without_constrained_delivery_support() {
-        mock_app_siloed_handshakes(
+        mock_outgoing_handshakes(
             SENDER,
             RECIPIENT,
             BoundedVec::from_array([
-                AppSiloedHandshake {
+                OutgoingHandshake {
                     secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 1, sender_only: 2 },
                     details: post_quantum_handshake_details_without_constrained_delivery_support(),
                 },
