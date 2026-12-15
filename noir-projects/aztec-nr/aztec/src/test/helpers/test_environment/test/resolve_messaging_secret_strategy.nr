@@ -17,7 +17,7 @@ fn no_handshake() -> RecipientInfo {
 
 fn classical_handshake() -> RecipientInfo {
     RecipientInfo {
-        existing_handshake: Option::some(ExistingHandshake::classical()),
+        existing_handshake: Option::some(ExistingHandshake { post_quantum: false }),
         has_post_quantum_public_key: false,
     }
 }

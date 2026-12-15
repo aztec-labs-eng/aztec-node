@@ -42,7 +42,8 @@ unconstrained fn setup_opts(
     (env, registry_address, test_address, sender, recipient)
 }
 
-/// Constrained delivery resolves the current app secret through `HandshakeRegistry::get_app_siloed_secrets`, which TXE
+/// Constrained delivery resolves the current app secret through `HandshakeRegistry::get_app_siloed_handshake`, which
+/// TXE
 /// denies by default. Authorize the registry as a utility-call target for calls that emit constrained messages.
 unconstrained fn authorizing(registry_address: AztecAddress) -> CallPrivateOptions<0, 1> {
     CallPrivateOptions::new().with_authorized_utility_call_targets([registry_address])
@@ -84,7 +85,7 @@ unconstrained fn unconstrained_delivery_works_alongside_constrained_delivery() {
     let maybe_handshake = env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_app_siloed_secrets(sender, recipient),
+        registry.get_app_siloed_handshake(sender, recipient),
     );
     assert(maybe_handshake.is_none());
 
@@ -94,9 +95,10 @@ unconstrained fn unconstrained_delivery_works_alongside_constrained_delivery() {
         .execute_utility_opts(
             [sender],
             ExecuteUtilityOptions::new().with_from(test_address),
-            registry.get_app_siloed_secrets(sender, recipient),
+            registry.get_app_siloed_handshake(sender, recipient),
         )
-        .expect(f"constrained delivery should have stored a handshake");
+        .expect(f"constrained delivery should have stored a handshake")
+        .secrets;
     assert(handshake.messaging_secret != expected_unconstrained_secret);
 
     let next_constrained_index = env.call_private(
@@ -117,9 +119,10 @@ unconstrained fn rehandshake_replaces_registry_secret_for_future_delivery() {
         .execute_utility_opts(
             [sender],
             ExecuteUtilityOptions::new().with_from(test_address),
-            registry.get_app_siloed_secrets(sender, recipient),
+            registry.get_app_siloed_handshake(sender, recipient),
         )
         .expect(f"first delivery should have stored a handshake")
+        .secrets
         .messaging_secret;
 
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
@@ -127,9 +130,10 @@ unconstrained fn rehandshake_replaces_registry_secret_for_future_delivery() {
         .execute_utility_opts(
             [sender],
             ExecuteUtilityOptions::new().with_from(test_address),
-            registry.get_app_siloed_secrets(sender, recipient),
+            registry.get_app_siloed_handshake(sender, recipient),
         )
         .expect(f"re-handshake should have stored a replacement handshake")
+        .secrets
         .messaging_secret;
     assert(first_secret != second_secret, "re-handshake should produce a distinct secret");
 
@@ -154,9 +158,10 @@ unconstrained fn a_tx_with_two_sends_reuses_the_handshake_of_the_first() {
         .execute_utility_opts(
             [sender],
             ExecuteUtilityOptions::new().with_from(test_address),
-            registry.get_app_siloed_secrets(sender, recipient),
+            registry.get_app_siloed_handshake(sender, recipient),
         )
         .expect(f"the first send should have stored a handshake")
+        .secrets
         .messaging_secret;
     let next_index = env.call_private(
         sender,
@@ -191,9 +196,10 @@ unconstrained fn interactive_handshake_reuses_an_existing_registry_handshake() {
         .execute_utility_opts(
             [sender],
             ExecuteUtilityOptions::new().with_from(test_address),
-            registry.get_app_siloed_secrets(sender, recipient),
+            registry.get_app_siloed_handshake(sender, recipient),
         )
         .expect(f"handshake should be siloed for the test contract")
+        .secrets
         .messaging_secret;
 
     // No resolver is configured, so this only succeeds because the existing handshake is reused instead of
@@ -229,7 +235,7 @@ unconstrained fn recipient_tsk_secret_derivation_overrides_the_wallet_strategy()
     let maybe_handshake = env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_app_siloed_secrets(sender, sender),
+        registry.get_app_siloed_handshake(sender, sender),
     );
     assert(maybe_handshake.is_none());
 }
@@ -262,9 +268,10 @@ unconstrained fn fails_at_index_above_zero_without_prior_nullifier() {
         .execute_utility_opts(
             [sender],
             ExecuteUtilityOptions::new().with_from(test_address),
-            registry.get_app_siloed_secrets(sender, recipient),
+            registry.get_app_siloed_handshake(sender, recipient),
         )
         .expect(f"handshake should be siloed for the test contract")
+        .secrets
         .messaging_secret;
 
     env.call_private(sender, test_contract.emit_constrained_log_without_nullifier(secret, 0));

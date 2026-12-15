@@ -12,10 +12,10 @@ use sync::handshake_registry_sync;
 /// Registry for the message-delivery handshake protocol.
 ///
 /// The registry establishes a handshake secret between a sender and a recipient, and stores one current note for each
-/// `(recipient, sender)` pair. A handshake backs both constrained and unconstrained delivery modes. The handshake
+/// `(recipient, sender)` pair. A handshake supports both constrained and unconstrained delivery modes. The handshake
 /// secret never leaves the registry: contracts are only given app-siloed secrets, via
 /// [`HandshakeRegistry::non_interactive_handshake`] and [`HandshakeRegistry::interactive_handshake`] (when establishing
-/// a handshake), [`HandshakeRegistry::get_app_siloed_secrets`] (for an existing one) and
+/// a handshake), [`HandshakeRegistry::get_app_siloed_handshake`] (for an existing one) and
 /// [`HandshakeRegistry::get_handshakes`] (for the handshakes a recipient discovered).
 /// [`HandshakeRegistry::validate_handshake`] checks app-siloed secrets against an existing handshake.
 ///
@@ -25,7 +25,9 @@ use sync::handshake_registry_sync;
 /// A handshake can be established two ways: [`HandshakeRegistry::non_interactive_handshake`], where the sender acts
 /// alone and the handshake secret derives from an ECDH exchange, and [`HandshakeRegistry::interactive_handshake`],
 /// where the handshake secret derives from a shared secret that the recipient signs at establishment time. Both store
-/// the same note for the sender to use during message delivery. Non-interactive handshakes are less private.
+/// the same note for the sender to use during message delivery. Non-interactive handshakes are less private. The note
+/// records which way the handshake was established and what it guarantees, in [`HandshakeDetails`] that
+/// [`HandshakeRegistry::get_app_siloed_handshake`] returns.
 ///
 /// Each handshake secret can be established only once: storing a handshake emits its
 /// [nullifier](crate::handshake_secret::compute_handshake_secret_nullifier), so a transaction that stores
@@ -47,7 +49,9 @@ pub contract HandshakeRegistry {
         keys::{ecdh_shared_secret::derive_ecdh_shared_secret, ephemeral::generate_positive_ephemeral_key_pair},
         macros::{functions::{external, internal}, storage::storage},
         messages::delivery::{
-            handshake::{AppSiloedHandshakeSecrets, HandshakePage, MAX_HANDSHAKES_PER_PAGE},
+            handshake::{
+                AppSiloedHandshake, AppSiloedHandshakeSecrets, HandshakeDetails, HandshakePage, MAX_HANDSHAKES_PER_PAGE,
+            },
             MessageDelivery,
             messaging_secret_derivation::compute_messaging_secret_from_point,
         },
@@ -91,7 +95,7 @@ pub contract HandshakeRegistry {
 
         NonInteractiveHandshakeMessage::new(recipient, eph_pk.x, self.context.this_address()).emit(self.context);
 
-        self.internal._store(sender, recipient, handshake_secret)
+        self.internal._store(sender, recipient, handshake_secret, HandshakeDetails::non_interactive())
     }
 
     /// Performs an interactive handshake from `sender` to `recipient`.
@@ -120,6 +124,7 @@ pub contract HandshakeRegistry {
             sender,
             recipient,
             compute_interactive_handshake_secret(recipient_signature.shared_secret, recipient),
+            HandshakeDetails::interactive(),
         )
     }
 
@@ -146,21 +151,22 @@ pub contract HandshakeRegistry {
             .via_recipient_tsk_secret());
     }
 
-    /// Returns the app-siloed secrets of the current handshake from `sender` to `recipient`, or `None` if there is
-    /// none.
+    /// Returns the current handshake from `sender` to `recipient`, or `None` if there is none.
     ///
     /// As with every function here, the secrets are siloed to the caller. Contracts that need a constrained proof that
     /// some app-siloed secrets match the current handshake call [`HandshakeRegistry::validate_handshake`].
     #[external("utility")]
-    unconstrained fn get_app_siloed_secrets(
+    unconstrained fn get_app_siloed_handshake(
         sender: AztecAddress,
         recipient: AztecAddress,
-    ) -> Option<AppSiloedHandshakeSecrets> {
+    ) -> Option<AppSiloedHandshake> {
         let handshake = self.storage.handshakes.at(recipient).at(sender);
 
         if handshake.is_initialized() {
             let note = handshake.view_note();
-            Option::some(note.app_siloed_secrets_for(self.msg_sender()))
+            Option::some(
+                AppSiloedHandshake { secrets: note.app_siloed_secrets_for(self.msg_sender()), details: note.details() },
+            )
         } else {
             Option::none()
         }
@@ -230,7 +236,7 @@ pub contract HandshakeRegistry {
         (eph_pk, handshake_secret)
     }
 
-    /// Stores a handshake from `sender` to `recipient` with `handshake_secret`.
+    /// Stores a handshake from `sender` to `recipient` with `handshake_secret` and `details`.
     ///
     /// Inserts or replaces the current [`HandshakeNote`] owned by `sender` for `recipient`, and returns the app-siloed
     /// secrets for the caller (`msg_sender()`).
@@ -238,13 +244,18 @@ pub contract HandshakeRegistry {
     /// Emits the nullifier of `handshake_secret`, so a transaction that stores a handshake secret that was already
     /// stored is invalid.
     #[internal("private")]
-    fn _store(sender: AztecAddress, recipient: AztecAddress, handshake_secret: Field) -> AppSiloedHandshakeSecrets {
+    fn _store(
+        sender: AztecAddress,
+        recipient: AztecAddress,
+        handshake_secret: Field,
+        details: HandshakeDetails,
+    ) -> AppSiloedHandshakeSecrets {
         self.context.push_nullifier_unsafe(compute_handshake_secret_nullifier(handshake_secret));
 
         // Safety: an uncooperative sender could pick a non-random value, but the sender-only secret only protects the
         // sender's own ability to advance their sequence, so a bad value only harms themselves.
         let sender_secret = unsafe { random() };
-        let note = HandshakeNote::new(handshake_secret, sender_secret);
+        let note = HandshakeNote::new(handshake_secret, sender_secret, details);
 
         // We deliver onchain unconstrained rather than offchain so the note is discoverable via normal PXE sync. This
         // is a self-send (the note is owned by and delivered to `sender`), so a secret derived from `sender`'s tagging

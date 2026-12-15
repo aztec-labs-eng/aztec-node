@@ -19,8 +19,8 @@ export type MessagingSecretStrategy =
   | {
       /**
        * Reuse a handshake the sender has already established with the recipient, which
-       * {@link MessagingSecretStrategyRequest.existingHandshake} describes. Backs both constrained and unconstrained
-       * delivery modes. Does not reveal that a handshake was used, nor which one.
+       * {@link MessagingSecretStrategyRequest.existingHandshake} describes. Supports both constrained and
+       * unconstrained delivery modes. Does not reveal that a handshake was used, nor which one.
        *
        * Only usable when {@link MessagingSecretStrategyRequest.existingHandshake} is set.
        */
@@ -29,10 +29,11 @@ export type MessagingSecretStrategy =
   | {
       /**
        * Establish a new non-interactive handshake through the onchain handshake registry, replacing any the sender has
-       * already established with the recipient. Backs both constrained and unconstrained delivery modes. Establishing
-       * it reveals to anyone who knows the recipient's address that someone performed a handshake with them, though not
-       * who. As the handshake is established in the transaction that delivers the message, it also reveals that this
-       * transaction likely carries a message for them, though nothing about the contents of that or any later message.
+       * already established with the recipient. Supports both constrained and unconstrained delivery modes.
+       * Establishing it reveals to anyone who knows the recipient's address that someone performed a handshake with
+       * them, though not who. As the handshake is established in the transaction that delivers the message, it also
+       * reveals that this transaction likely carries a message for them, though nothing about the contents of that or
+       * any later message.
        * A `new-interactive-handshake` reveals nothing, but requires the recipient's cooperation.
        */
       type: 'new-non-interactive-handshake';
@@ -40,10 +41,10 @@ export type MessagingSecretStrategy =
   | {
       /**
        * Establish a new interactive handshake through the onchain handshake registry, replacing any the sender has
-       * already established with the recipient. Backs both constrained and unconstrained delivery modes. Establishing
-       * it reveals nothing about the sender or the recipient, unlike a `new-non-interactive-handshake`, but requires
-       * the recipient to sign the handshake (served through the {@link ResolveCustomRequest} hook), so the send fails
-       * when that request cannot be served.
+       * already established with the recipient. Supports both constrained and unconstrained delivery modes.
+       * Establishing it reveals nothing about the sender or the recipient, unlike a `new-non-interactive-handshake`,
+       * but requires the recipient to sign the handshake (served through the {@link ResolveCustomRequest} hook), so
+       * the send fails when that request cannot be served.
        */
       type: 'new-interactive-handshake';
     }
@@ -61,7 +62,7 @@ export type MessagingSecretStrategy =
     }
   | {
       /**
-       * Derive the secret from the recipient's tagging key, regardless of the sender. Backs both constrained and
+       * Derive the secret from the recipient's tagging key, regardless of the sender. Supports both constrained and
        * unconstrained delivery modes. Reveals nothing about the sender or the recipient, even to someone able to break
        * the recipient's address key, for example with a quantum computer, as the tagging key is independent of it.
        *
@@ -104,8 +105,8 @@ export type MessagingSecretStrategyRequest = {
     | {
         /**
          * Whether the handshake's secret stays private from someone able to break elliptic curve keys, for example with
-         * a quantum computer. Handshakes established through the handshake registry are derived via Diffie-Hellman, so
-         * this is `false` for all of them.
+         * a quantum computer. This is `true` for an interactive handshake, which stays private provided that the
+         * wallets agreed on its shared secret over a post-quantum channel, and `false` for a non-interactive one.
          */
         postQuantum: boolean;
       }

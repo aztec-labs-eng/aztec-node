@@ -260,7 +260,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
     const contractClassId = await this.#getCurrentContractClassId(this.contractAddress);
     const strategy = await hook({ ...request, contractClassId });
     // This only gives the wallet a clear error before proving: the Noir circuit constrains the resolved strategy
-    // against the delivery mode, which is what keeps an unavailable strategy from backing a delivery.
+    // against the delivery mode, which is what keeps an unavailable strategy from being used for a delivery.
     if (!isMessagingSecretStrategyAvailable(request, strategy)) {
       throw new Error(
         `The resolveMessagingSecretStrategy hook chose the ${strategy.type} strategy, which ` +

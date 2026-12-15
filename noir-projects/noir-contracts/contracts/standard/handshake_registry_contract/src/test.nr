@@ -6,7 +6,7 @@ use crate::sync::discovered_handshakes::{get_all_discovered_handshakes, origin_b
 use aztec::{
     messages::delivery::{
         handshake::{
-            AppSiloedHandshakeSecrets, GET_APP_SILOED_SECRETS_SELECTOR, GET_HANDSHAKES_SELECTOR,
+            AppSiloedHandshakeSecrets, GET_APP_SILOED_HANDSHAKE_SELECTOR, GET_HANDSHAKES_SELECTOR, HandshakeDetails,
             INTERACTIVE_HANDSHAKE_SELECTOR, MAX_HANDSHAKES_PER_PAGE, NON_INTERACTIVE_HANDSHAKE_SELECTOR,
             VALIDATE_HANDSHAKE_SELECTOR,
         },
@@ -57,6 +57,22 @@ unconstrained fn sender_note_siloed_tag(registry_address: AztecAddress, messagin
     )
 }
 
+unconstrained fn get_handshake_details(
+    env: TestEnvironment,
+    registry: AztecAddress,
+    sender: AztecAddress,
+    recipient: AztecAddress,
+) -> HandshakeDetails {
+    env
+        .execute_utility_opts(
+            [sender],
+            ExecuteUtilityOptions::new().with_from(sender),
+            HandshakeRegistry::at(registry).get_app_siloed_handshake(sender, recipient),
+        )
+        .expect(f"handshake should be present")
+        .details
+}
+
 // aztec-nr's handshake module cannot import this contract because the contract depends on aztec-nr. Assert its selector
 // constants match this contract's macro-generated interface so a signature change on either side fails here instead of
 // silently drifting.
@@ -67,7 +83,7 @@ unconstrained fn selectors_match_the_aztec_nr_handshake_module() {
     let recipient = AztecAddress::from_field(3);
     let secrets = AppSiloedHandshakeSecrets { messaging_secret: 0, sender_only: 0 };
 
-    assert_eq(registry.get_app_siloed_secrets(sender, recipient).selector, GET_APP_SILOED_SECRETS_SELECTOR);
+    assert_eq(registry.get_app_siloed_handshake(sender, recipient).selector, GET_APP_SILOED_HANDSHAKE_SELECTOR);
     assert_eq(registry.non_interactive_handshake(sender, recipient).selector, NON_INTERACTIVE_HANDSHAKE_SELECTOR);
     assert_eq(registry.interactive_handshake(sender, recipient).selector, INTERACTIVE_HANDSHAKE_SELECTOR);
     assert_eq(registry.validate_handshake(sender, recipient, secrets).selector, VALIDATE_HANDSHAKE_SELECTOR);
@@ -85,15 +101,42 @@ unconstrained fn non_interactive_handshake_stores_handshake_for_sender_and_recip
         .execute_utility_opts(
             [sender],
             ExecuteUtilityOptions::new().with_from(sender),
-            registry.get_app_siloed_secrets(sender, recipient),
+            registry.get_app_siloed_handshake(sender, recipient),
         )
-        .expect(f"handshake secret should be present");
+        .expect(f"handshake secret should be present")
+        .secrets;
     assert_eq(utility_secrets.messaging_secret, returned_secrets.messaging_secret);
     assert_eq(utility_secrets.sender_only, returned_secrets.sender_only);
     assert(returned_secrets.messaging_secret != 0, "returned messaging secret should be non-zero");
     assert(returned_secrets.sender_only != 0, "returned sender-only secret should be non-zero");
 
     env.call_private(sender, registry.validate_handshake(sender, recipient, returned_secrets));
+}
+
+// TXE cannot serve the recipient signature that an interactive handshake needs, so only the non-interactive kind is
+// tested here.
+// TODO(F-1012): also test that an interactive handshake stores `HandshakeDetails::interactive()`.
+#[test]
+unconstrained fn non_interactive_handshake_is_classical_and_supports_constrained_delivery() {
+    let (env, registry_address, sender, _, recipient) = setup();
+    let registry = HandshakeRegistry::at(registry_address);
+
+    let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
+
+    assert_eq(get_handshake_details(env, registry_address, sender, recipient), HandshakeDetails::non_interactive());
+}
+
+#[test]
+unconstrained fn validate_handshake_keeps_the_handshake_details() {
+    let (env, registry_address, sender, _, recipient) = setup();
+    let registry = HandshakeRegistry::at(registry_address);
+
+    let secrets = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
+    let details_before_validation = get_handshake_details(env, registry_address, sender, recipient);
+
+    env.call_private(sender, registry.validate_handshake(sender, recipient, secrets));
+
+    assert_eq(get_handshake_details(env, registry_address, sender, recipient), details_before_validation);
 }
 
 // The DH-direct flow lifts `recipient` to a curve point and fails loud if the address has no
@@ -193,9 +236,10 @@ unconstrained fn rehandshake_replaces_previous_secret_and_returns_latest() {
         .execute_utility_opts(
             [sender],
             ExecuteUtilityOptions::new().with_from(sender),
-            registry.get_app_siloed_secrets(sender, recipient),
+            registry.get_app_siloed_handshake(sender, recipient),
         )
-        .expect(f"handshake secret should be present");
+        .expect(f"handshake secret should be present")
+        .secrets;
     assert_eq(retrieved.messaging_secret, secrets_second.messaging_secret);
     assert_eq(retrieved.sender_only, secrets_second.sender_only);
 
@@ -276,16 +320,18 @@ unconstrained fn one_sender_can_have_active_handshakes_with_many_recipients() {
         .execute_utility_opts(
             [sender],
             ExecuteUtilityOptions::new().with_from(sender),
-            registry.get_app_siloed_secrets(sender, recipient_a),
+            registry.get_app_siloed_handshake(sender, recipient_a),
         )
-        .expect(f"handshake secret should be present for recipient A");
+        .expect(f"handshake secret should be present for recipient A")
+        .secrets;
     let retrieved_b = env
         .execute_utility_opts(
             [sender],
             ExecuteUtilityOptions::new().with_from(sender),
-            registry.get_app_siloed_secrets(sender, recipient_b),
+            registry.get_app_siloed_handshake(sender, recipient_b),
         )
-        .expect(f"handshake secret should be present for recipient B");
+        .expect(f"handshake secret should be present for recipient B")
+        .secrets;
 
     assert_eq(retrieved_a.messaging_secret, secrets_a.messaging_secret);
     assert_eq(retrieved_a.sender_only, secrets_a.sender_only);
@@ -297,7 +343,7 @@ unconstrained fn one_sender_can_have_active_handshakes_with_many_recipients() {
 }
 
 #[test]
-unconstrained fn get_app_siloed_secrets_returns_none_for_wrong_sender() {
+unconstrained fn get_app_siloed_handshake_returns_none_for_wrong_sender() {
     let (env, registry_address, sender, other_sender, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);
 
@@ -307,13 +353,13 @@ unconstrained fn get_app_siloed_secrets_returns_none_for_wrong_sender() {
         .execute_utility_opts(
             [sender, other_sender],
             ExecuteUtilityOptions::new().with_from(sender),
-            registry.get_app_siloed_secrets(other_sender, recipient),
+            registry.get_app_siloed_handshake(other_sender, recipient),
         )
         .is_none());
 }
 
 #[test]
-unconstrained fn get_app_siloed_secrets_returns_none_for_wrong_recipient() {
+unconstrained fn get_app_siloed_handshake_returns_none_for_wrong_recipient() {
     let (env, registry_address, sender, recipient_a, recipient_b) = setup_with_two_recipients();
     let registry = HandshakeRegistry::at(registry_address);
 
@@ -323,7 +369,7 @@ unconstrained fn get_app_siloed_secrets_returns_none_for_wrong_recipient() {
         .execute_utility_opts(
             [sender],
             ExecuteUtilityOptions::new().with_from(sender),
-            registry.get_app_siloed_secrets(sender, recipient_b),
+            registry.get_app_siloed_handshake(sender, recipient_b),
         )
         .is_none());
 }
@@ -381,7 +427,7 @@ unconstrained fn non_interactive_handshake_accepts_other_sender_in_additional_sc
 }
 
 #[test]
-unconstrained fn get_app_siloed_secrets_differs_per_msg_sender() {
+unconstrained fn get_app_siloed_handshake_differs_per_msg_sender() {
     let (env, registry_address, sender, other_sender, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);
 
@@ -390,9 +436,10 @@ unconstrained fn get_app_siloed_secrets_differs_per_msg_sender() {
         .execute_utility_opts(
             [sender],
             ExecuteUtilityOptions::new().with_from(other_sender),
-            registry.get_app_siloed_secrets(sender, recipient),
+            registry.get_app_siloed_handshake(sender, recipient),
         )
-        .expect(f"handshake secret should be present for other caller");
+        .expect(f"handshake secret should be present for other caller")
+        .secrets;
 
     assert(
         sender_secrets.messaging_secret != other_sender_secrets.messaging_secret,
@@ -414,9 +461,10 @@ unconstrained fn validate_handshake_accepts_secret_siloed_for_msg_sender() {
         .execute_utility_opts(
             [sender],
             ExecuteUtilityOptions::new().with_from(other_sender),
-            registry.get_app_siloed_secrets(sender, recipient),
+            registry.get_app_siloed_handshake(sender, recipient),
         )
-        .expect(f"handshake secret should be present for other caller");
+        .expect(f"handshake secret should be present for other caller")
+        .secrets;
 
     // `validate_handshake` calls `get_note` on a note owned by `sender`, which nullifies and
     // recreates and therefore needs `sender`'s nsk. Other_sender's PXE gets it via scopes.
@@ -522,9 +570,10 @@ unconstrained fn non_interactive_handshake_is_discovered_by_recipient() {
         .execute_utility_opts(
             [sender],
             ExecuteUtilityOptions::new().with_from(sender),
-            registry.get_app_siloed_secrets(sender, recipient),
+            registry.get_app_siloed_handshake(sender, recipient),
         )
-        .expect(f"handshake secret should be present");
+        .expect(f"handshake secret should be present")
+        .secrets;
     assert_eq(utility_secrets.messaging_secret, returned_secrets.messaging_secret);
     assert_eq(utility_secrets.sender_only, returned_secrets.sender_only);
 }
