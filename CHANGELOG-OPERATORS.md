@@ -32,6 +32,14 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### Proposers no longer vote to slash exiting validators for inactivity
+
+Proposers skip `INACTIVITY` votes for validators who have started a voluntary exit, have been ejected, have no stake left, or would fall below the local ejection threshold after pending slashes. Other offenses, `SLASH_VALIDATORS_ALWAYS`, and execution of existing slashes are unchanged.
+
+A penalty counts once its round closes with quorum, until it executes, expires or is vetoed. A temporary pause still counts pending penalties. If a penalty later expires or is vetoed, the node cannot recover skipped votes from closed rounds.
+
+The node checks L1 in batches when preparing a vote that includes inactivity. It logs the affected validators, their stake and any pending penalties used in the decision. If the check fails or takes longer than 10 seconds, the node logs a warning and votes as before. No operator action is required.
+
 ### `DATA_STORE_MAX_READERS` sets how many reads a data store serves at once
 
 The archiver, p2p, slasher, sentinel and L1 transaction stores, the validator's local signing-protection store and the prover broker's epoch databases each open their LMDB environment with a reader table of `DATA_STORE_MAX_READERS` slots, 16 by default. One slot is kept back for point reads. Each of the others is held by a read-only snapshot, such as a `getPrivateLogsByTags` query together with all of its per-tag scans, or by a range scan that runs outside a snapshot. The setting therefore bounds how many such reads a store runs in parallel, and further ones wait for a free slot. A value below 2, or one that is not a whole number, is rejected when the configuration is read, so neither the node nor a standalone prover broker starts with it.

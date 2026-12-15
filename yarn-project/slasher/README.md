@@ -232,3 +232,9 @@ total_failures / total >= slashInactivityTargetPercentage
 ```
 
 they are voted to be slashed for inactivity. If `slashInactivityConsecutiveEpochThreshold` is greater than one, the above must also hold for the last `threshold` times the validator was part of a committee.
+
+Before combining penalties for each committee position, `SlasherClient` skips inactivity for validators who have started a voluntary exit, have been ejected, or have no stake left. It also skips inactivity if pending penalties would leave an active validator strictly below the local ejection threshold. Other offenses remain eligible for voting, and the filter leaves stored offenses unchanged.
+
+The node reads the candidates' stake and pending penalties at a single L1 block. It counts penalties that reached quorum in closed rounds and excludes executed, expired and vetoed rounds. A temporary pause can end early, so pending penalties still count during a pause. If a penalty later expires or is vetoed, the node cannot recover skipped votes from closed rounds.
+
+If the check fails or takes longer than 10 seconds, the node logs a warning and uses the original set of offenses.

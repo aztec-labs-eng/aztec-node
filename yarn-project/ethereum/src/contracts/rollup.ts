@@ -52,13 +52,14 @@ import { formatViemError, mergeAbis } from '../utils.js';
 import type { ViemCommitteeAttestations } from './committee_attestations.js';
 import { GSEContract } from './gse.js';
 import type { L1EventLog } from './log.js';
-import { MULTI_CALL_3_ADDRESS } from './multicall.js';
+import { pinnedMulticallParams, readInChunks } from './multicall.js';
 import {
   type RollupRead,
   type RollupReadOutcome,
   type RollupReadOutcomes,
   getReadValue,
   rollupReads,
+  toAttesterView,
   toCheckpointLog,
 } from './rollup_reads.js';
 import { SlasherContract } from './slasher_contract.js';
@@ -342,6 +343,9 @@ export type AttesterView = {
   exit: Exit;
   config: AttesterConfig;
 };
+
+/** Attester views read per L1 request, at around 45k gas each. */
+const ATTESTER_VIEWS_PER_CALL = 100;
 
 /**
  * Return for a status call
@@ -904,12 +908,8 @@ export class RollupContract {
         functionName: read.functionName,
         args: read.args,
       })),
+      ...pinnedMulticallParams(blockHash),
       allowFailure: true,
-      // One request whatever the calldata size: splitting the batch would cost a request per chunk.
-      batchSize: 0,
-      multicallAddress: MULTI_CALL_3_ADDRESS,
-      blockHash,
-      requireCanonical: true,
     });
     return new Map(
       reads.map((read, i): [string, RollupReadOutcome] => {
@@ -1483,26 +1483,16 @@ export class RollupContract {
     if (address instanceof EthAddress) {
       address = address.toString();
     }
-    const result = await this.rollup.read.getAttesterView([address]);
-    return {
-      status: result.status as AttesterStatus,
-      effectiveBalance: result.effectiveBalance,
-      exit: {
-        withdrawalId: result.exit.withdrawalId,
-        amount: result.exit.amount,
-        exitableAt: result.exit.exitableAt,
-        recipientOrWithdrawer: EthAddress.fromString(result.exit.recipientOrWithdrawer),
-        isRecipient: result.exit.isRecipient,
-        exists: result.exit.exists,
-      },
-      config: {
-        publicKey: {
-          x: result.config.publicKey.x,
-          y: result.config.publicKey.y,
-        },
-        withdrawer: EthAddress.fromString(result.config.withdrawer),
-      },
-    };
+    return toAttesterView(await this.rollup.read.getAttesterView([address]));
+  }
+
+  /** Reads the views of several attesters at the L1 block `blockHash`, batching them into few L1 requests. */
+  getAttesterViews(addresses: EthAddress[], blockHash: Hex): Promise<AttesterView[]> {
+    return readInChunks(addresses, ATTESTER_VIEWS_PER_CALL, async chunk => {
+      const reads = chunk.map(address => rollupReads.attesterView(address));
+      const outcomes = await this.readBatch(reads, blockHash);
+      return reads.map(read => getReadValue(outcomes, read)!);
+    });
   }
 
   async getStatus(address: Hex | EthAddress): Promise<AttesterStatus> {
