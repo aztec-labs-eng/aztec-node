@@ -1,5 +1,4 @@
 import type { PrivateEventFilter } from '@aztec-labs/aztec.js/wallet';
-import { MAX_TX_LIFETIME } from '@aztec-labs/constants';
 import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { Point } from '@aztec-labs/foundation/curves/grumpkin';
@@ -39,12 +38,7 @@ import type {
   PrivateKernelTailCircuitPublicInputs,
 } from '@aztec-labs/stdlib/kernel';
 import { computeAddressSecret } from '@aztec-labs/stdlib/keys';
-import {
-  MessagingSecret,
-  OnchainDeliveryMode,
-  deriveEcdhSharedSecretPoint,
-  protectFromForgery,
-} from '@aztec-labs/stdlib/logs';
+import { deriveEcdhSharedSecretPoint, protectFromForgery } from '@aztec-labs/stdlib/logs';
 import {
   BlockHeader,
   type ContractOverrides,
@@ -62,7 +56,6 @@ import {
   TxSimulationResult,
   UtilityExecutionResult,
 } from '@aztec-labs/stdlib/tx';
-import type { UInt64 } from '@aztec-labs/stdlib/types';
 
 import { BlockSynchronizer } from './block_synchronizer/index.js';
 import type { PXEConfig } from './config/index.js';
@@ -102,7 +95,13 @@ import {
 } from './storage/tagging_store/messaging_secret_sources_store.js';
 import { RecipientTaggingStore } from './storage/tagging_store/recipient_tagging_store.js';
 import { SenderTaggingStore } from './storage/tagging_store/sender_tagging_store.js';
-import { getNextTaggingIndex, persistSenderTaggingIndexRangesForTx } from './tagging/index.js';
+import {
+  type TaggingIndexReservation,
+  persistSenderTaggingIndexRangesForTx,
+  reserveTaggingIndex,
+} from './tagging/index.js';
+
+export type { TaggingIndexReservation } from './tagging/index.js';
 
 export type PackedPrivateEvent = InTx & {
   packedEvent: Fr[];
@@ -219,16 +218,6 @@ export type PXECreateArgs = {
   hooks?: ExecutionHooks;
 };
 
-/**
- * An index of the stream of a recipient's recipient-tsk secret in a contract, which this PXE will not use for any log
- * it emits. See {@link PXE.reserveTaggingIndex}.
- */
-export type TaggingIndexReservation = {
-  index: number;
-  /** The latest timestamp at which a tx with a log that uses the index may be included in a block. */
-  expirationTimestamp: UInt64;
-};
-
 /** A source from which PXE derives the messaging secrets it scans for to discover incoming private logs. */
 export type MessagingSecretSource =
   /**
@@ -248,7 +237,8 @@ export type MessagingSecretSource =
    *
    * @deprecated Recipients discover the handshakes of the standard handshake registry on their own, including the
    * interactive ones they sign. This is only needed for the interactive handshakes of an older registry that emits no
-   * log for them.
+   * log for them. These handshakes only have legacy streams, so contracts compiled against Aztec.nr 6.2 or later only
+   * search them if their sync handler calls `with_legacy_wallet_registered_handshakes` of `SyncSecretsOptions`.
    */
   | { kind: 'handshake'; recipient: AztecAddress; ephPk: Fr };
 
@@ -1111,20 +1101,9 @@ export class PXE {
     contractAddress: AztecAddress;
   }): Promise<TaggingIndexReservation> {
     return this.operationQueue.runSynced(async ({ changeSetId, anchorBlockHeader }) => {
-      if (!(await this.keyStore.hasAccount(recipient))) {
-        throw new Error(
-          `Recipient ${recipient} is not an account of this PXE. A tagging index can only be reserved for an account whose keys are held.`,
-        );
-      }
-
-      const secret = await MessagingSecret.computeFromRecipientTsk(
-        await this.keyStore.getMasterTaggingSecretKey(recipient),
-        contractAddress,
-        recipient,
-        OnchainDeliveryMode.UNCONSTRAINED,
-      );
-      const index = await getNextTaggingIndex(
-        secret,
+      const { index, expirationTimestamp } = await reserveTaggingIndex(
+        { recipient, contractAddress },
+        this.keyStore,
         this.node,
         this.senderTaggingStore,
         this.caches.siloedTags,
@@ -1132,10 +1111,6 @@ export class PXE {
         anchorBlockHeader,
         changeSetId,
       );
-      // A reservation lasts as long as the tx of a log that PXE itself emits with an index chosen at this anchor block
-      // could. Recipient sync relies on this limit to decide when to stop looking for an index.
-      const expirationTimestamp = anchorBlockHeader.globalVariables.timestamp + BigInt(MAX_TX_LIFETIME);
-      await this.senderTaggingStore.reserveIndex(secret, index, expirationTimestamp, changeSetId);
 
       this.log.debug(`Reserved tagging index ${index}`, { recipient, contractAddress, index, expirationTimestamp });
       return { index, expirationTimestamp };
@@ -1187,9 +1162,8 @@ export class PXE {
 
   /**
    * Derives the shared secret of a handshake from its ephemeral public key: the raw ECDH secret
-   * `S = addressSecret(recipient) * ephPk` with the forgery protection applied,
-   * matching the protected secret the registry stores and the derivation the recipient-side scan uses for
-   * handshakes discovered onchain. The ephemeral key is reconstructed from its x-coordinate with a positive y,
+   * `S = addressSecret(recipient) * ephPk` with the forgery protection applied, matching the secret that the older
+   * registries this source serves store. The ephemeral key is reconstructed from its x-coordinate with a positive y,
    * matching how the protocol generates it.
    *
    * @throws If `ephPk` is not the x-coordinate of a Grumpkin curve point, or if `recipient` is not an account of

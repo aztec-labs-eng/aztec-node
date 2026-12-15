@@ -17,8 +17,11 @@ import {
   ContractClassLog,
   ContractClassLogFields,
   MessagingSecret,
-  type OnchainDeliveryMode,
+  OnchainDeliveryMode,
   type TaggingIndexRange,
+  computeAddressDerivedPreMessagingSecret,
+  computeArbitrarySecretPreMessagingSecret,
+  computeRecipientTskPreMessagingSecret,
 } from '@aztec-labs/stdlib/logs';
 import { Note } from '@aztec-labs/stdlib/note';
 import {
@@ -232,7 +235,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
    * or {@link defaultMessagingSecretStrategy} when no hook is configured. The contract receives a ready-to-use
    * {@link ResolvedMessagingSecretStrategy}.
    */
-  public async resolveMessagingSecretStrategyV2(
+  public async resolveMessagingSecretStrategyV3(
     sender: AztecAddress,
     recipient: AztecAddress,
     deliveryMode: OnchainDeliveryMode,
@@ -247,7 +250,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
       recipientTskAvailable: isAllowedScope(recipient, this.scopes) && (await this.keyStore.hasAccount(recipient)),
       recipientHasPostQuantumPublicKey: hasPostQuantumPublicKey,
     });
-    return this.#toResolvedMessagingSecretStrategy(strategy, sender, recipient, deliveryMode);
+    return this.#toResolvedMessagingSecretStrategy(strategy, sender, recipient);
   }
 
   async #chooseMessagingSecretStrategy(
@@ -261,7 +264,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
     const contractClassId = await this.#getCurrentContractClassId(this.contractAddress);
     const strategy = await hook({ ...request, contractClassId });
     // This only gives the wallet a clear error before proving: the Noir circuit constrains the resolved strategy
-    // against the delivery mode, which is what keeps an unavailable strategy from backing a delivery.
+    // against the delivery mode, which is what keeps an unavailable strategy from being used for a delivery.
     if (!isMessagingSecretStrategyAvailable(request, strategy)) {
       throw new Error(
         `The resolveMessagingSecretStrategy hook chose the ${strategy.type} strategy, which ` +
@@ -283,6 +286,10 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
         return isAllowedScope(request.recipient, this.scopes)
           ? "needs PXE to hold the recipient's keys"
           : "needs the recipient to be in the execution's scopes";
+      case 'new-post-quantum-non-interactive-handshake':
+        return request.deliveryMode === OnchainDeliveryMode.UNCONSTRAINED
+          ? 'needs the recipient to have registered a post-quantum public key'
+          : `is not available for ${request.deliveryMode} delivery`;
       case 'address-derived':
       case 'arbitrary-secret':
         return `is not available for ${request.deliveryMode} delivery`;
@@ -309,13 +316,12 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
 
   /**
    * Resolves a wallet-provided {@link MessagingSecretStrategy} into either a handshake for the contract to reuse or
-   * establish, or a messaging secret ready to use.
+   * establish, or the pre messaging secret of the strategy's kind.
    */
   async #toResolvedMessagingSecretStrategy(
     strategy: MessagingSecretStrategy,
     sender: AztecAddress,
     recipient: AztecAddress,
-    deliveryMode: OnchainDeliveryMode,
   ): Promise<ResolvedMessagingSecretStrategy> {
     switch (strategy.type) {
       case 'existing-handshake':
@@ -324,49 +330,58 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
         return { type: 'new-non-interactive-handshake' };
       case 'new-interactive-handshake':
         return { type: 'new-interactive-handshake' };
+      case 'new-post-quantum-non-interactive-handshake':
+        return { type: 'new-post-quantum-non-interactive-handshake' };
       case 'address-derived': {
-        const secret = await this.#computeAddressDerivedSecret(sender, recipient);
-        if (secret === undefined) {
+        const preMessagingSecret = await this.#computeAddressDerivedPreMessagingSecret(sender, recipient);
+        if (preMessagingSecret === undefined) {
           // Callers must validate the recipient before reaching here, so an invalid one is unexpected.
           throw new Error(`Cannot derive an address-derived messaging secret for invalid recipient ${recipient}`);
         }
-        return { type: 'unconstrained-secret', secret };
+        return { type: 'address-derived', preMessagingSecret };
       }
       case 'recipient-tsk': {
         assertAllowedScope(recipient, this.scopes);
         const recipientTsk = await this.keyStore.getMasterTaggingSecretKey(recipient);
-        const messagingSecret = await MessagingSecret.computeFromRecipientTsk(
-          recipientTsk,
-          this.contractAddress,
-          recipient,
-          deliveryMode,
-        );
-        return { type: 'recipient-tsk', secret: messagingSecret.secret };
+        return {
+          type: 'recipient-tsk',
+          preMessagingSecret: await computeRecipientTskPreMessagingSecret(
+            recipientTsk,
+            this.contractAddress,
+            recipient,
+          ),
+        };
       }
-      case 'arbitrary-secret': {
+      case 'arbitrary-secret':
         // App-silo the raw arbitrary secret point here so wallets never replicate the derivation.
-        const messagingSecret = await MessagingSecret.computeFromArbitrarySecret(
-          strategy.secret,
-          this.contractAddress,
-          recipient,
-        );
-        return { type: 'unconstrained-secret', secret: messagingSecret.secret };
+        return {
+          type: 'arbitrary-secret',
+          preMessagingSecret: await computeArbitrarySecretPreMessagingSecret(
+            strategy.secret,
+            this.contractAddress,
+            recipient,
+          ),
+        };
+      default: {
+        const _exhaustive: never = strategy;
+        throw new Error(`Unhandled messaging secret strategy: ${(_exhaustive as MessagingSecretStrategy).type}`);
       }
     }
   }
 
   /**
-   * Returns the sender-side address-derived messaging secret for `(sender, recipient)`.
+   * Returns the sender-side address-derived pre messaging secret for `(sender, recipient)`.
    *
-   * The caller obtains an index via {@link getNextTaggingIndex} and computes the final tag itself.
-   * The only expected `None` case is an invalid recipient address; missing sender data fails while deriving.
+   * The caller derives the messaging secret from it, obtains an index via {@link getNextTaggingIndex} and computes the
+   * final tag itself. The only expected `None` case is an invalid recipient address; missing sender data fails while
+   * deriving.
    *
    * @param sender - The address sending the log
    * @param recipient - The address receiving the log
-   * @returns The address-derived messaging secret, or `None` if the recipient is invalid.
+   * @returns The address-derived pre messaging secret, or `None` if the recipient is invalid.
    */
-  public async getAddressDerivedMessagingSecret(sender: AztecAddress, recipient: AztecAddress): Promise<Option<Fr>> {
-    const secret = await this.#computeAddressDerivedSecret(sender, recipient);
+  public async getAddressDerivedPreMessagingSecret(sender: AztecAddress, recipient: AztecAddress): Promise<Option<Fr>> {
+    const secret = await this.#computeAddressDerivedPreMessagingSecret(sender, recipient);
 
     if (secret === undefined) {
       this.logger.warn(`Computing a messaging secret for invalid recipient ${recipient} - returning no secret`, {
@@ -379,23 +394,24 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
   }
 
   /**
-   * Derives the app-siloed, recipient-directional secret from the sender's and recipient's address keys via ECDH.
+   * Derives the address-derived pre messaging secret from the sender's and recipient's address keys via ECDH.
    * Returns undefined if the recipient is not a valid address.
    */
-  async #computeAddressDerivedSecret(sender: AztecAddress, recipient: AztecAddress): Promise<Fr | undefined> {
+  async #computeAddressDerivedPreMessagingSecret(
+    sender: AztecAddress,
+    recipient: AztecAddress,
+  ): Promise<Fr | undefined> {
     assertAllowedScope(sender, this.scopes);
 
     const senderCompleteAddress = await this.getCompleteAddressOrFail(sender);
     const senderIvsk = await this.keyStore.getMasterIncomingViewingSecretKey(sender);
-    const messagingSecret = await MessagingSecret.computeAddressDerived({
+    return computeAddressDerivedPreMessagingSecret({
       localAddress: senderCompleteAddress,
       localIvsk: senderIvsk,
       externalAddress: recipient,
       app: this.contractAddress,
       recipient,
     });
-
-    return messagingSecret?.secret;
   }
 
   /**
@@ -416,29 +432,18 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
 
   /** Resolves the next index for a given messaging secret, syncing from chain if it is missing from the in-tx cache. */
   async #reserveNextIndexForSecret(secret: MessagingSecret): Promise<number> {
-    const index = await this.#getIndexToUseForSecret(secret);
+    const index = await getNextTaggingIndex(
+      secret,
+      this.aztecNode,
+      this.senderTaggingStore,
+      this.caches.siloedTags,
+      this.l2TipsStore,
+      this.anchorBlockHeader,
+      this.changeSetId,
+      this.taggingIndexCache,
+    );
     this.taggingIndexCache.setLastUsedIndex(secret, index);
     return index;
-  }
-
-  #getIndexToUseForSecret(secret: MessagingSecret): Promise<number> {
-    // The store does not know the indexes used earlier in this tx, so those in the tx's cache take precedence.
-    const lastUsedIndexInTx = this.taggingIndexCache.getLastUsedIndex(secret);
-
-    if (lastUsedIndexInTx !== undefined) {
-      return Promise.resolve(lastUsedIndexInTx + 1);
-    } else {
-      // This is a messaging secret we've not yet used in this tx.
-      return getNextTaggingIndex(
-        secret,
-        this.aztecNode,
-        this.senderTaggingStore,
-        this.caches.siloedTags,
-        this.l2TipsStore,
-        this.anchorBlockHeader,
-        this.changeSetId,
-      );
-    }
   }
 
   /**

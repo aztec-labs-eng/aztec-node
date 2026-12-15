@@ -1,25 +1,18 @@
-/**
- * A kind of messaging secret that PXE derives or stores itself, which a log search selects by listing it. The values
- * match those of `MessagingSecretKind` in Aztec.nr's `messages/discovery/sync_secrets_options.nr`.
- */
-export enum MessagingSecretKind {
-  /** Secrets derived from the recipient's tagging secret key. */
-  RECIPIENT_TSK = 1,
-  /** Secrets the recipient shares with each registered sender, derived from their addresses. */
-  ADDRESS_DERIVED = 2,
-  /** Arbitrary secrets registered for the recipient. */
-  REGISTERED_ARBITRARY_SECRET = 3,
-  /**
-   * Handshakes the recipient registered in their wallet by hand, not the ones a contract reads from the handshake
-   * registry.
-   */
-  WALLET_REGISTERED_HANDSHAKE = 4,
-}
+import { MessagingSecretKind } from '@aztec-labs/stdlib/logs';
 
-export const ALL_MESSAGING_SECRET_KINDS: MessagingSecretKind[] = [
+/** The kinds whose streams a log search can select: those of the secrets PXE derives or stores itself. */
+export const STREAM_KINDS: MessagingSecretKind[] = [
   MessagingSecretKind.RECIPIENT_TSK,
   MessagingSecretKind.ADDRESS_DERIVED,
-  MessagingSecretKind.REGISTERED_ARBITRARY_SECRET,
+  MessagingSecretKind.ARBITRARY_SECRET,
+];
+
+/**
+ * The kinds whose legacy streams a log search can select.
+ */
+export const LEGACY_STREAM_KINDS: MessagingSecretKind[] = [
+  MessagingSecretKind.ADDRESS_DERIVED,
+  MessagingSecretKind.ARBITRARY_SECRET,
   MessagingSecretKind.WALLET_REGISTERED_HANDSHAKE,
 ];
 

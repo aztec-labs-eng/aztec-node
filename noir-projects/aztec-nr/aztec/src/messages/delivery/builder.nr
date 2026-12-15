@@ -160,22 +160,15 @@ impl MessageDelivery {
     /// ## Guarantees
     ///
     /// The message will be stored on-chain in a private log, as part of the transaction's effects, and will be
-    /// retrievable in the future without requiring any backups. The ciphertext will be decryptable by the recipient
-    /// using the messaging secret that tags it, and the log will be tagged so that the recipient can efficiently find
-    /// it.
+    /// retrievable in the future without requiring any backups. The recipient is guaranteed to find the message and
+    /// decrypt it, and the sender cannot alter its contents. No third party can make the delivery fail.
     ///
-    /// ## Sequences
+    /// ## Concurrent Deliveries
     ///
-    /// So that the recipient finds every message, the messages delivered to a recipient with the same messaging secret
-    /// form a sequence: each one takes the next index, and its delivery proves that the previous one was delivered. The
-    /// recipient scans a sequence's tags in order.
+    /// Transactions that deliver messages from one contract with the same messaging secret must land one after another,
+    /// as concurrent ones can fail. Several such deliveries can share a single transaction however.
     ///
-    /// Transactions that deliver on the same sequence must therefore land one after another, as concurrent ones can
-    /// fail, while transactions that deliver to different recipients do not affect each other. Several messages on one
-    /// sequence can share a transaction.
-    ///
-    /// Third parties cannot interfere with a sequence to make these transactions fail: only the sequence's senders can
-    /// extend it.
+    /// Transactions that deliver to different recipients do not affect each other.
     ///
     /// ## Costs
     ///
@@ -257,7 +250,9 @@ impl MessageDeliveryBuilder for OffchainDelivery {
 /// chooses how to derive the secret, including whether to reuse a handshake the sender has already established with the
 /// recipient. PXE's default is to reuse such a handshake if there is one, then the
 /// [recipient's tagging key][`OnchainUnconstrainedDelivery::via_recipient_tsk_secret`] when it can use the recipient's
-/// keys, as it can for the sender itself, and a
+/// keys, as it can for the sender itself, then a
+/// [post-quantum non-interactive handshake][`OnchainUnconstrainedDelivery::via_post_quantum_non_interactive_handshake`]
+/// when the recipient has registered a post-quantum public key, and a
 /// [non-interactive handshake][`OnchainUnconstrainedDelivery::via_non_interactive_handshake`] otherwise.
 ///
 /// The `via_*` methods choose the derivation instead, overriding the wallet. Each one describes what it reveals and
@@ -294,9 +289,13 @@ impl OnchainUnconstrainedDelivery {
     /// registered.
     ///
     /// Establishing the handshake reveals to anyone who knows the recipient's address that someone performed a
-    /// handshake with them, though not who. As the handshake is established in the transaction that delivers the first
-    /// message, it also reveals that this transaction likely carries a message for them, though nothing about the
-    /// contents of that or any later message. An interactive handshake
+    /// non-interactive handshake with them, though not who, and that the handshake is not post-quantum. As the
+    /// handshake is established in the transaction that delivers the first message, it also reveals that this
+    /// transaction likely carries a message for them, though nothing about the contents of that or any later message.
+    ///
+    /// Anyone able to break the recipient's address key, for example with a quantum computer, can compute its secret,
+    /// unlike that of a post-quantum non-interactive handshake
+    /// ([`OnchainUnconstrainedDelivery::via_post_quantum_non_interactive_handshake`]). An interactive handshake
     /// ([`OnchainUnconstrainedDelivery::via_interactive_handshake`]) reveals nothing, but requires the recipient's
     /// cooperation.
     pub fn via_non_interactive_handshake(&mut self) -> Self {
@@ -312,6 +311,24 @@ impl OnchainUnconstrainedDelivery {
     /// recipient's cooperation: they must sign it, so the send fails if they cannot be reached.
     pub fn via_interactive_handshake(&mut self) -> Self {
         self.messaging_secret_derivation = Option::some(MessagingSecretDerivation::interactive_handshake());
+        *self
+    }
+
+    /// Derives the messaging secret from a post-quantum handshake with the recipient, establishing a post-quantum
+    /// non-interactive one if none is registered.
+    ///
+    /// Establishing the handshake reveals as much as a non-interactive handshake
+    /// ([`OnchainUnconstrainedDelivery::via_non_interactive_handshake`]) does, except that it shows the handshake is
+    /// post-quantum.
+    ///
+    /// Unlike that of a non-interactive handshake, its secret stays private even to someone able to break the
+    /// recipient's address key, for example with a quantum computer.
+    ///
+    /// Establishing the handshake fails if the recipient has not registered a post-quantum public key.
+    pub fn via_post_quantum_non_interactive_handshake(&mut self) -> Self {
+        self.messaging_secret_derivation = Option::some(
+            MessagingSecretDerivation::post_quantum_non_interactive_handshake(),
+        );
         *self
     }
 
@@ -386,8 +403,8 @@ impl OnchainConstrainedDelivery {
         *self
     }
 
-    /// Derives the messaging secret from a handshake with the recipient, establishing a non-interactive one if none is
-    /// registered.
+    /// Derives the messaging secret from a handshake with the recipient that supports constrained delivery,
+    /// establishing a non-interactive one if none is registered.
     ///
     /// See [`OnchainUnconstrainedDelivery::via_non_interactive_handshake`] for details.
     pub fn via_non_interactive_handshake(&mut self) -> Self {
@@ -395,8 +412,8 @@ impl OnchainConstrainedDelivery {
         *self
     }
 
-    /// Derives the messaging secret from a handshake with the recipient, establishing an interactive one if none is
-    /// registered.
+    /// Derives the messaging secret from a handshake with the recipient that supports constrained delivery,
+    /// establishing an interactive one if none is registered.
     ///
     /// See [`OnchainUnconstrainedDelivery::via_interactive_handshake`] for details.
     pub fn via_interactive_handshake(&mut self) -> Self {
@@ -505,6 +522,16 @@ mod test {
         assert_eq(
             unconstrained_interactive.messaging_secret_derivation(),
             Option::some(MessagingSecretDerivation::interactive_handshake()),
+        );
+
+        let unconstrained_post_quantum_non_interactive = MessageDelivery::onchain_unconstrained()
+            .via_post_quantum_non_interactive_handshake()
+            .build_message_delivery();
+        assert_eq(
+            unconstrained_post_quantum_non_interactive.messaging_secret_derivation(),
+            Option::some(
+                MessagingSecretDerivation::post_quantum_non_interactive_handshake(),
+            ),
         );
 
         let constrained_interactive =

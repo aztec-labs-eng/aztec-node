@@ -223,7 +223,7 @@ pub unconstrained fn create_account(secret: Field, partial_address: Field) -> Te
 pub unconstrained fn add_account(secret: Field) -> TestAccount {}
 
 #[oracle(aztec_txe_derivePostQuantumPublicKey)]
-pub(crate) unconstrained fn derive_post_quantum_public_key(account: AztecAddress) -> PostQuantumPublicKey {}
+pub unconstrained fn derive_post_quantum_public_key(account: AztecAddress) -> PostQuantumPublicKey {}
 
 #[oracle(aztec_txe_addAuthWitness)]
 pub unconstrained fn add_authwit(address: AztecAddress, message_hash: Field) {}
@@ -252,6 +252,9 @@ pub unconstrained fn set_tagging_secret_strategies(
 
 #[oracle(aztec_txe_setAuthorizeAllUtilityCallTargets)]
 pub unconstrained fn set_authorize_all_utility_call_targets(authorize_all: bool) {}
+
+#[oracle(aztec_txe_setSignInteractiveHandshakes)]
+pub unconstrained fn set_sign_interactive_handshakes(sign: bool) {}
 
 #[oracle(aztec_txe_privateCallNewFlow)]
 unconstrained fn private_call_new_flow_oracle<let M: u32, let N: u32, let S: u32, let T: u32>(

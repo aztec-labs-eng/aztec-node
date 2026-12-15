@@ -276,10 +276,11 @@ export const ORACLE_REGISTRY = {
     returnType: OPTION(NOTE_ORIGIN),
   }),
 
-  aztec_utl_getPendingTaggedLogsV4: makeEntry({
+  aztec_utl_getPendingTaggedLogsV5: makeEntry({
     params: [
       { name: 'scope', type: AZTEC_ADDRESS },
       { name: 'secretKinds', type: BOUNDED_VEC(MESSAGING_SECRET_KIND) },
+      { name: 'legacySecretKinds', type: BOUNDED_VEC(MESSAGING_SECRET_KIND) },
       { name: 'providedSecrets', type: EPHEMERAL_ARRAY(PROVIDED_SECRET) },
     ],
     returnType: EPHEMERAL_ARRAY(PENDING_TAGGED_LOG),
@@ -364,7 +365,7 @@ export const ORACLE_REGISTRY = {
     returnType: OPTION(BOUNDED_VEC(U8)),
   }),
 
-  aztec_utl_getEcdhMessagingSecrets: makeEntry({
+  aztec_utl_getSharedSecrets: makeEntry({
     params: [
       { name: 'address', type: AZTEC_ADDRESS },
       { name: 'ephPks', type: EPHEMERAL_ARRAY(POINT) },
@@ -381,7 +382,7 @@ export const ORACLE_REGISTRY = {
     returnType: OPTION(ML_KEM_ENCAPSULATION_RESULT),
   }),
 
-  aztec_utl_getHybridMessagingSecret: makeEntry({
+  aztec_utl_getHybridSharedSecret: makeEntry({
     params: [
       { name: 'address', type: AZTEC_ADDRESS },
       { name: 'ephPk', type: POINT },
@@ -618,7 +619,7 @@ export const ORACLE_REGISTRY = {
     returnType: BOOL,
   }),
 
-  aztec_prv_getAddressDerivedMessagingSecret: makeEntry({
+  aztec_prv_getAddressDerivedPreMessagingSecret: makeEntry({
     params: [
       { name: 'sender', type: AZTEC_ADDRESS },
       { name: 'recipient', type: AZTEC_ADDRESS },
@@ -636,7 +637,7 @@ export const ORACLE_REGISTRY = {
 
   aztec_prv_getSenderForTags: makeEntry({ returnType: OPTION(AZTEC_ADDRESS) }),
 
-  aztec_prv_resolveMessagingSecretStrategyV2: makeEntry({
+  aztec_prv_resolveMessagingSecretStrategyV3: makeEntry({
     params: [
       { name: 'sender', type: AZTEC_ADDRESS },
       { name: 'recipient', type: AZTEC_ADDRESS },

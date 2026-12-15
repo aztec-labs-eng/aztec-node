@@ -14,4 +14,4 @@ export const TXE_ORACLE_VERSION_MINOR = 0;
  *   - TXE_ORACLE_VERSION_MAJOR (and reset MINOR to 0) for breaking changes, or
  *   - TXE_ORACLE_VERSION_MINOR for additive changes (new oracle method added).
  */
-export const TXE_ORACLE_INTERFACE_HASH = '2b423cda35dc1243c00a8ac8b96792283dea2bfc1a891457de81a2bb19be9aac';
+export const TXE_ORACLE_INTERFACE_HASH = 'd451cd9661f80e4b73832b82d4292341d5b6647b5719568351d4e04a7d78b3bd';

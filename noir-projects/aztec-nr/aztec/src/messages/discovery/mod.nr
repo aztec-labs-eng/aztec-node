@@ -1,5 +1,5 @@
 use crate::logging::{aztecnr_debug_log, aztecnr_debug_log_format, aztecnr_warn_log_format};
-use crate::messages::delivery::handshake::get_handshake_secrets;
+use crate::messages::delivery::handshake::get_incoming_handshake_messaging_secrets;
 use crate::partial_notes;
 use crate::protocol::address::AztecAddress;
 
@@ -137,7 +137,7 @@ pub unconstrained fn do_sync_state(
     offchain_inbox_sync: Option<OffchainInboxSync>,
     scope: AztecAddress,
 ) {
-    let handshake_secrets = get_handshake_secrets(contract_address, scope);
+    let handshake_secrets = get_incoming_handshake_messaging_secrets(scope);
     do_sync_state_with_secrets(
         contract_address,
         compute_note_hash,
@@ -146,27 +146,6 @@ pub unconstrained fn do_sync_state(
         offchain_inbox_sync,
         scope,
         SyncSecretsOptions::new().with_all_kinds().with_provided_secrets(handshake_secrets),
-    );
-}
-
-/// Variant of [`do_sync_state`] that skips handshake secret discovery. Used by the HandshakeRegistry to avoid
-/// infinite recursion (the registry discovers handshakes for other contracts, not for itself).
-pub unconstrained fn do_sync_state_without_handshake_discovery(
-    contract_address: AztecAddress,
-    compute_note_hash: ComputeNoteHash,
-    compute_note_nullifier: ComputeNoteNullifier,
-    process_custom_message: Option<CustomMessageHandler>,
-    offchain_inbox_sync: Option<OffchainInboxSync>,
-    scope: AztecAddress,
-) {
-    do_sync_state_with_secrets(
-        contract_address,
-        compute_note_hash,
-        compute_note_nullifier,
-        process_custom_message,
-        offchain_inbox_sync,
-        scope,
-        SyncSecretsOptions::new().with_all_kinds(),
     );
 }
 
@@ -251,7 +230,7 @@ pub unconstrained fn do_sync_state_with_secrets(
 mod test {
     use crate::ephemeral::EphemeralArray;
     use crate::messages::{
-        delivery::handshake::HandshakePage,
+        delivery::handshake::{HandshakePage, IncomingHandshake},
         discovery::{CustomMessageHandler, do_sync_state},
         logs::note::MAX_NOTE_PACKED_LEN,
         processing::{offchain::OffchainInboxSync, pending_tagged_log::PendingTaggedLog},
@@ -268,15 +247,15 @@ mod test {
         let contract_address = AztecAddress { inner: 0xdeadbeef };
 
         env.utility_context_at(contract_address, |_| {
-            // get_handshake_secrets calls the HandshakeRegistry during sync; return an empty page so
-            // no messaging secrets are produced.
-            let empty_page = HandshakePage { items: BoundedVec::new(), total_count: 0 };
+            // get_incoming_handshake_messaging_secrets calls the HandshakeRegistry during sync; return an empty page
+            // so no messaging secrets are produced.
+            let empty_page = HandshakePage::<IncomingHandshake> { items: BoundedVec::new(), total_count: 0 };
             let _ = OracleMock::mock("aztec_utl_callUtilityFunction").returns(empty_page.serialize());
 
             // Mock the oracle call to return a known base slot, then populate an ephemeral
             // array at that slot so do_sync_state processes a non-empty log list.
             let base_slot = 42;
-            let mock = std::test::OracleMock::mock("aztec_utl_getPendingTaggedLogsV4");
+            let mock = std::test::OracleMock::mock("aztec_utl_getPendingTaggedLogsV5");
             let _ = mock.returns(base_slot);
 
             let logs: EphemeralArray<PendingTaggedLog> = EphemeralArray::at(base_slot);

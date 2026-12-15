@@ -71,7 +71,7 @@ import { findHighestIndexes } from './utils/find_highest_indexes.js';
  * Constrained delivery enforces a contiguous index sequence (each send proves its predecessor's nullifier, back to the
  * send at index 0 that anchors the secret), so indexes are used in order with no gaps. This means:
  * - The lower bound is `highestFinalizedIndex + 1`. The `highestAgedIndex` mechanism is unnecessary because
- *   the nullifier chain prevents out-of-order index usage: no device can fill in a lower index after a higher
+ *   the sequence nullifiers prevent out-of-order index usage: no device can fill in a lower index after a higher
  *   one is already on-chain.
  * - Because the sequence is gapless, the scan stops at the first missing index: that gap proves the sequence has
  *   ended and no further logs exist. We exploit this with a doubling first-miss probe (see

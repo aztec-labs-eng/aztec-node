@@ -4,56 +4,53 @@ pub(crate) mod rewindable_register;
 
 use crate::{
     interactive_handshake_message::process_interactive_handshake_message,
-    sync::{cursor::SyncCursor, discovered_handshakes::record_discovered_handshake},
+    non_interactive_handshake_message::{
+        compute_non_interactive_handshake_log_tag, process_non_interactive_handshake_messages,
+    },
+    post_quantum_non_interactive_handshake_message::{
+        compute_post_quantum_non_interactive_handshake_log_tag,
+        POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT,
+        process_post_quantum_non_interactive_handshake_messages,
+    },
+    sync::cursor::SyncCursor,
 };
 use aztec::{
     context::UtilityContext,
     ephemeral::EphemeralArray,
     messages::{
-        delivery::handshake::DiscoveredHandshake,
         discovery::{
-            ComputeNoteHash, ComputeNoteNullifier, CustomMessageHandler, do_sync_state_without_handshake_discovery,
+            ComputeNoteHash, ComputeNoteNullifier, CustomMessageHandler, do_sync_state_with_secrets,
+            sync_secrets_options::SyncSecretsOptions,
         },
-        encryption::aes128,
         processing::{
             log_retrieval_request::{LogRetrievalRequest, LogSource},
             log_retrieval_response::LogRetrievalResponse,
             offchain::OffchainInboxSync,
         },
     },
-    oracle::{block_reference::BlockReference, message_processing},
-    protocol::{
-        address::AztecAddress,
-        constants::DOM_SEP__NON_INTERACTIVE_HANDSHAKE_LOG_TAG,
-        hash::{compute_log_tag, sha256_to_field},
-        traits::ToField,
-    },
-    utils::point::point_from_x_coord_and_sign,
+    oracle::message_processing,
+    protocol::address::AztecAddress,
 };
 
-/// Ephemeral-array slot used by [`get_handshake_logs_in_range`] to batch a single log-retrieval request to the oracle.
-global LOG_RETRIEVAL_REQUEST_ARRAY_SLOT: Field =
-    sha256_to_field("HANDSHAKE_REGISTRY::LOG_RETRIEVAL_REQUEST_ARRAY".as_bytes());
-
-/// Discovers handshakes addressed to the syncing account.
-///
-/// On every sync, scans the recipient-keyed tag of non-interactive handshake logs over the blocks mined since the
-/// previous sync, decrypts each matching log to recover the handshake `eph_pk`, and records it as a retractable fact
-/// whose origin is the block the log landed in, so a reorg pruning that block makes the handshake invisible again. It
-/// then falls through to [`do_sync_state_without_handshake_discovery`], which performs normal message discovery: it
-/// finds the notes of the handshakes `recipient` initiated, which they sent themselves, and passes the messages of
-/// the interactive handshakes `recipient` signed to [`process_interactive_handshake_message`].
-///
-/// `recipient` is the account PXE is syncing for: the recipient of the handshakes and messages discovered, and the
-/// scope facts are persisted under, so handshakes for one account never leak into another's list.
+/// Discovers handshakes addressed to `recipient`.
 pub(crate) unconstrained fn handshake_registry_sync(
     contract_address: AztecAddress,
     compute_note_hash: ComputeNoteHash,
     compute_note_nullifier: ComputeNoteNullifier,
     _process_custom_message: Option<CustomMessageHandler>,
-    offchain_inbox_sync: Option<OffchainInboxSync>,
+    _offchain_inbox_sync: Option<OffchainInboxSync>,
     recipient: AztecAddress,
 ) {
+    // Handshakes are delivered to their recipients via two different mechanisms:
+    //  - non-interactive ones, post-quantum or not, are encrypted for the recipient by the sender, and placed in logs
+    //    with public tags (i.e. with no secrets other than the recipient's address). This is what makes them less
+    //    private.
+    //  - interactive ones are encrypted and tagged by the recipient, who hands the raw payload to the sender, and are
+    //    processed as standard custom messages.
+    //
+    // We must therefore manually scan these recipient-keyed tags of non-interactive handshakes. We do it over the
+    // blocks mined since the previous sync, decoding each matching message to recover the material the handshake
+    // secret derives from, deriving the handshake secret, and recording it as a retractable fact.
     let cursor = SyncCursor::at(contract_address, recipient);
     let from_block = cursor.next_block_to_scan();
     let anchor_block_header = UtilityContext::new().block_header();
@@ -63,62 +60,68 @@ pub(crate) unconstrained fn handshake_registry_sync(
     let next_block = anchor_block + 1;
     let should_scan = from_block.map(|b| b != next_block).unwrap_or(true);
     if should_scan {
-        // Find all handshakes for the given recipient
-        let tag = compute_log_tag(
-            recipient.to_field(),
-            DOM_SEP__NON_INTERACTIVE_HANDSHAKE_LOG_TAG,
+        // Find all handshakes for the given recipient, requesting the logs of every tag at once.
+        let non_interactive_tag = compute_non_interactive_handshake_log_tag(recipient);
+        let mut post_quantum_tags = [0; POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT];
+        for i in 0..post_quantum_tags.len() {
+            post_quantum_tags[i] = compute_post_quantum_non_interactive_handshake_log_tag(recipient, i);
+        }
+        let logs_by_tag = get_handshake_logs_in_range(
+            contract_address,
+            [non_interactive_tag].concat(post_quantum_tags),
+            from_block,
+            Option::some(next_block),
         );
-        let logs = get_handshake_logs_in_range(contract_address, tag, from_block, Option::some(next_block));
+        // The logs of each tag come in the order of the tags.
+        let non_interactive_logs = logs_by_tag.get(0);
+        let post_quantum_tags_offset = 1;
 
         // Record all valid handshakes
-        logs.for_each(|_i, log| {
-            let ciphertext = aztec::utils::array::subbvec(log.log_payload, 0);
+        process_non_interactive_handshake_messages(recipient, contract_address, non_interactive_logs);
 
-            let _ = aes128::decrypt_with_ecdh_secret(ciphertext, recipient, contract_address)
-                .and_then(|pt| {
-                    point_from_x_coord_and_sign(pt.get(0), true).map(|pk| DiscoveredHandshake { eph_pk: pk })
-                })
-                .map(|h| record_discovered_handshake(
-                    contract_address,
-                    recipient,
-                    h,
-                    BlockReference { block_number: log.block_number, block_hash: log.block_hash },
-                ));
+        let post_quantum_logs = [0; POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT].mapi(|i, _| {
+            logs_by_tag.get(post_quantum_tags_offset + i)
         });
+        process_post_quantum_non_interactive_handshake_messages(recipient, contract_address, post_quantum_logs);
 
         cursor.advance(anchor_block_header);
     }
 
-    do_sync_state_without_handshake_discovery(
+    // The registry delivers no messages offchain, and those it delivers onchain all derive from their recipient's
+    // recipient-tsk secret.
+    do_sync_state_with_secrets(
         contract_address,
         compute_note_hash,
         compute_note_nullifier,
         Option::some(process_interactive_handshake_message),
-        offchain_inbox_sync,
+        Option::none(),
         recipient,
+        SyncSecretsOptions::new().with_recipient_tsk(),
     );
 }
 
-/// Fetches all private logs emitted under `tag` in the block range `[from_block, to_block)`.
+/// Fetches all private logs emitted under each of `tags` in the block range `[from_block, to_block)`.
 ///
-/// Thin wrapper around [`message_processing::get_logs_by_tag`] that batches a single request and unwraps the single
-/// matching response array.
-unconstrained fn get_handshake_logs_in_range(
+/// Thin wrapper around [`message_processing::get_logs_by_tag`] that batches a request per tag. Returns the logs of
+/// each tag, in the order of `tags`.
+unconstrained fn get_handshake_logs_in_range<let N: u32>(
     contract_address: AztecAddress,
-    tag: Field,
+    tags: [Field; N],
     from_block: Option<u32>,
     to_block: Option<u32>,
-) -> EphemeralArray<LogRetrievalResponse> {
-    let requests = EphemeralArray::empty_at(LOG_RETRIEVAL_REQUEST_ARRAY_SLOT);
-    requests.push(
-        LogRetrievalRequest {
-            contract_address,
-            unsiloed_tag: tag,
-            source: LogSource.PRIVATE,
-            from_block: from_block.map(|b| b as Field),
-            to_block: to_block.map(|b| b as Field),
-        },
-    );
+) -> EphemeralArray<EphemeralArray<LogRetrievalResponse>> {
+    let requests = EphemeralArray::empty();
+    for tag in tags {
+        requests.push(
+            LogRetrievalRequest {
+                contract_address,
+                unsiloed_tag: tag,
+                source: LogSource.PRIVATE,
+                from_block: from_block.map(|b| b as Field),
+                to_block: to_block.map(|b| b as Field),
+            },
+        );
+    }
 
-    message_processing::get_logs_by_tag(requests).get(0)
+    message_processing::get_logs_by_tag(requests)
 }

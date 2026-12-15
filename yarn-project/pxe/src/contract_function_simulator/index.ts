@@ -114,7 +114,7 @@ export type { RecipientInfo } from './noir-structs/recipient_info.js';
 export type { TxEffectData } from './noir-structs/tx_effect_data.js';
 export type { TxEffectWithBlockData } from './noir-structs/tx_effect_with_block_data.js';
 export type { ProvidedSecret } from './noir-structs/provided_secret.js';
-export type { MessagingSecretKind } from './noir-structs/messaging_secret_kind.js';
+export type { MessagingSecretKind } from '@aztec-labs/stdlib/logs';
 export type { ResolvedTx } from './noir-structs/resolved_tx.js';
 export type { NullifierMembershipWitnessData } from './noir-structs/nullifier_membership_witness_data.js';
 export type { PublicDataWitnessData } from './noir-structs/public_data_witness_data.js';

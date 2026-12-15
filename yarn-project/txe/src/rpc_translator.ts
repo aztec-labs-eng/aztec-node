@@ -266,6 +266,15 @@ export class RPCTranslator {
     });
   }
 
+  // eslint-disable-next-line camelcase
+  aztec_txe_setSignInteractiveHandshakes(...inputs: ForeignCallArgs) {
+    return callTxeHandler({
+      oracle: 'aztec_txe_setSignInteractiveHandshakes',
+      inputs,
+      handler: ([sign]) => this.handlerAsTxe().setSignInteractiveHandshakes(sign),
+    });
+  }
+
   // PXE oracles
 
   // eslint-disable-next-line camelcase
@@ -687,12 +696,12 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
-  aztec_utl_getPendingTaggedLogsV4(...inputs: ForeignCallArgs) {
+  aztec_utl_getPendingTaggedLogsV5(...inputs: ForeignCallArgs) {
     return callTxeHandler({
-      oracle: 'aztec_utl_getPendingTaggedLogsV4',
+      oracle: 'aztec_utl_getPendingTaggedLogsV5',
       inputs,
-      handler: ([scope, secretKinds, providedSecrets]) =>
-        this.handlerAsUtility().getPendingTaggedLogsV4(scope, secretKinds, providedSecrets),
+      handler: ([scope, secretKinds, legacySecretKinds, providedSecrets]) =>
+        this.handlerAsUtility().getPendingTaggedLogsV5(scope, secretKinds, legacySecretKinds, providedSecrets),
     });
   }
 
@@ -934,12 +943,12 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
-  aztec_utl_getEcdhMessagingSecrets(...inputs: ForeignCallArgs) {
+  aztec_utl_getSharedSecrets(...inputs: ForeignCallArgs) {
     return callTxeHandler({
-      oracle: 'aztec_utl_getEcdhMessagingSecrets',
+      oracle: 'aztec_utl_getSharedSecrets',
       inputs,
       handler: ([address, ephPksSlot, contractAddress]) =>
-        this.handlerAsUtility().getEcdhMessagingSecrets(address, ephPksSlot, contractAddress),
+        this.handlerAsUtility().getSharedSecrets(address, ephPksSlot, contractAddress),
     });
   }
 
@@ -953,12 +962,12 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
-  aztec_utl_getHybridMessagingSecret(...inputs: ForeignCallArgs) {
+  aztec_utl_getHybridSharedSecret(...inputs: ForeignCallArgs) {
     return callTxeHandler({
-      oracle: 'aztec_utl_getHybridMessagingSecret',
+      oracle: 'aztec_utl_getHybridSharedSecret',
       inputs,
       handler: ([address, ephPk, kemCiphertext, contractAddress]) =>
-        this.handlerAsUtility().getHybridMessagingSecret(address, ephPk, kemCiphertext, contractAddress),
+        this.handlerAsUtility().getHybridSharedSecret(address, ephPk, kemCiphertext, contractAddress),
     });
   }
 
@@ -1311,12 +1320,12 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
-  aztec_prv_resolveMessagingSecretStrategyV2(...inputs: ForeignCallArgs) {
+  aztec_prv_resolveMessagingSecretStrategyV3(...inputs: ForeignCallArgs) {
     return callTxeHandler({
-      oracle: 'aztec_prv_resolveMessagingSecretStrategyV2',
+      oracle: 'aztec_prv_resolveMessagingSecretStrategyV3',
       inputs,
       handler: ([sender, recipient, deliveryMode, recipientInfo]) =>
-        this.handlerAsPrivate().resolveMessagingSecretStrategyV2(sender, recipient, deliveryMode, recipientInfo),
+        this.handlerAsPrivate().resolveMessagingSecretStrategyV3(sender, recipient, deliveryMode, recipientInfo),
     });
   }
 
@@ -1339,11 +1348,11 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
-  aztec_prv_getAddressDerivedMessagingSecret(...inputs: ForeignCallArgs) {
+  aztec_prv_getAddressDerivedPreMessagingSecret(...inputs: ForeignCallArgs) {
     return callTxeHandler({
-      oracle: 'aztec_prv_getAddressDerivedMessagingSecret',
+      oracle: 'aztec_prv_getAddressDerivedPreMessagingSecret',
       inputs,
-      handler: ([sender, recipient]) => this.handlerAsPrivate().getAddressDerivedMessagingSecret(sender, recipient),
+      handler: ([sender, recipient]) => this.handlerAsPrivate().getAddressDerivedPreMessagingSecret(sender, recipient),
     });
   }
 

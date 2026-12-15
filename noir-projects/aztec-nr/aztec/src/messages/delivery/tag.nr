@@ -20,7 +20,7 @@
 //! ## Raw tags and domain separation
 //!
 //! A message's raw tag is derived from its messaging secret and index, with [`raw_tag_from_secret_and_index`]. Its log
-//! tag is the raw tag domain-separated by its delivery mode, so a messaging secret that backs both constrained and
+//! tag is the raw tag domain-separated by its delivery mode, so a messaging secret that supports both constrained and
 //! unconstrained delivery has a distinct sequence for each, such that they do not interfere with one another. The
 //! kernel then silos the log tag with the address of the contract that emits the log, and the result is the tag that
 //! appears on-chain.
@@ -28,9 +28,9 @@
 use crate::context::PrivateContext;
 use crate::keys::post_quantum::registry::get_post_quantum_public_key;
 use crate::messages::delivery::{
-    handshake::{ExistingHandshake, get_existing_app_siloed_handshake_secrets},
+    handshake::{ExistingHandshake, get_preferred_outgoing_handshake},
     messaging_secret_derivation::MessagingSecretDerivation,
-    onchain_delivery_messaging_secret::OnchainDeliveryMessagingSecret,
+    onchain_delivery_secrets::OnchainDeliverySecrets,
     OnchainDeliveryMode,
 };
 use crate::oracle::notes::get_next_tagging_index;
@@ -42,20 +42,20 @@ use crate::protocol::{
 };
 use crate::standard_addresses::STANDARD_HANDSHAKE_REGISTRY_ADDRESS;
 
-/// Resolves the messaging secret an on-chain delivery tags and encrypts its message with.
+/// Resolves the secrets that an on-chain delivery's messaging secret derives from.
 ///
 /// `messaging_secret_derivation` is the contract's compile-time choice of messaging secret derivation, or `None` for
 /// the wallet-resolved default. It must be a compile-time constant so unused derivations are eliminated.
-pub(crate) fn resolve_onchain_delivery_messaging_secret(
+pub(crate) fn resolve_onchain_delivery_secrets(
     context: &mut PrivateContext,
     mode: OnchainDeliveryMode,
     sender: AztecAddress,
     recipient: AztecAddress,
     messaging_secret_derivation: Option<MessagingSecretDerivation>,
-) -> OnchainDeliveryMessagingSecret {
+) -> OnchainDeliverySecrets {
     messaging_secret_derivation.map_or_else(
         || default_messaging_secret(context, sender, recipient, mode),
-        |derivation| derivation.into_onchain_delivery_messaging_secret(context, sender, recipient),
+        |derivation| derivation.into_onchain_delivery_secrets(context, sender, recipient, mode),
     )
 }
 
@@ -65,10 +65,17 @@ fn default_messaging_secret(
     sender: AztecAddress,
     recipient: AztecAddress,
     mode: OnchainDeliveryMode,
-) -> OnchainDeliveryMessagingSecret {
+) -> OnchainDeliverySecrets {
     // Safety: constrained delivery validates that the handshake exists, and unconstrained delivery needs no guarantees.
-    let existing_handshake =
-        unsafe { get_existing_app_siloed_handshake_secrets(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, sender, recipient) };
+    let existing_handshake = unsafe {
+        get_preferred_outgoing_handshake(
+            STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
+            sender,
+            recipient,
+            mode,
+            false,
+        )
+    };
     // Safety: the choice of strategy is unconstrained and up to the wallet, but constrained delivery verifies the
     // resulting secret, and rejects those it cannot verify.
     let strategy = unsafe {
@@ -77,8 +84,9 @@ fn default_messaging_secret(
             recipient,
             mode,
             RecipientInfo {
-                // The handshake registry derives every handshake via Diffie-Hellman.
-                existing_handshake: existing_handshake.map(|_| ExistingHandshake::classical()),
+                existing_handshake: existing_handshake.map(|handshake| {
+                    ExistingHandshake { post_quantum: handshake.details.is_post_quantum() }
+                }),
                 // Looking up the key costs a node request if the recipient had none before (as positive results are
                 // cached), which is worth making: a newly registered key makes a post-quantum handshake possible,
                 // which is preferable to every other strategy.
@@ -86,29 +94,34 @@ fn default_messaging_secret(
             },
         )
     };
-    strategy.into_onchain_delivery_messaging_secret(context, sender, recipient, existing_handshake)
+    strategy.into_onchain_delivery_secrets(
+        context,
+        sender,
+        recipient,
+        existing_handshake.map(|handshake| handshake.secrets),
+    )
 }
 
-/// Derives the log tag of the next message delivered with `onchain_delivery_messaging_secret` in `mode`, at the index
+/// Derives the log tag of the next message delivered with `onchain_delivery_secrets` in `mode`, at the index
 /// that the sender's PXE hands out.
 ///
 /// Under constrained delivery, it also constrains the messaging secret and the index, which emits the sequence
 /// nullifier: see [`super::constrained_delivery`].
 pub(crate) fn derive_log_tag(
-    onchain_delivery_messaging_secret: OnchainDeliveryMessagingSecret,
+    onchain_delivery_secrets: OnchainDeliverySecrets,
     context: &mut PrivateContext,
     mode: OnchainDeliveryMode,
     sender: AztecAddress,
     recipient: AztecAddress,
 ) -> Field {
-    let secret = onchain_delivery_messaging_secret.secret();
+    let secret = onchain_delivery_secrets.messaging_secret();
 
     // Safety: the index is untrusted. Constrained delivery constrains it below before emitting the tag; unconstrained
     // discovery tolerates gaps, so a wrong index only yields an undiscoverable tag.
     let index = unsafe { get_next_tagging_index(secret, mode) };
 
     if mode == OnchainDeliveryMode::onchain_constrained() {
-        onchain_delivery_messaging_secret.constrain(context, sender, recipient, index);
+        onchain_delivery_secrets.constrain(context, sender, recipient, index);
     }
 
     // The discovery tag stays derived from the messaging secret only, so the recipient still finds every message.
@@ -162,10 +175,12 @@ mod test {
     };
     use crate::messages::delivery::constrained_delivery::compute_recipient_tsk_sequence_nullifier;
     use crate::messages::delivery::handshake::{
-        AppSiloedHandshakeSecrets, ExistingHandshake, GET_APP_SILOED_SECRETS_SELECTOR,
+        AppSiloedHandshakeSecrets, ExistingHandshake, HandshakeDetails, OutgoingHandshake,
+        test::mock_outgoing_handshakes,
     };
     use crate::messages::delivery::{
-        messaging_secret_derivation::MessagingSecretDerivation, ResolvedMessagingSecretStrategy,
+        messaging_secret_derivation::{compute_messaging_secret, MessagingSecretDerivation, MessagingSecretKind},
+        ResolvedMessagingSecretStrategy,
     };
     use crate::oracle::resolve_messaging_secret_strategy::RecipientInfo;
     use crate::protocol::{
@@ -174,12 +189,10 @@ mod test {
         hash::{compute_log_tag, poseidon2_hash},
         traits::{FromField, Serialize, ToField},
     };
-    use crate::standard_addresses::{
-        STANDARD_HANDSHAKE_REGISTRY_ADDRESS, STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS,
-    };
+    use crate::standard_addresses::STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS;
     use crate::test::helpers::test_environment::TestEnvironment;
     use super::{
-        derive_log_tag, OnchainDeliveryMode, raw_tag_from_secret_and_index, resolve_onchain_delivery_messaging_secret,
+        derive_log_tag, OnchainDeliveryMode, raw_tag_from_secret_and_index, resolve_onchain_delivery_secrets,
         tag_from_secret_and_index, unconstrained_log_tag_from_raw_tag,
     };
     use std::test::OracleMock;
@@ -217,20 +230,23 @@ mod test {
     #[test]
     unconstrained fn reuses_an_existing_handshake_when_the_wallet_chooses_it() {
         let env = TestEnvironment::new();
-        let secret: Field = 7;
+        let pre_messaging_secret: Field = 7;
         let index: u32 = 3;
         let mode = OnchainDeliveryMode::onchain_unconstrained();
 
         env.private_context(|context| {
-            mock_existing_handshake_secrets(Option::some(
-                AppSiloedHandshakeSecrets { shared: secret, sender_only: 99 },
+            mock_existing_handshake(Option::some(
+                OutgoingHandshake {
+                    secrets: AppSiloedHandshakeSecrets { pre_messaging_secret, sender_only: 99 },
+                    details: HandshakeDetails::non_interactive(),
+                },
             ));
             let _ = OracleMock::mock("aztec_prv_getNextTaggingIndex").returns(index);
-            let resolve_oracle = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV2")
+            let resolve_oracle = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV3")
                 .with_params((
                     SENDER, RECIPIENT, mode,
                     RecipientInfo {
-                        existing_handshake: Option::some(ExistingHandshake::classical()),
+                        existing_handshake: Option::some(ExistingHandshake { post_quantum: false }),
                         has_post_quantum_public_key: false,
                     },
                 ))
@@ -238,8 +254,68 @@ mod test {
 
             assert_eq(
                 resolve_and_derive_log_tag(context, mode, Option::none()),
-                tag_from_secret_and_index(secret, index, mode),
+                tag_from_secret_and_index(
+                    compute_messaging_secret(MessagingSecretKind::handshake(), pre_messaging_secret),
+                    index,
+                    mode,
+                ),
             );
+
+            assert_eq(resolve_oracle.times_called(), 1);
+        });
+    }
+
+    #[test]
+    unconstrained fn tells_the_wallet_that_an_existing_handshake_is_post_quantum() {
+        let env = TestEnvironment::new();
+        let mode = OnchainDeliveryMode::onchain_unconstrained();
+
+        env.private_context(|context| {
+            mock_existing_handshake(Option::some(
+                OutgoingHandshake {
+                    secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 99 },
+                    details: HandshakeDetails::interactive(),
+                },
+            ));
+            let _ = OracleMock::mock("aztec_prv_getNextTaggingIndex").returns(0);
+            let resolve_oracle = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV3")
+                .with_params((
+                    SENDER, RECIPIENT, mode,
+                    RecipientInfo {
+                        existing_handshake: Option::some(ExistingHandshake { post_quantum: true }),
+                        has_post_quantum_public_key: false,
+                    },
+                ))
+                .returns(ResolvedMessagingSecretStrategy::existing_handshake());
+
+            let _ = resolve_and_derive_log_tag(context, mode, Option::none());
+
+            assert_eq(resolve_oracle.times_called(), 1);
+        });
+    }
+
+    #[test]
+    unconstrained fn tells_the_wallet_there_is_no_handshake_for_constrained_delivery_if_none_supports_it() {
+        let env = TestEnvironment::new();
+        let mode = OnchainDeliveryMode::onchain_constrained();
+
+        env.private_context(|context| {
+            mock_existing_handshake(Option::some(
+                OutgoingHandshake {
+                    secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 99 },
+                    details: HandshakeDetails::post_quantum_non_interactive(),
+                },
+            ));
+            let _ = OracleMock::mock("aztec_prv_getNextTaggingIndex").returns(3);
+            let _ = OracleMock::mock("aztec_prv_isNullifierPending").returns(false);
+            let resolve_oracle = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV3")
+                .with_params((
+                    SENDER, RECIPIENT, mode,
+                    RecipientInfo { existing_handshake: Option::none(), has_post_quantum_public_key: false },
+                ))
+                .returns(ResolvedMessagingSecretStrategy::recipient_tsk(8));
+
+            let _ = resolve_and_derive_log_tag(context, mode, Option::none());
 
             assert_eq(resolve_oracle.times_called(), 1);
         });
@@ -253,12 +329,15 @@ mod test {
         let index: u32 = 3;
 
         env.private_context(|context| {
-            mock_existing_handshake_secrets(Option::some(
-                AppSiloedHandshakeSecrets { shared: handshake_secret, sender_only: 99 },
+            mock_existing_handshake(Option::some(
+                OutgoingHandshake {
+                    secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: handshake_secret, sender_only: 99 },
+                    details: HandshakeDetails::non_interactive(),
+                },
             ));
             let _ = OracleMock::mock("aztec_prv_getNextTaggingIndex").returns(index);
-            let _ = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV2").returns(
-                ResolvedMessagingSecretStrategy::unconstrained_secret(wallet_secret),
+            let _ = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV3").returns(
+                ResolvedMessagingSecretStrategy::address_derived(wallet_secret),
             );
 
             assert_eq(
@@ -268,7 +347,7 @@ mod test {
                     Option::none(),
                 ),
                 tag_from_secret_and_index(
-                    wallet_secret,
+                    compute_messaging_secret(MessagingSecretKind::address_derived(), wallet_secret),
                     index,
                     OnchainDeliveryMode::onchain_unconstrained(),
                 ),
@@ -281,8 +360,8 @@ mod test {
         let env = TestEnvironment::new();
 
         env.private_context(|context| {
-            mock_existing_handshake_secrets(Option::none());
-            let _ = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV2").returns(
+            mock_existing_handshake(Option::none());
+            let _ = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV3").returns(
                 ResolvedMessagingSecretStrategy::existing_handshake(),
             );
 
@@ -295,25 +374,29 @@ mod test {
     }
 
     #[test]
-    unconstrained fn uses_the_resolved_unconstrained_secret_when_no_handshake_exists() {
+    unconstrained fn uses_the_resolved_arbitrary_secret_when_no_handshake_exists() {
         let env = TestEnvironment::new();
         let secret: Field = 7;
         let index: u32 = 3;
         let mode = OnchainDeliveryMode::onchain_unconstrained();
 
         env.private_context(|context| {
-            mock_existing_handshake_secrets(Option::none());
-            let resolve_oracle = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV2")
+            mock_existing_handshake(Option::none());
+            let resolve_oracle = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV3")
                 .with_params((
                     SENDER, RECIPIENT, mode,
                     RecipientInfo { existing_handshake: Option::none(), has_post_quantum_public_key: false },
                 ))
-                .returns(ResolvedMessagingSecretStrategy::unconstrained_secret(secret));
+                .returns(ResolvedMessagingSecretStrategy::arbitrary_secret(secret));
             let _ = OracleMock::mock("aztec_prv_getNextTaggingIndex").returns(index);
 
             assert_eq(
                 resolve_and_derive_log_tag(context, mode, Option::none()),
-                tag_from_secret_and_index(secret, index, mode),
+                tag_from_secret_and_index(
+                    compute_messaging_secret(MessagingSecretKind::arbitrary_secret(), secret),
+                    index,
+                    mode,
+                ),
             );
 
             // The wallet was told that there is no handshake.
@@ -327,7 +410,7 @@ mod test {
         let mode = OnchainDeliveryMode::onchain_unconstrained();
 
         env.private_context(|context| {
-            mock_existing_handshake_secrets(Option::none());
+            mock_existing_handshake(Option::none());
             let public_key = PostQuantumPublicKey { fields: [0; POST_QUANTUM_PUBLIC_KEY_SIZE_IN_FIELDS] };
             let _ = OracleMock::mock("aztec_utl_callUtilityFunction")
                 .with_params((
@@ -336,12 +419,12 @@ mod test {
                 ))
                 .returns(Option::some(public_key).serialize());
             let _ = OracleMock::mock("aztec_prv_getNextTaggingIndex").returns(0);
-            let resolve_oracle = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV2")
+            let resolve_oracle = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV3")
                 .with_params((
                     SENDER, RECIPIENT, mode,
                     RecipientInfo { existing_handshake: Option::none(), has_post_quantum_public_key: true },
                 ))
-                .returns(ResolvedMessagingSecretStrategy::unconstrained_secret(7));
+                .returns(ResolvedMessagingSecretStrategy::address_derived(7));
 
             let _ = resolve_and_derive_log_tag(context, mode, Option::none());
 
@@ -349,16 +432,16 @@ mod test {
         });
     }
 
-    #[test(should_fail_with = "an unconstrained messaging secret cannot back constrained delivery")]
-    unconstrained fn constrained_delivery_rejects_a_resolved_unconstrained_secret() {
+    #[test(should_fail_with = "an unconstrained messaging secret does not support constrained delivery")]
+    unconstrained fn constrained_delivery_rejects_a_resolved_address_derived_secret() {
         let env = TestEnvironment::new();
         let secret: Field = 7;
         let index: u32 = 0;
 
         env.private_context(|context| {
-            mock_existing_handshake_secrets(Option::none());
-            let _ = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV2").returns(
-                ResolvedMessagingSecretStrategy::unconstrained_secret(secret),
+            mock_existing_handshake(Option::none());
+            let _ = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV3").returns(
+                ResolvedMessagingSecretStrategy::address_derived(secret),
             );
             let _ = OracleMock::mock("aztec_prv_getNextTaggingIndex").returns(index);
 
@@ -373,15 +456,18 @@ mod test {
     #[test]
     unconstrained fn constrained_delivery_emits_the_sequence_nullifier_and_constrained_tag() {
         let env = TestEnvironment::new();
-        let secret: Field = 7;
+        let pre_messaging_secret: Field = 7;
         // Index > 0 so the reused secret is anchored via the previous sequence nullifier, not a registry call.
         let index: u32 = 3;
 
         env.private_context(|context| {
-            mock_existing_handshake_secrets(Option::some(
-                AppSiloedHandshakeSecrets { shared: secret, sender_only: 99 },
+            mock_existing_handshake(Option::some(
+                OutgoingHandshake {
+                    secrets: AppSiloedHandshakeSecrets { pre_messaging_secret, sender_only: 99 },
+                    details: HandshakeDetails::non_interactive(),
+                },
             ));
-            let _ = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV2").returns(
+            let _ = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV3").returns(
                 ResolvedMessagingSecretStrategy::existing_handshake(),
             );
             let _ = OracleMock::mock("aztec_prv_getNextTaggingIndex").returns(index);
@@ -393,7 +479,11 @@ mod test {
                     OnchainDeliveryMode::onchain_constrained(),
                     Option::none(),
                 ),
-                tag_from_secret_and_index(secret, index, OnchainDeliveryMode::onchain_constrained()),
+                tag_from_secret_and_index(
+                    compute_messaging_secret(MessagingSecretKind::handshake(), pre_messaging_secret),
+                    index,
+                    OnchainDeliveryMode::onchain_constrained(),
+                ),
             );
 
             // Constrained delivery emits the sequence nullifier for the (sender, recipient, secret) sequence.
@@ -404,14 +494,14 @@ mod test {
     #[test]
     unconstrained fn constrained_delivery_emits_the_recipient_tsk_sequence_nullifier_for_a_resolved_recipient_tsk() {
         let env = TestEnvironment::new();
-        let secret: Field = 7;
+        let pre_messaging_secret: Field = 7;
         // Index > 0 so the secret is anchored via the previous sequence nullifier, not a key validation request.
         let index: u32 = 3;
 
         env.private_context(|context| {
-            mock_existing_handshake_secrets(Option::none());
-            let _ = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV2").returns(
-                ResolvedMessagingSecretStrategy::recipient_tsk(secret),
+            mock_existing_handshake(Option::none());
+            let _ = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV3").returns(
+                ResolvedMessagingSecretStrategy::recipient_tsk(pre_messaging_secret),
             );
             let _ = OracleMock::mock("aztec_prv_getNextTaggingIndex").returns(index);
             let _ = OracleMock::mock("aztec_prv_isNullifierPending").returns(false);
@@ -422,13 +512,17 @@ mod test {
                     OnchainDeliveryMode::onchain_constrained(),
                     Option::none(),
                 ),
-                tag_from_secret_and_index(secret, index, OnchainDeliveryMode::onchain_constrained()),
+                tag_from_secret_and_index(
+                    compute_messaging_secret(MessagingSecretKind::recipient_tsk(), pre_messaging_secret),
+                    index,
+                    OnchainDeliveryMode::onchain_constrained(),
+                ),
             );
 
             assert_eq(context.nullifiers.len(), 1);
             assert_eq(
                 context.nullifiers.get(0).inner.value,
-                compute_recipient_tsk_sequence_nullifier(RECIPIENT, secret, index),
+                compute_recipient_tsk_sequence_nullifier(RECIPIENT, pre_messaging_secret, index),
             );
         });
     }
@@ -440,11 +534,11 @@ mod test {
         let index: u32 = 3;
 
         env.private_context(|context| {
-            let _ = OracleMock::mock("aztec_prv_getAddressDerivedMessagingSecret").returns(Option::some(secret));
+            let _ = OracleMock::mock("aztec_prv_getAddressDerivedPreMessagingSecret").returns(Option::some(secret));
             let _ = OracleMock::mock("aztec_prv_getNextTaggingIndex").returns(index);
             // The wallet's default resolution would yield a different secret, which the override must bypass.
-            let resolve_oracle = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV2").returns(
-                ResolvedMessagingSecretStrategy::unconstrained_secret(secret + 1),
+            let resolve_oracle = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV3").returns(
+                ResolvedMessagingSecretStrategy::address_derived(secret + 1),
             );
 
             // With a contract-fixed derivation, the tag comes from the override's secret, not the wallet's.
@@ -454,7 +548,11 @@ mod test {
                     OnchainDeliveryMode::onchain_unconstrained(),
                     Option::some(MessagingSecretDerivation::address_derived()),
                 ),
-                tag_from_secret_and_index(secret, index, OnchainDeliveryMode::onchain_unconstrained()),
+                tag_from_secret_and_index(
+                    compute_messaging_secret(MessagingSecretKind::address_derived(), secret),
+                    index,
+                    OnchainDeliveryMode::onchain_unconstrained(),
+                ),
             );
 
             // The override is honored: the wallet's default strategy resolution is never consulted.
@@ -462,13 +560,12 @@ mod test {
         });
     }
 
-    unconstrained fn mock_existing_handshake_secrets(maybe_secrets: Option<AppSiloedHandshakeSecrets>) {
-        let _ = OracleMock::mock("aztec_utl_callUtilityFunction")
-            .with_params((
-                STANDARD_HANDSHAKE_REGISTRY_ADDRESS, GET_APP_SILOED_SECRETS_SELECTOR,
-                [SENDER.to_field(), RECIPIENT.to_field()],
-            ))
-            .returns(maybe_secrets.serialize());
+    unconstrained fn mock_existing_handshake(maybe_handshake: Option<OutgoingHandshake>) {
+        mock_outgoing_handshakes(
+            SENDER,
+            RECIPIENT,
+            maybe_handshake.map_or(BoundedVec::new(), |handshake| BoundedVec::from_array([handshake])),
+        );
     }
 
     /// Resolves the delivery's messaging secret and derives its tag, as on-chain delivery does.
@@ -477,19 +574,13 @@ mod test {
         mode: OnchainDeliveryMode,
         messaging_secret_derivation: Option<MessagingSecretDerivation>,
     ) -> Field {
-        let onchain_delivery_messaging_secret = resolve_onchain_delivery_messaging_secret(
+        let onchain_delivery_secrets = resolve_onchain_delivery_secrets(
             context,
             mode,
             SENDER,
             RECIPIENT,
             messaging_secret_derivation,
         );
-        derive_log_tag(
-            onchain_delivery_messaging_secret,
-            context,
-            mode,
-            SENDER,
-            RECIPIENT,
-        )
+        derive_log_tag(onchain_delivery_secrets, context, mode, SENDER, RECIPIENT)
     }
 }
