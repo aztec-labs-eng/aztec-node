@@ -53,6 +53,29 @@ describe('isMessagingSecretStrategyAvailable', () => {
     },
   );
 
+  it('offers a new post-quantum non-interactive handshake only for unconstrained delivery to a post-quantum recipient', () => {
+    const strategy: MessagingSecretStrategy = { type: 'new-post-quantum-non-interactive-handshake' };
+
+    expect(
+      isMessagingSecretStrategyAvailable(
+        makeRequest({ deliveryMode: OnchainDeliveryMode.UNCONSTRAINED, recipientHasPostQuantumPublicKey: true }),
+        strategy,
+      ),
+    ).toBe(true);
+    expect(
+      isMessagingSecretStrategyAvailable(
+        makeRequest({ deliveryMode: OnchainDeliveryMode.UNCONSTRAINED, recipientHasPostQuantumPublicKey: false }),
+        strategy,
+      ),
+    ).toBe(false);
+    expect(
+      isMessagingSecretStrategyAvailable(
+        makeRequest({ deliveryMode: OnchainDeliveryMode.CONSTRAINED, recipientHasPostQuantumPublicKey: true }),
+        strategy,
+      ),
+    ).toBe(false);
+  });
+
   it('offers the address-derived and arbitrary secrets for unconstrained delivery only', async () => {
     const strategies: MessagingSecretStrategy[] = [
       { type: 'address-derived' },
@@ -127,11 +150,60 @@ describe('defaultMessagingSecretStrategy', () => {
     });
   });
 
-  it('establishes a non-interactive handshake without a handshake or an available recipient tsk', async () => {
-    await expect(defaultMessagingSecretStrategy(makeRequest({ recipientTskAvailable: false }))).resolves.toEqual({
-      type: 'new-non-interactive-handshake',
-    });
+  it('establishes a post-quantum non-interactive handshake for unconstrained delivery to a post-quantum recipient', async () => {
+    await expect(
+      defaultMessagingSecretStrategy(
+        makeRequest({ deliveryMode: OnchainDeliveryMode.UNCONSTRAINED, recipientHasPostQuantumPublicKey: true }),
+      ),
+    ).resolves.toEqual({ type: 'new-post-quantum-non-interactive-handshake' });
   });
+
+  it('establishes a non-interactive handshake for unconstrained delivery to a recipient without a post-quantum public key', async () => {
+    await expect(
+      defaultMessagingSecretStrategy(
+        makeRequest({ deliveryMode: OnchainDeliveryMode.UNCONSTRAINED, recipientHasPostQuantumPublicKey: false }),
+      ),
+    ).resolves.toEqual({ type: 'new-non-interactive-handshake' });
+  });
+
+  it('reuses an existing handshake over a post-quantum non-interactive handshake', async () => {
+    await expect(
+      defaultMessagingSecretStrategy(
+        makeRequest({
+          deliveryMode: OnchainDeliveryMode.UNCONSTRAINED,
+          existingHandshake: { postQuantum: false },
+          recipientHasPostQuantumPublicKey: true,
+        }),
+      ),
+    ).resolves.toEqual({ type: 'existing-handshake' });
+  });
+
+  it('uses the recipient tsk over a post-quantum non-interactive handshake', async () => {
+    await expect(
+      defaultMessagingSecretStrategy(
+        makeRequest({
+          deliveryMode: OnchainDeliveryMode.UNCONSTRAINED,
+          recipientTskAvailable: true,
+          recipientHasPostQuantumPublicKey: true,
+        }),
+      ),
+    ).resolves.toEqual({ type: 'recipient-tsk' });
+  });
+
+  it.each([false, true])(
+    'establishes a non-interactive handshake for constrained delivery when the recipient having a post-quantum public key is %s',
+    async recipientHasPostQuantumPublicKey => {
+      await expect(
+        defaultMessagingSecretStrategy(
+          makeRequest({
+            deliveryMode: OnchainDeliveryMode.CONSTRAINED,
+            recipientTskAvailable: false,
+            recipientHasPostQuantumPublicKey,
+          }),
+        ),
+      ).resolves.toEqual({ type: 'new-non-interactive-handshake' });
+    },
+  );
 });
 
 function makeRequest(overrides: Partial<MessagingSecretStrategyRequest> = {}): MessagingSecretStrategyRequest {

@@ -1,6 +1,6 @@
 use crate::context::PrivateContext;
 use crate::protocol::{address::AztecAddress, traits::{Deserialize, Serialize}, utils::reader::Reader};
-use super::{handshake::AppSiloedHandshakeSecrets, onchain_delivery_secrets::OnchainDeliverySecrets};
+use super::{handshake::{AppSiloedHandshakeSecrets, HandshakeDetails}, onchain_delivery_secrets::OnchainDeliverySecrets};
 
 global NEW_NON_INTERACTIVE_HANDSHAKE: u8 = 1;
 global ADDRESS_DERIVED: u8 = 2;
@@ -8,6 +8,7 @@ global NEW_INTERACTIVE_HANDSHAKE: u8 = 3;
 global RECIPIENT_TSK: u8 = 4;
 global EXISTING_HANDSHAKE: u8 = 5;
 global ARBITRARY_SECRET: u8 = 6;
+global NEW_POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE: u8 = 7;
 
 /// The outcome of the wallet's messaging secret strategy.
 ///
@@ -34,12 +35,13 @@ impl ResolvedMessagingSecretStrategy {
         Self { kind: NEW_NON_INTERACTIVE_HANDSHAKE, pre_messaging_secret: 0 }
     }
 
-    /// The address-derived pre messaging secret of the sender and the recipient. Only sound for unconstrained delivery.
+    /// The address-derived pre messaging secret of the sender and the recipient. It only supports unconstrained
+    /// delivery.
     pub fn address_derived(pre_messaging_secret: Field) -> Self {
         Self { kind: ADDRESS_DERIVED, pre_messaging_secret }
     }
 
-    /// The pre messaging secret of a secret the wallet chose. Only sound for unconstrained delivery.
+    /// The pre messaging secret of a secret the wallet chose. It only supports unconstrained delivery.
     pub fn arbitrary_secret(pre_messaging_secret: Field) -> Self {
         Self { kind: ARBITRARY_SECRET, pre_messaging_secret }
     }
@@ -47,6 +49,11 @@ impl ResolvedMessagingSecretStrategy {
     /// A handshake for the contract to establish.
     pub fn new_interactive_handshake() -> Self {
         Self { kind: NEW_INTERACTIVE_HANDSHAKE, pre_messaging_secret: 0 }
+    }
+
+    /// A post-quantum handshake for the contract to establish. It only supports unconstrained delivery.
+    pub fn new_post_quantum_non_interactive_handshake() -> Self {
+        Self { kind: NEW_POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE, pre_messaging_secret: 0 }
     }
 
     /// The recipient's pre messaging secret derived from their tagging key (see
@@ -71,14 +78,18 @@ impl ResolvedMessagingSecretStrategy {
         recipient: AztecAddress,
         existing_handshake: Option<AppSiloedHandshakeSecrets>,
     ) -> OnchainDeliverySecrets {
+        let new_handshake_details = self.new_handshake_details();
         if self.kind == EXISTING_HANDSHAKE {
             OnchainDeliverySecrets::existing_handshake(existing_handshake.expect(
                 f"the wallet chose to reuse a handshake from {sender} to {recipient}, but none is registered",
             ))
-        } else if self.kind == NEW_NON_INTERACTIVE_HANDSHAKE {
-            OnchainDeliverySecrets::new_non_interactive_handshake(context, sender, recipient)
-        } else if self.kind == NEW_INTERACTIVE_HANDSHAKE {
-            OnchainDeliverySecrets::new_interactive_handshake(context, sender, recipient)
+        } else if new_handshake_details.is_some() {
+            OnchainDeliverySecrets::new_handshake(
+                context,
+                sender,
+                recipient,
+                new_handshake_details.unwrap_unchecked(),
+            )
         } else if self.kind == RECIPIENT_TSK {
             OnchainDeliverySecrets::recipient_tsk(self.pre_messaging_secret)
         } else if self.kind == ADDRESS_DERIVED {
@@ -93,18 +104,24 @@ impl ResolvedMessagingSecretStrategy {
         }
     }
 
+    /// The details of the handshake this strategy establishes, if it establishes one.
+    fn new_handshake_details(self) -> Option<HandshakeDetails> {
+        if self.kind == NEW_NON_INTERACTIVE_HANDSHAKE {
+            Option::some(HandshakeDetails::non_interactive())
+        } else if self.kind == NEW_INTERACTIVE_HANDSHAKE {
+            Option::some(HandshakeDetails::interactive())
+        } else if self.kind == NEW_POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE {
+            Option::some(HandshakeDetails::post_quantum_non_interactive())
+        } else {
+            Option::none()
+        }
+    }
+
     /// Validates a raw discriminant, as deserialization must always reject unknown values.
     fn from_parts(kind: u8, pre_messaging_secret: Field) -> Self {
         let resolved = Self { kind, pre_messaging_secret };
         assert(
-            (
-                (
-                    (kind == EXISTING_HANDSHAKE)
-                        | (kind == NEW_NON_INTERACTIVE_HANDSHAKE)
-                        | (kind == NEW_INTERACTIVE_HANDSHAKE)
-                )
-                    & (pre_messaging_secret == 0)
-            )
+            (((kind == EXISTING_HANDSHAKE) | resolved.new_handshake_details().is_some()) & (pre_messaging_secret == 0))
                 | (kind == ADDRESS_DERIVED)
                 | (kind == ARBITRARY_SECRET)
                 | (kind == RECIPIENT_TSK),
@@ -140,6 +157,8 @@ mod test {
         let arbitrary_secret = ResolvedMessagingSecretStrategy::arbitrary_secret(42);
         let interactive = ResolvedMessagingSecretStrategy::new_interactive_handshake();
         let recipient_tsk = ResolvedMessagingSecretStrategy::recipient_tsk(42);
+        let post_quantum_non_interactive =
+            ResolvedMessagingSecretStrategy::new_post_quantum_non_interactive_handshake();
 
         assert(ResolvedMessagingSecretStrategy::deserialize(existing.serialize()) == existing);
         assert(ResolvedMessagingSecretStrategy::deserialize(non_interactive.serialize()) == non_interactive);
@@ -147,6 +166,10 @@ mod test {
         assert(ResolvedMessagingSecretStrategy::deserialize(arbitrary_secret.serialize()) == arbitrary_secret);
         assert(ResolvedMessagingSecretStrategy::deserialize(interactive.serialize()) == interactive);
         assert(ResolvedMessagingSecretStrategy::deserialize(recipient_tsk.serialize()) == recipient_tsk);
+        assert(
+            ResolvedMessagingSecretStrategy::deserialize(post_quantum_non_interactive.serialize())
+                == post_quantum_non_interactive,
+        );
     }
 
     #[test(should_fail_with = "unrecognized resolved messaging secret strategy kind")]
@@ -167,5 +190,10 @@ mod test {
     #[test(should_fail_with = "unrecognized resolved messaging secret strategy kind")]
     fn deserializing_interactive_handshake_with_nonzero_secret_fails() {
         let _ = ResolvedMessagingSecretStrategy::deserialize([3, 123]);
+    }
+
+    #[test(should_fail_with = "unrecognized resolved messaging secret strategy kind")]
+    fn deserializing_post_quantum_non_interactive_handshake_with_nonzero_secret_fails() {
+        let _ = ResolvedMessagingSecretStrategy::deserialize([7, 123]);
     }
 }

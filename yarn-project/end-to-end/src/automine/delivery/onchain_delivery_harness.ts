@@ -77,6 +77,7 @@ export function buildMessageDeliveryTest(opts: {
     recipient: TestWallet,
     recipientAddress: AztecAddress,
     sender: AztecAddress,
+    recipientAccount: InitialAccountData,
   ) => Promise<void>;
   // Serves the custom requests issued during the sender's simulations (e.g. the registry's interactive-handshake
   // signature request).
@@ -234,7 +235,7 @@ export function buildMessageDeliveryTest(opts: {
       await ensureHandshakeRegistryPublished(walletRecipient, recipient);
       await walletRecipient.registerContract(contractInstance, OnchainDeliveryTestContract.artifact);
 
-      await recipientRegistration?.(walletRecipient, recipient, sender);
+      await recipientRegistration?.(walletRecipient, recipient, sender, additionallyFundedAccounts[0]);
 
       if (recipientSetup === 'recipient-and-sender-pxes') {
         await createRecipientAccount(walletSender);

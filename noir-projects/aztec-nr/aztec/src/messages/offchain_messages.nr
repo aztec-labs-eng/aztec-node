@@ -1,7 +1,7 @@
 use crate::{
     keys::{
         ephemeral::generate_positive_ephemeral_key_pair,
-        hybrid_shared_secret::HybridSharedSecret,
+        hybrid_shared_secret::AppSiloedHybridSharedSecret,
         post_quantum::{
             dummy_kem_ciphertext::dummy_kem_ciphertext,
             mlkem768::{KEM_CIPHERTEXT_SIZE_IN_FIELDS, KemCiphertext},
@@ -69,10 +69,10 @@ pub unconstrained fn deliver_offchain_message_with_ecdh_secret(
 
 /// Variant of [`deliver_offchain_message_with_ecdh_secret`] for a hybrid messaging secret.
 ///
-/// `ciphertext` is encrypted with the messaging secret that the executing contract gets from `hybrid_shared_secret`.
+/// `ciphertext` is encrypted with the messaging secret that derives from `hybrid_shared_secret`.
 pub(crate) unconstrained fn deliver_offchain_message_with_hybrid_secret(
     ciphertext: [Field; MESSAGE_CIPHERTEXT_LEN],
-    hybrid_shared_secret: HybridSharedSecret,
+    hybrid_shared_secret: AppSiloedHybridSharedSecret,
     recipient: AztecAddress,
 ) {
     emit_offchain_message(
@@ -142,7 +142,7 @@ pub(crate) unconstrained fn split_offchain_message_payload(
 
 mod test {
     use crate::keys::{
-        hybrid_shared_secret::create_hybrid_shared_secret,
+        hybrid_shared_secret::create_app_siloed_hybrid_shared_secret,
         post_quantum::mlkem768::{KEM_CIPHERTEXT_SIZE_IN_FIELDS, KemCiphertext},
     };
     use crate::messages::encoding::MESSAGE_CIPHERTEXT_LEN;
@@ -205,8 +205,9 @@ mod test {
         let recipient = env.create_light_account();
         let public_key = derive_post_quantum_public_key(recipient);
 
-        let hybrid_shared_secret = env.private_context(|_| {
-            let hybrid_shared_secret = create_hybrid_shared_secret(recipient, public_key).unwrap();
+        let hybrid_shared_secret = env.private_context(|context| {
+            let hybrid_shared_secret =
+                create_app_siloed_hybrid_shared_secret(recipient, public_key, context.this_address());
             deliver_offchain_message_with_hybrid_secret(make_ciphertext(), hybrid_shared_secret, recipient);
             hybrid_shared_secret
         });

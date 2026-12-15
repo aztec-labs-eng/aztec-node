@@ -23,9 +23,6 @@ const DOM_SEP__MESSAGING_SECRET = 569875836;
 /** Domain separator for recipient tsk pre messaging secrets. Mirrors the separator of the same name in aztec-nr. */
 const DOM_SEP__RECIPIENT_TSK_PRE_MESSAGING_SECRET = 808584139;
 
-/** Domain separator for hybrid pre messaging secrets. Mirrors the separator of the same name in aztec-nr. */
-const DOM_SEP__HYBRID_PRE_MESSAGING_SECRET = 4017572592;
-
 /**
  * A kind of messaging secret, one for each derivation of pre messaging secrets. Mirrors `MessagingSecretKind` in
  * aztec-nr.
@@ -107,14 +104,6 @@ export async function computeAddressDerivedPreMessagingSecret({
 }): Promise<Fr | undefined> {
   const sharedSecretPoint = await computeAddressDerivedSharedSecretPoint(localAddress, localIvsk, externalAddress);
   return sharedSecretPoint && computeArbitrarySecretPreMessagingSecret(sharedSecretPoint, app, recipient);
-}
-
-/**
- * Computes the hybrid pre messaging secret of a hybrid shared secret by siloing it to `app`. Mirrors
- * `compute_hybrid_pre_messaging_secret` in aztec-nr.
- */
-export function computeHybridPreMessagingSecret(hybridSharedSecret: Fr, app: AztecAddress): Promise<Fr> {
-  return poseidon2HashWithSeparator([hybridSharedSecret, app], DOM_SEP__HYBRID_PRE_MESSAGING_SECRET);
 }
 
 /**
