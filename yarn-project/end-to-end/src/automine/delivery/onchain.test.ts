@@ -159,7 +159,7 @@ describe('onchain delivery', () => {
           expect(await readNoteValues(walletRecipient)).toEqual([...noteValuesBeforeSend, 80n]);
         });
 
-        it('the hook is told whether the handshake is post-quantum, and can replace a classical one', async () => {
+        it('the hook is told of the post-quantum handshake over a newer classical one', async () => {
           const { readNoteValues, sender, sendNote, walletRecipient } = getCell();
           const existingHandshakes: MessagingSecretStrategyRequest['existingHandshake'][] = [];
           const recordingExistingHandshake =
@@ -172,19 +172,13 @@ describe('onchain delivery', () => {
           senderHook = recordingExistingHandshake(() => Promise.resolve({ type: 'new-non-interactive-handshake' }));
           await sendNote(100n).send({ from: sender });
 
-          senderHook = recordingExistingHandshake(request =>
-            request.existingHandshake?.postQuantum
-              ? Promise.resolve({ type: 'existing-handshake' })
-              : newInteractiveHandshake(request),
-          );
+          senderHook = recordingExistingHandshake(() => Promise.resolve({ type: 'existing-handshake' }));
           await sendNote(101n).send({ from: sender });
-          await sendNote(102n).send({ from: sender });
 
-          // The cell's interactive handshake, the non-interactive one replacing it, and the interactive one replacing
-          // that.
-          expect(existingHandshakes).toEqual([{ postQuantum: true }, { postQuantum: false }, { postQuantum: true }]);
+          // The cell's interactive handshake, both before and after the newer non-interactive one.
+          expect(existingHandshakes).toEqual([{ postQuantum: true }, { postQuantum: true }]);
           await walletRecipient.sync();
-          expect(await readNoteValues(walletRecipient)).toEqual(expect.arrayContaining([100n, 101n, 102n]));
+          expect(await readNoteValues(walletRecipient)).toEqual(expect.arrayContaining([100n, 101n]));
         });
       },
     });

@@ -82,12 +82,13 @@ describe('delivery/constrained', () => {
   // sequence, on an established handshake or on one the batch's first send bootstraps. Each test uses its own
   // recipient.
   describe('concurrency and batching', () => {
-    // Constrained sends to one `(sender, recipient)` pair are strictly ordered: the first send bootstraps the
-    // handshake and every send emits a nullifier keyed only on `(sender, recipient, secret, index)`. Two sends fired
-    // in parallel read the same index and collide, so one tx is rejected. Marked `it.failing` because this is a
-    // protocol limitation, not a bug: it documents the constraint and will start failing (prompting its removal) if
-    // parallel sends to a single pair ever become supported. The working alternative is the batched test below.
+    // Constrained sends on one handshake are strictly ordered: every send emits a nullifier keyed only on
+    // `(sender, recipient, secret, index)`. Two sends fired in parallel on an established handshake read the same index
+    // and collide, so one tx is rejected. Marked `it.failing` because this is a protocol limitation, not a bug: it
+    // documents the constraint and will start failing (prompting its removal) if parallel sends to a single pair ever
+    // become supported. The working alternative is the batched test below.
     it.failing('cannot fan out constrained sends on the same sequence in parallel', async () => {
+      await registry.methods.non_interactive_handshake(sender, recipient).send({ from: sender });
       await Promise.all([
         contract.methods.emit_note(recipient, 1).send({ from: sender }),
         contract.methods.emit_note(recipient, 1).send({ from: sender }),

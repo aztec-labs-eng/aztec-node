@@ -11,23 +11,21 @@ use sync::handshake_registry_sync;
 
 /// Registry for the message-delivery handshake protocol.
 ///
-/// The registry establishes a handshake secret between a sender and a recipient, and stores one current note for each
-/// `(recipient, sender)` pair. A handshake supports both constrained and unconstrained delivery modes. The handshake
-/// secret never leaves the registry: contracts are only given app-siloed secrets, via
-/// [`HandshakeRegistry::non_interactive_handshake`] and [`HandshakeRegistry::interactive_handshake`] (when establishing
-/// a handshake), [`HandshakeRegistry::get_app_siloed_handshake`] (for an existing one) and
-/// [`HandshakeRegistry::get_handshakes`] (for the handshakes a recipient discovered).
-/// [`HandshakeRegistry::validate_handshake`] checks app-siloed secrets against an existing handshake.
+/// The registry establishes handshake secrets between a sender and a recipient. The handshake secrets never leaves the
+/// registry: contracts are only given app-siloed secrets, via [`HandshakeRegistry::non_interactive_handshake`] and
+/// [`HandshakeRegistry::interactive_handshake`] (when establishing a handshake),
+/// [`HandshakeRegistry::get_app_siloed_handshakes`] (for the existing ones) and [`HandshakeRegistry::get_handshakes`]
+/// (for the handshakes a recipient discovered). [`HandshakeRegistry::validate_handshake_for_constrained_delivery`]
+/// checks app-siloed secrets against an existing handshake.
 ///
-/// Re-handshaking does not revoke already-started constrained-delivery sequences; it only replaces the registry note
-/// used for [validation][`HandshakeRegistry::validate_handshake`].
+/// Handshakes cannot be revoked: once created they remain valid forever.
 ///
 /// A handshake can be established two ways: [`HandshakeRegistry::non_interactive_handshake`], where the sender acts
 /// alone and the handshake secret derives from an ECDH exchange, and [`HandshakeRegistry::interactive_handshake`],
 /// where the handshake secret derives from a shared secret that the recipient signs at establishment time. Both store
 /// the same note for the sender to use during message delivery. Non-interactive handshakes are less private. The note
 /// records which way the handshake was established and what it guarantees, in [`HandshakeDetails`] that
-/// [`HandshakeRegistry::get_app_siloed_handshake`] returns.
+/// [`HandshakeRegistry::get_app_siloed_handshakes`] returns.
 ///
 /// Each handshake secret can be established only once: storing a handshake emits its
 /// [nullifier](crate::handshake_secret::compute_handshake_secret_nullifier), so a transaction that stores
@@ -35,7 +33,7 @@ use sync::handshake_registry_sync;
 #[aztec(::aztec::macros::AztecConfig::new().custom_sync_state(crate::handshake_registry_sync))]
 pub contract HandshakeRegistry {
     use crate::{
-        handshake_note::HandshakeNote,
+        handshake_note::{find_handshake_secret, HandshakeNote},
         handshake_secret::{
             compute_handshake_pre_messaging_secret, compute_handshake_secret_nullifier,
             compute_interactive_handshake_secret,
@@ -49,17 +47,26 @@ pub contract HandshakeRegistry {
         keys::{
             ecdh_shared_secret::{compute_app_siloed_shared_secret_from_point, derive_ecdh_shared_secret},
             ephemeral::generate_positive_ephemeral_key_pair,
+            getters::get_public_keys,
         },
         macros::{functions::{external, internal}, storage::storage},
         messages::delivery::{
             handshake::{
-                AppSiloedHandshake, AppSiloedHandshakeSecrets, HandshakeDetails, HandshakePage, MAX_HANDSHAKES_PER_PAGE,
+                AppSiloedHandshake, AppSiloedHandshakePage, AppSiloedHandshakeSecrets, HandshakeDetails, HandshakePage,
+                MAX_HANDSHAKES_PER_PAGE,
             },
             MessageDelivery,
         },
+        note::{
+            constants::MAX_NOTES_PER_PAGE,
+            note_getter_options::{NoteGetterOptions, SortOrder},
+            note_interface::NoteProperties,
+            note_viewer_options::NoteViewerOptions,
+        },
         oracle::{random::random, resolve_custom_request::resolve_custom_request},
         protocol::{address::AztecAddress, hash::sha256_to_field, traits::{Deserialize, ToField}},
-        state_vars::{Map, Owned, PrivateMutable},
+        state_vars::{Map, Owned, PrivateSet},
+        utils::comparison::Comparator,
     };
     use std::embedded_curve_ops::EmbeddedCurvePoint;
 
@@ -72,8 +79,8 @@ pub contract HandshakeRegistry {
 
     #[storage]
     struct Storage<Context> {
-        /// One current [`HandshakeNote`] per `(recipient, sender)` pair.
-        handshakes: Map<AztecAddress, Owned<PrivateMutable<HandshakeNote, Context>, Context>, Context>,
+        /// The [`HandshakeNote`]s of each `(recipient, sender)` pair, owned by the sender.
+        handshakes: Map<AztecAddress, Owned<PrivateSet<HandshakeNote, Context>, Context>, Context>,
     }
 
     /// Performs a non-interactive handshake from `sender` to `recipient`.
@@ -90,7 +97,7 @@ pub contract HandshakeRegistry {
     ///
     /// ## Panics
     ///
-    /// If `recipient` is not a valid curve point.
+    /// If `recipient` is not a valid curve point, or if the transaction has no access to `sender`'s keys.
     #[external("private")]
     fn non_interactive_handshake(sender: AztecAddress, recipient: AztecAddress) -> AppSiloedHandshakeSecrets {
         let (eph_pk, handshake_secret) = self.internal._generate_handshake_secret(recipient);
@@ -114,8 +121,9 @@ pub contract HandshakeRegistry {
     ///
     /// ## Panics
     ///
-    /// If the returned public keys do not derive `recipient`'s address, or if the signature does not verify. A
-    /// transaction that stores a handshake with a shared secret that was already stored for `recipient` is invalid.
+    /// If `recipient` is not a valid address, if the recipient's signature does not verify, or if the transaction has
+    /// no access to `sender`'s keys. A transaction that stores a handshake with a shared secret that was already stored
+    /// for `recipient` is invalid.
     #[external("private")]
     fn interactive_handshake(sender: AztecAddress, recipient: AztecAddress) -> AppSiloedHandshakeSecrets {
         let recipient_signature = self.internal._request_and_verify_signature(recipient);
@@ -130,48 +138,92 @@ pub contract HandshakeRegistry {
         )
     }
 
-    /// Asserts that `secrets` match the stored handshake from `sender` to `recipient`, for the caller (`msg_sender()`).
+    /// Asserts that `secrets` belong to a handshake supporting constrained delivery.
+    ///
+    /// The handshake must be one stored from `sender` to `recipient`, and `secrets` its app-siloed secrets for the
+    /// caller (`msg_sender()`).
     ///
     /// Apps that receive handshake secrets from an untrusted source call this once to validate those secrets
-    /// against the registry's latest stored handshake.
+    /// against the registry before delivering messages with them under constrained delivery.
     ///
-    /// # Panics
-    /// If no stored handshake for `(sender, recipient)` silos to the provided secrets under the calling contract's
-    /// address.
+    /// ## Panics
+    ///
+    /// If no handshake stored for `(sender, recipient)` silos to `secrets` under the calling contract's address and
+    /// supports constrained delivery.
     #[external("private")]
-    fn validate_handshake(sender: AztecAddress, recipient: AztecAddress, secrets: AppSiloedHandshakeSecrets) {
-        let replacement_note_message = self.storage.handshakes.at(recipient).at(sender).get_note();
-        let note = replacement_note_message.get_note();
-
-        assert(note.app_siloed_secrets_for(self.msg_sender()) == secrets, "no matching handshake");
-
-        // `PrivateMutable::get_note` proves the current note by nullifying and recreating it. Deliver the
-        // replacement to the sender so later validation calls can prove the same current handshake again. It is
-        // delivered the same way as `_store` delivers the note it stores, for the same reasons.
-        replacement_note_message.deliver(MessageDelivery::onchain_unconstrained()
-            .with_sender(sender)
-            .via_recipient_tsk_secret());
-    }
-
-    /// Returns the current handshake from `sender` to `recipient`, or `None` if there is none.
-    ///
-    /// As with every function here, the secrets are siloed to the caller. Contracts that need a constrained proof that
-    /// some app-siloed secrets match the current handshake call [`HandshakeRegistry::validate_handshake`].
-    #[external("utility")]
-    unconstrained fn get_app_siloed_handshake(
+    fn validate_handshake_for_constrained_delivery(
         sender: AztecAddress,
         recipient: AztecAddress,
-    ) -> Option<AppSiloedHandshake> {
-        let handshake = self.storage.handshakes.at(recipient).at(sender);
+        secrets: AppSiloedHandshakeSecrets,
+    ) {
+        let caller = self.msg_sender();
+        let handshakes = self.storage.handshakes.at(recipient).at(sender);
 
-        if handshake.is_initialized() {
-            let note = handshake.view_note();
-            Option::some(
-                AppSiloedHandshake { secrets: note.app_siloed_secrets_for(self.msg_sender()), details: note.details() },
-            )
-        } else {
-            Option::none()
+        // The caller wants to validate that there is a handshake that yields app-siloed `secrets`, but the handshakes
+        // are stored as raw secrets, so we can't simply search if any match. Instead, we perform an unconstrained query
+        // first in which we check all stored handshakes to find a matching one, and if there is one we then prove its
+        // existence.
+
+        // Safety: the handshake secret is a hint we use to search for an existing note below, which is then asserted
+        // to app-silo into the provided secrets.
+        let handshake_secret =
+            unsafe { find_handshake_secret(handshakes.storage_slot, handshakes.owner, caller, secrets) };
+        assert(handshake_secret.is_some(), "no matching handshake");
+
+        let notes = handshakes.get_notes(NoteGetterOptions::new()
+            .select(HandshakeNote::properties().handshake_secret, Comparator.EQ, handshake_secret.unwrap_unchecked())
+            .set_limit(1));
+        assert(notes.len() != 0, "no matching handshake");
+
+        let note = notes.get(0).note;
+        assert_eq(note.app_siloed_secrets_for(caller), secrets, "no matching handshake");
+        assert(note.details().supports_constrained_delivery(), "the handshake does not support constrained delivery");
+    }
+
+    /// Returns a page of the handshakes from `sender` to `recipient`, newest first.
+    ///
+    /// The handshakes are ordered by the number of the anchor block of the transaction that stored each, and those
+    /// with the same anchor block in no particular order. The page holds up to [`MAX_HANDSHAKES_PER_PAGE`] of them,
+    /// starting at position `page_offset` in that order.
+    ///
+    /// `total_count` is the number of handshakes from `sender` to `recipient`, so more remain after the page while
+    /// `page_offset` plus the number of items is less than it. A `page_offset` past the last handshake returns no
+    /// items and a `total_count` of `page_offset`.
+    ///
+    /// As with every function here, the secrets are siloed to the caller. Contracts that need a constrained proof that
+    /// some app-siloed secrets match a stored handshake call
+    /// [`HandshakeRegistry::validate_handshake_for_constrained_delivery`].
+    #[external("utility")]
+    unconstrained fn get_app_siloed_handshakes(
+        sender: AztecAddress,
+        recipient: AztecAddress,
+        page_offset: u32,
+    ) -> AppSiloedHandshakePage {
+        let caller = self.msg_sender();
+        let handshakes = self.storage.handshakes.at(recipient).at(sender);
+
+        let mut items = BoundedVec::new();
+        // The number of handshakes read from `page_offset` on: the first `MAX_HANDSHAKES_PER_PAGE` fill the page, and
+        // the rest are only counted.
+        let mut read: u32 = 0;
+        let mut has_more = true;
+        while has_more {
+            let notes = handshakes.view_notes(NoteViewerOptions::new()
+                .sort(HandshakeNote::properties().anchor_block_number, SortOrder.DESC)
+                .set_offset(page_offset + read));
+            for i in 0..notes.len() {
+                if items.len() < MAX_HANDSHAKES_PER_PAGE {
+                    let note = notes.get(i);
+                    items.push(
+                        AppSiloedHandshake { secrets: note.app_siloed_secrets_for(caller), details: note.details() },
+                    );
+                }
+            }
+            read += notes.len();
+            has_more = notes.len() == MAX_NOTES_PER_PAGE;
         }
+
+        AppSiloedHandshakePage { items, total_count: page_offset + read }
     }
 
     /// Creates the message from which `recipient` discovers an interactive handshake they are about to sign.
@@ -198,7 +250,8 @@ pub contract HandshakeRegistry {
     ///
     /// `total_count` is the full list length, so callers can determine whether more pages remain.
     ///
-    /// # Privacy
+    /// ## Privacy
+    ///
     /// PXE authorizes this read for any calling contract without consulting the wallet's `authorizeUtilityCall`
     /// hook, so any contract executing for `recipient` can see how many handshakes that account discovered. As with
     /// every function here, the secrets are siloed to the caller.
@@ -222,7 +275,8 @@ pub contract HandshakeRegistry {
     /// Returns `(eph_pk, handshake_secret)`: the ephemeral public key the recipient learns, and the handshake secret,
     /// which is the ECDH shared secret `S = eph_sk * recipient_point` siloed to this contract.
     ///
-    /// # Panics
+    /// ## Panics
+    ///
     /// If `recipient` is not a valid curve point.
     #[internal("private")]
     fn _generate_handshake_secret(recipient: AztecAddress) -> (EmbeddedCurvePoint, Field) {
@@ -240,8 +294,7 @@ pub contract HandshakeRegistry {
 
     /// Stores a handshake from `sender` to `recipient` with `handshake_secret` and `details`.
     ///
-    /// Inserts or replaces the current [`HandshakeNote`] owned by `sender` for `recipient`, and returns the app-siloed
-    /// secrets for the caller (`msg_sender()`).
+    /// Returns the app-siloed secrets for the caller (`msg_sender()`).
     ///
     /// Emits the nullifier of `handshake_secret`, so a transaction that stores a handshake secret that was already
     /// stored is invalid.
@@ -252,12 +305,26 @@ pub contract HandshakeRegistry {
         handshake_secret: Field,
         details: HandshakeDetails,
     ) -> AppSiloedHandshakeSecrets {
+        // Requiring `sender`'s nullifier hiding key keeps anyone else from creating a handshake owned by `sender`. If
+        // this happened, `sender` might then use it, and its (malicious) creator could read the messages delivered with
+        // it. Delivering the note with a secret derived from `sender`'s tagging key, below, is a second defense, as the
+        // registry only finds `sender`'s messages under tags derived from that key.
+        // `sender`'s nullifier hiding key and tagging key are therefore acting not as authentication keys but instead
+        // protecting their privacy (matching their security model), as they prevent third parties from learning about
+        // their activity.
+        let _ = self.context.request_nhk_app(get_public_keys(sender).npk_m_hash);
+
         self.context.push_nullifier_unsafe(compute_handshake_secret_nullifier(handshake_secret));
 
         // Safety: an uncooperative sender could pick a non-random value, but the sender-only secret only protects the
         // sender's own ability to advance their sequence, so a bad value only harms themselves.
         let sender_secret = unsafe { random() };
-        let note = HandshakeNote::new(handshake_secret, sender_secret, details);
+        let note = HandshakeNote::new(
+            handshake_secret,
+            sender_secret,
+            details,
+            self.context.get_anchor_block_header().block_number(),
+        );
 
         // We deliver onchain unconstrained rather than offchain so the note is discoverable via normal PXE sync. This
         // is a self-send (the note is owned by and delivered to `sender`), so a secret derived from `sender`'s tagging
@@ -268,9 +335,9 @@ pub contract HandshakeRegistry {
         // flow's runtime registry check, which would otherwise embed the registry's own address in its bytecode and
         // make its deploy address depend on itself. The tagging key derivation uses no sender, but delivery still needs
         // one: `with_sender` keeps it from depending on the wallet supplying a default.
-        self.storage.handshakes.at(recipient).at(sender).initialize_or_replace(|_| note).deliver(
-            MessageDelivery::onchain_unconstrained().with_sender(sender).via_recipient_tsk_secret(),
-        );
+        self.storage.handshakes.at(recipient).at(sender).insert(note).deliver(MessageDelivery::onchain_unconstrained()
+            .with_sender(sender)
+            .via_recipient_tsk_secret());
 
         note.app_siloed_secrets_for(self.msg_sender())
     }
@@ -284,7 +351,8 @@ pub contract HandshakeRegistry {
     /// [`RecipientSignature`], which contains the shared secret and all the data needed to verify the signature
     /// in-circuit.
     ///
-    /// # Panics
+    /// ## Panics
+    ///
     /// If the returned public keys do not derive `recipient`'s address, the signing key does not match, or the
     /// signature does not verify.
     #[internal("private")]

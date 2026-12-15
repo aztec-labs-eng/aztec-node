@@ -11,7 +11,8 @@ use aztec::{
     ephemeral::EphemeralArray,
     messages::{
         discovery::{
-            ComputeNoteHash, ComputeNoteNullifier, CustomMessageHandler, do_sync_state_without_handshake_discovery,
+            ComputeNoteHash, ComputeNoteNullifier, CustomMessageHandler, do_sync_state_with_secrets,
+            sync_secrets_options::SyncSecretsOptions,
         },
         encryption::aes128,
         processing::{
@@ -39,10 +40,9 @@ global LOG_RETRIEVAL_REQUEST_ARRAY_SLOT: Field =
 /// On every sync, scans the recipient-keyed tag of non-interactive handshake logs over the blocks mined since the
 /// previous sync, decrypts each matching log to recover the handshake's ephemeral public key, derives the handshake
 /// secret from it, and records it as a retractable fact whose origin is the block the log landed in, so a reorg pruning
-/// that block makes the handshake invisible again. It then falls through to
-/// [`do_sync_state_without_handshake_discovery`], which performs normal message discovery: it finds the notes of the
-/// handshakes `recipient` initiated, which they sent themselves, and passes the messages of the interactive handshakes
-/// `recipient` signed to [`process_interactive_handshake_message`].
+/// that block makes the handshake invisible again. It then performs normal message discovery (limited to the delivery
+/// mechanisms used by it): it finds the notes of the handshakes `recipient` initiated, which they sent themselves, and
+/// passes the messages of the interactive handshakes `recipient` signed to [`process_interactive_handshake_message`].
 ///
 /// `recipient` is the account PXE is syncing for: the recipient of the handshakes and messages discovered, and the
 /// scope facts are persisted under, so handshakes for one account never leak into another's list.
@@ -51,7 +51,7 @@ pub(crate) unconstrained fn handshake_registry_sync(
     compute_note_hash: ComputeNoteHash,
     compute_note_nullifier: ComputeNoteNullifier,
     _process_custom_message: Option<CustomMessageHandler>,
-    offchain_inbox_sync: Option<OffchainInboxSync>,
+    _offchain_inbox_sync: Option<OffchainInboxSync>,
     recipient: AztecAddress,
 ) {
     let cursor = SyncCursor::at(contract_address, recipient);
@@ -90,13 +90,16 @@ pub(crate) unconstrained fn handshake_registry_sync(
         cursor.advance(anchor_block_header);
     }
 
-    do_sync_state_without_handshake_discovery(
+    // The registry delivers no messages offchain, and those it delivers onchain all derive from their recipient's
+    // recipient-tsk secret.
+    do_sync_state_with_secrets(
         contract_address,
         compute_note_hash,
         compute_note_nullifier,
         Option::some(process_interactive_handshake_message),
-        offchain_inbox_sync,
+        Option::none(),
         recipient,
+        SyncSecretsOptions::new().with_recipient_tsk(),
     );
 }
 

@@ -615,7 +615,9 @@ describe('Private Execution test suite', () => {
         buildNote(80n, ownerCompleteAddress.address, storageSlot),
       ]);
 
-      noteStore.getNotes.mockResolvedValue(notes);
+      noteStore.getNotes.mockImplementation(filter =>
+        Promise.resolve(filter.contractAddress.equals(contractAddress) ? notes : []),
+      );
 
       const consumedNotes = await asyncMap(notes, async ({ note, noteNonce, randomness }) => {
         const noteHash = await computeNoteHash(note, owner, storageSlot, randomness);
@@ -662,7 +664,9 @@ describe('Private Execution test suite', () => {
       const storageSlot = StatefulTestContractArtifact.storageLayout['notes'].slot;
 
       const notes = await Promise.all([buildNote(balance, ownerCompleteAddress.address, storageSlot)]);
-      noteStore.getNotes.mockResolvedValue(notes);
+      noteStore.getNotes.mockImplementation(filter =>
+        Promise.resolve(filter.contractAddress.equals(contractAddress) ? notes : []),
+      );
 
       const consumedNotes = await asyncMap(notes, async ({ note, noteNonce, randomness }) => {
         const noteHash = await computeNoteHash(note, owner, storageSlot, randomness);
