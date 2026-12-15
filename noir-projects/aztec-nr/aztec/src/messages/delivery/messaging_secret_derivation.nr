@@ -256,7 +256,7 @@ mod test {
     #[test]
     unconstrained fn non_interactive_handshake_reuses_an_existing_handshake() {
         let env = TestEnvironment::new();
-        let secrets = AppSiloedHandshakeSecrets { shared: 7, sender_only: 99 };
+        let secrets = AppSiloedHandshakeSecrets { messaging_secret: 7, sender_only: 99 };
 
         env.private_context(|context| {
             mock_existing_handshake_secrets(Option::some(secrets));
@@ -270,7 +270,7 @@ mod test {
     #[test]
     unconstrained fn non_interactive_handshake_creates_a_fresh_one_when_none_exists() {
         let env = TestEnvironment::new();
-        let secrets = AppSiloedHandshakeSecrets { shared: 7, sender_only: 99 };
+        let secrets = AppSiloedHandshakeSecrets { messaging_secret: 7, sender_only: 99 };
 
         env.private_context(|context| {
             mock_existing_handshake_secrets(Option::none());
@@ -278,14 +278,14 @@ mod test {
 
             let onchain_delivery_messaging_secret = MessagingSecretDerivation::non_interactive_handshake()
                 .into_onchain_delivery_messaging_secret(context, SENDER, RECIPIENT);
-            assert_eq(onchain_delivery_messaging_secret.secret(), secrets.shared);
+            assert_eq(onchain_delivery_messaging_secret.secret(), secrets.messaging_secret);
         });
     }
 
     #[test]
     unconstrained fn interactive_handshake_reuses_an_existing_handshake() {
         let env = TestEnvironment::new();
-        let secrets = AppSiloedHandshakeSecrets { shared: 7, sender_only: 99 };
+        let secrets = AppSiloedHandshakeSecrets { messaging_secret: 7, sender_only: 99 };
 
         env.private_context(|context| {
             mock_existing_handshake_secrets(Option::some(secrets));
@@ -299,7 +299,7 @@ mod test {
     #[test]
     unconstrained fn interactive_handshake_creates_a_fresh_one_when_none_exists() {
         let env = TestEnvironment::new();
-        let secrets = AppSiloedHandshakeSecrets { shared: 7, sender_only: 99 };
+        let secrets = AppSiloedHandshakeSecrets { messaging_secret: 7, sender_only: 99 };
 
         env.private_context(|context| {
             mock_existing_handshake_secrets(Option::none());
@@ -307,7 +307,7 @@ mod test {
 
             let onchain_delivery_messaging_secret = MessagingSecretDerivation::interactive_handshake()
                 .into_onchain_delivery_messaging_secret(context, SENDER, RECIPIENT);
-            assert_eq(onchain_delivery_messaging_secret.secret(), secrets.shared);
+            assert_eq(onchain_delivery_messaging_secret.secret(), secrets.messaging_secret);
         });
     }
 

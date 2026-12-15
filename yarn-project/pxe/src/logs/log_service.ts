@@ -202,7 +202,7 @@ export class LogService {
    * messaging secret that found it.
    *
    * @param secretKinds - Which of the secrets that PXE derives or stores for the recipient to search with.
-   * @param providedSecrets - App-siloed secrets that PXE cannot enumerate itself, passed in by the contract as it
+   * @param providedSecrets - Messaging secrets that PXE cannot enumerate itself, passed in by the contract as it
    * syncs, such as those of the handshakes it discovers onchain. PXE searches them alongside the secrets derived from
    * the recipient's keys and those registered for the recipient.
    */
@@ -344,7 +344,7 @@ export class LogService {
 
   /**
    * Computes one secret per wallet registered handshake and delivery mode. A handshake-backed sender tags messages with the
-   * bare app-siloed secret, one tag domain per delivery mode.
+   * bare messaging secret, one tag domain per delivery mode.
    */
   async #getWalletRegisteredHandshakeSecrets(
     recipient: AztecAddress,

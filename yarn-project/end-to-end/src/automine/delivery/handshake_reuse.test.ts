@@ -107,7 +107,7 @@ describe('handshake_reuse', () => {
           const { contract, sender, recipient } = getCell();
           const readHandshakeSecret = async () => {
             const { result } = await contract.methods
-              .get_app_siloed_secrets(sender, recipient)
+              .get_messaging_secret(sender, recipient)
               .simulate({ from: sender });
             return result;
           };

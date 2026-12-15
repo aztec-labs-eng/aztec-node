@@ -3,18 +3,19 @@ import { NO_FROM } from '@aztec-labs/aztec.js/account';
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
 import { BatchCall } from '@aztec-labs/aztec.js/contracts';
 import type { Wallet } from '@aztec-labs/aztec.js/wallet';
-import { type Fq, Fr } from '@aztec-labs/foundation/curves/bn254';
+import { Fq, Fr } from '@aztec-labs/foundation/curves/bn254';
 import { Point } from '@aztec-labs/foundation/curves/grumpkin';
 import { HandshakeRegistryContract } from '@aztec-labs/noir-contracts.js/HandshakeRegistry';
 import { OnchainDeliveryTestContract } from '@aztec-labs/noir-test-contracts.js/OnchainDeliveryTest';
 import { UtilityExecutionOracle } from '@aztec-labs/pxe/simulator';
 import { STANDARD_HANDSHAKE_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/handshake-registry/constants';
-import { computeAddressSecret, deriveMasterIncomingViewingSecretKey } from '@aztec-labs/stdlib/keys';
 import {
-  computeMessagingSecretFromPoint,
-  deriveEcdhSharedSecretPoint,
-  protectFromForgery,
-} from '@aztec-labs/stdlib/logs';
+  computeAddressSecret,
+  deriveMasterIncomingViewingSecretKey,
+  derivePublicKeyFromSecretKey,
+} from '@aztec-labs/stdlib/keys';
+import { deriveEcdhSharedSecretPoint } from '@aztec-labs/stdlib/logs';
+import { TX_ERROR_EXISTING_NULLIFIER } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 
 import { AUTOMINE_E2E_OPTS } from '../../fixtures/fixtures.js';
@@ -57,14 +58,14 @@ describe('delivery/constrained', () => {
     await contract.methods.emit_note(recipient, 1).send({ from: sender });
 
     const { result: secretAfterFirstSend } = await contract.methods
-      .get_app_siloed_secrets(sender, recipient)
+      .get_messaging_secret(sender, recipient)
       .simulate({ from: sender });
     expect(secretAfterFirstSend).toBeDefined();
 
     await contract.methods.emit_event(recipient, 1).send({ from: sender });
 
     const { result: secret } = await contract.methods
-      .get_app_siloed_secrets(sender, recipient)
+      .get_messaging_secret(sender, recipient)
       .simulate({ from: sender });
     // The second send reuses the handshake rather than bootstrapping a new one: the secret is unchanged.
     expect(secret).toEqual(secretAfterFirstSend);
@@ -103,7 +104,7 @@ describe('delivery/constrained', () => {
       await contract.methods.emit_two_events(batchRecipient).send({ from: sender });
 
       const { result: secret } = await contract.methods
-        .get_app_siloed_secrets(sender, batchRecipient)
+        .get_messaging_secret(sender, batchRecipient)
         .simulate({ from: sender });
       expect(secret).toBeDefined();
 
@@ -124,7 +125,7 @@ describe('delivery/constrained', () => {
       ]).send({ from: sender });
 
       const { result: secret } = await contract.methods
-        .get_app_siloed_secrets(sender, batchRecipient2)
+        .get_messaging_secret(sender, batchRecipient2)
         .simulate({ from: sender });
       expect(secret).toBeDefined();
 
@@ -142,7 +143,7 @@ describe('delivery/constrained', () => {
       await contract.methods.emit_two_events(batchRecipient3).send({ from: sender });
 
       const { result: secret } = await contract.methods
-        .get_app_siloed_secrets(sender, batchRecipient3)
+        .get_messaging_secret(sender, batchRecipient3)
         .simulate({ from: sender });
       expect(secret).toBeDefined();
 
@@ -160,7 +161,7 @@ describe('delivery/constrained', () => {
       ]).send({ from: sender });
 
       const { result: secret } = await contract.methods
-        .get_app_siloed_secrets(sender, batchRecipient4)
+        .get_messaging_secret(sender, batchRecipient4)
         .simulate({ from: sender });
       expect(secret).toBeDefined();
 
@@ -202,10 +203,11 @@ describe('delivery/constrained: rejects unsound sources', () => {
   });
 });
 
-// Regression test: a recipient must not be able to forge a handshake that reuses an honest handshake's tag stream.
-// The ECDH secret is symmetric, so the recipient can recompute it and mint a colliding handshake; aztec-nr's
-// `protect_from_forgery` docs walk the full argument. The forgery forces bob's ephemeral key via the same
-// `getRandomField` oracle that unit tests mock, intercepted at the PXE, as a real attacker does by running its own PXE.
+// Regression test: a recipient must not be able to store a second handshake with an honest handshake's secret, which
+// would let it emit logs under that handshake's constrained tags. The ECDH secret is symmetric, so the recipient can
+// reproduce it as the sender of a handshake addressed to the honest handshake's ephemeral key. The test forces both
+// ephemeral keys via the same `getRandomField` oracle that unit tests mock, intercepted at the PXE, as a real attacker
+// does for its own by running its own PXE.
 describe('constrained delivery handshake forgery', () => {
   jest.setTimeout(300_000);
 
@@ -214,7 +216,6 @@ describe('constrained delivery handshake forgery', () => {
   let alice: AztecAddress;
   let bob: AztecAddress;
   let bobAddressSecret: Fq;
-  let contract: OnchainDeliveryTestContract;
   let registry: HandshakeRegistryContract;
 
   beforeAll(async () => {
@@ -236,48 +237,48 @@ describe('constrained delivery handshake forgery', () => {
     );
 
     await ensureHandshakeRegistryPublished(wallet, alice);
-    ({ contract } = await OnchainDeliveryTestContract.deploy(wallet).send({ from: alice }));
     registry = HandshakeRegistryContract.at(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, wallet);
   });
 
   afterAll(() => teardown());
 
-  it('binding the ephemeral key stops a recipient from reproducing an honest handshake secret', async () => {
-    await registry.methods.non_interactive_handshake(alice, bob).send({ from: alice });
-
-    await wallet.sync();
-    const { result: page } = await registry.methods.get_handshakes(bob, 0).simulate({ from: bob });
-    const aliceEphemeralPublicKey = page.items.storage[0].eph_pk;
-
-    const { result: honestSecret } = await contract.methods
-      .get_app_siloed_secrets(alice, bob)
-      .simulate({ from: alice });
-    expect(honestSecret).toBeDefined();
-
-    // bob forges a handshake addressed to alice's ephemeral key, with its OWN ephemeral forced to its address point,
-    // which by the symmetry above reproduces alice's raw shared point.
-    const forgedRecipient = AztecAddress.fromFieldUnsafe(new Fr(aliceEphemeralPublicKey.x));
-    await withForcedEphemeral(new Fr(bobAddressSecret.toBigInt()), () =>
-      registry.methods.non_interactive_handshake(bob, forgedRecipient).send({ from: bob }),
+  it('a recipient cannot store a second handshake with an honest handshake secret', async () => {
+    const aliceEphemeralSecretKey = await randomSecretKeyForPositivePublicKey();
+    await withForcedEphemeral(aliceEphemeralSecretKey, () =>
+      registry.methods.non_interactive_handshake(alice, bob).send({ from: alice }),
     );
-    const { result: forgedSecret } = await contract.methods
-      .get_app_siloed_secrets(bob, forgedRecipient)
-      .simulate({ from: bob });
+    const aliceEphemeralPublicKey = await derivePublicKeyFromSecretKey(new Fq(aliceEphemeralSecretKey.toBigInt()));
 
-    // The premise of the test: the forgery's secret is the one that bob's forced ephemeral key yields.
-    const forgedRecipientPoint = await forgedRecipient.toAddressPoint();
-    const forgedSecretPoint = await protectFromForgery(
-      await deriveEcdhSharedSecretPoint(bobAddressSecret, forgedRecipientPoint),
-      await bob.toAddressPoint(),
-      forgedRecipientPoint,
+    // bob forges a handshake addressed to alice's ephemeral key, with its own ephemeral key forced to its address
+    // secret.
+    const forgedRecipient = AztecAddress.fromFieldUnsafe(aliceEphemeralPublicKey.x);
+
+    // The premise of the test: the forgery's ECDH secret is the honest one.
+    expect(await deriveEcdhSharedSecretPoint(bobAddressSecret, await forgedRecipient.toAddressPoint())).toEqual(
+      await deriveEcdhSharedSecretPoint(new Fq(aliceEphemeralSecretKey.toBigInt()), await bob.toAddressPoint()),
     );
-    const expectedSecret = await computeMessagingSecretFromPoint(forgedSecretPoint, contract.address);
-    expect(forgedSecret).toEqual(expectedSecret.toBigInt());
 
-    // The forgery uses a different ephemeral key, so the forgery protection makes the two secrets diverge.
-    expect(forgedSecret).not.toEqual(honestSecret);
+    await expect(
+      withForcedEphemeral(new Fr(bobAddressSecret.toBigInt()), () =>
+        registry.methods.non_interactive_handshake(bob, forgedRecipient).send({ from: bob }),
+      ),
+    ).rejects.toThrow(TX_ERROR_EXISTING_NULLIFIER);
   });
 });
+
+/**
+ * Returns a random secret key whose public key has a positive y-coordinate, which is the only kind that a handshake
+ * accepts as its ephemeral key. It is below the field modulus, so {@link withForcedEphemeral} can force it.
+ */
+async function randomSecretKeyForPositivePublicKey(): Promise<Fr> {
+  while (true) {
+    const secretKey = Fr.random();
+    const [, isPositive] = (await derivePublicKeyFromSecretKey(new Fq(secretKey.toBigInt()))).toXAndSign();
+    if (isPositive) {
+      return secretKey;
+    }
+  }
+}
 
 /**
  * Runs `fn` with the first value that each function execution draws from the in-circuit `random()` oracle forced to

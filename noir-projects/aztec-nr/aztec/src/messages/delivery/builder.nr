@@ -160,22 +160,16 @@ impl MessageDelivery {
     /// ## Guarantees
     ///
     /// The message will be stored on-chain in a private log, as part of the transaction's effects, and will be
-    /// retrievable in the future without requiring any backups. The ciphertext will be decryptable by the recipient
-    /// using the messaging secret that tags it, and the log will be tagged so that the recipient can efficiently find
-    /// it.
+    /// retrievable in the future without requiring any backups. The recipient is guaranteed to find the message and
+    /// decrypt it, and the sender cannot alter its contents. No third party can make the delivery fail.
     ///
-    /// ## Sequences
+    /// ## Concurrent Deliveries
     ///
-    /// So that the recipient finds every message, the messages delivered to a recipient with the same messaging secret
-    /// form a sequence: each one takes the next index, and its delivery proves that the previous one was delivered. The
-    /// recipient scans a sequence's tags in order.
+    /// Transactions that deliver messages from one contract with the same messaging secret must land one after another,
+    /// as concurrent ones can fail. So must transactions that make different contracts' first deliveries with the same
+    /// handshake. Several such deliveries can share a single transaction however.
     ///
-    /// Transactions that deliver on the same sequence must therefore land one after another, as concurrent ones can
-    /// fail, while transactions that deliver to different recipients do not affect each other. Several messages on one
-    /// sequence can share a transaction.
-    ///
-    /// Third parties cannot interfere with a sequence to make these transactions fail: only the sequence's senders can
-    /// extend it.
+    /// Transactions that deliver to different recipients do not affect each other.
     ///
     /// ## Costs
     ///

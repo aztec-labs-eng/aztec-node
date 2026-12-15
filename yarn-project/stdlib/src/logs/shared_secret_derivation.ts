@@ -92,7 +92,7 @@ export function computeHybridSharedSecret(
 /**
  * Protects a handshake's shared secret from being forged by the recipient: `S' = hash(ephPk, recipientPoint) * S`.
  *
- * Mirrors aztec-nr's `protect_from_forgery` and must stay byte-compatible with it.
+ * Older handshake registries store the result as the secret of a handshake.
  *
  * @param secret - The raw shared secret `S` to protect.
  * @param ephPk - The handshake's ephemeral public key.

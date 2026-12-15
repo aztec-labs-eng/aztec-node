@@ -1,7 +1,7 @@
 //! Tests for onchain message delivery through the public message-delivery API.
 //!
 //! The constrained tests exercise the sender-side helper flow indirectly via note/event delivery: resolve or
-//! bootstrap the app-siloed handshake secret, reserve the next per-secret index, constrain that index, emit the
+//! bootstrap the handshake messaging secret, reserve the next per-secret index, constrain that index, emit the
 //! sequence nullifier, then emit the tagged private log. The malformed-log test lands a constrained tag without its
 //! sequence nullifier so the next real delivery must reject the broken sequence. The unconstrained tests cover
 //! delivery in the mode without sequence nullifiers, alongside and independent of the constrained flow.
@@ -97,11 +97,11 @@ unconstrained fn unconstrained_delivery_works_alongside_constrained_delivery() {
             registry.get_app_siloed_secrets(sender, recipient),
         )
         .expect(f"constrained delivery should have stored a handshake");
-    assert(handshake.shared != expected_unconstrained_secret);
+    assert(handshake.messaging_secret != expected_unconstrained_secret);
 
     let next_constrained_index = env.call_private(
         sender,
-        test_contract.next_index_for_secret(handshake.shared, MessageDelivery::onchain_constrained().into()),
+        test_contract.next_index_for_secret(handshake.messaging_secret, MessageDelivery::onchain_constrained().into()),
     );
     assert_eq(next_constrained_index, 1);
 }
@@ -120,7 +120,7 @@ unconstrained fn rehandshake_replaces_registry_secret_for_future_delivery() {
             registry.get_app_siloed_secrets(sender, recipient),
         )
         .expect(f"first delivery should have stored a handshake")
-        .shared;
+        .messaging_secret;
 
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
     let second_secret = env
@@ -130,7 +130,7 @@ unconstrained fn rehandshake_replaces_registry_secret_for_future_delivery() {
             registry.get_app_siloed_secrets(sender, recipient),
         )
         .expect(f"re-handshake should have stored a replacement handshake")
-        .shared;
+        .messaging_secret;
     assert(first_secret != second_secret, "re-handshake should produce a distinct secret");
 
     env.call_private_opts(sender, authorizing(registry_address), test_contract.emit_event(recipient, 1));
@@ -157,7 +157,7 @@ unconstrained fn a_tx_with_two_sends_reuses_the_handshake_of_the_first() {
             registry.get_app_siloed_secrets(sender, recipient),
         )
         .expect(f"the first send should have stored a handshake")
-        .shared;
+        .messaging_secret;
     let next_index = env.call_private(
         sender,
         test_contract.next_index_for_secret(secret, MessageDelivery::onchain_constrained().into()),
@@ -194,7 +194,7 @@ unconstrained fn interactive_handshake_reuses_an_existing_registry_handshake() {
             registry.get_app_siloed_secrets(sender, recipient),
         )
         .expect(f"handshake should be siloed for the test contract")
-        .shared;
+        .messaging_secret;
 
     // No resolver is configured, so this only succeeds because the existing handshake is reused instead of
     // establishing a fresh interactive one.
@@ -265,7 +265,7 @@ unconstrained fn fails_at_index_above_zero_without_prior_nullifier() {
             registry.get_app_siloed_secrets(sender, recipient),
         )
         .expect(f"handshake should be siloed for the test contract")
-        .shared;
+        .messaging_secret;
 
     env.call_private(sender, test_contract.emit_constrained_log_without_nullifier(secret, 0));
 

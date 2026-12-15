@@ -1,13 +1,11 @@
+use crate::handshake_secret::compute_handshake_messaging_secret;
 use aztec::{
     macros::notes::note,
-    messages::delivery::{
-        handshake::AppSiloedHandshakeSecrets, messaging_secret_derivation::compute_messaging_secret_from_point,
-    },
+    messages::delivery::handshake::AppSiloedHandshakeSecrets,
     protocol::{
         address::AztecAddress,
         constants::DOM_SEP__CONSTRAINED_MSG_SENDER_SECRET,
         hash::poseidon2_hash_with_separator,
-        point::EmbeddedCurvePoint,
         traits::{Deserialize, Packable, Serialize, ToField},
     },
 };
@@ -19,24 +17,23 @@ use aztec::{
 #[derive(Deserialize, Eq, Packable, Serialize)]
 #[note]
 pub struct HandshakeNote {
-    /// The handshake's shared secret point, with the forgery protection applied (see
-    /// [`protect_from_forgery`](aztec::messages::delivery::handshake::protect_from_forgery)).
-    secret: EmbeddedCurvePoint,
+    /// The handshake's secret, which the recipient can also derive.
+    handshake_secret: Field,
     /// The random secret the [sender-only secret][AppSiloedHandshakeSecrets::sender_only] derives from, generated when
     /// the handshake is stored and never shared with the recipient.
     sender_secret: Field,
 }
 
 impl HandshakeNote {
-    pub(crate) fn new(shared_secret: EmbeddedCurvePoint, sender_secret: Field) -> Self {
-        Self { secret: shared_secret, sender_secret }
+    pub(crate) fn new(handshake_secret: Field, sender_secret: Field) -> Self {
+        Self { handshake_secret, sender_secret }
     }
 
     /// Returns the [app-siloed handshake secrets][AppSiloedHandshakeSecrets] for `caller`, so that each contract gets
     /// different values for the same note.
     pub(crate) fn app_siloed_secrets_for(self, caller: AztecAddress) -> AppSiloedHandshakeSecrets {
         AppSiloedHandshakeSecrets {
-            shared: compute_messaging_secret_from_point(self.secret, caller),
+            messaging_secret: compute_handshake_messaging_secret(self.handshake_secret, caller),
             sender_only: poseidon2_hash_with_separator(
                 [self.sender_secret, caller.to_field()],
                 DOM_SEP__CONSTRAINED_MSG_SENDER_SECRET,
