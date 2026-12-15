@@ -77,11 +77,28 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 ## 6.2.0
 
+### Aztec.js
+
+#### New features
+
+- **`EthCheatCodes.mineUntilFinalized` mines L1 blocks until a block is final** ([#768](https://github.com/aztec-labs-eng/aztec-node/pull/768)). `cheatCodes.eth.mineUntilFinalized(blockNumber)` mines blocks on anvil until the block that anvil reports as finalized is at or after `blockNumber`. An optional second argument sets the largest number of blocks to mine.
+
+### CLI
+
+#### Fixes
+
+- **A wallet can send a transaction right after a time warp of 24 hours on the local network** ([#769](https://github.com/aztec-labs-eng/aztec-node/pull/769)). On a network started with `aztec start --local-network`, after `warpL2TimeAtLeastTo` or `warpL2TimeAtLeastBy` moved the time by 24 hours or more, the first transaction of each wallet failed with `Highest aged index (57) must not exceed highest finalized index (49)` until about 32 more blocks were mined. The warp now also makes the earlier blocks final, so a test needs no extra blocks after it.
+
+- **`aztec-wallet` runs from the `azteclabs/aztec` image** ([#763](https://github.com/aztec-labs-eng/aztec-node/pull/763)). The image shipped the wallet's code without its `inquirer` dependency, so `node /usr/src/yarn-project/cli-wallet/dest/bin/index.js` failed with `ERR_MODULE_NOT_FOUND: Cannot find package 'inquirer'` before running any command. Every image up to this one is affected. The wallet installed from npm as `@aztec-labs/cli-wallet` was not.
+
+## 6.1.0
+
 ### Aztec.nr
 
 #### New features
 
 - **`get_tx_effects_with_block` returns each settled transaction's effects with the block that included it** ([#550](https://github.com/aztec-labs-eng/aztec-node/pull/550)). A contract that calls it needs a PXE on oracle interface 33.1 or later.
+
 - **`NoteValidationRequest` is public** ([#535](https://github.com/aztec-labs-eng/aztec-node/pull/535)), exported from `aztec::messages::processing` with `owner()`, `storage_slot()`, `packed_note()` and `tx_hash()` accessors.
 
 #### Breaking changes
@@ -97,6 +114,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 #### New features
 
 - **`getPrivateEvents` returns each event's commitment randomness**, in `PackedPrivateEvent.randomness` ([#618](https://github.com/aztec-labs-eng/aztec-node/pull/618)). Together with the event's selector and packed content it is the preimage of the event's commitment, so a user can disclose a single private event: anyone can recompute the commitment, silo it with the contract address and find it in the nullifier tree. `BaseWallet.getPrivateEvents` is unchanged, so apps behind a wallet do not receive it.
+
 - **The `resolveExpirationAndPadding` hook lets a wallet choose a transaction's expiration timestamp and side-effect padding** ([#601](https://github.com/aztec-labs-eng/aztec-node/pull/601)). The PXE calls it before the final reset and tail kernels, and in kernelless simulation, with the anchor block's timestamp, the latest expiration the kernels allow, and how many side effects of each kind the transaction creates. The hook returns the expiration timestamp to publish and the length to pad each side-effect array to. The PXE fills the padding with random values shaped like real side effects, and rejects answers the kernels cannot publish. Simulation pads the same way, so its gas estimate includes the padding. `roundDownTxExpirationTimestamp` is exported so a hook can keep the default expiration. Without the hook, proving behaves as before.
 
 #### Breaking changes
@@ -131,21 +149,25 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 #### Fixes
 
 - **Errors in PXE logs keep their message and stack** ([#599](https://github.com/aztec-labs-eng/aztec-node/pull/599)). They were logged as `{}`.
+
 - **Kernelless simulation reports the expiration timestamp the proven transaction publishes** ([#600](https://github.com/aztec-labs-eng/aztec-node/pull/600)). It skipped the cap at each called contract's class id update horizon and the PXE's rounding, so a simulated transaction could expire an hour later than the same transaction once proven.
+
 - **A browser PXE store survives a reload during a commit** ([#578](https://github.com/aztec-labs-eng/aztec-node/pull/578)). A worker killed mid-commit left a journal SQLite never rolled back, and the next open failed with `SQLITE_CORRUPT`. The bundled sqlite3mc is now 2.6.1, on SQLite 3.54.0.
+
 - **A browser PXE store survives a page navigation during its first open** ([#551](https://github.com/aztec-labs-eng/aztec-node/pull/551)). Such an open left the store's file pool short, and every later open failed with `SQLITE_CANTOPEN` until the site's data was cleared.
 
 ### Aztec.js
 
 #### New features
 
-- **`EthCheatCodes.mineUntilFinalized` mines L1 blocks until a block is final** ([#768](https://github.com/aztec-labs-eng/aztec-node/pull/768)). `cheatCodes.eth.mineUntilFinalized(blockNumber)` mines blocks on anvil until the block that anvil reports as finalized is at or after `blockNumber`. An optional second argument sets the largest number of blocks to mine.
 - **`getAllPublicEvents` returns every public event that matches a filter, oldest first** ([#624](https://github.com/aztec-labs-eng/aztec-node/pull/624)), from `@aztec-labs/aztec.js/events`. The filter is either a block range, whose `fromBlock` is required, or a `txHash`. Every page the read fetches comes from the fork of its `referenceBlock`, which defaults to the node's latest block when the read starts: the read throws if that block leaves the chain, and returns no events after it. One call can make many requests to the node and holds every event in memory, so split long ranges.
 
 #### Breaking changes
 
 - **The packages require Node.js 24** ([#673](https://github.com/aztec-labs-eng/aztec-node/pull/673)). Every package's `engines.node` is now `>=24`, up from `>=20.16`.
+
 - **An app on this version cannot parse `simulateTx` results that carry tagged logs from a wallet on an earlier version** ([#620](https://github.com/aztec-labs-eng/aztec-node/pull/620)). The `AppTaggingSecret` in those results now requires a `deliveryMode` field, which earlier versions write as `kind`.
+
 - **`L1RollupConstants` no longer has `rollupManaLimit`** ([#546](https://github.com/aztec-labs-eng/aztec-node/pull/546)). Governance can raise the limit on L1 at any time, so read it with `RollupContract.getManaLimit()`. The node's `getL1Constants` still returns the field, filled with the live value, but it is deprecated and no longer part of the response type.
 
 #### Deprecations
@@ -160,6 +182,4 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Fixes
 
-- **A wallet can send a transaction right after a time warp of 24 hours on the local network** ([#769](https://github.com/aztec-labs-eng/aztec-node/pull/769)). On a network started with `aztec start --local-network`, after `warpL2TimeAtLeastTo` or `warpL2TimeAtLeastBy` moved the time by 24 hours or more, the first transaction of each wallet failed with `Highest aged index (57) must not exceed highest finalized index (49)` until about 32 more blocks were mined. The warp now also makes the earlier blocks final, so a test needs no extra blocks after it.
-- **`aztec-wallet` runs from the `azteclabs/aztec` image** ([#763](https://github.com/aztec-labs-eng/aztec-node/pull/763)). The image shipped the wallet's code without its `inquirer` dependency, so `node /usr/src/yarn-project/cli-wallet/dest/bin/index.js` failed with `ERR_MODULE_NOT_FOUND: Cannot find package 'inquirer'` before running any command. Every image up to this one is affected. The wallet installed from npm as `@aztec-labs/cli-wallet` was not.
 - **`aztec test` no longer crashes on a slow reader or hangs when the TXE dies** ([#592](https://github.com/aztec-labs-eng/aztec-node/pull/592)). When its output went to a pipe that filled up, nargo exited with code 101. It now also fails up front when port 8081 is taken, and reports the TXE's exit status if the TXE dies before it starts listening.
