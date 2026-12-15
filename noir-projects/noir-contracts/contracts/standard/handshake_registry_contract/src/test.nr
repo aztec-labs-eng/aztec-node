@@ -1,22 +1,29 @@
 use crate::handshake_note::{find_handshake_secret, HandshakeNote};
 use crate::handshake_secret::compute_handshake_secret_nullifier;
 use crate::HandshakeRegistry;
+use crate::recipient_signature::RecipientSignature;
 use crate::sync::cursor::SyncCursor;
 use crate::sync::discovered_handshakes::{get_all_discovered_handshakes, origin_block_numbers};
 
 use aztec::{
+    context::PrivateContext,
     messages::delivery::{
         handshake::{
             AppSiloedHandshakeSecrets, GET_INCOMING_HANDSHAKES_SELECTOR, GET_OUTGOING_HANDSHAKES_SELECTOR,
-            HandshakeDetails, HandshakePage, IncomingHandshake, INTERACTIVE_HANDSHAKE_SELECTOR, MAX_HANDSHAKES_PER_PAGE,
-            NON_INTERACTIVE_HANDSHAKE_SELECTOR, OutgoingHandshake, VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR,
+            HandshakeDetails, HandshakePage, IncomingHandshake, INTERACTIVE_HANDSHAKE_REQUEST_KIND,
+            INTERACTIVE_HANDSHAKE_SELECTOR, MAX_HANDSHAKES_PER_PAGE, NON_INTERACTIVE_HANDSHAKE_SELECTOR,
+            OutgoingHandshake, VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR,
         },
+        MessageDelivery,
         messaging_secret_derivation::get_recipient_tsk_messaging_secret,
         raw_tag_from_secret_and_index,
         unconstrained_log_tag_from_raw_tag,
     },
     note::constants::MAX_NOTES_PER_PAGE,
-    oracle::nullifiers::check_nullifier_exists,
+    oracle::{
+        notes::get_next_tagging_index, nullifiers::check_nullifier_exists,
+        resolve_custom_request::resolve_custom_request,
+    },
     protocol::{
         address::AztecAddress,
         constants::{DOM_SEP__NON_INTERACTIVE_HANDSHAKE_LOG_TAG, MAX_NOTE_HASHES_PER_CALL, PRIVATE_LOG_SIZE_IN_FIELDS},
@@ -24,13 +31,28 @@ use aztec::{
         traits::{Deserialize, FromField, ToField},
     },
     state_vars::{Map, Owned, PrivateSet, StateVariable},
-    test::helpers::{test_environment::{CallPrivateOptions, ExecuteUtilityOptions, TestEnvironment}, txe_oracles},
+    test::helpers::{
+        test_environment::{CallPrivateOptions, ExecuteUtilityOptions, TestEnvironment, TestEnvironmentOptions},
+        txe_oracles,
+    },
 };
 
 use std::test::OracleMock;
 
 unconstrained fn setup() -> (TestEnvironment, AztecAddress, AztecAddress, AztecAddress, AztecAddress) {
-    let mut env = TestEnvironment::new();
+    setup_opts(TestEnvironmentOptions::new())
+}
+
+unconstrained fn setup_with_interactive_handshakes_signed() -> (TestEnvironment, AztecAddress, AztecAddress, AztecAddress, AztecAddress) {
+    setup_opts(
+        TestEnvironmentOptions::new().with_interactive_handshakes_signed(),
+    )
+}
+
+unconstrained fn setup_opts(
+    options: TestEnvironmentOptions,
+) -> (TestEnvironment, AztecAddress, AztecAddress, AztecAddress, AztecAddress) {
+    let mut env = TestEnvironment::new_opts(options);
 
     let sender = env.create_light_account();
     let other_sender = env.create_light_account();
@@ -53,7 +75,17 @@ unconstrained fn setup_with_two_recipients() -> (TestEnvironment, AztecAddress, 
     (env, registry_address, sender, recipient_a, recipient_b)
 }
 
-unconstrained fn sender_note_siloed_tag(registry_address: AztecAddress, messaging_secret: Field, index: u32) -> Field {
+unconstrained fn request_recipient_signature(
+    context: &mut PrivateContext,
+    recipient: AztecAddress,
+) -> RecipientSignature {
+    let payload = [recipient.to_field(), context.chain_id(), context.version()];
+    RecipientSignature::deserialize(
+        resolve_custom_request(INTERACTIVE_HANDSHAKE_REQUEST_KIND, payload),
+    )
+}
+
+unconstrained fn siloed_tag_at_index(registry_address: AztecAddress, messaging_secret: Field, index: u32) -> Field {
     compute_siloed_private_log_first_field(
         registry_address,
         unconstrained_log_tag_from_raw_tag(raw_tag_from_secret_and_index(messaging_secret, index)),
@@ -186,9 +218,6 @@ unconstrained fn non_interactive_handshake_stores_handshake_for_sender_and_recip
     env.call_private(sender, registry.validate_handshake_for_constrained_delivery(sender, recipient, returned_secrets));
 }
 
-// TXE cannot serve the recipient signature that an interactive handshake needs, so only the non-interactive kind is
-// tested here.
-// TODO(F-1012): also test that an interactive handshake stores `HandshakeDetails::interactive()`.
 #[test]
 unconstrained fn non_interactive_handshake_is_classical_and_supports_constrained_delivery() {
     let (env, registry_address, sender, _, recipient) = setup();
@@ -197,6 +226,16 @@ unconstrained fn non_interactive_handshake_is_classical_and_supports_constrained
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
 
     assert_eq(get_handshake_details(env, registry_address, sender, recipient), HandshakeDetails::non_interactive());
+}
+
+#[test]
+unconstrained fn interactive_handshake_is_post_quantum_and_supports_constrained_delivery() {
+    let (env, registry_address, sender, _, recipient) = setup_with_interactive_handshakes_signed();
+    let registry = HandshakeRegistry::at(registry_address);
+
+    let _ = env.call_private(sender, registry.interactive_handshake(sender, recipient));
+
+    assert_eq(get_handshake_details(env, registry_address, sender, recipient), HandshakeDetails::interactive());
 }
 
 // The DH-direct flow lifts `recipient` to a curve point and fails loud if the address has no
@@ -216,13 +255,24 @@ unconstrained fn handshake_to_invalid_recipient_panics() {
 }
 
 // `interactive_handshake` must obtain the recipient's signature from a `resolveCustomRequest` resolver before
-// storing anything. The TXE test environment configures no such resolver, so the call fails at the resolver hop.
+// storing anything. The TXE test environment configures no such resolver unless the test opts in, so the call fails at
+// the resolver hop.
 #[test(should_fail_with = "no resolveCustomRequest hook is configured")]
 unconstrained fn interactive_handshake_requires_a_resolver() {
     let (env, registry_address, sender, _, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);
 
     let _ = env.call_private(sender, registry.interactive_handshake(sender, recipient));
+}
+
+#[test]
+unconstrained fn interactive_handshakes_requested_from_an_inlined_private_context_are_signed() {
+    let (env, registry_address, _, _, recipient) = setup_with_interactive_handshakes_signed();
+
+    env.private_context_at(registry_address, |context| {
+        let response = request_recipient_signature(context, recipient);
+        response.verify(recipient, context.chain_id(), context.version(), registry_address);
+    });
 }
 
 // The handshake tag depends only on the recipient, so multiple senders posting to
@@ -639,8 +689,8 @@ unconstrained fn sender_note_is_delivered_with_the_sender_tsk_secret() {
     let messaging_secret = env.private_context_at(registry_address, |_| get_recipient_tsk_messaging_secret(sender));
     // Each handshake's transaction emits the handshake message and then the sender's note, the next message delivered
     // with the sender's tsk secret.
-    assert_eq(first_logs.get(1).get(0), sender_note_siloed_tag(registry_address, messaging_secret, 0));
-    assert_eq(second_logs.get(1).get(0), sender_note_siloed_tag(registry_address, messaging_secret, 1));
+    assert_eq(first_logs.get(1).get(0), siloed_tag_at_index(registry_address, messaging_secret, 0));
+    assert_eq(second_logs.get(1).get(0), siloed_tag_at_index(registry_address, messaging_secret, 1));
 }
 
 #[test]
@@ -931,6 +981,68 @@ unconstrained fn non_interactive_handshake_is_discovered_by_recipient() {
         .secrets;
     assert_eq(utility_secrets.pre_messaging_secret, returned_secrets.pre_messaging_secret);
     assert_eq(utility_secrets.sender_only, returned_secrets.sender_only);
+}
+
+#[test]
+unconstrained fn interactive_handshake_is_discovered_by_recipient() {
+    let (env, registry_address, sender, _, recipient) = setup_with_interactive_handshakes_signed();
+    let registry = HandshakeRegistry::at(registry_address);
+
+    let returned_secrets = env.call_private(sender, registry.interactive_handshake(sender, recipient));
+
+    let discovered = env.execute_utility_opts(
+        [recipient],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_incoming_handshakes(recipient, 0),
+    );
+
+    // The recipient's discovery yields the pre messaging secret that the sender got for the same caller, and the
+    // details the registry stored the handshake with.
+    assert_eq(discovered.items.len(), 1);
+    assert_eq(discovered.total_count, 1);
+    assert_eq(
+        discovered.items.get(0),
+        IncomingHandshake {
+            pre_messaging_secret: returned_secrets.pre_messaging_secret,
+            details: get_handshake_details(env, registry_address, sender, recipient),
+        },
+    );
+}
+
+// The recipient finds the interactive handshake message as they do the messages they send themselves, so its tag must
+// not be one that a message of theirs already has.
+#[test]
+unconstrained fn interactive_handshake_message_takes_an_index_the_recipient_has_not_used() {
+    let (env, registry_address, sender, _, recipient) = setup_with_interactive_handshakes_signed();
+    let registry = HandshakeRegistry::at(registry_address);
+
+    // Establishing a handshake as a sender delivers the recipient's own note with their tsk secret, at index 0.
+    let _ = env.call_private(recipient, registry.non_interactive_handshake(recipient, sender));
+
+    let _ = env.call_private(sender, registry.interactive_handshake(sender, recipient));
+    let handshake_logs = txe_oracles::get_last_tx_effects().private_logs;
+
+    let messaging_secret = env.private_context_at(registry_address, |_| get_recipient_tsk_messaging_secret(recipient));
+    // The handshake's transaction emits the interactive handshake message and then the sender's note.
+    assert_eq(handshake_logs.get(0).get(0), siloed_tag_at_index(registry_address, messaging_secret, 1));
+}
+
+// The private context is a transaction being built: the indexes it takes are not in the stores until it is sent.
+#[test]
+unconstrained fn interactive_handshake_message_takes_an_index_the_tx_has_not_used() {
+    let (env, registry_address, _, _, recipient) = setup_with_interactive_handshakes_signed();
+
+    env.private_context_at(registry_address, |context| {
+        let messaging_secret = get_recipient_tsk_messaging_secret(recipient);
+        // As the note of a handshake that the recipient establishes as sender does.
+        let index_taken_before = get_next_tagging_index(messaging_secret, MessageDelivery::onchain_unconstrained());
+
+        let message = request_recipient_signature(context, recipient).interactive_handshake_message;
+        assert_eq(message.raw_tag, raw_tag_from_secret_and_index(messaging_secret, index_taken_before + 1));
+
+        let index_taken_after = get_next_tagging_index(messaging_secret, MessageDelivery::onchain_unconstrained());
+        assert_eq(index_taken_after, index_taken_before + 2);
+    });
 }
 
 #[test]

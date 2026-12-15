@@ -257,6 +257,9 @@ pub unconstrained fn set_tagging_secret_strategies(
 #[oracle(aztec_txe_setAuthorizeAllUtilityCallTargets)]
 pub unconstrained fn set_authorize_all_utility_call_targets(authorize_all: bool) {}
 
+#[oracle(aztec_txe_setSignInteractiveHandshakes)]
+pub unconstrained fn set_sign_interactive_handshakes(sign: bool) {}
+
 #[oracle(aztec_txe_privateCallNewFlow)]
 unconstrained fn private_call_new_flow_oracle<let M: u32, let N: u32, let S: u32, let T: u32>(
     _from: Option<AztecAddress>,
