@@ -39,6 +39,48 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### New features
 
+#### Breaking changes
+
+#### Deprecations
+
+#### Fixes
+
+### PXE
+
+#### New features
+
+#### Breaking changes
+
+#### Deprecations
+
+#### Fixes
+
+### Aztec.js
+
+#### New features
+
+#### Breaking changes
+
+#### Deprecations
+
+#### Fixes
+
+### CLI
+
+#### New features
+
+#### Breaking changes
+
+#### Deprecations
+
+#### Fixes
+
+## 6.2.0
+
+### Aztec.nr
+
+#### New features
+
 - **`get_tx_effects_with_block` returns each settled transaction's effects with the block that included it** ([#550](https://github.com/aztec-labs-eng/aztec-node/pull/550)). A contract that calls it needs a PXE on oracle interface 33.1 or later.
 - **`NoteValidationRequest` is public** ([#535](https://github.com/aztec-labs-eng/aztec-node/pull/535)), exported from `aztec::messages::processing` with `owner()`, `storage_slot()`, `packed_note()` and `tx_hash()` accessors.
 
@@ -49,8 +91,6 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 #### Deprecations
 
 - **`get_app_address_derived_tagging_secret` replaces `get_app_tagging_secret`, and `compute_app_siloed_shared_secret_from_point` replaces `compute_app_siloed_shared_secret`** ([#620](https://github.com/aztec-labs-eng/aztec-node/pull/620), [#621](https://github.com/aztec-labs-eng/aztec-node/pull/621)). The old names still work and are deprecated.
-
-#### Fixes
 
 ### PXE
 
@@ -104,7 +144,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Breaking changes
 
-- **The packages require Node.js 24** ([#674](https://github.com/aztec-labs-eng/aztec-node/pull/674)). Every package's `engines.node` is now `>=24`, up from `>=20.16`.
+- **The packages require Node.js 24** ([#673](https://github.com/aztec-labs-eng/aztec-node/pull/673)). Every package's `engines.node` is now `>=24`, up from `>=20.16`.
 - **An app on this version cannot parse `simulateTx` results that carry tagged logs from a wallet on an earlier version** ([#620](https://github.com/aztec-labs-eng/aztec-node/pull/620)). The `AppTaggingSecret` in those results now requires a `deliveryMode` field, which earlier versions write as `kind`.
 - **`L1RollupConstants` no longer has `rollupManaLimit`** ([#546](https://github.com/aztec-labs-eng/aztec-node/pull/546)). Governance can raise the limit on L1 at any time, so read it with `RollupContract.getManaLimit()`. The node's `getL1Constants` still returns the field, filled with the live value, but it is deprecated and no longer part of the response type.
 
@@ -117,12 +157,6 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 - **An ephemeral browser `EmbeddedWallet` keeps its PXE data in memory** ([#571](https://github.com/aztec-labs-eng/aztec-node/pull/571)). `EmbeddedWallet.create(node, { ephemeral: true })` persisted its PXE store in the browser, so a second ephemeral wallet on the same page failed with `SQLite-OPFS pool ... is already in use by another store instance`.
 
 ### CLI
-
-#### New features
-
-#### Breaking changes
-
-#### Deprecations
 
 #### Fixes
 
