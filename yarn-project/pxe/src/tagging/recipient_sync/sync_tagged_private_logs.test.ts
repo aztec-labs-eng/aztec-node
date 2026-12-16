@@ -289,58 +289,82 @@ describe('syncTaggedPrivateLogs', () => {
       const secret = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
       const finalizedBlockNumber = BlockNumber(5);
 
-      // Indexes 0 and 1 are hits in an unfinalized block (8 > finalized 5); index 2 is the gap. The initial probe
-      // covers [0, 1] and both are unfinalized, so the scan must still advance past this all-unfinalized round to reach
-      // the gap — gating advancement on finalization would stop after round 1.
-      mockNodeWithLogs(await computeSiloedTags(secret, [0, 1]), 8, RECENT_TIMESTAMP);
+      // Every index of the initial probe is a hit in an unfinalized block (8 > finalized 5), and the next index is the
+      // gap. The scan must still advance past this all-unfinalized round to reach the gap — gating advancement on
+      // finalization would stop after round 1.
+      const firstProbeTags = await computeSiloedTagRange(secret, INITIAL_CONSTRAINED_PROBE_LEN);
+      mockNodeWithLogs(firstProbeTags, 8, RECENT_TIMESTAMP);
 
       const logs = await sync([secret], finalizedBlockNumber);
 
-      expect(logs).toHaveLength(2);
+      expect(logs).toHaveLength(INITIAL_CONSTRAINED_PROBE_LEN);
       // Nothing finalized, so the finalized index must not advance.
       expect(await taggingStore.getHighestFinalizedIndex(secret, CHANGE_SET_ID)).toBeUndefined();
 
-      // Round 1 probes [0, 1] and advances on the unfinalized hits; round 2 probes [2..5] and stops at the gap (2).
-      expect(callSizes()).toEqual([2, 4]);
+      // Round 1 probes the initial probe and advances on the unfinalized hits; round 2 probes twice as many tags and
+      // stops at the gap.
+      expect(callSizes()).toEqual([INITIAL_CONSTRAINED_PROBE_LEN, 2 * INITIAL_CONSTRAINED_PROBE_LEN]);
 
       // The store only ever advances through finalized logs, so an unfinalized log can never be skipped: since nothing
-      // was persisted, a second sync restarts at index 0 and re-fetches both unfinalized logs.
+      // was persisted, a second sync restarts at index 0 and re-fetches the unfinalized logs.
       aztecNode.getPrivateLogsByTags.mockClear();
       const secondSyncLogs = await sync([secret], finalizedBlockNumber);
-      expect(secondSyncLogs).toHaveLength(2);
-      expect(calledTags()).toEqual(await computeSiloedTags(secret, [0, 1]));
+      expect(secondSyncLogs).toHaveLength(INITIAL_CONSTRAINED_PROBE_LEN);
+      expect(calledTags()).toEqual(firstProbeTags);
       // The repeat sync saw the same unfinalized-only hits, so the finalized index must still not advance.
       expect(await taggingStore.getHighestFinalizedIndex(secret, CHANGE_SET_ID)).toBeUndefined();
     });
 
-    // Pins the probe schedule: the probe doubles each round (2, 4, 8, ...) until the first miss, so K-deep
-    // catch-up resolves in ~log2(K) round-trips instead of K + 1. With 3 new logs the windows are [1,2],
-    // [3,4,5,6] - round 2 (probe length 4) contains the terminating miss at index 4.
-    it('doubling catch-up grows the probe geometrically and stops at the first miss', async () => {
+    it('finds every log of a run more than a window past the finalized index in one sync', async () => {
       const secret = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
+      const finalizedIndex = 5;
+      await taggingStore.updateHighestFinalizedIndex(secret, finalizedIndex, CHANGE_SET_ID);
 
-      // Recipient already synced index 0; three new finalized logs sit at indexes 1..3.
-      await taggingStore.updateHighestFinalizedIndex(secret, 0, CHANGE_SET_ID);
-      mockNodeWithLogs(await computeSiloedTagRange(secret, 3, 1));
+      // None of the run is finalized, so the finalized index the scan starts from never moves during the sync.
+      const runLength = UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN + 10;
+      mockNodeWithLogs(
+        await computeSiloedTagRange(secret, runLength, finalizedIndex + 1),
+        Number(FINALIZED_BLOCK_NUMBER) + 1,
+        RECENT_TIMESTAMP,
+      );
 
       const logs = await sync([secret]);
 
-      expect(logs).toHaveLength(3);
-      expect(await taggingStore.getHighestFinalizedIndex(secret, CHANGE_SET_ID)).toBe(3);
+      expect(logs).toHaveLength(runLength);
+      expect(await taggingStore.getHighestFinalizedIndex(secret, CHANGE_SET_ID)).toBe(finalizedIndex);
+    });
 
-      // Probe windows double each round: [1,2], then [3,4,5,6] where index 4 is the terminating miss.
+    // Pins the probe schedule: the probe doubles each round until the first miss, so K-deep catch-up resolves in
+    // ~log2(K) round-trips instead of K + 1. With two new logs more than the initial probe covers, round 2 (twice the
+    // initial probe) contains the terminating miss.
+    it('doubling catch-up grows the probe geometrically and stops at the first miss', async () => {
+      const secret = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
+      const newLogs = INITIAL_CONSTRAINED_PROBE_LEN + 2;
+
+      // Recipient already synced index 0; the new finalized logs sit at indexes 1..newLogs.
+      await taggingStore.updateHighestFinalizedIndex(secret, 0, CHANGE_SET_ID);
+      mockNodeWithLogs(await computeSiloedTagRange(secret, newLogs, 1));
+
+      const logs = await sync([secret]);
+
+      expect(logs).toHaveLength(newLogs);
+      expect(await taggingStore.getHighestFinalizedIndex(secret, CHANGE_SET_ID)).toBe(newLogs);
+
+      // Probes double each round: the initial probe from index 1, then twice as many tags right after it.
       expect(aztecNode.getPrivateLogsByTags).toHaveBeenCalledTimes(2);
-      expect(calledTags(0)).toEqual(await computeSiloedTags(secret, [1, 2]));
-      expect(calledTags(1)).toEqual(await computeSiloedTags(secret, [3, 4, 5, 6]));
+      expect(calledTags(0)).toEqual(await computeSiloedTagRange(secret, INITIAL_CONSTRAINED_PROBE_LEN, 1));
+      expect(calledTags(1)).toEqual(
+        await computeSiloedTagRange(secret, 2 * INITIAL_CONSTRAINED_PROBE_LEN, INITIAL_CONSTRAINED_PROBE_LEN + 1),
+      );
     });
 
     // Pins the effective per-round query cap and that deep catch-up is linear past the cap, not logarithmic: the probe
-    // doubles until it saturates at WINDOW_LEN per round rather than growing without bound.
-    it('caps the doubling probe at the window length so deep catch-up advances linearly', async () => {
+    // doubles until it saturates at MAX_RPC_LEN per round rather than growing without bound.
+    it('caps the doubling probe at MAX_RPC_LEN so deep catch-up advances linearly', async () => {
       const secret = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
 
       // Recipient already synced index 0; a deep run of finalized logs sits past multiple capped probe windows.
-      const newLogs = UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN * 3;
+      const newLogs = MAX_RPC_LEN * 3;
       await taggingStore.updateHighestFinalizedIndex(secret, 0, CHANGE_SET_ID);
       mockNodeWithLogs(await computeSiloedTagRange(secret, newLogs, 1));
 
@@ -350,11 +374,11 @@ describe('syncTaggedPrivateLogs', () => {
       // The capped catch-up still drains the run fully.
       expect(await taggingStore.getHighestFinalizedIndex(secret, CHANGE_SET_ID)).toBe(newLogs);
 
-      // Fixed golden probe sizes for the WINDOW_LEN*3 (=252) run: the probe doubles (2, 4, 8, 16, 32, 64) until the
-      // next step would exceed the window, then saturates at the cap (WINDOW_LEN = 84) for the last two rounds. The 84s
-      // encode UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN and the doubling prefix encodes INITIAL_CONSTRAINED_PROBE_LEN;
-      // update these literals if either constant changes.
-      expect(callSizes()).toEqual([2, 4, 8, 16, 32, 64, 84, 84]);
+      // Fixed golden probe sizes for the MAX_RPC_LEN*3 (=300) run: the probe doubles (10, 20, 40, 80) until the next
+      // step would exceed the cap, then saturates at the cap (MAX_RPC_LEN = 100) for the last two rounds. The 100s
+      // encode MAX_RPC_LEN and the doubling prefix encodes INITIAL_CONSTRAINED_PROBE_LEN; update these literals if
+      // either constant changes.
+      expect(callSizes()).toEqual([10, 20, 40, 80, 100, 100]);
     });
 
     it('batches tags from multiple constrained secrets into a single RPC call', async () => {
@@ -363,52 +387,53 @@ describe('syncTaggedPrivateLogs', () => {
 
       await sync(secrets);
 
-      // One batched call carrying exactly each secret's initial probe tags (indexes 0 and 1): constrained secrets
-      // share the same RPC round as everything else rather than getting a call apiece.
+      // One batched call carrying exactly each secret's initial probe tags: constrained secrets share the same RPC
+      // round as everything else rather than getting a call apiece.
       expect(aztecNode.getPrivateLogsByTags).toHaveBeenCalledTimes(1);
       expect(calledTags()).toEqual(
-        await Promise.all(secrets.flatMap(s => [computeSiloedTagForIndex(s, 0), computeSiloedTagForIndex(s, 1)])),
+        (await Promise.all(secrets.map(s => computeSiloedTagRange(s, INITIAL_CONSTRAINED_PROBE_LEN)))).flat(),
       );
     });
 
     it('halts at the first all-miss batch and never probes past the gap', async () => {
       const secret = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
 
-      // Contiguous run 0,1,2 ends at the gap (index 3); a sentinel log sits far past it at index 10. The doubling probe
-      // reaches the batch [2..5] spanning the gap (index 3) and stops there, starting no further round, so index 10 is
+      // Contiguous run 0,1,2 ends at the gap (index 3); a sentinel log sits past it, right after the initial probe. The
+      // initial probe spans the gap and the scan stops there, starting no further round, so the sentinel's index is
       // never queried. The sentinel is a falsifying witness: a scan that failed to stop would eventually fetch it.
-      mockNodeWithLogs(await computeSiloedTags(secret, [0, 1, 2, 10]));
+      const sentinelIndex = INITIAL_CONSTRAINED_PROBE_LEN;
+      mockNodeWithLogs(await computeSiloedTags(secret, [0, 1, 2, sentinelIndex]));
 
       const logs = await sync([secret]);
 
       // Only the contiguous prefix is returned, and the sentinel's index was never queried.
       expect(logs).toHaveLength(3);
-      const sentinelTag = await computeSiloedTagForIndex(secret, 10);
+      const sentinelTag = await computeSiloedTagForIndex(secret, sentinelIndex);
       expect(allCalledTags().some(t => t.equals(sentinelTag))).toBe(false);
     });
 
     it('resets the probe to the initial length on the sync after a cap-saturating catch-up', async () => {
       const secret = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
 
-      // A cold-start run deep enough that the first sync doubles the in-memory probe all the way to the WINDOW_LEN
+      // A cold-start run deep enough that the first sync doubles the in-memory probe all the way to the MAX_RPC_LEN
       // cap. The probe length lives only on the in-memory PendingSecret, so the next sync must start fresh at the
       // initial probe rather than inheriting the saturated one, which would forfeit the steady-state optimization
       // after every catch-up.
-      const totalLogs = UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN * 3;
+      const totalLogs = MAX_RPC_LEN * 3;
       mockNodeWithLogs(await computeSiloedTagRange(secret, totalLogs));
 
       // First sync catches up the whole run; the finalized index lands on the last index and the probe saturated the
       // cap along the way.
       await sync([secret]);
       expect(await taggingStore.getHighestFinalizedIndex(secret, CHANGE_SET_ID)).toBe(totalLogs - 1);
-      expect(Math.max(...callSizes())).toBe(UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN);
+      expect(Math.max(...callSizes())).toBe(MAX_RPC_LEN);
 
       // Drop the catch-up's recorded calls (mockClear keeps the implementation; mockReset would not) so the next
       // assertions see only the second sync.
       aztecNode.getPrivateLogsByTags.mockClear();
 
-      // Second sync, no new logs: it must probe two tags at the finalized index + 1, not the saturated probe from
-      // the catch-up.
+      // Second sync, no new logs: it must probe the initial probe length at the finalized index + 1, not the saturated
+      // probe from the catch-up.
       await sync([secret]);
 
       expect(aztecNode.getPrivateLogsByTags).toHaveBeenCalledTimes(1);
@@ -425,7 +450,7 @@ describe('syncTaggedPrivateLogs', () => {
 
       await sync([secret]);
 
-      // Gapless stream: the first missing tag ends the scan, so steady state costs a single round of a single probe.
+      // Gapless sequence: the first missing tag ends the scan, so steady state costs a single round of a single probe.
       expect(aztecNode.getPrivateLogsByTags).toHaveBeenCalledTimes(1);
       expect(calledTags()).toEqual(
         await computeSiloedTagRange(secret, INITIAL_CONSTRAINED_PROBE_LEN, finalizedIndex + 1),
@@ -433,23 +458,20 @@ describe('syncTaggedPrivateLogs', () => {
     });
 
     // Pins the round-trip growth law the ~log2(K) claim is qualified against: catch-up is logarithmic only while the
-    // probe is still doubling, then linear at roughly one extra round per WINDOW_LEN once the probe saturates the cap.
+    // probe is still doubling, then linear at roughly one extra round per MAX_RPC_LEN once the probe saturates the cap.
     // Each row is [K, expectedRoundTrips], asserted against fixed golden counts rather than re-deriving the schedule.
-    // The first five are pure doubling (cap-independent); the last (a WINDOW_LEN*3 run) exercises the cap and so
-    // depends on UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN. Update the counts if that window or
-    // INITIAL_CONSTRAINED_PROBE_LEN change.
+    // The first five are pure doubling (cap-independent); the last (a MAX_RPC_LEN*3 run) exercises the cap and so
+    // depends on MAX_RPC_LEN. Update the counts if MAX_RPC_LEN or INITIAL_CONSTRAINED_PROBE_LEN change.
     it.each([
       [1, 1],
-      [3, 2],
-      [20, 4],
-      [50, 5],
-      [100, 6],
-      [UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN * 3, 8],
+      [3, 1],
+      [10, 2],
+      [50, 3],
+      [100, 4],
+      [MAX_RPC_LEN * 3, 6],
     ])('catch-up round-trips grow logarithmically then linearly: K=%i', async (newLogs, expectedRoundTrips) => {
-      // A round queries at most WINDOW_LEN tags (the probe cap) with at most one log per tag, so as long as the cap
-      // fits in a single RPC, one sync round is exactly one RPC call and the call count is the round-trip count.
-      expect(UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN).toBeLessThanOrEqual(MAX_RPC_LEN);
-
+      // A round queries at most MAX_RPC_LEN tags (the probe cap) with at most one log per tag, so one sync round is
+      // exactly one RPC call and the call count is the round-trip count.
       const secret = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
 
       // Recipient already synced index 0; K new contiguous finalized logs sit at indexes 1..K.
@@ -469,21 +491,22 @@ describe('syncTaggedPrivateLogs', () => {
       const idleSecrets = await makeSecrets(4, OnchainDeliveryMode.CONSTRAINED);
       const straggler = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
 
-      // Idle secrets are caught up at index 5, so their next probe (indexes 6, 7) misses and drops them after round 1.
-      // The straggler is at index 0 with 3 new contiguous logs at indexes 1..3.
+      // Idle secrets are caught up at index 5, so their next probe misses and drops them after round 1. The straggler
+      // is at index 0 with more new contiguous logs than the initial probe covers.
       const idleFinalizedIndex = 5;
       for (const secret of idleSecrets) {
         await taggingStore.updateHighestFinalizedIndex(secret, idleFinalizedIndex, CHANGE_SET_ID);
       }
       await taggingStore.updateHighestFinalizedIndex(straggler, 0, CHANGE_SET_ID);
-      mockNodeWithLogs(await computeSiloedTags(straggler, [1, 2, 3]));
+      const stragglerLogs = INITIAL_CONSTRAINED_PROBE_LEN + 2;
+      mockNodeWithLogs(await computeSiloedTagRange(straggler, stragglerLogs, 1));
 
       const logs = await sync([...idleSecrets, straggler]);
-      expect(logs).toHaveLength(3);
+      expect(logs).toHaveLength(stragglerLogs);
 
-      // Round 1: 4 idle probes + straggler[1,2]. Round 2 is straggler-only: [3..6] (terminating miss at 4).
-      expect(callSizes()).toEqual([10, 4]);
-      expect(await taggingStore.getHighestFinalizedIndex(straggler, CHANGE_SET_ID)).toBe(3);
+      // Round 1: the 4 idle probes and the straggler's. Round 2 is straggler-only, with its probe doubled.
+      expect(callSizes()).toEqual([5 * INITIAL_CONSTRAINED_PROBE_LEN, 2 * INITIAL_CONSTRAINED_PROBE_LEN]);
+      expect(await taggingStore.getHighestFinalizedIndex(straggler, CHANGE_SET_ID)).toBe(stragglerLogs);
 
       // Dropping out also means no writes: the caught-up secrets' finalized indexes are untouched by the
       // straggler-driven rounds.
@@ -499,8 +522,7 @@ describe('syncTaggedPrivateLogs', () => {
     it('constrained', async () => {
       const secret = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
 
-      // A cold-start run two indexes past one window. Reaching the tail is only possible because the scan bound
-      // re-anchors forward to each finalized index found.
+      // A cold-start run two indexes past one window.
       mockNodeWithLogs(await computeSiloedTagRange(secret, totalLogs));
 
       const logs = await sync([secret]);
@@ -511,13 +533,13 @@ describe('syncTaggedPrivateLogs', () => {
       expect(await taggingStore.getHighestFinalizedIndex(secret, CHANGE_SET_ID)).toBe(totalLogs - 1);
 
       // Fixed golden probe sizes for the cold-start WINDOW_LEN+2 run: pure doubling with no cap saturation, since the
-      // run drains inside the 64-tag round. Depends on INITIAL_CONSTRAINED_PROBE_LEN and, via the run length, on
+      // run drains inside the 80-tag round. Depends on INITIAL_CONSTRAINED_PROBE_LEN and, via the run length, on
       // UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN; update if either changes.
-      expect(callSizes()).toEqual([2, 4, 8, 16, 32, 64]);
+      expect(callSizes()).toEqual([10, 20, 40, 80]);
 
-      // The final round spans indexes 62..125 (64 tags), reaching well past a full window (84) even though the run is
-      // only WINDOW_LEN+2 long: only possible because the scan bound re-anchored forward to each finalized index found.
-      expect(calledTags(5)).toEqual(await computeSiloedTagRange(secret, 64, 62));
+      // The final round spans indexes 70..149 (80 tags), past a full window (84) from the start, as a constrained scan
+      // is not bounded by the window.
+      expect(calledTags(3)).toEqual(await computeSiloedTagRange(secret, 80, 70));
     });
 
     it('unconstrained', async () => {
