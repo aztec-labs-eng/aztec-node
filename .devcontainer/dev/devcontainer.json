@@ -1,6 +1,6 @@
 {
   "name": "Development",
-  "image": "aztecprotocol/devbox:3.2",
+  "image": "aztecprotocol/devbox:3.2@sha256:37caddd5190c570e221d7432a8d5d180b32168e453f032def93686929a066f96",
   "features": {
     // Use custom fork with noble added to list of supported distros.
     "./docker-in-docker": {}

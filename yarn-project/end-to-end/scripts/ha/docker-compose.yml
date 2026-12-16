@@ -54,7 +54,7 @@ services:
       ANVIL_HARDFORK: ${ANVIL_HARDFORK:-}
       FORCE_COLOR: ${FORCE_COLOR:-1}
       # Allow git usage despite different ownership
-      GIT_CONFIG_GLOBAL: /root/aztec-node/build-images/src/home/.gitconfig
+      GIT_CONFIG_GLOBAL: /root/aztec-node/ci3/build-images/src/home/.gitconfig
       BUILD_SYSTEM_DEBUG: ${BUILD_SYSTEM_DEBUG:-}
     entrypoint: >
       bash -c '

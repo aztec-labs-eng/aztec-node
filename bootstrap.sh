@@ -145,7 +145,7 @@ function install_deps {
     macos) install_macos_deps ;;
     *)
       echo -e "${bold}${red}Unknown operating system.${reset}"
-      echo "We encourage use of our dev container. See build-images/README.md."
+      echo "We encourage use of our dev container. See ci3/build-images/README.md."
       exit 1
       ;;
   esac
@@ -238,7 +238,7 @@ function check_minimum_version {
 function toolchain_incompatible {
   if [ "$(os)" == "unknown" ] || [ "$(os)" == "linux" ] && ! ensure apt; then
     echo -e "${bold}${red}ERROR: Toolchain incompatibility.${reset}"
-    echo "We encourage use of our dev container. See build-images/README.md."
+    echo "We encourage use of our dev container. See ci3/build-images/README.md."
   else
     echo -e "${bold}${red}ERROR: Toolchain incompatibility.${reset}"
     echo "You can install requirements with: ./bootstrap.sh install_deps"

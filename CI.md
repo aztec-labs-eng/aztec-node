@@ -17,7 +17,7 @@ CI3:
 - Simply executes commands that a developer would be executing, and within exactly the same environment. Thus it is implicitly testing our development container and bootstrap scripts.
 - Is stateless on build instances, however whereas CI1 pushed and pulled containers from a registry, CI3 uploads/downloads artifacts from an S3 bucket.
 - Uses docker "only" for:
-  - Building the development container in `build-images`.
+  - Building the development container in `ci3/build-images`.
   - Running the bootstrap in CI in the development container.
   - Isolating any tests that require use of the network stack.
   - Restricting resources such a vcpus, memory and storage.
@@ -351,13 +351,13 @@ This will perform a full rebuild of the project and forcefully replace the build
 
 ## Build Image / Devcontainer
 
-It's useful to understand a bit about our build image. As a reminder, we have a single environment that we work within. This is defined in `./build-images/Dockerfile`. Within this we describe 3 images that are ultimately used.
+It's useful to understand a bit about our build image. As a reminder, we have a single environment that we work within. This is defined in `ci3/build-images/src/Dockerfile`. Within this we describe 3 images that are ultimately used.
 
 - `build` - This doesn't contain any developer tooling, and is used as part of test runs to isolate tests.
 - `devbox` - Same as `build`, but also includes a suite of development tools and is our official "devcontainer".
 - `sysbox` - Same as `devbox`, but built slightly differently to be used by internal Aztec engineers on our mainframe within Nesty's sysbox runtime.
 
-The images can be built and pushed to dockerhub using the `build-images/bootstrap.sh` script.
+The images are built and published to dockerhub from the ci3 repository, using `ci3/build-images/bootstrap.sh`.
 
 It also provides the ability to update our AWS AMI's which have the above build/devbox images embedded within them so we don't have to keep pulling them.
 

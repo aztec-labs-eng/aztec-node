@@ -2,7 +2,7 @@
 "$(git rev-parse --show-toplevel)/bootstrap.sh" init || exit 1
 source $(git rev-parse --show-toplevel)/ci3/source_bootstrap
 
-hash=$(hash_str $(cache_content_hash ^release-image/Dockerfile ^release-image/Dockerfile.base.dockerignore ^release-image/Dockerfile.dockerignore ^build-images/src/Dockerfile ^labs-aztec-toolchain/bootstrap.sh ^yarn-project/yarn.lock) "$BUILD_IMAGE")
+hash=$(hash_str $(cache_content_hash ^release-image/Dockerfile ^release-image/Dockerfile.base.dockerignore ^release-image/Dockerfile.dockerignore ^labs-aztec-toolchain/bootstrap.sh ^yarn-project/yarn.lock) "$BUILD_IMAGE")
 
 function prepare_crs {
   echo_header "prepare crs for prover-agent image"
