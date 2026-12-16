@@ -299,8 +299,8 @@ produces epoch proofs. Checkpoints are still registered, and their block-level p
 ## Proving blocks before their checkpoint lands
 
 A partial proof is usually requested right after a checkpoint lands, and then waits for that checkpoint's block-level
-proofs. With `PROVER_NODE_EARLY_BLOCK_PROVING` set, `EarlyBlockProver` starts those proofs when each block is
-proposed.
+proofs. With `PROVER_NODE_EARLY_BLOCK_PROVING` on (the default), `EarlyBlockProver` starts those proofs when each
+block is proposed.
 
 The node's archiver has to hold proposed blocks for this to do anything. A node that does not re-execute block
 proposals learns of blocks only from their checkpoints, and then nothing is proven early.
@@ -348,7 +348,7 @@ before their checkpoint lands.
 | `PROVER_NODE_FAILED_EPOCH_STORE` | unset | Where failed proving data is uploaded |
 | `PROVER_NODE_DISABLE_PROOF_PUBLISH` | false | Estimate the L1 cost of each proof without submitting it |
 | `PROVER_NODE_DISABLE_FULL_EPOCH_PROVING` | false | Prove only the epochs requested through `startProof` |
-| `PROVER_NODE_EARLY_BLOCK_PROVING` | false | Start block-level proving when a block is proposed |
+| `PROVER_NODE_EARLY_BLOCK_PROVING` | true | Start block-level proving when a block is proposed |
 | `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` | rollup address | L1 address the proof transaction is sent to |
 | `PROVER_NODE_TX_GATHERING_INTERVAL_MS`, `_BATCH_SIZE`, `_MAX_PARALLEL_REQUESTS_PER_NODE` | 1000, 10, 100 | Not read. Fetching from peers is set by the p2p `TX_COLLECTION_*` variables |
 | `PROVER_CANCEL_JOBS_ON_STOP` | false | Abort the block-level jobs of a prover when it is removed |
