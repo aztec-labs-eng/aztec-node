@@ -117,7 +117,7 @@ export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProver
     description:
       'Whether the prover node starts block-level proving for a block as soon as it is proposed, without waiting ' +
       'for its checkpoint to land on L1. Shortens the wait for partial epoch proofs.',
-    ...booleanConfigHelper(false),
+    ...booleanConfigHelper(true),
   },
   proofSubmissionTargetAddress: {
     env: 'PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS',
