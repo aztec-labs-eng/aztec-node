@@ -1,15 +1,29 @@
 import { BlockNumber } from '@aztec-labs/foundation/branded-types';
+import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { RevertCode } from '@aztec-labs/stdlib/avm';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/client';
-import { type LogResult, OnchainDeliveryMode, PrivateLog } from '@aztec-labs/stdlib/logs';
+import { type LogResult, OnchainDeliveryMode, PrivateLog, type SiloedTag } from '@aztec-labs/stdlib/logs';
 import { randomMessagingSecret, randomPrivateLogResult } from '@aztec-labs/stdlib/testing';
-import { BlockHeader, type MinedTxStatus, TxEffect, TxExecutionResult, TxHash, TxStatus } from '@aztec-labs/stdlib/tx';
+import {
+  BlockHeader,
+  DroppedTxReceipt,
+  type MinedTxStatus,
+  PendingTxReceipt,
+  TxEffect,
+  TxExecutionResult,
+  TxHash,
+  TxStatus,
+} from '@aztec-labs/stdlib/tx';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
 import { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
-import { type MessagingSecret, UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN } from '../index.js';
+import {
+  INITIAL_CONSTRAINED_PROBE_LEN,
+  type MessagingSecret,
+  UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN,
+} from '../index.js';
 import { SiloedTagCache } from '../siloed_tag_cache.js';
 import { computeSiloedTagForIndex, extractTags } from '../testing/tag_query_test_utils.js';
 import { syncSenderTaggingIndexes } from './sync_sender_tagging_indexes.js';
@@ -51,19 +65,113 @@ describe('syncSenderTaggingIndexes', () => {
     expect(await taggingStore.getLastFinalizedIndex(secret, 'test')).toBeUndefined();
   });
 
-  it('updates the highest finalized index for a constrained secret', async () => {
-    await setUp();
-    // Override unconstrained secret from `setUp`
-    secret = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
+  describe('constrained secrets', () => {
+    beforeEach(async () => {
+      await setUp();
+      secret = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
+    });
 
-    const finalizedIndex = 3;
+    it('finds the used indexes more than a window past the finalized index', async () => {
+      const finalizedIndex = 9;
+      const lastIndex = finalizedIndex + UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN + 5;
+      await mockNodeLogs(
+        times(lastIndex + 1, index => ({
+          index,
+          txHash: TxHash.random(),
+          blockNumber: index <= finalizedIndex ? FINALIZED_LOG_BLOCK : UNFINALIZED_LOG_BLOCK,
+        })),
+      );
 
-    await mockNodeLogs([{ index: finalizedIndex, txHash: TxHash.random(), blockNumber: FINALIZED_LOG_BLOCK }]);
+      await sync();
 
-    await sync();
+      expect(await taggingStore.getLastFinalizedIndex(secret, 'test')).toBe(finalizedIndex);
+      expect(await taggingStore.getLastUsedIndex(secret, 'test')).toBe(lastIndex);
+    });
 
-    expect(await taggingStore.getLastFinalizedIndex(secret, 'test')).toBe(finalizedIndex);
-    expect(await taggingStore.getLastUsedIndex(secret, 'test')).toBe(finalizedIndex);
+    it('stops at the first missing index', async () => {
+      // The index right after the first probe is past the missing index 3, so a sync that kept scanning would find it.
+      // A constrained sequence cannot have it, as its send could not prove that the index before it exists.
+      const pastMissingIndex = INITIAL_CONSTRAINED_PROBE_LEN;
+      await mockNodeLogs(
+        [0, 1, 2, pastMissingIndex].map(index => ({
+          index,
+          txHash: TxHash.random(),
+          blockNumber: UNFINALIZED_LOG_BLOCK,
+        })),
+      );
+
+      await sync();
+
+      expect(await taggingStore.getLastUsedIndex(secret, 'test')).toBe(2);
+      const pastMissingTag = await computeSiloedTagForIndex(secret, pastMissingIndex);
+      expect(allQueriedTags().some(tag => tag.equals(pastMissingTag))).toBe(false);
+    });
+
+    it('queries only the first probe when no index past the finalized one is used', async () => {
+      const finalizedTxHash = TxHash.random();
+      const finalizedIndex = 4;
+      await taggingStore.storePendingIndexes(
+        [{ extendedSecret: secret, lowestIndex: finalizedIndex, highestIndex: finalizedIndex }],
+        finalizedTxHash,
+        'test',
+      );
+      await taggingStore.finalizePendingIndexes([finalizedTxHash], 'test');
+      await mockNodeLogs([]);
+
+      await sync();
+
+      expect(allQueriedTags()).toEqual(
+        await Promise.all(
+          times(INITIAL_CONSTRAINED_PROBE_LEN, i => computeSiloedTagForIndex(secret, finalizedIndex + 1 + i)),
+        ),
+      );
+    });
+
+    it('finalizes a tx whose logs span two probes from the logs alone', async () => {
+      // The tx used the last index of the first probe and the first two of the second, so telling it finalized from the
+      // logs takes the indexes of both probes, as only the second has its highest one.
+      const lowestSpanningIndex = INITIAL_CONSTRAINED_PROBE_LEN - 1;
+      const highestSpanningIndex = INITIAL_CONSTRAINED_PROBE_LEN + 1;
+      const spanningTxHash = TxHash.random();
+      await taggingStore.storePendingIndexes(
+        [{ extendedSecret: secret, lowestIndex: lowestSpanningIndex, highestIndex: highestSpanningIndex }],
+        spanningTxHash,
+        'test',
+      );
+      await mockNodeLogs(
+        times(highestSpanningIndex + 1, index => ({
+          index,
+          txHash: index < lowestSpanningIndex ? TxHash.random() : spanningTxHash,
+          blockNumber: FINALIZED_LOG_BLOCK,
+        })),
+      );
+
+      await sync();
+
+      expect(await taggingStore.getLastFinalizedIndex(secret, 'test')).toBe(highestSpanningIndex);
+      expect(aztecNode.getTxReceipt).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['releases the index of a dropped tx', (txHash: TxHash) => new DroppedTxReceipt(txHash), 0],
+      ['keeps the index of a tx in the mempool', (txHash: TxHash) => new PendingTxReceipt(txHash, undefined), 1],
+    ] as const)('%s past the end of the sequence onchain', async (_name, receiptOf, indexesPastLastMined) => {
+      // A run of unfinalized indexes longer than a window, and this PXE's own tx at the next index, which is not mined.
+      const lastMinedIndex = UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN + 1;
+      await mockNodeLogs(
+        times(lastMinedIndex + 1, index => ({ index, txHash: TxHash.random(), blockNumber: UNFINALIZED_LOG_BLOCK })),
+      );
+      await taggingStore.storePendingIndexes(
+        [{ extendedSecret: secret, lowestIndex: lastMinedIndex + 1, highestIndex: lastMinedIndex + 1 }],
+        TxHash.random(),
+        'test',
+      );
+      aztecNode.getTxReceipt.mockImplementation(txHash => Promise.resolve(receiptOf(txHash)));
+
+      await sync();
+
+      expect(await taggingStore.getLastUsedIndex(secret, 'test')).toBe(lastMinedIndex + indexesPastLastMined);
+    });
   });
 
   // These tests need to be run together in sequence.
@@ -512,6 +620,11 @@ describe('syncSenderTaggingIndexes', () => {
     aztecNode.getPrivateLogsByTags.mockImplementation(query =>
       Promise.resolve(extractTags(query).map(tag => logsByTag.get(tag.toString()) ?? [])),
     );
+  }
+
+  /** Every tag the sync queried the node for, across all of its logs queries. */
+  function allQueriedTags(): SiloedTag[] {
+    return aztecNode.getPrivateLogsByTags.mock.calls.flatMap(([query]) => extractTags(query));
   }
 
   /**

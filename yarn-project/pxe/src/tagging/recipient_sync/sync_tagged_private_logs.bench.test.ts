@@ -21,11 +21,11 @@ import { computeSiloedTagForIndex, extractTags } from '../testing/tag_query_test
 /**
  * Benchmark for constrained recipient tag-sync.
  *
- * Measures the per-sync cost of `syncTaggedPrivateLogs` for constrained secrets. Constrained streams are gapless, so
+ * Measures the per-sync cost of `syncTaggedPrivateLogs` for constrained secrets. Constrained sequences are gapless, so
  * the scan uses a doubling first-miss probe (see `INITIAL_CONSTRAINED_PROBE_LEN` in `../constants.ts` for the probe
- * schedule and complexity analysis), stopping at the first missing tag instead of fetching the full window. This only
- * reports costs; the scan behavior itself (probe schedules, round counts) is pinned by the unit tests in
- * `sync_tagged_private_logs.test.ts`, which run in CI while this bench is opt-in.
+ * schedule and complexity analysis), stopping at the first missing tag. This only reports costs; the scan behavior
+ * itself (probe schedules, round counts) is pinned by the unit tests in `sync_tagged_private_logs.test.ts`, which run
+ * in CI while this bench is opt-in.
  *
  * Manual run:
  * ```bash
@@ -99,7 +99,7 @@ function newLogsPerSecret(scenario: Scenario): number[] {
 
 const SCENARIOS: Scenario[] = [
   // steady-state (K = 0): no new logs since the last sync, across recipient secret counts. The dominant case and where
-  // first-miss wins by roughly the window size.
+  // first-miss wins most, probing only the initial probe instead of a whole window.
   ...[1, 10, 100, 1000].map(secretCount => ({
     label: `constrained/steady-state/secrets=${secretCount}`,
     deliveryMode: OnchainDeliveryMode.CONSTRAINED,
@@ -117,9 +117,8 @@ const SCENARIOS: Scenario[] = [
     })),
   ),
   // Deep catch-up at 100 and 1000 secrets (the negative case): round-trips grow one per probe step while tag-queries
-  // stay at the K + 1 floor. From a full window up, the WINDOW_LEN cap forces multiple rounds at any P. As with light
-  // catch-up, round-trips depend only on K and P (not N), so the two secret counts share a round-trip count and differ
-  // only in tag-queries (10x) and blocking time.
+  // stay under twice the K + 1 floor. As with light catch-up, round-trips depend only on K and P (not N), so the two
+  // secret counts share a round-trip count and differ only in tag-queries (10x) and blocking time.
   ...[100, 1000].flatMap(secretCount =>
     [UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN, 50, 100].map(newLogs => ({
       label: `constrained/catch-up-${newLogs}/secrets=${secretCount}`,

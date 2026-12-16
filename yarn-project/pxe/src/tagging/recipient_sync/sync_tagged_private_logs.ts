@@ -9,11 +9,7 @@ import type { BlockHeader } from '@aztec-labs/stdlib/tx';
 
 import type { ChangeSetId } from '../../storage/staged_write_coordinator.js';
 import type { RecipientTaggingStore } from '../../storage/tagging_store/recipient_tagging_store.js';
-import {
-  INITIAL_CONSTRAINED_PROBE_LEN,
-  UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN,
-  unfinalizedTaggingIndexesWindowEnd,
-} from '../constants.js';
+import { initialConstrainedProbe, nextConstrainedProbe, unfinalizedTaggingIndexesWindowEnd } from '../constants.js';
 import { type LogQueryAnchor, getAllPrivateLogsByTags } from '../get_all_logs_by_tags.js';
 import type { SiloedTagCache } from '../siloed_tag_cache.js';
 import { findHighestIndexes } from './utils/find_highest_indexes.js';
@@ -75,12 +71,13 @@ import { findHighestIndexes } from './utils/find_highest_indexes.js';
  *   one is already on-chain.
  * - Because the sequence is gapless, the scan stops at the first missing index: that gap proves the sequence has
  *   ended and no further logs exist. We exploit this with a doubling first-miss probe (see
- *   `INITIAL_CONSTRAINED_PROBE_LEN` in ../constants.ts), so a
- *   steady-state sync with no new logs costs two tags instead of the whole window. The probe length is in-memory
- *   state scoped to one sync call, so every sync restarts at the initial probe.
- * - The upper bound is the same as unconstrained: `highestFinalizedIndex + WINDOW_LEN`. Advancing the probe is
- *   decoupled from persisting the finalized index, so unfinalized logs at the top of the run are still fetched
- *   while only the finalized prefix is persisted.
+ *   `INITIAL_CONSTRAINED_PROBE_LEN` in ../constants.ts), so a steady-state sync with no new logs costs a single
+ *   round of the initial probe. The probe length is in-memory state scoped to one sync call, so every sync restarts at
+ *   the initial probe.
+ * - There is no upper bound: the scan goes on until the first missing index, however far past the finalized index.
+ *   Advancing the probe is decoupled from persisting the finalized index, so unfinalized logs at the top of the run
+ *   are still fetched while only the finalized prefix is persisted. Every sync therefore fetches the unfinalized part
+ *   of the run again.
  *
  * # Batching across secrets
  *
@@ -166,27 +163,23 @@ function getIndexRangesForSecrets(
   return allToCompletion(
     secrets.map(async (secret): Promise<PendingSecret> => {
       const currentHighestFinalizedIndex = await taggingStore.getHighestFinalizedIndex(secret, changeSetId);
-      const boundEnd = unfinalizedTaggingIndexesWindowEnd(currentHighestFinalizedIndex);
 
       if (secret.deliveryMode === OnchainDeliveryMode.CONSTRAINED) {
-        // Constrained streams are gapless and resume at the finalized index, so probe a small initial window and stop
-        // at the first missing tag instead of always fetching the full window. The probe grows each round up to the
-        // window cap.
+        // Constrained sequences are gapless and resume at the finalized index, so probe a few tags and stop at the
+        // first missing one. The probe grows each round.
         const start = currentHighestFinalizedIndex === undefined ? 0 : currentHighestFinalizedIndex + 1;
-        return {
-          deliveryMode: OnchainDeliveryMode.CONSTRAINED,
-          secret,
-          start,
-          end: Math.min(boundEnd, start + INITIAL_CONSTRAINED_PROBE_LEN),
-          boundEnd,
-          probeLen: INITIAL_CONSTRAINED_PROBE_LEN,
-        };
+        return { deliveryMode: OnchainDeliveryMode.CONSTRAINED, secret, ...initialConstrainedProbe(start) };
       }
 
       // Unconstrained secrets can have gaps, so they scan the whole window starting past the highest aged index.
       const highestAgedIndex = await taggingStore.getHighestAgedIndex(secret, changeSetId);
       const start = highestAgedIndex === undefined ? 0 : highestAgedIndex + 1;
-      return { deliveryMode: OnchainDeliveryMode.UNCONSTRAINED, secret, start, end: boundEnd };
+      return {
+        deliveryMode: OnchainDeliveryMode.UNCONSTRAINED,
+        secret,
+        start,
+        end: unfinalizedTaggingIndexesWindowEnd(currentHighestFinalizedIndex),
+      };
     }),
   );
 }
@@ -248,13 +241,6 @@ async function processConstrainedResults(
   finalizedBlockNumber: BlockNumber,
   changeSetId: ChangeSetId,
 ): Promise<PendingSecret | undefined> {
-  // Find where the contiguous run of indexes ends; all logs in the batch fall within this prefix.
-  const indexesWithLogs = new Set(logsWithIndexes.map(l => l.taggingIndex));
-  let firstMissingIndex = pending.start;
-  while (firstMissingIndex < pending.end && indexesWithLogs.has(firstMissingIndex)) {
-    firstMissingIndex++;
-  }
-
   // Persist the highest finalized index found. The nullifier for a constrained-delivery log is emitted in the same
   // transaction, guaranteeing the log cannot disappear once included, so we persist even when a gap stops the scan.
   // This lets the next sync round skip already-finalized indexes.
@@ -264,33 +250,12 @@ async function processConstrainedResults(
   }
 
   // Advancing the probe is decoupled from persisting the finalized index: keep scanning as long as the probe was
-  // entirely hits (no gap) and there is room before the protocol bound, even if none of those hits is finalized yet.
-  // Gating this on finalization would drop logs in unfinalized blocks, which sit at the top of the contiguous run.
-  // The bound re-anchors to any finalized index found this round.
-  const probeFullyConsumed = firstMissingIndex >= pending.end;
-  const boundEnd =
-    highestFinalizedIndex !== undefined
-      ? Math.max(pending.boundEnd, unfinalizedTaggingIndexesWindowEnd(highestFinalizedIndex))
-      : pending.boundEnd;
-
-  // Double the probe each round, capped at the window (see INITIAL_CONSTRAINED_PROBE_LEN in ../constants.ts).
-  // The queried range is already bounded by boundEnd (a probe can never reach
-  // more than WINDOW_LEN past the finalized frontier); this cap just keeps the stored length from growing unbounded
-  // once the probe saturates the window.
-  const nextProbeLen = Math.min(pending.probeLen * 2, UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN);
-
-  if (probeFullyConsumed && pending.end < boundEnd) {
-    return {
-      deliveryMode: OnchainDeliveryMode.CONSTRAINED,
-      secret: pending.secret,
-      start: pending.end,
-      end: Math.min(boundEnd, pending.end + nextProbeLen),
-      boundEnd,
-      probeLen: nextProbeLen,
-    };
-  }
-
-  return undefined;
+  // entirely hits (no gap), even if none of those hits is finalized yet. Gating this on finalization would drop logs in
+  // unfinalized blocks, which sit at the top of the contiguous run.
+  const nextProbe = nextConstrainedProbe(pending, new Set(logsWithIndexes.map(l => l.taggingIndex)));
+  return nextProbe
+    ? { deliveryMode: OnchainDeliveryMode.CONSTRAINED, secret: pending.secret, ...nextProbe }
+    : undefined;
 }
 
 /**
@@ -348,17 +313,12 @@ type PendingSecretBase = {
   end: number;
 };
 
-/** Constrained scan state, carrying the doubling-probe bookkeeping that only the gapless constrained scan uses. */
+/** Constrained scan state, whose range is the probe of the gapless constrained scan. */
 type PendingConstrained = PendingSecretBase & {
   deliveryMode: typeof OnchainDeliveryMode.CONSTRAINED;
-  // Exclusive upper bound on the indexes this secret may probe this sync, from `unfinalizedTaggingIndexesWindowEnd`:
-  // the protocol bound on how far ahead of finalized a log can sit. `end` grows toward it each round.
-  boundEnd: number;
-  // Intended probe length for the round that produced `end`. The queried span can be smaller when boundEnd caps it.
-  probeLen: number;
 };
 
-/** Unconstrained scan state: a plain window with no probe bookkeeping, since the scan always covers the full window. */
+/** Unconstrained scan state: a plain window, since the scan always covers the full window. */
 type PendingUnconstrained = PendingSecretBase & {
   deliveryMode: typeof OnchainDeliveryMode.UNCONSTRAINED;
 };
