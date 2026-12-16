@@ -322,9 +322,10 @@ mod test {
         message: OffchainMessage,
     ) -> Option<BoundedVec<Field, MESSAGE_PLAINTEXT_LEN>> {
         env.utility_context(|context| {
-            let secret = derive_hybrid_messaging_secret(message, context.this_address()).unwrap();
             let ciphertext = split_offchain_message_payload(message.payload).unwrap().ciphertext;
-            aes128::decrypt_with_messaging_secret(BoundedVec::from_array(ciphertext), secret)
+            derive_hybrid_messaging_secret(message, context.this_address()).and_then(|secret| {
+                aes128::decrypt_with_messaging_secret(BoundedVec::from_array(ciphertext), secret)
+            })
         })
     }
 
