@@ -1016,7 +1016,7 @@ variable "PROVER_FAILED_PROOF_STORE" {
 variable "PROVER_NODE_EARLY_BLOCK_PROVING" {
   description = "Whether the prover node starts block-level proving when a block is proposed, before its checkpoint lands"
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "BB_USE_BOOSTED" {
