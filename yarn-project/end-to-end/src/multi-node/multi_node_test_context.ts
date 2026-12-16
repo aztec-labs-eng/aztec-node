@@ -119,6 +119,7 @@ export type SlashingPenalties = {
   slashProposeInvalidAttestationsPenalty: bigint;
   slashProposeDescendantOfCheckpointWithInvalidAttestationsPenalty: bigint;
   slashAttestInvalidCheckpointProposalPenalty: bigint;
+  slashUnpublishedCheckpointPenalty: bigint;
   slashUnknownPenalty: bigint;
 };
 
@@ -133,6 +134,7 @@ const SLASHING_PENALTY_KEYS: (keyof SlashingPenalties)[] = [
   'slashProposeInvalidAttestationsPenalty',
   'slashProposeDescendantOfCheckpointWithInvalidAttestationsPenalty',
   'slashAttestInvalidCheckpointProposalPenalty',
+  'slashUnpublishedCheckpointPenalty',
   'slashUnknownPenalty',
 ];
 

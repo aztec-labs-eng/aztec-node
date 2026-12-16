@@ -150,6 +150,7 @@ class MockAztecNodeAdmin implements AztecNodeAdmin {
       slashDuplicateProposalPenalty: 1n,
       slashDuplicateAttestationPenalty: 1n,
       slashAttestInvalidCheckpointProposalPenalty: 1000n,
+      slashUnpublishedCheckpointPenalty: 0n,
       secondsBeforeInvalidatingBlockAsCommitteeMember: 0,
       secondsBeforeInvalidatingBlockAsNonCommitteeMember: 0,
       slashProposeInvalidAttestationsPenalty: 1000n,

@@ -493,7 +493,14 @@ export async function createAztecNodeService(
     let broadcastedProposalWatcher: BroadcastedProposalWatcher | undefined;
     let checkpointEquivocationWatcher: CheckpointEquivocationWatcher | undefined;
 
-    const validatorsSentinel = await createSentinel(epochCache, archiver, p2pClient, reexecutionTracker, config);
+    const validatorsSentinel = await createSentinel(
+      epochCache,
+      archiver,
+      p2pClient,
+      reexecutionTracker,
+      inboxContract,
+      config,
+    );
     if (validatorsSentinel) {
       watchers.push(validatorsSentinel);
     }

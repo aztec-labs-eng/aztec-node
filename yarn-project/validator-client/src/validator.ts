@@ -1002,12 +1002,18 @@ export class ValidatorClient extends (EventEmitter as new () => WatcherEmitter) 
     // be intentionally corrupted under test-only flags); from the proposer's local-view
     // perspective the work it just completed is valid by definition. The exception is
     // claimParentArchiveRoot, which corrupts `archive` itself, since L1 checks the proposer's signature over it.
+    const inboxTotalMsgCount =
+      lastBlockProposal !== undefined
+        ? BigInt(lastBlockProposal.blockHeader.state.l1ToL2MessageTree.nextAvailableLeafIndex)
+        : await this.proposalHandler.getBlockLeafCountByArchive(archive);
     this.proposalHandler.recordOwnCheckpointProposalAsValid(
       checkpointHeader.slotNumber,
       archive,
       checkpointNumber,
       checkpointHeader.lastArchiveRoot,
       newProposal.getPayloadHash(),
+      checkpointHeader.inboxRollingHash,
+      inboxTotalMsgCount,
     );
     return newProposal;
   }

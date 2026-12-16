@@ -54,6 +54,7 @@ export function getPenaltyForOffense(
     | 'slashDuplicateProposalPenalty'
     | 'slashDuplicateAttestationPenalty'
     | 'slashAttestInvalidCheckpointProposalPenalty'
+    | 'slashUnpublishedCheckpointPenalty'
     | 'slashDataWithholdingPenalty'
     | 'slashUnknownPenalty'
     | 'slashInactivityPenalty'
@@ -80,6 +81,8 @@ export function getPenaltyForOffense(
       return config.slashDuplicateAttestationPenalty;
     case OffenseType.ATTESTED_TO_INVALID_CHECKPOINT_PROPOSAL:
       return config.slashAttestInvalidCheckpointProposalPenalty;
+    case OffenseType.UNPUBLISHED_CHECKPOINT:
+      return config.slashUnpublishedCheckpointPenalty;
     case OffenseType.UNKNOWN:
       return config.slashUnknownPenalty;
     default: {
@@ -99,6 +102,7 @@ export function getTimeUnitForOffense(offense: OffenseType): 'epoch' | 'slot' {
     case OffenseType.DUPLICATE_PROPOSAL:
     case OffenseType.DUPLICATE_ATTESTATION:
     case OffenseType.ATTESTED_TO_INVALID_CHECKPOINT_PROPOSAL:
+    case OffenseType.UNPUBLISHED_CHECKPOINT:
     case OffenseType.PROPOSED_INCORRECT_ATTESTATIONS:
     case OffenseType.PROPOSED_INSUFFICIENT_ATTESTATIONS:
       return 'slot';

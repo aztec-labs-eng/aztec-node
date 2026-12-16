@@ -25,6 +25,10 @@ export type ReexecutionRecord = {
   lastArchiveRoot?: string;
   /** Hash of the evaluated proposal's signed payload, which its attestations sign. */
   payloadHash?: CheckpointProposalHash;
+  /** Cumulative L1-to-L2 message total the proposal finished at, when known. */
+  inboxTotalMsgCount?: bigint;
+  /** Inbox rolling hash signed in the proposal's checkpoint header, when known. */
+  inboxRollingHash?: Fr;
 };
 
 /** Optional details of an evaluated checkpoint proposal, beyond what identifies it. */
@@ -33,6 +37,10 @@ export type ReexecutionDetails = {
   lastArchiveRoot?: Fr;
   /** Hash of the proposal's signed payload. */
   payloadHash?: CheckpointProposalHash;
+  /** Cumulative L1-to-L2 message total the proposal finished at, when known. */
+  inboxTotalMsgCount?: bigint;
+  /** Inbox rolling hash signed in the proposal's checkpoint header, when known. */
+  inboxRollingHash?: Fr;
 };
 
 /**
@@ -54,6 +62,8 @@ interface Entry {
   archiveRoot: string | undefined;
   lastArchiveRoot: string | undefined;
   payloadHash: CheckpointProposalHash | undefined;
+  inboxTotalMsgCount: bigint | undefined;
+  inboxRollingHash: Fr | undefined;
   outcome: ReexecutionOutcome | undefined;
 
   slot: SlotNumber;
@@ -97,6 +107,8 @@ export class CheckpointReexecutionTracker {
       archiveRoot: archiveRootStr,
       lastArchiveRoot: details.lastArchiveRoot?.toString(),
       payloadHash: details.payloadHash,
+      inboxTotalMsgCount: details.inboxTotalMsgCount,
+      inboxRollingHash: details.inboxRollingHash,
       slot,
       outcome,
       collectedTxs: existing?.collectedTxs ?? new Set(),
@@ -137,6 +149,8 @@ export class CheckpointReexecutionTracker {
         archiveRoot: undefined,
         lastArchiveRoot: undefined,
         payloadHash: undefined,
+        inboxTotalMsgCount: undefined,
+        inboxRollingHash: undefined,
         slot,
         outcome: undefined,
         collectedTxs: new Set(),
@@ -162,6 +176,8 @@ export class CheckpointReexecutionTracker {
         archiveRoot: undefined,
         lastArchiveRoot: undefined,
         payloadHash: undefined,
+        inboxTotalMsgCount: undefined,
+        inboxRollingHash: undefined,
         slot,
         outcome: undefined,
         collectedTxs: new Set(),
@@ -202,6 +218,8 @@ export class CheckpointReexecutionTracker {
       archiveRoot: entry.archiveRoot,
       lastArchiveRoot: entry.lastArchiveRoot,
       payloadHash: entry.payloadHash,
+      inboxTotalMsgCount: entry.inboxTotalMsgCount,
+      inboxRollingHash: entry.inboxRollingHash,
     };
   }
 

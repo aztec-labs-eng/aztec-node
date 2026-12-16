@@ -281,6 +281,7 @@ locals {
     "validator.slash.duplicateAttestationPenalty"                                 = var.SLASH_DUPLICATE_ATTESTATION_PENALTY
     "validator.slash.proposeDescendantOfCheckpointWithInvalidAttestationsPenalty" = var.SLASH_PROPOSE_DESCENDANT_OF_CHECKPOINT_WITH_INVALID_ATTESTATIONS_PENALTY
     "validator.slash.attestInvalidCheckpointProposalPenalty"                      = var.SLASH_ATTEST_INVALID_CHECKPOINT_PROPOSAL_PENALTY
+    "validator.slash.unpublishedCheckpointPenalty"                                = var.SLASH_UNPUBLISHED_CHECKPOINT_PENALTY
     "validator.slash.unknownPenalty"                                              = var.SLASH_UNKNOWN_PENALTY
     "validator.slash.invalidBlockPenalty"                                         = var.SLASH_INVALID_BLOCK_PENALTY
     "validator.slash.invalidCheckpointProposalPenalty"                            = var.SLASH_INVALID_CHECKPOINT_PROPOSAL_PENALTY

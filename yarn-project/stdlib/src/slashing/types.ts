@@ -25,6 +25,8 @@ export enum OffenseType {
   ATTESTED_TO_INVALID_CHECKPOINT_PROPOSAL = 10,
   /** A proposer broadcast an invalid checkpoint proposal, detected by retained evidence or deterministic recomputation */
   BROADCASTED_INVALID_CHECKPOINT_PROPOSAL = 11,
+  /** A proposer broadcast a valid checkpoint proposal whose parent is on L1 and received a quorum of attestations, yet did not publish it to L1 */
+  UNPUBLISHED_CHECKPOINT = 12,
 }
 
 export function getOffenseTypeName(offense: OffenseType) {
@@ -51,6 +53,8 @@ export function getOffenseTypeName(offense: OffenseType) {
       return 'attested_to_invalid_checkpoint_proposal';
     case OffenseType.BROADCASTED_INVALID_CHECKPOINT_PROPOSAL:
       return 'broadcasted_invalid_checkpoint_proposal';
+    case OffenseType.UNPUBLISHED_CHECKPOINT:
+      return 'unpublished_checkpoint';
     default:
       throw new Error(`Unknown offense type: ${offense}`);
   }
@@ -70,6 +74,7 @@ export const OffenseToBigInt: Record<OffenseType, bigint> = {
   [OffenseType.DUPLICATE_ATTESTATION]: 9n,
   [OffenseType.ATTESTED_TO_INVALID_CHECKPOINT_PROPOSAL]: 10n,
   [OffenseType.BROADCASTED_INVALID_CHECKPOINT_PROPOSAL]: 11n,
+  [OffenseType.UNPUBLISHED_CHECKPOINT]: 12n,
 };
 
 export function bigIntToOffense(offense: bigint): OffenseType {
@@ -96,6 +101,8 @@ export function bigIntToOffense(offense: bigint): OffenseType {
       return OffenseType.ATTESTED_TO_INVALID_CHECKPOINT_PROPOSAL;
     case 11n:
       return OffenseType.BROADCASTED_INVALID_CHECKPOINT_PROPOSAL;
+    case 12n:
+      return OffenseType.UNPUBLISHED_CHECKPOINT;
     default:
       throw new Error(`Unknown offense: ${offense}`);
   }

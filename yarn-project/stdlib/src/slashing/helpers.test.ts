@@ -108,6 +108,15 @@ describe('SlashingHelpers', () => {
       expect(slot).toEqual(SlotNumber(25));
     });
 
+    it('returns slot directly for unpublished checkpoint', () => {
+      const offense = {
+        epochOrSlot: 25n,
+        offenseType: OffenseType.UNPUBLISHED_CHECKPOINT,
+      };
+      const slot = getSlotForOffense(offense, constants);
+      expect(slot).toEqual(SlotNumber(25));
+    });
+
     it('returns first slot of epoch for epoch-based offenses', () => {
       const offense = {
         epochOrSlot: 5n,
@@ -195,38 +204,36 @@ describe('SlashingHelpers', () => {
   });
 
   describe('getPenaltyForOffense', () => {
+    const penalties = {
+      slashProposeDescendantOfCheckpointWithInvalidAttestationsPenalty: 1n,
+      slashBroadcastedInvalidBlockPenalty: 2n,
+      slashBroadcastedInvalidCheckpointProposalPenalty: 11n,
+      slashDuplicateProposalPenalty: 3n,
+      slashDuplicateAttestationPenalty: 4n,
+      slashAttestInvalidCheckpointProposalPenalty: 5n,
+      slashUnpublishedCheckpointPenalty: 12n,
+      slashDataWithholdingPenalty: 7n,
+      slashUnknownPenalty: 8n,
+      slashInactivityPenalty: 9n,
+      slashProposeInvalidAttestationsPenalty: 10n,
+    };
+
     it('returns the configured penalty for attesting to invalid checkpoint proposal', () => {
-      const penalty = getPenaltyForOffense(OffenseType.ATTESTED_TO_INVALID_CHECKPOINT_PROPOSAL, {
-        slashProposeDescendantOfCheckpointWithInvalidAttestationsPenalty: 1n,
-        slashBroadcastedInvalidBlockPenalty: 2n,
-        slashBroadcastedInvalidCheckpointProposalPenalty: 11n,
-        slashDuplicateProposalPenalty: 3n,
-        slashDuplicateAttestationPenalty: 4n,
-        slashAttestInvalidCheckpointProposalPenalty: 5n,
-        slashDataWithholdingPenalty: 7n,
-        slashUnknownPenalty: 8n,
-        slashInactivityPenalty: 9n,
-        slashProposeInvalidAttestationsPenalty: 10n,
-      });
+      const penalty = getPenaltyForOffense(OffenseType.ATTESTED_TO_INVALID_CHECKPOINT_PROPOSAL, penalties);
 
       expect(penalty).toBe(5n);
     });
 
     it('returns the configured penalty for broadcasting invalid checkpoint proposal', () => {
-      const penalty = getPenaltyForOffense(OffenseType.BROADCASTED_INVALID_CHECKPOINT_PROPOSAL, {
-        slashProposeDescendantOfCheckpointWithInvalidAttestationsPenalty: 1n,
-        slashBroadcastedInvalidBlockPenalty: 2n,
-        slashBroadcastedInvalidCheckpointProposalPenalty: 11n,
-        slashDuplicateProposalPenalty: 3n,
-        slashDuplicateAttestationPenalty: 4n,
-        slashAttestInvalidCheckpointProposalPenalty: 5n,
-        slashDataWithholdingPenalty: 7n,
-        slashUnknownPenalty: 8n,
-        slashInactivityPenalty: 9n,
-        slashProposeInvalidAttestationsPenalty: 10n,
-      });
+      const penalty = getPenaltyForOffense(OffenseType.BROADCASTED_INVALID_CHECKPOINT_PROPOSAL, penalties);
 
       expect(penalty).toBe(11n);
+    });
+
+    it('returns the configured penalty for unpublished checkpoint', () => {
+      const penalty = getPenaltyForOffense(OffenseType.UNPUBLISHED_CHECKPOINT, penalties);
+
+      expect(penalty).toBe(12n);
     });
   });
 });

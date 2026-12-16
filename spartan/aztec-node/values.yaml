@@ -187,6 +187,7 @@ node:
     proposeInvalidAttestationsPenalty: ""
     proposeDescendantOfCheckpointWithInvalidAttestationsPenalty: ""
     attestInvalidCheckpointProposalPenalty: ""
+    unpublishedCheckpointPenalty: ""
     unknownPenalty: ""
     # Slasher behavior configuration
     gracePeriodL2Slots: ""

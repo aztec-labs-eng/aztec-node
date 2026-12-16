@@ -521,6 +521,12 @@ variable "SLASH_ATTEST_INVALID_CHECKPOINT_PROPOSAL_PENALTY" {
   nullable    = true
 }
 
+variable "SLASH_UNPUBLISHED_CHECKPOINT_PENALTY" {
+  description = "The slash unpublished checkpoint penalty"
+  type        = string
+  nullable    = true
+}
+
 variable "SLASH_UNKNOWN_PENALTY" {
   description = "The slash unknown penalty"
   type        = string

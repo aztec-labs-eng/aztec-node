@@ -267,6 +267,44 @@ describe('SlasherClient', () => {
         expect(actions).toEqual([]);
       });
 
+      it('records zero-amount UNPUBLISHED_CHECKPOINT offenses without voting, and votes when amount is non-zero', async () => {
+        const currentRound = 5n;
+        const currentSlot = currentRound * BigInt(roundSize);
+        const targetRound = 3n;
+
+        await offensesStore.addOffense(
+          createOffense({
+            validator: committee[0],
+            amount: 0n,
+            epochOrSlot: targetRound * BigInt(roundSize),
+            offenseType: OffenseType.UNPUBLISHED_CHECKPOINT,
+          }),
+        );
+
+        expect(await slasherClient.gatherOffensesForRound(currentRound)).toEqual([
+          expect.objectContaining({
+            validator: committee[0],
+            amount: 0n,
+            offenseType: OffenseType.UNPUBLISHED_CHECKPOINT,
+            epochOrSlot: targetRound * BigInt(roundSize),
+          }),
+        ]);
+        expect(await slasherClient.getProposerActions(SlotNumber.fromBigInt(currentSlot))).toEqual([]);
+
+        await offensesStore.addOffense(
+          createOffense({
+            validator: committee[1],
+            amount: slashingUnit,
+            epochOrSlot: targetRound * BigInt(roundSize) + 1n,
+            offenseType: OffenseType.UNPUBLISHED_CHECKPOINT,
+          }),
+        );
+
+        const actions = await slasherClient.getProposerActions(SlotNumber.fromBigInt(currentSlot));
+        expect(actions).toHaveLength(1);
+        expectActionVoteOffenses(actions[0], currentRound, [0, 1]);
+      });
+
       it('should handle early rounds where offset cannot be applied', async () => {
         const currentRound = 0n;
         const currentSlot = currentRound * BigInt(roundSize) + 50n;

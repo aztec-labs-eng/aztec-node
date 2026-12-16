@@ -26,6 +26,7 @@ export interface SlasherConfig {
   slashProposeInvalidAttestationsPenalty: bigint;
   slashProposeDescendantOfCheckpointWithInvalidAttestationsPenalty: bigint;
   slashAttestInvalidCheckpointProposalPenalty: bigint;
+  slashUnpublishedCheckpointPenalty: bigint;
   slashUnknownPenalty: bigint;
   slashOffenseExpirationRounds: number; // Number of rounds after which pending offenses expire
   slashMaxPayloadSize: number; // Maximum number of offenses to include in a single slash payload
@@ -53,6 +54,9 @@ export const SlasherConfigSchema = zodFor<SlasherConfig>()(
     slashDuplicateAttestationPenalty: schemas.BigInt,
     slashProposeDescendantOfCheckpointWithInvalidAttestationsPenalty: schemas.BigInt,
     slashAttestInvalidCheckpointProposalPenalty: schemas.BigInt,
+    // Tolerated as undefined to allow validating responses from older node images that
+    // predate this slasher penalty being added.
+    slashUnpublishedCheckpointPenalty: schemas.BigInt.default(0n),
     slashUnknownPenalty: schemas.BigInt,
     slashOffenseExpirationRounds: z.number(),
     slashMaxPayloadSize: z.number(),

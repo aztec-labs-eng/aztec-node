@@ -7,6 +7,7 @@ import type { CheckpointReexecutionTracker } from '@aztec-labs/stdlib/checkpoint
 import type { ChainConfig } from '@aztec-labs/stdlib/config';
 import type { SlasherConfig, ValidatorClientConfig } from '@aztec-labs/stdlib/interfaces/server';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
+import type { InboxEndpointReader } from '@aztec-labs/validator-client';
 
 import type { SentinelConfig } from './config.js';
 import { Sentinel } from './sentinel.js';
@@ -17,6 +18,7 @@ export async function createSentinel(
   archiver: L2BlockSource,
   p2p: P2PClient,
   reexecutionTracker: CheckpointReexecutionTracker,
+  inbox: InboxEndpointReader,
   config: SentinelConfig &
     DataStoreConfig &
     SlasherConfig &
@@ -42,5 +44,5 @@ export async function createSentinel(
     historyLength: storeHistoryLength,
     historicEpochPerformanceLength: storeHistoricEpochPerformanceLength,
   });
-  return new Sentinel(epochCache, archiver, p2p, sentinelStore, reexecutionTracker, config, logger);
+  return new Sentinel(epochCache, archiver, p2p, sentinelStore, reexecutionTracker, inbox, config, logger);
 }
