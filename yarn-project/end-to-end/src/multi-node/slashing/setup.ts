@@ -340,8 +340,8 @@ export async function awaitCommitteeKicked({
 }
 
 /** Resolves the slot at which `node` includes `txHash`, by reading the tx receipt and block header. */
-export async function getMinedSlot(node: AztecNodeService, txHash: { toString(): string }): Promise<number> {
-  const receipt = await node.getTxReceipt(txHash as any);
+export async function getMinedSlot(node: AztecNodeService, txHash: TxHash): Promise<number> {
+  const receipt = await node.getTxReceipt(txHash);
   if (!receipt.blockNumber) {
     throw new Error(`Tx ${txHash} has no block number on receipt`);
   }

@@ -452,7 +452,7 @@ describe('validator keys utilities', () => {
           count: 2,
           publisherCount: 1,
           mnemonic: TEST_MNEMONIC,
-          feeRecipient: ('0x' + '04'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -478,7 +478,7 @@ describe('validator keys utilities', () => {
             publisherCount: 0,
             // no mnemonic on purpose
             remoteSigner: 'http://localhost:9000',
-            feeRecipient: ('0x' + '05'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
           log,
         ),
@@ -499,7 +499,7 @@ describe('validator keys utilities', () => {
           mnemonic: TEST_MNEMONIC,
           password,
           encryptedKeystoreDir: tmp,
-          feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -524,7 +524,7 @@ describe('validator keys utilities', () => {
             count: 1,
             mnemonic: TEST_MNEMONIC,
             password: '',
-            feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
           log,
         ),
@@ -547,7 +547,7 @@ describe('validator keys utilities', () => {
           mnemonic: TEST_MNEMONIC,
           passwordFile,
           encryptedKeystoreDir: tmp,
-          feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -610,7 +610,7 @@ describe('validator keys utilities', () => {
             count: 1,
             mnemonic: TEST_MNEMONIC,
             passwordFile: emptyPasswordFile,
-            feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
           log,
         ),
@@ -632,7 +632,7 @@ describe('validator keys utilities', () => {
             mnemonic: TEST_MNEMONIC,
             password: 'flag-password',
             passwordFile,
-            feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
           log,
         ),
@@ -655,7 +655,7 @@ describe('validator keys utilities', () => {
           ethPassword,
           blsPassword,
           encryptedKeystoreDir: tmp,
-          feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -681,7 +681,7 @@ describe('validator keys utilities', () => {
           password: sharedPassword,
           blsPassword,
           encryptedKeystoreDir: tmp,
-          feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -745,7 +745,7 @@ describe('validator keys utilities', () => {
             count: 1,
             mnemonic: TEST_MNEMONIC,
             ethPassword: 'eth-password-123',
-            feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
           log,
         ),
@@ -768,7 +768,7 @@ describe('validator keys utilities', () => {
             ethPassword: 'eth-password-123',
             ethPasswordFile,
             blsPassword: 'bls-password-123',
-            feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
           log,
         ),
@@ -786,7 +786,7 @@ describe('validator keys utilities', () => {
           count: 1,
           password: 'test-password-123',
           encryptedKeystoreDir: tmp,
-          feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -806,7 +806,7 @@ describe('validator keys utilities', () => {
           password: 'test-password-123',
           encryptedKeystoreDir: tmp,
           json: true,
-          feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -826,7 +826,7 @@ describe('validator keys utilities', () => {
           file: 'plaintext-json-output.json',
           count: 1,
           json: true,
-          feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -851,7 +851,7 @@ describe('validator keys utilities', () => {
           mnemonic: TEST_MNEMONIC,
           password,
           encryptedKeystoreDir: tmp,
-          feeRecipient: ('0x' + '0e'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -890,7 +890,7 @@ describe('validator keys utilities', () => {
           count: 1,
           publishers: [publisherKey],
           mnemonic: TEST_MNEMONIC,
-          feeRecipient: ('0x' + '0f'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -916,7 +916,7 @@ describe('validator keys utilities', () => {
           count: 2,
           publishers: [publisherKeyNoPrefix],
           mnemonic: TEST_MNEMONIC,
-          feeRecipient: ('0x' + '0d'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -942,7 +942,7 @@ describe('validator keys utilities', () => {
             count: 1,
             publishers: [invalidPublisherKey],
             mnemonic: TEST_MNEMONIC,
-            feeRecipient: ('0x' + '0c'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
           log,
         ),
@@ -963,7 +963,7 @@ describe('validator keys utilities', () => {
           count: 1,
           publishers: [publisherKey1, publisherKey2],
           mnemonic: TEST_MNEMONIC,
-          feeRecipient: ('0x' + '0e'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -986,7 +986,7 @@ describe('validator keys utilities', () => {
           count: 1,
           mnemonic: TEST_MNEMONIC,
           fundingAccount: fundingKey,
-          feeRecipient: ('0x' + '11'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         s => s,
       );
@@ -1006,7 +1006,7 @@ describe('validator keys utilities', () => {
           mnemonic: TEST_MNEMONIC,
           fundingAccount: fundingAddress,
           remoteSigner,
-          feeRecipient: ('0x' + '12'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         s => s,
       );
@@ -1026,7 +1026,7 @@ describe('validator keys utilities', () => {
             count: 1,
             mnemonic: TEST_MNEMONIC,
             fundingAccount: '0x' + '03'.repeat(20),
-            feeRecipient: ('0x' + '13'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
           s => s,
         ),
@@ -1042,7 +1042,7 @@ describe('validator keys utilities', () => {
             count: 1,
             mnemonic: TEST_MNEMONIC,
             fundingAccount: '0xdead',
-            feeRecipient: ('0x' + '14'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
           s => s,
         ),
@@ -1060,7 +1060,7 @@ describe('validator keys utilities', () => {
           fundingAccount: '0x' + 'cd'.repeat(32),
           password: 'funding-test-pw',
           encryptedKeystoreDir: tmp,
-          feeRecipient: ('0x' + '15'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         s => s,
       );
@@ -1101,7 +1101,7 @@ describe('validator keys utilities', () => {
         validators: [
           {
             attester: '0x' + '0a'.repeat(32),
-            feeRecipient: ('0x' + '06'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
         ],
       };
@@ -1115,7 +1115,7 @@ describe('validator keys utilities', () => {
           dataDir: tmp,
           count: 2,
           mnemonic: TEST_MNEMONIC,
-          feeRecipient: ('0x' + '06'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -1149,7 +1149,7 @@ describe('validator keys utilities', () => {
     const writeBaseKeystore = (path: string, extra: Record<string, unknown> = {}) => {
       const baseKeystore = {
         schemaVersion: 1,
-        validators: [{ attester: '0x' + '0a'.repeat(32), feeRecipient: ('0x' + '06'.repeat(32)) as unknown as string }],
+        validators: [{ attester: '0x' + '0a'.repeat(32), feeRecipient: '0x' + '06'.repeat(32) }],
         ...extra,
       };
       writeFileSync(path, JSON.stringify(baseKeystore, null, 2), 'utf-8');
@@ -1274,7 +1274,7 @@ describe('validator keys utilities', () => {
             file: 'staker-test.json',
             count: 1,
             mnemonic: TEST_MNEMONIC,
-            feeRecipient: ('0x' + '04'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
             stakerOutput: true,
             // Missing gseAddress
             l1RpcUrls: ['http://localhost:8545'],

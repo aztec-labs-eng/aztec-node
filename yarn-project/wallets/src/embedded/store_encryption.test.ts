@@ -4,8 +4,7 @@
  * parameter) to inject controlled failures — sidesteps the need for a real
  * `AztecSQLiteOPFSStore`, which requires browser-only Web Workers + OPFS.
  */
-import type { Logger } from '@aztec-labs/foundation/log';
-import type { AztecSQLiteOPFSStore } from '@aztec-labs/kv-store/sqlite-opfs';
+import { createLogger } from '@aztec-labs/foundation/log';
 import { SqliteCorruptionError, SqliteEncryptionError } from '@aztec-labs/kv-store/sqlite-opfs';
 
 import {
@@ -15,29 +14,20 @@ import {
   openEncryptedEmbeddedStores,
 } from './store_encryption.js';
 
-const noopLogger = {
-  debug: () => {},
-  verbose: () => {},
-  info: () => {},
-  warn: () => {},
-  error: () => {},
-  fatal: () => {},
-  trace: () => {},
-  createChild: () => noopLogger,
-  isLevelEnabled: () => false,
-  level: 'info',
-  module: '',
-} as unknown as Logger;
+const logger = createLogger('wallets:test:store-encryption');
+
+/** The part of a store that the orchestration touches. */
+type MockStore = { close(): Promise<void> };
 
 /** Minimal mock store — only needs `close()` because that's all the orchestration touches. */
-function makeMockStore(): { store: AztecSQLiteOPFSStore; closeCalls: number } {
+function makeMockStore(): { store: MockStore; closeCalls: number } {
   let closeCalls = 0;
-  const store = {
+  const store: MockStore = {
     close: () => {
       closeCalls++;
       return Promise.resolve();
     },
-  } as unknown as AztecSQLiteOPFSStore;
+  };
   return {
     store,
     get closeCalls() {
@@ -69,13 +59,13 @@ describe('openEncryptedEmbeddedStores', () => {
     const pxe = makeMockStore();
     const wallet = makeMockStore();
     const opens: string[] = [];
-    const openStore: OpenSqliteEncryptedStoreFn = (_log, name) => {
+    const openStore: OpenSqliteEncryptedStoreFn<MockStore> = (_log, name) => {
       opens.push(name);
       return Promise.resolve(name === 'pxe_data' ? pxe.store : wallet.store);
     };
 
     const keyProvider = makeKeyProvider();
-    const result = await openEncryptedEmbeddedStores(config, keyProvider.getKey, noopLogger, openStore);
+    const result = await openEncryptedEmbeddedStores(config, keyProvider.getKey, logger, openStore);
 
     expect(result.pxeStore).toBe(pxe.store);
     expect(result.walletStore).toBe(wallet.store);
@@ -88,7 +78,7 @@ describe('openEncryptedEmbeddedStores', () => {
     const wallet = makeMockStore();
     let walletOpenAttempted = false;
     const decryptError = new SqliteEncryptionError('decrypt_failed', 'file is not a database');
-    const openStore: OpenSqliteEncryptedStoreFn = (_log, name) => {
+    const openStore: OpenSqliteEncryptedStoreFn<MockStore> = (_log, name) => {
       if (name === 'pxe_data') {
         return Promise.reject(decryptError);
       }
@@ -98,7 +88,7 @@ describe('openEncryptedEmbeddedStores', () => {
 
     let caught: unknown;
     try {
-      await openEncryptedEmbeddedStores(config, makeKeyProvider().getKey, noopLogger, openStore);
+      await openEncryptedEmbeddedStores(config, makeKeyProvider().getKey, logger, openStore);
     } catch (err) {
       caught = err;
     }
@@ -113,12 +103,12 @@ describe('openEncryptedEmbeddedStores', () => {
   it('closes PXE and throws EmbeddedWalletEncryptionError({storeName:"wallet"}) when wallet decrypt fails', async () => {
     const pxe = makeMockStore();
     const decryptError = new SqliteEncryptionError('decrypt_failed', 'file is not a database');
-    const openStore: OpenSqliteEncryptedStoreFn = (_log, name) =>
+    const openStore: OpenSqliteEncryptedStoreFn<MockStore> = (_log, name) =>
       name === 'pxe_data' ? Promise.resolve(pxe.store) : Promise.reject(decryptError);
 
     let caught: unknown;
     try {
-      await openEncryptedEmbeddedStores(config, makeKeyProvider().getKey, noopLogger, openStore);
+      await openEncryptedEmbeddedStores(config, makeKeyProvider().getKey, logger, openStore);
     } catch (err) {
       caught = err;
     }
@@ -134,7 +124,7 @@ describe('openEncryptedEmbeddedStores', () => {
     const wallet = makeMockStore();
     const otherError = new Error('disk full');
     let walletAttempts = 0;
-    const openStore: OpenSqliteEncryptedStoreFn = (_log, name) => {
+    const openStore: OpenSqliteEncryptedStoreFn<MockStore> = (_log, name) => {
       if (name === 'pxe_data') {
         return Promise.resolve(pxe.store);
       }
@@ -146,7 +136,7 @@ describe('openEncryptedEmbeddedStores', () => {
 
     let caught: unknown;
     try {
-      await openEncryptedEmbeddedStores(config, makeKeyProvider().getKey, noopLogger, openStore);
+      await openEncryptedEmbeddedStores(config, makeKeyProvider().getKey, logger, openStore);
     } catch (err) {
       caught = err;
     }
@@ -163,14 +153,14 @@ describe('openEncryptedEmbeddedStores', () => {
   it('swallows PXE.close() failures so the original error surfaces unobstructed', async () => {
     const pxeStore = {
       close: () => Promise.reject(new Error('worker already dead')),
-    } as unknown as AztecSQLiteOPFSStore;
+    };
     const decryptError = new SqliteEncryptionError('decrypt_failed', 'file is not a database');
-    const openStore: OpenSqliteEncryptedStoreFn = (_log, name) =>
+    const openStore: OpenSqliteEncryptedStoreFn<MockStore> = (_log, name) =>
       name === 'pxe_data' ? Promise.resolve(pxeStore) : Promise.reject(decryptError);
 
     let caught: unknown;
     try {
-      await openEncryptedEmbeddedStores(config, makeKeyProvider().getKey, noopLogger, openStore);
+      await openEncryptedEmbeddedStores(config, makeKeyProvider().getKey, logger, openStore);
     } catch (err) {
       caught = err;
     }
@@ -183,10 +173,10 @@ describe('openEncryptedEmbeddedStores', () => {
     const pxe = makeMockStore();
     const wallet = makeMockStore();
     const keyProvider = makeKeyProvider();
-    const openStore: OpenSqliteEncryptedStoreFn = (_log, name) =>
+    const openStore: OpenSqliteEncryptedStoreFn<MockStore> = (_log, name) =>
       Promise.resolve(name === 'pxe_data' ? pxe.store : wallet.store);
 
-    await openEncryptedEmbeddedStores(config, keyProvider.getKey, noopLogger, openStore);
+    await openEncryptedEmbeddedStores(config, keyProvider.getKey, logger, openStore);
 
     expect(keyProvider.callCount).toBe(2);
   });
@@ -200,7 +190,7 @@ describe('openEncryptedEmbeddedStores', () => {
       return Promise.resolve();
     };
     let pxeOpens = 0;
-    const openStore: OpenSqliteEncryptedStoreFn = (_log, name) => {
+    const openStore: OpenSqliteEncryptedStoreFn<MockStore> = (_log, name) => {
       if (name === 'pxe_data') {
         pxeOpens++;
         // First open hits a malformed image; the reopen (after wipe) succeeds.
@@ -211,13 +201,7 @@ describe('openEncryptedEmbeddedStores', () => {
       return Promise.resolve(wallet.store);
     };
 
-    const result = await openEncryptedEmbeddedStores(
-      config,
-      makeKeyProvider().getKey,
-      noopLogger,
-      openStore,
-      wipeStore,
-    );
+    const result = await openEncryptedEmbeddedStores(config, makeKeyProvider().getKey, logger, openStore, wipeStore);
 
     expect(result.pxeStore).toBe(pxe.store);
     expect(result.walletStore).toBe(wallet.store);
@@ -228,12 +212,12 @@ describe('openEncryptedEmbeddedStores', () => {
 
   it('rethrows corruption if the store is still corrupt after a wipe (no retry loop)', async () => {
     const stillCorrupt = new SqliteCorruptionError('database disk image is malformed');
-    const openStore: OpenSqliteEncryptedStoreFn = () => Promise.reject(stillCorrupt);
+    const openStore: OpenSqliteEncryptedStoreFn<MockStore> = () => Promise.reject(stillCorrupt);
     const wipeStore: WipeSqliteStoreFn = () => Promise.resolve();
 
     let caught: unknown;
     try {
-      await openEncryptedEmbeddedStores(config, makeKeyProvider().getKey, noopLogger, openStore, wipeStore);
+      await openEncryptedEmbeddedStores(config, makeKeyProvider().getKey, logger, openStore, wipeStore);
     } catch (err) {
       caught = err;
     }

@@ -7,14 +7,15 @@ import { MessagingSecretKind } from '@aztec-labs/stdlib/logs';
 import { computeFeeJuiceMessageNullifier } from '@aztec-labs/stdlib/messaging';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
+import { mock } from 'jest-mock-extended';
 
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
-import type { BoundedVec } from '../noir-structs/bounded_vec.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import { LEGACY_STREAM_KINDS, STREAM_KINDS } from '../noir-structs/messaging_secret_kind.js';
 import { Option } from '../noir-structs/option.js';
 import type { PendingTaggedLog } from '../noir-structs/pending_tagged_log.js';
 import { buildACIRCallback } from './acir_callback.js';
+import type { IMiscOracle, IPrivateExecutionOracle, IUtilityExecutionOracle } from './interfaces.js';
 import { LEGACY_ORACLE_REGISTRY, type LegacyOracleEntry } from './legacy_oracle_registry.js';
 import { FIELD, U32, makeEntry } from './oracle_registry.js';
 import { KEY_VALIDATION_REQUEST, type OutputSlot } from './oracle_type_mappings.js';
@@ -29,6 +30,8 @@ const LEGACY_NEW_NON_INTERACTIVE_HANDSHAKE_KIND = 1;
 const LEGACY_UNCONSTRAINED_SECRET_KIND = 2;
 
 type Handler = Parameters<typeof buildACIRCallback>[0];
+type PrivateHandler = IMiscOracle & IPrivateExecutionOracle;
+type UtilityHandler = IMiscOracle & IUtilityExecutionOracle;
 
 describe('legacy oracle dispatch', () => {
   it('adapts the return wire: handler runs, result is mapped, then serialized through the legacy type', async () => {
@@ -133,10 +136,10 @@ describe('legacy oracle dispatch', () => {
     'aztec_prv_getAppAddressDerivedTaggingSecret',
   ])('serves the retired %s name the address-derived pre messaging secret over the same wire', async retiredName => {
     const secret = Fr.random();
-    const handler = {
+    const handler = mock<PrivateHandler>({
       isPrivate: true,
       getAddressDerivedPreMessagingSecret: () => Promise.resolve(Option.some(secret)),
-    } as unknown as Handler;
+    });
     const inputs = [[toACVMField(await AztecAddress.random())], [toACVMField(await AztecAddress.random())]];
 
     const callback = buildACIRCallback(handler);
@@ -149,13 +152,13 @@ describe('legacy oracle dispatch', () => {
     'reports no handshake or post-quantum key to the messaging secret strategy handler for the retired %s name',
     async retiredName => {
       const handlerCalls: unknown[][] = [];
-      const handler = {
+      const handler = mock<PrivateHandler>({
         isPrivate: true,
         resolveMessagingSecretStrategyV3: (...args: unknown[]) => {
           handlerCalls.push(args);
           return Promise.resolve({ type: 'new-non-interactive-handshake' });
         },
-      } as unknown as Handler;
+      });
 
       const legacyWire = await buildACIRCallback(handler)[retiredName](
         ...(await resolveInputs(ONCHAIN_UNCONSTRAINED_DELIVERY_MODE)),
@@ -180,10 +183,10 @@ describe('legacy oracle dispatch', () => {
     'serves the retired %s name a %s pre messaging secret as an unconstrained secret',
     async (retiredName, type) => {
       const preMessagingSecret = Fr.random();
-      const handler = {
+      const handler = mock<PrivateHandler>({
         isPrivate: true,
         resolveMessagingSecretStrategyV3: () => Promise.resolve({ type, preMessagingSecret }),
-      } as unknown as Handler;
+      });
 
       const legacyWire = await buildACIRCallback(handler)[retiredName](
         ...(await resolveInputs(ONCHAIN_UNCONSTRAINED_DELIVERY_MODE)),
@@ -205,11 +208,11 @@ describe('legacy oracle dispatch', () => {
   ])(
     'gives the retired %s name a non-interactive handshake in place of a recipient-tsk secret for %s delivery',
     async (retiredName, _deliveryModeName, deliveryMode) => {
-      const handler = {
+      const handler = mock<PrivateHandler>({
         isPrivate: true,
         resolveMessagingSecretStrategyV3: () =>
           Promise.resolve({ type: 'recipient-tsk', preMessagingSecret: Fr.random() }),
-      } as unknown as Handler;
+      });
 
       const legacyWire = await buildACIRCallback(handler)[retiredName](...(await resolveInputs(deliveryMode)));
 
@@ -233,10 +236,10 @@ describe('legacy oracle dispatch', () => {
       },
       messagingSecret: Fr.random(),
     };
-    const handler = {
+    const handler = mock<UtilityHandler>({
       isUtility: true,
       getPendingTaggedLogsV5: () => Promise.resolve(EphemeralArray.fromValues(service, [pendingTaggedLog])),
-    } as unknown as Handler;
+    });
     const scope = [toACVMField(await AztecAddress.random())];
     const providedSecrets = [toACVMField(service.newArray([]))];
     const noKinds = [STREAM_KINDS.map(() => toACVMField(0)), [toACVMField(0)]];
@@ -265,18 +268,18 @@ describe('legacy oracle dispatch', () => {
     'searches only legacy streams, those of every kind that has one, for the retired %s name, which cannot select kinds',
     async retiredName => {
       const service = new EphemeralArrayService();
-      const getPendingTaggedLogsV5 = jest.fn((..._args: unknown[]) =>
-        Promise.resolve(EphemeralArray.fromValues<PendingTaggedLog>(service, [])),
-      );
-      const handler = { isUtility: true, getPendingTaggedLogsV5 } as unknown as Handler;
+      const getPendingTaggedLogsV5 = jest
+        .fn<UtilityHandler['getPendingTaggedLogsV5']>()
+        .mockReturnValue(Promise.resolve(EphemeralArray.fromValues<PendingTaggedLog>(service, [])));
+      const handler = mock<UtilityHandler>({ isUtility: true, getPendingTaggedLogsV5 });
       const scope = await AztecAddress.random();
 
       await buildACIRCallback(handler)[retiredName]([toACVMField(scope)], [toACVMField(service.newArray([]))]);
 
       const [calledScope, secretKinds, legacySecretKinds] = getPendingTaggedLogsV5.mock.calls[0];
       expect(calledScope).toEqual(scope);
-      expect((secretKinds as BoundedVec<MessagingSecretKind>).data).toEqual([]);
-      expect((legacySecretKinds as BoundedVec<MessagingSecretKind>).data).toEqual(LEGACY_STREAM_KINDS);
+      expect(secretKinds.data).toEqual([]);
+      expect(legacySecretKinds.data).toEqual(LEGACY_STREAM_KINDS);
     },
   );
 
@@ -295,20 +298,23 @@ describe('legacy oracle dispatch', () => {
 
     it('searches only the legacy streams of the kinds it selects', async () => {
       const service = new EphemeralArrayService();
-      const getPendingTaggedLogsV5 = jest.fn((..._args: unknown[]) =>
-        Promise.resolve(EphemeralArray.fromValues<PendingTaggedLog>(service, [])),
-      );
-      const handler = { isUtility: true, getPendingTaggedLogsV5 } as unknown as Handler;
+      const getPendingTaggedLogsV5 = jest
+        .fn<UtilityHandler['getPendingTaggedLogsV5']>()
+        .mockReturnValue(Promise.resolve(EphemeralArray.fromValues<PendingTaggedLog>(service, [])));
+      const handler = mock<UtilityHandler>({ isUtility: true, getPendingTaggedLogsV5 });
 
       await callWithKinds(handler, LEGACY_STREAM_KINDS);
 
       const [, secretKinds, legacySecretKinds] = getPendingTaggedLogsV5.mock.calls[0];
-      expect((secretKinds as BoundedVec<MessagingSecretKind>).data).toEqual([]);
-      expect((legacySecretKinds as BoundedVec<MessagingSecretKind>).data).toEqual(LEGACY_STREAM_KINDS);
+      expect(secretKinds.data).toEqual([]);
+      expect(legacySecretKinds.data).toEqual(LEGACY_STREAM_KINDS);
     });
 
     it('fails when it selects a kind that has no legacy stream', async () => {
-      const handler = { isUtility: true, getPendingTaggedLogsV5: jest.fn() } as unknown as Handler;
+      const handler = mock<UtilityHandler>({
+        isUtility: true,
+        getPendingTaggedLogsV5: jest.fn<UtilityHandler['getPendingTaggedLogsV5']>(),
+      });
 
       await expect(
         callWithKinds(handler, [MessagingSecretKind.WALLET_REGISTERED_HANDSHAKE, MessagingSecretKind.RECIPIENT_TSK]),
@@ -318,10 +324,10 @@ describe('legacy oracle dispatch', () => {
 
   it('serves the retired getKeyValidationRequest name the request the V2 handler finds', async () => {
     const request = KeyValidationRequest.random();
-    const handler = {
+    const handler = mock<UtilityHandler>({
       isUtility: true,
       getKeyValidationRequestV2: () => Promise.resolve(Option.some(request)),
-    } as unknown as Handler;
+    });
     const inputs = [[toACVMField(Fr.random())], [toACVMField(new Fr(0))]];
 
     const legacyWire = await buildACIRCallback(handler)['aztec_utl_getKeyValidationRequest'](...inputs);
@@ -330,10 +336,10 @@ describe('legacy oracle dispatch', () => {
   });
 
   it('fails the retired getKeyValidationRequest call when no account in scope has the key', async () => {
-    const handler = {
+    const handler = mock<UtilityHandler>({
       isUtility: true,
       getKeyValidationRequestV2: () => Promise.resolve(Option.none()),
-    } as unknown as Handler;
+    });
     const inputs = [[toACVMField(Fr.random())], [toACVMField(new Fr(0))]];
 
     await expect(buildACIRCallback(handler)['aztec_utl_getKeyValidationRequest'](...inputs)).rejects.toThrow(

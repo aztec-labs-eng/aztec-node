@@ -135,8 +135,7 @@ export class AvmProvingTester extends PublicTxSimulationTester {
     }
     // Hack to make labels match.
     const txLabelWithCount = `${txLabel}/${this.txCount - 1}`;
-    // Cast because TS doesn't realize `metrics` is protected, not private on the parent class.
-    (this as any).metrics?.recordProverMetrics(txLabelWithCount, {
+    this.metrics.recordProverMetrics(txLabelWithCount, {
       proverSimulationStepMs: times['simulation/all'],
       proverProvingStepMs: times['proving/all'],
       proverTraceGenerationStepMs: times['tracegen/all'],

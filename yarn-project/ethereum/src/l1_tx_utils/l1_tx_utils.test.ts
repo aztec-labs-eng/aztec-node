@@ -2372,28 +2372,40 @@ describeAcrossL1Forks('L1TxUtils', () => {
     });
 
     it('reports an execution revert mentioning insufficient funds as a simulation failure', async () => {
-      const readOnlyUtils = new ReadOnlyL1TxUtils(publicClient, logger, dateProvider);
       const data = encodeErrorResult({
         abi: [{ type: 'error', name: 'Error', inputs: [{ type: 'string', name: 'message' }] }],
         errorName: 'Error',
         args: ['insufficient funds for fee'],
       });
-      // Only the fields _simulate reads; the full viem return type carries every block field.
-      const failedSimulation = [
-        { gasUsed: 1_000n, calls: [{ status: 'failure', error: undefined, data }] },
-      ] as unknown as Awaited<ReturnType<typeof publicClient.simulateBlocks>>;
-      using _simulateBlocksSpy = jest.spyOn(publicClient, 'simulateBlocks').mockResolvedValue(failedSimulation);
-
-      const promise = readOnlyUtils.simulate({
-        to: '0x1234567890123456789012345678901234567890',
-        data: '0xabcdef',
-        value: 0n,
+      const revertedCall = {
+        status: '0x0',
+        returnData: '0x',
+        gasUsed: '0x3e8',
+        logs: [],
+        error: { code: 3, message: 'execution reverted: insufficient funds for fee', data },
+      };
+      const server = await startRecordingRpcServer({
+        forwardTo: rpcUrl,
+        answer: (method, forward) =>
+          method === 'eth_simulateV1' ? [{ gasUsed: '0x3e8', calls: [revertedCall] }] : forward(),
       });
+      try {
+        const client = getPublicClient({ l1RpcUrls: [server.url], l1ChainId: foundry.id });
+        const readOnlyUtils = new ReadOnlyL1TxUtils(client, logger, dateProvider);
 
-      await expect(promise).rejects.toThrow(
-        'L1 transaction simulation failed with error Error(insufficient funds for fee)',
-      );
-      await expect(promise).rejects.not.toThrow(/rejected the eth_simulateV1 request/);
+        const promise = readOnlyUtils.simulate({
+          to: '0x1234567890123456789012345678901234567890',
+          data: '0xabcdef',
+          value: 0n,
+        });
+
+        await expect(promise).rejects.toThrow(
+          'L1 transaction simulation failed with error Error(insufficient funds for fee)',
+        );
+        await expect(promise).rejects.not.toThrow(/rejected the eth_simulateV1 request/);
+      } finally {
+        await server.close();
+      }
     });
 
     it('L1TxUtils can be instantiated with wallet client and has write methods', () => {

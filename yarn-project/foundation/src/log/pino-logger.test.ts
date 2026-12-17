@@ -444,10 +444,12 @@ describe('pino-logger', () => {
       capturingStream.clear();
 
       // An Error with a custom inspect that throws triggers the first catch
-      const err = new Error('original message');
-      (err as unknown as Record<symbol, () => void>)[inspect.custom] = () => {
-        throw new Error('custom inspect broke');
-      };
+      class UninspectableError extends Error {
+        [inspect.custom]() {
+          throw new Error('custom inspect broke');
+        }
+      }
+      const err = new UninspectableError('original message');
 
       testLogger.error('something failed', err);
 

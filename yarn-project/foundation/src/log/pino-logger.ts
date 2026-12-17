@@ -400,12 +400,15 @@ logger.verbose(
     : `Browser console logger initialized with level ${logLevel}`,
 );
 
+/** The logger, including the stream it writes to, which pino keeps under a symbol that its logger type omits. */
+const loggerWithStream: typeof logger & { [symbols.streamSym]?: pino.DestinationStream } = logger;
+
 /**
  * Overwrites the logging stream with a different destination.
  * Used by jest/setup.mjs to set up a pretty logger.
  */
 export function overwriteLoggingStream(stream: Writable): void {
-  (logger as any)[symbols.streamSym] = stream;
+  loggerWithStream[symbols.streamSym] = stream;
 }
 
 /**
@@ -414,7 +417,7 @@ export function overwriteLoggingStream(stream: Writable): void {
  */
 export function registerLoggingStream(stream: Writable): void {
   logger.verbose({ module: 'logger' }, `Registering additional logging stream`);
-  const original = (logger as any)[symbols.streamSym];
+  const original = loggerWithStream[symbols.streamSym];
   const destination = original
     ? pino.multistream(
         [
@@ -426,7 +429,7 @@ export function registerLoggingStream(stream: Writable): void {
         { levels: levels.values },
       )
     : stream;
-  (logger as any)[symbols.streamSym] = destination;
+  loggerWithStream[symbols.streamSym] = destination;
 }
 
 /** Log function that accepts an exception object */

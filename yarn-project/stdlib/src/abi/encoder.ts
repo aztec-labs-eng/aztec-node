@@ -1,7 +1,7 @@
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { Buffer } from 'buffer';
 
-import type { AbiType, FunctionAbi } from './abi.js';
+import type { AbiType, ArrayType, FunctionAbi, StructType } from './abi.js';
 import {
   isAddressStruct,
   isBoundedVecStruct,
@@ -243,12 +243,12 @@ class ArgumentEncoder {
    * 1. The storage array is encoded first
    * 2. The length field is encoded second
    */
-  #encodeBoundedVec(abiType: AbiType, arg: any, name?: string) {
+  #encodeBoundedVec(abiType: StructType, arg: any, name?: string) {
     // First we encode the storage array
     {
       // Get the storage array type from the BoundedVec struct
-      const storageField = (abiType as unknown as any).fields.find((f: any) => f.name === 'storage')!;
-      const maxLength = storageField.type.length;
+      const storageField = abiType.fields.find(f => f.name === 'storage')!;
+      const { length: maxLength, type: storageArrayItemType } = storageField.type as ArrayType;
 
       if (arg.length > maxLength) {
         // Create a preview of the array for the error message, limiting to first few elements
@@ -274,8 +274,6 @@ class ArgumentEncoder {
         );
       }
 
-      const storageArrayItemType = storageField.type.type;
-
       // Now we encode each item in the input array
       for (let i = 0; i < arg.length; i++) {
         this.encodeArgument(storageArrayItemType, arg[i], `storage[${i}]`);
@@ -292,7 +290,7 @@ class ArgumentEncoder {
 
     // At last we encode the length field
     {
-      const lenField = (abiType as unknown as any).fields.find((f: any) => f.name === 'len')!;
+      const lenField = abiType.fields.find(f => f.name === 'len')!;
       this.encodeArgument(lenField.type, arg.length, 'len');
     }
   }

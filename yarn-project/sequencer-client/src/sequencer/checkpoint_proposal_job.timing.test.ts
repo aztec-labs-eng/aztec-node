@@ -26,11 +26,7 @@ import type { BlockProposal, CheckpointProposal, CoordinationSignatureContext } 
 import type { ProposerTimetable } from '@aztec-labs/stdlib/timetable';
 import { type CheckpointGlobalVariables, GlobalVariables, type Tx } from '@aztec-labs/stdlib/tx';
 import { getTelemetryClient } from '@aztec-labs/telemetry-client';
-import type {
-  BuildBlockInCheckpointResult,
-  FullNodeCheckpointsBuilder,
-  ValidatorClient,
-} from '@aztec-labs/validator-client';
+import type { BuildBlockInCheckpointResult, ValidatorClient } from '@aztec-labs/validator-client';
 import { jest } from '@jest/globals';
 import EventEmitter from 'events';
 import { type MockProxy, mock, mockDeep, mockFn } from 'jest-mock-extended';
@@ -338,7 +334,7 @@ describe('CheckpointProposalJob Timing Tests', () => {
       l1ToL2MessageSource,
       inbox,
       l2BlockSource,
-      checkpointsBuilder as unknown as FullNodeCheckpointsBuilder,
+      checkpointsBuilder,
       blockSink,
       l1Constants,
       new TestRollupFeeConfigProvider(),

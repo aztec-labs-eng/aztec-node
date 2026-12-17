@@ -593,10 +593,7 @@ export async function deployAztecL1Contracts(
   const l1Client = createExtendedL1Client([rpcUrl], privateKey, chain.chainInfo);
   const rpcCall = async (method: string, params: any[]) => {
     logger.info(`Calling ${method} with params: ${JSON.stringify(params)}`);
-    return (await l1Client.transport.request({
-      method,
-      params,
-    })) as any;
+    return await l1Client.transport.request({ method, params });
   };
 
   logger.verbose(`Deploying contracts from ${l1Client.account.address.toString()}`);

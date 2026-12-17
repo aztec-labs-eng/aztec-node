@@ -61,6 +61,7 @@ export function optional<T extends ZodTypeAny>(schema: T) {
   // directly; the cast keeps the same caller-facing type as the plain optional case.
   const asOptional = schema.nullish().transform(value => value ?? undefined);
   if (schema instanceof z.ZodDefault) {
+    // eslint-disable-next-line aztec-custom/no-unsafe-cast -- preprocess has unknown input, so its type loses that the field is optional
     return z.preprocess(value => value ?? undefined, schema) as unknown as typeof asOptional;
   }
   return asOptional;

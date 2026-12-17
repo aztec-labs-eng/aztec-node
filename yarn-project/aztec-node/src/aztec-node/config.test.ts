@@ -1,4 +1,5 @@
 import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import { getDefaultConfig } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { EthPrivateKey } from '@aztec-labs/node-keystore';
 import type { SharedNodeConfig } from '@aztec-labs/node-lib/config';
@@ -9,7 +10,11 @@ import type { WorldStateHistoryRetention } from '@aztec-labs/world-state/config'
 import type { Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 
-import { createKeyStoreForValidator, resolveNodeWorldStateHistoryRetention } from './config.js';
+import {
+  aztecNodeConfigMappings,
+  createKeyStoreForValidator,
+  resolveNodeWorldStateHistoryRetention,
+} from './config.js';
 
 describe('resolveNodeWorldStateHistoryRetention', () => {
   // Proof submission window of (2 + 1) * 32 = 96 checkpoints, as in the bench-10tps environment.
@@ -115,12 +120,13 @@ describe('createKeyStoreForValidator', () => {
 
   it('should return undefined when validatorPrivateKeys is undefined', () => {
     const config = {
+      ...getDefaultConfig(aztecNodeConfigMappings),
       validatorPrivateKeys: undefined,
       sequencerPublisherPrivateKeys: undefined,
       coinbase: undefined,
       feeRecipient: undefined,
       rollupAddress: EthAddress.random(),
-    } as unknown as SequencerTxSenderConfig & ValidatorClientConfig & SequencerClientConfig & SharedNodeConfig;
+    };
     const result = createKeyStoreForValidator(config);
     expect(result).toBeUndefined();
   });

@@ -1,13 +1,14 @@
 import { BlockNumber, CheckpointNumber, IndexWithinCheckpoint, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import type { Signature } from '@aztec-labs/foundation/eth-signature';
+import { Signature } from '@aztec-labs/foundation/eth-signature';
 import type { EthRemoteSignerConfig } from '@aztec-labs/node-keystore';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { DutyAlreadySignedError, SlashingProtectionError } from '@aztec-labs/validator-ha-signer/errors';
 import { DutyType, type SigningContext, isHAProtectedContext } from '@aztec-labs/validator-ha-signer/types';
 import type { ValidatorHASigner } from '@aztec-labs/validator-ha-signer/validator-ha-signer';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { type MockProxy, mock } from 'jest-mock-extended';
 import type { TypedDataDefinition } from 'viem';
 
 import { HAKeyStore } from './ha_key_store.js';
@@ -18,16 +19,8 @@ const VALIDATOR_ADDRESS = EthAddress.random();
 const VALIDATOR_ADDRESS_2 = EthAddress.random();
 const SIGNING_ROOT = Buffer32.random();
 const NODE_ID = 'test-node-1';
-const SIGNATURE_STRING = '0xsignature123';
 
-// Mock signature
-const mockSignature = {
-  toString: () => SIGNATURE_STRING,
-  r: Buffer32.random(),
-  s: Buffer32.random(),
-  v: 27,
-  isEmpty: false,
-} as unknown as Signature;
+const mockSignature = Signature.random();
 
 // Mock typed data
 const mockTypedData: TypedDataDefinition = {
@@ -47,7 +40,7 @@ const mockTypedData: TypedDataDefinition = {
 
 describe('HAKeyStore', () => {
   let mockBaseKeyStore: jest.Mocked<ExtendedValidatorKeyStore>;
-  let mockHASigner: jest.Mocked<ValidatorHASigner>;
+  let mockHASigner: MockProxy<ValidatorHASigner>;
 
   beforeEach(() => {
     // Create mock base key store
@@ -70,13 +63,7 @@ describe('HAKeyStore', () => {
     };
 
     // Create mock HA signer
-    mockHASigner = {
-      isEnabled: true,
-      nodeId: NODE_ID,
-      signWithProtection: jest.fn<ValidatorHASigner['signWithProtection']>(),
-      start: jest.fn<ValidatorHASigner['start']>(),
-      stop: jest.fn<ValidatorHASigner['stop']>(),
-    } as unknown as jest.Mocked<ValidatorHASigner>;
+    mockHASigner = mock<ValidatorHASigner>({ nodeId: NODE_ID });
 
     // Default implementations
     mockBaseKeyStore.getAddress.mockReturnValue(VALIDATOR_ADDRESS);

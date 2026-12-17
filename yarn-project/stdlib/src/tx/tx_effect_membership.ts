@@ -48,13 +48,13 @@ export type TxEffectMembershipWitness = {
  * Zod schema for {@link TxEffectMembershipWitness}. The sibling-path length varies per leaf because the tree is
  * unbalanced, so we use the unsized `SiblingPath.schema` here rather than a fixed-height `schemaFor`.
  */
-export const TxEffectMembershipWitnessSchema = z.object({
+export const TxEffectMembershipWitnessSchema: z.ZodType<TxEffectMembershipWitness> = z.object({
   blockNumber: BlockNumberSchema,
   root: schemas.Fr,
   categoriesHash: schemas.Fr,
   leafIndex: schemas.BigInt,
   siblingPath: SiblingPath.schema,
-}) as unknown as z.ZodType<TxEffectMembershipWitness>;
+});
 
 /** Precomputed tx effects tree leaves and their categories hashes, both in block order. */
 export type TxEffectsTreeData = { leaves: readonly Fr[]; categoriesHashes: readonly Fr[] };

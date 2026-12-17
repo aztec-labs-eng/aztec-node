@@ -4,18 +4,16 @@ import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb';
 import type { SlasherConfig } from '@aztec-labs/stdlib/interfaces/server';
 import { type Offense, OffenseType } from '@aztec-labs/stdlib/slashing';
-import { jest } from '@jest/globals';
-import { EventEmitter } from 'events';
 
 import { DefaultSlasherConfig } from './config.js';
 import { SlashOffensesCollector, type SlashOffensesCollectorSettings } from './slash_offenses_collector.js';
 import { SlasherOffensesStore } from './stores/offenses_store.js';
+import { DummyWatcher } from './test/dummy_watcher.js';
 import {
   WANT_TO_CLEAR_SLASH_EVENT,
   WANT_TO_SLASH_EVENT,
   type WantToClearSlashArgs,
   type WantToSlashArgs,
-  type Watcher,
 } from './watcher.js';
 
 describe('SlashOffensesCollector', () => {
@@ -248,8 +246,7 @@ describe('SlashOffensesCollector', () => {
   });
 
   it('should process queued slash and clear events in emission order', async () => {
-    const watcher = new EventEmitter() as unknown as Watcher;
-    watcher.updateConfig = jest.fn();
+    const watcher = new DummyWatcher();
     offensesCollector = new SlashOffensesCollector(config, settings, [watcher], offensesStore, logger);
     await offensesCollector.start();
 

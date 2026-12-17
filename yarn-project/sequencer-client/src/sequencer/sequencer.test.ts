@@ -58,7 +58,7 @@ import { CheckpointHeader } from '@aztec-labs/stdlib/rollup';
 import { FAST_PROFILE_ETHEREUM_SLOT_DURATION } from '@aztec-labs/stdlib/timetable';
 import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
 import { BlockHeader, GlobalVariables, type Tx } from '@aztec-labs/stdlib/tx';
-import type { FullNodeCheckpointsBuilder, ValidatorClient } from '@aztec-labs/validator-client';
+import type { ValidatorClient } from '@aztec-labs/validator-client';
 import { expect, jest } from '@jest/globals';
 import { type MockProxy, mock, mockDeep, mockFn } from 'jest-mock-extended';
 import type { TransactionReceipt } from 'viem';
@@ -442,7 +442,7 @@ describe('sequencer', () => {
       slasherClient,
       l2BlockSource,
       l1ToL2MessageSource,
-      checkpointsBuilder as unknown as FullNodeCheckpointsBuilder,
+      checkpointsBuilder,
       l1Constants,
       dateProvider,
       epochCache,
@@ -477,7 +477,7 @@ describe('sequencer', () => {
         slasherClient,
         l2BlockSource,
         l1ToL2MessageSource,
-        checkpointsBuilder as unknown as FullNodeCheckpointsBuilder,
+        checkpointsBuilder,
         constants,
         dateProvider,
         epochCache,

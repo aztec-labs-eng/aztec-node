@@ -32,10 +32,10 @@ export function compact<T extends object>(obj: T): { [P in keyof T]+?: Exclude<T
 /** Returns a new object by picking the given keys. */
 export function pick<T extends object, U extends keyof T>(object: T, ...props: U[]): Pick<T, U>;
 export function pick<T extends object>(object: T, ...props: string[]): Partial<T>;
-export function pick<T extends object>(object: T, ...props: string[]): Partial<T> {
-  const obj: any = {};
+export function pick<T extends object>(object: T, ...props: (keyof T)[]): Partial<T> {
+  const obj: Partial<T> = {};
   for (const prop of props) {
-    obj[prop] = (object as any)[prop];
+    obj[prop] = object[prop];
   }
   return obj;
 }

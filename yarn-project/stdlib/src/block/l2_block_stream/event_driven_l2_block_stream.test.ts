@@ -1,20 +1,21 @@
-import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import { BlockNumber, CheckpointNumber, IndexWithinCheckpoint } from '@aztec-labs/foundation/branded-types';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
-import { jest } from '@jest/globals';
 import { EventEmitter } from 'events';
+import { type MockProxy, mock } from 'jest-mock-extended';
 import times from 'lodash.times';
 
+import { AppendOnlyTreeSnapshot } from '../../trees/append_only_tree_snapshot.js';
+import { BlockHeader } from '../../tx/block_header.js';
+import { GlobalVariables } from '../../tx/global_variables.js';
 import type { BlockData } from '../block_data.js';
 import { BlockHash } from '../block_hash.js';
-import type { L2Block } from '../l2_block.js';
+import { L2Block } from '../l2_block.js';
 import {
   type ArchiverEmitter,
-  type BlockQuery,
-  type BlocksQuery,
   type L2BlockSourceEventEmitter,
   L2BlockSourceEvents,
   type L2BlockSourceUpdatedEvent,
@@ -30,20 +31,26 @@ import type {
 
 const makeHash = (n: number) => new Fr(n).toString();
 
-function blockHashFromNumber(this: { number: number }): Promise<BlockHash> {
-  return Promise.resolve(new BlockHash(new Fr(this.number)));
-}
+/** An empty header for block `n` with its hash preset to `n`, so it matches the tips. */
+const makeHeader = (n: number) => {
+  const header = BlockHeader.empty({ globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(n) }) });
+  header.setHash(new BlockHash(new Fr(n)));
+  return header;
+};
 
-const makeBlock = (n: number) =>
-  ({
-    number: BlockNumber(n),
-    checkpointNumber: CheckpointNumber(n),
-    indexWithinCheckpoint: 0,
-    hash: blockHashFromNumber,
-  }) as unknown as L2Block;
+const makeBlock = (n: number) => {
+  const block = L2Block.empty(makeHeader(n));
+  block.checkpointNumber = CheckpointNumber(n);
+  return block;
+};
 
-const makeBlockData = (n: number): BlockData =>
-  ({ header: { hash: () => Promise.resolve(new BlockHash(new Fr(n))) } }) as unknown as BlockData;
+const makeBlockData = (n: number): BlockData => ({
+  header: makeHeader(n),
+  archive: AppendOnlyTreeSnapshot.empty(),
+  blockHash: new BlockHash(new Fr(n)),
+  checkpointNumber: CheckpointNumber(n),
+  indexWithinCheckpoint: IndexWithinCheckpoint(0),
+});
 
 const makeTipId = (n: number) => ({
   block: { number: BlockNumber(n), hash: makeHash(n) },
@@ -89,18 +96,15 @@ class TestHandler implements L2BlockStreamEventHandler {
 
 describe('EventDrivenL2BlockStream', () => {
   let latest: number;
-  let getL2Tips: jest.Mock<() => Promise<L2Tips>>;
-  let getBlocks: jest.Mock<(query: BlocksQuery) => Promise<L2Block[]>>;
-  let getBlockData: jest.Mock<(query: BlockQuery) => Promise<BlockData | undefined>>;
   let events: ArchiverEmitter;
-  let source: L2BlockSourceEventEmitter;
+  let source: MockProxy<L2BlockSourceEventEmitter>;
   let local: TestLocalData;
   let handler: TestHandler;
   let wrapper: EventDrivenL2BlockStream;
 
   const setSourceTips = (proposed: number) => {
     latest = proposed;
-    getL2Tips.mockResolvedValue(makeTips(proposed));
+    source.getL2Tips.mockResolvedValue(makeTips(proposed));
   };
 
   const emitUpdate = (fromProposed: number, toProposed: number) => {
@@ -117,21 +121,18 @@ describe('EventDrivenL2BlockStream', () => {
 
   beforeEach(() => {
     latest = 0;
-    getL2Tips = jest.fn<() => Promise<L2Tips>>();
-    getBlocks = jest.fn<(query: BlocksQuery) => Promise<L2Block[]>>();
-    getBlockData = jest.fn<(query: BlockQuery) => Promise<BlockData | undefined>>();
-    getBlocks.mockImplementation(query =>
+    events = new EventEmitter() as ArchiverEmitter;
+    source = mock<L2BlockSourceEventEmitter>({ events });
+    source.getBlocks.mockImplementation(query =>
       'from' in query
         ? Promise.resolve(
             compactArray(times(query.limit, i => (query.from + i > latest ? undefined : makeBlock(query.from + i)))),
           )
         : Promise.resolve([]),
     );
-    getBlockData.mockImplementation(query =>
+    source.getBlockData.mockImplementation(query =>
       Promise.resolve('number' in query && query.number <= latest ? makeBlockData(query.number) : undefined),
     );
-    events = new EventEmitter() as ArchiverEmitter;
-    source = { getL2Tips, getBlocks, getBlockData, events } as unknown as L2BlockSourceEventEmitter;
     local = new TestLocalData();
     handler = new TestHandler();
     wrapper = new EventDrivenL2BlockStream(source, local, handler, undefined, {
@@ -158,20 +159,20 @@ describe('EventDrivenL2BlockStream', () => {
     setSourceTips(3);
     local.proposedNumber = BlockNumber(3);
     wrapper.start();
-    await waitFor(() => getL2Tips.mock.calls.length > 0);
+    await waitFor(() => source.getL2Tips.mock.calls.length > 0);
 
     // The source advances to 6. The event carries no block data, so the triggered pass reads tips and blocks from
     // the source itself.
     setSourceTips(6);
-    getBlocks.mockClear();
-    getL2Tips.mockClear();
+    source.getBlocks.mockClear();
+    source.getL2Tips.mockClear();
     handler.events.length = 0;
     emitUpdate(3, 6);
 
     await waitFor(() => handler.events.some(e => e.type === 'blocks-added'));
 
-    expect(getL2Tips).toHaveBeenCalled();
-    expect(getBlocks).toHaveBeenCalled();
+    expect(source.getL2Tips).toHaveBeenCalled();
+    expect(source.getBlocks).toHaveBeenCalled();
     expect(handler.addedBlockNumbers()).toEqual([4, 5, 6]);
   });
 
@@ -179,7 +180,7 @@ describe('EventDrivenL2BlockStream', () => {
     setSourceTips(3);
     local.proposedNumber = BlockNumber(3);
     wrapper.start();
-    await waitFor(() => getL2Tips.mock.calls.length > 0);
+    await waitFor(() => source.getL2Tips.mock.calls.length > 0);
 
     // The source has moved to 6, but the event began at proposed 5: the stream (local tip 3) missed intervening
     // updates. Reading from the source makes the pass catch up regardless of what the event reports.
@@ -199,7 +200,7 @@ describe('EventDrivenL2BlockStream', () => {
 
     const gate = promiseWithResolvers<void>();
     let calls = 0;
-    getL2Tips.mockImplementation(() => {
+    source.getL2Tips.mockImplementation(() => {
       calls++;
       // Block only the first pass, so the event fired during it cannot be served by that same pass.
       return (calls === 1 ? gate.promise : Promise.resolve()).then(() => makeTips(3));
@@ -222,7 +223,7 @@ describe('EventDrivenL2BlockStream', () => {
 
     const gate = promiseWithResolvers<void>();
     let calls = 0;
-    getL2Tips.mockImplementation(() => {
+    source.getL2Tips.mockImplementation(() => {
       calls++;
       return (calls === 1 ? gate.promise : Promise.resolve()).then(() => makeTips(3));
     });
@@ -247,7 +248,7 @@ describe('EventDrivenL2BlockStream', () => {
     setSourceTips(3);
     local.proposedNumber = BlockNumber(3);
     let calls = 0;
-    getL2Tips.mockImplementation(() => {
+    source.getL2Tips.mockImplementation(() => {
       calls++;
       return Promise.resolve(makeTips(3));
     });
@@ -270,15 +271,15 @@ describe('EventDrivenL2BlockStream', () => {
     setSourceTips(3);
     local.proposedNumber = BlockNumber(3);
     wrapper.start();
-    await waitFor(() => getL2Tips.mock.calls.length > 0);
+    await waitFor(() => source.getL2Tips.mock.calls.length > 0);
 
     await wrapper.stop();
     expect(wrapper.isRunning()).toBe(false);
 
-    getL2Tips.mockClear();
+    source.getL2Tips.mockClear();
     emitUpdate(3, 6);
     await sleep(30);
 
-    expect(getL2Tips).not.toHaveBeenCalled();
+    expect(source.getL2Tips).not.toHaveBeenCalled();
   });
 });

@@ -142,10 +142,10 @@ export function injectCommands(
         {
           type: 'list',
           name: 'identity',
-          message: 'What public key to use?',
+          // eslint-disable-next-line aztec-custom/no-unsafe-cast -- inquirer 10 types `message` as an object or a getter and rejects the string its prompts take (https://github.com/SBoudrias/Inquirer.js/issues/1495)
+          message: 'What public key to use?' as any,
           choices: identities.map(key => `${key.type} ${key.publicKey} ${key.comment}`),
-          // Any required until https://github.com/SBoudrias/Inquirer.js/issues/1495 is fixed
-        } as any,
+        },
       ]);
       publicKey = answers.identity.split(' ')[1];
     }

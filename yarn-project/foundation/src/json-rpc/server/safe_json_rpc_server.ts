@@ -130,7 +130,7 @@ export class SafeJsonRpcServer {
       try {
         await next();
       } catch (err: any) {
-        const method = (ctx.request.body as any)?.method ?? 'unknown';
+        const method = (ctx.request.body as { method?: string } | null | undefined)?.method ?? 'unknown';
         this.log.warn(`Uncaught error in JSON RPC server call ${method}: ${inspect(err)}`);
         if (err && 'name' in err && err.name === 'BadRequestError') {
           ctx.status = 400;

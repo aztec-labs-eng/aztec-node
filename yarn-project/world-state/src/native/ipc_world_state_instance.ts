@@ -10,7 +10,7 @@ import {
   NULLIFIER_TREE_HEIGHT,
   PUBLIC_DATA_TREE_HEIGHT,
 } from '@aztec-labs/constants';
-import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
+import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { getEnv } from '@aztec-labs/foundation/config/env';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
@@ -266,31 +266,31 @@ function convertStateRef(
 /** Convert Wsdb WorldStateStatusSummary to the native world-state format. */
 function convertStatusSummary(s: WsdbStatusSummary): WorldStateStatusSummary {
   return {
-    unfinalizedBlockNumber: s.unfinalizedBlockNumber,
-    finalizedBlockNumber: s.finalizedBlockNumber,
-    oldestHistoricalBlock: s.oldestHistoricalBlock,
+    unfinalizedBlockNumber: BlockNumber(s.unfinalizedBlockNumber),
+    finalizedBlockNumber: BlockNumber(s.finalizedBlockNumber),
+    oldestHistoricalBlock: BlockNumber(s.oldestHistoricalBlock),
     treesAreSynched: s.treesAreSynched,
-  } as unknown as WorldStateStatusSummary;
+  };
 }
 
 function convertDBStats(s: WsdbDBStatsInner): DBStats {
   return {
     name: s.name,
-    numDataItems: s.numDataItems,
-    totalUsedSize: s.totalUsedSize,
-  } as unknown as DBStats;
+    numDataItems: BigInt(s.numDataItems),
+    totalUsedSize: BigInt(s.totalUsedSize),
+  };
 }
 
 function convertTreeDBStats(s: WsdbTreeDBStats): TreeDBStats {
   return {
-    mapSize: s.mapSize,
-    physicalFileSize: s.physicalFileSize,
+    mapSize: BigInt(s.mapSize),
+    physicalFileSize: BigInt(s.physicalFileSize),
     blocksDBStats: convertDBStats(s.blocksDBStats),
     nodesDBStats: convertDBStats(s.nodesDBStats),
     leafPreimagesDBStats: convertDBStats(s.leafPreimagesDBStats),
     leafIndicesDBStats: convertDBStats(s.leafIndicesDBStats),
     blockIndicesDBStats: convertDBStats(s.blockIndicesDBStats),
-  } as unknown as TreeDBStats;
+  };
 }
 
 function convertWorldStateDBStats(s: WsdbDBStats): WorldStateDBStats {
@@ -300,22 +300,22 @@ function convertWorldStateDBStats(s: WsdbDBStats): WorldStateDBStats {
     archiveTreeStats: convertTreeDBStats(s.archiveTreeStats),
     publicDataTreeStats: convertTreeDBStats(s.publicDataTreeStats),
     nullifierTreeStats: convertTreeDBStats(s.nullifierTreeStats),
-  } as unknown as WorldStateDBStats;
+  };
 }
 
 function convertTreeMeta(m: WsdbTreeMeta): TreeMeta {
   return {
     name: m.name,
     depth: m.depth,
-    size: m.size,
-    committedSize: m.committedSize,
+    size: BigInt(m.size),
+    committedSize: BigInt(m.committedSize),
     root: m.root,
-    initialSize: m.initialSize,
+    initialSize: BigInt(m.initialSize),
     initialRoot: m.initialRoot,
-    oldestHistoricBlock: m.oldestHistoricBlock,
-    unfinalizedBlockHeight: m.unfinalizedBlockHeight,
-    finalizedBlockHeight: m.finalizedBlockHeight,
-  } as unknown as TreeMeta;
+    oldestHistoricBlock: BlockNumber(m.oldestHistoricBlock),
+    unfinalizedBlockHeight: BlockNumber(m.unfinalizedBlockHeight),
+    finalizedBlockHeight: BlockNumber(m.finalizedBlockHeight),
+  };
 }
 
 function convertWorldStateMeta(m: WsdbMeta): WorldStateMeta {
@@ -325,7 +325,7 @@ function convertWorldStateMeta(m: WsdbMeta): WorldStateMeta {
     archiveTreeMeta: convertTreeMeta(m.archiveTreeMeta),
     publicDataTreeMeta: convertTreeMeta(m.publicDataTreeMeta),
     nullifierTreeMeta: convertTreeMeta(m.nullifierTreeMeta),
-  } as unknown as WorldStateMeta;
+  };
 }
 
 function convertStatusFull(s: WsdbStatusFull): WorldStateStatusFull {
@@ -333,7 +333,7 @@ function convertStatusFull(s: WsdbStatusFull): WorldStateStatusFull {
     summary: convertStatusSummary(s.summary),
     dbStats: convertWorldStateDBStats(s.dbStats),
     meta: convertWorldStateMeta(s.meta),
-  } as unknown as WorldStateStatusFull;
+  };
 }
 
 /** Convert Wsdb SiblingPathAndIndex to NAPI format. */
@@ -614,21 +614,20 @@ export class IpcWorldState implements NativeWorldStateInstance {
     subtreeDepth: number,
   ): Promise<SerializedBatchInsertionResult> {
     return this.execute('batchInsert', forkId, false, async () => {
-      const resp =
-        treeId === MerkleTreeId.PUBLIC_DATA_TREE
-          ? await this.api.batchInsertPublicData({
-              leaves: leaves.map(toPublicDataLeaf),
-              subtreeDepth,
-              forkId,
-            })
-          : await this.api.batchInsertNullifier({
-              leaves: leaves.map(toNullifierLeaf),
-              subtreeDepth,
-              forkId,
-            });
-      return treeId === MerkleTreeId.PUBLIC_DATA_TREE
-        ? fromBatchInsertionResult(resp.result as any, fromPublicDataLeaf)
-        : fromBatchInsertionResult(resp.result as any, fromNullifierLeaf);
+      if (treeId === MerkleTreeId.PUBLIC_DATA_TREE) {
+        const resp = await this.api.batchInsertPublicData({
+          leaves: leaves.map(toPublicDataLeaf),
+          subtreeDepth,
+          forkId,
+        });
+        return fromBatchInsertionResult(resp.result, fromPublicDataLeaf);
+      }
+      const resp = await this.api.batchInsertNullifier({
+        leaves: leaves.map(toNullifierLeaf),
+        subtreeDepth,
+        forkId,
+      });
+      return fromBatchInsertionResult(resp.result, fromNullifierLeaf);
     });
   }
 
@@ -638,19 +637,12 @@ export class IpcWorldState implements NativeWorldStateInstance {
     leaves: SerializedLeafValue[],
   ): Promise<SerializedSequentialInsertionResult> {
     return this.execute('sequentialInsert', forkId, false, async () => {
-      const resp =
-        treeId === MerkleTreeId.PUBLIC_DATA_TREE
-          ? await this.api.sequentialInsertPublicData({
-              leaves: leaves.map(toPublicDataLeaf),
-              forkId,
-            })
-          : await this.api.sequentialInsertNullifier({
-              leaves: leaves.map(toNullifierLeaf),
-              forkId,
-            });
-      return treeId === MerkleTreeId.PUBLIC_DATA_TREE
-        ? fromSequentialInsertionResult(resp.result as any, fromPublicDataLeaf)
-        : fromSequentialInsertionResult(resp.result as any, fromNullifierLeaf);
+      if (treeId === MerkleTreeId.PUBLIC_DATA_TREE) {
+        const resp = await this.api.sequentialInsertPublicData({ leaves: leaves.map(toPublicDataLeaf), forkId });
+        return fromSequentialInsertionResult(resp.result, fromPublicDataLeaf);
+      }
+      const resp = await this.api.sequentialInsertNullifier({ leaves: leaves.map(toNullifierLeaf), forkId });
+      return fromSequentialInsertionResult(resp.result, fromNullifierLeaf);
     });
   }
 

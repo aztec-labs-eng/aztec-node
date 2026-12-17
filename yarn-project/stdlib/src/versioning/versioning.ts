@@ -115,6 +115,7 @@ export function validatePartialComponentVersionsMatch(
     const actualValue = actual[key];
     const expectedValue = expected[key];
     if (expectedValue !== undefined && actualValue !== undefined) {
+      // eslint-disable-next-line aztec-custom/no-unsafe-cast -- both values are the same field, so the same type; a check would change which error a mismatched type throws
       if (typeof actualValue === 'object' ? !actualValue.equals(expectedValue as any) : actualValue !== expectedValue) {
         throw new Error(`Expected ${key} to be ${expectedValue} but received ${actualValue}`);
       }

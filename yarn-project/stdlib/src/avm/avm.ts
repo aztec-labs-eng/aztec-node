@@ -1421,16 +1421,8 @@ export class PublicTxResult {
       return undefined;
     }
 
-    const callStackMetadata = this.callStackMetadata;
-    // TODO(fcarreiro): Remove this after migration to the C++ simulator.
-    // If the "stack" comes from TS, it will have this field.
-    if ((callStackMetadata as any).revertReason !== undefined) {
-      return (callStackMetadata as any).revertReason;
-    }
-
-    // Handle CallStackMetadata[].
     let revertReason: SimulationError | undefined = undefined;
-    for (const call of callStackMetadata) {
+    for (const call of this.callStackMetadata) {
       revertReason = (call as CallStackMetadata).getRevertReason();
       if (revertReason) {
         break;

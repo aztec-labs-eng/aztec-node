@@ -3,7 +3,6 @@ import { computePrivateContentHash } from '@aztec-labs/aztec.js/crypto';
 import { Fr } from '@aztec-labs/aztec.js/fields';
 import { createLogger } from '@aztec-labs/aztec.js/log';
 import type { TxHash } from '@aztec-labs/aztec.js/tx';
-import type { TokenContract } from '@aztec-labs/noir-contracts.js/Token';
 import { TokenBlacklistContract } from '@aztec-labs/noir-contracts.js/TokenBlacklist';
 import { GenericProxyContract } from '@aztec-labs/noir-test-contracts.js/GenericProxy';
 import { InvalidAccountContract } from '@aztec-labs/noir-test-contracts.js/InvalidAccount';
@@ -111,13 +110,11 @@ export class BlacklistTokenContractTest extends AutomineTestContext {
 
     await this.crossTimestampOfChange();
 
-    this.tokenSim = new TokenSimulator(
-      this.asset as unknown as TokenContract,
-      this.wallet,
+    this.tokenSim = new TokenSimulator(this.asset, this.wallet, this.adminAddress, this.logger, [
       this.adminAddress,
-      this.logger,
-      [this.adminAddress, this.otherAddress, this.blacklistedAddress],
-    );
+      this.otherAddress,
+      this.blacklistedAddress,
+    ]);
 
     expect(
       (await this.asset.methods.get_roles(this.adminAddress).simulate({ from: this.adminAddress })).result,

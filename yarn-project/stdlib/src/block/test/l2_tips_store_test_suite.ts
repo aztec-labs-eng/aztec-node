@@ -7,7 +7,6 @@ import {
   GENESIS_CHECKPOINT_HEADER_HASH,
   L2Block,
   type L2BlockId,
-  type L2BlockTag,
   type L2TipId,
 } from '@aztec-labs/stdlib/block';
 import { Checkpoint, L1PublishedData, PublishedCheckpoint } from '@aztec-labs/stdlib/checkpoint';
@@ -15,10 +14,10 @@ import { BlockHeader } from '@aztec-labs/stdlib/tx';
 import { expect } from 'vitest';
 
 import { GENESIS_BLOCK_HEADER_HASH } from '../block_hash.js';
-import type { L2TipsStore } from '../l2_block_stream/index.js';
+import type { L2TipsStore, L2TipsStoreBase } from '../l2_block_stream/index.js';
 
-export function testL2TipsStore(makeTipsStore: () => Promise<L2TipsStore>) {
-  let tipsStore: L2TipsStore;
+export function testL2TipsStore(makeTipsStore: () => Promise<L2TipsStore & L2TipsStoreBase>) {
+  let tipsStore: L2TipsStore & L2TipsStoreBase;
   // Track blocks and their hashes for test assertions
   const blockHashes: Map<number, string> = new Map();
   // Track checkpoints and their hashes
@@ -82,7 +81,7 @@ export function testL2TipsStore(makeTipsStore: () => Promise<L2TipsStore>) {
       startBlockNumber: blocks[0].number,
     });
     // Override the blocks with our actual blocks (to keep hashes consistent)
-    (checkpoint as any).blocks = blocks;
+    checkpoint.blocks = blocks;
 
     const checkpointHash = checkpoint.hash().toString();
     checkpointHashes.set(checkpointNumber, checkpointHash);
@@ -682,8 +681,7 @@ export function testL2TipsStore(makeTipsStore: () => Promise<L2TipsStore>) {
     // blocks-added records the block hash for block 5 (so getBlockId succeeds) but no checkpoint id.
     await tipsStore.handleBlockStreamEvent({ type: 'blocks-added', blocks: [await makeBlock(5)] });
     // Corrupt the proven cursor to point at block 5 without any id or mapping.
-    const internal = tipsStore as unknown as { setTip(tag: L2BlockTag, blockNumber: BlockNumber): Promise<void> };
-    await internal.setTip('proven', BlockNumber(5));
+    await tipsStore['setTip']('proven', BlockNumber(5));
 
     await expect(tipsStore.getL2Tips()).rejects.toThrow(/checkpoint/i);
   });

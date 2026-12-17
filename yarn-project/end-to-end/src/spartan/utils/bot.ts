@@ -158,7 +158,7 @@ export async function installTransferBot({
     namespace,
     valuesFile: undefined,
     timeout,
-    values: values as unknown as Record<string, string | number | boolean>,
+    values,
     reuseValues: effectiveReuseValues,
   });
 

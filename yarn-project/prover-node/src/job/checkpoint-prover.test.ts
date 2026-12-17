@@ -1,4 +1,9 @@
-import { ARCHIVE_HEIGHT, MAX_L1_TO_L2_MSGS_PER_BLOCK } from '@aztec-labs/constants';
+import {
+  ARCHIVE_HEIGHT,
+  MAX_L1_TO_L2_MSGS_PER_BLOCK,
+  NESTED_RECURSIVE_PROOF_LENGTH,
+  NESTED_RECURSIVE_ROLLUP_HONK_PROOF_LENGTH,
+} from '@aztec-labs/constants';
 import { makeTuple } from '@aztec-labs/foundation/array';
 import { CheckpointNumber, EpochNumber, SlotNumber, TreeLeafIndex } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
@@ -13,12 +18,16 @@ import type { CheckpointSubTreeOrchestrator, ChonkCache, SubTreeResult } from '@
 import type { PublicProcessor, PublicProcessorFactory } from '@aztec-labs/simulator/server';
 import { CommitteeAttestationsAndSigners, type L2Block } from '@aztec-labs/stdlib/block';
 import { Checkpoint } from '@aztec-labs/stdlib/checkpoint';
-import type {
-  ForkMerkleTreeOperations,
-  ITxProvider,
-  MerkleTreeWriteOperations,
+import {
+  type ForkMerkleTreeOperations,
+  type ITxProvider,
+  type MerkleTreeWriteOperations,
+  makePublicInputsAndRecursiveProof,
 } from '@aztec-labs/stdlib/interfaces/server';
-import { BlockHeader, type Tx } from '@aztec-labs/stdlib/tx';
+import { makeRecursiveProof } from '@aztec-labs/stdlib/proofs';
+import { makeBlockRollupPublicInputs, makeParityPublicInputs } from '@aztec-labs/stdlib/testing';
+import { BlockHeader, Tx } from '@aztec-labs/stdlib/tx';
+import { VerificationKeyData } from '@aztec-labs/stdlib/vks';
 import { getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { jest } from '@jest/globals';
 import { mock } from 'jest-mock-extended';
@@ -413,8 +422,8 @@ describe('CheckpointProver', () => {
       txProvider.getTxsForBlock.mockReset();
       txProvider.getTxsForBlock.mockResolvedValue({ txs: [], missingTxs: [] });
 
-      const blockProofOutputs = [{ tag: 'block-proof-output' }] as unknown as SubTreeResult['blockProofOutputs'];
-      const inboxParityProof = { tag: 'inbox-parity-proof' } as unknown as SubTreeResult['inboxParityProof'];
+      const blockProofOutputs = [makeBlockProofOutput()];
+      const inboxParityProof = makeInboxParityProof();
       const resultGate = promiseWithResolvers<SubTreeResult>();
       const lastBlockNumber = checkpoint.blocks[checkpoint.blocks.length - 1].number;
       const stop = jest.fn(() => Promise.resolve());
@@ -463,8 +472,8 @@ describe('CheckpointProver', () => {
       txProvider.getTxsForBlock.mockReset();
       txProvider.getTxsForBlock.mockResolvedValue({ txs: [], missingTxs: [] });
 
-      const blockProofOutputs = [{ tag: 'block-proof-output' }] as unknown as SubTreeResult['blockProofOutputs'];
-      const inboxParityProof = { tag: 'inbox-parity-proof' } as unknown as SubTreeResult['inboxParityProof'];
+      const blockProofOutputs = [makeBlockProofOutput()];
+      const inboxParityProof = makeInboxParityProof();
       const resultGate = promiseWithResolvers<SubTreeResult>();
       const lastBlockNumber = checkpoint.blocks[checkpoint.blocks.length - 1].number;
       const lastBlockCompleted = promiseWithResolvers<void>();
@@ -535,8 +544,8 @@ describe('CheckpointProver', () => {
       txProvider.getTxsForBlock.mockReset();
       txProvider.getTxsForBlock.mockImplementation((block: L2Block) =>
         Promise.resolve({
-          txs: block.body.txEffects.map(
-            effect => ({ getTxHash: () => effect.txHash, data: { forPublic: {} } }) as unknown as Tx,
+          txs: block.body.txEffects.map(effect =>
+            mock<Tx>({ getTxHash: () => effect.txHash, data: { forPublic: {} } }),
           ),
           missingTxs: [],
         }),
@@ -681,9 +690,6 @@ describe('CheckpointProver', () => {
   // ---------------- tx re-fetch for failure upload ----------------
 
   describe('getTxsForUpload', () => {
-    // A minimal Tx stand-in: getTxsForUpload only keys the map by getTxHash().toString().
-    const fakeTx = (hash: string) => ({ getTxHash: () => ({ toString: () => hash }) }) as unknown as Tx;
-
     it('re-fetches txs from the pool on demand (the prover caches nothing)', async () => {
       // The prover holds no tx map — the pool is the source of truth. Let the eager gather fail so the
       // pipeline unwinds, then reconfigure the pool and re-fetch, mirroring a post-failure upload.
@@ -691,13 +697,14 @@ describe('CheckpointProver', () => {
       await prover.whenSubTreeProofsReady().catch(() => {});
 
       txProvider.getTxsForBlock.mockReset();
-      txProvider.getTxsForBlock.mockResolvedValue({ txs: [fakeTx('0xaa'), fakeTx('0xbb')], missingTxs: [] });
+      const txs = times(2, () => Tx.random());
+      txProvider.getTxsForBlock.mockResolvedValue({ txs, missingTxs: [] });
 
       const uploaded = await prover.getTxsForUpload();
       // One fetch per block; returns the pool's txs keyed by hash.
       expect(txProvider.getTxsForBlock).toHaveBeenCalledTimes(checkpoint.blocks.length);
-      expect(uploaded.get('0xaa')).toBeDefined();
-      expect(uploaded.get('0xbb')).toBeDefined();
+      expect(uploaded.get(txs[0].getTxHash().toString())).toBeDefined();
+      expect(uploaded.get(txs[1].getTxHash().toString())).toBeDefined();
 
       await cleanup(prover);
     });
@@ -715,7 +722,7 @@ describe('CheckpointProver', () => {
         return Promise.resolve(
           opts.signal?.aborted
             ? { txs: [], missingTxs: hashes }
-            : { txs: hashes.map(hash => fakeTx(hash.toString())), missingTxs: [] },
+            : { txs: hashes.map(txHash => Tx.random({ txHash })), missingTxs: [] },
         );
       });
 
@@ -733,10 +740,11 @@ describe('CheckpointProver', () => {
       await prover.whenSubTreeProofsReady().catch(() => {});
 
       txProvider.getTxsForBlock.mockReset();
-      txProvider.getTxsForBlock.mockResolvedValue({ txs: [fakeTx('0xaa')], missingTxs: [] });
+      const tx = Tx.random();
+      txProvider.getTxsForBlock.mockResolvedValue({ txs: [tx], missingTxs: [] });
 
       const data = await buildProvingData([prover]);
-      expect(data.txs.get('0xaa')).toBeDefined();
+      expect(data.txs.get(tx.getTxHash().toString())).toBeDefined();
       expect(data.checkpoints).toEqual([checkpoint]);
       expect(data.epochNumber).toEqual(prover.epochNumber);
 
@@ -784,6 +792,22 @@ describe('CheckpointProver', () => {
     const header = BlockHeader.empty();
     header.state.l1ToL2MessageTree.nextAvailableLeafIndex = TreeLeafIndex(consumedMessageCount);
     return header;
+  }
+
+  function makeBlockProofOutput(): SubTreeResult['blockProofOutputs'][number] {
+    return makePublicInputsAndRecursiveProof(
+      makeBlockRollupPublicInputs(),
+      makeRecursiveProof(NESTED_RECURSIVE_ROLLUP_HONK_PROOF_LENGTH),
+      VerificationKeyData.makeFakeRollupHonk(),
+    );
+  }
+
+  function makeInboxParityProof(): SubTreeResult['inboxParityProof'] {
+    return makePublicInputsAndRecursiveProof(
+      makeParityPublicInputs(),
+      makeRecursiveProof(NESTED_RECURSIVE_PROOF_LENGTH),
+      VerificationKeyData.makeFakeHonk(),
+    );
   }
 
   function makeProver(overrides: Partial<CheckpointProverArgs> = {}): CheckpointProver {

@@ -57,7 +57,7 @@ import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
 import { type FailedTx, GlobalVariables, type Tx } from '@aztec-labs/stdlib/tx';
 import { AttestationTimeoutError } from '@aztec-labs/stdlib/validators';
 import { getTelemetryClient } from '@aztec-labs/telemetry-client';
-import { CheckpointBuilder, type FullNodeCheckpointsBuilder, type ValidatorClient } from '@aztec-labs/validator-client';
+import type { CheckpointBuilder, ValidatorClient } from '@aztec-labs/validator-client';
 import { DutyAlreadySignedError, SlashingProtectionError } from '@aztec-labs/validator-ha-signer/errors';
 import { DutyType } from '@aztec-labs/validator-ha-signer/types';
 import { expect, jest } from '@jest/globals';
@@ -848,7 +848,7 @@ describe('CheckpointProposalJob', () => {
       l1ToL2MessageSource,
       inbox,
       l2BlockSource,
-      checkpointsBuilder as unknown as FullNodeCheckpointsBuilder,
+      checkpointsBuilder,
       blockSink,
       l1Constants,
       feeConfigProvider,
@@ -1182,7 +1182,7 @@ describe('CheckpointProposalJob', () => {
       };
       l2BlockSource.getPendingChainValidationStatus.mockResolvedValue(invalidValidation);
 
-      const fakeRequest = { fake: true } as unknown as InvalidateCheckpointRequest;
+      const fakeRequest = makeInvalidateRequest(CheckpointNumber(2));
       publisher.simulateInvalidateCheckpoint.mockResolvedValue(fakeRequest);
 
       await pipelinedJob.executeAndAwait();
@@ -1254,7 +1254,7 @@ describe('CheckpointProposalJob', () => {
       };
       l2BlockSource.getPendingChainValidationStatus.mockResolvedValue(invalidValidation);
 
-      const fakeRequest = { fake: true } as unknown as InvalidateCheckpointRequest;
+      const fakeRequest = makeInvalidateRequest(CheckpointNumber(2));
       publisher.simulateInvalidateCheckpoint.mockResolvedValue(fakeRequest);
 
       await pipelinedJob.executeAndAwait();
@@ -1312,17 +1312,6 @@ describe('CheckpointProposalJob', () => {
           invalidIndex: 0,
           attestations: [CommitteeAttestation.random()],
           verbatimAttestations: { signatureIndices: '0x01', signaturesOrAddresses: Fr.random().toString() },
-        };
-      }
-
-      function makeInvalidateRequest(invalidCheckpointNumber: CheckpointNumber): InvalidateCheckpointRequest {
-        return {
-          request: { to: EthAddress.random().toString(), data: '0x' },
-          reason: 'invalid-attestation',
-          gasUsed: 100_000n,
-          checkpointNumber: invalidCheckpointNumber,
-          forcePendingCheckpointNumber: CheckpointNumber(invalidCheckpointNumber - 1),
-          lastArchive: Fr.random(),
         };
       }
 
@@ -3594,6 +3583,18 @@ class TestCheckpointProposalJob extends CheckpointProposalJob {
   ): ReturnType<CheckpointProposalJob['buildSingleBlock']> {
     return super.buildSingleBlock(checkpointBuilder, opts);
   }
+}
+
+/** Creates a request to invalidate the given checkpoint, with otherwise random contents. */
+function makeInvalidateRequest(invalidCheckpointNumber: CheckpointNumber): InvalidateCheckpointRequest {
+  return {
+    request: { to: EthAddress.random().toString(), data: '0x' },
+    reason: 'invalid-attestation',
+    gasUsed: 100_000n,
+    checkpointNumber: invalidCheckpointNumber,
+    forcePendingCheckpointNumber: CheckpointNumber(invalidCheckpointNumber - 1),
+    lastArchive: Fr.random(),
+  };
 }
 
 /** Creates the rollup contract's log of a checkpoint with the given fee header and otherwise random contents. */

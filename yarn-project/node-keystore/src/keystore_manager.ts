@@ -28,6 +28,7 @@ import type {
   KeyStore,
   MnemonicConfig,
   ProverKeyStore,
+  SlasherAccounts,
   ValidatorKeyStore as ValidatorKeystoreConfig,
 } from './types.js';
 
@@ -74,9 +75,9 @@ export class KeystoreManager {
     };
 
     // Helper to collect remote signers from accounts
-    const collectRemoteSigners = (accounts: EthAccounts, defaultRemoteSigner?: EthRemoteSignerConfig): void => {
+    const collectRemoteSigners = (accounts: SlasherAccounts, defaultRemoteSigner?: EthRemoteSignerConfig): void => {
       const processAccount = (account: EthAccount): void => {
-        if (typeof account === 'object' && !('path' in account) && !('mnemonic' in (account as any))) {
+        if (typeof account === 'object' && !('path' in account) && !('mnemonic' in account)) {
           // This is a remote signer account
           const remoteSigner = account as EthRemoteSignerAccount;
           const address = 'address' in remoteSigner ? remoteSigner.address : remoteSigner;
@@ -198,7 +199,7 @@ export class KeystoreManager {
         return;
       }
 
-      if ('mnemonic' in (account as any)) {
+      if ('mnemonic' in account) {
         return;
       }
 
@@ -217,7 +218,7 @@ export class KeystoreManager {
       return results;
     }
 
-    if (typeof accounts === 'object' && accounts !== null && 'mnemonic' in (accounts as any)) {
+    if (typeof accounts === 'object' && accounts !== null && 'mnemonic' in accounts) {
       return results;
     }
 
@@ -386,7 +387,7 @@ export class KeystoreManager {
    * Get the raw slasher configuration as provided in the keystore file.
    * @returns The slasher accounts configuration or undefined if not set
    */
-  getSlasherAccounts(): EthAccounts | undefined {
+  getSlasherAccounts(): SlasherAccounts | undefined {
     return this.keystore.slasher;
   }
 
@@ -427,7 +428,7 @@ export class KeystoreManager {
    * Create signers from EthAccounts configuration
    */
   private createSignersFromEthAccounts(
-    accounts: EthAccounts,
+    accounts: SlasherAccounts,
     defaultRemoteSigner?: EthRemoteSignerConfig,
   ): EthSigner[] {
     if (typeof accounts === 'string') {
@@ -753,20 +754,20 @@ export class KeystoreManager {
       for (const item of attester) {
         if (typeof item === 'string') {
           out.push(item);
-        } else if ('eth' in (item as any)) {
-          out.push((item as any).eth as EthAccount);
-        } else if (!('mnemonic' in (item as any))) {
-          out.push(item as EthAccount);
+        } else if ('eth' in item) {
+          out.push(item.eth);
+        } else if (!('mnemonic' in item)) {
+          out.push(item);
         }
       }
       return out;
     }
-    if ('mnemonic' in (attester as any)) {
-      return attester as any;
+    if ('mnemonic' in attester) {
+      return attester;
     }
-    if ('eth' in (attester as any)) {
-      return (attester as any).eth as EthAccount;
+    if ('eth' in attester) {
+      return attester.eth;
     }
-    return attester as any;
+    return attester;
   }
 }

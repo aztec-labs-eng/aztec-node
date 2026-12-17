@@ -105,7 +105,7 @@ export class P2PClient extends WithTracer implements P2P {
     private l2BlockSource: L2BlockSource & ContractDataSource,
     mempools: MemPools,
     private p2pService: P2PService,
-    private txCollection: TxCollection,
+    protected txCollection: TxCollection,
     private txFileStore: TxFileStore | undefined,
     private epochCache: EpochCacheInterface,
     config: Partial<P2PConfig> = {},

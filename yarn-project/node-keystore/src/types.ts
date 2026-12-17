@@ -65,6 +65,12 @@ export type MnemonicConfig = {
 /** One or more L1 accounts */
 export type EthAccounts = EthAccount | EthAccount[] | MnemonicConfig;
 
+/**
+ * Accounts of the slasher. A single keystore file holds plain `EthAccounts`, but merging several files collects the
+ * accounts of all of them in one list, which can then contain mnemonics too.
+ */
+export type SlasherAccounts = EthAccounts | (EthAccount | MnemonicConfig)[];
+
 export type ProverKeyStoreWithId = {
   /** Address that identifies the prover. This address will receive the rewards. */
   id: EthAddress;
@@ -120,7 +126,7 @@ export type KeyStore = {
   /** Validator configurations. */
   validators?: ValidatorKeyStore[];
   /** One or more accounts used for creating slash payloads on L1. Does not create slash payloads if not set. */
-  slasher?: EthAccounts;
+  slasher?: SlasherAccounts;
   /** Default config for the remote signer for all accounts in this file. */
   remoteSigner?: EthRemoteSignerConfig;
   /** Prover configuration. Only one prover configuration is allowed. */

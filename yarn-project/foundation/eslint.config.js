@@ -13,6 +13,7 @@ import noGlobalBuffer from './eslint-rules/no-global-buffer.js';
 import noNonPrimitiveInCollections from './eslint-rules/no-non-primitive-in-collections.js';
 import noNumberStringToDecimalParser from './eslint-rules/no-number-string-to-decimal-parser.js';
 import noUnsafeBrandedTypeConversion from './eslint-rules/no-unsafe-branded-type-conversion.js';
+import noUnsafeCast from './eslint-rules/no-unsafe-cast.js';
 import preferBoundedCollection from './eslint-rules/prefer-bounded-collection.js';
 import preferBufferToHex from './eslint-rules/prefer-buffer-to-hex.js';
 import preferCompactArray from './eslint-rules/prefer-compact-array.js';
@@ -77,6 +78,7 @@ export default [
           'no-non-primitive-in-collections': noNonPrimitiveInCollections,
           'no-number-string-to-decimal-parser': noNumberStringToDecimalParser,
           'no-unsafe-branded-type-conversion': noUnsafeBrandedTypeConversion,
+          'no-unsafe-cast': noUnsafeCast,
           'prefer-bounded-collection': preferBoundedCollection,
           'prefer-buffer-to-hex': preferBufferToHex,
           'prefer-compact-array': preferCompactArray,
@@ -178,6 +180,7 @@ export default [
       'aztec-custom/no-non-primitive-in-collections': 'error',
       'aztec-custom/no-number-string-to-decimal-parser': 'error',
       'aztec-custom/no-unsafe-branded-type-conversion': 'error',
+      'aztec-custom/no-unsafe-cast': 'error',
       'aztec-custom/prefer-bounded-collection': 'error',
       'aztec-custom/prefer-buffer-to-hex': 'error',
       'aztec-custom/prefer-compact-array': 'error',

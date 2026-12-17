@@ -9,7 +9,7 @@ import {
   VK_TREE_HEIGHT,
 } from '@aztec-labs/constants';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
-import { type GrumpkinScalar, Point } from '@aztec-labs/foundation/curves/grumpkin';
+import { GrumpkinScalar, Point } from '@aztec-labs/foundation/curves/grumpkin';
 import { MembershipWitness } from '@aztec-labs/foundation/trees';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import {
@@ -56,7 +56,7 @@ describe('PrivateKernelResetPrivateInputsBuilder', () => {
     inputsProvider.getVkMembershipWitness.mockResolvedValue(MembershipWitness.random(VK_TREE_HEIGHT));
     inputsProvider.getNoteHashMembershipWitness.mockResolvedValue(MembershipWitness.random(NOTE_HASH_TREE_HEIGHT));
     inputsProvider.getNullifierMembershipWitness.mockResolvedValue(NullifierMembershipWitness.random());
-    inputsProvider.getMasterSecretKey.mockResolvedValue(Fr.random() as unknown as GrumpkinScalar);
+    inputsProvider.getMasterSecretKey.mockResolvedValue(GrumpkinScalar.random());
   });
 
   describe('no next iteration (final reset)', () => {

@@ -6,6 +6,7 @@ import {
   EpochNumber,
   IndexWithinCheckpoint,
   SlotNumber,
+  TreeLeafIndex,
 } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -16,6 +17,7 @@ import type { AvmSimulator } from '@aztec-labs/simulator/server';
 import {
   type BlockData,
   BlockHash,
+  Body,
   CommitteeAttestationsAndSigners,
   L2Block,
   type L2BlockSource,
@@ -23,12 +25,7 @@ import {
   type L2Tips,
   type L2TipsMemoryStore,
 } from '@aztec-labs/stdlib/block';
-import {
-  type Checkpoint,
-  type CheckpointData,
-  L1PublishedData,
-  type PublishedCheckpoint,
-} from '@aztec-labs/stdlib/checkpoint';
+import { Checkpoint, type CheckpointData, L1PublishedData, PublishedCheckpoint } from '@aztec-labs/stdlib/checkpoint';
 import type { ContractDataSource } from '@aztec-labs/stdlib/contract';
 import { EmptyL1RollupConstants, getEpochAtSlot } from '@aztec-labs/stdlib/epoch-helpers';
 import type {
@@ -40,8 +37,9 @@ import type {
   WorldStateSynchronizerStatus,
 } from '@aztec-labs/stdlib/interfaces/server';
 import type { InboxMessageRange, L1ToL2MessageSource } from '@aztec-labs/stdlib/messaging';
+import { CheckpointHeader } from '@aztec-labs/stdlib/rollup';
 import { AppendOnlyTreeSnapshot, type MerkleTreeId, type TreeHeights } from '@aztec-labs/stdlib/trees';
-import { BlockHeader, GlobalVariables } from '@aztec-labs/stdlib/tx';
+import { BlockHeader, GlobalVariables, PartialStateReference, StateReference } from '@aztec-labs/stdlib/tx';
 import { L1Metrics } from '@aztec-labs/telemetry-client';
 import { jest } from '@jest/globals';
 import { mock } from 'jest-mock-extended';
@@ -56,6 +54,7 @@ import type { ProverNodePublisher } from './prover-node-publisher.js';
 import { ProverNode } from './prover-node.js';
 import type { ProverPublisherFactory } from './prover-publisher-factory.js';
 import { SessionManager } from './session-manager.js';
+import { StubCheckpointProver } from './test/stub-checkpoint-prover.js';
 
 describe('ProverNode', () => {
   let proverNode: TestProverNode;
@@ -583,7 +582,7 @@ describe('ProverNode', () => {
     mockOldestHistoricBlock(2);
     readOwnFullEpochProof.mockResolvedValue(false);
     const first = makeCheckpoint(1, 1, 1);
-    mineCheckpoint({ ...first, blocks: [1, 2, 3].map(n => makeCheckpoint(1, 1, n).blocks[0]) } as Checkpoint);
+    mineCheckpoint(Checkpoint.from({ ...first, blocks: [1, 2, 3].map(n => makeBlock(n)) }));
     const event = mineCheckpoint(makeCheckpoint(2, 4, 4));
 
     await follower.handleBlockStreamEvent(event);
@@ -696,7 +695,7 @@ describe('ProverNode', () => {
     it('is true when the archiver holds a block at the checkpoint tip with a matching archive root', async () => {
       const archiveRoot = Fr.random();
       const checkpoint = makeCheckpoint(3, 3, 3, archiveRoot);
-      l2BlockSource.getBlock.mockResolvedValue({ archive: { root: archiveRoot } } as unknown as L2Block);
+      l2BlockSource.getBlock.mockResolvedValue(makeBlock(3, archiveRoot));
 
       await expect(proverNode.getFailureUploader().isCheckpointCanonical(checkpoint)).resolves.toBe(true);
     });
@@ -710,7 +709,7 @@ describe('ProverNode', () => {
 
     it('is false when the tip block was replaced by a reorg (archive root differs)', async () => {
       const checkpoint = makeCheckpoint(3, 3, 3, Fr.random());
-      l2BlockSource.getBlock.mockResolvedValue({ archive: { root: Fr.random() } } as unknown as L2Block);
+      l2BlockSource.getBlock.mockResolvedValue(makeBlock(3, Fr.random()));
 
       await expect(proverNode.getFailureUploader().isCheckpointCanonical(checkpoint)).resolves.toBe(false);
     });
@@ -727,9 +726,7 @@ describe('ProverNode', () => {
     });
     const checkpoint = makeCheckpoint(3, 3, 3);
     l2BlockSource.getBlock.mockResolvedValue(undefined);
-    const failedProver = { id: 'prover-3', checkpoint } as unknown as Parameters<
-      typeof proverNode.tryUploadCheckpointFailure
-    >[0];
+    const failedProver = new StubCheckpointProver({ checkpoint, epochNumber: EpochNumber(3) }, { isFailed: true });
 
     await expect(proverNode.tryUploadCheckpointFailure(failedProver)).resolves.toBeUndefined();
     expect(l2BlockSource.getBlock).toHaveBeenCalledWith({ number: checkpoint.blocks.at(-1)!.number });
@@ -1090,21 +1087,28 @@ describe('ProverNode', () => {
     inboxRollingHash: Fr = Fr.ZERO,
     l1ToL2LeafCount: number = 0,
   ): Checkpoint {
-    return {
-      number: CheckpointNumber(checkpointNumber),
-      header: { slotNumber: SlotNumber(slot), inboxRollingHash },
-      archive: { root: archiveRoot },
-      blocks: [
-        {
-          number: blockNumber,
-          header: {
-            hash: () => Promise.resolve('0x01'),
-            state: { l1ToL2MessageTree: { nextAvailableLeafIndex: l1ToL2LeafCount } },
-          },
-        },
-      ],
-      hash: () => new Fr(checkpointNumber),
-    } as unknown as Checkpoint;
+    return new Checkpoint(
+      new AppendOnlyTreeSnapshot(archiveRoot, TreeLeafIndex(blockNumber + 1)),
+      CheckpointHeader.empty({ slotNumber: SlotNumber(slot), inboxRollingHash }),
+      [makeBlock(blockNumber, archiveRoot, l1ToL2LeafCount)],
+      CheckpointNumber(checkpointNumber),
+    );
+  }
+
+  function makeBlock(blockNumber: number, archiveRoot: Fr = Fr.random(), l1ToL2LeafCount: number = 0): L2Block {
+    return new L2Block(
+      new AppendOnlyTreeSnapshot(archiveRoot, TreeLeafIndex(blockNumber + 1)),
+      BlockHeader.empty({
+        globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(blockNumber) }),
+        state: new StateReference(
+          new AppendOnlyTreeSnapshot(Fr.ZERO, TreeLeafIndex(l1ToL2LeafCount)),
+          PartialStateReference.empty(),
+        ),
+      }),
+      Body.empty(),
+      CheckpointNumber(1),
+      IndexWithinCheckpoint(0),
+    );
   }
 
   /** A message range starting at position zero, holding `messages` and ending at `endRollingHash`. */
@@ -1130,7 +1134,8 @@ describe('ProverNode', () => {
   }
 
   function makePublishedCheckpoint(checkpoint: Checkpoint): PublishedCheckpoint {
-    return { checkpoint, attestations: [] } as unknown as PublishedCheckpoint;
+    const verbatimAttestations = CommitteeAttestationsAndSigners.packAttestations([]);
+    return new PublishedCheckpoint(checkpoint, L1PublishedData.random(), [], verbatimAttestations);
   }
 
   /** Registry of mined checkpoints. */

@@ -2,7 +2,6 @@ import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { BlockHash, type L2Frontier } from '@aztec-labs/stdlib/block';
 import { jest } from '@jest/globals';
 
-import type { BlockStore } from './block_store.js';
 import { L2FrontierCache } from './l2_frontier_cache.js';
 
 describe('L2FrontierCache', () => {
@@ -19,7 +18,7 @@ describe('L2FrontierCache', () => {
     getL2Frontier = jest
       .fn<(genesisBlockHash: BlockHash) => Promise<StoreFrontier>>()
       .mockResolvedValue(makeStoreFrontier());
-    cache = new L2FrontierCache({ getL2Frontier } as unknown as BlockStore, BlockHash.random());
+    cache = new L2FrontierCache({ getL2Frontier }, BlockHash.random());
   });
 
   // The no-op block-stream poll relies on this: once warm, repeated reads must not re-enter the block
