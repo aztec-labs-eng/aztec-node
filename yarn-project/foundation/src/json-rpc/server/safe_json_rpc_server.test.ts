@@ -25,9 +25,9 @@ describe('SafeJsonRpcServer', () => {
     testState = new TestState(testNotes);
   });
 
-  const send = (body: any, contentType = 'application/json') =>
+  const send = (body: string | object, contentType = 'application/json') =>
     request(server.getApp().callback()).post('/').send(body).set({ 'content-type': contentType });
-  const sendBatch = (...body: any[]) => request(server.getApp().callback()).post('/').send(body);
+  const sendBatch = (...body: unknown[]) => request(server.getApp().callback()).post('/').send(body);
 
   const expectError = (response: request.Response, httpCode: number, message: string) => {
     expect(JSON.parse(response.text)).toMatchObject({ error: { message } });

@@ -4,7 +4,8 @@ import { TxHash } from '@aztec-labs/aztec.js/tx';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import { retryUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
-import { ENR, type P2PClient, type P2PService, type PeerId } from '@aztec-labs/p2p';
+import { ENR, type PeerId } from '@aztec-labs/p2p';
+import { getLibP2PService, getPeerManager } from '@aztec-labs/p2p/test-helpers';
 import { jest } from '@jest/globals';
 
 import { shouldCollectMetrics } from '../fixtures/fixtures.js';
@@ -61,8 +62,7 @@ describe('e2e_p2p_preferred_network', () => {
   ) => {
     return await retryUntil(
       async () => {
-        const p2pClient = (node as any).p2pClient as P2PClient;
-        const peers = await p2pClient.getPeers();
+        const peers = await node.getP2P().getPeers();
         if (peers.length !== numRequiredPeers) {
           t.logger.warn(`Got ${peers.length}, expected ${numRequiredPeers} for ${identifier}`);
         }
@@ -76,7 +76,7 @@ describe('e2e_p2p_preferred_network', () => {
 
   // Intercepts all P2P gossip and verifies that it is received from one of a set of expect peers
   const monitorP2PTraffic = (node: AztecNodeService, expectedPeers: string[]) => {
-    const p2pService = (node.getP2P() as any).p2pService as P2PService;
+    const p2pService = getLibP2PService(node.getP2P());
 
     // @ts-expect-error - we want to spy on received tx handler
     const oldTxHandler = p2pService.handleGossipedTx.bind(p2pService);
@@ -112,11 +112,8 @@ describe('e2e_p2p_preferred_network', () => {
   };
 
   const mockFailedAuthHandler = (node: AztecNodeService) => {
-    const p2pService = (node.getP2P() as any).p2pService as P2PService;
-    const peerManager = (p2pService as any).peerManager;
-
     // Don't mark auth fails
-    peerManager.markAuthHandshakeFailed = jest.fn().mockImplementation(() => {});
+    getPeerManager(node.getP2P())['markAuthHandshakeFailed'] = () => {};
   };
 
   beforeEach(async () => {

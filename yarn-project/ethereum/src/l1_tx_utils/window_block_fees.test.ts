@@ -90,8 +90,8 @@ describe('captureWindowBlockFees', () => {
     const calls: { blockCount: number; blockNumber: bigint }[] = [];
     const client = makeClient(blocks, 108n);
     const inner = client.getFeeHistory.bind(client);
-    (client as any).getFeeHistory = (args: any) => {
-      calls.push({ blockCount: args.blockCount, blockNumber: args.blockNumber });
+    client.getFeeHistory = args => {
+      calls.push({ blockCount: args.blockCount, blockNumber: args.blockNumber! });
       return inner(args);
     };
     await captureWindowBlockFees(client, WINDOW_START_S, WINDOW_END_S);

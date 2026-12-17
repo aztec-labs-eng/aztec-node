@@ -19,7 +19,6 @@ import { BlockNumber, CheckpointNumber, SlotNumber } from '@aztec-labs/foundatio
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { retryUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
-import type { ValidatorClient } from '@aztec-labs/validator-client';
 import { PostgresSlashingProtectionDatabase } from '@aztec-labs/validator-ha-signer/db';
 import { type DutyRow, DutyStatus, DutyType } from '@aztec-labs/validator-ha-signer/types';
 import { jest } from '@jest/globals';
@@ -348,7 +347,7 @@ describe('HA Full Setup', () => {
     };
 
     const verifyNodeAttesters = (nodeIdx: number, expectedAttesters: string[], label: string) => {
-      const vc: ValidatorClient = (haNodeServices[nodeIdx] as any).validatorClient;
+      const vc = haNodeServices[nodeIdx].getValidatorClient()!;
       const addrs = vc.getValidatorAddresses();
       expect(addrs).toHaveLength(expectedAttesters.length);
       for (const expected of expectedAttesters) {

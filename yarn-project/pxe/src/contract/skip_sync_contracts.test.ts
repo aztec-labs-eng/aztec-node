@@ -35,12 +35,12 @@ describe('isSkipSyncContract', () => {
 describe('syncScope', () => {
   let contractStore: MockProxy<ContractStore>;
   let contractClassService: MockProxy<ContractClassService>;
-  let utilityExecutor: jest.Mock<(call: FunctionCall, scopes: AztecAddress[]) => Promise<any>>;
+  let utilityExecutor: jest.Mock<(call: FunctionCall, scopes: AztecAddress[]) => Promise<void>>;
 
   beforeEach(() => {
     contractStore = mock<ContractStore>();
     contractClassService = mock<ContractClassService>();
-    utilityExecutor = jest.fn<(call: FunctionCall, scopes: AztecAddress[]) => Promise<any>>();
+    utilityExecutor = jest.fn<(call: FunctionCall, scopes: AztecAddress[]) => Promise<void>>();
   });
 
   it('does not run sync_state for a skipped contract', async () => {

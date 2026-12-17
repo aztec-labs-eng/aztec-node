@@ -185,16 +185,17 @@ describe('prover/orchestrator/checkpoint-sub-tree', () => {
      */
     function recordComputedProofs(): string[] {
       const computed: string[] = [];
-      const prover = context.prover as unknown as Record<string, (...args: any[]) => unknown>;
+      type ProofMethod = (inputs: { toBuffer(): Buffer }, ...rest: unknown[]) => unknown;
+      const prover = context.prover as unknown as Record<string, ProofMethod>;
       const proofMethods = Object.getOwnPropertyNames(Object.getPrototypeOf(prover)).filter(
         name => name.startsWith('get') && name.endsWith('Proof'),
       );
       for (const method of proofMethods) {
         const original = prover[method].bind(prover);
-        jest.spyOn(prover, method).mockImplementation((...args: any[]) => {
-          const inputsHash = createHash('sha256').update(args[0].toBuffer()).digest('hex');
+        jest.spyOn(prover, method).mockImplementation((inputs, ...rest) => {
+          const inputsHash = createHash('sha256').update(inputs.toBuffer()).digest('hex');
           computed.push(`${method}:${inputsHash}`);
-          return original(...args);
+          return original(inputs, ...rest);
         });
       }
       return computed;

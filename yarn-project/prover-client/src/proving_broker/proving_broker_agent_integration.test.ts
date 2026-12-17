@@ -1,12 +1,14 @@
+import { RECURSIVE_PROOF_LENGTH } from '@aztec-labs/constants';
 import { EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
 import { randomInt } from '@aztec-labs/foundation/crypto/random';
 import { sha256 } from '@aztec-labs/foundation/crypto/sha256';
-import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { type PromiseWithResolvers, promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { sleep } from '@aztec-labs/foundation/sleep';
-import { ProvingJob, makeProvingJobId } from '@aztec-labs/stdlib/interfaces/server';
-import { ProvingRequestType } from '@aztec-labs/stdlib/proofs';
+import { ProvingJob, makeProvingJobId, makePublicInputsAndRecursiveProof } from '@aztec-labs/stdlib/interfaces/server';
+import { ProvingRequestType, makeRecursiveProof } from '@aztec-labs/stdlib/proofs';
 import { makeInboxParityPrivateInputs, makeParityPublicInputs } from '@aztec-labs/stdlib/testing';
+import { VerificationKeyData } from '@aztec-labs/stdlib/vks';
 import { jest } from '@jest/globals';
 
 import { MockProver } from '../test/mock_prover.js';
@@ -37,10 +39,11 @@ describe('ProvingBroker <-> ProvingAgent integration', () => {
       proverBrokerDebugReplayEnabled: false,
     });
 
-    addBrokerDelay('getProvingJob', 5, 50);
-    addBrokerDelay('reportProvingJobProgress', 1, 10);
-    addBrokerDelay('reportProvingJobSuccess', 20, 200); // this delay is longer because there's more data to upload
-    addBrokerDelay('reportProvingJobError', 1, 10);
+    broker.getProvingJob = withDelay(broker.getProvingJob.bind(broker), 5, 50);
+    broker.reportProvingJobProgress = withDelay(broker.reportProvingJobProgress.bind(broker), 1, 10);
+    // this delay is longer because there's more data to upload
+    broker.reportProvingJobSuccess = withDelay(broker.reportProvingJobSuccess.bind(broker), 20, 200);
+    broker.reportProvingJobError = withDelay(broker.reportProvingJobError.bind(broker), 1, 10);
 
     prover = new MockProver();
     store = new InlineProofStore();
@@ -57,7 +60,7 @@ describe('ProvingBroker <-> ProvingAgent integration', () => {
 
   it('completes job queue', async () => {
     const jobs: Record<string, ProvingJob> = {};
-    const deferreds: Record<string, PromiseWithResolvers<any>> = {};
+    const deferreds: Record<string, PromiseWithResolvers<Awaited<ReturnType<MockProver['getInboxParityProof']>>>> = {};
     const signals: Record<string, AbortSignal> = {};
 
     const duplicateJobs: string[] = [];
@@ -103,7 +106,13 @@ describe('ProvingBroker <-> ProvingAgent integration', () => {
         if (Math.random() < failureRate) {
           deferred.reject(new Error('test error'));
         } else {
-          deferred.resolve(makeParityPublicInputs());
+          deferred.resolve(
+            makePublicInputsAndRecursiveProof(
+              makeParityPublicInputs(),
+              makeRecursiveProof(RECURSIVE_PROOF_LENGTH),
+              VerificationKeyData.makeFakeHonk(),
+            ),
+          );
         }
         delete deferreds[id];
         completed++;
@@ -128,12 +137,14 @@ describe('ProvingBroker <-> ProvingAgent integration', () => {
     }
   });
 
-  function addBrokerDelay(fn: keyof ProvingBroker, minDelay: number, maxDelay: number): void {
-    const original = broker[fn] as any;
-    const spy = jest.spyOn(broker, fn as any);
-    spy.mockImplementation(async (...args) => {
+  function withDelay<Args extends unknown[], Result>(
+    fn: (...args: Args) => Promise<Result>,
+    minDelay: number,
+    maxDelay: number,
+  ): (...args: Args) => Promise<Result> {
+    return async (...args) => {
       await sleep(minDelay + Math.random() * (maxDelay - minDelay));
-      return original.apply(broker, args);
-    });
+      return fn(...args);
+    };
   }
 });

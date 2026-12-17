@@ -3644,15 +3644,16 @@ describe('Archiver Sync', () => {
       /** Makes reads of one L1 block fail the way a provider that has not reached it does; returns the undo. */
       const breakReadsOf = (l1BlockNumber: bigint, how: 'throws' | 'no block') => {
         const readBlock = publicClient.getBlock.getMockImplementation()!;
-        publicClient.getBlock.mockImplementation((async (args: { blockNumber?: bigint } = {}) => {
-          if (args.blockNumber === l1BlockNumber) {
+        // @ts-expect-error viem's types do not allow for a provider that answers without a block
+        publicClient.getBlock.mockImplementation(async args => {
+          if (args?.blockNumber === l1BlockNumber) {
             if (how === 'throws') {
               throw new Error('connection reset by peer');
             }
             return undefined;
           }
           return await readBlock(args);
-        }) as any);
+        });
         return () => publicClient.getBlock.mockImplementation(readBlock);
       };
 
@@ -4384,10 +4385,11 @@ describe('Archiver Sync', () => {
       const unreadable = new Set<bigint>();
       const withUnreadableL1Blocks = () => {
         const readBlock = publicClient.getBlock.getMockImplementation()!;
-        publicClient.getBlock.mockImplementation(((args: { blockNumber?: bigint } = {}) =>
+        publicClient.getBlock.mockImplementation(args =>
           args?.blockNumber !== undefined && unreadable.has(args.blockNumber)
             ? Promise.reject(new Error('provider unavailable'))
-            : readBlock(args)) as any);
+            : readBlock(args),
+        );
       };
 
       beforeEach(() => {
@@ -4639,7 +4641,7 @@ describe('Archiver Sync', () => {
       // While recovery reads block 1 to rewind the cursor to it, L1 replaces the chain again with D in place of C and
       // shortens to block 5: the anchor evidence belongs to the chain with C, the cursor hash to the chain with D.
       const readBlock = publicClient.getBlock.getMockImplementation()!;
-      publicClient.getBlock.mockImplementation(((args: { blockNumber?: bigint }) => {
+      publicClient.getBlock.mockImplementation(args => {
         if (args?.blockNumber === 1n) {
           publicClient.getBlock.mockImplementation(readBlock);
           fake.removeMessagesAfter(1);
@@ -4648,7 +4650,7 @@ describe('Archiver Sync', () => {
           fake.setL1BlockNumber(5n);
         }
         return readBlock(args);
-      }) as any);
+      });
       await archiver.syncImmediate();
 
       // Nothing was deleted or certified under the replacement chain.

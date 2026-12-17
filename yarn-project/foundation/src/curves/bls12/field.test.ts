@@ -1,8 +1,33 @@
 import { randomBigInt } from '../../crypto/random/index.js';
 import { Fr } from '../bn254/field.js';
-import { BLS12Fq, BLS12Fr } from './field.js';
+import { type BLS12Field, BLS12Fq, BLS12Fr } from './field.js';
 
-function testFn(Field: any, name: string) {
+/** Arithmetic that every BLS12 field defines over its own elements. */
+interface FieldElement<T> extends BLS12Field {
+  add(rhs: T): T;
+  sub(rhs: T): T;
+  mul(rhs: T): T;
+  div(rhs: T): T;
+  negate(): T;
+  sqrt(): T | null;
+  pow(rhs: bigint): T;
+}
+
+/** Constructor and statics that every BLS12 field class provides. */
+interface FieldClass<T> {
+  new (value: number | bigint | Buffer): T;
+  MODULUS: bigint;
+  ZERO: T;
+  ONE: T;
+  MAX_FIELD_VALUE: T;
+  random(): T;
+  fromBuffer(buffer: Buffer): T;
+  fromString(buf: string): T;
+  fromHexString(buf: string): T;
+  fromNoirBigNum(bignum: { limbs: string[] }): T;
+}
+
+function testFn<T extends FieldElement<T>>(Field: FieldClass<T>, name: string) {
   describe(`${name} Serialization`, () => {
     // Test case for Field.fromBuffer
     it('fromBuffer should serialize and deserialize correctly', () => {
@@ -87,7 +112,7 @@ function testFn(Field: any, name: string) {
       // Test case for Field.fromBN254Fr
       it('fromBN254Fr and toBN254Fr should convert correctly', () => {
         const original = Fr.random();
-        const bls = Field.fromBN254Fr(original);
+        const bls = BLS12Fr.fromBN254Fr(original);
         const bn = bls.toBN254Fr();
         // Check if the deserialized instance is equal to the original
         expect(bn).toEqual(original);
@@ -95,9 +120,9 @@ function testFn(Field: any, name: string) {
 
       // Test case for Field.fromBN254Fr
       it('rejects fields too large for BN254', () => {
-        const bls = Field.MAX_FIELD_VALUE;
+        const bls = BLS12Fr.MAX_FIELD_VALUE;
         expect(() => bls.toBN254Fr()).toThrow('too large');
-        const zero = new Field(Fr.MODULUS);
+        const zero = new BLS12Fr(Fr.MODULUS);
         expect(() => zero.toBN254Fr()).toThrow('too large');
       });
     }

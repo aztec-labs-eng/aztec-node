@@ -45,7 +45,7 @@ describe('ContractAddress', () => {
       parameters: [{ name: 'param1', type: { kind: 'boolean' }, visibility: 'private' }],
       errorTypes: {},
     };
-    const mockArgs: any[] = [true];
+    const mockArgs = [true];
     const result = await computeInitializationHash(mockInitFn, mockArgs);
     expect(result.toString()).toMatchInlineSnapshot(
       `"0x08b683284b4344302193cb36c05f043d4225e2d88d9e0f6ffde12547098cab98"`,

@@ -13,8 +13,8 @@ import {
   isHAProtectedContext,
 } from '@aztec-labs/stdlib/ha-signing';
 import type { TelemetryClient } from '@aztec-labs/telemetry-client';
-import type { Pool } from 'pg';
 
+import type { QueryablePool } from './db/postgres.js';
 import type {
   BlockProposalDutyIdentifier,
   CheckAndRecordParams,
@@ -56,6 +56,12 @@ export interface TryInsertOrGetResult {
   record: ValidatorDutyRecord;
 }
 
+/** Connection pool for an HA signer. Both pg.Pool and the PGlite test adapter satisfy it. */
+export type HASignerPool = QueryablePool & {
+  /** Subscribes to errors on idle connections. */
+  on(event: 'error', listener: (err: Error) => void): unknown;
+};
+
 /**
  * deps for creating an HA signer
  */
@@ -64,7 +70,7 @@ export interface CreateHASignerDeps {
    * Optional PostgreSQL connection pool
    * If provided, databaseUrl and poolConfig are ignored
    */
-  pool?: Pool;
+  pool?: HASignerPool;
   /**
    * Optional telemetry client for metrics
    */

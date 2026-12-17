@@ -35,15 +35,10 @@ describe('fastForwardContractUpdate', () => {
     node.getContractClass.mockResolvedValue({
       id: newClassId,
       artifactHash: Fr.random(),
-      packedBytecodeCommitments: [],
       privateFunctionsRoot: Fr.random(),
-      publicBytecodeCommitment: Fr.random(),
       version: 1,
-      privateFunctions: [],
-      utilityFunctions: [],
-      publicFunctions: [],
       packedBytecode: Buffer.alloc(0),
-    } as any);
+    });
   });
 
   it('produces overrides with bumped currentContractClassId and registry storage writes', async () => {

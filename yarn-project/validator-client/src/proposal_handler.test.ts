@@ -1,6 +1,6 @@
 import type { Archiver } from '@aztec-labs/archiver';
 import type { BlobClientInterface } from '@aztec-labs/blob-client/client';
-import { INITIAL_L2_BLOCK_NUM, MAX_BLOCKS_PER_CHECKPOINT } from '@aztec-labs/constants';
+import { ARCHIVE_HEIGHT, INITIAL_L2_BLOCK_NUM, MAX_BLOCKS_PER_CHECKPOINT } from '@aztec-labs/constants';
 import type { EpochCache } from '@aztec-labs/epoch-cache';
 import { makeEscapeHatchLookup, makeProposerLookup } from '@aztec-labs/epoch-cache/test';
 import { MAX_FEE_ASSET_PRICE_MODIFIER_BPS } from '@aztec-labs/ethereum/contracts';
@@ -18,9 +18,9 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { TestDateProvider, Timer } from '@aztec-labs/foundation/timer';
 import { type FieldsOf, unfreeze } from '@aztec-labs/foundation/types';
-import type { P2P, PeerId } from '@aztec-labs/p2p';
+import type { P2P, P2PCheckpointReceivedCallback, PeerId } from '@aztec-labs/p2p';
 import { BlockHash } from '@aztec-labs/stdlib/block';
-import type { BlockData, L2Block, L2BlockSink, L2BlockSource } from '@aztec-labs/stdlib/block';
+import { type BlockData, L2Block, type L2BlockSink, type L2BlockSource } from '@aztec-labs/stdlib/block';
 import {
   type Checkpoint,
   type CheckpointData,
@@ -31,6 +31,7 @@ import type { L1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import { GasFees, TestRollupFeeConfigProvider } from '@aztec-labs/stdlib/gas';
 import type {
   ITxProvider,
+  MerkleTreeWriteOperations,
   ValidatorClientFullConfig,
   WorldStateSynchronizer,
 } from '@aztec-labs/stdlib/interfaces/server';
@@ -67,6 +68,17 @@ import {
   SLASHABLE_BLOCK_PROPOSAL_VALIDATION_RESULT,
   SLASHABLE_CHECKPOINT_PROPOSAL_VALIDATION_RESULT,
 } from './proposal_handler.js';
+
+/** The peer every proposal under test arrives from. */
+const sender = mock<PeerId>();
+
+/** The outcome of successfully re-executing a proposal into the given block. */
+const makeReexecutionResult = (block = L2Block.empty()) => ({
+  block,
+  failedTxs: [],
+  reexecutionTimeMs: 0,
+  totalManaUsed: 0,
+});
 
 /** A block header consuming no Inbox messages (leaf count zero), so the streaming checks see an empty bundle. */
 function makeBlockHeader(...args: Parameters<typeof makeRandomBlockHeader>) {
@@ -269,7 +281,7 @@ describe('ProposalHandler checkpoint validation', () => {
         failures.push(result);
       });
       const p2p = mock<P2P>();
-      let checkpointHandler: ((proposal: any, sender: any) => Promise<unknown>) | undefined;
+      let checkpointHandler: P2PCheckpointReceivedCallback | undefined;
       p2p.registerAllNodesCheckpointProposalHandler.mockImplementation(h => {
         checkpointHandler = h;
       });
@@ -277,7 +289,7 @@ describe('ProposalHandler checkpoint validation', () => {
 
       await checkpointHandler!(
         await makeProposal({ feeAssetPriceModifier: MAX_FEE_ASSET_PRICE_MODIFIER_BPS + 1n }),
-        {} as any,
+        sender,
       );
 
       expect(failures).toEqual([{ isValid: false, reason: 'invalid_fee_asset_price_modifier' }]);
@@ -496,7 +508,7 @@ describe('ProposalHandler checkpoint validation', () => {
     it('records receive-to-pipelined-state duration when proposed checkpoint is set from a foreign proposal', async () => {
       const proposal = await makeProposal();
       const p2p = mock<P2P>();
-      let checkpointHandler: ((proposal: any, sender: any) => Promise<unknown>) | undefined;
+      let checkpointHandler: P2PCheckpointReceivedCallback | undefined;
       p2p.registerAllNodesCheckpointProposalHandler.mockImplementation(handler => {
         checkpointHandler = handler;
       });
@@ -516,7 +528,7 @@ describe('ProposalHandler checkpoint validation', () => {
         .mockResolvedValue({ isValid: true, checkpointNumber: CheckpointNumber(3) });
 
       handler.register(p2p, true, archiver);
-      await checkpointHandler!(proposal, {} as any);
+      await checkpointHandler!(proposal, sender);
 
       expect(archiver.addProposedCheckpoint).toHaveBeenCalled();
       expect(metrics.recordCheckpointProposalToPipelinedStateDuration).toHaveBeenCalledWith(expect.any(Number));
@@ -564,7 +576,7 @@ describe('ProposalHandler checkpoint validation', () => {
       archiver: MockProxy<Pick<Archiver, 'addProposedCheckpoint' | 'getProposedCheckpointData'>>,
     ) {
       const p2p = mock<P2P>();
-      let checkpointHandler: ((proposal: any, sender: any) => Promise<unknown>) | undefined;
+      let checkpointHandler: P2PCheckpointReceivedCallback | undefined;
       p2p.registerAllNodesCheckpointProposalHandler.mockImplementation(h => {
         checkpointHandler = h;
       });
@@ -585,7 +597,7 @@ describe('ProposalHandler checkpoint validation', () => {
       const handleSpy = jest.spyOn(handler, 'handleCheckpointProposal');
 
       const checkpointHandler = registerWithOwnAddresses([signer.address.toString()], archiver);
-      await checkpointHandler(proposal, {} as any);
+      await checkpointHandler(proposal, sender);
 
       expect(handleSpy).not.toHaveBeenCalled();
       expect(archiver.addProposedCheckpoint).not.toHaveBeenCalled();
@@ -615,7 +627,7 @@ describe('ProposalHandler checkpoint validation', () => {
         .mockResolvedValue({ isValid: true, checkpointNumber: CheckpointNumber(3) });
 
       const checkpointHandler = registerWithOwnAddresses([signer.address.toString()], archiver);
-      await checkpointHandler(proposal, {} as any);
+      await checkpointHandler(proposal, sender);
 
       // Own-but-missing falls through to full checkpoint validation, then persists the derived metadata:
       // checkpoint number, start block (blockNumber - index), block count (index + 1), total mana from the
@@ -656,7 +668,7 @@ describe('ProposalHandler checkpoint validation', () => {
         .mockResolvedValue({ isValid: true, checkpointNumber: CheckpointNumber(3) });
 
       const checkpointHandler = registerWithOwnAddresses([signer.address.toString()], archiver);
-      await checkpointHandler(proposal, {} as any);
+      await checkpointHandler(proposal, sender);
 
       expect(handleSpy).toHaveBeenCalled();
     });
@@ -681,7 +693,7 @@ describe('ProposalHandler checkpoint validation', () => {
 
       // Own-validator addresses that do NOT match the proposal signer, so the proposal is foreign.
       const checkpointHandler = registerWithOwnAddresses([Secp256k1Signer.random().address.toString()], archiver);
-      await checkpointHandler(proposal, {} as any);
+      await checkpointHandler(proposal, sender);
 
       expect(handleSpy).toHaveBeenCalled();
       expect(archiver.getProposedCheckpointData).not.toHaveBeenCalled();
@@ -693,7 +705,8 @@ describe('ProposalHandler checkpoint validation', () => {
     const archiveRoot = Fr.random();
     const checkpointOutHash = Fr.random();
     let mockCheckpointBuilder: MockProxy<CheckpointBuilder>;
-    let mockDispose: jest.Mock;
+    let mockDispose: jest.Mock<() => Promise<void>>;
+    let mockFork: MerkleTreeWriteOperations;
 
     /**
      * Sets up mocks so the handler passes all early checks and reaches the checkpoint rebuild path.
@@ -725,10 +738,12 @@ describe('ProposalHandler checkpoint validation', () => {
       blockSource.getBlocksForSlot.mockResolvedValue([block]);
 
       mockDispose = jest.fn();
-      checkpointsBuilder.getFork.mockResolvedValue({
+      mockFork = mock<MerkleTreeWriteOperations>({
         [Symbol.asyncDispose]: mockDispose,
-        getTreeInfo: () => Promise.resolve({ root: forkArchiveRoot.toBuffer() }),
-      } as any);
+        getTreeInfo: treeId =>
+          Promise.resolve({ treeId, root: forkArchiveRoot.toBuffer(), size: 1n, depth: ARCHIVE_HEIGHT }),
+      });
+      checkpointsBuilder.getFork.mockResolvedValue(mockFork);
 
       mockCheckpointBuilder = mock<CheckpointBuilder>();
       mockCheckpointBuilder.completeCheckpoint.mockResolvedValue({
@@ -821,7 +836,7 @@ describe('ProposalHandler checkpoint validation', () => {
         consumedMessages,
         expect.anything(),
         expect.anything(),
-        expect.anything(),
+        mockFork,
         [block],
         expect.anything(),
       );
@@ -846,7 +861,7 @@ describe('ProposalHandler checkpoint validation', () => {
         [],
         expect.anything(),
         expect.anything(),
-        expect.anything(),
+        mockFork,
         [block],
         expect.anything(),
       );
@@ -938,7 +953,7 @@ describe('ProposalHandler checkpoint validation', () => {
         consumedMessages,
         expect.anything(),
         expect.anything(),
-        expect.anything(),
+        mockFork,
         expect.anything(),
         expect.anything(),
       );
@@ -990,7 +1005,7 @@ describe('ProposalHandler checkpoint validation', () => {
           consumedMessages,
           expect.anything(),
           expect.anything(),
-          expect.anything(),
+          mockFork,
           expect.anything(),
           expect.anything(),
         );
@@ -1073,13 +1088,13 @@ describe('ProposalHandler checkpoint validation', () => {
         failures.push(result);
       });
       const p2p = mock<P2P>();
-      let checkpointHandler: ((proposal: any, sender: any) => Promise<unknown>) | undefined;
+      let checkpointHandler: P2PCheckpointReceivedCallback | undefined;
       p2p.registerAllNodesCheckpointProposalHandler.mockImplementation(h => {
         checkpointHandler = h;
       });
       handler.register(p2p, true);
 
-      await checkpointHandler!(await makeProposal({ archiveRoot, checkpointHeader: makeHeader() }), {} as any);
+      await checkpointHandler!(await makeProposal({ archiveRoot, checkpointHeader: makeHeader() }), sender);
 
       expect(failures).toEqual([
         { isValid: false, reason: 'last_block_pruned_during_validation', checkpointNumber: CheckpointNumber(1) },
@@ -1227,7 +1242,7 @@ describe('ProposalHandler checkpoint validation', () => {
           failures.push(result);
         });
         const p2p = mock<P2P>();
-        let checkpointHandler: ((proposal: any, sender: any) => Promise<unknown>) | undefined;
+        let checkpointHandler: P2PCheckpointReceivedCallback | undefined;
         p2p.registerAllNodesCheckpointProposalHandler.mockImplementation(h => {
           checkpointHandler = h;
         });
@@ -1243,7 +1258,7 @@ describe('ProposalHandler checkpoint validation', () => {
         // Nothing was cached, so the all-nodes handler validates the same payload again; it absorbs the throw.
         blockSource.getBlocksForSlot.mockClear();
         const { checkpointHandler, failures } = registerCheckpointHandler();
-        await checkpointHandler(proposal, {});
+        await checkpointHandler(proposal, sender);
         expect(blockSource.getBlocksForSlot).toHaveBeenCalled();
         expect(failures).toEqual([]);
         expect(handler.hasInvalidProposals(SlotNumber(1))).toBe(false);
@@ -1281,10 +1296,12 @@ describe('ProposalHandler checkpoint validation', () => {
 
       it('escapes when reading the fork archive fails, rather than reporting an unsynced world state', async () => {
         const header = setupMatchingRebuild();
-        checkpointsBuilder.getFork.mockResolvedValue({
-          [Symbol.asyncDispose]: mockDispose,
-          getTreeInfo: () => Promise.reject(new Error('tree read failed')),
-        } as any);
+        checkpointsBuilder.getFork.mockResolvedValue(
+          mock<MerkleTreeWriteOperations>({
+            [Symbol.asyncDispose]: mockDispose,
+            getTreeInfo: () => Promise.reject(new Error('tree read failed')),
+          }),
+        );
 
         await expectEscapesWithoutVerdict(
           await makeProposal({ archiveRoot, checkpointHeader: header }),
@@ -1418,12 +1435,12 @@ describe('ProposalHandler checkpoint validation', () => {
         failures.push(result);
       });
       const p2p = mock<P2P>();
-      let checkpointHandler: ((proposal: any, sender: any) => Promise<unknown>) | undefined;
+      let checkpointHandler: P2PCheckpointReceivedCallback | undefined;
       p2p.registerAllNodesCheckpointProposalHandler.mockImplementation(h => {
         checkpointHandler = h;
       });
       handler.register(p2p, true);
-      await checkpointHandler!(proposal, {} as any);
+      await checkpointHandler!(proposal, sender);
       return failures;
     }
 
@@ -1684,7 +1701,7 @@ describe('ProposalHandler checkpoint validation', () => {
           expect.anything(),
           expect.anything(),
           expect.anything(),
-          expect.anything(),
+          mockFork,
           covered,
           expect.anything(),
         );
@@ -1958,13 +1975,13 @@ describe('ProposalHandler checkpoint validation', () => {
         inbox.setBuckets([{ seq: 3n, total: 3n, rollingHash: Fr.random() }]);
         const archiver = mock<Pick<Archiver, 'addProposedCheckpoint' | 'getProposedCheckpointData'>>();
         const p2p = mock<P2P>();
-        let checkpointHandler: ((proposal: any, sender: any) => Promise<unknown>) | undefined;
+        let checkpointHandler: P2PCheckpointReceivedCallback | undefined;
         p2p.registerAllNodesCheckpointProposalHandler.mockImplementation(h => {
           checkpointHandler = h;
         });
         handler.register(p2p, true, archiver);
 
-        await checkpointHandler!(await makeProposal({ archiveRoot, checkpointHeader: header }), {} as any);
+        await checkpointHandler!(await makeProposal({ archiveRoot, checkpointHeader: header }), sender);
 
         expect(archiver.addProposedCheckpoint).not.toHaveBeenCalled();
         expect(handler.hasInvalidProposals(SlotNumber(1))).toBe(false);
@@ -1976,13 +1993,13 @@ describe('ProposalHandler checkpoint validation', () => {
         const archiver = mock<Pick<Archiver, 'addProposedCheckpoint' | 'getProposedCheckpointData'>>();
         archiver.addProposedCheckpoint.mockResolvedValue(undefined);
         const p2p = mock<P2P>();
-        let checkpointHandler: ((proposal: any, sender: any) => Promise<unknown>) | undefined;
+        let checkpointHandler: P2PCheckpointReceivedCallback | undefined;
         p2p.registerAllNodesCheckpointProposalHandler.mockImplementation(h => {
           checkpointHandler = h;
         });
         handler.register(p2p, true, archiver);
 
-        await checkpointHandler!(await makeProposal({ archiveRoot, checkpointHeader: header }), {} as any);
+        await checkpointHandler!(await makeProposal({ archiveRoot, checkpointHeader: header }), sender);
 
         expect(archiver.addProposedCheckpoint).toHaveBeenCalled();
       });
@@ -2208,10 +2225,10 @@ describe('ProposalHandler checkpoint validation', () => {
     // Parent archive == genesis archive → genesis path → blockNumber = INITIAL_L2_BLOCK_NUM.
     blockSource.getGenesisValues.mockResolvedValue({
       genesisArchiveRoot: proposal.blockHeader.lastArchive.root,
-    } as any);
+    });
 
     const txProvider = mock<ITxProvider>();
-    txProvider.getTxsForBlockProposal.mockResolvedValue({ txs: [], missingTxs: [] } as any);
+    txProvider.getTxsForBlockProposal.mockResolvedValue({ txs: [], missingTxs: [] });
     const tracker = new CheckpointReexecutionTracker();
 
     const blockHandler = new ProposalHandler(
@@ -2237,7 +2254,7 @@ describe('ProposalHandler checkpoint validation', () => {
     it("records the proposal's tx list as collected when every tx was collected", async () => {
       const { proposal, blockHandler, tracker } = await setupGenesisProposal(Fr.random(), [TxHash.random()]);
 
-      await blockHandler.handleBlockProposal(proposal, {} as any, false);
+      await blockHandler.handleBlockProposal(proposal, sender, false);
 
       expect(tracker.hasCollectedTxs(SlotNumber(1), proposal.txHashes)).toBe(true);
     });
@@ -2248,7 +2265,7 @@ describe('ProposalHandler checkpoint validation', () => {
       ]);
       txProvider.getTxsForBlockProposal.mockResolvedValue({ txs: [], missingTxs: proposal.txHashes });
 
-      await blockHandler.handleBlockProposal(proposal, {} as any, false);
+      await blockHandler.handleBlockProposal(proposal, sender, false);
 
       expect(tracker.hasCollectedTxs(SlotNumber(1), proposal.txHashes)).toBe(false);
     });
@@ -2260,7 +2277,7 @@ describe('ProposalHandler checkpoint validation', () => {
     it('does not read the Inbox contract while validating a block proposal', async () => {
       const { proposal, blockHandler } = await setupGenesisProposal(Fr.random(), [TxHash.random()]);
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, false);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, false);
 
       expect(result).toEqual({ isValid: true, blockNumber: BlockNumber(INITIAL_L2_BLOCK_NUM) });
       expect(inbox.reads).toEqual([]);
@@ -2327,9 +2344,7 @@ describe('ProposalHandler checkpoint validation', () => {
       );
 
       const p2p = mock<P2P>();
-      let checkpointHandler:
-        | ((proposal: ValidatedCheckpointProposalCore, sender: PeerId) => Promise<unknown>)
-        | undefined;
+      let checkpointHandler: P2PCheckpointReceivedCallback | undefined;
       p2p.registerAllNodesCheckpointProposalHandler.mockImplementation(h => {
         checkpointHandler = h;
       });
@@ -2404,7 +2419,7 @@ describe('ProposalHandler checkpoint validation', () => {
         txHash,
       ]);
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, false);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, false);
 
       expect(result).toEqual({ isValid: false, reason: 'duplicate_txs' });
       // Collection reconciles a deduplicated hash set against the full list, so it must not be reached.
@@ -2414,7 +2429,7 @@ describe('ProposalHandler checkpoint validation', () => {
     it('accepts a proposal whose tx hashes are all distinct', async () => {
       const { proposal, blockHandler } = await setupGenesisProposal(Fr.random(), [TxHash.random(), TxHash.random()]);
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, false);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, false);
 
       expect(result).toEqual({ isValid: true, blockNumber: BlockNumber(INITIAL_L2_BLOCK_NUM) });
     });
@@ -2427,7 +2442,7 @@ describe('ProposalHandler checkpoint validation', () => {
         new InvalidBlockProposalTxsError([{ txHash: proposal.txHashes[0], reasons: [TX_ERROR_INVALID_PROOF] }]),
       );
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, false);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, false);
       expect(result).toEqual({
         isValid: false,
         blockNumber: BlockNumber(INITIAL_L2_BLOCK_NUM),
@@ -2444,7 +2459,7 @@ describe('ProposalHandler checkpoint validation', () => {
       Object.assign(error, { invalidTxs: [{ txHash: proposal.txHashes[0], reasons: [TX_ERROR_INVALID_PROOF] }] });
       txProvider.getTxsForBlockProposal.mockRejectedValue(error);
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, false);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, false);
       expect(result).toEqual({
         isValid: false,
         blockNumber: BlockNumber(INITIAL_L2_BLOCK_NUM),
@@ -2458,7 +2473,7 @@ describe('ProposalHandler checkpoint validation', () => {
       const { proposal, blockHandler, txProvider } = await setupGenesisProposal(Fr.random());
       txProvider.getTxsForBlockProposal.mockRejectedValue(new Error('Tx pool unavailable'));
 
-      await expect(blockHandler.handleBlockProposal(proposal, {} as any, false)).rejects.toThrow('Tx pool unavailable');
+      await expect(blockHandler.handleBlockProposal(proposal, sender, false)).rejects.toThrow('Tx pool unavailable');
     });
   });
 
@@ -2477,7 +2492,7 @@ describe('ProposalHandler checkpoint validation', () => {
       const { proposal, blockHandler } = await setupGenesisProposal(archive);
       blockSource.getBlockData.mockResolvedValue(blockAt(archive));
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, false);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, false);
       expect(result).toEqual({
         isValid: false,
         blockNumber: BlockNumber(INITIAL_L2_BLOCK_NUM),
@@ -2492,7 +2507,7 @@ describe('ProposalHandler checkpoint validation', () => {
       // Stale block (different archive) on the first read, then pruned (undefined) on the retry.
       blockSource.getBlockData.mockResolvedValueOnce(blockAt(Fr.random())).mockResolvedValue(undefined);
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, false);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, false);
       expect(result).toEqual({ isValid: true, blockNumber: BlockNumber(INITIAL_L2_BLOCK_NUM) });
       expect(blockSource.syncImmediate).toHaveBeenCalled();
     });
@@ -2504,7 +2519,7 @@ describe('ProposalHandler checkpoint validation', () => {
       // attestation_deadline(slot=1) = 40s; hold wall-clock past it so the wait fails fast.
       dateProvider.setTime(41_000);
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, false);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, false);
       expect(result).toEqual({
         isValid: false,
         blockNumber: BlockNumber(INITIAL_L2_BLOCK_NUM),
@@ -2544,7 +2559,7 @@ describe('ProposalHandler checkpoint validation', () => {
           inboxPrefixRef: InboxMessagePrefixRef.empty(),
         }),
       );
-      blockSource.getGenesisValues.mockResolvedValue({ genesisArchiveRoot: Fr.random() } as any);
+      blockSource.getGenesisValues.mockResolvedValue({ genesisArchiveRoot: Fr.random() });
       // Keyed on the archive rather than served once: a slashable verdict looks the parent up by archive again to
       // confirm it was not pruned during validation.
       blockSource.getBlockData.mockImplementation(query =>
@@ -2552,7 +2567,7 @@ describe('ProposalHandler checkpoint validation', () => {
       );
 
       const txProvider = mock<ITxProvider>();
-      txProvider.getTxsForBlockProposal.mockResolvedValue({ txs: [], missingTxs: [] } as any);
+      txProvider.getTxsForBlockProposal.mockResolvedValue({ txs: [], missingTxs: [] });
       const blockHandler = new ProposalHandler(
         checkpointsBuilder,
         mock<WorldStateSynchronizer>(),
@@ -2569,14 +2584,14 @@ describe('ProposalHandler checkpoint validation', () => {
         metrics,
         dateProvider,
       );
-      const reexecuteSpy = jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue({} as any);
+      const reexecuteSpy = jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue(makeReexecutionResult());
       return { proposal, blockHandler, reexecuteSpy };
     }
 
     it('rejects a later slot than the parent in the same checkpoint as an invalid proposal', async () => {
       const { proposal, blockHandler, reexecuteSpy } = await setupNonFirstBlockProposal({ slotNumber: SlotNumber(2) });
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
       expect(result).toEqual({ isValid: false, blockNumber: BlockNumber(2), reason: 'invalid_proposal' });
       expect(reexecuteSpy).not.toHaveBeenCalled();
@@ -2601,9 +2616,7 @@ describe('ProposalHandler checkpoint validation', () => {
       const checkpoint = await makeProposal({ checkpointHeader, archiveRoot: proposal.archive });
 
       const p2p = mock<P2P>();
-      let checkpointHandler:
-        | ((proposal: ValidatedCheckpointProposalCore, sender: PeerId) => Promise<unknown>)
-        | undefined;
+      let checkpointHandler: P2PCheckpointReceivedCallback | undefined;
       p2p.registerAllNodesCheckpointProposalHandler.mockImplementation(h => {
         checkpointHandler = h;
       });
@@ -2630,7 +2643,7 @@ describe('ProposalHandler checkpoint validation', () => {
           [field]: otherGlobals[field],
         });
 
-        const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+        const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
         expect(result).toEqual({ isValid: false, blockNumber: BlockNumber(2), reason: 'global_variables_mismatch' });
         expect(SLASHABLE_BLOCK_PROPOSAL_VALIDATION_RESULT.global_variables_mismatch).toBe(true);
@@ -2641,7 +2654,7 @@ describe('ProposalHandler checkpoint validation', () => {
     it('re-executes a block whose global variables all match its parent', async () => {
       const { proposal, blockHandler, reexecuteSpy } = await setupNonFirstBlockProposal();
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
       expect(result).toMatchObject({ isValid: true, blockNumber: BlockNumber(2) });
       expect(reexecuteSpy).toHaveBeenCalledWith(
@@ -2681,12 +2694,12 @@ describe('ProposalHandler checkpoint validation', () => {
       );
       blockSource.getGenesisValues.mockResolvedValue({
         genesisArchiveRoot: proposal.blockHeader.lastArchive.root,
-      } as any);
+      });
       blockSource.getBlockData.mockResolvedValue(undefined);
       dateProvider.setTime(nowMs);
 
       const txProvider = mock<ITxProvider>();
-      txProvider.getTxsForBlockProposal.mockResolvedValue({ txs: [], missingTxs: [] } as any);
+      txProvider.getTxsForBlockProposal.mockResolvedValue({ txs: [], missingTxs: [] });
       const blockHandler = new ProposalHandler(
         checkpointsBuilder,
         mock<WorldStateSynchronizer>(),
@@ -2705,7 +2718,7 @@ describe('ProposalHandler checkpoint validation', () => {
       );
       // A block with no txs re-executes to the proposed header whatever fees it was built with.
       const builtBlock = { number: BlockNumber(INITIAL_L2_BLOCK_NUM) } as unknown as L2Block;
-      jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue({ block: builtBlock } as any);
+      jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue(makeReexecutionResult(builtBlock));
       return { proposal, blockHandler, builtBlock };
     }
 
@@ -2718,7 +2731,7 @@ describe('ProposalHandler checkpoint validation', () => {
     it('rejects a first block whose L2 gas fee differs from the L1 price, without storing it', async () => {
       const { proposal, blockHandler } = await setupFirstBlockProposal(new GasFees(0, 2_000_000_000));
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
       expect(result).toEqual(rejection('gas_fees_mismatch'));
       expect(SLASHABLE_BLOCK_PROPOSAL_VALIDATION_RESULT['gas_fees_mismatch']).toBe(false);
@@ -2728,7 +2741,7 @@ describe('ProposalHandler checkpoint validation', () => {
     it('rejects a first block carrying a non-zero DA gas fee', async () => {
       const { proposal, blockHandler } = await setupFirstBlockProposal(new GasFees(1, l1Fees.feePerL2Gas));
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
       expect(result).toEqual(rejection('gas_fees_mismatch'));
       expect(blockSource.addBlock).not.toHaveBeenCalled();
@@ -2737,7 +2750,7 @@ describe('ProposalHandler checkpoint validation', () => {
     it('accepts and stores a first block whose gas fees match the L1 price', async () => {
       const { proposal, blockHandler, builtBlock } = await setupFirstBlockProposal(l1Fees);
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
       expect(result).toMatchObject({ isValid: true, blockNumber: BlockNumber(INITIAL_L2_BLOCK_NUM) });
       expect(blockSource.addBlock).toHaveBeenCalledWith(builtBlock, proposal.inboxPrefixRef);
@@ -2747,7 +2760,7 @@ describe('ProposalHandler checkpoint validation', () => {
       checkpointFeeSource.getCheckpointOpeningGasFees.mockResolvedValue(undefined);
       const { proposal, blockHandler } = await setupFirstBlockProposal(l1Fees);
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
       expect(result).toEqual(rejection('gas_fees_unavailable'));
       expect(SLASHABLE_BLOCK_PROPOSAL_VALIDATION_RESULT['gas_fees_unavailable']).toBe(false);
@@ -2758,7 +2771,7 @@ describe('ProposalHandler checkpoint validation', () => {
       checkpointFeeSource.getCheckpointOpeningGasFees.mockRejectedValue(new Error('L1 is down'));
       const { proposal, blockHandler } = await setupFirstBlockProposal(l1Fees);
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
       expect(result).toEqual(rejection('gas_fees_unavailable'));
       expect(blockSource.addBlock).not.toHaveBeenCalled();
@@ -2769,7 +2782,7 @@ describe('ProposalHandler checkpoint validation', () => {
       blockSource.syncImmediate.mockRejectedValue(new Error('L1 RPC unavailable'));
       const { proposal, blockHandler } = await setupFirstBlockProposal(l1Fees, BEFORE_DEADLINE_MS);
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
       expect(result).toEqual(rejection('gas_fees_unavailable'));
       expect(blockSource.addBlock).not.toHaveBeenCalled();
@@ -2779,7 +2792,7 @@ describe('ProposalHandler checkpoint validation', () => {
       checkpointFeeSource.getCheckpointOpeningGasFees.mockResolvedValueOnce(undefined);
       const { proposal, blockHandler, builtBlock } = await setupFirstBlockProposal(l1Fees, BEFORE_DEADLINE_MS);
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
       expect(result).toMatchObject({ isValid: true, blockNumber: BlockNumber(INITIAL_L2_BLOCK_NUM) });
       expect(blockSource.addBlock).toHaveBeenCalledWith(builtBlock, proposal.inboxPrefixRef);
@@ -2804,7 +2817,7 @@ describe('ProposalHandler checkpoint validation', () => {
       // Parent archive == genesis archive → genesis path → blockNumber = INITIAL_L2_BLOCK_NUM.
       blockSource.getGenesisValues.mockResolvedValue({
         genesisArchiveRoot: proposal.blockHeader.lastArchive.root,
-      } as any);
+      });
       epochCache.lookupProposer.mockResolvedValue(makeProposerLookup(signer.address));
       // Slot 1's proposal receive window is [-4s, 17s]; 30s is well past its close.
       epochCache.getEpochAndSlotNow.mockReturnValue({
@@ -2815,7 +2828,7 @@ describe('ProposalHandler checkpoint validation', () => {
       });
 
       const txProvider = mock<ITxProvider>();
-      txProvider.getTxsForBlockProposal.mockResolvedValue({ txs: [], missingTxs: [] } as any);
+      txProvider.getTxsForBlockProposal.mockResolvedValue({ txs: [], missingTxs: [] });
 
       const blockHandler = new ProposalHandler(
         checkpointsBuilder,
@@ -2834,7 +2847,7 @@ describe('ProposalHandler checkpoint validation', () => {
         dateProvider,
       );
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, false);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, false);
       expect(result).toEqual({ isValid: true, blockNumber: BlockNumber(INITIAL_L2_BLOCK_NUM) });
     });
   });
@@ -2873,11 +2886,11 @@ describe('ProposalHandler checkpoint validation', () => {
       checkpointFeeSource.getCheckpointOpeningGasFees.mockResolvedValue(blockHeader.globalVariables.gasFees);
       blockSource.getGenesisValues.mockResolvedValue({
         genesisArchiveRoot: proposal.blockHeader.lastArchive.root,
-      } as any);
+      });
       blockSource.getBlockData.mockResolvedValue(undefined);
 
       const txProvider = mock<ITxProvider>();
-      txProvider.getTxsForBlockProposal.mockResolvedValue({ txs: [], missingTxs: [] } as any);
+      txProvider.getTxsForBlockProposal.mockResolvedValue({ txs: [], missingTxs: [] });
 
       dateProvider.setTime(options.nowMs ?? 1_000_000);
 
@@ -2929,7 +2942,7 @@ describe('ProposalHandler checkpoint validation', () => {
       mockLocalView(undefined);
       const reexecuteSpy = jest.spyOn(blockHandler, 'reexecuteTransactions');
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
       expect(result).toEqual(rejection('inbox_prefix_unavailable'));
       expect(txProvider.getTxsForBlockProposal).not.toHaveBeenCalled();
@@ -2941,7 +2954,7 @@ describe('ProposalHandler checkpoint validation', () => {
       mockLocalView(new Fr(0xdead));
       const reexecuteSpy = jest.spyOn(blockHandler, 'reexecuteTransactions');
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
       expect(result).toEqual(rejection('inbox_prefix_mismatch'));
       expect(txProvider.getTxsForBlockProposal).not.toHaveBeenCalled();
@@ -2978,7 +2991,7 @@ describe('ProposalHandler checkpoint validation', () => {
         const { proposal, blockHandler } = await setupStreamingProposal(signedRef, { observers });
         mockLocalView(new Fr(0xdead));
 
-        const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+        const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
         expect(seen).toEqual([
           {
@@ -3004,9 +3017,9 @@ describe('ProposalHandler checkpoint validation', () => {
           mockLocalView(prefixHash);
           return Promise.resolve();
         });
-        jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue({ block: undefined } as any);
+        jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue(makeReexecutionResult());
 
-        const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+        const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
         expect(seen).toEqual([
           expect.objectContaining({ accepted: false, reason: 'inbox_prefix_mismatch', slot: proposal.slotNumber }),
@@ -3018,11 +3031,9 @@ describe('ProposalHandler checkpoint validation', () => {
         const { seen, observers } = collectFirstChecks();
         const { proposal, blockHandler } = await setupStreamingProposal(signedRef, { observers });
         mockLocalView(prefixHash);
-        jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue({
-          block: { number: BlockNumber(INITIAL_L2_BLOCK_NUM) } as unknown as L2Block,
-        } as any);
+        jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue(makeReexecutionResult());
 
-        await blockHandler.handleBlockProposal(proposal, {} as any, true);
+        await blockHandler.handleBlockProposal(proposal, sender, true);
 
         expect(seen).toEqual([expect.objectContaining({ accepted: true, reason: undefined })]);
       });
@@ -3031,11 +3042,11 @@ describe('ProposalHandler checkpoint validation', () => {
         const withObservers = collectFirstChecks();
         const observed = await setupStreamingProposal(signedRef, { observers: withObservers.observers });
         mockLocalView(new Fr(0xdead));
-        const observedResult = await observed.blockHandler.handleBlockProposal(observed.proposal, {} as any, true);
+        const observedResult = await observed.blockHandler.handleBlockProposal(observed.proposal, sender, true);
 
         const plain = await setupStreamingProposal(signedRef);
         mockLocalView(new Fr(0xdead));
-        const plainResult = await plain.blockHandler.handleBlockProposal(plain.proposal, {} as any, true);
+        const plainResult = await plain.blockHandler.handleBlockProposal(plain.proposal, sender, true);
 
         expect(plainResult).toEqual(observedResult);
       });
@@ -3105,9 +3116,9 @@ describe('ProposalHandler checkpoint validation', () => {
       const builtBlock = { number: BlockNumber(INITIAL_L2_BLOCK_NUM) } as unknown as L2Block;
       const reexecuteSpy = jest
         .spyOn(blockHandler, 'reexecuteTransactions')
-        .mockResolvedValue({ block: builtBlock } as any);
+        .mockResolvedValue(makeReexecutionResult(builtBlock));
 
-      const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+      const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
       expect(result.isValid).toBe(true);
       // A valid reference still triggers tx collection, which also feeds this node's ability to serve txs to peers.
@@ -3145,9 +3156,9 @@ describe('ProposalHandler checkpoint validation', () => {
           mockLocalView(prefixHash);
           return Promise.resolve();
         });
-        jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue({ block: undefined } as any);
+        jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue(makeReexecutionResult());
 
-        const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+        const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
         expect(result.isValid).toBe(true);
         expect(result.blockNumber).toEqual(BlockNumber(INITIAL_L2_BLOCK_NUM));
@@ -3160,7 +3171,7 @@ describe('ProposalHandler checkpoint validation', () => {
         mockLocalView(undefined);
 
         const elapsedTimer = new Timer();
-        const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+        const result = await blockHandler.handleBlockProposal(proposal, sender, true);
         const elapsedMs = elapsedTimer.ms();
 
         expect(result).toEqual(rejection('inbox_prefix_unavailable'));
@@ -3193,7 +3204,7 @@ describe('ProposalHandler checkpoint validation', () => {
           );
         });
 
-        const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+        const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
         expect(result).toEqual(rejection('inbox_prefix_unavailable'));
         expect(reads).toBeGreaterThan(1);
@@ -3218,7 +3229,7 @@ describe('ProposalHandler checkpoint validation', () => {
           return Promise.resolve();
         });
 
-        const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+        const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
         expect(result).toEqual(rejection('inbox_prefix_unavailable'));
         expect(blockSource.syncImmediate).toHaveBeenCalled();
@@ -3232,7 +3243,7 @@ describe('ProposalHandler checkpoint validation', () => {
         const { proposal, blockHandler } = await setupStreamingProposal(signedRef, { nowMs: PAST_DEADLINE_MS });
         mockLocalView(undefined);
 
-        const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+        const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
         expect(result).toEqual(rejection('inbox_prefix_unavailable'));
         // With no budget left there is nothing to wait for, so the archiver is not poked at all.
@@ -3246,7 +3257,7 @@ describe('ProposalHandler checkpoint validation', () => {
         mockLocalView(new Fr(0xdead));
 
         const elapsedTimer = new Timer();
-        const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+        const result = await blockHandler.handleBlockProposal(proposal, sender, true);
         const elapsedMs = elapsedTimer.ms();
 
         expect(result).toEqual(rejection('inbox_prefix_mismatch'));
@@ -3261,9 +3272,9 @@ describe('ProposalHandler checkpoint validation', () => {
           mockLocalView(prefixHash);
           return Promise.resolve();
         });
-        jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue({ block: undefined } as any);
+        jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue(makeReexecutionResult());
 
-        const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+        const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
         expect(result.isValid).toBe(true);
         expect(result.blockNumber).toEqual(BlockNumber(INITIAL_L2_BLOCK_NUM));
@@ -3286,7 +3297,7 @@ describe('ProposalHandler checkpoint validation', () => {
         });
         const reexecuteSpy = jest.spyOn(blockHandler, 'reexecuteTransactions');
 
-        const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+        const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
         expect(result).toEqual(rejection('inbox_prefix_mismatch'));
         expect(reexecuteSpy).not.toHaveBeenCalled();
@@ -3301,7 +3312,7 @@ describe('ProposalHandler checkpoint validation', () => {
           throw new ReExStateMismatchError(Fr.random(), Fr.random(), true, false);
         });
 
-        const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+        const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
         expect(result).toMatchObject({ isValid: false, reason: 'inbox_prefix_mismatch' });
       });
@@ -3313,7 +3324,7 @@ describe('ProposalHandler checkpoint validation', () => {
           throw new ReExStateMismatchError(Fr.random(), Fr.random(), true, false);
         });
 
-        const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+        const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
         expect(result).toMatchObject({ isValid: false, reason: 'state_mismatch' });
       });
@@ -3321,12 +3332,12 @@ describe('ProposalHandler checkpoint validation', () => {
       it('classifies an insert-time prefix rejection from the archiver as a local disagreement', async () => {
         const { proposal, blockHandler } = await setupStreamingProposal(signedRef, { nowMs: 50_000 });
         mockLocalView(prefixHash);
-        jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue({ block: {} } as any);
+        jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue(makeReexecutionResult());
         blockSource.addBlock.mockRejectedValue(
           Object.assign(new Error('prefix mismatch at insert'), { name: 'InboxPrefixMismatchError' }),
         );
 
-        const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+        const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
         expect(result).toMatchObject({ isValid: false, reason: 'inbox_prefix_mismatch' });
       });
@@ -3334,12 +3345,12 @@ describe('ProposalHandler checkpoint validation', () => {
       it('classifies an insert-time consumption rewind as a local disagreement, not a slashable offense', async () => {
         const { proposal, blockHandler } = await setupStreamingProposal(signedRef, { nowMs: 50_000 });
         mockLocalView(prefixHash);
-        jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue({ block: {} } as any);
+        jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue(makeReexecutionResult());
         blockSource.addBlock.mockRejectedValue(
           Object.assign(new Error('consumption rewinds at insert'), { name: 'InboxConsumptionRewindsError' }),
         );
 
-        const result = await blockHandler.handleBlockProposal(proposal, {} as any, true);
+        const result = await blockHandler.handleBlockProposal(proposal, sender, true);
 
         // An L1 reorg between the deterministic metadata check and the insert is a local-view disagreement: reported
         // as the non-slashable prefix mismatch, never the slashable consumption_moves_backwards.
@@ -3350,10 +3361,10 @@ describe('ProposalHandler checkpoint validation', () => {
       it('propagates insert failures that are not prefix rejections', async () => {
         const { proposal, blockHandler } = await setupStreamingProposal(signedRef, { nowMs: 50_000 });
         mockLocalView(prefixHash);
-        jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue({ block: {} } as any);
+        jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue(makeReexecutionResult());
         blockSource.addBlock.mockRejectedValue(new Error('disk on fire'));
 
-        await expect(blockHandler.handleBlockProposal(proposal, {} as any, true)).rejects.toThrow('disk on fire');
+        await expect(blockHandler.handleBlockProposal(proposal, sender, true)).rejects.toThrow('disk on fire');
       });
     });
   });

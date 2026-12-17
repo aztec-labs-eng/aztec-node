@@ -1,6 +1,9 @@
 import { createLogger } from '@aztec-labs/foundation/log';
 import { jest } from '@jest/globals';
+import { trace } from '@opentelemetry/api';
 import { ExportResultCode } from '@opentelemetry/core';
+import { Resource } from '@opentelemetry/resources';
+import { LoggerProvider } from '@opentelemetry/sdk-logs';
 import {
   AggregationTemporality,
   DataPointType,
@@ -17,47 +20,47 @@ import { OtelFilterMetricExporter } from './otel_filter_metric_exporter.js';
 import { InMemoryMetrics } from './test/in_memory_metrics.js';
 
 describe('OpenTelemetryClient', () => {
-  const makeProvider = () => ({
-    forceFlush: jest.fn(() => Promise.resolve()),
-    shutdown: jest.fn(() => Promise.resolve()),
-  });
+  // The constructor is protected; the prover-node/aztec-node share a single client, which is the case we exercise.
+  class TestOpenTelemetryClient extends OpenTelemetryClient {
+    constructor(meterProvider: MeterProvider, loggerProvider: LoggerProvider) {
+      const log = createLogger('test');
+      super(Resource.empty(), meterProvider, trace.getTracerProvider(), loggerProvider, undefined, log);
+    }
+  }
 
-  const makeClient = (meterProvider: any, loggerProvider: any) =>
-    // The constructor is protected; the prover-node/aztec-node share a single client, which is the case we exercise.
-    new (OpenTelemetryClient as any)(
-      { attributes: {} },
-      meterProvider,
-      { getTracer: () => ({}) },
-      loggerProvider,
-      undefined,
-      createLogger('test'),
-    ) as OpenTelemetryClient;
+  const makeClient = () => {
+    const meterProvider = new MeterProvider();
+    const loggerProvider = new LoggerProvider();
+    return {
+      client: new TestOpenTelemetryClient(meterProvider, loggerProvider),
+      meterShutdown: jest.spyOn(meterProvider, 'shutdown'),
+      meterForceFlush: jest.spyOn(meterProvider, 'forceFlush'),
+      loggerShutdown: jest.spyOn(loggerProvider, 'shutdown'),
+      loggerForceFlush: jest.spyOn(loggerProvider, 'forceFlush'),
+    };
+  };
 
   it('only shuts the providers down once when stop is called multiple times', async () => {
-    const meterProvider = makeProvider();
-    const loggerProvider = makeProvider();
-    const client = makeClient(meterProvider, loggerProvider);
+    const { client, meterShutdown, loggerShutdown } = makeClient();
 
     await Promise.all([client.stop(), client.stop()]);
     await client.stop();
 
-    expect(meterProvider.shutdown).toHaveBeenCalledTimes(1);
-    expect(loggerProvider.shutdown).toHaveBeenCalledTimes(1);
+    expect(meterShutdown).toHaveBeenCalledTimes(1);
+    expect(loggerShutdown).toHaveBeenCalledTimes(1);
   });
 
   it('does not force flush after the client has been stopped', async () => {
-    const meterProvider = makeProvider();
-    const loggerProvider = makeProvider();
-    const client = makeClient(meterProvider, loggerProvider);
+    const { client, meterForceFlush, loggerForceFlush } = makeClient();
 
     await client.stop();
-    meterProvider.forceFlush.mockClear();
-    loggerProvider.forceFlush.mockClear();
+    meterForceFlush.mockClear();
+    loggerForceFlush.mockClear();
 
     await client.flush();
 
-    expect(meterProvider.forceFlush).not.toHaveBeenCalled();
-    expect(loggerProvider.forceFlush).not.toHaveBeenCalled();
+    expect(meterForceFlush).not.toHaveBeenCalled();
+    expect(loggerForceFlush).not.toHaveBeenCalled();
   });
 });
 

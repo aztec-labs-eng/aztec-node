@@ -1,5 +1,5 @@
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
-import { BatchCall, type ContractFunctionInteraction } from '@aztec-labs/aztec.js/contracts';
+import { BatchCall, type ContractFunctionInteraction, type SimulationResult } from '@aztec-labs/aztec.js/contracts';
 import type { AztecNode } from '@aztec-labs/aztec.js/node';
 import { AuthContract } from '@aztec-labs/noir-contracts.js/Auth';
 import { StateVarsContract } from '@aztec-labs/noir-test-contracts.js/StateVars';
@@ -84,7 +84,7 @@ describe('automine/contracts/state_vars', () => {
           contract.methods.get_public_immutable_constrained_private_indirect(),
           contract.methods.get_public_immutable(),
         ]).simulate({ from: defaultAccountAddress })
-      ).result.map((r: any) => r.result);
+      ).result.map((r: SimulationResult) => r.result);
 
       expect(a).toEqual(c);
       expect(b).toEqual({ account: c.account, value: c.value + 1n });
@@ -105,7 +105,7 @@ describe('automine/contracts/state_vars', () => {
           contract.methods.get_public_immutable_constrained_public_indirect(),
           contract.methods.get_public_immutable(),
         ]).simulate({ from: defaultAccountAddress })
-      ).result.map((r: any) => r.result);
+      ).result.map((r: SimulationResult) => r.result);
 
       expect(a).toEqual(c);
       expect(b).toEqual({ account: c.account, value: c.value + 1n });

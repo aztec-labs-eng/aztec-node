@@ -11,13 +11,34 @@ interface ExportedMetric {
   unit?: string;
   /** OTLP data shape: `sum` for counters, `histogram` for histograms, `gauge` for observable gauges. */
   kind: string;
-  dataPoints: { attributes: Record<string, string | number | boolean> }[];
+  dataPoints: { attributes: Record<string, string | number | boolean | undefined> }[];
+}
+
+/** Data shapes an OTLP metric can carry, each under the key of the same name. */
+const OTLP_METRIC_KINDS = ['sum', 'histogram', 'gauge', 'exponentialHistogram'] as const;
+
+/** The parts of an OTLP/JSON data point that the tests read. */
+interface OtlpDataPoint {
+  attributes?: {
+    key: string;
+    value: { stringValue?: string; intValue?: number; doubleValue?: number; boolValue?: boolean };
+  }[];
+}
+
+/** One metric in an OTLP/JSON export, with its data points under the key of its shape. */
+type OtlpMetric = { name: string; unit?: string } & Partial<
+  Record<(typeof OTLP_METRIC_KINDS)[number], { dataPoints?: OtlpDataPoint[] }>
+>;
+
+/** Body of an OTLP/HTTP metrics export request in its JSON encoding. */
+interface OtlpMetricsPayload {
+  resourceMetrics?: { scopeMetrics?: { metrics?: OtlpMetric[] }[] }[];
 }
 
 /** Collector stub that accepts OTLP/HTTP metric exports and keeps what the exporter sent it. */
 class CollectorStub {
   private readonly server: Server;
-  private readonly payloads: unknown[] = [];
+  private readonly payloads: OtlpMetricsPayload[] = [];
 
   private constructor(server: Server) {
     this.server = server;
@@ -51,23 +72,20 @@ class CollectorStub {
   /** Every metric the exporter delivered, flattened out of the OTLP envelope. */
   public metrics(): ExportedMetric[] {
     const exported: ExportedMetric[] = [];
-    for (const payload of this.payloads as any[]) {
+    for (const payload of this.payloads) {
       for (const resource of payload.resourceMetrics ?? []) {
         for (const scope of resource.scopeMetrics ?? []) {
           for (const metric of scope.metrics ?? []) {
-            const kind = ['sum', 'histogram', 'gauge', 'exponentialHistogram'].find(key => key in metric) ?? 'unknown';
+            const kind = OTLP_METRIC_KINDS.find(key => key in metric);
             exported.push({
               name: metric.name,
               unit: metric.unit,
-              kind,
-              dataPoints: (metric[kind]?.dataPoints ?? []).map((point: any) => ({
+              kind: kind ?? 'unknown',
+              dataPoints: ((kind && metric[kind]?.dataPoints) ?? []).map(point => ({
                 attributes: Object.fromEntries(
-                  (point.attributes ?? []).map((attribute: any) => [
-                    attribute.key,
-                    attribute.value?.stringValue ??
-                      attribute.value?.intValue ??
-                      attribute.value?.doubleValue ??
-                      attribute.value?.boolValue,
+                  (point.attributes ?? []).map(({ key, value }) => [
+                    key,
+                    value.stringValue ?? value.intValue ?? value.doubleValue ?? value.boolValue,
                   ]),
                 ),
               })),

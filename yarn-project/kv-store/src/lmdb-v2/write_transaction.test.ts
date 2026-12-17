@@ -1,16 +1,19 @@
 import { toArray } from '@aztec-labs/foundation/iterable';
 import { Buffer } from 'buffer';
-import { vi } from 'vitest';
+import { type Mocked, vi } from 'vitest';
 
 import { type Batch, CURSOR_PAGE_SIZE, Database, type LMDBMessageChannel, LMDBMessageType } from './message.js';
 import { WriteTransaction } from './write_transaction.js';
 
 describe('WriteTransaction', () => {
-  let channel: { sendMessage: ReturnType<typeof vi.fn<(...args: any[]) => any>> } & LMDBMessageChannel;
+  let channel: Mocked<LMDBMessageChannel>;
   let tx: WriteTransaction;
 
   beforeEach(() => {
-    channel = { sendMessage: vi.fn() } as any;
+    channel = vi.mocked<LMDBMessageChannel>({
+      sendMessage: type => Promise.reject(new Error(`Unexpected message ${LMDBMessageType[type]}`)),
+    });
+    vi.spyOn(channel, 'sendMessage');
     tx = new WriteTransaction(channel);
 
     channel.sendMessage.mockResolvedValue({ ok: true });

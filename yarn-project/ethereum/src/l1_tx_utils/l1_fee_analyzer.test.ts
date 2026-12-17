@@ -17,7 +17,7 @@ import { startAnvil } from '../test/start_anvil.js';
 import type { ExtendedViemWalletClient } from '../types.js';
 import { WEI_CONST } from './constants.js';
 import type { PriorityFeeStrategy } from './fee-strategies/types.js';
-import { L1FeeAnalyzer } from './l1_fee_analyzer.js';
+import { type L1FeeAnalysisCallback, L1FeeAnalyzer } from './l1_fee_analyzer.js';
 import type { L1BlobInputs, L1TxRequest } from './types.js';
 
 const MNEMONIC = 'test test test test test test test test test test test junk';
@@ -295,7 +295,7 @@ describeWithAnvil('L1FeeAnalyzer', () => {
       let callbackCalled = false;
       let callbackAnalysisId = '';
 
-      const onComplete = (analysis: any) => {
+      const onComplete: L1FeeAnalysisCallback = analysis => {
         callbackCalled = true;
         callbackAnalysisId = analysis.id;
       };

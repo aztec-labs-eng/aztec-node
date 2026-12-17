@@ -488,8 +488,8 @@ describe('Discv5Service', () => {
       const { control, malformed } = await makeMalformedTcpEnr(aztecKey);
 
       // The control (same valid version, no malformed TCP) validates; only the malformed TCP is rejected.
-      expect((service as any).validateEnr(control)).toBe(true);
-      expect((service as any).validateEnr(malformed)).toBe(false);
+      expect(service['validateEnr'](control)).toBe(true);
+      expect(service['validateEnr'](malformed)).toBe(false);
     });
 
     it('onEnrAdded does not reject or emit DISCOVERED for a malformed-TCP ENR', async () => {
@@ -501,7 +501,7 @@ describe('Discv5Service', () => {
       service.on(PeerEvent.DISCOVERED, (enr: ENR) => discovered.push(enr));
 
       // Before the fix this rejected with a RangeError, crashing the process as an unhandled rejection.
-      await expect((service as any).onEnrAdded(malformed)).resolves.toBeUndefined();
+      await expect(service['onEnrAdded'](malformed)).resolves.toBeUndefined();
       expect(discovered).toEqual([]);
     });
   });

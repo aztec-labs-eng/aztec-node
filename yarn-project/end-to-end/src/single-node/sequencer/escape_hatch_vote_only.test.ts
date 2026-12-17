@@ -9,7 +9,7 @@ import { randomStakeableBn254SecretKey } from '@aztec-labs/ethereum/bn254';
 import { GovernanceProposerContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import type { DeployAztecL1ContractsReturnType } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
 import { deployL1Contract } from '@aztec-labs/ethereum/deploy-l1-contract';
-import { EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
+import { type BlockNumber, type CheckpointNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -195,9 +195,12 @@ describe('single-node/sequencer/escape_hatch_vote_only', () => {
     }
 
     // Set up event listeners to track sequencer behavior during the vote-only window
-    const failEvents: Array<{ type: keyof SequencerEvents; args: any }> = [];
-    const blockProposedEvents: Array<{ blockNumber: any; slot: any }> = [];
-    const checkpointPublishedEvents: Array<{ checkpoint: any; slot: any }> = [];
+    const failEvents: Array<{
+      type: keyof SequencerEvents;
+      args: Parameters<SequencerEvents[keyof SequencerEvents]>[0];
+    }> = [];
+    const blockProposedEvents: Array<{ blockNumber: BlockNumber; slot: SlotNumber }> = [];
+    const checkpointPublishedEvents: Array<{ checkpoint: CheckpointNumber; slot: SlotNumber }> = [];
 
     // Track failure events that indicate problems
     const failEventTypes: (keyof SequencerEvents)[] = [
@@ -272,12 +275,10 @@ describe('single-node/sequencer/escape_hatch_vote_only', () => {
       // Filter out events corresponding to pre-warp slots — they are checkpoint proposals that were in flight when
       // the test warped past their target slot and whose L1 propose tx then fails. That's a setup artifact of the
       // warp, not behavior we are asserting on in the vote-only window.
-      const inVoteOnlyWindow = <T extends { slot?: any; args?: { slot?: any } }>(e: T) => {
-        const slotValue = (e as any).slot ?? (e as any).args?.slot;
-        return slotValue === undefined || Number(slotValue) >= Number(initialStats.slot);
-      };
+      const inVoteOnlyWindow = (args: object | { slot: SlotNumber }) =>
+        !('slot' in args) || args.slot >= initialStats.slot;
       expect(blockProposedEvents.filter(inVoteOnlyWindow)).toEqual([]);
-      expect(failEvents.filter(inVoteOnlyWindow)).toEqual([]);
+      expect(failEvents.filter(e => inVoteOnlyWindow(e.args))).toEqual([]);
       expect(checkpointPublishedEvents.filter(inVoteOnlyWindow)).toEqual([]);
     } else {
       expect(finalStats.pending - initialStats.pending).toBeGreaterThanOrEqual(slotsPassed);

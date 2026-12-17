@@ -319,7 +319,7 @@ describe('prover/orchestrator/top-tree', () => {
       await sleep(50);
 
       // Now resolve ckpt1 — the orchestrator should pick it up and continue.
-      deferred.resolve((await b.topTreeData.subTreeProofs) as any);
+      deferred.resolve(await b.topTreeData.subTreeProofs);
 
       const result = await provePromise;
       expect(result.proof).toBeDefined();
@@ -395,7 +395,7 @@ describe('prover/orchestrator/top-tree', () => {
     // A malformed block proof makes toProofData (inside buildCheckpointRootInputs) throw.
     const badData = {
       ...topTreeData,
-      subTreeProofs: Promise.resolve({ blockProofOutputs: [{} as any], inboxParityProof: {} as any }),
+      subTreeProofs: Promise.resolve({ blockProofOutputs: [{}], inboxParityProof: {} }),
     } as CheckpointTopTreeData;
 
     const topTree = new TopTreeOrchestrator(context.prover, EthAddress.ZERO, makeTestDeferredJobQueue());
@@ -428,20 +428,14 @@ describe('prover/orchestrator/top-tree', () => {
     const deferred = promiseWithResolvers<typeof topTreeData.subTreeProofs extends Promise<infer T> ? T : never>();
     // Observe exactly when prove() attaches its subTreeProofs handler, so we can sequence the
     // genuine rejection and the cancel deterministically rather than racing a fixed timeout.
-    let handlerAttached = false;
-    const observableSubTreeProofs = {
-      then: (onF: any, onR: any) => {
-        handlerAttached = true;
-        return deferred.promise.then(onF, onR);
-      },
-    };
-    const failingData = { ...topTreeData, subTreeProofs: observableSubTreeProofs as any } as CheckpointTopTreeData;
+    const thenSpy = jest.spyOn(deferred.promise, 'then');
+    const failingData: CheckpointTopTreeData = { ...topTreeData, subTreeProofs: deferred.promise };
 
     const topTree = new TopTreeOrchestrator(context.prover, EthAddress.ZERO, makeTestDeferredJobQueue());
     const provePromise = topTree.prove(EpochNumber(1), 1, challenges, [failingData], undefined);
 
     // Wait until prove() has finished its pre-loop setup and registered the subTreeProofs handler.
-    await retryUntil(() => handlerAttached, 'prove() attaches subTreeProofs handler', 5, 0.005);
+    await retryUntil(() => thenSpy.mock.calls.length > 0, 'prove() attaches subTreeProofs handler', 5, 0.005);
 
     // Register a cancel reaction on the rejection, after prove()'s own handler (registered
     // first, so it runs first). On rejection the ordering is: prove's handler rejects the
