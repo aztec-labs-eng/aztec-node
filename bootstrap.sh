@@ -16,27 +16,11 @@ export expected_min_cmake_version=3.24
 export expected_min_node_version=26.12.0
 export expected_min_zig_version=0.15.1
 export expected_abs_rust_version=1.89.0
-export expected_abs_wasi_version=34.0
 export expected_abs_foundry_version=1.8.5
 export expected_abs_yarn_version=4.13.0
 
 function ensure {
   command -v $1 &>/dev/null
-}
-
-function install_wasi_sdk {
-  if cat /opt/wasi-sdk/VERSION 2> /dev/null | grep $expected_abs_wasi_version > /dev/null; then
-    return
-  fi
-  local arch=$(uname -m)
-  local os=$(os)
-  local triple=$expected_abs_wasi_version-$arch-$os
-  curl -LOs https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${expected_abs_wasi_version%%.*}/wasi-sdk-$triple.tar.gz
-  tar xzf wasi-sdk-$triple.tar.gz
-  rm wasi-sdk-$triple.tar.gz
-  echo "Installing wasi sdk at /opt/wasi-sdk..."
-  sudo rm -rf /opt/wasi-sdk
-  sudo mv wasi-sdk-$triple /opt/wasi-sdk
 }
 
 function install_foundry {
@@ -93,7 +77,7 @@ function install_ldid {
     -o $AZTEC_DEV_BIN/ldid && chmod +x $AZTEC_DEV_BIN/ldid
 }
 
-export -f install_wasi_sdk install_foundry install_zig install_rustup install_node install_node_utils install_llvm \
+export -f install_foundry install_zig install_rustup install_node install_node_utils install_llvm \
           install_yq install_ldid ensure
 
 function install_linux_deps {
@@ -107,7 +91,6 @@ function install_linux_deps {
   spinner "Installing yq..." install_yq
   spinner "Installing ldid..." install_ldid
   spinner "Installing rustup..." install_rustup
-  spinner "Installing wasi-sdk..." install_wasi_sdk
   spinner "Installing foundry..." install_foundry
   spinner "Installing zig..." install_zig
   spinner "Installing node..." install_node
@@ -131,7 +114,6 @@ function install_macos_deps {
   ln -sf "$llvm_bin/clang++" "$AZTEC_DEV_BIN/clang++-20"
   ln -sf "$llvm_bin/clang-format" "$AZTEC_DEV_BIN/clang-format-20"
 
-  spinner "Installing wasi-sdk..." install_wasi_sdk
   spinner "Installing foundry..." install_foundry
   spinner "Installing rustup..." install_rustup
   spinner "Installing zig..." install_zig
@@ -293,11 +275,6 @@ function check_toolchains {
   if ! rustup show | grep $expected_abs_rust_version > /dev/null; then
     # Cargo will download necessary version of rust at runtime but warn to update the build-image.
     echo -e "${bold}${yellow}WARN: Rust ${expected_abs_rust_version} is not installed. Update build-image.${reset}"
-  fi
-  # Check wasi-sdk version.
-  if ! cat /opt/wasi-sdk/VERSION 2> /dev/null | grep $expected_abs_wasi_version > /dev/null; then
-    echo "wasi-sdk version $expected_abs_wasi_version not found in /opt/wasi-sdk (found: $(head -n1 /opt/wasi-sdk/VERSION 2> /dev/null || echo none))."
-    toolchain_incompatible
   fi
   # Check foundry version.
   for tool in forge anvil; do
@@ -514,7 +491,7 @@ function bench {
 
 ### RELEASING ##########################################################################################################
 function versions {
-  local noir_version anvil_version node_version cmake_version clang_version zig_version rustc_version wasi_sdk_version
+  local noir_version anvil_version node_version cmake_version clang_version zig_version rustc_version
   noir_version=$(labs-aztec-toolchain/bootstrap.sh noir_version)
   anvil_version=$(anvil --version | head -n1 | sed -E 's/anvil Version: ([0-9.]+).*/\1/')
   node_version=$(node --version | cut -d 'v' -f 2)
@@ -522,7 +499,6 @@ function versions {
   clang_version=$(clang++-20 -dumpversion)
   zig_version=$(zig version)
   rustc_version=$(rustc --version | cut -d' ' -f2)
-  wasi_sdk_version=$(cat /opt/wasi-sdk/VERSION 2> /dev/null | head -n1)
   echo "noir: $noir_version"
   echo "foundry: $anvil_version"
   echo "node: $node_version"
@@ -530,7 +506,6 @@ function versions {
   echo "clang: $clang_version"
   echo "zig: $zig_version"
   echo "rustc: $rustc_version"
-  echo "wasi-sdk: $wasi_sdk_version"
 }
 
 function release {
