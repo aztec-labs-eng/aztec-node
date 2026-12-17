@@ -160,6 +160,8 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Fixes
 
+- **`aztec test` no longer leaves databases in the temporary directory**. Every Noir test that used the TXE left a few dozen KB behind, and each run at least another 1.5 MB per worker thread, so repeated runs grew it by gigabytes. The TXE now deletes them, including those of tests still running when it is stopped.
+
 ## 6.2.0
 
 ### Aztec.js
