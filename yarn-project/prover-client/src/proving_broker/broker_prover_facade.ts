@@ -73,7 +73,7 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
     private broker: ProvingJobProducer,
     private proofStore: ProofStore = new InlineProofStore(),
     private failedProofStore?: ProofStore,
-    private pollIntervalMs = 1000,
+    private pollIntervalMs: number = 1000,
     bindings?: LoggerBindings,
   ) {
     this.log = createLogger('prover-client:broker-circuit-prover-facade', bindings);
@@ -174,6 +174,11 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
 
         // Job was not enqueued. It must be completed already, add to our set of already completed jobs
         this.jobsToRetrieve.add(id);
+        // Retrieve it now rather than waiting for the next poll: a job served from earlier work is usually on the
+        // critical path.
+        if (this.runningPromise?.isRunning()) {
+          void this.runningPromise.trigger().catch(err => this.log.warn('Failed to retrieve completed job', { err }));
+        }
       } else {
         // notify the broker if job is aborted
         signal?.addEventListener('abort', job.abortFn);

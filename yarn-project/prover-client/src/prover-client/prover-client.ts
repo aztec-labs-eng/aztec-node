@@ -124,7 +124,7 @@ export class ProverClient implements EpochProverManager, EpochProverFactory {
         this.orchestratorClient,
         this.proofStore,
         this.failedProofStore,
-        undefined,
+        this.config.proverFacadePollIntervalMs,
         this.log.getBindings(),
       );
       this.facade.start();
