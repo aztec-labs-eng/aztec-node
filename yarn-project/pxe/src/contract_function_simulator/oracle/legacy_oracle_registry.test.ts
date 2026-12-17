@@ -8,10 +8,11 @@ import { computeFeeJuiceMessageNullifier } from '@aztec-labs/stdlib/messaging';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 
+import { STREAM_KINDS } from '../../test_utils.js';
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
 import type { BoundedVec } from '../noir-structs/bounded_vec.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
-import { LEGACY_STREAM_KINDS, STREAM_KINDS } from '../noir-structs/messaging_secret_kind.js';
+import { LEGACY_STREAM_KINDS } from '../noir-structs/messaging_secret_kind.js';
 import { Option } from '../noir-structs/option.js';
 import type { PendingTaggedLog } from '../noir-structs/pending_tagged_log.js';
 import { buildACIRCallback } from './acir_callback.js';

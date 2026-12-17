@@ -63,11 +63,6 @@ export type DeployAccountOptions<W extends InteractionWaitOptions = undefined> =
   wait?: W;
 };
 
-/**
- * The configuration options for the simulate method.
- */
-export type SimulateDeployAccountOptions = SimulateDeployOptions;
-
 /** Fields from any interaction option shape that `DeployAccountMethod.prepareDeployOptions` reads or sets. */
 type DeployAccountInteractionOptions = Pick<
   SendInteractionOptionsWithoutWait,

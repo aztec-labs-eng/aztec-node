@@ -196,101 +196,10 @@ export class CapsuleStore extends BaseStagingStore<CapsuleStoreChangeSet, Capsul
       }
     });
   }
-
-  /**
-   * Appends multiple capsules to a capsule array stored at the base slot.
-   * The array length is stored at the base slot, and elements are stored in consecutive slots after it.
-   * @param contractAddress - The contract address that owns the capsule array
-   * @param baseSlot - The slot where the array length is stored
-   * @param content - Array of capsule data to append
-   */
-  appendToCapsuleArray(
-    contractAddress: AztecAddress,
-    baseSlot: Fr,
-    content: Fr[][],
-    changeSetId: ChangeSetId,
-    scope: AztecAddress,
-  ): Promise<void> {
-    return this.withChangeSetAndDb(changeSetId, async (changeSet, db) => {
-      // Load current length, defaulting to 0 if not found
-      const lengthData = await this.#readCapsule(changeSet, db, contractAddress, baseSlot, scope);
-      const currentLength = lengthData ? lengthData[0].toNumber() : 0;
-
-      // Store each capsule at consecutive slots after baseSlot + 1 + currentLength
-      for (let i = 0; i < content.length; i++) {
-        const nextSlot = arraySlot(baseSlot, currentLength + i);
-        this.#writeCapsule(changeSet, contractAddress, nextSlot, content[i], scope);
-      }
-
-      // Update length to include all new capsules
-      const newLength = currentLength + content.length;
-      this.#writeCapsule(changeSet, contractAddress, baseSlot, [new Fr(newLength)], scope);
-    });
-  }
-
-  readCapsuleArray(
-    contractAddress: AztecAddress,
-    baseSlot: Fr,
-    changeSetId: ChangeSetId,
-    scope: AztecAddress,
-  ): Promise<Fr[][]> {
-    return this.withChangeSetAndDb(changeSetId, async (changeSet, db) => {
-      // Load length, defaulting to 0 if not found
-      const maybeLength = await this.#readCapsule(changeSet, db, contractAddress, baseSlot, scope);
-      const length = maybeLength ? maybeLength[0].toBigInt() : 0n;
-
-      const values: Fr[][] = [];
-
-      // Read each capsule at consecutive slots after baseSlot
-      for (let i = 0; i < length; i++) {
-        const currentValue = await this.#readCapsule(changeSet, db, contractAddress, arraySlot(baseSlot, i), scope);
-        if (currentValue == undefined) {
-          throw new Error(
-            `Expected non-empty value at capsule array in base slot ${baseSlot} at index ${i} for contract ${contractAddress}`,
-          );
-        }
-
-        values.push(currentValue);
-      }
-
-      return values;
-    });
-  }
-
-  setCapsuleArray(
-    contractAddress: AztecAddress,
-    baseSlot: Fr,
-    content: Fr[][],
-    changeSetId: ChangeSetId,
-    scope: AztecAddress,
-  ): Promise<void> {
-    return this.withChangeSetAndDb(changeSetId, async (changeSet, db) => {
-      // Load current length, defaulting to 0 if not found
-      const maybeLength = await this.#readCapsule(changeSet, db, contractAddress, baseSlot, scope);
-      const originalLength = maybeLength ? maybeLength[0].toNumber() : 0;
-
-      // Set the new length
-      this.#writeCapsule(changeSet, contractAddress, baseSlot, [new Fr(content.length)], scope);
-
-      // Store the new content, possibly overwriting existing values
-      for (let i = 0; i < content.length; i++) {
-        this.#writeCapsule(changeSet, contractAddress, arraySlot(baseSlot, i), content[i], scope);
-      }
-
-      // Clear any stragglers
-      for (let i = content.length; i < originalLength; i++) {
-        this.#deleteCapsule(changeSet, contractAddress, arraySlot(baseSlot, i), scope);
-      }
-    });
-  }
 }
 
 function dbSlotToKey(contractAddress: AztecAddress, slot: Fr, scope: AztecAddress): string {
   return [contractAddress.toString(), scope.toString(), slot.toString()].join(':');
-}
-
-function arraySlot(baseSlot: Fr, index: number) {
-  return baseSlot.add(new Fr(1)).add(new Fr(index));
 }
 
 function packCapsule(capsule: Fr[]): Buffer {

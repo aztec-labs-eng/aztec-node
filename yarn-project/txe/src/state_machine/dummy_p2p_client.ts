@@ -16,7 +16,7 @@ import type {
   ReqRespSubProtocolHandler,
   StatusMessage,
 } from '@aztec-labs/p2p';
-import type { EthAddress, L2BlockStreamEvent, L2Tips } from '@aztec-labs/stdlib/block';
+import type { EthAddress } from '@aztec-labs/stdlib/block';
 import type { ITxProvider, P2PConnectivity, PeerInfo } from '@aztec-labs/stdlib/interfaces/server';
 import type {
   BlockProposal,
@@ -80,14 +80,6 @@ export class DummyP2P implements P2P {
     throw new Error('DummyP2P does not implement "registerAllNodesCheckpointProposalHandler"');
   }
 
-  public requestTxs(_txHashes: TxHash[]): Promise<(Tx | undefined)[]> {
-    throw new Error('DummyP2P does not implement "requestTxs"');
-  }
-
-  public requestTxByHash(_txHash: TxHash): Promise<Tx | undefined> {
-    throw new Error('DummyP2P does not implement "requestTxByHash"');
-  }
-
   public sendTx(_tx: Tx): Promise<void> {
     throw new Error('DummyP2P does not implement "sendTx"');
   }
@@ -98,10 +90,6 @@ export class DummyP2P implements P2P {
 
   public getTxByHashFromPool(_txHash: TxHash): Promise<Tx | undefined> {
     throw new Error('DummyP2P does not implement "getTxByHashFromPool"');
-  }
-
-  public getTxByHash(_txHash: TxHash): Promise<Tx | undefined> {
-    throw new Error('DummyP2P does not implement "getTxByHash"');
   }
 
   public getArchivedTxByHash(_txHash: TxHash): Promise<Tx | undefined> {
@@ -158,10 +146,6 @@ export class DummyP2P implements P2P {
     throw new Error('DummyP2P does not implement "getTxProvider"');
   }
 
-  public getTxsByHash(_txHashes: TxHash[]): Promise<Tx[]> {
-    throw new Error('DummyP2P does not implement "getTxsByHash"');
-  }
-
   public getCheckpointAttestationsForSlot(
     _slot: SlotNumber,
     _proposalPayloadHash?: CheckpointProposalHash,
@@ -184,24 +168,8 @@ export class DummyP2P implements P2P {
     return Promise.resolve(false);
   }
 
-  public getL2BlockHash(_number: number): Promise<string | undefined> {
-    throw new Error('DummyP2P does not implement "getL2BlockHash"');
-  }
-
   public updateP2PConfig(_config: Partial<P2PConfig>): Promise<void> {
     throw new Error('DummyP2P does not implement "updateP2PConfig"');
-  }
-
-  public getL2Tips(): Promise<L2Tips> {
-    throw new Error('DummyP2P does not implement "getL2Tips"');
-  }
-
-  public handleBlockStreamEvent(_event: L2BlockStreamEvent): Promise<void> {
-    throw new Error('DummyP2P does not implement "handleBlockStreamEvent"');
-  }
-
-  public sync() {
-    throw new Error('DummyP2P does not implement "sync"');
   }
 
   public getTxsByHashFromPool(_txHashes: TxHash[]): Promise<(Tx | undefined)[]> {
@@ -210,18 +178,6 @@ export class DummyP2P implements P2P {
 
   public hasTxsInPool(_txHashes: TxHash[]): Promise<boolean[]> {
     throw new Error('DummyP2P does not implement "hasTxsInPool"');
-  }
-
-  public getSyncedLatestBlockNum(): Promise<number> {
-    throw new Error('DummyP2P does not implement "getSyncedLatestBlockNum"');
-  }
-
-  public getSyncedProvenBlockNum(): Promise<number> {
-    throw new Error('DummyP2P does not implement "getSyncedProvenBlockNum"');
-  }
-
-  public getSyncedLatestSlot(): Promise<bigint> {
-    throw new Error('DummyP2P does not implement "getSyncedLatestSlot"');
   }
 
   protectTxs(_txHashes: TxHash[], _blockHeader: BlockHeader): Promise<TxHash[]> {
