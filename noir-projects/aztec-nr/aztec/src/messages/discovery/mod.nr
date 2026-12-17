@@ -230,7 +230,7 @@ pub unconstrained fn do_sync_state_with_secrets(
 mod test {
     use crate::ephemeral::EphemeralArray;
     use crate::messages::{
-        delivery::handshake::{HandshakePage, IncomingHandshake},
+        delivery::handshake::IncomingHandshake,
         discovery::{CustomMessageHandler, do_sync_state},
         logs::note::MAX_NOTE_PACKED_LEN,
         processing::{offchain::OffchainInboxSync, pending_tagged_log::PendingTaggedLog},
@@ -247,20 +247,18 @@ mod test {
         let contract_address = AztecAddress { inner: 0xdeadbeef };
 
         env.utility_context_at(contract_address, |_| {
-            // get_incoming_handshake_messaging_secrets calls the HandshakeRegistry during sync; return an empty page
-            // so no messaging secrets are produced.
-            let empty_page = HandshakePage::<IncomingHandshake> { items: BoundedVec::new(), total_count: 0 };
-            let _ = OracleMock::mock("aztec_utl_callUtilityFunction").returns(empty_page.serialize());
+            // get_incoming_handshake_messaging_secrets calls the HandshakeRegistry during sync; return no handshakes so
+            // no messaging secrets are produced.
+            let no_handshakes = EphemeralArray::<IncomingHandshake>::empty();
+            let _ = OracleMock::mock("aztec_utl_callUtilityFunction").returns(no_handshakes.serialize());
 
-            // Mock the oracle call to return a known base slot, then populate an ephemeral
-            // array at that slot so do_sync_state processes a non-empty log list.
-            let base_slot = 42;
-            let mock = std::test::OracleMock::mock("aztec_utl_getPendingTaggedLogsV5");
-            let _ = mock.returns(base_slot);
-
-            let logs: EphemeralArray<PendingTaggedLog> = EphemeralArray::at(base_slot);
+            // Populate an ephemeral array and mock the oracle call to return its slot, so do_sync_state processes a
+            // non-empty log list.
+            let logs = EphemeralArray::<PendingTaggedLog>::empty();
             logs.push(PendingTaggedLog { log: BoundedVec::new(), context: std::mem::zeroed(), messaging_secret: 0 });
             assert_eq(logs.len(), 1);
+            let mock = std::test::OracleMock::mock("aztec_utl_getPendingTaggedLogsV5");
+            let _ = mock.returns(logs.slot);
 
             let no_handler: Option<CustomMessageHandler> = Option::none();
             let no_inbox_sync: Option<OffchainInboxSync> = Option::none();

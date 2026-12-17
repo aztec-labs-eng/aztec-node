@@ -4,7 +4,8 @@ import { jsonParseWithSchema, jsonStringify } from '@aztec-labs/foundation/json-
 
 import { AztecAddress } from '../aztec-address/index.js';
 import { schemas } from '../schemas/index.js';
-import { type FunctionAbi, FunctionType } from './abi.js';
+import { ephemeralArrayOf } from '../tests/mocks.js';
+import { type AbiType, type FunctionAbi, FunctionType } from './abi.js';
 import { encodeArguments } from './encoder.js';
 
 describe('abi/encoder', () => {
@@ -739,6 +740,140 @@ describe('abi/encoder', () => {
       expect(() => encodeArguments(testFunctionAbi, args)).toThrow(
         "Error encoding param 'vec': expected an array of maximum length 2 and got 3 instead: [ [1, 2, 3], [4, 5, 6], [7, 8, 9] ]",
       );
+    });
+  });
+
+  describe('tuples', () => {
+    const abiWithTupleParameter: FunctionAbi = {
+      name: 'test',
+      functionType: FunctionType.UTILITY,
+      isOnlySelf: false,
+      isInitializer: false,
+      isStatic: false,
+      parameters: [
+        {
+          name: 'pair',
+          type: { kind: 'tuple', fields: [{ kind: 'field' }, { kind: 'integer', sign: 'unsigned', width: 32 }] },
+          visibility: 'private',
+        },
+      ],
+      errorTypes: {},
+    };
+
+    it('encodes each member in order', () => {
+      expect(encodeArguments(abiWithTupleParameter, [[7n, 3]])).toEqual([new Fr(7), new Fr(3)]);
+    });
+
+    it('throws when the value is not an array', () => {
+      expect(() => encodeArguments(abiWithTupleParameter, [7n])).toThrow("Expected array for 'pair'");
+    });
+
+    it('throws when the value has a different number of members', () => {
+      expect(() => encodeArguments(abiWithTupleParameter, [[7n]])).toThrow(
+        "Expected tuple of length 2 for 'pair' but received length 1",
+      );
+    });
+  });
+
+  describe('ephemeral arrays', () => {
+    const abiWithParameter = (type: AbiType): FunctionAbi => ({
+      name: 'test',
+      functionType: FunctionType.UTILITY,
+      isOnlySelf: false,
+      isInitializer: false,
+      isStatic: false,
+      parameters: [{ name: 'values', type, visibility: 'private' }],
+      errorTypes: {},
+    });
+
+    it('encodes an array as its length followed by its elements', () => {
+      const abi = abiWithParameter(ephemeralArrayOf({ kind: 'field' }));
+
+      expect(encodeArguments(abi, [[1n, 2n, 3n]])).toEqual([new Fr(3), new Fr(1), new Fr(2), new Fr(3)]);
+    });
+
+    it('encodes an empty array as its length alone', () => {
+      const abi = abiWithParameter(ephemeralArrayOf({ kind: 'field' }));
+
+      expect(encodeArguments(abi, [[]])).toEqual([new Fr(0)]);
+    });
+
+    it('encodes elements that span several fields', () => {
+      const abi = abiWithParameter(
+        ephemeralArrayOf({
+          kind: 'struct',
+          path: 'Test::Pair',
+          fields: [
+            { name: 'a', type: { kind: 'field' } },
+            { name: 'b', type: { kind: 'boolean' } },
+          ],
+        }),
+      );
+
+      expect(
+        encodeArguments(abi, [
+          [
+            { a: 1n, b: true },
+            { a: 2n, b: false },
+          ],
+        ]),
+      ).toEqual([new Fr(2), new Fr(1), new Fr(1), new Fr(2), new Fr(0)]);
+    });
+
+    it('encodes an array inside an option', () => {
+      const abi = abiWithParameter({
+        kind: 'struct',
+        path: 'std::option::Option',
+        fields: [
+          { name: '_is_some', type: { kind: 'boolean' } },
+          { name: '_value', type: ephemeralArrayOf({ kind: 'field' }) },
+        ],
+      });
+
+      expect(encodeArguments(abi, [[5n]])).toEqual([new Fr(1), new Fr(1), new Fr(5)]);
+      // An absent value is written as an empty array.
+      expect(encodeArguments(abi, [undefined])).toEqual([new Fr(0), new Fr(0)]);
+    });
+
+    it('encodes an array inside a tuple', () => {
+      const abi = abiWithParameter({
+        kind: 'tuple',
+        fields: [ephemeralArrayOf({ kind: 'field' }), { kind: 'boolean' }],
+      });
+
+      expect(encodeArguments(abi, [[[5n, 6n], true]])).toEqual([new Fr(2), new Fr(5), new Fr(6), new Fr(1)]);
+    });
+
+    it('encodes an array whose elements are tuples', () => {
+      const abi = abiWithParameter(ephemeralArrayOf({ kind: 'tuple', fields: [{ kind: 'field' }, { kind: 'field' }] }));
+
+      expect(
+        encodeArguments(abi, [
+          [
+            [1n, 2n],
+            [3n, 4n],
+          ],
+        ]),
+      ).toEqual([new Fr(2), new Fr(1), new Fr(2), new Fr(3), new Fr(4)]);
+    });
+
+    it('encodes the unused entries of a bounded vec of arrays as empty arrays', () => {
+      const abi = abiWithParameter({
+        kind: 'struct',
+        path: 'std::collections::bounded_vec::BoundedVec',
+        fields: [
+          { name: 'storage', type: { kind: 'array', length: 2, type: ephemeralArrayOf({ kind: 'field' }) } },
+          { name: 'len', type: { kind: 'integer', sign: 'unsigned', width: 32 } },
+        ],
+      });
+
+      expect(encodeArguments(abi, [[[7n]]])).toEqual([new Fr(1), new Fr(7), new Fr(0), new Fr(1)]);
+    });
+
+    it('throws when the value is not an array', () => {
+      const abi = abiWithParameter(ephemeralArrayOf({ kind: 'field' }));
+
+      expect(() => encodeArguments(abi, [5n])).toThrow("Expected array for 'values'");
     });
   });
 });

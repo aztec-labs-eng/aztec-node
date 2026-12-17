@@ -9,8 +9,9 @@ import { GrumpkinScalar, Point } from '@aztec-labs/foundation/curves/grumpkin';
 import { MembershipWitness } from '@aztec-labs/foundation/trees';
 import type { KeyStore } from '@aztec-labs/key-store';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
+import { NestedUtilityContractArtifact } from '@aztec-labs/noir-test-contracts.js/NestedUtility';
 import { StatefulTestContractArtifact } from '@aztec-labs/noir-test-contracts.js/StatefulTest';
-import { type CircuitSimulator, WASMSimulator, toACVMField } from '@aztec-labs/simulator/client';
+import { type CircuitSimulator, WASMSimulator, toACVMField, toACVMWitness } from '@aztec-labs/simulator/client';
 import { getStandardContracts } from '@aztec-labs/standard-contracts';
 import {
   type ContractArtifact,
@@ -18,6 +19,7 @@ import {
   FunctionCall,
   FunctionSelector,
   FunctionType,
+  abiTypeSize,
   encodeArguments,
   getFunctionArtifactByName,
   getFunctionReturnType,
@@ -75,6 +77,7 @@ import type { _MockProxy } from 'jest-mock-extended/lib/Mock.js';
 
 import type { ContractClassService } from '../../contract/contract_class_service.js';
 import type { ContractSyncService } from '../../contract/contract_sync_service.js';
+import type { UtilityCallAuthorizationRequest } from '../../hooks/authorize_utility_call.js';
 import { TxResolverService } from '../../messages/tx_resolver_service.js';
 import { createPxeCaches } from '../../pxe_caches.js';
 import type { AddressStore } from '../../storage/address_store/address_store.js';
@@ -534,6 +537,15 @@ describe('Utility Execution test suite', () => {
         const targetInstance = await randomContractInstanceWithAddress({}, targetContractAddress);
 
         contractStore.getFunctionArtifactWithDebugMetadata.mockResolvedValue(functionArtifact);
+        // Returns zeroes in place of the function's return value, which the oracle reads to copy ephemeral arrays.
+        const returnType = getFunctionReturnType(functionArtifact);
+        nestedSimulator.executeUserCircuit.mockResolvedValue({
+          partialWitness: new Map(),
+          returnWitness: toACVMWitness(
+            0,
+            times(returnType ? abiTypeSize(returnType) : 0, () => Fr.ZERO),
+          ),
+        });
         contractStore.getContractInstance.mockImplementation(address => {
           if (address.equals(contractAddress)) {
             return Promise.resolve(callerInstance);
@@ -565,14 +577,40 @@ describe('Utility Execution test suite', () => {
         nestedSimulator.executeUserCircuit.mockClear();
       });
 
+      it('gives the authorization hook the contents of each ephemeral array argument', async () => {
+        const targetContractAddress = await AztecAddress.random();
+        const selector = await prepareNestedUtilityCall(
+          targetContractAddress,
+          NestedUtilityContractArtifact,
+          'push_100_and_sum',
+        );
+        const ephemeralArrayService = new EphemeralArrayService();
+        const requests: UtilityCallAuthorizationRequest[] = [];
+        utilityExecutionOracle = makeOracle({
+          simulator: nestedSimulator,
+          ephemeralArrayService,
+          hooks: {
+            authorizeUtilityCall: request => {
+              requests.push(request);
+              return Promise.resolve({ authorized: true });
+            },
+          },
+        });
+        const slot = ephemeralArrayService.newArray([[new Fr(7)], [new Fr(8)]]);
+
+        await utilityExecutionOracle.callUtilityFunction(targetContractAddress, selector, [slot]);
+
+        expect(requests.map(request => request.args)).toEqual([[new Fr(2), new Fr(7), new Fr(8)]]);
+      });
+
       // The preauthorized calls of each standard contract that has any, mapped to the args each is called with. A version
       // has those of the functions that it declares.
       const preauthorizedCalls = new Map<string, Map<string, Fr[]>>([
         [
           'HandshakeRegistry',
           new Map([
-            ['get_incoming_handshakes', []],
-            ['get_outgoing_handshakes', [Fr.random(), Fr.random(), Fr.ZERO]],
+            ['get_incoming_handshakes', [Fr.random()]],
+            ['get_outgoing_handshakes', [Fr.random(), Fr.random()]],
             ['get_non_interactive_handshakes', [Fr.random(), Fr.ZERO]],
             ['get_app_siloed_secrets', [Fr.random(), Fr.random()]],
           ]),
@@ -591,7 +629,7 @@ describe('Utility Execution test suite', () => {
 
           const args = preauthorizedCalls.get(contract)?.get(name);
           if (args) {
-            await expect(utilityExecutionOracle.callUtilityFunction(address, selector, args)).resolves.toEqual([]);
+            await expect(utilityExecutionOracle.callUtilityFunction(address, selector, args)).resolves.toBeDefined();
             expect(contractSyncService.ensureContractSynced).toHaveBeenCalled();
             expect(nestedSimulator.executeUserCircuit).toHaveBeenCalled();
           } else {

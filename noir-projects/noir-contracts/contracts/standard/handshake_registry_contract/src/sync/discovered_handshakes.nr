@@ -46,10 +46,7 @@ pub(crate) unconstrained fn record_discovered_handshake(
     );
 }
 
-/// Returns the discovered handshakes for `recipient`.
-///
-/// The order of facts within a collection is not specified, but it is stable, keeping
-/// [`HandshakeRegistry::get_incoming_handshakes`] pagination consistent across pages.
+/// Returns the discovered handshakes for `recipient`, in no specified order.
 pub(crate) unconstrained fn get_all_discovered_handshakes(
     contract_address: AztecAddress,
     recipient: AztecAddress,

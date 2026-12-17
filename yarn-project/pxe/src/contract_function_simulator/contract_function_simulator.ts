@@ -120,6 +120,12 @@ import type { RecipientTaggingStore } from '../storage/tagging_store/recipient_t
 import type { SenderTaggingStore } from '../storage/tagging_store/sender_tagging_store.js';
 import { AnchoredContractData } from './anchored_contract_data.js';
 import { EphemeralArrayService } from './ephemeral_array_service.js';
+import {
+  extractEphemeralArrayContents,
+  getParameterTypes,
+  getReturnTypes,
+  storeEphemeralArrayContents,
+} from './ephemeral_array_values.js';
 import { ExecutionNoteCache } from './execution_note_cache.js';
 import { ExecutionTaggingIndexCache } from './execution_tagging_index_cache.js';
 import { HashedValuesCache } from './hashed_values_cache.js';
@@ -404,6 +410,7 @@ export class ContractFunctionSimulator {
       await this.runUtility(syncCall, [], anchorBlockHeader, execScopes, changeSetId);
     };
 
+    const ephemeralArrayService = new EphemeralArrayService();
     const oracle = new UtilityExecutionOracle({
       callContext: CallContext.from({
         msgSender: AztecAddress.NULL_MSG_SENDER,
@@ -436,7 +443,7 @@ export class ContractFunctionSimulator {
       utilityExecutor,
       // Execution-tree root (top-level utility run or contract sync): own store; nested frames inherit it.
       transientArrayService: new TransientArrayService(),
-      ephemeralArrayService: new EphemeralArrayService(),
+      ephemeralArrayService,
     });
 
     try {
@@ -445,7 +452,8 @@ export class ContractFunctionSimulator {
         selector: call.selector,
       });
 
-      const initialWitness = toACVMWitness(0, call.args);
+      const args = storeEphemeralArrayContents(getParameterTypes(entryPointArtifact), call.args, ephemeralArrayService);
+      const initialWitness = toACVMWitness(0, args);
       const acirExecutionResult = await this.simulator
         .executeUserCircuit(initialWitness, entryPointArtifact, buildACIRCallback(oracle, { contractAddress: call.to }))
         .catch((err: Error) => {
@@ -463,7 +471,11 @@ export class ContractFunctionSimulator {
 
       this.log.verbose(`Utility execution for ${call.to}.${call.selector} completed`);
       return {
-        result: witnessMapToFields(acirExecutionResult.returnWitness),
+        result: extractEphemeralArrayContents(
+          getReturnTypes(entryPointArtifact),
+          witnessMapToFields(acirExecutionResult.returnWitness),
+          ephemeralArrayService,
+        ),
         offchainEffects: oracle.getOffchainEffects(),
       };
     } catch (err) {

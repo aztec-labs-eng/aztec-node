@@ -3,12 +3,37 @@ import { Buffer } from 'buffer';
 
 import type { AbiType, FunctionAbi } from './abi.js';
 import {
+  getEphemeralArrayElementType,
   isAddressStruct,
   isBoundedVecStruct,
   isFunctionSelectorStruct,
   isOptionStruct,
   isWrappedFieldStruct,
 } from './utils.js';
+
+/**
+ * Returns the number of fields a value of the given ABI type occupies inside a contract.
+ */
+export function abiTypeSize(abiType: AbiType): number {
+  switch (abiType.kind) {
+    case 'field':
+    case 'boolean':
+    case 'integer':
+      return 1;
+    case 'string':
+      return abiType.length;
+    case 'array':
+      return abiType.length * abiTypeSize(abiType.type);
+    case 'struct':
+      return abiType.fields.reduce((acc, field) => acc + abiTypeSize(field.type), 0);
+    case 'tuple':
+      return abiType.fields.reduce((acc, field) => acc + abiTypeSize(field), 0);
+    default: {
+      const exhaustiveCheck: never = abiType;
+      throw new Error(`Unhandled abi type: ${exhaustiveCheck}`);
+    }
+  }
+}
 
 /**
  * Encodes arguments for a function call.
@@ -21,27 +46,6 @@ class ArgumentEncoder {
     private abi: FunctionAbi,
     private args: any[],
   ) {}
-
-  static typeSize(abiType: AbiType): number {
-    switch (abiType.kind) {
-      case 'field':
-      case 'boolean':
-      case 'integer':
-        return 1;
-      case 'string':
-        return abiType.length;
-      case 'array':
-        return abiType.length * ArgumentEncoder.typeSize(abiType.type);
-      case 'struct':
-        return abiType.fields.reduce((acc, field) => acc + ArgumentEncoder.typeSize(field.type), 0);
-      case 'tuple':
-        return abiType.fields.reduce((acc, field) => acc + ArgumentEncoder.typeSize(field), 0);
-      default: {
-        const exhaustiveCheck: never = abiType;
-        throw new Error(`Unhandled abi type: ${exhaustiveCheck}`);
-      }
-    }
-  }
 
   /**
    * Encodes a single argument from the given type to field.
@@ -119,6 +123,19 @@ class ArgumentEncoder {
           this.encodeArgument(abiType.type, arg[i], `${name}[${i}]`);
         }
         break;
+      case 'tuple':
+        if (!Array.isArray(arg)) {
+          throw new Error(`Expected array for '${name ?? 'unnamed'}' but received ${typeof arg}`);
+        }
+        if (arg.length !== abiType.fields.length) {
+          throw new Error(
+            `Expected tuple of length ${abiType.fields.length} for '${name ?? 'unnamed'}' but received length ${arg.length}`,
+          );
+        }
+        for (let i = 0; i < abiType.fields.length; i += 1) {
+          this.encodeArgument(abiType.fields[i], arg[i], `${name}[${i}]`);
+        }
+        break;
       case 'string':
         if (typeof arg !== 'string') {
           throw new Error(`Expected string for '${name ?? 'unnamed'}' but received ${typeof arg}`);
@@ -134,6 +151,16 @@ class ArgumentEncoder {
         }
         break;
       case 'struct': {
+        const ephemeralArrayElementType = getEphemeralArrayElementType(abiType);
+        if (ephemeralArrayElementType) {
+          if (!Array.isArray(arg)) {
+            throw new Error(`Expected array for '${name ?? 'unnamed'}' but received ${typeof arg}`);
+          }
+          this.flattened.push(new Fr(arg.length));
+          arg.forEach((element, i) => this.encodeArgument(ephemeralArrayElementType, element, `${name}[${i}]`));
+          break;
+        }
+
         // If the type defines the encoding to noir, we use it
         if (arg.encodeToNoir !== undefined) {
           this.flattened.push(...arg.encodeToNoir());
@@ -198,8 +225,10 @@ class ArgumentEncoder {
         }
         break;
       }
-      default:
-        throw new Error(`Unsupported type: ${abiType.kind}`);
+      default: {
+        const exhaustiveCheck: never = abiType;
+        throw new Error(`Unsupported type: ${exhaustiveCheck}`);
+      }
     }
   }
 
@@ -284,7 +313,7 @@ class ArgumentEncoder {
       // Then we pad the storage array with zeros such that the BoundedVec max length is correct.
       const numItemsToPad = maxLength - arg.length;
       if (numItemsToPad > 0) {
-        const numFieldsToPad = numItemsToPad * ArgumentEncoder.typeSize(storageArrayItemType);
+        const numFieldsToPad = numItemsToPad * abiTypeSize(storageArrayItemType);
         const paddingFields = new Array(numFieldsToPad).fill(Fr.ZERO);
         this.flattened.push(...paddingFields);
       }
@@ -302,7 +331,7 @@ class ArgumentEncoder {
    * Option::None still serializes the wrapped value, so we need to zero-fill its footprint.
    */
   #encodeDefaultValue(abiType: AbiType) {
-    this.flattened.push(...new Array(ArgumentEncoder.typeSize(abiType)).fill(Fr.ZERO));
+    this.flattened.push(...new Array(abiTypeSize(abiType)).fill(Fr.ZERO));
   }
 }
 
@@ -322,5 +351,5 @@ export function encodeArguments(abi: FunctionAbi, args: any[]) {
  * @returns The size of the arguments.
  */
 export function countArgumentsSize(abi: FunctionAbi) {
-  return abi.parameters.reduce((acc, parameter) => acc + ArgumentEncoder.typeSize(parameter.type), 0);
+  return abi.parameters.reduce((acc, parameter) => acc + abiTypeSize(parameter.type), 0);
 }

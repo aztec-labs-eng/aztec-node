@@ -43,8 +43,59 @@ pub(crate) comptime fn fn_has_authorize_once(f: FunctionDefinition) -> bool {
     f.has_named_attribute("authorize_once")
 }
 
+/// Whether `typ` is an [`EphemeralArray`](crate::ephemeral::EphemeralArray).
+pub(crate) comptime fn is_ephemeral_array(typ: Type) -> bool {
+    ephemeral_array_element_type(typ).is_some()
+}
+
+/// The type of the elements of `typ`, if it is an [`EphemeralArray`](crate::ephemeral::EphemeralArray).
+pub(crate) comptime fn ephemeral_array_element_type(typ: Type) -> Option<Type> {
+    typ.as_data_type().and_then(|data_type| {
+        let ephemeral_array = quote { crate::ephemeral::EphemeralArray<()> }.as_type().as_data_type().unwrap();
+        if data_type.definition() == ephemeral_array.definition() {
+            if data_type.generics()[1] == ephemeral_array.generics()[1] {
+                Option::some(data_type.generics()[0])
+            } else {
+                Option::none()
+            }
+        } else {
+            Option::none()
+        }
+    })
+}
+
+/// Whether function `f` takes or returns an [`EphemeralArray`](crate::ephemeral::EphemeralArray), at any depth.
+pub(crate) comptime fn fn_takes_or_returns_ephemeral_array(f: FunctionDefinition) -> bool {
+    contains_ephemeral_array(f.return_type()) | f.parameters().any(|param| contains_ephemeral_array(param.typ()))
+}
+
+/// Whether `typ` is or holds an [`EphemeralArray`](crate::ephemeral::EphemeralArray), at any depth.
+pub(crate) comptime fn contains_ephemeral_array(typ: Type) -> bool {
+    if is_ephemeral_array(typ) {
+        true
+    } else if typ.as_array().is_some() {
+        contains_ephemeral_array(typ.as_array().unwrap().element_type())
+    } else if typ.as_tuple().is_some() {
+        typ.as_tuple().unwrap().any(|member| contains_ephemeral_array(member))
+    } else if typ.as_data_type().is_some() {
+        let data_type = typ.as_data_type().unwrap();
+        data_type.definition().fields(data_type.generics()).any(|field| contains_ephemeral_array(field.typ()))
+    } else {
+        false
+    }
+}
+
 comptime fn signature_of_type(typ: Type) -> CtString {
-    if typ.is_field() {
+    let ephemeral_array_element = ephemeral_array_element_type(typ);
+    if ephemeral_array_element.is_some() {
+        // A function's signature, from which its selector is computed, describes each parameter by its type. The type
+        // of an ephemeral array is a struct that holds only its slot, which would put every ephemeral array in the
+        // signature as `(Field)`: a function that takes an `EphemeralArray<Field>` would then get the same selector as
+        // one of the same name that takes an `EphemeralArray<Point>`, or any one-field struct. The signature declares
+        // an ephemeral array as `[T]`, an array of its elements, instead.
+        let element_signature = signature_of_type(ephemeral_array_element.unwrap());
+        f"[{element_signature}]".as_ctstring()
+    } else if typ.is_field() {
         "Field".as_ctstring()
     } else if typ.as_integer().is_some() {
         let integer_type = typ.as_integer().unwrap();

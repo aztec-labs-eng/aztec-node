@@ -1,5 +1,6 @@
 use aztec::{
     context::{PrivateContext, UtilityContext},
+    ephemeral::EphemeralArray,
     keys::getters::get_public_keys,
     messages::delivery::MessageDelivery,
     note::{HintedNote, note_getter_options::NoteGetterOptions, note_viewer_options::NoteViewerOptions},
@@ -166,22 +167,12 @@ impl Deck<&mut PrivateContext> {
     }
 }
 
-/// The most cards [`Deck::view_cards`] returns at once. A utility function's return value has a fixed size, so the
-/// cards are returned in pages of this many.
-pub global CARDS_PER_PAGE: u32 = 10;
-
 impl Deck<UtilityContext> {
-    /// Returns up to [`CARDS_PER_PAGE`] of `owner`'s cards, starting at index `offset`.
-    pub unconstrained fn view_cards(self, owner: AztecAddress, offset: u32) -> BoundedVec<Card, CARDS_PER_PAGE> {
-        let notes = self.owned_set.at(owner).view_notes(NoteViewerOptions::new());
-
-        let mut cards = BoundedVec::new();
-        let mut i = offset;
-        while (i < notes.len()) & (cards.len() < CARDS_PER_PAGE) {
-            cards.push(Card::from_field(notes.get(i).value));
-            i += 1;
-        }
-        cards
+    /// Returns all of `owner`'s cards.
+    pub unconstrained fn view_cards(self, owner: AztecAddress) -> EphemeralArray<Card> {
+        self.owned_set.at(owner).view_notes(NoteViewerOptions::new()).map(|note: FieldNote| {
+            Card::from_field(note.value)
+        })
     }
 }
 

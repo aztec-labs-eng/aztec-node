@@ -3,8 +3,9 @@ use crate::{
     ephemeral::EphemeralArray,
     note::{
         ConfirmedNote,
+        HintedNote,
         lifecycle::{create_note, destroy_note},
-        note_getter::{get_notes, view_notes},
+        note_getter::{get_notes, view_hinted_notes, view_notes},
         note_getter_options::NoteGetterOptions,
         note_interface::{NoteHash, NoteType},
         note_viewer_options::NoteViewerOptions,
@@ -360,5 +361,21 @@ where
 
         let options = options.set_owner(self.owner);
         view_notes(self.storage_slot, options)
+    }
+
+    /// Variant of [`PrivateSet::view_notes`] that returns each note as a [`HintedNote`].
+    pub unconstrained fn view_hinted_notes(
+        self,
+        mut options: NoteViewerOptions<Note, <Note as Packable>::N>,
+    ) -> EphemeralArray<HintedNote<Note>>
+    where
+        Note: Packable + Serialize,
+    {
+        std::static_assert(
+            options.owner.is_none(),
+            "Owner cannot be set in view_hinted_notes",
+        );
+
+        view_hinted_notes(self.storage_slot, options.set_owner(self.owner))
     }
 }

@@ -1,9 +1,10 @@
 /* eslint-disable camelcase */
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 
-import type { NoirCompiledContract } from '../noir/index.js';
+import { AZTEC_UTILITY_ATTRIBUTE, type NoirCompiledContract } from '../noir/index.js';
 import { getBenchmarkContractArtifact, getTestContractArtifact } from '../tests/fixtures.js';
-import type { AbiNamedValue, AbiValue } from './abi.js';
+import { ephemeralArrayOf } from '../tests/mocks.js';
+import type { AbiNamedValue, AbiType, AbiValue } from './abi.js';
 import {
   contractArtifactFromBuffer,
   contractArtifactToBuffer,
@@ -81,6 +82,68 @@ describe('contract_artifact', () => {
     expect(limits.EXPORTED_SHARED_CONSTANT).toEqual(constants.EXPORTED_SHARED_CONSTANT);
   });
 
+  describe('utility function signatures', () => {
+    // How a utility function's compiled ABI describes an ephemeral array: without the type of its elements.
+    const compiledArray: AbiType = {
+      kind: 'struct',
+      path: 'aztec::unconstrained_array::UnconstrainedArray',
+      fields: [{ name: 'slot', type: { kind: 'field' } }],
+    };
+    const u32: AbiType = { kind: 'integer', sign: 'unsigned', width: 32 };
+    const page = (items: AbiType, points: AbiType): AbiType => ({
+      kind: 'struct',
+      path: 'TestContract::Page',
+      fields: [
+        { name: 'items', type: items },
+        { name: 'total', type: u32 },
+        { name: 'points', type: points },
+      ],
+    });
+
+    it('describes each ephemeral array as the contract does, in the order they appear in the signature', () => {
+      const items = ephemeralArrayOf({ kind: 'field' });
+      const points = ephemeralArrayOf({ kind: 'boolean' });
+      const returned = ephemeralArrayOf(u32);
+      const artifact = loadContractArtifact(
+        contractWithUtilityFunction(
+          page(compiledArray, compiledArray),
+          { kind: 'tuple', fields: [compiledArray, { kind: 'field' }] },
+          { ephemeralArrays: [items, points, returned] },
+        ),
+      );
+
+      const [foo] = artifact.functions;
+      expect(foo.parameters).toEqual([{ name: 'values', type: page(items, points), visibility: 'private' }]);
+      expect(foo.returnType).toEqual({ kind: 'tuple', fields: [returned, { kind: 'field' }] });
+    });
+
+    it('fails if the contract describes fewer ephemeral arrays than the signature holds', () => {
+      expect(() =>
+        loadContractArtifact(
+          contractWithUtilityFunction(page(compiledArray, compiledArray), compiledArray, {
+            ephemeralArrays: [ephemeralArrayOf({ kind: 'field' })],
+          }),
+        ),
+      ).toThrow('Utility function foo has 3 ephemeral arrays in its signature, but its contract describes 1');
+    });
+
+    it('fails if the contract describes more ephemeral arrays than the signature holds', () => {
+      expect(() =>
+        loadContractArtifact(
+          contractWithUtilityFunction({ kind: 'field' }, compiledArray, {
+            ephemeralArrays: [ephemeralArrayOf({ kind: 'field' }), ephemeralArrayOf({ kind: 'field' })],
+          }),
+        ),
+      ).toThrow('Utility function foo has 1 ephemeral arrays in its signature, but its contract describes 2');
+    });
+
+    it('fails if the contract describes no ephemeral arrays for a signature that holds one', () => {
+      expect(() => loadContractArtifact(contractWithUtilityFunction(compiledArray, { kind: 'field' }))).toThrow(
+        'Utility function foo has 1 ephemeral arrays in its signature, but its contract describes 0',
+      );
+    });
+  });
+
   describe('getGlobalsByTag', () => {
     const fieldValue = { kind: 'integer', sign: false, value: '04d2' } satisfies AbiValue;
     const stringValue = { kind: 'string', value: 'exported' } satisfies AbiValue;
@@ -120,6 +183,44 @@ function contractWithGlobals(globals: Record<string, AbiNamedValue[]>): NoirComp
     transpiled: true,
     functions: [],
     outputs: { structs: {}, globals },
+    file_map: {},
+  };
+}
+
+/**
+ * Returns a contract with a utility function `foo(values)`, compiled with the given parameter and return types, that
+ * exports the given descriptions of its ephemeral arrays.
+ */
+function contractWithUtilityFunction(
+  parameterType: AbiType,
+  returnType: AbiType,
+  exported?: { ephemeralArrays: AbiType[] },
+): NoirCompiledContract {
+  const exportedSignature: AbiType = {
+    kind: 'struct',
+    path: 'TestContract::foo_abi',
+    fields: exported ? [{ name: 'ephemeral_arrays', type: { kind: 'tuple', fields: exported.ephemeralArrays } }] : [],
+  };
+  return {
+    name: 'TestContract',
+    aztec_version: '1.0.0',
+    transpiled: true,
+    functions: [
+      {
+        name: 'foo',
+        is_unconstrained: true,
+        custom_attributes: [AZTEC_UTILITY_ATTRIBUTE],
+        abi: {
+          abi_version: 1,
+          parameters: [{ name: 'values', type: parameterType, visibility: 'private' }],
+          return_type: { abi_type: returnType, visibility: 'public' },
+          error_types: {},
+        },
+        bytecode: '',
+        debug_symbols: '',
+      },
+    ],
+    outputs: { structs: { functions: [exportedSignature] }, globals: {} },
     file_map: {},
   };
 }

@@ -287,6 +287,15 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
+  aztec_misc_assertOracleVersionAtLeast(...inputs: ForeignCallArgs) {
+    return callTxeHandler({
+      oracle: 'aztec_misc_assertOracleVersionAtLeast',
+      inputs,
+      handler: ([major, minor]) => this.handlerAsMisc().assertOracleVersionAtLeast(major, minor),
+    });
+  }
+
+  // eslint-disable-next-line camelcase
   aztec_misc_getRandomField() {
     return callTxeHandler({
       oracle: 'aztec_misc_getRandomField',

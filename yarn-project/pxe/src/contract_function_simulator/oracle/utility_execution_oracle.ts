@@ -79,7 +79,7 @@ import {
 } from '../../logs/log_service.js';
 import { type TxOnchainContext, TxResolverService } from '../../messages/tx_resolver_service.js';
 import { NoteService, type NoteValidationTxData } from '../../notes/note_service.js';
-import { ORACLE_VERSION_MAJOR } from '../../oracle_version.js';
+import { ORACLE_VERSION_MAJOR, ORACLE_VERSION_MINOR, isOracleVersionAtLeast } from '../../oracle_version.js';
 import type { PxeCaches } from '../../pxe_caches.js';
 import type { AddressStore } from '../../storage/address_store/address_store.js';
 import { assertAllowedScope } from '../../storage/allowed_scopes.js';
@@ -93,6 +93,12 @@ import type { MessagingSecretSourcesStore } from '../../storage/tagging_store/me
 import type { RecipientTaggingStore } from '../../storage/tagging_store/recipient_tagging_store.js';
 import type { AnchoredContractData } from '../anchored_contract_data.js';
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
+import {
+  copyEphemeralArrays,
+  extractEphemeralArrayContents,
+  getParameterTypes,
+  getReturnTypes,
+} from '../ephemeral_array_values.js';
 import type { ExecutionNoteCache } from '../execution_note_cache.js';
 import { BoundedVec } from '../noir-structs/bounded_vec.js';
 import type { EmbeddedCurvePoint } from '../noir-structs/embedded_curve_point.js';
@@ -255,6 +261,14 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     }
 
     this.contractOracleVersion = { major, minor };
+  }
+
+  public assertOracleVersionAtLeast(major: number, minor: number): void {
+    if (!isOracleVersionAtLeast(major, minor)) {
+      throw new Error(
+        `Incompatible private environment version: the contract requires oracle version ${major}.${minor}, but this private environment only supports up to ${ORACLE_VERSION_MAJOR}.${ORACLE_VERSION_MINOR}. Upgrade your private environment to a compatible version. See https://docs.aztec.network/errors/8`,
+      );
+    }
   }
 
   // Prefixed with "nonOracleFunction" as it is not used as an oracle handler.
@@ -1322,7 +1336,9 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     return Promise.resolve();
   }
 
-  /** Executes another utility function from within this one and returns its serialized return values. */
+  /**
+   * Executes another utility function from within this one and returns its serialized return values.
+   */
   public async callUtilityFunction(
     targetContractAddress: AztecAddress,
     functionSelector: FunctionSelector,
@@ -1359,7 +1375,9 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
           targetClassId,
           functionSelector,
           functionName: targetArtifact.name,
-          args,
+          // An ephemeral array's slot does not contain meaningful information for the wallet nor the end user: we
+          // insteadonly extract its contents so that they can be inspected.
+          args: extractEphemeralArrayContents(getParameterTypes(targetArtifact), args, this.ephemeralArrayService),
           callerContext: this.callerContext,
         };
 
@@ -1392,6 +1410,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       `Calling nested utility function ${targetContractAddress}:${functionSelector} from ${this.contractAddress}`,
     );
 
+    const calleeEphemeralArrayService = new EphemeralArrayService();
     const nestedOracle = new UtilityExecutionOracle({
       callContext: CallContext.from({
         msgSender: this.contractAddress,
@@ -1425,10 +1444,16 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       log: this.logger,
       // Shared across the whole execution tree: nested utility frames inherit the caller's transient-array store.
       transientArrayService: this.transientArrayService,
-      ephemeralArrayService: new EphemeralArrayService(),
+      ephemeralArrayService: calleeEphemeralArrayService,
     });
 
-    const initialWitness = toACVMWitness(0, args);
+    const calleeArgs = copyEphemeralArrays(
+      getParameterTypes(targetArtifact),
+      args,
+      this.ephemeralArrayService,
+      calleeEphemeralArrayService,
+    );
+    const initialWitness = toACVMWitness(0, calleeArgs);
     const acirExecutionResult = await this.simulator
       .executeUserCircuit(
         initialWitness,
@@ -1445,7 +1470,12 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
         );
       });
 
-    return witnessMapToFields(acirExecutionResult.returnWitness);
+    return copyEphemeralArrays(
+      getReturnTypes(targetArtifact),
+      witnessMapToFields(acirExecutionResult.returnWitness),
+      calleeEphemeralArrayService,
+      this.ephemeralArrayService,
+    );
   }
 
   /** Returns offchain effects collected during execution. */
@@ -1632,9 +1662,9 @@ const PREAUTHORIZED_UTILITY_CALLS: { versions: AztecAddress[]; signatures: strin
     versions: Object.values(StandardContractAddress.HandshakeRegistry),
     signatures: [
       // Siloes every returned secret to `msg_sender`.
-      'get_incoming_handshakes((Field),u32)',
+      'get_incoming_handshakes((Field))',
       // Siloes every returned secret to `msg_sender`.
-      'get_outgoing_handshakes((Field),(Field),u32)',
+      'get_outgoing_handshakes((Field),(Field))',
       // Only exposes ephemeral public keys, from which the shared secret cannot be derived without the recipient's
       // secret keys.
       'get_non_interactive_handshakes((Field),u32)',

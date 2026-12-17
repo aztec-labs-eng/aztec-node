@@ -1,5 +1,5 @@
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
-import type { ABIParameter, AbiType, StructType } from '@aztec-labs/stdlib/abi';
+import { type ABIParameter, type AbiType, type StructType, getEphemeralArrayElementType } from '@aztec-labs/stdlib/abi';
 import { Buffer } from 'buffer';
 
 /**
@@ -25,12 +25,32 @@ export function parseStructString(str: string, abiType: StructType) {
 }
 
 /**
+ * Parses an argument as a JSON array.
+ * @param arg - The CLI argument, or a value inside one, which JSON has already parsed.
+ * @param name - The name of the parameter, for errors.
+ * @returns The array's elements.
+ */
+function parseArrayArg(arg: any, name: string): any[] {
+  let arr;
+  try {
+    arr = typeof arg === 'string' ? JSON.parse(arg) : arg;
+  } catch {
+    throw new Error(`Unable to parse arg ${arg} as array for ${name} parameter`);
+  }
+  if (!Array.isArray(arr)) {
+    const shown = typeof arg === 'string' ? arg : JSON.stringify(arg);
+    throw Error(`Invalid argument ${shown} passed for array parameter ${name}.`);
+  }
+  return arr;
+}
+
+/**
  * Helper function to encode CLI string args to an appropriate JS type.
- * @param arg - The CLI argument.
+ * @param arg - The CLI argument, or a value inside one, which JSON has already parsed.
  * @param abiType - The type as described by the contract's ABI.
  * @returns The encoded argument.
  */
-function encodeArg(arg: string, abiType: AbiType, name: string): any {
+function encodeArg(arg: any, abiType: AbiType, name: string): any {
   const { kind } = abiType;
   if (kind === 'field' || kind === 'integer') {
     let res: bigint;
@@ -54,16 +74,8 @@ function encodeArg(arg: string, abiType: AbiType, name: string): any {
   } else if (kind === 'string') {
     return arg;
   } else if (kind === 'array') {
-    let arr;
+    const arr = parseArrayArg(arg, name);
     const res = [];
-    try {
-      arr = JSON.parse(arg);
-    } catch {
-      throw new Error(`Unable to parse arg ${arg} as array for ${name} parameter`);
-    }
-    if (!Array.isArray(arr)) {
-      throw Error(`Invalid argument ${arg} passed for array parameter ${name}.`);
-    }
     if (arr.length !== abiType.length) {
       throw Error(`Invalid array length passed for ${name}. Expected ${abiType.length}, received ${arr.length}.`);
     }
@@ -72,13 +84,17 @@ function encodeArg(arg: string, abiType: AbiType, name: string): any {
     }
     return res;
   } else if (kind === 'struct') {
+    const ephemeralArrayElementType = getEphemeralArrayElementType(abiType);
+    if (ephemeralArrayElementType) {
+      return parseArrayArg(arg, name).map(element => encodeArg(element, ephemeralArrayElementType, name));
+    }
     // check if input is encoded long string
-    if (arg.startsWith('0x')) {
+    if (typeof arg === 'string' && arg.startsWith('0x')) {
       return parseStructString(arg, abiType);
     }
     let obj;
     try {
-      obj = JSON.parse(arg);
+      obj = typeof arg === 'string' ? JSON.parse(arg) : arg;
     } catch {
       throw new Error(`Unable to parse arg ${arg} as struct`);
     }
