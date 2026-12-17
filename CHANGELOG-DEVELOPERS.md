@@ -51,6 +51,8 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Breaking changes
 
+- **Poseidon2 encryption is removed**: the `aztec::messages::encryption::poseidon2` module, with `poseidon2_encrypt` and `poseidon2_decrypt`. Aztec.nr does not use it to encrypt messages. A contract that uses it can copy the module from an earlier release, or encrypt with `aztec::messages::encryption::aes128` instead.
+- **`WithHash::get_value`, `ResolvedTaggingStrategy::is_unconstrained_secret`, `aztec::hash::compute_public_bytecode_commitment` and the `PartialNote` trait are removed**, since nothing used them. Instead of `WithHash::get_value`, use the value that was passed to `WithHash::new`. The others have no replacement.
 - **`view_notes` and `PrivateSet::view_notes` return every matching note, in an `EphemeralArray`**, so contracts no longer read notes in pages of `MAX_NOTES_PER_PAGE` with one call per page. `NoteViewerOptions` loses `limit`, `offset`, `set_limit` and `set_offset`. Read the notes with `len()` and `get(i)`, or with `for_each`, `map` and `filter`. A utility function that returns notes converts them with `to_bounded_vec()`, or copies one page from an offset itself. Contracts built with this version need a PXE on oracle interface 33.14 or later.
 
   ```diff
@@ -192,6 +194,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Deprecations
 
+- **`generate_ephemeral_key_pair`, `EventSelector::from_u32`, `AuthorizationSelector::from_u32` and `FieldCompressedString::is_eq` are deprecated.** They still work. Use `generate_positive_ephemeral_key_pair`, the `from_field` of the `FromField` trait and `==` instead.
 - **`MAX_NOTES_PER_PAGE` and `BalanceSet::balance_of_with_offset` are deprecated**, since `view_notes` returns every note. A contract that returns notes in pages defines its own page size, and `balance_of` replaces `balance_of_with_offset`. Noir does not warn on `MAX_NOTES_PER_PAGE`.
 - **`compute_arbitrary_secret_messaging_secret` replaces `compute_directional_app_secret`** in `test::helpers::messaging_secret_strategy`. The old name still works and is deprecated.
 - **`derive_aes_symmetric_key_and_iv_from_encryption_secret` replaces `derive_aes_symmetric_key_and_iv_from_shared_secret`** in `aztec::messages::encryption::aes128` ([#756](https://github.com/aztec-labs-eng/aztec-node/pull/756)). The old name still works and is deprecated.
@@ -234,6 +237,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Breaking changes
 
+- **`isEphemeralArrayMapping`, in `@aztec-labs/pxe/simulator`, is removed**, since nothing used it. It has no replacement.
 - **`getStandardContracts`, in `@aztec-labs/standard-contracts`, replaces the getter of each standard contract, such as `getStandardAuthRegistry`, and returns every version of each.** A contract calls the version of a standard contract that its release of Aztec.nr does, so a PXE needs all of them: contracts compiled with Aztec.nr 6.0 to 6.2 fail if it does not have the handshake registry of those releases. A wallet that does not pass a `preloadedContractsProvider` needs no change, since the PXE preloads every version, and Aztec.nr's reads from each version need no authorization. A provider replaces what the PXE preloads, so a wallet that passes one moves from the getters to `getStandardContracts`. The getters' imports, `@aztec-labs/standard-contracts/auth-registry` and the like, become `@aztec-labs/standard-contracts`, and `@aztec-labs/standard-contracts/auth-registry/lazy` and the like become `@aztec-labs/standard-contracts/lazy`, which loads each artifact only when it is needed. Each contract it returns has a `version`, named after the first stable release that shipped it, or `'unstable'` if none has. `getPublishableStandardContracts()` is replaced by `getStandardContracts(publishableStandardContracts)`.
 
   A wallet that preloads some standard contracts passes their names, and gets every version of each:
@@ -382,6 +386,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Deprecations
 
+- **`getCliPXEOptions` is deprecated.** It still works. `getPXEConfig` returns the same configuration except for `nodeUrl`, which is the value of the `AZTEC_NODE_URL` environment variable.
 - **`MessagingSecret.computeFromHandshakeSecret`, in `@aztec-labs/stdlib/logs`, is deprecated.** It derives the secret of a handshake registered with the deprecated `handshake` kind of `MessagingSecretSource`, which only contracts compiled against an earlier Aztec.nr tag messages with.
 - **The `handshake` kind of `MessagingSecretSource` is deprecated.** Recipients discover the handshakes of the standard handshake registry on their own, interactive ones included, so it is only needed for the interactive handshakes of an earlier registry.
 - **`AuthorizationResponse` replaces `UtilityCallAuthorizationResponse`.** The old name still works and is deprecated.
@@ -409,6 +414,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Breaking changes
 
+- **`AccountManager.getPublicKeysHash` is removed**, since nothing used it. It was protected, so this only affects subclasses, which can call `this.getPublicKeys().hash()` instead.
 - **`offchain_receive` takes a message's `payload` instead of its `ciphertext`** in contracts compiled with this version's Aztec.nr. The payload grows from 15 to 52 fields, so transports need room for about 1.6 kB per message instead of 480 bytes.
 
   ```diff
@@ -439,6 +445,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Deprecations
 
+- **`generatePublicKey` and `EventSelectorLike` are deprecated.** They still work. Use `derivePublicKeyFromSecretKey`, from `@aztec-labs/stdlib/keys`, and `FieldLike | EventSelector` instead.
 - **`getPublicEvents` is deprecated in favour of `getAllPublicEvents`** ([#624](https://github.com/aztec-labs-eng/aztec-node/pull/624)). It returns a single page of events, so a caller that reads only `events` misses the rest. `GetPublicEventsResult`, `PublicEventFilter`, `PublicEventFilterSchema` and `EventCursor` are deprecated with it. All of them keep working.
 
 #### Fixes
