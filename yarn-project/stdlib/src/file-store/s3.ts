@@ -114,13 +114,13 @@ export class S3FileStore implements FileStore {
       const put = new PutObjectCommand({
         Bucket: this.bucketName,
         Key: key,
-        Body: bodyStream as any,
+        Body: bodyStream,
         ContentType: contentType,
         CacheControl: opts.metadata?.['Cache-control'],
         Metadata: this.extractUserMetadata(opts.metadata),
         // Explicitly set ContentLength so R2 can compute x-amz-decoded-content-length correctly
         ContentLength: contentLength,
-      } as any);
+      });
       await this.s3.send(put);
     } finally {
       if (shouldCompress && bodyPath !== srcPath) {

@@ -195,9 +195,8 @@ export function loadBn254Keystore(filePath: string): Bn254Keystore {
     if (error instanceof SyntaxError) {
       throw new Bn254KeystoreError(`Invalid JSON in keystore file: ${filePath}`, error);
     }
-    if (error && typeof error === 'object' && 'issues' in error) {
-      const issues = (error as any).issues ?? [];
-      const message = issues.map((e: any) => `${e.message} at ${e.path?.join('.') ?? 'root'}`).join('; ');
+    if (error instanceof z.ZodError) {
+      const message = error.issues.map(e => `${e.message} at ${e.path?.join('.') ?? 'root'}`).join('; ');
       throw new Bn254KeystoreError(`Invalid BN254 keystore format: ${message}`);
     }
     throw new Bn254KeystoreError(`Failed to load keystore from ${filePath}: ${String(error)}`, error as Error);

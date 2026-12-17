@@ -7,7 +7,7 @@ import {
   MAX_L1_TO_L2_MSGS_PER_BLOCK,
   MAX_L1_TO_L2_MSGS_PER_CHECKPOINT,
 } from '@aztec-labs/constants';
-import type { EpochCache } from '@aztec-labs/epoch-cache';
+import type { EpochCacheInterface } from '@aztec-labs/epoch-cache';
 import { validateFeeAssetPriceModifier } from '@aztec-labs/ethereum/contracts';
 import {
   BlockNumber,
@@ -627,7 +627,7 @@ export class ProposalHandler {
     private l1ToL2MessageSource: L1ToL2MessageSource,
     private inbox: InboxEndpointReader,
     private txProvider: ITxProvider,
-    private epochCache: EpochCache,
+    private epochCache: EpochCacheInterface,
     private timetable: ConsensusTimetable,
     private config: ValidatorClientFullConfig,
     private blobClient: BlobClientInterface,

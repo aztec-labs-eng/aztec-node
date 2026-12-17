@@ -57,6 +57,6 @@ export abstract class BaseContractInteraction {
     const executionPayload = await this.request(options);
     const sendOptions = toSendOptions(options);
 
-    return (await this.wallet.sendTx(executionPayload, sendOptions as any)) as SendReturn<typeof options.wait, TReturn>;
+    return (await this.wallet.sendTx(executionPayload, sendOptions)) as SendReturn<typeof options.wait, TReturn>;
   }
 }

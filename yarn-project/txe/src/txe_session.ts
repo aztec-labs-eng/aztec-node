@@ -482,12 +482,17 @@ export class TXESession implements TXESessionStateHandler {
         );
       }
 
-      const translator = new RPCTranslator(this, this.oracleHandler) as any;
+      const translator = new RPCTranslator(this, this.oracleHandler);
       // We perform a runtime validation to check that the function name corresponds to a real oracle handler.
       const validatedFunctionName = z
         .string()
-        .refine(fn => typeof translator[fn] === 'function' && !fn.startsWith('handlerAs') && fn !== 'constructor')
-        .parse(functionName) as TXEOracleFunctionName;
+        .refine(
+          (fn): fn is TXEOracleFunctionName =>
+            typeof translator[fn as keyof RPCTranslator] === 'function' &&
+            !fn.startsWith('handlerAs') &&
+            fn !== 'constructor',
+        )
+        .parse(functionName);
 
       return translator[validatedFunctionName](...inputs);
     } catch (error) {

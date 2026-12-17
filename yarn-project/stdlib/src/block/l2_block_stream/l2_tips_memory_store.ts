@@ -15,7 +15,7 @@ export class L2TipsMemoryStore extends L2TipsStoreBase {
 
   private readonly tips = new Map<L2BlockTag, BlockNumber>();
   private readonly tipCheckpoints = new Map<L2BlockTag, CheckpointId>();
-  private readonly blockHashes = new Map<number, string>();
+  protected readonly blockHashes = new Map<number, string>();
 
   protected getTip(tag: L2BlockTag): Promise<BlockNumber | undefined> {
     return Promise.resolve(this.tips.get(tag));

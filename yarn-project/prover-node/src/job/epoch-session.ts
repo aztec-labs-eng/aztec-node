@@ -120,7 +120,7 @@ export class EpochSession implements Traceable {
   public readonly tracer: Tracer;
   private readonly uuid: string;
   private readonly log: Logger;
-  private state: EpochProvingJobState = 'initialized';
+  protected state: EpochProvingJobState = 'initialized';
   private deadlineTimeoutHandler: NodeJS.Timeout | undefined;
 
   private topTreeJob: TopTreeJob | undefined;

@@ -88,7 +88,11 @@ export function getValueFromEnvWithFallback<T>(
 
   // Parse the value if needed. Empty strings are treated as "not set".
   if (value !== undefined && value !== '') {
-    return parseFunc ? parseFunc(value) : (value as unknown as T);
+    if (parseFunc) {
+      return parseFunc(value);
+    }
+    // eslint-disable-next-line aztec-custom/no-unsafe-cast -- a mapping without parseEnv returns the raw string whatever T is
+    return value as unknown as T;
   }
 
   // Return default if no env var found
@@ -96,18 +100,18 @@ export function getValueFromEnvWithFallback<T>(
 }
 
 export function getConfigFromMappings<T>(configMappings: ConfigMappingsType<T>): T {
-  const config = {} as T;
+  const config: Partial<T> = {};
 
   for (const key in configMappings) {
     const { env, parseEnv, defaultValue, fallback, deprecatedFallback } = configMappings[key];
     try {
-      (config as any)[key] = getValueFromEnvWithFallback(env, parseEnv, defaultValue, fallback, deprecatedFallback);
+      config[key] = getValueFromEnvWithFallback(env, parseEnv, defaultValue, fallback, deprecatedFallback);
     } catch (e: any) {
       throw new Error(`Failed to parse config '${key}' (env: ${env ?? 'none'}): ${e.message}`);
     }
   }
 
-  return config;
+  return config as T;
 }
 
 /**
@@ -429,13 +433,13 @@ export function pickConfigMappings<T, K extends keyof T>(
  * @returns {T} - The configuration object with default values.
  */
 export function getDefaultConfig<T>(configMappings: ConfigMappingsType<T>): T {
-  const defaultConfig = {} as T;
+  const defaultConfig: Partial<T> = {};
 
   for (const key in configMappings) {
     if (configMappings[key] && configMappings[key].defaultValue !== undefined) {
-      (defaultConfig as any)[key] = configMappings[key].defaultValue;
+      defaultConfig[key] = configMappings[key].defaultValue;
     }
   }
 
-  return defaultConfig;
+  return defaultConfig as T;
 }

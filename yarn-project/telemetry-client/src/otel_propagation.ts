@@ -52,12 +52,11 @@ export function getOtelJsonRpcPropagationMiddleware(
           } else if (Array.isArray(requestBody)) {
             span.updateName(`JsonRpcServer.batch`);
           }
-          const err = (ctx.body as any).error?.message;
-          const code = (ctx.body as any).error?.code;
-          if (err) {
-            span.setStatus({ code: SpanStatusCode.ERROR, message: err });
-            span.setAttribute(ATTR_JSONRPC_ERROR_CODE, code);
-            span.setAttribute(ATTR_JSONRPC_ERROR_MSG, err);
+          const error = (ctx.body as { error?: { message: string; code: number } }).error;
+          if (error?.message) {
+            span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
+            span.setAttribute(ATTR_JSONRPC_ERROR_CODE, error.code);
+            span.setAttribute(ATTR_JSONRPC_ERROR_MSG, error.message);
           } else {
             span.setStatus({ code: SpanStatusCode.OK });
           }

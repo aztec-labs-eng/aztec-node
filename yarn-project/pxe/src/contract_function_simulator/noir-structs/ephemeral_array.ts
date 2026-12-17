@@ -63,4 +63,4 @@ export class EphemeralArray<T> {
 
 type EphemeralArrayState<T> =
   | { kind: 'output'; service: EphemeralArrayService; values: T[]; cachedSlot?: Fr }
-  | { kind: 'input'; slot: Fr; mapping: TypeMapping<T> };
+  | { kind: 'input'; slot: Fr; mapping: Pick<TypeMapping<T>, 'deserialization'> };

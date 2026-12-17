@@ -22,7 +22,7 @@ export class NodeListener extends EventEmitter implements Listener {
    * Fires NodeListener#new_socket.
    */
   open() {
-    this.emit('new_socket', new NodeListenerSocket(parentPort as any));
+    this.emit('new_socket', new NodeListenerSocket(parentPort!));
   }
 
   /**
