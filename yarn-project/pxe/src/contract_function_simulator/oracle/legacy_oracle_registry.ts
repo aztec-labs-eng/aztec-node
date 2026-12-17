@@ -136,7 +136,7 @@ export const LEGACY_ORACLE_REGISTRY: Record<string, LegacyOracleEntry> = {
         if (kindWithoutLegacyStream !== undefined) {
           throw new Error(
             `Contract selected the ${MessagingSecretKind[kindWithoutLegacyStream]} messaging secret kind, which has no ` +
-              'legacy stream to search. Recompile it against Aztec.nr 6.2 or later to search it.',
+              'legacy stream to search. Recompile it against Aztec.nr 6.3 or later to search it.',
           );
         }
         return [scope, BoundedVec.from({ data: [], maxLength: 0 }), secretKinds, providedSecrets];
@@ -294,8 +294,8 @@ async function toLegacyStrategyForRetiredName(
     return toLegacyResolvedMessagingSecretStrategy({ type: 'address-derived', preMessagingSecret: secret.value });
   }
   log.warn(
-    'Contract compiled against Aztec.nr prior to 6.2 cannot use the recipient-tsk messaging secret strategy, so it ' +
-      'establishes a non-interactive handshake instead. Recompile it against Aztec.nr 6.2 or later to use the ' +
+    'Contract compiled against Aztec.nr prior to 6.3 cannot use the recipient-tsk messaging secret strategy, so it ' +
+      'establishes a non-interactive handshake instead. Recompile it against Aztec.nr 6.3 or later to use the ' +
       'recipient tsk.',
     { sender, recipient },
   );

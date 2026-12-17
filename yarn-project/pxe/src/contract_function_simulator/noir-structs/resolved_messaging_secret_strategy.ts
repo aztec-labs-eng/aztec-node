@@ -9,7 +9,7 @@ const EXISTING_HANDSHAKE = 5;
 const ARBITRARY_SECRET = 6;
 const NEW_POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE = 7;
 
-// The kinds of `ResolvedTaggingStrategy`, which Aztec.nr prior to 6.2 reads. Its kind for every secret that only
+// The kinds of `ResolvedTaggingStrategy`, which Aztec.nr prior to 6.3 reads. Its kind for every secret that only
 // supports unconstrained delivery has the number that ResolvedMessagingSecretStrategy gives ADDRESS_DERIVED.
 const LEGACY_NEW_NON_INTERACTIVE_HANDSHAKE = 1;
 const LEGACY_UNCONSTRAINED_SECRET = 2;
@@ -87,7 +87,7 @@ export function resolvedMessagingSecretStrategyToFields(resolved: ResolvedMessag
 }
 
 /**
- * A {@link ResolvedMessagingSecretStrategy} as Aztec.nr prior to 6.2 reads it.
+ * A {@link ResolvedMessagingSecretStrategy} as Aztec.nr prior to 6.3 reads it.
  *
  * Those versions use each secret as their messaging secret, and have a single kind for the secrets that only support
  * unconstrained delivery.
@@ -105,7 +105,7 @@ export type LegacyResolvedMessagingSecretStrategy =
  * as is, which makes the messages use the legacy streams of their kinds.
  *
  * Fails for an `existing-handshake`, `new-post-quantum-non-interactive-handshake` or `recipient-tsk` strategy, which
- * Aztec.nr prior to 6.2 has no kind for.
+ * Aztec.nr prior to 6.3 has no kind for.
  */
 export function toLegacyResolvedMessagingSecretStrategy(
   resolved: ResolvedMessagingSecretStrategy,
@@ -120,7 +120,7 @@ export function toLegacyResolvedMessagingSecretStrategy(
     case 'existing-handshake':
     case 'new-post-quantum-non-interactive-handshake':
     case 'recipient-tsk':
-      throw new Error(`Aztec.nr prior to 6.2 cannot read the ${resolved.type} messaging secret strategy`);
+      throw new Error(`Aztec.nr prior to 6.3 cannot read the ${resolved.type} messaging secret strategy`);
     default: {
       const _exhaustive: never = resolved;
       throw new Error(

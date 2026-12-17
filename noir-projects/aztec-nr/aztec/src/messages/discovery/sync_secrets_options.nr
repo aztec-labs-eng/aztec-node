@@ -59,7 +59,7 @@ impl SyncSecretsOptions {
     ///
     /// These are the secrets derived from each registered sender's address (see
     /// [legacy streams](crate::messages::delivery::messaging_secret_derivation#legacy-streams)).
-    #[deprecated("legacy streams only carry messages from contracts compiled against Aztec.nr prior to 6.2")]
+    #[deprecated("legacy streams only carry messages from contracts compiled against Aztec.nr prior to 6.3")]
     pub fn with_legacy_address_derived(mut self) -> Self {
         self.legacy_address_derived = true;
         self
@@ -69,7 +69,7 @@ impl SyncSecretsOptions {
     ///
     /// These are the arbitrary secrets registered for the recipient (see
     /// [legacy streams](crate::messages::delivery::messaging_secret_derivation#legacy-streams)).
-    #[deprecated("legacy streams only carry messages from contracts compiled against Aztec.nr prior to 6.2")]
+    #[deprecated("legacy streams only carry messages from contracts compiled against Aztec.nr prior to 6.3")]
     pub fn with_legacy_registered_arbitrary_secrets(mut self) -> Self {
         self.legacy_registered_arbitrary_secrets = true;
         self
@@ -79,7 +79,7 @@ impl SyncSecretsOptions {
     ///
     /// These are the handshakes registered in the recipient's wallet by hand, which only have legacy streams (see
     /// [legacy streams](crate::messages::delivery::messaging_secret_derivation#legacy-streams)).
-    #[deprecated("legacy streams only carry messages from contracts compiled against Aztec.nr prior to 6.2")]
+    #[deprecated("legacy streams only carry messages from contracts compiled against Aztec.nr prior to 6.3")]
     pub fn with_legacy_wallet_registered_handshakes(mut self) -> Self {
         self.legacy_wallet_registered_handshakes = true;
         self

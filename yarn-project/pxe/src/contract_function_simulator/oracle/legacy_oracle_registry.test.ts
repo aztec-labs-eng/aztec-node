@@ -24,7 +24,7 @@ import { KEY_VALIDATION_REQUEST, type OutputSlot } from './oracle_type_mappings.
 const ONCHAIN_UNCONSTRAINED_DELIVERY_MODE = 2;
 const ONCHAIN_CONSTRAINED_DELIVERY_MODE = 3;
 
-// How Aztec.nr prior to 6.2 numbers the kinds of `ResolvedTaggingStrategy`.
+// How Aztec.nr prior to 6.3 numbers the kinds of `ResolvedTaggingStrategy`.
 const LEGACY_NEW_NON_INTERACTIVE_HANDSHAKE_KIND = 1;
 const LEGACY_UNCONSTRAINED_SECRET_KIND = 2;
 

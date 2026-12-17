@@ -15,8 +15,8 @@ describe('UnversionedStandardContractAliasError', () => {
   };
   const replacement: StandardContractVersion = {
     contract,
-    version: '6.2.0',
-    name: 'HandshakeRegistryV6_2_0',
+    version: '6.3.0',
+    name: 'HandshakeRegistryV6_3_0',
     address: AztecAddress.fromNumberUnsafe(2),
   };
   const unreleased: StandardContractVersion = {
@@ -48,8 +48,8 @@ describe('UnversionedStandardContractAliasError', () => {
 
   it('gives a replaced version the releases before the one that replaced it', () => {
     expect(listedVersions([oldest, replacement])).toEqual([
-      '  contracts:HandshakeRegistryV6_0_0  used by contracts compiled with Aztec.nr 6.0.0 up to, but not including, 6.2.0',
-      '  contracts:HandshakeRegistryV6_2_0  used by contracts compiled with Aztec.nr 6.2.0 or later',
+      '  contracts:HandshakeRegistryV6_0_0  used by contracts compiled with Aztec.nr 6.0.0 up to, but not including, 6.3.0',
+      '  contracts:HandshakeRegistryV6_3_0  used by contracts compiled with Aztec.nr 6.3.0 or later',
     ]);
   });
 

@@ -216,7 +216,7 @@ export class LogService {
    *
    * @param secretKinds - Which of the secrets that PXE derives or stores for the recipient to search with.
    * @param legacySecretKinds - Which of those secrets to search the legacy streams of, which contracts compiled
-   * against Aztec.nr prior to 6.2 use.
+   * against Aztec.nr prior to 6.3 use.
    * @param providedSecrets - Messaging secrets that PXE cannot enumerate itself, passed in by the contract as it
    * syncs, such as those of the handshakes it discovers onchain. PXE searches them alongside the secrets derived from
    * the recipient's keys and those registered for the recipient.

@@ -40,10 +40,10 @@ When the PR that prepares a release is ported to another branch, what it does th
 - If it has already re-pinned the contract, leave that one `unstable`, and add the released version as deprecated, with its debug information removed:
 
   ```bash
-  git show v6.2.0:noir-projects/noir-contracts/pinned-standard-contracts.tar.gz |
+  git show v6.3.0:noir-projects/noir-contracts/pinned-standard-contracts.tar.gz |
     tar xzO handshake_registry_contract-HandshakeRegistry.json |
     jq -cj '.file_map = {} | .functions[].debug_symbols = ""' \
-    > yarn-project/standard-contracts/artifacts-deprecated/HandshakeRegistry-6.2.0.json
+    > yarn-project/standard-contracts/artifacts-deprecated/HandshakeRegistry-6.3.0.json
   ```
 
 Either way, regenerate with `yarn workspace @aztec-labs/standard-contracts generate`, from `yarn-project`.

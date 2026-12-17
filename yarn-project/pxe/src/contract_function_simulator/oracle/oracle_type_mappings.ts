@@ -248,7 +248,7 @@ export const RESOLVED_MESSAGING_SECRET_STRATEGY: TypeMapping<ResolvedMessagingSe
   shape: ['scalar', 'scalar'],
 });
 
-/** The resolved strategy wire of Aztec.nr prior to 6.2, which only legacy oracles return. */
+/** The resolved strategy wire of Aztec.nr prior to 6.3, which only legacy oracles return. */
 export const LEGACY_RESOLVED_MESSAGING_SECRET_STRATEGY: TypeMapping<LegacyResolvedMessagingSecretStrategy> = LEAF({
   kind: 'legacy-resolved-messaging-secret-strategy',
   serialization: { fn: resolved => legacyResolvedMessagingSecretStrategyToFields(resolved) },

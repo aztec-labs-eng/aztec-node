@@ -163,7 +163,7 @@ export class MessagingSecret {
    * streams these handshakes have.
    *
    * @deprecated Wallet registered handshakes, the deprecated `handshake` kind of `MessagingSecretSource`, only have
-   * legacy streams, which only contracts compiled against Aztec.nr prior to 6.2 use.
+   * legacy streams, which only contracts compiled against Aztec.nr prior to 6.3 use.
    */
   static async computeFromHandshakeSecret(
     sharedSecretPoint: Point,
