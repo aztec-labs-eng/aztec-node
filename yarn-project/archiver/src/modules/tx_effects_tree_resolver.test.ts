@@ -1,18 +1,30 @@
 import { DomainSeparator } from '@aztec-labs/constants';
-import { BlockNumber, CheckpointNumber, IndexWithinCheckpoint } from '@aztec-labs/foundation/branded-types';
+import {
+  BlockNumber,
+  CheckpointNumber,
+  IndexWithinCheckpoint,
+  TreeLeafIndex,
+} from '@aztec-labs/foundation/branded-types';
 import { poseidon2HashWithSeparator } from '@aztec-labs/foundation/crypto/poseidon';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
-import { Timer } from '@aztec-labs/foundation/timer';
-import { type BlockData, BlockHash, Body } from '@aztec-labs/stdlib/block';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { withTimeout } from '@aztec-labs/foundation/timer';
+import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
+import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
+import { type BlockData, BlockHash, Body, L2Block } from '@aztec-labs/stdlib/block';
 import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
 import { BlockHeader, TxHash, computeTxEffectLeaves, verifyTxEffectMembershipWitness } from '@aztec-labs/stdlib/tx';
-import { jest } from '@jest/globals';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
+import type { BlockStore } from '../store/block_store.js';
+import { createArchiverDataStores } from '../store/data_stores.js';
 import { TxEffectsTreeResolver, type TxEffectsTreeStoreView } from './tx_effects_tree_resolver.js';
 
 /** Block number every fixture block is served at. */
 const BLOCK_NUMBER = BlockNumber(7);
+
+/** Bounds the waits that only settle if writes do not queue behind reads. */
+const CONCURRENCY_TIMEOUT_MS = 10_000;
 
 describe('TxEffectsTreeResolver', () => {
   let blocks: MockProxy<TxEffectsTreeStoreView>;
@@ -20,7 +32,10 @@ describe('TxEffectsTreeResolver', () => {
 
   beforeEach(() => {
     blocks = mock<TxEffectsTreeStoreView>();
-    resolver = new TxEffectsTreeResolver(blocks);
+    // The view is mocked, so there is no snapshot to isolate: the resolver only needs its callback run.
+    const store = mock<AztecAsyncKVStore>();
+    store.readOnlyTransaction.mockImplementation(callback => callback());
+    resolver = new TxEffectsTreeResolver(blocks, store);
   });
 
   it('returns undefined for a tx the archiver does not know', async () => {
@@ -56,116 +71,41 @@ describe('TxEffectsTreeResolver', () => {
       expect(witness?.categoriesHash).toEqual(new Fr(456));
     });
 
-    it.each(['getBlockData', 'getTxEffectLeaves', 'getTxEffectCategoriesHash'] as const)(
-      'retries when %s temporarily returns no data',
-      async method => {
-        blocks[method].mockResolvedValueOnce(undefined);
+    it.each([
+      ['missing block data', 'block data is missing', () => blocks.getBlockData.mockResolvedValue(undefined)],
+      [
+        'another block at the indexed height',
+        'block stored at that number has hash',
+        () => blocks.getBlockData.mockResolvedValue(makeBlockData(root)),
+      ],
+      [
+        'missing leaves',
+        'tx effects tree leaves of the block are missing',
+        () => blocks.getTxEffectLeaves.mockResolvedValue(undefined),
+      ],
+      [
+        'a missing categories hash',
+        'categories hash of the tx at index 0 is missing',
+        () => blocks.getTxEffectCategoriesHash.mockResolvedValue(undefined),
+      ],
+    ])('throws naming the tx and its block on %s', async (_condition, problem, breakStore) => {
+      breakStore();
 
-        const witness = await resolver.getTxEffectMembershipWitness(txHash);
+      const lookup = resolver.getTxEffectMembershipWitness(txHash);
 
-        expect(witness?.root).toEqual(root);
-        expect(witness?.leafIndex).toBe(0n);
-        expect(witness?.siblingPath.pathSize).toBe(0);
-      },
-    );
-
-    it.each(['success', 'failure'])('waits 50ms between retries ending in %s', async outcome => {
-      jest.useFakeTimers();
-      try {
-        const timer = new Timer();
-        const attemptTimes: number[] = [];
-        blocks.getTxLocation.mockImplementation(() => {
-          attemptTimes.push(timer.ms());
-          return Promise.resolve({ blockNumber: BLOCK_NUMBER, blockHash: blockData.blockHash, txIndexInBlock: 0 });
-        });
-        blocks.getTxEffectLeaves.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined);
-        if (outcome === 'failure') {
-          blocks.getTxEffectLeaves.mockResolvedValue(undefined);
-        }
-
-        const lookup = resolver.getTxEffectMembershipWitness(txHash);
-        const result =
-          outcome === 'success'
-            ? expect(lookup).resolves.toMatchObject({ root })
-            : expect(lookup).rejects.toThrow('after 3 attempts');
-        await Promise.all([result, jest.runAllTimersAsync()]);
-
-        expect(attemptTimes).toEqual([0, 50, 100]);
-        expect(timer.ms()).toBe(100);
-      } finally {
-        jest.useRealTimers();
-      }
-    });
-
-    it('can succeed on the third attempt', async () => {
-      blocks.getTxEffectLeaves.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined);
-
-      const witness = await resolver.getTxEffectMembershipWitness(txHash);
-
-      expect(witness?.root).toEqual(root);
-      expect(blocks.getTxLocation).toHaveBeenCalledTimes(3);
-    });
-
-    it('retries when the header hash does not match the indexed block', async () => {
-      blocks.getBlockData.mockResolvedValueOnce(makeBlockData(new Fr(456)));
-
-      const witness = await resolver.getTxEffectMembershipWitness(txHash);
-
-      expect(witness?.root).toEqual(root);
-      expect(blocks.getTxLocation).toHaveBeenCalledTimes(2);
-    });
-
-    it('uses the updated transaction location on retry', async () => {
-      const newBlockNumber = BlockNumber(8);
-      blocks.getTxLocation
-        .mockResolvedValueOnce({ blockNumber: BLOCK_NUMBER, blockHash: BlockHash.random(), txIndexInBlock: 1 })
-        .mockResolvedValue({ blockNumber: newBlockNumber, blockHash: blockData.blockHash, txIndexInBlock: 0 });
-      blocks.getBlockData.mockImplementation(({ number }) =>
-        Promise.resolve(number === newBlockNumber ? blockData : makeBlockData(new Fr(456))),
+      await expect(lookup).rejects.toThrow(
+        `tx ${txHash} is indexed in block ${BLOCK_NUMBER} (${blockData.blockHash}) but the ${problem}`,
       );
-
-      const witness = await resolver.getTxEffectMembershipWitness(txHash);
-
-      expect(witness?.blockNumber).toBe(newBlockNumber);
-      expect(witness?.root).toEqual(root);
-      expect(witness?.leafIndex).toBe(0n);
     });
 
-    it('returns undefined when the transaction disappears during retry', async () => {
-      blocks.getTxLocation
-        .mockResolvedValueOnce({ blockNumber: BLOCK_NUMBER, blockHash: blockData.blockHash, txIndexInBlock: 0 })
-        .mockResolvedValue(undefined);
-      blocks.getTxEffectLeaves.mockResolvedValueOnce(undefined);
-
-      expect(await resolver.getTxEffectMembershipWitness(txHash)).toBeUndefined();
-    });
-
-    it.each(['missing block', 'hash mismatch', 'missing leaves', 'missing categories hash'])(
-      'fails after three attempts with %s',
-      async condition => {
-        if (condition === 'missing block') {
-          blocks.getBlockData.mockResolvedValue(undefined);
-        } else if (condition === 'hash mismatch') {
-          blocks.getBlockData.mockResolvedValue(makeBlockData(root));
-        } else if (condition === 'missing categories hash') {
-          blocks.getTxEffectCategoriesHash.mockResolvedValue(undefined);
-        } else {
-          blocks.getTxEffectLeaves.mockResolvedValue(undefined);
-        }
-
-        await expect(resolver.getTxEffectMembershipWitness(txHash)).rejects.toThrow('after 3 attempts');
-        expect(blocks.getTxLocation).toHaveBeenCalledTimes(3);
-      },
-    );
-
-    it('throws without retrying when stored leaves do not match the header root', async () => {
+    it('throws when stored leaves do not match the header root', async () => {
       blocks.getTxEffectLeaves.mockResolvedValue([new Fr(456)]);
 
       await expect(resolver.getTxEffectMembershipWitness(txHash)).rejects.toThrow('does not match its header');
-      expect(blocks.getTxLocation).toHaveBeenCalledTimes(1);
     });
 
-    it('throws without retrying when the transaction index is outside the stored leaves', async () => {
+    it('throws when the transaction index is outside the stored leaves', async () => {
+      blocks.getTxEffectCategoriesHash.mockResolvedValue(new Fr(456));
       blocks.getTxLocation.mockResolvedValue({
         blockNumber: BLOCK_NUMBER,
         blockHash: blockData.blockHash,
@@ -173,15 +113,13 @@ describe('TxEffectsTreeResolver', () => {
       });
 
       await expect(resolver.getTxEffectMembershipWitness(txHash)).rejects.toThrow('out of bounds');
-      expect(blocks.getTxLocation).toHaveBeenCalledTimes(1);
     });
 
-    it('propagates database errors without retrying', async () => {
+    it('propagates database errors', async () => {
       const error = new Error('Store is closed');
       blocks.getBlockData.mockRejectedValue(error);
 
       await expect(resolver.getTxEffectMembershipWitness(txHash)).rejects.toBe(error);
-      expect(blocks.getTxLocation).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -239,6 +177,83 @@ describe('TxEffectsTreeResolver', () => {
     expect(witness!.siblingPath.toFields()).toEqual([storedLeaves[1]]);
   });
 });
+
+describe('TxEffectsTreeResolver over a real store', () => {
+  let db: AztecAsyncKVStore;
+  let store: BlockStore;
+  let resolver: TxEffectsTreeResolver;
+
+  /** Runs after the resolver has read the tx location, and before it reads the block the location points at. */
+  let afterLocationRead: () => Promise<void>;
+
+  beforeEach(async () => {
+    db = await openTmpStore('tx_effects_tree_resolver_test');
+    store = createArchiverDataStores(db, BlockHash.random()).blocks;
+    afterLocationRead = () => Promise.resolve();
+    const view: TxEffectsTreeStoreView = {
+      getTxLocation: async txHash => {
+        const location = await store.getTxLocation(txHash);
+        await afterLocationRead();
+        return location;
+      },
+      getBlockData: query => store.getBlockData(query),
+      getTxEffectLeaves: blockHash => store.getTxEffectLeaves(blockHash),
+      getTxEffectCategoriesHash: (blockHash, index) => store.getTxEffectCategoriesHash(blockHash, index),
+    };
+    resolver = new TxEffectsTreeResolver(view, db);
+  });
+
+  afterEach(async () => {
+    await db.close();
+  });
+
+  it('answers from the chain it started on when a reorg commits mid-request', async () => {
+    const block = await makeBlock(BlockNumber(1), 2);
+    const replacement = await makeBlock(BlockNumber(1), 2);
+    await store.addProposedBlock(block);
+    const requestPaused = promiseWithResolvers<void>();
+    const resumeRequest = promiseWithResolvers<void>();
+    afterLocationRead = () => {
+      requestPaused.resolve();
+      return resumeRequest.promise;
+    };
+
+    const txEffect = block.body.txEffects[1];
+    const request = resolver.getTxEffectMembershipWitness(txEffect.txHash);
+    await requestPaused.promise;
+    const reorg = db.transactionAsync(async () => {
+      await store.removeBlocksAfter(BlockNumber(0));
+      await store.addProposedBlock(replacement);
+    });
+    try {
+      await withTimeout(reorg, CONCURRENCY_TIMEOUT_MS, 'Write waited for the witness request');
+    } finally {
+      resumeRequest.resolve();
+      await Promise.allSettled([reorg, request]);
+    }
+
+    const witness = await request;
+    expect(witness).toMatchObject({
+      blockNumber: block.number,
+      root: block.header.txEffectsTreeRoot,
+      categoriesHash: await txEffect.computeTxEffectCategoriesHash(),
+    });
+    const leaf = await txEffect.computeTxEffectsTreeLeaf();
+    expect(await verifyTxEffectMembershipWitness(leaf, witness!, block.header.txEffectsTreeRoot)).toBe(true);
+    expect(await resolver.getTxEffectMembershipWitness(txEffect.txHash)).toBeUndefined();
+  });
+});
+
+async function makeBlock(blockNumber: BlockNumber, txsPerBlock: number): Promise<L2Block> {
+  const body = await makeBody(txsPerBlock);
+  return new L2Block(
+    new AppendOnlyTreeSnapshot(Fr.random(), TreeLeafIndex(blockNumber + 1)),
+    BlockHeader.random({ blockNumber, txEffectsTreeRoot: await body.computeTxEffectsTreeRoot() }),
+    body,
+    CheckpointNumber(1),
+    IndexWithinCheckpoint(0),
+  );
+}
 
 function makeBody(txsPerBlock: number): Promise<Body> {
   return Body.random({ txsPerBlock, maxEffects: 1, numPublicCallsPerTx: 1 });
