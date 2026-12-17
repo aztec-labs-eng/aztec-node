@@ -356,7 +356,7 @@ export class EpochSession implements Traceable {
     const published = await this.deps.l2BlockSource.getCheckpoint({ number: toCheckpoint });
     const attestations = published?.checkpoint.archive.root.equals(lastCheckpoint.checkpoint.archive.root)
       ? published.verbatimAttestations
-      : lastCheckpoint.verbatimAttestations;
+      : lastCheckpoint.getVerbatimAttestations();
     if (!attestations) {
       throw new Error(`Checkpoint ${toCheckpoint} has no L1 attestations after confirmation`);
     }

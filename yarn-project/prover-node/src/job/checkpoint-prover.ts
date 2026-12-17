@@ -116,7 +116,7 @@ export class CheckpointProver {
   readonly previousArchiveSiblingPath: Tuple<Fr, typeof ARCHIVE_HEIGHT>;
 
   /** Set at construction for L1-confirmed checkpoints, or via `markConfirmed` when a proposed checkpoint lands on L1. */
-  private _verbatimAttestations: ViemCommitteeAttestations | undefined;
+  private verbatimAttestations: ViemCommitteeAttestations | undefined;
   private confirmedOnL1: boolean;
   /** Resolved with the L1 attestations once confirmed on L1, or rejected on cancel. */
   private readonly confirmed: PromiseWithResolvers<ViemCommitteeAttestations | undefined> = promiseWithResolvers();
@@ -154,7 +154,7 @@ export class CheckpointProver {
     this.epochNumber = args.epochNumber;
     this.slotNumber = args.checkpoint.header.slotNumber;
     this.prioritySlot = args.prioritySlot ?? this.slotNumber;
-    this._verbatimAttestations = args.verbatimAttestations;
+    this.verbatimAttestations = args.verbatimAttestations;
     this.confirmedOnL1 = args.confirmedOnL1 ?? true;
     this.previousBlockHeader = args.previousBlockHeader;
     this.l1ToL2Messages = args.l1ToL2Messages;
@@ -191,8 +191,9 @@ export class CheckpointProver {
     return `${checkpoint.number}:${checkpoint.header.slotNumber}:${checkpoint.archive.root.toString()}`;
   }
 
-  public get verbatimAttestations(): ViemCommitteeAttestations | undefined {
-    return this._verbatimAttestations;
+  /** Returns the L1 verbatim attestations once confirmed on L1, or undefined for an unconfirmed early checkpoint. */
+  public getVerbatimAttestations(): ViemCommitteeAttestations | undefined {
+    return this.verbatimAttestations;
   }
 
   /** True once this checkpoint has been confirmed on L1. */
@@ -206,7 +207,7 @@ export class CheckpointProver {
       return;
     }
     const wasConfirmed = this.confirmedOnL1;
-    this._verbatimAttestations = attestations;
+    this.verbatimAttestations = attestations;
     this.confirmedOnL1 = true;
     if (!wasConfirmed) {
       this.deps.log.info(`Confirmed early CheckpointProver ${this.id} on L1`, {

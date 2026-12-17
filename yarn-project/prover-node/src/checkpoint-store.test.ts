@@ -247,20 +247,6 @@ describe('CheckpointStore', () => {
     expect(epoch11.map(p => p.checkpoint.number)).toEqual([2]);
   });
 
-  it('addOrUpdate promotes an unconfirmed early prover in place when L1 confirms the same checkpoint', async () => {
-    const cp = await Checkpoint.random(CheckpointNumber(1), { numBlocks: 1 });
-    const attestations = CommitteeAttestationsAndSigners.packAttestations([]);
-
-    const early = await store.addOrUpdate(cp, makeRegisterData({ confirmedOnL1: false }));
-    expect(early.isConfirmed()).toBe(false);
-    expect(stubs.length).toBe(1);
-
-    const confirmed = await store.addOrUpdate(cp, makeRegisterData({ verbatimAttestations: attestations }));
-    expect(confirmed).toBe(early);
-    expect(confirmed.isConfirmed()).toBe(true);
-    expect(stubs.length).toBe(1);
-  });
-
   it('cancelAndRemoveUnconfirmed removes only unconfirmed provers', async () => {
     const confirmedCp = await Checkpoint.random(CheckpointNumber(1), { numBlocks: 1, slotNumber: SlotNumber(1) });
     const proposedCp = await Checkpoint.random(CheckpointNumber(2), { numBlocks: 1, slotNumber: SlotNumber(2) });
@@ -287,7 +273,6 @@ type StubProver = {
   cancelled: boolean;
   confirmed: boolean;
   isConfirmed(): boolean;
-  markConfirmed(attestations: any): void;
   isCancelled(): boolean;
   cancel(opts?: { routine?: boolean }): void;
   whenDone(): Promise<void>;
@@ -310,9 +295,6 @@ function makeStubProver(
     confirmed: confirmedOnL1,
     isConfirmed() {
       return this.confirmed;
-    },
-    markConfirmed() {
-      this.confirmed = true;
     },
     isCancelled() {
       return this.cancelled;

@@ -28,6 +28,7 @@ import type { L1ToL2MessageSource } from '@aztec-labs/stdlib/messaging';
 import { MerkleTreeId } from '@aztec-labs/stdlib/trees';
 
 import type { CheckpointStore, RegisterCheckpointData } from './checkpoint-store.js';
+import { getCheckpointedEpoch } from './early-block-prover.js';
 import type { EpochProofStatus } from './epoch-proof-status.js';
 
 /**
@@ -318,13 +319,10 @@ export class CheckpointFollower implements L2BlockStreamEventHandler {
       }
     } else {
       // Remove any unconfirmed proposed checkpoint that contradicts or is overtaken by this L1 checkpoint.
-      const stale = this.deps.checkpointStore.cancelAndRemoveUnconfirmed(
-        p => p.checkpoint.number <= checkpoint.number || p.slotNumber === checkpoint.header.slotNumber,
+      await this.dropUnconfirmedProvers(
+        p =>
+          p.checkpoint.number <= checkpoint.number || p.checkpoint.header.slotNumber === checkpoint.header.slotNumber,
       );
-      if (stale.length > 0) {
-        const affectedEpochs = unique(stale.map(p => Number(p.epochNumber))).map(n => EpochNumber(n));
-        await this.deps.handlers.onPruned(affectedEpochs);
-      }
       const registerData = await this.collectRegisterData(checkpoint, published);
       await this.deps.checkpointStore.addOrUpdate(checkpoint, registerData);
     }
@@ -486,10 +484,21 @@ export class CheckpointFollower implements L2BlockStreamEventHandler {
           `No block data found for prune target block ${prunedToBlock.number}; cannot clamp checkpoint cursor`,
         );
       }
-      // One below the checkpoint that holds the target block: a target inside a checkpoint leaves that checkpoint
-      // partly orphaned, so it must be registered again. Moving back too far only re-registers a checkpoint. Not
-      // moving back far enough would skip a rebuilt checkpoint with the same number.
-      cursorFloor = CheckpointNumber(Math.max(0, Number(targetData.checkpointNumber) - 1));
+      const [targetCheckpoint] = await this.deps.l2BlockSource.getCheckpointsData({
+        from: targetData.checkpointNumber,
+        limit: 1,
+      });
+      const isLastBlockOfCheckpoint =
+        targetCheckpoint !== undefined &&
+        targetCheckpoint.checkpointNumber === targetData.checkpointNumber &&
+        targetCheckpoint.startBlock + targetCheckpoint.blockCount - 1 === prunedToBlock.number;
+      // Keep the cursor at the target's checkpoint when the prune target is its last block (e.g. a proposed
+      // checkpoint missed L1 and pruned back to the confirmed tip), so the next proposed checkpoint stays contiguous
+      // with the cursor and can be proven early. Step back one when the target falls inside the checkpoint (partly
+      // orphaned) or its checkpoint metadata is unavailable.
+      cursorFloor = isLastBlockOfCheckpoint
+        ? targetData.checkpointNumber
+        : CheckpointNumber(Math.max(0, Number(targetData.checkpointNumber) - 1));
     }
 
     const affected = this.deps.checkpointStore.cancelAndRemoveAboveBlock(prunedToBlock.number);
@@ -538,12 +547,8 @@ export class CheckpointFollower implements L2BlockStreamEventHandler {
       const l1Constants = await this.deps.l2BlockSource.getL1Constants();
       const epochNumber = getEpochAtSlot(proposed.header.slotNumber, l1Constants);
 
-      // Same broker-safety rule as EarlyBlockProver: do not submit proving jobs for a newer epoch before a
-      // checkpoint of that epoch has landed on L1, or the broker drops jobs of earlier epochs whose submission window
-      // is still open.
-      const checkpointed = (await this.deps.l2BlockSource.getBlockNumber({ tag: 'checkpointed' })) ?? BlockNumber.ZERO;
-      const checkpointedHeader = (await this.deps.l2BlockSource.getBlockData({ number: checkpointed }))?.header;
-      if (!checkpointedHeader || epochNumber > getEpochAtSlot(checkpointedHeader.getSlot(), l1Constants)) {
+      const { checkpointedEpoch } = await getCheckpointedEpoch(this.deps.l2BlockSource, l1Constants);
+      if (checkpointedEpoch === undefined || epochNumber > checkpointedEpoch) {
         return;
       }
 
