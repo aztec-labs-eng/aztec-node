@@ -353,6 +353,8 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### New features
 
+- **`SetPublicAuthwitContractInteraction.create`, `lookupValidity` and `RegisterPostQuantumPublicKeyInteraction` accept the address of the registry to use**, as an optional last argument. A contract checks public authwits, and reads post-quantum public keys, in the version of the standard contract that its release of Aztec.nr uses, such as `StandardContractAddress.AuthRegistry['6.0.0']`, so an app acting for a contract compiled with an earlier release passes that version. They use the version that contracts compiled with the same release use if none is passed.
+
 #### Breaking changes
 
 - **`offchain_receive` takes a message's `payload` instead of its `ciphertext`** in contracts compiled with this version's Aztec.nr. The payload grows from 15 to 52 fields, so transports need room for about 1.6 kB per message instead of 480 bytes.
@@ -380,6 +382,13 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 #### New features
 
 #### Breaking changes
+
+- **`aztec-wallet` refers to standard contracts by versioned aliases, such as `contracts:AuthRegistryV6_0_0`.** An alias names the first stable release that shipped that version of the contract, and refers to the same address in every later release. Contracts compiled with different Aztec.nr releases can use different versions, and all of them can be referred to. A plain alias, such as `contracts:AuthRegistry`, now fails with the versions to choose from, including in wallets where an earlier CLI stored it. An alias with one of those names that you gave to a contract of your own still works.
+
+  ```diff
+  - aztec-wallet simulate get_non_interactive_handshakes -ca contracts:HandshakeRegistry --args accounts:alice 0 -f alice
+  + aztec-wallet simulate get_non_interactive_handshakes -ca contracts:HandshakeRegistryV6_0_0 --args accounts:alice 0 -f alice
+  ```
 
 #### Deprecations
 
