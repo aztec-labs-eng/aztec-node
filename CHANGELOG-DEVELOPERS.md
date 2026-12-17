@@ -52,6 +52,28 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
   + env.execute_utility([owner], Token::at(token).balance_of_private(owner));
   ```
 
+- **`deliver_offchain_message` is renamed `deliver_offchain_message_with_ecdh_secret`, and is unconstrained**, so calling it takes an `unsafe` block.
+
+  ```diff
+  - deliver_offchain_message(ciphertext, recipient);
+  + // Safety: offchain messages are unconstrained.
+  + unsafe { deliver_offchain_message_with_ecdh_secret(ciphertext, recipient) };
+  ```
+
+- **`OffchainMessage.ciphertext` is renamed `payload` and has a larger capacity, and `OffchainMessageWithTx` has a new `messaging_secret` field.** The payload has 52 fields, or 15 in messages from contracts built with earlier versions, and `offchain_receive` rejects any other length. Code that spells out its capacity replaces `MESSAGE_CIPHERTEXT_LEN` with `OFFCHAIN_MESSAGE_PAYLOAD_LEN`, from `aztec::messages::offchain_messages`. Custom `OffchainInboxSync` functions get the ciphertext and the messaging secret of a message with `get_message_ciphertext` and `derive_hybrid_messaging_secret`, from `aztec::messages::processing::offchain`.
+
+  ```diff
+  - let ciphertext: BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN> = message.ciphertext;
+  + let payload: BoundedVec<Field, OFFCHAIN_MESSAGE_PAYLOAD_LEN> = message.payload;
+
+   OffchainMessageWithTx {
+  -    message_ciphertext: message.ciphertext,
+  +    message_ciphertext: get_message_ciphertext(message),
+  +    messaging_secret: derive_hybrid_messaging_secret(message, contract_address),
+       resolved_tx,
+   }
+  ```
+
 - **The `MessageEncryption` trait and the `AES128` type are removed** ([#662](https://github.com/aztec-labs-eng/aztec-node/pull/662)). Their operations are free functions in `aztec::messages::encryption::aes128`, so code that imports the trait no longer compiles.
 
   ```diff
@@ -148,6 +170,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Deprecations
 
+- **`AuthorizationResponse` replaces `UtilityCallAuthorizationResponse`.** The old name still works and is deprecated.
 - **`computeMessagingSecretFromPoint` replaces `computeAppSiloedSharedSecretFromPoint` and `appSiloEcdhSharedSecretPoint`, and `computeEcdhMessagingSecret` replaces `appSiloEcdhSharedSecret`** in `@aztec-labs/stdlib/logs` ([#756](https://github.com/aztec-labs-eng/aztec-node/pull/756)). The old names still work and are deprecated.
 - **Tagging secrets are renamed messaging secrets** ([#646](https://github.com/aztec-labs-eng/aztec-node/pull/646)). The old names still work and are deprecated. On the PXE, `registerMessagingSecretSource`, `getMessagingSecretSources` and `removeMessagingSecretSource` replace `registerTaggingSecretSource`, `getTaggingSecretSources` and `removeTaggingSecretSource`, and the `MessagingSecretSource` and `RegisteredMessagingSecretSource` types replace `TaggingSecretSource` and `RegisteredTaggingSecretSource`. In `@aztec-labs/pxe/config`, `MessagingSecretStrategy`, `MessagingSecretStrategyRequest`, `ResolveMessagingSecretStrategy` and `defaultMessagingSecretStrategy` replace `TaggingSecretStrategy`, `TaggingSecretStrategyRequest`, `ResolveTaggingSecretStrategy` and `defaultTaggingSecretStrategy`. In `@aztec-labs/stdlib/logs`, `MessagingSecret`, `MessagingSecretSchema` and `messagingSecretFromString` replace `AppTaggingSecret`, `AppTaggingSecretSchema` and `appTaggingSecretFromString`, and `computeAddressDerivedSharedSecretPoint` replaces `computeSharedTaggingSecret`.
 
@@ -161,6 +184,22 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 #### New features
 
 #### Breaking changes
+
+- **`offchain_receive` takes a message's `payload` instead of its `ciphertext`** in contracts compiled with this version's Aztec.nr. The payload grows from 15 to 52 fields, so transports need room for about 1.6 kB per message instead of 480 bytes.
+
+  ```diff
+   await contract.methods
+     .offchain_receive([
+       {
+  -      ciphertext: message.payload,
+  +      payload: message.payload,
+         recipient: message.recipient,
+         tx_hash: txHash.hash,
+         anchor_block_timestamp: message.anchorBlockTimestamp,
+       },
+     ])
+     .simulate({ from: message.recipient });
+  ```
 
 #### Deprecations
 
