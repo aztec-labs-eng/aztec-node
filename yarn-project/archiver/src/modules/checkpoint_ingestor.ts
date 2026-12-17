@@ -394,7 +394,8 @@ export class CheckpointIngestor {
         // is detected and skipped (rather than tripping the addCheckpoints consecutive-number
         // check and causing the sync point to roll back in a loop).
         await this.recordRejected(calldataCheckpoint, 'invalid-attestations');
-        rejectedChainsOnL1.delete(calldataCheckpoint.checkpointNumber);
+        // Its own attestations justify reporting descendants even if replay hasn't cleared older rejections yet.
+        rejectedChainsOnL1.set(calldataCheckpoint.checkpointNumber, true);
 
         continue;
       }
