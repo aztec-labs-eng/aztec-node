@@ -1,7 +1,8 @@
 import { times } from '@aztec-labs/foundation/collection';
-import { parseGwei } from 'viem';
+import { mock } from 'jest-mock-extended';
+import { type GetBlockReturnType, parseGwei } from 'viem';
 
-import type { ViemClient } from '../types.js';
+import type { ViemPublicClient } from '../types.js';
 import { captureWindowBlockFees } from './l1_fee_analyzer.js';
 
 // Window [1000, 1072). Blocks are spaced 12s apart with block 100 at ts 988, so:
@@ -12,12 +13,8 @@ describe('captureWindowBlockFees', () => {
   const WINDOW_START_S = 1000n;
   const WINDOW_END_S = 1072n;
 
-  const makeBlock = (number: bigint, timestamp: bigint) => ({
-    number,
-    timestamp,
-    baseFeePerGas: parseGwei('1'),
-    blobGasUsed: 0n,
-  });
+  const makeBlock = (number: bigint, timestamp: bigint) =>
+    mock<GetBlockReturnType>({ number, timestamp, baseFeePerGas: parseGwei('1'), blobGasUsed: 0n });
 
   const buildChain = (headNumber: number) => {
     const blocks = new Map<bigint, ReturnType<typeof makeBlock>>();
@@ -33,24 +30,29 @@ describe('captureWindowBlockFees', () => {
     blocks: Map<bigint, ReturnType<typeof makeBlock>>,
     headNumber: bigint,
     rewardsByNumber: Record<number, [string, string]> = {},
-  ) =>
-    ({
-      getBlock: (args: { blockTag?: string; blockNumber?: bigint }) =>
-        Promise.resolve(args.blockTag === 'latest' ? blocks.get(headNumber) : blocks.get(args.blockNumber!)),
-      getFeeHistory: (args: { blockCount: number; blockNumber: bigint; rewardPercentiles: number[] }) => {
-        const oldestBlock = args.blockNumber - BigInt(args.blockCount) + 1n;
-        const reward = times(args.blockCount, i => {
-          const [min, p75] = rewardsByNumber[Number(oldestBlock) + i] ?? ['0', '0'];
-          return [parseGwei(min), parseGwei(p75)];
-        });
-        return Promise.resolve({
-          oldestBlock,
-          baseFeePerGas: times(args.blockCount + 1, () => parseGwei('1')),
-          gasUsedRatio: times(args.blockCount, () => 0.5),
-          reward,
-        });
-      },
-    }) as unknown as ViemClient;
+  ) => {
+    const client = mock<ViemPublicClient>();
+    client.getBlock
+      .calledWith(expect.objectContaining({ blockTag: 'latest' }))
+      .mockResolvedValue(blocks.get(headNumber)!);
+    for (const [blockNumber, block] of blocks) {
+      client.getBlock.calledWith(expect.objectContaining({ blockNumber })).mockResolvedValue(block);
+    }
+    client.getFeeHistory.mockImplementation(args => {
+      const oldestBlock = args.blockNumber! - BigInt(args.blockCount) + 1n;
+      const reward = times(args.blockCount, i => {
+        const [min, p75] = rewardsByNumber[Number(oldestBlock) + i] ?? ['0', '0'];
+        return [parseGwei(min), parseGwei(p75)];
+      });
+      return Promise.resolve({
+        oldestBlock,
+        baseFeePerGas: times(args.blockCount + 1, () => parseGwei('1')),
+        gasUsedRatio: times(args.blockCount, () => 0.5),
+        reward,
+      });
+    });
+    return client;
+  };
 
   it('returns only the in-window blocks, chronologically, when the head is past the window', async () => {
     const blocks = buildChain(108);
@@ -89,25 +91,22 @@ describe('captureWindowBlockFees', () => {
     const blocks = buildChain(108);
     const calls: { blockCount: number; blockNumber: bigint }[] = [];
     const client = makeClient(blocks, 108n);
-    const inner = client.getFeeHistory.bind(client);
-    client.getFeeHistory = args => {
+    const inner = client.getFeeHistory.getMockImplementation()!;
+    client.getFeeHistory.mockImplementation(args => {
       calls.push({ blockCount: args.blockCount, blockNumber: args.blockNumber! });
       return inner(args);
-    };
+    });
     await captureWindowBlockFees(client, WINDOW_START_S, WINDOW_END_S);
     expect(calls).toEqual([{ blockCount: 6, blockNumber: 106n }]);
   });
 
   it('never throws when the RPC fails', async () => {
-    const failingClient = { getBlock: () => Promise.reject(new Error('rpc down')) } as unknown as ViemClient;
+    const failingClient = mock<ViemPublicClient>();
+    failingClient.getBlock.mockRejectedValue(new Error('rpc down'));
     await expect(captureWindowBlockFees(failingClient, WINDOW_START_S, WINDOW_END_S)).resolves.toEqual([]);
 
-    const blocks = buildChain(108);
-    const failingFeeHistory = {
-      getBlock: (args: { blockTag?: string; blockNumber?: bigint }) =>
-        Promise.resolve(args.blockTag === 'latest' ? blocks.get(108n) : blocks.get(args.blockNumber!)),
-      getFeeHistory: () => Promise.reject(new Error('rpc down')),
-    } as unknown as ViemClient;
+    const failingFeeHistory = makeClient(buildChain(108), 108n);
+    failingFeeHistory.getFeeHistory.mockRejectedValue(new Error('rpc down'));
     await expect(captureWindowBlockFees(failingFeeHistory, WINDOW_START_S, WINDOW_END_S)).resolves.toEqual([]);
   });
 });

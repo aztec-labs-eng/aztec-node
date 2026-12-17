@@ -6,11 +6,12 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { retryUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { bufferToHex } from '@aztec-labs/foundation/string';
+import { InMemoryFileStore } from '@aztec-labs/stdlib/file-store';
 import { jest } from '@jest/globals';
 import http from 'http';
 import type { AddressInfo } from 'net';
 
-import type { FileStoreBlobClient } from '../filestore/filestore_blob_client.js';
+import { FileStoreBlobClient } from '../filestore/filestore_blob_client.js';
 import { HttpBlobClient } from './http.js';
 
 const blobOptions = { l1BlockTimestamp: 1655733624n, isHistoricalSync: true };
@@ -553,7 +554,7 @@ describe('HttpBlobClient', () => {
           l1ConsensusHostUrls: [`http://localhost:${consensusHostPort}`],
           archiveApiUrl: `https://api.blobscan.com`,
         },
-        { fileStoreClients: [mockFileStore as unknown as FileStoreBlobClient] },
+        { fileStoreClients: [mockFileStore] },
       );
 
       // Blob 2 only in archive
@@ -601,7 +602,7 @@ describe('HttpBlobClient', () => {
       const mockFileStore = new MockFileStoreBlobClient();
       blobs.forEach(b => mockFileStore.addBlob(b));
 
-      const client = new HttpBlobClient({}, { fileStoreClients: [mockFileStore as unknown as FileStoreBlobClient] });
+      const client = new HttpBlobClient({}, { fileStoreClients: [mockFileStore] });
 
       // Request blobs in a specific order: blob3, blob1, blob2, blob1 (with duplicate)
       const retrievedBlobs = await client.getBlobSidecar(
@@ -715,15 +716,17 @@ class TestHttpBlobClient extends HttpBlobClient {
   }
 }
 
-class MockFileStoreBlobClient {
+class MockFileStoreBlobClient extends FileStoreBlobClient {
   private files = new Map<string, BlobJson>();
 
   constructor(
-    private basePath: string = 'aztec-1-1-0x1234',
+    basePath: string = 'aztec-1-1-0x1234',
     private shouldFail: boolean = false,
-  ) {}
+  ) {
+    super(new InMemoryFileStore(basePath), basePath);
+  }
 
-  getBlobsByHashes(blobHashes: string[]): Promise<BlobJson[]> {
+  override getBlobsByHashes(blobHashes: string[]): Promise<BlobJson[]> {
     if (this.shouldFail) {
       return Promise.reject(new Error('FileStore connection failed'));
     }
@@ -737,11 +740,11 @@ class MockFileStoreBlobClient {
     return Promise.resolve(results);
   }
 
-  exists(versionedBlobHash: string): Promise<boolean> {
+  override exists(versionedBlobHash: string): Promise<boolean> {
     return Promise.resolve(this.files.has(versionedBlobHash));
   }
 
-  saveBlob(blob: Blob, _skipIfExists = true): Promise<void> {
+  override saveBlob(blob: Blob, _skipIfExists = true): Promise<void> {
     if (this.shouldFail) {
       return Promise.reject(new Error('FileStore save failed'));
     }
@@ -750,15 +753,11 @@ class MockFileStoreBlobClient {
     return Promise.resolve();
   }
 
-  async saveBlobs(blobs: Blob[], skipIfExists = true): Promise<void> {
+  override async saveBlobs(blobs: Blob[], skipIfExists = true): Promise<void> {
     await Promise.all(blobs.map(blob => this.saveBlob(blob, skipIfExists)));
   }
 
-  getBaseUrl(): string {
-    return this.basePath;
-  }
-
-  testConnection(): Promise<boolean> {
+  override testConnection(): Promise<boolean> {
     return Promise.resolve(!this.shouldFail);
   }
 
@@ -783,7 +782,7 @@ describe('HttpBlobClient FileStore Integration', () => {
       const mockFileStore = new MockFileStoreBlobClient();
       testBlobs.forEach(b => mockFileStore.addBlob(b));
 
-      const client = new HttpBlobClient({}, { fileStoreClients: [mockFileStore as unknown as FileStoreBlobClient] });
+      const client = new HttpBlobClient({}, { fileStoreClients: [mockFileStore] });
 
       const retrievedBlobs = await client.getBlobSidecar('0x1234', testBlobsHashes, blobOptions);
 
@@ -802,10 +801,7 @@ describe('HttpBlobClient FileStore Integration', () => {
       const client = new HttpBlobClient(
         {},
         {
-          fileStoreClients: [
-            mockFileStore1 as unknown as FileStoreBlobClient,
-            mockFileStore2 as unknown as FileStoreBlobClient,
-          ],
+          fileStoreClients: [mockFileStore1, mockFileStore2],
         },
       );
 
@@ -825,10 +821,7 @@ describe('HttpBlobClient FileStore Integration', () => {
       const client = new HttpBlobClient(
         {},
         {
-          fileStoreClients: [
-            mockFileStore1 as unknown as FileStoreBlobClient,
-            mockFileStore2 as unknown as FileStoreBlobClient,
-          ],
+          fileStoreClients: [mockFileStore1, mockFileStore2],
         },
       );
 
@@ -845,10 +838,7 @@ describe('HttpBlobClient FileStore Integration', () => {
       const client = new HttpBlobClient(
         {},
         {
-          fileStoreClients: [
-            failingFileStore as unknown as FileStoreBlobClient,
-            workingFileStore as unknown as FileStoreBlobClient,
-          ],
+          fileStoreClients: [failingFileStore, workingFileStore],
         },
       );
 
@@ -863,10 +853,7 @@ describe('HttpBlobClient FileStore Integration', () => {
       const mockUploadStore = new MockFileStoreBlobClient();
       const saveBlobsSpy = jest.spyOn(mockUploadStore, 'saveBlobs');
 
-      const client = new HttpBlobClient(
-        {},
-        { fileStoreUploadClient: mockUploadStore as unknown as FileStoreBlobClient },
-      );
+      const client = new HttpBlobClient({}, { fileStoreUploadClient: mockUploadStore });
 
       const success = await client.sendBlobsToFilestore(testBlobs);
 
@@ -885,7 +872,7 @@ describe('HttpBlobClient FileStore Integration', () => {
     it('should handle filestore upload failure gracefully', async () => {
       const failingStore = new MockFileStoreBlobClient('failing', true);
 
-      const client = new HttpBlobClient({}, { fileStoreUploadClient: failingStore as unknown as FileStoreBlobClient });
+      const client = new HttpBlobClient({}, { fileStoreUploadClient: failingStore });
 
       const success = await client.sendBlobsToFilestore(testBlobs);
 
@@ -902,7 +889,7 @@ describe('HttpBlobClient FileStore Integration', () => {
       const client = new HttpBlobClient(
         {},
         {
-          fileStoreClients: [mockFileStore as unknown as FileStoreBlobClient],
+          fileStoreClients: [mockFileStore],
           onBlobsFetched,
         },
       );
@@ -925,8 +912,8 @@ describe('HttpBlobClient FileStore Integration', () => {
       const client = new HttpBlobClient(
         {},
         {
-          fileStoreClients: [mockFileStore as unknown as FileStoreBlobClient],
-          fileStoreUploadClient: mockUploadStore as unknown as FileStoreBlobClient,
+          fileStoreClients: [mockFileStore],
+          fileStoreUploadClient: mockUploadStore,
         },
       );
 
@@ -944,10 +931,7 @@ describe('HttpBlobClient FileStore Integration', () => {
       const mockFileStore = new MockFileStoreBlobClient();
       const testConnectionSpy = jest.spyOn(mockFileStore, 'testConnection');
 
-      const client = new HttpBlobClient(
-        { blobAllowEmptySources: true },
-        { fileStoreClients: [mockFileStore as unknown as FileStoreBlobClient] },
-      );
+      const client = new HttpBlobClient({ blobAllowEmptySources: true }, { fileStoreClients: [mockFileStore] });
 
       await client.testSources();
 
@@ -957,10 +941,7 @@ describe('HttpBlobClient FileStore Integration', () => {
     it('should not throw when filestore is reachable', async () => {
       const mockFileStore = new MockFileStoreBlobClient();
 
-      const client = new HttpBlobClient(
-        { blobAllowEmptySources: true },
-        { fileStoreClients: [mockFileStore as unknown as FileStoreBlobClient] },
-      );
+      const client = new HttpBlobClient({ blobAllowEmptySources: true }, { fileStoreClients: [mockFileStore] });
 
       await expect(client.testSources()).resolves.not.toThrow();
     });
@@ -969,7 +950,7 @@ describe('HttpBlobClient FileStore Integration', () => {
       const mockFileStore = new MockFileStoreBlobClient();
 
       // No blob client, no consensus, but filestore is available
-      const client = new HttpBlobClient({}, { fileStoreClients: [mockFileStore as unknown as FileStoreBlobClient] });
+      const client = new HttpBlobClient({}, { fileStoreClients: [mockFileStore] });
 
       // Should not throw because filestore counts as a successful source
       await expect(client.testSources()).resolves.not.toThrow();
@@ -978,10 +959,7 @@ describe('HttpBlobClient FileStore Integration', () => {
     it('should handle filestore connection failure', async () => {
       const failingStore = new MockFileStoreBlobClient('failing', true);
 
-      const client = new HttpBlobClient(
-        { blobAllowEmptySources: false },
-        { fileStoreClients: [failingStore as unknown as FileStoreBlobClient] },
-      );
+      const client = new HttpBlobClient({ blobAllowEmptySources: false }, { fileStoreClients: [failingStore] });
 
       await expect(client.testSources()).rejects.toThrow('Blob client running with consensusSuperNodes=0');
     });
@@ -994,7 +972,7 @@ describe('HttpBlobClient FileStore Integration', () => {
       const mockFileStore = new MockFileStoreBlobClient();
       const getBlobsByHashesSpy = jest.spyOn(mockFileStore, 'getBlobsByHashes');
 
-      const client = new HttpBlobClient({}, { fileStoreClients: [mockFileStore as unknown as FileStoreBlobClient] });
+      const client = new HttpBlobClient({}, { fileStoreClients: [mockFileStore] });
 
       const promise = client.getBlobSidecar('0x1234', testBlobsHashes, { l1BlockTimestamp: 1655733624n });
 
@@ -1014,7 +992,7 @@ describe('HttpBlobClient FileStore Integration', () => {
       testBlobs.forEach(b => mockFileStore.addBlob(b));
       const getBlobsByHashesSpy = jest.spyOn(mockFileStore, 'getBlobsByHashes');
 
-      const client = new HttpBlobClient({}, { fileStoreClients: [mockFileStore as unknown as FileStoreBlobClient] });
+      const client = new HttpBlobClient({}, { fileStoreClients: [mockFileStore] });
 
       await client.getBlobSidecar('0x1234', testBlobsHashes, blobOptions);
 
@@ -1080,7 +1058,7 @@ describe('HttpBlobClient FileStore Integration', () => {
           l1ChainId: 11155111,
           l1ConsensusHostUrls: [`http://localhost:${consensusHostPort}`],
         },
-        { fileStoreClients: [mockFileStore as unknown as FileStoreBlobClient] },
+        { fileStoreClients: [mockFileStore] },
       );
 
       const retrievedBlobs = await client.getBlobSidecar('0x1234', testBlobsHashes, blobOptions);
@@ -1102,7 +1080,7 @@ describe('HttpBlobClient FileStore Integration', () => {
           l1ConsensusHostUrls: [`http://localhost:${consensusHostPort}`],
           blobPreferFilestores: true,
         },
-        { fileStoreClients: [mockFileStore as unknown as FileStoreBlobClient] },
+        { fileStoreClients: [mockFileStore] },
       );
 
       const fetchBlobSpy = jest.spyOn(client, 'fetchBlobSidecars');
@@ -1126,7 +1104,7 @@ describe('HttpBlobClient FileStore Integration', () => {
           l1ChainId: 11155111,
           l1ConsensusHostUrls: [`http://localhost:${consensusHostPort}`],
         },
-        { fileStoreClients: [mockFileStore as unknown as FileStoreBlobClient] },
+        { fileStoreClients: [mockFileStore] },
       );
 
       const retrievedBlobs = await client.getBlobSidecar('0x1234', testBlobsHashes, blobOptions);

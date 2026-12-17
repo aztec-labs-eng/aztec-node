@@ -261,7 +261,7 @@ describe('ValidatorClient HA Integration', () => {
       l1ToL2MessageSource,
       config,
       blobClient,
-      undefined as unknown as ValidatorHASigner,
+      haSigner,
       dateProvider,
       getTelemetryClient(),
     ) as ValidatorClient;

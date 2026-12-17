@@ -1,7 +1,8 @@
 import { MULTI_CALL_3_ADDRESS } from '@aztec-labs/ethereum/contracts';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
-import { BlockNotFoundError } from 'viem';
+import { type MockProxy, mock } from 'jest-mock-extended';
+import { BlockNotFoundError, type GetBlockReturnType } from 'viem';
 
 import { type SentInboxMessage, isL1BlockCanonical, validateL1ToL2MessageBatchBuckets } from './l1_to_l2_seeding.js';
 
@@ -127,24 +128,26 @@ describe('validateL1ToL2MessageBatchBuckets', () => {
 describe('isL1BlockCanonical', () => {
   const blockHash = `0x${'ab'.repeat(32)}`;
 
-  /** The canonicality check only reads a block by number, so a stub of that one action is enough. */
-  const clientWhose = (getBlock: () => Promise<{ hash: string }>) =>
-    ({ getBlock }) as unknown as ExtendedViemWalletClient;
+  let client: MockProxy<ExtendedViemWalletClient>;
+
+  beforeEach(() => {
+    client = mock<ExtendedViemWalletClient>();
+  });
 
   it('accepts a height that still carries the receipt block hash', async () => {
-    const client = clientWhose(() => Promise.resolve({ hash: blockHash.toUpperCase() }));
+    client.getBlock.mockResolvedValue(mock<GetBlockReturnType>({ hash: `0x${'AB'.repeat(32)}` }));
 
     await expect(isL1BlockCanonical(client, 7n, blockHash)).resolves.toBe(true);
   });
 
   it('rejects a height whose block no longer exists', async () => {
-    const client = clientWhose(() => Promise.reject(new BlockNotFoundError({ blockNumber: 7n })));
+    client.getBlock.mockRejectedValue(new BlockNotFoundError({ blockNumber: 7n }));
 
     await expect(isL1BlockCanonical(client, 7n, blockHash)).resolves.toBe(false);
   });
 
   it('propagates a transport failure rather than reporting the block as reorged', async () => {
-    const client = clientWhose(() => Promise.reject(new Error('socket hang up')));
+    client.getBlock.mockRejectedValue(new Error('socket hang up'));
 
     await expect(isL1BlockCanonical(client, 7n, blockHash)).rejects.toThrow('socket hang up');
   });

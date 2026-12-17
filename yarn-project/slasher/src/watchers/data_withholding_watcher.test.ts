@@ -1,14 +1,21 @@
 import type { EpochCache } from '@aztec-labs/epoch-cache';
-import { SlotNumber } from '@aztec-labs/foundation/branded-types';
+import { BlockNumber, CheckpointNumber, IndexWithinCheckpoint, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import type { L2BlockSource } from '@aztec-labs/stdlib/block';
-import { CheckpointReexecutionTracker, type PublishedCheckpoint } from '@aztec-labs/stdlib/checkpoint';
+import { Body, CommitteeAttestationsAndSigners, L2Block, type L2BlockSource } from '@aztec-labs/stdlib/block';
+import {
+  Checkpoint,
+  CheckpointReexecutionTracker,
+  L1PublishedData,
+  PublishedCheckpoint,
+} from '@aztec-labs/stdlib/checkpoint';
 import type { L1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import type { ITxProvider, P2PApi } from '@aztec-labs/stdlib/interfaces/server';
 import type { CoordinationSignatureContext } from '@aztec-labs/stdlib/p2p';
+import { CheckpointHeader } from '@aztec-labs/stdlib/rollup';
 import { OffenseType } from '@aztec-labs/stdlib/slashing';
-import { TxHash } from '@aztec-labs/stdlib/tx';
+import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
+import { BlockHeader, GlobalVariables, TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
 import { WANT_TO_SLASH_EVENT, type WantToSlashArgs } from '../watcher.js';
@@ -77,24 +84,29 @@ describe('DataWithholdingWatcher', () => {
     await watcher.stop();
   });
 
-  /**
-   * Builds a minimal published-checkpoint shape carrying just the fields the watcher reads:
-   * `checkpoint.{header.slotNumber, number, archive.root, blocks[*].{header.getSlot, body.txEffects[*].txHash}}`.
-   * Each block's header.getSlot() returns the checkpoint's slot (single-block-per-checkpoint test default).
-   */
+  /** Builds a published checkpoint numbered after its slot, whose blocks carry `txCount` otherwise empty txs each. */
   const makePublished = (slot: number, txCount: number, blockCount = 1): PublishedCheckpoint => {
-    const blocks = times(blockCount, () => ({
-      header: { getSlot: () => SlotNumber(slot) },
-      body: { txEffects: times(txCount, () => ({ txHash: TxHash.random() })) },
-    }));
-    return {
-      checkpoint: {
-        header: { slotNumber: SlotNumber(slot) },
-        number: slot,
-        archive: { root: { toString: () => `archive-${slot}` } },
-        blocks,
-      },
-    } as unknown as PublishedCheckpoint;
+    const checkpointNumber = CheckpointNumber(slot);
+    const slotNumber = SlotNumber(slot);
+    const blocks = times(
+      blockCount,
+      i =>
+        new L2Block(
+          AppendOnlyTreeSnapshot.random(),
+          BlockHeader.empty({
+            globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(i + 1), slotNumber }),
+          }),
+          new Body(times(txCount, () => TxEffect.from({ ...TxEffect.empty(), txHash: TxHash.random() }))),
+          checkpointNumber,
+          IndexWithinCheckpoint(i),
+        ),
+    );
+    return new PublishedCheckpoint(
+      new Checkpoint(AppendOnlyTreeSnapshot.random(), CheckpointHeader.empty({ slotNumber }), blocks, checkpointNumber),
+      L1PublishedData.random(),
+      [],
+      CommitteeAttestationsAndSigners.packAttestations([]),
+    );
   };
 
   /** Configures the synced-slot fallback used by start() and seeds initial slot. */

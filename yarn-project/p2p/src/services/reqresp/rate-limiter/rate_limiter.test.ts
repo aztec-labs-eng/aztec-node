@@ -7,19 +7,7 @@ import type { PeerScoring } from '../../peer-manager/peer_scoring.js';
 import { ReqRespSubProtocol, type ReqRespSubProtocolRateLimits } from '../interface.js';
 import { RateLimitStatus, RequestResponseRateLimiter } from './rate_limiter.js';
 
-class MockPeerId {
-  private id: string;
-  constructor(id: string) {
-    this.id = id;
-  }
-  public toString(): string {
-    return this.id;
-  }
-}
-
-const makePeer = (id: string): PeerId => {
-  return new MockPeerId(id) as unknown as PeerId;
-};
+const makePeer = (id: string) => mock<PeerId>({ toString: () => id });
 
 describe('rate limiter', () => {
   let rateLimiter: RequestResponseRateLimiter;

@@ -1,13 +1,12 @@
 import { Blob } from '@aztec-labs/blob-lib';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { jest } from '@jest/globals';
-import { type Hex, type PrepareTransactionRequestRequest, createPublicClient, custom, fromRlp } from 'viem';
+import { type Hex, type PrepareTransactionRequestRequest, createPublicClient, fromRlp } from 'viem';
 import { sepolia } from 'viem/chains';
 
 import { parseSignedTransaction } from '../blob_tx.js';
-import { createExtendedL1Client } from '../client.js';
+import { createExtendedL1Client, makeL1HttpTransport } from '../client.js';
 import { startAnvil } from '../test/start_anvil.js';
-import type { ViemClient } from '../types.js';
 import { L1TxUtils } from './l1_tx_utils.js';
 import { createViemSigner } from './signer.js';
 
@@ -21,12 +20,8 @@ class TestL1TxUtils extends L1TxUtils {
 
 describe('L1TxUtils blob wrapper', () => {
   it('signs blob txs on sepolia in the EIP-7594 network wrapper', async () => {
-    const client = createPublicClient({
-      chain: sepolia,
-      transport: custom({
-        request: ({ method }) => Promise.reject(new Error(`Unexpected RPC request ${method}`)),
-      }),
-    }) as unknown as ViemClient;
+    // Signing needs no RPC access, so no node listens on this URL.
+    const client = createPublicClient({ chain: sepolia, transport: makeL1HttpTransport(['http://127.0.0.1:1']) });
     const signature = {
       r: '0x1111111111111111111111111111111111111111111111111111111111111111',
       s: '0x2222222222222222222222222222222222222222222222222222222222222222',

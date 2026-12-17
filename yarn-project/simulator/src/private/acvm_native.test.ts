@@ -10,7 +10,11 @@ import * as path from 'path';
 import { NativeACVMSimulator } from './acvm_native.js';
 
 /** Reaches the artifact cache without running `noir-execute`, which the unit suite has no binary for. */
-type ArtifactWriter = { getArtifactPath(artifact: NoirCompiledCircuitWithName): Promise<string> };
+class ArtifactWriter extends NativeACVMSimulator {
+  public override getArtifactPath(artifact: NoirCompiledCircuitWithName): Promise<string> {
+    return super.getArtifactPath(artifact);
+  }
+}
 
 /**
  * Holds every `fs.rename` until `participants` of them have been reached, then lets them all through.
@@ -38,14 +42,15 @@ describe('NativeACVMSimulator', () => {
   let workingDirectory: string;
 
   /* eslint-disable camelcase */
-  const artifact = {
+  const artifact: NoirCompiledCircuitWithName = {
     name: 'TestCircuit',
     hash: 42,
-    abi: { parameters: [], return_type: null, error_types: {} },
+    abi: { abi_version: 1, parameters: [], return_type: null, error_types: {} },
     bytecode: 'H4sIAAAAAAAAA-test-bytecode',
+    verificationKey: { bytes: '', fields: [], hash: '' },
     debug_symbols: '',
     file_map: {},
-  } as unknown as NoirCompiledCircuitWithName;
+  };
   /* eslint-enable camelcase */
 
   beforeEach(async () => {
@@ -59,7 +64,7 @@ describe('NativeACVMSimulator', () => {
 
   describe('artifact cache', () => {
     it('writes the artifact once for repeated executions of the same circuit', async () => {
-      const simulator = new NativeACVMSimulator(workingDirectory, 'unused') as unknown as ArtifactWriter;
+      const simulator = new ArtifactWriter(workingDirectory, 'unused');
 
       const first = await simulator.getArtifactPath(artifact);
       // A second write would replace this sentinel, so its survival is what shows the cache reused the file.
@@ -74,10 +79,7 @@ describe('NativeACVMSimulator', () => {
       // Two prover nodes under one test share a working directory and each build their own simulator, and a
       // single prover builds one simulator per proof invocation, so the per-simulator cache does not dedupe
       // them: all of these write this circuit's artifact concurrently.
-      const simulators = times(
-        8,
-        () => new NativeACVMSimulator(workingDirectory, 'unused') as unknown as ArtifactWriter,
-      );
+      const simulators = times(8, () => new ArtifactWriter(workingDirectory, 'unused'));
 
       const { written, release } = holdRenamesUntilAllWritten(simulators.length);
       const paths = Promise.all(simulators.map(simulator => simulator.getArtifactPath(artifact)));

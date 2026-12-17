@@ -1,8 +1,11 @@
+import type { Barretenberg } from '@aztec-foundation/bb.js';
+
 import { times } from '@aztec-labs/foundation/collection';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
+import { mock } from 'jest-mock-extended';
 import { Packr } from 'msgpackr';
 import * as fs from 'node:fs';
 
@@ -74,39 +77,30 @@ jest.unstable_mockModule('@aztec-foundation/bb.js', () => ({
   Barretenberg: { new: () => Promise.resolve(fakeBb) },
 }));
 const { BatchChonkVerifier, MAX_PROOFS_IN_FLIGHT } = await import('./batch_chonk_verifier.js');
-type BatchChonkVerifier = Awaited<ReturnType<typeof BatchChonkVerifier.newForTesting>>;
 
-/** The slice of bb.js's Barretenberg the verifier uses while proofs are queued. */
-interface FakeBb {
-  chonkBatchVerifierQueue: (req: { requestId: number }) => Promise<unknown>;
-  chonkBatchVerifierStop?: () => Promise<unknown>;
-  destroy?: () => Promise<void>;
-}
+/** The calls the verifier makes to bb while proofs are queued. */
+type FakeBb = Partial<Pick<Barretenberg, 'chonkBatchVerifierQueue' | 'chonkBatchVerifierStop' | 'destroy'>>;
 
 /** A BatchChonkVerifier over a fake bb, without a bb process or result stream. */
-function verifierOver(bb: FakeBb): BatchChonkVerifier {
-  const ctor = BatchChonkVerifier as unknown as new (...args: unknown[]) => BatchChonkVerifier;
-  const verifier = new ctor({ bbChonkVerifyConcurrency: 1 }, [new Uint8Array()], 8, 'unit');
-  (verifier as unknown as { bb: FakeBb }).bb = bb;
-  return verifier;
-}
+class TestBatchChonkVerifier extends BatchChonkVerifier {
+  constructor(bb: FakeBb) {
+    super({ bbChonkVerifyConcurrency: 1 }, [new Uint8Array()], 8, 'unit');
+    this.bb = mock<Barretenberg>(bb);
+  }
 
-function rejectAllInFlight(verifier: BatchChonkVerifier) {
-  (verifier as unknown as { rejectPendingRequests: (e: Error) => void }).rejectPendingRequests(new Error('teardown'));
-}
+  /** bb reports a verdict on the proof queued as `requestId`. */
+  public deliverVerdict(requestId: number) {
+    // eslint-disable-next-line camelcase -- result fields use bb's wire names
+    this.handleResult({ request_id: requestId, status: 0, error_message: '', time_in_verify_ms: 0 });
+  }
 
-/** bb reports a verdict on the proof queued as `requestId`. */
-function deliverVerdict(verifier: BatchChonkVerifier, requestId: number) {
-  (verifier as unknown as { handleResult: (r: object) => void }).handleResult({
-    request_id: requestId, // eslint-disable-line camelcase
-    status: 0,
-    error_message: '', // eslint-disable-line camelcase
-    time_in_verify_ms: 0, // eslint-disable-line camelcase
-  });
-}
+  public override rejectPendingRequests(error: Error) {
+    super.rejectPendingRequests(error);
+  }
 
-function failVerifier(verifier: BatchChonkVerifier) {
-  (verifier as unknown as { failVerifier: (e: Error) => void }).failVerifier(new Error('bb died'));
+  public override failVerifier(error: Error) {
+    super.failVerifier(error);
+  }
 }
 
 /** Lets queued sends and woken waiters run. */
@@ -119,7 +113,7 @@ describe('BatchChonkVerifier', () => {
     ['finds bb gone', Object.assign(new Error('bb exited'), { retry: true })],
     ['is refused by bb', new Error('bb refused')],
   ])('fails, so it is replaced, when a send %s', async (_name, sendError) => {
-    const verifier = verifierOver({ chonkBatchVerifierQueue: () => Promise.reject(sendError) });
+    const verifier = new TestBatchChonkVerifier({ chonkBatchVerifierQueue: () => Promise.reject(sendError) });
 
     await expect(verifier.enqueueProof(0, proofFields)).rejects.toThrow(sendError.message);
     expect(verifier.isFailed()).toBe(true);
@@ -128,28 +122,28 @@ describe('BatchChonkVerifier', () => {
 
   it('holds a proof past the in-flight cap until bb has a verdict on another, then sends it', async () => {
     let sent = 0;
-    const verifier = verifierOver({ chonkBatchVerifierQueue: () => (sent++, Promise.resolve({})) });
+    const verifier = new TestBatchChonkVerifier({ chonkBatchVerifierQueue: () => (sent++, Promise.resolve({})) });
     const inFlight = times(MAX_PROOFS_IN_FLIGHT, () => verifier.enqueueProof(0, proofFields).catch(() => {}));
     const waiting = verifier.enqueueProof(0, proofFields);
     await settle();
     expect(sent).toBe(MAX_PROOFS_IN_FLIGHT);
 
-    deliverVerdict(verifier, 0);
+    verifier.deliverVerdict(0);
     await settle();
     expect(sent).toBe(MAX_PROOFS_IN_FLIGHT + 1);
 
-    deliverVerdict(verifier, MAX_PROOFS_IN_FLIGHT);
+    verifier.deliverVerdict(MAX_PROOFS_IN_FLIGHT);
     await expect(waiting).resolves.toMatchObject({ valid: true });
-    rejectAllInFlight(verifier);
+    verifier.rejectPendingRequests(new Error('teardown'));
     await Promise.all(inFlight);
   });
 
   it('sends proofs enqueued just before stop() to bb, and answers them, rather than turning them away', async () => {
     const queued: number[] = [];
-    const verifier: BatchChonkVerifier = verifierOver({
+    const verifier: TestBatchChonkVerifier = new TestBatchChonkVerifier({
       chonkBatchVerifierQueue: ({ requestId }) => (queued.push(requestId), Promise.resolve({})),
       // Like bb, stopping flushes a verdict on every proof it has queued.
-      chonkBatchVerifierStop: () => (queued.forEach(id => deliverVerdict(verifier, id)), Promise.resolve({})),
+      chonkBatchVerifierStop: () => (queued.forEach(id => verifier.deliverVerdict(id)), Promise.resolve({})),
       destroy: () => Promise.resolve(),
     });
     const verifications = times(4, () => verifier.enqueueProof(0, proofFields));
@@ -161,7 +155,7 @@ describe('BatchChonkVerifier', () => {
   });
 
   it('stops, rejecting the proofs in flight, when bb never answers the stop request', async () => {
-    const verifier = verifierOver({
+    const verifier = new TestBatchChonkVerifier({
       chonkBatchVerifierQueue: () => Promise.resolve({}),
       chonkBatchVerifierStop: () => new Promise(() => {}),
       destroy: () => Promise.resolve(),
@@ -175,12 +169,12 @@ describe('BatchChonkVerifier', () => {
   }, 20_000);
 
   it('rejects a proof waiting for room when the verifier fails', async () => {
-    const verifier = verifierOver({ chonkBatchVerifierQueue: () => Promise.resolve({}) });
+    const verifier = new TestBatchChonkVerifier({ chonkBatchVerifierQueue: () => Promise.resolve({}) });
     const inFlight = times(MAX_PROOFS_IN_FLIGHT, () => verifier.enqueueProof(0, proofFields).catch(() => {}));
     const waiting = verifier.enqueueProof(0, proofFields);
     await settle();
 
-    failVerifier(verifier);
+    verifier.failVerifier(new Error('bb died'));
 
     await expect(waiting).rejects.toThrow();
     await Promise.all(inFlight);

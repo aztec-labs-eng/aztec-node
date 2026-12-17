@@ -64,13 +64,13 @@ export class RecordingMeter implements Meter {
 
   public createObservableGauge(metric: MetricDefinition): ObservableGauge {
     this.register(metric, 'observable_gauge');
-    const observable = { addCallback: () => {}, removeCallback: () => {} } as unknown as ObservableGauge;
-    this.observableNames.set(observable as unknown as Observable, metric.name);
+    const observable: ObservableGauge = { addCallback: () => {}, removeCallback: () => {} };
+    this.observableNames.set(observable, metric.name);
     return observable;
   }
 
   public createObservableUpDownCounter(metric: MetricDefinition): ObservableUpDownCounter {
-    return this.createObservableGauge(metric) as unknown as ObservableUpDownCounter;
+    return this.createObservableGauge(metric);
   }
 
   public addBatchObservableCallback(callback: BatchObservableCallback, observables: Observable[]): void {

@@ -74,7 +74,7 @@ export class PublicTxSimulationTester extends BaseAvmSimulationTester {
     merkleTree: MerkleTreeWriteOperations,
     contractDataSource: SimpleContractDataSource,
     globals: GlobalVariables = defaultGlobals(),
-    private metrics: TestExecutorMetrics = new TestExecutorMetrics(),
+    protected metrics: TestExecutorMetrics = new TestExecutorMetrics(),
     simulatorFactory?: MeasuredSimulatorFactory,
     config: PublicSimulatorConfig = defaultConfig,
   ) {

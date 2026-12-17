@@ -36,11 +36,9 @@ import type { P2PConfig } from '../config.js';
 import { createP2PClient } from '../index.js';
 import type { MemPools } from '../mem_pools/index.js';
 import { LibP2PService } from '../services/index.js';
-import type { PeerManager } from '../services/peer-manager/peer_manager.js';
+import type { PeerManagerInterface } from '../services/peer-manager/interface.js';
 import { BatchTxRequester } from '../services/reqresp/batch-tx-requester/batch_tx_requester.js';
-import type { BatchTxRequesterLibP2PService } from '../services/reqresp/batch-tx-requester/interface.js';
-import { RateLimitStatus } from '../services/reqresp/rate-limiter/rate_limiter.js';
-import type { ReqResp } from '../services/reqresp/reqresp.js';
+import type { ReqRespInterface } from '../services/reqresp/interface.js';
 import type { PeerDiscoveryService } from '../services/service.js';
 import { RequestTracker } from '../services/tx_collection/request_tracker.js';
 import { AlwaysTrueCircuitVerifier } from '../test-helpers/index.js';
@@ -49,10 +47,13 @@ import {
   type DistributionPattern,
   InMemoryAttestationPool,
   InMemoryTxPool,
-  UNLIMITED_RATE_LIMIT_QUOTA,
   createMockEpochCache,
   createMockWorldStateSynchronizer,
   filterTxsByDistribution,
+  getLibP2PService,
+  getPeerManager,
+  getReqResp,
+  installUnlimitedRateLimitsOnReqResp,
 } from '../test-helpers/index.js';
 import type { PubSubLibp2p } from '../util.js';
 
@@ -83,6 +84,20 @@ export interface BenchResultMessage {
 export interface BenchReadyMessage {
   type: 'BENCH_READY';
 }
+
+/** The commands the parent process sends over IPC. */
+type WorkerCommand =
+  | {
+      type: 'START';
+      config: Omit<P2PConfig, 'peerIdPrivateKey'> & { peerIdPrivateKey?: string };
+      clientIndex: number;
+    }
+  | { type: 'STOP' }
+  // IPC serializes messages as JSON, which turns the Buffer the parent sends into this shape.
+  | { type: 'SEND_TX'; tx: { type: 'Buffer'; data: number[] } }
+  | { type: 'GET_PEER_COUNT' }
+  | BenchReqRespCommand;
+
 const txCache = new Map<number, Tx[]>();
 
 const BENCH_L1_CONSTANTS: L1RollupConstants = {
@@ -112,8 +127,8 @@ class TestLibP2PService extends LibP2PService {
     config: P2PConfig,
     node: PubSubLibp2p,
     peerDiscoveryService: PeerDiscoveryService,
-    reqresp: ReqResp,
-    peerManager: PeerManager,
+    reqresp: ReqRespInterface,
+    peerManager: PeerManagerInterface,
     mempools: MemPools,
     archiver: L2BlockSource & ContractDataSource,
     epochCache: EpochCacheInterface,
@@ -144,6 +159,10 @@ class TestLibP2PService extends LibP2PService {
       logger,
     );
     this.disableTxValidation = disableTxValidation;
+  }
+
+  public getPeerId(): PeerId {
+    return this.node.peerId;
   }
 
   public getGossipMessageCount(): number {
@@ -220,31 +239,14 @@ async function createBlockProposal(blockNumber: number, txHashes: TxHash[], seed
   });
 }
 
-function installUnlimitedRateLimits(client: P2PClient): void {
-  const reqResp = (client as any).p2pService.reqresp as any;
-  const rateLimiter = reqResp.rateLimiter as any;
-
-  rateLimiter.getRateLimits = () => UNLIMITED_RATE_LIMIT_QUOTA;
-  rateLimiter.allow = () => RateLimitStatus.Allowed;
-}
-
 /** Resets peer scores to prevent cross-case contamination in benchmarks. */
 function resetPeerScores(client: P2PClient): void {
-  const peerManager = (client as any).p2pService.peerManager;
-  const peerScoring = peerManager?.peerScoring;
-  if (peerScoring?.resetAllScores) {
-    peerScoring.resetAllScores();
-  }
+  getPeerManager(client)['peerScoring'].resetAllScores();
 }
 
 /** Returns the number of connected peers for connectivity checks. */
 function getConnectedPeerCount(client: P2PClient): number {
-  const p2pService = (client as any).p2pService;
-  const connectionSampler = p2pService?.reqresp?.getConnectionSampler?.();
-  if (connectionSampler?.getPeerListSortedByConnectionCountAsc) {
-    return connectionSampler.getPeerListSortedByConnectionCountAsc().length;
-  }
-  return 0;
+  return getReqResp(client).getConnectionSampler().getPeerListSortedByConnectionCountAsc().length;
 }
 
 /**
@@ -271,13 +273,12 @@ async function runAggregatorBenchmark(
 ): Promise<BenchResultMessage> {
   let timer = new Timer();
   try {
-    installUnlimitedRateLimits(client);
+    installUnlimitedRateLimitsOnReqResp(getReqResp(client));
 
     const txHashes = blockProposal.txHashes;
     logger.info(`[BENCH] Using block proposal with archive ${blockProposal.archive.toString().slice(0, 10)}...`);
 
-    const p2pService = (client as any).p2pService;
-    const batchTxRequesterService: BatchTxRequesterLibP2PService = p2pService.getBatchTxRequesterService();
+    const batchTxRequesterService = getLibP2PService(client).getBatchTxRequesterService();
 
     const minPeersRequired = Math.max(1, expectedPeerCount - 1);
     const maxWaitMs = BENCHMARK_CONSTANTS.MAX_PEER_WAIT_MS;
@@ -387,18 +388,11 @@ function gracefulExit(code: number = 0) {
 
 // eslint-disable-next-line @typescript-eslint/no-misused-promises
 process.on('message', async msg => {
-  const {
-    type,
-    config: rawConfig,
-    clientIndex,
-  } = msg as {
-    type: string;
-    config: Omit<P2PConfig, 'peerIdPrivateKey'> & { peerIdPrivateKey?: string };
-    clientIndex: number;
-  };
+  const cmd = msg as WorkerCommand;
 
   try {
-    if (type === 'START') {
+    if (cmd.type === 'START') {
+      const { config: rawConfig, clientIndex } = cmd;
       const config: P2PConfig = {
         ...rawConfig,
         peerIdPrivateKey: rawConfig.peerIdPrivateKey ? new SecretValue(rawConfig.peerIdPrivateKey) : undefined,
@@ -444,14 +438,15 @@ process.on('message', async msg => {
         await l2BlockSource.getInitialHeader().hash(),
       );
 
+      const originalService = getLibP2PService(client);
       const testService = new TestLibP2PService(
         config,
-        (client as any).p2pService.node,
-        (client as any).p2pService.peerDiscoveryService,
-        (client as any).p2pService.reqresp,
-        (client as any).p2pService.peerManager,
-        (client as any).p2pService.mempools,
-        (client as any).p2pService.archiver,
+        originalService['node'],
+        originalService['peerDiscoveryService'],
+        originalService['reqresp'],
+        originalService['peerManager'],
+        originalService['mempools'],
+        originalService['archiver'],
         epochCache,
         proofVerifier,
         worldState,
@@ -460,7 +455,7 @@ process.on('message', async msg => {
         true,
       );
 
-      (client as any).p2pService = testService;
+      client['p2pService'] = testService;
 
       await client.start();
       for (let i = 0; i < 100; i++) {
@@ -473,12 +468,11 @@ process.on('message', async msg => {
       }
 
       workerClient = client;
-      const peerId = (client as any).p2pService.node.peerId.toString();
+      const peerId = testService.getPeerId().toString();
       process.send!({ type: 'READY', peerId });
       return;
     }
 
-    const cmd = msg as any;
     switch (cmd.type) {
       case 'STOP':
         await stopWorker();
@@ -487,7 +481,7 @@ process.on('message', async msg => {
 
       case 'SEND_TX':
         if (workerClient) {
-          await workerClient.sendTx(Tx.fromBuffer(Buffer.from(cmd.tx)));
+          await workerClient.sendTx(Tx.fromBuffer(Buffer.from(cmd.tx.data)));
           process.send!({ type: 'TX_SENT' });
         }
         break;
@@ -501,7 +495,7 @@ process.on('message', async msg => {
         break;
 
       case 'BENCH_REQRESP': {
-        const benchCmd = cmd as BenchReqRespCommand;
+        const benchCmd = cmd;
         if (!workerClient || !workerTxPool || !workerAttestationPool || !workerConfig || !workerLogger) {
           process.send!({
             type: 'BENCH_RESULT',
@@ -518,7 +512,7 @@ process.on('message', async msg => {
         workerAttestationPool.resetState();
         resetPeerScores(workerClient);
 
-        installUnlimitedRateLimits(workerClient);
+        installUnlimitedRateLimitsOnReqResp(getReqResp(workerClient));
 
         const allTxs = await generateDeterministicTxs(benchCmd.txCount, benchCmd.seed, workerConfig);
         const txHashes = allTxs.map(tx => tx.getTxHash());

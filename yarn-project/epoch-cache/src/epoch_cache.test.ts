@@ -100,11 +100,13 @@ describe('EpochCache', () => {
     // lagInEpochsForRandao * epochDuration * slotDuration = 2 * 32 * 12 = 768 seconds
     // Add extra buffer for random slots in tests (e.g., 1000 slots = 12000 seconds)
     const futureTimestamp = l1GenesisTime + BigInt(768 + 12000);
-    client.getBlock.mockResolvedValue({
-      timestamp: futureTimestamp,
-      number: 100n,
-      hash: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef',
-    } as unknown as GetBlockReturnType);
+    client.getBlock.mockResolvedValue(
+      makeL1Block({
+        timestamp: futureTimestamp,
+        number: 100n,
+        hash: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef',
+      }),
+    );
 
     // Setup fake timers
     jest.useFakeTimers();
@@ -349,11 +351,13 @@ describe('EpochCache', () => {
 
     // Mock the client to return a current L1 timestamp that's close to genesis
     const currentL1Timestamp = l1GenesisTime + BigInt(100); // Just 100 seconds after genesis
-    client.getBlock.mockResolvedValue({
-      timestamp: currentL1Timestamp,
-      number: 1n,
-      hash: '0x0000000000000000000000000000000000000000000000000000000000000001',
-    } as unknown as GetBlockReturnType);
+    client.getBlock.mockResolvedValue(
+      makeL1Block({
+        timestamp: currentL1Timestamp,
+        number: 1n,
+        hash: '0x0000000000000000000000000000000000000000000000000000000000000001',
+      }),
+    );
 
     // Calculate a slot far in the future (epoch 100) that's definitely not cached
     // and is beyond the allowed lag
@@ -482,10 +486,11 @@ describe('EpochCache', () => {
       const latestTs = epoch1Ts + 10000n;
 
       const latestBlock = promiseWithResolvers<GetBlockReturnType>();
-      client.getBlock.mockImplementation(((args?: { blockTag?: string }) =>
+      mockGetBlock(args =>
         args?.blockTag === 'finalized'
-          ? Promise.resolve({ timestamp: latestTs, number: 100n, hash: '0xeee' } as unknown as GetBlockReturnType)
-          : latestBlock.promise) as typeof client.getBlock);
+          ? Promise.resolve(makeL1Block({ timestamp: latestTs, number: 100n, hash: '0xeee' }))
+          : latestBlock.promise,
+      );
       rollupContract.getCommitteeAt.mockResolvedValue(testCommittee);
       rollupContract.getSampleSeedAt.mockResolvedValue(Buffer32.fromBigInt(0n));
 
@@ -499,7 +504,7 @@ describe('EpochCache', () => {
       expect(client.getBlock).toHaveBeenCalledTimes(1);
 
       // Resolve and both promises should return the same result from a single committee read
-      latestBlock.resolve({ timestamp: latestTs, number: 100n, hash: '0xeee' } as unknown as GetBlockReturnType);
+      latestBlock.resolve(makeL1Block({ timestamp: latestTs, number: 100n, hash: '0xeee' }));
       const [r1, r2] = await Promise.all([p1, p2]);
       expect(membersOf(r1)).toEqual(testCommittee);
       expect(membersOf(r2)).toEqual(testCommittee);
@@ -616,8 +621,7 @@ describe('EpochCache', () => {
       return block;
     };
 
-    const toViemBlock = ({ number, timestamp, hash }: L1Block) =>
-      ({ number, timestamp, hash }) as unknown as GetBlockReturnType;
+    const toViemBlock = ({ number, timestamp, hash }: L1Block) => makeL1Block({ number, timestamp, hash });
 
     const getL1Block = (args?: { blockTag?: string; blockNumber?: bigint }) =>
       Promise.resolve(toViemBlock(blockAt(args?.blockTag === 'finalized' ? finalizedNumber : args?.blockNumber)));

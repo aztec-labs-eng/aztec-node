@@ -280,7 +280,7 @@ export class P2PNetworkTest {
 
     const stakeNeeded = (await rollup.read.getActivationThreshold()) * BigInt(this.numberOfValidators);
     await Promise.all(
-      [await stakingAsset.write.mint([multiAdder.address, stakeNeeded], {} as any)].map(txHash =>
+      [await stakingAsset.write.mint([multiAdder.address, stakeNeeded])].map(txHash =>
         this.context.deployL1ContractsValues.l1Client.waitForTransactionReceipt({ hash: txHash }),
       ),
     );
