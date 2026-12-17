@@ -43,6 +43,13 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Breaking changes
 
+- **`TestEnvironment::execute_utility` and `execute_utility_opts` take the accounts in scope as their first argument.** A utility function run from a Noir test now sees only the notes and secrets of those accounts, as it does when run from a wallet, instead of those of every account in the environment. Pass the accounts whose private information the function reads, or `[]` if it reads none. An address set with `ExecuteUtilityOptions::with_from` is not in scope unless it is also passed. Only the accounts in scope are synced, which makes these calls faster in tests with many accounts or contracts.
+
+  ```diff
+  - env.execute_utility(Token::at(token).balance_of_private(owner));
+  + env.execute_utility([owner], Token::at(token).balance_of_private(owner));
+  ```
+
 - **The `MessageEncryption` trait and the `AES128` type are removed** ([#662](https://github.com/aztec-labs-eng/aztec-node/pull/662)). Their operations are free functions in `aztec::messages::encryption::aes128`, so code that imports the trait no longer compiles.
 
   ```diff
