@@ -195,6 +195,7 @@ export default [
   {
     files: ['**/*.test.ts'],
     rules: {
+      '@typescript-eslint/no-explicit-any': 'error',
       'jsdoc/require-jsdoc': 'off',
       'no-restricted-properties': 'off',
     },
