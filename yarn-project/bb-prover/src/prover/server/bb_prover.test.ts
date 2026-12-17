@@ -3,6 +3,7 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { ProvingError } from '@aztec-labs/stdlib/errors';
 import { InboxParityPrivateInputs } from '@aztec-labs/stdlib/parity';
+import { Proof } from '@aztec-labs/stdlib/proofs';
 import { makeInboxParityPrivateInputs } from '@aztec-labs/stdlib/testing';
 import { Attributes, Metrics, getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
@@ -13,7 +14,7 @@ import { gzipSync } from 'node:zlib';
 import * as os from 'os';
 import * as path from 'path';
 
-import { BBJsInstance } from '../../bb/bb_js_backend.js';
+import { BBJsFactory, BBJsInstance } from '../../bb/bb_js_backend.js';
 import { BBNativeRollupProver, type BBProverConfig, getDecompressedBytecode } from './bb_prover.js';
 
 describe('BBNativeRollupProver', () => {
@@ -186,6 +187,29 @@ describe('BBNativeRollupProver', () => {
     const err = await proveWith(await makeProver(`${writeParityReturn}\n${writeWitness}`));
     expect(err).toBeInstanceOf(ProvingError);
     expect(err).toMatchObject({ retry: false, message: expect.stringContaining(reason) });
+  });
+
+  it.each([0, -1, 1.5, Number.NaN])('rejects invalid bbProverThreads=%s', bbProverThreads => {
+    const config = { ...makeProverConfig('/unused'), bbProverThreads };
+    expect(() => new BBNativeRollupProver(config, getTelemetryClient())).toThrow(/bbProverThreads/);
+  });
+
+  it('forwards bbProverThreads to bb.js instances and destroys factories on stop()', async () => {
+    const createSpy = jest.spyOn(BBJsInstance, 'create').mockRejectedValue(new ProvingError('stop', undefined, false));
+    const destroySpy = jest.spyOn(BBJsFactory.prototype, 'destroy');
+
+    const config: BBProverConfig = {
+      ...makeProverConfig('/unused'),
+      bbBoostedBinaryPath: path.join(workingDirectory, 'boosted-bb'),
+      bbProverThreads: 4,
+    };
+    const prover = new BBNativeRollupProver(config, getTelemetryClient());
+
+    await expect(prover.verifyProof('InboxParity4Artifact', Proof.empty())).rejects.toThrow();
+    expect(createSpy).toHaveBeenCalledWith(config.bbBinaryPath, expect.any(Function), 4, false);
+
+    await prover.stop();
+    expect(destroySpy).toHaveBeenCalledTimes(2);
   });
 });
 
