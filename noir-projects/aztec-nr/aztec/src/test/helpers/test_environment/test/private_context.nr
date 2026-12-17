@@ -142,6 +142,24 @@ unconstrained fn does_not_advance_the_timestamp() {
     assert_eq(second_timestamp, first_timestamp);
 }
 
+#[test]
+unconstrained fn reads_ephemeral_arrays_created_at_the_top_level() {
+    let env = TestEnvironment::new();
+
+    let array = EphemeralArray::from_array([1, 2]);
+
+    env.private_context(|_| { assert_eq(array.to_bounded_vec::<2>(), BoundedVec::from_array([1, 2])); });
+}
+
+#[test]
+unconstrained fn creates_ephemeral_arrays_readable_at_the_top_level() {
+    let env = TestEnvironment::new();
+
+    let array: EphemeralArray<Field> = env.private_context(|_| EphemeralArray::from_array([1, 2]));
+
+    assert_eq(array.to_bounded_vec::<2>(), BoundedVec::from_array([1, 2]));
+}
+
 #[test(should_fail_with = "Duplicate siloed nullifier")]
 unconstrained fn rejects_duplicate_transient_nullifiers() {
     let env = TestEnvironment::new();

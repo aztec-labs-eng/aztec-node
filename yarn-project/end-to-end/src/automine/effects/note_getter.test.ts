@@ -189,13 +189,13 @@ describe('automine/effects/note_getter', () => {
     }
 
     async function assertNoReturnValue(storageSlot: number, activeOrNullified: boolean) {
-      const expectedError = 'Assertion failed: Attempted to read past end of BoundedVec';
+      // Both read the first of zero notes, so each fails with the error of the collection it reads them from.
       await expect(
         contract.methods.call_view_notes(owner, storageSlot, activeOrNullified).simulate({ from: defaultAddress }),
-      ).rejects.toThrow(expectedError);
+      ).rejects.toThrow('Ephemeral array index 0 out of bounds for array of length 0');
       await expect(
         contract.methods.call_get_notes(owner, storageSlot, activeOrNullified).simulate({ from: defaultAddress }),
-      ).rejects.toThrow(expectedError);
+      ).rejects.toThrow('Assertion failed: Attempted to read past end of BoundedVec');
     }
 
     // Note filter with activeOrNullified=false: only live notes are visible.

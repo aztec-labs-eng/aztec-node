@@ -5,6 +5,9 @@ pub mod test_environment;
     @[
         quote { deploy_oracle }, // TODO: implement once we support more complex types
         quote { set_messaging_secret_strategies }, // TODO: implement once we support more complex types
+        // TODO: implement once the test resolver can serve EphemeralArray contents.
+        quote { get_last_call_offchain_effects },
+        quote { get_private_events },
     ],
 )]
 pub mod txe_oracles;

@@ -2,7 +2,7 @@ import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { ChangeSetId, MessagingSecretStrategy } from '@aztec-labs/pxe/server';
-import type { FieldChunks, Option } from '@aztec-labs/pxe/simulator';
+import type { FieldChunks, IUtilityExecutionOracle, Option } from '@aztec-labs/pxe/simulator';
 import type { EventSelector, FunctionSelector } from '@aztec-labs/stdlib/abi';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { CompleteAddress } from '@aztec-labs/stdlib/contract';
@@ -52,8 +52,20 @@ export interface IAvmExecutionOracle {
 
 /**
  * Oracle methods associated with the execution of an Aztec Noir test.
+ *
+ * These include the ephemeral array oracles, so that a test can read the ephemeral arrays TXE oracles return.
  */
-export interface ITxeExecutionOracle {
+export interface ITxeExecutionOracle
+  extends Pick<
+    IUtilityExecutionOracle,
+    | 'pushEphemeral'
+    | 'popEphemeral'
+    | 'getEphemeral'
+    | 'setEphemeral'
+    | 'getEphemeralLen'
+    | 'removeEphemeral'
+    | 'clearEphemeral'
+  > {
   isTxe: true;
 
   getDefaultAddress(): AztecAddress;

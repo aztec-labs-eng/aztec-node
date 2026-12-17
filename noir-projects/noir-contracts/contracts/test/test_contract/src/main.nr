@@ -12,9 +12,9 @@ pub contract Test {
     // as the note type ids of current notes might have changed.
 
     use aztec::{
+        ephemeral::EphemeralArray,
         // Note related imports
         note::{
-            constants::MAX_NOTES_PER_PAGE,
             lifecycle::{create_note, destroy_note},
             note_getter::{get_notes, view_notes},
             note_getter_options::{NoteGetterOptions, NoteStatus},
@@ -198,7 +198,7 @@ pub contract Test {
             options = options.set_status(NoteStatus.ACTIVE_OR_NULLIFIED);
         }
 
-        let notes: BoundedVec<UintNote, MAX_NOTES_PER_PAGE> = view_notes(storage_slot, options);
+        let notes: EphemeralArray<UintNote> = view_notes(storage_slot, options);
 
         notes.get(0).value
     }
@@ -214,7 +214,7 @@ pub contract Test {
             options = options.set_status(NoteStatus.ACTIVE_OR_NULLIFIED);
         }
 
-        let notes: BoundedVec<UintNote, MAX_NOTES_PER_PAGE> = view_notes(storage_slot, options);
+        let notes: EphemeralArray<UintNote> = view_notes(storage_slot, options);
 
         [notes.get(0).value, notes.get(1).value]
     }

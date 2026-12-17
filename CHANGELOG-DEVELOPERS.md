@@ -49,6 +49,33 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Breaking changes
 
+- **`view_notes` and `PrivateSet::view_notes` return every matching note, in an `EphemeralArray`**, so contracts no longer read notes in pages of `MAX_NOTES_PER_PAGE` with one call per page. `NoteViewerOptions` loses `limit`, `offset`, `set_limit` and `set_offset`. Read the notes with `len()` and `get(i)`, or with `for_each`, `map` and `filter`. A utility function that returns notes converts them with `to_bounded_vec()`, or copies one page from an offset itself. Contracts built with this version need a PXE on oracle interface 33.14 or later.
+
+  ```diff
+  - let options = NoteViewerOptions::new().set_offset(offset);
+  - let notes = set.view_notes(options);
+  - for i in 0..options.limit {
+  -     if i < notes.len() {
+  -         balance += notes.get_unchecked(i).value;
+  -     }
+  - }
+  + let notes = set.view_notes(NoteViewerOptions::new());
+  + for i in 0..notes.len() {
+  +     balance += notes.get(i).value;
+  + }
+  ```
+
+- **Notes must implement `Serialize` and `Deserialize`**, or `#[note]` and `#[custom_note]` fail to compile, since `view_notes` returns notes in an `EphemeralArray`. Derive them above the note macro:
+
+  ```diff
+  - #[derive(Eq, Packable)]
+  + #[derive(Deserialize, Eq, Packable, Serialize)]
+    #[note]
+    pub struct MyNote {
+  ```
+
+- **`TestEnvironment::offchain_messages` returns every message the last call emitted, in an `EphemeralArray<OffchainMessage>`**, instead of at most 64 in a `BoundedVec`. Code that reads it with `len()` and `get(i)` needs no change. Tests built with this version need a test environment on TXE oracle version 14.
+
 - **`do_sync_state_without_handshake_discovery` is removed.** A custom sync handler that called it calls `do_sync_state_with_secrets` with `SyncSecretsOptions::new().with_all_kinds()`, from `aztec::messages::discovery::sync_secrets_options`, which syncs with the same messaging secrets.
 
   ```diff
@@ -145,6 +172,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Deprecations
 
+- **`MAX_NOTES_PER_PAGE` and `BalanceSet::balance_of_with_offset` are deprecated**, since `view_notes` returns every note. A contract that returns notes in pages defines its own page size, and `balance_of` replaces `balance_of_with_offset`. Noir does not warn on `MAX_NOTES_PER_PAGE`.
 - **`compute_arbitrary_secret_messaging_secret` replaces `compute_directional_app_secret`** in `test::helpers::messaging_secret_strategy`. The old name still works and is deprecated.
 - **`derive_aes_symmetric_key_and_iv_from_encryption_secret` replaces `derive_aes_symmetric_key_and_iv_from_shared_secret`** in `aztec::messages::encryption::aes128` ([#756](https://github.com/aztec-labs-eng/aztec-node/pull/756)). The old name still works and is deprecated.
 

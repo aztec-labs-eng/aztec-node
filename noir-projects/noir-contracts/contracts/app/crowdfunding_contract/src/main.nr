@@ -26,10 +26,14 @@ pub contract Crowdfunding {
         state_vars::{Owned, PrivateSet, PublicImmutable, StateVariable},
         utils::{array, comparison::Comparator},
     };
-    use aztec::note::{constants::MAX_NOTES_PER_PAGE, HintedNote, note_getter_options::NoteStatus};
+    use aztec::note::{HintedNote, note_getter_options::NoteStatus};
     use aztec::public_checks::privately_check_timestamp;
     use token::Token;
     use uint_note::UintNote;
+
+    /// The most donation notes `get_donation_notes` returns at once. A utility function's return value has a fixed
+    /// size, so the notes are returned in pages of this many.
+    global DONATION_NOTES_PER_PAGE: u32 = 10;
 
     #[event]
     struct WithdrawalProcessed {
@@ -100,7 +104,7 @@ pub contract Crowdfunding {
     unconstrained fn get_donation_notes(
         donor: AztecAddress,
         page_index: u32,
-    ) -> BoundedVec<HintedNote<UintNote>, MAX_NOTES_PER_PAGE> {
+    ) -> BoundedVec<HintedNote<UintNote>, DONATION_NOTES_PER_PAGE> {
         let storage_slot = self.storage.donation_receipts.get_storage_slot();
 
         // We bypass Aztec.nr's higher-level abstractions here to access the metadata available only in HintedNote
@@ -119,8 +123,8 @@ pub contract Crowdfunding {
             [],
             [],
             [],
-            MAX_NOTES_PER_PAGE,
-            page_index * MAX_NOTES_PER_PAGE,
+            DONATION_NOTES_PER_PAGE,
+            page_index * DONATION_NOTES_PER_PAGE,
             NoteStatus.ACTIVE,
         );
 

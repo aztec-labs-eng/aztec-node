@@ -248,6 +248,25 @@ export const ORACLE_REGISTRY = {
     returnType: BOUNDED_VEC(NOTE),
   }),
 
+  aztec_utl_getAllNotes: makeEntry({
+    params: [
+      { name: 'owner', type: OPTION(AZTEC_ADDRESS) },
+      { name: 'storageSlot', type: FIELD },
+      { name: 'numSelects', type: U32 },
+      { name: 'selectByIndexes', type: ARRAY(U32) },
+      { name: 'selectByOffsets', type: ARRAY(U32) },
+      { name: 'selectByLengths', type: ARRAY(U32) },
+      { name: 'selectValues', type: ARRAY(FIELD) },
+      { name: 'selectComparators', type: ARRAY(U32) },
+      { name: 'sortByIndexes', type: ARRAY(U32) },
+      { name: 'sortByOffsets', type: ARRAY(U32) },
+      { name: 'sortByLengths', type: ARRAY(U32) },
+      { name: 'sortOrder', type: ARRAY(U32) },
+      { name: 'status', type: U32 },
+    ],
+    returnType: EPHEMERAL_ARRAY(NOTE),
+  }),
+
   aztec_utl_getSettledNoteOrigin: makeEntry({
     params: [
       { name: 'noteHash', type: FIELD },
