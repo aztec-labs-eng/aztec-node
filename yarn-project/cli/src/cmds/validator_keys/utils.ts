@@ -46,6 +46,23 @@ export function validateStakerOutputOptions(options: {
   }
 }
 
+export function validateCoinbaseRouterOptions(options: {
+  stakerOutput?: boolean;
+  coinbaseRouter?: EthAddress;
+  providerId?: number;
+  coinbase?: EthAddress;
+}) {
+  if (options.coinbaseRouter && !options.stakerOutput) {
+    throw new Error('--coinbase-router adds the router registration to the staker output; use it with --staker-output');
+  }
+  if (options.providerId !== undefined && !options.coinbaseRouter) {
+    throw new Error('--provider-id needs --coinbase-router');
+  }
+  if (options.coinbase && options.coinbaseRouter) {
+    throw new Error("--coinbase-router sets each attester's coinbase to its router coinbase; drop --coinbase");
+  }
+}
+
 export function validateRemoteSignerOptions(options: { remoteSigner?: string; mnemonic?: string }) {
   if (options.remoteSigner && !options.mnemonic) {
     throw new Error(
