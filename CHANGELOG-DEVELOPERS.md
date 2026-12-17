@@ -39,9 +39,41 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### New features
 
+- **`MessagingSecretStrategy::recipient_tsk()` selects the `recipient-tsk` strategy in Noir tests** ([#642](https://github.com/aztec-labs-eng/aztec-node/pull/642)), set with `with_default_messaging_secret_strategy`. It is also the default strategy PXE uses if the recipient keys are in scope, so unconstrained sends to any `TestEnvironment` account, self-sends included, also use it.
+
 #### Breaking changes
 
+- **The `MessageEncryption` trait and the `AES128` type are removed** ([#662](https://github.com/aztec-labs-eng/aztec-node/pull/662)). Their operations are free functions in `aztec::messages::encryption::aes128`, so code that imports the trait no longer compiles.
+
+  ```diff
+  - use aztec::messages::encryption::{aes128::AES128, message_encryption::MessageEncryption};
+  + use aztec::messages::encryption::aes128;
+
+  - let ciphertext = AES128::encrypt(plaintext, recipient, contract_address);
+  + let ciphertext = aes128::encrypt_with_ecdh_secret(plaintext, recipient, contract_address);
+
+  - let plaintext = AES128::decrypt(ciphertext, recipient, contract_address);
+  + let plaintext = aes128::decrypt_with_ecdh_secret(ciphertext, recipient, contract_address);
+  ```
+
+- **Onchain messages are encrypted with the messaging secret that tags them** ([#651](https://github.com/aztec-labs-eng/aztec-node/pull/651)), instead of with a Diffie-Hellman exchange against the recipient's address keys. Offchain messages still use the address keys, and messages sent by earlier versions still decrypt. Contracts compiled with this version need a PXE on oracle interface 33.4 or later. `process_message_ciphertext` takes the message's messaging secret after the ciphertext: for a message found by a tag, pass the secret that produced the tag; `Option::none()` decrypts with the recipient's address keys only, which is right for offchain messages but misses onchain messages sent by this version. `EPH_PK_X_SIZE_IN_FIELDS` is renamed `SALT_OR_EPH_PK_X_SIZE_IN_FIELDS`.
+
+  ```diff
+   process_message_ciphertext(
+       contract_address,
+       compute_note_hash,
+       compute_note_nullifier,
+       process_custom_message,
+       message_ciphertext,
+  +    Option::some(messaging_secret),
+       resolved_tx,
+       recipient,
+   );
+  ```
+
 #### Deprecations
+
+- **Tagging secrets are renamed messaging secrets** ([#646](https://github.com/aztec-labs-eng/aztec-node/pull/646)). The old names still work and are deprecated. In `aztec::oracle::notes`, `get_address_derived_messaging_secret` replaces `get_app_address_derived_tagging_secret` and `get_app_tagging_secret`. In `aztec::messages::delivery`, `ResolvedMessagingSecretStrategy` replaces `ResolvedTaggingStrategy`. On `TestEnvironmentOptions`, `with_default_messaging_secret_strategy` and `with_default_messaging_secret_strategy_all_modes` replace `with_default_tag_secret_strategy` and `with_default_tag_secret_strategy_all_modes`. The `test::helpers::messaging_secret_strategy` module and its `MessagingSecretStrategy` replace `test::helpers::tagging_secret_strategy` and its `TaggingSecretStrategy`. Noir warns on the old function names only, not on the old type and module names.
 
 #### Fixes
 
@@ -49,9 +81,29 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### New features
 
+- **The `recipient-tsk` messaging secret strategy derives a message's secret from the recipient's tagging secret key** ([#642](https://github.com/aztec-labs-eng/aztec-node/pull/642)). Unlike with an address-derived secret, an attacker who breaks the recipient's address key, for example with a quantum computer, cannot compute its tags. It can only be used for unconstrained delivery to a recipient whose keys the PXE holds and who is in the execution's scopes, which `MessagingSecretStrategyRequest.recipientTskAvailable` reports. The send fails otherwise.
+
 #### Breaking changes
 
+- **The `resolveTaggingSecretStrategy` hook is renamed `resolveMessagingSecretStrategy`** ([#646](https://github.com/aztec-labs-eng/aztec-node/pull/646)). The PXE no longer reads the old key. TypeScript rejects it in an object literal passed as `PXECreationOptions.hooks`, and in a hooks object that sets no other hook. A hooks object built elsewhere that also sets another hook still type-checks: the hook under the old key is ignored, and the PXE applies `defaultMessagingSecretStrategy` to every message instead.
+
+  ```diff
+   hooks: {
+  -  resolveTaggingSecretStrategy: async (request) => policy(request),
+  +  resolveMessagingSecretStrategy: async (request) => policy(request),
+   },
+  ```
+
+- **Unconstrained sends to local accounts in scope default to the `recipient-tsk` strategy, self-sends included** ([#642](https://github.com/aztec-labs-eng/aztec-node/pull/642)). A local account is one whose keys the PXE holds. Self-sends used an address-derived secret, and sends to other local accounts a non-interactive handshake. A PXE on an earlier version does not find messages tagged this way. `MessagingSecretStrategyRequest` has a new required `recipientTskAvailable` field, which `defaultMessagingSecretStrategy` takes in place of `sender` and `recipient`. A hook that passes it the whole request needs no change, and code that builds its argument must pass `recipientTskAvailable`. An exhaustive switch over `MessagingSecretStrategy` must handle the new variant.
+
+  ```diff
+  - defaultMessagingSecretStrategy({ sender, recipient, deliveryMode });
+  + defaultMessagingSecretStrategy({ deliveryMode, recipientTskAvailable });
+  ```
+
 #### Deprecations
+
+- **Tagging secrets are renamed messaging secrets** ([#646](https://github.com/aztec-labs-eng/aztec-node/pull/646)). The old names still work and are deprecated. On the PXE, `registerMessagingSecretSource`, `getMessagingSecretSources` and `removeMessagingSecretSource` replace `registerTaggingSecretSource`, `getTaggingSecretSources` and `removeTaggingSecretSource`, and the `MessagingSecretSource` and `RegisteredMessagingSecretSource` types replace `TaggingSecretSource` and `RegisteredTaggingSecretSource`. In `@aztec-labs/pxe/config`, `MessagingSecretStrategy`, `MessagingSecretStrategyRequest`, `ResolveMessagingSecretStrategy` and `defaultMessagingSecretStrategy` replace `TaggingSecretStrategy`, `TaggingSecretStrategyRequest`, `ResolveTaggingSecretStrategy` and `defaultTaggingSecretStrategy`. In `@aztec-labs/stdlib/logs`, `MessagingSecret`, `MessagingSecretSchema` and `messagingSecretFromString` replace `AppTaggingSecret`, `AppTaggingSecretSchema` and `appTaggingSecretFromString`, and `computeAddressDerivedSharedSecretPoint` replaces `computeSharedTaggingSecret`.
 
 #### Fixes
 
