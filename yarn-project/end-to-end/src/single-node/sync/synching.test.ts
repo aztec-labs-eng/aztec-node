@@ -439,15 +439,15 @@ describe('single-node/sync/synching', () => {
       deployL1ContractsValues,
       config,
       cheatCodes,
-      aztecNode,
+      aztecNodeService,
       sequencer,
       wallet,
       additionallyFundedAccounts,
       dateProvider,
     } = test.context;
 
-    await (aztecNode as any).stop();
-    await (sequencer as any).stop();
+    await aztecNodeService.stop();
+    await sequencer!.stop();
 
     const blobClient = await createBlobClientWithFileStores(config, createLogger('test:blob-client:client'));
 

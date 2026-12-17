@@ -2,6 +2,7 @@ import type { EpochCacheInterface } from '@aztec-labs/epoch-cache';
 import { makeMembershipLookup, makeProposerLookup, makeUnstableCommittee } from '@aztec-labs/epoch-cache/test';
 import { EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { Secp256k1Signer } from '@aztec-labs/foundation/crypto/secp256k1-signer';
+import { EmptyL1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import { type CheckpointAttestation, PeerErrorSeverity } from '@aztec-labs/stdlib/p2p';
 import { CheckpointHeader } from '@aztec-labs/stdlib/rollup';
 import { TEST_COORDINATION_SIGNATURE_CONTEXT, makeCheckpointAttestation } from '@aztec-labs/stdlib/testing';
@@ -30,10 +31,11 @@ describe('CheckpointAttestationValidator', () => {
   beforeEach(() => {
     epochCache = mock<EpochCacheInterface>();
     epochCache.getL1Constants.mockReturnValue({
+      ...EmptyL1RollupConstants,
       l1GenesisTime: 0n,
       slotDuration: 72,
       ethereumSlotDuration: 12,
-    } as any);
+    });
     validator = new CheckpointAttestationValidator(epochCache, makeTimetable(), {
       signatureContext: TEST_COORDINATION_SIGNATURE_CONTEXT,
       clockDisparityMs: TEST_CLOCK_DISPARITY_MS,

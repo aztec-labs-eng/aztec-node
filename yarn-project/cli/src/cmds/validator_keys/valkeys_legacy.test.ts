@@ -4,6 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 
 import { buildValidatorEntries, withValidatorIndex } from './shared.js';
+import { getEthBlsAttester } from './test_utils.js';
 
 const TEST_MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 
@@ -71,8 +72,8 @@ describe('validator keys utilities (legacy LEGACY_BLS_CLI)', () => {
         mnemonic: TEST_MNEMONIC,
         feeRecipient: feeRecipient,
       });
-      const att1 = v1[0].attester as any;
-      const att2 = v2[0].attester as any;
+      const att1 = getEthBlsAttester(v1[0]);
+      const att2 = getEthBlsAttester(v2[0]);
       expect(att1.bls).toBeDefined();
       expect(att2.bls).toBeDefined();
       expect(att1.bls).toBe(att2.bls);
@@ -92,8 +93,8 @@ describe('validator keys utilities (legacy LEGACY_BLS_CLI)', () => {
         mnemonic: TEST_MNEMONIC,
         feeRecipient: feeRecipient,
       });
-      const att1 = v1[0].attester as any;
-      const att2 = v1[1].attester as any;
+      const att1 = getEthBlsAttester(v1[0]);
+      const att2 = getEthBlsAttester(v1[1]);
 
       expect(att1.bls).toBeDefined();
       expect(att2.bls).toBeDefined();
@@ -109,7 +110,7 @@ describe('validator keys utilities (legacy LEGACY_BLS_CLI)', () => {
         mnemonic: TEST_MNEMONIC,
         feeRecipient: feeRecipient,
       });
-      const att3 = v3[0].attester as any;
+      const att3 = getEthBlsAttester(v3[0]);
       expect(att3.bls).toBeDefined();
       expect(att3.bls).not.toEqual(att1.bls);
       expect(att3.bls).toEqual(att2.bls);
@@ -124,7 +125,7 @@ describe('validator keys utilities (legacy LEGACY_BLS_CLI)', () => {
         mnemonic: TEST_MNEMONIC,
         feeRecipient: feeRecipient,
       });
-      const att4 = v4[0].attester as any;
+      const att4 = getEthBlsAttester(v4[0]);
       expect(att4.bls).toBeDefined();
       expect(att4.bls).toEqual(att2.bls);
       expect(att4.bls).toEqual(att3.bls);

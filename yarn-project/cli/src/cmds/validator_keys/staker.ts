@@ -67,7 +67,7 @@ function isMnemonicConfig(obj: unknown): obj is MnemonicConfig {
 /**
  * Check if a value is an encrypted keystore file config
  */
-function isEncryptedKeyFileConfig(value: unknown): value is EncryptedKeyFileConfig {
+export function isEncryptedKeyFileConfig(value: unknown): value is EncryptedKeyFileConfig {
   return typeof value === 'object' && value !== null && 'path' in value;
 }
 

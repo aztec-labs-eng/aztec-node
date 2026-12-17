@@ -32,8 +32,18 @@ import { execSync } from 'child_process';
 import { existsSync, readFileSync } from 'fs';
 import { createServer } from 'http';
 import { dirname, join } from 'path';
-import { Browser, launch } from 'puppeteer';
+import { Browser, type LaunchOptions, launch } from 'puppeteer';
 import { fileURLToPath } from 'url';
+
+declare global {
+  interface Window {
+    /** Defined by the page in {@link createTestHtml}: proves and verifies an IVC stack in the browser. */
+    runIVCTest(
+      numCreatorApps: number,
+      numReaderApps: number,
+    ): Promise<{ success: true; verified: boolean } | { success: false; error: string; stack?: string }>;
+  }
+}
 
 const logger = createLogger('ivc-integration:test:browser');
 
@@ -69,7 +79,7 @@ describe('Chonk Integration - Browser with Puppeteer', () => {
 
     // Launch Puppeteer browser
     // Use Playwright's chromium if available (for CI compatibility)
-    const launchOptions: any = {
+    const launchOptions: LaunchOptions = {
       headless: true,
       args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
     };
@@ -146,7 +156,7 @@ describe('Chonk Integration - Browser with Puppeteer', () => {
 
       const result = await page.evaluate(
         async (creators: number, readers: number) => {
-          return await (window as any).runIVCTest(creators, readers);
+          return await window.runIVCTest(creators, readers);
         },
         numCreatorApps,
         numReaderApps,
@@ -214,9 +224,9 @@ describe('Chonk Integration - Browser with Puppeteer', () => {
               res.writeHead(404);
               res.end('Not found: ' + req.url);
             }
-          } catch (error: any) {
+          } catch (error) {
             res.writeHead(500);
-            res.end('Server error: ' + error.message);
+            res.end(`Server error: ${error}`);
           }
         }
       });

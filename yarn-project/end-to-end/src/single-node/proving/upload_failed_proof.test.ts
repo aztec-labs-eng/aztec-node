@@ -80,7 +80,7 @@ describe('single-node/proving/upload_failed_proof', () => {
     // healthy provers (a top-tree failure here).
     const { promise: epochUploaded, resolve: onEpochUploaded } = promiseWithResolvers<string>();
     const origTryUploadEpochFailure = proverNode.tryUploadEpochFailure.bind(proverNode);
-    proverNode.tryUploadEpochFailure = async (id: any, checkpoints: any) => {
+    proverNode.tryUploadEpochFailure = async (id, checkpoints) => {
       const url = await origTryUploadEpochFailure(id, checkpoints);
       if (url !== undefined) {
         onEpochUploaded(url);
@@ -140,7 +140,7 @@ describe('single-node/proving/upload_failed_proof', () => {
     // The checkpoint post-mortem upload fires eagerly when a CheckpointProver's block proofs reject.
     const { promise: checkpointUploaded, resolve: onCheckpointUploaded } = promiseWithResolvers<string>();
     const origTryUploadCheckpointFailure = proverNode.tryUploadCheckpointFailure.bind(proverNode);
-    proverNode.tryUploadCheckpointFailure = async (prover: any) => {
+    proverNode.tryUploadCheckpointFailure = async prover => {
       const url = await origTryUploadCheckpointFailure(prover);
       if (url !== undefined) {
         onCheckpointUploaded(url);

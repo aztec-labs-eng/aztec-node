@@ -1,3 +1,4 @@
+import type { AztecAddress } from '@aztec-labs/aztec.js/addresses';
 import { NO_WAIT } from '@aztec-labs/aztec.js/contracts';
 import { SponsoredFeePaymentMethod } from '@aztec-labs/aztec.js/fee';
 import { type AztecNode, waitForTx } from '@aztec-labs/aztec.js/node';
@@ -40,7 +41,7 @@ describe('reqresp effectiveness under tx drop', () => {
   let aztecNode: AztecNode;
   let cleanup: undefined | (() => Promise<void>);
   let testAccounts: TestAccounts;
-  let recipient: any;
+  let recipient: AztecAddress;
   const endpoints: ServiceEndpoint[] = [];
 
   afterAll(async () => {

@@ -3,11 +3,13 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createSafeJsonRpcClient } from '@aztec-labs/foundation/json-rpc/client';
 import { type JsonRpcTestContext, createJsonRpcTestSetup } from '@aztec-labs/foundation/json-rpc/test';
+import assert from 'node:assert';
 import { z } from 'zod';
 
 import type { ApiSchemaFor } from '../schemas/index.js';
 import {
   type ComponentsVersions,
+  ComponentsVersionsError,
   checkCompressedComponentVersion,
   compressComponentVersions,
   getVersioningMiddleware,
@@ -130,16 +132,13 @@ describe('versioning', () => {
 
         // Send a request that would normally cause a Zod error (passing number instead of string)
         // But we should get a version mismatch error instead of a Zod validation error
-        try {
-          await (client.getWithParam as any)(123);
-          fail('Expected error to be thrown');
-        } catch (err: any) {
-          // Verify we get a version error, not a Zod validation error
-          expect(err.message).toMatch(/Expected component version/);
-          expect(err.message).toMatch(/l1ChainId/);
-          expect(err.message).not.toMatch(/validation/i);
-          expect(err.name).toBe('ComponentsVersionsError');
-        }
+        // @ts-expect-error the method takes a string
+        const err: unknown = await client.getWithParam(123).catch(err => err);
+        // Verify we get a version error, not a Zod validation error
+        assert(err instanceof ComponentsVersionsError);
+        expect(err.message).toMatch(/Expected component version/);
+        expect(err.message).toMatch(/l1ChainId/);
+        expect(err.message).not.toMatch(/validation/i);
       } finally {
         serverContext.httpServer.close();
       }

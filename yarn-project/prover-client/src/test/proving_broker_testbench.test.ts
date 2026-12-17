@@ -426,7 +426,7 @@ describe('Proving Broker: Benchmarks', () => {
   function getTotalJobsInBroker(broker: ProvingBroker): number {
     let totalJobs = 0;
     for (const proofType of PROOF_TYPES_IN_PRIORITY_ORDER) {
-      totalJobs += (broker as any).queues[proofType].length();
+      totalJobs += broker['queues'][proofType].length();
     }
     return totalJobs;
   }
@@ -447,7 +447,7 @@ describe('Proving Broker: Benchmarks', () => {
     const preparedJobs = await Promise.all(
       jobs.map(async job => {
         const jobId = makeRandomProvingJobId(EpochNumber(job.epochNumber));
-        const inputsUri = (await proofStore.saveProofInput(jobId, job.type)) as any;
+        const inputsUri = await proofStore.saveProofInput(jobId, job.type);
         return { ...job, jobId, inputsUri } as const;
       }),
     );
@@ -507,7 +507,7 @@ describe('Proving Broker: Benchmarks', () => {
     await Promise.all(
       jobs.map(async ({ type, epochNumber }) => {
         const jobId = makeRandomProvingJobId(EpochNumber(epochNumber));
-        const inputsUri = (await proofStore.saveProofInput(jobId, type)) as any;
+        const inputsUri = await proofStore.saveProofInput(jobId, type);
         await broker.enqueueProvingJob({ id: jobId, type, inputsUri, epochNumber: EpochNumber(epochNumber) });
       }),
     );
@@ -569,7 +569,7 @@ describe('Proving Broker: Benchmarks', () => {
     const preparedJobs = await Promise.all(
       jobs.map(async job => {
         const jobId = makeRandomProvingJobId(EpochNumber(job.epochNumber));
-        const inputsUri = (await proofStore.saveProofInput(jobId, job.type)) as any;
+        const inputsUri = await proofStore.saveProofInput(jobId, job.type);
         return { ...job, jobId, inputsUri } as const;
       }),
     );
@@ -614,15 +614,15 @@ describe('Proving Broker: Benchmarks', () => {
 
     // Cleanup runtime with no deletions
     const cleanupStart = timer.ms();
-    await (broker as any).cleanupPass();
+    await broker['cleanupPass']();
     const emptyCleanupTime = timer.ms() - cleanupStart;
 
     // Force full cleanup by enqueuing a job with epoch 3
     const fullCleanupJobId = makeRandomProvingJobId(EpochNumber(3));
-    const fullCleanupInputsUri = (await proofStore.saveProofInput(
+    const fullCleanupInputsUri = await proofStore.saveProofInput(
       fullCleanupJobId,
       ProvingRequestType.PRIVATE_TX_BASE_ROLLUP,
-    )) as any;
+    );
     await broker.enqueueProvingJob({
       id: fullCleanupJobId,
       type: ProvingRequestType.PRIVATE_TX_BASE_ROLLUP,
@@ -632,7 +632,7 @@ describe('Proving Broker: Benchmarks', () => {
 
     // Cleanup runtime with full epoch deletion
     const fullCleanupStart = timer.ms();
-    await (broker as any).cleanupPass();
+    await broker['cleanupPass']();
     const fullCleanupTime = timer.ms() - fullCleanupStart;
 
     const jobsAfterCleanup = (await getTotalJobsInDatabase(databaseHandle)) - 1; // Disregard the proving job with epoch 3

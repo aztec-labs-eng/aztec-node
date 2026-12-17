@@ -90,7 +90,7 @@ describe('OtelGauge', () => {
       ['region', 'instance'],
     );
 
-    expect(() => otelGaugeWithLabels.inc(invalidLabelConfig as any, 1)).toThrow('Invalid label key: invalid');
+    expect(() => otelGaugeWithLabels.inc(invalidLabelConfig, 1)).toThrow('Invalid label key: invalid');
     expect(mockLogger.error).not.toHaveBeenCalled();
   });
 
@@ -165,7 +165,7 @@ describe('OtelHistogram', () => {
       ['topic'],
     );
 
-    expect(() => otelHistogramWithLabels.observe(invalidLabelConfig as any, 5)).toThrow('Invalid label key: invalid');
+    expect(() => otelHistogramWithLabels.observe(invalidLabelConfig, 5)).toThrow('Invalid label key: invalid');
   });
 
   test('starts timer and records duration without labels', () => {

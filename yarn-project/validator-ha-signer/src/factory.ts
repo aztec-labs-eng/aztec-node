@@ -11,7 +11,12 @@ import { Pool } from 'pg';
 import { LmdbSlashingProtectionDatabase, migrateLmdbSlashingProtectionDatabase } from './db/lmdb.js';
 import { PostgresSlashingProtectionDatabase } from './db/postgres.js';
 import { HASignerMetrics } from './metrics.js';
-import type { CreateHASignerDeps, CreateLocalSignerWithProtectionDeps, SlashingProtectionDatabase } from './types.js';
+import type {
+  CreateHASignerDeps,
+  CreateLocalSignerWithProtectionDeps,
+  HASignerPool,
+  SlashingProtectionDatabase,
+} from './types.js';
 import { ValidatorHASigner } from './validator_ha_signer.js';
 
 /**
@@ -66,7 +71,7 @@ export async function createHASigner(
   const dateProvider = deps?.dateProvider ?? new DateProvider();
 
   // Create connection pool (or use provided pool)
-  let pool: Pool;
+  let pool: HASignerPool;
   if (!deps?.pool) {
     pool = new Pool({
       connectionString: databaseUrlValue,

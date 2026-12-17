@@ -2,7 +2,7 @@ import { times } from '@aztec-labs/foundation/collection';
 import { toArray } from '@aztec-labs/foundation/iterable';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { Buffer } from 'buffer';
-import { vi } from 'vitest';
+import { type Mocked, vi } from 'vitest';
 
 import {
   CURSOR_PAGE_SIZE,
@@ -10,16 +10,20 @@ import {
   GET_CHUNK_SIZE,
   type LMDBMessageChannel,
   LMDBMessageType,
+  type LMDBRequestBody,
   type LMDBResponseBody,
 } from './message.js';
 import { ReadTransaction } from './read_transaction.js';
 
 describe('ReadTransaction', () => {
-  let channel: { sendMessage: ReturnType<typeof vi.fn<(...args: any[]) => any>> } & LMDBMessageChannel;
+  let channel: Mocked<LMDBMessageChannel>;
   let tx: ReadTransaction;
 
   beforeEach(() => {
-    channel = { sendMessage: vi.fn() } as any;
+    channel = vi.mocked<LMDBMessageChannel>({
+      sendMessage: type => Promise.reject(new Error(`Unexpected message ${LMDBMessageType[type]}`)),
+    });
+    vi.spyOn(channel, 'sendMessage');
     tx = new ReadTransaction(channel);
   });
 
@@ -60,16 +64,17 @@ describe('ReadTransaction', () => {
   it('splits a large bulk read into bounded GET messages and keeps input order', async () => {
     const keys = times(2 * GET_CHUNK_SIZE + 3, i => Buffer.from(`key${i}`));
     // Echo each requested key back as its value, leaving every odd-numbered key missing.
-    channel.sendMessage.mockImplementation((_type, { keys: requested }: { keys: Buffer[] }) =>
+    const keysOf = (body: LMDBRequestBody[LMDBMessageType] | undefined) => (body && 'keys' in body ? body.keys : []);
+    channel.sendMessage.mockImplementation((_type, body) =>
       Promise.resolve({
-        values: requested.map(key => (Number(key.toString().slice(3)) % 2 === 0 ? [key] : null)),
+        values: keysOf(body).map(key => (Number(key.toString().slice(3)) % 2 === 0 ? [key] : null)),
       }),
     );
 
     const values = await tx.getMany(keys);
 
     expect(values).toEqual(keys.map((key, i) => (i % 2 === 0 ? key : undefined)));
-    const sentKeyCounts = channel.sendMessage.mock.calls.map(([, body]) => body.keys.length);
+    const sentKeyCounts = channel.sendMessage.mock.calls.map(([, body]) => keysOf(body).length);
     expect(sentKeyCounts).toEqual([GET_CHUNK_SIZE, GET_CHUNK_SIZE, 3]);
   });
 
@@ -120,7 +125,7 @@ describe('ReadTransaction', () => {
   });
 
   it('closes the cursor early', async () => {
-    channel.sendMessage.mockImplementation((type: LMDBMessageType, _body: any) => {
+    channel.sendMessage.mockImplementation(type => {
       if (type === LMDBMessageType.START_CURSOR) {
         return Promise.resolve({
           cursor: 42,
@@ -134,7 +139,7 @@ describe('ReadTransaction', () => {
       if (type === LMDBMessageType.CLOSE_CURSOR) {
         return Promise.resolve({ ok: true });
       }
-      return Promise.resolve({});
+      return Promise.reject(new Error(`Unexpected message ${LMDBMessageType[type]}`));
     });
 
     for await (const entry of tx.iterate(Buffer.from('foo'))) {
@@ -148,7 +153,7 @@ describe('ReadTransaction', () => {
   });
 
   it('closes the cursor even if in the case of an error', async () => {
-    channel.sendMessage.mockImplementation((type: LMDBMessageType, _body: any) => {
+    channel.sendMessage.mockImplementation(type => {
       if (type === LMDBMessageType.START_CURSOR) {
         return Promise.resolve({
           cursor: 42,
@@ -162,7 +167,7 @@ describe('ReadTransaction', () => {
       if (type === LMDBMessageType.CLOSE_CURSOR) {
         return Promise.resolve({ ok: true });
       }
-      return Promise.resolve({});
+      return Promise.reject(new Error(`Unexpected message ${LMDBMessageType[type]}`));
     });
 
     try {
@@ -180,26 +185,17 @@ describe('ReadTransaction', () => {
   });
 
   it('handles empty cursors', async () => {
-    channel.sendMessage.mockImplementation((type: LMDBMessageType, body: any) => {
-      if (
-        type === LMDBMessageType.START_CURSOR &&
-        Buffer.from('foo').equals(body.key) &&
-        body.reverse === false &&
-        body.count === CURSOR_PAGE_SIZE &&
-        body.db === Database.DATA &&
-        body.onePage === false
-      ) {
-        return Promise.resolve({
-          cursor: null,
-          entries: [],
-          done: true,
-        });
-      }
-      return Promise.resolve({});
-    });
+    channel.sendMessage.mockResolvedValueOnce({ cursor: null, entries: [], done: true });
 
     const arr = await toArray(tx.iterate(Buffer.from('foo')));
     expect(arr).toEqual([]);
+    expect(channel.sendMessage).toHaveBeenCalledWith(LMDBMessageType.START_CURSOR, {
+      db: Database.DATA,
+      key: Buffer.from('foo'),
+      count: CURSOR_PAGE_SIZE,
+      onePage: false,
+      reverse: false,
+    });
   });
 
   it('after close it does not accept requests', async () => {

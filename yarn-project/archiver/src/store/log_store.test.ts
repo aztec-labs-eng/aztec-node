@@ -15,6 +15,7 @@ import {
 } from '@aztec-labs/stdlib/logs';
 import '@aztec-labs/stdlib/testing/jest';
 import type { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
+import { TxHash } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 
 import {
@@ -400,7 +401,7 @@ describe('LogStore', () => {
       expect(() =>
         logStore.getPrivateLogsByTags({
           tags: [tag],
-          txHash: { equals: () => false } as any,
+          txHash: TxHash.random(),
           fromBlock: BlockNumber(1),
         }),
       ).toThrow(/mutually exclusive/i);
@@ -563,7 +564,7 @@ describe('LogStore', () => {
         logStore.getPublicLogsByTags({
           contractAddress: CONTRACT,
           tags: [tag],
-          txHash: { equals: () => false } as any,
+          txHash: TxHash.random(),
           toBlock: BlockNumber(5),
         }),
       ).toThrow(/mutually exclusive/i);

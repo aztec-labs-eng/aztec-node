@@ -14,6 +14,8 @@ import { MockProver, TestBroker } from '../test/mock_prover.js';
 import { BrokerCircuitProverFacade } from './broker_prover_facade.js';
 import { InlineProofStore } from './proof_store/index.js';
 
+type InboxParityProof = Awaited<ReturnType<MockProver['getInboxParityProof']>>;
+
 describe('BrokerCircuitProverFacade', () => {
   let facade: BrokerCircuitProverFacade;
   let proofStore: InlineProofStore;
@@ -68,7 +70,7 @@ describe('BrokerCircuitProverFacade', () => {
       const inputs = makeInboxParityPrivateInputs();
       const controller = new AbortController();
 
-      const resultPromise = promiseWithResolvers<any>();
+      const resultPromise = promiseWithResolvers<InboxParityProof>();
       const enqueueSpy = jest.spyOn(broker, 'enqueueProvingJob');
       jest.spyOn(prover, 'getInboxParityProof').mockReturnValue(resultPromise.promise);
 
@@ -82,7 +84,7 @@ describe('BrokerCircuitProverFacade', () => {
       expect(enqueued.inputsUri).toBeTruthy();
 
       // ...but the facade does not hold onto it for the in-flight job.
-      const jobs = (facadeNoFailedStore as any).jobs as Map<string, { inputsUri?: string }>;
+      const jobs = facadeNoFailedStore['jobs'];
       expect(jobs.size).toBe(1);
       expect([...jobs.values()][0].inputsUri).toBeUndefined();
 
@@ -102,9 +104,9 @@ describe('BrokerCircuitProverFacade', () => {
   it('handles multiple calls for the same job', async () => {
     const inputs = makeInboxParityPrivateInputs();
     const controller = new AbortController();
-    const promises: Promise<any>[] = [];
+    const promises: Promise<unknown>[] = [];
 
-    const resultPromise = promiseWithResolvers<any>();
+    const resultPromise = promiseWithResolvers<InboxParityProof>();
     jest.spyOn(broker, 'enqueueProvingJob');
     jest.spyOn(prover, 'getInboxParityProof').mockReturnValue(resultPromise.promise);
 
@@ -156,7 +158,7 @@ describe('BrokerCircuitProverFacade', () => {
       sentSlots.push(job.prioritySlot);
       return enqueue(job);
     });
-    const proof = promiseWithResolvers<any>();
+    const proof = promiseWithResolvers<InboxParityProof>();
     jest.spyOn(prover, 'getInboxParityProof').mockReturnValue(proof.promise);
     const request = (slot: SlotNumber) => facade.getInboxParityProof(inputs, undefined, EpochNumber(42), slot);
 
@@ -179,9 +181,9 @@ describe('BrokerCircuitProverFacade', () => {
   it('handles proof errors', async () => {
     const inputs = makeInboxParityPrivateInputs();
     const controller = new AbortController();
-    const promises: Promise<any>[] = [];
+    const promises: Promise<unknown>[] = [];
 
-    const resultPromise = promiseWithResolvers<any>();
+    const resultPromise = promiseWithResolvers<InboxParityProof>();
     jest.spyOn(broker, 'enqueueProvingJob');
     const getInboxParityProofSpy = jest.spyOn(prover, 'getInboxParityProof').mockReturnValue(resultPromise.promise);
     jest.spyOn(errorProofStore, 'saveProofInput');
@@ -227,7 +229,7 @@ describe('BrokerCircuitProverFacade', () => {
     const inputs = makeInboxParityPrivateInputs();
     const controller = new AbortController();
 
-    const resultPromise = promiseWithResolvers<any>();
+    const resultPromise = promiseWithResolvers<InboxParityProof>();
     jest.spyOn(broker, 'enqueueProvingJob');
     const getInboxParityProofSpy = jest.spyOn(prover, 'getInboxParityProof').mockReturnValue(resultPromise.promise);
     jest.spyOn(errorProofStore, 'saveProofInput');
@@ -246,7 +248,7 @@ describe('BrokerCircuitProverFacade', () => {
     const inputs = makeInboxParityPrivateInputs();
     const controller = new AbortController();
 
-    const resultPromise = promiseWithResolvers<any>();
+    const resultPromise = promiseWithResolvers<InboxParityProof>();
     jest.spyOn(broker, 'enqueueProvingJob');
     jest.spyOn(prover, 'getInboxParityProof').mockReturnValue(resultPromise.promise);
 

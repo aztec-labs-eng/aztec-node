@@ -74,8 +74,8 @@ describe('CheckpointHeader', () => {
       totalManaUsed: new Fr(MAX_FIELD_VALUE - 151617n),
       accumulatedFees: new Fr(MAX_FIELD_VALUE - 181920n),
     });
-    // Override the slot number and ignore the type check so it could be the large value same as in the noir test.
-    header.slotNumber = (MAX_FIELD_VALUE - 1234n) as any;
+    // @ts-expect-error the noir test uses a slot number too large for a SlotNumber
+    header.slotNumber = MAX_FIELD_VALUE - 1234n;
 
     const hash = header.hash().toString();
 

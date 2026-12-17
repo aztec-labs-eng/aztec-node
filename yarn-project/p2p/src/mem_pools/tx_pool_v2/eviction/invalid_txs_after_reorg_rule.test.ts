@@ -18,7 +18,7 @@ describe('InvalidTxsAfterReorgRule', () => {
   let db: MockProxy<MerkleTreeReadOperations>;
   let rule: InvalidTxsAfterReorgRule;
 
-  let deleteTxsMock: jest.MockedFunction<any>;
+  let deleteTxsMock: jest.MockedFunction<PoolOperations['deleteTxs']>;
 
   // Helper to create TxMetaData for testing
   const createMeta = (txHash: string, anchorBlockHeaderHash: string) =>

@@ -5,6 +5,8 @@ import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
+import { getExecErrorOutput } from './test_utils.js';
+
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const CLI = join(PACKAGE_ROOT, 'dest/bin/index.js');
 const WORKSPACE = join(PACKAGE_ROOT, 'test/mixed-workspace');
@@ -81,8 +83,8 @@ describe('aztec profile gates', () => {
 function runCompile() {
   try {
     execFileSync('node', [CLI, 'compile'], { cwd: WORKSPACE, stdio: 'pipe' });
-  } catch (e: any) {
-    throw new Error(`compile failed:\n${e.stderr?.toString() ?? e.message}`);
+  } catch (e) {
+    throw new Error(`compile failed:\n${getExecErrorOutput(e)}`);
   }
 }
 
@@ -96,7 +98,7 @@ function runProfileWithTarget(subcommand: string, target: string, ...extraArgs: 
       encoding: 'utf-8',
       stdio: 'pipe',
     });
-  } catch (e: any) {
-    throw new Error(`profile ${subcommand} failed:\n${e.stderr?.toString() ?? e.message}`);
+  } catch (e) {
+    throw new Error(`profile ${subcommand} failed:\n${getExecErrorOutput(e)}`);
   }
 }

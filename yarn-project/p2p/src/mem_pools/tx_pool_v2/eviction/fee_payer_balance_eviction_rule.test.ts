@@ -391,10 +391,8 @@ describe('FeePayerBalanceEvictionRule', () => {
       it('returns empty result for unknown event type', async () => {
         const pool = createPoolOps(new Map());
 
-        // Force an unknown event type by casting
-        const context = {
-          event: 'unknown_event' as any,
-        } as EvictionContext;
+        // @ts-expect-error force an unknown event type
+        const context: EvictionContext = { event: 'unknown_event' };
 
         const result = await rule.evict(context, pool);
 

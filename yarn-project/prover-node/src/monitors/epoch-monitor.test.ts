@@ -1,7 +1,14 @@
-import { BlockNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
-import type { L2BlockSource } from '@aztec-labs/stdlib/block';
+import {
+  BlockNumber,
+  CheckpointNumber,
+  EpochNumber,
+  IndexWithinCheckpoint,
+  SlotNumber,
+} from '@aztec-labs/foundation/branded-types';
+import { BlockHash, type L2BlockSource } from '@aztec-labs/stdlib/block';
 import type { L1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
-import { BlockHeader } from '@aztec-labs/stdlib/tx';
+import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
+import { BlockHeader, GlobalVariables } from '@aztec-labs/stdlib/tx';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
 import { EpochMonitor, type EpochMonitorHandler } from './epoch-monitor.js';
@@ -41,13 +48,18 @@ describe('EpochMonitor', () => {
         return Promise.resolve(
           slot === undefined
             ? undefined
-            : ({ header: { getSlot: () => SlotNumber.fromBigInt(slot) } as unknown as BlockHeader } as any),
+            : {
+                header: BlockHeader.empty({
+                  globalVariables: GlobalVariables.empty({ slotNumber: SlotNumber.fromBigInt(slot) }),
+                }),
+                archive: AppendOnlyTreeSnapshot.empty(),
+                blockHash: BlockHash.random(),
+                checkpointNumber: CheckpointNumber(1),
+                indexWithinCheckpoint: IndexWithinCheckpoint(0),
+              },
         );
       },
-      getBlockNumber(query?: any) {
-        if (query && 'tag' in query && query.tag === 'proven') {
-          return Promise.resolve(BlockNumber(provenBlockNumber));
-        }
+      getBlockNumber() {
         return Promise.resolve(BlockNumber(provenBlockNumber));
       },
     });

@@ -604,7 +604,7 @@ describe('Web3SignerKeyStore Integration Tests', () => {
           TEST_ADDRESSES.map(addr => EthAddress.fromString(addr)),
           url,
         );
-        expect((store as any).baseUrl).toBe(url);
+        expect(store['baseUrl']).toBe(url);
       });
     });
 

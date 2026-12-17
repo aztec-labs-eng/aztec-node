@@ -918,10 +918,9 @@ class TestL1TxUtils {
   public balanceReads = 0;
   public failBalanceRead = false;
   public failFeeRead = false;
-  public sendAndMonitorTransaction = jest.fn<() => Promise<any>>().mockResolvedValue({
-    receipt: { transactionHash: '0xabc', status: 'success' },
-    state: {},
-  });
+  public sendAndMonitorTransaction = jest.fn(() =>
+    Promise.resolve({ receipt: { transactionHash: '0xabc', status: 'success' }, state: {} }),
+  );
 
   constructor(public senderAddress: EthAddress) {}
 

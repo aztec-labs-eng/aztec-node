@@ -1,6 +1,8 @@
+import { createLogger } from '@aztec-labs/foundation/log';
 import { jest } from '@jest/globals';
 import { SpanKind, SpanStatusCode } from '@opentelemetry/api';
 import { ExportResultCode } from '@opentelemetry/core';
+import { Resource } from '@opentelemetry/resources';
 import type { ReadableSpan, SpanExporter } from '@opentelemetry/sdk-trace-node';
 
 import { MonitoredBatchSpanProcessor } from './monitored_batch_span_processor.js';
@@ -18,7 +20,11 @@ class CollectingSpanExporter implements SpanExporter {
   }
 }
 
-const makeLog = () => ({ warn: jest.fn() }) as any;
+const makeLog = () => {
+  const log = createLogger('test');
+  jest.spyOn(log, 'warn').mockReturnValue();
+  return log;
+};
 
 function makeSpan(durationMs: number, statusCode = SpanStatusCode.OK): ReadableSpan {
   const seconds = Math.floor(durationMs / 1000);
@@ -32,11 +38,11 @@ function makeSpan(durationMs: number, statusCode = SpanStatusCode.OK): ReadableS
     ended: true,
     endTime: [seconds, nanos],
     events: [],
-    instrumentationLibrary: {} as any,
+    instrumentationLibrary: { name: 'test' },
     kind: SpanKind.INTERNAL,
     links: [],
     name: `span-${durationMs}`,
-    resource: {} as any,
+    resource: Resource.empty(),
     spanContext: () => ({ spanId: '0'.repeat(16), traceFlags: 1, traceId: '0'.repeat(32) }),
     startTime: [0, 0],
     status: { code: statusCode },

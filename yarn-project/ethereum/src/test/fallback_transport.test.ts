@@ -220,25 +220,17 @@ describeWithAnvil('fallback_transport', () => {
     node2Mock.mockClear();
 
     // Try to call the contract (read operation) - this should revert
-    try {
-      await client.call({
-        to: contractAddress,
-        data: '0xcafe', // Any data will cause a revert since the contract has no functions
-      });
+    // Any data will cause a revert since the contract has no functions
+    // The error should be from the first node
+    await expect(client.call({ to: contractAddress, data: '0xcafe' })).rejects.toThrow('revert');
 
-      fail('Call should have reverted');
-    } catch (error: any) {
-      // The error should be from the first node
-      expect(error.message).toContain('revert');
+    // Verify node1 was called for eth_call
+    expect(node1Mock).toHaveBeenCalledWith('eth_call', expect.anything());
 
-      // Verify node1 was called for eth_call
-      expect(node1Mock).toHaveBeenCalledWith('eth_call', expect.anything());
-
-      // Verify node2 was NOT called for eth_call - this is the key test
-      // If the fallback mechanism worked correctly, it should not try the second node
-      // for contract errors
-      const node2CallsForEthCall = node2Mock.mock.calls.filter(call => call[0] === 'eth_call');
-      expect(node2CallsForEthCall.length).toBe(0);
-    }
+    // Verify node2 was NOT called for eth_call - this is the key test
+    // If the fallback mechanism worked correctly, it should not try the second node
+    // for contract errors
+    const node2CallsForEthCall = node2Mock.mock.calls.filter(call => call[0] === 'eth_call');
+    expect(node2CallsForEthCall.length).toBe(0);
   });
 });

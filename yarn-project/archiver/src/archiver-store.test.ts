@@ -31,6 +31,7 @@ import { BlockHeader, StateReference } from '@aztec-labs/stdlib/tx';
 import { getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { EventEmitter } from 'events';
 import { type MockProxy, mock } from 'jest-mock-extended';
+import type { FormattedBlock } from 'viem';
 
 import { Archiver, type ArchiverEmitter } from './archiver.js';
 import { BlockNumberNotSequentialError } from './errors.js';
@@ -981,10 +982,7 @@ describe('Archiver Store', () => {
 
   describe('rollbackTo', () => {
     beforeEach(() => {
-      publicClient.getBlock.mockImplementation(
-        (args: { blockNumber?: bigint } = {}) =>
-          Promise.resolve({ number: args.blockNumber ?? 0n, hash: `0x${'0'.repeat(64)}` }) as any,
-      );
+      publicClient.getBlock.mockResolvedValue(mock<FormattedBlock>({ hash: `0x${'0'.repeat(64)}` }));
     });
 
     it('rejects rollback to a block that is not at a checkpoint boundary', async () => {

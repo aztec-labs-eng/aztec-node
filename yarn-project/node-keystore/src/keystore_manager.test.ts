@@ -11,7 +11,7 @@ import { join } from 'path';
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
 import { KeystoreError, KeystoreManager } from '../src/keystore_manager.js';
-import { ethPrivateKeySchema } from '../src/schemas.js';
+import { blsPrivateKeySchema, ethPrivateKeySchema } from '../src/schemas.js';
 import { LocalSigner, RemoteSigner } from '../src/signer.js';
 import type { KeyStore } from '../src/types.js';
 
@@ -114,15 +114,15 @@ describe('KeystoreManager', () => {
 
   describe('signer creation', () => {
     it('should create signers from combined { eth, bls } and from mixed arrays (eth only)', async () => {
-      const ethPk1 = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' as any;
-      const blsPk1 = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' as any;
+      const ethPk1 = ethPrivateKeySchema.parse('0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+      const blsPk1 = blsPrivateKeySchema.parse('0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
 
       // Single combined object
       const ks1: KeyStore = {
         schemaVersion: 1,
         validators: [
           {
-            attester: { eth: ethPk1, bls: blsPk1 } as any,
+            attester: { eth: ethPk1, bls: blsPk1 },
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -135,12 +135,12 @@ describe('KeystoreManager', () => {
       expect(s1[0].address.equals(expected1.address)).toBeTruthy();
 
       // Mixed array: {eth, bls} and plain EthAccount
-      const ethPk2 = '0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc' as any;
+      const ethPk2 = ethPrivateKeySchema.parse('0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc');
       const ks2: KeyStore = {
         schemaVersion: 1,
         validators: [
           {
-            attester: [{ eth: ethPk1, bls: blsPk1 } as any, ethPk2] as any,
+            attester: [{ eth: ethPk1, bls: blsPk1 }, ethPk2],
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -159,7 +159,7 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         validators: [
           {
-            attester: '0x1234567890123456789012345678901234567890123456789012345678901234' as any,
+            attester: ethPrivateKeySchema.parse('0x1234567890123456789012345678901234567890123456789012345678901234'),
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -180,7 +180,7 @@ describe('KeystoreManager', () => {
             attester: {
               mnemonic: 'test test test test test test test test test test test junk',
               addressCount: 2,
-            } as any,
+            },
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -198,7 +198,7 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         validators: [
           {
-            attester: '0x1234567890123456789012345678901234567890123456789012345678901234' as any,
+            attester: ethPrivateKeySchema.parse('0x1234567890123456789012345678901234567890123456789012345678901234'),
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -217,8 +217,8 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         validators: [
           {
-            attester: '0x1234567890123456789012345678901234567890123456789012345678901234' as any,
-            publisher: '0x5678901234567890123456789012345678901234567890123456789012345678' as any,
+            attester: ethPrivateKeySchema.parse('0x1234567890123456789012345678901234567890123456789012345678901234'),
+            publisher: ethPrivateKeySchema.parse('0x5678901234567890123456789012345678901234567890123456789012345678'),
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -237,7 +237,7 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         validators: [
           {
-            attester: '0x1234567890123456789012345678901234567890123456789012345678901234' as any,
+            attester: ethPrivateKeySchema.parse('0x1234567890123456789012345678901234567890123456789012345678901234'),
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -255,8 +255,8 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         validators: [
           {
-            attester: '0x1234567890123456789012345678901234567890123456789012345678901234' as any,
-            coinbase: '0x9876543210987654321098765432109876543210' as any,
+            attester: ethPrivateKeySchema.parse('0x1234567890123456789012345678901234567890123456789012345678901234'),
+            coinbase: EthAddress.fromString('0x9876543210987654321098765432109876543210'),
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -275,10 +275,10 @@ describe('KeystoreManager', () => {
         validators: [
           {
             attester: [
-              '0x1234567890123456789012345678901234567890123456789012345678901234',
-              '0x2345678901234567890123456789012345678901234567890123456789012345',
-              '0x3456789012345678901234567890123456789012345678901234567890123456',
-            ] as any[],
+              ethPrivateKeySchema.parse('0x1234567890123456789012345678901234567890123456789012345678901234'),
+              ethPrivateKeySchema.parse('0x2345678901234567890123456789012345678901234567890123456789012345'),
+              ethPrivateKeySchema.parse('0x3456789012345678901234567890123456789012345678901234567890123456'),
+            ],
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -298,13 +298,13 @@ describe('KeystoreManager', () => {
     });
 
     it('should get coinbase from top-level default when validator has no coinbase', async () => {
-      const topLevelCoinbase = '0x9999999999999999999999999999999999999999' as any;
+      const topLevelCoinbase = EthAddress.fromString('0x9999999999999999999999999999999999999999');
       const keystore: KeyStore = {
         schemaVersion: 2,
         coinbase: topLevelCoinbase,
         validators: [
           {
-            attester: '0x1234567890123456789012345678901234567890123456789012345678901234' as any,
+            attester: ethPrivateKeySchema.parse('0x1234567890123456789012345678901234567890123456789012345678901234'),
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -314,18 +314,18 @@ describe('KeystoreManager', () => {
       const attesterSigners = manager.createAttesterSigners(0);
       const coinbase = manager.getCoinbaseAddress(0, attesterSigners[0].address);
 
-      expect(coinbase.toString()).toBe(topLevelCoinbase);
+      expect(coinbase.toString()).toBe(topLevelCoinbase.toString());
     });
 
     it('should override top-level coinbase with validator-level coinbase', async () => {
-      const topLevelCoinbase = '0x9999999999999999999999999999999999999999' as any;
-      const validatorCoinbase = '0x8888888888888888888888888888888888888888' as any;
+      const topLevelCoinbase = EthAddress.fromString('0x9999999999999999999999999999999999999999');
+      const validatorCoinbase = EthAddress.fromString('0x8888888888888888888888888888888888888888');
       const keystore: KeyStore = {
         schemaVersion: 2,
         coinbase: topLevelCoinbase,
         validators: [
           {
-            attester: '0x1234567890123456789012345678901234567890123456789012345678901234' as any,
+            attester: ethPrivateKeySchema.parse('0x1234567890123456789012345678901234567890123456789012345678901234'),
             coinbase: validatorCoinbase,
             feeRecipient: await AztecAddress.random(),
           },
@@ -336,7 +336,7 @@ describe('KeystoreManager', () => {
       const attesterSigners = manager.createAttesterSigners(0);
       const coinbase = manager.getCoinbaseAddress(0, attesterSigners[0].address);
 
-      expect(coinbase.toString()).toBe(validatorCoinbase);
+      expect(coinbase.toString()).toBe(validatorCoinbase.toString());
     });
 
     it('should get feeRecipient from top-level default when validator has no feeRecipient', async () => {
@@ -346,7 +346,7 @@ describe('KeystoreManager', () => {
         feeRecipient: topLevelFeeRecipient,
         validators: [
           {
-            attester: '0x1234567890123456789012345678901234567890123456789012345678901234' as any,
+            attester: ethPrivateKeySchema.parse('0x1234567890123456789012345678901234567890123456789012345678901234'),
           },
         ],
       };
@@ -365,7 +365,7 @@ describe('KeystoreManager', () => {
         feeRecipient: topLevelFeeRecipient,
         validators: [
           {
-            attester: '0x1234567890123456789012345678901234567890123456789012345678901234' as any,
+            attester: ethPrivateKeySchema.parse('0x1234567890123456789012345678901234567890123456789012345678901234'),
             feeRecipient: validatorFeeRecipient,
           },
         ],
@@ -383,7 +383,7 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         validators: [
           {
-            attester: '0x1234567890123456789012345678901234567890123456789012345678901234' as any,
+            attester: ethPrivateKeySchema.parse('0x1234567890123456789012345678901234567890123456789012345678901234'),
           },
         ],
       };
@@ -393,14 +393,16 @@ describe('KeystoreManager', () => {
     });
 
     it('should get publisher from top-level default when validator has no publisher', async () => {
-      const topLevelPublisher = '0x9999999999999999999999999999999999999999999999999999999999999999' as any;
+      const topLevelPublisher = ethPrivateKeySchema.parse(
+        '0x9999999999999999999999999999999999999999999999999999999999999999',
+      );
       const topLevelPublisherAcc = privateKeyToAccount(topLevelPublisher);
       const keystore: KeyStore = {
         schemaVersion: 2,
         publisher: topLevelPublisher,
         validators: [
           {
-            attester: '0x1234567890123456789012345678901234567890123456789012345678901234' as any,
+            attester: ethPrivateKeySchema.parse('0x1234567890123456789012345678901234567890123456789012345678901234'),
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -416,15 +418,19 @@ describe('KeystoreManager', () => {
     });
 
     it('should override top-level publisher with validator-level publisher', async () => {
-      const topLevelPublisher = '0x9999999999999999999999999999999999999999999999999999999999999999' as any;
-      const validatorPublisher = '0x8888888888888888888888888888888888888888888888888888888888888888' as any;
+      const topLevelPublisher = ethPrivateKeySchema.parse(
+        '0x9999999999999999999999999999999999999999999999999999999999999999',
+      );
+      const validatorPublisher = ethPrivateKeySchema.parse(
+        '0x8888888888888888888888888888888888888888888888888888888888888888',
+      );
       const validatorPublisherAcc = privateKeyToAccount(validatorPublisher);
       const keystore: KeyStore = {
         schemaVersion: 2,
         publisher: topLevelPublisher,
         validators: [
           {
-            attester: '0x1234567890123456789012345678901234567890123456789012345678901234' as any,
+            attester: ethPrivateKeySchema.parse('0x1234567890123456789012345678901234567890123456789012345678901234'),
             publisher: validatorPublisher,
             feeRecipient: await AztecAddress.random(),
           },
@@ -462,7 +468,7 @@ describe('KeystoreManager', () => {
               attester: {
                 mnemonic: testMnemonic,
                 // Using defaults: accountIndex: 0, addressIndex: 0, accountCount: 1, addressCount: 1
-              } as any,
+              },
               feeRecipient: await AztecAddress.random(),
             },
           ],
@@ -486,7 +492,7 @@ describe('KeystoreManager', () => {
                 addressIndex: 1,
                 accountCount: 1,
                 addressCount: 1,
-              } as any,
+              },
               feeRecipient: await AztecAddress.random(),
             },
           ],
@@ -512,7 +518,7 @@ describe('KeystoreManager', () => {
                 addressIndex: 0,
                 accountCount: 1,
                 addressCount: 2, // Derive 2 addresses
-              } as any,
+              },
               feeRecipient: await AztecAddress.random(),
             },
           ],
@@ -537,7 +543,7 @@ describe('KeystoreManager', () => {
                 addressIndex: 0,
                 accountCount: 2, // Derive from 2 accounts
                 addressCount: 1,
-              } as any,
+              },
               feeRecipient: await AztecAddress.random(),
             },
           ],
@@ -586,7 +592,7 @@ describe('KeystoreManager', () => {
             {
               attester: {
                 mnemonic: testMnemonic,
-              } as any,
+              },
               feeRecipient: await AztecAddress.random(),
             },
           ],
@@ -606,7 +612,7 @@ describe('KeystoreManager', () => {
               attester: {
                 mnemonic: testMnemonic,
                 addressIndex: 3,
-              } as any,
+              },
               feeRecipient: await AztecAddress.random(),
             },
           ],
@@ -626,7 +632,7 @@ describe('KeystoreManager', () => {
               attester: {
                 mnemonic: testMnemonic,
                 accountIndex: 5,
-              } as any,
+              },
               feeRecipient: await AztecAddress.random(),
             },
           ],
@@ -647,7 +653,7 @@ describe('KeystoreManager', () => {
                 mnemonic: testMnemonic,
                 accountIndex: 5,
                 addressIndex: 3,
-              } as any,
+              },
               feeRecipient: await AztecAddress.random(),
             },
           ],
@@ -669,7 +675,7 @@ describe('KeystoreManager', () => {
                 accountIndex: 5,
                 addressIndex: 3,
                 addressCount: 2,
-              } as any,
+              },
               feeRecipient: await AztecAddress.random(),
             },
           ],
@@ -692,7 +698,7 @@ describe('KeystoreManager', () => {
                 accountCount: 2,
                 addressIndex: 3,
                 addressCount: 2,
-              } as any,
+              },
               feeRecipient: await AztecAddress.random(),
             },
           ],
@@ -713,7 +719,7 @@ describe('KeystoreManager', () => {
             {
               attester: {
                 mnemonic: 'invalid mnemonic phrase that is not valid',
-              } as any,
+              },
               feeRecipient: await AztecAddress.random(),
             },
           ],
@@ -731,7 +737,7 @@ describe('KeystoreManager', () => {
             {
               attester: {
                 mnemonic: '  ' + testMnemonic + '  ', // With leading/trailing spaces
-              } as any,
+              },
               feeRecipient: await AztecAddress.random(),
             },
           ],
@@ -753,7 +759,7 @@ describe('KeystoreManager', () => {
             {
               attester: {
                 mnemonic: testMnemonic,
-              } as any,
+              },
               feeRecipient: await AztecAddress.random(),
             },
           ],
@@ -800,7 +806,7 @@ describe('KeystoreManager', () => {
             attester: {
               path: jsonKeystoreFile,
               password: testPassword,
-            } as any,
+            },
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -826,7 +832,7 @@ describe('KeystoreManager', () => {
             attester: {
               path: jsonKeystoreFile,
               password: 'wrong-password',
-            } as any,
+            },
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -847,7 +853,7 @@ describe('KeystoreManager', () => {
             attester: {
               path: jsonKeystoreFile,
               password: testPassword,
-            } as any,
+            },
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -893,7 +899,7 @@ describe('KeystoreManager', () => {
             attester: {
               path: tempDir,
               password: testPassword,
-            } as any,
+            },
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -922,7 +928,7 @@ describe('KeystoreManager', () => {
             attester: {
               path: tempDir,
               password: 'some-password',
-            } as any,
+            },
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -957,7 +963,7 @@ describe('KeystoreManager', () => {
             attester: {
               path: tempDir,
               password: testPassword,
-            } as any,
+            },
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -993,7 +999,7 @@ describe('KeystoreManager', () => {
             attester: {
               path: tempDir,
               password,
-            } as any,
+            },
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -1025,7 +1031,7 @@ describe('KeystoreManager', () => {
             attester: {
               path: tempDir,
               password: testPassword,
-            } as any,
+            },
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -1045,11 +1051,11 @@ describe('KeystoreManager', () => {
     it('should create slasher signers', () => {
       const keystore: KeyStore = {
         schemaVersion: 1,
-        slasher: '0x1234567890123456789012345678901234567890123456789012345678901234' as any,
+        slasher: ethPrivateKeySchema.parse('0x1234567890123456789012345678901234567890123456789012345678901234'),
         validators: [
           {
-            attester: '0x5678901234567890123456789012345678901234567890123456789012345678' as any,
-            feeRecipient: '0x5678901234567890123456789012345678901234567890123456789012345678' as any,
+            attester: ethPrivateKeySchema.parse('0x5678901234567890123456789012345678901234567890123456789012345678'),
+            feeRecipient: AztecAddress.fromNumberUnsafe(1),
           },
         ],
       };
@@ -1065,8 +1071,8 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         validators: [
           {
-            attester: '0x5678901234567890123456789012345678901234567890123456789012345678' as any,
-            feeRecipient: '0x5678901234567890123456789012345678901234567890123456789012345678' as any,
+            attester: ethPrivateKeySchema.parse('0x5678901234567890123456789012345678901234567890123456789012345678'),
+            feeRecipient: AztecAddress.fromNumberUnsafe(1),
           },
         ],
       };
@@ -1080,7 +1086,7 @@ describe('KeystoreManager', () => {
     it('should create prover signers (simple case)', () => {
       const keystore: KeyStore = {
         schemaVersion: 1,
-        prover: '0x1234567890123456789012345678901234567890123456789012345678901234' as any,
+        prover: ethPrivateKeySchema.parse('0x1234567890123456789012345678901234567890123456789012345678901234'),
       };
 
       const manager = new KeystoreManager(keystore);
@@ -1095,13 +1101,13 @@ describe('KeystoreManager', () => {
       const keystore: KeyStore = {
         schemaVersion: 1,
         slasher: [
-          '0x1234567890123456789012345678901234567890123456789012345678901234',
-          '0x1111111111111111111111111111111111111111',
-        ] as any,
+          ethPrivateKeySchema.parse('0x1234567890123456789012345678901234567890123456789012345678901234'),
+          EthAddress.fromString('0x1111111111111111111111111111111111111111'),
+        ],
         validators: [
           {
-            attester: '0x5678901234567890123456789012345678901234567890123456789012345678' as any,
-            feeRecipient: '0x5678901234567890123456789012345678901234567890123456789012345678' as any,
+            attester: ethPrivateKeySchema.parse('0x5678901234567890123456789012345678901234567890123456789012345678'),
+            feeRecipient: AztecAddress.fromNumberUnsafe(1),
           },
         ],
       };
@@ -1110,15 +1116,15 @@ describe('KeystoreManager', () => {
       const slasher = manager.getSlasherAccounts();
       expect(slasher).toBeDefined();
       expect(Array.isArray(slasher)).toBe(true);
-      expect((slasher as any[]).length).toBe(2);
+      expect(slasher).toHaveLength(2);
     });
 
     it('should return raw prover config via getter', () => {
       const keystore: KeyStore = {
         schemaVersion: 1,
         prover: {
-          id: '0x1234567890123456789012345678901234567890' as any,
-          publisher: ['0x1234567890123456789012345678901234567890123456789012345678901234' as any],
+          id: EthAddress.fromString('0x1234567890123456789012345678901234567890'),
+          publisher: [ethPrivateKeySchema.parse('0x1234567890123456789012345678901234567890123456789012345678901234')],
         },
       };
 
@@ -1126,7 +1132,7 @@ describe('KeystoreManager', () => {
       const prover = manager.getProverConfig();
       expect(prover).toBeDefined();
       expect(typeof prover).toBe('object');
-      expect((prover as any).id).toBe('0x1234567890123456789012345678901234567890');
+      expect(prover).toHaveProperty('id', EthAddress.fromString('0x1234567890123456789012345678901234567890'));
     });
 
     it('should return prover signers via getter', () => {
@@ -1135,7 +1141,7 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         prover: {
           id: id,
-          publisher: ['0x1234567890123456789012345678901234567890123456789012345678901234' as any],
+          publisher: [ethPrivateKeySchema.parse('0x1234567890123456789012345678901234567890123456789012345678901234')],
         },
       };
 
@@ -1150,7 +1156,7 @@ describe('KeystoreManager', () => {
       ).toBeTruthy();
 
       const expectedSigner = new LocalSigner(
-        Buffer32.fromString('0x1234567890123456789012345678901234567890123456789012345678901234' as any),
+        Buffer32.fromString('0x1234567890123456789012345678901234567890123456789012345678901234'),
       );
       expect(proverSigners!.signers[0].address.equals(expectedSigner.address)).toBeTruthy();
     });
@@ -1202,7 +1208,7 @@ describe('KeystoreManager', () => {
               remoteSignerUrl: 'https://acct-override',
               certPath: '/path/to/cert',
               certPass: 'secret',
-            } as any,
+            },
             feeRecipient: await AztecAddress.random(),
             remoteSigner: 'https://validator-default',
           },
@@ -1256,24 +1262,26 @@ describe('KeystoreManager', () => {
     });
 
     it('returns undefined when no defaults exist for address-only attester', async () => {
-      const attesterAddr = '0x4444444444444444444444444444444444444444' as any;
+      const attesterAddr = EthAddress.fromString('0x4444444444444444444444444444444444444444');
       const keystore: KeyStore = {
         schemaVersion: 1,
         validators: [
           {
-            attester: attesterAddr as any,
+            attester: attesterAddr,
             feeRecipient: await AztecAddress.random(),
           },
         ],
       };
 
       const manager = new KeystoreManager(keystore);
-      const cfg = manager.getEffectiveRemoteSignerConfig(0, EthAddress.fromString(attesterAddr));
+      const cfg = manager.getEffectiveRemoteSignerConfig(0, attesterAddr);
       expect(cfg).toBeUndefined();
     });
 
     it('returns undefined for local signer from private key', async () => {
-      const privateKey = '0x1234567890123456789012345678901234567890123456789012345678901234' as any;
+      const privateKey = ethPrivateKeySchema.parse(
+        '0x1234567890123456789012345678901234567890123456789012345678901234',
+      );
       const keystore: KeyStore = {
         schemaVersion: 1,
         validators: [
@@ -1297,7 +1305,7 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         validators: [
           {
-            attester: { mnemonic: testMnemonic } as any,
+            attester: { mnemonic: testMnemonic },
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -1316,7 +1324,7 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         validators: [
           {
-            attester: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef' as any,
+            attester: ethPrivateKeySchema.parse('0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef'),
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -1511,11 +1519,11 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         validators: [
           {
-            attester: { mnemonic: 'test test test test test test test test test test test junk' } as any,
+            attester: { mnemonic: 'test test test test test test test test test test test junk' },
             feeRecipient: await AztecAddress.random(),
           },
           {
-            attester: { path: '/some/path.json', password: 'test' } as any,
+            attester: { path: '/some/path.json', password: 'test' },
             feeRecipient: await AztecAddress.random(),
           },
         ],

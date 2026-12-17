@@ -15,6 +15,9 @@ interface TestService {
   badReturn: () => Promise<number>;
 }
 
+/** A single JSON-RPC call to the test service, as it arrives at the server. */
+type JsonRpcCall = { jsonrpc: string; id: number; method: string; params: string[] };
+
 const schema: ApiSchemaFor<TestService> = {
   setValue: z.function({ input: z.tuple([z.string()]), output: z.string() }),
   getValue: z.function({ input: z.tuple([]), output: z.string().optional() }),
@@ -26,7 +29,7 @@ describe('SafeJsonRpcClient', () => {
 
   let st: SuperTest<Test>;
   let stFetch: jest.Mock<JsonRpcFetch>;
-  let handler: jest.Mock<(calls: Array<{ id: string; method: string; params: any[] }>) => any>;
+  let handler: jest.Mock<(calls: JsonRpcCall[]) => unknown>;
 
   beforeEach(() => {
     handler = jest.fn(calls =>
@@ -50,14 +53,14 @@ describe('SafeJsonRpcClient', () => {
     const app = new Koa();
     app.use(bodyParser());
     app.use(async ctx => {
-      const reqBody = ctx.request.body as any;
+      const reqBody = ctx.request.body as JsonRpcCall | JsonRpcCall[];
       const calls = Array.isArray(reqBody) ? reqBody : [reqBody];
       ctx.body = JSON.stringify(await handler(calls));
       ctx.headers['content-type'] = 'application/json';
     });
 
     st = request(app.callback());
-    stFetch = jest.fn(async (_host: string, body: any) => {
+    stFetch = jest.fn(async (_host, body) => {
       const response = await st.post('').set('content-type', 'application/json').send(JSON.stringify(body));
       const parsed = JSON.parse(response.text);
       return { response: parsed, headers: new Headers(response.headers) };
@@ -212,7 +215,7 @@ describe('SafeJsonRpcClient', () => {
     });
 
     it('splits into batches', async () => {
-      const promises: Promise<any>[] = [];
+      const promises: Promise<string | undefined>[] = [];
 
       // leave the last batch incomplete
       for (let i = 0; i < Math.floor(9.5 * maxBatchSize); i++) {
@@ -253,7 +256,7 @@ describe('SafeJsonRpcClient', () => {
     });
 
     it('splits into batches', async () => {
-      const promises: Promise<any>[] = [];
+      const promises: Promise<string>[] = [];
       promises.push(client.setValue('0'.repeat(maxRequestBodySize / 3)));
       promises.push(client.setValue('0'.repeat(maxRequestBodySize / 3)));
       promises.push(client.setValue('0'.repeat(maxRequestBodySize / 2)));

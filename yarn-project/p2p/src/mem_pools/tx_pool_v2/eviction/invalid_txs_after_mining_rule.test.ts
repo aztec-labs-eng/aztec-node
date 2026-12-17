@@ -12,7 +12,7 @@ describe('InvalidTxsAfterMiningRule', () => {
   let pool: PoolOperations;
   let rule: InvalidTxsAfterMiningRule;
 
-  let deleteTxsMock: jest.MockedFunction<any>;
+  let deleteTxsMock: jest.MockedFunction<PoolOperations['deleteTxs']>;
 
   // Default timestamp used in tests - must be > block timestamp (1000n) to avoid expiration
   const DEFAULT_EXPIRATION_TIMESTAMP = 2000n;

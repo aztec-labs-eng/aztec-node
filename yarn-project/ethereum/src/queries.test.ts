@@ -1,5 +1,5 @@
 import { type MockProxy, mock } from 'jest-mock-extended';
-import { BaseError, RpcRequestError } from 'viem';
+import { BaseError, type GetBlockReturnType, RpcRequestError } from 'viem';
 
 import { getFinalizedL1Block, isFinalizedBlockTagNotFoundError } from './queries.js';
 import type { ViemPublicClient } from './types.js';
@@ -52,7 +52,7 @@ describe('getFinalizedL1Block', () => {
   });
 
   it('returns the finalized block on happy path', async () => {
-    const block = { number: 42n, timestamp: 100n, hash: '0xabc' } as any;
+    const block = mock<GetBlockReturnType>({ number: 42n, timestamp: 100n, hash: '0xabc' });
     client.getBlock.mockResolvedValue(block);
     await expect(getFinalizedL1Block(client)).resolves.toBe(block);
   });

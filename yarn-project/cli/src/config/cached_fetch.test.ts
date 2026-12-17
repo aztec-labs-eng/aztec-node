@@ -1,5 +1,7 @@
+import type { Logger } from '@aztec-labs/aztec.js/log';
 import { jest } from '@jest/globals';
 import { mkdir, readFile, rm, writeFile } from 'fs/promises';
+import { mock } from 'jest-mock-extended';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -10,7 +12,7 @@ describe('cachedFetch', () => {
   let cacheFile: string;
   let metaFile: string;
   let mockFetch: jest.Mock<typeof fetch>;
-  const noopLog: any = { trace: () => {}, warn: () => {}, info: () => {} };
+  const noopLog = mock<Logger>();
 
   beforeEach(async () => {
     tempDir = join(tmpdir(), `cached-fetch-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -24,7 +26,7 @@ describe('cachedFetch', () => {
     await rm(tempDir, { recursive: true, force: true });
   });
 
-  function mockResponse(body: any, init?: { status?: number; headers?: Record<string, string> }): Response {
+  function mockResponse(body: unknown, init?: { status?: number; headers?: Record<string, string> }): Response {
     const status = init?.status ?? 200;
     const headers = new Headers(init?.headers ?? {});
     return {
@@ -36,7 +38,7 @@ describe('cachedFetch', () => {
     } as Response;
   }
 
-  async function writeCacheFiles(data: any, opts?: { etag?: string; expiresAt?: number }) {
+  async function writeCacheFiles(data: unknown, opts?: { etag?: string; expiresAt?: number }) {
     await writeFile(cacheFile, JSON.stringify(data), 'utf-8');
     await writeFile(
       metaFile,

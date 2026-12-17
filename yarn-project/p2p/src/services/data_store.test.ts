@@ -5,9 +5,11 @@ import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import {
   type Datastore,
   Key,
+  type KeyQuery,
   type KeyQueryFilter,
   type KeyQueryOrder,
   type Pair,
+  type Query,
   type QueryFilter,
   type QueryOrder,
 } from 'interface-datastore';
@@ -471,7 +473,7 @@ export function interfaceDatastoreTests<D extends Datastore = Datastore>(test: I
       return 0;
     };
 
-    const tests: Array<[string, any, any[] | number]> = [
+    const tests: Array<[string, Query, Pair[] | number]> = [
       ['empty', {}, [hello, world, hello2]],
       ['prefix', { prefix: '/z' }, [world, hello2]],
       ['1 filter', { filters: [filter1] }, [world, hello2]],
@@ -594,7 +596,7 @@ export function interfaceDatastoreTests<D extends Datastore = Datastore>(test: I
       return 0;
     };
 
-    const tests: Array<[string, any, any[] | number]> = [
+    const tests: Array<[string, KeyQuery, Key[] | number]> = [
       ['empty', {}, [hello.key, world.key, hello2.key]],
       ['prefix', { prefix: '/z' }, [world.key, hello2.key]],
       ['1 filter', { filters: [filter1] }, [world.key, hello2.key]],

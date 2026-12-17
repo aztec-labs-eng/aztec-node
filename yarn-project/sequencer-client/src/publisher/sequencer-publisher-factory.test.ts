@@ -1,6 +1,10 @@
 import type { BlobClientInterface } from '@aztec-labs/blob-client/client';
 import type { EpochCache } from '@aztec-labs/epoch-cache';
-import type { GovernanceProposerContract, RollupContract } from '@aztec-labs/ethereum/contracts';
+import type {
+  GovernanceProposerContract,
+  RollupContract,
+  SlashingProposerContract,
+} from '@aztec-labs/ethereum/contracts';
 import { type L1TxUtils, TxUtilsState } from '@aztec-labs/ethereum/l1-tx-utils';
 import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -47,7 +51,7 @@ describe('SequencerPublisherFactory', () => {
 
     mockL1TxUtils.getSenderAddress.mockReturnValue(publisherAddress);
     mockPublisherManager.getAvailablePublisher.mockResolvedValue(mockL1TxUtils);
-    mockRollupContract.getSlashingProposer.mockResolvedValue({} as any);
+    mockRollupContract.getSlashingProposer.mockResolvedValue(mock<SlashingProposerContract>());
 
     factory = new SequencerPublisherFactory(mockConfig, {
       telemetry: getTelemetryClient(),
@@ -200,14 +204,16 @@ describe('SequencerPublisherFactory', () => {
 
     it('should create SequencerPublisher with correct configuration', async () => {
       mockNodeKeyStore.getAttestorForPublisher.mockReturnValue(attestorAddress);
-      const mockSlashingProposer = { address: EthAddress.random() };
-      mockRollupContract.getSlashingProposer.mockResolvedValue(mockSlashingProposer as any);
+      const slashingProposerAddress = EthAddress.random();
+      const slashingProposer = mock<SlashingProposerContract>();
+      Object.defineProperty(slashingProposer, 'address', { value: slashingProposerAddress });
+      mockRollupContract.getSlashingProposer.mockResolvedValue(slashingProposer);
 
       const result = await factory.create();
 
       expect(result.publisher).toBeDefined();
       expect(mockRollupContract.getSlashingProposer).toHaveBeenCalled();
-      expect(result.publisher.slashingProposerContract!.address.equals(mockSlashingProposer.address)).toBe(true);
+      expect(result.publisher.slashingProposerContract!.address.equals(slashingProposerAddress)).toBe(true);
     });
   });
 

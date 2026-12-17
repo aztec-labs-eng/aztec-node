@@ -9,7 +9,8 @@ import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { KeystoreManager } from '@aztec-labs/node-keystore';
 import type { EthPrivateKey, KeyStore } from '@aztec-labs/node-keystore';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import type { TelemetryClient } from '@aztec-labs/telemetry-client';
+import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
+import { mock } from 'jest-mock-extended';
 import { generatePrivateKey } from 'viem/accounts';
 
 import { createForwarderL1TxUtilsFromSigners, createL1TxUtilsFromSigners } from './l1_tx_utils.js';
@@ -17,7 +18,7 @@ import { createForwarderL1TxUtilsFromSigners, createL1TxUtilsFromSigners } from 
 describe('L1TxUtils Integration - Publisher Deduplication', () => {
   let kvStore: AztecAsyncKVStore;
   let mockClient: ViemClient;
-  let mockTelemetry: TelemetryClient;
+  let telemetry: TelemetryClient;
   let mockDateProvider: DateProvider;
   let count = 0;
 
@@ -30,22 +31,13 @@ describe('L1TxUtils Integration - Publisher Deduplication', () => {
     kvStore = await openTmpStore(`l1-tx-utils-integration-test-${count++}`, true);
 
     // Mock ViemClient
-    mockClient = {
+    mockClient = mock<ViemClient>({
       chain: { id: 1 },
       getBalance: () => Promise.resolve(1000000000000000000n),
       getTransactionCount: () => Promise.resolve(0),
-      getBlock: () => Promise.resolve({ timestamp: BigInt(Date.now() / 1000) }),
-    } as any;
+    });
 
-    // Mock TelemetryClient
-    mockTelemetry = {
-      getMeter: () => ({
-        createCounter: () => ({ add: () => {} }),
-        createHistogram: () => ({ record: () => {} }),
-        createGauge: () => ({ record: () => {} }),
-        createUpDownCounter: () => ({ add: () => {} }),
-      }),
-    } as any;
+    telemetry = getTelemetryClient();
 
     // Mock DateProvider
     mockDateProvider = { now: () => Date.now(), nowInSeconds: () => Math.floor(Date.now() / 1000) } as DateProvider;
@@ -86,7 +78,7 @@ describe('L1TxUtils Integration - Publisher Deduplication', () => {
     expect(allPublisherSigners).toHaveLength(keystore.validators!.length);
 
     const l1TxUtils = await createL1TxUtilsFromSigners(mockClient, allPublisherSigners, mockConfig, {
-      telemetry: mockTelemetry,
+      telemetry,
       dateProvider: mockDateProvider,
       kzg: Blob.getViemKzgInstance(),
     });
@@ -123,7 +115,7 @@ describe('L1TxUtils Integration - Publisher Deduplication', () => {
       allPublisherSigners,
       forwarderAddress,
       mockConfig,
-      { telemetry: mockTelemetry, dateProvider: mockDateProvider, kzg: Blob.getViemKzgInstance() },
+      { telemetry, dateProvider: mockDateProvider, kzg: Blob.getViemKzgInstance() },
     );
 
     // all sharing one publisher should collapse to a single forwarder instance
@@ -181,7 +173,7 @@ describe('L1TxUtils Integration - Publisher Deduplication', () => {
     expect(allPublisherSigners).toHaveLength(keystore.validators!.length);
 
     const l1TxUtils = await createL1TxUtilsFromSigners(mockClient, allPublisherSigners, mockConfig, {
-      telemetry: mockTelemetry,
+      telemetry,
       dateProvider: mockDateProvider,
       kzg: Blob.getViemKzgInstance(),
     });

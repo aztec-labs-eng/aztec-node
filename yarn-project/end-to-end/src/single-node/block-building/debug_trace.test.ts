@@ -1,7 +1,6 @@
 import type { AztecNodeConfig } from '@aztec-labs/aztec-node';
 import { createExtendedL1Client } from '@aztec-labs/ethereum/client';
 import { FORWARDER_ABI, deployForwarderProxy } from '@aztec-labs/ethereum/forwarder-proxy';
-import type { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
 import type { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import { describeAcrossL1Forks } from '@aztec-labs/ethereum/test';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
@@ -88,7 +87,7 @@ describeAcrossL1Forks('single-node/block-building/debug_trace', () => {
   // Waits for 2 new blocks; asserts the chain advances.
   it('can process blocks using debug trace', async () => {
     // We intercept calls to sendAndMonitorTransaction to forward inner calls via the forwarder
-    const l1Utils: L1TxUtils[] = (publisherManager as any).publishers;
+    const l1Utils = publisherManager['publishers'];
 
     // Intercept sendAndMonitorTransaction to access blobInputs directly
     const originalSendAndMonitor = l1Utils[0].sendAndMonitorTransaction.bind(l1Utils[0]);
@@ -119,8 +118,8 @@ describeAcrossL1Forks('single-node/block-building/debug_trace', () => {
           const result = await originalSendAndMonitor(forwardedRequest, gasConfig, blobInputs);
           logger.info(`Forwarded call sent with hash ${result.receipt.transactionHash}`);
           return result;
-        } catch (err: any) {
-          logger.error(`Failed to send forwarded transaction: ${err.message}`, err);
+        } catch (err) {
+          logger.error(`Failed to send forwarded transaction`, err);
           throw err;
         }
       });
@@ -146,7 +145,7 @@ describeAcrossL1Forks('single-node/block-building/debug_trace', () => {
     // 2. Duplicate the inner call to the rollup
     // 3. Corrupt the first call so it reverts (with allowFailure: true)
     // 4. Keep the second call intact so it succeeds
-    const l1Utils: L1TxUtils[] = (publisherManager as any).publishers;
+    const l1Utils = publisherManager['publishers'];
 
     const originalSendAndMonitor = l1Utils[0].sendAndMonitorTransaction.bind(l1Utils[0]);
 
@@ -232,8 +231,8 @@ describeAcrossL1Forks('single-node/block-building/debug_trace', () => {
           const result = await originalSendAndMonitor(modifiedRequest, gasConfig, blobInputs);
           logger.info(`Modified call sent with hash ${result.receipt.transactionHash}`);
           return result;
-        } catch (err: any) {
-          logger.error(`Failed to send modified transaction: ${err.message}`, err);
+        } catch (err) {
+          logger.error(`Failed to send modified transaction`, err);
           throw err;
         }
       });

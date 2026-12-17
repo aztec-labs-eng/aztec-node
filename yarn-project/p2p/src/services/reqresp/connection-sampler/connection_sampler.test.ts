@@ -1,7 +1,7 @@
 import { times } from '@aztec-labs/foundation/collection';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
-import type { PeerId, Stream } from '@libp2p/interface';
+import type { Libp2p, PeerId, Stream } from '@libp2p/interface';
 import { createSecp256k1PeerId } from '@libp2p/peer-id-factory';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
@@ -9,7 +9,7 @@ import { ConnectionSampler, type RandomSampler } from './connection_sampler.js';
 
 describe('ConnectionSampler', () => {
   let sampler: TestConnectionSampler;
-  let mockLibp2p: any;
+  let mockLibp2p: MockProxy<Libp2p>;
   let peers: PeerId[];
   let excluding: Map<string, boolean>;
   let mockRandomSampler: MockProxy<RandomSampler>;
@@ -19,10 +19,8 @@ describe('ConnectionSampler', () => {
     peers = [await createSecp256k1PeerId(), await createSecp256k1PeerId(), await createSecp256k1PeerId()];
 
     // Mock libp2p
-    mockLibp2p = {
-      getPeers: jest.fn().mockImplementation(() => [...peers]),
-      dialProtocol: jest.fn(),
-    };
+    mockLibp2p = mock<Libp2p>();
+    mockLibp2p.getPeers.mockImplementation(() => [...peers]);
 
     mockRandomSampler = mock<RandomSampler>();
     mockRandomSampler.random.mockReturnValue(0);
@@ -202,10 +200,8 @@ describe('ConnectionSampler', () => {
       peers = await Promise.all(times(5, () => createSecp256k1PeerId()));
 
       // Mock libp2p
-      mockLibp2p = {
-        getPeers: jest.fn().mockImplementation(() => [...peers]),
-        dialProtocol: jest.fn(),
-      };
+      mockLibp2p = mock<Libp2p>();
+      mockLibp2p.getPeers.mockImplementation(() => [...peers]);
 
       mockRandomSampler = mock<RandomSampler>();
       mockRandomSampler.random.mockReturnValue(0);
