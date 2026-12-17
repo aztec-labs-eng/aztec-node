@@ -128,6 +128,7 @@ export class EpochSession implements Traceable {
   private readonly pendingTopTreeCleanups: TopTreeJob[] = [];
 
   private readonly completion = promiseWithResolvers<EpochProvingJobState>();
+  private readonly cancelledSignal = promiseWithResolvers<void>();
 
   /** Stable reference; never mutated after construction. */
   private readonly checkpoints: readonly CheckpointProver[];
@@ -262,6 +263,7 @@ export class EpochSession implements Traceable {
       reason,
     });
     this.state = 'cancelled';
+    this.cancelledSignal.resolve();
     try {
       this.deps.publishingService.withdraw(this.uuid);
     } catch (err) {
@@ -341,10 +343,23 @@ export class EpochSession implements Traceable {
     // repacking the decoded attestations does not reproduce those bytes. They are re-read from the archiver, since an
     // L1 reorg may have republished the same checkpoint with different attestations after it was registered here.
     const lastCheckpoint = this.checkpoints[this.checkpoints.length - 1];
+    if (!lastCheckpoint.isConfirmed()) {
+      this.log.info(
+        `Top-tree proof ready for EpochSession ${this.uuid}; waiting for checkpoint ${toCheckpoint} to land on L1`,
+        { uuid: this.uuid, ...this.spec, toCheckpoint },
+      );
+      await Promise.race([lastCheckpoint.whenConfirmed(), this.cancelledSignal.promise]);
+      if (this.isTerminal()) {
+        return;
+      }
+    }
     const published = await this.deps.l2BlockSource.getCheckpoint({ number: toCheckpoint });
     const attestations = published?.checkpoint.archive.root.equals(lastCheckpoint.checkpoint.archive.root)
       ? published.verbatimAttestations
-      : lastCheckpoint.verbatimAttestations;
+      : lastCheckpoint.getVerbatimAttestations();
+    if (!attestations) {
+      throw new Error(`Checkpoint ${toCheckpoint} has no L1 attestations after confirmation`);
+    }
     const epochSizeBlocks = this.checkpoints.reduce((acc, c) => acc + c.checkpoint.blocks.length, 0);
     const epochSizeTxs = this.checkpoints.reduce(
       (acc, c) => acc + c.checkpoint.blocks.reduce((bAcc, block) => bAcc + block.body.txEffects.length, 0),
