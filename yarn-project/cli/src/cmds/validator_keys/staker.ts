@@ -14,14 +14,7 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { LogFn } from '@aztec-labs/foundation/log';
 import { loadKeystoreFile } from '@aztec-labs/node-keystore/loader';
-import type {
-  AttesterAccount,
-  AttesterAccounts,
-  BLSAccount,
-  EncryptedKeyFileConfig,
-  EthAccount,
-  MnemonicConfig,
-} from '@aztec-labs/node-keystore/types';
+import type { BLSAccount, EncryptedKeyFileConfig, EthAccount, MnemonicConfig } from '@aztec-labs/node-keystore/types';
 import { Wallet } from '@ethersproject/wallet';
 import { readFileSync, writeFileSync } from 'fs';
 import { basename, dirname, join } from 'path';
@@ -29,6 +22,7 @@ import { createPublicClient, fallback, http } from 'viem';
 import { privateKeyToAddress } from 'viem/accounts';
 
 import { LATEST_BLS_KEY_DERIVATION } from './bls_key_derivation.js';
+import type { AttesterEntry, EthAccountEntry, ValidatorEntry } from './shared.js';
 
 export type StakerOptions = {
   from: string;
@@ -135,27 +129,30 @@ async function decryptEthKey(eth: EthAccount, password?: string): Promise<string
 /**
  * Extract Ethereum address from an EthAccount (or private key)
  */
-async function getEthAddress(eth: EthAccount | string, password?: string): Promise<EthAddress | undefined> {
+async function getEthAddress(
+  eth: EthAccountEntry | string,
+  password?: string,
+): Promise<EthAddress | string | undefined> {
   // Case 1: It's a private key string - derive the address
   if (isEthPrivateKey(eth)) {
-    return privateKeyToAddress(eth as `0x${string}`) as unknown as EthAddress;
+    return privateKeyToAddress(eth as `0x${string}`);
   }
 
   // Case 2: It's just an address string directly (EthRemoteSignerAccount can be just EthAddress)
   if (isEthAddress(eth)) {
-    return eth as unknown as EthAddress;
+    return eth;
   }
 
   // Case 3: It's an object with an address property (remote signer config)
   if (typeof eth === 'object' && eth !== null && 'address' in eth) {
-    return (eth as any).address as EthAddress;
+    return eth.address;
   }
 
   // Case 4: It's an encrypted keystore file - decrypt and derive address
   if (isEncryptedKeyFileConfig(eth)) {
     const privateKey = await decryptEthKey(eth, password);
     if (privateKey) {
-      return privateKeyToAddress(privateKey as `0x${string}`) as unknown as EthAddress;
+      return privateKeyToAddress(privateKey as `0x${string}`);
     }
     return undefined;
   }
@@ -167,9 +164,9 @@ async function getEthAddress(eth: EthAccount | string, password?: string): Promi
  * Extract BLS private key and Ethereum address from an AttesterAccount
  */
 async function extractAttesterInfo(
-  attester: AttesterAccount,
+  attester: AttesterEntry,
   password?: string,
-): Promise<{ blsPrivateKey?: string; ethAddress?: EthAddress }> {
+): Promise<{ blsPrivateKey?: string; ethAddress?: EthAddress | string }> {
   // Case 1: attester is { eth: EthAccount, bls?: BLSAccount }
   if (typeof attester === 'object' && attester !== null && 'eth' in attester) {
     const ethAddress = await getEthAddress(attester.eth, password);
@@ -180,7 +177,7 @@ async function extractAttesterInfo(
   // Case 2: attester is just an EthAccount directly (no BLS key)
   return {
     blsPrivateKey: undefined,
-    ethAddress: await getEthAddress(attester as EthAccount, password),
+    ethAddress: await getEthAddress(attester, password),
   };
 }
 
@@ -188,7 +185,7 @@ async function extractAttesterInfo(
  * Process a single attester entry and output staking JSON
  */
 async function processAttester(
-  attester: AttesterAccount,
+  attester: AttesterEntry,
   gse: GSEContract,
   password?: string,
 ): Promise<StakerOutput | undefined> {
@@ -230,7 +227,7 @@ async function processAttester(
  * Process AttesterAccounts (which can be a single attester, array, or mnemonic)
  */
 export async function processAttesterAccounts(
-  attesterAccounts: AttesterAccounts,
+  attesterAccounts: ValidatorEntry['attester'],
   gse: GSEContract,
   password?: string,
 ): Promise<StakerOutput[]> {

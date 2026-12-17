@@ -115,7 +115,11 @@ export function validatePartialComponentVersionsMatch(
     const actualValue = actual[key];
     const expectedValue = expected[key];
     if (expectedValue !== undefined && actualValue !== undefined) {
-      if (typeof actualValue === 'object' ? !actualValue.equals(expectedValue as any) : actualValue !== expectedValue) {
+      const matches =
+        typeof actualValue === 'object' && typeof expectedValue === 'object'
+          ? actualValue.equals(expectedValue)
+          : actualValue === expectedValue;
+      if (!matches) {
         throw new Error(`Expected ${key} to be ${expectedValue} but received ${actualValue}`);
       }
     }

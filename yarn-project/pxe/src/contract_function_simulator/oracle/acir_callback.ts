@@ -53,13 +53,15 @@ function buildCurrentAndLegacyOracleCallbacks(
   legacyRegistry: Record<string, LegacyOracleEntry>,
 ): ACIRCallback {
   const target = {} as ACIRCallback;
+  // eslint-disable-next-line aztec-custom/no-unsafe-cast -- methods are looked up by a name parsed from the oracle name at run time
+  const handlerMethods = handler as unknown as Record<string, (...args: unknown[]) => unknown>;
   for (const [oracleKey, entry] of Object.entries(currentRegistry)) {
     const { oracleKind, methodName } = parseOracleName(oracleKey, 'Oracle');
     target[oracleKey] = async (...inputs: ACVMField[][]) => {
       assertHandlerSupportsOracleKind(handler, oracleKind);
       const named = entry.deserializeParams(inputs);
       const positional = named.map((p: NamedValue) => p.value);
-      const result = await (handler as any)[methodName](...positional);
+      const result = await handlerMethods[methodName](...positional);
       return entry.serializeReturn(result);
     };
   }
@@ -82,7 +84,7 @@ function buildCurrentAndLegacyOracleCallbacks(
       assertHandlerSupportsOracleKind(handler, oracleKind);
       const legacyArgs = paramSource.deserializeParams(inputs).map(p => p.value);
       const positional = paramOverride ? await paramOverride.mapping(legacyArgs) : legacyArgs;
-      const result = await (handler as any)[methodName](...positional);
+      const result = await handlerMethods[methodName](...positional);
       return returnSource.serializeReturn(returnOverride ? await returnOverride.mapping(result, positional) : result);
     };
   }
@@ -137,10 +139,8 @@ function makeUnknownOracleTrap(handler: OracleHandler, calledByProtocolContract:
         }
 
         let contractVersion = undefined;
-        if ('nonOracleFunctionGetContractOracleVersion' in handler) {
-          contractVersion = (
-            handler as unknown as NonOracleFunctionGetContractOracleVersion
-          ).nonOracleFunctionGetContractOracleVersion();
+        if (reportsContractOracleVersion(handler)) {
+          contractVersion = handler.nonOracleFunctionGetContractOracleVersion();
         }
         if (!contractVersion) {
           throw new Error(
@@ -179,6 +179,12 @@ type OracleHandler = IMiscOracle & (IUtilityExecutionOracle | IPrivateExecutionO
 type NonOracleFunctionGetContractOracleVersion = {
   nonOracleFunctionGetContractOracleVersion(): { major: number; minor: number } | undefined;
 };
+
+function reportsContractOracleVersion(
+  handler: OracleHandler,
+): handler is OracleHandler & NonOracleFunctionGetContractOracleVersion {
+  return 'nonOracleFunctionGetContractOracleVersion' in handler;
+}
 
 function assertHandlerSupportsOracleKind(handler: OracleHandler, oracleKind: string): void {
   switch (oracleKind) {

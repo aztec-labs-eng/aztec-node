@@ -9,9 +9,10 @@ import type { Hex } from '@aztec-labs/foundation/string';
 import { readFileSync, readdirSync, statSync } from 'fs';
 import { extname, join } from 'path';
 import { privateKeyToAddress } from 'viem/accounts';
+import { ZodError } from 'zod';
 
 import { keystoreSchema } from './schemas.js';
-import type { EthAccounts, KeyStore } from './types.js';
+import type { EthAccount, EthAccounts, KeyStore, MnemonicConfig, SlasherAccounts } from './types.js';
 
 const logger = createLogger('node-keystore:loader');
 
@@ -46,16 +47,10 @@ export function loadKeystoreFile(filePath: string): KeyStore {
     if (error instanceof SyntaxError) {
       throw new KeyStoreLoadError('Invalid JSON format', filePath, error);
     }
-    if (error && typeof error === 'object' && 'issues' in error) {
-      const issues = (error as any).issues ?? [];
+    if (error instanceof ZodError) {
       const message =
-        issues
-          .map((e: any) => {
-            const path = Array.isArray(e.path) ? e.path.join('.') : String(e.path ?? 'root');
-            return `${e.message} (${path})`;
-          })
-          .join('. ') || 'Schema validation error';
-      throw new KeyStoreLoadError(`Schema validation failed: ${message}`, filePath, error as unknown as Error);
+        error.issues.map(issue => `${issue.message} (${issue.path.join('.')})`).join('. ') || 'Schema validation error';
+      throw new KeyStoreLoadError(`Schema validation failed: ${message}`, filePath, error);
     }
     throw new KeyStoreLoadError(`Unexpected error: ${String(error)}`, filePath, error as Error);
   }
@@ -258,10 +253,8 @@ export function mergeKeystores(keystores: KeyStore[]): KeyStore {
       if (!merged.slasher) {
         merged.slasher = keystore.slasher;
       } else {
-        const toArray = (accounts: EthAccounts): unknown[] => (Array.isArray(accounts) ? accounts : [accounts]);
-        const combined = [...toArray(merged.slasher), ...toArray(keystore.slasher)];
-        // Cast is safe at runtime: consumer handles arrays with mixed account configs
-        merged.slasher = combined as unknown as EthAccounts;
+        const toArray = (accounts: SlasherAccounts) => (Array.isArray(accounts) ? accounts : [accounts]);
+        merged.slasher = [...toArray(merged.slasher), ...toArray(keystore.slasher)];
       }
     }
 
@@ -289,7 +282,7 @@ export function mergeKeystores(keystores: KeyStore[]): KeyStore {
       if (!merged.publisher) {
         merged.publisher = keystore.publisher;
       } else {
-        const isMnemonic = (accounts: EthAccounts): boolean =>
+        const isMnemonic = (accounts: EthAccounts): accounts is MnemonicConfig =>
           typeof accounts === 'object' && accounts !== null && 'mnemonic' in accounts;
 
         // If either is a mnemonic, warn and use last one (can't merge mnemonics)
@@ -300,9 +293,8 @@ export function mergeKeystores(keystores: KeyStore[]): KeyStore {
           merged.publisher = keystore.publisher;
         } else {
           // Both are non-mnemonic, accumulate them
-          const toArray = (accounts: EthAccounts): unknown[] => (Array.isArray(accounts) ? accounts : [accounts]);
-          const combined = [...toArray(merged.publisher), ...toArray(keystore.publisher)];
-          merged.publisher = combined as unknown as EthAccounts;
+          const toArray = (accounts: EthAccount | EthAccount[]) => (Array.isArray(accounts) ? accounts : [accounts]);
+          merged.publisher = [...toArray(merged.publisher), ...toArray(keystore.publisher)];
         }
       }
     }
@@ -375,7 +367,7 @@ function extractAttesterAddresses(attester: unknown): string[] {
 
     // Remote signer account object shape: { address, remoteSignerUrl?, ... }
     if ('address' in obj) {
-      return [String((obj as any).address)];
+      return [String(obj.address)];
     }
   }
 

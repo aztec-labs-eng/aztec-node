@@ -76,7 +76,8 @@ BlockNumber.fromString = function (value: string): BlockNumber {
  * @returns The corresponding BlockNumber
  */
 BlockNumber.fromCheckpointNumber = function (value: CheckpointNumber): BlockNumber {
-  return value as unknown as BlockNumber;
+  const blockNumber: number = value;
+  return blockNumber as BlockNumber;
 };
 
 /**

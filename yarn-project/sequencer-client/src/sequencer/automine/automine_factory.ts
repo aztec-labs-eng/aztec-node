@@ -7,7 +7,7 @@ import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import { EthCheatCodes } from '@aztec-labs/ethereum/test';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import type { Logger } from '@aztec-labs/foundation/log';
-import type { DateProvider } from '@aztec-labs/foundation/timer';
+import type { DateProvider, TestDateProvider } from '@aztec-labs/foundation/timer';
 import type { KeystoreManager } from '@aztec-labs/node-keystore';
 import type { P2PClient as ConcreteP2PClient, P2P } from '@aztec-labs/p2p';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
@@ -144,7 +144,7 @@ export async function createAutomineSequencer({
     inboxContract: new InboxContract(publicClient, config.inboxAddress),
     p2pClient,
     ethCheatCodes,
-    dateProvider: dateProvider as any, // TestDateProvider; verified at construction in fixture
+    dateProvider: dateProvider as TestDateProvider, // only test setups enable automine, and they pass one
     l1Constants: {
       l1GenesisTime: l1Constants.l1GenesisTime,
       slotDuration: l1Constants.slotDuration,

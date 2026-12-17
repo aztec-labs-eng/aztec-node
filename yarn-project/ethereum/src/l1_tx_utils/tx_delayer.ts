@@ -3,12 +3,25 @@ import { inspect } from '@aztec-labs/foundation/inspect';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import { retryUntil } from '@aztec-labs/foundation/retry';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
-import { type Client, type Hex, type PublicClient, publicActions, walletActions } from 'viem';
+import { type Client, type Hex, type PublicActions, publicActions, walletActions } from 'viem';
 
 import { computeSignedTransactionHash, parseSignedTransaction, recoverSignedTransactionAddress } from '../blob_tx.js';
-import type { ExtendedViemWalletClient, ViemClient } from '../types.js';
+import { type ViemClient, isExtendedClient } from '../types.js';
 
 const MAX_WAIT_TIME_SECONDS = 180;
+
+/** The public actions needed to follow the chain. */
+type BlockReader = Pick<PublicActions, 'getBlock' | 'getBlockNumber'>;
+
+/** Returns whether the client was already extended with viem's public actions, which are only added all together. */
+function hasPublicActions(client: Client): client is Client & BlockReader {
+  return 'getBlockNumber' in client && typeof client.getBlockNumber === 'function';
+}
+
+/** Returns the client itself if it has public actions, or an extension of it that does. */
+function toBlockReader(client: Client): BlockReader {
+  return hasPublicActions(client) ? client : client.extend(publicActions);
+}
 
 export function waitUntilBlock<T extends Client>(
   client: T,
@@ -16,10 +29,7 @@ export function waitUntilBlock<T extends Client>(
   logger?: Logger,
   timeout?: number,
 ) {
-  const publicClient =
-    'getBlockNumber' in client && typeof client.getBlockNumber === 'function'
-      ? (client as unknown as PublicClient)
-      : client.extend(publicActions);
+  const publicClient = toBlockReader(client);
 
   return retryUntil(
     async () => {
@@ -39,10 +49,7 @@ export function waitUntilL1Timestamp<T extends Client>(
   logger?: Logger,
   timeout?: number,
 ) {
-  const publicClient =
-    'getBlockNumber' in client && typeof client.getBlockNumber === 'function'
-      ? (client as unknown as PublicClient)
-      : client.extend(publicActions);
+  const publicClient = toBlockReader(client);
 
   let lastBlock: bigint | undefined = undefined;
   return retryUntil(
@@ -154,120 +161,120 @@ async function tryRecoverSender(serializedTransaction: Hex): Promise<string | un
 export function wrapClientWithDelayer<T extends ViemClient>(client: T, delayer: Delayer): T {
   const logger = delayer.getLogger();
 
-  // Cast to ExtendedViemWalletClient for the extend chain since it has sendRawTransaction.
-  // The sendRawTransaction override is applied to all clients regardless of type.
-  const withRawTx = (client as unknown as ExtendedViemWalletClient)
-    // Tweak sendRawTransaction so it uses the delay defined in the delayer.
-    // Note that this will only work with local accounts (ie accounts for which we have the private key).
-    // Transactions signed by the node will not be delayed since they use sendTransaction directly,
-    // but we do not use them in our codebase at all.
-    .extend(client => ({
-      async sendRawTransaction(...args) {
-        let wait: Promise<unknown> | undefined;
-        let txHash: Hex | undefined;
+  // Tweak sendRawTransaction so it uses the delay defined in the delayer.
+  // Note that this will only work with local accounts (ie accounts for which we have the private key).
+  // Transactions signed by the node will not be delayed since they use sendTransaction directly,
+  // but we do not use them in our codebase at all.
+  const delayRawTxs = (publicClient: Client & BlockReader & Pick<PublicActions, 'sendRawTransaction'>) => ({
+    async sendRawTransaction(...args: Parameters<PublicActions['sendRawTransaction']>) {
+      let wait: Promise<unknown> | undefined;
+      let txHash: Hex | undefined;
 
-        const { serializedTransaction } = args[0];
-        const publicClient = client as unknown as PublicClient;
-        const sender = await tryRecoverSender(serializedTransaction);
+      const { serializedTransaction } = args[0];
+      const sender = await tryRecoverSender(serializedTransaction);
 
-        if (delayer.nextWait !== undefined) {
-          // Check if we have been instructed to delay the next tx.
-          const waitUntil = delayer.nextWait;
-          delayer.nextWait = undefined;
+      if (delayer.nextWait !== undefined) {
+        // Check if we have been instructed to delay the next tx.
+        const waitUntil = delayer.nextWait;
+        delayer.nextWait = undefined;
 
-          // Compute the tx hash manually so we emulate sendRawTransaction response
-          txHash = computeSignedTransactionHash(serializedTransaction);
+        // Compute the tx hash manually so we emulate sendRawTransaction response
+        txHash = computeSignedTransactionHash(serializedTransaction);
 
-          // Cancel tx outright if instructed
-          if ('indefinitely' in waitUntil && waitUntil.indefinitely) {
-            logger.info(`Cancelling tx ${txHash}`, { sender });
-            delayer.cancelledTxs.push(serializedTransaction);
-            return Promise.resolve(txHash);
-          }
-
-          // Or wait until the desired block number or timestamp
-          wait =
-            'l1BlockNumber' in waitUntil
-              ? waitUntilBlock(publicClient, waitUntil.l1BlockNumber - 1n, logger, waitUntil.timeoutSeconds)
-              : 'l1Timestamp' in waitUntil
-                ? waitUntilL1Timestamp(
-                    publicClient,
-                    waitUntil.l1Timestamp - delayer.ethereumSlotDuration,
-                    logger,
-                    waitUntil.timeoutSeconds,
-                  )
-                : undefined;
-
-          logger.info(`Delaying tx ${txHash} until ${inspect(waitUntil)}`, {
-            sender,
-            argsLen: args.length,
-            ...omit(parseSignedTransaction(serializedTransaction), 'data', 'sidecars'),
-          });
-        } else if (delayer.maxInclusionTimeIntoSlot !== undefined) {
-          // Check if we need to delay txs sent too close to the end of the slot.
-          const currentBlock = await publicClient.getBlock({ includeTransactions: false });
-          const { timestamp: lastBlockTimestamp, number } = currentBlock;
-          const now = delayer.dateProvider.now();
-
-          txHash = computeSignedTransactionHash(serializedTransaction);
-          const logData = {
-            sender,
-            ...omit(parseSignedTransaction(serializedTransaction), 'data', 'sidecars'),
-            lastBlockTimestamp,
-            now,
-            maxInclusionTimeIntoSlot: delayer.maxInclusionTimeIntoSlot,
-          };
-
-          if (now / 1000 - Number(lastBlockTimestamp) > delayer.maxInclusionTimeIntoSlot) {
-            // If the last block was mined more than `maxInclusionTimeIntoSlot` seconds ago, then we cannot include
-            // any txs in the current slot, so we delay the tx until the next slot.
-            logger.info(`Delaying inclusion of tx ${txHash} until the next slot since it was sent too late`, logData);
-            wait = waitUntilBlock(publicClient, number + 1n, logger);
-          } else {
-            logger.debug(`Immediately sending tx ${txHash} as it was received early enough in the slot`, logData);
-          }
+        // Cancel tx outright if instructed
+        if ('indefinitely' in waitUntil && waitUntil.indefinitely) {
+          logger.info(`Cancelling tx ${txHash}`, { sender });
+          delayer.cancelledTxs.push(serializedTransaction);
+          return Promise.resolve(txHash);
         }
 
-        if (wait !== undefined) {
-          // Do not await here so we can return the tx hash immediately as if it had been sent on the spot.
-          // Instead, delay it so it lands on the desired block number or timestamp, assuming anvil will
-          // mine it immediately.
-          void wait!
-            .then(async () => {
-              const clientTxHash = await client.sendRawTransaction(...args);
-              if (clientTxHash !== txHash) {
-                logger.error(`Tx hash returned by the client does not match computed one`, {
-                  clientTxHash,
-                  computedTxHash: txHash,
-                });
-              }
-              logger.info(`Sent previously delayed tx ${clientTxHash}`, { sender });
-              delayer.sentTxHashes.push(clientTxHash);
-            })
-            .catch(err => logger.error(`Error sending tx after delay`, err));
-          return Promise.resolve(txHash!);
+        // Or wait until the desired block number or timestamp
+        wait =
+          'l1BlockNumber' in waitUntil
+            ? waitUntilBlock(publicClient, waitUntil.l1BlockNumber - 1n, logger, waitUntil.timeoutSeconds)
+            : 'l1Timestamp' in waitUntil
+              ? waitUntilL1Timestamp(
+                  publicClient,
+                  waitUntil.l1Timestamp - delayer.ethereumSlotDuration,
+                  logger,
+                  waitUntil.timeoutSeconds,
+                )
+              : undefined;
+
+        logger.info(`Delaying tx ${txHash} until ${inspect(waitUntil)}`, {
+          sender,
+          argsLen: args.length,
+          ...omit(parseSignedTransaction(serializedTransaction), 'data', 'sidecars'),
+        });
+      } else if (delayer.maxInclusionTimeIntoSlot !== undefined) {
+        // Check if we need to delay txs sent too close to the end of the slot.
+        const currentBlock = await publicClient.getBlock({ includeTransactions: false });
+        const { timestamp: lastBlockTimestamp, number } = currentBlock;
+        const now = delayer.dateProvider.now();
+
+        txHash = computeSignedTransactionHash(serializedTransaction);
+        const logData = {
+          sender,
+          ...omit(parseSignedTransaction(serializedTransaction), 'data', 'sidecars'),
+          lastBlockTimestamp,
+          now,
+          maxInclusionTimeIntoSlot: delayer.maxInclusionTimeIntoSlot,
+        };
+
+        if (now / 1000 - Number(lastBlockTimestamp) > delayer.maxInclusionTimeIntoSlot) {
+          // If the last block was mined more than `maxInclusionTimeIntoSlot` seconds ago, then we cannot include
+          // any txs in the current slot, so we delay the tx until the next slot.
+          logger.info(`Delaying inclusion of tx ${txHash} until the next slot since it was sent too late`, logData);
+          wait = waitUntilBlock(publicClient, number + 1n, logger);
         } else {
-          const txHash = await client.sendRawTransaction(...args);
-          logger.debug(`Sent tx immediately ${txHash}`, { sender });
-          delayer.sentTxHashes.push(txHash);
-          return txHash;
+          logger.debug(`Immediately sending tx ${txHash} as it was received early enough in the slot`, logData);
         }
-      },
-    }));
+      }
+
+      if (wait !== undefined) {
+        // Do not await here so we can return the tx hash immediately as if it had been sent on the spot.
+        // Instead, delay it so it lands on the desired block number or timestamp, assuming anvil will
+        // mine it immediately.
+        void wait!
+          .then(async () => {
+            const clientTxHash = await publicClient.sendRawTransaction(...args);
+            if (clientTxHash !== txHash) {
+              logger.error(`Tx hash returned by the client does not match computed one`, {
+                clientTxHash,
+                computedTxHash: txHash,
+              });
+            }
+            logger.info(`Sent previously delayed tx ${clientTxHash}`, { sender });
+            delayer.sentTxHashes.push(clientTxHash);
+          })
+          .catch(err => logger.error(`Error sending tx after delay`, err));
+        return Promise.resolve(txHash!);
+      } else {
+        const txHash = await publicClient.sendRawTransaction(...args);
+        logger.debug(`Sent tx immediately ${txHash}`, { sender });
+        delayer.sentTxHashes.push(txHash);
+        return txHash;
+      }
+    },
+  });
+
+  // The sendRawTransaction override is applied to all clients regardless of type.
+  const original: ViemClient = client;
+  if (!isExtendedClient(original)) {
+    return original.extend(delayRawTxs) as T;
+  }
 
   // Only re-bind wallet actions (sendTransaction, writeContract, deployContract) for wallet clients.
   // This is needed for tests that use wallet actions directly rather than sendRawTransaction.
-  const isWalletClient = 'account' in client && client.account !== undefined;
-  const extended = isWalletClient
-    ? withRawTx
-        // Re-extend with sendTransaction so it uses the modified sendRawTransaction.
-        .extend(client => ({ sendTransaction: walletActions(client).sendTransaction }))
-        // And with the actions that depend on the modified sendTransaction
-        .extend(client => ({
-          writeContract: walletActions(client).writeContract,
-          deployContract: walletActions(client).deployContract,
-        }))
-    : withRawTx;
+  const extended = original
+    .extend(delayRawTxs)
+    // Re-extend with sendTransaction so it uses the modified sendRawTransaction.
+    .extend(client => ({ sendTransaction: walletActions(client).sendTransaction }))
+    // And with the actions that depend on the modified sendTransaction
+    .extend(client => ({
+      writeContract: walletActions(client).writeContract,
+      deployContract: walletActions(client).deployContract,
+    }));
 
   return extended as T;
 }

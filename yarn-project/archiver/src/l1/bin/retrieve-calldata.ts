@@ -2,7 +2,6 @@
 import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
 
 import { makeL1HttpTransport } from '@aztec-labs/ethereum/client';
-import type { ViemPublicClient, ViemPublicDebugClient } from '@aztec-labs/ethereum/types';
 import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { getEnv } from '@aztec-labs/foundation/config/env';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -93,13 +92,7 @@ async function main() {
     logger.info(`Transaction found in block ${tx.blockNumber}`);
 
     // Create CalldataRetriever
-    const retriever = new CalldataRetriever(
-      publicClient as unknown as ViemPublicClient,
-      publicClient as unknown as ViemPublicDebugClient,
-      undefined,
-      logger,
-      rollupAddress,
-    );
+    const retriever = new CalldataRetriever(publicClient, publicClient, undefined, logger, rollupAddress);
 
     // Extract checkpoint number and hashes from transaction logs
     logger.info('Decoding transaction to extract checkpoint number and hashes...');

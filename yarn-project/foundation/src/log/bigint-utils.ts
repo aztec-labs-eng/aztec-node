@@ -15,8 +15,9 @@ export function convertBigintsToStrings(obj: unknown): unknown {
     if (obj instanceof Error) {
       return obj;
     }
-    if (typeof (obj as any).toJSON === 'function') {
-      return convertBigintsToStrings((obj as any).toJSON());
+    const serializable: { toJSON?: unknown } = obj;
+    if (typeof serializable.toJSON === 'function') {
+      return convertBigintsToStrings(serializable.toJSON());
     }
     const result: Record<string, unknown> = {};
     for (const key in obj) {

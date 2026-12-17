@@ -60,7 +60,9 @@ export type PublishCandidate = {
 export type PublishOutcome = 'published' | 'already-submitted' | 'superseded' | 'failed' | 'withdrawn' | 'expired';
 
 /** Subset of `ProverPublisherFactory` the service uses — single async `create()` call. */
-export type PublisherFactoryLike = Pick<ProverPublisherFactory, 'create'>;
+export type PublisherFactoryLike = {
+  create(...args: Parameters<ProverPublisherFactory['create']>): Promise<PublisherLike>;
+};
 
 /** Subset of `ProverNodePublisher` the service drives — one publish per fresh publisher. */
 export type PublisherLike = Pick<ProverNodePublisher, 'submitEpochProof' | 'analyzeEpochProofSubmission'>;

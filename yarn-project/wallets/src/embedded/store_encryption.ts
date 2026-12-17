@@ -38,18 +38,21 @@ export interface OpenEncryptedEmbeddedStoresOptions {
   wallet: { name: string; poolDirectory?: string };
 }
 
+/** The part of a store that opening a pair of them needs: closing the first when the second fails to open. */
+type ClosableStore = Pick<AztecSQLiteOPFSStore, 'close'>;
+
 /**
  * Internal seam for tests to inject a fake store opener. Defaults to `AztecSQLiteOPFSStore.open`. Not part of the
  * public API.
  *
  * @internal
  */
-export type OpenSqliteEncryptedStoreFn = (
+export type OpenSqliteEncryptedStoreFn<TStore extends ClosableStore = AztecSQLiteOPFSStore> = (
   log: Logger,
   name: string,
   poolDirectory: string | undefined,
   encryptionKey: Uint8Array,
-) => Promise<AztecSQLiteOPFSStore>;
+) => Promise<TStore>;
 
 const defaultOpenStore: OpenSqliteEncryptedStoreFn = (log, name, poolDirectory, encryptionKey) =>
   AztecSQLiteOPFSStore.open(log, name, false, poolDirectory, encryptionKey);
@@ -97,13 +100,20 @@ const defaultWipeStore: WipeSqliteStoreFn = async poolDirectory => {
  * @param log              - Logger for both stores.
  * @param openStore        - Internal test seam. Do not pass in production code.
  */
+export async function openEncryptedEmbeddedStores<TStore extends ClosableStore = AztecSQLiteOPFSStore>(
+  config: OpenEncryptedEmbeddedStoresOptions,
+  getEncryptionKey: () => Promise<Uint8Array>,
+  log: Logger,
+  openStore?: OpenSqliteEncryptedStoreFn<TStore>,
+  wipeStore?: WipeSqliteStoreFn,
+): Promise<{ pxeStore: TStore; walletStore: TStore }>;
 export async function openEncryptedEmbeddedStores(
   config: OpenEncryptedEmbeddedStoresOptions,
   getEncryptionKey: () => Promise<Uint8Array>,
   log: Logger,
-  openStore: OpenSqliteEncryptedStoreFn = defaultOpenStore,
+  openStore: OpenSqliteEncryptedStoreFn<ClosableStore> = defaultOpenStore,
   wipeStore: WipeSqliteStoreFn = defaultWipeStore,
-): Promise<{ pxeStore: AztecSQLiteOPFSStore; walletStore: AztecSQLiteOPFSStore }> {
+): Promise<{ pxeStore: ClosableStore; walletStore: ClosableStore }> {
   const pxeStore = await openOneStore('pxe', config.pxe, getEncryptionKey, log, openStore, wipeStore);
   try {
     const walletStore = await openOneStore('wallet', config.wallet, getEncryptionKey, log, openStore, wipeStore);
@@ -116,14 +126,14 @@ export async function openEncryptedEmbeddedStores(
   }
 }
 
-async function openOneStore(
+async function openOneStore<TStore extends ClosableStore>(
   storeName: EmbeddedStoreName,
   { name, poolDirectory }: { name: string; poolDirectory?: string },
   getEncryptionKey: () => Promise<Uint8Array>,
   log: Logger,
-  openStore: OpenSqliteEncryptedStoreFn,
+  openStore: OpenSqliteEncryptedStoreFn<TStore>,
   wipeStore: WipeSqliteStoreFn,
-): Promise<AztecSQLiteOPFSStore> {
+): Promise<TStore> {
   const key = await getEncryptionKey();
   try {
     return await openStore(log, name, poolDirectory, key);

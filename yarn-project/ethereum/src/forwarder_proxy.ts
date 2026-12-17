@@ -3,7 +3,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { DateProvider } from '@aztec-labs/foundation/timer';
-import { type Hex, extractChain } from 'viem';
+import type { Hex } from 'viem';
 import { anvil, mainnet, sepolia } from 'viem/chains';
 
 import { L1Deployer } from './deploy_l1_contract.js';
@@ -91,7 +91,7 @@ async function main() {
   const client = createExtendedL1Client(
     [rpcUrl],
     privateKey.startsWith('0x') ? privateKey : `0x${privateKey}`,
-    extractChain({ chains: [mainnet, sepolia, anvil], id: parseInt(chainId) as any }),
+    [mainnet, sepolia, anvil].find(chain => chain.id === parseInt(chainId)),
   );
   const address = await deployForwarderProxy(client);
 

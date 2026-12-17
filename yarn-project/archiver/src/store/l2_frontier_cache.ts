@@ -22,7 +22,7 @@ export class L2FrontierCache {
    * inside the block store.
    */
   constructor(
-    private blockStore: BlockStore,
+    private blockStore: Pick<BlockStore, 'getL2Frontier'>,
     private readonly initialBlockHash: BlockHash,
   ) {}
 

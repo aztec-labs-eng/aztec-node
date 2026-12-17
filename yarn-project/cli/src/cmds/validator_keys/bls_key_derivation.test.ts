@@ -5,7 +5,6 @@ import {
 import { deriveBlsPrivateKey } from '@aztec-labs/foundation/crypto/bls';
 import { decryptBn254Keystore, loadBn254Keystore } from '@aztec-labs/foundation/crypto/bls/bn254_keystore';
 import { loadKeystoreFile } from '@aztec-labs/node-keystore/loader';
-import type { ValidatorKeyStore } from '@aztec-labs/node-keystore/types';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -22,7 +21,12 @@ import {
 } from './bls_key_derivation.js';
 import { generateBlsKeypair } from './generate_bls_keypair.js';
 import { newValidatorKeystore } from './new.js';
-import { buildValidatorEntries, computeBlsPublicKeyCompressed, logValidatorSummaries } from './shared.js';
+import {
+  type ValidatorEntry,
+  buildValidatorEntries,
+  computeBlsPublicKeyCompressed,
+  logValidatorSummaries,
+} from './shared.js';
 import { getEthBlsAttester, getKeyFile } from './test_utils.js';
 
 const TEST_MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
@@ -59,7 +63,7 @@ async function errorMessage(promise: Promise<unknown>): Promise<string | undefin
   );
 }
 
-function blsOf(validator: ValidatorKeyStore): string {
+function blsOf(validator: ValidatorEntry): string {
   const { bls } = getEthBlsAttester(validator);
   if (typeof bls !== 'string') {
     throw new Error('Expected a plaintext BLS key');
@@ -67,7 +71,7 @@ function blsOf(validator: ValidatorKeyStore): string {
   return bls;
 }
 
-function withoutBls(validator: ValidatorKeyStore) {
+function withoutBls(validator: ValidatorEntry) {
   return { ...validator, attester: getEthBlsAttester(validator).eth };
 }
 
