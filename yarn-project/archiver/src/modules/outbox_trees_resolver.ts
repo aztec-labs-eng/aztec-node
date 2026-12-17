@@ -99,8 +99,8 @@ export class OutboxTreesResolver {
       // consistent snapshot. The substore reads below bind to it automatically, so a store commit that
       // lands mid-assembly cannot splice together two different chain states — which would otherwise
       // surface as a spurious "message does not exist" error even when the tx-effect index is healthy.
-      // The snapshot neither waits for queued writes nor holds them up, but starting a write inside it
-      // throws, so the archiver getters used here must not open a write transaction.
+      // Starting a write inside it throws, so the archiver getters used here must not open a write
+      // transaction.
       return await this.store.readOnlyTransaction(async () => {
         // Re-read the tx effect within the snapshot so the receipt's block number and tx index stay
         // consistent with the block and checkpoint data read while building the witness. The epoch is
