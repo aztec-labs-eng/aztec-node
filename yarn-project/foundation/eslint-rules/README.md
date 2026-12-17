@@ -31,6 +31,11 @@ The shared foundation ESLint config enables these rules as errors:
   outer variables or properties. Use `promiseWithResolvers()` from `@aztec-labs/foundation/promise`.
 - `aztec-custom/prefer-buffer-to-hex` reports a template containing just `0x` followed by `buffer.toString('hex')`.
   Use `bufferToHex(buffer)` from `@aztec-labs/foundation/string`.
+- `aztec-custom/no-unsafe-cast` reports `x as any` and double casts such as `x as unknown as T`, also through `any` or
+  `never`. Correct the type at its source, narrow with a type guard, or parse untrusted data with its zod schema; in
+  tests, use `mock<T>({ ... })`, a real builder, or a test subclass. A plain `x as T`, which TypeScript still checks, and
+  `any` in annotations are allowed. Where a library's types leave no alternative, disable the rule for that line and
+  give the reason: `// eslint-disable-next-line aztec-custom/no-unsafe-cast -- <reason>`.
 
 The rules respect locally shadowed built-ins. Sleep promises with extra work or a retained timer handle are allowed.
 Ordinary sparse arrays, `.fill(value)` without `.map()`, and `Array.from` calls that copy indexed or iterable data are
