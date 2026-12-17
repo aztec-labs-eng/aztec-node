@@ -32,6 +32,15 @@ export class FormattedViemError extends Error {
     this.name = 'FormattedViemError';
     this.metaMessages = metaMessages;
   }
+
+  /** Omits raw viem `cause` payloads (e.g. full blob tx hex / ABIs) when serialized by loggers. */
+  public toJSON() {
+    return {
+      ...(this.metaMessages !== undefined && {
+        metaMessages: this.metaMessages.map(msg => (typeof msg === 'string' ? truncateErrorMessage(msg) : msg)),
+      }),
+    };
+  }
 }
 
 export function extractEvent<

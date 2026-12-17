@@ -1,11 +1,20 @@
 import { DomainSeparator } from '@aztec-labs/constants';
 import { Grumpkin } from '@aztec-labs/foundation/crypto/grumpkin';
 import { poseidon2HashWithSeparator } from '@aztec-labs/foundation/crypto/poseidon';
-import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import type { Fq, Fr } from '@aztec-labs/foundation/curves/bn254';
 import { GrumpkinScalar, type Point } from '@aztec-labs/foundation/curves/grumpkin';
 
 import type { AztecAddress } from '../aztec-address/index.js';
+import type { CompleteAddress } from '../contract/complete_address.js';
+import { computeAddressSecret, computePreaddress } from '../keys/derivation.js';
+import type { KemSharedSecret } from '../keys/kem_shared_secret.js';
 import type { PublicKey } from '../keys/public_key.js';
+
+/** Domain separator for hybrid shared secrets. Mirrors the separator of the same name in aztec-nr. */
+const DOM_SEP__HYBRID_SHARED_SECRET = 2111733946;
+
+/** Domain separator for app-siloed hybrid shared secrets. Mirrors the separator of the same name in aztec-nr. */
+const DOM_SEP__APP_SILOED_HYBRID_SHARED_SECRET = 634416668;
 
 /**
  * Derives the raw ECDH shared secret point `S = secretKey * publicKey`.
@@ -57,9 +66,80 @@ export function computeAppSiloedSharedSecretFromPoint(point: Point, app: AztecAd
 export const appSiloEcdhSharedSecretPoint = computeAppSiloedSharedSecretFromPoint;
 
 /**
+ * Computes the shared secret point between a local address (i.e. one for which the privacy keys are known) and
+ * an external one via a Diffie-Hellman key exchange.
+ *
+ * Returns undefined if `externalAddress` is an invalid address.
+ */
+export async function computeAddressDerivedSharedSecretPoint(
+  localAddress: CompleteAddress,
+  localIvsk: Fq,
+  externalAddress: AztecAddress,
+): Promise<Point | undefined> {
+  // An invalid address has no corresponding address point
+  if (!(await externalAddress.isValid())) {
+    return undefined;
+  }
+
+  const externalAddressPoint = await externalAddress.toAddressPoint();
+
+  const localPreaddress = await computePreaddress(await localAddress.publicKeys.hash(), localAddress.partialAddress);
+  const localAddressSecret = await computeAddressSecret(localPreaddress, localIvsk);
+
+  // For a given local address A and external address B, the shared secret point S is (h_A + ivsk_A) * Addr_Point_B
+  // (conceptually, in reality we don't use h_A + ivsk_A directly but rather the actual address secret, which is the
+  // same but with an optional sign adjustment to prevent A's address point from having a negative y-coordinate).
+  return Grumpkin.mul(externalAddressPoint, localAddressSecret);
+}
+
+/** @deprecated Use {@link computeAddressDerivedSharedSecretPoint}. */
+export const computeSharedTaggingSecret = computeAddressDerivedSharedSecretPoint;
+
+/**
+ * Combines a KEM shared secret with an ECDH shared secret.
+ *
+ * The resulting hybrid shared secret is secret for as long as either of the two is. It is
+ * `h(DOM_SEP__HYBRID_SHARED_SECRET, kemSharedSecret, S.x, S.y, ephPk.x, ephPk.y, recipientPoint.x, recipientPoint.y)`,
+ * with the KEM shared secret hashed as 31-byte chunks.
+ *
+ * Mirrors `compute_hybrid_shared_secret` in aztec-nr.
+ *
+ * `ephPk` and `recipientPoint` are the sender's ephemeral public key and the recipient's address point, the two public
+ * keys of the ECDH exchange that yields `S`.
+ */
+export function computeHybridSharedSecret(
+  kemSharedSecret: KemSharedSecret,
+  ecdhSharedSecret: Point,
+  ephPk: Point,
+  recipientPoint: Point,
+): Promise<Fr> {
+  return poseidon2HashWithSeparator(
+    [
+      ...kemSharedSecret.toFields(),
+      ecdhSharedSecret.x,
+      ecdhSharedSecret.y,
+      ephPk.x,
+      ephPk.y,
+      recipientPoint.x,
+      recipientPoint.y,
+    ],
+    DOM_SEP__HYBRID_SHARED_SECRET,
+  );
+}
+
+/**
+ * App-silos a hybrid shared secret: `h(DOM_SEP__APP_SILOED_HYBRID_SHARED_SECRET, hybridSharedSecret, app)`.
+ *
+ * Mirrors `compute_app_siloed_hybrid_shared_secret` in aztec-nr.
+ */
+export function computeAppSiloedHybridSharedSecret(hybridSharedSecret: Fr, app: AztecAddress): Promise<Fr> {
+  return poseidon2HashWithSeparator([hybridSharedSecret, app], DOM_SEP__APP_SILOED_HYBRID_SHARED_SECRET);
+}
+
+/**
  * Protects a handshake's shared secret from being forged by the recipient: `S' = hash(ephPk, recipientPoint) * S`.
  *
- * Mirrors aztec-nr's `protect_from_forgery` and must stay byte-compatible with it.
+ * Older handshake registries store the result as the secret of a handshake.
  *
  * @param secret - The raw shared secret `S` to protect.
  * @param ephPk - The handshake's ephemeral public key.

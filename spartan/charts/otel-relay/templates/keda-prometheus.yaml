@@ -1,0 +1,99 @@
+{{- if .Values.kedaPrometheus.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "otel-relay.kedaPrometheusName" . }}
+  labels:
+    {{- include "otel-relay.kedaPrometheusSelectorLabels" . | nindent 4 }}
+data:
+  prometheus.yaml: |-
+    otlp:
+      promote_resource_attributes: {{ toJson .Values.kedaPrometheus.promoteResourceAttributes }}
+    storage:
+      tsdb:
+        # Relay replicas forward each producer's points independently.
+        out_of_order_time_window: 5m
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "otel-relay.kedaPrometheusName" . }}
+  labels:
+    {{- include "otel-relay.kedaPrometheusSelectorLabels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "otel-relay.kedaPrometheusSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "otel-relay.kedaPrometheusSelectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ toJson .Values.kedaPrometheus | sha256sum }}
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "true"
+    spec:
+      {{- with .Values.kedaPrometheus.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        fsGroup: 65534
+      containers:
+        - name: prometheus
+          image: {{ .Values.kedaPrometheus.image | quote }}
+          args:
+            - --config.file=/etc/prometheus/prometheus.yaml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time={{ .Values.kedaPrometheus.retention }}
+            - --web.enable-otlp-receiver
+          ports:
+            - name: http
+              containerPort: 9090
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.kedaPrometheus.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+              readOnly: true
+            - name: data
+              mountPath: /prometheus
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "otel-relay.kedaPrometheusName" . }}
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "otel-relay.kedaPrometheusName" . }}
+  labels:
+    {{- include "otel-relay.kedaPrometheusSelectorLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "otel-relay.kedaPrometheusSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 9090
+      targetPort: http
+      protocol: TCP
+{{- end }}

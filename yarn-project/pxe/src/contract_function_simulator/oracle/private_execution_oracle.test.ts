@@ -14,13 +14,22 @@ import { Gas, GasFees, GasSettings } from '@aztec-labs/stdlib/gas';
 import { siloNullifier } from '@aztec-labs/stdlib/hash';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/server';
 import { deriveKeys } from '@aztec-labs/stdlib/keys';
-import { MessagingSecret, OnchainDeliveryMode } from '@aztec-labs/stdlib/logs';
+import {
+  OnchainDeliveryMode,
+  computeAddressDerivedPreMessagingSecret,
+  computeArbitrarySecretPreMessagingSecret,
+  computeRecipientTskPreMessagingSecret,
+} from '@aztec-labs/stdlib/logs';
 import { makeInvalidAztecAddress } from '@aztec-labs/stdlib/testing';
 import { BlockHeader, CallContext, type Capsule, TxContext } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
 import type { ContractSyncService } from '../../contract/contract_sync_service.js';
+import type {
+  AuthorizeClassicalOffchainDelivery,
+  ClassicalOffchainDeliveryAuthorizationRequest,
+} from '../../hooks/authorize_classical_offchain_delivery.js';
 import type { ResolveCustomRequest } from '../../hooks/resolve_custom_request.js';
 import {
   type MessagingSecretStrategy,
@@ -46,7 +55,9 @@ import { ExecutionNoteCache } from '../execution_note_cache.js';
 import { ExecutionTaggingIndexCache } from '../execution_tagging_index_cache.js';
 import { HashedValuesCache } from '../hashed_values_cache.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
+import type { ExistingHandshake } from '../noir-structs/existing_handshake.js';
 import { Option } from '../noir-structs/option.js';
+import type { RecipientInfo } from '../noir-structs/recipient_info.js';
 import { TransientArrayService } from '../transient_array_service.js';
 import { PrivateExecutionOracle, type PrivateExecutionOracleArgs } from './private_execution_oracle.js';
 
@@ -92,14 +103,14 @@ describe('PrivateExecutionOracle', () => {
     });
   });
 
-  describe('getAddressDerivedMessagingSecret', () => {
+  describe('getAddressDerivedPreMessagingSecret', () => {
     it('rejects a sender outside the execution scopes', async () => {
       const inScopeSender = await AztecAddress.random();
       const outOfScopeSender = await AztecAddress.random();
       const recipient = await AztecAddress.random();
       const oracle = makeOracle({ scopes: [inScopeSender] });
 
-      await expect(oracle.getAddressDerivedMessagingSecret(outOfScopeSender, recipient)).rejects.toThrow(
+      await expect(oracle.getAddressDerivedPreMessagingSecret(outOfScopeSender, recipient)).rejects.toThrow(
         'is not in the allowed scopes list',
       );
     });
@@ -110,7 +121,7 @@ describe('PrivateExecutionOracle', () => {
 
       const oracle = makeOracle(account.oracleArgs);
 
-      const result = await oracle.getAddressDerivedMessagingSecret(account.address, recipient);
+      const result = await oracle.getAddressDerivedPreMessagingSecret(account.address, recipient);
       expect(result.isSome()).toBe(true);
     });
 
@@ -119,12 +130,18 @@ describe('PrivateExecutionOracle', () => {
 
       const oracle = makeOracle(account.oracleArgs);
 
-      const result = await oracle.getAddressDerivedMessagingSecret(account.address, INVALID_ADDRESS);
+      const result = await oracle.getAddressDerivedPreMessagingSecret(account.address, INVALID_ADDRESS);
       expect(result.isNone()).toBe(true);
     });
   });
 
   describe('resolveMessagingSecretStrategy', () => {
+    const NO_RECIPIENT_INFO: RecipientInfo = { existingHandshake: Option.none(), hasPostQuantumPublicKey: false };
+    const recipientInfo = (overrides: Partial<RecipientInfo>): RecipientInfo => ({
+      ...NO_RECIPIENT_INFO,
+      ...overrides,
+    });
+
     let sender: AztecAddress;
     let recipient: AztecAddress;
 
@@ -140,8 +157,11 @@ describe('PrivateExecutionOracle', () => {
         const oracle = makeOracle(account.oracleArgs);
 
         await expect(
-          oracle.resolveMessagingSecretStrategy(account.address, account.address, deliveryMode),
-        ).resolves.toEqual({ type: 'recipient-tsk', secret: await recipientTskSecret(account) });
+          oracle.resolveMessagingSecretStrategyV3(account.address, account.address, deliveryMode, NO_RECIPIENT_INFO),
+        ).resolves.toEqual({
+          type: 'recipient-tsk',
+          preMessagingSecret: await recipientTskPreMessagingSecret(account),
+        });
       },
     );
 
@@ -150,57 +170,150 @@ describe('PrivateExecutionOracle', () => {
       const oracle = makeOracle({ ...account.oracleArgs, scopes: [sender] });
 
       await expect(
-        oracle.resolveMessagingSecretStrategy(sender, account.address, OnchainDeliveryMode.UNCONSTRAINED),
-      ).resolves.toEqual({ type: 'non-interactive-handshake' });
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          account.address,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          NO_RECIPIENT_INFO,
+        ),
+      ).resolves.toEqual({ type: 'new-non-interactive-handshake' });
+    });
+
+    it('defaults to a post-quantum non-interactive handshake for unconstrained delivery to a post-quantum recipient', async () => {
+      const oracle = makeOracle({ scopes: [sender] });
+
+      await expect(
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          recipientInfo({ hasPostQuantumPublicKey: true }),
+        ),
+      ).resolves.toEqual({ type: 'new-post-quantum-non-interactive-handshake' });
+    });
+
+    it('defaults to a non-interactive handshake for unconstrained delivery to a recipient without a post-quantum public key', async () => {
+      const oracle = makeOracle({ scopes: [sender] });
+
+      await expect(
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          recipientInfo({ hasPostQuantumPublicKey: false }),
+        ),
+      ).resolves.toEqual({ type: 'new-non-interactive-handshake' });
+    });
+
+    it('defaults to a non-interactive handshake for constrained delivery to a post-quantum recipient', async () => {
+      const oracle = makeOracle({ scopes: [sender] });
+
+      await expect(
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.CONSTRAINED,
+          recipientInfo({ hasPostQuantumPublicKey: true }),
+        ),
+      ).resolves.toEqual({ type: 'new-non-interactive-handshake' });
     });
 
     it('defaults to a non-interactive handshake for a recipient in scope whose keys are not held', async () => {
       const oracle = makeOracle({ scopes: [recipient], keyStore: await makeEmptyKeyStore() });
 
       await expect(
-        oracle.resolveMessagingSecretStrategy(recipient, recipient, OnchainDeliveryMode.UNCONSTRAINED),
-      ).resolves.toEqual({ type: 'non-interactive-handshake' });
+        oracle.resolveMessagingSecretStrategyV3(
+          recipient,
+          recipient,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          NO_RECIPIENT_INFO,
+        ),
+      ).resolves.toEqual({ type: 'new-non-interactive-handshake' });
+    });
+
+    it.each([OnchainDeliveryMode.UNCONSTRAINED, OnchainDeliveryMode.CONSTRAINED])(
+      'defaults a %s self-send to an existing handshake when there is one',
+      async deliveryMode => {
+        const account = await makeAccount();
+        const oracle = makeOracle(account.oracleArgs);
+
+        await expect(
+          oracle.resolveMessagingSecretStrategyV3(
+            account.address,
+            account.address,
+            deliveryMode,
+            recipientInfo({ existingHandshake: Option.some({ postQuantum: false }) }),
+          ),
+        ).resolves.toEqual({ type: 'existing-handshake' });
+      },
+    );
+
+    it('defaults without a hook for a contract whose class cannot be resolved', async () => {
+      const account = await makeAccount();
+      const oracle = makeOracle({ ...account.oracleArgs, anchoredContractData: makeAnchoredContractData(undefined) });
+
+      await expect(
+        oracle.resolveMessagingSecretStrategyV3(
+          account.address,
+          account.address,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          NO_RECIPIENT_INFO,
+        ),
+      ).resolves.toEqual({ type: 'recipient-tsk', preMessagingSecret: await recipientTskPreMessagingSecret(account) });
     });
 
     it('lets a hook fall back to the default strategy', async () => {
       const account = await makeAccount();
-      const anchoredContractData = mock<AnchoredContractData>();
-      anchoredContractData.getCurrentClassId.mockResolvedValue(Fr.random());
-      const hooks = {
-        resolveMessagingSecretStrategy: (request: MessagingSecretStrategyRequest) =>
-          Promise.resolve(defaultMessagingSecretStrategy(request)),
-      };
-      const oracle = makeOracle({ hooks, anchoredContractData, ...account.oracleArgs });
+      const hooks = { resolveMessagingSecretStrategy: defaultMessagingSecretStrategy };
+      const oracle = makeOracle({ hooks, ...account.oracleArgs });
 
       await expect(
-        oracle.resolveMessagingSecretStrategy(sender, account.address, OnchainDeliveryMode.UNCONSTRAINED),
-      ).resolves.toEqual({ type: 'recipient-tsk', secret: await recipientTskSecret(account) });
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          account.address,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          NO_RECIPIENT_INFO,
+        ),
+      ).resolves.toEqual({ type: 'recipient-tsk', preMessagingSecret: await recipientTskPreMessagingSecret(account) });
     });
 
     it('keeps a hooked interactive handshake on an unconstrained self-send', async () => {
-      const { oracle } = makeHookedOracle({ strategy: { type: 'interactive-handshake' } });
+      const { oracle } = makeHookedOracle({ strategy: { type: 'new-interactive-handshake' } });
 
       await expect(
-        oracle.resolveMessagingSecretStrategy(sender, sender, OnchainDeliveryMode.UNCONSTRAINED),
+        oracle.resolveMessagingSecretStrategyV3(sender, sender, OnchainDeliveryMode.UNCONSTRAINED, NO_RECIPIENT_INFO),
       ).resolves.toEqual({
-        type: 'interactive-handshake',
+        type: 'new-interactive-handshake',
       });
     });
 
-    it('resolves an address-derived strategy to the unconstrained secret', async () => {
+    it('resolves an address-derived strategy to its pre messaging secret', async () => {
       const account = await makeAccount();
       const { oracle } = makeHookedOracle({ strategy: { type: 'address-derived' }, ...account.oracleArgs });
 
       await expect(
-        oracle.resolveMessagingSecretStrategy(account.address, recipient, OnchainDeliveryMode.UNCONSTRAINED),
-      ).resolves.toEqual({ type: 'unconstrained-secret', secret: await addressDerivedSecret(account, recipient) });
+        oracle.resolveMessagingSecretStrategyV3(
+          account.address,
+          recipient,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          NO_RECIPIENT_INFO,
+        ),
+      ).resolves.toEqual({
+        type: 'address-derived',
+        preMessagingSecret: await addressDerivedPreMessagingSecret(account, recipient),
+      });
     });
 
     it('rejects an address-derived strategy for a sender outside the execution scopes', async () => {
       const { oracle } = makeHookedOracle({ strategy: { type: 'address-derived' }, scopes: [recipient] });
 
       await expect(
-        oracle.resolveMessagingSecretStrategy(sender, recipient, OnchainDeliveryMode.UNCONSTRAINED),
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          NO_RECIPIENT_INFO,
+        ),
       ).rejects.toThrow('is not in the allowed scopes list');
     });
 
@@ -209,19 +322,26 @@ describe('PrivateExecutionOracle', () => {
       const { oracle } = makeHookedOracle({ strategy: { type: 'address-derived' }, ...account.oracleArgs });
 
       await expect(
-        oracle.resolveMessagingSecretStrategy(account.address, INVALID_ADDRESS, OnchainDeliveryMode.UNCONSTRAINED),
+        oracle.resolveMessagingSecretStrategyV3(
+          account.address,
+          INVALID_ADDRESS,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          NO_RECIPIENT_INFO,
+        ),
       ).rejects.toThrow(`invalid recipient ${INVALID_ADDRESS}`);
     });
 
     it.each([OnchainDeliveryMode.UNCONSTRAINED, OnchainDeliveryMode.CONSTRAINED])(
-      'resolves a %s recipient-tsk strategy to the recipient tsk secret whoever the sender is',
+      'resolves a %s recipient-tsk strategy to the recipient tsk pre messaging secret whoever the sender is',
       async deliveryMode => {
         const account = await makeAccount();
         const { oracle } = makeHookedOracle({ strategy: { type: 'recipient-tsk' }, ...account.oracleArgs });
 
-        await expect(oracle.resolveMessagingSecretStrategy(sender, account.address, deliveryMode)).resolves.toEqual({
+        await expect(
+          oracle.resolveMessagingSecretStrategyV3(sender, account.address, deliveryMode, NO_RECIPIENT_INFO),
+        ).resolves.toEqual({
           type: 'recipient-tsk',
-          secret: await recipientTskSecret(account),
+          preMessagingSecret: await recipientTskPreMessagingSecret(account),
         });
       },
     );
@@ -235,8 +355,13 @@ describe('PrivateExecutionOracle', () => {
       });
 
       await expect(
-        oracle.resolveMessagingSecretStrategy(sender, account.address, OnchainDeliveryMode.UNCONSTRAINED),
-      ).rejects.toThrow('is not in the allowed scopes list');
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          account.address,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          NO_RECIPIENT_INFO,
+        ),
+      ).rejects.toThrow("chose the recipient-tsk strategy, which needs the recipient to be in the execution's scopes");
     });
 
     it('rejects a recipient-tsk strategy for a recipient whose keys are not held', async () => {
@@ -247,48 +372,201 @@ describe('PrivateExecutionOracle', () => {
       });
 
       await expect(
-        oracle.resolveMessagingSecretStrategy(sender, recipient, OnchainDeliveryMode.UNCONSTRAINED),
-      ).rejects.toThrow(`Account ${recipient} does not exist`);
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          NO_RECIPIENT_INFO,
+        ),
+      ).rejects.toThrow("chose the recipient-tsk strategy, which needs PXE to hold the recipient's keys");
     });
 
     it('app-silos a raw arbitrary-secret point before handing it to the contract', async () => {
       const point = await Point.random();
       const { oracle } = makeHookedOracle({ strategy: { type: 'arbitrary-secret', secret: point } });
 
-      const expected = await MessagingSecret.computeFromArbitrarySecret(point, contractAddress, recipient);
+      const expected = await computeArbitrarySecretPreMessagingSecret(point, contractAddress, recipient);
       await expect(
-        oracle.resolveMessagingSecretStrategy(sender, recipient, OnchainDeliveryMode.UNCONSTRAINED),
-      ).resolves.toEqual({ type: 'unconstrained-secret', secret: expected.secret });
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          NO_RECIPIENT_INFO,
+        ),
+      ).resolves.toEqual({ type: 'arbitrary-secret', preMessagingSecret: expected });
     });
 
     it('keeps a hooked non-interactive handshake on an unconstrained self-send', async () => {
-      const { oracle } = makeHookedOracle({ strategy: { type: 'non-interactive-handshake' } });
+      const { oracle } = makeHookedOracle({ strategy: { type: 'new-non-interactive-handshake' } });
 
       await expect(
-        oracle.resolveMessagingSecretStrategy(sender, sender, OnchainDeliveryMode.UNCONSTRAINED),
+        oracle.resolveMessagingSecretStrategyV3(sender, sender, OnchainDeliveryMode.UNCONSTRAINED, NO_RECIPIENT_INFO),
       ).resolves.toEqual({
-        type: 'non-interactive-handshake',
+        type: 'new-non-interactive-handshake',
       });
     });
 
-    it('passes the correct message context to the hook', async () => {
+    it('resolves an existing-handshake strategy for the contract to reuse the handshake', async () => {
+      const { oracle } = makeHookedOracle({ strategy: { type: 'existing-handshake' } });
+
+      await expect(
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.CONSTRAINED,
+          recipientInfo({ existingHandshake: Option.some({ postQuantum: false }) }),
+        ),
+      ).resolves.toEqual({ type: 'existing-handshake' });
+    });
+
+    it('applies a hooked new handshake even when a handshake exists', async () => {
+      const { oracle } = makeHookedOracle({ strategy: { type: 'new-non-interactive-handshake' } });
+
+      await expect(
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          recipientInfo({ existingHandshake: Option.some({ postQuantum: false }) }),
+        ),
+      ).resolves.toEqual({ type: 'new-non-interactive-handshake' });
+    });
+
+    it('rejects a hooked existing-handshake strategy when there is no handshake', async () => {
+      const { oracle } = makeHookedOracle({ strategy: { type: 'existing-handshake' } });
+
+      await expect(
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          NO_RECIPIENT_INFO,
+        ),
+      ).rejects.toThrow(
+        `The resolveMessagingSecretStrategy hook chose the existing-handshake strategy, which needs the sender to ` +
+          `have established a handshake with the recipient, for a message from ${sender} to ${recipient} in contract ` +
+          `${contractAddress}`,
+      );
+    });
+
+    it('keeps a hooked post-quantum non-interactive handshake for unconstrained delivery to a post-quantum recipient', async () => {
+      const { oracle } = makeHookedOracle({ strategy: { type: 'new-post-quantum-non-interactive-handshake' } });
+
+      await expect(
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          recipientInfo({ hasPostQuantumPublicKey: true }),
+        ),
+      ).resolves.toEqual({ type: 'new-post-quantum-non-interactive-handshake' });
+    });
+
+    it('rejects a hooked post-quantum non-interactive handshake to a recipient without a post-quantum public key', async () => {
+      const { oracle } = makeHookedOracle({ strategy: { type: 'new-post-quantum-non-interactive-handshake' } });
+
+      await expect(
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          NO_RECIPIENT_INFO,
+        ),
+      ).rejects.toThrow(
+        'chose the new-post-quantum-non-interactive-handshake strategy, which needs the recipient to have registered ' +
+          'a post-quantum public key',
+      );
+    });
+
+    it('rejects a hooked post-quantum non-interactive handshake for constrained delivery', async () => {
+      const { oracle } = makeHookedOracle({ strategy: { type: 'new-post-quantum-non-interactive-handshake' } });
+
+      await expect(
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.CONSTRAINED,
+          recipientInfo({ hasPostQuantumPublicKey: true }),
+        ),
+      ).rejects.toThrow(
+        'chose the new-post-quantum-non-interactive-handshake strategy, which is not available for constrained delivery',
+      );
+    });
+
+    it('rejects a hooked strategy it does not know', async () => {
+      const strategy = { type: 'unknown-strategy' } as unknown as MessagingSecretStrategy;
+      const { oracle } = makeHookedOracle({ strategy });
+
+      await expect(
+        oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          NO_RECIPIENT_INFO,
+        ),
+      ).rejects.toThrow('Unhandled messaging secret strategy: unknown-strategy');
+    });
+
+    it.each([
+      ['address-derived', (): Promise<MessagingSecretStrategy> => Promise.resolve({ type: 'address-derived' })],
+      [
+        'arbitrary-secret',
+        async (): Promise<MessagingSecretStrategy> => ({ type: 'arbitrary-secret', secret: await Point.random() }),
+      ],
+    ])('rejects a hooked %s strategy for constrained delivery', async (type, makeStrategy) => {
+      const { oracle } = makeHookedOracle({ strategy: await makeStrategy() });
+
+      await expect(
+        oracle.resolveMessagingSecretStrategyV3(sender, recipient, OnchainDeliveryMode.CONSTRAINED, NO_RECIPIENT_INFO),
+      ).rejects.toThrow(`chose the ${type} strategy, which is not available for constrained delivery`);
+    });
+
+    it.each([
+      ['a classical handshake', Option.some({ postQuantum: false }), { postQuantum: false }],
+      ['a post-quantum handshake', Option.some({ postQuantum: true }), { postQuantum: true }],
+      ['no handshake', Option.none<ExistingHandshake>(), undefined],
+    ])('tells the hook about the message, with %s', async (_, existingHandshake, expected) => {
       const contractClassId = Fr.random();
-      const { oracle, resolveMessagingSecretStrategy } = makeHookedOracle({
-        strategy: { type: 'non-interactive-handshake' },
+      const { oracle, requests } = makeHookedOracle({
+        strategy: { type: 'new-interactive-handshake' },
         contractClassId,
       });
 
-      await oracle.resolveMessagingSecretStrategy(sender, recipient, OnchainDeliveryMode.CONSTRAINED);
-
-      expect(resolveMessagingSecretStrategy).toHaveBeenCalledWith({
-        contractAddress,
-        contractClassId,
+      await oracle.resolveMessagingSecretStrategyV3(
         sender,
         recipient,
-        deliveryMode: OnchainDeliveryMode.CONSTRAINED,
-        recipientTskAvailable: false,
-      });
+        OnchainDeliveryMode.CONSTRAINED,
+        recipientInfo({ existingHandshake }),
+      );
+
+      expect(requests).toEqual([
+        expect.objectContaining({
+          contractAddress,
+          contractClassId,
+          sender,
+          recipient,
+          deliveryMode: OnchainDeliveryMode.CONSTRAINED,
+          existingHandshake: expected,
+          recipientTskAvailable: false,
+        }),
+      ]);
     });
+
+    it.each([true, false])(
+      'tells the hook whether the recipient has a post-quantum public key: %s',
+      async recipientHasPostQuantumPublicKey => {
+        const { oracle, requests } = makeHookedOracle({ strategy: { type: 'new-non-interactive-handshake' } });
+
+        await oracle.resolveMessagingSecretStrategyV3(
+          sender,
+          recipient,
+          OnchainDeliveryMode.UNCONSTRAINED,
+          recipientInfo({ hasPostQuantumPublicKey: recipientHasPostQuantumPublicKey }),
+        );
+
+        expect(requests).toEqual([expect.objectContaining({ recipientHasPostQuantumPublicKey })]);
+      },
+    );
 
     const makeHookedOracle = ({
       strategy,
@@ -298,34 +576,30 @@ describe('PrivateExecutionOracle', () => {
       strategy: MessagingSecretStrategy;
       contractClassId?: Fr;
     } & Partial<PrivateExecutionOracleArgs>) => {
-      const resolveMessagingSecretStrategy = jest.fn<ResolveMessagingSecretStrategy>().mockResolvedValue(strategy);
-      const anchoredContractData = mock<AnchoredContractData>();
-      anchoredContractData.getCurrentClassId.mockResolvedValue(contractClassId);
-      const oracle = makeOracle({ hooks: { resolveMessagingSecretStrategy }, anchoredContractData, ...overrides });
-      return { oracle, resolveMessagingSecretStrategy };
+      const requests: MessagingSecretStrategyRequest[] = [];
+      const resolveMessagingSecretStrategy: ResolveMessagingSecretStrategy = request => {
+        requests.push(request);
+        return Promise.resolve(strategy);
+      };
+      const oracle = makeOracle({
+        hooks: { resolveMessagingSecretStrategy },
+        anchoredContractData: makeAnchoredContractData(contractClassId),
+        ...overrides,
+      });
+      return { oracle, requests };
     };
 
-    const addressDerivedSecret = async (account: Account, recipient: AztecAddress) => {
-      const secret = await MessagingSecret.computeAddressDerived({
+    const addressDerivedPreMessagingSecret = async (account: Account, recipient: AztecAddress) =>
+      (await computeAddressDerivedPreMessagingSecret({
         localAddress: account.completeAddress,
         localIvsk: account.ivsk,
         externalAddress: recipient,
         app: contractAddress,
         recipient,
-      });
-      return secret!.secret;
-    };
+      }))!;
 
-    // The secret does not depend on the delivery mode, which only labels the tag stream it backs.
-    const recipientTskSecret = async (account: Account) =>
-      (
-        await MessagingSecret.computeFromRecipientTsk(
-          account.tsk,
-          contractAddress,
-          account.address,
-          OnchainDeliveryMode.UNCONSTRAINED,
-        )
-      ).secret;
+    const recipientTskPreMessagingSecret = (account: Account) =>
+      computeRecipientTskPreMessagingSecret(account.tsk, contractAddress, account.address);
   });
 
   describe('getNullifierStatuses', () => {
@@ -377,6 +651,66 @@ describe('PrivateExecutionOracle', () => {
     });
   });
 
+  describe('authorizeClassicalOffchainDelivery', () => {
+    it('authorizes the delivery when no hook is configured', async () => {
+      const recipient = await AztecAddress.random();
+      const oracle = makeOracle();
+
+      await expect(oracle.authorizeClassicalOffchainDelivery(recipient)).resolves.toBeUndefined();
+    });
+
+    it('authorizes the delivery when the hook does', async () => {
+      const recipient = await AztecAddress.random();
+      const oracle = makeOracle({
+        hooks: { authorizeClassicalOffchainDelivery: () => Promise.resolve({ authorized: true }) },
+      });
+
+      await expect(oracle.authorizeClassicalOffchainDelivery(recipient)).resolves.toBeUndefined();
+    });
+
+    it('throws when the hook denies the delivery', async () => {
+      const recipient = await AztecAddress.random();
+      const oracle = makeOracle({
+        hooks: { authorizeClassicalOffchainDelivery: () => Promise.resolve({ authorized: false }) },
+      });
+
+      await expect(oracle.authorizeClassicalOffchainDelivery(recipient)).rejects.toThrow(
+        `Classical offchain delivery denied. ${contractAddress} attempted to deliver a message to ${recipient}`,
+      );
+    });
+
+    it('includes the reason the hook gives for denying the delivery', async () => {
+      const recipient = await AztecAddress.random();
+      const oracle = makeOracle({
+        hooks: {
+          authorizeClassicalOffchainDelivery: () => Promise.resolve({ authorized: false, reason: 'post-quantum only' }),
+        },
+      });
+
+      await expect(oracle.authorizeClassicalOffchainDelivery(recipient)).rejects.toThrow(
+        'Classical offchain delivery denied: post-quantum only.',
+      );
+    });
+
+    it('gives the hook the recipient and the delivering contract', async () => {
+      const recipient = await AztecAddress.random();
+      const contractClassId = Fr.random();
+      const requests: ClassicalOffchainDeliveryAuthorizationRequest[] = [];
+      const authorizeClassicalOffchainDelivery: AuthorizeClassicalOffchainDelivery = request => {
+        requests.push(request);
+        return Promise.resolve({ authorized: true });
+      };
+      const oracle = makeOracle({
+        hooks: { authorizeClassicalOffchainDelivery },
+        anchoredContractData: makeAnchoredContractData(contractClassId),
+      });
+
+      await oracle.authorizeClassicalOffchainDelivery(recipient);
+
+      expect(requests).toEqual([{ contractAddress, contractClassId, recipient }]);
+    });
+  });
+
   describe('resolveCustomRequest', () => {
     it('relays the request to the hook with the issuing contract context and returns its result', async () => {
       const result = [Fr.random(), Fr.random()];
@@ -422,6 +756,12 @@ describe('PrivateExecutionOracle', () => {
 
   const makeEmptyKeyStore = async () => new KeyStore(await openTmpStore('test'));
 
+  const makeAnchoredContractData = (contractClassId: Fr | undefined) => {
+    const anchoredContractData = mock<AnchoredContractData>();
+    anchoredContractData.getCurrentClassId.mockResolvedValue(contractClassId);
+    return anchoredContractData;
+  };
+
   const makeOracle = (overrides: Partial<PrivateExecutionOracleArgs> = {}): PrivateExecutionOracle => {
     return new PrivateExecutionOracle({
       argsHash: Fr.ZERO,
@@ -435,7 +775,7 @@ describe('PrivateExecutionOracle', () => {
       executionCache: HashedValuesCache.create([]),
       noteCache: new ExecutionNoteCache(Fr.ZERO),
       taggingIndexCache: new ExecutionTaggingIndexCache(),
-      anchoredContractData: mock<AnchoredContractData>(),
+      anchoredContractData: makeAnchoredContractData(Fr.random()),
       noteStore: mock<NoteStore>(),
       keyStore: mock<KeyStore>(),
       addressStore: mock<AddressStore>(),
@@ -454,6 +794,7 @@ describe('PrivateExecutionOracle', () => {
       scopes: [],
       simulator: new WASMSimulator(),
       transientArrayService: new TransientArrayService(),
+      ephemeralArrayService: new EphemeralArrayService(),
       ...overrides,
     });
   };

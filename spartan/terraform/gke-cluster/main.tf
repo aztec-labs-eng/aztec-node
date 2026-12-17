@@ -27,9 +27,14 @@ module "gke_cluster_private" {
   service_account          = google_service_account.gke_sa.email
   enable_workload_identity = true
 
-  infra_8core_pool_size = {
+  infra_2core_pool_size = {
     min = 0
     max = 1
+  }
+
+  infra_8core_pool_size = {
+    min = 0
+    max = 0
   }
 
   infra_16core_pool_size = {

@@ -723,10 +723,17 @@ export const SCHEMA_TESTS: readonly SchemaTest[] = [
 
       await senderTaggingStore.finalizePendingIndexes([txHashA, txHashE], changeSetId);
 
+      // secretA holds two reservations and secretB one, which pins the JSON encoding of `reserved_indexes` with
+      // multiple elements and with one.
+      await senderTaggingStore.reserveIndex(secretA, 13, 1_000n, changeSetId);
+      await senderTaggingStore.reserveIndex(secretA, 14, 2_000n, changeSetId);
+      await senderTaggingStore.reserveIndex(secretB, 17, 3_000n, changeSetId);
+
       await kvStore.transactionAsync(() => senderTaggingStore.commitChangeSet(changeSetId));
     },
     snapshotStore: async kvStore => ({
       pending_indexes: await snapshotMap(kvStore.openMap<string, Buffer>('pending_indexes')),
+      reserved_indexes: await snapshotMap(kvStore.openMap<string, Buffer>('reserved_indexes')),
       last_finalized_indexes: await snapshotMap(kvStore.openMap<string, number>('last_finalized_indexes')),
     }),
   },

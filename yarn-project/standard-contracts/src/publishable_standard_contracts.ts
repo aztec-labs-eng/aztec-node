@@ -1,10 +1,7 @@
-import { getStandardAuthRegistry } from './auth-registry/index.js';
-import { getStandardHandshakeRegistry } from './handshake-registry/index.js';
-import { getStandardPublicChecks } from './public-checks/index.js';
-import type { StandardContract } from './standard_contract.js';
+import type { StandardContractName } from './standard_contract_data.js';
 
 /**
- * Returns the standard contracts that are published on-chain (class registration + instance
+ * The standard contracts that are published on-chain (class registration + instance
  * publication) before their public functions can be called: AuthRegistry, PublicChecks, and
  * HandshakeRegistry. These are exactly the contracts guarded by the `ensure*Published` e2e setup
  * helpers.
@@ -19,6 +16,8 @@ import type { StandardContract } from './standard_contract.js';
  * the two stay consistent — preloading a class whose nullifier is not seeded would recreate the
  * publish-collision bug that genesis seeding avoids.
  */
-export function getPublishableStandardContracts(): Promise<StandardContract[]> {
-  return Promise.all([getStandardAuthRegistry(), getStandardPublicChecks(), getStandardHandshakeRegistry()]);
-}
+export const publishableStandardContracts: StandardContractName[] = [
+  'AuthRegistry',
+  'PublicChecks',
+  'HandshakeRegistry',
+];

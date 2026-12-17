@@ -34,7 +34,6 @@
     "@aztec-labs/foundation": "workspace:^",
     "@aztec-labs/kv-store": "workspace:^",
     "@aztec-labs/pxe": "workspace:^",
-    "@aztec-labs/standard-contracts": "workspace:^",
     "@aztec-labs/stdlib": "workspace:^",
     "@aztec-labs/wallet-sdk": "workspace:^",
     "buffer": "^6.0.3"

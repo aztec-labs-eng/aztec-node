@@ -390,6 +390,51 @@ resource "google_container_node_pool" "spot_nodes_4core" {
   }
 }
 
+# Create 2 core standard (8 GB) node pool with autoscaling, used for lightweight cluster infra (ESO, KEDA)
+resource "google_container_node_pool" "infra_nodes_2core" {
+  count    = var.infra_2core_pool_size.max > 0 ? 1 : 0
+  name     = "${var.cluster_name}-infra-2core"
+  location = var.zone
+  cluster  = var.cluster_name
+  version  = var.node_version
+  # Enable autoscaling
+  autoscaling {
+    min_node_count = var.infra_2core_pool_size.min
+    max_node_count = var.infra_2core_pool_size.max
+  }
+
+  # Node configuration
+  node_config {
+    machine_type = "t2d-standard-2"
+
+    service_account = var.service_account
+    oauth_scopes = [
+      "https://www.googleapis.com/auth/cloud-platform"
+    ]
+
+    dynamic "workload_metadata_config" {
+      for_each = var.enable_workload_identity ? [1] : []
+      content {
+        mode = "GKE_METADATA"
+      }
+    }
+
+    labels = {
+      env       = "production"
+      local-ssd = "false"
+      node-type = "infra"
+      cores     = "2"
+    }
+    tags = ["aztec-gke-node"]
+  }
+
+  # Management configuration
+  management {
+    auto_repair  = true
+    auto_upgrade = false
+  }
+}
+
 # Create 8 core high memory (64 GB) node pool with autoscaling, used for metrics
 resource "google_container_node_pool" "infra_nodes_8core_highmem" {
   name     = "${var.cluster_name}-infra-8core-hi-mem"

@@ -903,8 +903,8 @@ variable "RPC_GATEWAY_KONG_SERVICE_MONITOR_ENABLED" {
   default     = false
 }
 
-variable "RPC_GATEWAY_KONG_OTEL_METRICS_GCP_SECRET_NAME" {
-  description = "GCP Secret Manager secret name containing the central OTLP/HTTP collector endpoint. When empty, no local Kong metrics collector is deployed by deploy-aztec-infra."
+variable "RPC_GATEWAY_KONG_OTEL_METRICS_ENDPOINT" {
+  description = "OTLP/HTTP base URL the local Kong metrics collector exports to, normally the cluster's otel-relay. When empty, no local Kong metrics collector is deployed by deploy-aztec-infra."
   type        = string
   default     = ""
 }
@@ -1011,6 +1011,18 @@ variable "PROVER_FAILED_PROOF_STORE" {
   type        = string
   nullable    = false
   default     = ""
+}
+
+variable "PROVER_NODE_EARLY_BLOCK_PROVING" {
+  description = "Whether the prover node starts block-level proving when a block is proposed, before its checkpoint lands"
+  type        = bool
+  default     = false
+}
+
+variable "BB_USE_BOOSTED" {
+  description = "Whether prover agents use the boosted bb (BB_BOOSTED_BINARY_PATH in the image) for proof generation"
+  type        = bool
+  default     = false
 }
 
 variable "L1_TX_FAILED_STORE" {

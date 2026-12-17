@@ -8,6 +8,8 @@ import type {
 
 /** A non-protocol contract deployed at a canonical artifact-derived address. */
 export interface StandardContract {
+  /** The first stable release that shipped this version of the contract, or `UNSTABLE_VERSION` if none has. */
+  version: string;
   /** Canonical deployed instance. */
   instance: ContractInstanceWithAddress;
   /** Contract class of this contract. */

@@ -1,4 +1,5 @@
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { memoize } from '@aztec-labs/foundation/decorators';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { Timer } from '@aztec-labs/foundation/timer';
 import { cloneEphemeralStoreFrom } from '@aztec-labs/kv-store/lmdb-v2';
@@ -27,7 +28,10 @@ export const TXE_REQUIRED_PROTOCOL_CONTRACTS: ProtocolContractName[] = [
   'FeeJuice',
 ];
 
-const sessions = new Map<number, TXESession>();
+/** Sessions by id, from the moment their creation starts. */
+const sessions = new Map<number, Promise<TXESession>>();
+/** Aborted when the TXE shuts down, so that no session creation keeps it waiting. */
+const shutdownController = new AbortController();
 
 export type TXEForeignCallInput = {
   session_id: number;
@@ -55,10 +59,9 @@ export const TXEForeignCallInputSchema: z.ZodType<TXEForeignCallInput> = zodFor<
 
 export interface TXEDispatcherOptions {
   /**
-   * Path to an LMDB directory holding the required protocol contracts (see
-   * {@link TXE_REQUIRED_PROTOCOL_CONTRACTS}) and the SchnorrAccount artifact. When set, the
-   * dispatcher clones this directory into a fresh tmpdir on first use instead of registering
-   * the contracts itself.
+   * Path to an LMDB directory holding the required protocol contracts (see {@link TXE_REQUIRED_PROTOCOL_CONTRACTS}) and
+   * the SchnorrAccount artifact. When set, the dispatcher clones the directory's database on first use instead of
+   * registering the contracts itself.
    */
   contractStoreSourceDir: string;
   /**
@@ -84,14 +87,12 @@ export class TXEDispatcher {
   }
 
   /**
-   * Clones the pre-populated LMDB at `contractStoreSourceDir` into a fresh per-instance tmpdir
-   * on first use, so this dispatcher has a writable store already containing the required
-   * protocol contracts + SchnorrAccount. Idempotent — subsequent calls are no-ops.
+   * Clones the pre-populated LMDB at `contractStoreSourceDir` on first use, so this dispatcher has a writable store
+   * already containing the required protocol contracts + SchnorrAccount. Later calls, including those made while the
+   * first is in progress, wait for the same clone.
    */
+  @memoize
   private async warmUp(): Promise<void> {
-    if (this.contractStore) {
-      return;
-    }
     const timer = new Timer();
     const kvStore = await cloneEphemeralStoreFrom(
       join(this.contractStoreSourceDir, 'data.mdb'),
@@ -115,13 +116,17 @@ export class TXEDispatcher {
     } = callData;
     this.logger.debug(`Calling ${functionName} on session ${sessionId}`);
 
-    if (!sessions.has(sessionId)) {
+    let session = sessions.get(sessionId);
+    if (!session) {
+      if (shutdownController.signal.aborted) {
+        throw new Error(`Cannot create session ${sessionId}: the TXE is shutting down`);
+      }
       this.logger.debug(`Creating new session ${sessionId}`);
-      await this.warmUp();
-      sessions.set(sessionId, await TXESession.init(this.contractStore, this.artifactResolver, rootPath, packageName));
+      session = this.createSession(rootPath, packageName);
+      sessions.set(sessionId, session);
     }
 
-    return await sessions.get(sessionId)!.processFunction(functionName, inputs);
+    return await (await session).processFunction(functionName, inputs);
   }
 
   /**
@@ -130,14 +135,38 @@ export class TXEDispatcher {
    * `rpc_server.ts`'s socket tracker). No-op if the session was never created — that happens
    * when nargo opens a connection but errors before sending a request.
    */
-  async disposeSession(sessionId: number): Promise<void> {
-    const session = sessions.get(sessionId);
-    if (!session) {
-      return;
-    }
-    sessions.delete(sessionId);
-    await session.dispose();
+  disposeSession(sessionId: number): Promise<void> {
+    return disposeSession(sessionId);
   }
+
+  private async createSession(rootPath: string, packageName: string): Promise<TXESession> {
+    await this.warmUp();
+    return await TXESession.init(
+      this.contractStore,
+      this.artifactResolver,
+      rootPath,
+      packageName,
+      shutdownController.signal,
+    );
+  }
+}
+
+/** Disposes of a session, waiting for its creation to finish if it is still in progress. */
+async function disposeSession(sessionId: number): Promise<void> {
+  // A session whose creation failed closed what it had opened, and the test that created it already got the error.
+  const session = await sessions.get(sessionId)?.catch(() => undefined);
+  await session?.dispose();
+  sessions.delete(sessionId);
+}
+
+/**
+ * Disposes of every session of this thread, including those still being created, waits for disposals already in
+ * progress, and makes its dispatchers refuse to create new ones. Creations still waiting for their AVM simulator are
+ * aborted.
+ */
+export async function disposeAllSessions(): Promise<void> {
+  shutdownController.abort();
+  await Promise.all([...sessions.keys()].map(disposeSession));
 }
 
 /** Diagnostic-only: number of sessions currently held by this worker. */

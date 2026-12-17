@@ -1,4 +1,4 @@
-import { STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/post-quantum-public-key-registry/constants';
+import { LatestStandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import { type ABIParameterVisibility, type FunctionAbi, FunctionType } from '@aztec-labs/stdlib/abi';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { PostQuantumPublicKey } from '@aztec-labs/stdlib/keys';
@@ -20,18 +20,27 @@ import type { Wallet } from '../wallet/index.js';
 /**
  * Interaction that registers an account's post-quantum public key in the standard post-quantum public key registry.
  *
- * An account can register a key only once, so the interaction is always sent from the account whose key it is. Derive
- * an account's key with `derivePostQuantumKeyPair`.
+ * An account can register a key only once in each registry, so the interaction is always sent from the account whose
+ * key it is. Derive an account's key with `derivePostQuantumKeyPair`.
  */
 export class RegisterPostQuantumPublicKeyInteraction extends ContractFunctionInteraction {
+  /**
+   * Creates the interaction that registers `publicKey` as the post-quantum public key of `account`.
+   * @param wallet - The wallet that sends the interaction.
+   * @param account - The account whose key it is, which sends the interaction.
+   * @param publicKey - The account's post-quantum public key.
+   * @param registry - The version of the registry to register the key in, one of the addresses in
+   * `StandardContractAddress.PostQuantumPublicKeyRegistry`. Senders find the key only in the version that their
+   * contracts read, which is the one of the Aztec.nr release they were compiled with. Defaults to the version that
+   * contracts compiled with this release read.
+   */
   constructor(
     wallet: Wallet,
     private readonly account: AztecAddress,
     publicKey: PostQuantumPublicKey,
+    registry: AztecAddress = LatestStandardContractAddress.PostQuantumPublicKeyRegistry,
   ) {
-    super(wallet, STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS, getRegisterAbi(), [
-      { fields: publicKey.toFields() },
-    ]);
+    super(wallet, registry, getRegisterAbi(), [{ fields: publicKey.toFields() }]);
   }
 
   /**

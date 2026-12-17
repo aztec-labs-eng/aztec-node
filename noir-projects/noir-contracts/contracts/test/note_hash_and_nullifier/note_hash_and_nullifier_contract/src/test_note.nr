@@ -2,10 +2,10 @@ use aztec::{
     context::PrivateContext,
     macros::notes::custom_note,
     note::{note_interface::NoteHash, utils::compute_note_hash},
-    protocol::{address::AztecAddress, traits::Packable},
+    protocol::{address::AztecAddress, traits::{Deserialize, Packable, Serialize}},
 };
 
-#[derive(Eq, Packable)]
+#[derive(Deserialize, Eq, Packable, Serialize)]
 #[custom_note]
 pub struct TestNote {
     pub value: Field,

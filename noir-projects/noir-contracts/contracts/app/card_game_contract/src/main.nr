@@ -23,9 +23,7 @@ pub contract CardGame {
     use aztec::protocol::hash::poseidon2_hash;
     use aztec::state_vars::{Map, PublicMutable};
 
-    use aztec::note::constants::MAX_NOTES_PER_PAGE;
-
-    use crate::cards::{Card, compute_deck_strength, Deck, get_pack_cards};
+    use crate::cards::{Card, CARDS_PER_PAGE, compute_deck_strength, Deck, get_pack_cards};
     use crate::game::{Game, PLAYABLE_CARDS, PlayerEntry};
     use aztec::macros::{functions::{external, only_self}, storage::storage};
 
@@ -136,17 +134,13 @@ pub contract CardGame {
     }
 
     #[external("utility")]
-    unconstrained fn view_collection_cards(owner: AztecAddress, offset: u32) -> BoundedVec<Card, MAX_NOTES_PER_PAGE> {
+    unconstrained fn view_collection_cards(owner: AztecAddress, offset: u32) -> BoundedVec<Card, CARDS_PER_PAGE> {
         let collection = self.storage.collections;
         collection.view_cards(owner, offset)
     }
 
     #[external("utility")]
-    unconstrained fn view_game_cards(
-        game: u32,
-        player: AztecAddress,
-        offset: u32,
-    ) -> BoundedVec<Card, MAX_NOTES_PER_PAGE> {
+    unconstrained fn view_game_cards(game: u32, player: AztecAddress, offset: u32) -> BoundedVec<Card, CARDS_PER_PAGE> {
         let game_deck = self.storage.game_decks.at(game as Field);
 
         game_deck.view_cards(player, offset)

@@ -27,10 +27,7 @@ spec:
             - --config=/conf/collector.yaml
           env:
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "otel-metrics-collector.fullname" . }}
-                  key: endpoint
+              value: {{ required "endpoint is required" .Values.endpoint | trimSuffix "/" | quote }}
           ports:
             - name: health
               containerPort: 13133

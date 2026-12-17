@@ -1,4 +1,6 @@
 use crate::ephemeral::EphemeralArray;
+use crate::messages::delivery::messaging_secret_derivation::MessagingSecretKind;
+use crate::messages::discovery::sync_secrets_options::{MAX_MESSAGING_SECRET_KINDS, SyncSecretsOptions};
 use crate::messages::processing::{
     event_validation_request::EventValidationRequest, log_retrieval_request::LogRetrievalRequest,
     log_retrieval_response::LogRetrievalResponse, NoteValidationRequest, pending_tagged_log::PendingTaggedLog,
@@ -11,20 +13,24 @@ use crate::protocol::traits::{Deserialize, Serialize};
 
 /// Finds new private logs that may have been sent to `scope` in the current contract.
 ///
-/// PXE searches for logs tagged with the secrets it manages for `scope` and with `provided_secrets`, which are secrets
-/// it cannot derive itself, such as those of the handshakes
-/// [`get_handshake_secrets`](crate::messages::delivery::handshake::get_handshake_secrets) discovers onchain. Each log
-/// comes with the messaging secret that found it.
+/// The search uses the secrets `sync_secrets` selects. Each log comes with the messaging secret that found it.
 pub(crate) unconstrained fn get_pending_tagged_logs(
     scope: AztecAddress,
-    provided_secrets: EphemeralArray<ProvidedSecret>,
+    sync_secrets: SyncSecretsOptions,
 ) -> EphemeralArray<PendingTaggedLog> {
-    get_pending_tagged_logs_oracle(scope, provided_secrets)
+    get_pending_tagged_logs_oracle(
+        scope,
+        sync_secrets.secret_kinds(),
+        sync_secrets.legacy_secret_kinds(),
+        sync_secrets.provided_secrets,
+    )
 }
 
-#[oracle(aztec_utl_getPendingTaggedLogsV3)]
+#[oracle(aztec_utl_getPendingTaggedLogsV5)]
 unconstrained fn get_pending_tagged_logs_oracle(
     scope: AztecAddress,
+    secret_kinds: BoundedVec<MessagingSecretKind, MAX_MESSAGING_SECRET_KINDS>,
+    legacy_secret_kinds: BoundedVec<MessagingSecretKind, MAX_MESSAGING_SECRET_KINDS>,
     provided_secrets: EphemeralArray<ProvidedSecret>,
 ) -> EphemeralArray<PendingTaggedLog> {}
 
@@ -48,6 +54,14 @@ unconstrained fn validate_and_store_enqueued_notes_and_events_oracle(
 ///
 /// Each element in the outer array is an inner `EphemeralArray<LogRetrievalResponse>` containing all matching logs for
 /// the request at the same index (which may be empty if no logs were found).
+///
+/// A request's public logs come before its private ones, and the logs of each source come in the order they were
+/// emitted: by block, then by their transaction's position in the block, then by their position in the transaction.
+///
+/// For example, say block 1 has two transactions that emit logs under a request's tag: the first emits the private
+/// log `a` and the public log `p`, and the second the private logs `b` and `c`, in that order. If block 2 then has a
+/// transaction that emits the private log `d` and the public log `q` under it, the request's logs are
+/// `[p, q, a, b, c, d]`.
 pub unconstrained fn get_logs_by_tag(
     requests: EphemeralArray<LogRetrievalRequest>,
 ) -> EphemeralArray<EphemeralArray<LogRetrievalResponse>> {

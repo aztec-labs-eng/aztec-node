@@ -21,27 +21,35 @@ process.env.HARDWARE_CONCURRENCY ??= '2';
 async function main() {
   const { TXE_PORT = 8080 } = getEnv();
 
-  process.on('SIGTERM', () => {
-    logger.info('Received SIGTERM.');
-    process.exit(0);
-  });
-
-  process.on('SIGINT', () => {
-    logger.info('Received SIGTERM.');
-    process.exit(0);
-  });
-
   const logger = createLogger('txe:rpc');
   logger.info(`Setting up TXE...`);
 
-  const txeServer = await createTXERpcServer(logger);
-  const { port } = await startHttpRpcServer(txeServer, {
-    host: '127.0.0.1',
-    port: TXE_PORT,
-    timeoutMs: 1e3 * 60 * 5,
-  });
+  const txe = createTXERpcServer(logger);
+  const httpServer = txe.then(({ server }) =>
+    startHttpRpcServer(server, { host: '127.0.0.1', port: TXE_PORT, timeoutMs: 1e3 * 60 * 5 }),
+  );
 
-  logger.info(`TXE listening on port ${port}`);
+  // Registered before the TXE is set up, since setting it up already creates databases. `once`, so that sending the
+  // same signal again ends the process right away should shutting down hang.
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    process.once(signal, () => {
+      logger.info(`Received ${signal}.`);
+      void (async () => {
+        try {
+          // Stop listening first: until then, a TXE started next on the same port cannot bind it, and its clients
+          // reach this one instead, which refuses new sessions.
+          (await httpServer).close();
+          await (await txe).shutdown();
+        } catch (err) {
+          logger.error('Failed to shut down cleanly', err);
+        } finally {
+          process.exit(0);
+        }
+      })();
+    });
+  }
+
+  logger.info(`TXE listening on port ${(await httpServer).port}`);
 }
 
 main().catch(err => {

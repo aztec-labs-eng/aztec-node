@@ -1,11 +1,11 @@
 import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/server';
 import type { MessagingSecret } from '@aztec-labs/stdlib/logs';
+import type { BlockHeader } from '@aztec-labs/stdlib/tx';
 
 import type { ChangeSetId } from '../../storage/staged_write_coordinator.js';
 import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
 import { unfinalizedTaggingIndexesWindowEnd } from '../constants.js';
-import type { LogQueryAnchor } from '../get_all_logs_by_tags.js';
 import type { SiloedTagCache } from '../siloed_tag_cache.js';
 import { loadAndStoreNewTaggingIndexes } from './utils/load_and_store_new_tagging_indexes.js';
 import { resolvePendingTxs } from './utils/resolve_pending_txs.js';
@@ -18,9 +18,9 @@ import { resolvePendingTxs } from './utils/resolve_pending_txs.js';
  * sits in is finalized.
  * @remarks When syncing the indexes as sender we don't care about the log contents - we only care about the highest
  * pending and highest finalized indexes as that guides the next index choice when sending a log. The next index choice
- * is simply the highest pending index plus one (or finalized if pending is undefined).
- * @dev This function looks for new indexes, adds them to pending, then it checks status of each pending index and
- * updates its status accordingly.
+ * is simply one plus the highest of the finalized, pending and reserved indexes.
+ * @dev This function looks for new indexes, adds them to pending, then it checks the status of each pending and
+ * reserved index and updates it accordingly.
  */
 export async function syncSenderTaggingIndexes(
   secret: MessagingSecret,
@@ -28,12 +28,12 @@ export async function syncSenderTaggingIndexes(
   taggingStore: SenderTaggingStore,
   siloedTagCache: SiloedTagCache,
   finalizedBlockNumber: BlockNumber,
-  anchor: LogQueryAnchor,
+  anchorBlockHeader: BlockHeader,
   changeSetId: ChangeSetId,
 ): Promise<void> {
   // # Explanation of how syncing works
   //
-  // When choosing an index, we select: highest pending index + 1 (or highest finalized index + 1 if no pending).
+  // When choosing an index, we select: the highest of the finalized, pending and reserved indexes + 1.
   // If the chosen index is more than WINDOW_LEN from the highest finalized index, we throw an error. By having this
   // hard limit we give a guarantee to a recipient that he doesn't need to look further than WINDOW_LEN ahead of the
   // highest finalized index.
@@ -50,6 +50,7 @@ export async function syncSenderTaggingIndexes(
   // derived from the log block numbers and the locally-synced finalized tip, without a per-tx node call. See
   // `resolvePendingTxs` for the txs that the logs cannot settle and what they cost.
 
+  const anchor = await anchorBlockHeader.toBlockParameter();
   const finalizedIndex = await taggingStore.getLastFinalizedIndex(secret, changeSetId);
 
   let start = finalizedIndex === undefined ? 0 : finalizedIndex + 1;
@@ -113,4 +114,6 @@ export async function syncSenderTaggingIndexes(
       break;
     }
   }
+
+  await taggingStore.dropExpiredReservations(secret, anchorBlockHeader.globalVariables.timestamp, changeSetId);
 }

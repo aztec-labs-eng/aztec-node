@@ -51,8 +51,9 @@ output "external_hosts" {
   description = "External Kong hostnames keyed by chain."
   value = {
     for chain, config in local.ethereum_chains : chain => {
-      execution = config.execution_hosts
-      beacon    = config.beacon_hosts
+      execution    = config.execution_hosts
+      execution_ws = config.execution_ws_hosts
+      beacon       = config.beacon_hosts
     }
   }
 }
@@ -74,7 +75,6 @@ output "kong_metrics_service" {
     service        = module.rpc_gateway.metrics_service_name
     port           = module.rpc_gateway.metrics_service_port
     otel_collector = try(module.ethereum_metrics_collector[0].deployment_name, null)
-    irm_alloy      = try(module.ethereum_metrics_collector[0].alloy_deployment_name, null)
   }
 }
 

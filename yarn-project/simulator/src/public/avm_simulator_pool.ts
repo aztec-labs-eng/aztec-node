@@ -115,11 +115,20 @@ export class AvmSimulatorPool implements AvmSimulator {
     this.spawnProcess = options.spawnProcess ?? (spawnOptions => AvmSimulatorProcess.spawn(spawnOptions));
   }
 
-  static async spawn(options: AvmSimulatorPoolOptions): Promise<AvmSimulatorPool> {
+  /**
+   * Creates a pool with one process already running. Environmental failures to spawn it are retried until `signal`
+   * aborts; if the pool cannot be created, everything it opened is closed.
+   */
+  static async spawn(options: AvmSimulatorPoolOptions, signal?: AbortSignal): Promise<AvmSimulatorPool> {
     const pool = new AvmSimulatorPool(options);
     // Always start one process up front so the first simulate() doesn't pay process spawn/connect cost.
     // This is also where configuration errors (missing binary) surface, fast and fatally.
-    await pool.prewarm();
+    try {
+      await pool.prewarm(1, signal);
+    } catch (err) {
+      await pool.destroy();
+      throw err;
+    }
     return pool;
   }
 
@@ -163,11 +172,11 @@ export class AvmSimulatorPool implements AvmSimulator {
    * Eagerly spawn up to `count` AVM processes (capped at maxSize) and leave them available, so the
    * first simulate() doesn't pay process spawn/connect cost. Idempotent.
    */
-  async prewarm(count = 1): Promise<void> {
+  async prewarm(count = 1, signal?: AbortSignal): Promise<void> {
     const target = Math.min(count, this.maxSize);
     const created: AvmProcessHandle[] = [];
     while (this.createdCount < target) {
-      created.push(await this.checkout());
+      created.push(await this.checkout(signal));
     }
     // Hand the checked-out processes back to the pool so checkout() reuses them.
     for (const simulator of created) {

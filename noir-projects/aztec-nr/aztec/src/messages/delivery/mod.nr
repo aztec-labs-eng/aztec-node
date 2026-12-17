@@ -2,28 +2,39 @@ mod builder;
 mod mode;
 mod resolved_messaging_secret_strategy;
 mod tag;
-pub(crate) mod messaging_secret_derivation;
-pub(crate) mod delivery_messaging_secret;
 pub(crate) mod constrained_delivery;
 
 pub mod handshake;
+pub mod messaging_secret_derivation;
+// Declared after `handshake`, as deriving `Eq` for its `OnchainDeliverySecrets` needs the `Eq` derived for
+// `HandshakeDetails`, which only exists for modules declared before.
+pub(crate) mod onchain_delivery_secrets;
 
 use crate::{
     context::PrivateContext,
-    messages::{encryption::aes128, offchain_messages::deliver_offchain_message},
-    oracle::notes::get_sender_for_tags,
+    keys::{
+        hybrid_shared_secret::{AppSiloedHybridSharedSecret, create_app_siloed_hybrid_shared_secret},
+        post_quantum::registry::get_post_quantum_public_key,
+    },
+    messages::{
+        encoding::MESSAGE_CIPHERTEXT_LEN,
+        encryption::aes128,
+        offchain_messages::{deliver_offchain_message_with_ecdh_secret, deliver_offchain_message_with_hybrid_secret},
+    },
+    oracle::{authorize_classical_offchain_delivery::authorize_classical_offchain_delivery, notes::get_sender_for_tags},
     utils::remove_constraints::remove_constraints_if,
 };
 use crate::protocol::address::AztecAddress;
-use messaging_secret_derivation::MessagingSecretDerivation;
+use messaging_secret_derivation::{compute_messaging_secret, MessagingSecretDerivation, MessagingSecretKind};
 use mode::DeliveryMode;
-use tag::{derive_log_tag, resolve_delivery_messaging_secret};
+use tag::{derive_log_tag, resolve_onchain_delivery_secrets};
 
 pub use builder::{
     MessageDelivery, MessageDeliveryBuilder, OffchainDelivery, OnchainConstrainedDelivery, OnchainUnconstrainedDelivery,
 };
 pub use mode::OnchainDeliveryMode;
 pub use resolved_messaging_secret_strategy::ResolvedMessagingSecretStrategy;
+pub use tag::{raw_tag_from_secret_and_index, unconstrained_log_tag_from_raw_tag};
 
 /// Deprecated: use [`ResolvedMessagingSecretStrategy`].
 pub type ResolvedTaggingStrategy = ResolvedMessagingSecretStrategy;
@@ -68,7 +79,12 @@ where
     let messaging_secret_derivation = delivery.messaging_secret_derivation();
 
     if deliver_as_offchain_message {
-        do_offchain_private_message_delivery(context, encode_into_message_plaintext, recipient);
+        do_offchain_private_message_delivery(
+            context,
+            encode_into_message_plaintext,
+            recipient,
+            messaging_secret_derivation,
+        );
     } else {
         do_onchain_private_message_delivery(
             context,
@@ -86,14 +102,88 @@ fn do_offchain_private_message_delivery<Env, let MESSAGE_PLAINTEXT_LEN: u32>(
     context: &mut PrivateContext,
     encode_into_message_plaintext: fn[Env]() -> [Field; MESSAGE_PLAINTEXT_LEN],
     recipient: AztecAddress,
+    messaging_secret_derivation: Option<MessagingSecretDerivation>,
 ) {
     let contract_address = context.this_address();
-    let ciphertext = remove_constraints_if(
-        true,
-        || aes128::encrypt_with_ecdh_secret(encode_into_message_plaintext(), recipient, contract_address),
+    assert(
+        messaging_secret_derivation.is_none()
+            | (messaging_secret_derivation == Option::some(MessagingSecretDerivation::hybrid())),
+        "Off-chain delivery only supports the hybrid messaging secret derivation",
+    );
+    let requires_hybrid_secret = messaging_secret_derivation.is_some();
+
+    // Safety: offchain delivery provides no guarantees: the sender could alter the message after it is emitted, or not
+    // send it to the recipient at all.
+    unsafe {
+        encrypt_and_deliver_offchain_message(
+            contract_address,
+            encode_into_message_plaintext,
+            recipient,
+            requires_hybrid_secret,
+        )
+    };
+}
+
+/// Encrypts a message for `recipient` and delivers it off-chain.
+unconstrained fn encrypt_and_deliver_offchain_message<Env, let MESSAGE_PLAINTEXT_LEN: u32>(
+    contract_address: AztecAddress,
+    encode_into_message_plaintext: fn[Env]() -> [Field; MESSAGE_PLAINTEXT_LEN],
+    recipient: AztecAddress,
+    requires_hybrid_secret: bool,
+) {
+    let (ciphertext, hybrid_shared_secret) = encrypt_offchain_message(
+        contract_address,
+        encode_into_message_plaintext,
+        recipient,
+        requires_hybrid_secret,
     );
 
-    deliver_offchain_message(ciphertext, recipient);
+    if hybrid_shared_secret.is_some() {
+        deliver_offchain_message_with_hybrid_secret(ciphertext, hybrid_shared_secret.unwrap(), recipient);
+    } else {
+        deliver_offchain_message_with_ecdh_secret(ciphertext, recipient);
+    }
+}
+
+/// Encrypts a message for `recipient` that is to be delivered off-chain.
+///
+/// If `recipient` has registered a post-quantum public key, the message is encrypted with a hybrid messaging secret.
+/// The app-siloed hybrid shared secret that it comes from is returned along with the ciphertext, as delivering the
+/// message requires it.
+///
+/// If `recipient` has not, the message is encrypted with an ECDH secret. This fails if `requires_hybrid_secret` is
+/// true, or if the wallet does not authorize it.
+unconstrained fn encrypt_offchain_message<Env, let MESSAGE_PLAINTEXT_LEN: u32>(
+    contract_address: AztecAddress,
+    encode_into_message_plaintext: fn[Env]() -> [Field; MESSAGE_PLAINTEXT_LEN],
+    recipient: AztecAddress,
+    requires_hybrid_secret: bool,
+) -> ([Field; MESSAGE_CIPHERTEXT_LEN], Option<AppSiloedHybridSharedSecret>) {
+    // Looking up the key costs a node request if the recipient had none before (as positive results are cached), which
+    // is worth making: a newly registered key makes the message post-quantum.
+    let post_quantum_public_key = get_post_quantum_public_key(recipient);
+
+    if post_quantum_public_key.is_some() {
+        let hybrid_shared_secret = create_app_siloed_hybrid_shared_secret(
+            recipient,
+            post_quantum_public_key.unwrap(),
+            contract_address,
+        );
+
+        // We use the hybrid shared secret directly as our premessaging secret, since it is already app-siloed.
+        let messaging_secret = compute_messaging_secret(MessagingSecretKind::hybrid(), hybrid_shared_secret.secret);
+        let ciphertext = aes128::encrypt_with_messaging_secret(encode_into_message_plaintext(), messaging_secret);
+        (ciphertext, Option::some(hybrid_shared_secret))
+    } else if requires_hybrid_secret {
+        panic(
+            f"Cannot deliver a message via a hybrid secret: {recipient} has not registered a post-quantum public key",
+        )
+    } else {
+        authorize_classical_offchain_delivery(recipient);
+
+        let ciphertext = aes128::encrypt_with_ecdh_secret(encode_into_message_plaintext(), recipient, contract_address);
+        (ciphertext, Option::none())
+    }
 }
 
 fn do_onchain_private_message_delivery<Env, let MESSAGE_PLAINTEXT_LEN: u32>(
@@ -118,7 +208,7 @@ fn do_onchain_private_message_delivery<Env, let MESSAGE_PLAINTEXT_LEN: u32>(
     let onchain_mode = to_onchain_delivery_mode(mode);
     let sender = resolve_sender(sender_override);
 
-    let delivery_messaging_secret = resolve_delivery_messaging_secret(
+    let onchain_delivery_secrets = resolve_onchain_delivery_secrets(
         context,
         onchain_mode,
         sender,
@@ -129,14 +219,14 @@ fn do_onchain_private_message_delivery<Env, let MESSAGE_PLAINTEXT_LEN: u32>(
     // The message is encrypted with the secret that tags it, which by definition is known to the recipient when they
     // find the log, and they can therefore decrypt it. Under constrained delivery the messaging secret is constrained
     // when deriving the tag below.
-    let messaging_secret = delivery_messaging_secret.secret();
+    let messaging_secret = onchain_delivery_secrets.messaging_secret();
     let ciphertext = remove_constraints_if(
         !is_constrained,
         || aes128::encrypt_with_messaging_secret(encode_into_message_plaintext(), messaging_secret),
     );
 
     let log_tag = derive_log_tag(
-        delivery_messaging_secret,
+        onchain_delivery_secrets,
         context,
         onchain_mode,
         sender,
@@ -185,10 +275,206 @@ fn to_onchain_delivery_mode(mode: DeliveryMode) -> OnchainDeliveryMode {
 }
 
 mod test {
-    use crate::protocol::{address::AztecAddress, traits::FromField};
-    use crate::test::helpers::test_environment::TestEnvironment;
-    use super::resolve_sender;
+    use crate::messages::{
+        encoding::MESSAGE_PLAINTEXT_LEN,
+        encryption::aes128,
+        offchain_messages::split_offchain_message_payload,
+        processing::offchain::{derive_hybrid_messaging_secret, OffchainMessage},
+    };
+    use crate::protocol::{address::AztecAddress, traits::{FromField, Serialize}};
+    use crate::test::helpers::{
+        post_quantum::{make_invalid_post_quantum_public_key, register_post_quantum_public_key},
+        test_environment::TestEnvironment,
+        txe_oracles::derive_post_quantum_public_key,
+    };
+    use super::{
+        do_offchain_private_message_delivery, do_private_message_delivery, MessageDelivery, MessageDeliveryBuilder,
+        messaging_secret_derivation::MessagingSecretDerivation, resolve_sender,
+    };
     use std::test::OracleMock;
+
+    global PLAINTEXT: [Field; 3] = [1, 2, 3];
+    // x = 3 is a non-residue for this curve, resulting in an invalid address
+    global INVALID_RECIPIENT: AztecAddress = AztecAddress::from_field(3);
+
+    unconstrained fn setup() -> (TestEnvironment, AztecAddress) {
+        let mut env = TestEnvironment::new();
+        let recipient = env.create_light_account();
+        (env, recipient)
+    }
+
+    unconstrained fn deliver_offchain<D>(env: TestEnvironment, recipient: AztecAddress, delivery: D) -> OffchainMessage
+    where
+        D: MessageDeliveryBuilder,
+    {
+        env.private_context(|context| {
+            do_private_message_delivery(context, || PLAINTEXT, Option::none(), recipient, delivery)
+        });
+
+        let messages = env.offchain_messages();
+        assert_eq(messages.len(), 1);
+        assert_eq(messages.get(0).recipient, recipient);
+        messages.get(0)
+    }
+
+    unconstrained fn decrypt_with_hybrid_secret(
+        env: TestEnvironment,
+        message: OffchainMessage,
+    ) -> Option<BoundedVec<Field, MESSAGE_PLAINTEXT_LEN>> {
+        env.utility_context(|context| {
+            let secret = derive_hybrid_messaging_secret(message, context.this_address()).unwrap();
+            let ciphertext = split_offchain_message_payload(message.payload).unwrap().ciphertext;
+            aes128::decrypt_with_messaging_secret(BoundedVec::from_array(ciphertext), secret)
+        })
+    }
+
+    unconstrained fn decrypt_with_ecdh_secret(
+        env: TestEnvironment,
+        message: OffchainMessage,
+    ) -> Option<BoundedVec<Field, MESSAGE_PLAINTEXT_LEN>> {
+        env.utility_context(|context| {
+            let ciphertext = split_offchain_message_payload(message.payload).unwrap().ciphertext;
+            aes128::decrypt_with_ecdh_secret(
+                BoundedVec::from_array(ciphertext),
+                message.recipient,
+                context.this_address(),
+            )
+        })
+    }
+
+    #[test]
+    unconstrained fn offchain_delivery_uses_a_hybrid_secret_for_a_recipient_with_a_post_quantum_public_key() {
+        let (env, recipient) = setup();
+        register_post_quantum_public_key(env, recipient, derive_post_quantum_public_key(recipient));
+        let authorize_oracle = OracleMock::mock("aztec_prv_authorizeClassicalOffchainDelivery").returns(());
+
+        let message = deliver_offchain(env, recipient, MessageDelivery::offchain());
+
+        assert_eq(decrypt_with_hybrid_secret(env, message).unwrap(), BoundedVec::from_array(PLAINTEXT));
+        assert(decrypt_with_ecdh_secret(env, message).is_none());
+        assert_eq(authorize_oracle.times_called(), 0);
+    }
+
+    #[test]
+    unconstrained fn offchain_delivery_uses_an_ecdh_secret_for_a_recipient_without_a_post_quantum_public_key() {
+        let (env, recipient) = setup();
+        let authorize_oracle =
+            OracleMock::mock("aztec_prv_authorizeClassicalOffchainDelivery").with_params((recipient,)).returns(());
+
+        let message = deliver_offchain(env, recipient, MessageDelivery::offchain());
+
+        assert_eq(decrypt_with_ecdh_secret(env, message).unwrap(), BoundedVec::from_array(PLAINTEXT));
+        assert(decrypt_with_hybrid_secret(env, message).is_none());
+        assert_eq(authorize_oracle.times_called(), 1);
+    }
+
+    #[test]
+    unconstrained fn offchain_delivery_uses_a_random_secret_for_a_recipient_with_an_invalid_post_quantum_public_key() {
+        let (env, recipient) = setup();
+        register_post_quantum_public_key(env, recipient, make_invalid_post_quantum_public_key());
+        let authorize_oracle = OracleMock::mock("aztec_prv_authorizeClassicalOffchainDelivery").returns(());
+
+        let message = deliver_offchain(env, recipient, MessageDelivery::offchain());
+
+        assert(decrypt_with_hybrid_secret(env, message).is_none());
+        assert(decrypt_with_ecdh_secret(env, message).is_none());
+        assert_eq(authorize_oracle.times_called(), 0);
+    }
+
+    #[test]
+    unconstrained fn offchain_delivery_uses_a_random_secret_for_an_invalid_recipient_with_a_post_quantum_public_key() {
+        let (env, account) = setup();
+        // TXE cannot execute a registration from an invalid address, so we mock the registry's answer. `account` holds
+        // the secret key of the public key.
+        let _ = OracleMock::mock("aztec_utl_callUtilityFunction").returns(Option::some(derive_post_quantum_public_key(
+            account,
+        ))
+            .serialize());
+        let authorize_oracle = OracleMock::mock("aztec_prv_authorizeClassicalOffchainDelivery").returns(());
+
+        let mut message = deliver_offchain(env, INVALID_RECIPIENT, MessageDelivery::offchain());
+        message.recipient = account;
+
+        assert(decrypt_with_hybrid_secret(env, message).is_none());
+        assert_eq(authorize_oracle.times_called(), 0);
+    }
+
+    #[test]
+    unconstrained fn offchain_delivery_to_an_invalid_recipient_without_a_post_quantum_public_key_asks_the_wallet() {
+        let env = TestEnvironment::new();
+        let authorize_oracle = OracleMock::mock("aztec_prv_authorizeClassicalOffchainDelivery")
+            .with_params((INVALID_RECIPIENT,))
+            .returns(());
+
+        let message = deliver_offchain(env, INVALID_RECIPIENT, MessageDelivery::offchain());
+
+        assert(split_offchain_message_payload(message.payload).is_some());
+        assert_eq(authorize_oracle.times_called(), 1);
+    }
+
+    #[test]
+    unconstrained fn offchain_delivery_via_hybrid_secret_uses_a_hybrid_secret() {
+        let (env, recipient) = setup();
+        register_post_quantum_public_key(env, recipient, derive_post_quantum_public_key(recipient));
+
+        let message = deliver_offchain(
+            env,
+            recipient,
+            MessageDelivery::offchain().via_hybrid_secret(),
+        );
+
+        assert_eq(decrypt_with_hybrid_secret(env, message).unwrap(), BoundedVec::from_array(PLAINTEXT));
+        assert(decrypt_with_ecdh_secret(env, message).is_none());
+    }
+
+    #[test(should_fail_with = "has not registered a post-quantum public key")]
+    unconstrained fn offchain_delivery_via_hybrid_secret_fails_without_a_post_quantum_public_key() {
+        let (env, recipient) = setup();
+
+        let _ = deliver_offchain(
+            env,
+            recipient,
+            MessageDelivery::offchain().via_hybrid_secret(),
+        );
+    }
+
+    #[test]
+    unconstrained fn offchain_delivery_via_hybrid_secret_uses_a_random_secret_with_an_invalid_post_quantum_public_key() {
+        let (env, recipient) = setup();
+        register_post_quantum_public_key(env, recipient, make_invalid_post_quantum_public_key());
+
+        let message = deliver_offchain(
+            env,
+            recipient,
+            MessageDelivery::offchain().via_hybrid_secret(),
+        );
+
+        assert(decrypt_with_hybrid_secret(env, message).is_none());
+        assert(decrypt_with_ecdh_secret(env, message).is_none());
+    }
+
+    #[test(should_fail_with = "has not registered a post-quantum public key")]
+    unconstrained fn offchain_delivery_via_hybrid_secret_fails_for_an_invalid_recipient() {
+        let env = TestEnvironment::new();
+
+        let _ = deliver_offchain(
+            env,
+            INVALID_RECIPIENT,
+            MessageDelivery::offchain().via_hybrid_secret(),
+        );
+    }
+
+    #[test(should_fail_with = "Off-chain delivery only supports the hybrid messaging secret derivation")]
+    unconstrained fn offchain_delivery_via_another_secret_fails() {
+        let (env, recipient) = setup();
+
+        env.private_context(|context| do_offchain_private_message_delivery(
+            context,
+            || PLAINTEXT,
+            recipient,
+            Option::some(MessagingSecretDerivation::address_derived()),
+        ));
+    }
 
     #[test(should_fail_with = "Sender for tags is not set")]
     unconstrained fn sender_resolution_requires_wallet_default_sender() {

@@ -2,7 +2,7 @@ import { NULL_MSG_SENDER_CONTRACT_ADDRESS, PUBLIC_TX_L2_GAS_OVERHEAD, TX_DA_GAS_
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { ProtocolContractAddress } from '@aztec-labs/protocol-contracts';
 import { addNewContractInstanceToTx } from '@aztec-labs/simulator/public/fixtures';
-import { STANDARD_AUTH_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/auth-registry';
+import { LatestStandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import type { FunctionSelector } from '@aztec-labs/stdlib/abi';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { type ContractDataSource, SerializableContractInstance } from '@aztec-labs/stdlib/contract';
@@ -599,7 +599,7 @@ describe('PhasesTxValidator', () => {
     beforeEach(async () => {
       const defaults = await getDefaultAllowedSetupFunctions();
       setAuthorized = defaults.find(
-        e => 'address' in e && e.address.equals(STANDARD_AUTH_REGISTRY_ADDRESS) && !e.onlySelf,
+        e => 'address' in e && e.address.equals(LatestStandardContractAddress.AuthRegistry) && !e.onlySelf,
       )!;
       txValidator = new PhasesTxValidator(contractDataSource, defaults, timestamp);
     });
@@ -613,7 +613,7 @@ describe('PhasesTxValidator', () => {
         ...(opts.gasLimits ? { gasLimits: opts.gasLimits } : {}),
       });
       await patchNonRevertibleFn(tx, 0, {
-        address: STANDARD_AUTH_REGISTRY_ADDRESS,
+        address: LatestStandardContractAddress.AuthRegistry,
         selector: setAuthorized.selector,
         args: [new Fr(7), new Fr(1)],
         msgSender: makeAztecAddress(),

@@ -1,4 +1,3 @@
-import { Grumpkin } from '@aztec-labs/foundation/crypto/grumpkin';
 import { poseidon2Hash, poseidon2HashWithSeparator } from '@aztec-labs/foundation/crypto/poseidon';
 import { type Fq, Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { Point } from '@aztec-labs/foundation/curves/grumpkin';
@@ -6,61 +5,116 @@ import { z } from 'zod';
 
 import { AztecAddress } from '../aztec-address/index.js';
 import type { CompleteAddress } from '../contract/complete_address.js';
-import { computeAddressSecret, computeAppTaggingSecretKey, computePreaddress } from '../keys/derivation.js';
+import { computeAppTaggingSecretKey } from '../keys/derivation.js';
 import { OnchainDeliveryMode } from './onchain_delivery_mode.js';
-import { computeAppSiloedSharedSecretFromPoint } from './shared_secret_derivation.js';
+import {
+  computeAddressDerivedSharedSecretPoint,
+  computeAppSiloedSharedSecretFromPoint,
+} from './shared_secret_derivation.js';
 
 const OnchainDeliveryModeSchema = z.union([
   z.literal(OnchainDeliveryMode.UNCONSTRAINED),
   z.literal(OnchainDeliveryMode.CONSTRAINED),
 ]);
 
-/** Domain separator for the recipient tsk secret. Mirrors the separator of the same name in aztec-nr. */
-const DOM_SEP__RECIPIENT_TSK_SECRET = 1256167324;
+/** Domain separator for messaging secrets. Mirrors the separator of the same name in aztec-nr. */
+const DOM_SEP__MESSAGING_SECRET = 569875836;
+
+/** Domain separator for recipient tsk pre messaging secrets. Mirrors the separator of the same name in aztec-nr. */
+const DOM_SEP__RECIPIENT_TSK_PRE_MESSAGING_SECRET = 808584139;
 
 /**
- * Messaging secret used for log tagging and message encryption.
+ * A kind of messaging secret, one for each derivation of pre messaging secrets. Mirrors `MessagingSecretKind` in
+ * aztec-nr.
+ */
+export enum MessagingSecretKind {
+  /** Derived from the recipient's tagging secret key. */
+  RECIPIENT_TSK = 1,
+  /** Derived from the sender's and the recipient's addresses. */
+  ADDRESS_DERIVED = 2,
+  /** Derived from an arbitrary secret registered for the recipient. */
+  ARBITRARY_SECRET = 3,
+  /** A handshake the recipient registered in their wallet by hand, which only has legacy streams. */
+  WALLET_REGISTERED_HANDSHAKE = 4,
+  /** Derived from a handshake of the handshake registry. */
+  HANDSHAKE = 5,
+  /** Derived from a hybrid shared secret. */
+  HYBRID = 6,
+}
+
+/**
+ * Computes the messaging secret of a pre messaging secret of `kind`. Mirrors `compute_messaging_secret` in aztec-nr.
+ */
+export function computeMessagingSecret(kind: MessagingSecretKind, preMessagingSecret: Fr): Promise<Fr> {
+  return poseidon2HashWithSeparator([new Fr(kind), preMessagingSecret], DOM_SEP__MESSAGING_SECRET);
+}
+
+/**
+ * Computes the recipient-tsk pre messaging secret: the recipient's tagging key siloed to `app`, hashed with
+ * `recipient`. Mirrors `compute_recipient_tsk_pre_messaging_secret` in aztec-nr.
+ */
+export async function computeRecipientTskPreMessagingSecret(
+  recipientTsk: Fq,
+  app: AztecAddress,
+  recipient: AztecAddress,
+): Promise<Fr> {
+  const tskApp = await computeAppTaggingSecretKey(recipientTsk, app);
+  return poseidon2HashWithSeparator([tskApp, recipient], DOM_SEP__RECIPIENT_TSK_PRE_MESSAGING_SECRET);
+}
+
+/**
+ * Computes the arbitrary-secret pre messaging secret of `sharedSecretPoint`: the point siloed to `app`, hashed with
+ * `recipient`.
  *
- * It bundles a secret siloed to an app contract with the delivery mode whose tag stream it backs. Each way of deriving
- * the secret has one constructor, so that the sending and the receiving side agree on it:
- * {@link computeAddressDerived}, {@link computeFromRecipientTsk}, {@link computeFromArbitrarySecret} and
- * {@link computeFromHandshakeSecret}. Only the receiving side derives a handshake secret, as the sender gets the
- * app-siloed secret from the handshake registry.
+ * Hashing in the recipient gives the two directions between a pair of accounts separate secrets.
+ */
+export async function computeArbitrarySecretPreMessagingSecret(
+  sharedSecretPoint: Point,
+  app: AztecAddress,
+  recipient: AztecAddress,
+): Promise<Fr> {
+  return poseidon2Hash([await computeAppSiloedSharedSecretFromPoint(sharedSecretPoint, app), recipient]);
+}
+
+/**
+ * Computes the address-derived pre messaging secret that two addresses share through ECDH. It is derived like
+ * {@link computeArbitrarySecretPreMessagingSecret}, from the ECDH shared secret point of the two addresses.
  *
- * Secrets that arrive already derived, such as those supplied by a contract, are wrapped with the class constructor.
+ * Each party derives the same secret using its own keys as the local side of the exchange.
  *
- * ## From raw secret to messaging secret
+ * @returns The pre messaging secret, or undefined if `externalAddress` is not a valid address.
+ */
+export async function computeAddressDerivedPreMessagingSecret({
+  localAddress,
+  localIvsk,
+  externalAddress,
+  app,
+  recipient,
+}: {
+  /** The party whose keys are used for the exchange. */
+  localAddress: CompleteAddress;
+  /** The master incoming viewing secret key of `localAddress`. */
+  localIvsk: Fq;
+  /** The other party of the exchange. */
+  externalAddress: AztecAddress;
+  /** Contract address to silo the secret to. */
+  app: AztecAddress;
+  /** Recipient of the log, which is one of the two parties. */
+  recipient: AztecAddress;
+}): Promise<Fr | undefined> {
+  const sharedSecretPoint = await computeAddressDerivedSharedSecretPoint(localAddress, localIvsk, externalAddress);
+  return sharedSecretPoint && computeArbitrarySecretPreMessagingSecret(sharedSecretPoint, app, recipient);
+}
+
+/**
+ * Messaging secret used for log tagging, together with the app and the delivery mode whose tag stream it derives.
  *
- * Every mechanism starts from a raw secret that apps never see, and silos it to an app so that an app can only compute
- * its own tags. Shared secret points are siloed with {@link computeAppSiloedSharedSecretFromPoint}, and the recipient's
- * tagging secret key with {@link computeAppTaggingSecretKey}.
+ * Each kind PXE derives itself has a constructor computing its messaging secret: {@link computeAddressDerived},
+ * {@link computeFromRecipientTsk} and {@link computeFromArbitrarySecret}. Secrets that arrive already derived, such as
+ * those supplied by a contract, and the secrets of legacy streams, are wrapped with the class constructor.
  *
- * - **Address-derived** ({@link computeAddressDerived}): the raw secret is the ECDH exchange between the sender's and
- *   the recipient's addresses, which either of them can compute. It is app-siloed and directed to `recipient`. It only
- *   backs unconstrained delivery.
- * - **Arbitrary secret** ({@link computeFromArbitrarySecret}): the raw secret is a point the two parties agreed on
- *   themselves. It is app-siloed and directed to `recipient`. It only backs unconstrained delivery.
- * - **Handshake** ({@link computeFromHandshakeSecret}): the raw secret is the point the handshake registry stores for
- *   the pair. It is app-siloed, and backs both delivery modes.
- * - **Recipient tsk** ({@link computeFromRecipientTsk}): the raw secret is the recipient's master tagging secret key
- *   `tsk_m`. It is app-siloed into `tsk_app` and hashed with `recipient`'s address, and backs both delivery modes.
- *
- * ## From messaging secret to tag
- *
- * Each log uses the next `index` of the stream of its secret, app and delivery mode. In the formulas below `h` is
- * poseidon2, and a leading `DOM_SEP__` input is its domain separator:
- *
- * ```
- * rawTag    = h(secret, index)
- * logTag    = h(DOM_SEP__UNCONSTRAINED_MSG_LOG_TAG, rawTag)   // or DOM_SEP__CONSTRAINED_MSG_LOG_TAG
- * siloedTag = h(DOM_SEP__PRIVATE_LOG_FIRST_FIELD, app, logTag)
- * ```
- *
- * The first two are computed by the contract and the last one by the kernel, and `siloedTag` is what appears onchain.
- *
- * The separator depends on the delivery mode because a handshake or recipient tsk secret backs both, each with its own
- * index sequence. Mechanisms need no separators of their own at this step, as different derivations already yield
- * different secrets.
+ * Every derivation siloes its pre messaging secret to `app`, as the requirements in aztec-nr's
+ * `messaging_secret_derivation` module ask.
  */
 export class MessagingSecret {
   constructor(
@@ -69,27 +123,47 @@ export class MessagingSecret {
     public readonly deliveryMode: OnchainDeliveryMode,
   ) {}
 
-  /**
-   * Derives the messaging secret for an arbitrary shared secret point.
-   *
-   * @param sharedSecretPoint - The shared secret point
-   * @param app - Contract address to silo the secret to
-   * @param recipient - Recipient of the log. Defines the "direction of the secret".
-   * @returns The secret that can be used along with an index to compute a tag to be included in a log.
-   */
-  static computeFromArbitrarySecret(
+  /** Derives the messaging secret of an arbitrary shared secret point, which only supports unconstrained delivery. */
+  static async computeFromArbitrarySecret(
     sharedSecretPoint: Point,
     app: AztecAddress,
     recipient: AztecAddress,
   ): Promise<MessagingSecret> {
-    return MessagingSecret.#computeDirectional(sharedSecretPoint, app, recipient);
+    const preMessagingSecret = await computeArbitrarySecretPreMessagingSecret(sharedSecretPoint, app, recipient);
+    return new MessagingSecret(
+      await computeMessagingSecret(MessagingSecretKind.ARBITRARY_SECRET, preMessagingSecret),
+      app,
+      OnchainDeliveryMode.UNCONSTRAINED,
+    );
   }
 
   /**
-   * Derives the messaging secret for a handshake's shared secret point.
+   * Derives the messaging secret two addresses share through ECDH, which only supports unconstrained delivery (see
+   * {@link computeAddressDerivedPreMessagingSecret}).
    *
-   * The secret is the bare app-siloed value from {@link computeAppSiloedSharedSecretFromPoint}, under the given
-   * delivery mode.
+   * @returns The secret, or undefined if `externalAddress` is not a valid address.
+   */
+  static async computeAddressDerived(
+    args: Parameters<typeof computeAddressDerivedPreMessagingSecret>[0],
+  ): Promise<MessagingSecret | undefined> {
+    const preMessagingSecret = await computeAddressDerivedPreMessagingSecret(args);
+    if (!preMessagingSecret) {
+      return undefined;
+    }
+    return new MessagingSecret(
+      await computeMessagingSecret(MessagingSecretKind.ADDRESS_DERIVED, preMessagingSecret),
+      args.app,
+      OnchainDeliveryMode.UNCONSTRAINED,
+    );
+  }
+
+  /**
+   * Derives the secret of a handshake registered in the recipient's wallet by hand: its shared secret point siloed to
+   * `app`, under the given delivery mode. It is the messaging secret of the handshake's legacy streams, the only
+   * streams these handshakes have.
+   *
+   * @deprecated Wallet registered handshakes, the deprecated `handshake` kind of `MessagingSecretSource`, only have
+   * legacy streams, which only contracts compiled against Aztec.nr prior to 6.2 use.
    */
   static async computeFromHandshakeSecret(
     sharedSecretPoint: Point,
@@ -99,55 +173,19 @@ export class MessagingSecret {
     return new MessagingSecret(await computeAppSiloedSharedSecretFromPoint(sharedSecretPoint, app), app, deliveryMode);
   }
 
-  /**
-   * Derives the messaging secret two addresses share through ECDH.
-   *
-   * Each party derives the same secret using its own keys as the local side of the exchange.
-   *
-   * @returns The secret, or undefined if `externalAddress` is not a valid address.
-   */
-  static async computeAddressDerived({
-    localAddress,
-    localIvsk,
-    externalAddress,
-    app,
-    recipient,
-  }: {
-    /** The party whose keys are used for the exchange. */
-    localAddress: CompleteAddress;
-    /** The master incoming viewing secret key of `localAddress`. */
-    localIvsk: Fq;
-    /** The other party of the exchange. */
-    externalAddress: AztecAddress;
-    /** Contract address to silo the secret to. */
-    app: AztecAddress;
-    /** Recipient of the log, which is one of the two parties. Defines the "direction of the secret". */
-    recipient: AztecAddress;
-  }): Promise<MessagingSecret | undefined> {
-    const sharedSecretPoint = await computeAddressDerivedSharedSecretPoint(localAddress, localIvsk, externalAddress);
-    if (!sharedSecretPoint) {
-      return undefined;
-    }
-
-    return MessagingSecret.#computeDirectional(sharedSecretPoint, app, recipient);
-  }
-
-  /**
-   * Derives the messaging secret from the recipient's tagging secret key.
-   *
-   * The secret is the recipient's app-siloed tagging key hashed with their address, under the given delivery mode.
-   * Hashing in the address gives accounts that share a tagging key separate tag streams.
-   */
+  /** Derives the messaging secret of the recipient's tagging secret key, under the given delivery mode. */
   static async computeFromRecipientTsk(
     recipientTsk: Fq,
     app: AztecAddress,
     recipient: AztecAddress,
     deliveryMode: OnchainDeliveryMode,
   ): Promise<MessagingSecret> {
-    const tskApp = await computeAppTaggingSecretKey(recipientTsk, app);
-    const secret = await poseidon2HashWithSeparator([tskApp, recipient], DOM_SEP__RECIPIENT_TSK_SECRET);
-
-    return new MessagingSecret(secret, app, deliveryMode);
+    const preMessagingSecret = await computeRecipientTskPreMessagingSecret(recipientTsk, app, recipient);
+    return new MessagingSecret(
+      await computeMessagingSecret(MessagingSecretKind.RECIPIENT_TSK, preMessagingSecret),
+      app,
+      deliveryMode,
+    );
   }
 
   toString(): string {
@@ -165,22 +203,6 @@ export class MessagingSecret {
       AztecAddress.fromStringUnsafe(appStr),
       onchainDeliveryModeFromString(deliveryModeStr),
     );
-  }
-
-  /**
-   * App-silos a shared secret point via {@link computeAppSiloedSharedSecretFromPoint}, then directs the result to
-   * `recipient`: `h([s_app, recipient])`. The directional step stops a symmetric shared secret from colliding
-   * bidirectionally, so two parties never share a tag sequence.
-   */
-  static async #computeDirectional(
-    sharedSecretPoint: Point,
-    app: AztecAddress,
-    recipient: AztecAddress,
-  ): Promise<MessagingSecret> {
-    const appSiloedSecret = await computeAppSiloedSharedSecretFromPoint(sharedSecretPoint, app);
-    const directionalMessagingSecret = await poseidon2Hash([appSiloedSecret, recipient]);
-
-    return new MessagingSecret(directionalMessagingSecret, app, OnchainDeliveryMode.UNCONSTRAINED);
   }
 }
 
@@ -220,33 +242,3 @@ function onchainDeliveryModeFromString(deliveryMode: string): OnchainDeliveryMod
       throw new Error(`Invalid MessagingSecret delivery mode: ${deliveryMode}`);
   }
 }
-
-/**
- * Computes the shared secret point between a local address (i.e. one for which the privacy keys are known) and
- * an external one via a Diffie-Hellman key exchange.
- *
- * Returns undefined if `externalAddress` is an invalid address.
- */
-export async function computeAddressDerivedSharedSecretPoint(
-  localAddress: CompleteAddress,
-  localIvsk: Fq,
-  externalAddress: AztecAddress,
-): Promise<Point | undefined> {
-  // An invalid address has no corresponding address point
-  if (!(await externalAddress.isValid())) {
-    return undefined;
-  }
-
-  const externalAddressPoint = await externalAddress.toAddressPoint();
-
-  const localPreaddress = await computePreaddress(await localAddress.publicKeys.hash(), localAddress.partialAddress);
-  const localAddressSecret = await computeAddressSecret(localPreaddress, localIvsk);
-
-  // For a given local address A and external address B, the shared secret point S is (h_A + ivsk_A) * Addr_Point_B
-  // (conceptually, in reality we don't use h_A + ivsk_A directly but rather the actual address secret, which is the
-  // same but with an optional sign adjustment to prevent A's address point from having a negative y-coordinate).
-  return Grumpkin.mul(externalAddressPoint, localAddressSecret);
-}
-
-/** @deprecated Use {@link computeAddressDerivedSharedSecretPoint}. */
-export const computeSharedTaggingSecret = computeAddressDerivedSharedSecretPoint;

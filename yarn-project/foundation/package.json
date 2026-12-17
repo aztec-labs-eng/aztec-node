@@ -65,6 +65,7 @@
     "./fifo": "./dest/fifo/index.js",
     "./fifo-set": "./dest/fifo_set/index.js",
     "./fs": "./dest/fs/index.js",
+    "./gzip": "./dest/gzip/index.js",
     "./buffer": "./dest/buffer/index.js",
     "./json-rpc": "./dest/json-rpc/index.js",
     "./json-rpc/client": "./dest/json-rpc/client/index.js",

@@ -3,6 +3,7 @@ import { ARCHIVE_HEIGHT, L1_TO_L2_MSG_TREE_HEIGHT, NOTE_HASH_TREE_HEIGHT } from 
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { FieldReader } from '@aztec-labs/foundation/serialize';
 import { toACVMField } from '@aztec-labs/simulator/client';
+import { KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES } from '@aztec-labs/stdlib/keys';
 
 import {
   ARRAY,
@@ -24,10 +25,13 @@ import {
   FIXED_ARRAY,
   FUNCTION_SELECTOR,
   type InputSlot,
+  KEM_CIPHERTEXT,
   KEY_VALIDATION_REQUEST,
   LOG_RETRIEVAL_REQUEST,
   LOG_RETRIEVAL_RESPONSE,
   MEMBERSHIP_WITNESS,
+  MESSAGING_SECRET_KIND,
+  ML_KEM_ENCAPSULATION_RESULT,
   type MaybePromise,
   NOTE,
   NOTE_ORIGIN,
@@ -39,9 +43,11 @@ import {
   type OutputSlot,
   PENDING_TAGGED_LOG,
   POINT,
+  POST_QUANTUM_PUBLIC_KEY,
   PROVIDED_SECRET,
   PUBLIC_DATA_WITNESS,
   PUBLIC_KEYS_AND_PARTIAL_ADDRESS,
+  RECIPIENT_INFO,
   RESOLVED_MESSAGING_SECRET_STRATEGY,
   RESOLVED_TX,
   STR,
@@ -74,6 +80,7 @@ export {
   LOG_RETRIEVAL_REQUEST,
   LOG_RETRIEVAL_RESPONSE,
   MEMBERSHIP_WITNESS,
+  MESSAGING_SECRET_KIND,
   NOTE_VALIDATION_REQUEST,
   OPTION,
   PENDING_TAGGED_LOG,
@@ -241,6 +248,25 @@ export const ORACLE_REGISTRY = {
     returnType: BOUNDED_VEC(NOTE),
   }),
 
+  aztec_utl_getAllNotes: makeEntry({
+    params: [
+      { name: 'owner', type: OPTION(AZTEC_ADDRESS) },
+      { name: 'storageSlot', type: FIELD },
+      { name: 'numSelects', type: U32 },
+      { name: 'selectByIndexes', type: ARRAY(U32) },
+      { name: 'selectByOffsets', type: ARRAY(U32) },
+      { name: 'selectByLengths', type: ARRAY(U32) },
+      { name: 'selectValues', type: ARRAY(FIELD) },
+      { name: 'selectComparators', type: ARRAY(U32) },
+      { name: 'sortByIndexes', type: ARRAY(U32) },
+      { name: 'sortByOffsets', type: ARRAY(U32) },
+      { name: 'sortByLengths', type: ARRAY(U32) },
+      { name: 'sortOrder', type: ARRAY(U32) },
+      { name: 'status', type: U32 },
+    ],
+    returnType: EPHEMERAL_ARRAY(NOTE),
+  }),
+
   aztec_utl_getSettledNoteOrigin: makeEntry({
     params: [
       { name: 'noteHash', type: FIELD },
@@ -250,9 +276,11 @@ export const ORACLE_REGISTRY = {
     returnType: OPTION(NOTE_ORIGIN),
   }),
 
-  aztec_utl_getPendingTaggedLogsV3: makeEntry({
+  aztec_utl_getPendingTaggedLogsV5: makeEntry({
     params: [
       { name: 'scope', type: AZTEC_ADDRESS },
+      { name: 'secretKinds', type: BOUNDED_VEC(MESSAGING_SECRET_KIND) },
+      { name: 'legacySecretKinds', type: BOUNDED_VEC(MESSAGING_SECRET_KIND) },
       { name: 'providedSecrets', type: EPHEMERAL_ARRAY(PROVIDED_SECRET) },
     ],
     returnType: EPHEMERAL_ARRAY(PENDING_TAGGED_LOG),
@@ -344,6 +372,24 @@ export const ORACLE_REGISTRY = {
       { name: 'contractAddress', type: AZTEC_ADDRESS },
     ],
     returnType: EPHEMERAL_ARRAY(FIELD),
+  }),
+
+  aztec_utl_mlKemEncapsulate: makeEntry({
+    params: [
+      { name: 'publicKey', type: POST_QUANTUM_PUBLIC_KEY },
+      { name: 'seed', type: FIXED_ARRAY(U8, KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES) },
+    ],
+    returnType: OPTION(ML_KEM_ENCAPSULATION_RESULT),
+  }),
+
+  aztec_utl_getHybridSharedSecret: makeEntry({
+    params: [
+      { name: 'address', type: AZTEC_ADDRESS },
+      { name: 'ephPk', type: POINT },
+      { name: 'kemCiphertext', type: KEM_CIPHERTEXT },
+      { name: 'contractAddress', type: AZTEC_ADDRESS },
+    ],
+    returnType: OPTION(FIELD),
   }),
 
   aztec_utl_setContractSyncCacheInvalid: makeEntry({
@@ -573,7 +619,7 @@ export const ORACLE_REGISTRY = {
     returnType: BOOL,
   }),
 
-  aztec_prv_getAddressDerivedMessagingSecret: makeEntry({
+  aztec_prv_getAddressDerivedPreMessagingSecret: makeEntry({
     params: [
       { name: 'sender', type: AZTEC_ADDRESS },
       { name: 'recipient', type: AZTEC_ADDRESS },
@@ -591,13 +637,18 @@ export const ORACLE_REGISTRY = {
 
   aztec_prv_getSenderForTags: makeEntry({ returnType: OPTION(AZTEC_ADDRESS) }),
 
-  aztec_prv_resolveMessagingSecretStrategy: makeEntry({
+  aztec_prv_resolveMessagingSecretStrategyV3: makeEntry({
     params: [
       { name: 'sender', type: AZTEC_ADDRESS },
       { name: 'recipient', type: AZTEC_ADDRESS },
       { name: 'deliveryMode', type: DELIVERY_MODE },
+      { name: 'recipientInfo', type: RECIPIENT_INFO },
     ],
     returnType: RESOLVED_MESSAGING_SECRET_STRATEGY,
+  }),
+
+  aztec_prv_authorizeClassicalOffchainDelivery: makeEntry({
+    params: [{ name: 'recipient', type: AZTEC_ADDRESS }],
   }),
 
   aztec_prv_resolveCustomRequest: makeEntry({

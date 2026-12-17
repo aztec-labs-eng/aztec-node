@@ -49,12 +49,16 @@ locals {
   release_prefix      = "ethereum"
   api_key_header_name = "apikey"
   storage_class_name  = "standard-rwo"
-  irm_metric_catalog  = yamldecode(file("${path.module}/../../metrics/irm-ethereum.yaml"))
+
+  metrics_export_enabled = var.OTEL_COLLECTOR_ENDPOINT != ""
+
+  # The public load balancer closes a WebSocket once it has been open this long, idle or not.
+  ws_timeout_seconds = 3600
 
   ethereum_chains = {
     sepolia = {
       reth_image          = "ghcr.io/paradigmxyz/reth:v2.7.0"
-      lighthouse_image    = "sigp/lighthouse:v8.3.0-rc.0"
+      lighthouse_image    = "sigp/lighthouse:v8.3.3"
       checkpoint_sync_url = "https://checkpoint-sync.sepolia.ethpandaops.io"
       reth_p2p_port       = 32200
       lighthouse_p2p_port = 32201
@@ -68,8 +72,9 @@ locals {
         requests = { cpu = "1", memory = "8Gi" }
         limits   = { cpu = "4", memory = "16Gi" }
       }
-      execution_hosts = ["json-rpc.eth-sepolia.rpc.aztec-labs.com"]
-      beacon_hosts    = ["beacon.eth-sepolia.rpc.aztec-labs.com"]
+      execution_hosts    = ["json-rpc.eth-sepolia.rpc.aztec-labs.com"]
+      execution_ws_hosts = ["ws.eth-sepolia.rpc.aztec-labs.com"]
+      beacon_hosts       = ["beacon.eth-sepolia.rpc.aztec-labs.com"]
       # Glamsterdam state-creation repricing pushes L1 contract deploy estimates past reth's 50M default.
       reth_extra_args = [
         "--gpo.ignoreprice=2",
@@ -80,13 +85,7 @@ locals {
       lighthouse_extra_args = []
     }
     mainnet = {
-      reth_image          = "ghcr.io/paradigmxyz/reth:v2.3.0"
-      lighthouse_image    = "sigp/lighthouse:v8.2.0"
       checkpoint_sync_url = "https://mainnet.checkpoint.sigp.io"
-      reth_p2p_port       = 32300
-      lighthouse_p2p_port = 32301
-      reth_storage        = "3.25Ti"
-      lighthouse_storage  = "512Gi"
       reth_resources = {
         requests = { cpu = "1", memory = "48Gi" }
         limits   = { cpu = "8", memory = "96Gi" }
@@ -95,8 +94,9 @@ locals {
         requests = { cpu = "1", memory = "12Gi" }
         limits   = { cpu = "8", memory = "24Gi" }
       }
-      execution_hosts = ["json-rpc.eth-mainnet.rpc.aztec-labs.com"]
-      beacon_hosts    = ["beacon.eth-mainnet.rpc.aztec-labs.com"]
+      execution_hosts    = ["json-rpc.eth-mainnet.rpc.aztec-labs.com"]
+      execution_ws_hosts = ["ws.eth-mainnet.rpc.aztec-labs.com"]
+      beacon_hosts       = ["beacon.eth-mainnet.rpc.aztec-labs.com"]
       reth_extra_args = [
         "--gpo.ignoreprice=2",
         "--http.api=eth,net,web3,trace",
@@ -116,20 +116,46 @@ locals {
 
   consumers = merge(local.simple_consumers, var.CONSUMERS)
 
-  internal_load_balancer_addresses = merge([
-    for chain in keys(local.ethereum_chains) : {
-      "${chain}-reth"       = "${local.release_prefix}-${chain}-execution-internal"
-      "${chain}-lighthouse" = "${local.release_prefix}-${chain}-beacon-internal"
+  internal_load_balancer_addresses = {
+    sepolia-reth       = "${local.release_prefix}-sepolia-execution-internal"
+    sepolia-lighthouse = "${local.release_prefix}-sepolia-beacon-internal"
+  }
+
+  serving_nodes = {
+    mainnet = {
+      reth_service       = local.mainnet_serving_clients.reth.service_name
+      reth_port          = local.mainnet_serving_services.reth.ports.http-rpc
+      reth_ws_service    = kubernetes_service_v1.execution_ws["mainnet"].metadata[0].name
+      lighthouse_service = local.mainnet_serving_clients.lighthouse.service_name
+      lighthouse_port    = local.mainnet_serving_services.lighthouse.ports.http-api
     }
-  ]...)
+    sepolia = {
+      reth_service       = module.ethereum_nodes["sepolia"].reth_service_name
+      reth_port          = module.ethereum_nodes["sepolia"].reth_http_port
+      reth_ws_service    = kubernetes_service_v1.execution_ws["sepolia"].metadata[0].name
+      lighthouse_service = module.ethereum_nodes["sepolia"].lighthouse_service_name
+      lighthouse_port    = module.ethereum_nodes["sepolia"].lighthouse_http_port
+    }
+  }
 
   gateway_routes = merge([
-    for chain, node in module.ethereum_nodes : {
+    for chain, node in local.serving_nodes : {
       "${chain}-execution" = {
         hosts                       = local.ethereum_chains[chain].execution_hosts
         route_namespace             = local.namespace
-        upstream_service_name       = chain == "mainnet" && local.mainnet_serving_slot != null ? module.mainnet_instances[local.mainnet_serving_slot].clients.reth.service_name : node.reth_service_name
-        upstream_service_port       = node.reth_http_port
+        upstream_service_name       = node.reth_service
+        upstream_service_port       = node.reth_port
+        auth_mode                   = "keyed_only"
+        anonymous_rate_limit_minute = 0
+        path                        = "/"
+        path_type                   = "Prefix"
+        strip_path                  = false
+      }
+      "${chain}-execution-ws" = {
+        hosts                       = local.ethereum_chains[chain].execution_ws_hosts
+        route_namespace             = local.namespace
+        upstream_service_name       = node.reth_ws_service
+        upstream_service_port       = local.reth_ws_port
         auth_mode                   = "keyed_only"
         anonymous_rate_limit_minute = 0
         path                        = "/"
@@ -139,8 +165,8 @@ locals {
       "${chain}-beacon" = {
         hosts                       = local.ethereum_chains[chain].beacon_hosts
         route_namespace             = local.namespace
-        upstream_service_name       = chain == "mainnet" && local.mainnet_serving_slot != null ? module.mainnet_instances[local.mainnet_serving_slot].clients.lighthouse.service_name : node.lighthouse_service_name
-        upstream_service_port       = node.lighthouse_http_port
+        upstream_service_name       = node.lighthouse_service
+        upstream_service_port       = node.lighthouse_port
         auth_mode                   = "keyed_only"
         anonymous_rate_limit_minute = 0
         path                        = "/"
@@ -156,7 +182,17 @@ data "google_compute_subnetwork" "default" {
   region = local.gcp_region
 }
 
-resource "google_compute_address" "internal_load_balancer" {
+moved {
+  from = google_compute_address.internal_load_balancer["sepolia-reth"]
+  to   = google_compute_address.sepolia_internal_load_balancer["sepolia-reth"]
+}
+
+moved {
+  from = google_compute_address.internal_load_balancer["sepolia-lighthouse"]
+  to   = google_compute_address.sepolia_internal_load_balancer["sepolia-lighthouse"]
+}
+
+resource "google_compute_address" "sepolia_internal_load_balancer" {
   for_each = local.internal_load_balancer_addresses
 
   name         = each.value
@@ -178,7 +214,7 @@ resource "kubernetes_namespace_v1" "ethereum" {
 }
 
 module "ethereum_nodes" {
-  for_each = local.ethereum_chains
+  for_each = { sepolia = local.ethereum_chains.sepolia }
 
   source = "../modules/ethereum-node"
 
@@ -208,7 +244,7 @@ module "ethereum_nodes" {
   }
   RETH_EXTRA_ARGS = each.value.reth_extra_args
   RETH_INTERNAL_LOAD_BALANCER = {
-    ip = google_compute_address.internal_load_balancer["${each.key}-reth"].address
+    ip = google_compute_address.sepolia_internal_load_balancer["${each.key}-reth"].address
   }
 
   LIGHTHOUSE_IMAGE    = each.value.lighthouse_image
@@ -226,7 +262,49 @@ module "ethereum_nodes" {
   }
   LIGHTHOUSE_EXTRA_ARGS = each.value.lighthouse_extra_args
   LIGHTHOUSE_INTERNAL_LOAD_BALANCER = {
-    ip = google_compute_address.internal_load_balancer["${each.key}-lighthouse"].address
+    ip = google_compute_address.sepolia_internal_load_balancer["${each.key}-lighthouse"].address
+  }
+
+  depends_on = [kubernetes_namespace_v1.ethereum]
+}
+
+locals {
+  reth_ws_port = 8546
+
+  execution_ws_reth_releases = {
+    mainnet = local.mainnet_serving_clients.reth.release_name
+    sepolia = module.ethereum_nodes["sepolia"].reth_release_name
+  }
+}
+
+# Kong takes upstream timeouts from Service annotations, so WebSocket traffic gets its own
+# Service to keep long timeouts off the HTTP routes.
+resource "kubernetes_service_v1" "execution_ws" {
+  provider = kubernetes.gke-cluster
+  for_each = local.execution_ws_reth_releases
+
+  metadata {
+    name      = "${each.key}-execution-ws"
+    namespace = local.namespace
+    annotations = {
+      "konghq.com/read-timeout"  = tostring(local.ws_timeout_seconds * 1000)
+      "konghq.com/write-timeout" = tostring(local.ws_timeout_seconds * 1000)
+    }
+  }
+
+  spec {
+    type = "ClusterIP"
+    selector = {
+      "app.kubernetes.io/instance" = each.value
+      "app.kubernetes.io/name"     = "reth"
+    }
+
+    port {
+      name        = "ws-rpc"
+      port        = local.reth_ws_port
+      protocol    = "TCP"
+      target_port = "ws-rpc"
+    }
   }
 
   depends_on = [kubernetes_namespace_v1.ethereum]
@@ -254,7 +332,7 @@ module "rpc_gateway" {
   KONG_NODE_SELECTOR             = { node-type = "infra" }
   KONG_TRUSTED_IP_RANGES         = var.KONG_TRUSTED_IP_RANGES
   KONG_SERVICE_MONITOR_ENABLED   = var.KONG_SERVICE_MONITOR_ENABLED
-  KONG_METRICS_SERVICE_ENABLED   = var.OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME != ""
+  KONG_METRICS_SERVICE_ENABLED   = local.metrics_export_enabled
 
   API_KEY_HEADER_NAME     = local.api_key_header_name
   ROUTES                  = local.gateway_routes
@@ -274,24 +352,24 @@ module "rpc_gateway" {
   FRONTEND_STATIC_IP_ENABLED      = var.FRONTEND_STATIC_IP_ENABLED
   FRONTEND_STATIC_IP_NAME         = var.FRONTEND_STATIC_IP_NAME
   GCP_MANAGED_CERTIFICATE_ENABLED = var.GCP_MANAGED_CERTIFICATE_ENABLED
+  FRONTEND_BACKEND_TIMEOUT_SEC    = local.ws_timeout_seconds
 
   depends_on = [module.ethereum_nodes]
 }
 
 module "ethereum_metrics_collector" {
-  count = var.OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME != "" ? 1 : 0
+  count = local.metrics_export_enabled ? 1 : 0
 
   source = "../modules/otel-metrics-collector"
 
   providers = {
-    helm       = helm.gke-cluster
-    kubernetes = kubernetes.gke-cluster
+    helm = helm.gke-cluster
   }
 
-  NAMESPACE                               = local.namespace
-  RELEASE_NAME                            = "${local.release_prefix}-metrics-collector"
-  OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME = var.OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME
-  NODE_SELECTOR                           = { node-type = "infra" }
+  NAMESPACE               = local.namespace
+  RELEASE_NAME            = "${local.release_prefix}-metrics-collector"
+  OTEL_COLLECTOR_ENDPOINT = var.OTEL_COLLECTOR_ENDPOINT
+  NODE_SELECTOR           = { node-type = "infra" }
   SCRAPE_CONFIGS = concat(
     [
       {
@@ -322,12 +400,12 @@ module "ethereum_metrics_collector" {
       }
     ],
     flatten([
-      for chain, node in module.ethereum_nodes : [
+      for chain, node in local.serving_nodes : [
         {
           job_name        = "ethereum-reth-${chain}"
           scrape_interval = "15s"
           metrics_path    = "/"
-          targets         = ["${node.reth_service_name}.${node.namespace}.svc.cluster.local:9001"]
+          targets         = ["${node.reth_service}.${local.namespace}.svc.cluster.local:9001"]
           labels = {
             component    = "ethereum-node"
             network      = local.release_prefix
@@ -340,7 +418,7 @@ module "ethereum_metrics_collector" {
           job_name        = "ethereum-lighthouse-${chain}"
           scrape_interval = "15s"
           metrics_path    = "/metrics"
-          targets         = ["${node.lighthouse_service_name}.${node.namespace}.svc.cluster.local:5054"]
+          targets         = ["${node.lighthouse_service}.${local.namespace}.svc.cluster.local:5054"]
           labels = {
             component    = "ethereum-node"
             network      = local.release_prefix
@@ -363,20 +441,6 @@ module "ethereum_metrics_collector" {
     "network"                     = local.release_prefix
     "aztec.component"             = "ethereum-metrics"
   }
-  IRM_CONFIG = var.IRM_METRICS_ENABLED ? {
-    alloy_release_name = "${local.release_prefix}-irm-alloy"
-    job_name           = "ethereum"
-    grafana_cloud = {
-      secret_name      = var.IRM_GRAFANA_CLOUD_SECRET_NAME
-      remote_write_url = var.IRM_GRAFANA_CLOUD_REMOTE_WRITE_URL
-      username         = var.IRM_GRAFANA_CLOUD_USERNAME
-    }
-    metric_catalog  = local.irm_metric_catalog
-    alloy_resources = var.IRM_ALLOY_RESOURCES
-  } : null
-  EXTERNAL_SECRET_STORE_NAME       = var.EXTERNAL_SECRET_STORE_NAME
-  EXTERNAL_SECRET_STORE_KIND       = var.EXTERNAL_SECRET_STORE_KIND
-  EXTERNAL_SECRET_REFRESH_INTERVAL = var.EXTERNAL_SECRET_REFRESH_INTERVAL
 
   depends_on = [
     module.ethereum_nodes,

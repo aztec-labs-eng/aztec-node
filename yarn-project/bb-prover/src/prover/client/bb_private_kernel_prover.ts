@@ -3,6 +3,7 @@ import { serializeWitness } from '@aztec-foundation/noir-noirc_abi';
 import type { Abi, WitnessMap } from '@aztec-foundation/noir-types';
 
 import { getEnv } from '@aztec-labs/foundation/config/env';
+import { gunzip } from '@aztec-labs/foundation/gzip';
 import { type LogLevel, type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { Timer } from '@aztec-labs/foundation/timer';
 import {
@@ -70,7 +71,6 @@ import type { NoirCompiledCircuitWithName } from '@aztec-labs/stdlib/noir';
 import { ChonkProofWithPublicInputs } from '@aztec-labs/stdlib/proofs';
 import type { CircuitSimulationStats, CircuitWitnessGenerationStats } from '@aztec-labs/stdlib/stats';
 import { Buffer } from 'buffer';
-import { ungzip } from 'pako';
 
 export type BBPrivateKernelProverOptions = Omit<BackendOptions, 'logger'> & { logger?: Logger };
 export abstract class BBPrivateKernelProver implements PrivateKernelProver {
@@ -489,7 +489,7 @@ export abstract class BBPrivateKernelProver implements PrivateKernelProver {
       ...this.options,
       logger: this.options.logger?.verbose,
     });
-    const { bytecodes, witnesses } = prepareChonkProofInputs(executionSteps);
+    const { bytecodes, witnesses } = await prepareChonkProofInputs(executionSteps);
     const backend = new AztecClientBackend(
       bytecodes,
       barretenberg,
@@ -531,19 +531,20 @@ export abstract class BBPrivateKernelProver implements PrivateKernelProver {
       ...this.options,
       logger: this.options.logger?.[(getEnv().LOG_LEVEL as LogLevel) || 'verbose'],
     });
-    const backend = new AztecClientBackend([ungzip(_bytecode)], barretenberg, [_circuitName], [_circuitKind]);
+    const backend = new AztecClientBackend([await gunzip(_bytecode)], barretenberg, [_circuitName], [_circuitKind]);
     const gateCount = await backend.gates();
     return gateCount[0];
   }
 }
 
 /** Decodes execution steps into the bytecodes and witnesses that bb proves a Chonk proof from. */
-export function prepareChonkProofInputs(executionSteps: PrivateExecutionStep[]): {
+export async function prepareChonkProofInputs(executionSteps: PrivateExecutionStep[]): Promise<{
   bytecodes: Uint8Array[];
   witnesses: Uint8Array[];
-} {
-  return {
-    bytecodes: executionSteps.map(step => ungzip(step.bytecode)),
-    witnesses: executionSteps.map(step => ungzip(serializeWitness(step.witness))),
-  };
+}> {
+  const [bytecodes, witnesses] = await Promise.all([
+    Promise.all(executionSteps.map(step => gunzip(step.bytecode))),
+    Promise.all(executionSteps.map(step => gunzip(serializeWitness(step.witness)))),
+  ]);
+  return { bytecodes, witnesses };
 }

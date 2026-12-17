@@ -24,7 +24,7 @@ import {
 } from '@aztec-labs/stdlib/tx';
 import type { UInt64 } from '@aztec-labs/stdlib/types';
 
-const standardContractAddresses = Object.values(StandardContractAddress);
+const standardContractAddresses = Object.values(StandardContractAddress).flatMap(versions => Object.values(versions));
 
 /** Whether the node treats the contract at this address as deployed from network start. */
 function isAssumedDeployed(address: AztecAddress): boolean {

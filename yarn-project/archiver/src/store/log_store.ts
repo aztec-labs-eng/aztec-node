@@ -1,4 +1,5 @@
 import { INITIAL_L2_BLOCK_NUM } from '@aztec-labs/constants';
+import { asyncPoolToCompletion } from '@aztec-labs/foundation/async-pool';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { createLogger } from '@aztec-labs/foundation/log';
 import type { AztecAsyncKVStore, AztecAsyncMap } from '@aztec-labs/kv-store';
@@ -31,6 +32,15 @@ import {
 } from './log_store_codec.js';
 
 /**
+ * How many per-tag range scans a single tag query runs concurrently. The scans all read through the query's read-only
+ * snapshot, which takes one reader slot however many run at once, and the native store serves one snapshot's reads one
+ * at a time; overlapping them hides the per-scan round trip between JS and the native store. On a 100-tag query against
+ * an otherwise idle store, going from 1 to 2 roughly halves latency, 2 to 4 cuts the latency at 2 by a quarter to a
+ * third, and anything above 4 is flat. With several queries in flight the value makes no measurable difference.
+ */
+const TAG_SCAN_CONCURRENCY = 4;
+
+/**
  * Indexes every emitted private and public log under a composite hex-string key
  * `[contractAddress (public only)]-tag-blockNumber-txIndexWithinBlock-logIndexWithinTx`,
  * where each numeric segment is zero-padded to 8 lowercase hex digits (4 bytes BE) and
@@ -44,6 +54,11 @@ import {
  * scan by block (block isn't the leading key segment).
  *
  * Contract-class logs are no longer stored or served by the log store.
+ *
+ * Every read path runs inside `db.readOnlyTransaction`, so the `referenceBlock` reorg check and all the per-tag scans of
+ * one query observe the same committed state and cannot return a torn result. On lmdb-v2 that call opens a native
+ * read-only snapshot, so a query neither waits for queued writes (notably block ingestion) nor holds them up.
+ * The per-tag scans within one query run concurrently, up to {@link TAG_SCAN_CONCURRENCY} at a time.
  */
 export class LogStore {
   /** Primary map: composite private key (tag + tail = 96 hex chars + separators) -> serialized {@link StoredLogValue}. */
@@ -84,7 +99,7 @@ export class LogStore {
   addLogs(blocks: L2Block[]): Promise<boolean> {
     return this.db.transactionAsync(async () => {
       for (const block of blocks) {
-        const blockHash = await block.hash();
+        const blockHash = (await block.hash()).toBuffer();
         const blockNumber = block.number;
         const blockTimestamp = block.timestamp;
 
@@ -95,7 +110,7 @@ export class LogStore {
 
         for (let txIndexWithinBlock = 0; txIndexWithinBlock < block.body.txEffects.length; txIndexWithinBlock++) {
           const txEffect = block.body.txEffects[txIndexWithinBlock];
-          const txHash = txEffect.txHash;
+          const txHash = txEffect.txHash.toBuffer();
 
           // Private and public log indices are counted independently per tx, each starting at 0.
           let privateLogIndexWithinTx = 0;
@@ -190,13 +205,13 @@ export class LogStore {
   /** Returns one inner array per element of `query.tags`, in input order. */
   getPrivateLogsByTags(query: ResolvedLogsQuery<PrivateLogsQuery>): Promise<LogResult[][]> {
     LogStore.#validateQuery(query);
-    return this.db.transactionAsync(() => this.#runQuery(query, /* contractHex */ undefined));
+    return this.db.readOnlyTransaction(() => this.#runQuery(query, /* contractHex */ undefined));
   }
 
   /** Returns one inner array per element of `query.tags`, in input order. */
   getPublicLogsByTags(query: ResolvedLogsQuery<PublicLogsQuery>): Promise<LogResult[][]> {
     LogStore.#validateQuery(query);
-    return this.db.transactionAsync(() => this.#runQuery(query, fieldHex(query.contractAddress)));
+    return this.db.readOnlyTransaction(() => this.#runQuery(query, fieldHex(query.contractAddress)));
   }
 
   static #validateQuery(query: { txHash?: TxHash; fromBlock?: unknown; toBlock?: unknown }): void {
@@ -213,7 +228,7 @@ export class LogStore {
     const tags = (query.tags as ReadonlyArray<TagQuery<Tag | SiloedTag>>) ?? [];
     const primaryMap = isPublic ? this.#publicLogs : this.#privateLogs;
 
-    // referenceBlock reorg check, in-transaction, against the same db the log primary maps live on. The
+    // referenceBlock reorg check, on the query's consistent view, against the same db the log primary maps live on. The
     // genesis block is a valid anchor during early sync but is synthetic and never indexed in the block
     // store, so resolve it directly to the genesis block number rather than mistaking it for a reorg.
     let referenceBlockNumber: number | undefined;
@@ -258,8 +273,10 @@ export class LogStore {
     const fromBlock = query.fromBlock ?? INITIAL_L2_BLOCK_NUM;
     const includeEffects = query.includeEffects === true;
 
-    const perTagResults: LogResult[][] = [];
-    for (const tagEntry of tags) {
+    const limit = query.limitPerTag ?? MAX_LOGS_PER_TAG;
+
+    // Every started scan settles before this returns, even on failure, so none outlives the enclosing transaction.
+    const perTagResults = await asyncPoolToCompletion(TAG_SCAN_CONCURRENCY, tags, async tagEntry => {
       const { tagHex, afterLog } = normalizeTagEntry(tagEntry);
       const prefix = contractHex !== undefined ? encodePublicPrefix(contractHex, tagHex) : tagHex;
 
@@ -279,7 +296,6 @@ export class LogStore {
         start = encodeKey(prefix, fromBlock, 0, 0);
       }
 
-      const limit = query.limitPerTag ?? MAX_LOGS_PER_TAG;
       const out: LogResult[] = [];
       for await (const [rawKey, rawVal] of primaryMap.entriesAsync({ start, end, limit })) {
         const tail = decodeKeyTail(rawKey);
@@ -294,8 +310,8 @@ export class LogStore {
           logIndexWithinTx: tail.logIndexWithinTx,
         });
       }
-      perTagResults.push(out);
-    }
+      return out;
+    });
 
     if (includeEffects) {
       // Dedupe by txHash across the entire page so a tx with many tagged logs costs one fetch.
@@ -329,14 +345,16 @@ export class LogStore {
    * counts without depending on the removed `getPublicLogs(LogFilter)` API.
    */
   getPrivateLogsForBlock(blockNumber: number): Promise<LogResult[]> {
-    return this.db.transactionAsync(() =>
+    return this.db.readOnlyTransaction(() =>
       this.#readBlockLogs(this.#privateKeysByBlock, this.#privateLogs, blockNumber),
     );
   }
 
   /** {@inheritDoc LogStore.getPrivateLogsForBlock} */
   getPublicLogsForBlock(blockNumber: number): Promise<LogResult[]> {
-    return this.db.transactionAsync(() => this.#readBlockLogs(this.#publicKeysByBlock, this.#publicLogs, blockNumber));
+    return this.db.readOnlyTransaction(() =>
+      this.#readBlockLogs(this.#publicKeysByBlock, this.#publicLogs, blockNumber),
+    );
   }
 
   async #readBlockLogs(
@@ -348,12 +366,14 @@ export class LogStore {
     if (!keys || keys.length === 0) {
       return [];
     }
+    const raws = await primaryMap.getManyAsync(keys);
     const results: LogResult[] = [];
-    for (const key of keys) {
-      const raw = await primaryMap.getAsync(key);
+    for (let i = 0; i < keys.length; i++) {
+      const raw = raws[i];
       if (!raw) {
         continue;
       }
+      const key = keys[i];
       const tail = decodeKeyTail(key);
       const value = decodeValue(raw);
       results.push({

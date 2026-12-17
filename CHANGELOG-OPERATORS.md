@@ -32,6 +32,30 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `DATA_STORE_MAX_READERS` sets how many reads a data store serves at once
+
+The archiver, p2p, slasher, sentinel and L1 transaction stores, the validator's local signing-protection store and the prover broker's epoch databases each open their LMDB environment with a reader table of `DATA_STORE_MAX_READERS` slots, 16 by default. One slot is kept back for point reads. Each of the others is held by a read-only snapshot, such as a `getPrivateLogsByTags` query together with all of its per-tag scans, or by a range scan that runs outside a snapshot. The setting therefore bounds how many such reads a store runs in parallel, and further ones wait for a free slot. A value below 2, or one that is not a whole number, is rejected when the configuration is read, so neither the node nor a standalone prover broker starts with it.
+
+**Migration**: none. The default of 16 is the reader table size the stores already used.
+
+### `BB_USE_BOOSTED` enables boosted bb for proof generation
+
+Set `BB_USE_BOOSTED=true` on the prover agent to use `BB_BOOSTED_BINARY_PATH` for rollup and AVM proof generation.
+
+**Migration**: none. Leave `BB_USE_BOOSTED` unset to keep using vanilla bb.
+
+### Proposers wait out L1 gas prices above `L1_GAS_PRICE_MAX`
+
+Before building a checkpoint, a proposer now compares the latest L1 base fee plus the publisher's estimated tip with `L1_GAS_PRICE_MAX`. If it is higher, the publisher's bid could not get the checkpoint included, so the proposer does not build or gossip blocks, and checks again in the next L1 slot. If the price falls back under the cap while the slot's build window is still open, it builds as usual. Governance and slashing votes still go out. Each skipped check logs `Skipping block building for slot`, and the counter `aztec.sequencer.checkpoint.precheck_failed_count` counts it with the error type `l1_gas_price_above_cap`. The estimate uses the tip before the configured bump and minimum, so only a clear overshoot triggers the skip. If the comparison fails, the proposer builds anyway.
+
+**Migration**: none. To build regardless of the L1 gas price, set `SEQ_SKIP_BUILDING_ABOVE_L1_GAS_PRICE_MAX=false`.
+
+### Checkpoint speed-ups bid the market tip, up to `L1_GAS_PRICE_MAX`
+
+A stalled checkpoint proposal is now sped up with the market tip that the publisher's fee strategy observes: the 75th percentile of pending and recently mined tips. The strategy's sanity cap of 100 times the RPC's `eth_maxPriorityFeePerGas` no longer applies to these speed-ups, so they can catch up during a tip spike. `L1_GAS_PRICE_MAX` still bounds the total price, and once the minimum replacement bump no longer fits under it, no further speed-ups are sent. Initial bids, cancellations and other transactions keep the sanity cap.
+
+**Migration**: none. To limit how much a checkpoint speed-up can pay, lower `L1_GAS_PRICE_MAX`.
+
 ### `PROVER_NODE_EARLY_BLOCK_PROVING` starts block-level proving before the checkpoint lands (PR link pending)
 
 A prover node started block-level proving for a block only once the block's checkpoint had landed on L1. With `PROVER_NODE_EARLY_BLOCK_PROVING=true` it starts as soon as the block is proposed, so more of a checkpoint's block proofs are done when a partial epoch proof is requested. When the checkpoint lands, the node proves it as before and the proving broker serves the jobs that were already started. A proposed block that is pruned before its checkpoint lands is dropped; its proofs are used only if a block with the same inputs is proposed again.
@@ -112,6 +136,22 @@ The messages are unchanged except for these debug lines:
 `aztec start` now binds its JSON-RPC server and its admin JSON-RPC server to `127.0.0.1`, set by the new `--host` / `AZTEC_HOST` and `--admin-host` / `AZTEC_ADMIN_HOST` options. `AZTEC_HOST` also applies to the standby status server that `--node` and `--prover-broker` run while the canonical rollup is incompatible. Before, all of them listened on all interfaces. A node in a container, or one reached from another machine, is no longer reachable on either port until the host is set.
 
 **Migration**: set `AZTEC_HOST=0.0.0.0` to keep the RPC reachable from outside the machine or container, and `AZTEC_ADMIN_HOST=0.0.0.0` for the admin API (a specific interface address also works). The `aztec-node` Helm chart sets both to `0.0.0.0`.
+
+### L1 speed-ups respect the configured execution and blob fee ceilings; cancellations ignore them
+
+Previously a blob speed-up bump could exceed `L1_BLOB_FEE_PER_GAS_MAX`. Speed-ups now stay within `L1_GAS_PRICE_MAX` and `L1_BLOB_FEE_PER_GAS_MAX`. If the minimum replacement bump cannot fit, the speed-up is not sent and the reason is logged. A blocked speed-up does not stop monitoring the already-sent transaction.
+
+Cancellations of timed-out transactions, and their speed-ups, now ignore both ceilings. Before, a cancellation could still exceed `L1_BLOB_FEE_PER_GAS_MAX`. Now it can exceed `L1_GAS_PRICE_MAX` too. Without this, a transaction priced at the ceiling during a fee spike could not be replaced, and it would block every later transaction from that publisher. A cancellation is a 21,000-gas transfer to self, carrying one empty blob when it replaces a blob transaction, so it costs much less than the transaction it replaces.
+
+**Migration**: none.
+
+### The node sends far fewer L1 requests to keep its fee estimates current ([#761](https://github.com/aztec-labs-eng/aztec-node/pull/761))
+
+The node used to send about 14 L1 requests for every new L1 block to keep its fee estimates current, and a few more each time it re-priced the next block's fee: roughly 4,000 to 5,400 requests an hour. It now batches these reads into one Multicall3 call per L1 block in the common case, and re-prices the next block's fee with one or two requests, for a few hundred requests an hour. On an RPC provider that bills per request, this cuts the bill for this traffic by about a factor of ten.
+
+Every one of these reads is pinned to the hash of the L1 block the archiver is synced to, so the L1 RPC endpoint must serve Multicall3 at its canonical address and accept `eth_call` with a block hash (EIP-1898). Every public Ethereum network and every common client does.
+
+**Migration**: none.
 
 ### The node stops sending L1 requests to RPC URLs that fall behind ([#587](https://github.com/aztec-labs-eng/aztec-node/pull/587))
 

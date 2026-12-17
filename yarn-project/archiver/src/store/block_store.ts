@@ -82,6 +82,12 @@ type BlockStorage = {
   indexWithinCheckpoint: number;
 };
 
+/**
+ * The subset of {@link L2Block} needed to check that a block chains onto the one before it, so validation can run
+ * against either a full block or the lightweight metadata read back from the store.
+ */
+type PreviousBlockInfo = Pick<L2Block, 'number' | 'checkpointNumber' | 'indexWithinCheckpoint' | 'archive'>;
+
 /** Reason a checkpoint was rejected during sync. */
 export type RejectedCheckpointReason = 'invalid-attestations' | 'descends-from-invalid-attestations';
 
@@ -496,10 +502,10 @@ export class BlockStore {
   }
 
   /**
-   * Gets the last block of the checkpoint before the given one.
+   * Gets the chaining info for the last block of the checkpoint before the given one.
    * Returns undefined if there is no previous checkpoint (i.e. genesis).
    */
-  private async getPreviousCheckpointBlock(checkpointNumber: CheckpointNumber): Promise<L2Block | undefined> {
+  private async getPreviousCheckpointBlock(checkpointNumber: CheckpointNumber): Promise<PreviousBlockInfo | undefined> {
     const previousCheckpointNumber = CheckpointNumber(checkpointNumber - 1);
     if (previousCheckpointNumber === INITIAL_CHECKPOINT_NUMBER - 1) {
       return undefined;
@@ -515,11 +521,16 @@ export class BlockStore {
     }
 
     const previousBlockNumber = BlockNumber(predecessor.startBlock + predecessor.blockCount - 1);
-    const previousBlock = await this.getBlock({ number: previousBlockNumber });
+    const previousBlock = await this.getBlockData({ number: previousBlockNumber });
     if (previousBlock === undefined) {
       throw new BlockNotFoundError(previousBlockNumber);
     }
-    return previousBlock;
+    return {
+      number: previousBlock.header.globalVariables.blockNumber,
+      checkpointNumber: previousBlock.checkpointNumber,
+      indexWithinCheckpoint: previousBlock.indexWithinCheckpoint,
+      archive: previousBlock.archive,
+    };
   }
 
   /**
@@ -527,7 +538,7 @@ export class BlockStore {
    * This is the same validation used for both confirmed checkpoints (addCheckpoints) and
    * proposed checkpoints (addProposedCheckpoint).
    */
-  private validateCheckpointBlocks(blocks: L2Block[], previousBlock: L2Block | undefined): void {
+  private validateCheckpointBlocks(blocks: L2Block[], previousBlock: PreviousBlockInfo | undefined): void {
     for (const block of blocks) {
       if (previousBlock) {
         if (previousBlock.number !== block.number - 1) {
@@ -1247,13 +1258,18 @@ export class BlockStore {
       return undefined;
     }
 
-    const txEffects: TxEffect[] = [];
+    const txHashes: TxHash[] = [];
     const reader = BufferReader.asReader(blockTxsBuffer);
     while (!reader.isEmpty()) {
-      const txHash = reader.readObject(TxHash);
-      const txEffect = await this.#txEffects.getAsync(txHash.toString());
+      txHashes.push(reader.readObject(TxHash));
+    }
+
+    const storedTxEffects = await this.#txEffects.getManyAsync(txHashes.map(txHash => txHash.toString()));
+    const txEffects: TxEffect[] = [];
+    for (let i = 0; i < storedTxEffects.length; i++) {
+      const txEffect = storedTxEffects[i];
       if (txEffect === undefined) {
-        this.#log.warn(`Could not find tx effect for tx ${txHash} in block ${blockNumber}`);
+        this.#log.warn(`Could not find tx effect for tx ${txHashes[i]} in block ${blockNumber}`);
         return undefined;
       }
       txEffects.push(deserializeIndexedTxEffect(txEffect).data);
@@ -1335,22 +1351,20 @@ export class BlockStore {
    * skip the header, then read the two vectors, and stop — the large tail (`l2ToL1Msgs`,
    * `publicDataWrites`, `privateLogs`, `publicLogs`, `contractClassLogs`) is never touched.
    */
-  public getNoteHashesAndNullifiers(txHashes: TxHash[]): Promise<[Fr[], Fr[]][]> {
-    return Promise.all(
-      txHashes.map(async (txHash): Promise<[Fr[], Fr[]]> => {
-        const buffer = await this.#txEffects.getAsync(txHash.toString());
-        if (!buffer) {
-          return [[], []];
-        }
-        const reader = BufferReader.asReader(buffer);
-        // Skip the fixed-length header: blockHash + l2BlockNumber + txIndexInBlock + slotNumber + revertCode +
-        // txHash + transactionFee.
-        reader.readBytes(32 + 4 + 4 + 4 + 1 + 32 + 32);
-        const noteHashes = reader.readVectorUint8Prefix(Fr);
-        const nullifiers = reader.readVectorUint8Prefix(Fr);
-        return [noteHashes, nullifiers];
-      }),
-    );
+  public async getNoteHashesAndNullifiers(txHashes: TxHash[]): Promise<[Fr[], Fr[]][]> {
+    const buffers = await this.#txEffects.getManyAsync(txHashes.map(txHash => txHash.toString()));
+    return buffers.map((buffer): [Fr[], Fr[]] => {
+      if (!buffer) {
+        return [[], []];
+      }
+      const reader = BufferReader.asReader(buffer);
+      // Skip the fixed-length header: blockHash + l2BlockNumber + txIndexInBlock + slotNumber + revertCode +
+      // txHash + transactionFee.
+      reader.readBytes(32 + 4 + 4 + 4 + 1 + 32 + 32);
+      const noteHashes = reader.readVectorUint8Prefix(Fr);
+      const nullifiers = reader.readVectorUint8Prefix(Fr);
+      return [noteHashes, nullifiers];
+    });
   }
 
   /**

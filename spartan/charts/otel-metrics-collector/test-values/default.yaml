@@ -1,0 +1,6 @@
+endpoint: http://otel-relay.observability.svc.cluster.local:4318
+
+scrapeConfigs:
+  - job_name: fixture
+    targets:
+      - fixture.metrics.svc.cluster.local:9090

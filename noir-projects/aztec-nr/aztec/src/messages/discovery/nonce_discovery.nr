@@ -22,7 +22,7 @@ pub(crate) struct DiscoveredNoteInfo {
 /// cases it will contain a single element.
 ///
 /// Due to how nonces are computed, this function requires knowledge of the transaction in which the note was created,
-/// more specifically the list of all unique note hashes in it plus the value of its first nullifier.
+/// more specifically the ordered list of all unique note hashes in it plus the value of its first nullifier.
 pub(crate) unconstrained fn attempt_note_nonce_discovery(
     unique_note_hashes_in_tx: BoundedVec<Field, MAX_NOTE_HASHES_PER_TX>,
     first_nullifier_in_tx: Field,
@@ -64,29 +64,15 @@ pub(crate) unconstrained fn attempt_note_nonce_discovery(
 
         // We need to find nonces (typically just one) that result in the siloed note hash that being uniqued into one
         // of the transaction's effects.
-        // The nonce is meant to be derived from the index of the note hash in the transaction effects array. However,
-        // due to an issue in the kernels the nonce might actually use any of the possible note hash indices - not
-        // necessarily the one that corresponds to the note hash. Hence, we need to try them all.
-        for i in 0..MAX_NOTE_HASHES_PER_TX {
-            let nonce_for_i = compute_note_hash_nonce(first_nullifier_in_tx, i);
-            let unique_note_hash_for_i = compute_unique_note_hash(nonce_for_i, siloed_note_hash);
+        unique_note_hashes_in_tx.for_eachi(|i, expected_unique_note_hash| {
+            // Nonces are computed by hashing the first nullifier in the transaction with the index of the note in the
+            // new note hashes array. We therefore know for each note in every transaction what its nonce is.
+            let candidate_nonce = compute_note_hash_nonce(first_nullifier_in_tx, i);
+            let unique_note_hash = compute_unique_note_hash(candidate_nonce, siloed_note_hash);
 
-            let matching_notes = bvec_filter(
-                unique_note_hashes_in_tx,
-                |unique_note_hash_in_tx| unique_note_hash_in_tx == unique_note_hash_for_i,
-            );
-            if matching_notes.len() > 1 {
-                let identical_note_hashes = matching_notes.len();
-                // Note that we don't actually check that the note hashes array contains unique values, only that the
-                // note we found is unique. We don't expect for this to ever happen (it'd indicate a malicious node or
-                // PXE, which are both assumed to be cooperative) so testing for it just in case is unnecessary, but we
-                // _do_ need to handle it if we find a duplicate.
-                panic(
-                    f"Received {identical_note_hashes} identical note hashes for a transaction - these should all be unique",
-                )
-            } else if matching_notes.len() == 1 {
-                let maybe_inner_nullifier_for_i = compute_note_nullifier(
-                    unique_note_hash_for_i,
+            if unique_note_hash == expected_unique_note_hash {
+                let maybe_inner_nullifier = compute_note_nullifier(
+                    unique_note_hash,
                     packed_note,
                     owner,
                     storage_slot,
@@ -95,7 +81,7 @@ pub(crate) unconstrained fn attempt_note_nonce_discovery(
                     randomness,
                 );
 
-                if maybe_inner_nullifier_for_i.is_none() {
+                if maybe_inner_nullifier.is_none() {
                     // TODO: down the line we want to be able to store notes for which we don't know their nullifier,
                     // e.g. notes that belong to someone that is not us (and for which we therefore don't know their
                     // associated app-siloed nullifer hiding secret key).
@@ -103,11 +89,11 @@ pub(crate) unconstrained fn attempt_note_nonce_discovery(
                     aztecnr_warn_log_format!(
                         "Unable to compute nullifier of unique note {0} with note type id {1} and owner {2}, skipping PXE insertion",
                     )(
-                        [unique_note_hash_for_i, note_type_id, owner.to_field()],
+                        [unique_note_hash, note_type_id, owner.to_field()],
                     );
                 } else {
-                    // Note that while we did check that the note hash is the preimage of a unique note hash, we
-                    // perform no validations on the nullifier - we fundamentally cannot, since only the application
+                    // Note that while we did check that the note hash is the preimage of the expected unique note hash,
+                    // we perform no validations on the nullifier - we fundamentally cannot, since only the application
                     // knows how to compute nullifiers. We simply trust it to have provided the correct one: if it
                     // hasn't, then PXE may fail to realize that a given note has been nullified already, and calls to
                     // the application could result in invalid transactions (with duplicate nullifiers). This is not a
@@ -115,9 +101,9 @@ pub(crate) unconstrained fn attempt_note_nonce_discovery(
                     // transaction.
                     discovered_notes.push(
                         DiscoveredNoteInfo {
-                            note_nonce: nonce_for_i,
+                            note_nonce: candidate_nonce,
                             note_hash,
-                            inner_nullifier: maybe_inner_nullifier_for_i.unwrap(),
+                            inner_nullifier: maybe_inner_nullifier.unwrap(),
                         },
                     );
                 }
@@ -125,26 +111,10 @@ pub(crate) unconstrained fn attempt_note_nonce_discovery(
                 // multiple times in the same transaction with different nonces. This typically doesn't happen due to
                 // notes containing random values in order to hide their contents.
             }
-        }
+        });
     }
 
     *discovered_notes
-}
-
-// There is no BoundedVec::filter in the stdlib, so we use this until that is implemented.
-unconstrained fn bvec_filter<Env, T, let MAX_LEN: u32>(
-    bvec: BoundedVec<T, MAX_LEN>,
-    filter: fn[Env](T) -> bool,
-) -> BoundedVec<T, MAX_LEN> {
-    let filtered = &mut BoundedVec::new();
-
-    bvec.for_each(|value| {
-        if filter(value) {
-            filtered.push(value);
-        }
-    });
-
-    *filtered
 }
 
 mod test {
@@ -162,6 +132,7 @@ mod test {
 
     use crate::protocol::{
         address::AztecAddress,
+        constants::MAX_NOTE_HASHES_PER_TX,
         hash::{compute_note_hash_nonce, compute_siloed_note_hash, compute_unique_note_hash},
         traits::{FromField, Packable},
     };
@@ -342,6 +313,35 @@ mod test {
     }
 
     #[test]
+    unconstrained fn single_note_at_last_index_of_full_tx() {
+        let note_index_in_tx = MAX_NOTE_HASHES_PER_TX - 1;
+        let note_and_data = construct_note(VALUE, note_index_in_tx);
+
+        let mut unique_note_hashes_in_tx = BoundedVec::from_array([0; MAX_NOTE_HASHES_PER_TX].map(|_| random()));
+        unique_note_hashes_in_tx.set(note_index_in_tx, note_and_data.unique_note_hash);
+
+        let discovered_notes = attempt_note_nonce_discovery(
+            unique_note_hashes_in_tx,
+            FIRST_NULLIFIER_IN_TX,
+            compute_note_hash,
+            compute_note_nullifier,
+            CONTRACT_ADDRESS,
+            OWNER,
+            STORAGE_SLOT,
+            RANDOMNESS,
+            MockNote::get_id(),
+            BoundedVec::from_array(note_and_data.note.pack()),
+        );
+
+        assert_eq(discovered_notes.len(), 1);
+        let discovered_note = discovered_notes.get(0);
+
+        assert_eq(discovered_note.note_nonce, note_and_data.note_nonce);
+        assert_eq(discovered_note.note_hash, note_and_data.note_hash);
+        assert_eq(discovered_note.inner_nullifier, note_and_data.inner_nullifier);
+    }
+
+    #[test]
     unconstrained fn multiple_notes_same_preimage() {
         let first_note_index_in_tx = 3;
         let first_note_and_data = construct_note(VALUE, first_note_index_in_tx);
@@ -389,15 +389,13 @@ mod test {
     }
 
     #[test]
-    unconstrained fn single_note_misaligned_nonce() {
+    unconstrained fn single_note_at_wrong_index_is_not_found() {
         let note_index_in_tx = 2;
         let note_and_data = construct_note(VALUE, note_index_in_tx);
 
         let mut unique_note_hashes_in_tx = BoundedVec::from_array([
             random(), random(), random(), random(), random(), random(), random(),
         ]);
-
-        // The note is not at the correct index
         unique_note_hashes_in_tx.set(note_index_in_tx + 1, note_and_data.unique_note_hash);
 
         let discovered_notes = attempt_note_nonce_discovery(
@@ -413,73 +411,6 @@ mod test {
             BoundedVec::from_array(note_and_data.note.pack()),
         );
 
-        assert_eq(discovered_notes.len(), 1);
-        let discovered_note = discovered_notes.get(0);
-
-        assert_eq(discovered_note.note_nonce, note_and_data.note_nonce);
-        assert_eq(discovered_note.note_hash, note_and_data.note_hash);
-        assert_eq(discovered_note.inner_nullifier, note_and_data.inner_nullifier);
-    }
-
-    #[test]
-    unconstrained fn single_note_nonce_with_index_past_note_hashes_in_tx() {
-        let mut unique_note_hashes_in_tx = BoundedVec::from_array([
-            random(), random(), random(), random(), random(), random(), random(),
-        ]);
-
-        // The nonce is computed with an index that does not exist in the tx
-        let note_index_in_tx = unique_note_hashes_in_tx.len() + 5;
-        let note_and_data = construct_note(VALUE, note_index_in_tx);
-
-        // The note is inserted at an arbitrary index - its true index is out of the array's bounds
-        unique_note_hashes_in_tx.set(2, note_and_data.unique_note_hash);
-
-        let discovered_notes = attempt_note_nonce_discovery(
-            unique_note_hashes_in_tx,
-            FIRST_NULLIFIER_IN_TX,
-            compute_note_hash,
-            compute_note_nullifier,
-            CONTRACT_ADDRESS,
-            OWNER,
-            STORAGE_SLOT,
-            RANDOMNESS,
-            MockNote::get_id(),
-            BoundedVec::from_array(note_and_data.note.pack()),
-        );
-
-        assert_eq(discovered_notes.len(), 1);
-        let discovered_note = discovered_notes.get(0);
-
-        assert_eq(discovered_note.note_nonce, note_and_data.note_nonce);
-        assert_eq(discovered_note.note_hash, note_and_data.note_hash);
-        assert_eq(discovered_note.inner_nullifier, note_and_data.inner_nullifier);
-    }
-
-    #[test(should_fail_with = "identical note hashes for a transaction")]
-    unconstrained fn duplicate_unique_note_hashes() {
-        let note_index_in_tx = 2;
-        let note_and_data = construct_note(VALUE, note_index_in_tx);
-
-        let mut unique_note_hashes_in_tx = BoundedVec::from_array([
-            random(), random(), random(), random(), random(), random(), random(),
-        ]);
-
-        // The same unique note hash is present in two indices in the array, which is not allowed. Note that we don't
-        // test all note hashes for uniqueness, only those that we actually find.
-        unique_note_hashes_in_tx.set(note_index_in_tx, note_and_data.unique_note_hash);
-        unique_note_hashes_in_tx.set(note_index_in_tx + 1, note_and_data.unique_note_hash);
-
-        let _ = attempt_note_nonce_discovery(
-            unique_note_hashes_in_tx,
-            FIRST_NULLIFIER_IN_TX,
-            compute_note_hash,
-            compute_note_nullifier,
-            CONTRACT_ADDRESS,
-            OWNER,
-            STORAGE_SLOT,
-            RANDOMNESS,
-            MockNote::get_id(),
-            BoundedVec::from_array(note_and_data.note.pack()),
-        );
+        assert_eq(discovered_notes.len(), 0);
     }
 }

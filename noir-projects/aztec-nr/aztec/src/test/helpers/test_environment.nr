@@ -10,6 +10,7 @@ use crate::{
         PrivateCall, PrivateContext, PrivateStaticCall, PublicCall, PublicContext, PublicStaticCall, UtilityCall,
         UtilityContext,
     },
+    ephemeral::EphemeralArray,
     event::{event_interface::EventInterface, EventMessage},
     hash::{compute_private_content_hash, hash_args},
     messages::{
@@ -17,7 +18,7 @@ use crate::{
         discovery::{
             ComputeNoteHash, ComputeNoteNullifier, CustomMessageHandler, process_message::process_message_plaintext,
         },
-        encoding::{MESSAGE_CIPHERTEXT_LEN, MESSAGE_PLAINTEXT_LEN},
+        encoding::MESSAGE_PLAINTEXT_LEN,
         logs::{event::encode_private_event_message, note::encode_private_note_message},
         offchain_messages::OFFCHAIN_MESSAGE_IDENTIFIER,
         processing::{offchain::OffchainMessage, ResolvedTx, validate_and_store_enqueued_notes_and_events},
@@ -25,7 +26,7 @@ use crate::{
     note::{note_interface::{NoteHash, NoteType}, NoteMessage},
     oracle::version::assert_compatible_oracle_version,
     test::helpers::{messaging_secret_strategy::MessagingSecretStrategy, txe_oracles, utils::ContractDeployment},
-    utils::array::subarray,
+    utils::array::{subarray, subbvec},
 };
 
 mod test;
@@ -102,6 +103,7 @@ pub struct TestEnvironmentOptions {
     default_unconstrained_messaging_secret_strategy: Option<MessagingSecretStrategy>,
     default_constrained_messaging_secret_strategy: Option<MessagingSecretStrategy>,
     authorize_all_utility_call_targets: bool,
+    sign_interactive_handshakes: bool,
 }
 
 impl TestEnvironmentOptions {
@@ -111,17 +113,16 @@ impl TestEnvironmentOptions {
             default_unconstrained_messaging_secret_strategy: Option::none(),
             default_constrained_messaging_secret_strategy: Option::none(),
             authorize_all_utility_call_targets: false,
+            sign_interactive_handshakes: false,
         }
     }
 
-    /// Sets the default [`MessagingSecretStrategy`] the wallet reports for `mode` through the
+    /// Sets the default [`MessagingSecretStrategy`] reported for `mode` through the
     /// [`resolve_messaging_secret_strategy`](crate::oracle::resolve_messaging_secret_strategy) oracle, affecting
     /// message delivery in private executions that do not fix their own delivery derivation.
     ///
-    /// If no strategy is set for either mode, the wallet hook is left unconfigured and the private execution
-    /// environment applies its own default. A mode left unset while the other is configured falls back to the default
-    /// [`MessagingSecretStrategy::non_interactive_handshake`], the strategy a PXE `resolveMessagingSecretStrategy` hook
-    /// typically hardcodes for modes it does not customize.
+    /// `strategy` is only applied when the sender has not established a handshake with the recipient, otherwise an
+    /// existing handshake is simply reused.
     pub fn with_default_messaging_secret_strategy<M>(&mut self, mode: M, strategy: MessagingSecretStrategy) -> Self
     where
         M: Into<OnchainDeliveryMode>,
@@ -165,6 +166,19 @@ impl TestEnvironmentOptions {
     /// this in tests that do not care about utility call authorization.
     pub fn with_all_utility_call_targets_authorized(&mut self) -> Self {
         self.authorize_all_utility_call_targets = true;
+        *self
+    }
+
+    /// Signs interactive handshakes for their recipients for the entire test.
+    ///
+    /// The handshake registry requests a recipient's signature to establish an interactive handshake, and the test
+    /// environment then signs as the recipient's wallet would. The recipient must be an account created in the test.
+    ///
+    /// This lets the test establish interactive handshakes, e.g. by delivering messages with
+    /// [`MessagingSecretStrategy::interactive_handshake`]. By default, these requests fail, mirroring a wallet that
+    /// answers no such request.
+    pub fn with_interactive_handshakes_signed(&mut self) -> Self {
+        self.sign_interactive_handshakes = true;
         *self
     }
 }
@@ -312,10 +326,9 @@ impl CallPrivateOptions<0, 0> {
 }
 
 impl<let N: u32, let T: u32> CallPrivateOptions<N, T> {
-    /// Grants access to secrets of additional accounts.
+    /// Grants access to the notes and secrets of additional accounts.
     ///
-    /// By default only the secrets that belong to the `from` account can be accessed: this function lets contracts
-    /// retrieve private information from other accounts during execution.
+    /// By default only the notes and secrets of the `from` account can be accessed.
     ///
     /// Example usage includes accounts withdrawing from an escrow, which may require accessing the escrow's own notes
     /// and secrets.
@@ -430,10 +443,9 @@ impl ViewPrivateOptions<0, 0> {
 }
 
 impl<let S: u32, let T: u32> ViewPrivateOptions<S, T> {
-    /// Grants access to secrets of additional accounts.
+    /// Grants access to the notes and secrets of additional accounts.
     ///
-    /// By default only the secrets that belong to the `from` account can be accessed: this function lets contracts
-    /// retrieve private information from other accounts during execution.
+    /// By default only the notes and secrets of the `from` account can be accessed.
     ///
     /// Example usage includes accounts querying an escrow's balance, which may require accessing the escrow's own
     /// notes.
@@ -470,8 +482,9 @@ struct EventDiscoveryOptions {
 ///
 /// ```noir
 /// env.execute_utility_opts(
+///     [owner],
 ///     ExecuteUtilityOptions::new().with_from(caller).with_authorized_utility_call_targets([target]),
-///     SomeContract::at(addr).some_utility_function(),
+///     SomeContract::at(addr).some_utility_function(owner),
 /// );
 /// ```
 pub struct ExecuteUtilityOptions<let T: u32> {
@@ -490,6 +503,9 @@ impl<let T: u32> ExecuteUtilityOptions<T> {
     /// Sets the `msg_sender` simulating a cross-contract call.
     ///
     /// By default, an `Option::none` value is supplied to `maybe_msg_sender`.
+    ///
+    /// This does not grant access to the notes and secrets of `from`: for that, include it in the scopes passed to
+    /// [`TestEnvironment::execute_utility_opts`].
     pub fn with_from(&mut self, from: AztecAddress) -> Self {
         self.from = Option::some(from);
         *self
@@ -728,6 +744,8 @@ impl TestEnvironment {
 
         txe_oracles::set_authorize_all_utility_call_targets(options.authorize_all_utility_call_targets);
 
+        txe_oracles::set_sign_interactive_handshakes(options.sign_interactive_handshakes);
+
         Self {
             // Use an offset to avoid secret collision with account secrets. Without this, when
             // deploying multiple contracts and creating accounts, they could end up with identical
@@ -820,6 +838,8 @@ impl TestEnvironment {
     /// from this private context, neither private nor enqueued public calls - use `call_private` and `call_public` for
     /// testing contract calls (though usage of these is forbidden while inside `private_context`).
     ///
+    /// The context can access the notes and secrets of every account in the environment, i.e. they are all in scope.
+    ///
     /// Receives a callback function which is called with the created `PrivateContext` - this function is where testing
     /// logic is expected to reside. Any values returned by it are bubbled-up and returned to the caller of
     /// `private_context`. Do **NOT** return the `PrivateContext` from the callback function, or use it in any way
@@ -884,6 +904,8 @@ impl TestEnvironment {
 
     /// Creates a `UtilityContext`, which allows using aztec-nr features as if inside a utility contract function.
     /// Useful for low-level testing of private and public state variable utilities.
+    ///
+    /// The context can access the notes and secrets of every account in the environment, i.e. they are all in scope.
     ///
     /// Receives a callback function which is called with the created `Utility` - this function is where testing logic
     /// is expected to reside. Any values returned by it are bubbled-up and returned to the caller of
@@ -1207,8 +1229,8 @@ impl TestEnvironment {
     /// Unlike `call_private`, no transaction is created and no block is mined (since `#[view]` functions are only
     /// executable in a static context, and these produce no side effects).
     ///
-    /// The `from` parameter specifies the account from whose perspective the view is executed. This affects
-    /// scope isolation - only notes scoped to this account will be visible during execution.
+    /// The `from` parameter specifies the account from whose perspective the view is executed: only the notes and
+    /// secrets of this account can be accessed.
     pub unconstrained fn view_private<let M: u32, let N: u32, T>(
         self: Self,
         from: AztecAddress,
@@ -1253,23 +1275,35 @@ impl TestEnvironment {
 
     /// Performs a utility contract function call and returns the result of the called function.
     ///
+    /// The `scopes` are the accounts whose notes and secrets can be accessed: the notes of any other account are not
+    /// found, and requests for its secrets are denied. Pass `[]` if none are needed.
+    ///
     /// The `call` value can be obtained by calling the appropriate method on a contract type. E.g.:
     ///
     /// ```noir
+    /// let owner = env.create_light_account();
     /// let contract_addr = env.deploy("SampleContract").without_initializer();
-    /// let return_value = env.execute_utility(SampleContract::at(contract_addr).sample_utility_function());
+    /// let return_value = env.execute_utility(
+    ///     [owner],
+    ///     SampleContract::at(contract_addr).sample_utility_function(owner),
+    /// );
     /// ```
-    pub unconstrained fn execute_utility<let M: u32, let N: u32, T>(self: Self, call: UtilityCall<M, N, T>) -> T
+    pub unconstrained fn execute_utility<let M: u32, let N: u32, let S: u32, T>(
+        self: Self,
+        scopes: [AztecAddress; S],
+        call: UtilityCall<M, N, T>,
+    ) -> T
     where
         T: Deserialize,
     {
-        self.execute_utility_opts(ExecuteUtilityOptions::new(), call)
+        self.execute_utility_opts(scopes, ExecuteUtilityOptions::new(), call)
     }
 
     /// Variant of `execute_utility` which allows specifying configuration values via `ExecuteUtilityOptions`, such as
     /// `msg_sender` or authorizing cross-contract utility calls.
-    pub unconstrained fn execute_utility_opts<let M: u32, let N: u32, let U: u32, T>(
+    pub unconstrained fn execute_utility_opts<let M: u32, let N: u32, let S: u32, let U: u32, T>(
         _self: Self,
+        scopes: [AztecAddress; S],
         opts: ExecuteUtilityOptions<U>,
         call: UtilityCall<M, N, T>,
     ) -> T
@@ -1281,6 +1315,7 @@ impl TestEnvironment {
             call.target_contract,
             call.selector,
             call.args,
+            scopes,
             opts.authorized_utility_call_targets,
         );
 
@@ -1289,8 +1324,8 @@ impl TestEnvironment {
 
     /// Returns offchain messages emitted by the last top-level call into TXE.
     ///
-    /// The returned `BoundedVec<OffchainMessage, _>` can be passed directly to a contract's `offchain_receive`
-    /// utility function to ingest the messages into the recipient's private state.
+    /// The returned messages can be passed to a contract's `offchain_receive` utility function to ingest them into the
+    /// recipient's private state.
     ///
     /// Each returned message is populated with:
     /// - `ciphertext`, `recipient`: decoded from the raw emitted payload.
@@ -1300,44 +1335,34 @@ impl TestEnvironment {
     /// - `anchor_block_timestamp`: the timestamp of the block the top-level call was
     ///   anchored against, matching the value the production flow would produce.
     ///
-    /// Returns up to `MAX_OFFCHAIN_EFFECTS_PER_TXE_QUERY` messages. The caller is responsible for
-    /// splitting the result into batches that fit `MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL` before
-    /// forwarding each batch to `offchain_receive`.
+    /// The caller is responsible for splitting the result into batches that fit
+    /// `MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL` before forwarding each batch to `offchain_receive`.
     ///
     /// # Example
     ///
     /// ```noir
     /// env.call_private(sender, Token::at(token).transfer_in_private_with_offchain_delivery(...));
-    /// let messages = env.offchain_messages();
-    /// let mut batch: BoundedVec<_, MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL> = BoundedVec::new();
-    /// for i in 0..messages.len() { batch.push(messages.get(i)); }
-    /// env.execute_utility(Token::at(token).offchain_receive(batch));
+    /// let batch: BoundedVec<_, MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL> = env.offchain_messages().to_bounded_vec();
+    /// env.execute_utility([sender, recipient], Token::at(token).offchain_receive(batch));
     /// ```
-    pub unconstrained fn offchain_messages(
-        _self: Self,
-    ) -> BoundedVec<OffchainMessage, txe_oracles::MAX_OFFCHAIN_EFFECTS_PER_TXE_QUERY> {
+    pub unconstrained fn offchain_messages(_self: Self) -> EphemeralArray<OffchainMessage> {
         let raw_effects = txe_oracles::get_last_call_offchain_effects();
         let txe_oracles::TXECallContext { tx_hash, anchor_block_timestamp } = txe_oracles::get_last_call_context();
 
-        let mut messages: BoundedVec<OffchainMessage, txe_oracles::MAX_OFFCHAIN_EFFECTS_PER_TXE_QUERY> =
-            BoundedVec::new();
+        let messages = EphemeralArray::empty();
 
         for i in 0..raw_effects.len() {
-            let payload = raw_effects.get(i);
+            let effect = raw_effects.get(i);
 
-            // The raw payload layout produced by `deliver_offchain_message` is:
-            //   [OFFCHAIN_MESSAGE_IDENTIFIER, recipient, ...ciphertext]
+            // The layout of the effects that offchain messages are emitted in is:
+            //   [OFFCHAIN_MESSAGE_IDENTIFIER, recipient, ...payload]
             // A call may also emit offchain effects that are *not* `OffchainMessage`s (e.g. authwit requests
             // via `auth.nr::emit_offchain_effect`). We only concern ourselves with offchain messages here.
-            if payload.get(0) == OFFCHAIN_MESSAGE_IDENTIFIER {
-                let recipient = AztecAddress::from_field(payload.get(1));
+            if effect.get(0) == OFFCHAIN_MESSAGE_IDENTIFIER {
+                let recipient = AztecAddress::from_field(effect.get(1));
+                let payload = subbvec(effect, 2);
 
-                let mut ciphertext: BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN> = BoundedVec::new();
-                for j in 0..MESSAGE_CIPHERTEXT_LEN {
-                    ciphertext.push(payload.get(2 + j));
-                }
-
-                messages.push(OffchainMessage { ciphertext, recipient, tx_hash, anchor_block_timestamp });
+                messages.push(OffchainMessage { payload, recipient, tx_hash, anchor_block_timestamp });
             }
         }
 

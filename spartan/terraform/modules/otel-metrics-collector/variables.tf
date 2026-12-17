@@ -8,9 +8,14 @@ variable "RELEASE_NAME" {
   type        = string
 }
 
-variable "OTEL_COLLECTOR_ENDPOINT_GCP_SECRET_NAME" {
-  description = "GCP Secret Manager secret name containing the central OTLP/HTTP collector endpoint."
+variable "OTEL_COLLECTOR_ENDPOINT" {
+  description = "OTLP/HTTP base URL to export to, normally the cluster's otel-relay."
   type        = string
+
+  validation {
+    condition     = var.OTEL_COLLECTOR_ENDPOINT != ""
+    error_message = "OTEL_COLLECTOR_ENDPOINT must not be empty."
+  }
 }
 
 variable "SCRAPE_CONFIGS" {
@@ -36,38 +41,6 @@ variable "RESOURCE_ATTRIBUTES" {
   description = "Additional OpenTelemetry resource attributes to upsert before export."
   type        = map(string)
   default     = {}
-}
-
-variable "IRM_CONFIG" {
-  description = "Optional Grafana IRM fan-out configuration. Null preserves the collector-only deployment."
-  type = object({
-    alloy_release_name = optional(string)
-    job_name           = string
-    grafana_cloud = object({
-      secret_name      = string
-      remote_write_url = string
-      username         = string
-    })
-    resource_attributes = optional(map(string), {})
-    metric_catalog = object({
-      schemaVersion      = number
-      resourceAttributes = list(string)
-      metrics = list(object({
-        otelName             = string
-        allowedAttributes    = list(string)
-        includeAttributeSets = optional(list(map(string)), [])
-        aggregation = optional(object({
-          function   = string
-          attributes = list(string)
-        }))
-      }))
-    })
-    alloy_resources = object({
-      requests = map(string)
-      limits   = map(string)
-    })
-  })
-  default = null
 }
 
 variable "LABELS" {
@@ -110,22 +83,4 @@ variable "RESOURCES" {
       memory = "256Mi"
     }
   }
-}
-
-variable "EXTERNAL_SECRET_STORE_NAME" {
-  description = "ExternalSecrets SecretStore or ClusterSecretStore name."
-  type        = string
-  default     = "gcp-secret-store"
-}
-
-variable "EXTERNAL_SECRET_STORE_KIND" {
-  description = "ExternalSecrets store kind."
-  type        = string
-  default     = "ClusterSecretStore"
-}
-
-variable "EXTERNAL_SECRET_REFRESH_INTERVAL" {
-  description = "ExternalSecret refresh interval."
-  type        = string
-  default     = "1m"
 }

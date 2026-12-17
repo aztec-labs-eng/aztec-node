@@ -290,6 +290,12 @@ variable "FRONTEND_SERVICE_PORT" {
   default     = 80
 }
 
+variable "FRONTEND_BACKEND_TIMEOUT_SEC" {
+  description = "Backend service timeout of the public load balancer, in seconds. It also caps how long a WebSocket connection can stay open. Null keeps the GCP default of 30 seconds."
+  type        = number
+  default     = null
+}
+
 variable "FRONTEND_ALLOW_HTTP" {
   description = "Whether the public GKE Ingress should allow HTTP in addition to HTTPS."
   type        = bool

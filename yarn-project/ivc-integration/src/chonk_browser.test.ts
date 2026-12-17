@@ -17,7 +17,6 @@
  *
  * The test HTML (created by createTestHtml):
  * - Loads the webpack bundle (index.js) which exposes APIs on window
- * - Loads pako library for gzip decompression
  * - Creates window.runIVCTest() and window.runGatesTest() functions
  * - Puppeteer calls these functions and returns results to Jest
  *

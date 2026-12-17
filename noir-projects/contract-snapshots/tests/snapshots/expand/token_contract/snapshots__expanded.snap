@@ -2,7 +2,6 @@
 source: tests/snapshots.rs
 expression: stdout
 ---
-
 use aztec::macros::aztec;
 use aztec::macros::aztec;
 
@@ -1017,10 +1016,10 @@ pub contract Token {
             aztec::context::calls::UtilityCall::<18, 1, u128>::new(self.target_contract, selector, "balance_of_private", serialized_params)
         }
 
-        pub fn offchain_receive(self, messages: BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 16>) -> aztec::context::calls::UtilityCall<16, 321, ()> {
-            let serialized_params: [Field; (16 * 20) + 1] = <BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 16> as aztec::protocol::traits::Serialize<N = (16 * 20) + 1>>::serialize(messages);
-            let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(1396850735_Field);
-            aztec::context::calls::UtilityCall::<16, (16 * 20) + 1, ()>::new(self.target_contract, selector, "offchain_receive", serialized_params)
+        pub fn offchain_receive(self, messages: BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 16>) -> aztec::context::calls::UtilityCall<16, 913, ()> {
+            let serialized_params: [Field; (16 * 57) + 1] = <BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 16> as aztec::protocol::traits::Serialize<N = (16 * 57) + 1>>::serialize(messages);
+            let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(248652898_Field);
+            aztec::context::calls::UtilityCall::<16, (16 * 57) + 1, ()>::new(self.target_contract, selector, "offchain_receive", serialized_params)
         }
     }
 
@@ -3906,12 +3905,8 @@ mod test {
             let transfer_amount: u128 = 1000_Field as u128;
             let transfer_call: aztec::context::calls::PrivateCall<42, 4, ()> = Token::at(token_contract_address).transfer_in_private_with_offchain_delivery(owner, recipient, transfer_amount, 0_Field);
             env.call_private(owner, transfer_call);
-            let messages: BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 64> = env.offchain_messages();
-            let mut batch: BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 16> = BoundedVec::<aztec::messages::processing::offchain::OffchainMessage, 16>::new();
-            for i in 0_u32..messages.len() {
-                batch.push(messages.get(i));
-            };
-            env.execute_utility(Token::at(token_contract_address).offchain_receive(batch));
+            let batch: BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 16> = env.offchain_messages().to_bounded_vec();
+            env.execute_utility([owner, recipient], Token::at(token_contract_address).offchain_receive(batch));
             utils::check_private_balance(env, token_contract_address, owner, mint_amount - transfer_amount);
             utils::check_private_balance(env, token_contract_address, recipient, transfer_amount);
         }
@@ -4275,7 +4270,7 @@ mod test {
         }
 
         pub unconstrained fn check_private_balance(env: TestEnvironment, token_contract_address: AztecAddress, address: AztecAddress, address_amount: u128) {
-            assert(env.execute_utility(Token::at(token_contract_address).balance_of_private(address)) == address_amount);
+            assert(env.execute_utility([address], Token::at(token_contract_address).balance_of_private(address)) == address_amount);
         }
 
         pub unconstrained fn setup_and_mint_to_private_with_proxy() -> (TestEnvironment, AztecAddress, AztecAddress, AztecAddress, u128, AztecAddress) {

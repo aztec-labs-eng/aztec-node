@@ -2,7 +2,7 @@ import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { ChangeSetId, MessagingSecretStrategy } from '@aztec-labs/pxe/server';
-import type { Option } from '@aztec-labs/pxe/simulator';
+import type { FieldChunks, IUtilityExecutionOracle, Option } from '@aztec-labs/pxe/simulator';
 import type { EventSelector, FunctionSelector } from '@aztec-labs/stdlib/abi';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { CompleteAddress } from '@aztec-labs/stdlib/contract';
@@ -52,8 +52,20 @@ export interface IAvmExecutionOracle {
 
 /**
  * Oracle methods associated with the execution of an Aztec Noir test.
+ *
+ * These include the ephemeral array oracles, so that a test can read the ephemeral arrays TXE oracles return.
  */
-export interface ITxeExecutionOracle {
+export interface ITxeExecutionOracle
+  extends Pick<
+    IUtilityExecutionOracle,
+    | 'pushEphemeral'
+    | 'popEphemeral'
+    | 'getEphemeral'
+    | 'setEphemeral'
+    | 'getEphemeralLen'
+    | 'removeEphemeral'
+    | 'clearEphemeral'
+  > {
   isTxe: true;
 
   getDefaultAddress(): AztecAddress;
@@ -72,6 +84,8 @@ export interface ITxeExecutionOracle {
   ): Promise<Fr[]>;
   createAccount(secret: Fr, partialAddress: Fr): Promise<CompleteAddress>;
   addAccount(secret: Fr): Promise<CompleteAddress>;
+  /** Derives the post-quantum public key of an account whose keys the test environment holds. */
+  derivePostQuantumPublicKey(account: AztecAddress): Promise<FieldChunks>;
   addAuthWitness(address: AztecAddress, messageHash: Fr): Promise<void>;
   sendL1ToL2Message(
     publicContentHash: Fr,
@@ -91,6 +105,10 @@ export interface ITxeExecutionOracle {
    * Configures whether the test's simulated wallet authorizes every cross-contract utility call target.
    */
   setAuthorizeAllUtilityCallTargets(authorizeAll: boolean): void;
+  /**
+   * Configures whether the test's simulated wallet signs interactive handshakes for their recipients.
+   */
+  setSignInteractiveHandshakes(sign: boolean): void;
   getLastBlockTimestamp(): Promise<bigint>;
   getLastTxEffects(): Promise<TxEffectsData>;
   getPrivateEvents(
@@ -116,6 +134,7 @@ export interface ITxeExecutionOracle {
     targetContractAddress: AztecAddress,
     functionSelector: FunctionSelector,
     args: Fr[],
+    scopes: AztecAddress[],
     changeSetId: ChangeSetId,
     authorizedUtilityCallTargets: AztecAddress[],
   ): Promise<Fr[]>;

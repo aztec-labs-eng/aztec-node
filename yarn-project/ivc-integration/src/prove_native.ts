@@ -7,6 +7,7 @@ import {
   RECURSIVE_ROLLUP_HONK_PROOF_LENGTH,
 } from '@aztec-labs/constants';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { gunzip } from '@aztec-labs/foundation/gzip';
 import type { Logger } from '@aztec-labs/foundation/log';
 import type { AvmCircuitInputs, AvmCircuitPublicInputs } from '@aztec-labs/stdlib/avm';
 import { makeProofAndVerificationKey } from '@aztec-labs/stdlib/interfaces/server';
@@ -14,7 +15,6 @@ import type { NoirCompiledCircuit } from '@aztec-labs/stdlib/noir';
 import { Proof, RecursiveProof } from '@aztec-labs/stdlib/proofs';
 import { VerificationKeyAsFields, VerificationKeyData } from '@aztec-labs/stdlib/vks';
 import { Buffer } from 'buffer';
-import { ungzip } from 'pako';
 import * as path from 'path';
 
 export async function proofBytesToRecursiveProof(
@@ -50,8 +50,10 @@ async function proveRollupCircuit<T extends UltraHonkFlavor, ProofLength extends
   const factory = new BBJsFactory(pathToBB, { logger });
   try {
     // Decompress witness and bytecode for bb.js
-    const decompressedWitness = ungzip(witness);
-    const bytecode = ungzip(Buffer.from(circuit.bytecode, 'base64'));
+    const [decompressedWitness, bytecode] = await Promise.all([
+      gunzip(witness),
+      gunzip(Buffer.from(circuit.bytecode, 'base64')),
+    ]);
     const vkBuffer = Buffer.from(circuit.verificationKey.bytes, 'hex');
 
     // Generate proof via bb.js

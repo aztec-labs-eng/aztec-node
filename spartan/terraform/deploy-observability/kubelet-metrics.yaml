@@ -1,0 +1,100 @@
+fullnameOverride: kubelet-metrics
+mode: daemonset
+
+# Supplied by Terraform (KUBELET_METRICS_IMAGE).
+image:
+  repository: ""
+  tag: ""
+  digest: ""
+
+command:
+  name: otelcol-contrib
+
+nodeSelector:
+  node-type: infra
+
+clusterRole:
+  create: true
+  rules:
+    - apiGroups: [""]
+      resources: [nodes/proxy]
+      verbs: [get]
+
+ports:
+  otlp:
+    enabled: false
+  otlp-http:
+    enabled: false
+  jaeger-compact:
+    enabled: false
+  jaeger-thrift:
+    enabled: false
+  jaeger-grpc:
+    enabled: false
+  zipkin:
+    enabled: false
+  metrics:
+    enabled: false
+
+extraEnvs:
+  - name: K8S_NODE_NAME
+    valueFrom:
+      fieldRef:
+        fieldPath: spec.nodeName
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 200m
+    memory: 256Mi
+
+alternateConfig:
+  extensions:
+    health_check:
+      endpoint: 0.0.0.0:13133
+  receivers:
+    kubeletstats:
+      collection_interval: 60s
+      auth_type: serviceAccount
+      endpoint: https://kubernetes.default.svc/api/v1/nodes/$${env:K8S_NODE_NAME}/proxy
+      metric_groups: [volume]
+      metrics:
+        k8s.volume.inodes:
+          enabled: false
+        k8s.volume.inodes.free:
+          enabled: false
+        k8s.volume.inodes.used:
+          enabled: false
+  processors:
+    memory_limiter:
+      check_interval: 5s
+      limit_percentage: 80
+      spike_limit_percentage: 25
+    filter/volumes:
+      error_mode: propagate
+      metrics:
+        datapoint:
+          - resource.attributes["k8s.namespace.name"] != "ethereum"
+          - resource.attributes["k8s.volume.name"] != "storage"
+    resource:
+      attributes:
+        - {key: cloud.provider, value: gcp, action: upsert}
+        - {key: cloud.platform, value: gcp_kubernetes_engine, action: upsert}
+        - {key: cloud.account.id, value: testnet-440309, action: upsert}
+        - {key: cloud.region, value: us-west1, action: upsert}
+        - {key: k8s.cluster.name, value: ${cluster_name}, action: upsert}
+    batch: {}
+  exporters:
+    otlphttp:
+      # The cluster's otel-relay in this namespace.
+      endpoint: ${otel_collector_endpoint}
+      compression: gzip
+  service:
+    extensions: [health_check]
+    pipelines:
+      metrics:
+        receivers: [kubeletstats]
+        processors: [memory_limiter, filter/volumes, resource, batch]
+        exporters: [otlphttp]

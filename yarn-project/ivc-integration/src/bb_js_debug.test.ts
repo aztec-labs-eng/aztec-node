@@ -11,6 +11,7 @@ import { DebugBBJsInstance } from '@aztec-labs/bb-prover/debug';
 import { INBOX_PARITY_SIZE_MEDIUM } from '@aztec-labs/constants';
 import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { gunzip } from '@aztec-labs/foundation/gzip';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { ServerCircuitArtifacts } from '@aztec-labs/noir-protocol-circuits-types/server';
 import { InboxParityPrivateInputs } from '@aztec-labs/stdlib/parity';
@@ -18,7 +19,6 @@ import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
 import * as proc from 'child_process';
 import * as fs from 'fs/promises';
-import { ungzip } from 'pako';
 import * as path from 'path';
 import readline from 'readline';
 
@@ -78,8 +78,10 @@ describe('BB.js Debug Wrapper', () => {
     const { witness: compressedWitness } = await program.execute({ inputs: noirInputs });
 
     // Decompress for bb.js (it expects raw bytes)
-    bytecode = ungzip(Buffer.from(artifact.bytecode, 'base64'));
-    witness = ungzip(compressedWitness);
+    [bytecode, witness] = await Promise.all([
+      gunzip(Buffer.from(artifact.bytecode, 'base64')),
+      gunzip(compressedWitness),
+    ]);
     vkBytes = Buffer.from(artifact.verificationKey!.bytes, 'hex');
 
     // Generate proof via bb.js with debug wrapper

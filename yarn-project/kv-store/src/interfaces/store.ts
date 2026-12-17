@@ -125,6 +125,21 @@ export interface AztecAsyncKVStore {
    */
   transactionAsync<T extends Exclude<any, Promise<any>>>(callback: () => Promise<T>): Promise<T>;
 
+  /**
+   * Runs the callback against a consistent view of the store: all reads inside it observe the same committed state,
+   * so no write can land between two of them. The callback must only read. Nested calls reuse the enclosing
+   * transaction, as with {@link transactionAsync}; inside a write transaction the callback sees its uncommitted writes.
+   *
+   * On lmdb-v2 the view is a native read snapshot, so the callback neither waits for queued writes nor blocks writes
+   * issued while it runs, and starting a write inside it throws. The other backends run it with
+   * {@link transactionAsync}, which goes through their write path. They cannot tell which operations come from the
+   * callback, so they do not isolate it: a write issued elsewhere while the callback runs joins its transaction and is
+   * visible to its later reads. On sqlite-opfs that write is rolled back if the callback throws, though its caller has
+   * already seen it succeed.
+   * @param callback - The callback to execute against the consistent view
+   */
+  readOnlyTransaction<T extends Exclude<any, Promise<any>>>(callback: () => Promise<T>): Promise<T>;
+
   /** Clears all entries in the store */
   clear(): Promise<void>;
 

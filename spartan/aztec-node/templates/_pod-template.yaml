@@ -351,10 +351,15 @@ spec:
         - name: L1_CONSENSUS_HOST_API_KEY_HEADERS
           value: {{ .Values.global.l1ConsensusHostApiKeyHeaders | quote }}
         {{- end }}
+        {{- $customEnv := mergeOverwrite (dict) .Values.global.aztecEnv .Values.node.env }}
+        {{- if not (hasKey $customEnv "DATA_DIRECTORY") }}
         - name: DATA_DIRECTORY
           value: "{{ .Values.node.storage.dataDirectory }}/data"
+        {{- end }}
+        {{- if not (hasKey $customEnv "CRS_PATH") }}
         - name: CRS_PATH
           value: "{{ .Values.node.storage.dataDirectory }}/crs"
+        {{- end }}
         - name: DATA_STORE_MAP_SIZE_KB
           value: {{ .Values.node.storage.dataStoreMapSize | quote }}
         - name: WS_DB_MAP_SIZE_KB
@@ -382,12 +387,16 @@ spec:
           value: "{{ .Values.global.otelCollectorEndpoint }}/v1/logs"
         {{- end }}
         {{- if .Values.node.coinbase }}
+        {{- if not (hasKey $customEnv "COINBASE") }}
         - name: COINBASE
           value: {{ .Values.node.coinbase | quote }}
+        {{- end }}
+        {{- if not (hasKey $customEnv "PROVER_ID") }}
         - name: PROVER_ID
           value: {{ .Values.node.coinbase | quote }}
         {{- end }}
-        {{- range $key, $value := mergeOverwrite (dict) .Values.global.aztecEnv .Values.node.env }}
+        {{- end }}
+        {{- range $key, $value := $customEnv }}
         - name: {{ $key }}
           value: {{ $value | quote }}
         {{- end }}

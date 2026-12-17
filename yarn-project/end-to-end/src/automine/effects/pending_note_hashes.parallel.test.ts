@@ -13,7 +13,7 @@ import { APP_MAX_CALLS } from '@aztec-labs/entrypoints/encoding';
 import { chunk, times } from '@aztec-labs/foundation/collection';
 import { HandshakeRegistryContract } from '@aztec-labs/noir-contracts.js/HandshakeRegistry';
 import { PendingNoteHashesContract } from '@aztec-labs/noir-test-contracts.js/PendingNoteHashes';
-import { STANDARD_HANDSHAKE_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/handshake-registry/constants';
+import { LatestStandardContractAddress } from '@aztec-labs/standard-contracts/data';
 
 import type { TestWallet } from '../../test-wallet/test_wallet.js';
 import { AutomineTestContext } from '../automine_test_context.js';
@@ -357,7 +357,7 @@ describe('automine/effects/pending_note_hashes', () => {
 
     // A delivery to a recipient without a handshake establishes one through a private call, and one per recipient
     // would exceed the private calls a single function can make, so the handshakes are established up front.
-    const registry = HandshakeRegistryContract.at(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, wallet);
+    const registry = HandshakeRegistryContract.at(LatestStandardContractAddress.HandshakeRegistry, wallet);
     for (const batch of chunk(recipients, APP_MAX_CALLS)) {
       await new BatchCall(
         wallet,

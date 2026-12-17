@@ -1,8 +1,11 @@
-import { type LogData, type Logger, addLogDataHandler } from '@aztec-labs/foundation/log';
+import { type LogData, type Logger, addLogDataHandler, createLogger } from '@aztec-labs/foundation/log';
 import {
+  type BatchObservableCallback,
   type Context,
   DiagConsoleLogger,
   DiagLogLevel,
+  type Observable,
+  type ObservableCallback,
   type Meter as OtelMeter,
   ROOT_CONTEXT,
   type Tracer,
@@ -39,51 +42,152 @@ import { OtelFilterMetricExporter, PublicOtelFilterMetricExporter } from './otel
 import { registerOtelLoggerProvider } from './otel_logger_provider.js';
 import { getOtelResource } from './otel_resource.js';
 import type {
+  AttributesType,
   Gauge,
   Histogram,
   Meter,
+  MetricAttributesType,
   ObservableGauge,
   ObservableUpDownCounter,
   TelemetryClient,
   UpDownCounter,
 } from './telemetry.js';
 
-/** Wraps an OpenTelemetry Meter to implement our custom Meter interface */
+/** Wraps an OpenTelemetry Meter to implement our custom Meter interface and guard against non-finite values. */
 export class WrappedMeter implements Meter {
-  constructor(private otelMeter: OtelMeter) {}
+  private readonly wrappedObservables = new WeakMap<
+    Observable<any>,
+    { otelObservable: Observable<any>; name: string }
+  >();
+  private readonly batchCallbacks = new WeakMap<
+    BatchObservableCallback<AttributesType>,
+    BatchObservableCallback<AttributesType>
+  >();
+
+  constructor(
+    private otelMeter: OtelMeter,
+    private log: Logger = createLogger('telemetry:meter'),
+  ) {}
 
   createGauge(metric: MetricDefinition): Gauge {
-    return this.otelMeter.createGauge(metric.name, toMetricOptions(metric));
+    const gauge = this.otelMeter.createGauge(metric.name, toMetricOptions(metric));
+    return {
+      record: (value, attributes, ctx) => {
+        if (!this.isFiniteMetricValue(metric.name, value, attributes)) {
+          return;
+        }
+        gauge.record(value, attributes, ctx);
+      },
+    };
   }
 
   createObservableGauge(metric: MetricDefinition): ObservableGauge {
-    return this.otelMeter.createObservableGauge(metric.name, toMetricOptions(metric));
+    return this.wrapObservable(metric.name, this.otelMeter.createObservableGauge(metric.name, toMetricOptions(metric)));
   }
 
   createHistogram(metric: MetricDefinition, extraOptions?: Parameters<Meter['createHistogram']>[1]): Histogram {
-    return this.otelMeter.createHistogram(metric.name, { ...toMetricOptions(metric), ...extraOptions });
+    const histogram = this.otelMeter.createHistogram(metric.name, { ...toMetricOptions(metric), ...extraOptions });
+    return {
+      record: (value, attributes, ctx) => {
+        if (!this.isFiniteMetricValue(metric.name, value, attributes)) {
+          return;
+        }
+        histogram.record(value, attributes, ctx);
+      },
+    };
   }
 
   createUpDownCounter(metric: MetricDefinition): UpDownCounter {
-    return this.otelMeter.createUpDownCounter(metric.name, toMetricOptions(metric));
+    const counter = this.otelMeter.createUpDownCounter(metric.name, toMetricOptions(metric));
+    return {
+      add: (value, attributes, ctx) => {
+        if (!this.isFiniteMetricValue(metric.name, value, attributes)) {
+          return;
+        }
+        counter.add(value, attributes, ctx);
+      },
+    };
   }
 
   createObservableUpDownCounter(metric: MetricDefinition): ObservableUpDownCounter {
-    return this.otelMeter.createObservableUpDownCounter(metric.name, toMetricOptions(metric));
+    return this.wrapObservable(
+      metric.name,
+      this.otelMeter.createObservableUpDownCounter(metric.name, toMetricOptions(metric)),
+    );
   }
 
   addBatchObservableCallback(
     callback: Parameters<Meter['addBatchObservableCallback']>[0],
     observables: Parameters<Meter['addBatchObservableCallback']>[1],
   ): void {
-    this.otelMeter.addBatchObservableCallback(callback, observables);
+    let wrappedCallback = this.batchCallbacks.get(callback);
+    if (!wrappedCallback) {
+      wrappedCallback = batchResult =>
+        callback({
+          observe: (observable, value, attributes) => {
+            const entry = this.wrappedObservables.get(observable);
+            if (!this.isFiniteMetricValue(entry?.name ?? 'unknown', value, attributes)) {
+              return;
+            }
+            batchResult.observe(entry?.otelObservable ?? observable, value, attributes);
+          },
+        });
+      this.batchCallbacks.set(callback, wrappedCallback);
+    }
+    const unwrappedObservables = observables.map(obs => this.wrappedObservables.get(obs)?.otelObservable ?? obs);
+    this.otelMeter.addBatchObservableCallback(wrappedCallback, unwrappedObservables);
   }
 
   removeBatchObservableCallback(
     callback: Parameters<Meter['removeBatchObservableCallback']>[0],
     observables: Parameters<Meter['removeBatchObservableCallback']>[1],
   ): void {
-    this.otelMeter.removeBatchObservableCallback(callback, observables);
+    const wrappedCallback = this.batchCallbacks.get(callback) ?? callback;
+    const unwrappedObservables = observables.map(obs => this.wrappedObservables.get(obs)?.otelObservable ?? obs);
+    this.otelMeter.removeBatchObservableCallback(wrappedCallback, unwrappedObservables);
+  }
+
+  private wrapObservable(
+    name: string,
+    otelObservable: Observable<MetricAttributesType>,
+  ): Observable<MetricAttributesType> {
+    const callbacks = new WeakMap<ObservableCallback<MetricAttributesType>, ObservableCallback<MetricAttributesType>>();
+    const wrapped: Observable<MetricAttributesType> = {
+      addCallback: callback => {
+        let wrappedCallback = callbacks.get(callback);
+        if (!wrappedCallback) {
+          wrappedCallback = result =>
+            callback({
+              observe: (value, attributes) => {
+                if (!this.isFiniteMetricValue(name, value, attributes)) {
+                  return;
+                }
+                result.observe(value, attributes);
+              },
+            });
+          callbacks.set(callback, wrappedCallback);
+        }
+        otelObservable.addCallback(wrappedCallback);
+      },
+      removeCallback: callback => {
+        const wrappedCallback = callbacks.get(callback) ?? callback;
+        otelObservable.removeCallback(wrappedCallback);
+      },
+    };
+    this.wrappedObservables.set(wrapped, { otelObservable, name });
+    return wrapped;
+  }
+
+  private isFiniteMetricValue(metric: string, value: number, attributes?: Record<string, unknown>): boolean {
+    if (Number.isFinite(value)) {
+      return true;
+    }
+    this.log.warn(`Skipping non-finite metric value for ${metric}`, {
+      metric,
+      value: String(value),
+      attributes,
+    });
+    return false;
   }
 }
 
@@ -121,7 +225,7 @@ export class OpenTelemetryClient implements TelemetryClient {
     let meter = this.meters.get(name);
     if (!meter) {
       const otelMeter = this.meterProvider.getMeter(name, this.resource.attributes[ATTR_SERVICE_VERSION] as string);
-      meter = new WrappedMeter(otelMeter);
+      meter = new WrappedMeter(otelMeter, this.log);
       this.meters.set(name, meter);
     }
     return meter;
@@ -161,6 +265,7 @@ export class OpenTelemetryClient implements TelemetryClient {
 
     const nodejsMeter = new WrappedMeter(
       this.meterProvider.getMeter(this.resource.attributes[ATTR_SERVICE_NAME] as string),
+      this.log,
     );
     this.nodejsMetricsMonitor = new NodejsMetricsMonitor(nodejsMeter);
 

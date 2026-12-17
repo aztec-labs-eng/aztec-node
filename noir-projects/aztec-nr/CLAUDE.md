@@ -36,8 +36,9 @@ Follow the Rust stdlib style roughly. See `PublicImmutable` in `state_vars/publi
 
 ### Brevity and attitude
 
-Write for a caller using the API, not for an implementor or an auditor. State what the item does and any restriction a caller must respect, plus the alternative to reach for — then stop. Leave out the internal mechanism and the security rationale behind a restriction: those belong in code comments messages or design docs, not the rustdoc. A reader who hits a restriction needs to know it exists and where to go next, not the argument for why it holds.
+Write a public item's docs for a caller using the API, not for an implementor or an auditor. State what the item does and any restriction a caller must respect, plus the alternative to reach for — then stop. Leave out the internal mechanism and the security rationale behind a restriction: those belong in the docs of the internal code that implements it, in code comments or in design docs, not the rustdoc. A reader who hits a restriction needs to know it exists and where to go next, not the argument for why it holds.
 
+- **Say each thing once, and link to it.** A public item's docs are the source of truth for what it does and guarantees. Internal docs that explain how it achieves that (e.g. a `pub(crate)` module's `//!` docs) link to the public docs for those goals instead of restating them, and a concept explained in one place is linked to from the others, not explained again.
 - **State the restriction, not the reason it's sound.** Say "this can only be used for X", not the multi-sentence explanation of what goes wrong otherwise.
 - **Don't narrate the mechanism.** Key siloing, tree layouts, hash preimages, and similar internals are implementation detail; mention them only when a caller cannot use the API correctly without knowing (and then put them under `## Implementation Details`).
 - **Point to the alternative instead of enumerating trade-offs.** A single "use `[other_fn]` for the other case" beats a paragraph weighing options.

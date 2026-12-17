@@ -8,7 +8,7 @@ import { DateProvider } from '@aztec-labs/foundation/timer';
 import { createStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { protocolContractNames } from '@aztec-labs/protocol-contracts';
 import { BundledProtocolContractsProvider } from '@aztec-labs/protocol-contracts/providers/bundle';
-import { getPublishableStandardContracts } from '@aztec-labs/standard-contracts';
+import { getStandardContracts, publishableStandardContracts } from '@aztec-labs/standard-contracts';
 import { FunctionType, decodeFunctionSignature } from '@aztec-labs/stdlib/abi';
 import type { ArchiverEmitter, BlockHash } from '@aztec-labs/stdlib/block';
 import { DEFAULT_BLOCK_DURATION_MS } from '@aztec-labs/stdlib/config';
@@ -211,14 +211,14 @@ export async function registerProtocolContracts(stores: ArchiverDataStores) {
 }
 
 /**
- * Preloads the standard contracts (AuthRegistry, PublicChecks, HandshakeRegistry) into the archiver store at block 0,
+ * Preloads every version of the {@link publishableStandardContracts} into the archiver store at block 0,
  * mirroring {@link registerProtocolContracts}. Only invoked for test environments (via `testPreloadStandardContracts`),
  * which also seed the matching registration/deployment nullifiers into the genesis nullifier tree so the store and tree
  * stay consistent. Idempotent — skips contracts that already exist (e.g. on node restart).
  */
 export async function registerStandardContracts(stores: ArchiverDataStores) {
   const blockNumber = 0;
-  for (const contract of await getPublishableStandardContracts()) {
+  for (const contract of await getStandardContracts(publishableStandardContracts)) {
     // Skip if already registered (happens on node restart with a persisted store).
     if (await stores.contractClasses.getContractClass(contract.contractClass.id)) {
       continue;

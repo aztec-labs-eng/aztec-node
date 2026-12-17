@@ -1,3 +1,8 @@
+export type { AuthorizationResponse } from './authorization_response.js';
+export type {
+  AuthorizeClassicalOffchainDelivery,
+  ClassicalOffchainDeliveryAuthorizationRequest,
+} from './authorize_classical_offchain_delivery.js';
 export type {
   AuthorizeUtilityCall,
   UtilityCallAuthorizationRequest,
@@ -16,6 +21,8 @@ export { roundDownTxExpirationTimestamp } from '../private_kernel/hints/round_do
 export {
   defaultMessagingSecretStrategy,
   defaultTaggingSecretStrategy,
+  firstAvailableMessagingSecretStrategy,
+  isMessagingSecretStrategyAvailable,
   type ResolveMessagingSecretStrategy,
   type ResolveTaggingSecretStrategy,
   type MessagingSecretStrategy,

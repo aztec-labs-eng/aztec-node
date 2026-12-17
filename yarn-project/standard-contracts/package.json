@@ -6,19 +6,14 @@
   "type": "module",
   "exports": {
     ".": "./dest/index.js",
-    "./*": "./dest/*/index.js",
-    "./*/lazy": "./dest/*/lazy.js",
+    "./lazy": "./dest/lazy.js",
     "./data": "./dest/standard_contract_data.js",
-    "./auth-registry/constants": "./dest/auth-registry/constants.js",
-    "./public-checks/constants": "./dest/public-checks/constants.js",
-    "./multi-call-entrypoint/constants": "./dest/multi-call-entrypoint/constants.js",
     "./handshake-registry/constants": "./dest/handshake-registry/constants.js",
-    "./post-quantum-public-key-registry/constants": "./dest/post-quantum-public-key-registry/constants.js"
+    "./handshake-registry/interactive-handshake": "./dest/handshake-registry/interactive_handshake.js"
   },
   "typedocOptions": {
     "entryPoints": [
-      "./src/index.ts",
-      "./src/auth-registry/index.ts"
+      "./src/index.ts"
     ],
     "name": "Standard Contracts",
     "tsconfig": "./tsconfig.json"
@@ -76,6 +71,7 @@
     ]
   },
   "dependencies": {
+    "@aztec-labs/constants": "workspace:^",
     "@aztec-labs/foundation": "workspace:^",
     "@aztec-labs/stdlib": "workspace:^",
     "buffer": "^6.0.3",

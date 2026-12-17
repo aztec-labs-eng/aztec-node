@@ -1,4 +1,8 @@
-use crate::messages::delivery::OnchainDeliveryMode;
+use crate::ephemeral::EphemeralArray;
+use crate::messages::delivery::{
+    messaging_secret_derivation::{compute_messaging_secret, MessagingSecretKind},
+    OnchainDeliveryMode,
+};
 use crate::note::{HintedNote, note_interface::NoteType};
 use crate::oracle::block_reference::BlockReference;
 
@@ -176,6 +180,28 @@ where
     notes_array
 }
 
+/// Returns every note at `storage_slot` that matches the selection, sorted as requested, as packed hinted notes.
+#[oracle(aztec_utl_getAllNotes)]
+pub(crate) unconstrained fn get_all_notes_oracle<Note, let M: u32>(
+    _owner: Option<AztecAddress>,
+    _storage_slot: Field,
+    _num_selects: u8,
+    _select_by_indexes: [u8; M],
+    _select_by_offsets: [u8; M],
+    _select_by_lengths: [u8; M],
+    _select_values: [Field; M],
+    _select_comparators: [u8; M],
+    _sort_by_indexes: [u8; M],
+    _sort_by_offsets: [u8; M],
+    _sort_by_lengths: [u8; M],
+    _sort_order: [u8; M],
+    _status: u8,
+) -> EphemeralArray<[Field; <HintedNote<Note> as Packable>::N]>
+where
+    // TODO(https://github.com/noir-lang/noir/issues/9399): `Note: Packable` should work here.
+    HintedNote<Note>: Packable,
+{}
+
 /// Where a settled note was created.
 ///
 /// None of this can be cheaply constrained: doing so requires proving the transaction, its inclusion in the block, and
@@ -207,18 +233,34 @@ unconstrained fn get_settled_note_origin_oracle(
     _note_nonce: Field,
 ) -> Option<NoteOrigin> {}
 
-// TODO: Oracles below are generic private log oracles and are not specific to notes. Move them somewhere else.
+// TODO(F-1014): Oracles below are generic private log oracles and are not specific to notes. Move them somewhere else,
+// and derive the address-derived pre messaging secret from `get_shared_secret` instead of an oracle of its own.
 
 /// Returns the sender-side address-derived messaging secret for `(sender, recipient)`.
 ///
-/// The secret is resolved by the simulator rather than computed by the contract.
-///
-/// Returns `None` for an invalid recipient address.
+/// Returns `None` for an invalid recipient address, and fails if PXE does not hold `sender`'s keys or `sender` is not
+/// in the execution's scopes.
 pub unconstrained fn get_address_derived_messaging_secret(
     sender: AztecAddress,
     recipient: AztecAddress,
 ) -> Option<Field> {
-    get_address_derived_messaging_secret_oracle(sender, recipient)
+    get_address_derived_pre_messaging_secret(sender, recipient).map(|pre_messaging_secret| {
+        compute_messaging_secret(MessagingSecretKind::address_derived(), pre_messaging_secret)
+    })
+}
+
+/// Returns the sender-side address-derived pre messaging secret for `(sender, recipient)` (see
+/// [`messaging_secret_derivation`](crate::messages::delivery::messaging_secret_derivation)).
+///
+/// PXE siloes it to the executing contract, as the
+/// [requirements](crate::messages::delivery::messaging_secret_derivation#requirements) ask.
+///
+/// Returns `None` for an invalid recipient address, and fails if `sender`'s keys are not in the execution's scopes.
+pub(crate) unconstrained fn get_address_derived_pre_messaging_secret(
+    sender: AztecAddress,
+    recipient: AztecAddress,
+) -> Option<Field> {
+    get_address_derived_pre_messaging_secret_oracle(sender, recipient)
 }
 
 #[deprecated("use get_address_derived_messaging_secret")]
@@ -234,8 +276,8 @@ pub unconstrained fn get_app_tagging_secret(sender: AztecAddress, recipient: Azt
     get_address_derived_messaging_secret(sender, recipient)
 }
 
-#[oracle(aztec_prv_getAddressDerivedMessagingSecret)]
-unconstrained fn get_address_derived_messaging_secret_oracle(
+#[oracle(aztec_prv_getAddressDerivedPreMessagingSecret)]
+unconstrained fn get_address_derived_pre_messaging_secret_oracle(
     _sender: AztecAddress,
     _recipient: AztecAddress,
 ) -> Option<Field> {}

@@ -1,7 +1,5 @@
 use crate::ephemeral::EphemeralArray;
-use crate::protocol::{address::AztecAddress, hash::sha256_to_field, point::EmbeddedCurvePoint};
-
-global GET_SHARED_SECRET_SINGLE_SLOT: Field = sha256_to_field("AZTEC_NR::GET_SHARED_SECRET_SINGLE_SLOT".as_bytes());
+use crate::protocol::{address::AztecAddress, point::EmbeddedCurvePoint};
 
 #[oracle(aztec_utl_getSharedSecrets)]
 unconstrained fn get_shared_secrets_oracle(
@@ -10,15 +8,15 @@ unconstrained fn get_shared_secrets_oracle(
     contract_address: AztecAddress,
 ) -> EphemeralArray<Field> {}
 
-/// Convenience wrapper around [`get_shared_secrets`] for a single ephemeral public key.
+/// Variant of [`get_shared_secrets`] for a single ephemeral public key.
 ///
-/// Returns `none` when the PXE does not hold `address`'s keys and therefore cannot derive the secret.
+/// Returns `Option::none()` where [`get_shared_secrets`] returns an empty array.
 pub unconstrained fn get_shared_secret(
     address: AztecAddress,
     eph_pk: EmbeddedCurvePoint,
     contract_address: AztecAddress,
 ) -> Option<Field> {
-    let eph_pks: EphemeralArray<EmbeddedCurvePoint> = EphemeralArray::empty_at(GET_SHARED_SECRET_SINGLE_SLOT);
+    let eph_pks: EphemeralArray<EmbeddedCurvePoint> = EphemeralArray::empty();
     eph_pks.push(eph_pk);
     let secrets = get_shared_secrets(address, eph_pks, contract_address);
     if secrets.len() == 1 {
@@ -28,29 +26,21 @@ pub unconstrained fn get_shared_secret(
     }
 }
 
-/// Returns app-siloed shared secrets between `address` and someone who knows the secret keys behind the given
-/// ephemeral public keys.
+/// Returns `address`'s app-siloed ECDH shared secret for each ephemeral public key.
 ///
-/// Each returned Field `s_app` is computed as:
+/// Each secret is shared with whoever knows the secret key behind that ephemeral public key.
+///
+/// Each returned Field is computed as:
 ///
 /// ```text
-/// S     = address_secret * ephPk          (raw ECDH point)
-/// s_app = h(DOM_SEP, S.x, S.y, contract)  (app-siloed scalar)
+/// S      = address_secret * ephPk          (raw ECDH point)
+/// secret = h(DOM_SEP, S.x, S.y, contract)  (app-siloed shared secret)
 /// ```
 ///
-/// where `contract` is the address of the calling contract. The oracle host validates this matches its execution
-/// context.
+/// where `contract` is `contract_address`, which must be the address of the calling contract.
 ///
-/// Without app-siloing, a malicious contract could call this oracle with public information (address, ephPk) and
-/// obtain the same raw secret as the legitimate contract, enabling cross-contract decryption. By including the
-/// contract address in the hash, each contract receives a different `s_app`, preventing this attack.
-///
-/// Callers derive indexed subkeys from `s_app` via
-/// [`derive_shared_secret_subkey`](crate::keys::ecdh_shared_secret::derive_shared_secret_subkey).
-///
-/// Returns an empty array when the PXE does not hold `address`'s keys and therefore cannot derive any secrets. This
-/// happens when syncing the scope of an address the PXE does not control, and is an expected outcome rather than an
-/// error. Any other response length mismatch is a malformed oracle response.
+/// Returns an empty array when the PXE does not hold `address`'s ivsk in scope, and therefore cannot derive any
+/// secrets.
 pub unconstrained fn get_shared_secrets(
     address: AztecAddress,
     eph_pks: EphemeralArray<EmbeddedCurvePoint>,

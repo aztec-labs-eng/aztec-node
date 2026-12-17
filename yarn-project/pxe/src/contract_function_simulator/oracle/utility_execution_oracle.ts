@@ -8,7 +8,7 @@ import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { chunk, times, uniqueBy } from '@aztec-labs/foundation/collection';
 import { Aes128 } from '@aztec-labs/foundation/crypto/aes128';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
-import { Point } from '@aztec-labs/foundation/curves/grumpkin';
+import { type GrumpkinScalar, Point } from '@aztec-labs/foundation/curves/grumpkin';
 import { LogLevels, type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { allToCompletion } from '@aztec-labs/foundation/promise';
 import { MembershipWitness } from '@aztec-labs/foundation/trees';
@@ -21,8 +21,7 @@ import {
   toACVMWitness,
   witnessMapToFields,
 } from '@aztec-labs/simulator/client';
-import { STANDARD_HANDSHAKE_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/handshake-registry/constants';
-import { STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/post-quantum-public-key-registry/constants';
+import { StandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import { type FunctionCall, FunctionSelector } from '@aztec-labs/stdlib/abi';
 import type { AuthWitness } from '@aztec-labs/stdlib/auth-witness';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -31,8 +30,25 @@ import type { CompleteAddress, ContractInstancePreimageWithAddress, PartialAddre
 import { siloNullifier } from '@aztec-labs/stdlib/hash';
 import { type AztecNode, MAX_RPC_LEN } from '@aztec-labs/stdlib/interfaces/client';
 import type { KeyValidationRequest } from '@aztec-labs/stdlib/kernel';
-import { PublicKeys, computeAddressSecret, hashPublicKey } from '@aztec-labs/stdlib/keys';
-import { FlatPublicLogs, MessagingSecret, appSiloEcdhSharedSecret } from '@aztec-labs/stdlib/logs';
+import {
+  KemCiphertext,
+  PostQuantumPublicKey,
+  PublicKeys,
+  computeAddressSecret,
+  derivePostQuantumKeyPair,
+  hashPublicKey,
+  mlKemDecapsulate,
+  mlKemEncapsulate,
+} from '@aztec-labs/stdlib/keys';
+import {
+  FlatPublicLogs,
+  MessagingSecret,
+  type MessagingSecretKind,
+  appSiloEcdhSharedSecret,
+  computeAppSiloedHybridSharedSecret,
+  computeHybridSharedSecret,
+  deriveEcdhSharedSecretPoint,
+} from '@aztec-labs/stdlib/logs';
 import {
   type UnsiloedMessageNullifier,
   getL1ToL2MessageWitness,
@@ -83,8 +99,10 @@ import type { EmbeddedCurvePoint } from '../noir-structs/embedded_curve_point.js
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import type { EventValidationRequest } from '../noir-structs/event_validation_request.js';
 import { type FactCollection, toNoirFactCollection } from '../noir-structs/fact_collection.js';
+import type { FieldChunks } from '../noir-structs/field_chunks.js';
 import type { LogRetrievalRequest } from '../noir-structs/log_retrieval_request.js';
 import type { LogRetrievalResponse } from '../noir-structs/log_retrieval_response.js';
+import type { MlKemEncapsulationResultData } from '../noir-structs/ml_kem_encapsulation_result_data.js';
 import type { NoteData } from '../noir-structs/note_data.js';
 import type { NoteOrigin } from '../noir-structs/note_origin.js';
 import type { NoteValidationRequest } from '../noir-structs/note_validation_request.js';
@@ -140,6 +158,8 @@ export type UtilityExecutionOracleArgs = {
   /** Needed to trigger contract synchronization before nested cross-contract calls. */
   utilityExecutor: (call: FunctionCall, scopes: AztecAddress[]) => Promise<void>;
   transientArrayService: TransientArrayService;
+  /** Holds the ephemeral arrays of the function's call frame. */
+  ephemeralArrayService: EphemeralArrayService;
 };
 
 /**
@@ -152,7 +172,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   private contractLogger: Logger | undefined;
   private aztecnrLogger: Logger | undefined;
   private offchainEffects: OffchainEffect[] = [];
-  private readonly ephemeralArrayService = new EphemeralArrayService();
+  private readonly ephemeralArrayService: EphemeralArrayService;
   protected readonly transientArrayService: TransientArrayService;
   /** Keyed by tx hash string. */
   private readonly txReceiptsCache = new Map<string, Promise<TxReceipt<{ includeTxEffect: true }>>>();
@@ -220,6 +240,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     this.hooks = args.hooks;
     this.utilityExecutor = args.utilityExecutor;
     this.transientArrayService = args.transientArrayService;
+    this.ephemeralArrayService = args.ephemeralArrayService;
   }
 
   public assertCompatibleOracleVersion(major: number, minor: number): void {
@@ -509,6 +530,86 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     maxNotes: number,
     packedHintedNoteLength: number,
   ): Promise<BoundedVec<NoteData>> {
+    const picked = await this.#pickNotesWithOffsetAndLimit(
+      owner,
+      storageSlot,
+      numSelects,
+      selectByIndexes,
+      selectByOffsets,
+      selectByLengths,
+      selectValues,
+      selectComparators,
+      sortByIndexes,
+      sortByOffsets,
+      sortByLengths,
+      sortOrder,
+      status,
+      { offset, limit },
+    );
+    return BoundedVec.from({ data: picked, maxLength: maxNotes, elementSize: packedHintedNoteLength });
+  }
+
+  /**
+   * Gets every note for a contract address and storage slot that matches the selection, sorted as requested.
+   *
+   * Takes the same selection, sorting and status arguments as {@link getNotes}.
+   */
+  public async getAllNotes(
+    owner: Option<AztecAddress>,
+    storageSlot: Fr,
+    numSelects: number,
+    selectByIndexes: number[],
+    selectByOffsets: number[],
+    selectByLengths: number[],
+    selectValues: Fr[],
+    selectComparators: number[],
+    sortByIndexes: number[],
+    sortByOffsets: number[],
+    sortByLengths: number[],
+    sortOrder: number[],
+    status: NoteStatus,
+  ): Promise<EphemeralArray<NoteData>> {
+    const picked = await this.#pickNotesWithOffsetAndLimit(
+      owner,
+      storageSlot,
+      numSelects,
+      selectByIndexes,
+      selectByOffsets,
+      selectByLengths,
+      selectValues,
+      selectComparators,
+      sortByIndexes,
+      sortByOffsets,
+      sortByLengths,
+      sortOrder,
+      status,
+      { offset: 0, limit: 0 },
+    );
+    return EphemeralArray.fromValues(this.ephemeralArrayService, picked);
+  }
+
+  /**
+   * Returns the notes {@link getNotes} matches, paged by `offset` and `limit`.
+   *
+   * Skips the first `offset` notes and keeps at most `limit` (0 keeps all). Only {@link getNotes} pages, because its
+   * callers read the notes into an array of fixed size; {@link getAllNotes} passes 0 for both to get every note.
+   */
+  async #pickNotesWithOffsetAndLimit(
+    owner: Option<AztecAddress>,
+    storageSlot: Fr,
+    numSelects: number,
+    selectByIndexes: number[],
+    selectByOffsets: number[],
+    selectByLengths: number[],
+    selectValues: Fr[],
+    selectComparators: number[],
+    sortByIndexes: number[],
+    sortByOffsets: number[],
+    sortByLengths: number[],
+    sortOrder: number[],
+    status: NoteStatus,
+    { offset, limit }: { offset: number; limit: number },
+  ): Promise<NoteData[]> {
     // Nullified pending notes are already removed from the list.
     const pendingNotes = this.noteCache?.getNotes(this.contractAddress, owner.value, storageSlot) ?? [];
     const pendingNullifiers = this.noteCache?.getNullifiers(this.contractAddress) ?? new Set<bigint>();
@@ -537,7 +638,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
         .join(', ')}`,
     );
 
-    return BoundedVec.from({ data: picked, maxLength: maxNotes, elementSize: packedHintedNoteLength });
+    return picked;
   }
 
   /**
@@ -728,8 +829,10 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   }
 
   /** Fetches pending tagged logs into a freshly allocated ephemeral array and returns it. */
-  public async getPendingTaggedLogsV3(
+  public async getPendingTaggedLogsV5(
     scope: AztecAddress,
+    secretKinds: BoundedVec<MessagingSecretKind>,
+    legacySecretKinds: BoundedVec<MessagingSecretKind>,
     providedSecrets: EphemeralArray<ProvidedSecret>,
   ): Promise<EphemeralArray<PendingTaggedLog>> {
     const secrets = providedSecrets
@@ -737,7 +840,13 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       .map(ps => new MessagingSecret(ps.secret, this.contractAddress, ps.mode));
 
     const logService = this.#createLogService();
-    const retrievedLogs = await logService.fetchTaggedLogs(this.contractAddress, scope, secrets);
+    const retrievedLogs = await logService.fetchTaggedLogs(
+      this.contractAddress,
+      scope,
+      secretKinds.data,
+      legacySecretKinds.data,
+      secrets,
+    );
 
     this.#cacheValidationTxData(retrievedLogs);
 
@@ -888,11 +997,11 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   }
 
   /**
-   * Asserts the executing contract may only access its own slice of PXE DB.
+   * Asserts that `contractAddress` is the executing contract, as a contract can only act as itself.
    */
   #assertOwnContract(contractAddress: AztecAddress): void {
     if (!contractAddress.equals(this.contractAddress)) {
-      throw new Error(`Contract ${this.contractAddress} is not allowed to access ${contractAddress}'s PXE DB`);
+      throw new Error(`Contract ${this.contractAddress} is not allowed to act as ${contractAddress}`);
     }
   }
 
@@ -1038,18 +1147,10 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     ephPks: EphemeralArray<EmbeddedCurvePoint>,
     contractAddress: AztecAddress,
   ): Promise<EphemeralArray<Fr>> {
-    if (!contractAddress.equals(this.contractAddress)) {
-      throw new Error(
-        `getSharedSecrets called with contract address ${contractAddress}, expected ${this.contractAddress}`,
-      );
-    }
+    this.#assertOwnContract(contractAddress);
 
-    assertAllowedScope(address, this.scopes);
-
-    // An address can be in scope without the PXE holding its keys (e.g. syncing a registered but non-owned account),
-    // in which case no secrets can be derived and we return an empty array rather than failing.
-    const recipientCompleteAddress = await this.addressStore.getCompleteAddress(address);
-    if (!recipientCompleteAddress) {
+    const addressSecret = await this.#getAddressSecret(address);
+    if (!addressSecret) {
       this.logger.warn(
         `Computing shared secrets for address ${address} whose keys are not held - returning no secrets`,
         {
@@ -1059,9 +1160,6 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       );
       return EphemeralArray.fromValues<Fr>(this.ephemeralArrayService, []);
     }
-    const ivpkMHash = await hashPublicKey(recipientCompleteAddress.publicKeys.ivpkM);
-    const ivskM = await this.keyStore.getMasterSecretKey(ivpkMHash);
-    const addressSecret = await computeAddressSecret(await recipientCompleteAddress.getPreaddress(), ivskM);
 
     const ephPkPoints = ephPks.readAll(this.ephemeralArrayService);
     const secrets = await allToCompletion(
@@ -1069,6 +1167,98 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     );
 
     return EphemeralArray.fromValues(this.ephemeralArrayService, secrets);
+  }
+
+  /**
+   * Encapsulates a KEM shared secret to a post-quantum public key, with `seed` for randomness.
+   * @returns The KEM shared secret and its ciphertext, or none if `publicKey` is not a valid ML-KEM-768 public key.
+   */
+  public mlKemEncapsulate(publicKey: FieldChunks, seed: number[]): Option<MlKemEncapsulationResultData> {
+    let key: PostQuantumPublicKey;
+    try {
+      key = PostQuantumPublicKey.fromFields(publicKey.fields);
+    } catch {
+      // The fields are not a valid post-quantum public key.
+      return Option.none();
+    }
+
+    const encapsulation = mlKemEncapsulate(key, Buffer.from(seed));
+    if (!encapsulation) {
+      return Option.none();
+    }
+
+    return Option.some({
+      sharedSecret: { fields: encapsulation.sharedSecret.toFields() },
+      ciphertext: { fields: encapsulation.ciphertext.toFields() },
+    });
+  }
+
+  /**
+   * Computes `address`'s app-siloed hybrid shared secret for `ephPk` and `kemCiphertext`.
+   * @throws If `address` is not in the execution's allowed scopes.
+   */
+  public async getHybridSharedSecret(
+    address: AztecAddress,
+    ephPk: EmbeddedCurvePoint,
+    kemCiphertext: FieldChunks,
+    contractAddress: AztecAddress,
+  ): Promise<Option<Fr>> {
+    this.#assertOwnContract(contractAddress);
+
+    const addressSecret = await this.#getAddressSecret(address);
+    if (!addressSecret) {
+      this.logger.warn(
+        `Computing a hybrid shared secret for address ${address} whose keys are not held - returning no secret`,
+        {
+          address,
+          contractAddress: this.contractAddress,
+        },
+      );
+      return Option.none();
+    }
+
+    const ephPkPoint = new Point(ephPk.x, ephPk.y);
+    if (ephPkPoint.isInfinite || !ephPkPoint.isOnCurve()) {
+      return Option.none();
+    }
+    let ciphertext: KemCiphertext;
+    try {
+      ciphertext = KemCiphertext.fromFields(kemCiphertext.fields);
+    } catch {
+      return Option.none();
+    }
+
+    const [masterTaggingSecretKey, ecdhSharedSecret, recipientPoint] = await Promise.all([
+      this.keyStore.getMasterTaggingSecretKey(address),
+      deriveEcdhSharedSecretPoint(addressSecret, ephPkPoint),
+      address.toAddressPoint(),
+    ]);
+    const { secretKey } = derivePostQuantumKeyPair(masterTaggingSecretKey);
+    const hybridSharedSecret = await computeHybridSharedSecret(
+      mlKemDecapsulate(ciphertext, secretKey),
+      ecdhSharedSecret,
+      ephPkPoint,
+      recipientPoint,
+    );
+
+    return Option.some(await computeAppSiloedHybridSharedSecret(hybridSharedSecret, this.contractAddress));
+  }
+
+  /**
+   * Returns the secret key of the address point of `address`, or undefined when the PXE does not hold its keys. An
+   * address can be in scope without them, e.g. when syncing a registered but non-owned account.
+   * @throws If `address` is not in the execution's allowed scopes.
+   */
+  async #getAddressSecret(address: AztecAddress): Promise<GrumpkinScalar | undefined> {
+    assertAllowedScope(address, this.scopes);
+
+    const completeAddress = await this.addressStore.getCompleteAddress(address);
+    if (!completeAddress) {
+      return undefined;
+    }
+    const ivskM = await this.keyStore.getMasterSecretKey(await hashPublicKey(completeAddress.publicKeys.ivpkM));
+
+    return computeAddressSecret(await completeAddress.getPreaddress(), ivskM);
   }
 
   public pushEphemeral(slot: Fr, elements: Fr[]): number {
@@ -1235,6 +1425,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       log: this.logger,
       // Shared across the whole execution tree: nested utility frames inherit the caller's transient-array store.
       transientArrayService: this.transientArrayService,
+      ephemeralArrayService: new EphemeralArrayService(),
     });
 
     const initialWitness = toACVMWitness(0, args);
@@ -1433,12 +1624,17 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
 }
 
 // Cross-contract utility calls that any contract may make without an `authorizeUtilityCall` hook. Aztec.nr makes these
-// on the app's behalf, and each is safe to make for any app.
-const PREAUTHORIZED_UTILITY_CALLS: { contract: AztecAddress; signatures: string[] }[] = [
+// on the app's behalf, and each is safe to make for any app. The functions can differ between the versions of a contract,
+// and what makes one safe holds in every version that has it.
+const PREAUTHORIZED_UTILITY_CALLS: { versions: AztecAddress[]; signatures: string[] }[] = [
   {
     // Aztec.nr's message delivery and discovery read handshakes from the handshake registry.
-    contract: STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
+    versions: Object.values(StandardContractAddress.HandshakeRegistry),
     signatures: [
+      // Siloes every returned secret to `msg_sender`.
+      'get_incoming_handshakes((Field),u32)',
+      // Siloes every returned secret to `msg_sender`.
+      'get_outgoing_handshakes((Field),(Field),u32)',
       // Only exposes ephemeral public keys, from which the shared secret cannot be derived without the recipient's
       // secret keys.
       'get_non_interactive_handshakes((Field),u32)',
@@ -1448,7 +1644,7 @@ const PREAUTHORIZED_UTILITY_CALLS: { contract: AztecAddress; signatures: string[
   },
   {
     // Aztec.nr reads recipients' post-quantum public keys from the post-quantum public key registry.
-    contract: STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS,
+    versions: Object.values(StandardContractAddress.PostQuantumPublicKeyRegistry),
     signatures: [
       // Only returns public keys.
       'get_post_quantum_public_key((Field))',
@@ -1470,7 +1666,9 @@ async function isPreauthorizedUtilityCall(
   targetContractAddress: AztecAddress,
   functionSelector: FunctionSelector,
 ): Promise<boolean> {
-  const calls = PREAUTHORIZED_UTILITY_CALLS.find(({ contract }) => contract.equals(targetContractAddress));
+  const calls = PREAUTHORIZED_UTILITY_CALLS.find(({ versions }) =>
+    versions.some(version => version.equals(targetContractAddress)),
+  );
   if (!calls) {
     return false;
   }

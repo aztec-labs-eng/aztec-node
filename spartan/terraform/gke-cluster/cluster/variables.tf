@@ -28,6 +28,18 @@ variable "enable_workload_identity" {
 }
 
 
+variable "infra_2core_pool_size" {
+  description = "how many 2 core infra nodes to schedule for this cluster"
+  type = object({
+    min = number
+    max = number
+  })
+  default = {
+    min = 0
+    max = 0
+  }
+}
+
 variable "infra_8core_pool_size" {
   description = "how many 8 core nodes to schedule for this cluster"
   type = object({

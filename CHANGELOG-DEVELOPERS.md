@@ -39,11 +39,110 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### New features
 
+- **Unconstrained onchain messages can establish post-quantum non-interactive handshakes**, whose secrets stay private even if the recipient's address key is broken, for example with a quantum computer. `MessageDelivery::onchain_unconstrained().via_post_quantum_non_interactive_handshake()` reuses a post-quantum handshake the sender has established with the recipient, or else establishes one through the handshake registry's new `post_quantum_non_interactive_handshake`. Establishing the handshake fails if the recipient has not registered a post-quantum public key. These handshakes don't support constrained delivery, so a later constrained message to the recipient establishes another handshake. Without a `via_` method, a message follows the PXE's strategy, whose default establishes one for an unconstrained message to a recipient who has registered a post-quantum public key. Their `details` equal `HandshakeDetails::post_quantum_non_interactive()`. In Noir tests, `MessagingSecretStrategy::post_quantum_non_interactive_handshake()` selects the strategy, `txe_oracles::derive_post_quantum_public_key` returns the post-quantum public key of a `TestEnvironment` account, and `register_post_quantum_public_key`, in `aztec::test::helpers::post_quantum`, registers it, or the invalid key `make_invalid_post_quantum_public_key` returns.
+- **Different contracts can make their first constrained deliveries with the same handshake in concurrent transactions.** The handshake registry's `validate_handshake_for_constrained_delivery` emits no notes, nullifiers or logs, so transactions that validate the same handshake no longer conflict.
+- **Noir tests can establish interactive handshakes**, with `TestEnvironmentOptions::with_interactive_handshakes_signed()`. The test environment then signs interactive handshakes for their recipients, as the recipients' wallets would, so a test can call the registry's `interactive_handshake` or deliver messages with `MessagingSecretStrategy::interactive_handshake()`. The recipient must be an account created in the test. Without the option, the registry's requests for a recipient's signature fail, as they do in a wallet that answers none.
+- **A contract can create a message from an account to itself that another account emits**, with the newly public `get_recipient_tsk_messaging_secret` (in `aztec::messages::delivery::messaging_secret_derivation`), `raw_tag_from_secret_and_index` and `unconstrained_log_tag_from_raw_tag` (in `aztec::messages::delivery`), and `aes128::encrypt_with_messaging_secret` (in `aztec::messages::encryption`). A message encrypted with the account's recipient-tsk messaging secret, in a log tagged with `unconstrained_log_tag_from_raw_tag(raw_tag_from_secret_and_index(secret, index))`, is found like the messages delivered with `via_recipient_tsk_secret`. The index must be reserved first, with the PXE's `reserveTaggingIndex`.
+- **Offchain messages can be post-quantum.** If the recipient has registered a post-quantum public key, `MessageDelivery::offchain()` encrypts the message with a hybrid secret, so that it stays private even if the recipient's address key is broken, for example with a quantum computer. If they have not registered, the message is encrypted with a secret derived from their address key, as before. The wallet can refuse the latter, as it is less secure, which makes the delivery fail. `MessageDelivery::offchain().via_hybrid_secret()` forces the message to be post-quantum: the delivery fails if the recipient has not registered a key. All offchain messages have 52 fields, so they don't reveal whether they are post-quantum.
+- **`do_sync_state_with_secrets` syncs with only the messaging secrets a custom sync handler selects**, in a `SyncSecretsOptions`. A contract that calls it needs a PXE on oracle interface 33.7 or later. `get_incoming_handshake_messaging_secrets`, in `aztec::messages::delivery::handshake`, returns the messaging secrets of the handshakes established with an account, each with the delivery modes it supports, to pass to `with_provided_secrets`.
 - **`MessagingSecretStrategy::recipient_tsk()` selects the `recipient-tsk` strategy in Noir tests** ([#642](https://github.com/aztec-labs-eng/aztec-node/pull/642)), set with `with_default_messaging_secret_strategy`. It is also the default strategy PXE uses if the recipient keys are in scope, so unconstrained sends to any `TestEnvironment` account, self-sends included, also use it.
 - **`get_tx_effects_with_block` returns each settled transaction's effects with the block that included it** ([#550](https://github.com/aztec-labs-eng/aztec-node/pull/550)). A contract that calls it needs a PXE on oracle interface 33.1 or later.
 - **`NoteValidationRequest` is public** ([#535](https://github.com/aztec-labs-eng/aztec-node/pull/535)), exported from `aztec::messages::processing` with `owner()`, `storage_slot()`, `packed_note()` and `tx_hash()` accessors.
 
 #### Breaking changes
+
+- **`view_notes` and `PrivateSet::view_notes` return every matching note, in an `EphemeralArray`**, so contracts no longer read notes in pages of `MAX_NOTES_PER_PAGE` with one call per page. `NoteViewerOptions` loses `limit`, `offset`, `set_limit` and `set_offset`. Read the notes with `len()` and `get(i)`, or with `for_each`, `map` and `filter`. A utility function that returns notes converts them with `to_bounded_vec()`, or copies one page from an offset itself. Contracts built with this version need a PXE on oracle interface 33.14 or later.
+
+  ```diff
+  - let options = NoteViewerOptions::new().set_offset(offset);
+  - let notes = set.view_notes(options);
+  - for i in 0..options.limit {
+  -     if i < notes.len() {
+  -         balance += notes.get_unchecked(i).value;
+  -     }
+  - }
+  + let notes = set.view_notes(NoteViewerOptions::new());
+  + for i in 0..notes.len() {
+  +     balance += notes.get(i).value;
+  + }
+  ```
+
+- **Notes must implement `Serialize` and `Deserialize`**, or `#[note]` and `#[custom_note]` fail to compile, since `view_notes` returns notes in an `EphemeralArray`. Derive them above the note macro:
+
+  ```diff
+  - #[derive(Eq, Packable)]
+  + #[derive(Deserialize, Eq, Packable, Serialize)]
+    #[note]
+    pub struct MyNote {
+  ```
+
+- **`TestEnvironment::offchain_messages` returns every message the last call emitted, in an `EphemeralArray<OffchainMessage>`**, instead of at most 64 in a `BoundedVec`. Code that reads it with `len()` and `get(i)` needs no change. Tests built with this version need a test environment on TXE oracle version 14.
+
+- **`do_sync_state_without_handshake_discovery` is removed.** A custom sync handler that called it calls `do_sync_state_with_secrets` with `SyncSecretsOptions::new().with_all_kinds()`, from `aztec::messages::discovery::sync_secrets_options`, which syncs with the same messaging secrets.
+
+  ```diff
+  - do_sync_state_without_handshake_discovery(contract_address, compute_note_hash, compute_note_nullifier, process_custom_message, offchain_inbox_sync, scope);
+  + do_sync_state_with_secrets(contract_address, compute_note_hash, compute_note_nullifier, process_custom_message, offchain_inbox_sync, scope, SyncSecretsOptions::new().with_all_kinds());
+  ```
+
+- **The handshake registry keeps every handshake of a sender with a recipient, and its `get_app_siloed_secrets` is renamed `get_outgoing_handshakes` and returns a page of them, newest first, with each one's details along with its app-siloed secrets.** Storing a handshake no longer replaces the sender's previous one with the recipient. The function takes a `page_offset` and returns a `HandshakePage<OutgoingHandshake>`, whose `items` hold up to `MAX_HANDSHAKES_PER_PAGE` `OutgoingHandshake`s and whose `total_count` is the number of handshakes. Each one's `secrets` are the `AppSiloedHandshakeSecrets` the function returned before, and its `details` record how the handshake was established, whether it is post-quantum, and, with `supports_constrained_delivery()`, whether it supports constrained delivery. Compare the `details` with `HandshakeDetails::non_interactive()`, `HandshakeDetails::interactive()` or `HandshakeDetails::post_quantum_non_interactive()`. These types and `get_preferred_outgoing_handshake_for_constrained_delivery` are in `aztec::messages::delivery::handshake`, where `GET_APP_SILOED_SECRETS_SELECTOR` is renamed `GET_OUTGOING_HANDSHAKES_SELECTOR`. A contract that wants the secrets of the handshake constrained delivery reuses, the newest post-quantum handshake that supports it or else the newest that supports it, calls `get_preferred_outgoing_handshake_for_constrained_delivery` instead of the registry.
+
+  ```diff
+  - let secrets = self.call(registry.get_app_siloed_secrets(sender, recipient));
+  + let secrets = get_preferred_outgoing_handshake_for_constrained_delivery(sender, recipient).map(|handshake| handshake.secrets);
+  ```
+
+- **The handshake registry's `validate_handshake` is renamed `validate_handshake_for_constrained_delivery`, and rejects a handshake that does not support constrained delivery.** It accepts every handshake stored for the sender and recipient, not only the newest. `VALIDATE_HANDSHAKE_SELECTOR` is renamed `VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR`, in `aztec::messages::delivery::handshake`.
+
+  ```diff
+  - self.call(registry.validate_handshake(sender, recipient, secrets));
+  + self.call(registry.validate_handshake_for_constrained_delivery(sender, recipient, secrets));
+  ```
+
+- **`TestEnvironment::execute_utility` and `execute_utility_opts` take the accounts in scope as their first argument.** A utility function run from a Noir test now sees only the notes and secrets of those accounts, as it does when run from a wallet, instead of those of every account in the environment. Pass the accounts whose private information the function reads, or `[]` if it reads none. An address set with `ExecuteUtilityOptions::with_from` is not in scope unless it is also passed. Only the accounts in scope are synced, which makes these calls faster in tests with many accounts or contracts.
+
+  ```diff
+  - env.execute_utility(Token::at(token).balance_of_private(owner));
+  + env.execute_utility([owner], Token::at(token).balance_of_private(owner));
+  ```
+
+- **The `shared` field of `AppSiloedHandshakeSecrets`, in `aztec::messages::delivery::handshake`, is replaced by `pre_messaging_secret`, and its new `messaging_secret()` returns the messaging secret of the handshake's messages.** The old field is removed, so code still using it no longer compiles.
+
+  ```diff
+  - let secret = secrets.shared;
+  + let secret = secrets.messaging_secret();
+  ```
+
+- **The handshake registry protects each handshake from forgery with a nullifier, so `protect_from_forgery`, `forgery_protected_eph_pk` and `DiscoveredHandshake` are removed from `aztec::messages::delivery::handshake`, and its `get_non_interactive_handshakes` is renamed `get_incoming_handshakes` and returns each handshake's pre messaging secret and details.** Each handshake the registry stores is a single field, its handshake secret, and storing it emits a nullifier, so a transaction that stores the same handshake secret again is rejected. `get_incoming_handshakes` returns a `HandshakePage<IncomingHandshake>` of the handshakes discovered for the recipient, interactive ones included. Each `IncomingHandshake` holds the handshake's pre messaging secret for the calling contract, instead of its ephemeral public key, and its `details`, whose `supports_constrained_delivery()` says whether its messages can be delivered under constrained delivery. `HandshakePage` takes its item type as a parameter, and `GET_NON_INTERACTIVE_HANDSHAKES_SELECTOR` is renamed `GET_INCOMING_HANDSHAKES_SELECTOR`. Contracts compiled with this version use a standard handshake registry at a new address, which holds none of the handshakes established through the earlier one.
+
+  ```diff
+  - let handshake = page.items.get(i);
+  - let eph_pk = forgery_protected_eph_pk(handshake.eph_pk, recipient_point);
+  - let secret = get_shared_secret(recipient, eph_pk, contract_address).unwrap();
+  + let pre_messaging_secret = page.items.get(i).pre_messaging_secret;
+  ```
+
+- **`deliver_offchain_message` is renamed `deliver_offchain_message_with_ecdh_secret`, and is unconstrained**, so calling it takes an `unsafe` block.
+
+  ```diff
+  - deliver_offchain_message(ciphertext, recipient);
+  + // Safety: offchain messages are unconstrained.
+  + unsafe { deliver_offchain_message_with_ecdh_secret(ciphertext, recipient) };
+  ```
+
+- **`OffchainMessage.ciphertext` is renamed `payload` and has a larger capacity, and `OffchainMessageWithTx` has a new `messaging_secret` field.** The payload has 52 fields, or 15 in messages from contracts built with earlier versions, and `offchain_receive` rejects any other length. Code that spells out its capacity replaces `MESSAGE_CIPHERTEXT_LEN` with `OFFCHAIN_MESSAGE_PAYLOAD_LEN`, from `aztec::messages::offchain_messages`. Custom `OffchainInboxSync` functions get the ciphertext and the messaging secret of a message with `get_message_ciphertext` and `derive_hybrid_messaging_secret`, from `aztec::messages::processing::offchain`.
+
+  ```diff
+  - let ciphertext: BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN> = message.ciphertext;
+  + let payload: BoundedVec<Field, OFFCHAIN_MESSAGE_PAYLOAD_LEN> = message.payload;
+
+   OffchainMessageWithTx {
+  -    message_ciphertext: message.ciphertext,
+  +    message_ciphertext: get_message_ciphertext(message),
+  +    messaging_secret: derive_hybrid_messaging_secret(message, contract_address),
+       resolved_tx,
+   }
+  ```
 
 - **`compute_secret_hash` is renamed `compute_private_content_hash`, and it returns a different hash** ([#689](https://github.com/aztec-labs-eng/aztec-node/pull/689)). The two application fields of an L1-to-L2 message are renamed for what they are: `content` is the message's public content hash, and its secret hash is its private content hash. The preimage a contract reveals to consume the message is its private content, which the application defines: a single claim secret, as in the fee juice and token bridges, or something richer. The hash now uses the `DOM_SEP__PRIVATE_CONTENT_HASH` domain separator, so a contract built with this version cannot consume a message whose hash was computed the old way: claim pending messages before upgrading, or send them again afterwards. `consume_l1_to_l2_message`, `compute_l1_to_l2_message_hash` and `compute_l1_to_l2_message_nullifier` keep their arguments in the same order, under the new names.
 
@@ -74,7 +173,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
   + let plaintext = aes128::decrypt_with_ecdh_secret(ciphertext, recipient, contract_address);
   ```
 
-- **Onchain messages are encrypted with the messaging secret that tags them** ([#651](https://github.com/aztec-labs-eng/aztec-node/pull/651)), instead of with a Diffie-Hellman exchange against the recipient's address keys. Offchain messages still use the address keys, and messages sent by earlier versions still decrypt. Contracts compiled with this version need a PXE on oracle interface 33.4 or later. `process_message_ciphertext` takes the message's messaging secret after the ciphertext: for a message found by a tag, pass the secret that produced the tag; `Option::none()` decrypts with the recipient's address keys only, which is right for offchain messages but misses onchain messages sent by this version. `EPH_PK_X_SIZE_IN_FIELDS` is renamed `SALT_OR_EPH_PK_X_SIZE_IN_FIELDS`.
+- **Onchain messages are encrypted with the messaging secret that tags them** ([#651](https://github.com/aztec-labs-eng/aztec-node/pull/651)), instead of with a Diffie-Hellman exchange against the recipient's address keys. Messages sent by earlier versions still decrypt. Contracts compiled with this version need a PXE on oracle interface 33.4 or later. `process_message_ciphertext` takes the message's messaging secret after the ciphertext: for a message found by a tag, pass the secret that produced the tag; for an offchain message, pass `OffchainMessageWithTx.messaging_secret`. `Option::none()` decrypts with the recipient's address keys only, which misses onchain messages sent by this version and offchain messages that are post-quantum. `EPH_PK_X_SIZE_IN_FIELDS` is renamed `SALT_OR_EPH_PK_X_SIZE_IN_FIELDS`.
 
   ```diff
    process_message_ciphertext(
@@ -93,6 +192,9 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Deprecations
 
+- **`MAX_NOTES_PER_PAGE` and `BalanceSet::balance_of_with_offset` are deprecated**, since `view_notes` returns every note. A contract that returns notes in pages defines its own page size, and `balance_of` replaces `balance_of_with_offset`. Noir does not warn on `MAX_NOTES_PER_PAGE`.
+- **`compute_arbitrary_secret_messaging_secret` replaces `compute_directional_app_secret`** in `test::helpers::messaging_secret_strategy`. The old name still works and is deprecated.
+- **`derive_aes_symmetric_key_and_iv_from_encryption_secret` replaces `derive_aes_symmetric_key_and_iv_from_shared_secret`** in `aztec::messages::encryption::aes128` ([#756](https://github.com/aztec-labs-eng/aztec-node/pull/756)). The old name still works and is deprecated.
 - **`try_get_sk_app` replaces `get_nhk_app`, `get_ovsk_app` and `get_key_validation_request`.** The old functions still work and are deprecated. `try_get_sk_app`, in `aztec::keys::getters`, takes the type of the key (`KeyType::nullifier_hiding()`, `incoming_viewing()`, `outgoing_viewing()` or `tagging()`), and returns `None` instead of failing when no account in scope has the key. Code that relied on the failure calls `expect` on the result.
 
   ```diff
@@ -105,6 +207,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Fixes
 
+- **Contracts discover notes faster.** Aztec.nr no longer looks for notes whose nonce doesn't match the position of their hash in the transaction, which the kernels cannot produce. Finding a note's nonce now takes two hashes per note hash in the transaction instead of a fixed 128. Contracts get the improvement once recompiled.
 - **A utility function called from a private function sees the notes and nullifiers the transaction created before the call**, as the private function itself does. These used to only see settled state, so e.g. several sends in one transaction to a recipient with no handshake each established a new handshake. The later sends now reuse the handshake the first one establishes instead of replacing it. The change is in the PXE, so contracts need no recompilation. A utility function's initialization check still fails in the transaction that initializes the contract, as the public part of initialization hasn't run yet, now with `Contract initialization is not yet settled`.
 - **A note owned by another account in the same PXE no longer breaks the recipient's sync.** When a note's message reached an account other than its owner, for example through `deliver_to`, and the owner was another account in the recipient's PXE, the recipient's sync of that contract failed with `Key validation request denied`, and every later sync failed the same way. Discovery now skips such a note, as it already did for owners the PXE doesn't know. Notes declared with `#[note]` and `UintNote` get the fix once their contract is recompiled, and the recompiled contract needs a PXE on oracle interface 33.6 or later. A note with its own `compute_nullifier_unconstrained` should get the key with the new `try_get_sk_app`, which returns `None` when no account in scope has it.
 
@@ -122,11 +225,121 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### New features
 
+- **The sender's copy of a handshake stays private from someone able to break the sender's address key**, for example with a quantum computer. The copy holds the handshake secret, from which the secrets of the messages sent with the handshake derive, and the handshake registry now delivers it with a secret derived from the sender's tagging secret key instead of from their address key. An interactive handshake whose shared secret is post-quantum is therefore post-quantum too.
+- **Recipients discover the interactive handshakes they sign**, with no need to register them. The sender emits a message that the recipient creates, from which the recipient's PXE discovers the handshake. A PXE restored from an account's keys therefore finds the messages of these handshakes too. `PXE.reserveTaggingIndex` reserves the tagging index that the recipient's wallet creates that message with: the PXE uses it for no other message until the reservation expires, 24 hours after the PXE's latest synced block. At most 84 indexes can be reserved or pending finalization at a time for each account and contract.
+- **Offchain messages can be post-quantum**, which they are if their recipient has registered a post-quantum public key. If the recipient has not, the PXE calls the new `authorizeClassicalOffchainDelivery` hook, with which a wallet can refuse to deliver the message, making the execution fail. The delivery is authorized if there is no hook. Contracts compiled against an earlier Aztec.nr deliver messages that are not post-quantum, without calling the hook.
 - **The `recipient-tsk` messaging secret strategy derives a message's secret from the recipient's tagging secret key** ([#642](https://github.com/aztec-labs-eng/aztec-node/pull/642)). Unlike with an address-derived secret, an attacker who breaks the recipient's address key, for example with a quantum computer, cannot compute its tags. It can only be used for unconstrained delivery to a recipient whose keys the PXE holds and who is in the execution's scopes, which `MessagingSecretStrategyRequest.recipientTskAvailable` reports. The send fails otherwise.
 - **`getPrivateEvents` returns each event's commitment randomness**, in `PackedPrivateEvent.randomness` ([#618](https://github.com/aztec-labs-eng/aztec-node/pull/618)). Together with the event's selector and packed content it is the preimage of the event's commitment, so a user can disclose a single private event: anyone can recompute the commitment, silo it with the contract address and find it in the nullifier tree. `BaseWallet.getPrivateEvents` is unchanged, so apps behind a wallet do not receive it.
 - **The `resolveExpirationAndPadding` hook lets a wallet choose a transaction's expiration timestamp and side-effect padding** ([#601](https://github.com/aztec-labs-eng/aztec-node/pull/601)). The PXE calls it before the final reset and tail kernels, and in kernelless simulation, with the anchor block's timestamp, the latest expiration the kernels allow, and how many side effects of each kind the transaction creates. The hook returns the expiration timestamp to publish and the length to pad each side-effect array to. The PXE fills the padding with random values shaped like real side effects, and rejects answers the kernels cannot publish. Simulation pads the same way, so its gas estimate includes the padding. `roundDownTxExpirationTimestamp` is exported so a hook can keep the default expiration. Without the hook, proving behaves as before.
 
 #### Breaking changes
+
+- **`getStandardContracts`, in `@aztec-labs/standard-contracts`, replaces the getter of each standard contract, such as `getStandardAuthRegistry`, and returns every version of each.** A contract calls the version of a standard contract that its release of Aztec.nr does, so a PXE needs all of them: contracts compiled with Aztec.nr 6.0 to 6.2 fail if it does not have the handshake registry of those releases. A wallet that does not pass a `preloadedContractsProvider` needs no change, since the PXE preloads every version, and Aztec.nr's reads from each version need no authorization. A provider replaces what the PXE preloads, so a wallet that passes one moves from the getters to `getStandardContracts`. The getters' imports, `@aztec-labs/standard-contracts/auth-registry` and the like, become `@aztec-labs/standard-contracts`, and `@aztec-labs/standard-contracts/auth-registry/lazy` and the like become `@aztec-labs/standard-contracts/lazy`, which loads each artifact only when it is needed. Each contract it returns has a `version`, named after the first stable release that shipped it, or `'unstable'` if none has. `getPublishableStandardContracts()` is replaced by `getStandardContracts(publishableStandardContracts)`.
+
+  A wallet that preloads some standard contracts passes their names, and gets every version of each:
+
+  ```diff
+  - import { getStandardAuthRegistry } from '@aztec-labs/standard-contracts/auth-registry/lazy';
+  - import { getStandardMultiCallEntrypoint } from '@aztec-labs/standard-contracts/multi-call-entrypoint/lazy';
+  + import { getStandardContracts } from '@aztec-labs/standard-contracts/lazy';
+
+   preloadedContractsProvider: {
+  -  getPreloadedContracts: async () => [await getStandardMultiCallEntrypoint(), await getStandardAuthRegistry()],
+  +  getPreloadedContracts: () => getStandardContracts(['MultiCallEntrypoint', 'AuthRegistry']),
+   },
+  ```
+
+  A wallet that preloads a single version of a contract filters on it. Contracts compiled with a release that uses another version then fail when they call it:
+
+  ```diff
+  - import { getStandardHandshakeRegistry } from '@aztec-labs/standard-contracts/handshake-registry/lazy';
+  + import { getStandardContracts } from '@aztec-labs/standard-contracts/lazy';
+
+   preloadedContractsProvider: {
+  -  getPreloadedContracts: async () => [await getStandardHandshakeRegistry()],
+  +  getPreloadedContracts: async () =>
+  +    (await getStandardContracts(['HandshakeRegistry'])).filter(({ version }) => version === '6.0.0'),
+   },
+  ```
+
+  A wallet that adds contracts of its own to the standard ones adds them to all of them:
+
+  ```diff
+  - import { getStandardAuthRegistry } from '@aztec-labs/standard-contracts/auth-registry/lazy';
+  - import { getStandardHandshakeRegistry } from '@aztec-labs/standard-contracts/handshake-registry/lazy';
+  - import { getStandardMultiCallEntrypoint } from '@aztec-labs/standard-contracts/multi-call-entrypoint/lazy';
+  + import { getStandardContracts } from '@aztec-labs/standard-contracts/lazy';
+
+   preloadedContractsProvider: {
+  -  getPreloadedContracts: async () => [
+  -    await getStandardMultiCallEntrypoint(),
+  -    await getStandardAuthRegistry(),
+  -    await getStandardHandshakeRegistry(),
+  -    ...myContracts,
+  -  ],
+  +  getPreloadedContracts: async () => [...(await getStandardContracts()), ...myContracts],
+   },
+  ```
+
+- **`@aztec-labs/standard-contracts/data` holds the data of each version of the standard contracts**, as in `StandardContractAddress.HandshakeRegistry['6.0.0']`, where a version is named after the first stable release that shipped it. `StandardContractAddress.AuthRegistry` was an address, and is now a record of the versions. `LatestStandardContractAddress.AuthRegistry` is the address that contracts compiled with the same release call, and code acting for a contract compiled with an earlier release uses the version of that release instead. `StandardContractSalt`, `StandardContractClassId`, `StandardContractClassIdPreimage`, `StandardContractInitializationHash` and `StandardContractPrivateFunctions` have the same form. The constants of each contract, such as `STANDARD_AUTH_REGISTRY_ADDRESS`, `STANDARD_AUTH_REGISTRY_CLASS_ID` and `STANDARD_AUTH_REGISTRY_SALT`, are removed, because they changed meaning between releases. The artifacts, such as `AuthRegistryArtifact` or what `getAuthRegistryArtifact()` returns, are the `artifact` of what `getStandardContracts` returns.
+
+  ```diff
+  - import { STANDARD_AUTH_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/auth-registry/constants';
+  - import { StandardContractAddress } from '@aztec-labs/standard-contracts/data';
+  + import { LatestStandardContractAddress } from '@aztec-labs/standard-contracts/data';
+
+  - const authRegistry = STANDARD_AUTH_REGISTRY_ADDRESS;
+  - const handshakeRegistry = StandardContractAddress.HandshakeRegistry;
+  + const authRegistry = LatestStandardContractAddress.AuthRegistry;
+  + const handshakeRegistry = LatestStandardContractAddress.HandshakeRegistry;
+  ```
+
+- **The new `new-post-quantum-non-interactive-handshake` messaging secret strategy establishes a non-interactive handshake whose secret stays private from someone able to break elliptic curve keys**, for example with a quantum computer, and `defaultMessagingSecretStrategy` chooses it for an unconstrained message to a recipient who has registered a post-quantum public key, when there is no handshake to reuse and the recipient tsk is not available. It reveals what a `new-non-interactive-handshake` reveals, except that it shows the handshake is post-quantum. It can only be used for unconstrained delivery to a recipient for whom `MessagingSecretStrategyRequest.recipientHasPostQuantumPublicKey` is set. The default still chooses `new-non-interactive-handshake` for constrained delivery and for recipients without a post-quantum public key, so a hook that asks the user before establishing a handshake that is not post-quantum checks for that strategy. An exhaustive switch over `MessagingSecretStrategy` must handle `new-post-quantum-non-interactive-handshake`.
+- **Contracts compiled against Aztec.nr prior to 6.2 get a non-interactive handshake where the `recipient-tsk` messaging secret strategy is resolved**, since they cannot use it, whether the default strategy or a `resolveMessagingSecretStrategy` hook chose it. Their sends to local accounts in scope, self-sends included, therefore establish a handshake with the recipient, and PXE logs a warning to recompile the contract.
+- **`MessagingSecret.computeAddressDerived`, `computeFromArbitrarySecret` and `computeFromRecipientTsk`, in `@aztec-labs/stdlib/logs`, return the messaging secrets of contracts compiled with this version's Aztec.nr**, which derive from the kind of secret they are (`MessagingSecretKind`) with the new `computeMessagingSecret`. The new `computeAddressDerivedPreMessagingSecret` and `computeArbitrarySecretPreMessagingSecret` return the secrets they derive from, which are the messaging secrets of contracts compiled against an earlier Aztec.nr, and `computeRecipientTskPreMessagingSecret` the one `computeFromRecipientTsk` derives from.
+
+- **An interactive handshake is established with a shared secret that the recipient signs, and the response to its request includes a message from which the recipient discovers the handshake**, both of which a wallet that serves these requests must provide. The request no longer carries an ephemeral key: its payload is the recipient's address, the chain id and the version. The wallet returns the handshake's shared secret, a field it agrees on with the sender's wallet however they choose. Whoever knows the shared secret can compute the handshake's messaging secrets, so it must be unpredictable, and the channel that carries the response to the sender's PXE must keep it confidential. A shared secret can be used for a single handshake with each recipient: a transaction that stores one again is rejected. The response's fields are the recipient's public keys, the partial address, the message-signing public key's x-coordinate and the sign of its y-coordinate, the shared secret, the new message (its expiration timestamp, raw tag and ciphertext) and the signature. The signed message's fields are the chain id, the version, the registry's address, the shared secret and the new message. The sender's transaction expires by the message's expiration timestamp. The wallet no longer needs to register the handshake as a messaging secret source, as the recipient's PXE discovers it from that message.
+
+  ```diff
+  - const [recipient, chainId, version, ephPkX] = request.payload;
+  + const [recipient, chainId, version] = request.payload;
+  + const sharedSecret = Fr.random();
+  + const { index, expirationTimestamp } = await pxe.reserveTaggingIndex({ recipient, contractAddress: registry.address });
+  + const { result: interactiveHandshakeMessage } = await registry.methods
+  +   .create_interactive_handshake_message(recipient, sharedSecret, index, expirationTimestamp)
+  +   .simulate({ from: recipient });
+  + const interactiveHandshakeMessageFields = [
+  +   interactiveHandshakeMessage.expiration_timestamp,
+  +   interactiveHandshakeMessage.raw_tag,
+  +   ...interactiveHandshakeMessage.ciphertext,
+  + ].map(field => new Fr(field));
+    const message = await poseidon2HashWithSeparator(
+  -   [chainId, version, registry.address, ephPkX],
+  +   [chainId, version, registry.address, sharedSecret, ...interactiveHandshakeMessageFields],
+      DomainSeparator.INTERACTIVE_HANDSHAKE_SIGNATURE,
+    );
+    const signature = await new Schnorr().constructSignature(message, masterMessageSigningSecretKey);
+    const response = [
+      ...publicKeys.toFields(),
+      partialAddress,
+      mspkX,
+      new Fr(mspkYIsPositive),
+  +   sharedSecret,
+  +   ...interactiveHandshakeMessageFields,
+      ...signatureFields,
+    ];
+  ```
+
+- **The `resolveMessagingSecretStrategy` hook also decides whether a message reuses a handshake its sender has established with the recipient.** The PXE used to reuse that handshake without calling the hook. It now calls the hook for every message whose contract does not choose the derivation, reports a handshake that supports the message's delivery mode (if any: the newest post-quantum one, or the newest if none is post-quantum) in the new `MessagingSecretStrategyRequest.existingHandshake` field, and reuses it only for the new `existing-handshake` strategy. `existingHandshake.postQuantum` tells whether the handshake stays private from someone able to break elliptic curve keys, for example with a quantum computer: a post-quantum non-interactive handshake does, as does an interactive one, provided that the wallets agreed on its shared secret over a post-quantum channel, and a non-interactive handshake that is not post-quantum does not. A wallet told of a handshake that is not post-quantum can establish a `new-interactive-handshake`, which later messages are told of instead. `non-interactive-handshake` and `interactive-handshake` are renamed `new-non-interactive-handshake` and `new-interactive-handshake`, since they now establish a new handshake even when one exists. Contracts compiled against an earlier Aztec.nr still reuse the handshake without calling the hook. The new `MessagingSecretStrategyRequest.recipientHasPostQuantumPublicKey` field reports whether the recipient has registered a post-quantum public key. `defaultMessagingSecretStrategy` reuses an existing handshake first, takes the whole request and returns a promise. The new `isMessagingSecretStrategyAvailable` tells which strategies a message can use, and `firstAvailableMessagingSecretStrategy` picks the first of a list that it can. Code that builds a `MessagingSecretStrategyRequest` must set `existingHandshake` and `recipientHasPostQuantumPublicKey`, and an exhaustive switch over `MessagingSecretStrategy` must handle `existing-handshake`. To keep reusing handshakes, prefer the existing one:
+
+  ```diff
+  - resolveMessagingSecretStrategy: () => Promise.resolve({ type: 'non-interactive-handshake' }),
+  + resolveMessagingSecretStrategy: request =>
+  +   firstAvailableMessagingSecretStrategy(request, [
+  +     { type: 'existing-handshake' },
+  +     { type: 'new-non-interactive-handshake' },
+  +   ]),
+  ```
 
 - **The `resolveTaggingSecretStrategy` hook is renamed `resolveMessagingSecretStrategy`** ([#646](https://github.com/aztec-labs-eng/aztec-node/pull/646)). The PXE no longer reads the old key. TypeScript rejects it in an object literal passed as `PXECreationOptions.hooks`, and in a hooks object that sets no other hook. A hooks object built elsewhere that also sets another hook still type-checks: the hook under the old key is ignored, and the PXE applies `defaultMessagingSecretStrategy` to every message instead.
 
@@ -169,11 +382,15 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Deprecations
 
+- **`MessagingSecret.computeFromHandshakeSecret`, in `@aztec-labs/stdlib/logs`, is deprecated.** It derives the secret of a handshake registered with the deprecated `handshake` kind of `MessagingSecretSource`, which only contracts compiled against an earlier Aztec.nr tag messages with.
+- **The `handshake` kind of `MessagingSecretSource` is deprecated.** Recipients discover the handshakes of the standard handshake registry on their own, interactive ones included, so it is only needed for the interactive handshakes of an earlier registry.
+- **`AuthorizationResponse` replaces `UtilityCallAuthorizationResponse`.** The old name still works and is deprecated.
 - **Tagging secrets are renamed messaging secrets** ([#646](https://github.com/aztec-labs-eng/aztec-node/pull/646)). The old names still work and are deprecated. On the PXE, `registerMessagingSecretSource`, `getMessagingSecretSources` and `removeMessagingSecretSource` replace `registerTaggingSecretSource`, `getTaggingSecretSources` and `removeTaggingSecretSource`, and the `MessagingSecretSource` and `RegisteredMessagingSecretSource` types replace `TaggingSecretSource` and `RegisteredTaggingSecretSource`. In `@aztec-labs/pxe/config`, `MessagingSecretStrategy`, `MessagingSecretStrategyRequest`, `ResolveMessagingSecretStrategy` and `defaultMessagingSecretStrategy` replace `TaggingSecretStrategy`, `TaggingSecretStrategyRequest`, `ResolveTaggingSecretStrategy` and `defaultTaggingSecretStrategy`. In `@aztec-labs/stdlib/logs`, `MessagingSecret`, `MessagingSecretSchema` and `messagingSecretFromString` replace `AppTaggingSecret`, `AppTaggingSecretSchema` and `appTaggingSecretFromString`, and `computeAddressDerivedSharedSecretPoint` replaces `computeSharedTaggingSecret`.
 - **`computeAppSiloedSharedSecretFromPoint` replaces `appSiloEcdhSharedSecretPoint`** in `@aztec-labs/stdlib/logs` ([#620](https://github.com/aztec-labs-eng/aztec-node/pull/620)). The old name still works and is deprecated.
 
 #### Fixes
 
+- **A browser PXE store survives a failed open**. When an open could not acquire the store's files, for example because a terminated worker was still releasing them, SQLite deleted the store's file pool unless one of its files was still held, and the next open started an empty store without an error. A failed open now leaves the store's files in place.
 - **The PXE syncs a contract once per account when its scopes name an account twice**. Any PXE call with a repeated scope started two syncs of the contract for that account and waited for only one. `BaseWallet` deduplicates the scopes of transactions but passes those of `executeUtility` and `getPrivateEvents` on unchanged, so a utility function's `simulate({ from: alice, additionalScopes: [alice] })` was enough. If the other sync failed, or was still writing when the call returned, its error went unhandled, which ends a Node process. A failing sync also reached the caller as an `AggregateError` (`2 of 2 concurrent operations failed`) instead of its own error.
 - **A contract can no longer store notes of another contract in the PXE** ([#743](https://github.com/aztec-labs-eng/aztec-node/pull/743)). A contract processing messages could submit notes under any contract address, with an owner, content and nullifier of its choosing, so a malicious contract could add fake notes to another contract's balances. The PXE now rejects a note whose contract address is not the executing contract's, which fails the execution. Contracts built with Aztec.nr only submit their own notes and need no change.
 - **Errors in PXE logs keep their message and stack** ([#599](https://github.com/aztec-labs-eng/aztec-node/pull/599)). They were logged as `{}`.
@@ -186,10 +403,27 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 #### New features
 
 - **Preview deployments with `planDeployment` from `@aztec-labs/aztec/deploy`**. It resolves accounts, inventories existing on-chain state and returns the same `DeployPlan` reported by `runDeployment`, without funding, sending transactions, writing deployment state or calling `output`. Plan steps now include `address` for resolved contracts and `classId` for publish-mode contracts; deferred addresses remain unavailable until their prerequisites exist. Inventory callbacks and `onPlan` still run.
+- **`SetPublicAuthwitContractInteraction.create`, `lookupValidity` and `RegisterPostQuantumPublicKeyInteraction` accept the address of the registry to use**, as an optional last argument. A contract checks public authwits, and reads post-quantum public keys, in the version of the standard contract that its release of Aztec.nr uses, such as `StandardContractAddress.AuthRegistry['6.0.0']`, so an app acting for a contract compiled with an earlier release passes that version. They use the version that contracts compiled with the same release use if none is passed.
 - **`EthCheatCodes.mineUntilFinalized` mines L1 blocks until a block is final** ([#768](https://github.com/aztec-labs-eng/aztec-node/pull/768)). `cheatCodes.eth.mineUntilFinalized(blockNumber)` mines blocks on anvil until the block that anvil reports as finalized is at or after `blockNumber`. An optional second argument sets the largest number of blocks to mine.
 - **`getAllPublicEvents` returns every public event that matches a filter, oldest first** ([#624](https://github.com/aztec-labs-eng/aztec-node/pull/624)), from `@aztec-labs/aztec.js/events`. The filter is either a block range, whose `fromBlock` is required, or a `txHash`. Every page the read fetches comes from the fork of its `referenceBlock`, which defaults to the node's latest block when the read starts: the read throws if that block leaves the chain, and returns no events after it. One call can make many requests to the node and holds every event in memory, so split long ranges.
 
 #### Breaking changes
+
+- **`offchain_receive` takes a message's `payload` instead of its `ciphertext`** in contracts compiled with this version's Aztec.nr. The payload grows from 15 to 52 fields, so transports need room for about 1.6 kB per message instead of 480 bytes.
+
+  ```diff
+   await contract.methods
+     .offchain_receive([
+       {
+  -      ciphertext: message.payload,
+  +      payload: message.payload,
+         recipient: message.recipient,
+         tx_hash: txHash.hash,
+         anchor_block_timestamp: message.anchorBlockTimestamp,
+       },
+     ])
+     .simulate({ from: message.recipient });
+  ```
 
 - **`computePrivateContentHash` replaces `computeSecretHash`, takes an array, and returns a different hash** ([#689](https://github.com/aztec-labs-eng/aztec-node/pull/689)). It matches Aztec.nr's `compute_private_content_hash`, so a hash from the old helper no longer matches what contracts built with this version consume. `generateClaimSecret` is removed. `L1ToL2Message.content` and `L1ToL2Message.secretHash` are renamed `publicContentHash` and `privateContentHash`. `L2Claim.claimSecret` and `L2Claim.claimSecretHash` keep their names, and the hash is computed the new way. The L1 `Inbox` and `FeeJuicePortal` ABIs of this release rename the same fields, so code that reads `MessageSent` or `DepositToAztecPublic` logs by field name must read `publicContentHash` and `privateContentHash`.
 
@@ -217,6 +451,13 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Breaking changes
 
+- **`aztec-wallet` refers to standard contracts by versioned aliases, such as `contracts:AuthRegistryV6_0_0`.** An alias names the first stable release that shipped that version of the contract, and refers to the same address in every later release. Contracts compiled with different Aztec.nr releases can use different versions, and all of them can be referred to. A plain alias, such as `contracts:AuthRegistry`, now fails with the versions to choose from, including in wallets where an earlier CLI stored it. An alias with one of those names that you gave to a contract of your own still works.
+
+  ```diff
+  - aztec-wallet simulate get_non_interactive_handshakes -ca contracts:HandshakeRegistry --args accounts:alice 0 -f alice
+  + aztec-wallet simulate get_non_interactive_handshakes -ca contracts:HandshakeRegistryV6_0_0 --args accounts:alice 0 -f alice
+  ```
+
 - **`aztec start` listens on `127.0.0.1` by default** ([#800](https://github.com/aztec-labs-eng/aztec-node/pull/800)). The JSON-RPC server and the admin JSON-RPC server, including those of `aztec start --local-network`, now bind to loopback instead of all interfaces. A local network run in Docker, or reached from another machine, needs `--host 0.0.0.0` / `AZTEC_HOST=0.0.0.0`, and `--admin-host` / `AZTEC_ADMIN_HOST` for the admin API.
 
 - **`aztec get-l1-to-l2-message-witness` takes `--private-content` in place of `--secret`** ([#689](https://github.com/aztec-labs-eng/aztec-node/pull/689)). The flag takes one or more fields, the message's private content. For a fee juice or token bridge claim, that is the claim secret. A script that still passes `--secret` fails.
@@ -225,5 +466,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Fixes
 
+- **`aztec test` no longer leaves databases in the temporary directory**. Every Noir test that used the TXE left a few dozen KB behind, and each run at least another 1.5 MB per worker thread, so repeated runs grew it by gigabytes. The TXE now deletes them, including those of tests still running when it is stopped.
 - **A wallet can send a transaction right after a time warp of 24 hours on the local network** ([#769](https://github.com/aztec-labs-eng/aztec-node/pull/769)). On a network started with `aztec start --local-network`, after `warpL2TimeAtLeastTo` or `warpL2TimeAtLeastBy` moved the time by 24 hours or more, the first transaction of each wallet failed with `Highest aged index (57) must not exceed highest finalized index (49)` until about 32 more blocks were mined. The warp now also makes the earlier blocks final, so a test needs no extra blocks after it.
+- **`aztec-wallet` runs from the `azteclabs/aztec` image** ([#763](https://github.com/aztec-labs-eng/aztec-node/pull/763)). The image shipped the wallet's code without its `inquirer` dependency, so `node /usr/src/yarn-project/cli-wallet/dest/bin/index.js` failed with `ERR_MODULE_NOT_FOUND: Cannot find package 'inquirer'` before running any command. Every image up to this one is affected. The wallet installed from npm as `@aztec-labs/cli-wallet` was not.
 - **`aztec test` no longer crashes on a slow reader or hangs when the TXE dies** ([#592](https://github.com/aztec-labs-eng/aztec-node/pull/592)). When its output went to a pipe that filled up, nargo exited with code 101. It now also fails up front when port 8081 is taken, and reports the TXE's exit status if the TXE dies before it starts listening.

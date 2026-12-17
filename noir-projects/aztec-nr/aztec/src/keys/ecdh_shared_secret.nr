@@ -8,10 +8,7 @@ use crate::protocol::{
 };
 use std::{embedded_curve_ops::multi_scalar_mul, ops::Neg};
 
-/// Domain separator for deriving ECDH sub-secrets from an app-siloed shared secret.
-pub(crate) global DOM_SEP__ECDH_SUBKEY: u32 = 4277646631;
-/// Domain separator for deriving field masks from an app-siloed shared secret.
-pub(crate) global DOM_SEP__ECDH_FIELD_MASK: u32 = 190532684;
+// TODO(F-1021): mirror the hybrid shared secret API.
 
 /// Computes a standard ECDH shared secret: secret * public_key = shared_secret.
 ///
@@ -27,9 +24,9 @@ pub fn derive_ecdh_shared_secret(secret: Scalar, public_key: EmbeddedCurvePoint)
     multi_scalar_mul([public_key], [secret])
 }
 
-/// Computes an app-siloed shared secret from a shared secret point and a contract address.
+/// Computes a shared secret point's app-siloed shared secret for a contract.
 ///
-/// `s_app = h(DOM_SEP__APP_SILOED_ECDH_SHARED_SECRET, S.x, S.y, contract_address)`
+/// `h(DOM_SEP__APP_SILOED_ECDH_SHARED_SECRET, S.x, S.y, contract_address)`
 pub fn compute_app_siloed_shared_secret_from_point(
     shared_secret: EmbeddedCurvePoint,
     contract_address: AztecAddress,
@@ -44,20 +41,6 @@ pub fn compute_app_siloed_shared_secret_from_point(
 #[deprecated("use compute_app_siloed_shared_secret_from_point")]
 pub fn compute_app_siloed_shared_secret(shared_secret: EmbeddedCurvePoint, contract_address: AztecAddress) -> Field {
     compute_app_siloed_shared_secret_from_point(shared_secret, contract_address)
-}
-
-/// Derives an indexed subkey from an app-siloed shared secret, used for AES key/IV derivation.
-///
-/// `s_i = h(DOM_SEP__ECDH_SUBKEY + i, s_app)`
-pub(crate) fn derive_shared_secret_subkey(s_app: Field, index: u32) -> Field {
-    poseidon2_hash_with_separator([s_app], DOM_SEP__ECDH_SUBKEY + index)
-}
-
-/// Derives an indexed field mask from an app-siloed shared secret, used for masking ciphertext fields.
-///
-/// `m_i = h(DOM_SEP__ECDH_FIELD_MASK + i, s_app)`
-pub(crate) fn derive_shared_secret_field_mask(s_app: Field, index: u32) -> Field {
-    poseidon2_hash_with_separator([s_app], DOM_SEP__ECDH_FIELD_MASK + index)
 }
 
 #[test]
@@ -134,11 +117,8 @@ unconstrained fn test_app_siloed_shared_secret_differs_per_contract() {
 
     let shared_secret = derive_ecdh_shared_secret(secret_a, pk_b);
 
-    let contract_a = AztecAddress::from_field(0xAAAA);
-    let contract_b = AztecAddress::from_field(0xBBBB);
-
-    let s_app_a = compute_app_siloed_shared_secret_from_point(shared_secret, contract_a);
-    let s_app_b = compute_app_siloed_shared_secret_from_point(shared_secret, contract_b);
-
-    assert(s_app_a != s_app_b, "app-siloed secrets must differ for different contracts");
+    assert(
+        compute_app_siloed_shared_secret_from_point(shared_secret, AztecAddress::from_field(0xAAAA))
+            != compute_app_siloed_shared_secret_from_point(shared_secret, AztecAddress::from_field(0xBBBB)),
+    );
 }

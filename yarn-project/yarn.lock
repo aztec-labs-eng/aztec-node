@@ -1133,7 +1133,6 @@ __metadata:
     jest: "npm:^30.0.0"
     jest-mock-extended: "npm:^4.0.0"
     msgpackr: "npm:^1.11.2"
-    pako: "npm:^2.1.0"
     source-map-support: "npm:^0.5.21"
     ts-node: "npm:^10.9.1"
     tslib: "npm:^2.4.0"
@@ -1299,6 +1298,7 @@ __metadata:
     "@aztec-labs/p2p": "workspace:^"
     "@aztec-labs/protocol-contracts": "workspace:^"
     "@aztec-labs/pxe": "workspace:^"
+    "@aztec-labs/standard-contracts": "workspace:^"
     "@aztec-labs/stdlib": "workspace:^"
     "@aztec-labs/wallets": "workspace:^"
     "@aztec-labs/world-state": "workspace:^"
@@ -1601,7 +1601,6 @@ __metadata:
     "@playwright/test": "npm:1.63.0"
     "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^22.15.17"
-    "@types/pako": "npm:^2.0.3"
     "@typescript/native-preview": "npm:7.0.0-dev.20260113.1"
     change-case: "npm:^5.4.4"
     copy-webpack-plugin: "npm:^12.0.2"
@@ -1609,7 +1608,6 @@ __metadata:
     jest: "npm:^30.0.0"
     jest-mock-extended: "npm:^4.0.0"
     msgpackr: "npm:^1.11.2"
-    pako: "npm:^2.1.0"
     playwright: "npm:1.63.0"
     puppeteer: "npm:^24.22.3"
     resolve-typescript-plugin: "npm:^2.0.1"
@@ -2212,7 +2210,7 @@ __metadata:
   resolution: "@aztec-labs/sqlite3mc-wasm@workspace:sqlite3mc-wasm"
   dependencies:
     "@jest/globals": "npm:^30.0.0"
-    "@sqlite.org/sqlite-wasm": "npm:3.50.4-build1"
+    "@sqlite.org/sqlite-wasm": "npm:3.54.1-build1"
     "@typescript/native-preview": "npm:7.0.0-dev.20260113.1"
     jest: "npm:^30.0.0"
     ts-node: "npm:^10.9.1"
@@ -2224,6 +2222,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@aztec-labs/standard-contracts@workspace:standard-contracts"
   dependencies:
+    "@aztec-labs/constants": "workspace:^"
     "@aztec-labs/foundation": "workspace:^"
     "@aztec-labs/stdlib": "workspace:^"
     "@jest/globals": "npm:^30.0.0"
@@ -2294,7 +2293,7 @@ __metadata:
     "@aztec-labs/foundation": "workspace:^"
     "@aztec-labs/stdlib": "workspace:^"
     "@jest/globals": "npm:^30.0.0"
-    "@opentelemetry/api": "npm:^1.9.0"
+    "@opentelemetry/api": "npm:>=1.9.0 <1.10.0"
     "@opentelemetry/api-logs": "npm:^0.55.0"
     "@opentelemetry/core": "npm:^1.28.0"
     "@opentelemetry/exporter-logs-otlp-http": "npm:^0.55.0"
@@ -2454,7 +2453,6 @@ __metadata:
     "@aztec-labs/foundation": "workspace:^"
     "@aztec-labs/kv-store": "workspace:^"
     "@aztec-labs/pxe": "workspace:^"
-    "@aztec-labs/standard-contracts": "workspace:^"
     "@aztec-labs/stdlib": "workspace:^"
     "@aztec-labs/wallet-sdk": "workspace:^"
     "@jest/globals": "npm:^30.0.0"
@@ -6164,7 +6162,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@opentelemetry/api@npm:^1.3.0, @opentelemetry/api@npm:^1.4.0, @opentelemetry/api@npm:^1.9.0":
+"@opentelemetry/api@npm:>=1.9.0 <1.10.0, @opentelemetry/api@npm:^1.3.0, @opentelemetry/api@npm:^1.4.0":
   version: 1.9.0
   resolution: "@opentelemetry/api@npm:1.9.0"
   checksum: 10/a607f0eef971893c4f2ee2a4c2069aade6ec3e84e2a1f5c2aac19f65c5d9eeea41aa72db917c1029faafdd71789a1a040bdc18f40d63690e22ccae5d7070f194
@@ -7699,12 +7697,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@sqlite.org/sqlite-wasm@npm:3.50.4-build1":
-  version: 3.50.4-build1
-  resolution: "@sqlite.org/sqlite-wasm@npm:3.50.4-build1"
-  bin:
-    sqlite-wasm: bin/index.js
-  checksum: 10/5c486213552029065d8b90de823186465972d9a71b921e2303a6834d271e66fd5c2181c63c4452c2847e0745e8fde4b25b5f6baacf53f377093b16e27bacb2a6
+"@sqlite.org/sqlite-wasm@npm:3.54.1-build1":
+  version: 3.54.1-build1
+  resolution: "@sqlite.org/sqlite-wasm@npm:3.54.1-build1"
+  checksum: 10/f7260015e3ecb56f5213eea2280d9adb81802d92578db24b9fc6cc55726a213e65a39ff02c7993aa94685710761e9286645f4b2511cd064719638297aaf6e0f7
   languageName: node
   linkType: hard
 

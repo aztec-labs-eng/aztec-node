@@ -5,6 +5,7 @@ import {
   Attributes,
   type Histogram,
   type Meter,
+  type MetricAttributesType,
   Metrics,
   type UpDownCounter,
   createUpDownCounterWithDefault,
@@ -86,25 +87,36 @@ export class L1TxMetrics implements IL1TxMetrics {
 
     // Record time to mine using provided L1 timestamp
     const duration = Math.floor((l1Timestamp.getTime() - state.sentAtL1Ts.getTime()) / 1000);
-    this.txMinedDuration.record(duration, attributes);
+    this.recordFinite(this.txMinedDuration, duration, attributes, Metrics.L1_TX_MINED_DURATION.name);
 
     // Record number of attempts until mined
     const attempts = isCancelTx ? state.cancelTxHashes.length : state.txHashes.length;
-    this.txAttemptsUntilMined.record(attempts, attributes);
+    this.recordFinite(this.txAttemptsUntilMined, attempts, attributes, Metrics.L1_TX_ATTEMPTS_UNTIL_MINED.name);
+
+    // Prefer the fees of the tx attempt that actually mined when available in feesPerGasHistory.
+    const minedHash = state.receipt?.transactionHash.toLowerCase();
+    const minedTxIndex = minedHash ? state.txHashes.findIndex(hash => hash.toLowerCase() === minedHash) : -1;
+    const minedFees =
+      minedTxIndex >= 0 && state.feesPerGasHistory && minedTxIndex < state.feesPerGasHistory.length
+        ? state.feesPerGasHistory[minedTxIndex]
+        : state.feesPerGas;
 
     // Record fees per gas at end state, converted from wei to gwei to match metric unit definitions
     const weiToGwei = 1e9;
-    const maxPriorityFeeGwei = Number(state.feesPerGas.maxPriorityFeePerGas) / weiToGwei;
-    const maxFeeGwei = Number(state.feesPerGas.maxFeePerGas) / weiToGwei;
-    const blobFeeGwei = state.feesPerGas.maxFeePerBlobGas
-      ? Number(state.feesPerGas.maxFeePerBlobGas) / weiToGwei
-      : undefined;
+    const maxPriorityFeeGwei = Number(minedFees.maxPriorityFeePerGas) / weiToGwei;
+    const maxFeeGwei = Number(minedFees.maxFeePerGas) / weiToGwei;
+    const blobFeeGwei = minedFees.maxFeePerBlobGas ? Number(minedFees.maxFeePerBlobGas) / weiToGwei : undefined;
 
-    this.maxPriorityFeeHistogram.record(maxPriorityFeeGwei, attributes);
-    this.maxFeeHistogram.record(maxFeeGwei, attributes);
+    this.recordFinite(
+      this.maxPriorityFeeHistogram,
+      maxPriorityFeeGwei,
+      attributes,
+      Metrics.L1_TX_MAX_PRIORITY_FEE.name,
+    );
+    this.recordFinite(this.maxFeeHistogram, maxFeeGwei, attributes, Metrics.L1_TX_MAX_FEE.name);
 
     if (blobFeeGwei !== undefined) {
-      this.blobFeeHistogram.record(blobFeeGwei, attributes);
+      this.recordFinite(this.blobFeeHistogram, blobFeeGwei, attributes, Metrics.L1_TX_BLOB_FEE.name);
     }
 
     this.logger.debug(`Recorded tx end state metrics`, {
@@ -113,10 +125,28 @@ export class L1TxMetrics implements IL1TxMetrics {
       isCancelTx,
       isReverted,
       scope: this.scope,
-      maxPriorityFeeGwei,
-      maxFeeGwei,
-      blobFeeGwei,
+      maxPriorityFeeGwei: Number.isFinite(maxPriorityFeeGwei) ? maxPriorityFeeGwei : String(maxPriorityFeeGwei),
+      maxFeeGwei: Number.isFinite(maxFeeGwei) ? maxFeeGwei : String(maxFeeGwei),
+      blobFeeGwei:
+        blobFeeGwei === undefined ? undefined : Number.isFinite(blobFeeGwei) ? blobFeeGwei : String(blobFeeGwei),
     });
+  }
+
+  private recordFinite(
+    histogram: Histogram,
+    value: number,
+    attributes: MetricAttributesType,
+    metricName: string,
+  ): void {
+    if (!Number.isFinite(value)) {
+      this.logger.warn(`Skipping non-finite value for L1 tx metric ${metricName}`, {
+        metricName,
+        value: String(value),
+        scope: this.scope,
+      });
+      return;
+    }
+    histogram.record(value, attributes);
   }
 
   public recordDroppedTx(state: L1TxState): void {
