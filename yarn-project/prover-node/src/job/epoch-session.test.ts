@@ -1,9 +1,6 @@
 import { BatchedBlob } from '@aztec-labs/blob-lib/types';
-import { ARCHIVE_HEIGHT } from '@aztec-labs/constants';
-import { makeTuple } from '@aztec-labs/foundation/array';
 import { BlockNumber, CheckpointNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
-import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
@@ -14,13 +11,13 @@ import { CommitteeAttestation, CommitteeAttestationsAndSigners, type L2BlockSour
 import { Checkpoint, L1PublishedData, PublishedCheckpoint } from '@aztec-labs/stdlib/checkpoint';
 import { Proof } from '@aztec-labs/stdlib/proofs';
 import { RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
-import { BlockHeader } from '@aztec-labs/stdlib/tx';
 import { getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { mock } from 'jest-mock-extended';
 
 import { ProverNodeJobMetrics } from '../metrics.js';
 import type { ProofPublishingService, PublishCandidate, PublishOutcome } from '../proof-publishing-service.js';
-import { CheckpointProver } from './checkpoint-prover.js';
+import { StubCheckpointProver } from '../test/stub-checkpoint-prover.js';
+import type { CheckpointProver } from './checkpoint-prover.js';
 import {
   type EpochProvingJobState,
   EpochSession,
@@ -174,7 +171,7 @@ describe('EpochSession', () => {
       publishingService.submit.mockResolvedValue('published');
       const session = new EpochSession(
         makeSpec(),
-        [{ ...stubProver, verbatimAttestations: registered } as CheckpointProver],
+        [makeStubProver(cp, { verbatimAttestations: registered })],
         makeDeps(),
       );
       await session.start();
@@ -203,7 +200,7 @@ describe('EpochSession', () => {
         publishingService.submit.mockResolvedValue('published');
         const session = new EpochSession(
           makeSpec(),
-          [{ ...stubProver, verbatimAttestations: registered } as CheckpointProver],
+          [makeStubProver(cp, { verbatimAttestations: registered })],
           makeDeps(),
         );
         await session.start();
@@ -593,9 +590,14 @@ class TestEpochSession extends EpochSession {
  */
 function makeStubProver(
   checkpoint: Checkpoint,
-  opts: { subTreeProofsError?: Error; isFailed?: boolean; isCancelled?: boolean; prioritySlot?: SlotNumber } = {},
+  opts: {
+    subTreeProofsError?: Error;
+    isFailed?: boolean;
+    isCancelled?: boolean;
+    prioritySlot?: SlotNumber;
+    verbatimAttestations?: CheckpointProver['verbatimAttestations'];
+  } = {},
 ): CheckpointProver {
-  const id = CheckpointProver.idFor(checkpoint);
   // By default whenSubTreeProofsReady never resolves in these tests; the prove override
   // bypasses any path that would actually await it.
   const subTreeProofs: Promise<never> = opts.subTreeProofsError
@@ -604,25 +606,21 @@ function makeStubProver(
   // Suppress unhandled-rejection noise — tests that need the rejection observe it
   // explicitly via the proveOverride hook.
   subTreeProofs.catch(() => {});
-  return {
-    id,
-    checkpoint,
-    epochNumber: EpochNumber(5),
-    slotNumber: checkpoint.header.slotNumber,
-    prioritySlot: opts.prioritySlot ?? checkpoint.header.slotNumber,
-    previousBlockHeader: BlockHeader.empty(),
-    l1ToL2Messages: [],
-    previousArchiveSiblingPath: makeTuple(ARCHIVE_HEIGHT, () => Fr.ZERO),
-    txs: new Map(),
-    whenSubTreeProofsReady: () => subTreeProofs,
-    isCancelled: () => opts.isCancelled ?? false,
-    // A prover configured with a subTreeProofsError is one whose sub-tree proofs rejected — i.e. failed,
-    // unless the caller decouples the two (e.g. to model a cancelled-but-not-failed prune).
-    isFailed: () => opts.isFailed ?? opts.subTreeProofsError !== undefined,
-    cancel: () => {},
-    whenDone: () => Promise.resolve(),
-    getAbortSignal: () => new AbortController().signal,
-  } as unknown as CheckpointProver;
+  return new StubCheckpointProver(
+    {
+      checkpoint,
+      epochNumber: EpochNumber(5),
+      prioritySlot: opts.prioritySlot,
+      verbatimAttestations: opts.verbatimAttestations ?? CommitteeAttestationsAndSigners.packAttestations([]),
+    },
+    {
+      subTreeProofs,
+      isCancelled: opts.isCancelled,
+      // A prover configured with a subTreeProofsError is one whose sub-tree proofs rejected — i.e. failed,
+      // unless the caller decouples the two (e.g. to model a cancelled-but-not-failed prune).
+      isFailed: opts.isFailed ?? opts.subTreeProofsError !== undefined,
+    },
+  );
 }
 
 /** Builds a syntactically valid BatchedBlob — values are random but the shape is real. */

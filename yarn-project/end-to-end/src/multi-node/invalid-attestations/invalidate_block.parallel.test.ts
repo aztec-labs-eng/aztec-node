@@ -4,8 +4,9 @@ import type { AztecAddress } from '@aztec-labs/aztec.js/addresses';
 import { NO_WAIT } from '@aztec-labs/aztec.js/contracts';
 import type { Logger } from '@aztec-labs/aztec.js/log';
 import { waitForTx } from '@aztec-labs/aztec.js/node';
+import { getPublicClient, makeL1HttpTransport } from '@aztec-labs/ethereum/client';
 import { CommitteeNotStableError, RollupContract } from '@aztec-labs/ethereum/contracts';
-import type { ExtendedViemWalletClient, ViemPublicClient, ViemPublicDebugClient } from '@aztec-labs/ethereum/types';
+import type { ExtendedViemWalletClient, PublicRpcDebugSchema } from '@aztec-labs/ethereum/types';
 import { range } from '@aztec-labs/foundation/array';
 import { asyncMap } from '@aztec-labs/foundation/async-map';
 import { CheckpointNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
@@ -20,7 +21,7 @@ import { OffenseType } from '@aztec-labs/slasher';
 import { CommitteeAttestation, L2BlockSourceEvents } from '@aztec-labs/stdlib/block';
 import { computeQuorum, getTimestampForSlot } from '@aztec-labs/stdlib/epoch-helpers';
 import { jest } from '@jest/globals';
-import type { Log } from 'viem';
+import { type Log, type PublicRpcSchema, createPublicClient, rpcSchema } from 'viem';
 
 import { getAnvilPort } from '../../fixtures/fixtures.js';
 import type { EndToEndContext } from '../../fixtures/utils.js';
@@ -171,9 +172,14 @@ describe('multi-node/invalid-attestations/invalidate_block', () => {
     const event = proposedEvents.find(e => e.args.checkpointNumber === checkpointNumber);
     expect(event).toBeDefined();
 
+    const debugClient = createPublicClient({
+      chain: l1Client.chain,
+      transport: makeL1HttpTransport(context.config.l1RpcUrls),
+      rpcSchema: rpcSchema<[...PublicRpcSchema, ...PublicRpcDebugSchema]>(),
+    });
     const calldataRetriever = new CalldataRetriever(
-      l1Client as unknown as ViemPublicClient,
-      l1Client as unknown as ViemPublicDebugClient,
+      getPublicClient(context.config),
+      debugClient,
       undefined,
       createLogger('e2e:invalidate_block:calldata'),
       EthAddress.fromString(rollupContract.address),

@@ -7,7 +7,8 @@ import { RollupContract } from '@aztec-labs/ethereum/contracts';
 import { CheckpointNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { times, timesAsync } from '@aztec-labs/foundation/collection';
 import { retryUntil } from '@aztec-labs/foundation/retry';
-import { expect, jest } from '@jest/globals';
+import { getLibP2PService } from '@aztec-labs/p2p/test-helpers';
+import { expect } from '@jest/globals';
 
 import { getBootNodeUdpPort, shouldCollectMetrics } from '../../fixtures/fixtures.js';
 import { createNodes } from '../../fixtures/setup_p2p_test.js';
@@ -126,18 +127,17 @@ export async function runReqrespTxTest(params: {
   t.logger.info(`Turning off tx gossip for nodes: ${nodesToTurnOffTxGossip.map(getNodePort)}`);
   t.logger.info(`Sending txs to proposer nodes: ${proposerIndexes.map(getNodePort)}`);
 
-  // Replace the p2p node implementation of some of the nodes with a spy such that it does not store transactions that are gossiped to it
+  // Replace the p2p node implementation of some of the nodes with one that does not store transactions that are gossiped
+  // to it.
   // Original implementation of `handleGossipedTx` will store received transactions in the tx pool.
   // We chose the first 2 nodes that will be the proposers for the next few slots
   for (const nodeIndex of nodesToTurnOffTxGossip) {
     const logger = createLogger(`p2p:${getNodePort(nodeIndex)}`);
-    jest.spyOn((nodes[nodeIndex] as any).p2pClient.p2pService, 'handleGossipedTx').mockImplementation(((
-      payloadData: Buffer,
-    ) => {
+    getLibP2PService(nodes[nodeIndex].getP2P())['handleGossipedTx'] = (payloadData: Buffer) => {
       const txHash = Tx.fromBuffer(payloadData).getTxHash();
       logger.info(`Skipping storage of gossiped transaction ${txHash.toString()}`);
       return Promise.resolve();
-    }) as any);
+    };
   }
 
   // We send the tx to the proposer nodes directly, ignoring the pxe and node in each context

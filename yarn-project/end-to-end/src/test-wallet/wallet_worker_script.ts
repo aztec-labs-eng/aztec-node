@@ -2,7 +2,7 @@ import { BackendType, BarretenbergSync } from '@aztec-foundation/bb.js';
 
 import { DefaultWaitOpts } from '@aztec-labs/aztec.js/contracts';
 import { createAztecNodeClient } from '@aztec-labs/aztec.js/node';
-import type { SendOptions } from '@aztec-labs/aztec.js/wallet';
+import type { SendOptions, Wallet } from '@aztec-labs/aztec.js/wallet';
 import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { createLogger } from '@aztec-labs/foundation/log';
 import type { ApiSchema, Fq, Fr } from '@aztec-labs/foundation/schemas';
@@ -54,9 +54,9 @@ try {
     const jsonParams = JSON.parse(msg.args) as unknown[];
     const args: any[] = await parseWithOptionals(jsonParams, getSchemaParameters(schema[msg.fn]));
     // we have to erase the fn type in order to be able to spread ...args
-    const handler: ((...args: any[]) => Promise<any>) | undefined =
-      msg.fn in customMethods ? customMethods[msg.fn as keyof typeof customMethods] : undefined;
-    const result = handler ? await handler(...args) : await (wallet as any)[msg.fn](...args);
+    const handler: (...args: any[]) => Promise<any> =
+      msg.fn in customMethods ? customMethods[msg.fn as keyof typeof customMethods] : wallet[msg.fn as keyof Wallet];
+    const result = await handler.apply(wallet, args);
     return jsonStringify(result);
   });
   server.start();

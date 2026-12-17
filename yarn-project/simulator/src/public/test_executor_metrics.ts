@@ -1,3 +1,4 @@
+import { getKeys } from '@aztec-labs/foundation/collection';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import { Timer } from '@aztec-labs/foundation/timer';
 import type { RevertCode } from '@aztec-labs/stdlib/avm';
@@ -178,10 +179,13 @@ export class TestExecutorMetrics implements ExecutorMetricsInterface {
     if (!this.txMetrics.has(txLabel)) {
       this.txMetrics.set(txLabel, createEmptyTxMetrics());
     }
-    const txMetrics = this.txMetrics.get(txLabel)!;
-    for (const [key, value] of Object.entries(metrics)) {
+    const txMetrics: Partial<PublicTxMetrics> = this.txMetrics.get(txLabel)!;
+    const copyMetric = <K extends keyof PublicTxMetrics>(key: K) => {
+      txMetrics[key] = metrics[key];
+    };
+    for (const key of getKeys(metrics)) {
       if (key in txMetrics) {
-        txMetrics[key as keyof PublicTxMetrics] = value as any;
+        copyMetric(key);
       }
     }
   }

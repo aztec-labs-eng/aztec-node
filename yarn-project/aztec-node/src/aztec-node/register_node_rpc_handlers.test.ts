@@ -6,6 +6,7 @@ import {
   createNamespacedSafeJsonRpcServer,
   startHttpRpcServer,
 } from '@aztec-labs/foundation/json-rpc/server';
+import type { P2P } from '@aztec-labs/p2p';
 import type { L2Tips } from '@aztec-labs/stdlib/block';
 import {
   AztecNodeAdminApiSchema,
@@ -14,6 +15,7 @@ import {
 } from '@aztec-labs/stdlib/interfaces/client';
 import { P2PApiSchema, type P2PConnectivity } from '@aztec-labs/stdlib/interfaces/server';
 import type { ApiSchemaFor } from '@aztec-labs/stdlib/schemas';
+import { mock } from 'jest-mock-extended';
 
 import { registerAztecNodeRpcHandlers } from './register_node_rpc_handlers.js';
 import type { AztecNodeService } from './server.js';
@@ -26,10 +28,9 @@ const GetChainTipsOnlySchema: ApiSchemaFor<GetChainTipsOnly> = {
 
 let connectivity: P2PConnectivity;
 
-const p2p = { getP2PConnectivity: () => Promise.resolve(connectivity) };
+const p2p = mock<P2P>({ getP2PConnectivity: () => Promise.resolve(connectivity) });
 
-const mockNode = {
-  getP2P: () => p2p,
+const mockNode = mock<AztecNodeService>({
   getChainTips(): Promise<L2Tips> {
     const tipId = {
       block: { number: BlockNumber(1), hash: `0x01` },
@@ -42,7 +43,8 @@ const mockNode = {
       finalized: tipId,
     });
   },
-} as unknown as AztecNodeService;
+});
+mockNode.getP2P.mockReturnValue(p2p);
 
 describe('registerAztecNodeRpcHandlers', () => {
   it('registers aztec namespaces along with legacy aliases', () => {

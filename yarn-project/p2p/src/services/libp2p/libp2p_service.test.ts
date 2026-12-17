@@ -8,7 +8,7 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb';
-import type { L2Block, L2BlockSource } from '@aztec-labs/stdlib/block';
+import { Body, L2Block, type L2BlockSource } from '@aztec-labs/stdlib/block';
 import type { ContractDataSource } from '@aztec-labs/stdlib/contract';
 import { EmptyL1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import {
@@ -44,7 +44,9 @@ import {
   TX_ERROR_INCORRECT_VK_TREE_ROOT,
   TX_ERROR_INVALID_EXPIRATION_TIMESTAMP,
   TX_ERROR_INVALID_PROOF,
+  type Tx,
   TxArray,
+  TxEffect,
   TxHash,
   TxHashArray,
 } from '@aztec-labs/stdlib/tx';
@@ -55,6 +57,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import type { Message, PeerId } from '@libp2p/interface';
 import { TopicValidatorResult } from '@libp2p/interface';
 import { multiaddr } from '@multiformats/multiaddr';
+import { Buffer } from 'buffer';
 import EventEmitter from 'events';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
@@ -710,29 +713,32 @@ describe('LibP2PService', () => {
   });
 
   describe('validateRequestedBlockTxsConsistency', () => {
+    /** Derives a tx hash from a name, so that requests, responses and blocks can refer to the same tx. */
+    function txHashOf(name: string): TxHash {
+      return new TxHash(Fr.fromBufferReduce(Buffer.from(name)));
+    }
+
     function makeRequest(archiveRoot: Fr, length: number, indices: number[], txHashes: string[] = []): BlockTxsRequest {
-      const hashes = txHashes.map(h => ({ toString: () => h })) as unknown as TxHashArray;
+      const hashes = new TxHashArray(...txHashes.map(txHashOf));
       return new BlockTxsRequest(archiveRoot, BitVector.init(length, indices), Buffer32.random(), hashes);
     }
 
     function makeResponse(length: number, indices: number[], txHashes: string[]): BlockTxsResponse {
-      const txs = txHashes.map(h => ({
-        getTxHash: () => ({ toString: () => h }),
-      })) as MockTx[];
-      return new BlockTxsResponse(txs as TxArray, BitVector.init(length, indices));
+      const txs = txHashes.map(h => mock<Tx>({ getTxHash: () => txHashOf(h) }));
+      return new BlockTxsResponse(new TxArray(...txs), BitVector.init(length, indices));
     }
 
-    /** Builds a minimal archived block whose txEffects carry the given tx hashes, for archiver-fallback tests. */
+    /** Builds an archived block whose txEffects carry the given tx hashes, for archiver-fallback tests. */
     function makeArchivedBlock(txHashes: string[]): L2Block {
-      return {
-        body: { txEffects: txHashes.map(h => ({ txHash: { toString: () => h } })) },
-      } as unknown as L2Block;
+      const block = L2Block.empty();
+      block.body = new Body(txHashes.map(h => TxEffect.from({ ...TxEffect.empty(), txHash: txHashOf(h) })));
+      return block;
     }
 
     /** Sets up the mempools with a mock attestation pool that returns a proposal with given tx hashes. */
-    function setProposalTxHashes(svc: TestLibP2PService, txHashes: `0x${string}`[]): void {
+    function setProposalTxHashes(svc: TestLibP2PService, txHashes: string[]): void {
       // The validation code only accesses `txHashes` from the returned proposal.
-      const proposal = mock<BlockProposal>({ txHashes: txHashes.map(s => mock<TxHash>({ toString: () => s })) });
+      const proposal = mock<BlockProposal>({ txHashes: txHashes.map(txHashOf) });
       svc.setAttestationPool(mock<AttestationPoolApi>({ getBlockProposalByArchive: () => Promise.resolve(proposal) }));
     }
 
@@ -2459,11 +2465,6 @@ describe('LibP2PService', () => {
     });
   });
 });
-
-/** Mock type for tx objects used in block txs validation tests. */
-interface MockTx {
-  getTxHash(): { toString(): string };
-}
 
 /** Options for creating a test LibP2PService instance. */
 interface CreateTestLibP2PServiceOptions {

@@ -31,7 +31,7 @@ describe('ProofPublishingService', () => {
     publisherFactory.create.mockImplementation(() => {
       const next = newPublisher();
       publishers.push(next);
-      return Promise.resolve(next as unknown as Awaited<ReturnType<PublisherFactoryLike['create']>>);
+      return Promise.resolve(next);
     });
     l2BlockSource = mock<Pick<L2BlockSource, 'getBlockNumber'>>();
     l2BlockSource.getBlockNumber.mockResolvedValue(BlockNumber.ZERO);
@@ -71,7 +71,7 @@ describe('ProofPublishingService', () => {
         return gate.promise;
       });
       publishers.push(p);
-      return Promise.resolve(p as unknown as Awaited<ReturnType<PublisherFactoryLike['create']>>);
+      return Promise.resolve(p);
     });
     return { gate, submitCalled };
   }
@@ -235,7 +235,7 @@ describe('ProofPublishingService', () => {
     publisherFactory.create.mockImplementationOnce(async () => {
       acquiring.resolve();
       await publisherReady.promise;
-      return publisher as unknown as Awaited<ReturnType<PublisherFactoryLike['create']>>;
+      return publisher;
     });
     const candidate = makeCandidate();
 
@@ -335,7 +335,7 @@ describe('ProofPublishingService', () => {
       const p = newPublisher();
       p.submitEpochProof.mockResolvedValue('already-submitted');
       publishers.push(p);
-      return Promise.resolve(p as unknown as Awaited<ReturnType<PublisherFactoryLike['create']>>);
+      return Promise.resolve(p);
     });
 
     const outcome = await service.submit(makeCandidate());
@@ -348,7 +348,7 @@ describe('ProofPublishingService', () => {
       const p = newPublisher();
       p.submitEpochProof.mockResolvedValue('failed');
       publishers.push(p);
-      return Promise.resolve(p as unknown as Awaited<ReturnType<PublisherFactoryLike['create']>>);
+      return Promise.resolve(p);
     });
 
     const outcome = await service.submit(makeCandidate());
@@ -361,7 +361,7 @@ describe('ProofPublishingService', () => {
       const p = newPublisher();
       p.submitEpochProof.mockRejectedValue(new Error('boom'));
       publishers.push(p);
-      return Promise.resolve(p as unknown as Awaited<ReturnType<PublisherFactoryLike['create']>>);
+      return Promise.resolve(p);
     });
 
     const outcome = await service.submit(makeCandidate());
@@ -380,7 +380,7 @@ describe('ProofPublishingService', () => {
       }
       const p = newPublisher();
       publishers.push(p);
-      return Promise.resolve(p as unknown as Awaited<ReturnType<PublisherFactoryLike['create']>>);
+      return Promise.resolve(p);
     });
 
     const outcome = service.submit(makeCandidate());
@@ -420,7 +420,7 @@ describe('ProofPublishingService', () => {
       }
       const p = newPublisher();
       publishers.push(p);
-      return Promise.resolve(p as unknown as Awaited<ReturnType<PublisherFactoryLike['create']>>);
+      return Promise.resolve(p);
     });
 
     const outcome = service.submit(makeCandidate());

@@ -1,8 +1,9 @@
+import { getDefaultConfig } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { EthPrivateKey } from '@aztec-labs/node-keystore';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 
-import { type ProverNodeConfig, createKeyStoreForProver } from './config.js';
+import { type ProverNodeConfig, createKeyStoreForProver, proverNodeConfigMappings } from './config.js';
 
 describe('createKeyStoreForProver', () => {
   const mockKey1 = generatePrivateKey() as EthPrivateKey;
@@ -32,11 +33,12 @@ describe('createKeyStoreForProver', () => {
     expect(result).toBeUndefined();
   });
 
-  it('should return undefined when publisherPrivateKeys is undefined', () => {
-    const config = {
-      publisherPrivateKeys: undefined,
+  it('should return undefined when proverPublisherPrivateKeys is undefined', () => {
+    const config: ProverNodeConfig = {
+      ...getDefaultConfig(proverNodeConfigMappings),
+      proverPublisherPrivateKeys: undefined,
       proverId: undefined,
-    } as unknown as ProverNodeConfig;
+    };
     const result = createKeyStoreForProver(config);
     expect(result).toBeUndefined();
   });

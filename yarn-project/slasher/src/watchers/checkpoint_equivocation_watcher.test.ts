@@ -35,7 +35,7 @@ describe('CheckpointEquivocationWatcher', () => {
   });
 
   beforeEach(async () => {
-    archiverEmitter = new EventEmitter() as unknown as ArchiverEmitter;
+    archiverEmitter = new EventEmitter() as ArchiverEmitter;
     l2BlockSource = { events: archiverEmitter };
     config = {
       ...DefaultSlasherConfig,

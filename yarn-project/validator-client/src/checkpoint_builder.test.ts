@@ -16,7 +16,7 @@ import { TestDateProvider } from '@aztec-labs/foundation/timer';
 import { LightweightCheckpointBuilder } from '@aztec-labs/prover-client/light';
 import type { AvmSimulator, PublicContractsDB, PublicProcessor } from '@aztec-labs/simulator/server';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { BlockHash, L2Block } from '@aztec-labs/stdlib/block';
+import { BlockHash, Body, L2Block } from '@aztec-labs/stdlib/block';
 import type { ContractDataSource } from '@aztec-labs/stdlib/contract';
 import { Gas, GasFees, TestRollupFeeConfigProvider } from '@aztec-labs/stdlib/gas';
 import {
@@ -30,10 +30,12 @@ import {
 } from '@aztec-labs/stdlib/interfaces/server';
 import { MerkleTreeId } from '@aztec-labs/stdlib/trees';
 import {
+  BlockHeader,
   type CheckpointGlobalVariables,
   type GlobalVariables,
   type ProcessedTx,
-  type Tx,
+  Tx,
+  TxEffect,
   TxHash,
 } from '@aztec-labs/stdlib/tx';
 import type { TelemetryClient } from '@aztec-labs/telemetry-client';
@@ -84,15 +86,14 @@ describe('CheckpointBuilder', () => {
 
   /** Creates a mock block with the given mana, tx blob fields, and total block blob fields. */
   function createMockBlock(opts: { manaUsed: number; txBlobFields: number[]; blockBlobFieldCount: number }) {
-    return {
-      header: { totalManaUsed: { toNumber: () => opts.manaUsed } },
-      body: {
-        txEffects: opts.txBlobFields.map(n => ({ getNumBlobFields: () => n })),
-      },
-      toBlobFields: () => new Array(opts.blockBlobFieldCount).fill(Fr.ZERO),
-      computeDAGasUsed: () => sum(opts.txBlobFields) * DA_GAS_PER_FIELD,
-    } as unknown as L2Block;
+    const block = L2Block.empty(BlockHeader.empty({ totalManaUsed: new Fr(opts.manaUsed) }));
+    block.body = new Body(opts.txBlobFields.map(() => TxEffect.empty()));
+    jest.spyOn(block, 'toBlobFields').mockReturnValue(new Array(opts.blockBlobFieldCount).fill(Fr.ZERO));
+    jest.spyOn(block, 'computeDAGasUsed').mockReturnValue(sum(opts.txBlobFields) * DA_GAS_PER_FIELD);
+    return block;
   }
+
+  const makeProcessedTx = () => mock<ProcessedTx>({ hash: TxHash.random() });
 
   function setupBuilder({
     rollupManaLimit = 200_000_000,
@@ -108,7 +109,7 @@ describe('CheckpointBuilder', () => {
     feeConfigProvider = new TestRollupFeeConfigProvider({ manaLimit: BigInt(rollupManaLimit) });
 
     checkpointBuilder = new TestCheckpointBuilder(
-      lightweightCheckpointBuilder as unknown as LightweightCheckpointBuilder,
+      lightweightCheckpointBuilder,
       fork,
       config,
       feeConfigProvider,
@@ -181,7 +182,7 @@ describe('CheckpointBuilder', () => {
     async function mockSuccessfulBlock() {
       const block = await L2Block.random(blockNumber);
       lightweightCheckpointBuilder.sealBlock.mockResolvedValue({ block, timings: {} });
-      processor.process.mockResolvedValue([[{ hash: TxHash.random() } as ProcessedTx], [], [], [], []]);
+      processor.process.mockResolvedValue([[makeProcessedTx()], [], [], [], []]);
       return block;
     }
 
@@ -218,7 +219,7 @@ describe('CheckpointBuilder', () => {
       lightweightCheckpointBuilder.sealBlock.mockResolvedValue({ block: expectedBlock, timings: {} });
 
       processor.process.mockResolvedValue([
-        [{ hash: Fr.random() } as unknown as ProcessedTx],
+        [makeProcessedTx()],
         [], // failedTxs
         [], // usedTxs
         [], // returnValues
@@ -254,7 +255,7 @@ describe('CheckpointBuilder', () => {
     });
 
     it('throws InsufficientValidTxsError when fewer txs than minValidTxs', async () => {
-      const failedTx = { tx: { txHash: Fr.random() } as unknown as Tx, error: new Error('tx failed') };
+      const failedTx = { tx: Tx.random(), error: new Error('tx failed') };
       processor.process.mockResolvedValue([
         [], // processedTxs - empty
         [failedTx], // failedTxs
@@ -271,9 +272,8 @@ describe('CheckpointBuilder', () => {
     });
 
     it('does not update state when some txs succeed but below minValidTxs', async () => {
-      const processedTx = mock<ProcessedTx>();
-      processedTx.hash = TxHash.random();
-      const failedTx = { tx: { txHash: Fr.random() } as unknown as Tx, error: new Error('tx failed') };
+      const processedTx = makeProcessedTx();
+      const failedTx = { tx: Tx.random(), error: new Error('tx failed') };
       processor.process.mockResolvedValue([
         [processedTx], // processedTxs - 1 succeeded
         [failedTx], // failedTxs - 1 failed
@@ -604,7 +604,7 @@ describe('CheckpointBuilder', () => {
 
       const expectedBlock = await L2Block.random(blockNumber);
       lightweightCheckpointBuilder.sealBlock.mockResolvedValue({ block: expectedBlock, timings: {} });
-      processor.process.mockResolvedValue([[{ hash: Fr.random() } as unknown as ProcessedTx], [], [], [], []]);
+      processor.process.mockResolvedValue([[makeProcessedTx()], [], [], [], []]);
 
       // Build block 2
       await checkpointBuilder.buildBlock([], blockNumber, 1000n, blockBuilderOpts);
@@ -622,7 +622,7 @@ describe('CheckpointBuilder', () => {
 
       const expectedBlock = await L2Block.random(blockNumber);
       lightweightCheckpointBuilder.sealBlock.mockResolvedValue({ block: expectedBlock, timings: {} });
-      processor.process.mockResolvedValue([[{ hash: Fr.random() } as unknown as ProcessedTx], [], [], [], []]);
+      processor.process.mockResolvedValue([[makeProcessedTx()], [], [], [], []]);
 
       const capturedL2GasLimits: number[] = [];
 
@@ -655,7 +655,7 @@ describe('CheckpointBuilder', () => {
 
       const expectedBlock = await L2Block.random(blockNumber);
       lightweightCheckpointBuilder.sealBlock.mockResolvedValue({ block: expectedBlock, timings: {} });
-      processor.process.mockResolvedValue([[{ hash: Fr.random() } as unknown as ProcessedTx], [], [], [], []]);
+      processor.process.mockResolvedValue([[makeProcessedTx()], [], [], [], []]);
 
       const capturedL2GasLimits: number[] = [];
 
@@ -693,7 +693,7 @@ describe('CheckpointBuilder', () => {
 
       const expectedBlock = await L2Block.random(blockNumber);
       lightweightCheckpointBuilder.sealBlock.mockResolvedValue({ block: expectedBlock, timings: {} });
-      processor.process.mockResolvedValue([[{ hash: Fr.random() } as unknown as ProcessedTx], [], [], [], []]);
+      processor.process.mockResolvedValue([[makeProcessedTx()], [], [], [], []]);
 
       // Explicit per-block limit (100k) is TIGHTER than redistribution.
       // No prior blocks: remaining=1M, 5 remaining, fairShare=ceil(1M/5*1.2)=240k.

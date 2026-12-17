@@ -113,8 +113,8 @@ export async function makeTestP2PClient(
     undefined,
     undefined,
     {
-      txPool: mockTxPool as unknown as TxPoolV2,
-      attestationPool: mockAttestationPool as unknown as AttestationPool,
+      txPool: mockTxPool,
+      attestationPool: mockAttestationPool,
       store: kvStore,
       logger,
       p2pServiceFactory: mockGossipSubNetwork && getMockPubSubP2PServiceFactory(mockGossipSubNetwork),

@@ -1,9 +1,10 @@
 /* eslint-disable camelcase */
 import { GSEContract } from '@aztec-labs/ethereum/contracts';
+import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { deriveBlsKeyFromMnemonic } from '@aztec-labs/foundation/crypto/bls';
 import { computeBn254G1PublicKey, computeBn254G2PublicKey } from '@aztec-labs/foundation/crypto/bn254';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
-import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { bufferToHex } from '@aztec-labs/foundation/string';
 import type { AttesterAccount, BLSAccount, EthAccount } from '@aztec-labs/node-keystore/types';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
@@ -223,7 +224,7 @@ describe('staker command', () => {
 
       const attester: AttesterAccount = {
         eth: {
-          address: '0x1234567890123456789012345678901234567890' as unknown as EthAddress,
+          address: EthAddress.fromString('0x1234567890123456789012345678901234567890'),
           remoteSignerUrl: 'http://test',
         },
         bls: blsPrivateKey,
@@ -348,19 +349,16 @@ describe('staker command', () => {
         (err: Error) => err.message,
       );
 
-    const gseWithLimit = (limit: bigint) =>
-      ({
-        ...mockGse,
-        address: { toString: () => '0x' + '12'.repeat(20) },
-        client: {
-          readContract: ({ functionName }: { functionName: string }) => {
-            if (functionName !== 'proofOfPossessionGasLimit') {
-              throw new Error(`Unexpected call to ${functionName}`);
-            }
-            return Promise.resolve(limit);
-          },
-        },
-      }) as unknown as GSEContract;
+    const gseWithLimit = (limit: bigint) => {
+      const failOnUnexpectedCall = () => {
+        throw new Error('Unexpected call to the L1 client');
+      };
+      const client = mock<ViemPublicClient>({}, { fallbackMockImplementation: failOnUnexpectedCall });
+      client.readContract
+        .calledWith(expect.objectContaining({ functionName: 'proofOfPossessionGasLimit' }))
+        .mockResolvedValue(limit);
+      return new GSEContract(client, EthAddress.fromString('0x' + '12'.repeat(20)));
+    };
 
     it('accepts keys estimated within the GSE proof-of-possession gas limit', async () => {
       const outputs = await outputsFor(['m/12381/3600/0/0/1', 'm/12381/3600/0/0/384795']);

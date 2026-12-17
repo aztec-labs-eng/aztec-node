@@ -229,7 +229,8 @@ describe('sqlite-opfs store management', () => {
       if (descriptor) {
         Object.defineProperty(navigator, 'locks', descriptor);
       } else {
-        delete (navigator as unknown as { locks?: LockManager }).locks;
+        const overridden: { locks?: LockManager } = navigator;
+        delete overridden.locks;
       }
     }
   });

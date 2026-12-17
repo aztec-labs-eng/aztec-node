@@ -2,7 +2,7 @@ import { createArchiverStore, registerProtocolContracts } from '@aztec-labs/arch
 import { makeInboxMessages } from '@aztec-labs/archiver/test';
 import { type NoopL1Archiver, createNoopL1Archiver } from '@aztec-labs/archiver/test/noop-l1';
 import type { BlobClientInterface } from '@aztec-labs/blob-client/client';
-import { type EpochCache, PROPOSER_PIPELINING_SLOT_OFFSET } from '@aztec-labs/epoch-cache';
+import { PROPOSER_PIPELINING_SLOT_OFFSET } from '@aztec-labs/epoch-cache';
 import { TestEpochCache } from '@aztec-labs/epoch-cache/test';
 import { BlockNumber, CheckpointNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
@@ -228,7 +228,7 @@ describe('ValidatorClient Integration', () => {
       },
       checkpointsBuilder,
       synchronizer,
-      epochCache as unknown as EpochCache,
+      epochCache,
       p2pClient,
       archiver,
       archiver,

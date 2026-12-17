@@ -37,12 +37,15 @@ import {
 import { AvmProcessDiedError } from '@aztec-labs/simulator/server';
 import { OffenseType, WANT_TO_CLEAR_SLASH_EVENT, WANT_TO_SLASH_EVENT } from '@aztec-labs/slasher';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { type BlockData, BlockHash, L2Block, type L2BlockSink, type L2BlockSource } from '@aztec-labs/stdlib/block';
 import {
-  type Checkpoint,
-  CheckpointReexecutionTracker,
-  type ProposedCheckpointData,
-} from '@aztec-labs/stdlib/checkpoint';
+  type BlockData,
+  BlockHash,
+  Body,
+  L2Block,
+  type L2BlockSink,
+  type L2BlockSource,
+} from '@aztec-labs/stdlib/block';
+import { Checkpoint, CheckpointReexecutionTracker, type ProposedCheckpointData } from '@aztec-labs/stdlib/checkpoint';
 import { EmptyL1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import { TestRollupFeeConfigProvider } from '@aztec-labs/stdlib/gas';
 import type {
@@ -474,17 +477,17 @@ describe('ValidatorClient', () => {
           txHashes: proposal.txHashes,
         },
       });
-      const checkpointBlock = {
-        ...blockBuildResult.block,
-        number: blockNumber,
-        header: makeBlockHeader(1, {
+      const checkpointBlock = new L2Block(
+        new AppendOnlyTreeSnapshot(proposal.archive, TreeLeafIndex(blockNumber)),
+        makeBlockHeader(1, {
           blockNumber,
           slotNumber: proposal.slotNumber,
           lastArchive: new AppendOnlyTreeSnapshot(chainLastArchiveRoot, TreeLeafIndex(blockNumber - 1)),
         }),
-        archive: new AppendOnlyTreeSnapshot(proposal.archive, TreeLeafIndex(blockNumber)),
-        checkpointNumber: CheckpointNumber(1),
-      } as unknown as L2Block;
+        blockBuildResult.block.body,
+        CheckpointNumber(1),
+        IndexWithinCheckpoint(0),
+      );
       const disposeFork = jest.fn<() => Promise<void>>();
       blockSource.getBlocksForSlot.mockResolvedValue([checkpointBlock]);
       // The checkpoint's consumed message bundle derives from the leaf count of the block before its first block, so
@@ -508,14 +511,9 @@ describe('ValidatorClient', () => {
             Promise.resolve({ treeId, root: chainLastArchiveRoot.toBuffer(), size: 1n, depth: ARCHIVE_HEIGHT }),
         }),
       );
-      mockCheckpointBuilder.completeCheckpoint.mockResolvedValue({
-        header: computedHeader,
-        archive: new AppendOnlyTreeSnapshot(proposal.archive, TreeLeafIndex(blockNumber)),
-        getCheckpointOutHash: () => Fr.random(),
-        blocks: [checkpointBlock],
-        number: CheckpointNumber(1),
-        slot: proposal.slotNumber,
-      } as unknown as Checkpoint);
+      mockCheckpointBuilder.completeCheckpoint.mockResolvedValue(
+        new Checkpoint(checkpointBlock.archive, computedHeader, [checkpointBlock], CheckpointNumber(1)),
+      );
       return { checkpointProposal, disposeFork };
     };
     const registerAllNodesCheckpointHandler = () => {
@@ -609,17 +607,12 @@ describe('ValidatorClient', () => {
       // Return undefined for number-based queries (existence check — the proposed block must not exist yet).
       const parentSlot = SlotNumber(Number(blockHeader.globalVariables.slotNumber) - 1);
       parentBlockData = {
-        header: {
-          getBlockNumber: () => blockNumber - 1,
-          getSlot: () => parentSlot,
-          globalVariables: blockHeader.globalVariables,
-          state: { l1ToL2MessageTree: { nextAvailableLeafIndex: 0 } },
-        },
+        header: makeBlockHeader(1, { blockNumber: BlockNumber(blockNumber - 1), slotNumber: parentSlot }),
         archive: new AppendOnlyTreeSnapshot(Fr.random(), TreeLeafIndex(blockNumber - 1)),
         blockHash: BlockHash.random(),
         checkpointNumber: CheckpointNumber(1),
         indexWithinCheckpoint: IndexWithinCheckpoint(0),
-      } as unknown as BlockData;
+      };
       blockSource.getBlockData.mockImplementation(query =>
         Promise.resolve('number' in query ? undefined : parentBlockData),
       );
@@ -642,13 +635,13 @@ describe('ValidatorClient', () => {
         numTxs: proposal.txHashes.length,
         failedTxs: [],
         usedTxs: [],
-        block: {
-          header: clonedBlockHeader,
-          body: { txEffects: times(proposal.txHashes.length, () => TxEffect.empty()) },
-          archive: new AppendOnlyTreeSnapshot(proposal.archive, TreeLeafIndex(blockNumber)),
-          checkpointNumber: CheckpointNumber(1),
-          indexWithinCheckpoint: IndexWithinCheckpoint(0),
-        } as unknown as L2Block,
+        block: new L2Block(
+          new AppendOnlyTreeSnapshot(proposal.archive, TreeLeafIndex(blockNumber)),
+          clonedBlockHeader,
+          new Body(times(proposal.txHashes.length, () => TxEffect.empty())),
+          CheckpointNumber(1),
+          IndexWithinCheckpoint(0),
+        ),
       };
 
       // Set up reexecution mocks (reexecution is always enabled)
@@ -714,25 +707,24 @@ describe('ValidatorClient', () => {
         checkpointProposals: [checkpointProposal.toCore()],
       });
 
-      const terminalBlockData = {
+      const terminalBlockData: BlockData = {
         header: terminalBlock.blockHeader,
         archive: new AppendOnlyTreeSnapshot(terminalBlock.archive, TreeLeafIndex(terminalBlock.blockNumber)),
         blockHash: BlockHash.random(),
         checkpointNumber: CheckpointNumber(1),
         indexWithinCheckpoint: terminalBlock.indexWithinCheckpoint,
-      } as unknown as BlockData;
+      };
       blockSource.getBlockData.mockImplementation(query =>
         Promise.resolve('number' in query ? undefined : terminalBlockData),
       );
 
-      const blockAddedIfProcessed = {
-        ...blockBuildResult.block,
-        header: laterBlock.blockHeader,
-        body: { txEffects: times(laterBlock.txHashes.length, () => TxEffect.empty()) },
-        archive: new AppendOnlyTreeSnapshot(laterBlock.archive, TreeLeafIndex(laterBlock.blockNumber)),
-        checkpointNumber: CheckpointNumber(1),
-        indexWithinCheckpoint: laterBlock.indexWithinCheckpoint,
-      } as unknown as L2Block;
+      const blockAddedIfProcessed = new L2Block(
+        new AppendOnlyTreeSnapshot(laterBlock.archive, TreeLeafIndex(laterBlock.blockNumber)),
+        laterBlock.blockHeader,
+        new Body(times(laterBlock.txHashes.length, () => TxEffect.empty())),
+        CheckpointNumber(1),
+        laterBlock.indexWithinCheckpoint,
+      );
       mockCheckpointBuilder.buildBlock.mockResolvedValue({
         ...blockBuildResult,
         block: blockAddedIfProcessed,
@@ -1161,17 +1153,17 @@ describe('ValidatorClient', () => {
       const block3Archive = new AppendOnlyTreeSnapshot(Fr.random(), TreeLeafIndex(3));
       const blocks = [block1Archive, block2Archive, block3Archive].map(
         (archive, i, archives) =>
-          ({
+          new L2Block(
             archive,
-            number: i + 1,
-            checkpointNumber: CheckpointNumber(1),
-            indexWithinCheckpoint: IndexWithinCheckpoint(i),
-            header: makeBlockHeader(1, {
+            makeBlockHeader(1, {
               blockNumber: BlockNumber(i + 1),
               slotNumber: proposal.slotNumber,
               ...(i > 0 ? { lastArchive: archives[i - 1] } : {}),
             }),
-          }) as unknown as L2Block,
+            Body.empty(),
+            CheckpointNumber(1),
+            IndexWithinCheckpoint(i),
+          ),
       );
 
       // Proposal references the middle block's archive (block 2), not the last (block 3). Its header builds on the
@@ -2051,6 +2043,7 @@ describe('ValidatorClient', () => {
           await makeBlockProposal({
             blockHeader: proposalBlockHeader,
             indexWithinCheckpoint: IndexWithinCheckpoint(1), // Non-first block in checkpoint
+            inboxPrefixRef: genesisPrefixRef,
           }),
         );
 
@@ -2084,18 +2077,24 @@ describe('ValidatorClient', () => {
           nowSeconds: buildSlotTime,
         });
 
-        // Mock parent block data returned by getBlockData
-        blockSource.getBlockData.mockResolvedValue({
-          header: {
-            getBlockNumber: () => BlockNumber(parentBlockNumber),
-            getSlot: () => SlotNumber(parentSlotNumber),
-            globalVariables: parentGlobalVariables,
-          },
-          archive: new AppendOnlyTreeSnapshot(Fr.random(), TreeLeafIndex(parentBlockNumber)),
+        // Serve the parent by archive, and by number the last block of the previous checkpoint, whose message total is
+        // where this checkpoint starts. No block exists yet at the proposal's own number.
+        const parentBlock: BlockData = {
+          header: makeBlockHeader(1, parentGlobalVariables),
+          archive: proposalBlockHeader.lastArchive,
           blockHash: BlockHash.random(),
           checkpointNumber: parentCheckpointNumber,
           indexWithinCheckpoint: IndexWithinCheckpoint(0), // Parent is first block in checkpoint
-        } as unknown as BlockData);
+        };
+        blockSource.getBlockData.mockImplementation(query =>
+          Promise.resolve(
+            'archive' in query
+              ? parentBlock
+              : 'number' in query && query.number === parentBlockNumber - 1
+                ? makeBlockData()
+                : undefined,
+          ),
+        );
 
         // Set time to the target slot's build slot so the reexecution deadline is still in the future.
         dateProvider.setTime(Number(buildSlotTime * 1000n));
@@ -2108,9 +2107,12 @@ describe('ValidatorClient', () => {
           }),
         );
 
+        const handleSpy = jest.spyOn(validatorClient.getProposalHandler(), 'handleBlockProposal');
+
         // Validation should fail because proposal's globalVariables.coinbase differs from parent's
         const isValid = await validatorClient.validateBlockProposal(nonFirstBlockProposal, sender);
         expect(isValid).toBe(false);
+        await expect(handleSpy.mock.results[0].value).resolves.toMatchObject({ reason: 'global_variables_mismatch' });
       });
     });
 

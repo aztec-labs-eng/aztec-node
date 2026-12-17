@@ -116,7 +116,8 @@ describe('validateNetworkConsensusConfig', () => {
 
   it('errors when a field is missing (NaN from Number(undefined))', () => {
     expect(
-      validateNetworkConsensusConfig({ ...base, maxBlocksPerCheckpoint: undefined as unknown as number }),
+      // @ts-expect-error a missing value is invalid on purpose
+      validateNetworkConsensusConfig({ ...base, maxBlocksPerCheckpoint: undefined }),
     ).toContainEqual(expect.stringContaining('maxBlocksPerCheckpoint'));
   });
 

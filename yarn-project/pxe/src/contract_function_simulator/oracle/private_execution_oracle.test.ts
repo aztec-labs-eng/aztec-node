@@ -494,7 +494,8 @@ describe('PrivateExecutionOracle', () => {
     });
 
     it('rejects a hooked strategy it does not know', async () => {
-      const strategy = { type: 'unknown-strategy' } as unknown as MessagingSecretStrategy;
+      // @ts-expect-error a wallet may return a strategy that PXE does not know
+      const strategy: MessagingSecretStrategy = { type: 'unknown-strategy' };
       const { oracle } = makeHookedOracle({ strategy });
 
       await expect(
