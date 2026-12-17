@@ -1,3 +1,4 @@
+import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 
@@ -5,6 +6,7 @@ import { AztecAddress } from '../aztec-address/index.js';
 import type { AbiType } from './abi.js';
 import { FunctionSelector } from './function_selector.js';
 import {
+  getEphemeralArrayElementType,
   isAztecAddressStruct,
   isEthAddressStruct,
   isFunctionSelectorStruct,
@@ -64,6 +66,11 @@ class AbiDecoder {
       }
       case 'struct': {
         const struct: { [key: string]: AbiDecoded } = {};
+        const ephemeralArrayElementType = getEphemeralArrayElementType(abiType);
+        if (ephemeralArrayElementType) {
+          const length = Number(this.getNextField().toBigInt());
+          return times(length, () => this.decodeNext(ephemeralArrayElementType));
+        }
         if (isAztecAddressStruct(abiType)) {
           return new AztecAddress(this.getNextField().toBuffer());
         }

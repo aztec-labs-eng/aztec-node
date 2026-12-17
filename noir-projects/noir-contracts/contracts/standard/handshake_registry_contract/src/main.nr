@@ -51,6 +51,7 @@ pub contract HandshakeRegistry {
         sync::discovered_handshakes::get_all_discovered_handshakes,
     };
     use aztec::{
+        ephemeral::EphemeralArray,
         keys::{
             ecdh_shared_secret::{compute_app_siloed_shared_secret_from_point, derive_ecdh_shared_secret},
             ephemeral::generate_positive_ephemeral_key_pair,
@@ -59,8 +60,8 @@ pub contract HandshakeRegistry {
         macros::{functions::{external, internal}, storage::storage},
         messages::delivery::{
             handshake::{
-                AppSiloedHandshakeSecrets, HandshakeDetails, HandshakePage, IncomingHandshake,
-                INTERACTIVE_HANDSHAKE_REQUEST_KIND, MAX_HANDSHAKES_PER_PAGE, OutgoingHandshake,
+                AppSiloedHandshakeSecrets, HandshakeDetails, IncomingHandshake, INTERACTIVE_HANDSHAKE_REQUEST_KIND,
+                OutgoingHandshake,
             },
             MessageDelivery,
         },
@@ -217,18 +218,13 @@ pub contract HandshakeRegistry {
         assert(note.details().supports_constrained_delivery(), "the handshake does not support constrained delivery");
     }
 
-    /// Returns a page of `sender`'s handshakes with `recipient`, newest first.
+    /// Returns every handshake of `sender` with `recipient`, newest first.
     ///
     /// These are the handshakes `sender` can deliver messages to `recipient` with.
     /// [`HandshakeRegistry::get_incoming_handshakes`] returns those `recipient` searches for messages with.
     ///
     /// The handshakes are ordered by the number of the anchor block of the transaction that stored each, and those
-    /// with the same anchor block in no particular order. The page holds up to [`MAX_HANDSHAKES_PER_PAGE`] of them,
-    /// starting at position `page_offset` in that order.
-    ///
-    /// `total_count` is the number of handshakes from `sender` to `recipient`, so more remain after the page while
-    /// `page_offset` plus the number of items is less than it. A `page_offset` past the last handshake returns no
-    /// items and a `total_count` of `page_offset`.
+    /// with the same anchor block in no particular order.
     ///
     /// As with every function here, the secrets are siloed to the caller. Contracts that need a constrained proof that
     /// some app-siloed secrets match a stored handshake call
@@ -237,24 +233,17 @@ pub contract HandshakeRegistry {
     unconstrained fn get_outgoing_handshakes(
         sender: AztecAddress,
         recipient: AztecAddress,
-        page_offset: u32,
-    ) -> HandshakePage<OutgoingHandshake> {
+    ) -> EphemeralArray<OutgoingHandshake> {
         let caller = self.msg_sender();
-        let notes = self.storage.handshakes.at(recipient).at(sender).view_notes(NoteViewerOptions::new().sort(
-            HandshakeNote::properties().anchor_block_number,
-            SortOrder.DESC,
-        ));
-        let note_count = notes.len();
-        let offset = std::cmp::min(page_offset, note_count);
-        let page_len = std::cmp::min(MAX_HANDSHAKES_PER_PAGE, note_count - offset);
-
-        let mut items = BoundedVec::new();
-        for i in 0..page_len {
-            let note = notes.get(offset + i);
-            items.push(OutgoingHandshake { secrets: note.app_siloed_secrets_for(caller), details: note.details() });
-        }
-
-        HandshakePage { items, total_count: std::cmp::max(page_offset, note_count) }
+        self
+            .storage
+            .handshakes
+            .at(recipient)
+            .at(sender)
+            .view_notes(NoteViewerOptions::new().sort(HandshakeNote::properties().anchor_block_number, SortOrder.DESC))
+            .map(|note: HandshakeNote| {
+                OutgoingHandshake { secrets: note.app_siloed_secrets_for(caller), details: note.details() }
+            })
     }
 
     /// Creates the message from which `recipient` discovers an interactive handshake they are about to sign.
@@ -275,14 +264,12 @@ pub contract HandshakeRegistry {
         InteractiveHandshakeMessage::new(recipient, shared_secret, index, expiration_timestamp)
     }
 
-    /// Returns a page of the handshakes `recipient` discovered.
+    /// Returns every handshake `recipient` discovered.
     ///
     /// These are the handshakes `recipient` searches for messages with, from every sender.
     /// [`HandshakeRegistry::get_outgoing_handshakes`] returns those a sender delivers messages with.
     ///
     /// Each handshake's pre messaging secret is the one for the caller (`msg_sender()`).
-    ///
-    /// `total_count` is the full list length, so callers can determine whether more pages remain.
     ///
     /// ## Privacy
     ///
@@ -290,27 +277,14 @@ pub contract HandshakeRegistry {
     /// hook, so any contract executing for `recipient` can see how many handshakes that account discovered, and the
     /// details of each. As with every function here, the secrets are siloed to the caller.
     #[external("utility")]
-    unconstrained fn get_incoming_handshakes(
-        recipient: AztecAddress,
-        page_offset: u32,
-    ) -> HandshakePage<IncomingHandshake> {
-        let handshakes = get_all_discovered_handshakes(self.context.this_address(), recipient);
+    unconstrained fn get_incoming_handshakes(recipient: AztecAddress) -> EphemeralArray<IncomingHandshake> {
         let caller = self.msg_sender();
-        let total_count = handshakes.len();
-        let offset = std::cmp::min(page_offset, total_count);
-        let page_len = std::cmp::min(MAX_HANDSHAKES_PER_PAGE, total_count - offset);
-
-        let mut items = BoundedVec::new();
-        for i in 0..page_len {
-            let handshake = handshakes.get(offset + i);
-            items.push(
-                IncomingHandshake {
-                    pre_messaging_secret: compute_handshake_pre_messaging_secret(handshake.handshake_secret, caller),
-                    details: handshake.details,
-                },
-            );
-        }
-        HandshakePage { items, total_count }
+        get_all_discovered_handshakes(self.context.this_address(), recipient).map(|handshake| {
+            IncomingHandshake {
+                pre_messaging_secret: compute_handshake_pre_messaging_secret(handshake.handshake_secret, caller),
+                details: handshake.details,
+            }
+        })
     }
 
     /// Generates the ephemeral key and handshake secret of a non-interactive handshake with `recipient`.

@@ -8,8 +8,9 @@
 use crate::OnchainDeliveryTest;
 
 use aztec::{
+    ephemeral::EphemeralArray,
     messages::delivery::{
-        handshake::{HandshakeDetails, HandshakePage, OutgoingHandshake},
+        handshake::{HandshakeDetails, OutgoingHandshake},
         MessageDelivery,
         messaging_secret_derivation::get_recipient_tsk_messaging_secret,
         raw_tag_from_secret_and_index,
@@ -59,9 +60,9 @@ unconstrained fn authorizing(registry_address: AztecAddress) -> CallPrivateOptio
     CallPrivateOptions::new().with_authorized_utility_call_targets([registry_address])
 }
 
-unconstrained fn only_handshake(page: HandshakePage<OutgoingHandshake>) -> OutgoingHandshake {
-    assert_eq(page.total_count, 1);
-    page.items.get(0)
+unconstrained fn only_handshake(handshakes: EphemeralArray<OutgoingHandshake>) -> OutgoingHandshake {
+    assert_eq(handshakes.len(), 1);
+    handshakes.get(0)
 }
 
 unconstrained fn external_recipient() -> AztecAddress {
@@ -84,7 +85,7 @@ unconstrained fn post_quantum_non_interactive_handshake_establishes_a_post_quant
     let handshake = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_outgoing_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient),
     ));
     assert_eq(handshake.details, HandshakeDetails::post_quantum_non_interactive());
     let next_index = env.call_private(
@@ -114,11 +115,11 @@ unconstrained fn post_quantum_non_interactive_handshake_does_not_reuse_a_handsha
     let handshakes = env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_outgoing_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient),
     );
-    assert_eq(handshakes.total_count, 2);
-    assert_eq(handshakes.items.get(0).details, HandshakeDetails::post_quantum_non_interactive());
-    assert_eq(handshakes.items.get(1).details, HandshakeDetails::non_interactive());
+    assert_eq(handshakes.len(), 2);
+    assert_eq(handshakes.get(0).details, HandshakeDetails::post_quantum_non_interactive());
+    assert_eq(handshakes.get(1).details, HandshakeDetails::non_interactive());
 }
 
 #[test(should_fail_with = "has not registered a post-quantum public key")]
@@ -145,7 +146,7 @@ unconstrained fn unconstrained_delivery_to_a_post_quantum_recipient_defaults_to_
     let handshake = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_outgoing_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient),
     ));
     assert_eq(handshake.details, HandshakeDetails::post_quantum_non_interactive());
 }
@@ -161,7 +162,7 @@ unconstrained fn unconstrained_delivery_to_a_non_post_quantum_recipient_defaults
     let handshake = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_outgoing_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient),
     ));
     assert_eq(handshake.details, HandshakeDetails::non_interactive());
 }
@@ -183,11 +184,11 @@ unconstrained fn constrained_delivery_after_a_post_quantum_handshake_establishes
     let handshakes = env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_outgoing_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient),
     );
-    assert_eq(handshakes.total_count, 2);
-    assert_eq(handshakes.items.get(0).details, HandshakeDetails::non_interactive());
-    assert_eq(handshakes.items.get(1).details, HandshakeDetails::post_quantum_non_interactive());
+    assert_eq(handshakes.len(), 2);
+    assert_eq(handshakes.get(0).details, HandshakeDetails::non_interactive());
+    assert_eq(handshakes.get(1).details, HandshakeDetails::post_quantum_non_interactive());
 }
 
 #[test]
@@ -222,16 +223,16 @@ unconstrained fn unconstrained_delivery_works_alongside_constrained_delivery() {
     let handshakes = env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_outgoing_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient),
     );
-    assert_eq(handshakes.total_count, 0);
+    assert_eq(handshakes.len(), 0);
 
     env.call_private_opts(sender, authorizing(registry_address), test_contract.emit_event(recipient, 1));
 
     let handshake = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_outgoing_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient),
     ))
         .secrets;
     assert(handshake.messaging_secret() != expected_unconstrained_secret);
@@ -253,7 +254,7 @@ unconstrained fn future_delivery_reuses_the_newest_handshake() {
     let first_secret = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_outgoing_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient),
     ))
         .secrets
         .messaging_secret();
@@ -262,10 +263,10 @@ unconstrained fn future_delivery_reuses_the_newest_handshake() {
     let handshakes = env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_outgoing_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient),
     );
-    assert_eq(handshakes.total_count, 2);
-    let second_secret = handshakes.items.get(0).secrets.messaging_secret();
+    assert_eq(handshakes.len(), 2);
+    let second_secret = handshakes.get(0).secrets.messaging_secret();
     assert(first_secret != second_secret, "re-handshake should produce a distinct secret");
 
     env.call_private_opts(sender, authorizing(registry_address), test_contract.emit_event(recipient, 1));
@@ -288,7 +289,7 @@ unconstrained fn a_tx_with_two_sends_reuses_the_handshake_of_the_first() {
     let secret = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_outgoing_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient),
     ))
         .secrets
         .messaging_secret();
@@ -315,7 +316,7 @@ unconstrained fn via_interactive_handshake_establishes_an_interactive_handshake(
     let handshake = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_outgoing_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient),
     ));
     assert_eq(handshake.details, HandshakeDetails::interactive());
 
@@ -346,7 +347,7 @@ unconstrained fn interactive_handshake_strategy_establishes_an_interactive_hands
     let handshake = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_outgoing_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient),
     ));
     assert_eq(handshake.details, HandshakeDetails::interactive());
 
@@ -403,7 +404,7 @@ unconstrained fn interactive_handshake_reuses_an_existing_registry_handshake() {
     let secret = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_outgoing_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient),
     ))
         .secrets
         .messaging_secret();
@@ -441,9 +442,9 @@ unconstrained fn recipient_tsk_secret_derivation_overrides_the_wallet_strategy()
     let handshakes = env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_outgoing_handshakes(sender, sender, 0),
+        registry.get_outgoing_handshakes(sender, sender),
     );
-    assert_eq(handshakes.total_count, 0);
+    assert_eq(handshakes.len(), 0);
 }
 
 #[test(should_fail_with = "Public keys not registered")]
@@ -473,7 +474,7 @@ unconstrained fn fails_at_index_above_zero_without_prior_nullifier() {
     let secret = only_handshake(env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_outgoing_handshakes(sender, recipient, 0),
+        registry.get_outgoing_handshakes(sender, recipient),
     ))
         .secrets
         .messaging_secret();

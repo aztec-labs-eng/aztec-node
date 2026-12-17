@@ -8,6 +8,7 @@ import {
   canBeMappedFromNullOrUndefined,
   decodeFromAbi,
   encodeArguments,
+  getEphemeralArrayElementType,
   getFunctionReturnType,
   isOptionStruct,
 } from '@aztec-labs/stdlib/abi';
@@ -256,6 +257,10 @@ function formatAbiType(abiType: AbiType): string {
       if (isOptionStruct(abiType)) {
         const innerType = abiType.fields.find(f => f.name === '_value')!.type;
         return `Option<${formatAbiType(innerType)}>`;
+      }
+      const ephemeralArrayElementType = getEphemeralArrayElementType(abiType);
+      if (ephemeralArrayElementType) {
+        return `EphemeralArray<${formatAbiType(ephemeralArrayElementType)}>`;
       }
       return `(${abiType.fields.map(f => `${f.name}: ${formatAbiType(f.type)}`).join(', ')})`;
     }

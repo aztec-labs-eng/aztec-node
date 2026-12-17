@@ -153,6 +153,67 @@ unconstrained fn insert_and_view_settled() {
 }
 
 #[test]
+unconstrained fn view_hinted_empty() {
+    let (env, owner) = setup();
+
+    env.utility_context(|context| {
+        let state_var = in_utility(context, owner);
+
+        let hinted_notes = state_var.view_hinted_notes(NoteViewerOptions::new());
+        assert_eq(hinted_notes.len(), 0);
+    });
+}
+
+#[test]
+unconstrained fn insert_and_view_hinted_settled() {
+    let (env, owner) = setup();
+
+    let note = MockNote::new(VALUE).build_note();
+    let other_note = MockNote::new(VALUE + 1).build_note();
+
+    let (note_message, other_note_message) = env.private_context(|context| {
+        let state_var = in_private(context, owner);
+
+        (state_var.insert(note), state_var.insert(other_note))
+    });
+
+    env.discover_note(note_message);
+    env.discover_note(other_note_message);
+
+    env.utility_context(|context| {
+        let state_var = in_utility(context, owner);
+
+        let hinted_notes = state_var.view_hinted_notes(NoteViewerOptions::new());
+
+        assert_eq(hinted_notes.len(), 2);
+        assert_eq(hinted_notes.get(0).note, note);
+        assert_eq(hinted_notes.get(1).note, other_note);
+        hinted_notes.for_each(|_, hinted_note| {
+            assert(hinted_note.metadata.is_settled());
+            assert_eq(hinted_note.owner, owner);
+            assert_eq(hinted_note.storage_slot, STORAGE_SLOT);
+            assert_eq(hinted_note.contract_address, context.this_address());
+        });
+    });
+}
+
+#[test]
+unconstrained fn view_hinted_excludes_other_owners_notes() {
+    let (mut env, owner) = setup();
+    let other_owner = env.create_light_account();
+
+    let note_message =
+        env.private_context(|context| in_private(context, other_owner).insert(MockNote::new(VALUE).build_note()));
+
+    env.discover_note(note_message);
+
+    env.utility_context(|context| {
+        assert_eq(in_utility(context, owner).view_hinted_notes(NoteViewerOptions::new()).len(), 0);
+        assert_eq(in_utility(context, other_owner).view_hinted_notes(NoteViewerOptions::new()).len(), 1);
+    });
+}
+
+#[test]
 unconstrained fn insert_and_pop_pending() {
     let (env, owner) = setup();
 

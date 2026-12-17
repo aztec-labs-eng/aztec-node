@@ -21,7 +21,7 @@ import { Signature } from '@aztec-labs/foundation/eth-signature';
 import { Buffer } from 'buffer';
 import { type TypedDataDefinition, hashTypedData } from 'viem';
 
-import type { ContractArtifact } from '../abi/abi.js';
+import type { AbiType, ContractArtifact } from '../abi/abi.js';
 import { PublicTxEffect } from '../avm/avm.js';
 import type { AvmAccumulatedData } from '../avm/avm_accumulated_data.js';
 import { AvmCircuitPublicInputs } from '../avm/avm_circuit_public_inputs.js';
@@ -491,6 +491,16 @@ export async function mockCheckpointAndMessages(
   // Return lastArchive so callers can chain it across multiple checkpoints
   return { checkpoint, messages, lastArchive };
 }
+
+/** How a contract's artifact describes an ephemeral array of `element` in a utility function's signature. */
+export const ephemeralArrayOf = (element: AbiType): AbiType => ({
+  kind: 'struct',
+  path: 'aztec::ephemeral::EphemeralArrayAbi',
+  fields: [
+    { name: 'slot', type: { kind: 'field' } },
+    { name: 'element', type: { kind: 'array', length: 0, type: element } },
+  ],
+});
 
 export const randomContractArtifact = (): ContractArtifact => ({
   name: randomBytes(4).toString('hex'),

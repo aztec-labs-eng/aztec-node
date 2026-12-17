@@ -1,4 +1,5 @@
 import type { ABIParameter, ABIVariable, AbiType } from './abi.js';
+import { getEphemeralArrayElementType } from './utils.js';
 
 /**
  * Decodes the signature of a function from the name and parameters.
@@ -30,10 +31,19 @@ export class FunctionSignatureDecoder {
         return `[${this.getParameterType(param.type)};${param.length}]`;
       case 'string':
         return `str<${param.length}>`;
-      case 'struct':
+      case 'struct': {
+        const ephemeralArrayElementType = getEphemeralArrayElementType(param);
+        if (ephemeralArrayElementType) {
+          return `[${this.getParameterType(ephemeralArrayElementType)}]`;
+        }
         return `(${param.fields.map(field => `${this.decodeParameter(field)}`).join(this.separator)})`;
-      default:
-        throw new Error(`Unsupported type: ${param.kind}`);
+      }
+      case 'tuple':
+        return `(${param.fields.map(field => this.getParameterType(field)).join(this.separator)})`;
+      default: {
+        const exhaustiveCheck: never = param;
+        throw new Error(`Unsupported type: ${exhaustiveCheck}`);
+      }
     }
   }
 

@@ -24,6 +24,7 @@ pub contract NFT {
     use crate::types::nft_note::{NFTNote, PartialNFTNote};
     use aztec::{
         authwit::auth::compute_authwit_nullifier,
+        ephemeral::EphemeralArray,
         macros::{functions::{authorize_once, external, initializer, internal, only_self, view}, storage::storage},
         messages::delivery::MessageDelivery,
         note::{
@@ -35,10 +36,6 @@ pub contract NFT {
         utils::comparison::Comparator,
     };
     use compressed_string::FieldCompressedString;
-
-    /// The most token IDs `get_private_nfts` returns at once. A utility function's return value has a fixed size, so
-    /// the IDs are returned in pages of this many.
-    global NFTS_PER_PAGE: u32 = 10;
 
     // TODO(#8467): Rename this to Transfer - calling this NFTTransfer to avoid export conflict with the Transfer event
     // in the Token contract.
@@ -267,24 +264,11 @@ pub contract NFT {
         self.storage.public_owners.at(token_id).read()
     }
 
-    /// Returns an array of token IDs owned by `owner` in private and a flag indicating whether a page limit was
-    /// reached. Starts getting the notes from page with index `page_index`. Zero values in the array are placeholder
-    /// values for non-existing notes.
+    /// Returns the IDs of the tokens `owner` holds in private.
     // docs:start:view_notes
     #[external("utility")]
-    unconstrained fn get_private_nfts(owner: AztecAddress, page_index: u32) -> ([Field; NFTS_PER_PAGE], bool) {
-        let notes = self.storage.private_nfts.at(owner).view_notes(NoteViewerOptions::new());
-
-        let offset = page_index * NFTS_PER_PAGE;
-        let mut owned_nft_ids = [0; NFTS_PER_PAGE];
-        for i in 0..NFTS_PER_PAGE {
-            if offset + i < notes.len() {
-                owned_nft_ids[i] = notes.get(offset + i).token_id;
-            }
-        }
-
-        let page_limit_reached = offset + NFTS_PER_PAGE <= notes.len();
-        (owned_nft_ids, page_limit_reached)
+    unconstrained fn get_private_nfts(owner: AztecAddress) -> EphemeralArray<Field> {
+        self.storage.private_nfts.at(owner).view_notes(NoteViewerOptions::new()).map(|note: NFTNote| note.token_id)
     }
     // docs:end:view_notes
 }
