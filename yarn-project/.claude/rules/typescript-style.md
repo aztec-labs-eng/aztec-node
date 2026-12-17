@@ -46,7 +46,12 @@ Prefer `using`/`await using` over `try`/`finally` for cleanup of disposable reso
 </resource_management>
 
 <kv_store_transactions>
-When working with `AztecAsyncKVStore`, wrap related reads and writes in `store.transactionAsync()` to ensure atomicity. Without transactions, concurrent operations can see inconsistent state (e.g., two callers both pass an `exists` check and both write).
+When working with `AztecAsyncKVStore`, group related operations in one transaction so that concurrent operations cannot see or create inconsistent state. Which one depends on whether the group writes:
+
+- **Any write in the group** → `store.transactionAsync()`. Include the reads the write depends on; otherwise two callers can both pass an `exists` check and both write. Transactions run one at a time, so a long one delays every other write.
+- **Only reads** → `store.readOnlyTransaction()`. All reads see the same committed state. On LMDB it is a read snapshot, so it normally stays out of the write queue. Do not use `transactionAsync()` just to get consistent reads: it makes them wait for running writes, and makes writes wait for them.
+
+Inside `readOnlyTransaction()`, starting a write throws on LMDB. Check that the getters you call do not open a `transactionAsync()` themselves. An open snapshot holds one of a limited number of reader slots, so never make network calls inside it, and move heavy computation out where you can.
 </kv_store_transactions>
 
 <general_style>
