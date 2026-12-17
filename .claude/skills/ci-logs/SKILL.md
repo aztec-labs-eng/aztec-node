@@ -1,43 +1,23 @@
 ---
 name: ci-logs
-description: Analyze CI logs from ci.aztec-labs.com. Use this instead of WebFetch for CI URLs.
-argument-hint: <url-or-hash>
+description: Analyze CI logs from ci.aztec-labs.com with the available CI log tool.
+argument-hint: <url-or-log-id>
 ---
 
 # CI Log Analysis
 
-When you need to analyze logs from ci.aztec-labs.com, delegate to the `analyze-logs` subagent.
+- Extract the log ID from the dashboard URL. Run IDs and child IDs both work.
+- On Labsbox, prefer `ci_dashboard_log` when available. Pass `pattern` for focused matches.
+- Otherwise, use `read_log` from the CI logs MCP at `https://ci.aztec-labs.com/mcp`.
+- Start `read_log` at `offset=0`. Pass each `next_offset` back as `offset` to continue.
+- A null `next_offset` marks the current end of the log.
+- Sign in with Google when the CI logs MCP prompts for authentication.
+- Delegate the log ID and focus to `analyze-logs` when it has the log tool.
+- Otherwise, read the relevant pages and pass excerpts or a local file to the agent.
+- Use `yarn ci dlog <id>` as a fallback when log access is already configured.
+- Use configured `dlog` for `history_*` lookups.
 
-## Usage
+## Example
 
-1. **Extract the hash** from the URL (e.g., `http://ci.aztec-labs.com/e93bcfdc738dc2e0` → `e93bcfdc738dc2e0`).
-   A whole run's id is decimal (`1789731399863940`); the logs nested inside it are hex. Both work with `dlog`.
-   The dashboard is https-only and redirects, but the urls printed inside the logs still
-   say `http://` — always take the hash and hand that to `dlog`, never fetch the url.
-
-2. **Check `CI_PASSWORD` is set** before spawning anything. Without a redis tunnel it is
-   the only credential that reaches the logs, and the subagent cannot ask for it — only
-   you can. If `[ -z "$CI_PASSWORD" ]`, ask the user for the value and pass it to the
-   subagent so it can export it for the download.
-
-3. **Spawn the `analyze-logs` subagent** using the Task tool with the hash and focus area (e.g. "errors", "test \<name>", or a custom question) in the prompt.
-
-## Examples
-
-**User asks:** "What failed in http://ci.aztec-labs.com/343c52b17688d2cd"
-
-**You do:** Use the Task tool with `subagent_type: "analyze-logs"` and prompt including the hash `343c52b17688d2cd`, focus on errors, and instruction to download with `yarn ci dlog`.
-
-**For specific test analysis:** Same approach, but set the focus to the test name.
-
-## Do NOT
-
-- Do NOT use WebFetch to access ci.aztec-labs.com (requires auth)
-- Do NOT guess or invent a `CI_PASSWORD` value, and do not retry the download hoping it
-  will work: `dlog` exits with "CI_PASSWORD not set for http fallback" and the only fix
-  is to ask the user
-- Do NOT try to curl the URL directly. An http url 308s to https, and curl follows
-  neither the redirect nor fails on it, so you get an empty body and a zero exit; a hash
-  the dashboard does not hold answers 200 with the body `Key not found`. `dlog` handles
-  both, a hand-rolled curl silently does not
-- Always use the analyze-logs agent which knows how to use `yarn ci dlog`
+- From `http://ci.aztec-labs.com/343c52b17688d2cd`, extract `343c52b17688d2cd`.
+- Ask `analyze-logs` to identify the failure using that log ID.

@@ -13,7 +13,6 @@ You are fixing one flaky test in the aztec-node repo. Work only in your worktree
 - Already checked by the orchestrator: `<what Step 2 found: no fix on main since <date>, no PR mentions it / related PRs: ...>`
 - Sibling flakes in this run, being fixed in parallel: `<test, log hash, branch>` for each, or "none". If your root cause turns out to be in code a sibling also exercises, say so prominently.
 - Mode: `<single: go straight through | multiple: stop at checkpoint A>`
-- `CI_PASSWORD`: `<value, if the orchestrator had to ask for it>`
 
 ## Environment
 
@@ -25,7 +24,7 @@ You are fixing one flaky test in the aztec-node repo. Work only in your worktree
 
 ## Steps
 
-1. **Evidence.** Download every failed log with `yarn ci dlog <hash>` (see the `ci-logs` skill; never WebFetch or curl the URL). Find at least one passing run of the same test through its `history_*` log (see the `identify-ci-failures` agent). Prefer one close to the failing commit, and for env variants, the same variant. If several reports exist, check they fail the same way. Use the `identify-ci-failures` / `analyze-logs` agents for the heavy reading if you can spawn agents; otherwise grep the logs yourself. Save the key excerpts with timestamps; they go in the PR.
+1. **Evidence.** Fetch each failed log through the `ci-logs` skill. Find at least one passing run of the same test through its `history_*` log (see the `identify-ci-failures` agent). Prefer one close to the failing commit, and for env variants, the same variant. If several reports exist, check they fail the same way. Use the `identify-ci-failures` / `analyze-logs` agents for the heavy reading if you can spawn agents; otherwise grep the logs yourself. Save the key excerpts with timestamps; they go in the PR.
 2. **Hypothesis.** Find the first point where the failed run diverges from the passing one, not just the final assertion. Ground the cause in both log lines and source (`file:line`), and note what evidence would disprove it. The *Flakiness* section of the `writing-e2e-tests` skill lists the usual causes; use it for leads, not answers. Before writing a fix, check `git log origin/main` again: if a fix merged after your failing commit (`git merge-base --is-ancestor <failing> <fix>`) and a passing run after it supports that, stop and report. Open no PR.
 3. **Challenge.** Set up one adversarial reviewer and keep the same session for the whole task.
    - **Codex, if available** (`command -v codex`; the `codex` skill has prompt guidance). Write the prompt to a file in a fresh `mktemp -d -t codex-XXXXXXXX` directory, then run:
