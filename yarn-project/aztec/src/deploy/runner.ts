@@ -140,6 +140,18 @@ export async function runDeployment<C extends Steps>(spec: DeploymentSpec<C>): P
 }
 
 /**
+ * Resolves accounts and contract addresses, inventories the node's current state, and reports and returns the plan.
+ * Does not fund accounts, send transactions, persist deployment state, or invoke `output`.
+ * Inventory callbacks and the reporter's `onPlan` hook still run.
+ */
+export async function planDeployment<C extends Steps>(spec: DeploymentSpec<C>): Promise<DeployPlan> {
+  const run = await DeploymentRun.create(spec);
+  await run.resolveDeterministicContracts();
+  await run.takeInventory();
+  return run.reportPlan();
+}
+
+/**
  * One deployment run: the state shared across phases, with one method per phase. Build with
  * {@link DeploymentRun.create}, then call the phase methods in the order {@link runDeployment}
  * does — each phase reads state the earlier ones populated.
@@ -393,6 +405,8 @@ class DeploymentRun<C extends Steps> {
         kind: step.kind,
         status: stepStatus(id, step),
         dependsOn: [...(this.contractRefs.get(id) ?? []), ...(step.dependsOn ?? [])],
+        address: this.contractAddresses.get(id),
+        classId: this.classIds.get(id),
       })),
       layers: this.layers,
     };
