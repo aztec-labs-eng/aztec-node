@@ -207,6 +207,13 @@ function test_cmds {
   # Test bb aztec_process command
   echo "$AZTEC_TOOLCHAIN_HASH noir-projects/noir-contracts/scripts/test_aztec_process.sh"
 
+  # Test the functions that pin the standard contracts
+  if [ -z "${DOCS_WORKING_DIR:-}" ]; then
+    local pin_scripts_hash
+    pin_scripts_hash=$(cache_content_hash "^noir-projects/noir-contracts/scripts/pinned_standard_contracts")
+    echo "$pin_scripts_hash noir-projects/noir-contracts/scripts/pinned_standard_contracts.test.sh"
+  fi
+
   # Chunks spread over the NUM_TXES TXEs on consecutive ports from $txe_port.
   local -A cache
   $NARGO test --list-tests --silence-warnings | $ROOT/noir-projects/scripts/test_chunks.sh |
@@ -295,22 +302,17 @@ function bench_cmds {
   echo "$hash noir-projects/noir-contracts/scripts/bench_artifact_sizes.sh"
 }
 
-# Force-builds standard contracts and tar-balls their artifacts into pinned-standard-contracts.tar.gz.
-# Mirrors the v4 `pin-build` mechanism that pins protocol contracts.
+# Compiles the given standard contracts (e.g. HandshakeRegistry) from the current sources and replaces their artifacts
+# in pinned-standard-contracts.tar.gz, leaving those of the other standard contracts as they are.
 #
-# WARNING: committing a new tarball can move the standard contracts' canonical addresses and break
-# compatibility with every deployed network. See README.md#pinned-standard-contracts.
+# WARNING: a contract whose artifact changes moves to a new address, so contracts compiled from then on call it there.
+# See README.md#pinned-standard-contracts.
 function pin-standard-build {
-  rm -f pinned-standard-contracts.tar.gz
-  local standard_contracts=$(grep -oP '(?<=contracts/)[^"]+' Nargo.toml | grep "^standard/")
-  build $standard_contracts || { echo_stderr "Build failed; refusing to create tarball."; return 1; }
-  local standard_artifacts=$(jq -r '.[]' standard_contracts.json | sed 's/$/.json/')
-  for a in $standard_artifacts; do
-    [ -f "target/$a" ] || { echo_stderr "Missing artifact target/$a; refusing to create tarball."; return 1; }
-  done
-  echo_stderr "Creating pinned-standard-contracts.tar.gz..."
-  (cd target && tar czf ../pinned-standard-contracts.tar.gz $standard_artifacts)
-  echo_stderr "Done. pinned-standard-contracts.tar.gz created. Commit it to pin these artifacts."
+  source ./scripts/pinned_standard_contracts.sh
+  local artifacts
+  artifacts=$(get_standard_artifacts "$@") || return 1
+  build $(sed 's/-.*//' <<< "$artifacts") || { echo_stderr "Build failed, so nothing was pinned."; return 1; }
+  replace_pinned_artifacts $artifacts
 }
 
 case "$cmd" in
@@ -328,7 +330,7 @@ case "$cmd" in
     VERBOSE=${VERBOSE:-1} build "$@"
     ;;
   "pin-standard-build")
-    pin-standard-build
+    pin-standard-build "$@"
     ;;
   "hash")
     hash_str $AZTEC_TOOLCHAIN_HASH $AZTEC_NR_HASH $(cache_content_hash "^noir-projects/noir-contracts/")

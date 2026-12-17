@@ -11,10 +11,7 @@ import type { KeyStore } from '@aztec-labs/key-store';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { StatefulTestContractArtifact } from '@aztec-labs/noir-test-contracts.js/StatefulTest';
 import { type CircuitSimulator, WASMSimulator, toACVMField } from '@aztec-labs/simulator/client';
-import { HandshakeRegistryArtifact } from '@aztec-labs/standard-contracts/handshake-registry';
-import { STANDARD_HANDSHAKE_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/handshake-registry/constants';
-import { PostQuantumPublicKeyRegistryArtifact } from '@aztec-labs/standard-contracts/post-quantum-public-key-registry';
-import { STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/post-quantum-public-key-registry/constants';
+import { getStandardContracts } from '@aztec-labs/standard-contracts';
 import {
   type ContractArtifact,
   EventSelector,
@@ -109,6 +106,8 @@ import { TransientArrayService } from '../transient_array_service.js';
 import { ORACLE_REGISTRY } from './oracle_registry.js';
 import { FACT } from './oracle_type_mappings.js';
 import { UtilityExecutionOracle, type UtilityExecutionOracleArgs } from './utility_execution_oracle.js';
+
+const standardContracts = await getStandardContracts();
 
 describe('Utility Execution test suite', () => {
   const simulator = new WASMSimulator();
@@ -573,29 +572,32 @@ describe('Utility Execution test suite', () => {
         nestedSimulator.executeUserCircuit.mockClear();
       });
 
-      // Each standard registry with its preauthorized calls, mapped to the args each is called with.
-      describe.each([
-        {
-          name: 'HandshakeRegistry',
-          address: STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
-          artifact: HandshakeRegistryArtifact,
-          preauthorizedCalls: new Map<string, Fr[]>([
+      // The preauthorized calls of each standard contract that has any, mapped to the args each is called with. A version
+      // has those of the functions that it declares.
+      const preauthorizedCalls = new Map<string, Map<string, Fr[]>>([
+        [
+          'HandshakeRegistry',
+          new Map([
             ['get_incoming_handshakes', []],
             ['get_outgoing_handshakes', [Fr.random(), Fr.random(), Fr.ZERO]],
+            ['get_non_interactive_handshakes', [Fr.random(), Fr.ZERO]],
+            ['get_app_siloed_secrets', [Fr.random(), Fr.random()]],
           ]),
-        },
-        {
-          name: 'PostQuantumPublicKeyRegistry',
-          address: STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS,
-          artifact: PostQuantumPublicKeyRegistryArtifact,
-          preauthorizedCalls: new Map<string, Fr[]>([['get_post_quantum_public_key', [Fr.random()]]]),
-        },
-      ])('$name', ({ address, artifact, preauthorizedCalls }) => {
-        it.each(artifact.functions.map(fn => fn.name))('authorizes %s only if it is preauthorized', async name => {
+        ],
+        ['PostQuantumPublicKeyRegistry', new Map([['get_post_quantum_public_key', [Fr.random()]]])],
+      ]);
+
+      it.each(
+        standardContracts.flatMap(({ artifact, version, address }) =>
+          artifact.functions.map(fn => ({ contract: artifact.name, version, name: fn.name, address, artifact })),
+        ),
+      )(
+        'authorizes $name of $contract $version only if it is preauthorized',
+        async ({ contract, name, address, artifact }) => {
           const selector = await prepareNestedUtilityCall(address, artifact, name);
 
-          if (preauthorizedCalls.has(name)) {
-            const args = preauthorizedCalls.get(name) ?? [];
+          const args = preauthorizedCalls.get(contract)?.get(name);
+          if (args) {
             await expect(utilityExecutionOracle.callUtilityFunction(address, selector, args)).resolves.toEqual([]);
             expect(contractSyncService.ensureContractSynced).toHaveBeenCalled();
             expect(nestedSimulator.executeUserCircuit).toHaveBeenCalled();
@@ -606,8 +608,8 @@ describe('Utility Execution test suite', () => {
             expect(contractSyncService.ensureContractSynced).not.toHaveBeenCalled();
             expect(nestedSimulator.executeUserCircuit).not.toHaveBeenCalled();
           }
-        });
-      });
+        },
+      );
     });
 
     // `summed_values` asserts that its contract is initialized, then sums the owner's notes. How its initialization

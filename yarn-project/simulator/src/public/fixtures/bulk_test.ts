@@ -24,7 +24,7 @@ export async function bulkTest(
   // Needed since we invoke the Fee Juice Contract in the bulk test.registerFeeJuiceContract
   await tester.registerFeeJuiceContract();
   // Register multiple different protocol contracts (to ensure we don't dedup bytecode hashing events):
-  await tester.registerAuthContract();
+  await tester.registerAuthContracts();
   await tester.registerInstanceRegistryContract();
   await tester.registerClassRegistryContract();
 

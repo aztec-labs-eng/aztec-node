@@ -22,7 +22,7 @@ import { retryUntil } from '@aztec-labs/foundation/retry';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { TokenContract } from '@aztec-labs/noir-contracts.js/Token';
 import { TokenBridgeContract } from '@aztec-labs/noir-contracts.js/TokenBridge';
-import { AuthRegistryArtifact, getStandardAuthRegistry } from '@aztec-labs/standard-contracts/auth-registry';
+import { getStandardContracts } from '@aztec-labs/standard-contracts';
 import { registerInitialLocalNetworkAccountsInWallet } from '@aztec-labs/wallets/testing';
 import { getContract } from 'viem';
 import { mnemonicToAccount } from 'viem/accounts';
@@ -193,10 +193,9 @@ describe('e2e_cross_chain_messaging token_bridge_tutorial_test', () => {
 
     // Ensure AuthRegistry contract class is registered and instance is published before using
     // the public authwit path, which relies on the AVM's deployment-nullifier check.
-    {
-      const { instance, contractClass } = await getStandardAuthRegistry();
+    for (const { instance, contractClass, artifact } of await getStandardContracts(['AuthRegistry'])) {
       if (!(await wallet.getContractClassMetadata(contractClass.id)).isContractClassPubliclyRegistered) {
-        await (await publishContractClass(wallet, AuthRegistryArtifact)).send({ from: ownerAztecAddress });
+        await (await publishContractClass(wallet, artifact)).send({ from: ownerAztecAddress });
       }
       if (!(await wallet.getContractMetadata(instance.address)).isContractPublished) {
         await publishInstance(wallet, instance).send({ from: ownerAztecAddress });

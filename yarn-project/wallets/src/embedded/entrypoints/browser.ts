@@ -3,10 +3,6 @@ import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { openTmpStore } from '@aztec-labs/kv-store/sqlite-opfs';
 import { type PXE, type PXECreationOptions, createPXE, openBrowserStore } from '@aztec-labs/pxe/client/lazy';
 import { type PXEConfig, getPXEConfig } from '@aztec-labs/pxe/config';
-import { getStandardAuthRegistry } from '@aztec-labs/standard-contracts/auth-registry/lazy';
-import { getStandardHandshakeRegistry } from '@aztec-labs/standard-contracts/handshake-registry/lazy';
-import { getStandardMultiCallEntrypoint } from '@aztec-labs/standard-contracts/multi-call-entrypoint/lazy';
-import { getStandardPostQuantumPublicKeyRegistry } from '@aztec-labs/standard-contracts/post-quantum-public-key-registry/lazy';
 
 import { LazyAccountContractsProvider } from '../account-contract-providers/lazy.js';
 import type { AccountContractsProvider } from '../account-contract-providers/types.js';
@@ -54,14 +50,6 @@ export class BrowserEmbeddedWallet extends EmbeddedWallet {
     const pxeOptions: PXECreationOptions = {
       ...mergedCreationOverrides,
       store: mergedCreationOverrides.store ?? ownedPxeStore,
-      preloadedContractsProvider: mergedCreationOverrides.preloadedContractsProvider ?? {
-        getPreloadedContracts: async () => [
-          await getStandardMultiCallEntrypoint(),
-          await getStandardAuthRegistry(),
-          await getStandardHandshakeRegistry(),
-          await getStandardPostQuantumPublicKeyRegistry(),
-        ],
-      },
       loggers: {
         store: rootLogger.createChild('pxe:data'),
         pxe: rootLogger.createChild('pxe:service'),

@@ -5,7 +5,7 @@ import { ProtocolContractAddress } from '@aztec-labs/protocol-contracts';
 import { getCanonicalClassRegistry } from '@aztec-labs/protocol-contracts/class-registry';
 import { computeFeePayerBalanceStorageSlot, getCanonicalFeeJuice } from '@aztec-labs/protocol-contracts/fee-juice';
 import { getCanonicalInstanceRegistry } from '@aztec-labs/protocol-contracts/instance-registry';
-import { getStandardAuthRegistry } from '@aztec-labs/standard-contracts/auth-registry';
+import { getStandardContracts } from '@aztec-labs/standard-contracts';
 import type { ContractArtifact } from '@aztec-labs/stdlib/abi';
 import { PublicDataWrite } from '@aztec-labs/stdlib/avm';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -91,23 +91,24 @@ export abstract class BaseAvmSimulationTester {
     return feeJuice.instance;
   }
 
-  async registerAuthContract(): Promise<ContractInstanceWithAddress> {
-    const authRegistry = await getStandardAuthRegistry();
-    const authRegistryContractClassPublic = {
-      ...authRegistry.contractClass,
-      privateFunctions: [],
-      utilityFunctions: [],
-    };
-    await this.contractDataSource.addNewContract(
-      authRegistry.artifact,
-      authRegistryContractClassPublic,
-      authRegistry.instance,
-    );
-    // AuthRegistry is a standard contract (not a protocol contract), so the AVM enforces a
-    // deployment-nullifier check on every instance retrieval. Insert the nullifier here so
-    // calls to AuthRegistry don't EXCEPTIONAL_HALT during simulation.
-    await this.insertContractAddressNullifier(authRegistry.instance.address);
-    return authRegistry.instance;
+  /** Registers every version of the standard auth registry. */
+  async registerAuthContracts(): Promise<void> {
+    for (const authRegistry of await getStandardContracts(['AuthRegistry'])) {
+      const authRegistryContractClassPublic = {
+        ...authRegistry.contractClass,
+        privateFunctions: [],
+        utilityFunctions: [],
+      };
+      await this.contractDataSource.addNewContract(
+        authRegistry.artifact,
+        authRegistryContractClassPublic,
+        authRegistry.instance,
+      );
+      // AuthRegistry is a standard contract (not a protocol contract), so the AVM enforces a
+      // deployment-nullifier check on every instance retrieval. Insert the nullifier here so
+      // calls to AuthRegistry don't EXCEPTIONAL_HALT during simulation.
+      await this.insertContractAddressNullifier(authRegistry.instance.address);
+    }
   }
 
   async registerClassRegistryContract(): Promise<ContractInstanceWithAddress> {

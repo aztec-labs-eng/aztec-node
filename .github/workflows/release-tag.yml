@@ -177,6 +177,12 @@ jobs:
           }
           case "$KIND" in
             stable)
+              # A stable release makes the versions it ships of the standard contracts stable, and later releases
+              # keep supporting those that this file says are.
+              if ! jq -e 'all(.[]; . != "unstable")' noir-projects/noir-contracts/standard_contracts.json >/dev/null; then
+                echo "::error::standard_contracts.json at $COMMIT does not give a stable version for every standard contract. Run the prepare-release skill on the release line and tag a commit that has its changes."
+                exit 1
+              fi
               tag="v${version}"
               ;;
             rc)

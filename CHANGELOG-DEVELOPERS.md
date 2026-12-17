@@ -213,6 +213,66 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Breaking changes
 
+- **`getStandardContracts`, in `@aztec-labs/standard-contracts`, replaces the getter of each standard contract, such as `getStandardAuthRegistry`, and returns every version of each.** A contract calls the version of a standard contract that its release of Aztec.nr does, so a PXE needs all of them: contracts compiled with Aztec.nr 6.0 to 6.2 fail if it does not have the handshake registry of those releases. A wallet that does not pass a `preloadedContractsProvider` needs no change, since the PXE preloads every version, and Aztec.nr's reads from each version need no authorization. A provider replaces what the PXE preloads, so a wallet that passes one moves from the getters to `getStandardContracts`. The getters' imports, `@aztec-labs/standard-contracts/auth-registry` and the like, become `@aztec-labs/standard-contracts`, and `@aztec-labs/standard-contracts/auth-registry/lazy` and the like become `@aztec-labs/standard-contracts/lazy`, which loads each artifact only when it is needed. Each contract it returns has a `version`, named after the first stable release that shipped it, or `'unstable'` if none has. `getPublishableStandardContracts()` is replaced by `getStandardContracts(publishableStandardContracts)`.
+
+  A wallet that preloads some standard contracts passes their names, and gets every version of each:
+
+  ```diff
+  - import { getStandardAuthRegistry } from '@aztec-labs/standard-contracts/auth-registry/lazy';
+  - import { getStandardMultiCallEntrypoint } from '@aztec-labs/standard-contracts/multi-call-entrypoint/lazy';
+  + import { getStandardContracts } from '@aztec-labs/standard-contracts/lazy';
+
+   preloadedContractsProvider: {
+  -  getPreloadedContracts: async () => [await getStandardMultiCallEntrypoint(), await getStandardAuthRegistry()],
+  +  getPreloadedContracts: () => getStandardContracts(['MultiCallEntrypoint', 'AuthRegistry']),
+   },
+  ```
+
+  A wallet that preloads a single version of a contract filters on it. Contracts compiled with a release that uses another version then fail when they call it:
+
+  ```diff
+  - import { getStandardHandshakeRegistry } from '@aztec-labs/standard-contracts/handshake-registry/lazy';
+  + import { getStandardContracts } from '@aztec-labs/standard-contracts/lazy';
+
+   preloadedContractsProvider: {
+  -  getPreloadedContracts: async () => [await getStandardHandshakeRegistry()],
+  +  getPreloadedContracts: async () =>
+  +    (await getStandardContracts(['HandshakeRegistry'])).filter(({ version }) => version === '6.0.0'),
+   },
+  ```
+
+  A wallet that adds contracts of its own to the standard ones adds them to all of them:
+
+  ```diff
+  - import { getStandardAuthRegistry } from '@aztec-labs/standard-contracts/auth-registry/lazy';
+  - import { getStandardHandshakeRegistry } from '@aztec-labs/standard-contracts/handshake-registry/lazy';
+  - import { getStandardMultiCallEntrypoint } from '@aztec-labs/standard-contracts/multi-call-entrypoint/lazy';
+  + import { getStandardContracts } from '@aztec-labs/standard-contracts/lazy';
+
+   preloadedContractsProvider: {
+  -  getPreloadedContracts: async () => [
+  -    await getStandardMultiCallEntrypoint(),
+  -    await getStandardAuthRegistry(),
+  -    await getStandardHandshakeRegistry(),
+  -    ...myContracts,
+  -  ],
+  +  getPreloadedContracts: async () => [...(await getStandardContracts()), ...myContracts],
+   },
+  ```
+
+- **`@aztec-labs/standard-contracts/data` holds the data of each version of the standard contracts**, as in `StandardContractAddress.HandshakeRegistry['6.0.0']`, where a version is named after the first stable release that shipped it. `StandardContractAddress.AuthRegistry` was an address, and is now a record of the versions. `LatestStandardContractAddress.AuthRegistry` is the address that contracts compiled with the same release call, and code acting for a contract compiled with an earlier release uses the version of that release instead. `StandardContractSalt`, `StandardContractClassId`, `StandardContractClassIdPreimage`, `StandardContractInitializationHash` and `StandardContractPrivateFunctions` have the same form. The constants of each contract, such as `STANDARD_AUTH_REGISTRY_ADDRESS`, `STANDARD_AUTH_REGISTRY_CLASS_ID` and `STANDARD_AUTH_REGISTRY_SALT`, are removed, because they changed meaning between releases. The artifacts, such as `AuthRegistryArtifact` or what `getAuthRegistryArtifact()` returns, are the `artifact` of what `getStandardContracts` returns.
+
+  ```diff
+  - import { STANDARD_AUTH_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/auth-registry/constants';
+  - import { StandardContractAddress } from '@aztec-labs/standard-contracts/data';
+  + import { LatestStandardContractAddress } from '@aztec-labs/standard-contracts/data';
+
+  - const authRegistry = STANDARD_AUTH_REGISTRY_ADDRESS;
+  - const handshakeRegistry = StandardContractAddress.HandshakeRegistry;
+  + const authRegistry = LatestStandardContractAddress.AuthRegistry;
+  + const handshakeRegistry = LatestStandardContractAddress.HandshakeRegistry;
+  ```
+
 - **The new `new-post-quantum-non-interactive-handshake` messaging secret strategy establishes a non-interactive handshake whose secret stays private from someone able to break elliptic curve keys**, for example with a quantum computer, and `defaultMessagingSecretStrategy` chooses it for an unconstrained message to a recipient who has registered a post-quantum public key, when there is no handshake to reuse and the recipient tsk is not available. It reveals what a `new-non-interactive-handshake` reveals, except that it shows the handshake is post-quantum. It can only be used for unconstrained delivery to a recipient for whom `MessagingSecretStrategyRequest.recipientHasPostQuantumPublicKey` is set. The default still chooses `new-non-interactive-handshake` for constrained delivery and for recipients without a post-quantum public key, so a hook that asks the user before establishing a handshake that is not post-quantum checks for that strategy. An exhaustive switch over `MessagingSecretStrategy` must handle `new-post-quantum-non-interactive-handshake`.
 - **Contracts compiled against Aztec.nr prior to 6.2 get a non-interactive handshake where the `recipient-tsk` messaging secret strategy is resolved**, since they cannot use it, whether the default strategy or a `resolveMessagingSecretStrategy` hook chose it. Their sends to local accounts in scope, self-sends included, therefore establish a handshake with the recipient, and PXE logs a warning to recompile the contract.
 - **`MessagingSecret.computeAddressDerived`, `computeFromArbitrarySecret` and `computeFromRecipientTsk`, in `@aztec-labs/stdlib/logs`, return the messaging secrets of contracts compiled with this version's Aztec.nr**, which derive from the kind of secret they are (`MessagingSecretKind`) with the new `computeMessagingSecret`. The new `computeAddressDerivedPreMessagingSecret` and `computeArbitrarySecretPreMessagingSecret` return the secrets they derive from, which are the messaging secrets of contracts compiled against an earlier Aztec.nr, and `computeRecipientTskPreMessagingSecret` the one `computeFromRecipientTsk` derives from.

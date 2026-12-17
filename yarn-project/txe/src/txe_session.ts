@@ -51,7 +51,7 @@ import {
   toACVMWitness,
   witnessMapToFields,
 } from '@aztec-labs/simulator/client';
-import { STANDARD_AUTH_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/auth-registry/constants';
+import { StandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import { EventSelector, FunctionCall, FunctionSelector, FunctionType } from '@aztec-labs/stdlib/abi';
 import type { AuthWitness } from '@aztec-labs/stdlib/auth-witness';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -426,7 +426,7 @@ export class TXESession implements TXESessionStateHandler {
         packageName,
       });
 
-      await topLevelOracleHandler.mineDeploymentNullifiers([STANDARD_AUTH_REGISTRY_ADDRESS]);
+      await topLevelOracleHandler.mineDeploymentNullifiers(Object.values(StandardContractAddress.AuthRegistry));
 
       return new TXESession({
         logger,
