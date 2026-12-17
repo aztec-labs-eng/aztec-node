@@ -175,7 +175,7 @@ describe('EpochSession', () => {
       publishingService.submit.mockResolvedValue('published');
       const session = new EpochSession(
         makeSpec(),
-        [{ ...stubProver, verbatimAttestations: registered } as CheckpointProver],
+        [{ ...stubProver, getVerbatimAttestations: () => registered } as CheckpointProver],
         makeDeps(),
       );
       await session.start();
@@ -204,7 +204,7 @@ describe('EpochSession', () => {
         publishingService.submit.mockResolvedValue('published');
         const session = new EpochSession(
           makeSpec(),
-          [{ ...stubProver, verbatimAttestations: registered } as CheckpointProver],
+          [{ ...stubProver, getVerbatimAttestations: () => registered } as CheckpointProver],
           makeDeps(),
         );
         await session.start();
@@ -685,7 +685,7 @@ function makeStubProver(
     epochNumber: EpochNumber(5),
     slotNumber: checkpoint.header.slotNumber,
     prioritySlot: opts.prioritySlot ?? checkpoint.header.slotNumber,
-    verbatimAttestations: isConfirmed ? defaultAttestations : undefined,
+    getVerbatimAttestations: () => (isConfirmed ? defaultAttestations : undefined),
     previousBlockHeader: BlockHeader.empty(),
     l1ToL2Messages: [],
     previousArchiveSiblingPath: makeTuple(ARCHIVE_HEIGHT, () => Fr.ZERO),
