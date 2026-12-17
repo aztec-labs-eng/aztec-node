@@ -9,12 +9,7 @@ import { AztecLMDBStoreV2, openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { TestContractArtifact } from '@aztec-labs/noir-test-contracts.js/Test';
 import { BundledProtocolContractsProvider } from '@aztec-labs/protocol-contracts/providers/bundle';
 import { WASMSimulator } from '@aztec-labs/simulator/client';
-import { getStandardAuthRegistry } from '@aztec-labs/standard-contracts/auth-registry';
-import { getStandardHandshakeRegistry } from '@aztec-labs/standard-contracts/handshake-registry';
-import {
-  STANDARD_MULTI_CALL_ENTRYPOINT_ADDRESS,
-  getStandardMultiCallEntrypoint,
-} from '@aztec-labs/standard-contracts/multi-call-entrypoint';
+import { getStandardContracts } from '@aztec-labs/standard-contracts';
 import { EventSelector, FunctionType } from '@aztec-labs/stdlib/abi';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import {
@@ -70,11 +65,7 @@ describe('PXE', () => {
     const kernelProver = new BBBundlePrivateKernelProver(simulator);
     const protocolContractsProvider = new BundledProtocolContractsProvider();
     const preloadedContractsProvider = {
-      getPreloadedContracts: async () => [
-        await getStandardMultiCallEntrypoint(),
-        await getStandardAuthRegistry(),
-        await getStandardHandshakeRegistry(),
-      ],
+      getPreloadedContracts: () => getStandardContracts(),
     };
     const config: PXEConfig = {
       ...emptyChainConfig,
@@ -289,15 +280,14 @@ describe('PXE', () => {
     expect(contractAddresses).toEqual(expect.arrayContaining(expectedContractAddresses));
   });
 
-  it('preloads the standard multi-call entrypoint on creation', async () => {
-    const { instance: expectedInstance, artifact: expectedArtifact } = await getStandardMultiCallEntrypoint();
-    const instance = await pxe.getContractInstance(STANDARD_MULTI_CALL_ENTRYPOINT_ADDRESS);
-    expect(instance).toEqual(
-      new SerializableContractInstancePreimage(expectedInstance).withAddress(expectedInstance.address),
-    );
+  it('preloads the standard contracts on creation', async () => {
+    for (const { address, instance: expectedInstance, artifact: expectedArtifact } of await getStandardContracts()) {
+      const instance = await pxe.getContractInstance(address);
+      expect(instance).toEqual(new SerializableContractInstancePreimage(expectedInstance).withAddress(address));
 
-    const artifact = await pxe.getContractArtifact(expectedInstance.currentContractClassId);
-    expect(artifact).toEqual(expectedArtifact);
+      const artifact = await pxe.getContractArtifact(expectedInstance.currentContractClassId);
+      expect(artifact).toEqual(expectedArtifact);
+    }
   });
 
   it('registers a class and adds a contract for it', async () => {

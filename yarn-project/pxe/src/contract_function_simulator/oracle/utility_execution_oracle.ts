@@ -21,8 +21,7 @@ import {
   toACVMWitness,
   witnessMapToFields,
 } from '@aztec-labs/simulator/client';
-import { STANDARD_HANDSHAKE_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/handshake-registry/constants';
-import { STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/post-quantum-public-key-registry/constants';
+import { StandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import { type FunctionCall, FunctionSelector } from '@aztec-labs/stdlib/abi';
 import type { AuthWitness } from '@aztec-labs/stdlib/auth-witness';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -1625,21 +1624,27 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
 }
 
 // Cross-contract utility calls that any contract may make without an `authorizeUtilityCall` hook. Aztec.nr makes these
-// on the app's behalf, and each is safe to make for any app.
-const PREAUTHORIZED_UTILITY_CALLS: { contract: AztecAddress; signatures: string[] }[] = [
+// on the app's behalf, and each is safe to make for any app. The functions can differ between the versions of a contract,
+// and what makes one safe holds in every version that has it.
+const PREAUTHORIZED_UTILITY_CALLS: { versions: AztecAddress[]; signatures: string[] }[] = [
   {
     // Aztec.nr's message delivery and discovery read handshakes from the handshake registry.
-    contract: STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
+    versions: Object.values(StandardContractAddress.HandshakeRegistry),
     signatures: [
       // Siloes every returned secret to `msg_sender`.
       'get_incoming_handshakes((Field),u32)',
       // Siloes every returned secret to `msg_sender`.
       'get_outgoing_handshakes((Field),(Field),u32)',
+      // Only exposes ephemeral public keys, from which the shared secret cannot be derived without the recipient's
+      // secret keys.
+      'get_non_interactive_handshakes((Field),u32)',
+      // Siloes every returned secret to `msg_sender`.
+      'get_app_siloed_secrets((Field),(Field))',
     ],
   },
   {
     // Aztec.nr reads recipients' post-quantum public keys from the post-quantum public key registry.
-    contract: STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS,
+    versions: Object.values(StandardContractAddress.PostQuantumPublicKeyRegistry),
     signatures: [
       // Only returns public keys.
       'get_post_quantum_public_key((Field))',
@@ -1661,7 +1666,9 @@ async function isPreauthorizedUtilityCall(
   targetContractAddress: AztecAddress,
   functionSelector: FunctionSelector,
 ): Promise<boolean> {
-  const calls = PREAUTHORIZED_UTILITY_CALLS.find(({ contract }) => contract.equals(targetContractAddress));
+  const calls = PREAUTHORIZED_UTILITY_CALLS.find(({ versions }) =>
+    versions.some(version => version.equals(targetContractAddress)),
+  );
   if (!calls) {
     return false;
   }

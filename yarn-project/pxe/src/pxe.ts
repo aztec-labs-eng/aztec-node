@@ -173,14 +173,13 @@ export type ExecuteUtilityOpts = {
 };
 
 /**
- * Supplies the set of "nice to have" contracts that every PXE preloads regardless of which wallet
- * drives it. Today this is just the standard multi-call entrypoint: the SDK's self-paid account
- * deploy flow ({@link DeployAccountMethod} with `from = NO_FROM`) routes its payload through it, so a
- * PXE that did not register it would fail contract sync with an opaque "no contract instance" error.
+ * Supplies the contracts that the PXE registers on startup, so that it can run them without a wallet or app registering
+ * them first. A PXE without the standard multi-call entrypoint, for example, fails the SDK's self-paid account deploy
+ * flow ({@link DeployAccountMethod} with `from = NO_FROM`), which routes its payload through it, with an opaque "no
+ * contract instance" error. `PXECreationOptions.preloadedContractsProvider` describes the default and how to extend it.
  *
- * Returning a list keeps this extensible: a wallet may supply its own provider that preloads
- * additional contracts. Injected the same way as {@link ProtocolContractsProvider} so the PXE never
- * statically imports the bundled artifacts, keeping the bundle/lazy split intact.
+ * Injected the same way as {@link ProtocolContractsProvider} so the PXE never statically imports the bundled artifacts,
+ * keeping the bundle/lazy split intact.
  */
 export type PreloadedContractsProvider = {
   /** Returns the contract instances and artifacts the PXE should preload on startup. */

@@ -6,7 +6,7 @@ import {
   type ResolveMessagingSecretStrategy,
   firstAvailableMessagingSecretStrategy,
 } from '@aztec-labs/pxe/config';
-import { STANDARD_HANDSHAKE_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/handshake-registry/constants';
+import { LatestStandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import {
   parseInteractiveHandshakeRequest,
   recipientSignatureToFields,
@@ -210,9 +210,9 @@ describe('onchain delivery', () => {
   ): CustomRequestResponder {
     return (recipientWallet, recipientAccount, recipientCompleteAddress) => async request => {
       const parsed = parseInteractiveHandshakeRequest(request);
-      if (!parsed.registry.equals(STANDARD_HANDSHAKE_REGISTRY_ADDRESS)) {
+      if (!parsed.registry.equals(LatestStandardContractAddress.HandshakeRegistry)) {
         throw new Error(
-          `Interactive-handshake signature request issued by ${parsed.registry}, expected the standard HandshakeRegistry at ${STANDARD_HANDSHAKE_REGISTRY_ADDRESS}`,
+          `Interactive-handshake signature request issued by ${parsed.registry}, expected the latest standard HandshakeRegistry at ${LatestStandardContractAddress.HandshakeRegistry}`,
         );
       }
       const sharedSecret = getSharedSecret() ?? Fr.random();

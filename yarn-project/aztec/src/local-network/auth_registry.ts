@@ -1,19 +1,21 @@
 import type { WaitOpts } from '@aztec-labs/aztec.js/contracts';
 import { publishContractClass, publishInstance } from '@aztec-labs/aztec.js/deployment';
 import type { Wallet } from '@aztec-labs/aztec.js/wallet';
-import { AuthRegistryArtifact, getStandardAuthRegistry } from '@aztec-labs/standard-contracts/auth-registry';
+import { getStandardContracts } from '@aztec-labs/standard-contracts';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 
-export async function publishStandardAuthRegistry(
+/** Publishes every version of the standard auth registry that is not published yet. */
+export async function publishStandardAuthRegistries(
   wallet: Wallet,
   from: AztecAddress,
   waitOpts?: WaitOpts,
 ): Promise<void> {
-  const { instance, contractClass } = await getStandardAuthRegistry();
-  if (!(await wallet.getContractClassMetadata(contractClass.id)).isContractClassPubliclyRegistered) {
-    await (await publishContractClass(wallet, AuthRegistryArtifact)).send({ from, wait: waitOpts });
-  }
-  if (!(await wallet.getContractMetadata(instance.address)).isContractPublished) {
-    await publishInstance(wallet, instance).send({ from, wait: waitOpts });
+  for (const { instance, contractClass, artifact } of await getStandardContracts(['AuthRegistry'])) {
+    if (!(await wallet.getContractClassMetadata(contractClass.id)).isContractClassPubliclyRegistered) {
+      await (await publishContractClass(wallet, artifact)).send({ from, wait: waitOpts });
+    }
+    if (!(await wallet.getContractMetadata(instance.address)).isContractPublished) {
+      await publishInstance(wallet, instance).send({ from, wait: waitOpts });
+    }
   }
 }

@@ -1,6 +1,6 @@
 import type { ChainInfo } from '@aztec-labs/entrypoints/interfaces';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
-import { STANDARD_AUTH_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/auth-registry/constants';
+import { LatestStandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import { type ABIParameterVisibility, type FunctionAbi, type FunctionCall, FunctionType } from '@aztec-labs/stdlib/abi';
 import { AuthWitness, computeInnerAuthWitHash, computeOuterAuthWitHash } from '@aztec-labs/stdlib/auth-witness';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -143,6 +143,8 @@ export const computeInnerAuthWitHashFromAction = async (
  * @param onBehalfOf - The address of the "approver"
  * @param intent - The consumer and inner hash or the caller and action to lookup
  * @param witness - The computed authentication witness to check
+ * @param registry - The version of the AuthRegistry to look the public authwit up in. Defaults to the version that
+ * contracts compiled with this release check. See {@link SetPublicAuthwitContractInteraction.create}.
  * @returns - A struct containing the validity of the authwit in private and public contexts.
  */
 export async function lookupValidity(
@@ -150,6 +152,7 @@ export async function lookupValidity(
   onBehalfOf: AztecAddress,
   intent: IntentInnerHash | CallIntent | ContractFunctionInteractionCallIntent,
   witness: AuthWitness,
+  registry: AztecAddress = LatestStandardContractAddress.AuthRegistry,
 ): Promise<{
   /** boolean flag indicating if the authwit is valid in private context */
   isValidInPrivate: boolean;
@@ -224,10 +227,9 @@ export async function lookupValidity(
     errorTypes: {},
   } as FunctionAbi;
   results.isValidInPublic = (
-    await new ContractFunctionInteraction(wallet, STANDARD_AUTH_REGISTRY_ADDRESS, isConsumableAbi, [
-      onBehalfOf,
-      messageHash,
-    ]).simulate({ from: onBehalfOf })
+    await new ContractFunctionInteraction(wallet, registry, isConsumableAbi, [onBehalfOf, messageHash]).simulate({
+      from: onBehalfOf,
+    })
   ).result as boolean;
 
   return results;
@@ -242,22 +244,31 @@ export class SetPublicAuthwitContractInteraction extends ContractFunctionInterac
     private from: AztecAddress,
     messageHash: Fr,
     authorized: boolean,
+    registry: AztecAddress,
   ) {
-    super(wallet, STANDARD_AUTH_REGISTRY_ADDRESS, SetPublicAuthwitContractInteraction.getSetAuthorizedAbi(), [
-      messageHash,
-      authorized,
-    ]);
+    super(wallet, registry, SetPublicAuthwitContractInteraction.getSetAuthorizedAbi(), [messageHash, authorized]);
   }
 
+  /**
+   * Creates the interaction that sets whether a public authwit is authorized, sent from the account that gives it.
+   * @param wallet - The wallet that sends the interaction.
+   * @param from - The account that gives the authwit.
+   * @param messageHashOrIntent - The message hash of the authwit, or the intent that it is computed from.
+   * @param authorized - Whether to authorize the message hash, or to revoke its authorization.
+   * @param registry - The version of the AuthRegistry to set the authwit in. A contract checks public authwits in the
+   * version of the Aztec.nr release it was compiled with, such as `StandardContractAddress.AuthRegistry['6.0.0']`, and
+   * does not see an authwit set in another. Defaults to the version that contracts compiled with this release check.
+   */
   static async create(
     wallet: Wallet,
     from: AztecAddress,
     messageHashOrIntent: Fr | IntentInnerHash | CallIntent | ContractFunctionInteractionCallIntent,
     authorized: boolean,
+    registry: AztecAddress = LatestStandardContractAddress.AuthRegistry,
   ) {
     const chainInfo = await wallet.getChainInfo();
     const messageHash = await getMessageHashFromIntent(messageHashOrIntent, chainInfo);
-    return new SetPublicAuthwitContractInteraction(wallet, from, messageHash, authorized);
+    return new SetPublicAuthwitContractInteraction(wallet, from, messageHash, authorized, registry);
   }
 
   /**

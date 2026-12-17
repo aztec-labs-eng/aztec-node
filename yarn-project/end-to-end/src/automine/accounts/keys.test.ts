@@ -8,7 +8,7 @@ import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { poseidon2HashWithSeparator } from '@aztec-labs/foundation/crypto/poseidon';
 import { PostQuantumPublicKeyRegistryContract } from '@aztec-labs/noir-contracts.js/PostQuantumPublicKeyRegistry';
 import { TestContract } from '@aztec-labs/noir-test-contracts.js/Test';
-import { STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/post-quantum-public-key-registry/constants';
+import { LatestStandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import { siloNullifier } from '@aztec-labs/stdlib/hash';
 import {
   PostQuantumPublicKey,
@@ -155,7 +155,7 @@ describe('automine/accounts/keys', () => {
       const { masterTaggingSecretKey } = await deriveKeys(secret);
       const { publicKey } = derivePostQuantumKeyPair(masterTaggingSecretKey);
       const registry = PostQuantumPublicKeyRegistryContract.at(
-        STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS,
+        LatestStandardContractAddress.PostQuantumPublicKeyRegistry,
         wallet,
       );
       const getRegisteredKey = async () => {
