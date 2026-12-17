@@ -111,9 +111,15 @@ describe('computePipelinedParentFeeHeader', () => {
     );
   });
 
-  it('throws when grandparent checkpoint is not found', async () => {
-    // @ts-expect-error the rollup read is typed to always return a checkpoint, and the code under test guards against it
-    mockRollup({ grandparentCheckpoint: undefined });
+  it.each<{ pin: string; l1BlockHash?: `0x${string}` }>([
+    { pin: 'block number' },
+    { pin: 'block hash', l1BlockHash: `0x${'ab'.repeat(32)}` },
+  ])('throws when grandparent checkpoint is not found, reading by $pin', async ({ l1BlockHash }) => {
+    // L1 reverts for a checkpoint past the pending tip or already overwritten, instead of returning an empty one.
+    const revert = new Error('Rollup__UnavailableTempCheckpointLog');
+    rollup.getCheckpoint.mockRejectedValue(revert);
+    rollup.getManaTarget.mockResolvedValue(10_000n);
+    rollup.getCheckpointAndManaTarget.mockRejectedValue(revert);
 
     await expect(
       computePipelinedParentFeeHeader({
@@ -121,9 +127,10 @@ describe('computePipelinedParentFeeHeader', () => {
         proposedCheckpointData: pendingData,
         rollup,
         l1BlockNumber: 1n,
+        l1BlockHash,
         log: createLogger('test'),
       }),
-    ).rejects.toThrow(/Grandparent checkpoint or feeHeader missing/);
+    ).rejects.toThrow(/Rollup__UnavailableTempCheckpointLog/);
   });
 
   it('throws when grandparent checkpoint has no feeHeader', async () => {
