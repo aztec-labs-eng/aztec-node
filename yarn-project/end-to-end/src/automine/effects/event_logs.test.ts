@@ -10,6 +10,7 @@ import { makeTuple } from '@aztec-labs/foundation/array';
 import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { chunk, times, timesParallel } from '@aztec-labs/foundation/collection';
 import type { Tuple } from '@aztec-labs/foundation/serialize';
+import { HandshakeRegistryContract } from '@aztec-labs/noir-contracts.js/HandshakeRegistry';
 import {
   type ExampleEvent0,
   type ExampleEvent1,
@@ -19,6 +20,7 @@ import {
 import { MAX_LOGS_PER_TAG } from '@aztec-labs/stdlib/interfaces/api-limit';
 import { jest } from '@jest/globals';
 
+import { COMPILED_WITH_6_3_OR_LATER, HANDSHAKE_REGISTRY_ADDRESS } from '../../fixtures/contract_artifacts.js';
 import { AutomineTestContext } from '../automine_test_context.js';
 
 const TIMEOUT = 300_000;
@@ -63,6 +65,15 @@ describe('automine/effects/event_logs', () => {
     // getAllPublicEvents round-trips correctly.
     it('emits multiple events as private logs and decodes them', async () => {
       const preimages = makeTuple(5, makeTuple.bind(undefined, 4, Fr.random)) as Tuple<Tuple<Fr, 4>, 5>;
+
+      // The contracts of earlier releases need a handshake to send to another account. The txs below are built
+      // concurrently, so without an existing one each would establish its own, and all but the first to land would be
+      // rejected for initializing the same registry slot.
+      if (!COMPILED_WITH_6_3_OR_LATER) {
+        await HandshakeRegistryContract.at(HANDSHAKE_REGISTRY_ADDRESS, wallet)
+          .methods.non_interactive_handshake(account1Address, account2Address)
+          .send({ from: account1Address });
+      }
 
       const txs = await Promise.all(
         preimages.map(async preimage => {

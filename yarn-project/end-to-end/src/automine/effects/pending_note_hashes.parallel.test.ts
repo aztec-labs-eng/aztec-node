@@ -13,8 +13,8 @@ import { APP_MAX_CALLS } from '@aztec-labs/entrypoints/encoding';
 import { chunk, times } from '@aztec-labs/foundation/collection';
 import { HandshakeRegistryContract } from '@aztec-labs/noir-contracts.js/HandshakeRegistry';
 import { PendingNoteHashesContract } from '@aztec-labs/noir-test-contracts.js/PendingNoteHashes';
-import { LatestStandardContractAddress } from '@aztec-labs/standard-contracts/data';
 
+import { COMPILED_WITH_6_3_OR_LATER, HANDSHAKE_REGISTRY_ADDRESS } from '../../fixtures/contract_artifacts.js';
 import type { TestWallet } from '../../test-wallet/test_wallet.js';
 import { AutomineTestContext } from '../automine_test_context.js';
 
@@ -146,6 +146,20 @@ describe('automine/effects/pending_note_hashes', () => {
     const sender = owner;
     const insertConstrainedSelector = await deployedContract.methods.insert_note_constrained.selector();
     const getThenNullifySelector = await deployedContract.methods.get_then_nullify_note.selector();
+
+    // In the contracts of earlier releases, the first constrained send establishes a handshake and validates it, which
+    // creates notes, nullifiers and logs in the registry. Send once up front to keep those out of the counts below.
+    if (!COMPILED_WITH_6_3_OR_LATER) {
+      await deployedContract.methods
+        .test_insert_then_get_then_nullify_all_in_nested_calls(
+          1n,
+          owner,
+          sender,
+          insertConstrainedSelector,
+          getThenNullifySelector,
+        )
+        .send({ from: owner });
+    }
 
     await deployedContract.methods
       .test_insert_then_get_then_nullify_all_in_nested_calls(
@@ -357,7 +371,7 @@ describe('automine/effects/pending_note_hashes', () => {
 
     // A delivery to a recipient without a handshake establishes one through a private call, and one per recipient
     // would exceed the private calls a single function can make, so the handshakes are established up front.
-    const registry = HandshakeRegistryContract.at(LatestStandardContractAddress.HandshakeRegistry, wallet);
+    const registry = HandshakeRegistryContract.at(HANDSHAKE_REGISTRY_ADDRESS, wallet);
     for (const batch of chunk(recipients, APP_MAX_CALLS)) {
       await new BatchCall(
         wallet,

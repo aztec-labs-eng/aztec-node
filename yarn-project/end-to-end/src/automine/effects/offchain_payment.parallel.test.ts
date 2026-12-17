@@ -10,6 +10,7 @@ import { OffchainPaymentContract } from '@aztec-labs/noir-test-contracts.js/Offc
 import type { ClassicalOffchainDeliveryAuthorizationRequest } from '@aztec-labs/pxe/config';
 import { jest } from '@jest/globals';
 
+import { COMPILED_WITH_6_3_OR_LATER, offchainMessagePayload } from '../../fixtures/contract_artifacts.js';
 import { registerPostQuantumPublicKey } from '../../fixtures/post_quantum_public_key.js';
 import { getLogger } from '../../fixtures/utils.js';
 import type { TestWallet } from '../../test-wallet/test_wallet.js';
@@ -107,7 +108,7 @@ describe('automine/effects/offchain_payment', () => {
     await contract.methods
       .offchain_receive([
         {
-          payload: message.payload,
+          ...offchainMessagePayload(message),
           recipient,
           tx_hash: txHash.hash,
           anchor_block_timestamp: message.anchorBlockTimestamp,
@@ -162,6 +163,11 @@ describe('automine/effects/offchain_payment', () => {
   // The wallet authorizes no classical delivery, so the payment only goes through if both messages (the payment to dave,
   // and carol's change) are post-quantum.
   it('processes a post-quantum payment between accounts with post-quantum public keys', async () => {
+    // The contracts of earlier releases only deliver offchain messages classically.
+    if (!COMPILED_WITH_6_3_OR_LATER) {
+      return;
+    }
+
     const carol = await createPostQuantumAccount(postQuantumAccounts[0]);
     const dave = await createPostQuantumAccount(postQuantumAccounts[1]);
     authorizesClassicalDelivery = false;
@@ -184,6 +190,11 @@ describe('automine/effects/offchain_payment', () => {
   });
 
   it('fails a payment whose classical delivery the wallet does not authorize', async () => {
+    // The contracts of earlier releases do not ask the wallet to authorize classical deliveries.
+    if (!COMPILED_WITH_6_3_OR_LATER) {
+      return;
+    }
+
     const [alice, bob] = accounts;
     await contract.methods.mint(100n, alice).send({ from: alice });
     authorizesClassicalDelivery = false;

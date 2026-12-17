@@ -6,6 +6,7 @@ import { times } from '@aztec-labs/foundation/collection';
 import { OffchainEffectContract, type TestEvent } from '@aztec-labs/noir-test-contracts.js/OffchainEffect';
 import { jest } from '@jest/globals';
 
+import { COMPILED_WITH_6_3_OR_LATER, offchainMessagePayload } from '../../fixtures/contract_artifacts.js';
 import { registerPostQuantumPublicKey } from '../../fixtures/post_quantum_public_key.js';
 import type { TestWallet } from '../../test-wallet/test_wallet.js';
 import { proveInteraction } from '../../test-wallet/utils.js';
@@ -115,7 +116,7 @@ describe('automine/effects/offchain_effect', () => {
     await contract1.methods
       .offchain_receive([
         {
-          payload: msg.payload,
+          ...offchainMessagePayload(msg),
           recipient,
           // eslint-disable-next-line camelcase
           tx_hash: receipt.txHash.hash,
@@ -151,6 +152,11 @@ describe('automine/effects/offchain_effect', () => {
   // Sends emit_event_as_offchain_message_via_hybrid_secret to an account that registered its post-quantum public key,
   // delivers the message via offchain_receive, and retrieves the event from PXE via getPrivateEvents.
   it('should emit event as offchain message via a hybrid secret and process it', async () => {
+    // The contracts of earlier releases do not have the function this calls.
+    if (!COMPILED_WITH_6_3_OR_LATER) {
+      return;
+    }
+
     const { secret, salt, signingKey, address: recipient } = postQuantumAccount;
     await wallet.createSchnorrInitializerlessAccount(secret, salt, signingKey);
     await registerPostQuantumPublicKey(wallet, postQuantumAccount);
@@ -167,7 +173,7 @@ describe('automine/effects/offchain_effect', () => {
     await contract1.methods
       .offchain_receive([
         {
-          payload: msg.payload,
+          ...offchainMessagePayload(msg),
           recipient,
           // eslint-disable-next-line camelcase
           tx_hash: receipt.txHash.hash,
@@ -205,7 +211,7 @@ describe('automine/effects/offchain_effect', () => {
     await contract1.methods
       .offchain_receive([
         {
-          payload: msg.payload,
+          ...offchainMessagePayload(msg),
           recipient,
           // eslint-disable-next-line camelcase
           tx_hash: receipt.txHash.hash,

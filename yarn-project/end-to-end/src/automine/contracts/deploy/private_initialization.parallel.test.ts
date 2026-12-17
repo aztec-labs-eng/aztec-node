@@ -11,6 +11,7 @@ import { PrivateInitTestContract } from '@aztec-labs/noir-test-contracts.js/Priv
 import { siloNullifier } from '@aztec-labs/stdlib/hash';
 import { TX_ERROR_EXISTING_NULLIFIER } from '@aztec-labs/stdlib/tx';
 
+import { COMPILED_WITH_6_3_OR_LATER } from '../../../fixtures/contract_artifacts.js';
 import type { TestWallet } from '../../../test-wallet/test_wallet.js';
 import { AutomineTestContext } from '../../automine_test_context.js';
 
@@ -164,6 +165,11 @@ describe('automine/contracts/deploy/private_initialization', () => {
   // The private initialization nullifier is already pending when the utility function runs, but the public part of
   // initialization has not run yet.
   it('refuses to call a utility function that requires initialization from private in the initializing tx', async () => {
+    // The contracts of earlier releases do not have the function this calls.
+    if (!COMPILED_WITH_6_3_OR_LATER) {
+      return;
+    }
+
     const { contract, initArgs } = await deployUninitialized();
     const owner = defaultAccountAddress;
     const batch = new BatchCall(wallet, [

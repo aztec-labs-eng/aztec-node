@@ -5,6 +5,7 @@ import { times } from '@aztec-labs/foundation/collection';
 import { NoteGetterContract } from '@aztec-labs/noir-test-contracts.js/NoteGetter';
 import { TestContract } from '@aztec-labs/noir-test-contracts.js/Test';
 
+import { COMPILED_WITH_6_3_OR_LATER } from '../../fixtures/contract_artifacts.js';
 import { AutomineTestContext } from '../automine_test_context.js';
 
 interface NoirBoundedVec<T> {
@@ -189,10 +190,15 @@ describe('automine/effects/note_getter', () => {
     }
 
     async function assertNoReturnValue(storageSlot: number, activeOrNullified: boolean) {
-      // Both read the first of zero notes, so each fails with the error of the collection it reads them from.
+      // Both read the first of zero notes, so each fails with the error of the collection it reads them from. The
+      // contracts of earlier releases read both from a BoundedVec.
       await expect(
         contract.methods.call_view_notes(owner, storageSlot, activeOrNullified).simulate({ from: defaultAddress }),
-      ).rejects.toThrow('Ephemeral array index 0 out of bounds for array of length 0');
+      ).rejects.toThrow(
+        COMPILED_WITH_6_3_OR_LATER
+          ? 'Ephemeral array index 0 out of bounds for array of length 0'
+          : 'Assertion failed: Attempted to read past end of BoundedVec',
+      );
       await expect(
         contract.methods.call_get_notes(owner, storageSlot, activeOrNullified).simulate({ from: defaultAddress }),
       ).rejects.toThrow('Assertion failed: Attempted to read past end of BoundedVec');
