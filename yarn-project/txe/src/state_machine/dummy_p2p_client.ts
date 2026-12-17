@@ -1,6 +1,5 @@
 import type { CheckpointProposalHash, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import type {
-  AuthRequest,
   ENR,
   P2P,
   P2PBlockReceivedCallback,
@@ -11,10 +10,8 @@ import type {
   P2PDuplicateProposalCallback,
   P2POversizedProposalCallback,
   P2PSyncState,
-  PeerId,
   ReqRespSubProtocol,
   ReqRespSubProtocolHandler,
-  StatusMessage,
 } from '@aztec-labs/p2p';
 import type { EthAddress, L2BlockStreamEvent, L2Tips } from '@aztec-labs/stdlib/block';
 import type { ITxProvider, P2PConnectivity, PeerInfo } from '@aztec-labs/stdlib/interfaces/server';
@@ -234,9 +231,6 @@ export class DummyP2P implements P2P {
 
   addReqRespSubProtocol(_subProtocol: ReqRespSubProtocol, _handler: ReqRespSubProtocolHandler): Promise<void> {
     throw new Error('DummyP2P does not implement "addReqRespSubProtocol".');
-  }
-  handleAuthRequestFromPeer(_authRequest: AuthRequest, _peerId: PeerId): Promise<StatusMessage> {
-    throw new Error('DummyP2P does not implement "handleAuthRequestFromPeer".');
   }
 
   //This is no-op

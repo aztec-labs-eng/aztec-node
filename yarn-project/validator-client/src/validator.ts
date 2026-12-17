@@ -18,7 +18,6 @@ import type {
   P2P,
   PeerId,
 } from '@aztec-labs/p2p';
-import { AuthRequest, AuthResponse, ReqRespSubProtocol } from '@aztec-labs/p2p';
 import {
   OffenseType,
   WANT_TO_CLEAR_SLASH_EVENT,
@@ -60,9 +59,8 @@ import {
   createLocalSignerWithProtection,
   createSignerFromSharedDb,
 } from '@aztec-labs/validator-ha-signer/factory';
-import { DutyType, type SigningContext, type SlashingProtectionDatabase } from '@aztec-labs/validator-ha-signer/types';
+import type { SigningContext, SlashingProtectionDatabase } from '@aztec-labs/validator-ha-signer/types';
 import type { ValidatorHASigner } from '@aztec-labs/validator-ha-signer/validator-ha-signer';
-import { Buffer } from 'buffer';
 import { EventEmitter } from 'events';
 import type { TypedDataDefinition } from 'viem';
 
@@ -384,7 +382,7 @@ export class ValidatorClient extends (EventEmitter as new () => WatcherEmitter) 
 
     await this.keyStore.start();
 
-    await this.registerHandlers();
+    this.registerHandlers();
 
     const myAddresses = this.getValidatorAddresses();
     this.log.info(`Started validator with addresses: ${myAddresses.map(a => a.toString()).join(', ')}`);
@@ -405,7 +403,7 @@ export class ValidatorClient extends (EventEmitter as new () => WatcherEmitter) 
   }
 
   /** Register handlers on the p2p client */
-  public async registerHandlers() {
+  public registerHandlers(): void {
     if (!this.hasRegisteredHandlers) {
       this.hasRegisteredHandlers = true;
       this.log.debug(`Registering validator handlers for p2p client`);
@@ -441,8 +439,6 @@ export class ValidatorClient extends (EventEmitter as new () => WatcherEmitter) 
 
       const myAddresses = this.getValidatorAddresses();
       this.p2pClient.registerThisValidatorAddresses(myAddresses);
-
-      await this.p2pClient.addReqRespSubProtocol(ReqRespSubProtocol.AUTH, this.handleAuthRequest.bind(this));
     }
   }
 
@@ -1117,30 +1113,5 @@ export class ValidatorClient extends (EventEmitter as new () => WatcherEmitter) 
       this.log.debug(`Collected ${attestations.length} of ${required} attestations so far`);
       await sleep(this.config.attestationPollingIntervalMs);
     }
-  }
-
-  private async handleAuthRequest(peer: PeerId, msg: Buffer): Promise<Buffer> {
-    const authRequest = AuthRequest.fromBuffer(msg);
-    const statusMessage = await this.p2pClient.handleAuthRequestFromPeer(authRequest, peer).catch(_ => undefined);
-    if (statusMessage === undefined) {
-      return Buffer.alloc(0);
-    }
-
-    // Find a validator address that is in the set
-    const allRegisteredValidators = await this.epochCache.getRegisteredValidators();
-    const addressToUse = this.getValidatorAddresses().find(
-      address => allRegisteredValidators.find(v => v.equals(address)) !== undefined,
-    );
-    if (addressToUse === undefined) {
-      // We don't have a registered address
-      return Buffer.alloc(0);
-    }
-
-    const payloadToSign = authRequest.getPayloadToSign();
-    // AUTH_REQUEST doesn't require HA protection - multiple signatures are safe
-    const context: SigningContext = { dutyType: DutyType.AUTH_REQUEST };
-    const signature = await this.keyStore.signMessageWithAddress(addressToUse, payloadToSign, context);
-    const authResponse = new AuthResponse(statusMessage, signature);
-    return authResponse.toBuffer();
   }
 }

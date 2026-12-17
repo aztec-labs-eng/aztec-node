@@ -6,9 +6,9 @@ This package implements the P2P networking layer for Aztec nodes using libp2p. I
 
 - **P2PClient** wraps everything below. Manages lifecycle, bridges L2 block events to pool state transitions, exposes `ITxProvider` for RPC.
 - **LibP2PService** is the core networking layer. Subscribes to gossipsub topics, registers req/resp handlers, runs message validation pipelines. It composes:
-  - **PeerManager** — peer scoring (gossipsub + application-level), authentication (STATUS/AUTH handshakes), connection gating.
+  - **PeerManager** — peer scoring (gossipsub + application-level), STATUS handshakes, connection gating.
   - **DiscV5Service** — UDP-based peer discovery using Ethereum's discv5 protocol and ENR records.
-  - **ReqResp** — request-response protocols: BLOCK_TXS, TX, STATUS, AUTH, PING, GOODBYE.
+  - **ReqResp** — request-response protocols: BLOCK_TXS, TX, STATUS, PING, GOODBYE.
   - **TxCollection** — coordinates transaction fetching: fast collection for proposals/proving (deadline-driven, falls back to `BatchTxRequester`) and slow background collection for unproven blocks.
 - **Mempools** sit below the service layer:
   - **TxPoolV2** — transaction mempool with explicit state machine (pending, protected, mined, soft-deleted, hard-deleted) and pluggable eviction rules.
@@ -20,7 +20,7 @@ This package implements the P2P networking layer for Aztec nodes using libp2p. I
 |-----------|---------------|
 | **P2PClient** | Top-level orchestrator. Manages lifecycle, bridges L2 block events to pool state transitions, exposes `ITxProvider` for RPC. |
 | **LibP2PService** | Core networking. Subscribes to gossipsub topics, registers req/resp handlers, runs message validation pipelines. |
-| **PeerManager** | Peer scoring (gossipsub + application-level), authentication (STATUS/AUTH handshakes), connection gating. |
+| **PeerManager** | Peer scoring (gossipsub + application-level), STATUS handshakes, connection gating. |
 | **DiscV5Service** | UDP-based peer discovery using Ethereum's discv5 protocol and ENR records. |
 | **TxCollection** | Coordinates transaction fetching: fast collection for proposals/proving (deadline-driven, falls back to `BatchTxRequester`) and slow background collection for unproven blocks. |
 | **BatchTxRequester** | Aggressive parallel fetching of missing txs from peers via BLOCK_TXS protocol. Classifies peers as pinned/dumb/smart for efficient batching. |
@@ -31,15 +31,12 @@ This package implements the P2P networking layer for Aztec nodes using libp2p. I
 
 ```
 Unknown → [DiscV5 discovery] → Discovered → [TCP connect] → Connected
-  → [STATUS or AUTH handshake] → Authenticated → [gossip participation] → Active
+  → [STATUS handshake] → [gossip participation] → Active
 ```
 
-Handshake type depends on config:
-- `p2pAllowOnlyValidators` = true and peer is not protected: **AUTH** handshake (signature challenge proving validator identity). Unauthenticated peers get `appSpecificScore = -Infinity`, excluding them from all gossip.
-- Otherwise: **STATUS** handshake (version compatibility check only).
-- Protected peers (trusted/private/preferred): STATUS only, always considered authenticated.
+Every connected peer gets a **STATUS** handshake (version compatibility check only), unless `p2pDisableStatusHandshake` is set.
 
-Connection gating: peers with too many failed AUTH attempts (`p2pMaxFailedAuthAttemptsAllowed`, default 3) are denied inbound connections for 1 hour.
+Connection gating: banned peers are denied inbound connections and are not dialed while the ban lasts.
 
 ---
 
@@ -51,7 +48,7 @@ Connection gating: peers with too many failed AUTH attempts (`p2pMaxFailedAuthAt
 | [Transaction Validation](src/msg_validators/tx_validator/README.md) | Validator factories per entry point, individual validator descriptions with benchmarks, coverage table |
 | [Proposal Validation](src/msg_validators/proposal_validator/README.md) | BlockProposal and CheckpointProposal gossipsub validation, pool admission, validator-client processing, slashing |
 | [Attestation Validation](src/msg_validators/attestation_validator/README.md) | CheckpointAttestation gossipsub validation, pool admission, equivocation detection, L1 submission validation |
-| [ReqResp Protocols](src/services/reqresp/README.md) | Handshake protocols (STATUS, AUTH, PING, GOODBYE), block data protocols (BLOCK_TXS, TX), rate limits, transport validation |
+| [ReqResp Protocols](src/services/reqresp/README.md) | Handshake protocols (STATUS, PING, GOODBYE), block data protocols (BLOCK_TXS, TX), rate limits, transport validation |
 | [BatchTxRequester](src/services/reqresp/batch-tx-requester/README.md) | Peer classification (pinned/dumb/smart), worker architecture, BLOCK_TXS wire protocol |
 | [TxPool Interface](src/mem_pools/tx_pool/README.md) | TxPool contract, storage structure, priority system, nullifier deduplication, eviction rules |
 | [TxPoolV2](src/mem_pools/tx_pool_v2/README.md) | State machine, soft deletion (slot-based vs prune-based), pre-add vs post-event rules |
@@ -102,7 +99,6 @@ See [ReqResp Protocols](src/services/reqresp/README.md) for full protocol detail
 |----------|-----------|-------------|
 | PING | 5/s | 10/s |
 | STATUS | 5/s | 10/s |
-| AUTH | 5/s | 10/s |
 | GOODBYE | 5/s | 10/s |
 | BLOCK_TXS | 10/s | 200/s |
 | TX | 10/s | 200/s |
@@ -125,7 +121,6 @@ and only lifts when the window expires. See [Gossipsub Scoring](src/services/gos
 | Protocol | Request | Response | Purpose |
 |----------|---------|----------|---------|
 | STATUS | Own blockchain state | Peer's blockchain state | Version compatibility check on connect |
-| AUTH | Random challenge (`Fr`) | Signed challenge response | Validator identity verification on connect |
 | PING | (empty) | `pong` | Liveness check |
 | GOODBYE | Reason byte | (none meaningful) | Graceful disconnect |
 | BLOCK_TXS | Archive root + tx hashes + BitVector | Txs + BitVector of availability | Batch tx fetching for proposals/proving |

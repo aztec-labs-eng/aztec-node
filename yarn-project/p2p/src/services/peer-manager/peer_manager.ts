@@ -1,7 +1,5 @@
 import type { EpochCacheInterface } from '@aztec-labs/epoch-cache';
 import { compactArray } from '@aztec-labs/foundation/collection';
-import { makeEthSignDigest, tryRecoverAddress } from '@aztec-labs/foundation/crypto/secp256k1-signer';
-import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { inspect } from '@aztec-labs/foundation/inspect';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -20,7 +18,6 @@ import type { P2PConfig } from '../../config.js';
 import { PeerEvent } from '../../types/index.js';
 import type { FullLibp2p } from '../../util.js';
 import { ReqRespSubProtocol } from '../reqresp/interface.js';
-import { AuthRequest, AuthResponse } from '../reqresp/protocols/auth.js';
 import { GoodByeReason, prettyGoodbyeReason } from '../reqresp/protocols/goodbye.js';
 import { StatusMessage } from '../reqresp/protocols/status.js';
 import type { ReqResp } from '../reqresp/reqresp.js';
@@ -35,7 +32,6 @@ const MAX_CACHED_PEERS = 100;
 const MAX_CACHED_PEER_AGE_MS = 5 * 60 * 1000; // 5 minutes
 const DEFAULT_FAILED_PEER_BAN_TIME_MS = 5 * 60 * 1000; // 5 minutes timeout after failing MAX_DIAL_ATTEMPTS
 const GOODBYE_DIAL_TIMEOUT_MS = 1000;
-const FAILED_AUTH_HANDSHAKE_EXPIRY_MS = 60 * 60 * 1000; // 1 hour
 const ZERO_PEER_WARNING_THRESHOLD_HEARTBEATS = 3; // tolerate transient dips, such as at startup
 const ZERO_PEER_WARNING_REPEAT_INTERVAL_MS = 60 * 1000;
 
@@ -57,11 +53,6 @@ type TimedOutPeer = {
   timeoutUntilMs: number;
 };
 
-type FailedAuthHandshakeEntry = {
-  count: number;
-  lastFailureTimestamp: number;
-};
-
 export class PeerManager implements PeerManagerInterface {
   private cachedPeers: Map<string, CachedPeer> = new Map();
   private heartbeatCounter: number = 0;
@@ -72,10 +63,7 @@ export class PeerManager implements PeerManagerInterface {
   private privatePeers: Set<string> = new Set();
   private privatePeersInitialized: boolean = false;
   private preferredPeers: Set<string> = new Set();
-  private authenticatedPeerIdToValidatorAddress: Map<string, EthAddress> = new Map();
-  private authenticatedValidatorAddressToPeerId: Map<string, PeerId> = new Map();
   private peersToBeDisconnected: Set<string> = new Set();
-  private failedAuthHandshakes: Map<string, FailedAuthHandshakeEntry> = new Map();
   private validatorAddresses: EthAddress[] = [];
   private initializedPreferredPeers: boolean = false;
   private consecutiveZeroPeerHeartbeats: number = 0;
@@ -103,9 +91,6 @@ export class PeerManager implements PeerManagerInterface {
     private readonly epochCache: EpochCacheInterface,
     private readonly dateProvider: DateProvider = new DateProvider(),
   ) {
-    if (this.config.p2pDisableStatusHandshake && this.config.p2pAllowOnlyValidators) {
-      throw new Error('Status handshake disabled but is required to allow only validators to connect.');
-    }
     this.metrics = new PeerManagerMetrics(telemetryClient, 'PeerManager');
 
     // Handle Discovered peers
@@ -184,7 +169,6 @@ export class PeerManager implements PeerManagerInterface {
     this.cleanupExpiredTimeouts();
 
     await this.setupDirectPeersIfValidator();
-    await this.updateAuthenticatedPeers();
     await this.processScheduledDisconnects();
 
     this.discover();
@@ -294,17 +278,6 @@ export class PeerManager implements PeerManagerInterface {
 
     await Promise.all(added.map(peer => this.addDirectPeer(peer)));
 
-    // Peer authorization is only evaluated when a connection is established, so a peer that just lost its
-    // preferred status would otherwise stay connected indefinitely despite no longer being allowed in.
-    if (this.config.p2pAllowOnlyValidators) {
-      for (const peerIdStr of removed) {
-        const peerId = peerIdFromString(peerIdStr);
-        if (this.libP2PNode.getConnections(peerId).length > 0 && !this.isAuthenticatedPeer(peerId)) {
-          this.markPeerForDisconnect(peerId);
-        }
-      }
-    }
-
     // PeerManager holds its own reference to the config, so it needs updating independently of the p2p service,
     // and the validator-gated direct peer setup needs to run again against the new set.
     this.config = { ...this.config, preferredPeers: enrs };
@@ -326,15 +299,11 @@ export class PeerManager implements PeerManagerInterface {
   }
 
   /**
-   * Cleans up expired timeouts and stale failed-auth-handshake entries.
+   * Cleans up expired timeouts.
    *
    * When peers fail to dial after a number of retries, they are temporarily timed out.
    * This function removes any peers that have been in the timed out state for too long.
    * To give them a chance to reconnect.
-   *
-   * Also evicts entries from the failed-auth-handshake map whose expiry window has passed.
-   * Without this, peers that probe once and never reconnect would leave their entries in the
-   * map forever, causing an unbounded memory leak.
    */
   private cleanupExpiredTimeouts() {
     const now = this.dateProvider.now();
@@ -342,12 +311,6 @@ export class PeerManager implements PeerManagerInterface {
     for (const [peerId, timedOutPeer] of this.timedOutPeers.entries()) {
       if (now >= timedOutPeer.timeoutUntilMs) {
         this.timedOutPeers.delete(peerId);
-      }
-    }
-
-    for (const [id, entry] of this.failedAuthHandshakes.entries()) {
-      if (now - entry.lastFailureTimestamp > FAILED_AUTH_HANDSHAKE_EXPIRY_MS) {
-        this.failedAuthHandshakes.delete(id);
       }
     }
   }
@@ -391,20 +354,7 @@ export class PeerManager implements PeerManagerInterface {
     if (this.config.p2pDisableStatusHandshake) {
       return;
     }
-    // If we are not configured to only allow validators then perform a status handshake
-    if (!this.config.p2pAllowOnlyValidators) {
-      void this.exchangeStatusHandshake(peerId);
-      return;
-    }
-
-    // We are configured to only allow validators, but this doesn't apply to trusted, private peers or preferred peers
-    if (this.isProtectedPeer(peerId)) {
-      void this.exchangeStatusHandshake(peerId);
-      return;
-    }
-
-    // Initiate auth handshake
-    void this.exchangeAuthHandshake(peerId);
+    void this.exchangeStatusHandshake(peerId);
   }
 
   /**
@@ -416,14 +366,6 @@ export class PeerManager implements PeerManagerInterface {
     const peerIdStr = peerId.toString();
     this.metrics.peerDisconnected(peerId);
     this.logger.verbose(`Disconnected from peer ${peerIdStr}`);
-    const validatorAddress = this.authenticatedPeerIdToValidatorAddress.get(peerIdStr);
-    if (validatorAddress !== undefined) {
-      this.logger.info(
-        `Removing authentication for validator ${validatorAddress} at peer id ${peerIdStr} due to disconnection`,
-      );
-      this.authenticatedValidatorAddressToPeerId.delete(validatorAddress.toString());
-      this.authenticatedPeerIdToValidatorAddress.delete(peerIdStr);
-    }
 
     // Keep a disconnected non-healthy peer's score so a reconnect resumes its penalty rather than starting
     // clean. The score and ban maps are bounded (PeerScoring retention caps), so retaining them cannot grow
@@ -542,11 +484,6 @@ export class PeerManager implements PeerManagerInterface {
     return this.peerScoring.getScore(peerId);
   }
 
-  public shouldDisableP2PGossip(peerId: string): boolean {
-    const isAuthenticated = this.isAuthenticatedPeer(peerIdFromString(peerId));
-    return (this.config.p2pAllowOnlyValidators ?? false) && !isAuthenticated;
-  }
-
   public getPeers(includePending = false): PeerInfo[] {
     const connected = this.libP2PNode
       .getPeers()
@@ -580,59 +517,9 @@ export class PeerManager implements PeerManagerInterface {
     return [...connected, ...dialQueue, ...cachedPeers];
   }
 
-  public isAuthenticatedPeer(peerId: PeerId): boolean {
-    const peerIdAsString = peerId.toString();
-    return (
-      this.privatePeers.has(peerIdAsString) ||
-      this.trustedPeers.has(peerIdAsString) ||
-      this.preferredPeers.has(peerIdAsString) ||
-      this.authenticatedPeerIdToValidatorAddress.has(peerIdAsString)
-    );
-  }
-
-  /*
-   * Checks whether peer is allowed to connect
-   *
-   * @param id: Address of the node or it's peerId
-   *
-   * @returns: True if node is allowed to connect, otherwise false
-   * */
-  /**
-   * Whether a peer is allowed to connect, given its peer id. Rejects peers serving an active ban and
-   * peers that have exceeded the failed auth-handshake limit. Use this once the peer id is known —
-   * i.e. for the encrypted-inbound gater and when dialing.
-   */
+  /** Whether a peer is allowed to connect: false while it serves an active ban. */
   public isPeerAllowedToConnect(peerId: string | PeerId): boolean {
-    const id = peerId.toString();
-    if (this.peerScoring.getScoreState(id) === PeerScoreState.Banned) {
-      return false;
-    }
-    return this.isWithinFailedAuthLimit(id);
-  }
-
-  /**
-   * Whether a connection from an address is allowed. Bans are keyed by peer id, which isn't known at
-   * the raw-inbound layer, so only the failed auth-handshake limit (also tracked per address) is
-   * enforced here; the ban is applied once the peer id is known via {@link isPeerAllowedToConnect}.
-   */
-  public isAddressAllowedToConnect(address: string): boolean {
-    return this.isWithinFailedAuthLimit(address);
-  }
-
-  /** Whether the failed auth-handshake count for a peer id or address is below the configured limit. */
-  private isWithinFailedAuthLimit(key: string): boolean {
-    const entry = this.failedAuthHandshakes.get(key);
-    if (!entry) {
-      return true;
-    }
-
-    // In case entry is too old, remove it and allow connection
-    if (this.dateProvider.now() - entry.lastFailureTimestamp > FAILED_AUTH_HANDSHAKE_EXPIRY_MS) {
-      this.failedAuthHandshakes.delete(key);
-      return true;
-    }
-
-    return entry.count <= this.config.p2pMaxFailedAuthAttemptsAllowed;
+    return this.peerScoring.getScoreState(peerId.toString()) !== PeerScoreState.Banned;
   }
 
   /**
@@ -855,9 +742,8 @@ export class PeerManager implements PeerManagerInterface {
       return;
     }
 
-    // Don't dial banned peers or those that have exceeded the auth failure threshold
     if (!this.isPeerAllowedToConnect(peerId)) {
-      this.logger.trace(`Skipping peer ${peerId} due to ban or failed auth handshake attempts`);
+      this.logger.trace(`Skipping banned peer ${peerId}`);
       return;
     }
 
@@ -1032,147 +918,6 @@ export class PeerManager implements PeerManagerInterface {
   }
 
   /**
-   * Performs auth Handshake with the Peer
-   * A superset of the status handshake. Also includes a challenge that needs to be signed by the peer's validator key.
-   * @param: peerId The Id of the peer to request the Status from.
-   * */
-  private async exchangeAuthHandshake(peerId: PeerId) {
-    const peerIdString = peerId.toString();
-
-    try {
-      const ourStatus = await this.createStatusMessage();
-      const authRequest = new AuthRequest(ourStatus, Fr.random());
-
-      // Note: Technically we don't have to send our status to peer as well, but we do.
-      // It will be easier to update protocol in the future this way if need be.
-      // We also need to send the challenge at least, so that the peer can sign it.
-      this.logger.debug(`Initiating auth handshake with peer ${peerId}`);
-      const response = await this.reqresp.sendRequestToPeer(peerId, ReqRespSubProtocol.AUTH, authRequest.toBuffer());
-      const { status } = response;
-      if (status !== ReqRespStatus.SUCCESS) {
-        this.logger.verbose(`Disconnecting peer ${peerId} who failed to respond auth handshake`, {
-          peerId,
-          status: ReqRespStatus[status],
-        });
-        this.markAuthHandshakeFailed(peerId);
-        this.markPeerForDisconnect(peerId);
-        return;
-      }
-
-      const { data } = response;
-      const logData = { peerId, status: ReqRespStatus[status], data: data ? bufferToHex(data) : undefined };
-
-      const peerAuthResponse = AuthResponse.fromBuffer(data);
-
-      const peerStatusMessage = peerAuthResponse.status;
-      if (!ourStatus.validate(peerStatusMessage)) {
-        this.logger.verbose(`Disconnecting peer ${peerId} due to failed status handshake as part of auth.`, logData);
-        this.markAuthHandshakeFailed(peerId);
-        this.markPeerForDisconnect(peerId);
-        return;
-      }
-
-      const hashToRecover = authRequest.getPayloadToSign();
-      const ethSignedHash = makeEthSignDigest(hashToRecover);
-      const sender = tryRecoverAddress(ethSignedHash, peerAuthResponse.signature);
-      if (!sender) {
-        this.logger.verbose(`Disconnecting peer ${peerId} due to failed auth handshake, invalid signature.`, logData);
-        this.markAuthHandshakeFailed(peerId);
-        this.markPeerForDisconnect(peerId);
-        return;
-      }
-
-      const registeredValidators = await this.epochCache.getRegisteredValidators();
-      const found = registeredValidators.find(v => v.toString() === sender.toString()) !== undefined;
-      if (!found) {
-        this.logger.verbose(
-          `Disconnecting peer ${peerId} due to failed auth handshake, peer is not a registered validator.`,
-          { ...logData, address: sender.toString() },
-        );
-        this.markAuthHandshakeFailed(peerId);
-        this.markPeerForDisconnect(peerId);
-        return;
-      }
-
-      // Check to see that this validator address isn't already allocated to a different peer
-      const peerForAddress = this.authenticatedValidatorAddressToPeerId.get(sender.toString());
-      if (peerForAddress !== undefined && peerForAddress.toString() !== peerIdString) {
-        this.logger.verbose(
-          `Received auth for validator ${sender.toString()} from peer ${peerIdString}, but this validator is already authenticated to peer ${peerForAddress.toString()}`,
-          { ...logData, address: sender.toString() },
-        );
-        this.markAuthHandshakeFailed(peerId);
-        this.markPeerForDisconnect(peerId);
-        return;
-      }
-
-      this.markAuthHandshakeSuccess(peerId);
-      this.authenticatedPeerIdToValidatorAddress.set(peerIdString, sender);
-      this.authenticatedValidatorAddressToPeerId.set(sender.toString(), peerId);
-      this.logger.info(
-        `Successfully completed auth handshake with peer ${peerId}, validator address ${sender.toString()}`,
-        { ...logData, address: sender.toString() },
-      );
-    } catch (err: any) {
-      //TODO: maybe hard ban these peers in the future
-      this.logger.verbose(`Disconnecting peer ${peerId} due to error during auth handshake: ${err.message}`, {
-        peerId,
-        err,
-      });
-      this.markAuthHandshakeFailed(peerId);
-      this.markPeerForDisconnect(peerId);
-    }
-  }
-
-  /*
-   * Marks when peer fails auth handshake
-   * */
-  private markAuthHandshakeFailed(peerId: PeerId) {
-    const now = this.dateProvider.now();
-    const peerIdStr = peerId.toString();
-
-    const existingEntry = this.failedAuthHandshakes.get(peerIdStr);
-    const failureCount = (existingEntry?.count || 0) + 1;
-    this.failedAuthHandshakes.set(peerIdStr, {
-      count: failureCount,
-      lastFailureTimestamp: now,
-    });
-
-    const connections = this.libP2PNode.getConnections(peerId);
-    connections.forEach(conn => {
-      const address = conn.remoteAddr.nodeAddress().address;
-      const existingAddressEntry = this.failedAuthHandshakes.get(address);
-      this.failedAuthHandshakes.set(address, {
-        count: (existingAddressEntry?.count || 0) + 1,
-        lastFailureTimestamp: now,
-      });
-    });
-
-    // Ban the peer from being re-dialed for a cooldown period (exponential backoff)
-    const banTimeMs = this.config.peerFailedBanTimeMs ?? DEFAULT_FAILED_PEER_BAN_TIME_MS;
-    const backoffMs = banTimeMs * Math.pow(2, Math.min(failureCount - 1, 5));
-    this.timedOutPeers.set(peerIdStr, {
-      peerId: peerIdStr,
-      timeoutUntilMs: now + backoffMs,
-    });
-    this.cachedPeers.delete(peerIdStr);
-  }
-
-  /*
-   * Marks when peer exchanges auth handshake
-   * Removes any failed previous attempts
-   * */
-  private markAuthHandshakeSuccess(peerId: PeerId) {
-    this.failedAuthHandshakes.delete(peerId.toString());
-
-    const connections = this.libP2PNode.getConnections(peerId);
-    connections.forEach(conn => {
-      const address = conn.remoteAddr.nodeAddress().address;
-      this.failedAuthHandshakes.delete(address);
-    });
-  }
-
-  /**
    * Stops the peer manager.
    * Removing all event listeners.
    */
@@ -1187,54 +932,6 @@ export class PeerManager implements PeerManagerInterface {
 
     this.libP2PNode.removeEventListener(PeerEvent.CONNECTED, this.handlers.handleConnectedPeerEvent);
     this.libP2PNode.removeEventListener(PeerEvent.DISCONNECTED, this.handlers.handleDisconnectedPeerEvent);
-  }
-
-  private shouldTrustWithIdentity(peerId: PeerId): boolean {
-    return this.isProtectedPeer(peerId);
-  }
-
-  /**
-   * Performs auth request verification from peer. An auth request is valid if requested by an authorized peer (a peer we trust).
-   *
-   * @param: _authRequest - Auth request (unused)
-   * @param: peerId - The ID of the peer that requested the auth handshake
-   *
-   * @returns: StatusMessage if peer is trusted
-   *
-   * @throws: If peer is unauthorized
-   * */
-  public async handleAuthRequestFromPeer(_authRequest: AuthRequest, peerId: PeerId): Promise<StatusMessage> {
-    if (!this.shouldTrustWithIdentity(peerId)) {
-      this.logger.warn(`Received auth request from untrusted peer ${peerId.toString()}`);
-      throw new Error('Unauthorised');
-    }
-    this.logger.debug(`Received auth request from trusted peer ${peerId.toString()}`);
-    return await this.createStatusMessage();
-  }
-
-  private async updateAuthenticatedPeers(): Promise<void> {
-    const registeredValidators = await this.epochCache.getRegisteredValidators();
-    const validatorSet = new Set(registeredValidators.map(v => v.toString()));
-
-    const peersToDelete: Set<string> = new Set();
-    const addressesToDelete: Set<string> = new Set();
-    for (const [peer, address] of this.authenticatedPeerIdToValidatorAddress.entries()) {
-      const addressString = address.toString();
-      if (!validatorSet.has(addressString)) {
-        peersToDelete.add(peer);
-        addressesToDelete.add(addressString);
-        this.logger.info(
-          `Removing authentication for peer ${peer.toString()} at address ${addressString} due to no longer being a registered validator`,
-        );
-      }
-    }
-
-    for (const peer of peersToDelete) {
-      this.authenticatedPeerIdToValidatorAddress.delete(peer);
-    }
-    for (const address of addressesToDelete) {
-      this.authenticatedValidatorAddressToPeerId.delete(address);
-    }
   }
 }
 

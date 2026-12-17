@@ -3,11 +3,9 @@ import type { EthAddress, L2BlockId } from '@aztec-labs/stdlib/block';
 import type { ITxProvider, P2PClient } from '@aztec-labs/stdlib/interfaces/server';
 import type { BlockProposal, CheckpointAttestation, CheckpointProposal, TopicType } from '@aztec-labs/stdlib/p2p';
 import type { BlockHeader, Tx, TxHash } from '@aztec-labs/stdlib/tx';
-import type { PeerId } from '@libp2p/interface';
 import type { ENR } from '@nethermindeth/enr';
 
 import type { P2PConfig } from '../config.js';
-import type { AuthRequest, StatusMessage } from '../services/index.js';
 import type { ReqRespSubProtocol, ReqRespSubProtocolHandler } from '../services/reqresp/interface.js';
 import type {
   DuplicateAttestationInfo,
@@ -250,8 +248,6 @@ export type P2P = P2PClient & {
   clear(): Promise<void>;
 
   addReqRespSubProtocol(subProtocol: ReqRespSubProtocol, handler: ReqRespSubProtocolHandler): Promise<void>;
-
-  handleAuthRequestFromPeer(authRequest: AuthRequest, peerId: PeerId): Promise<StatusMessage>;
 
   /** Checks if any block proposals exist for the given slot. */
   hasBlockProposalsForSlot(slot: SlotNumber): Promise<boolean>;

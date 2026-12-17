@@ -11,7 +11,6 @@ import type { PeerManagerInterface } from './peer-manager/interface.js';
 import type { BatchTxRequesterLibP2PService } from './reqresp/batch-tx-requester/interface.js';
 import type { P2PReqRespConfig } from './reqresp/config.js';
 import type { ConnectionSampler } from './reqresp/connection-sampler/connection_sampler.js';
-import { type AuthRequest, StatusMessage } from './reqresp/index.js';
 import type {
   ReqRespInterface,
   ReqRespResponse,
@@ -156,10 +155,6 @@ export class DummyP2PService implements P2PService {
     return Promise.resolve();
   }
 
-  handleAuthRequestFromPeer(_authRequest: AuthRequest, _peerId: PeerId): Promise<StatusMessage> {
-    return Promise.resolve(StatusMessage.random());
-  }
-
   //this is no-op
   registerThisValidatorAddresses(_address: EthAddress[]): void {}
 
@@ -261,10 +256,6 @@ export class DummyPeerManager implements PeerManagerInterface {
     return 0;
   }
 
-  public shouldDisableP2PGossip(_peerId: string): boolean {
-    return false;
-  }
-
   public stop(): Promise<void> {
     return Promise.resolve();
   }
@@ -279,9 +270,6 @@ export class DummyPeerManager implements PeerManagerInterface {
   public updatePreferredPeers(_enrs: string[]): Promise<void> {
     return Promise.resolve();
   }
-  public handleAuthRequestFromPeer(_authRequest: AuthRequest, _peerId: PeerId): Promise<StatusMessage> {
-    return Promise.resolve(StatusMessage.random());
-  }
 
   //this is no-op
   registerThisValidatorAddresses(_address: EthAddress[]): void {}
@@ -289,7 +277,6 @@ export class DummyPeerManager implements PeerManagerInterface {
 
 export class DummyReqResp implements ReqRespInterface {
   updateConfig(_config: Partial<P2PReqRespConfig>): void {}
-  setShouldRejectPeer(): void {}
   start(_subProtocolHandlers: ReqRespSubProtocolHandlers): Promise<void> {
     return Promise.resolve();
   }

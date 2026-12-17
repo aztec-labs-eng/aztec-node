@@ -107,7 +107,6 @@ import { PeerScoring } from '../peer-manager/peer_scoring.js';
 import type { BatchTxRequesterLibP2PService } from '../reqresp/batch-tx-requester/interface.js';
 import { type P2PReqRespConfig, YAMUX_MAX_MESSAGE_SIZE_BYTES } from '../reqresp/config.js';
 import {
-  AuthRequest,
   BlockTxsRequest,
   BlockTxsResponse,
   type ReqRespInterface,
@@ -115,7 +114,6 @@ import {
   ReqRespSubProtocol,
   type ReqRespSubProtocolHandler,
   type ReqRespSubProtocolHandlers,
-  StatusMessage,
   ValidationError,
   pingHandler,
   reqGoodbyeHandler,
@@ -519,18 +517,7 @@ export class LibP2PService extends WithTracer implements P2PService {
         maxIncomingPendingConnections: 5,
       },
       connectionGater: {
-        denyInboundConnection: (maConn: MultiaddrConnection) => {
-          const allowed = peerManager.isAddressAllowedToConnect(maConn.remoteAddr.nodeAddress().address);
-          if (allowed) {
-            return false;
-          }
-
-          logger.debug(`Connection gater: Denying inbound connection from ${maConn.remoteAddr.toString()}`);
-          return true;
-        },
         denyInboundEncryptedConnection: (peerId: PeerId, _maConn: MultiaddrConnection) => {
-          //NOTE: it is not necessary to check address here because this was already done by
-          // denyInboundConnection
           const allowed = peerManager.isPeerAllowedToConnect(peerId);
           if (allowed) {
             return false;
@@ -601,17 +588,13 @@ export class LibP2PService extends WithTracer implements P2PService {
       epochCache,
     );
 
-    // Gate req/resp data protocols for unauthenticated peers when p2pAllowOnlyValidators is enabled
-    reqresp.setShouldRejectPeer(peerId => peerManager.shouldDisableP2PGossip(peerId));
-
     // Configure application-specific scoring for gossipsub.
     // The weight scales app score to align with gossipsub thresholds:
     // - Disconnect (-50) × 10 = -500 = gossipThreshold (stops receiving gossip)
     // - Ban (-100) × 10 = -1000 = publishThreshold (cannot publish)
     // Note: positive topic scores can offset penalties, so alignment is best-effort.
     node.services.pubsub.score.params.appSpecificWeight = APP_SPECIFIC_WEIGHT;
-    node.services.pubsub.score.params.appSpecificScore = (peerId: string) =>
-      peerManager.shouldDisableP2PGossip(peerId) ? -Infinity : peerManager.getPeerScore(peerId);
+    node.services.pubsub.score.params.appSpecificScore = (peerId: string) => peerManager.getPeerScore(peerId);
 
     return new LibP2PService(
       config,
@@ -2149,10 +2132,6 @@ export class LibP2PService extends WithTracer implements P2PService {
 
   public getPeerScore(peerId: PeerId): number {
     return this.node.services.pubsub.score.score(peerId.toString());
-  }
-
-  public handleAuthRequestFromPeer(authRequest: AuthRequest, peerId: PeerId): Promise<StatusMessage> {
-    return this.peerManager.handleAuthRequestFromPeer(authRequest, peerId);
   }
 
   private async sendToPeers<T extends Gossipable>(message: T) {
