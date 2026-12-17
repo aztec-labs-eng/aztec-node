@@ -421,6 +421,10 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
     this.authorizeAllUtilityCallTargets = authorizeAll;
   }
 
+  setSignInteractiveHandshakes(sign: boolean): void {
+    this.signInteractiveHandshakes = sign;
+  }
+
   async sendL1ToL2Message(content: Fr, secretHash: Fr, sender: EthAddress, recipient: AztecAddress): Promise<Fr> {
     // Messages are appended to the tree, so the next free slot is simply the current tree size.
     const { size } = await this.stateMachine.synchronizer
