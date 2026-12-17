@@ -2485,6 +2485,31 @@ describe('Archiver Sync', () => {
       expect(flagged).toEqual([]);
     }, 15_000);
 
+    it('reports a descendant of a newly invalid checkpoint while replaying a replaced parent', async () => {
+      const { badCp2, signers } = await rejectCp2ThenRepublishValid({ messages: 50n, cp1: 70n, cp2: 80n });
+      const flagged = collectInvalidDescendants();
+      fake.setL1BlockNumber(83n);
+      await archiver.syncImmediate();
+
+      const { checkpoint: cp3 } = await fake.addCheckpoint(CheckpointNumber(3), {
+        l1BlockNumber: 84n,
+        numL1ToL2Messages: 0,
+        previousArchive: badCp2.blocks.at(-1)!.archive,
+        signers: times(3, Secp256k1Signer.random),
+      });
+      const { checkpoint: cp4 } = await fake.addCheckpoint(CheckpointNumber(4), {
+        l1BlockNumber: 86n,
+        numL1ToL2Messages: 0,
+        previousArchive: cp3.blocks.at(-1)!.archive,
+        signers,
+      });
+      fake.setL1BlockNumber(87n);
+      await archiver.syncImmediate();
+
+      expect(await archiver.getCheckpointNumber()).toEqual(CheckpointNumber(2));
+      expect(flagged).toEqual([cp4.number]);
+    }, 15_000);
+
     it('refetches a valid checkpoint whose blob fetch failed after a later checkpoint in its batch was rejected', async () => {
       // Screening rejects CP2 and moves the sync point past its L1 block before CP1's blobs are fetched. If that
       // fetch fails, the sync point must not stay past CP1, or CP1 is never fetched again: the rejected CP2 is the
