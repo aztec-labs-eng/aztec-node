@@ -1,9 +1,8 @@
 /* eslint-disable camelcase */
 import { MAX_NOTE_HASHES_PER_TX, PRIVATE_LOG_CIPHERTEXT_LEN, PRIVATE_LOG_SIZE_IN_FIELDS } from '@aztec-labs/constants';
 import { createLogger } from '@aztec-labs/foundation/log';
-import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import type { KeyValidationRequest } from '@aztec-labs/stdlib/kernel';
-import { MessagingSecretKind } from '@aztec-labs/stdlib/logs';
+import { MessagingSecretKind, OnchainDeliveryMode } from '@aztec-labs/stdlib/logs';
 import { computeFeeJuiceMessageNullifier } from '@aztec-labs/stdlib/messaging';
 
 import { BoundedVec } from '../noir-structs/bounded_vec.js';
@@ -19,6 +18,7 @@ import {
   toLegacyResolvedMessagingSecretStrategy,
 } from '../noir-structs/resolved_messaging_secret_strategy.js';
 import type { ResolvedTx } from '../noir-structs/resolved_tx.js';
+import type { IPrivateExecutionOracle } from './interfaces.js';
 import {
   type InferDeserializedParams,
   ORACLE_REGISTRY,
@@ -42,6 +42,7 @@ import {
   TX_HASH,
   type TypeMapping,
 } from './oracle_type_mappings.js';
+import type { OracleHandlers } from './protocol_oracle_registry.js';
 
 const log = createLogger('simulator:legacy_oracle_registry');
 
@@ -168,7 +169,7 @@ export const LEGACY_ORACLE_REGISTRY: Record<string, LegacyOracleEntry> = {
     },
     returnType: {
       legacyType: LEGACY_RESOLVED_MESSAGING_SECRET_STRATEGY,
-      mapping: (result, [sender, recipient]) => toLegacyStrategyForRetiredName(result, sender, recipient),
+      mapping: toLegacyStrategyForRetiredName,
     },
   }),
   // Like `aztec_prv_resolveMessagingSecretStrategy`, contracts calling this name only call it when there is no existing
@@ -185,7 +186,7 @@ export const LEGACY_ORACLE_REGISTRY: Record<string, LegacyOracleEntry> = {
     },
     returnType: {
       legacyType: LEGACY_RESOLVED_MESSAGING_SECRET_STRATEGY,
-      mapping: (result, [sender, recipient]) => toLegacyStrategyForRetiredName(result, sender, recipient),
+      mapping: toLegacyStrategyForRetiredName,
     },
   }),
   aztec_utl_getKeyValidationRequest: legacyOracle({
@@ -226,6 +227,11 @@ type ReturnValueOf<K extends keyof Registry> = Registry[K] extends OracleRegistr
 /** The modern handler's positional argument tuple, derived from the oracle's declared params. */
 type HandlerArgsOf<K extends keyof Registry> = ParamTypes<ReturnType<Registry[K]['deserializeParams']>>;
 
+/** The handler type of a modern oracle's oracle kind. */
+type HandlerOf<K extends keyof Registry> = K extends `aztec_${infer TOracleKind extends keyof OracleHandlers}_${string}`
+  ? OracleHandlers[TOracleKind]
+  : never;
+
 /**
  * A legacy oracle adapter, stored under the retired oracle name that already-deployed contracts still call. It reuses
  * the handler of `modernOracle` and overrides only the wire side(s) that changed; an omitted side falls back to that
@@ -244,10 +250,10 @@ export interface LegacyOracleEntry {
   };
   /**
    * Old return wire. `legacyType` serializes the subset the old contract reads; `mapping` bridges the handler's current
-   * result to that subset's value type, and also receives the args the handler was called with. The mapping may be
-   * async. Omit when the return wire is unchanged.
+   * result to that subset's value type, and also receives the args the handler was called with and the handler itself.
+   * The mapping may be async. Omit when the return wire is unchanged.
    */
-  returnType?: { legacyType: TypeMapping; mapping: (result: any, handlerArgs: any) => unknown };
+  returnType?: { legacyType: TypeMapping; mapping: (result: any, handlerArgs: any, handler: any) => unknown };
 }
 
 function legacyOracle<K extends keyof Registry, W = never, const TLegacyParams extends RegistryParam[] = []>(entry: {
@@ -260,7 +266,7 @@ function legacyOracle<K extends keyof Registry, W = never, const TLegacyParams e
   };
   returnType?: {
     legacyType: TypeMapping<W>;
-    mapping: (result: ReturnValueOf<K>, handlerArgs: HandlerArgsOf<K>) => W | Promise<W>;
+    mapping: (result: ReturnValueOf<K>, handlerArgs: HandlerArgsOf<K>, handler: HandlerOf<K>) => W | Promise<W>;
   };
 }): LegacyOracleEntry {
   return entry;
@@ -269,15 +275,24 @@ function legacyOracle<K extends keyof Registry, W = never, const TLegacyParams e
 /**
  * Converts the strategy resolved for a contract calling a retired strategy name to the legacy form the contract reads.
  * Those contracts have no kind for a recipient-tsk secret, and the retired search names do not search its stream, so
- * they get a non-interactive handshake instead.
+ * they get an address-derived secret for an unconstrained self-send, and a non-interactive handshake for any other
+ * message.
  */
-function toLegacyStrategyForRetiredName(
+async function toLegacyStrategyForRetiredName(
   resolved: ResolvedMessagingSecretStrategy,
-  sender: AztecAddress,
-  recipient: AztecAddress,
-): LegacyResolvedMessagingSecretStrategy {
+  [sender, recipient, deliveryMode]: HandlerArgsOf<'aztec_prv_resolveMessagingSecretStrategyV3'>,
+  handler: IPrivateExecutionOracle,
+): Promise<LegacyResolvedMessagingSecretStrategy> {
   if (resolved.type !== 'recipient-tsk') {
     return toLegacyResolvedMessagingSecretStrategy(resolved);
+  }
+
+  if (deliveryMode === OnchainDeliveryMode.UNCONSTRAINED && sender.equals(recipient)) {
+    const secret = await handler.getAddressDerivedPreMessagingSecret(sender, recipient);
+    if (!secret.isSome()) {
+      throw new Error(`Cannot derive an address-derived messaging secret for invalid recipient ${recipient}`);
+    }
+    return toLegacyResolvedMessagingSecretStrategy({ type: 'address-derived', preMessagingSecret: secret.value });
   }
   log.warn(
     'Contract compiled against Aztec.nr prior to 6.2 cannot use the recipient-tsk messaging secret strategy, so it ' +

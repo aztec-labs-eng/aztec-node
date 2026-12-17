@@ -203,7 +203,7 @@ describe('legacy oracle dispatch', () => {
     ['aztec_prv_resolveTaggingStrategy', 'unconstrained', ONCHAIN_UNCONSTRAINED_DELIVERY_MODE],
     ['aztec_prv_resolveTaggingStrategy', 'constrained', ONCHAIN_CONSTRAINED_DELIVERY_MODE],
   ])(
-    'gives the retired %s name a non-interactive handshake in place of a recipient-tsk secret for %s delivery',
+    'gives the retired %s name a non-interactive handshake in place of a recipient-tsk secret for %s delivery to another account',
     async (retiredName, _deliveryModeName, deliveryMode) => {
       const handler = {
         isPrivate: true,
@@ -216,6 +216,48 @@ describe('legacy oracle dispatch', () => {
       expect(legacyWire).toEqual([
         toACVMField(new Fr(LEGACY_NEW_NON_INTERACTIVE_HANDSHAKE_KIND)),
         toACVMField(Fr.ZERO),
+      ]);
+    },
+  );
+
+  it.each(['aztec_prv_resolveMessagingSecretStrategy', 'aztec_prv_resolveTaggingStrategy'])(
+    'gives the retired %s name a non-interactive handshake in place of a recipient-tsk secret for a constrained self-send',
+    async retiredName => {
+      const handler = {
+        isPrivate: true,
+        resolveMessagingSecretStrategyV3: () =>
+          Promise.resolve({ type: 'recipient-tsk', preMessagingSecret: Fr.random() }),
+      } as unknown as Handler;
+
+      const legacyWire = await buildACIRCallback(handler)[retiredName](
+        ...(await resolveSelfSendInputs(ONCHAIN_CONSTRAINED_DELIVERY_MODE)),
+      );
+
+      expect(legacyWire).toEqual([
+        toACVMField(new Fr(LEGACY_NEW_NON_INTERACTIVE_HANDSHAKE_KIND)),
+        toACVMField(Fr.ZERO),
+      ]);
+    },
+  );
+
+  it.each(['aztec_prv_resolveMessagingSecretStrategy', 'aztec_prv_resolveTaggingStrategy'])(
+    'gives the retired %s name an address-derived secret in place of a recipient-tsk secret for an unconstrained self-send',
+    async retiredName => {
+      const addressDerivedSecret = Fr.random();
+      const handler = {
+        isPrivate: true,
+        resolveMessagingSecretStrategyV3: () =>
+          Promise.resolve({ type: 'recipient-tsk', preMessagingSecret: Fr.random() }),
+        getAddressDerivedPreMessagingSecret: () => Promise.resolve(Option.some(addressDerivedSecret)),
+      } as unknown as Handler;
+
+      const legacyWire = await buildACIRCallback(handler)[retiredName](
+        ...(await resolveSelfSendInputs(ONCHAIN_UNCONSTRAINED_DELIVERY_MODE)),
+      );
+
+      expect(legacyWire).toEqual([
+        toACVMField(new Fr(LEGACY_UNCONSTRAINED_SECRET_KIND)),
+        toACVMField(addressDerivedSecret),
       ]);
     },
   );
@@ -360,5 +402,11 @@ describe('legacy oracle dispatch', () => {
       [toACVMField(await AztecAddress.random())],
       [toACVMField(new Fr(deliveryMode))],
     ];
+  }
+
+  /** The {@link resolveInputs} inputs of a self-send. */
+  async function resolveSelfSendInputs(deliveryMode: number): Promise<ACVMField[][]> {
+    const [account, , deliveryModeInput] = await resolveInputs(deliveryMode);
+    return [account, account, deliveryModeInput];
   }
 });
