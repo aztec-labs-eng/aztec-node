@@ -23,6 +23,7 @@ import {
 import { generateBlsKeypair } from './generate_bls_keypair.js';
 import { newValidatorKeystore } from './new.js';
 import { buildValidatorEntries, computeBlsPublicKeyCompressed, logValidatorSummaries } from './shared.js';
+import { getEthBlsAttester, getKeyFile } from './test_utils.js';
 
 const TEST_MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 
@@ -59,11 +60,15 @@ async function errorMessage(promise: Promise<unknown>): Promise<string | undefin
 }
 
 function blsOf(validator: ValidatorKeyStore): string {
-  return (validator.attester as any).bls;
+  const { bls } = getEthBlsAttester(validator);
+  if (typeof bls !== 'string') {
+    throw new Error('Expected a plaintext BLS key');
+  }
+  return bls;
 }
 
 function withoutBls(validator: ValidatorKeyStore) {
-  return { ...validator, attester: (validator.attester as any).eth };
+  return { ...validator, attester: getEthBlsAttester(validator).eth };
 }
 
 describe('BLS key derivation version', () => {
@@ -415,7 +420,7 @@ describe('BLS key derivation version', () => {
       );
 
       const keystore = loadKeystoreFile(join(tmp, 'encrypted-v6.json'));
-      const blsFiles = keystore.validators!.map(v => (v.attester as any).bls.path as string);
+      const blsFiles = keystore.validators!.map(v => getKeyFile(getEthBlsAttester(v).bls).path);
       const recorded = blsFiles.map(file => ({
         path: loadBn254Keystore(file).path,
         pubkey: loadBn254Keystore(file).pubkey,
@@ -534,7 +539,7 @@ describe('BLS key derivation version', () => {
       await addValidatorKeys(existing, { ...options, dataDir: join(tmp, 'add-encrypt-existing') }, () => {});
 
       const keystore = loadKeystoreFile(existing);
-      const recorded = keystore.validators!.map(v => loadBn254Keystore((v.attester as any).bls.path).path);
+      const recorded = keystore.validators!.map(v => loadBn254Keystore(getKeyFile(getEthBlsAttester(v).bls).path).path);
       expect(recorded).toEqual(['', 'm/12381/3600/0/0/7']);
     });
   });

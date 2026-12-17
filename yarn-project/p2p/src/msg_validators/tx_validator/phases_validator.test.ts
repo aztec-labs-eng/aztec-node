@@ -34,6 +34,9 @@ describe('PhasesTxValidator', () => {
   let allowedSetupSelector1: FunctionSelector;
   let allowedSetupSelector2: FunctionSelector;
 
+  const makeContractInstance = async (address: AztecAddress, currentContractClassId: Fr) =>
+    (await SerializableContractInstance.random({ currentContractClassId })).withAddress(address);
+
   const expectValid = async (tx: Tx) => {
     await expect(txValidator.validateTx(tx)).resolves.toEqual({ result: 'valid' });
   };
@@ -101,10 +104,7 @@ describe('PhasesTxValidator', () => {
         throw new Error('Unexpected timestamp');
       }
       if (address.equals(contractAddress)) {
-        return Promise.resolve({
-          currentContractClassId: allowedContractClass,
-          originalContractClassId: Fr.random(),
-        } as any);
+        return makeContractInstance(address, allowedContractClass);
       } else {
         return Promise.resolve(undefined);
       }
@@ -128,10 +128,7 @@ describe('PhasesTxValidator', () => {
         throw new Error('Unexpected timestamp');
       }
       if (address.equals(contractAddress)) {
-        return Promise.resolve({
-          currentContractClassId: Fr.random(),
-          originalContractClassId: Fr.random(),
-        } as any);
+        return makeContractInstance(address, Fr.random());
       } else {
         return Promise.resolve(undefined);
       }
@@ -173,10 +170,7 @@ describe('PhasesTxValidator', () => {
         throw new Error('Unexpected timestamp');
       }
       if (address.equals(contractAddress)) {
-        return Promise.resolve({
-          currentContractClassId: allowedContractClass,
-          originalContractClassId: Fr.random(),
-        } as any);
+        return makeContractInstance(address, allowedContractClass);
       } else {
         return Promise.resolve(undefined);
       }
@@ -315,10 +309,7 @@ describe('PhasesTxValidator', () => {
           throw new Error('Unexpected timestamp');
         }
         if (address.equals(contractAddress)) {
-          return Promise.resolve({
-            currentContractClassId: allowedOnlySelfClass,
-            originalContractClassId: Fr.random(),
-          } as any);
+          return makeContractInstance(address, allowedOnlySelfClass);
         }
         return Promise.resolve(undefined);
       });
@@ -338,10 +329,7 @@ describe('PhasesTxValidator', () => {
           throw new Error('Unexpected timestamp');
         }
         if (address.equals(contractAddress)) {
-          return Promise.resolve({
-            currentContractClassId: allowedOnlySelfClass,
-            originalContractClassId: Fr.random(),
-          } as any);
+          return makeContractInstance(address, allowedOnlySelfClass);
         }
         return Promise.resolve(undefined);
       });
@@ -435,10 +423,7 @@ describe('PhasesTxValidator', () => {
           throw new Error('Unexpected timestamp');
         }
         if (address.equals(contractAddress)) {
-          return Promise.resolve({
-            currentContractClassId: calldataClassId,
-            originalContractClassId: Fr.random(),
-          } as any);
+          return makeContractInstance(address, calldataClassId);
         }
         return Promise.resolve(undefined);
       });

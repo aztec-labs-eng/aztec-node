@@ -2,6 +2,7 @@ import { BlockNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/bra
 import { TimeoutError } from '@aztec-labs/foundation/error';
 import { Timer } from '@aztec-labs/foundation/timer';
 import { BlockHash } from '@aztec-labs/stdlib/block';
+import type { NodeInfo } from '@aztec-labs/stdlib/contract';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/client';
 import {
   DroppedTxReceipt,
@@ -186,7 +187,7 @@ describe('waitForNode', () => {
   });
 
   it('resolves once the node becomes reachable', async () => {
-    node.getNodeInfo.mockRejectedValueOnce(new Error('not up yet')).mockResolvedValueOnce({} as any);
+    node.getNodeInfo.mockRejectedValueOnce(new Error('not up yet')).mockResolvedValueOnce(mock<NodeInfo>());
 
     await expect(waitForNode(node, undefined, { timeout: 5, interval: 0.01 })).resolves.toBeUndefined();
     expect(node.getNodeInfo).toHaveBeenCalledTimes(2);

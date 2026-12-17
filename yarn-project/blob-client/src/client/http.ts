@@ -670,7 +670,7 @@ export class HttpBlobClient implements BlobClientInterface {
     }
   }
 
-  private fetchBlobSidecars(
+  protected fetchBlobSidecars(
     hostUrl: string,
     blockHashOrSlot: string | number,
     l1ConsensusHostIndex?: number,

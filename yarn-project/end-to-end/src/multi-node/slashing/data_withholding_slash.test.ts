@@ -2,6 +2,7 @@ import type { AztecNodeService } from '@aztec-labs/aztec-node';
 import { waitForTx } from '@aztec-labs/aztec.js/node';
 import { BlockNumber, CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { retryUntil } from '@aztec-labs/foundation/retry';
+import { getLibP2PService, getP2PClient } from '@aztec-labs/p2p/test-helpers';
 import { OffenseType } from '@aztec-labs/slasher';
 import { Tx } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
@@ -157,36 +158,36 @@ describe('multi-node/slashing/data_withholding_slash', () => {
 
     // 1. Stub outbound tx gossip on the proposer. Tx messages going out are dropped silently;
     //    other gossip topics (proposals, attestations) pass through.
-    const proposerP2pService: any = (proposerNode as any).p2pClient.p2pService;
+    const proposerP2pService = getLibP2PService(proposerNode.getP2P());
     const originalPropagate = proposerP2pService.propagate.bind(proposerP2pService);
-    jest.spyOn(proposerP2pService, 'propagate').mockImplementation(((msg: any) => {
+    jest.spyOn(proposerP2pService, 'propagate').mockImplementation(msg => {
       if (msg instanceof Tx) {
         test.logger.info(`Suppressing outbound tx gossip from proposer ${proposerAddress}`);
         return Promise.resolve();
       }
       return originalPropagate(msg);
-    }) as any);
+    });
 
     // 2. Stub tx-collection on EVERY node so nothing can pull the tx back from the proposer
     //    over reqresp (neither at proposal time nor via post-mining backfill).
     for (const node of nodes) {
-      const txCollection: any = (node as any).p2pClient.txCollection;
+      const txCollection = getP2PClient(node.getP2P())['txCollection'];
       jest.spyOn(txCollection, 'collectFastFor').mockResolvedValue([]);
-      jest.spyOn(txCollection, 'collectFastForBlock').mockResolvedValue(undefined);
+      jest.spyOn(txCollection, 'collectFastForBlock').mockResolvedValue([]);
     }
 
     // 3. Stub block- and checkpoint-proposal handling on the blind attesters so they attest
     //    without re-executing or fetching txs.
     for (const node of [blindAttester1, blindAttester2]) {
-      const proposalHandler: any = (node as any).validatorClient.getProposalHandler();
-      jest.spyOn(proposalHandler, 'handleBlockProposal').mockImplementation((async () => {
+      const proposalHandler = node.getValidatorClient()!.getProposalHandler();
+      jest.spyOn(proposalHandler, 'handleBlockProposal').mockImplementation(async () => {
         const blockNumber = await node.getBlockNumber();
         return { isValid: true, blockNumber: BlockNumber(blockNumber + 1) };
-      }) as any);
+      });
       jest.spyOn(proposalHandler, 'handleCheckpointProposal').mockResolvedValue({
         isValid: true,
         checkpointNumber: CheckpointNumber(1),
-      } as any);
+      });
     }
 
     // 4. Send the tx directly to the proposer; it propagates into the local mempool and stays

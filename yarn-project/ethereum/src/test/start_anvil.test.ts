@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs
 import { type AddressInfo, createServer } from 'node:net';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { type Hex, createPublicClient, http, parseAbiItem } from 'viem';
+import { type Hex, createPublicClient, http, parseAbiItem, rpcSchema } from 'viem';
 
 import { getPublicClient } from '../client.js';
 import { resolveFoundryBinary } from '../foundry_binary.js';
@@ -15,6 +15,15 @@ import { dumpAnvilStateWithHistory } from './anvil_hardfork.js';
 import { EthCheatCodes } from './eth_cheat_codes.js';
 import type { Anvil } from './start_anvil.js';
 import { startAnvil, syncDateProviderFromAnvilOutput } from './start_anvil.js';
+
+/** The anvil RPC methods called by these tests, which viem's public client does not know about. */
+const anvilRpcSchema =
+  rpcSchema<
+    [
+      { Method: 'evm_mine'; Parameters: []; ReturnType: string },
+      { Method: 'evm_setNextBlockTimestamp'; Parameters: [timestamp: number]; ReturnType: null },
+    ]
+  >();
 
 describe('Anvil clock synchronization', () => {
   const now = Date.parse('2026-10-12T15:42:21Z');
@@ -344,10 +353,13 @@ describe('start_anvil', () => {
     anvil = res.anvil;
     rpcUrl = res.rpcUrl;
 
-    const publicClient = createPublicClient({ transport: http(rpcUrl, { batch: false }) });
+    const publicClient = createPublicClient({
+      transport: http(rpcUrl, { batch: false }),
+      rpcSchema: anvilRpcSchema,
+    });
 
     // Mine a block so anvil emits a "Block Time" line.
-    await publicClient.request({ method: 'evm_mine', params: [] } as any);
+    await publicClient.request({ method: 'evm_mine', params: [] });
     // Give the stdout listener time to fire.
     await sleep(200);
 
@@ -363,8 +375,8 @@ describe('start_anvil', () => {
     await publicClient.request({
       method: 'evm_setNextBlockTimestamp',
       params: [futureTimestamp],
-    } as any);
-    await publicClient.request({ method: 'evm_mine', params: [] } as any);
+    });
+    await publicClient.request({ method: 'evm_mine', params: [] });
     await sleep(200);
 
     const futureTimeMs = futureTimestamp * 1000;
@@ -394,8 +406,11 @@ describe('startAnvil hardfork', () => {
   const startAndMine = async (opts: Parameters<typeof startAnvil>[0] = {}) => {
     const res = await startAnvil({ port: 0, ...opts });
     anvil = res.anvil;
-    const publicClient = createPublicClient({ transport: http(res.rpcUrl, { batch: false }) });
-    await publicClient.request({ method: 'evm_mine', params: [] } as any);
+    const publicClient = createPublicClient({
+      transport: http(res.rpcUrl, { batch: false }),
+      rpcSchema: anvilRpcSchema,
+    });
+    await publicClient.request({ method: 'evm_mine', params: [] });
     return publicClient.getBlock({ blockTag: 'latest' });
   };
 

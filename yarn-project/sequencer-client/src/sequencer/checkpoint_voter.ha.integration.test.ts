@@ -14,7 +14,8 @@ import type {
   SlashingProposerContract,
 } from '@aztec-labs/ethereum/contracts';
 import { Multicall3 } from '@aztec-labs/ethereum/contracts';
-import type { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { L1TxState, L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { ViemClient } from '@aztec-labs/ethereum/types';
 import { EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
 import { SecretValue } from '@aztec-labs/foundation/config';
@@ -22,8 +23,9 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Hex } from '@aztec-labs/foundation/string';
 import { TestDateProvider } from '@aztec-labs/foundation/timer';
 import { type KeyStore, KeystoreManager } from '@aztec-labs/node-keystore';
-import type { ProposerSlashAction } from '@aztec-labs/slasher';
+import type { ProposerSlashAction, SlasherClientInterface } from '@aztec-labs/slasher';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { EmptyL1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import { getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { HAKeyStore, NodeKeystoreAdapter, type ValidatorClient } from '@aztec-labs/validator-client';
 import type { ValidatorClientConfig } from '@aztec-labs/validator-client/config';
@@ -33,9 +35,10 @@ import { Pool } from '@aztec-labs/validator-ha-signer/test';
 import { PGlite } from '@electric-sql/pglite';
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { type MockProxy, mock } from 'jest-mock-extended';
+import type { GetBlockReturnType, TransactionReceipt } from 'viem';
 import { type PrivateKeyAccount, generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
-import type { SequencerClientConfig } from '../config.js';
+import { DefaultSequencerConfig, type SequencerClientConfig } from '../config.js';
 import type { SequencerPublisherMetrics } from '../publisher/sequencer-publisher-metrics.js';
 import { SequencerPublisher } from '../publisher/sequencer-publisher.js';
 import { CheckpointVoter } from './checkpoint_voter.js';
@@ -127,10 +130,10 @@ describe('CheckpointVoter HA Integration', () => {
         primaryType: 'Vote',
         message: { votes: _votes, slot: BigInt(_slot) },
       };
-      await signer(mockTypedData as any);
+      await signer(mockTypedData);
       return {
         to: contract.address.toString(),
-        data: '0x' as any,
+        data: '0x',
       };
     });
     return contract;
@@ -141,21 +144,20 @@ describe('CheckpointVoter HA Integration', () => {
    */
   function createMockL1TxUtils(validatorAccount: PrivateKeyAccount): MockProxy<L1TxUtils> {
     const txUtils = mock<L1TxUtils>();
-    txUtils.client = {
-      account: validatorAccount,
-      getCode: () => Promise.resolve('0x1234' as `0x${string}`),
-      getGasPrice: () => Promise.resolve(1n),
-      getBlock: () => Promise.resolve({ timestamp: 0n } as any),
-    } as any;
+    const client = mock<ViemClient>({ account: validatorAccount });
+    client.getCode.mockResolvedValue('0x1234');
+    client.getGasPrice.mockResolvedValue(1n);
+    client.getBlock.mockResolvedValue(mock<GetBlockReturnType>({ timestamp: 0n }));
+    txUtils.client = client;
     txUtils.getSenderAddress.mockReturnValue(EthAddress.fromString(validatorAccount.address));
     txUtils.getSenderBalance.mockResolvedValue(10_000_000_000_000_000_000n); // 10 ETH
     txUtils.simulate.mockResolvedValue({
       gasUsed: 100000n,
       result: '0x',
     });
-    (txUtils as any).bumpGasLimit = (val: bigint) => val + (val * 20n) / 100n;
+    txUtils.bumpGasLimit.mockImplementation(val => val + (val * 20n) / 100n);
     // Mock getCode to return non-empty bytecode for governance/slashing payloads
-    txUtils.getCode.mockResolvedValue('0x1234' as any);
+    txUtils.getCode.mockResolvedValue('0x1234');
     return txUtils;
   }
 
@@ -215,9 +217,8 @@ describe('CheckpointVoter HA Integration', () => {
       await pool.end();
     }
 
-    if (pglite) {
+    if (pglite && !pglite.closed) {
       await pglite.close();
-      pglite = undefined as any;
     }
 
     // Restore the spy to avoid affecting other tests
@@ -256,7 +257,7 @@ describe('CheckpointVoter HA Integration', () => {
     };
 
     // Create HA signer with pglite pool
-    const { signer: haSigner } = await createHASigner(baseConfig, { pool: pool as any });
+    const { signer: haSigner } = await createHASigner(baseConfig, { pool });
 
     // Create base keystore
     const baseKeyStore = NodeKeystoreAdapter.fromKeyStoreManager(keyStoreManager);
@@ -276,6 +277,8 @@ describe('CheckpointVoter HA Integration', () => {
       aztecSlotDuration: TEST_L1_CONSTANTS.slotDuration,
       fishermanMode: false,
       l1ChainId: 1,
+      sequencerPublisherPreviousL1BlockWaitTimeoutMs: 8_000,
+      sequencerPublisherPreviousL1BlockWaitPollIntervalMs: 500,
     };
 
     const blobClient = mock<BlobClientInterface>();
@@ -289,9 +292,9 @@ describe('CheckpointVoter HA Integration', () => {
       nowMs: BigInt(Date.now()),
     });
     epochCache.getSlotNow.mockReturnValue(slot);
-    epochCache.getL1Constants.mockReturnValue(TEST_L1_CONSTANTS as any);
+    epochCache.getL1Constants.mockReturnValue({ ...EmptyL1RollupConstants, ...TEST_L1_CONSTANTS });
 
-    const publisher = new SequencerPublisher(publisherConfig as any, {
+    const publisher = new SequencerPublisher(publisherConfig, {
       telemetry: getTelemetryClient(),
       blobClient,
       l1TxUtils,
@@ -329,7 +332,7 @@ describe('CheckpointVoter HA Integration', () => {
       validatorClient,
       undefined, // slasherClient - we'll mock this per test
       TEST_L1_CONSTANTS,
-      config as any,
+      { ...DefaultSequencerConfig, ...config },
       sequencerMetrics,
       publisher['log'],
     );
@@ -353,9 +356,8 @@ describe('CheckpointVoter HA Integration', () => {
     const result = await createHACheckpointVoter(slot, config);
 
     // Mock slasher client to return the provided actions
-    const slasherClient = {
-      getProposerActions: () => slashingActions,
-    };
+    const slasherClient = mock<SlasherClientInterface>();
+    slasherClient.getProposerActions.mockResolvedValue(slashingActions);
 
     // Create new voter with slasher client configured
     const attestorAddress = EthAddress.fromString(validatorAccounts[0].address);
@@ -364,9 +366,9 @@ describe('CheckpointVoter HA Integration', () => {
       result.publisher,
       attestorAddress,
       result.validatorClient,
-      slasherClient as any,
+      slasherClient,
       TEST_L1_CONSTANTS,
-      config as any,
+      { ...DefaultSequencerConfig, ...config },
       sequencerMetrics,
       result.publisher['log'],
     );
@@ -693,14 +695,14 @@ describe('CheckpointVoter HA Integration', () => {
 
       // Mock forwardSpy to simulate successful L1 transaction submission
       forwardSpy.mockResolvedValue({
-        receipt: {
+        receipt: mock<TransactionReceipt>({
           transactionHash: '0x123',
           status: 'success',
           logs: [],
-        } as any,
+        }),
         stats: undefined,
         multicallData: '0x',
-        state: {} as any,
+        state: mock<L1TxState>(),
       });
 
       // Each node enqueues their respective votes

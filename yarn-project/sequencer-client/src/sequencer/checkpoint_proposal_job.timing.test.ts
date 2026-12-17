@@ -22,7 +22,7 @@ import type {
   WorldStateSynchronizer,
 } from '@aztec-labs/stdlib/interfaces/server';
 import type { L1ToL2MessageSource } from '@aztec-labs/stdlib/messaging';
-import type { CheckpointProposal, CoordinationSignatureContext } from '@aztec-labs/stdlib/p2p';
+import type { BlockProposal, CheckpointProposal, CoordinationSignatureContext } from '@aztec-labs/stdlib/p2p';
 import type { ProposerTimetable } from '@aztec-labs/stdlib/timetable';
 import { type CheckpointGlobalVariables, GlobalVariables, type Tx } from '@aztec-labs/stdlib/tx';
 import { getTelemetryClient } from '@aztec-labs/telemetry-client';
@@ -34,6 +34,7 @@ import type {
 import { jest } from '@jest/globals';
 import EventEmitter from 'events';
 import { type MockProxy, mock, mockDeep, mockFn } from 'jest-mock-extended';
+import type { TransactionReceipt } from 'viem';
 
 import { DefaultSequencerConfig } from '../config.js';
 import type { GlobalVariableBuilder } from '../global_variable_builder/global_builder.js';
@@ -431,7 +432,7 @@ describe('CheckpointProposalJob Timing Tests', () => {
     publisher.enqueueGovernanceCastSignal.mockResolvedValue(true);
     publisher.enqueueSlashingActions.mockResolvedValue(true);
     publisher.sendRequestsAt.mockResolvedValue({
-      result: { receipt: { status: 'success' } as any },
+      result: { receipt: mock<TransactionReceipt>({ status: 'success' }) },
       successfulActions: ['propose'],
       failedActions: [],
       sentActions: ['propose'],
@@ -501,7 +502,7 @@ describe('CheckpointProposalJob Timing Tests', () => {
 
     validatorClient = mock<ValidatorClient>();
     validatorClient.collectAttestations.mockImplementation(() => Promise.resolve([]));
-    validatorClient.createBlockProposal.mockResolvedValue({} as any);
+    validatorClient.createBlockProposal.mockResolvedValue(mock<BlockProposal>());
     validatorClient.createCheckpointProposal.mockResolvedValue(
       mock<CheckpointProposal>({ getSender: () => attestorAddress }),
     );

@@ -39,6 +39,9 @@ const TIMEOUT = REAL_PROOFS ? 45 * 60 * 1000 : 15 * 60 * 1000;
 // prover-node startup) doesn't time out.
 jest.setTimeout(TIMEOUT);
 
+const isTomlTable = (value: unknown): value is Parameters<typeof TOML.stringify>[0] =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 // End-to-end proof pipeline: client proves transactions, submits to node, sequencer builds blocks,
 // prover node generates epoch proofs, and L1 verifies them. FullProverTest uses real BB proofs when
 // FAKE_PROOFS=0 (CI_FULL only); fake proofs otherwise. Setup: PIPELINING_SETUP_OPTS (ethSlot=4s,
@@ -349,9 +352,13 @@ describe('single-node/prover/full', () => {
       const data = getTestData(circuitName);
       if (!data) {
         logger.warn(`No test data found for ${circuitName}.`);
-      } else {
-        updateProtocolCircuitSampleInputs(circuitName, TOML.stringify(data[0] as any));
+        return;
       }
+      const [sample] = data;
+      if (!isTomlTable(sample)) {
+        throw new Error(`Captured data for ${circuitName} is not an object`);
+      }
+      updateProtocolCircuitSampleInputs(circuitName, TOML.stringify(sample));
     });
   });
 

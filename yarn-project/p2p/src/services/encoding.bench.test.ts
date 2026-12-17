@@ -23,19 +23,24 @@ const NS_PER_MS = 1e6;
 const CASES = MESSAGE_SIZES_KB.flatMap(s => CONCURRENCY_LEVELS.map(c => [s, c] as const));
 
 describe('P2P Message ID: Benchmarks', () => {
-  let hashJsHistograms: Record<CaseKey, { h: RecordableHistogram; total: number }>;
-  let nodeCryptoHistograms: Record<CaseKey, { h: RecordableHistogram; total: number }>;
-  let subtleHistograms: Record<CaseKey, { h: RecordableHistogram; total: number }>;
+  /** Timings of one implementation, by {@link CaseKey}. */
+  type CaseHistograms = Record<string, { h: RecordableHistogram; total: number }>;
 
-  let messageData: Record<SizeKb, Uint8Array>;
+  let hashJsHistograms: CaseHistograms;
+  let nodeCryptoHistograms: CaseHistograms;
+  let subtleHistograms: CaseHistograms;
+
+  let messageData: Record<number, Uint8Array>;
+
+  const makeCaseHistograms = (): CaseHistograms =>
+    Object.fromEntries(CASES.map(([s, c]) => [`${s}-${c}`, { h: createHistogram(), total: 0 }]));
 
   beforeAll(() => {
-    const allKeys = CASES.map(([s, c]) => `${s}-${c}` as CaseKey);
-    hashJsHistograms = Object.fromEntries(allKeys.map(k => [k, { h: createHistogram(), total: 0 }])) as any;
-    nodeCryptoHistograms = Object.fromEntries(allKeys.map(k => [k, { h: createHistogram(), total: 0 }])) as any;
-    subtleHistograms = Object.fromEntries(allKeys.map(k => [k, { h: createHistogram(), total: 0 }])) as any;
+    hashJsHistograms = makeCaseHistograms();
+    nodeCryptoHistograms = makeCaseHistograms();
+    subtleHistograms = makeCaseHistograms();
 
-    messageData = Object.fromEntries(MESSAGE_SIZES_KB.map(sizeKb => [sizeKb, randomBytes(sizeKb * 1024)])) as any;
+    messageData = Object.fromEntries(MESSAGE_SIZES_KB.map(sizeKb => [sizeKb, randomBytes(sizeKb * 1024)]));
   });
 
   afterAll(async () => {

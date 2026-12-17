@@ -28,6 +28,7 @@ import { BlockHeader } from '@aztec-labs/stdlib/tx';
 import type { GenesisData } from '@aztec-labs/stdlib/world-state';
 import { jest } from '@jest/globals';
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'fs/promises';
+import assert from 'node:assert';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -41,6 +42,7 @@ import {
   updateBlockState,
 } from '../test/utils.js';
 import { INITIAL_NULLIFIER_TREE_SIZE, INITIAL_PUBLIC_DATA_TREE_SIZE } from '../world-state-db/merkle_tree_db.js';
+import { MerkleTreesForkFacade } from './merkle_trees_facade.js';
 import type { WorldStateStatusSummary } from './message.js';
 import { NativeWorldStateService, WORLD_STATE_DB_VERSION, WORLD_STATE_DIR } from './native_world_state.js';
 
@@ -1082,9 +1084,10 @@ describe('NativeWorldState', () => {
 
       const closeDelayMs = 1000;
       const delayedFork = await ws.fork(undefined, { closeDelayMs });
-      const warnSpy = jest.spyOn((delayedFork as any).log, 'warn');
+      assert(delayedFork instanceof MerkleTreesForkFacade);
+      const warnSpy = jest.spyOn(delayedFork['log'], 'warn');
 
-      await (delayedFork as any)[Symbol.asyncDispose]();
+      await delayedFork[Symbol.asyncDispose]();
 
       await ws.unwindBlocks(BlockNumber.fromBigInt(2n));
       await expect(delayedFork.getSiblingPath(MerkleTreeId.NULLIFIER_TREE, 0n)).rejects.toThrow('Fork not found');
@@ -1092,8 +1095,8 @@ describe('NativeWorldState', () => {
       // The fork was disposed with a closeDelayMs, so its close fires asynchronously after the delay. Wait for
       // that delayed close to be scheduled and to settle so the "Fork not found" swallow path has actually run
       // before asserting it did not warn.
-      await retryUntil(() => (delayedFork as any).closePromise !== undefined, 'delayed fork close scheduled', 30, 0.1);
-      await (delayedFork as any).closePromise.catch(() => {});
+      await retryUntil(() => delayedFork['closePromise'] !== undefined, 'delayed fork close scheduled', 30, 0.1);
+      await delayedFork['closePromise']!.catch(() => {});
 
       expect(warnSpy).not.toHaveBeenCalled();
     });

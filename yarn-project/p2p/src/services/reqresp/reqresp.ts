@@ -62,9 +62,9 @@ export class ReqResp implements ReqRespInterface {
   private individualRequestTimeoutMs: number = DEFAULT_INDIVIDUAL_REQUEST_TIMEOUT_MS;
   private dialTimeoutMs: number = DEFAULT_REQRESP_DIAL_TIMEOUT_MS;
 
-  private subProtocolHandlers: Partial<ReqRespSubProtocolHandlers> = {};
+  protected subProtocolHandlers: Partial<ReqRespSubProtocolHandlers> = {};
 
-  private connectionSampler: ConnectionSampler;
+  protected connectionSampler: ConnectionSampler;
   private rateLimiter: RequestResponseRateLimiter;
 
   private snappyTransform: SnappyTransform;
@@ -383,7 +383,7 @@ export class ReqResp implements ReqRespInterface {
     [Attributes.P2P_REQ_RESP_PROTOCOL]: protocol,
     [Attributes.P2P_ID]: connection.remotePeer.toString(),
   }))
-  private async streamHandler(protocol: ReqRespSubProtocol, incomingStream: IncomingStreamData) {
+  protected async streamHandler(protocol: ReqRespSubProtocol, incomingStream: IncomingStreamData) {
     const { stream, connection } = incomingStream;
     try {
       this.metrics.recordRequestReceived(protocol);
@@ -457,7 +457,10 @@ export class ReqResp implements ReqRespInterface {
    * @param incomingStream - The incoming stream data containing the stream and connection
    *
    * */
-  private async processStream(protocol: ReqRespSubProtocol, { stream, connection }: IncomingStreamData): Promise<void> {
+  protected async processStream(
+    protocol: ReqRespSubProtocol,
+    { stream, connection }: IncomingStreamData,
+  ): Promise<void> {
     const handler = this.subProtocolHandlers[protocol];
     if (!handler) {
       throw new Error(`No handler defined for reqresp subprotocol ${protocol}`);

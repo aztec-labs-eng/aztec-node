@@ -74,7 +74,7 @@ describe('BB.js Debug Wrapper', () => {
 
     // Execute circuit with Noir JS to generate witness
     logger.info('Generating witness via Noir JS...');
-    const program = new Noir(artifact as any);
+    const program = new Noir(artifact);
     const { witness: compressedWitness } = await program.execute({ inputs: noirInputs });
 
     // Decompress for bb.js (it expects raw bytes)

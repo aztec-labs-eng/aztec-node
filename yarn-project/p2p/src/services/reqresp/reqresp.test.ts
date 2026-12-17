@@ -3,10 +3,11 @@ import { PeerErrorSeverity } from '@aztec-labs/stdlib/p2p';
 import { mockTx } from '@aztec-labs/stdlib/testing';
 import { Tx, TxArray, TxHash, TxHashArray } from '@aztec-labs/stdlib/tx';
 import { describe, expect, it, jest } from '@jest/globals';
-import type { PeerId } from '@libp2p/interface';
+import type { Connection, IncomingStreamData, PeerId, Stream } from '@libp2p/interface';
 import { Buffer } from 'buffer';
 import { type MockProxy, mock } from 'jest-mock-extended';
 import type { Libp2p } from 'libp2p';
+import type { Uint8ArrayList } from 'uint8arraylist';
 
 import { OversizedReqRespRequestError } from '../../errors/reqresp.error.js';
 import {
@@ -27,6 +28,20 @@ import { ReqResp } from './reqresp.js';
 import { ReqRespStatus } from './status.js';
 
 const PING_REQUEST = Buffer.from('ping');
+
+/** Exposes the stream handling internals so tests can feed streams in without a libp2p connection. */
+class TestReqResp extends ReqResp {
+  declare public subProtocolHandlers: ReqResp['subProtocolHandlers'];
+  declare public connectionSampler: ReqResp['connectionSampler'];
+
+  public override streamHandler(protocol: ReqRespSubProtocol, incomingStream: IncomingStreamData) {
+    return super.streamHandler(protocol, incomingStream);
+  }
+
+  public override processStream(protocol: ReqRespSubProtocol, incomingStream: IncomingStreamData) {
+    return super.processStream(protocol, incomingStream);
+  }
+}
 
 // The Req Resp protocol should allow nodes to dial specific peers
 // and ask for specific data that they missed via the traditional gossip protocol.
@@ -51,7 +66,7 @@ describe('ReqResp', () => {
   // processing every chunk would let one token drive unbounded handler invocations. processStream must
   // therefore invoke the handler at most once per stream.
   describe('processStream', () => {
-    let req: ReqResp;
+    let req: TestReqResp;
 
     beforeEach(() => {
       const config: P2PReqRespConfig = {
@@ -60,39 +75,24 @@ describe('ReqResp', () => {
         dialTimeoutMs: 1000,
         p2pOptimisticNegotiation: false,
       };
-      req = new ReqResp(config, mock<Libp2p>(), peerScoring);
+      req = new TestReqResp(config, mock<Libp2p>(), peerScoring);
     });
 
     afterEach(async () => {
       // Stop the connection sampler so its cleanup interval does not leak past the test.
-      await (req as any).connectionSampler.stop();
+      await req.connectionSampler.stop();
     });
 
     it('invokes the handler at most once per stream, ignoring extra frames', async () => {
       const handler = jest.fn<ReqRespSubProtocolHandler>().mockResolvedValue(Buffer.from('pong'));
       // Register via a fresh handlers object so we do not mutate the shared MOCK_SUB_PROTOCOL_HANDLERS.
-      (req as any).subProtocolHandlers = { [ReqRespSubProtocol.PING]: handler };
+      req.subProtocolHandlers = { [ReqRespSubProtocol.PING]: handler };
 
-      const received: Buffer[] = [];
-      const incomingStream = {
-        connection: { remotePeer: mock<PeerId>() },
-        stream: {
-          metadata: {},
-          // A malicious peer pushes three request frames on the one stream it opened.
-          source: (async function* () {
-            for (const frame of [Buffer.from('req-1'), Buffer.from('req-2'), Buffer.from('req-3')]) {
-              yield frame;
-            }
-          })(),
-          sink: async (source: AsyncIterable<Buffer>) => {
-            for await (const chunk of source) {
-              received.push(chunk);
-            }
-          },
-        },
-      };
+      const received: Uint8Array[] = [];
+      // A malicious peer pushes three request frames on the one stream it opened.
+      const stream = makeStream([Buffer.from('req-1'), Buffer.from('req-2'), Buffer.from('req-3')], received);
 
-      await (req as any).processStream(ReqRespSubProtocol.PING, incomingStream);
+      await req.processStream(ReqRespSubProtocol.PING, makeIncomingStream(mock<PeerId>(), stream));
 
       // Only the first frame is handled; the remaining two are discarded when the stream closes.
       expect(handler).toHaveBeenCalledTimes(1);
@@ -105,28 +105,12 @@ describe('ReqResp', () => {
 
     it('penalizes the peer for an inbound request over the size bound, before the handler runs', async () => {
       const handler = jest.fn<ReqRespSubProtocolHandler>().mockResolvedValue(Buffer.from('pong'));
-      (req as any).subProtocolHandlers = { [ReqRespSubProtocol.PING]: handler };
+      req.subProtocolHandlers = { [ReqRespSubProtocol.PING]: handler };
       const peerId = mock<PeerId>();
       const oversized = Buffer.alloc(MAX_REQRESP_REQUEST_SIZE_BYTES + 1);
-      const incomingStream = {
-        connection: { remotePeer: peerId },
-        stream: {
-          metadata: {},
-          source: (async function* () {
-            yield oversized;
-          })(),
-          sink: async (source: AsyncIterable<Buffer>) => {
-            for await (const _chunk of source) {
-              // drain
-            }
-          },
-          close: async () => {},
-          abort: () => {},
-        },
-      };
       // An over-limit first chunk throws BADLY_FORMED_REQUEST, which streamHandler maps to a
       // LowToleranceError peer penalty; the handler is never invoked.
-      await (req as any).streamHandler(ReqRespSubProtocol.PING, incomingStream);
+      await req.streamHandler(ReqRespSubProtocol.PING, makeIncomingStream(peerId, makeStream([oversized])));
       expect(handler).not.toHaveBeenCalled();
       expect(peerScoring.penalizePeer).toHaveBeenCalledWith(peerId, PeerErrorSeverity.LowToleranceError);
     });
@@ -180,7 +164,7 @@ describe('ReqResp', () => {
     await startNodes(nodes);
 
     // Spy on the logger to make sure the error message is logged
-    const loggerSpy = jest.spyOn((nodes[1].req as any).logger, 'verbose');
+    const loggerSpy = jest.spyOn(nodes[1].req['logger'], 'verbose');
 
     await sleep(500);
     await connectToPeers(nodes);
@@ -354,12 +338,12 @@ describe('ReqResp', () => {
 
       await startNodes(nodes);
 
-      jest.spyOn((nodes[1].req as any).subProtocolHandlers, ReqRespSubProtocol.TX).mockImplementation(() => {
+      jest.spyOn(nodes[1].req['subProtocolHandlers'], ReqRespSubProtocol.TX).mockImplementation(() => {
         return new Promise(() => {});
       });
 
       // Spy on the logger to make sure the error message is logged
-      const loggerSpy = jest.spyOn((nodes[0].req as any).logger, 'debug');
+      const loggerSpy = jest.spyOn(nodes[0].req['logger'], 'debug');
 
       await sleep(500);
       await connectToPeers(nodes);
@@ -427,7 +411,7 @@ describe('ReqResp', () => {
       const protocolHandlers = MOCK_SUB_PROTOCOL_HANDLERS;
       // Req Goodbye Handler is defined in the reqresp.ts file
       protocolHandlers[ReqRespSubProtocol.GOODBYE] = reqGoodbyeHandler(peerManager);
-      const warnSpy = jest.spyOn((receivingNode.req as any).logger, 'warn');
+      const warnSpy = jest.spyOn(receivingNode.req['logger'], 'warn');
 
       await startNodes(nodes, protocolHandlers);
       await sleep(500);
@@ -569,15 +553,15 @@ describe('ReqResp', () => {
       // whole stream: with the fix the first 64KB chunk trips the bound (pulled === 1); without it
       // the reader drains all 20 (pulled === 20) before the concat/size check.
       async function* source() {
-        yield Buffer.from([ReqRespStatus.SUCCESS]);
+        yield makeChunk(Buffer.from([ReqRespStatus.SUCCESS]));
         for (let i = 0; i < totalDataChunks; i++) {
           pulled++;
-          yield Buffer.alloc(64 * 1024);
+          yield makeChunk(Buffer.alloc(64 * 1024));
         }
       }
 
       // maxSizeKb = 10 => bound = 10 * 1024 * 2 = 20,480 bytes, so a single 64KB data chunk exceeds it.
-      await expect((req as any).readMessage(source(), 10)).rejects.toBeInstanceOf(ResponseSizeLimitExceededError);
+      await expect(req['readMessage'](source(), 10)).rejects.toBeInstanceOf(ResponseSizeLimitExceededError);
 
       expect(pulled).toBeLessThan(totalDataChunks);
     });
@@ -587,7 +571,7 @@ describe('ReqResp', () => {
   // its own chunk, and the responder never reassembles them into one request. Guard against a request type growing
   // past that limit and surfacing as a confusing decoding error on the responder.
   describe('sendRequestToPeer', () => {
-    let req: ReqResp;
+    let req: TestReqResp;
 
     beforeEach(() => {
       const config: P2PReqRespConfig = {
@@ -596,16 +580,16 @@ describe('ReqResp', () => {
         dialTimeoutMs: 1000,
         p2pOptimisticNegotiation: false,
       };
-      req = new ReqResp(config, mock<Libp2p>(), peerScoring);
+      req = new TestReqResp(config, mock<Libp2p>(), peerScoring);
     });
 
     afterEach(async () => {
       // Stop the connection sampler so its cleanup interval does not leak past the test.
-      await (req as any).connectionSampler.stop();
+      await req.connectionSampler.stop();
     });
 
     it('rejects a request payload that does not fit in a single muxer frame, without dialing the peer', async () => {
-      const dialSpy = jest.spyOn((req as any).connectionSampler, 'dialProtocol');
+      const dialSpy = jest.spyOn(req.connectionSampler, 'dialProtocol');
       const payload = Buffer.alloc(MAX_REQRESP_REQUEST_SIZE_BYTES + 1);
 
       await expect(req.sendRequestToPeer(mock<PeerId>(), ReqRespSubProtocol.PING, payload)).rejects.toThrow(
@@ -618,22 +602,11 @@ describe('ReqResp', () => {
     });
 
     it('sends a request payload at exactly the single-frame limit', async () => {
-      const snappy = new SnappyTransform();
-      const stream = {
-        id: 'test-stream',
-        metadata: {},
-        source: (async function* () {
-          yield Buffer.from([ReqRespStatus.SUCCESS]);
-          yield snappy.outboundTransformData(Buffer.from('pong'));
-        })(),
-        sink: async (source: AsyncIterable<Buffer>) => {
-          for await (const _chunk of source) {
-            // Consume the request.
-          }
-        },
-        close: () => Promise.resolve(),
-      };
-      jest.spyOn((req as any).connectionSampler, 'dialProtocol').mockResolvedValue(stream);
+      const stream = makeStream([
+        Buffer.from([ReqRespStatus.SUCCESS]),
+        new SnappyTransform().outboundTransformData(Buffer.from('pong')),
+      ]);
+      jest.spyOn(req.connectionSampler, 'dialProtocol').mockResolvedValue(stream);
 
       const payload = Buffer.alloc(MAX_REQRESP_REQUEST_SIZE_BYTES);
       const response = await req.sendRequestToPeer(mock<PeerId>(), ReqRespSubProtocol.PING, payload);
@@ -642,6 +615,36 @@ describe('ReqResp', () => {
     });
   });
 });
+
+/** Builds a chunk as a libp2p stream yields it, covering only the members the reqresp service reads. */
+function makeChunk(data: Uint8Array): Uint8ArrayList {
+  return mock<Uint8ArrayList>({ byteLength: data.byteLength, subarray: () => data });
+}
+
+/** Builds a stream that yields the given frames, and collects into `received` whatever is written to it. */
+function makeStream(frames: Uint8Array[], received: Uint8Array[] = []): Stream {
+  const stream = mock<Stream>({
+    metadata: {},
+    sink: async source => {
+      for await (const chunk of source) {
+        received.push(chunk.subarray());
+      }
+    },
+  });
+  stream.source = (async function* () {
+    for (const frame of frames) {
+      yield makeChunk(frame);
+    }
+  })();
+  return stream;
+}
+
+/** Wraps a stream as one opened by the given peer. */
+function makeIncomingStream(remotePeer: PeerId, stream: Stream): IncomingStreamData {
+  const connection = mock<Connection>();
+  connection.remotePeer = remotePeer;
+  return { connection, stream };
+}
 
 function expectSuccess(res: ReqRespResponse): asserts res is { status: ReqRespStatus.SUCCESS; data: Buffer } {
   expect(res.status).toBe(ReqRespStatus.SUCCESS);

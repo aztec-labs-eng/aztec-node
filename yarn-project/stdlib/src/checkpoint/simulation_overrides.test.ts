@@ -1,4 +1,4 @@
-import { type FeeHeader, RollupContract } from '@aztec-labs/ethereum/contracts';
+import { type CheckpointLog, type FeeHeader, RollupContract } from '@aztec-labs/ethereum/contracts';
 import { BlockNumber, CheckpointNumber, TreeLeafIndex } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -52,7 +52,7 @@ describe('computePipelinedParentFeeHeader', () => {
     expect(result).toBeUndefined();
   });
 
-  function mockRollup(overrides: { grandparentCheckpoint?: any; manaTarget?: bigint }) {
+  function mockRollup(overrides: { grandparentCheckpoint: CheckpointLog; manaTarget?: bigint }) {
     rollup.getCheckpoint.mockResolvedValue(overrides.grandparentCheckpoint);
     rollup.getManaTarget.mockResolvedValue(overrides.manaTarget ?? 10_000n);
   }
@@ -60,7 +60,7 @@ describe('computePipelinedParentFeeHeader', () => {
   it('computes fee header from grandparent checkpoint', async () => {
     const manaTarget = 10_000n;
 
-    mockRollup({ grandparentCheckpoint: { feeHeader: grandparentFeeHeader }, manaTarget });
+    mockRollup({ grandparentCheckpoint: mock<CheckpointLog>({ feeHeader: grandparentFeeHeader }), manaTarget });
 
     const result = await computePipelinedParentFeeHeader({
       checkpointNumber: pipelinedCheckpointNumber,
@@ -85,7 +85,7 @@ describe('computePipelinedParentFeeHeader', () => {
     const simulatedL1Block = 7n;
     rollup.getCheckpoint.mockImplementation((_checkpoint, opts) =>
       opts?.blockNumber === simulatedL1Block
-        ? Promise.resolve({ feeHeader: grandparentFeeHeader } as any)
+        ? Promise.resolve(mock<CheckpointLog>({ feeHeader: grandparentFeeHeader }))
         : Promise.reject(new Error(`Unexpected read at L1 block ${opts?.blockNumber}`)),
     );
     // Governance raised the target after the simulated block: the latest state has 2000, the simulated block 1000.
@@ -111,8 +111,15 @@ describe('computePipelinedParentFeeHeader', () => {
     );
   });
 
-  it('throws when grandparent checkpoint is not found', async () => {
-    mockRollup({ grandparentCheckpoint: undefined });
+  it.each<{ pin: string; l1BlockHash?: `0x${string}` }>([
+    { pin: 'block number' },
+    { pin: 'block hash', l1BlockHash: `0x${'ab'.repeat(32)}` },
+  ])('throws when grandparent checkpoint is not found, reading by $pin', async ({ l1BlockHash }) => {
+    // L1 reverts for a checkpoint past the pending tip or already overwritten, instead of returning an empty one.
+    const revert = new Error('Rollup__UnavailableTempCheckpointLog');
+    rollup.getCheckpoint.mockRejectedValue(revert);
+    rollup.getManaTarget.mockResolvedValue(10_000n);
+    rollup.getCheckpointAndManaTarget.mockRejectedValue(revert);
 
     await expect(
       computePipelinedParentFeeHeader({
@@ -120,13 +127,14 @@ describe('computePipelinedParentFeeHeader', () => {
         proposedCheckpointData: pendingData,
         rollup,
         l1BlockNumber: 1n,
+        l1BlockHash,
         log: createLogger('test'),
       }),
-    ).rejects.toThrow(/Grandparent checkpoint or feeHeader missing/);
+    ).rejects.toThrow(/Rollup__UnavailableTempCheckpointLog/);
   });
 
   it('throws when grandparent checkpoint has no feeHeader', async () => {
-    mockRollup({ grandparentCheckpoint: { feeHeader: undefined } });
+    mockRollup({ grandparentCheckpoint: mock<CheckpointLog>({ feeHeader: undefined }) });
 
     await expect(
       computePipelinedParentFeeHeader({
@@ -178,7 +186,7 @@ describe('buildCheckpointSimulationOverridesPlan', () => {
   };
 
   function mockGrandparentFeeHeader() {
-    rollup.getCheckpoint.mockResolvedValue({ feeHeader: grandparentFeeHeader } as any);
+    rollup.getCheckpoint.mockResolvedValue(mock<CheckpointLog>({ feeHeader: grandparentFeeHeader }));
     rollup.getManaTarget.mockResolvedValue(10_000n);
   }
 

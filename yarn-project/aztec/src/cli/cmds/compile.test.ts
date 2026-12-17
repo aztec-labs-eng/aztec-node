@@ -4,6 +4,8 @@ import { existsSync, readFileSync, rmSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
+import { getExecErrorOutput } from './test_utils.js';
+
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const CLI = join(PACKAGE_ROOT, 'dest/bin/index.js');
 const WORKSPACE = join(PACKAGE_ROOT, 'test/mixed-workspace');
@@ -65,8 +67,8 @@ function cleanupArtifacts() {
 function runCompile() {
   try {
     execFileSync('node', [CLI, 'compile'], { cwd: WORKSPACE, stdio: 'pipe' });
-  } catch (e: any) {
-    throw new Error(`compile failed:\n${e.stderr?.toString() ?? e.message}`);
+  } catch (e) {
+    throw new Error(`compile failed:\n${getExecErrorOutput(e)}`);
   }
 }
 
@@ -74,8 +76,8 @@ function runNargoCompile() {
   const nargo = process.env.NARGO ?? 'nargo';
   try {
     execFileSync(nargo, ['compile'], { cwd: WORKSPACE, stdio: 'pipe' });
-  } catch (e: any) {
-    throw new Error(`nargo compile failed:\n${e.stderr?.toString() ?? e.message}`);
+  } catch (e) {
+    throw new Error(`nargo compile failed:\n${getExecErrorOutput(e)}`);
   }
 }
 
@@ -85,8 +87,8 @@ function runCodegen() {
       cwd: WORKSPACE,
       stdio: 'pipe',
     });
-  } catch (e: any) {
-    throw new Error(`codegen failed:\n${e.stderr?.toString() ?? e.message}`);
+  } catch (e) {
+    throw new Error(`codegen failed:\n${getExecErrorOutput(e)}`);
   }
 }
 

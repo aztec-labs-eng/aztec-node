@@ -192,7 +192,9 @@ describe('makeL1HttpTransport with an RPC that answers null', () => {
     expect(otherServer.methods).toHaveLength(1);
   });
 
-  it.each<[string, (client: Client) => Promise<unknown>, new (...args: any[]) => Error]>([
+  it.each<
+    [string, (client: Client) => Promise<unknown>, typeof BlockNotFoundError | typeof TransactionReceiptNotFoundError]
+  >([
     ['a block by number', client => client.getBlock({ blockNumber: 16n }), BlockNotFoundError],
     ['the pending block', client => client.getBlock({ blockTag: 'pending' }), BlockNotFoundError],
     [

@@ -1,5 +1,5 @@
 import type { BlobClientInterface } from '@aztec-labs/blob-client/client';
-import { GENESIS_ARCHIVE_ROOT } from '@aztec-labs/constants';
+import { ARCHIVE_HEIGHT, GENESIS_ARCHIVE_ROOT } from '@aztec-labs/constants';
 import type { EpochCache } from '@aztec-labs/epoch-cache';
 import {
   makeEscapeHatchLookup,
@@ -43,8 +43,13 @@ import {
   CheckpointReexecutionTracker,
   type ProposedCheckpointData,
 } from '@aztec-labs/stdlib/checkpoint';
+import { EmptyL1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import { TestRollupFeeConfigProvider } from '@aztec-labs/stdlib/gas';
-import type { SlasherConfig, WorldStateSynchronizer } from '@aztec-labs/stdlib/interfaces/server';
+import type {
+  MerkleTreeWriteOperations,
+  SlasherConfig,
+  WorldStateSynchronizer,
+} from '@aztec-labs/stdlib/interfaces/server';
 import { InboxMessagePrefixRef, type L1ToL2MessageSource } from '@aztec-labs/stdlib/messaging';
 import {
   type BlockProposal,
@@ -65,9 +70,11 @@ import {
 import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
 import { BlockHeader, GlobalVariables, TX_ERROR_INVALID_PROOF, type Tx, TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 import { AttestationTimeoutError, InvalidBlockProposalTxsError } from '@aztec-labs/stdlib/validators';
+import type { ValidatorHASigner } from '@aztec-labs/validator-ha-signer/validator-ha-signer';
 import { describe, expect, it, jest } from '@jest/globals';
 import { Buffer } from 'buffer';
 import { type MockProxy, mock } from 'jest-mock-extended';
+import assert from 'node:assert';
 import { type PrivateKeyAccount, generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
 import type {
@@ -115,6 +122,15 @@ function makeBlockHeader(...args: Parameters<typeof makeRandomBlockHeader>) {
   header.state.l1ToL2MessageTree.nextAvailableLeafIndex = TreeLeafIndex(0);
   return header;
 }
+
+/** Data of a block consuming no Inbox messages, as the first block of checkpoint 1. */
+const makeBlockData = (): BlockData => ({
+  header: makeBlockHeader(),
+  archive: AppendOnlyTreeSnapshot.random(),
+  blockHash: BlockHash.random(),
+  checkpointNumber: CheckpointNumber(1),
+  indexWithinCheckpoint: IndexWithinCheckpoint(0),
+});
 
 /** The empty Inbox position every chain starts from. */
 const zeroInboxPosition = () => ({ totalMessageCount: 0n, rollingHash: Fr.ZERO });
@@ -177,11 +193,12 @@ describe('ValidatorClient', () => {
     // (getLastL1SlotTimestampForL2Slot needs l1GenesisTime/slotDuration/ethereumSlotDuration), kept
     // consistent with checkpointsBuilder.getConfig() above.
     epochCache.getL1Constants.mockReturnValue({
+      ...EmptyL1RollupConstants,
       epochDuration: 8,
       l1GenesisTime: 1n,
       slotDuration: 24,
       ethereumSlotDuration: 12,
-    } as any);
+    });
     epochCache.getSlotNow.mockReturnValue(SlotNumber(1));
     epochCache.getEpochAndSlotNow.mockReturnValue({
       epoch: EpochNumber(1),
@@ -468,7 +485,7 @@ describe('ValidatorClient', () => {
         archive: new AppendOnlyTreeSnapshot(proposal.archive, TreeLeafIndex(blockNumber)),
         checkpointNumber: CheckpointNumber(1),
       } as unknown as L2Block;
-      const disposeFork = jest.fn();
+      const disposeFork = jest.fn<() => Promise<void>>();
       blockSource.getBlocksForSlot.mockResolvedValue([checkpointBlock]);
       // The checkpoint's consumed message bundle derives from the leaf count of the block before its first block, so
       // that parent must resolve by number; other number queries stay unresolved as in the surrounding setup.
@@ -482,12 +499,15 @@ describe('ValidatorClient', () => {
         start: zeroInboxPosition(),
         end: { totalMessageCount: 0n, rollingHash: proposalHeader.inboxRollingHash },
       });
-      checkpointsBuilder.getFork.mockResolvedValue({
-        [Symbol.asyncDispose]: disposeFork,
-        // Match the first block's starting archive so the fork archive check passes and validation reaches the
-        // header-mismatch offense under test.
-        getTreeInfo: () => Promise.resolve({ root: chainLastArchiveRoot.toBuffer() }),
-      } as any);
+      checkpointsBuilder.getFork.mockResolvedValue(
+        mock<MerkleTreeWriteOperations>({
+          [Symbol.asyncDispose]: disposeFork,
+          // Match the first block's starting archive so the fork archive check passes and validation reaches the
+          // header-mismatch offense under test.
+          getTreeInfo: treeId =>
+            Promise.resolve({ treeId, root: chainLastArchiveRoot.toBuffer(), size: 1n, depth: ARCHIVE_HEIGHT }),
+        }),
+      );
       mockCheckpointBuilder.completeCheckpoint.mockResolvedValue({
         header: computedHeader,
         archive: new AppendOnlyTreeSnapshot(proposal.archive, TreeLeafIndex(blockNumber)),
@@ -1170,7 +1190,7 @@ describe('ValidatorClient', () => {
       });
 
       // Mock getBlockData to return block data so retryUntil succeeds
-      blockSource.getBlockData.mockResolvedValue({ header: makeBlockHeader() } as any);
+      blockSource.getBlockData.mockResolvedValue(makeBlockData());
       blockSource.getBlocksForSlot.mockResolvedValue(blocks);
 
       const validateCheckpointSpy = jest.spyOn(validatorClient.getProposalHandler(), 'validateCheckpointProposal');
@@ -1297,13 +1317,13 @@ describe('ValidatorClient', () => {
     });
 
     it('classifies a slashable reject as a bad proposal and a non-slashable one as a node issue, never both', async () => {
-      const badProposal = jest.spyOn((validatorClient as any).metrics, 'incFailedAttestationsBadProposal');
-      const nodeIssue = jest.spyOn((validatorClient as any).metrics, 'incFailedAttestationsNodeIssue');
+      const badProposal = jest.spyOn(validatorClient['metrics'], 'incFailedAttestationsBadProposal');
+      const nodeIssue = jest.spyOn(validatorClient['metrics'], 'incFailedAttestationsNodeIssue');
       const handleSpy = jest.spyOn(validatorClient.getProposalHandler(), 'handleBlockProposal');
 
       // global_variables_mismatch is slashable but was omitted from the old hand-maintained bad-proposal list, so it
       // used to be miscounted as a node issue. The metric now branches on the slashable set: a bad proposal, not both.
-      handleSpy.mockResolvedValueOnce({ isValid: false, reason: 'global_variables_mismatch' } as any);
+      handleSpy.mockResolvedValueOnce({ isValid: false, reason: 'global_variables_mismatch' });
       await validatorClient.validateBlockProposal(proposal, sender);
       expect(badProposal).toHaveBeenCalledWith(1, 'global_variables_mismatch', expect.anything());
       expect(nodeIssue).not.toHaveBeenCalled();
@@ -1312,7 +1332,7 @@ describe('ValidatorClient', () => {
       nodeIssue.mockClear();
 
       // timeout is this node's own inability to validate, never the proposer's fault: a node issue, not a bad proposal.
-      handleSpy.mockResolvedValueOnce({ isValid: false, reason: 'timeout' } as any);
+      handleSpy.mockResolvedValueOnce({ isValid: false, reason: 'timeout' });
       await validatorClient.validateBlockProposal(proposal, sender);
       expect(nodeIssue).toHaveBeenCalledWith(1, 'timeout', expect.anything());
       expect(badProposal).not.toHaveBeenCalled();
@@ -1355,7 +1375,7 @@ describe('ValidatorClient', () => {
       blockSource.getBlockData.mockImplementation(query =>
         Promise.resolve(
           'number' in query
-            ? ({ header: {} as BlockHeader, archive: { root: proposal.archive } } as any)
+            ? { ...makeBlockData(), archive: new AppendOnlyTreeSnapshot(proposal.archive, TreeLeafIndex(query.number)) }
             : parentBlockData,
         ),
       );
@@ -2022,12 +2042,10 @@ describe('ValidatorClient', () => {
           coinbase: EthAddress.random(), // Different from parent - should cause failure
         });
 
-        const proposalBlockHeader = makeBlockHeader(1, {
-          blockNumber: BlockNumber(parentBlockNumber + 1),
-          slotNumber: SlotNumber(parentSlotNumber),
+        const proposalBlockHeader = BlockHeader.from({
+          ...makeBlockHeader(1),
+          globalVariables: proposalGlobalVariables,
         });
-        // Override the global variables on the block header
-        (proposalBlockHeader as any).globalVariables = proposalGlobalVariables;
 
         const nonFirstBlockProposal = ValidatedBlockProposal(
           await makeBlockProposal({
@@ -2122,7 +2140,7 @@ describe('ValidatorClient', () => {
 
   describe('handling auth requests', () => {
     const callHandler = (validator: ValidatorClient, peerId: PeerId, msg: Buffer): Promise<Buffer> => {
-      return (validator as any).handleAuthRequest(peerId, msg);
+      return validator['handleAuthRequest'](peerId, msg);
     };
 
     it('should return empty buffer if auth request is not from a peer we trust with our identity', async () => {
@@ -2192,7 +2210,7 @@ describe('ValidatorClient', () => {
 
     it('should send blobs from blocks in the slot to filestore', async () => {
       const mockBlock = L2Block.empty();
-      blockSource.getBlockData.mockResolvedValue({ header: makeBlockHeader() } as any);
+      blockSource.getBlockData.mockResolvedValue(makeBlockData());
       blockSource.getBlocksForSlot.mockResolvedValue([mockBlock]);
 
       const proposal = await makeCheckpointProposal({ lastBlock: {} });
@@ -2219,7 +2237,7 @@ describe('ValidatorClient', () => {
 
     it('should not throw when blob upload fails', async () => {
       const mockBlock = L2Block.empty();
-      blockSource.getBlockData.mockResolvedValue({ header: makeBlockHeader() } as any);
+      blockSource.getBlockData.mockResolvedValue(makeBlockData());
       blockSource.getBlocksForSlot.mockResolvedValue([mockBlock]);
       blobClient.sendBlobsToFilestore.mockRejectedValue(new Error('upload failed'));
 
@@ -2260,8 +2278,8 @@ describe('ValidatorClient', () => {
 
   describe('lifecycle methods', () => {
     it('should run start() / stop() on the HA key store', async () => {
-      (validatorClient as any).config.haSigningEnabled = true;
-      (validatorClient as any).keyStore = haKeyStore;
+      validatorClient['config'].haSigningEnabled = true;
+      validatorClient['keyStore'] = haKeyStore;
       await validatorClient.start();
       expect(haKeyStore.start).toHaveBeenCalledTimes(1);
       await validatorClient.stop();
@@ -2378,17 +2396,17 @@ describe('ValidatorClient', () => {
 
     it('should preserve HA signer and wrap new adapter in HAKeyStore after reload', () => {
       // Simulate HA mode by setting the haSigner and wrapping in HAKeyStore
-      const mockHASigner = { nodeId: 'test-ha-node' };
-      (validatorClient as any).slashingProtectionSigner = mockHASigner;
-      (validatorClient as any).keyStore = haKeyStore;
+      const mockHASigner = mock<ValidatorHASigner>({ nodeId: 'test-ha-node' });
+      validatorClient['slashingProtectionSigner'] = mockHASigner;
+      validatorClient['keyStore'] = haKeyStore;
 
       const newCoinbase = EthAddress.random();
       reloadWith({ attester: allKeys(), coinbase: newCoinbase });
 
       // Verify the keyStore is an HAKeyStore wrapping the same haSigner
-      const keyStoreAfterReload = (validatorClient as any).keyStore;
-      expect(keyStoreAfterReload).toBeInstanceOf(HAKeyStore);
-      expect((keyStoreAfterReload as any).haSigner).toBe(mockHASigner);
+      const keyStoreAfterReload = validatorClient['keyStore'];
+      assert(keyStoreAfterReload instanceof HAKeyStore);
+      expect(keyStoreAfterReload['haSigner']).toBe(mockHASigner);
 
       // Verify the new coinbase is accessible through the HAKeyStore
       const attestorAddress = EthAddress.fromString(validatorAccounts[0].address);

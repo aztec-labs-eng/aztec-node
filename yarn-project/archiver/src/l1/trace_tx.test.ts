@@ -1,7 +1,7 @@
 import type { TraceCallResponse, TraceTransactionResponse, ViemPublicDebugClient } from '@aztec-labs/ethereum/types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { findUnboundedContainers } from '@aztec-labs/foundation/testing';
-import { jest } from '@jest/globals';
+import { type MockProxy, mock } from 'jest-mock-extended';
 import type { Hex } from 'viem';
 
 import traceTransactionMultipleProposeFixture from '../test/fixtures/trace_transaction-multiplePropose.json' with { type: 'json' };
@@ -10,17 +10,15 @@ import traceTransactionRevertFixture from '../test/fixtures/trace_transaction-ra
 import { getSuccessfulCallsFromTrace, traceTransactionResponseSchema } from './trace_tx.js';
 
 describe('getSuccessfulCallsFromTrace', () => {
-  let mockClient: ViemPublicDebugClient;
+  let mockClient: MockProxy<ViemPublicDebugClient>;
 
   beforeEach(() => {
-    mockClient = {
-      request: jest.fn<any>(),
-    } as any;
+    mockClient = mock<ViemPublicDebugClient>();
   });
 
   it('should extract call operations matching target address and function selector', async () => {
     // Setup mock to return the fixture
-    (mockClient.request as any).mockResolvedValue(traceTransactionFixture);
+    mockClient.request.mockResolvedValue(traceTransactionFixture);
 
     const txHash = '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef' as Hex;
     const targetAddress = EthAddress.fromString('0x84b4f526b3f4be78f967ebf566bbb65ffbb95226'); // Address from fixture
@@ -45,7 +43,7 @@ describe('getSuccessfulCallsFromTrace', () => {
   });
 
   it('should handle address and selector case insensitivity', async () => {
-    (mockClient.request as any).mockResolvedValue(traceTransactionFixture);
+    mockClient.request.mockResolvedValue(traceTransactionFixture);
 
     const txHash = '0xabc' as Hex;
     // Use uppercase address and selector
@@ -58,7 +56,7 @@ describe('getSuccessfulCallsFromTrace', () => {
   });
 
   it('should handle function selector without 0x prefix', async () => {
-    (mockClient.request as any).mockResolvedValue(traceTransactionFixture);
+    mockClient.request.mockResolvedValue(traceTransactionFixture);
 
     const txHash = '0xabc' as Hex;
     const targetAddress = EthAddress.fromString('0x84b4f526b3f4be78f967ebf566bbb65ffbb95226');
@@ -70,7 +68,7 @@ describe('getSuccessfulCallsFromTrace', () => {
   });
 
   it('should not include delegatecall or staticcall operations', async () => {
-    (mockClient.request as any).mockResolvedValue(traceTransactionFixture);
+    mockClient.request.mockResolvedValue(traceTransactionFixture);
 
     const txHash = '0xabc' as Hex;
     // Target a contract that has delegatecall in the trace
@@ -84,7 +82,7 @@ describe('getSuccessfulCallsFromTrace', () => {
   });
 
   it('should return empty array when no matching calls found', async () => {
-    (mockClient.request as any).mockResolvedValue(traceTransactionFixture);
+    mockClient.request.mockResolvedValue(traceTransactionFixture);
 
     const txHash = '0xabc' as Hex;
     const targetAddress = EthAddress.fromString('0x0000000000000000000000000000000000000000'); // Non-existent address
@@ -96,7 +94,7 @@ describe('getSuccessfulCallsFromTrace', () => {
   });
 
   it('should filter by function selector even when address matches', async () => {
-    (mockClient.request as any).mockResolvedValue(traceTransactionFixture);
+    mockClient.request.mockResolvedValue(traceTransactionFixture);
 
     const txHash = '0xabc' as Hex;
     const targetAddress = EthAddress.fromString('0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48'); // Correct address
@@ -127,7 +125,7 @@ describe('getSuccessfulCallsFromTrace', () => {
       },
     ];
 
-    (mockClient.request as any).mockResolvedValue(mockTrace);
+    mockClient.request.mockResolvedValue(mockTrace);
 
     const txHash = '0xabc' as Hex;
     const results = await getSuccessfulCallsFromTrace(
@@ -142,7 +140,7 @@ describe('getSuccessfulCallsFromTrace', () => {
   });
 
   it('should handle traces with errors by including the errored call but not its descendants', async () => {
-    (mockClient.request as any).mockResolvedValue(traceTransactionRevertFixture);
+    mockClient.request.mockResolvedValue(traceTransactionRevertFixture);
 
     const txHash = '0xabc' as Hex;
     const targetAddress = EthAddress.fromString('0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48');
@@ -189,7 +187,7 @@ describe('getSuccessfulCallsFromTrace', () => {
       },
     ];
 
-    (mockClient.request as any).mockResolvedValue(mockTrace);
+    mockClient.request.mockResolvedValue(mockTrace);
 
     const txHash = '0xabc' as Hex;
     const results = await getSuccessfulCallsFromTrace(
@@ -255,7 +253,7 @@ describe('getSuccessfulCallsFromTrace', () => {
       },
     ];
 
-    (mockClient.request as any).mockResolvedValue(mockTrace);
+    mockClient.request.mockResolvedValue(mockTrace);
 
     const txHash = '0xabc' as Hex;
     const results = await getSuccessfulCallsFromTrace(
@@ -294,7 +292,7 @@ describe('getSuccessfulCallsFromTrace', () => {
       },
     ];
 
-    (mockClient.request as any).mockResolvedValue(mockTrace);
+    mockClient.request.mockResolvedValue(mockTrace);
 
     const txHash = '0xabc' as Hex;
     const results = await getSuccessfulCallsFromTrace(
@@ -309,7 +307,7 @@ describe('getSuccessfulCallsFromTrace', () => {
   });
 
   it('should return only one result when multiple propose calls exist but one failed', async () => {
-    (mockClient.request as any).mockResolvedValue(traceTransactionMultipleProposeFixture);
+    mockClient.request.mockResolvedValue(traceTransactionMultipleProposeFixture);
 
     const txHash = '0xabc' as Hex;
     const targetAddress = EthAddress.fromString('0x4ed7c70f96b99c776995fb64377f0d4ab3b0e1c1');
@@ -367,7 +365,7 @@ describe('getSuccessfulCallsFromTrace', () => {
     };
 
     const getRollupCalls = (trace: TraceTransactionResponse[]) => {
-      (mockClient.request as any).mockResolvedValue(trace);
+      mockClient.request.mockResolvedValue(trace);
       return getSuccessfulCallsFromTrace(mockClient, '0xabc', EthAddress.fromString(rollup), selector);
     };
 

@@ -21,6 +21,7 @@ import { BatchTxRequester } from '../../services/reqresp/batch-tx-requester/batc
 import type { BatchTxRequesterLibP2PService } from '../../services/reqresp/batch-tx-requester/interface.js';
 import type { ConnectionSampler } from '../../services/reqresp/connection-sampler/connection_sampler.js';
 import { RequestTracker } from '../../services/tx_collection/request_tracker.js';
+import { getLibP2PService } from '../../test-helpers/client-internals.js';
 import { generatePeerIdPrivateKeys } from '../../test-helpers/generate-peer-id-private-keys.js';
 import { getPorts } from '../../test-helpers/get-ports.js';
 import { makeEnrs } from '../../test-helpers/make-enrs.js';
@@ -217,7 +218,7 @@ describe('p2p client integration batch txs', () => {
     await setupClients(NUMBER_OF_PEERS, txPoolMocks);
     await makeSureClientsAreStarted();
 
-    const peerIds = clients.map(client => (client as any).p2pService.node.peerId);
+    const peerIds = clients.map(client => getLibP2PService(client)['node'].peerId);
     connectionSampler.getPeerListSortedByConnectionCountAsc.mockReturnValue(peerIds);
 
     attestationPool.getBlockProposalByArchive.mockResolvedValue(blockProposal);
@@ -227,7 +228,7 @@ describe('p2p client integration batch txs', () => {
 
     // Create BatchTxRequester instance
     const [client0] = clients;
-    mockP2PService.reqResp = (client0 as any).p2pService.reqresp;
+    mockP2PService.reqResp = getLibP2PService(client0)['reqresp'];
 
     const requester = new BatchTxRequester(
       RequestTracker.create(missingTxHashes, new Date(Date.now() + 5_000)),

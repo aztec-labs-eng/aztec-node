@@ -8,6 +8,7 @@ import {
 } from '@aztec-labs/ethereum/contracts';
 import { randomL1ContractAddresses } from '@aztec-labs/ethereum/l1-contract-addresses';
 import type { L1TxState, L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { CheckpointNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { times } from '@aztec-labs/foundation/collection';
@@ -23,7 +24,7 @@ import { CheckpointHeader, RootRollupPublicInputs } from '@aztec-labs/stdlib/rol
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
 import { type MockProxy, mock } from 'jest-mock-extended';
-import { type Hex, type TransactionReceipt, decodeFunctionData, getAddress } from 'viem';
+import { type GetBlockReturnType, type Hex, type TransactionReceipt, decodeFunctionData, getAddress } from 'viem';
 
 import { ProverNodePublisher } from './prover-node-publisher.js';
 
@@ -48,6 +49,8 @@ const makeHeadersForRange = (fromCheckpoint: number, toCheckpoint: number) =>
   times(toCheckpoint - fromCheckpoint + 1, () => CheckpointHeader.random());
 
 describe('prover-node-publisher', () => {
+  const rollupAddress = EthAddress.random().toString();
+
   // Prover publisher dependencies
   let rollup: MockProxy<RollupContract>;
   let l1Utils: MockProxy<L1TxUtils>;
@@ -59,7 +62,7 @@ describe('prover-node-publisher', () => {
   let config: TxSenderConfig & PublisherConfig;
 
   beforeEach(() => {
-    rollup = mock<RollupContract>();
+    rollup = mock<RollupContract>({ address: rollupAddress });
     rollup.getHasSubmittedProof.mockResolvedValue(false);
     rollup.getHasSubmittedFullEpochProof.mockResolvedValue(false);
     l1Utils = mock<L1TxUtils>();
@@ -439,8 +442,6 @@ describe('prover-node-publisher', () => {
 
   describe('proof submission target', () => {
     it('defaults the submit tx target to the rollup address', async () => {
-      const rollupAddress = EthAddress.random().toString();
-      (rollup as any).address = rollupAddress;
       publisher = new ProverNodePublisher(config, { rollupContract: rollup, l1TxUtils: l1Utils });
 
       await publisher.submitEpochProof(setupPublishData(65, 32, 33, 64));
@@ -451,7 +452,6 @@ describe('prover-node-publisher', () => {
     });
 
     it('redirects the submit tx to the configured proof submission target', async () => {
-      (rollup as any).address = EthAddress.random().toString();
       const target = EthAddress.random();
       publisher = new ProverNodePublisher(config, {
         rollupContract: rollup,
@@ -497,11 +497,9 @@ describe('prover-node-publisher', () => {
     jest
       .spyOn(l1Utils, 'getFeesPerGas')
       .mockResolvedValue({ maxFeePerGas: 20_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n });
-    (l1Utils as any).client = {
-      getBlock: jest
-        .fn<() => Promise<{ baseFeePerGas: bigint }>>()
-        .mockResolvedValue({ baseFeePerGas: 10_000_000_000n }),
-    };
+    const client = mock<ViemPublicClient>();
+    client.getBlock.mockResolvedValue(mock<GetBlockReturnType>({ baseFeePerGas: 10_000_000_000n }));
+    l1Utils.client = client;
 
     const batchedBlob = new BatchedBlob(
       ourPublicInputs.blobPublicInputs.blobCommitmentsHash,
@@ -663,8 +661,8 @@ describe('prover-node-publisher', () => {
     jest.spyOn(l1Utils, 'getSenderAddress').mockReturnValue(EthAddress.random());
 
     jest.spyOn(l1Utils, 'sendAndMonitorTransaction').mockResolvedValue({
-      state: { feesPerGas: {} as any } as any,
-      receipt: {
+      state: mock<L1TxState>(),
+      receipt: mock<TransactionReceipt>({
         status: 'reverted',
         effectiveGasPrice: 1n,
         gasUsed: 1n,
@@ -673,7 +671,7 @@ describe('prover-node-publisher', () => {
         blockNumber: 42n,
         blockHash: bufferToHex(randomBytes(32)),
         from: EthAddress.random().toString(),
-      } as any,
+      }),
     });
 
     jest.spyOn(l1Utils, 'getTransactionStats').mockResolvedValue({

@@ -642,22 +642,12 @@ describe('AztecLMDBStoreV2', () => {
   describe('Map size validation', () => {
     it('rejects zero map size', async () => {
       const dataDir = await mkdtemp(join(tmpdir(), 'lmdb-map-size-test-'));
-      try {
-        await AztecLMDBStoreV2.new(dataDir, 0);
-        throw new Error('Expected an error for zero map size');
-      } catch (e: any) {
-        expect(e.message).toContain('Map size must be a positive number');
-      }
+      await expect(AztecLMDBStoreV2.new(dataDir, 0)).rejects.toThrow('Map size must be a positive number');
     });
 
     it('rejects negative map size', async () => {
       const dataDir = await mkdtemp(join(tmpdir(), 'lmdb-map-size-test-'));
-      try {
-        await AztecLMDBStoreV2.new(dataDir, -1);
-        throw new Error('Expected an error for negative map size');
-      } catch (e: any) {
-        expect(e.message).toContain('Map size must be a positive number');
-      }
+      await expect(AztecLMDBStoreV2.new(dataDir, -1)).rejects.toThrow('Map size must be a positive number');
     });
   });
 });

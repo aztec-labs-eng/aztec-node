@@ -1,9 +1,14 @@
-import { MAX_NOTE_HASHES_PER_TX, MAX_NOTE_HASH_READ_REQUESTS_PER_TX } from '@aztec-labs/constants';
+import {
+  MAX_NOTE_HASHES_PER_TX,
+  MAX_NOTE_HASH_READ_REQUESTS_PER_TX,
+  NOTE_HASH_TREE_HEIGHT,
+} from '@aztec-labs/constants';
 import { makeTuple } from '@aztec-labs/foundation/array';
 import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { Tuple } from '@aztec-labs/foundation/serialize';
+import { MembershipWitness } from '@aztec-labs/foundation/trees';
 
 import { AztecAddress } from '../../aztec-address/index.js';
 import { ClaimedLengthArray } from '../claimed_length_array.js';
@@ -34,9 +39,10 @@ describe('buildNoteHashReadRequestHints', () => {
   );
 
   const settledNoteHashes = [111, 222, 333];
+  const membershipWitness = MembershipWitness.random(NOTE_HASH_TREE_HEIGHT);
   const oracle = {
     getNoteHashMembershipWitness: (noteHash: Fr) =>
-      settledNoteHashes.includes(noteHash.toNumber()) ? ({} as any) : undefined,
+      Promise.resolve(settledNoteHashes.includes(noteHash.toNumber()) ? membershipWitness : undefined),
   };
 
   /**
@@ -70,7 +76,7 @@ describe('buildNoteHashReadRequestHints', () => {
     const value = settledNoteHashes[noteHashIndex];
     noteHashReadRequests[readRequestIndex] = makeSettledReadRequest(settledNoteHashes[noteHashIndex]);
     expectedHints.readRequestActions[readRequestIndex] = ReadRequestAction.readAsSettled(hintIndex);
-    expectedHints.settledReadHints[hintIndex] = new SettledReadHint(readRequestIndex, {} as any, new Fr(value));
+    expectedHints.settledReadHints[hintIndex] = new SettledReadHint(readRequestIndex, membershipWitness, new Fr(value));
     numReadRequests++;
     numSettledReads++;
   };

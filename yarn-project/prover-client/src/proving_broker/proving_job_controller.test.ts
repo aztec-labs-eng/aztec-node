@@ -14,7 +14,7 @@ import { ProvingJobController, ProvingJobControllerStatus } from './proving_job_
 
 describe('ProvingJobController', () => {
   let prover: MockProver;
-  let onComplete: jest.Mock<any>;
+  let onComplete: jest.Mock<() => void>;
   let controller: ProvingJobController;
 
   beforeEach(() => {
@@ -93,7 +93,7 @@ describe('ProvingJobController', () => {
   });
 
   it('calls onComplete if abort is called but result is masked', async () => {
-    const { promise, resolve } = promiseWithResolvers<any>();
+    const { promise, resolve } = promiseWithResolvers<Awaited<ReturnType<MockProver['getInboxParityProof']>>>();
     jest.spyOn(prover, 'getInboxParityProof').mockReturnValueOnce(promise);
 
     controller.start();

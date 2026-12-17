@@ -509,7 +509,8 @@ describeWithAnvil('Governance', () => {
 
     it('cannot be instantiated with public client', () => {
       expect(() => {
-        new GovernanceContract(governanceAddress, publicClient as any);
+        // @ts-expect-error a public client has no account to send transactions from
+        new GovernanceContract(governanceAddress, publicClient);
       }).toThrow();
     });
   });

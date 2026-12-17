@@ -12,7 +12,7 @@ import { EvictionEvent } from './interfaces.js';
 describe('InsufficientFeePerGasEvictionRule', () => {
   let pool: PoolOperations;
   let rule: InsufficientFeePerGasEvictionRule;
-  let deleteTxsMock: jest.MockedFunction<any>;
+  let deleteTxsMock: jest.MockedFunction<PoolOperations['deleteTxs']>;
 
   const nextBlockMinFees = new GasFees(10, 20);
 

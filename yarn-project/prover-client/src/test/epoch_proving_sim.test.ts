@@ -18,7 +18,8 @@ type Job = {
   durationMs?: number;
 };
 
-type Queues = Record<ProvingRequestType, Array<Job>>;
+/** Queued jobs, indexed by {@link ProvingRequestType}. */
+type Queues = Job[][];
 
 // Worker represents an active proving job
 type Worker = {
@@ -771,7 +772,7 @@ function runSimulationWithConfig(config: TestConfig): SimulationResult {
   const requested = config.requestedCheckpoints ?? checkpoints.length;
   const state = initializeState(checkpoints);
   state.totalCheckpoints = requested;
-  const queues: Queues = times(Object.values(ProvingRequestType).length, () => []) as any;
+  const queues: Queues = times(Object.values(ProvingRequestType).length, () => []);
   const workerPool: Worker[] = [];
   const completed: Completion[] = [];
 

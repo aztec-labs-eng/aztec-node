@@ -4,16 +4,8 @@ import { sleep } from '../sleep/index.js';
 import { Mutex } from './index.js';
 import type { MutexDatabase } from './mutex_database.js';
 
-/**
- * Type that transforms the properties of an object into jest.Mock instances,
- * allowing for easy mocking and testing of functions and methods.
- */
-type Mockify<T> = {
-  [P in keyof T]: jest.Mock;
-};
-
 describe('mutex', () => {
-  let db: Mockify<MutexDatabase>;
+  let db: jest.Mocked<MutexDatabase>;
   let mutex: Mutex;
   const mutexName = 'test-mutex';
   const timeout = 500;
@@ -22,17 +14,19 @@ describe('mutex', () => {
 
   beforeEach(() => {
     db = {
-      acquireLock: jest.fn().mockImplementation(() => false),
-      extendLock: jest.fn().mockImplementation(() => {
-        (db.acquireLock.mockResolvedValueOnce as any)(false);
+      acquireLock: jest.fn<MutexDatabase['acquireLock']>().mockResolvedValue(false),
+      extendLock: jest.fn<MutexDatabase['extendLock']>().mockImplementation(() => {
+        db.acquireLock.mockResolvedValueOnce(false);
+        return Promise.resolve();
       }),
-      releaseLock: jest.fn().mockImplementation(() => {
-        (db.acquireLock.mockResolvedValueOnce as any)(true);
+      releaseLock: jest.fn<MutexDatabase['releaseLock']>().mockImplementation(() => {
+        db.acquireLock.mockResolvedValueOnce(true);
+        return Promise.resolve();
       }),
-    } as any;
-    (db.acquireLock.mockResolvedValueOnce as any)(true);
+    };
+    db.acquireLock.mockResolvedValueOnce(true);
 
-    mutex = new Mutex(db as MutexDatabase, mutexName, timeout, tryLockInterval, pingInterval);
+    mutex = new Mutex(db, mutexName, timeout, tryLockInterval, pingInterval);
   });
 
   it('cannot lock if locked', async () => {
