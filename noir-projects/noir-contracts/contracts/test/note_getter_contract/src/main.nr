@@ -43,7 +43,7 @@ pub contract NoteGetter {
             comparator,
             value,
         ));
-        notes.map(|note| note.value)
+        notes.map(|note| note.value).to_bounded_vec()
     }
 
     #[external("private")]
@@ -63,7 +63,7 @@ pub contract NoteGetter {
         let selector = PackedNote::high_selector();
         let notes =
             self.storage.packed_set.at(owner).view_notes(NoteViewerOptions::new().select(selector, comparator, value));
-        notes.map(|note: PackedNote| [note.high, note.low])
+        notes.map(|note: PackedNote| [note.high, note.low]).to_bounded_vec()
     }
 
     #[external("utility")]
@@ -75,6 +75,6 @@ pub contract NoteGetter {
         let selector = PackedNote::low_selector();
         let notes =
             self.storage.packed_set.at(owner).view_notes(NoteViewerOptions::new().select(selector, comparator, value));
-        notes.map(|note: PackedNote| [note.high, note.low])
+        notes.map(|note: PackedNote| [note.high, note.low]).to_bounded_vec()
     }
 }

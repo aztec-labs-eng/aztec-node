@@ -27,7 +27,7 @@ pub contract NFT {
         macros::{functions::{authorize_once, external, initializer, internal, only_self, view}, storage::storage},
         messages::delivery::MessageDelivery,
         note::{
-            constants::MAX_NOTES_PER_PAGE, note_getter_options::NoteGetterOptions, note_interface::NoteProperties,
+            note_getter_options::NoteGetterOptions, note_interface::NoteProperties,
             note_viewer_options::NoteViewerOptions,
         },
         protocol::{address::AztecAddress, traits::ToField},
@@ -35,6 +35,10 @@ pub contract NFT {
         utils::comparison::Comparator,
     };
     use compressed_string::FieldCompressedString;
+
+    /// The most token IDs `get_private_nfts` returns at once. A utility function's return value has a fixed size, so
+    /// the IDs are returned in pages of this many.
+    global NFTS_PER_PAGE: u32 = 10;
 
     // TODO(#8467): Rename this to Transfer - calling this NFTTransfer to avoid export conflict with the Transfer event
     // in the Token contract.
@@ -268,19 +272,18 @@ pub contract NFT {
     /// values for non-existing notes.
     // docs:start:view_notes
     #[external("utility")]
-    unconstrained fn get_private_nfts(owner: AztecAddress, page_index: u32) -> ([Field; MAX_NOTES_PER_PAGE], bool) {
-        let offset = page_index * MAX_NOTES_PER_PAGE;
-        let options = NoteViewerOptions::new().set_offset(offset);
-        let notes = self.storage.private_nfts.at(owner).view_notes(options);
+    unconstrained fn get_private_nfts(owner: AztecAddress, page_index: u32) -> ([Field; NFTS_PER_PAGE], bool) {
+        let notes = self.storage.private_nfts.at(owner).view_notes(NoteViewerOptions::new());
 
-        let mut owned_nft_ids = [0; MAX_NOTES_PER_PAGE];
-        for i in 0..options.limit {
-            if i < notes.len() {
-                owned_nft_ids[i] = notes.get_unchecked(i).token_id;
+        let offset = page_index * NFTS_PER_PAGE;
+        let mut owned_nft_ids = [0; NFTS_PER_PAGE];
+        for i in 0..NFTS_PER_PAGE {
+            if offset + i < notes.len() {
+                owned_nft_ids[i] = notes.get(offset + i).token_id;
             }
         }
 
-        let page_limit_reached = notes.len() == options.limit;
+        let page_limit_reached = offset + NFTS_PER_PAGE <= notes.len();
         (owned_nft_ids, page_limit_reached)
     }
     // docs:end:view_notes

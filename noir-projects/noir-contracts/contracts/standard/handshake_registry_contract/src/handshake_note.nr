@@ -1,8 +1,9 @@
 use crate::handshake_secret::compute_handshake_pre_messaging_secret;
 use aztec::{
+    ephemeral::EphemeralArray,
     macros::notes::note,
     messages::delivery::handshake::{AppSiloedHandshakeSecrets, HandshakeDetails},
-    note::{constants::MAX_NOTES_PER_PAGE, note_getter::view_notes, note_viewer_options::NoteViewerOptions},
+    note::{note_getter::view_notes, note_viewer_options::NoteViewerOptions},
     protocol::{
         address::AztecAddress,
         constants::DOM_SEP__CONSTRAINED_MSG_SENDER_SECRET,
@@ -63,24 +64,7 @@ pub(crate) unconstrained fn find_handshake_secret(
     caller: AztecAddress,
     secrets: AppSiloedHandshakeSecrets,
 ) -> Option<Field> {
-    let mut handshake_secret = Option::none();
-    let mut offset: u32 = 0;
-    let mut has_more = true;
-    while has_more & handshake_secret.is_none() {
-        let notes: BoundedVec<HandshakeNote, MAX_NOTES_PER_PAGE> = view_notes(
-            storage_slot,
-            NoteViewerOptions::new().set_owner(owner).set_offset(offset),
-        );
-        for i in 0..notes.len() {
-            let note = notes.get(i);
-            if note.app_siloed_secrets_for(caller) == secrets {
-                // Each handshake secret is stored at most once, so at most one note matches.
-                handshake_secret = Option::some(note.handshake_secret);
-                break;
-            }
-        }
-        offset += notes.len();
-        has_more = notes.len() == MAX_NOTES_PER_PAGE;
-    }
-    handshake_secret
+    let notes: EphemeralArray<HandshakeNote> = view_notes(storage_slot, NoteViewerOptions::new().set_owner(owner));
+    // Each handshake secret is stored at most once, so at most one note matches.
+    notes.find(|note: HandshakeNote| note.app_siloed_secrets_for(caller) == secrets).map(|note| note.handshake_secret)
 }

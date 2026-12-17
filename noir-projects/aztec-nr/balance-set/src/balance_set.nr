@@ -7,7 +7,7 @@ use aztec::{
         note_interface::NoteProperties,
         note_viewer_options::NoteViewerOptions,
     },
-    protocol::{address::AztecAddress, constants::MAX_NOTE_HASH_READ_REQUESTS_PER_CALL, traits::Packable},
+    protocol::{address::AztecAddress, constants::MAX_NOTE_HASH_READ_REQUESTS_PER_CALL},
     state_vars::{OwnedStateVariable, PrivateSet},
 };
 use std::ops::Add;
@@ -26,22 +26,20 @@ impl<Context> OwnedStateVariable<Context> for BalanceSet<Context> {
 
 impl BalanceSet<UtilityContext> {
     pub unconstrained fn balance_of(self: Self) -> u128 {
-        self.balance_of_with_offset(0)
+        self.sum_of_notes_from(0)
     }
 
+    #[deprecated("use balance_of")]
     pub unconstrained fn balance_of_with_offset(self: Self, offset: u32) -> u128 {
-        let mut balance = 0 as u128;
-        let options = NoteViewerOptions::<UintNote, <UintNote as Packable>::N>::new().set_offset(offset);
-        let notes = self.set.view_notes(options);
-        for i in 0..options.limit {
-            if i < notes.len() {
-                balance = balance + notes.get_unchecked(i).value;
-            }
-        }
-        if (notes.len() == options.limit) {
-            balance = balance + self.balance_of_with_offset(offset + options.limit);
-        }
+        self.sum_of_notes_from(offset)
+    }
 
+    unconstrained fn sum_of_notes_from(self: Self, first_index: u32) -> u128 {
+        let notes = self.set.view_notes(NoteViewerOptions::new());
+        let mut balance = 0 as u128;
+        for i in first_index..notes.len() {
+            balance = balance + notes.get(i).value;
+        }
         balance
     }
 }

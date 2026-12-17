@@ -1,4 +1,3 @@
-use crate::note::constants::MAX_NOTES_PER_PAGE;
 use crate::note::note_getter_options::{NoteStatus, PropertySelector, Select, Sort};
 use crate::note::note_interface::NoteType;
 use crate::protocol::{address::AztecAddress, traits::Packable};
@@ -7,8 +6,6 @@ use std::option::Option;
 pub struct NoteViewerOptions<Note, let M: u32> {
     pub selects: BoundedVec<Option<Select>, M>,
     pub sorts: BoundedVec<Option<Sort>, M>,
-    pub limit: u32,
-    pub offset: u32,
     pub owner: Option<AztecAddress>,
     pub status: u8,
 }
@@ -21,8 +18,6 @@ impl<Note, let M: u32> NoteViewerOptions<Note, M> {
         NoteViewerOptions {
             selects: BoundedVec::new(),
             sorts: BoundedVec::new(),
-            limit: MAX_NOTES_PER_PAGE as u32,
-            offset: 0,
             owner: Option::none(),
             status: NoteStatus.ACTIVE,
         }
@@ -48,22 +43,6 @@ impl<Note, let M: u32> NoteViewerOptions<Note, M> {
         T: Packable,
     {
         self.sorts.push(Option::some(Sort::new(property_selector, order)));
-        *self
-    }
-
-    pub fn set_limit(&mut self, limit: u32) -> Self {
-        assert(limit <= MAX_NOTES_PER_PAGE as u32);
-        // By requesting that the limit is a constant, we guarantee that it will be possible to loop over it, reducing
-        // gate counts when a limit has been set.
-        if !std::runtime::is_unconstrained() {
-            assert_constant(limit);
-        }
-        self.limit = limit;
-        *self
-    }
-
-    pub fn set_offset(&mut self, offset: u32) -> Self {
-        self.offset = offset;
         *self
     }
 

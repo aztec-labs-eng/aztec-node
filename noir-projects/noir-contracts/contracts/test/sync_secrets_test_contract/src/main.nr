@@ -52,7 +52,7 @@ contract SyncSecretsTest {
 
     #[external("utility")]
     unconstrained fn get_note_values(owner: AztecAddress) -> BoundedVec<Field, 10> {
-        self.storage.notes.at(owner).view_notes(NoteViewerOptions::new()).map(|note| note.value)
+        self.storage.notes.at(owner).view_notes(NoteViewerOptions::new()).map(|note| note.value).to_bounded_vec()
     }
 }
 
