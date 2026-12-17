@@ -451,7 +451,7 @@ export async function createAztecNodeService(
         proposalHandler.register(p2pClient, true, archiver, getValidatorAddresses);
 
         if (!options.dontStartSequencer) {
-          await validatorClient.registerHandlers();
+          validatorClient.registerHandlers();
         }
       }
     }

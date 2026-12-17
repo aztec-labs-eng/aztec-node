@@ -32,6 +32,16 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `P2P_ALLOW_ONLY_VALIDATORS` and `P2P_MAX_AUTH_FAILED_ATTEMPTS_ALLOWED` are removed, along with the p2p auth protocol
+
+Sequencer nodes no longer register the req/resp protocol `/aztec/req/auth/1.0.0`. libp2p identify lists every protocol a node handles to any peer that connects, so this protocol told anyone who connected which nodes run a sequencer, and their IPs. A sequencer node now lists the same protocols as a full node.
+
+The protocol served only nodes that set `P2P_ALLOW_ONLY_VALIDATORS`, which accepted only peers that signed a challenge with a registered validator key. That mode is removed, and so is `P2P_MAX_AUTH_FAILED_ATTEMPTS_ALLOWED`, which limited failed challenges. Every node now runs the status handshake with every peer, unless `P2P_DISABLE_STATUS_HANDSHAKE` is set. Banned peers are still refused.
+
+This changes the p2p wire protocol. A node still running with `P2P_ALLOW_ONLY_VALIDATORS` disconnects sequencers on this version, because they no longer answer its challenge.
+
+**Migration**: remove `P2P_ALLOW_ONLY_VALIDATORS` and `P2P_MAX_AUTH_FAILED_ATTEMPTS_ALLOWED` from your environment; the node ignores them if they are still set. To keep a node limited to known peers, list them in `P2P_PREFERRED_PEERS`, `P2P_TRUSTED_PEERS` or `P2P_PRIVATE_PEERS`, and turn off discovery with `P2P_DISCOVERY_DISABLED`.
+
 ### `DATA_STORE_MAX_READERS` sets how many reads a data store serves at once
 
 The archiver, p2p, slasher, sentinel and L1 transaction stores, the validator's local signing-protection store and the prover broker's epoch databases each open their LMDB environment with a reader table of `DATA_STORE_MAX_READERS` slots, 16 by default. One slot is kept back for point reads. Each of the others is held by a read-only snapshot, such as a `getPrivateLogsByTags` query together with all of its per-tag scans, or by a range scan that runs outside a snapshot. The setting therefore bounds how many such reads a store runs in parallel, and further ones wait for a free slot. A value below 2, or one that is not a whole number, is rejected when the configuration is read, so neither the node nor a standalone prover broker starts with it.

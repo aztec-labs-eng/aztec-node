@@ -21,7 +21,7 @@ import {
  * This test builds a network using preferred nodes (supernodes)
  * It creates a default node as part of the test setup
  * Then creates 2 more regular nodes, 3 validators and 2 preferred nodes
- * The preferred nodes only accept connections from the validators
+ * The preferred nodes run without discovery, so only the validators that list them as preferred peers connect to them
  * One validator does not start it's discovery service so will not discover other peers and won't be discovered
  * meaning it only connects to the preferred nodes
  * The other validators connect to everyone
@@ -29,8 +29,8 @@ import {
  * contains attestations from all validators
  *
  * Setup: P2PNetworkTest real libp2p, SHORTENED_BLOCK_TIME_CONFIG_NO_PRUNES (ethSlot=4s, aztecSlot=24s,
- * epoch=4, proofSubEpochs=640), inboxLag=2, p2pMaxFailedAuthAttemptsAllowed=0. 7 nodes total: 2 regular
- * + 2 preferred (p2pAllowOnlyValidators, no discovery) + 2 validators with discovery + 1 validator
+ * epoch=4, proofSubEpochs=640), inboxLag=2. 7 nodes total: 2 regular
+ * + 2 preferred (no discovery) + 2 validators with discovery + 1 validator
  * without discovery. No prover. jest.setTimeout=30m.
  */
 
@@ -44,7 +44,7 @@ const BLOCK_DURATION_MS = 10_000;
 
 jest.setTimeout(1000 * 180 * 10);
 
-// Tests the preferred-node (supernode) topology: preferred nodes only accept validator connections;
+// Tests the preferred-node (supernode) topology: only validators dial the preferred nodes;
 // a no-discovery validator connects exclusively through preferred nodes; gossip monitors assert that
 // traffic flows only through expected peers. Verifies txs mine and attestation signers match validators.
 describe('e2e_p2p_preferred_network', () => {
@@ -111,14 +111,6 @@ describe('e2e_p2p_preferred_network', () => {
     p2pService.processCheckpointAttestationFromPeer = handleGossipedAttestationSpy;
   };
 
-  const mockFailedAuthHandler = (node: AztecNodeService) => {
-    const p2pService = (node.getP2P() as any).p2pService as P2PService;
-    const peerManager = (p2pService as any).peerManager;
-
-    // Don't mark auth fails
-    peerManager.markAuthHandshakeFailed = jest.fn().mockImplementation(() => {});
-  };
-
   beforeEach(async () => {
     t = await P2PNetworkTest.create({
       testName: 'e2e_p2p_preferred_network',
@@ -133,8 +125,6 @@ describe('e2e_p2p_preferred_network', () => {
         blockDurationMs: BLOCK_DURATION_MS,
         listenAddress: '127.0.0.1',
         p2pDisableStatusHandshake: false,
-        // Just for testing be aggressive here, don't allow any auth handshake failures
-        p2pMaxFailedAuthAttemptsAllowed: 0,
         minTxsPerBlock: 0,
       },
     });
@@ -164,8 +154,7 @@ describe('e2e_p2p_preferred_network', () => {
     const preferredNodeConfig: AztecNodeConfig = {
       ...t.ctx.aztecNodeConfig,
       disableValidator: true,
-      // Only permit validators to connect and switch off discovery
-      p2pAllowOnlyValidators: true,
+      // Switch off discovery, so only the peers that list these nodes as preferred connect to them
       p2pDiscoveryDisabled: true,
     };
 
@@ -195,10 +184,6 @@ describe('e2e_p2p_preferred_network', () => {
 
     const preferredNodeEnrs = await Promise.all(preferredNodes.map(node => node.getEncodedEnr()));
 
-    // w/o this mock the test would fail, because we gate peers by IP and all the nodes share the same IP (localhost)
-    // This also proves that our peer gating works as expected
-    preferredNodes.forEach(node => mockFailedAuthHandler(node));
-
     t.logger.info('Preferred nodes created', {
       preferredNodeEnrs: preferredNodeEnrs.map(enr => enr?.toString()),
     });
@@ -206,9 +191,6 @@ describe('e2e_p2p_preferred_network', () => {
     const nodeConfig: AztecNodeConfig = {
       ...t.ctx.aztecNodeConfig,
       disableValidator: true,
-
-      // The regular nodes will attempt to connect to the preferred nodes but they should fail the authentication
-      preferredPeers: compactArray(preferredNodeEnrs),
     };
 
     t.logger.info('Creating nodes');

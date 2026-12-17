@@ -19,21 +19,13 @@ import {
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { times } from '@aztec-labs/foundation/collection';
 import { SecretValue, getConfigFromMappings } from '@aztec-labs/foundation/config';
-import { Secp256k1Signer, makeEthSignDigest } from '@aztec-labs/foundation/crypto/secp256k1-signer';
+import { Secp256k1Signer } from '@aztec-labs/foundation/crypto/secp256k1-signer';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Hex } from '@aztec-labs/foundation/string';
 import { TestDateProvider } from '@aztec-labs/foundation/timer';
 import { type KeyStore, KeystoreManager } from '@aztec-labs/node-keystore';
-import {
-  AuthRequest,
-  AuthResponse,
-  type P2P,
-  type PeerId,
-  StatusMessage,
-  type TxProvider,
-  createSecp256k1PeerId,
-} from '@aztec-labs/p2p';
+import type { P2P, PeerId, TxProvider } from '@aztec-labs/p2p';
 import { AvmProcessDiedError } from '@aztec-labs/simulator/server';
 import { OffenseType, WANT_TO_CLEAR_SLASH_EVENT, WANT_TO_SLASH_EVENT } from '@aztec-labs/slasher';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -66,7 +58,6 @@ import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
 import { BlockHeader, GlobalVariables, TX_ERROR_INVALID_PROOF, type Tx, TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 import { AttestationTimeoutError, InvalidBlockProposalTxsError } from '@aztec-labs/stdlib/validators';
 import { describe, expect, it, jest } from '@jest/globals';
-import { Buffer } from 'buffer';
 import { type MockProxy, mock } from 'jest-mock-extended';
 import { type PrivateKeyAccount, generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
@@ -154,7 +145,6 @@ describe('ValidatorClient', () => {
   beforeEach(async () => {
     p2pClient = mock<P2P>();
     p2pClient.getCheckpointAttestationsForSlot.mockImplementation(() => Promise.resolve([]));
-    p2pClient.handleAuthRequestFromPeer.mockResolvedValue(StatusMessage.random());
     p2pClient.broadcastCheckpointAttestations.mockResolvedValue();
     p2pClient.getProposalsForSlot.mockResolvedValue({ blockProposals: [], checkpointProposals: [] });
     checkpointsBuilder = mock<FullNodeCheckpointsBuilder>();
@@ -1444,8 +1434,8 @@ describe('ValidatorClient', () => {
       });
     });
 
-    it('emits invalid block proposal offense for oversized proposals, deduped per proposer and slot', async () => {
-      await validatorClient.registerHandlers();
+    it('emits invalid block proposal offense for oversized proposals, deduped per proposer and slot', () => {
+      validatorClient.registerHandlers();
       const oversizedProposalCallback = p2pClient.registerOversizedProposalCallback.mock.calls[0][0];
       const emitSpy = jest.spyOn(validatorClient, 'emit');
 
@@ -1465,7 +1455,7 @@ describe('ValidatorClient', () => {
     });
 
     it('records proposal equivocation and emits clear event', async () => {
-      await validatorClient.registerHandlers();
+      validatorClient.registerHandlers();
       const duplicateProposalCallback = p2pClient.registerDuplicateProposalCallback.mock.calls[0][0];
       const emitSpy = jest.spyOn(validatorClient, 'emit');
       blockBuildResult.block.archive.root = Fr.random();
@@ -1490,8 +1480,8 @@ describe('ValidatorClient', () => {
       );
     });
 
-    it('does not slash the second signer when two signers propose at one position', async () => {
-      await validatorClient.registerHandlers();
+    it('does not slash the second signer when two signers propose at one position', () => {
+      validatorClient.registerHandlers();
       const duplicateProposalCallback = p2pClient.registerDuplicateProposalCallback.mock.calls[0][0];
       const emitSpy = jest.spyOn(validatorClient, 'emit');
 
@@ -1750,7 +1740,7 @@ describe('ValidatorClient', () => {
     });
 
     it('records checkpoint proposal equivocation and emits clear event', async () => {
-      await validatorClient.registerHandlers();
+      validatorClient.registerHandlers();
       const checkpointHandler = registerAllNodesCheckpointHandler();
       const duplicateProposalCallback = p2pClient.registerDuplicateProposalCallback.mock.calls[0][0];
       const { checkpointProposal } = await makeCheckpointProposalWithHeaderMismatch();
@@ -2117,73 +2107,6 @@ describe('ValidatorClient', () => {
 
       // Attestations should NOT be added to the p2p pool (block proposals don't create attestations)
       expect(addCheckpointAttestationsSpy).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('handling auth requests', () => {
-    const callHandler = (validator: ValidatorClient, peerId: PeerId, msg: Buffer): Promise<Buffer> => {
-      return (validator as any).handleAuthRequest(peerId, msg);
-    };
-
-    it('should return empty buffer if auth request is not from a peer we trust with our identity', async () => {
-      p2pClient.handleAuthRequestFromPeer.mockRejectedValueOnce('Unauthorised');
-      const peerId = await createSecp256k1PeerId();
-      const msg = AuthRequest.random().toBuffer();
-      const res = await callHandler(validatorClient, peerId, msg);
-      expect(res).toEqual(Buffer.alloc(0));
-    });
-
-    it('should return empty buffer if validator is not registered', async () => {
-      // Our address is not one of those registered
-      epochCache.getRegisteredValidators.mockResolvedValueOnce(
-        times(10, () => new Secp256k1Signer(Buffer32.fromString(generatePrivateKey())).address),
-      );
-      const peerId = await createSecp256k1PeerId();
-      const msg = AuthRequest.random().toBuffer();
-      const res = await callHandler(validatorClient, peerId, msg);
-      expect(res).toEqual(Buffer.alloc(0));
-    });
-
-    it('should return serialised auth response if we are responding to auth request', async () => {
-      // Set up our auth peer handler
-      const ourStatus = StatusMessage.random();
-      p2pClient.handleAuthRequestFromPeer.mockResolvedValueOnce(ourStatus);
-      // Make sure our addresses are registered
-      epochCache.getRegisteredValidators.mockResolvedValueOnce(validatorClient.getValidatorAddresses());
-      const peerId = await createSecp256k1PeerId();
-      const request = AuthRequest.random();
-      const res = await callHandler(validatorClient, peerId, request.toBuffer());
-
-      const authResponse = AuthResponse.fromBuffer(res);
-      expect(authResponse.status.equals(ourStatus)).toBeTruthy();
-
-      // We should have used the first address to sign
-      const payloadToSign = request.getPayloadToSign();
-      const firstSigner = new Secp256k1Signer(Buffer32.fromString(config.validatorPrivateKeys!.getValue()[0]));
-      const signature = firstSigner.sign(makeEthSignDigest(payloadToSign));
-      expect(authResponse.signature.equals(signature)).toBeTruthy();
-    });
-
-    it('should sign with the first registered address', async () => {
-      // Set up our auth peer handler
-      const ourStatus = StatusMessage.random();
-      p2pClient.handleAuthRequestFromPeer.mockResolvedValueOnce(ourStatus);
-      // Make sure our addresses are registered
-      const registeredAddress = validatorClient.getValidatorAddresses()[1];
-      const validatorPrivateKey = config.validatorPrivateKeys!.getValue()[1];
-      epochCache.getRegisteredValidators.mockResolvedValueOnce([registeredAddress]);
-      const peerId = await createSecp256k1PeerId();
-      const request = AuthRequest.random();
-      const res = await callHandler(validatorClient, peerId, request.toBuffer());
-
-      const authResponse = AuthResponse.fromBuffer(res);
-      expect(authResponse.status.equals(ourStatus)).toBeTruthy();
-
-      // We should have used the second address to sign as this is the only one registered
-      const payloadToSign = request.getPayloadToSign();
-      const firstSigner = new Secp256k1Signer(Buffer32.fromString(validatorPrivateKey));
-      const signature = firstSigner.sign(makeEthSignDigest(payloadToSign));
-      expect(authResponse.signature.equals(signature)).toBeTruthy();
     });
   });
 

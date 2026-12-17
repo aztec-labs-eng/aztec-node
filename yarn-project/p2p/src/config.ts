@@ -206,14 +206,8 @@ export interface P2PConfig
   /** True to disable the status handshake on peer connected. */
   p2pDisableStatusHandshake?: boolean;
 
-  /** True to only permit validators to connect */
-  p2pAllowOnlyValidators?: boolean;
-
   /** True to disable participating in discovery */
   p2pDiscoveryDisabled?: boolean;
-  /** Number of auth attempts to allow before peer is banned. Number is inclusive*/
-  p2pMaxFailedAuthAttemptsAllowed: number;
-
   /** Whether transactions are disabled for this node. This means transactions will be rejected at the RPC and P2P layers. */
   disableTransactions: boolean;
 
@@ -550,16 +544,6 @@ export const p2pConfigMappings: ConfigMappingsType<P2PConfig> = {
     env: 'P2P_DISABLE_STATUS_HANDSHAKE',
     description: 'True to disable the status handshake on peer connected.',
     ...booleanConfigHelper(false),
-  },
-  p2pAllowOnlyValidators: {
-    env: 'P2P_ALLOW_ONLY_VALIDATORS',
-    description: 'True to only permit validators to connect.',
-    ...booleanConfigHelper(false),
-  },
-  p2pMaxFailedAuthAttemptsAllowed: {
-    env: 'P2P_MAX_AUTH_FAILED_ATTEMPTS_ALLOWED',
-    description: 'Number of auth attempts to allow before peer is banned. Number is inclusive',
-    ...numberConfigHelper(3),
   },
   dropTransactionsProbability: {
     env: 'P2P_DROP_TX_CHANCE',

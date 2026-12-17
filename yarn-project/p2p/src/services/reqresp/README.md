@@ -12,7 +12,6 @@ Applied before the protocol handler runs.
 |----------|-----------|-------------|------|
 | PING | 5/s | 10/s | `rate-limiter/rate_limits.ts` |
 | STATUS | 5/s | 10/s | same |
-| AUTH | 5/s | 10/s | same |
 | GOODBYE | 5/s | 10/s | same |
 | BLOCK_TXS | 10/s | 200/s | same |
 | TX | 10/s | 200/s | same |
@@ -70,18 +69,12 @@ Per-protocol size limits checked via preamble before decompression.
 
 | Rule | Consequence | File |
 |------|-------------|------|
-| Deny inbound connection from IP/peerId with too many failed auth handshakes | Connection denied | `libp2p_service.ts` |
-| Threshold: `p2pMaxFailedAuthAttemptsAllowed` (default 3) | Tracked per peerId AND per IP | `peer_manager.ts` |
-| Failed auth entries expire after 1 hour | Peer can reconnect; no escalating penalty for repeat offenders | same |
+| Deny inbound encrypted connection from a banned peerId | Connection denied | `libp2p_service.ts` |
 
 ### Handshake Trigger Logic (`peer:connect`)
 
 1. `p2pDisableStatusHandshake` = true: no handshake
-2. `p2pAllowOnlyValidators` = false: STATUS handshake
-3. Peer is protected (trusted/private/preferred): STATUS handshake
-4. Otherwise: AUTH handshake (superset of STATUS)
-
-Config constraint: `p2pDisableStatusHandshake && p2pAllowOnlyValidators` is disallowed.
+2. Otherwise: STATUS handshake
 
 ### STATUS Protocol (`/aztec/req/status/1.0.0`)
 
@@ -99,32 +92,6 @@ Config constraint: `p2pDisableStatusHandshake && p2pAllowOnlyValidators` is disa
 
 **Deserialization bounds**: `MAX_VERSION_STRING_LENGTH` = 64 bytes, `MAX_BLOCK_HASH_STRING_LENGTH` = 128 bytes. Expected response size: 1 KB.
 
-### AUTH Protocol (`/aztec/req/auth/1.0.0`)
-
-**Requester side** (`peer_manager.ts`):
-
-| # | Rule | Consequence |
-|---|------|-------------|
-| 1 | Response status is SUCCESS | `markAuthHandshakeFailed` + disconnect |
-| 2 | `compressedComponentsVersion` match | `markAuthHandshakeFailed` + disconnect |
-| 3 | Valid ECDSA signature recovery from challenge response | `markAuthHandshakeFailed` + disconnect |
-| 4 | Recovered address is a registered validator | `markAuthHandshakeFailed` + disconnect |
-| 5 | Validator address not already authenticated to different peerId | Silent return (no disconnect, no failure marking -- peer stays connected but unauthenticated) |
-| 6 | Any exception | `markAuthHandshakeFailed` + disconnect |
-
-Challenge: random `Fr`, payload = `keccak256("Aztec Validator Challenge:" + challenge)`, signed with `eth_sign` style. Challenge is NOT bound to peer identity (transport encryption via Noise is the binding layer).
-
-On success: peer added to authenticated maps, prior failures cleared (including IP-based ones -- shared-IP peers benefit from a legitimate validator's success).
-
-**Responder side** (`validator-client/src/validator.ts` + `peer_manager.ts`):
-
-| # | Rule | Consequence |
-|---|------|-------------|
-| 1 | Peer must be protected (`shouldTrustWithIdentity` in `peer_manager.ts`) | Returns empty buffer (SUCCESS status + empty payload -> requester gets parse error -> `markAuthHandshakeFailed`) |
-| 2 | Node must have registered validator address | Returns empty buffer (same consequence) |
-
-**Unauthenticated peer gossip**: when `p2pAllowOnlyValidators` is true, unauthenticated peers get `appSpecificScore = -Infinity`, completely excluding them from all gossip.
-
 ### PING Protocol (`/aztec/req/ping/1.0.0`)
 
 No validation on either side. Responder returns `Buffer.from('pong')`. Expected response: 1 KB.
@@ -134,15 +101,6 @@ No validation on either side. Responder returns `Buffer.from('pong')`. Expected 
 **Responder**: buffer must be 1 byte (defaults to `UNKNOWN` on invalid length). Goodbye reason byte is NOT validated against the enum -- any byte 0-255 accepted. Peer scheduled for disconnect regardless of reason.
 
 **Requester**: response errors are never penalized (GOODBYE subprotocol exempt from error categorization).
-
-### Periodic Re-validation
-
-| Rule | Interval | File |
-|------|----------|------|
-| Authenticated validators re-checked against current validator set | Every heartbeat (`peerCheckIntervalMS`) | `peer_manager.ts` |
-| If validator address no longer registered, auth entry removed | Same | same |
-
-Protected peers (private/trusted/preferred) are always considered "authenticated" without AUTH handshake.
 
 ---
 

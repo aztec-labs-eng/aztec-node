@@ -45,7 +45,6 @@ import {
   getTelemetryClient,
   trackSpan,
 } from '@aztec-labs/telemetry-client';
-import type { PeerId } from '@libp2p/interface';
 import type { ENR } from '@nethermindeth/enr';
 
 import { type P2PConfig, getP2PDefaultConfig } from '../config.js';
@@ -54,7 +53,6 @@ import type { AttestationPoolApi, ProposalsForSlot } from '../mem_pools/attestat
 import type { MemPools } from '../mem_pools/interface.js';
 import type { TxPoolV2 } from '../mem_pools/tx_pool_v2/interfaces.js';
 import { warnOnSetupEntriesWithoutMinGas } from '../msg_validators/tx_validator/allowed_setup_helpers.js';
-import type { AuthRequest, StatusMessage } from '../services/index.js';
 import { ReqRespSubProtocol, type ReqRespSubProtocolHandler } from '../services/reqresp/interface.js';
 import type {
   DuplicateAttestationInfo,
@@ -842,9 +840,5 @@ export class P2PClient extends WithTracer implements P2P {
    */
   public async prepareForSlot(slotNumber: SlotNumber): Promise<void> {
     await this.txPool.prepareForSlot(slotNumber);
-  }
-
-  public handleAuthRequestFromPeer(authRequest: AuthRequest, peerId: PeerId): Promise<StatusMessage> {
-    return this.p2pService.handleAuthRequestFromPeer(authRequest, peerId);
   }
 }
