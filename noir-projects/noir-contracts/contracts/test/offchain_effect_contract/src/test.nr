@@ -1,7 +1,7 @@
 use crate::OffchainEffect;
 
 use aztec::{
-    messages::{encoding::MESSAGE_CIPHERTEXT_LEN, offchain_messages::deliver_offchain_message_with_ecdh_secret},
+    messages::delivery::{do_private_message_delivery, MessageDelivery},
     protocol::address::AztecAddress,
     test::helpers::test_environment::{PrivateContextOptions, TestEnvironment},
 };
@@ -13,26 +13,19 @@ unconstrained fn setup() -> (TestEnvironment, AztecAddress, AztecAddress) {
     (env, contract_address, caller)
 }
 
-unconstrained fn dummy_ciphertext() -> [Field; MESSAGE_CIPHERTEXT_LEN] {
-    let mut c = [0; MESSAGE_CIPHERTEXT_LEN];
-    c[0] = 42;
-    c
-}
-
 /// This test might feel a bit ad-hoc. It really aims at verifying that TXE correctly simulates the call context of
 /// offchain effects when they are emitted by static calls.
 #[test]
 unconstrained fn static_call_offchain_message_has_no_tx_hash() {
     let (env, contract_address, caller) = setup();
-    let ciphertext = dummy_ciphertext();
 
     // Baseline: a non-static call that mines a block. This ensures TXE world state captures a real tx hash.
-    env.call_private(caller, OffchainEffect::at(contract_address).call_deliver_offchain_message(ciphertext, caller));
+    env.call_private(caller, OffchainEffect::at(contract_address).emit_event_as_offchain_message_for_msg_sender(1, 2, 3));
     let baseline = env.offchain_messages();
     assert(baseline.len() == 1);
     assert(baseline.get(0).tx_hash.is_some());
 
-    env.view_private(caller, OffchainEffect::at(contract_address).view_deliver_offchain_message(ciphertext, caller));
+    env.view_private(caller, OffchainEffect::at(contract_address).view_deliver_offchain_message_to_msg_sender(1, 2, 3));
     let view_messages = env.offchain_messages();
     assert(view_messages.len() == 1);
 
@@ -68,8 +61,14 @@ unconstrained fn private_context_offchain_message_uses_anchor_block_timestamp() 
     let latest_timestamp = env.last_block_timestamp();
     assert(latest_timestamp != anchor_timestamp);
 
-    env.private_context_opts(PrivateContextOptions::new().at_anchor_block_number(anchor_block_number), |_context| {
-        deliver_offchain_message_with_ecdh_secret(dummy_ciphertext(), caller)
+    env.private_context_opts(PrivateContextOptions::new().at_anchor_block_number(anchor_block_number), |context| {
+        do_private_message_delivery(
+            context,
+            || [1, 2, 3],
+            Option::none(),
+            caller,
+            MessageDelivery::offchain(),
+        )
     });
 
     let messages = env.offchain_messages();

@@ -1,67 +1,50 @@
-use crate::protocol::{
-    address::AztecAddress, hash::poseidon2_hash_with_separator, public_keys::AddressPoint, traits::ToField,
-};
+use crate::protocol::hash::poseidon2_hash_with_separator;
 
 use crate::{
-    keys::{
-        ecdh_shared_secret::{compute_app_siloed_shared_secret_from_point, derive_ecdh_shared_secret},
-        ephemeral::generate_positive_ephemeral_key_pair,
-    },
-    logging::aztecnr_warn_log_format,
     messages::{
         encoding::{
-            HEADER_CIPHERTEXT_SIZE_IN_BYTES, MESSAGE_CIPHERTEXT_LEN, MESSAGE_PLAINTEXT_LEN,
-            MESSAGE_PLAINTEXT_SIZE_IN_BYTES, SALT_OR_EPH_PK_X_SIZE_IN_FIELDS,
+            HEADER_CIPHERTEXT_SIZE_IN_BYTES, MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS, MESSAGE_PLAINTEXT_LEN,
+            MESSAGE_PLAINTEXT_SIZE_IN_BYTES,
         },
+        encryption::EncryptedMessage,
         logs::arithmetic_generics_utils::{
             get_arr_of_size__message_bytes__from_PT, get_arr_of_size__message_bytes_padding__from_PT,
         },
+        masking::{mask_fields, unmask_fields},
     },
-    oracle::{aes128_decrypt::try_aes128_decrypt, random::random, shared_secret::get_shared_secret},
+    oracle::{aes128_decrypt::try_aes128_decrypt, random::random},
     utils::{
         array,
         conversion::{
             bytes_as_fields::{decode_bytes_from_fields, encode_bytes_as_fields},
             fields_as_bytes::{encode_fields_as_bytes, try_decode_fields_from_bytes},
         },
-        point::point_from_x_coord_and_sign,
+        math::TWO_POW_248,
+        point::random_address_point,
     },
 };
 
 use std::aes128::aes128_encrypt;
 
-// These two domain separators have legacy names because changing those would result in changing their values (due to
-// how we test uniqueness), so we keep them for compatibility. They are used with every encryption secret, ECDH-based or
-// not.
-// Without backwards compatibility they would be named `DOM_SEP__ENCRYPTION_SECRET_SUBKEY` and
-// `DOM_SEP__ENCRYPTION_SECRET_FIELD_MASK`.
-// TODO(F-961): rename to `DOM_SEP__ENCRYPTION_SECRET_SUBKEY` and `DOM_SEP__ENCRYPTION_SECRET_FIELD_MASK`.
 /// Domain separator for deriving AES subkeys from an encryption secret.
-pub(crate) global DOM_SEP__ECDH_SUBKEY: u32 = 4277646631;
-/// Domain separator for deriving field masks from an encryption secret.
-pub(crate) global DOM_SEP__ECDH_FIELD_MASK: u32 = 190532684;
+pub(crate) global DOM_SEP__ENCRYPTION_SECRET_SUBKEY: u32 = 1203984525;
 
 /// Derives an indexed subkey from an encryption secret, used for AES key/IV derivation.
 ///
-/// `s_i = h(DOM_SEP__ECDH_SUBKEY + i, encryption_secret)`
+/// `s_i = h(DOM_SEP__ENCRYPTION_SECRET_SUBKEY + i, encryption_secret)`
 fn derive_encryption_secret_subkey(encryption_secret: Field, index: u32) -> Field {
-    poseidon2_hash_with_separator([encryption_secret], DOM_SEP__ECDH_SUBKEY + index)
-}
-
-/// Derives an indexed field mask from an encryption secret, used for masking ciphertext fields.
-///
-/// `m_i = h(DOM_SEP__ECDH_FIELD_MASK + i, encryption_secret)`
-fn derive_encryption_secret_field_mask(encryption_secret: Field, index: u32) -> Field {
-    poseidon2_hash_with_separator([encryption_secret], DOM_SEP__ECDH_FIELD_MASK + index)
+    poseidon2_hash_with_separator(
+        [encryption_secret],
+        DOM_SEP__ENCRYPTION_SECRET_SUBKEY + index,
+    )
 }
 
 /// Computes N close-to-uniformly-random 256 bits from a given encryption secret.
 ///
 /// NEVER re-use the same iv and sym_key. DO NOT call this function more than once with the same encryption_secret.
 ///
-/// This function is only known to be safe if encryption_secret is derived either from combining a random ephemeral key
-/// with an address point and a contract address, or from a messaging secret and a fresh salt. See big comment within
-/// the body of the function.
+/// This function is only known to be safe if encryption_secret is derived from a messaging secret and a fresh salt. See
+/// big comment within the body of the function.
 fn extract_many_close_to_uniformly_random_256_bits_using_poseidon2<let N: u32>(
     encryption_secret: Field,
 ) -> [[u8; 32]; N] {
@@ -175,26 +158,27 @@ pub fn derive_aes_symmetric_key_and_iv_from_shared_secret<let N: u32>(
     derive_aes_symmetric_key_and_iv_from_encryption_secret(encryption_secret)
 }
 
-/// Encrypts a plaintext message to `recipient` via ECDH.
+/// Encrypts a plaintext message with a messaging secret shared with the recipient.
 ///
-/// The returned message ciphertext can be passed to [`decrypt_with_ecdh_secret`] in order to obtain the original
-/// `plaintext`.
+/// Returns the message's ciphertext and the salt of its encryption. Anyone who knows `messaging_secret` can decrypt
+/// them, using [`decrypt_with_messaging_secret`].
 ///
 /// ## Privacy
 ///
-/// Knowledge of the returned ciphertext provides no information to third parties - `recipient`'s encryption keys
-/// (specifically their ivsk and pre-address) are required in order to decrypt, and the fixed-length output described
-/// below hides the plaintext's length.
+/// Knowledge of the salt and the ciphertext provides no information to third parties - `messaging_secret` is required
+/// in order to decrypt, and the fixed-length output described below hides the plaintext's length. The salt is the
+/// x-coordinate of a random point on the curve, distributed like an ephemeral public key's, so it does not set the
+/// message apart from those that carry one.
 ///
-/// These properties make it secure to distribute the ciphertext publicly, e.g. on blockchain logs (assuming the
-/// encryption function is itself secure).
+/// These properties make it secure to distribute the salt and the ciphertext publicly, e.g. on blockchain logs
+/// (assuming the encryption function is itself secure).
 ///
 /// ## Overview
 ///
-/// The plaintext is an array of up to `MESSAGE_PLAINTEXT_LEN` (12) fields. The output is always exactly
-/// `MESSAGE_CIPHERTEXT_LEN` (15) fields, regardless of plaintext size. All output fields except the
-/// ephemeral public key are uniformly random `Field` values to any observer without knowledge of the
-/// shared secret, making all encrypted messages indistinguishable by size or content.
+/// The plaintext is an array of up to `MESSAGE_PLAINTEXT_LEN` (12) fields. The ciphertext is always exactly
+/// `MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS` (14) fields, regardless of plaintext size. All of its fields are uniformly
+/// random `Field` values to any observer without knowledge of the encryption secret, making all encrypted messages
+/// indistinguishable by size or content.
 ///
 /// ## PKCS#7 Padding
 ///
@@ -252,137 +236,53 @@ pub fn derive_aes_symmetric_key_and_iv_from_shared_secret<let N: u32>(
 /// |<-------- padded to a multiple of 31 B -------->|
 /// ```
 ///
-/// **Step 2 -- Pack and mask.** The byte array is split into 31-byte chunks, each stored in one field. A
-/// Poseidon2-derived mask (see `derive_encryption_secret_field_mask`) is added to each so that the resulting
-/// fields appear as uniformly random `Field` values to any observer without knowledge of the encryption secret,
-/// hiding the fact that the underlying ciphertext consists of 128-bit AES blocks.
+/// **Step 2 -- Pack and mask.** The byte array is split into 31-byte chunks, each stored in one field. The fields are
+/// [masked](crate::messages::masking) with the encryption secret, hiding the fact that the underlying ciphertext
+/// consists of 128-bit AES blocks.
 ///
-/// **Step 3 -- Assemble ciphertext.** The ephemeral public key x-coordinate is prepended and random field padding
-/// is appended to fill to 15 fields:
+/// **Step 3 -- Assemble ciphertext.** Random field padding is appended to fill to 14 fields:
 ///
 /// ```text
-/// +----------+-------------------------+-------------------+
-/// | eph_pk.x |  masked message fields   | random field pad  |
-/// |          | (packed 31 B per field)  |  (fills to 15)    |
-/// +----------+-------------------------+-------------------+
-/// |<---------- MESSAGE_CIPHERTEXT_LEN = 15 fields -------->|
+/// +------------------------------+----------------------------+
+/// |    masked message fields     |      random field pad      |
+/// |   (packed 31 B per field)    |       (fills to 14)        |
+/// +------------------------------+----------------------------+
+/// |<----- MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS = 14 fields ----->|
 /// ```
 ///
 /// ## Key Derivation
 ///
-/// The raw ECDH shared secret point is first app-siloed by hashing with the contract address (see
-/// [`compute_app_siloed_shared_secret_from_point`]), and the result is used as the message's encryption secret. Two
-/// (key, IV) pairs are then derived from the encryption secret via indexed Poseidon2 hashing: one pair for the body
-/// ciphertext and one for the header ciphertext.
-pub fn encrypt_with_ecdh_secret<let PlaintextLen: u32>(
-    plaintext: [Field; PlaintextLen],
-    recipient: AztecAddress,
-    contract_address: AztecAddress,
-) -> [Field; MESSAGE_CIPHERTEXT_LEN] {
-    // TODO(F-1021): create the ephemeral key and the app-siloed secret in one call, like the hybrid shared secret.
-    // Derive ECDH shared secret with recipient using a fresh ephemeral keypair.
-    let (eph_sk, eph_pk) = generate_positive_ephemeral_key_pair();
-
-    let raw_shared_secret = derive_ecdh_shared_secret(
-        eph_sk,
-        recipient
-            .to_address_point()
-            .unwrap_or_else(|| {
-                aztecnr_warn_log_format!(
-                    "Attempted to encrypt message for an invalid recipient ({0})",
-                )(
-                    [recipient.to_field()],
-                );
-
-                // Safety: if the recipient is an invalid address, then it is not possible to encrypt a message for
-                // them because we cannot establish a shared secret. This is never expected to occur during normal
-                // operation. However, it is technically possible for us to receive an invalid address, and we must
-                // therefore handle it. We could simply fail, but that'd introduce a potential security issue in
-                // which an attacker forces a contract to encrypt a message for an invalid address, resulting in an
-                // impossible transaction - this is sometimes called a 'king of the hill' attack. We choose instead
-                // to not fail and encrypt the plaintext regardless using the shared secret that results from a
-                // random valid address. The sender is free to choose this address and hence shared secret, but
-                // this has no security implications as they already know not only the full plaintext but also the
-                // ephemeral private key anyway.
-                unsafe {
-                    random_address_point()
-                }
-            })
-            .inner,
-    );
-
-    let app_siloed_shared_secret = compute_app_siloed_shared_secret_from_point(raw_shared_secret, contract_address);
-
-    // It is safe to use the app-siloed shared secret as the encryption secret because it was derived from an ECDH
-    // shared secret using a fresh ephemeral key and an AztecAddress (the recipient). See the block comment in
-    // `extract_many_close_to_uniformly_random_256_bits_using_poseidon2` for more info.
-    encrypt_with_encryption_secret(plaintext, app_siloed_shared_secret, eph_pk.x)
-}
-
-/// Decrypts a message ciphertext into its original plaintext.
-///
-/// Typically invoked with ciphertext obtained from calling [`encrypt_with_ecdh_secret`] with `recipient`.
-///
-/// Note that this function is unconstrained: decryption typically happens when processing messages in utility
-/// functions.
-///
-/// Not all ciphertexts are valid - among other things, the ephemeral public key included in it may not correspond
-/// to a point on the curve. In all such cases, [`Option::none`] is returned instead.
-pub unconstrained fn decrypt_with_ecdh_secret(
-    ciphertext: BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN>,
-    recipient: AztecAddress,
-    contract_address: AztecAddress,
-) -> Option<BoundedVec<Field, MESSAGE_PLAINTEXT_LEN>> {
-    split_first_field(ciphertext).and_then(|(eph_pk_x, masked_fields)| {
-        // With the x-coordinate of the ephemeral public key we can reconstruct the point as we know that the
-        // y-coordinate must be positive. This may fail however, as not all x-coordinates are on the curve. In
-        // that case, we simply return `Option::none`. Secret derivation may also fail when the PXE does not
-        // hold the recipient's keys (e.g. when syncing the scope of an address we don't control), in which
-        // case the message is undecryptable and equally skipped.
-        point_from_x_coord_and_sign(eph_pk_x, true)
-            .and_then(|eph_pk| get_shared_secret(recipient, eph_pk, contract_address))
-            .and_then(|app_siloed_shared_secret| {
-                decrypt_with_encryption_secret(masked_fields, app_siloed_shared_secret)
-            })
-    })
-}
-
-/// Encrypts a plaintext message with a messaging secret shared with the recipient.
-///
-/// Anyone who knows `messaging_secret` can decrypt the result with [`decrypt_with_messaging_secret`]. The ciphertext
-/// has the same format and length as those of [`encrypt_with_ecdh_secret`], with a fresh random salt in place of the
-/// ephemeral public key, so the two are indistinguishable to observers.
+/// The message's encryption secret is the hash of `messaging_secret` and the salt (see
+/// `compute_encryption_secret_from_messaging_secret`). Two (key, IV) pairs are then derived from the encryption secret
+/// via indexed Poseidon2 hashing: one pair for the body ciphertext and one for the header ciphertext.
 pub fn encrypt_with_messaging_secret<let PlaintextLen: u32>(
     plaintext: [Field; PlaintextLen],
     messaging_secret: Field,
-) -> [Field; MESSAGE_CIPHERTEXT_LEN] {
+) -> EncryptedMessage {
     // Safety: the salt is not constrained. The recipient derives the key from whichever salt the message carries,
     // so a bad salt cannot make the message undecryptable: a reused or non-random one only weakens the privacy of
-    // the message, which the sender could reveal anyway. A random address point's x-coordinate is distributed
-    // like an ephemeral public key's, so the salt does not set this message apart from ECDH-encrypted ones.
+    // the message, which the sender could reveal anyway.
     let salt = unsafe { random_address_point().inner.x };
 
     // It is safe to use the messaging secret hashed with a fresh salt as the encryption secret, as the salt makes it
     // unique to this message. See the block comment in
     // `extract_many_close_to_uniformly_random_256_bits_using_poseidon2` for more info.
     let encryption_secret = compute_encryption_secret_from_messaging_secret(messaging_secret, salt);
-    encrypt_with_encryption_secret(plaintext, encryption_secret, salt)
+    EncryptedMessage { salt, ciphertext: encrypt_with_encryption_secret(plaintext, encryption_secret) }
 }
 
-/// Decrypts a message ciphertext produced by [`encrypt_with_messaging_secret`].
+/// Decrypts a message encrypted by [`encrypt_with_messaging_secret`].
 ///
-/// Returns [`Option::none`] if decryption fails, as it does (except with negligible probability) for ciphertexts
-/// not encrypted with `messaging_secret`, including those produced by [`encrypt_with_ecdh_secret`].
+/// Returns [`Option::none`] if decryption fails, as it does (except with negligible probability) for messages not
+/// encrypted with `messaging_secret`.
 pub(crate) unconstrained fn decrypt_with_messaging_secret(
-    ciphertext: BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN>,
+    message: EncryptedMessage,
     messaging_secret: Field,
 ) -> Option<BoundedVec<Field, MESSAGE_PLAINTEXT_LEN>> {
-    split_first_field(ciphertext).and_then(|(salt, masked_fields)| {
-        decrypt_with_encryption_secret(
-            masked_fields,
-            compute_encryption_secret_from_messaging_secret(messaging_secret, salt),
-        )
-    })
+    decrypt_with_encryption_secret(
+        message.ciphertext,
+        compute_encryption_secret_from_messaging_secret(messaging_secret, message.salt),
+    )
 }
 
 /// Domain separator for deriving a message's encryption secret from a messaging secret and a salt.
@@ -397,18 +297,16 @@ fn compute_encryption_secret_from_messaging_secret(messaging_secret: Field, salt
 
 /// Encrypts `plaintext` under `encryption_secret`.
 ///
-/// The message's AES keys, IVs and field masks are derived from `encryption_secret`.
+/// The message's AES keys and IVs are derived from `encryption_secret`, which also [masks](crate::messages::masking)
+/// the
+/// returned ciphertext so that it looks like uniform fields.
 ///
-/// Produces the wire format documented on [`encrypt_with_ecdh_secret`].
-///
-/// `first_field` is the public value the recipient re-derives `encryption_secret` from, and is written unmasked as
-/// the first ciphertext field. `encryption_secret` must be fresh for every message, and derived as
+/// `encryption_secret` must be fresh for every message, and derived as
 /// `extract_many_close_to_uniformly_random_256_bits_using_poseidon2` requires.
 fn encrypt_with_encryption_secret<let PlaintextLen: u32>(
     plaintext: [Field; PlaintextLen],
     encryption_secret: Field,
-    first_field: Field,
-) -> [Field; MESSAGE_CIPHERTEXT_LEN] {
+) -> [Field; MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS] {
     std::static_assert(
         PlaintextLen <= MESSAGE_PLAINTEXT_LEN,
         "Plaintext length exceeds MESSAGE_PLAINTEXT_LEN",
@@ -483,24 +381,19 @@ fn encrypt_with_encryption_secret<let PlaintextLen: u32>(
     );
     assert(offset == message_bytes.len(), "unexpected encrypted message length");
 
-    // Pack message bytes into fields (31 bytes per field) and prepend the first field.
+    // Pack message bytes into fields (31 bytes per field).
     let message_bytes_as_fields = encode_bytes_as_fields(message_bytes);
 
-    let mut ciphertext: [Field; MESSAGE_CIPHERTEXT_LEN] = [0; MESSAGE_CIPHERTEXT_LEN];
+    let masked_fields = mask_fields(message_bytes_as_fields, encryption_secret);
 
-    ciphertext[0] = first_field;
+    let mut ciphertext: [Field; MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS] = [0; MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS];
 
-    // Mask each content field with a Poseidon2-derived value, so that they appear as uniformly random `Field`
-    // values
-    let mut offset = 1;
-    for i in 0..message_bytes_as_fields.len() {
-        let mask = derive_encryption_secret_field_mask(encryption_secret, i as u32);
-        ciphertext[offset + i] = message_bytes_as_fields[i] + mask;
+    for i in 0..masked_fields.len() {
+        ciphertext[i] = masked_fields[i];
     }
-    offset += message_bytes_as_fields.len();
 
     // Pad with random fields so that padding is indistinguishable from masked data fields.
-    for i in offset..MESSAGE_CIPHERTEXT_LEN {
+    for i in masked_fields.len()..MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS {
         // Safety: we assume that the sender wants for the message to be private - a malicious one could simply
         // reveal its contents publicly. It is therefore fine to trust the sender to provide random padding.
         ciphertext[i] = unsafe { random() };
@@ -509,36 +402,26 @@ fn encrypt_with_encryption_secret<let PlaintextLen: u32>(
     ciphertext
 }
 
-/// Splits a ciphertext into its first field and masked fields.
-///
-/// Returns `None` if the ciphertext is empty.
-unconstrained fn split_first_field(
-    ciphertext: BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN>,
-) -> Option<(Field, BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN - SALT_OR_EPH_PK_X_SIZE_IN_FIELDS>)> {
-    if ciphertext.len() > 0 {
-        Option::some(
-            (ciphertext.get(0), array::subbvec(ciphertext, SALT_OR_EPH_PK_X_SIZE_IN_FIELDS)),
-        )
-    } else {
-        Option::none()
-    }
-}
-
-/// Decrypts a message's masked fields under `encryption_secret`.
+/// Decrypts a message ciphertext under `encryption_secret`.
 ///
 /// Returns `None` if decryption fails, as it does (except with negligible probability) when `encryption_secret` is
 /// not the secret the message was encrypted under.
 unconstrained fn decrypt_with_encryption_secret(
-    masked_fields: BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN - SALT_OR_EPH_PK_X_SIZE_IN_FIELDS>,
+    ciphertext: [Field; MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS],
     encryption_secret: Field,
 ) -> Option<BoundedVec<Field, MESSAGE_PLAINTEXT_LEN>> {
-    let unmasked_fields = masked_fields.mapi(|i, field| {
-        let unmasked = unmask_field(encryption_secret, i, field);
-        // If we failed to unmask the field, we are dealing with the random padding. We'll ignore it later, so we can
-        // simply set it to 0
-        unmasked.unwrap_or(0)
+    let unmasked_fields = unmask_fields(ciphertext, encryption_secret).map(|unmasked| {
+        // Content fields hold 31 bytes each, so a field that does not fit in 31 bytes is random padding. We'll
+        // ignore it later, so we can simply set it to 0
+        if unmasked.lt(TWO_POW_248) {
+            unmasked
+        } else {
+            0
+        }
     });
-    let ciphertext_without_first_field = decode_bytes_from_fields(unmasked_fields);
+    let ciphertext_bytes = decode_bytes_from_fields(BoundedVec::<Field, MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS>::from_array(
+        unmasked_fields,
+    ));
 
     // Derive symmetric keys:
     let pairs = derive_aes_symmetric_key_and_iv_from_encryption_secret::<2>(encryption_secret);
@@ -548,7 +431,7 @@ unconstrained fn decrypt_with_encryption_secret(
     // Extract the header ciphertext
     let header_start = 0;
     let header_ciphertext: [u8; HEADER_CIPHERTEXT_SIZE_IN_BYTES] =
-        array::subarray(ciphertext_without_first_field.storage(), header_start);
+        array::subarray(ciphertext_bytes.storage(), header_start);
     // We need to convert the array to a BoundedVec because the oracle expects a BoundedVec as it's designed to work
     // with messages with unknown length at compile time. This would not be necessary here as the header ciphertext
     // length is fixed. But we do it anyway to not have to have duplicate oracles.
@@ -562,11 +445,11 @@ unconstrained fn decrypt_with_encryption_secret(
             // Extract and decrypt main ciphertext
             let ciphertext_start = header_start + HEADER_CIPHERTEXT_SIZE_IN_BYTES;
             let ciphertext_with_padding: [u8; MESSAGE_PLAINTEXT_SIZE_IN_BYTES] =
-                array::subarray(ciphertext_without_first_field.storage(), ciphertext_start);
+                array::subarray(ciphertext_bytes.storage(), ciphertext_start);
             BoundedVec::from_parts(ciphertext_with_padding, ciphertext_length)
         })
         // Decrypt main ciphertext and return it
-        .and_then(|ciphertext| try_aes128_decrypt(ciphertext, body_iv, body_sym_key))
+        .and_then(|body_ciphertext| try_aes128_decrypt(body_ciphertext, body_iv, body_sym_key))
         // Convert bytes back to fields (32 bytes per field). Returns None if the actual bytes are not valid.
         .and_then(|plaintext_bytes| try_decode_fields_from_bytes(plaintext_bytes))
 }
@@ -586,7 +469,7 @@ unconstrained fn extract_ciphertext_length<let N: u32>(header: BoundedVec<u8, N>
     // A header decrypted with the wrong key is a pseudorandom block, which only has this exact length after padding
     // removal if it ends in the 14 bytes of PKCS#7 padding a 2-byte header gets. A wrong key is therefore rejected
     // with probability 1 - 2^-112, which makes it safe to try decrypting a message with several keys and keep the
-    // first result (e.g. try with the messaging secret, and if that fails then try with an ECDH-derived secret).
+    // first result.
     if header.len() == HEADER_PLAINTEXT_SIZE_IN_BYTES {
         Option::some(((header.get(0) as u32) << 8) | (header.get(1) as u32))
     } else {
@@ -594,44 +477,8 @@ unconstrained fn extract_ciphertext_length<let N: u32>(header: BoundedVec<u8, N>
     }
 }
 
-/// 2^248: upper bound for values that fit in 31 bytes
-global TWO_POW_248: Field = 2.pow_32(248);
-
-/// Removes the Poseidon2-derived mask from a ciphertext field. Returns the unmasked value if it fits in 31 bytes
-/// (a content field), or `None` if it doesn't (random padding). Unconstrained to prevent accidental use in
-/// constrained context.
-unconstrained fn unmask_field(encryption_secret: Field, index: u32, masked: Field) -> Option<Field> {
-    let unmasked = masked - derive_encryption_secret_field_mask(encryption_secret, index);
-    if unmasked.lt(TWO_POW_248) {
-        Option::some(unmasked)
-    } else {
-        Option::none()
-    }
-}
-
-/// Produces a random valid address point, i.e. one that is on the curve. This is equivalent to calling
-/// [`AztecAddress::to_address_point`] on a random valid address.
-unconstrained fn random_address_point() -> AddressPoint {
-    let mut result = std::mem::zeroed();
-
-    loop {
-        // We simply produce random x coordinates until we find one that is on the curve. About half of the x
-        // coordinates fulfill this condition, so this should only take a few iterations at most.
-        let x_coord = random();
-        let point = point_from_x_coord_and_sign(x_coord, true);
-        if point.is_some() {
-            result = AddressPoint { inner: point.unwrap() };
-            break;
-        }
-    }
-
-    result
-}
-
-mod test {
+pub(crate) mod test {
     use crate::{
-        ephemeral::EphemeralArray,
-        keys::ecdh_shared_secret::{compute_app_siloed_shared_secret_from_point, derive_ecdh_shared_secret},
         messages::encoding::{
             AES128_PKCS7_EXPANSION_IN_BYTES, HEADER_CIPHERTEXT_SIZE_IN_BYTES, MESSAGE_PLAINTEXT_LEN,
             MESSAGE_PLAINTEXT_SIZE_IN_BYTES,
@@ -639,101 +486,10 @@ mod test {
         test::helpers::test_environment::TestEnvironment,
         utils::point::point_from_x_coord_and_sign,
     };
-    use crate::protocol::{address::AztecAddress, traits::FromField};
-    use super::{
-        decrypt_with_ecdh_secret, decrypt_with_messaging_secret, encode_header, encrypt_with_ecdh_secret,
-        encrypt_with_messaging_secret, random_address_point,
-    };
-    use std::{embedded_curve_ops::EmbeddedCurveScalar, test::OracleMock};
+    use super::{decrypt_with_messaging_secret, encode_header, encrypt_with_messaging_secret};
+    use std::test::OracleMock;
 
-    #[test]
-    unconstrained fn encrypt_decrypt_with_ecdh_secret_deterministic() {
-        let env = TestEnvironment::new();
-
-        // Message decryption requires oracles that are only available during private execution
-        env.private_context(|context| {
-            let contract_address = context.this_address();
-            let plaintext = [1, 2, 3];
-
-            let recipient = AztecAddress::from_field(
-                0x25afb798ea6d0b8c1618e50fdeafa463059415013d3b7c75d46abf5e242be70c,
-            );
-
-            // Mock random values for deterministic test
-            let eph_sk = 0x1358d15019d4639393d62b97e1588c095957ce74a1c32d6ec7d62fe6705d9538;
-            let _ = OracleMock::mock("aztec_misc_getRandomField").returns(eph_sk).times(1);
-
-            let randomness = 0x0101010101010101010101010101010101010101010101010101010101010101;
-            let _ = OracleMock::mock("aztec_misc_getRandomField").returns(randomness).times(1000000);
-
-            // Encrypt the message
-            let encrypted_message = BoundedVec::from_array(encrypt_with_ecdh_secret(
-                plaintext,
-                recipient,
-                contract_address,
-            ));
-
-            // Compute the same app-siloed shared secret that the oracle would return
-            let raw_shared_secret = derive_ecdh_shared_secret(
-                EmbeddedCurveScalar::from_field(eph_sk),
-                recipient.to_address_point().unwrap().inner,
-            );
-            let app_siloed_shared_secret =
-                compute_app_siloed_shared_secret_from_point(raw_shared_secret, contract_address);
-
-            // The shared secrets oracle is batched: it returns a slot pointing at an EphemeralArray populated with the
-            // per-key results. Set up that array with the single expected secret and mock the oracle to return its
-            // slot.
-            let response_slot: Field = 99;
-            let response_array: EphemeralArray<Field> = EphemeralArray::at(response_slot);
-            response_array.push(app_siloed_shared_secret);
-            let _ = OracleMock::mock("aztec_utl_getSharedSecrets").returns(response_slot);
-
-            // Decrypt the message
-            let decrypted = decrypt_with_ecdh_secret(encrypted_message, recipient, contract_address).unwrap();
-
-            // The decryption function spits out a BoundedVec because it's designed to work with messages with unknown
-            // length at compile time. For this reason we need to convert the original input to a BoundedVec.
-            let plaintext_bvec = BoundedVec::<Field, MESSAGE_PLAINTEXT_LEN>::from_array(plaintext);
-
-            // Verify decryption matches original plaintext
-            assert_eq(decrypted, plaintext_bvec, "Decrypted bytes should match original plaintext");
-        });
-    }
-
-    #[test]
-    unconstrained fn encrypt_decrypt_with_ecdh_secret_random() {
-        // Same as `encrypt_decrypt_with_ecdh_secret_deterministic`, except we don't mock any of the oracles and rely on
-        // `TestEnvironment` instead.
-        let mut env = TestEnvironment::new();
-
-        let recipient = env.create_light_account();
-
-        env.private_context(|context| {
-            let contract_address = context.this_address();
-            let plaintext = [1, 2, 3];
-            let ciphertext = encrypt_with_ecdh_secret(plaintext, recipient, contract_address);
-
-            assert_eq(
-                decrypt_with_ecdh_secret(
-                    BoundedVec::from_array(ciphertext),
-                    recipient,
-                    contract_address,
-                )
-                    .unwrap(),
-                BoundedVec::from_array(plaintext),
-            );
-        });
-    }
-
-    #[test]
-    unconstrained fn encrypt_to_invalid_address() {
-        // x = 3 is a non-residue for this curve, resulting in an invalid address
-        let invalid_address = AztecAddress { inner: 3 };
-        let contract_address = AztecAddress { inner: 42 };
-
-        let _ = encrypt_with_ecdh_secret([1, 2, 3, 4], invalid_address, contract_address);
-    }
+    global MESSAGING_SECRET: Field = 42;
 
     // Documents the PKCS#7 padding behavior that `encrypt_with_encryption_secret` relies on (see its static_assert).
     #[test]
@@ -753,24 +509,17 @@ mod test {
 
     #[test]
     unconstrained fn encrypt_decrypt_max_size_plaintext() {
-        let mut env = TestEnvironment::new();
-        let recipient = env.create_light_account();
+        let env = TestEnvironment::new();
 
-        env.private_context(|context| {
-            let contract_address = context.this_address();
+        env.private_context(|_context| {
             let mut plaintext = [0; MESSAGE_PLAINTEXT_LEN];
             for i in 0..MESSAGE_PLAINTEXT_LEN {
                 plaintext[i] = i as Field;
             }
-            let ciphertext = encrypt_with_ecdh_secret(plaintext, recipient, contract_address);
+            let message = encrypt_with_messaging_secret(plaintext, MESSAGING_SECRET);
 
             assert_eq(
-                decrypt_with_ecdh_secret(
-                    BoundedVec::from_array(ciphertext),
-                    recipient,
-                    contract_address,
-                )
-                    .unwrap(),
+                decrypt_with_messaging_secret(message, MESSAGING_SECRET).unwrap(),
                 BoundedVec::from_array(plaintext),
             );
         });
@@ -778,71 +527,23 @@ mod test {
 
     #[test(should_fail_with = "Plaintext length exceeds MESSAGE_PLAINTEXT_LEN")]
     unconstrained fn encrypt_oversized_plaintext() {
-        let address = AztecAddress { inner: 3 };
-        let contract_address = AztecAddress { inner: 42 };
         let plaintext: [Field; MESSAGE_PLAINTEXT_LEN + 1] = [0; MESSAGE_PLAINTEXT_LEN + 1];
-        let _ = encrypt_with_ecdh_secret(plaintext, address, contract_address);
-    }
-
-    #[test]
-    unconstrained fn random_address_point_produces_valid_points() {
-        // About half of random addresses are invalid, so testing just a couple gives us high confidence that
-        // `random_address_point` is indeed producing valid addresses.
-        for _ in 0..10 {
-            let random_address = AztecAddress { inner: random_address_point().inner.x };
-            assert(random_address.to_address_point().is_some());
-        }
-    }
-
-    #[test]
-    unconstrained fn decrypt_invalid_ephemeral_public_key() {
-        let mut env = TestEnvironment::new();
-
-        let recipient = env.create_light_account();
-
-        env.private_context(|context| {
-            let contract_address = context.this_address();
-            let plaintext = [1, 2, 3, 4];
-            let ciphertext = encrypt_with_ecdh_secret(plaintext, recipient, contract_address);
-
-            // The first field of the ciphertext is the x-coordinate of the ephemeral public key. We set it to a known
-            // non-residue (3), causing `decrypt_with_ecdh_secret` to fail to produce a decryption shared secret.
-            let mut bad_ciphertext = BoundedVec::from_array(ciphertext);
-            bad_ciphertext.set(0, 3);
-
-            assert(decrypt_with_ecdh_secret(bad_ciphertext, recipient, contract_address).is_none());
-        });
-    }
-
-    #[test]
-    unconstrained fn decrypt_returns_none_on_empty_ciphertext() {
-        let mut env = TestEnvironment::new();
-        let recipient = env.create_light_account();
-
-        env.private_context(|context| {
-            let contract_address = context.this_address();
-            assert(decrypt_with_ecdh_secret(BoundedVec::new(), recipient, contract_address).is_none());
-        });
+        let _ = encrypt_with_messaging_secret(plaintext, MESSAGING_SECRET);
     }
 
     // Mocks the header AES decrypt oracle to return an empty result. The TS oracle never throws on invalid
     // input: it decrypts to garbage bytes or returns empty
     #[test]
     unconstrained fn decrypt_returns_none_on_empty_header() {
-        let mut env = TestEnvironment::new();
-        let recipient = env.create_light_account();
+        let env = TestEnvironment::new();
 
-        env.private_context(|context| {
-            let contract_address = context.this_address();
-            let plaintext = [1, 2, 3];
-            let ciphertext = BoundedVec::from_array(
-                encrypt_with_ecdh_secret(plaintext, recipient, contract_address),
-            );
+        env.private_context(|_context| {
+            let message = encrypt_with_messaging_secret([1, 2, 3], MESSAGING_SECRET);
 
             let empty_header = BoundedVec::<u8, HEADER_CIPHERTEXT_SIZE_IN_BYTES>::new();
             let _ = OracleMock::mock("aztec_utl_decryptAes128").returns(Option::some(empty_header)).times(1);
 
-            assert(decrypt_with_ecdh_secret(ciphertext, recipient, contract_address).is_none());
+            assert(decrypt_with_messaging_secret(message, MESSAGING_SECRET).is_none());
         });
     }
 
@@ -850,22 +551,17 @@ mod test {
     // allowed value, verifying the edge case is handled correctly.
     #[test]
     unconstrained fn decrypt_returns_none_on_oversized_ciphertext_length() {
-        let mut env = TestEnvironment::new();
-        let recipient = env.create_light_account();
+        let env = TestEnvironment::new();
 
-        env.private_context(|context| {
-            let contract_address = context.this_address();
-            let plaintext = [1, 2, 3];
-            let ciphertext = BoundedVec::from_array(
-                encrypt_with_ecdh_secret(plaintext, recipient, contract_address),
-            );
+        env.private_context(|_context| {
+            let message = encrypt_with_messaging_secret([1, 2, 3], MESSAGING_SECRET);
 
             let bad_header = BoundedVec::<u8, HEADER_CIPHERTEXT_SIZE_IN_BYTES>::from_array(encode_header(
                 MESSAGE_PLAINTEXT_SIZE_IN_BYTES + 1,
             ));
             let _ = OracleMock::mock("aztec_utl_decryptAes128").returns(Option::some(bad_header)).times(1);
 
-            assert(decrypt_with_ecdh_secret(ciphertext, recipient, contract_address).is_none());
+            assert(decrypt_with_messaging_secret(message, MESSAGING_SECRET).is_none());
         });
     }
 
@@ -873,15 +569,11 @@ mod test {
     // with a wrong key may leave behind. The body is the genuine one, so only the header length check rejects it.
     #[test]
     unconstrained fn decrypt_returns_none_on_header_longer_than_two_bytes() {
-        let mut env = TestEnvironment::new();
-        let recipient = env.create_light_account();
+        let env = TestEnvironment::new();
 
-        env.private_context(|context| {
-            let contract_address = context.this_address();
+        env.private_context(|_context| {
             let plaintext = [1, 2, 3];
-            let ciphertext = BoundedVec::from_array(
-                encrypt_with_ecdh_secret(plaintext, recipient, contract_address),
-            );
+            let message = encrypt_with_messaging_secret(plaintext, MESSAGING_SECRET);
 
             let mut long_header = BoundedVec::<u8, HEADER_CIPHERTEXT_SIZE_IN_BYTES>::from_array(encode_header(
                 plaintext.len() * 32 + AES128_PKCS7_EXPANSION_IN_BYTES,
@@ -889,7 +581,7 @@ mod test {
             long_header.push(0);
             let _ = OracleMock::mock("aztec_utl_decryptAes128").returns(Option::some(long_header)).times(1);
 
-            assert(decrypt_with_ecdh_secret(ciphertext, recipient, contract_address).is_none());
+            assert(decrypt_with_messaging_secret(message, MESSAGING_SECRET).is_none());
         });
     }
 
@@ -898,12 +590,11 @@ mod test {
         let env = TestEnvironment::new();
 
         env.private_context(|_context| {
-            let messaging_secret = 42;
             let plaintext = [1, 2, 3];
-            let ciphertext = encrypt_with_messaging_secret(plaintext, messaging_secret);
+            let message = encrypt_with_messaging_secret(plaintext, MESSAGING_SECRET);
 
             assert_eq(
-                decrypt_with_messaging_secret(BoundedVec::from_array(ciphertext), messaging_secret).unwrap(),
+                decrypt_with_messaging_secret(message, MESSAGING_SECRET).unwrap(),
                 BoundedVec::from_array(plaintext),
             );
         });
@@ -914,53 +605,47 @@ mod test {
         let env = TestEnvironment::new();
 
         env.private_context(|_context| {
-            let messaging_secret = 42;
-            let ciphertext = encrypt_with_messaging_secret([1, 2, 3], messaging_secret);
+            let message = encrypt_with_messaging_secret([1, 2, 3], MESSAGING_SECRET);
 
-            assert(decrypt_with_messaging_secret(BoundedVec::from_array(ciphertext), messaging_secret + 1).is_none());
+            assert(decrypt_with_messaging_secret(message, MESSAGING_SECRET + 1).is_none());
         });
     }
 
     #[test]
-    unconstrained fn decrypt_with_messaging_secret_rejects_an_ecdh_secret_ciphertext() {
-        let mut env = TestEnvironment::new();
-        let recipient = env.create_light_account();
-
-        env.private_context(|context| {
-            let ciphertext = encrypt_with_ecdh_secret([1, 2, 3], recipient, context.this_address());
-
-            assert(decrypt_with_messaging_secret(BoundedVec::from_array(ciphertext), 42).is_none());
-        });
-    }
-
-    #[test]
-    unconstrained fn decrypt_with_ecdh_secret_rejects_a_messaging_secret_ciphertext() {
-        let mut env = TestEnvironment::new();
-        let recipient = env.create_light_account();
-
-        env.private_context(|context| {
-            let ciphertext = encrypt_with_messaging_secret([1, 2, 3], 42);
-
-            assert(decrypt_with_ecdh_secret(
-                BoundedVec::from_array(ciphertext),
-                recipient,
-                context.this_address(),
-            )
-                .is_none());
-        });
-    }
-
-    #[test]
-    unconstrained fn messaging_secret_ciphertext_starts_with_a_valid_x_coordinate() {
+    unconstrained fn decrypt_with_messaging_secret_rejects_another_salt() {
         let env = TestEnvironment::new();
 
         env.private_context(|_context| {
-            // About half of all fields are not valid x-coordinates, so a few ciphertexts give high confidence that the
-            // salt always is one, as the ephemeral public key x-coordinate it stands in for.
+            let mut message = encrypt_with_messaging_secret([1, 2, 3], MESSAGING_SECRET);
+            message.salt += 1;
+
+            assert(decrypt_with_messaging_secret(message, MESSAGING_SECRET).is_none());
+        });
+    }
+
+    #[test]
+    unconstrained fn messaging_secret_salt_is_a_valid_x_coordinate() {
+        let env = TestEnvironment::new();
+
+        env.private_context(|_context| {
+            // About half of all fields are not valid x-coordinates, so a few salts give high confidence that each one
+            // is, as the ephemeral public key x-coordinates that other messages carry in its place are.
             for _ in 0..10 {
-                let ciphertext = encrypt_with_messaging_secret([1, 2, 3], 42);
-                assert(point_from_x_coord_and_sign(ciphertext[0], true).is_some());
+                let message = encrypt_with_messaging_secret([1, 2, 3], MESSAGING_SECRET);
+                assert(point_from_x_coord_and_sign(message.salt, true).is_some());
             }
+        });
+    }
+
+    #[test]
+    unconstrained fn encrypting_twice_with_a_messaging_secret_uses_different_salts() {
+        let env = TestEnvironment::new();
+
+        env.private_context(|_context| {
+            let message = encrypt_with_messaging_secret([1, 2, 3], MESSAGING_SECRET);
+            let other_message = encrypt_with_messaging_secret([1, 2, 3], MESSAGING_SECRET);
+
+            assert(other_message.salt != message.salt);
         });
     }
 }

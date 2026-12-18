@@ -646,7 +646,7 @@ describe('LogService', () => {
       ).rejects.toThrow('only have legacy streams');
     });
 
-    it.each([MessagingSecretKind.HANDSHAKE, MessagingSecretKind.HYBRID])(
+    it.each([MessagingSecretKind.HANDSHAKE, MessagingSecretKind.HYBRID, MessagingSecretKind.ECDH])(
       'rejects a search with kind %s, whose secrets PXE does not derive or store',
       async kind => {
         await expect(logService.fetchTaggedLogs(contractAddress, recipient, [kind], [], [])).rejects.toThrow(

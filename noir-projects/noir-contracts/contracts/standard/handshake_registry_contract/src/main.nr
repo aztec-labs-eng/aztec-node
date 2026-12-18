@@ -52,11 +52,7 @@ pub contract HandshakeRegistry {
     };
     use aztec::{
         ephemeral::EphemeralArray,
-        keys::{
-            ecdh_shared_secret::{compute_app_siloed_shared_secret_from_point, derive_ecdh_shared_secret},
-            ephemeral::generate_positive_ephemeral_key_pair,
-            getters::get_public_keys,
-        },
+        keys::{ecdh_shared_secret::create_app_siloed_ecdh_shared_secret, getters::get_public_keys},
         macros::{functions::{external, internal}, storage::storage},
         messages::delivery::{
             handshake::{
@@ -103,7 +99,7 @@ pub contract HandshakeRegistry {
     fn non_interactive_handshake(sender: AztecAddress, recipient: AztecAddress) -> AppSiloedHandshakeSecrets {
         let (eph_pk, handshake_secret) = self.internal._generate_handshake_secret(recipient);
 
-        NonInteractiveHandshakeMessage::new(recipient, eph_pk.x, self.context.this_address()).emit(self.context);
+        NonInteractiveHandshakeMessage::new(recipient, eph_pk.x).emit(self.context);
 
         self.internal._store(sender, recipient, handshake_secret, HandshakeDetails::non_interactive())
     }
@@ -297,18 +293,15 @@ pub contract HandshakeRegistry {
     /// If `recipient` is not a valid curve point.
     #[internal("private")]
     fn _generate_handshake_secret(recipient: AztecAddress) -> (EmbeddedCurvePoint, Field) {
-        let recipient_point =
-            recipient.to_address_point().expect(f"recipient address is not on the curve: {recipient}");
+        // `create_app_siloed_ecdh_shared_secret` returns a random secret for an invalid recipient
+        // instead of panicking, so the recipient is checked here.
+        // TODO(F-1022): skip invalid recipients instead of panicking.
+        assert(recipient.to_address_point().is_some(), f"recipient address is not on the curve: {recipient}");
 
-        // TODO(F-1021): create the ephemeral key and the app-siloed secret in one call, like the hybrid shared secret.
-        let (eph_sk, eph_pk) = generate_positive_ephemeral_key_pair();
         // The recipient's PXE reveals an ECDH secret only siloed to the contract that asks for it, so siloing `S` to
         // this contract is what lets the recipient's side of this contract derive the same handshake secret.
-        let handshake_secret = compute_app_siloed_shared_secret_from_point(
-            derive_ecdh_shared_secret(eph_sk, recipient_point.inner),
-            self.context.this_address(),
-        );
-        (eph_pk, handshake_secret)
+        let ecdh_shared_secret = create_app_siloed_ecdh_shared_secret(recipient, self.context.this_address());
+        (ecdh_shared_secret.eph_pk, ecdh_shared_secret.secret)
     }
 
     /// Stores a handshake from `sender` to `recipient` with `handshake_secret` and `details`.
