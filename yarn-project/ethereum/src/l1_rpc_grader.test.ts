@@ -262,7 +262,7 @@ describe('L1RpcGrader', () => {
     expect(grader.getOrder()).toEqual([0, 1, 2]);
   });
 
-  it('picks up where it left off when started again after stopping', async () => {
+  it('keeps what it learnt from earlier probes when started', async () => {
     jest.useFakeTimers();
     try {
       const grader = makeGrader();
