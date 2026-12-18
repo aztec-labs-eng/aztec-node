@@ -247,12 +247,15 @@ Do not use `diff` as an analysis, since timestamps or random values will mean th
 
 ## Key Behavior
 
-1. **Use local file if provided** - never re-download
-2. If only hash or `ci.aztec-labs.com` url given and file not at `/tmp/<hash>.log`, then download via `yarn ci dlog <hash> > /tmp/<hash>.log 2>&1`
-3. **Always check Jest report at end first** to identify actual failure
-4. For huge logs (>10k lines): grep for ERROR/WARN first, then expand context
-5. **Return summary, not raw content** - extract only relevant snippets
-6. When comparing: align by test markers, find divergence points
+1. Start with the supplied local file or excerpts.
+2. On Labsbox, use `ci_dashboard_log` when available. Pass the log ID or URL.
+3. Otherwise, use `read_log` with the log ID. Follow `next_offset` for more pages.
+4. Use configured `yarn ci dlog <id>` when the CI log tool is unavailable.
+5. Check the Jest report near the end to identify the failure.
+6. For huge logs (>10k lines), grep for ERROR/WARN first, then expand context.
+7. On Labsbox, use `pattern` to find ERROR and WARN lines before expanding context.
+8. Return a summary with relevant snippets and timestamps. Omit raw log content.
+9. For comparisons, align test markers and find divergence points.
 
 ## Example Analysis Flow
 

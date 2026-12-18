@@ -266,6 +266,16 @@ describe('Config', () => {
       const { parseEnv } = optionalNumberConfigHelper();
       expect(() => parseEnv!('not-a-number')).toThrow();
     });
+
+    it('runs the validation function on the parsed value', () => {
+      const { parseEnv } = optionalNumberConfigHelper(val => {
+        if (val < 1) {
+          throw new Error('must be at least 1');
+        }
+      });
+      expect(parseEnv!('4')).toBe(4);
+      expect(() => parseEnv!('0')).toThrow('must be at least 1');
+    });
   });
 
   describe('bigintConfigHelper', () => {

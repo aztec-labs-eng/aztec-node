@@ -32,7 +32,7 @@ import { SequencerClient } from '@aztec-labs/sequencer-client';
 import { AutomineSequencer } from '@aztec-labs/sequencer-client/automine';
 import type { AvmSimulator } from '@aztec-labs/simulator/server';
 import type { SlasherClientInterface } from '@aztec-labs/slasher';
-import { STANDARD_MULTI_CALL_ENTRYPOINT_ADDRESS } from '@aztec-labs/standard-contracts/multi-call-entrypoint';
+import { LatestStandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import {
   type ArchiveBlockParameter,
@@ -956,7 +956,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
       classRegistry: ProtocolContractAddress.ContractClassRegistry,
       feeJuice: ProtocolContractAddress.FeeJuice,
       instanceRegistry: ProtocolContractAddress.ContractInstanceRegistry,
-      multiCallEntrypoint: STANDARD_MULTI_CALL_ENTRYPOINT_ADDRESS,
+      multiCallEntrypoint: LatestStandardContractAddress.MultiCallEntrypoint,
     });
   }
 

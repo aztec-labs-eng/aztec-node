@@ -1,8 +1,8 @@
 use crate::{
     context::{PrivateContext, UtilityContext},
+    ephemeral::EphemeralArray,
     note::{
         ConfirmedNote,
-        constants::MAX_NOTES_PER_PAGE,
         lifecycle::{create_note, destroy_note},
         note_getter::{get_notes, view_notes},
         note_getter_options::NoteGetterOptions,
@@ -12,7 +12,11 @@ use crate::{
     },
     state_vars::OwnedStateVariable,
 };
-use crate::protocol::{address::AztecAddress, constants::MAX_NOTE_HASH_READ_REQUESTS_PER_CALL, traits::Packable};
+use crate::protocol::{
+    address::AztecAddress,
+    constants::MAX_NOTE_HASH_READ_REQUESTS_PER_CALL,
+    traits::{Packable, Serialize},
+};
 
 mod test;
 
@@ -344,22 +348,13 @@ impl<Note> PrivateSet<Note, UtilityContext>
 where
     Note: NoteType + NoteHash + Eq,
 {
-    /// Returns a collection of notes which belong to this PrivateSet, according to the given selection `options`.
-    ///
-    /// Notice that this function is executable only within a UtilityContext, which is an unconstrained environment on
-    /// the user's local device.
-    ///
-    /// # Arguments
-    ///
-    /// - `options` - See NoteGetterOptions. Enables the caller to specify the properties of the notes that must be
-    /// returned by the oracle call to the PXE.
-    ///
+    /// Returns every note which belongs to this PrivateSet and matches the given selection `options`.
     pub unconstrained fn view_notes(
         self,
         mut options: NoteViewerOptions<Note, <Note as Packable>::N>,
-    ) -> BoundedVec<Note, MAX_NOTES_PER_PAGE>
+    ) -> EphemeralArray<Note>
     where
-        Note: Packable,
+        Note: Packable + Serialize,
     {
         std::static_assert(options.owner.is_none(), "Owner cannot be set in view_notes");
 

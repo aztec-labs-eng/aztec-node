@@ -6,9 +6,7 @@ import { Timer } from '@aztec-labs/foundation/timer';
 import { type AztecLMDBStoreV2, openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { LazyProtocolContractsProvider } from '@aztec-labs/protocol-contracts/providers/lazy';
 import { ContractStore } from '@aztec-labs/pxe/client/lazy';
-import { getStandardAuthRegistry } from '@aztec-labs/standard-contracts/auth-registry/lazy';
-import { getStandardHandshakeRegistry } from '@aztec-labs/standard-contracts/handshake-registry/lazy';
-import { getStandardPostQuantumPublicKeyRegistry } from '@aztec-labs/standard-contracts/post-quantum-public-key-registry/lazy';
+import { getStandardContracts } from '@aztec-labs/standard-contracts/lazy';
 import { getContractClassFromArtifact } from '@aztec-labs/stdlib/contract';
 import { existsSync } from 'node:fs';
 import { cpus } from 'node:os';
@@ -24,7 +22,7 @@ void BarretenbergSync.initSingleton({ backend: BackendType.Wasm });
 
 /**
  * Opens a fresh LMDB in a tmp dir and writes the protocol contracts in
- * {@link TXE_REQUIRED_PROTOCOL_CONTRACTS} plus the standard AuthRegistry, HandshakeRegistry and
+ * {@link TXE_REQUIRED_PROTOCOL_CONTRACTS} plus every version of the standard AuthRegistry, HandshakeRegistry and
  * PostQuantumPublicKeyRegistry, and the SchnorrAccount artifact, returning the store and the SchnorrAccount class id
  * (hex). Workers clone the store from its directory whenever they start, so the caller deletes it once no more workers
  * can start.
@@ -35,7 +33,7 @@ export async function buildSharedContractStore(): Promise<{ kvStore: AztecLMDBSt
   const provider = new LazyProtocolContractsProvider();
   const [protocolContracts, standardContracts, schnorrArtifact] = await Promise.all([
     Promise.all(TXE_REQUIRED_PROTOCOL_CONTRACTS.map(name => provider.getProtocolContractArtifact(name))),
-    Promise.all([getStandardAuthRegistry(), getStandardHandshakeRegistry(), getStandardPostQuantumPublicKeyRegistry()]),
+    getStandardContracts(['AuthRegistry', 'HandshakeRegistry', 'PostQuantumPublicKeyRegistry']),
     getSchnorrAccountContractArtifact(),
   ]);
   const schnorrClass = await getContractClassFromArtifact(schnorrArtifact);
@@ -145,11 +143,6 @@ export class TXEDispatcherPool {
     // TXE still doesn't scale well beyond 16 workers due to contention
     this.maxWorkers = Math.max(1, opts.workers ?? Math.min(cpus().length, 16));
     this.readyPromise = this.init();
-  }
-
-  /** Resolves once the shared protocol-contracts store is built. Workers spawn lazily on demand. */
-  public ready(): Promise<void> {
-    return this.readyPromise;
   }
 
   private async init(): Promise<void> {

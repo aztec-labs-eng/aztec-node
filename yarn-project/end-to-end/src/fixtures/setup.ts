@@ -46,12 +46,8 @@ import { protocolContractsHash } from '@aztec-labs/protocol-contracts';
 import type { ProverNodeConfig, ProverNodeDeps } from '@aztec-labs/prover-node';
 import { type PXEConfig, type PXECreationOptions, getPXEConfig } from '@aztec-labs/pxe/server';
 import type { CheckpointProposalJobTestHooks, SequencerClient } from '@aztec-labs/sequencer-client';
-import { AuthRegistryArtifact, getStandardAuthRegistry } from '@aztec-labs/standard-contracts/auth-registry';
-import {
-  HandshakeRegistryArtifact,
-  getStandardHandshakeRegistry,
-} from '@aztec-labs/standard-contracts/handshake-registry';
-import { PublicChecksArtifact, getStandardPublicChecks } from '@aztec-labs/standard-contracts/public-checks';
+import { getStandardContracts } from '@aztec-labs/standard-contracts';
+import type { StandardContractName } from '@aztec-labs/standard-contracts/data';
 import { ARTIFACT_VERSION_BEFORE_INJECTION } from '@aztec-labs/stdlib/abi';
 import {
   type ContractInstanceWithAddress,
@@ -979,56 +975,46 @@ export async function expectMappingDelta<K, V extends number | bigint>(
 }
 
 /**
- * Registers the auth_registry contract class and publishes its standard instance if not already
- * present, and registers the artifact with PXE. Publishing is required before exercising the public
- * authwit path (which relies on the AVM's deployment-nullifier check); the PXE-side registration is
- * required so revert messages from AuthRegistry calls can be enriched (otherwise assertion strings
- * surface as generic "Assertion failed:" and tests that match on the real message fail).
+ * Publishes the class and the instance of every version of a standard contract that is not published yet, and registers
+ * their artifacts with PXE.
  */
-export async function ensureAuthRegistryPublished(wallet: Wallet, from: AztecAddress) {
-  await testSpan('setup:auth-registry', async () => {
-    const { instance, contractClass } = await getStandardAuthRegistry();
+async function ensureStandardContractPublished(name: StandardContractName, wallet: Wallet, from: AztecAddress) {
+  for (const { instance, contractClass, artifact } of await getStandardContracts([name])) {
     if (!(await wallet.getContractClassMetadata(contractClass.id)).isContractClassPubliclyRegistered) {
-      await (await publishContractClass(wallet, AuthRegistryArtifact)).send({ from });
+      await (await publishContractClass(wallet, artifact)).send({ from });
     }
     if (!(await wallet.getContractMetadata(instance.address)).isContractPublished) {
       await publishInstance(wallet, instance).send({ from });
     }
-    await wallet.registerContract(instance, AuthRegistryArtifact);
-  });
+    await wallet.registerContract(instance, artifact);
+  }
 }
 
 /**
- * Registers the public_checks contract class and publishes its standard instance if not already
- * present, and registers the artifact with PXE. Required for any contract that calls
- * `privately_check_timestamp` / `privately_check_block_number` (which dispatch into the
- * deployed PublicChecks contract via an enqueued public call).
+ * Publishes every version of the standard auth_registry that is not published yet, and registers their artifacts with
+ * PXE. Publishing is required before exercising the public authwit path (which relies on the AVM's deployment-nullifier
+ * check); the PXE-side registration is required so revert messages from AuthRegistry calls can be enriched (otherwise
+ * assertion strings surface as generic "Assertion failed:" and tests that match on the real message fail).
+ */
+export async function ensureAuthRegistryPublished(wallet: Wallet, from: AztecAddress) {
+  await testSpan('setup:auth-registry', () => ensureStandardContractPublished('AuthRegistry', wallet, from));
+}
+
+/**
+ * Publishes every version of the standard public_checks that is not published yet, and registers their artifacts with
+ * PXE. Required for any contract that calls `privately_check_timestamp` / `privately_check_block_number` (which dispatch
+ * into the deployed PublicChecks contract via an enqueued public call).
  */
 export async function ensurePublicChecksPublished(wallet: Wallet, from: AztecAddress) {
-  const { instance, contractClass } = await getStandardPublicChecks();
-  if (!(await wallet.getContractClassMetadata(contractClass.id)).isContractClassPubliclyRegistered) {
-    await (await publishContractClass(wallet, PublicChecksArtifact)).send({ from });
-  }
-  if (!(await wallet.getContractMetadata(instance.address)).isContractPublished) {
-    await publishInstance(wallet, instance).send({ from });
-  }
-  await wallet.registerContract(instance, PublicChecksArtifact);
+  await ensureStandardContractPublished('PublicChecks', wallet, from);
 }
 
 /**
- * Registers the handshake_registry contract class and publishes its standard instance if not
- * already present, and registers the artifact with PXE. Required for constrained-delivery flows
- * that call into the HandshakeRegistry at its well-known address.
+ * Publishes every version of the standard handshake_registry that is not published yet, and registers their artifacts
+ * with PXE. Required for constrained-delivery flows that call into the HandshakeRegistry at its well-known address.
  */
 export async function ensureHandshakeRegistryPublished(wallet: Wallet, from: AztecAddress) {
-  const { instance, contractClass } = await getStandardHandshakeRegistry();
-  if (!(await wallet.getContractClassMetadata(contractClass.id)).isContractClassPubliclyRegistered) {
-    await (await publishContractClass(wallet, HandshakeRegistryArtifact)).send({ from });
-  }
-  if (!(await wallet.getContractMetadata(instance.address)).isContractPublished) {
-    await publishInstance(wallet, instance).send({ from });
-  }
-  await wallet.registerContract(instance, HandshakeRegistryArtifact);
+  await ensureStandardContractPublished('HandshakeRegistry', wallet, from);
 }
 
 /**

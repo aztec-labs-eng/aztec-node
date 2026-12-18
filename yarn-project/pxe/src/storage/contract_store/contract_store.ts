@@ -294,25 +294,6 @@ export class ContractStore {
     return fn && { ...fn, contractName: artifact.name };
   }
 
-  /**
-   * Retrieves the debug metadata of a specified function within a given contract class.
-   *
-   * @param contractClassId - The id of the contract class containing the function.
-   * @param selector - The function selector.
-   * @returns The corresponding function's debug metadata, or undefined.
-   */
-  public async getFunctionDebugMetadata(
-    contractClassId: Fr,
-    selector: FunctionSelector,
-  ): Promise<FunctionDebugMetadata | undefined> {
-    const artifact = await this.getContractArtifact(contractClassId);
-    if (!artifact) {
-      return undefined;
-    }
-    const fn = await findFunctionArtifactBySelector(artifact, selector);
-    return fn && getFunctionDebugMetadata(artifact, fn);
-  }
-
   public async getPublicFunctionDebugMetadata(contractClassId: Fr): Promise<FunctionDebugMetadata | undefined> {
     const artifact = await this.getContractArtifact(contractClassId);
     const fn = artifact && artifact.functions.find(f => f.functionType === FunctionType.PUBLIC);

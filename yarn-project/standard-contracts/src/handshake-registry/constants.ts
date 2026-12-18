@@ -1,16 +1,6 @@
-// Lightweight metadata leaf export for browser bundles: importing from
-// `@aztec-labs/standard-contracts/handshake-registry/constants` avoids dragging in the
-// `HandshakeRegistry.json` static import.
 import { sha256ToField } from '@aztec-labs/foundation/crypto/sha256';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
-import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { Buffer } from 'buffer';
-
-import { StandardContractAddress, StandardContractClassId, StandardContractSalt } from '../standard_contract_data.js';
-
-export const STANDARD_HANDSHAKE_REGISTRY_ADDRESS: AztecAddress = StandardContractAddress.HandshakeRegistry;
-export const STANDARD_HANDSHAKE_REGISTRY_CLASS_ID = StandardContractClassId.HandshakeRegistry;
-export const STANDARD_HANDSHAKE_REGISTRY_SALT = StandardContractSalt.HandshakeRegistry;
 
 /**
  * Request kind under which the HandshakeRegistry asks for a recipient's interactive-handshake signature through the

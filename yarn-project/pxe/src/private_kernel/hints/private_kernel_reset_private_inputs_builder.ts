@@ -132,10 +132,6 @@ export class PrivateKernelResetPrivateInputsBuilder {
     this.nextIteration = executionStack[this.executionStack.length - 1]?.publicInputs;
   }
 
-  getRequestedDimensions(): PrivateKernelResetDimensions {
-    return this.requestedDimensions;
-  }
-
   needsReset(): boolean {
     const fns: (() => boolean)[] = [
       () => this.needsResetNoteHashReadRequests(),

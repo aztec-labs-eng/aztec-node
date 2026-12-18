@@ -719,7 +719,11 @@ describe('ProverNode', () => {
   it('startProof forwards to the session manager and returns the job id', async () => {
     sessionManager.startProof.mockResolvedValue('job-5');
     await expect(proverNode.startProof(EpochNumber(5))).resolves.toBe('job-5');
-    expect(sessionManager.startProof).toHaveBeenCalledWith(EpochNumber(5));
+    expect(sessionManager.startProof).toHaveBeenCalledWith(EpochNumber(5), undefined);
+
+    sessionManager.startProof.mockResolvedValue('job-5-12');
+    await expect(proverNode.startProof(EpochNumber(5), 12)).resolves.toBe('job-5-12');
+    expect(sessionManager.startProof).toHaveBeenCalledWith(EpochNumber(5), 12);
   });
 
   it('getJobs forwards to the session manager', async () => {

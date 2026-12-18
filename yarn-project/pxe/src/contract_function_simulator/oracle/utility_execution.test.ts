@@ -11,10 +11,7 @@ import type { KeyStore } from '@aztec-labs/key-store';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { StatefulTestContractArtifact } from '@aztec-labs/noir-test-contracts.js/StatefulTest';
 import { type CircuitSimulator, WASMSimulator, toACVMField } from '@aztec-labs/simulator/client';
-import { HandshakeRegistryArtifact } from '@aztec-labs/standard-contracts/handshake-registry';
-import { STANDARD_HANDSHAKE_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/handshake-registry/constants';
-import { PostQuantumPublicKeyRegistryArtifact } from '@aztec-labs/standard-contracts/post-quantum-public-key-registry';
-import { STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/post-quantum-public-key-registry/constants';
+import { getStandardContracts } from '@aztec-labs/standard-contracts';
 import {
   type ContractArtifact,
   EventSelector,
@@ -58,7 +55,7 @@ import {
   computeHybridSharedSecret,
   deriveEcdhSharedSecretPoint,
 } from '@aztec-labs/stdlib/logs';
-import { Note, NoteDao, NoteStatus } from '@aztec-labs/stdlib/note';
+import { Comparator, Note, NoteDao, NoteStatus } from '@aztec-labs/stdlib/note';
 import { makeL2Tips, randomContractInstanceWithAddress } from '@aztec-labs/stdlib/testing';
 import {
   BlockHeader,
@@ -91,6 +88,7 @@ import type { PrivateEventStore } from '../../storage/private_event_store/privat
 import type { MessagingSecretSourcesStore } from '../../storage/tagging_store/messaging_secret_sources_store.js';
 import type { RecipientTaggingStore } from '../../storage/tagging_store/recipient_tagging_store.js';
 import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
+import { STREAM_KINDS } from '../../test_utils.js';
 import { AnchoredContractData } from '../anchored_contract_data.js';
 import { ContractFunctionSimulator } from '../contract_function_simulator.js';
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
@@ -99,14 +97,18 @@ import { BoundedVec } from '../noir-structs/bounded_vec.js';
 import type { EmbeddedCurvePoint } from '../noir-structs/embedded_curve_point.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import { EventValidationRequest } from '../noir-structs/event_validation_request.js';
-import { LEGACY_STREAM_KINDS, STREAM_KINDS } from '../noir-structs/messaging_secret_kind.js';
+import { LEGACY_STREAM_KINDS } from '../noir-structs/messaging_secret_kind.js';
+import type { NoteData } from '../noir-structs/note_data.js';
 import { NoteValidationRequest } from '../noir-structs/note_validation_request.js';
 import { Option } from '../noir-structs/option.js';
 import type { ProvidedSecret } from '../noir-structs/provided_secret.js';
+import { SortOrder } from '../pick_notes.js';
 import { TransientArrayService } from '../transient_array_service.js';
 import { ORACLE_REGISTRY } from './oracle_registry.js';
 import { FACT } from './oracle_type_mappings.js';
 import { UtilityExecutionOracle, type UtilityExecutionOracleArgs } from './utility_execution_oracle.js';
+
+const standardContracts = await getStandardContracts();
 
 describe('Utility Execution test suite', () => {
   const simulator = new WASMSimulator();
@@ -154,7 +156,6 @@ describe('Utility Execution test suite', () => {
     contractSyncService = mock<ContractSyncService>();
     l2TipsStore = mock<L2TipsProvider>();
     txResolver = new TxResolverService(aztecNode);
-    const capsuleArrays = new Map<string, Fr[][]>();
     anchorBlockHeader = BlockHeader.random();
     senderTaggingStore.getLastFinalizedIndex.mockResolvedValue(undefined);
     senderTaggingStore.getLastUsedIndex.mockResolvedValue(undefined);
@@ -166,13 +167,6 @@ describe('Utility Execution test suite', () => {
     l2TipsStore.getL2Tips.mockResolvedValue(makeL2Tips(anchorBlockHeader.globalVariables.blockNumber));
     aztecNode.getPrivateLogsByTags.mockImplementation(query => Promise.resolve(query.tags.map(() => [])));
 
-    capsuleStore.setCapsuleArray.mockImplementation((address, slot, content) => {
-      capsuleArrays.set(`${address.toString()}:${slot.toString()}`, content);
-      return Promise.resolve();
-    });
-    capsuleStore.readCapsuleArray.mockImplementation((address, slot) => {
-      return Promise.resolve(capsuleArrays.get(`${address.toString()}:${slot.toString()}`) ?? []);
-    });
     acirSimulator = new ContractFunctionSimulator({
       contractStore,
       contractClassService,
@@ -571,29 +565,32 @@ describe('Utility Execution test suite', () => {
         nestedSimulator.executeUserCircuit.mockClear();
       });
 
-      // Each standard registry with its preauthorized calls, mapped to the args each is called with.
-      describe.each([
-        {
-          name: 'HandshakeRegistry',
-          address: STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
-          artifact: HandshakeRegistryArtifact,
-          preauthorizedCalls: new Map<string, Fr[]>([
+      // The preauthorized calls of each standard contract that has any, mapped to the args each is called with. A version
+      // has those of the functions that it declares.
+      const preauthorizedCalls = new Map<string, Map<string, Fr[]>>([
+        [
+          'HandshakeRegistry',
+          new Map([
             ['get_incoming_handshakes', []],
             ['get_outgoing_handshakes', [Fr.random(), Fr.random(), Fr.ZERO]],
+            ['get_non_interactive_handshakes', [Fr.random(), Fr.ZERO]],
+            ['get_app_siloed_secrets', [Fr.random(), Fr.random()]],
           ]),
-        },
-        {
-          name: 'PostQuantumPublicKeyRegistry',
-          address: STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS,
-          artifact: PostQuantumPublicKeyRegistryArtifact,
-          preauthorizedCalls: new Map<string, Fr[]>([['get_post_quantum_public_key', [Fr.random()]]]),
-        },
-      ])('$name', ({ address, artifact, preauthorizedCalls }) => {
-        it.each(artifact.functions.map(fn => fn.name))('authorizes %s only if it is preauthorized', async name => {
+        ],
+        ['PostQuantumPublicKeyRegistry', new Map([['get_post_quantum_public_key', [Fr.random()]]])],
+      ]);
+
+      it.each(
+        standardContracts.flatMap(({ artifact, version, address }) =>
+          artifact.functions.map(fn => ({ contract: artifact.name, version, name: fn.name, address, artifact })),
+        ),
+      )(
+        'authorizes $name of $contract $version only if it is preauthorized',
+        async ({ contract, name, address, artifact }) => {
           const selector = await prepareNestedUtilityCall(address, artifact, name);
 
-          if (preauthorizedCalls.has(name)) {
-            const args = preauthorizedCalls.get(name) ?? [];
+          const args = preauthorizedCalls.get(contract)?.get(name);
+          if (args) {
             await expect(utilityExecutionOracle.callUtilityFunction(address, selector, args)).resolves.toEqual([]);
             expect(contractSyncService.ensureContractSynced).toHaveBeenCalled();
             expect(nestedSimulator.executeUserCircuit).toHaveBeenCalled();
@@ -604,8 +601,8 @@ describe('Utility Execution test suite', () => {
             expect(contractSyncService.ensureContractSynced).not.toHaveBeenCalled();
             expect(nestedSimulator.executeUserCircuit).not.toHaveBeenCalled();
           }
-        });
-      });
+        },
+      );
     });
 
     // `summed_values` asserts that its contract is initialized, then sums the owner's notes. How its initialization
@@ -1051,6 +1048,66 @@ describe('Utility Execution test suite', () => {
         );
 
         expect(result.readAll(service)).toEqual([true, false, true]);
+      });
+    });
+
+    describe('getAllNotes', () => {
+      const service = new EphemeralArrayService();
+      const storageSlot = new Fr(13);
+      const storedValues = [5, 11, 0, 8, 3, 1, 10, 7, 2, 9, 4, 6];
+      const wholeField = Fr.SIZE_IN_BYTES;
+
+      const valuesOf = (notes: EphemeralArray<NoteData>) =>
+        notes.readAll(service).map(({ note }) => Number(note.items[0].toBigInt()));
+
+      beforeEach(async () => {
+        noteStore.getNotes.mockResolvedValue(
+          await Promise.all(
+            storedValues.map(value =>
+              NoteDao.random({ contractAddress, storageSlot, note: new Note([new Fr(value)]) }),
+            ),
+          ),
+        );
+      });
+
+      it('returns every note when nothing is selected', async () => {
+        const notes = await utilityExecutionOracle.getAllNotes(
+          Option.none(),
+          storageSlot,
+          0,
+          [0],
+          [0],
+          [0],
+          [Fr.ZERO],
+          [0],
+          [0],
+          [0],
+          [0],
+          [SortOrder.NADA],
+          NoteStatus.ACTIVE,
+        );
+
+        expect(valuesOf(notes)).toEqual(storedValues);
+      });
+
+      it('returns every selected note, sorted as requested', async () => {
+        const notes = await utilityExecutionOracle.getAllNotes(
+          Option.none(),
+          storageSlot,
+          1,
+          [0],
+          [0],
+          [wholeField],
+          [new Fr(3)],
+          [Comparator.GTE],
+          [0],
+          [0],
+          [wholeField],
+          [SortOrder.ASC],
+          NoteStatus.ACTIVE,
+        );
+
+        expect(valuesOf(notes)).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11]);
       });
     });
 
@@ -1671,6 +1728,7 @@ describe('Utility Execution test suite', () => {
         simulator,
         utilityExecutor: () => Promise.resolve(),
         transientArrayService: new TransientArrayService(),
+        ephemeralArrayService: new EphemeralArrayService(),
         ...rest,
       });
     };

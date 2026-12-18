@@ -16,27 +16,11 @@ export expected_min_cmake_version=3.24
 export expected_min_node_version=26.12.0
 export expected_min_zig_version=0.15.1
 export expected_abs_rust_version=1.89.0
-export expected_abs_wasi_version=34.0
 export expected_abs_foundry_version=1.8.5
 export expected_abs_yarn_version=4.13.0
 
 function ensure {
   command -v $1 &>/dev/null
-}
-
-function install_wasi_sdk {
-  if cat /opt/wasi-sdk/VERSION 2> /dev/null | grep $expected_abs_wasi_version > /dev/null; then
-    return
-  fi
-  local arch=$(uname -m)
-  local os=$(os)
-  local triple=$expected_abs_wasi_version-$arch-$os
-  curl -LOs https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${expected_abs_wasi_version%%.*}/wasi-sdk-$triple.tar.gz
-  tar xzf wasi-sdk-$triple.tar.gz
-  rm wasi-sdk-$triple.tar.gz
-  echo "Installing wasi sdk at /opt/wasi-sdk..."
-  sudo rm -rf /opt/wasi-sdk
-  sudo mv wasi-sdk-$triple /opt/wasi-sdk
 }
 
 function install_foundry {
@@ -93,7 +77,7 @@ function install_ldid {
     -o $AZTEC_DEV_BIN/ldid && chmod +x $AZTEC_DEV_BIN/ldid
 }
 
-export -f install_wasi_sdk install_foundry install_zig install_rustup install_node install_node_utils install_llvm \
+export -f install_foundry install_zig install_rustup install_node install_node_utils install_llvm \
           install_yq install_ldid ensure
 
 function install_linux_deps {
@@ -107,7 +91,6 @@ function install_linux_deps {
   spinner "Installing yq..." install_yq
   spinner "Installing ldid..." install_ldid
   spinner "Installing rustup..." install_rustup
-  spinner "Installing wasi-sdk..." install_wasi_sdk
   spinner "Installing foundry..." install_foundry
   spinner "Installing zig..." install_zig
   spinner "Installing node..." install_node
@@ -131,7 +114,6 @@ function install_macos_deps {
   ln -sf "$llvm_bin/clang++" "$AZTEC_DEV_BIN/clang++-20"
   ln -sf "$llvm_bin/clang-format" "$AZTEC_DEV_BIN/clang-format-20"
 
-  spinner "Installing wasi-sdk..." install_wasi_sdk
   spinner "Installing foundry..." install_foundry
   spinner "Installing rustup..." install_rustup
   spinner "Installing zig..." install_zig
@@ -293,11 +275,6 @@ function check_toolchains {
   if ! rustup show | grep $expected_abs_rust_version > /dev/null; then
     # Cargo will download necessary version of rust at runtime but warn to update the build-image.
     echo -e "${bold}${yellow}WARN: Rust ${expected_abs_rust_version} is not installed. Update build-image.${reset}"
-  fi
-  # Check wasi-sdk version.
-  if ! cat /opt/wasi-sdk/VERSION 2> /dev/null | grep $expected_abs_wasi_version > /dev/null; then
-    echo "wasi-sdk version $expected_abs_wasi_version not found in /opt/wasi-sdk (found: $(head -n1 /opt/wasi-sdk/VERSION 2> /dev/null || echo none))."
-    toolchain_incompatible
   fi
   # Check foundry version.
   for tool in forge anvil; do
@@ -514,7 +491,7 @@ function bench {
 
 ### RELEASING ##########################################################################################################
 function versions {
-  local noir_version anvil_version node_version cmake_version clang_version zig_version rustc_version wasi_sdk_version
+  local noir_version anvil_version node_version cmake_version clang_version zig_version rustc_version
   noir_version=$(labs-aztec-toolchain/bootstrap.sh noir_version)
   anvil_version=$(anvil --version | head -n1 | sed -E 's/anvil Version: ([0-9.]+).*/\1/')
   node_version=$(node --version | cut -d 'v' -f 2)
@@ -522,7 +499,6 @@ function versions {
   clang_version=$(clang++-20 -dumpversion)
   zig_version=$(zig version)
   rustc_version=$(rustc --version | cut -d' ' -f2)
-  wasi_sdk_version=$(cat /opt/wasi-sdk/VERSION 2> /dev/null | head -n1)
   echo "noir: $noir_version"
   echo "foundry: $anvil_version"
   echo "node: $node_version"
@@ -530,34 +506,85 @@ function versions {
   echo "clang: $clang_version"
   echo "zig: $zig_version"
   echo "rustc: $rustc_version"
-  echo "wasi-sdk: $wasi_sdk_version"
 }
 
 function release {
   # Releases are triggered when REF_NAME is a valid semver (but can have a leading v).
-  # We ensure there is a github release for our REF_NAME.
   # We derive a dist tag from our prerelease portion of our REF_NAME semver. It is latest if no prerelease.
-  echo_header "release all"
-  # RELEASE_PROJECTS is what the target publishes; a private release names neither aztec-up nor
+  echo_header "stage release artifacts"
+  # RELEASE_PROJECTS is what the target releases; a private release names neither aztec-up nor
   # playground, whose artifacts are public by nature.
   source $root/scripts/source_release_target
-  set -x
 
-  local projects=($RELEASE_PROJECTS)
+  # The arm64 job builds and pushes only its own docker images.
   if [ $(arch) == arm64 ]; then
-    projects=(
-      release-image
-    )
+    denoise "release-image/bootstrap.sh release"
+    return
   fi
 
-  # Generates the installer lock that aztec-up's release uploads, before any project publishes.
-  if [[ " ${projects[*]} " == *" aztec-up "* ]]; then
-    aztec-up/bootstrap.sh release_preflight
+  # A public release publishes nothing from here but the per-arch docker images: this machine runs
+  # the whole build, so it holds no other publishing credential. The projects stage what they
+  # publish under RELEASE_DIR (npm tarballs in deploy_npm's pack mode, the playground, the
+  # installer lock), and `publish`, run by release.yml's publish job on the GitHub runner, publishes
+  # the bundle from the release cache. A private release still publishes from here.
+  if [ "$RELEASE_TARGET" = public ]; then
+    export RELEASE_DIR=$root/release-out
+    export NPM_PACK_DIR=$RELEASE_DIR/npm
+    rm -rf "$RELEASE_DIR"
+    # Generates the installer lock aztec-up stages.
+    denoise "aztec-up/bootstrap.sh release_preflight"
   fi
 
-  for project in "${projects[@]}"; do
-    $project/bootstrap.sh release
+  for project in $RELEASE_PROJECTS; do
+    denoise "$project/bootstrap.sh release"
   done
+
+  # Keyed by the release tag and force-uploaded so a re-run of the release refreshes the bundle.
+  # A dry run stages but does not upload.
+  if [ "$RELEASE_TARGET" = public ] && [ "${DRY_RUN:-0}" != 1 ]; then
+    S3_FORCE_UPLOAD=1 cache_upload "release-$REF_NAME.tar.gz" release-out
+  fi
+}
+
+function publish {
+  # The publish step of a public release: publishes the bundle `release` staged, from the machine
+  # that holds the publishing credentials (release.yml's publish job on the GitHub runner, in the
+  # release environment) rather than the one that built it. Needs the release role's AWS
+  # credentials (the release cache, the install and playground buckets), npm trusted publishing,
+  # the aztec-nr mirror's deploy key and DockerHub credentials. DRY_RUN=1 prints what it would
+  # publish.
+  echo_header "publish release"
+  source $root/scripts/source_release_target
+  if [ "$RELEASE_TARGET" != public ]; then
+    echo_stderr "Only a public release publishes from a staged bundle; a $RELEASE_TARGET release publishes as it builds."
+    exit 1
+  fi
+  if ! semver check "$REF_NAME"; then
+    echo_stderr "Nothing to publish for $REF_NAME: not a release version."
+    exit 1
+  fi
+  local work dir
+  work=$(mktemp -d)
+  # This runs on a GitHub runner, with no instance profile for ci3 to take the bucket from.
+  source $ci3/source_cache_bucket aztec-ci-release-cache
+  cache_download "release-$REF_NAME.tar.gz" "$work"
+  dir=$work/release-out
+
+  # The aztec-nr mirror goes first: a failure there aborts the whole release, since a CLI whose
+  # scaffold pins an aztec-nr tag that does not exist is worse than no release at all. It is pushed
+  # from this checkout, which is the tagged commit. The workflow supplies the mirror's deploy key
+  # as the secret's contents.
+  if [ -n "${AZTEC_NR_GITHUB_MIRROR_DEPLOY_KEY:-}" ] && [ -z "${AZTEC_NR_GITHUB_MIRROR_DEPLOY_KEY_FILE:-}" ]; then
+    export AZTEC_NR_GITHUB_MIRROR_DEPLOY_KEY_FILE=$work/aztec-nr-deploy-key
+    (umask 077 && printf '%s\n' "$AZTEC_NR_GITHUB_MIRROR_DEPLOY_KEY" > "$AZTEC_NR_GITHUB_MIRROR_DEPLOY_KEY_FILE")
+  fi
+  noir-projects/aztec-nr/bootstrap.sh release
+  NPM_PUBLISH_SCOPES=@aztec-labs EXPECTED_VERSION=${REF_NAME#v} npm_publish_packed "$dir/npm"
+  # The installer resolves the npm packages, so it goes up after them.
+  aztec-up/bootstrap.sh publish "$dir/aztec-up"
+  playground/bootstrap.sh publish "$dir/playground"
+  # Both arch jobs pushed their images before this job started.
+  release-image/bootstrap.sh release_docker_manifest
 }
 
 function release_dryrun {

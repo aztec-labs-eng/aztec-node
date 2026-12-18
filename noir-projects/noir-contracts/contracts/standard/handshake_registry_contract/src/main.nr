@@ -65,7 +65,6 @@ pub contract HandshakeRegistry {
             MessageDelivery,
         },
         note::{
-            constants::MAX_NOTES_PER_PAGE,
             note_getter_options::{NoteGetterOptions, SortOrder},
             note_interface::NoteProperties,
             note_viewer_options::NoteViewerOptions,
@@ -241,30 +240,21 @@ pub contract HandshakeRegistry {
         page_offset: u32,
     ) -> HandshakePage<OutgoingHandshake> {
         let caller = self.msg_sender();
-        let handshakes = self.storage.handshakes.at(recipient).at(sender);
+        let notes = self.storage.handshakes.at(recipient).at(sender).view_notes(NoteViewerOptions::new().sort(
+            HandshakeNote::properties().anchor_block_number,
+            SortOrder.DESC,
+        ));
+        let note_count = notes.len();
+        let offset = std::cmp::min(page_offset, note_count);
+        let page_len = std::cmp::min(MAX_HANDSHAKES_PER_PAGE, note_count - offset);
 
         let mut items = BoundedVec::new();
-        // The number of handshakes read from `page_offset` on: the first `MAX_HANDSHAKES_PER_PAGE` fill the page, and
-        // the rest are only counted.
-        let mut read: u32 = 0;
-        let mut has_more = true;
-        while has_more {
-            let notes = handshakes.view_notes(NoteViewerOptions::new()
-                .sort(HandshakeNote::properties().anchor_block_number, SortOrder.DESC)
-                .set_offset(page_offset + read));
-            for i in 0..notes.len() {
-                if items.len() < MAX_HANDSHAKES_PER_PAGE {
-                    let note = notes.get(i);
-                    items.push(
-                        OutgoingHandshake { secrets: note.app_siloed_secrets_for(caller), details: note.details() },
-                    );
-                }
-            }
-            read += notes.len();
-            has_more = notes.len() == MAX_NOTES_PER_PAGE;
+        for i in 0..page_len {
+            let note = notes.get(offset + i);
+            items.push(OutgoingHandshake { secrets: note.app_siloed_secrets_for(caller), details: note.details() });
         }
 
-        HandshakePage { items, total_count: page_offset + read }
+        HandshakePage { items, total_count: std::cmp::max(page_offset, note_count) }
     }
 
     /// Creates the message from which `recipient` discovers an interactive handshake they are about to sign.

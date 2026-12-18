@@ -130,6 +130,7 @@ export const allPxeConfigMappings: ConfigMappingsType<CliPXEOptions & PXEConfig>
 
 /**
  * Creates an instance of CliPxeOptions out of environment variables
+ * @deprecated Use {@link getPXEConfig}, and read `nodeUrl` from the `AZTEC_NODE_URL` environment variable.
  */
 export function getCliPXEOptions(): CliPXEOptions & PXEConfig {
   const pxeConfig = getPXEConfig();

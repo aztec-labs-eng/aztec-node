@@ -2,10 +2,7 @@ import { BBLazyPrivateKernelProver } from '@aztec-labs/bb-prover/client/lazy';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { LazyProtocolContractsProvider } from '@aztec-labs/protocol-contracts/providers/lazy';
 import { WASMSimulator } from '@aztec-labs/simulator/client';
-import { getStandardAuthRegistry } from '@aztec-labs/standard-contracts/auth-registry/lazy';
-import { getStandardHandshakeRegistry } from '@aztec-labs/standard-contracts/handshake-registry/lazy';
-import { getStandardMultiCallEntrypoint } from '@aztec-labs/standard-contracts/multi-call-entrypoint/lazy';
-import { getStandardPostQuantumPublicKeyRegistry } from '@aztec-labs/standard-contracts/post-quantum-public-key-registry/lazy';
+import { getStandardContracts } from '@aztec-labs/standard-contracts/lazy';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/client';
 
 import type { PXEConfig } from '../../../config/index.js';
@@ -58,20 +55,14 @@ export async function createPXE(
   const simulator = options.simulator ?? new WASMSimulator();
   const proverLogger = loggers.prover ?? createLogger('pxe:bb:wasm:bundle', { actor });
 
-  let prover;
-  if (isPrivateKernelProver(options.proverOrOptions)) {
-    prover = options.proverOrOptions;
-  } else {
-    prover = new BBLazyPrivateKernelProver(simulator, { ...options.proverOrOptions, logger: proverLogger });
-  }
+  const proverOrOptions = options.proverOrOptions;
+  const suppliedProver = isPrivateKernelProver(proverOrOptions);
+  const prover = suppliedProver
+    ? proverOrOptions
+    : new BBLazyPrivateKernelProver(simulator, { ...proverOrOptions, logger: proverLogger });
   const protocolContractsProvider = new LazyProtocolContractsProvider();
   const preloadedContractsProvider = options.preloadedContractsProvider ?? {
-    getPreloadedContracts: async () => [
-      await getStandardMultiCallEntrypoint(),
-      await getStandardAuthRegistry(),
-      await getStandardHandshakeRegistry(),
-      await getStandardPostQuantumPublicKeyRegistry(),
-    ],
+    getPreloadedContracts: () => getStandardContracts(),
   };
 
   const pxeLogger = loggers.pxe ?? createLogger('pxe:service', { actor });
@@ -80,6 +71,7 @@ export async function createPXE(
     nodeDebug: options.nodeDebug,
     store,
     proofCreator: prover,
+    ownsProofCreator: !suppliedProver,
     simulator,
     protocolContractsProvider,
     preloadedContractsProvider,

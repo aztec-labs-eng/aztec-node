@@ -21,8 +21,7 @@ import {
   toACVMWitness,
   witnessMapToFields,
 } from '@aztec-labs/simulator/client';
-import { STANDARD_HANDSHAKE_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/handshake-registry/constants';
-import { STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/post-quantum-public-key-registry/constants';
+import { StandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import { type FunctionCall, FunctionSelector } from '@aztec-labs/stdlib/abi';
 import type { AuthWitness } from '@aztec-labs/stdlib/auth-witness';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -159,6 +158,8 @@ export type UtilityExecutionOracleArgs = {
   /** Needed to trigger contract synchronization before nested cross-contract calls. */
   utilityExecutor: (call: FunctionCall, scopes: AztecAddress[]) => Promise<void>;
   transientArrayService: TransientArrayService;
+  /** Holds the ephemeral arrays of the function's call frame. */
+  ephemeralArrayService: EphemeralArrayService;
 };
 
 /**
@@ -171,7 +172,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   private contractLogger: Logger | undefined;
   private aztecnrLogger: Logger | undefined;
   private offchainEffects: OffchainEffect[] = [];
-  private readonly ephemeralArrayService = new EphemeralArrayService();
+  private readonly ephemeralArrayService: EphemeralArrayService;
   protected readonly transientArrayService: TransientArrayService;
   /** Keyed by tx hash string. */
   private readonly txReceiptsCache = new Map<string, Promise<TxReceipt<{ includeTxEffect: true }>>>();
@@ -239,6 +240,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     this.hooks = args.hooks;
     this.utilityExecutor = args.utilityExecutor;
     this.transientArrayService = args.transientArrayService;
+    this.ephemeralArrayService = args.ephemeralArrayService;
   }
 
   public assertCompatibleOracleVersion(major: number, minor: number): void {
@@ -528,6 +530,86 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     maxNotes: number,
     packedHintedNoteLength: number,
   ): Promise<BoundedVec<NoteData>> {
+    const picked = await this.#pickNotesWithOffsetAndLimit(
+      owner,
+      storageSlot,
+      numSelects,
+      selectByIndexes,
+      selectByOffsets,
+      selectByLengths,
+      selectValues,
+      selectComparators,
+      sortByIndexes,
+      sortByOffsets,
+      sortByLengths,
+      sortOrder,
+      status,
+      { offset, limit },
+    );
+    return BoundedVec.from({ data: picked, maxLength: maxNotes, elementSize: packedHintedNoteLength });
+  }
+
+  /**
+   * Gets every note for a contract address and storage slot that matches the selection, sorted as requested.
+   *
+   * Takes the same selection, sorting and status arguments as {@link getNotes}.
+   */
+  public async getAllNotes(
+    owner: Option<AztecAddress>,
+    storageSlot: Fr,
+    numSelects: number,
+    selectByIndexes: number[],
+    selectByOffsets: number[],
+    selectByLengths: number[],
+    selectValues: Fr[],
+    selectComparators: number[],
+    sortByIndexes: number[],
+    sortByOffsets: number[],
+    sortByLengths: number[],
+    sortOrder: number[],
+    status: NoteStatus,
+  ): Promise<EphemeralArray<NoteData>> {
+    const picked = await this.#pickNotesWithOffsetAndLimit(
+      owner,
+      storageSlot,
+      numSelects,
+      selectByIndexes,
+      selectByOffsets,
+      selectByLengths,
+      selectValues,
+      selectComparators,
+      sortByIndexes,
+      sortByOffsets,
+      sortByLengths,
+      sortOrder,
+      status,
+      { offset: 0, limit: 0 },
+    );
+    return EphemeralArray.fromValues(this.ephemeralArrayService, picked);
+  }
+
+  /**
+   * Returns the notes {@link getNotes} matches, paged by `offset` and `limit`.
+   *
+   * Skips the first `offset` notes and keeps at most `limit` (0 keeps all). Only {@link getNotes} pages, because its
+   * callers read the notes into an array of fixed size; {@link getAllNotes} passes 0 for both to get every note.
+   */
+  async #pickNotesWithOffsetAndLimit(
+    owner: Option<AztecAddress>,
+    storageSlot: Fr,
+    numSelects: number,
+    selectByIndexes: number[],
+    selectByOffsets: number[],
+    selectByLengths: number[],
+    selectValues: Fr[],
+    selectComparators: number[],
+    sortByIndexes: number[],
+    sortByOffsets: number[],
+    sortByLengths: number[],
+    sortOrder: number[],
+    status: NoteStatus,
+    { offset, limit }: { offset: number; limit: number },
+  ): Promise<NoteData[]> {
     // Nullified pending notes are already removed from the list.
     const pendingNotes = this.noteCache?.getNotes(this.contractAddress, owner.value, storageSlot) ?? [];
     const pendingNullifiers = this.noteCache?.getNullifiers(this.contractAddress) ?? new Set<bigint>();
@@ -556,7 +638,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
         .join(', ')}`,
     );
 
-    return BoundedVec.from({ data: picked, maxLength: maxNotes, elementSize: packedHintedNoteLength });
+    return picked;
   }
 
   /**
@@ -1343,6 +1425,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       log: this.logger,
       // Shared across the whole execution tree: nested utility frames inherit the caller's transient-array store.
       transientArrayService: this.transientArrayService,
+      ephemeralArrayService: new EphemeralArrayService(),
     });
 
     const initialWitness = toACVMWitness(0, args);
@@ -1541,21 +1624,27 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
 }
 
 // Cross-contract utility calls that any contract may make without an `authorizeUtilityCall` hook. Aztec.nr makes these
-// on the app's behalf, and each is safe to make for any app.
-const PREAUTHORIZED_UTILITY_CALLS: { contract: AztecAddress; signatures: string[] }[] = [
+// on the app's behalf, and each is safe to make for any app. The functions can differ between the versions of a contract,
+// and what makes one safe holds in every version that has it.
+const PREAUTHORIZED_UTILITY_CALLS: { versions: AztecAddress[]; signatures: string[] }[] = [
   {
     // Aztec.nr's message delivery and discovery read handshakes from the handshake registry.
-    contract: STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
+    versions: Object.values(StandardContractAddress.HandshakeRegistry),
     signatures: [
       // Siloes every returned secret to `msg_sender`.
       'get_incoming_handshakes((Field),u32)',
       // Siloes every returned secret to `msg_sender`.
       'get_outgoing_handshakes((Field),(Field),u32)',
+      // Only exposes ephemeral public keys, from which the shared secret cannot be derived without the recipient's
+      // secret keys.
+      'get_non_interactive_handshakes((Field),u32)',
+      // Siloes every returned secret to `msg_sender`.
+      'get_app_siloed_secrets((Field),(Field))',
     ],
   },
   {
     // Aztec.nr reads recipients' post-quantum public keys from the post-quantum public key registry.
-    contract: STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS,
+    versions: Object.values(StandardContractAddress.PostQuantumPublicKeyRegistry),
     signatures: [
       // Only returns public keys.
       'get_post_quantum_public_key((Field))',
@@ -1577,7 +1666,9 @@ async function isPreauthorizedUtilityCall(
   targetContractAddress: AztecAddress,
   functionSelector: FunctionSelector,
 ): Promise<boolean> {
-  const calls = PREAUTHORIZED_UTILITY_CALLS.find(({ contract }) => contract.equals(targetContractAddress));
+  const calls = PREAUTHORIZED_UTILITY_CALLS.find(({ versions }) =>
+    versions.some(version => version.equals(targetContractAddress)),
+  );
   if (!calls) {
     return false;
   }

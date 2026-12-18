@@ -16,7 +16,23 @@ export type PXECreationOptions = {
   simulator?: CircuitSimulator;
   /** Optional hooks to observe and influence contract execution. */
   hooks?: ExecutionHooks;
-  /** Contracts to preload on startup. Replaces the default when set. */
+  /**
+   * Contracts to preload on startup. Replaces the default, which is every version of every standard contract:
+   * `getStandardContracts()` from `@aztec-labs/standard-contracts`, or from `@aztec-labs/standard-contracts/lazy`,
+   * which loads each artifact only when it is needed.
+   *
+   * To preload more contracts, add them to the default:
+   *
+   * ```ts
+   * preloadedContractsProvider: {
+   *   getPreloadedContracts: async () => [...(await getStandardContracts()), ...myContracts],
+   * },
+   * ```
+   *
+   * A wallet that knows it does not need some standard contracts can leave them out, as with
+   * `getStandardContracts(['AuthRegistry', 'MultiCallEntrypoint'])`. A call to one it left out then fails unless the
+   * contract is registered later.
+   */
   preloadedContractsProvider?: PreloadedContractsProvider;
   /**
    * Optional debug API client for the same node. When provided, public function signatures are registered so the

@@ -119,6 +119,7 @@ import type { MessagingSecretSourcesStore } from '../storage/tagging_store/messa
 import type { RecipientTaggingStore } from '../storage/tagging_store/recipient_tagging_store.js';
 import type { SenderTaggingStore } from '../storage/tagging_store/sender_tagging_store.js';
 import { AnchoredContractData } from './anchored_contract_data.js';
+import { EphemeralArrayService } from './ephemeral_array_service.js';
 import { ExecutionNoteCache } from './execution_note_cache.js';
 import { ExecutionTaggingIndexCache } from './execution_tagging_index_cache.js';
 import { HashedValuesCache } from './hashed_values_cache.js';
@@ -318,6 +319,7 @@ export class ContractFunctionSimulator {
       l2TipsStore: this.l2TipsStore,
       hooks: this.hooks,
       transientArrayService,
+      ephemeralArrayService: new EphemeralArrayService(),
     });
 
     const setupTime = simulatorSetupTimer.ms();
@@ -434,6 +436,7 @@ export class ContractFunctionSimulator {
       utilityExecutor,
       // Execution-tree root (top-level utility run or contract sync): own store; nested frames inherit it.
       transientArrayService: new TransientArrayService(),
+      ephemeralArrayService: new EphemeralArrayService(),
     });
 
     try {

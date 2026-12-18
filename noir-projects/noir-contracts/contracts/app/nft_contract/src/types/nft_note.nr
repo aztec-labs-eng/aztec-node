@@ -27,7 +27,7 @@ use aztec::{
 // macro support is expanded.
 
 /// A private note representing a token id associated to an account.
-#[derive(Eq, Serialize, Packable)]
+#[derive(Deserialize, Eq, Serialize, Packable)]
 #[custom_note]
 pub struct NFTNote {
     /// The ID of the token represented by this note.

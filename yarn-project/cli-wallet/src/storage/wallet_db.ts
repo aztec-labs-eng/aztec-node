@@ -9,6 +9,7 @@ import { Buffer } from 'buffer';
 
 import type { AccountType } from '../utils/constants.js';
 import { extractECDSAPublicKeyFromBase64String } from '../utils/ecdsa.js';
+import { UnversionedStandardContractAliasError, assertAliasIsVersioned } from '../utils/standard_contract_aliases.js';
 
 export const Aliases = ['accounts', 'contracts', 'artifacts', 'secrets', 'transactions', 'authwits'] as const;
 export type AliasType = (typeof Aliases)[number];
@@ -182,7 +183,10 @@ export class WalletDB {
   tryRetrieveAlias(arg: string) {
     try {
       return this.retrieveAliasFromCache(arg);
-    } catch {
+    } catch (err) {
+      if (err instanceof UnversionedStandardContractAliasError) {
+        throw err;
+      }
       return arg;
     }
   }
@@ -192,6 +196,7 @@ export class WalletDB {
       const [type, ...alias] = arg.split(':');
       const aliasKey = `${type}:${alias.join(':') ?? 'last'}`;
       const data = this.aliasCache.get(aliasKey);
+      assertAliasIsVersioned(aliasKey, data);
       if (!data) {
         throw new Error(`Could not find alias ${arg}`);
       }
@@ -205,6 +210,7 @@ export class WalletDB {
     if (Aliases.find(alias => arg.startsWith(`${alias}:`))) {
       const [type, ...alias] = arg.split(':');
       const data = await this.#aliases.getAsync(`${type}:${alias.join(':') ?? 'last'}`);
+      assertAliasIsVersioned(arg, data?.toString());
       if (!data) {
         throw new Error(`Could not find alias ${arg}`);
       }
@@ -225,11 +231,6 @@ export class WalletDB {
       }
     }
     return result;
-  }
-
-  async storeAccountMetadata(aliasOrAddress: AztecAddress | string, metadataKey: string, metadata: Buffer) {
-    const { address } = await this.retrieveAccount(aliasOrAddress);
-    await this.#accounts.set(`${address.toString()}:${metadataKey}`, metadata);
   }
 
   async retrieveAccountMetadata(aliasOrAddress: AztecAddress | string, metadataKey: string) {

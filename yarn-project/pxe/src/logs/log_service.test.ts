@@ -29,15 +29,13 @@ import {
   type LogRetrievalRequest,
   LogSource,
 } from '../contract_function_simulator/noir-structs/log_retrieval_request.js';
-import {
-  LEGACY_STREAM_KINDS,
-  STREAM_KINDS,
-} from '../contract_function_simulator/noir-structs/messaging_secret_kind.js';
+import { LEGACY_STREAM_KINDS } from '../contract_function_simulator/noir-structs/messaging_secret_kind.js';
 import { Option } from '../contract_function_simulator/noir-structs/option.js';
 import { AddressStore } from '../storage/address_store/address_store.js';
 import { MessagingSecretSourcesStore } from '../storage/tagging_store/messaging_secret_sources_store.js';
 import { RecipientTaggingStore } from '../storage/tagging_store/recipient_tagging_store.js';
 import { SiloedTagCache } from '../tagging/siloed_tag_cache.js';
+import { STREAM_KINDS } from '../test_utils.js';
 import { LogService } from './log_service.js';
 
 describe('LogService', () => {

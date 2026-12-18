@@ -1,11 +1,12 @@
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
-import type { ContractArtifact } from '@aztec-labs/stdlib/abi';
+import type { ContractArtifact, FunctionSelector } from '@aztec-labs/stdlib/abi';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { PublicKeys } from '@aztec-labs/stdlib/keys';
 import { Buffer } from 'buffer';
 
 import type { StandardContract } from './standard_contract.js';
 import {
+  type ByStandardContractVersion,
   StandardContractAddress,
   StandardContractClassId,
   StandardContractClassIdPreimage,
@@ -16,15 +17,20 @@ import {
 } from './standard_contract_data.js';
 
 /**
- * Reconstructs a StandardContract from precomputed data without performing any hash computations.
+ * Reconstructs a version of a standard contract from precomputed data without performing any hash computations.
  * Internal to the standard-contracts package — not part of the public API.
  */
-export function makeStandardContract(name: StandardContractName, artifact: ContractArtifact): StandardContract {
-  const address = StandardContractAddress[name];
-  const salt = StandardContractSalt[name];
-  const classId = StandardContractClassId[name];
-  const { artifactHash, privateFunctionsRoot, publicBytecodeCommitment } = StandardContractClassIdPreimage[name];
-  const initializationHash = StandardContractInitializationHash[name];
+export function makeStandardContract(
+  name: StandardContractName,
+  version: string,
+  artifact: ContractArtifact,
+): StandardContract {
+  const valueOf = <T>(values: ByStandardContractVersion<T>): T => values[name][version];
+  const address = valueOf(StandardContractAddress);
+  const salt = valueOf(StandardContractSalt);
+  const classId = valueOf(StandardContractClassId);
+  const { artifactHash, privateFunctionsRoot, publicBytecodeCommitment } = valueOf(StandardContractClassIdPreimage);
+  const initializationHash = valueOf(StandardContractInitializationHash);
 
   const contractClass = {
     id: classId,
@@ -33,7 +39,7 @@ export function makeStandardContract(name: StandardContractName, artifact: Contr
     privateFunctionsRoot,
     publicBytecodeCommitment,
     packedBytecode: artifact.functions.find(f => f.name === 'public_dispatch')?.bytecode ?? Buffer.alloc(0),
-    privateFunctions: StandardContractPrivateFunctions[name],
+    privateFunctions: valueOf<{ selector: FunctionSelector; vkHash: Fr }[]>(StandardContractPrivateFunctions),
   };
 
   const instance = {
@@ -48,5 +54,5 @@ export function makeStandardContract(name: StandardContractName, artifact: Contr
     address,
   };
 
-  return { instance, contractClass, artifact, address };
+  return { version, instance, contractClass, artifact, address };
 }

@@ -2,7 +2,7 @@ import { PUBLIC_TX_L2_GAS_OVERHEAD, TX_DA_GAS_OVERHEAD } from '@aztec-labs/const
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { ProtocolContractAddress } from '@aztec-labs/protocol-contracts';
 import { PublicProcessorTestEnv, type TestEnqueuedCall } from '@aztec-labs/simulator/public/fixtures';
-import { STANDARD_AUTH_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/auth-registry';
+import { StandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { Gas } from '@aztec-labs/stdlib/gas';
 import type { AllowedElement } from '@aztec-labs/stdlib/interfaces/server';
@@ -23,7 +23,7 @@ describe('default setup allow list minimum gas', () => {
   beforeEach(async () => {
     env = await PublicProcessorTestEnv.create();
     await env.tester.registerFeeJuiceContract();
-    await env.tester.registerAuthContract();
+    await env.tester.registerAuthContracts();
     await env.tester.setFeePayerBalance(feePayer);
   });
 
@@ -34,26 +34,28 @@ describe('default setup allow list minimum gas', () => {
   type SetupCase = { name: string; call: TestEnqueuedCall & { fnName: string }; otherArgs: unknown[] };
 
   const cases: SetupCase[] = [
-    {
-      name: 'AuthRegistry._set_authorized',
-      call: {
-        sender: STANDARD_AUTH_REGISTRY_ADDRESS,
-        address: STANDARD_AUTH_REGISTRY_ADDRESS,
-        fnName: '_set_authorized',
-        args: [account, new Fr(7), true],
+    ...Object.entries(StandardContractAddress.AuthRegistry).flatMap(([version, address]) => [
+      {
+        name: `AuthRegistry ${version} _set_authorized`,
+        call: {
+          sender: address,
+          address,
+          fnName: '_set_authorized',
+          args: [account, new Fr(7), true],
+        },
+        otherArgs: [otherAccount, new Fr(Fr.MODULUS - 1n), false],
       },
-      otherArgs: [otherAccount, new Fr(Fr.MODULUS - 1n), false],
-    },
-    {
-      name: 'AuthRegistry.set_authorized',
-      call: {
-        sender: account,
-        address: STANDARD_AUTH_REGISTRY_ADDRESS,
-        fnName: 'set_authorized',
-        args: [new Fr(7), true],
+      {
+        name: `AuthRegistry ${version} set_authorized`,
+        call: {
+          sender: account,
+          address,
+          fnName: 'set_authorized',
+          args: [new Fr(7), true],
+        },
+        otherArgs: [new Fr(Fr.MODULUS - 1n), false],
       },
-      otherArgs: [new Fr(Fr.MODULUS - 1n), false],
-    },
+    ]),
     {
       name: 'FeeJuice._increase_public_balance',
       call: {

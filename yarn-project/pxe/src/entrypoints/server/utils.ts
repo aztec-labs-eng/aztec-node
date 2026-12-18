@@ -5,10 +5,7 @@ import { createLogger } from '@aztec-labs/foundation/log';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { BundledProtocolContractsProvider } from '@aztec-labs/protocol-contracts/providers/bundle';
 import { WASMSimulator } from '@aztec-labs/simulator/client';
-import { getStandardAuthRegistry } from '@aztec-labs/standard-contracts/auth-registry';
-import { getStandardHandshakeRegistry } from '@aztec-labs/standard-contracts/handshake-registry';
-import { getStandardMultiCallEntrypoint } from '@aztec-labs/standard-contracts/multi-call-entrypoint';
-import { getStandardPostQuantumPublicKeyRegistry } from '@aztec-labs/standard-contracts/post-quantum-public-key-registry';
+import { getStandardContracts } from '@aztec-labs/standard-contracts';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/client';
 
 import type { PXEConfig } from '../../config/index.js';
@@ -73,21 +70,15 @@ export async function createPXE(
   }
   const proverLogger = loggers.prover ?? createLogger('pxe:bb:native', { actor });
 
-  let prover;
-  if (isPrivateKernelProver(options.proverOrOptions)) {
-    prover = options.proverOrOptions;
-  } else {
-    prover = new BBBundlePrivateKernelProver(simulator, { ...options.proverOrOptions, logger: proverLogger });
-  }
+  const proverOrOptions = options.proverOrOptions;
+  const suppliedProver = isPrivateKernelProver(proverOrOptions);
+  const prover = suppliedProver
+    ? proverOrOptions
+    : new BBBundlePrivateKernelProver(simulator, { ...proverOrOptions, logger: proverLogger });
 
   const protocolContractsProvider = new BundledProtocolContractsProvider();
   const preloadedContractsProvider = options.preloadedContractsProvider ?? {
-    getPreloadedContracts: async () => [
-      await getStandardMultiCallEntrypoint(),
-      await getStandardAuthRegistry(),
-      await getStandardHandshakeRegistry(),
-      await getStandardPostQuantumPublicKeyRegistry(),
-    ],
+    getPreloadedContracts: () => getStandardContracts(),
   };
 
   const pxeLogger = loggers.pxe ?? createLogger('pxe:service', { actor });
@@ -96,6 +87,7 @@ export async function createPXE(
     nodeDebug: options.nodeDebug,
     store: options.store,
     proofCreator: prover,
+    ownsProofCreator: !suppliedProver,
     simulator,
     protocolContractsProvider,
     preloadedContractsProvider,

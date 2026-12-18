@@ -220,4 +220,22 @@ where
         }
         result
     }
+
+    /// Copies every element, in order, into a `BoundedVec` with capacity `MaxLen`.
+    ///
+    /// Fails if the array holds more than `MaxLen` elements.
+    pub unconstrained fn to_bounded_vec<let MaxLen: u32>(self) -> BoundedVec<T, MaxLen>
+    where
+        T: Deserialize,
+    {
+        let len = self.len();
+        let max_len = MaxLen;
+        assert(len <= max_len, f"Cannot copy an array of length {len} into a BoundedVec of capacity {max_len}");
+
+        let mut vec = BoundedVec::new();
+        for i in 0..len {
+            vec.push(self.get(i));
+        }
+        vec
+    }
 }

@@ -14,8 +14,19 @@ import {
   proverBrokerConfigMappings,
 } from './proving_broker/config.js';
 
+/** Prover client-specific configuration options. */
+export type ProverClientSpecificConfig = {
+  /** How often the prover client polls the broker for finished jobs (ms). */
+  proverFacadePollIntervalMs?: number;
+};
+
 /** The prover configuration as defined by the user. */
-export type ProverClientUserConfig = ProverConfig & ProverAgentConfig & ProverBrokerConfig & BBConfig & ACVMConfig;
+export type ProverClientUserConfig = ProverConfig &
+  ProverAgentConfig &
+  ProverBrokerConfig &
+  BBConfig &
+  ACVMConfig &
+  ProverClientSpecificConfig;
 
 /** The prover configuration with all missing fields resolved. */
 export type ProverClientConfig = ProverClientUserConfig & Required<Pick<ProverClientUserConfig, 'proverId'>>;
@@ -75,6 +86,17 @@ export const proverClientConfigMappings: ConfigMappingsType<ProverClientUserConf
   ...proverConfigMappings,
   ...proverAgentConfigMappings,
   ...proverBrokerConfigMappings,
+  proverFacadePollIntervalMs: {
+    env: 'PROVER_FACADE_POLL_INTERVAL_MS',
+    description:
+      'How often the prover node polls the broker for finished jobs. Each proof on the critical path waits for one ' +
+      'poll before its parent job is enqueued.',
+    ...numberConfigHelper(1000, val => {
+      if (val < 1) {
+        throw new Error(`PROVER_FACADE_POLL_INTERVAL_MS must be >= 1, got ${val}`);
+      }
+    }),
+  },
 };
 
 /**

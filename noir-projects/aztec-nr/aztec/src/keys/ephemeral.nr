@@ -5,6 +5,7 @@ use crate::protocol::{point::EmbeddedCurvePoint, scalar::Scalar};
 use crate::{oracle::random::random, utils::point::get_sign_of_point};
 
 /// Generates a random ephemeral key pair.
+#[deprecated("use generate_positive_ephemeral_key_pair")]
 pub fn generate_ephemeral_key_pair() -> (Scalar, EmbeddedCurvePoint) {
     // @todo Need to draw randomness from the full domain of Fq not only Fr
 

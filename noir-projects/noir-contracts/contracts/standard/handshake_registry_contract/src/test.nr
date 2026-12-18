@@ -20,14 +20,16 @@ use aztec::{
         raw_tag_from_secret_and_index,
         unconstrained_log_tag_from_raw_tag,
     },
-    note::constants::MAX_NOTES_PER_PAGE,
     oracle::{
         notes::get_next_tagging_index, nullifiers::check_nullifier_exists,
         resolve_custom_request::resolve_custom_request,
     },
     protocol::{
         address::AztecAddress,
-        constants::{DOM_SEP__NON_INTERACTIVE_HANDSHAKE_LOG_TAG, MAX_NOTE_HASHES_PER_CALL, PRIVATE_LOG_SIZE_IN_FIELDS},
+        constants::{
+            DOM_SEP__NON_INTERACTIVE_HANDSHAKE_LOG_TAG, MAX_NOTE_HASH_READ_REQUESTS_PER_CALL, MAX_NOTE_HASHES_PER_CALL,
+            PRIVATE_LOG_SIZE_IN_FIELDS,
+        },
         hash::{compute_log_tag, compute_siloed_private_log_first_field},
         traits::{Deserialize, FromField, ToField},
     },
@@ -573,7 +575,7 @@ unconstrained fn validate_handshake_accepts_the_matching_handshake_of_two() {
 }
 
 #[test]
-unconstrained fn validate_handshake_finds_its_handshake_among_more_than_a_page_of_notes() {
+unconstrained fn validate_handshake_finds_its_handshake_among_more_notes_than_a_private_function_can_read() {
     let (env, registry_address, sender, _, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);
 
@@ -583,7 +585,7 @@ unconstrained fn validate_handshake_finds_its_handshake_among_more_than_a_page_o
         sender,
         recipient,
         1000,
-        MAX_NOTES_PER_PAGE,
+        MAX_NOTE_HASH_READ_REQUESTS_PER_CALL,
     );
     let secrets = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
 
@@ -653,7 +655,7 @@ unconstrained fn find_handshake_secret_finds_the_handshake_whose_secrets_match()
 }
 
 #[test]
-unconstrained fn find_handshake_secret_finds_a_handshake_past_the_first_page() {
+unconstrained fn find_handshake_secret_finds_a_handshake_among_more_notes_than_a_private_function_can_read() {
     let (env, registry_address, sender, _, recipient) = setup();
     store_handshake_notes(
         env,
@@ -661,10 +663,18 @@ unconstrained fn find_handshake_secret_finds_a_handshake_past_the_first_page() {
         sender,
         recipient,
         1000,
-        MAX_NOTES_PER_PAGE + 1,
+        MAX_NOTE_HASH_READ_REQUESTS_PER_CALL,
+    );
+    let last_handshake_secret = 1000 + MAX_NOTE_HASH_READ_REQUESTS_PER_CALL as Field;
+    store_handshake_notes(
+        env,
+        registry_address,
+        sender,
+        recipient,
+        last_handshake_secret,
+        1,
     );
 
-    let last_handshake_secret = 1000 + MAX_NOTES_PER_PAGE as Field;
     assert_eq(
         find_handshake_secret_of_pair(
             env,
@@ -679,16 +689,9 @@ unconstrained fn find_handshake_secret_finds_a_handshake_past_the_first_page() {
 }
 
 #[test]
-unconstrained fn find_handshake_secret_finds_nothing_in_a_full_page_without_a_match() {
+unconstrained fn find_handshake_secret_finds_nothing_among_handshakes_without_a_match() {
     let (env, registry_address, sender, _, recipient) = setup();
-    store_handshake_notes(
-        env,
-        registry_address,
-        sender,
-        recipient,
-        1000,
-        MAX_NOTES_PER_PAGE,
-    );
+    store_handshake_notes(env, registry_address, sender, recipient, 1000, 3);
 
     assert(find_handshake_secret_of_pair(
         env,
