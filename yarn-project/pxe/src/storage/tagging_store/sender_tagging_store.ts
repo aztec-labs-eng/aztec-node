@@ -1,7 +1,7 @@
 import { compactArray } from '@aztec-labs/foundation/collection';
 import { allToCompletion } from '@aztec-labs/foundation/promise';
 import type { AztecAsyncKVStore, AztecAsyncMap } from '@aztec-labs/kv-store';
-import { MessagingSecret, type TaggingIndexRange } from '@aztec-labs/stdlib/logs';
+import { MessagingSecret, OnchainDeliveryMode, type TaggingIndexRange } from '@aztec-labs/stdlib/logs';
 import { TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 import type { UInt64 } from '@aztec-labs/stdlib/types';
 
@@ -119,7 +119,7 @@ export class SenderTaggingStore extends BaseStagingStore<SenderTaggingChangeSet,
    * @param txHash - The tx in which the tagging indexes were used in private logs.
    * @param changeSetId - change set to stage this store's writes under. See {@link StagedWriteCoordinator} for more
    * details.
-   * @throws If the highestIndex is further than window length from the highest finalized index for the same secret.
+   * @throws If the secret is unconstrained and the highestIndex is at or past its window end.
    * @throws If the lowestIndex is lower than or equal to the last finalized index for the same secret.
    * @throws If a different range already exists for the same (secret, txHash) pair.
    */
@@ -139,7 +139,7 @@ export class SenderTaggingStore extends BaseStagingStore<SenderTaggingChangeSet,
    * @param txHash - The tx in which the tagging indexes were used in private logs.
    * @param changeSetId - change set to stage this store's writes under. See {@link StagedWriteCoordinator} for more
    * details.
-   * @throws If the highestIndex is further than window length from the highest finalized index for the same secret.
+   * @throws If the secret is unconstrained and the highestIndex is at or past its window end.
    * @throws If the lowestIndex is lower than or equal to the last finalized index for the same secret.
    */
   mergePendingIndexes(ranges: TaggingIndexRange[], txHash: TxHash, changeSetId: ChangeSetId): Promise<void> {
@@ -178,9 +178,11 @@ export class SenderTaggingStore extends BaseStagingStore<SenderTaggingChangeSet,
 
       // Process in memory and validate
       for (const { range, secretStr, pendingData, finalizedIndex } of rangeData) {
-        const windowEnd = unfinalizedTaggingIndexesWindowEnd(finalizedIndex);
-        if (range.highestIndex >= windowEnd) {
-          throw windowExceededError(range.highestIndex, windowEnd, finalizedIndex);
+        if (range.extendedSecret.deliveryMode === OnchainDeliveryMode.UNCONSTRAINED) {
+          const windowEnd = unfinalizedTaggingIndexesWindowEnd(finalizedIndex);
+          if (range.highestIndex >= windowEnd) {
+            throw windowExceededError(range.highestIndex, windowEnd, finalizedIndex);
+          }
         }
 
         // Throw if the lowest index is lower than or equal to the last finalized index
@@ -303,6 +305,7 @@ export class SenderTaggingStore extends BaseStagingStore<SenderTaggingChangeSet,
    * index counts as used until {@link dropExpiredReservations} drops its reservation.
    * @throws If the index is further than window length from the highest finalized index of the secret.
    * @throws If the index is not higher than the last used one of the secret.
+   * @throws If the secret is not unconstrained.
    */
   reserveIndex(
     secret: MessagingSecret,
@@ -322,6 +325,14 @@ export class SenderTaggingStore extends BaseStagingStore<SenderTaggingChangeSet,
       if (lastUsedIndex !== undefined && index <= lastUsedIndex) {
         throw new Error(
           `Cannot reserve index ${index} in contract ${secret.app}: it is lower than or equal to the last used index ${lastUsedIndex}`,
+        );
+      }
+
+      // A constrained sequence cannot have gaps, so a reserved index would make every later constrained send fail until
+      // the reserved index's log is emitted.
+      if (secret.deliveryMode !== OnchainDeliveryMode.UNCONSTRAINED) {
+        throw new Error(
+          `Cannot reserve index ${index} in contract ${secret.app}: only unconstrained secrets have reserved indexes, and this one is ${secret.deliveryMode}`,
         );
       }
 
