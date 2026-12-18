@@ -87,13 +87,19 @@ type ProbeResult = { type: 'ok'; blockNumber: bigint } | { type: 'unreachable' }
 type SuspectReason = 'unreachable' | 'wrong-chain' | 'regressed' | 'lagging' | 'stalled';
 
 /** Frequent full checks while the active URL is suspect, until enough good rounds in a row clear it. */
-type Suspicion = { index: number; reason: SuspectReason; since: number; goodRounds: number };
+type Suspicion = { index: number; reason: SuspectReason; goodRounds: number };
 
 /**
  * Full checks run to confirm that a backup after the active URL went bad, or that a demoted one recovered, for at
  * most a sample window's worth of rounds. Maps each backup awaiting confirmation to what is being confirmed.
  */
-type Confirmation = { pending: Map<number, 'demotion' | 'recovery'>; roundsLeft: number; since: number };
+type Confirmation = { pending: Map<number, 'demotion' | 'recovery'>; roundsLeft: number };
+
+/** Why every round checks every URL, apart from the round on start and the rounds on the fallback interval. */
+type FrequentReason = 'all-demoted' | 'suspect' | 'confirming';
+
+/** The last schedule logged as checking every URL on each round, and since when it has. */
+type FrequentChecks = { reason: FrequentReason; url?: string; since: number };
 
 /** What decides which URLs a round probes. Replaced whole on each start, so the schedule always starts afresh. */
 type Schedule = {
@@ -102,10 +108,17 @@ type Schedule = {
   lastFullCheckAt: number;
   suspicion: Suspicion | undefined;
   confirmation: Confirmation | undefined;
+  frequent: FrequentChecks | undefined;
 };
 
 function newSchedule(): Schedule {
-  return { fullCheckDue: true, lastFullCheckAt: -Infinity, suspicion: undefined, confirmation: undefined };
+  return {
+    fullCheckDue: true,
+    lastFullCheckAt: -Infinity,
+    suspicion: undefined,
+    confirmation: undefined,
+    frequent: undefined,
+  };
 }
 
 /**
@@ -314,7 +327,8 @@ export class L1RpcGrader {
       this.schedule.fullCheckDue = false;
       this.schedule.lastFullCheckAt = now;
     }
-    this.updateSchedule(activeBefore, suspectReasons, bad, wasDemoted, full, now);
+    this.updateSchedule(activeBefore, suspectReasons, bad, wasDemoted, full);
+    this.logScheduleChange(now);
   }
 
   /** Decides from a round's results whether the next rounds must check every URL. */
@@ -324,13 +338,12 @@ export class L1RpcGrader {
     bad: (boolean | undefined)[],
     wasDemoted: boolean[],
     full: boolean,
-    now: number,
   ): void {
     const active = this.activeIndex();
     const activeChanged = active !== activeBefore;
     if (activeChanged) {
-      this.endSuspicion('the active URL changed', now);
-      this.endConfirmation('the active URL changed', now);
+      this.schedule.suspicion = undefined;
+      this.schedule.confirmation = undefined;
     }
     if (active === undefined) {
       return;
@@ -342,19 +355,15 @@ export class L1RpcGrader {
     if (this.schedule.suspicion) {
       this.schedule.suspicion.goodRounds = reason === undefined ? this.schedule.suspicion.goodRounds + 1 : 0;
       if (this.schedule.suspicion.goodRounds >= this.opts.config.l1RpcGraderThreshold) {
-        this.endSuspicion('it answered well and its head moved', now);
+        this.schedule.suspicion = undefined;
       }
     } else if (reason !== undefined) {
-      this.schedule.suspicion = { index: active, reason, since: now, goodRounds: 0 };
-      this.log.info(`Checking every L1 RPC URL on each round while ${this.describe(active)} is suspect`, {
-        url: this.describe(active),
-        reason,
-      });
+      this.schedule.suspicion = { index: active, reason, goodRounds: 0 };
     }
 
     // An anomaly in the round the active URL changes is left for the new schedule's next full check to find again.
     if (full && !activeChanged) {
-      this.updateConfirmation(active, bad, wasDemoted, now);
+      this.updateConfirmation(active, bad, wasDemoted);
     }
   }
 
@@ -362,7 +371,7 @@ export class L1RpcGrader {
    * Tracks the backups after the active URL that went bad or recovered in a round that checked them, and keeps checking
    * every URL until each is confirmed or a sample window's worth of rounds has passed since the first one.
    */
-  private updateConfirmation(active: number, bad: (boolean | undefined)[], wasDemoted: boolean[], now: number): void {
+  private updateConfirmation(active: number, bad: (boolean | undefined)[], wasDemoted: boolean[]): void {
     if (this.schedule.confirmation) {
       this.schedule.confirmation.roundsLeft--;
       for (const [index, kind] of this.schedule.confirmation.pending) {
@@ -387,17 +396,7 @@ export class L1RpcGrader {
       ) {
         continue;
       }
-      if (!this.schedule.confirmation) {
-        this.schedule.confirmation = {
-          pending: new Map(),
-          roundsLeft: this.opts.config.l1RpcGraderWindow - 1,
-          since: now,
-        };
-        this.log.info(`Checking every L1 RPC URL on each round to confirm the state of a backup`, {
-          url: this.describe(index),
-          confirming: kind,
-        });
-      }
+      this.schedule.confirmation ??= { pending: new Map(), roundsLeft: this.opts.config.l1RpcGraderWindow - 1 };
       this.schedule.confirmation.pending.set(index, kind);
     }
 
@@ -405,10 +404,7 @@ export class L1RpcGrader {
       this.schedule.confirmation &&
       (this.schedule.confirmation.pending.size === 0 || this.schedule.confirmation.roundsLeft <= 0)
     ) {
-      this.endConfirmation(
-        this.schedule.confirmation.pending.size === 0 ? 'every backup was confirmed' : 'the window ended',
-        now,
-      );
+      this.schedule.confirmation = undefined;
     }
   }
 
@@ -416,26 +412,38 @@ export class L1RpcGrader {
     return kind === 'demotion' ? this.isDemoted(index) : !this.isDemoted(index) || bad === true;
   }
 
-  private endSuspicion(why: string, now: number): void {
-    if (!this.schedule.suspicion) {
-      return;
+  /** Why every round now checks every URL, or undefined when the backups wait for the fallback interval. */
+  private frequentReason(): FrequentReason | undefined {
+    if (this.activeIndex() === undefined) {
+      return this.usable().length > 0 ? 'all-demoted' : undefined;
     }
-    this.log.info(`Back to checking backup L1 RPC URLs every fallback interval since ${why}`, {
-      url: this.describe(this.schedule.suspicion.index),
-      reason: this.schedule.suspicion.reason,
-      durationMs: Math.round(now - this.schedule.suspicion.since),
-    });
-    this.schedule.suspicion = undefined;
+    if (this.schedule.suspicion) {
+      return 'suspect';
+    }
+    return this.schedule.confirmation ? 'confirming' : undefined;
   }
 
-  private endConfirmation(why: string, now: number): void {
-    if (!this.schedule.confirmation) {
-      return;
+  /** Logs when every round starts checking every URL, why, and when the backups go back to the fallback interval. */
+  private logScheduleChange(now: number): void {
+    const reason = this.frequentReason();
+    const suspicion = reason === 'suspect' ? this.schedule.suspicion : undefined;
+    const url = suspicion && this.describe(suspicion.index);
+    const logged = this.schedule.frequent;
+    if (reason === undefined && logged) {
+      this.log.info('Back to checking backup L1 RPC URLs every fallback interval', {
+        probing: 'fallback-interval',
+        durationMs: Math.round(now - logged.since),
+      });
+      this.schedule.frequent = undefined;
+    } else if (reason !== undefined && (reason !== logged?.reason || url !== logged.url)) {
+      this.log.info('Checking every L1 RPC URL on each round', {
+        probing: 'every-round',
+        reason,
+        url,
+        suspectReason: suspicion?.reason,
+      });
+      this.schedule.frequent = { reason, url, since: logged?.since ?? now };
     }
-    this.log.info(`Stopped confirming the state of backup L1 RPC URLs since ${why}`, {
-      durationMs: Math.round(now - this.schedule.confirmation.since),
-    });
-    this.schedule.confirmation = undefined;
   }
 
   /** Returns why a URL looks suspect given its result in a round, or undefined when it looks healthy. */

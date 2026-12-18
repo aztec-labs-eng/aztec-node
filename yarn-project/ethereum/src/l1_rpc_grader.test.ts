@@ -1,4 +1,5 @@
 import { times } from '@aztec-labs/foundation/collection';
+import { createLogger } from '@aztec-labs/foundation/log';
 import { jest } from '@jest/globals';
 
 import type { L1RpcGraderConfig } from './l1_reader.js';
@@ -341,6 +342,8 @@ describe('L1RpcGrader', () => {
     let scripts: Script[];
     let calls: { index: number; method: 'eth_blockNumber' | 'eth_chainId'; t: number }[];
     let grader: L1RpcGrader | undefined;
+    /** The changes in how often the grader probes the backups, as logged, with the time in seconds they were logged. */
+    let scheduleLogs: { t: number; probing: unknown; reason?: unknown }[];
 
     const answer = <T>(
       index: number,
@@ -362,6 +365,13 @@ describe('L1RpcGrader', () => {
 
     /** Starts a grader over as many URLs as there are scripts, at time 0. */
     const startGrader = (config: Partial<L1RpcGraderConfig> = {}, ethereumSlotDuration = 12) => {
+      const logger = createLogger('ethereum:l1-rpc-grader');
+      jest.spyOn(logger, 'info').mockImplementation((_msg, data) => {
+        const { probing, reason } = (data ?? {}) as { probing?: unknown; reason?: unknown };
+        if (probing !== undefined) {
+          scheduleLogs.push({ t: Date.now() / 1000, probing, ...(reason !== undefined && { reason }) });
+        }
+      });
       grader = new L1RpcGrader(
         urls.slice(0, scripts.length),
         {
@@ -373,6 +383,7 @@ describe('L1RpcGrader', () => {
           chainId: CHAIN_ID,
           ethereumSlotDuration,
           onOrderChange: order => orders.push(order),
+          logger,
         },
       );
       grader.start();
@@ -399,6 +410,7 @@ describe('L1RpcGrader', () => {
     beforeEach(() => {
       jest.useFakeTimers({ now: 0 });
       calls = [];
+      scheduleLogs = [];
       scripts = [ok, ok, ok];
     });
 
@@ -895,6 +907,32 @@ describe('L1RpcGrader', () => {
 
         expect(grader!.getOrder()).toEqual([0, 1]);
         expect(calls.filter(call => call.index === 2).map(call => call.t)).toEqual([0, 4, 8, 128]);
+      });
+    });
+
+    describe('logs', () => {
+      it('logs the return to the fallback interval only once a confirmation window started while suspect ends', async () => {
+        scripts = [onlyAt([4], failing), ok, onlyAt([8], failing)];
+        startGrader();
+        await runTo(148);
+
+        expect(scheduleLogs).toEqual([
+          { t: 4, probing: 'every-round', reason: 'suspect' },
+          { t: 16, probing: 'every-round', reason: 'confirming' },
+          { t: 24, probing: 'fallback-interval' },
+        ]);
+      });
+
+      it('logs checking every URL while every URL is demoted, and the return once one recovers', async () => {
+        scripts = times(3, () => from(40, ok, from(4, failing)));
+        startGrader();
+        await runTo(60);
+
+        expect(scheduleLogs).toEqual([
+          { t: 4, probing: 'every-round', reason: 'suspect' },
+          { t: 12, probing: 'every-round', reason: 'all-demoted' },
+          { t: 48, probing: 'fallback-interval' },
+        ]);
       });
     });
 
