@@ -877,6 +877,16 @@ describe('L1RpcGrader', () => {
         expect(grader!.getOrder()).toEqual([]);
       });
 
+      it('returns to the sparse schedule when the suspect first URL answers from the wrong chain', async () => {
+        chainIds = [1, CHAIN_ID, CHAIN_ID];
+        scripts = [onlyAt([0], failing), ok, ok];
+        startGrader();
+        await runTo(130);
+
+        expect(grader!.getOrder()).toEqual([1, 2]);
+        expect(probedAt(2)).toEqual([0, 4, 124]);
+      });
+
       it('finds a backup on the wrong chain once it answers', async () => {
         chainIds = [CHAIN_ID, CHAIN_ID, 1];
         scripts = [ok, ok, from(12, ok, failing)];

@@ -201,8 +201,9 @@ export class L1RpcGrader {
   /** Probes every URL once and updates the order. */
   public async probeAll(): Promise<void> {
     const now = this.now();
+    const activeBefore = this.activeIndex();
     const results = await this.probeEach(this.usable(), []);
-    this.grade(results, true, now);
+    this.grade(results, true, now, activeBefore);
   }
 
   /** Runs one round on the grader's interval, probing the URLs the schedule calls for. */
@@ -228,6 +229,7 @@ export class L1RpcGrader {
       results,
       usable.every(index => results[index] !== undefined),
       now,
+      active,
     );
   }
 
@@ -257,10 +259,15 @@ export class L1RpcGrader {
 
   /**
    * Records a round's results, which leave out the URLs it skipped, and updates the order and the schedule. A skipped
-   * URL keeps its samples, lag and reachability as they were.
+   * URL keeps its samples, lag and reachability as they were. `activeBefore` is the active URL before the round's
+   * probes ran, since a probe that finds a URL on the wrong chain changes the active URL on its own.
    */
-  private grade(results: (ProbeResult | undefined)[], full: boolean, now: number): void {
-    const activeBefore = this.activeIndex();
+  private grade(
+    results: (ProbeResult | undefined)[],
+    full: boolean,
+    now: number,
+    activeBefore: number | undefined,
+  ): void {
     const head = this.headWith(results);
     this.head = head;
     const wasDemoted = this.states.map((_, index) => this.isDemoted(index));
