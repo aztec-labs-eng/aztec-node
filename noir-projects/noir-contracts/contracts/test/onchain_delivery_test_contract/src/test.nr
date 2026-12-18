@@ -1,21 +1,32 @@
 //! Tests for onchain message delivery through the public message-delivery API.
 //!
 //! The constrained tests exercise the sender-side helper flow indirectly via note/event delivery: resolve or
-//! bootstrap the app-siloed handshake secret, reserve the next per-secret index, constrain that index, emit the
+//! bootstrap the handshake messaging secret, reserve the next per-secret index, constrain that index, emit the
 //! sequence nullifier, then emit the tagged private log. The malformed-log test lands a constrained tag without its
 //! sequence nullifier so the next real delivery must reject the broken sequence. The unconstrained tests cover
 //! delivery in the mode without sequence nullifiers, alongside and independent of the constrained flow.
 use crate::OnchainDeliveryTest;
 
 use aztec::{
-    messages::delivery::MessageDelivery,
-    protocol::{address::AztecAddress, point::EmbeddedCurvePoint, traits::FromField},
+    messages::delivery::{
+        handshake::{HandshakeDetails, HandshakePage, OutgoingHandshake},
+        MessageDelivery,
+        messaging_secret_derivation::get_recipient_tsk_messaging_secret,
+        raw_tag_from_secret_and_index,
+        unconstrained_log_tag_from_raw_tag,
+    },
+    protocol::{
+        address::AztecAddress, hash::compute_siloed_private_log_first_field, point::EmbeddedCurvePoint,
+        traits::FromField,
+    },
     standard_addresses::STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
     test::helpers::{
-        tagging_secret_strategy::{compute_directional_app_secret, TaggingSecretStrategy},
+        messaging_secret_strategy::{compute_arbitrary_secret_messaging_secret, MessagingSecretStrategy},
+        post_quantum::register_post_quantum_public_key,
         test_environment::{
             CallPrivateOptions, DeployOptions, ExecuteUtilityOptions, TestEnvironment, TestEnvironmentOptions,
         },
+        txe_oracles,
     },
 };
 use handshake_registry_contract::HandshakeRegistry;
@@ -42,14 +53,141 @@ unconstrained fn setup_opts(
     (env, registry_address, test_address, sender, recipient)
 }
 
-/// Constrained delivery resolves the current app secret through `HandshakeRegistry::get_app_siloed_secrets`, which TXE
-/// denies by default. Authorize the registry as a utility-call target for calls that emit constrained messages.
+/// Constrained delivery looks up an existing handshake through `HandshakeRegistry::get_outgoing_handshakes`, which
+/// TXE denies by default. Authorize the registry as a utility-call target for calls that emit constrained messages.
 unconstrained fn authorizing(registry_address: AztecAddress) -> CallPrivateOptions<0, 1> {
     CallPrivateOptions::new().with_authorized_utility_call_targets([registry_address])
 }
 
+unconstrained fn only_handshake(page: HandshakePage<OutgoingHandshake>) -> OutgoingHandshake {
+    assert_eq(page.total_count, 1);
+    page.items.get(0)
+}
+
 unconstrained fn external_recipient() -> AztecAddress {
     AztecAddress::from_field(8)
+}
+
+#[test]
+unconstrained fn post_quantum_non_interactive_handshake_establishes_a_post_quantum_handshake() {
+    let (env, registry_address, test_address, sender, recipient) = setup();
+    register_post_quantum_public_key(
+        env,
+        recipient,
+        txe_oracles::derive_post_quantum_public_key(recipient),
+    );
+    let test_contract = OnchainDeliveryTest::at(test_address);
+    let registry = HandshakeRegistry::at(registry_address);
+
+    env.call_private(sender, test_contract.emit_event_via_post_quantum_non_interactive_handshake(recipient, 1));
+
+    let handshake = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    ));
+    assert_eq(handshake.details, HandshakeDetails::post_quantum_non_interactive());
+    let next_index = env.call_private(
+        sender,
+        test_contract.next_index_for_secret(
+            handshake.secrets.messaging_secret(),
+            MessageDelivery::onchain_unconstrained().into(),
+        ),
+    );
+    assert_eq(next_index, 1);
+}
+
+#[test]
+unconstrained fn post_quantum_non_interactive_handshake_does_not_reuse_a_handshake_that_is_not_post_quantum() {
+    let (env, registry_address, test_address, sender, recipient) = setup();
+    register_post_quantum_public_key(
+        env,
+        recipient,
+        txe_oracles::derive_post_quantum_public_key(recipient),
+    );
+    let test_contract = OnchainDeliveryTest::at(test_address);
+    let registry = HandshakeRegistry::at(registry_address);
+
+    env.call_private_opts(sender, authorizing(registry_address), test_contract.emit_event(recipient, 1));
+    env.call_private(sender, test_contract.emit_event_via_post_quantum_non_interactive_handshake(recipient, 2));
+
+    let handshakes = env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    );
+    assert_eq(handshakes.total_count, 2);
+    assert_eq(handshakes.items.get(0).details, HandshakeDetails::post_quantum_non_interactive());
+    assert_eq(handshakes.items.get(1).details, HandshakeDetails::non_interactive());
+}
+
+#[test(should_fail_with = "has not registered a post-quantum public key")]
+unconstrained fn post_quantum_non_interactive_handshake_requires_the_recipient_post_quantum_public_key() {
+    let (env, _, test_address, sender, recipient) = setup();
+    let test_contract = OnchainDeliveryTest::at(test_address);
+
+    env.call_private(sender, test_contract.emit_event_via_post_quantum_non_interactive_handshake(recipient, 1));
+}
+
+#[test]
+unconstrained fn unconstrained_delivery_to_a_post_quantum_recipient_defaults_to_a_post_quantum_handshake() {
+    let (env, registry_address, test_address, sender, recipient) = setup();
+    register_post_quantum_public_key(
+        env,
+        recipient,
+        txe_oracles::derive_post_quantum_public_key(recipient),
+    );
+    let test_contract = OnchainDeliveryTest::at(test_address);
+    let registry = HandshakeRegistry::at(registry_address);
+
+    env.call_private(sender, test_contract.emit_event_unconstrained(recipient, 1));
+
+    let handshake = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    ));
+    assert_eq(handshake.details, HandshakeDetails::post_quantum_non_interactive());
+}
+
+#[test]
+unconstrained fn unconstrained_delivery_to_a_non_post_quantum_recipient_defaults_to_a_non_interactive_handshake() {
+    let (env, registry_address, test_address, sender, recipient) = setup();
+    let test_contract = OnchainDeliveryTest::at(test_address);
+    let registry = HandshakeRegistry::at(registry_address);
+
+    env.call_private(sender, test_contract.emit_event_unconstrained(recipient, 1));
+
+    let handshake = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    ));
+    assert_eq(handshake.details, HandshakeDetails::non_interactive());
+}
+
+#[test]
+unconstrained fn constrained_delivery_after_a_post_quantum_handshake_establishes_a_non_interactive_one() {
+    let (env, registry_address, test_address, sender, recipient) = setup();
+    register_post_quantum_public_key(
+        env,
+        recipient,
+        txe_oracles::derive_post_quantum_public_key(recipient),
+    );
+    let test_contract = OnchainDeliveryTest::at(test_address);
+    let registry = HandshakeRegistry::at(registry_address);
+
+    env.call_private(sender, test_contract.emit_event_via_post_quantum_non_interactive_handshake(recipient, 1));
+    env.call_private_opts(sender, authorizing(registry_address), test_contract.emit_event(recipient, 2));
+
+    let handshakes = env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    );
+    assert_eq(handshakes.total_count, 2);
+    assert_eq(handshakes.items.get(0).details, HandshakeDetails::non_interactive());
+    assert_eq(handshakes.items.get(1).details, HandshakeDetails::post_quantum_non_interactive());
 }
 
 #[test]
@@ -60,9 +198,9 @@ unconstrained fn unconstrained_delivery_works_alongside_constrained_delivery() {
     };
     // Only the unconstrained mode is configured: the constrained mode falls back to the default non-interactive
     // handshake strategy, so the constrained delivery below still bootstraps a registry handshake.
-    let options = TestEnvironmentOptions::new().with_default_tag_secret_strategy(
+    let options = TestEnvironmentOptions::new().with_default_messaging_secret_strategy(
         MessageDelivery::onchain_unconstrained(),
-        TaggingSecretStrategy::arbitrary_secret(point),
+        MessagingSecretStrategy::arbitrary_secret(point),
     );
     let (env, registry_address, test_address, sender, _) = setup_opts(options);
     let recipient = external_recipient();
@@ -71,7 +209,7 @@ unconstrained fn unconstrained_delivery_works_alongside_constrained_delivery() {
 
     env.call_private(sender, test_contract.emit_event_unconstrained(recipient, 1));
 
-    let expected_unconstrained_secret = compute_directional_app_secret(point, test_address, recipient);
+    let expected_unconstrained_secret = compute_arbitrary_secret_messaging_secret(point, test_address, recipient);
     let next_unconstrained_index = env.call_private(
         sender,
         test_contract.next_index_for_secret(
@@ -81,52 +219,53 @@ unconstrained fn unconstrained_delivery_works_alongside_constrained_delivery() {
     );
     assert_eq(next_unconstrained_index, 1);
 
-    let maybe_handshake = env.execute_utility_opts(
+    let handshakes = env.execute_utility_opts(
+        [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_app_siloed_secrets(sender, recipient),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
     );
-    assert(maybe_handshake.is_none());
+    assert_eq(handshakes.total_count, 0);
 
     env.call_private_opts(sender, authorizing(registry_address), test_contract.emit_event(recipient, 1));
 
-    let handshake = env
-        .execute_utility_opts(
-            ExecuteUtilityOptions::new().with_from(test_address),
-            registry.get_app_siloed_secrets(sender, recipient),
-        )
-        .expect(f"constrained delivery should have stored a handshake");
-    assert(handshake.shared != expected_unconstrained_secret);
+    let handshake = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    ))
+        .secrets;
+    assert(handshake.messaging_secret() != expected_unconstrained_secret);
 
     let next_constrained_index = env.call_private(
         sender,
-        test_contract.next_index_for_secret(handshake.shared, MessageDelivery::onchain_constrained().into()),
+        test_contract.next_index_for_secret(handshake.messaging_secret(), MessageDelivery::onchain_constrained().into()),
     );
     assert_eq(next_constrained_index, 1);
 }
 
 #[test]
-unconstrained fn rehandshake_replaces_registry_secret_for_future_delivery() {
+unconstrained fn future_delivery_reuses_the_newest_handshake() {
     let (env, registry_address, test_address, sender, recipient) = setup();
     let test_contract = OnchainDeliveryTest::at(test_address);
     let registry = HandshakeRegistry::at(registry_address);
 
     env.call_private_opts(sender, authorizing(registry_address), test_contract.emit_event(recipient, 1));
-    let first_secret = env
-        .execute_utility_opts(
-            ExecuteUtilityOptions::new().with_from(test_address),
-            registry.get_app_siloed_secrets(sender, recipient),
-        )
-        .expect(f"first delivery should have stored a handshake")
-        .shared;
+    let first_secret = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    ))
+        .secrets
+        .messaging_secret();
 
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
-    let second_secret = env
-        .execute_utility_opts(
-            ExecuteUtilityOptions::new().with_from(test_address),
-            registry.get_app_siloed_secrets(sender, recipient),
-        )
-        .expect(f"re-handshake should have stored a replacement handshake")
-        .shared;
+    let handshakes = env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    );
+    assert_eq(handshakes.total_count, 2);
+    let second_secret = handshakes.items.get(0).secrets.messaging_secret();
     assert(first_secret != second_secret, "re-handshake should produce a distinct secret");
 
     env.call_private_opts(sender, authorizing(registry_address), test_contract.emit_event(recipient, 1));
@@ -138,19 +277,120 @@ unconstrained fn rehandshake_replaces_registry_secret_for_future_delivery() {
     assert_eq(next_index, 1);
 }
 
-// The TXE environment configures no `resolveCustomRequest` resolver, so a fresh interactive handshake fails at the
-// registry's signature request. Reaching that failure proves the builder option dispatches through the delivery stack
-// to the registry's `interactive_handshake` entrypoint.
-#[test(should_fail_with = "no resolveCustomRequest hook is configured")]
-unconstrained fn interactive_handshake_dispatches_to_the_registry() {
+#[test]
+unconstrained fn a_tx_with_two_sends_reuses_the_handshake_of_the_first() {
     let (env, registry_address, test_address, sender, recipient) = setup();
     let test_contract = OnchainDeliveryTest::at(test_address);
+    let registry = HandshakeRegistry::at(registry_address);
 
-    let _ = env.call_private_opts(
+    env.call_private_opts(sender, authorizing(registry_address), test_contract.emit_two_events(recipient));
+
+    let secret = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    ))
+        .secrets
+        .messaging_secret();
+    let next_index = env.call_private(
+        sender,
+        test_contract.next_index_for_secret(secret, MessageDelivery::onchain_constrained().into()),
+    );
+    assert_eq(next_index, 2);
+}
+
+#[test]
+unconstrained fn via_interactive_handshake_establishes_an_interactive_handshake() {
+    let (env, registry_address, test_address, sender, recipient) = setup_opts(TestEnvironmentOptions::new()
+        .with_interactive_handshakes_signed());
+    let test_contract = OnchainDeliveryTest::at(test_address);
+    let registry = HandshakeRegistry::at(registry_address);
+
+    env.call_private_opts(
         sender,
         authorizing(registry_address),
         test_contract.emit_event_via_interactive_handshake(recipient, 1),
     );
+
+    let handshake = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    ));
+    assert_eq(handshake.details, HandshakeDetails::interactive());
+
+    let next_index = env.call_private(
+        sender,
+        test_contract.next_index_for_secret(
+            handshake.secrets.messaging_secret(),
+            MessageDelivery::onchain_constrained().into(),
+        ),
+    );
+    assert_eq(next_index, 1);
+}
+
+#[test]
+unconstrained fn interactive_handshake_strategy_establishes_an_interactive_handshake() {
+    let options = TestEnvironmentOptions::new()
+        .with_default_messaging_secret_strategy(
+            MessageDelivery::onchain_constrained(),
+            MessagingSecretStrategy::interactive_handshake(),
+        )
+        .with_interactive_handshakes_signed();
+    let (env, registry_address, test_address, sender, recipient) = setup_opts(options);
+    let test_contract = OnchainDeliveryTest::at(test_address);
+    let registry = HandshakeRegistry::at(registry_address);
+
+    env.call_private_opts(sender, authorizing(registry_address), test_contract.emit_event(recipient, 1));
+
+    let handshake = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    ));
+    assert_eq(handshake.details, HandshakeDetails::interactive());
+
+    let next_index = env.call_private(
+        sender,
+        test_contract.next_index_for_secret(
+            handshake.secrets.messaging_secret(),
+            MessageDelivery::onchain_constrained().into(),
+        ),
+    );
+    assert_eq(next_index, 1);
+}
+
+// The transaction tags three logs with the sender's tsk secret in the registry, in this order: the sender's note of the
+// non-interactive handshake, then the message and the sender's note of the interactive handshake with the sender as
+// recipient. The message's index is reserved by the sender's wallet, acting as the recipient's, while the transaction
+// is built.
+#[test]
+unconstrained fn a_tx_that_establishes_two_handshakes_tags_each_log_with_its_own_index() {
+    let (env, registry_address, test_address, sender, recipient) = setup_opts(TestEnvironmentOptions::new()
+        .with_interactive_handshakes_signed());
+    let test_contract = OnchainDeliveryTest::at(test_address);
+
+    env.call_private_opts(
+        sender,
+        authorizing(registry_address),
+        test_contract.emit_event_then_emit_self_event_via_interactive_handshake(recipient),
+    );
+    let logs = txe_oracles::get_last_tx_effects().private_logs;
+
+    let messaging_secret = env.private_context_at(registry_address, |_| get_recipient_tsk_messaging_secret(sender));
+    for index in 0..3 {
+        let tag = compute_siloed_private_log_first_field(
+            registry_address,
+            unconstrained_log_tag_from_raw_tag(raw_tag_from_secret_and_index(messaging_secret, index)),
+        );
+        let mut logs_with_tag = 0;
+        for i in 0..logs.len() {
+            if logs.get(i).get(0) == tag {
+                logs_with_tag += 1;
+            }
+        }
+        assert_eq(logs_with_tag, 1);
+    }
 }
 
 #[test]
@@ -160,13 +400,13 @@ unconstrained fn interactive_handshake_reuses_an_existing_registry_handshake() {
     let registry = HandshakeRegistry::at(registry_address);
 
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
-    let secret = env
-        .execute_utility_opts(
-            ExecuteUtilityOptions::new().with_from(test_address),
-            registry.get_app_siloed_secrets(sender, recipient),
-        )
-        .expect(f"handshake should be siloed for the test contract")
-        .shared;
+    let secret = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    ))
+        .secrets
+        .messaging_secret();
 
     // No resolver is configured, so this only succeeds because the existing handshake is reused instead of
     // establishing a fresh interactive one.
@@ -183,6 +423,46 @@ unconstrained fn interactive_handshake_reuses_an_existing_registry_handshake() {
     assert_eq(next_index, 1);
 }
 
+#[test]
+unconstrained fn recipient_tsk_secret_derivation_overrides_the_wallet_strategy() {
+    // The wallet would establish a handshake, which the contract's derivation must bypass.
+    let options = TestEnvironmentOptions::new().with_default_messaging_secret_strategy(
+        MessageDelivery::onchain_constrained(),
+        MessagingSecretStrategy::non_interactive_handshake(),
+    );
+    let (env, registry_address, test_address, sender, _) = setup_opts(options);
+    let test_contract = OnchainDeliveryTest::at(test_address);
+    let registry = HandshakeRegistry::at(registry_address);
+
+    // The second send extends the sequence the first one anchored.
+    env.call_private(sender, test_contract.emit_event_via_recipient_tsk_secret(sender, 1));
+    env.call_private(sender, test_contract.emit_event_via_recipient_tsk_secret(sender, 2));
+
+    let handshakes = env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, sender, 0),
+    );
+    assert_eq(handshakes.total_count, 0);
+}
+
+#[test(should_fail_with = "Public keys not registered")]
+unconstrained fn recipient_tsk_secret_derivation_fails_for_a_recipient_whose_keys_are_not_held() {
+    let (env, _, test_address, sender, _) = setup();
+    let test_contract = OnchainDeliveryTest::at(test_address);
+
+    env.call_private(sender, test_contract.emit_event_via_recipient_tsk_secret(external_recipient(), 1));
+}
+
+// The environment holds the recipient's keys, but only the sender is in the call's scopes.
+#[test(should_fail_with = "Key validation request denied")]
+unconstrained fn recipient_tsk_secret_derivation_fails_for_a_recipient_outside_the_scopes() {
+    let (env, _, test_address, sender, recipient) = setup();
+    let test_contract = OnchainDeliveryTest::at(test_address);
+
+    env.call_private(sender, test_contract.emit_event_via_recipient_tsk_secret(recipient, 1));
+}
+
 #[test(should_fail_with = "reading an unknown nullifier")]
 unconstrained fn fails_at_index_above_zero_without_prior_nullifier() {
     let (env, registry_address, test_address, sender, recipient) = setup();
@@ -190,13 +470,13 @@ unconstrained fn fails_at_index_above_zero_without_prior_nullifier() {
     let registry = HandshakeRegistry::at(registry_address);
 
     let _ = env.call_private(sender, registry.non_interactive_handshake(sender, recipient));
-    let secret = env
-        .execute_utility_opts(
-            ExecuteUtilityOptions::new().with_from(test_address),
-            registry.get_app_siloed_secrets(sender, recipient),
-        )
-        .expect(f"handshake should be siloed for the test contract")
-        .shared;
+    let secret = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient, 0),
+    ))
+        .secrets
+        .messaging_secret();
 
     env.call_private(sender, test_contract.emit_constrained_log_without_nullifier(secret, 0));
 

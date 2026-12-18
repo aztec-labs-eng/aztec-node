@@ -1,12 +1,24 @@
 /* eslint-disable camelcase */
 import { MAX_NOTE_HASHES_PER_TX, PRIVATE_LOG_CIPHERTEXT_LEN, PRIVATE_LOG_SIZE_IN_FIELDS } from '@aztec-labs/constants';
+import { createLogger } from '@aztec-labs/foundation/log';
+import type { KeyValidationRequest } from '@aztec-labs/stdlib/kernel';
+import { MessagingSecretKind, OnchainDeliveryMode } from '@aztec-labs/stdlib/logs';
 import { computeFeeJuiceMessageNullifier } from '@aztec-labs/stdlib/messaging';
 
+import { BoundedVec } from '../noir-structs/bounded_vec.js';
 import type { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import type { LogRetrievalResponse } from '../noir-structs/log_retrieval_response.js';
+import { LEGACY_STREAM_KINDS } from '../noir-structs/messaging_secret_kind.js';
 import { Option } from '../noir-structs/option.js';
 import type { PendingTaggedLog } from '../noir-structs/pending_tagged_log.js';
+import type { RecipientInfo } from '../noir-structs/recipient_info.js';
+import {
+  type LegacyResolvedMessagingSecretStrategy,
+  type ResolvedMessagingSecretStrategy,
+  toLegacyResolvedMessagingSecretStrategy,
+} from '../noir-structs/resolved_messaging_secret_strategy.js';
 import type { ResolvedTx } from '../noir-structs/resolved_tx.js';
+import type { IPrivateExecutionOracle } from './interfaces.js';
 import {
   type InferDeserializedParams,
   ORACLE_REGISTRY,
@@ -16,13 +28,25 @@ import {
 } from './oracle_registry.js';
 import {
   AZTEC_ADDRESS,
+  BOUNDED_VEC,
+  DELIVERY_MODE,
   EPHEMERAL_ARRAY,
   FIELD,
   FIXED_BOUNDED_VEC,
+  KEY_VALIDATION_REQUEST,
+  LEGACY_RESOLVED_MESSAGING_SECRET_STRATEGY,
+  MESSAGING_SECRET_KIND,
+  PROVIDED_SECRET,
+  RESOLVED_TX,
   STRUCT,
   TX_HASH,
   type TypeMapping,
 } from './oracle_type_mappings.js';
+import type { OracleHandlers } from './protocol_oracle_registry.js';
+
+const log = createLogger('simulator:legacy_oracle_registry');
+
+const NO_RECIPIENT_INFO: RecipientInfo = { existingHandshake: Option.none(), hasPostQuantumPublicKey: false };
 
 const LEGACY_LOG_RETRIEVAL_RESPONSE: TypeMapping<LegacyLogRetrievalResponse> = STRUCT([
   { name: 'logPayload', type: FIXED_BOUNDED_VEC(FIELD, PRIVATE_LOG_CIPHERTEXT_LEN) },
@@ -42,6 +66,12 @@ const LEGACY_MESSAGE_CONTEXT: TypeMapping<LegacyMessageContext> = STRUCT<LegacyM
 const LEGACY_PENDING_TAGGED_LOG: TypeMapping<LegacyPendingTaggedLog> = STRUCT<LegacyPendingTaggedLog>([
   { name: 'log', type: FIXED_BOUNDED_VEC(FIELD, PRIVATE_LOG_SIZE_IN_FIELDS) },
   { name: 'context', type: LEGACY_MESSAGE_CONTEXT },
+]);
+
+// The pending tagged log carried by `getPendingTaggedLogsV2`, which predates the messaging secret that found the log.
+const PENDING_TAGGED_LOG_V2: TypeMapping<PendingTaggedLogV2> = STRUCT<PendingTaggedLogV2>([
+  { name: 'log', type: FIXED_BOUNDED_VEC(FIELD, PRIVATE_LOG_SIZE_IN_FIELDS) },
+  { name: 'context', type: RESOLVED_TX },
 ]);
 
 /**
@@ -80,16 +110,97 @@ export const LEGACY_ORACLE_REGISTRY: Record<string, LegacyOracleEntry> = {
       mapping: result => result as unknown as EphemeralArray<EphemeralArray<LegacyLogRetrievalResponse>>,
     },
   }),
-  aztec_utl_getPendingTaggedLogs: legacyOracle({
-    modernOracle: 'aztec_utl_getPendingTaggedLogsV2',
-    returnType: {
-      legacyType: EPHEMERAL_ARRAY(LEGACY_PENDING_TAGGED_LOG),
-      // We can map this directly, since `ResolvedTx` carries the legacy context's fields under the same names
-      mapping: result => result as unknown as EphemeralArray<LegacyPendingTaggedLog>,
+  aztec_utl_getPendingTaggedLogs: legacyPendingTaggedLogsOracle({
+    legacyType: EPHEMERAL_ARRAY(LEGACY_PENDING_TAGGED_LOG),
+    // We can map this directly, since `ResolvedTx` carries the legacy context's fields under the same names
+    mapping: result => result as unknown as EphemeralArray<LegacyPendingTaggedLog>,
+  }),
+  aztec_utl_getPendingTaggedLogsV2: legacyPendingTaggedLogsOracle({
+    legacyType: EPHEMERAL_ARRAY(PENDING_TAGGED_LOG_V2),
+    // We can map this directly, since the new type is a superset of the old type
+    mapping: result => result as unknown as EphemeralArray<PendingTaggedLogV2>,
+  }),
+  aztec_utl_getPendingTaggedLogsV3: legacyPendingTaggedLogsOracle(),
+  // Contracts calling this name only tag messages with legacy streams, so it searches the legacy streams of the kinds
+  // they select, and fails for a kind that has none.
+  aztec_utl_getPendingTaggedLogsV4: legacyOracle({
+    modernOracle: 'aztec_utl_getPendingTaggedLogsV5',
+    params: {
+      legacyType: [
+        { name: 'scope', type: AZTEC_ADDRESS },
+        { name: 'secretKinds', type: BOUNDED_VEC(MESSAGING_SECRET_KIND) },
+        { name: 'providedSecrets', type: EPHEMERAL_ARRAY(PROVIDED_SECRET) },
+      ],
+      mapping: ([scope, secretKinds, providedSecrets]) => {
+        const kindWithoutLegacyStream = secretKinds.data.find(kind => !LEGACY_STREAM_KINDS.includes(kind));
+        if (kindWithoutLegacyStream !== undefined) {
+          throw new Error(
+            `Contract selected the ${MessagingSecretKind[kindWithoutLegacyStream]} messaging secret kind, which has no ` +
+              'legacy stream to search. Recompile it against Aztec.nr 6.3 or later to search it.',
+          );
+        }
+        return [scope, BoundedVec.from({ data: [], maxLength: 0 }), secretKinds, providedSecrets];
+      },
     },
   }),
+  // The messaging secrets of the contracts calling these names are their pre messaging secrets, which are their legacy
+  // streams.
+  aztec_prv_getAddressDerivedMessagingSecret: legacyOracle({
+    modernOracle: 'aztec_prv_getAddressDerivedPreMessagingSecret',
+  }),
   aztec_prv_getAppTaggingSecret: legacyOracle({
-    modernOracle: 'aztec_prv_getAppAddressDerivedTaggingSecret',
+    modernOracle: 'aztec_prv_getAddressDerivedPreMessagingSecret',
+  }),
+  aztec_prv_getAppAddressDerivedTaggingSecret: legacyOracle({
+    modernOracle: 'aztec_prv_getAddressDerivedPreMessagingSecret',
+  }),
+  // Contracts calling this name look up an existing handshake themselves, and only call it when there is none. They
+  // cannot use a post-quantum public key, so the recipient is reported as having none.
+  aztec_prv_resolveMessagingSecretStrategy: legacyOracle({
+    modernOracle: 'aztec_prv_resolveMessagingSecretStrategyV3',
+    params: {
+      legacyType: [
+        { name: 'sender', type: AZTEC_ADDRESS },
+        { name: 'recipient', type: AZTEC_ADDRESS },
+        { name: 'deliveryMode', type: DELIVERY_MODE },
+      ],
+      mapping: ([sender, recipient, deliveryMode]) => [sender, recipient, deliveryMode, NO_RECIPIENT_INFO],
+    },
+    returnType: {
+      legacyType: LEGACY_RESOLVED_MESSAGING_SECRET_STRATEGY,
+      mapping: toLegacyStrategyForRetiredName,
+    },
+  }),
+  // Like `aztec_prv_resolveMessagingSecretStrategy`, contracts calling this name only call it when there is no existing
+  // handshake.
+  aztec_prv_resolveTaggingStrategy: legacyOracle({
+    modernOracle: 'aztec_prv_resolveMessagingSecretStrategyV3',
+    params: {
+      legacyType: [
+        { name: 'sender', type: AZTEC_ADDRESS },
+        { name: 'recipient', type: AZTEC_ADDRESS },
+        { name: 'deliveryMode', type: DELIVERY_MODE },
+      ],
+      mapping: ([sender, recipient, deliveryMode]) => [sender, recipient, deliveryMode, NO_RECIPIENT_INFO],
+    },
+    returnType: {
+      legacyType: LEGACY_RESOLVED_MESSAGING_SECRET_STRATEGY,
+      mapping: toLegacyStrategyForRetiredName,
+    },
+  }),
+  aztec_utl_getKeyValidationRequest: legacyOracle({
+    modernOracle: 'aztec_utl_getKeyValidationRequestV2',
+    returnType: {
+      legacyType: KEY_VALIDATION_REQUEST,
+      mapping: (result, [pkMHash]): KeyValidationRequest => {
+        if (!result.isSome()) {
+          throw new Error(
+            `Key validation request denied: no scoped account has a key with hash ${pkMHash.toString()}.`,
+          );
+        }
+        return result.value;
+      },
+    },
   }),
 };
 
@@ -105,6 +216,8 @@ type LegacyPendingTaggedLog = {
   context: LegacyMessageContext;
 };
 
+type PendingTaggedLogV2 = Omit<PendingTaggedLog, 'messagingSecret'>;
+
 type Registry = typeof ORACLE_REGISTRY;
 
 /** The handler return value type of a modern oracle entry. */
@@ -112,6 +225,11 @@ type ReturnValueOf<K extends keyof Registry> = Registry[K] extends OracleRegistr
 
 /** The modern handler's positional argument tuple, derived from the oracle's declared params. */
 type HandlerArgsOf<K extends keyof Registry> = ParamTypes<ReturnType<Registry[K]['deserializeParams']>>;
+
+/** The handler type of a modern oracle's oracle kind. */
+type HandlerOf<K extends keyof Registry> = K extends `aztec_${infer TOracleKind extends keyof OracleHandlers}_${string}`
+  ? OracleHandlers[TOracleKind]
+  : never;
 
 /**
  * A legacy oracle adapter, stored under the retired oracle name that already-deployed contracts still call. It reuses
@@ -130,10 +248,11 @@ export interface LegacyOracleEntry {
     mapping: (legacyArgs: any) => readonly unknown[] | Promise<readonly unknown[]>;
   };
   /**
-   * Old return wire. `legacyType` serializes the subset the old contract reads; `mapping` bridges the handler's
-   * current result to that subset's value type. Omit when the return wire is unchanged.
+   * Old return wire. `legacyType` serializes the subset the old contract reads; `mapping` bridges the handler's current
+   * result to that subset's value type, and also receives the args the handler was called with and the handler itself.
+   * The mapping may be async. Omit when the return wire is unchanged.
    */
-  returnType?: { legacyType: TypeMapping; mapping: (result: any) => unknown };
+  returnType?: { legacyType: TypeMapping; mapping: (result: any, handlerArgs: any, handler: any) => unknown };
 }
 
 function legacyOracle<K extends keyof Registry, W = never, const TLegacyParams extends RegistryParam[] = []>(entry: {
@@ -144,7 +263,68 @@ function legacyOracle<K extends keyof Registry, W = never, const TLegacyParams e
       legacyArgs: ParamTypes<InferDeserializedParams<TLegacyParams>>,
     ) => HandlerArgsOf<K> | Promise<HandlerArgsOf<K>>;
   };
-  returnType?: { legacyType: TypeMapping<W>; mapping: (result: ReturnValueOf<K>) => W };
+  returnType?: {
+    legacyType: TypeMapping<W>;
+    mapping: (result: ReturnValueOf<K>, handlerArgs: HandlerArgsOf<K>, handler: HandlerOf<K>) => W | Promise<W>;
+  };
 }): LegacyOracleEntry {
   return entry;
+}
+
+/**
+ * Converts the strategy resolved for a contract calling a retired strategy name to the legacy form the contract reads.
+ * Those contracts have no kind for a recipient-tsk secret, and the retired search names do not search its stream, so
+ * they get an address-derived secret for an unconstrained self-send, and a non-interactive handshake for any other
+ * message.
+ */
+async function toLegacyStrategyForRetiredName(
+  resolved: ResolvedMessagingSecretStrategy,
+  [sender, recipient, deliveryMode]: HandlerArgsOf<'aztec_prv_resolveMessagingSecretStrategyV3'>,
+  handler: IPrivateExecutionOracle,
+): Promise<LegacyResolvedMessagingSecretStrategy> {
+  if (resolved.type !== 'recipient-tsk') {
+    return toLegacyResolvedMessagingSecretStrategy(resolved);
+  }
+
+  if (deliveryMode === OnchainDeliveryMode.UNCONSTRAINED && sender.equals(recipient)) {
+    const secret = await handler.getAddressDerivedPreMessagingSecret(sender, recipient);
+    if (!secret.isSome()) {
+      throw new Error(`Cannot derive an address-derived messaging secret for invalid recipient ${recipient}`);
+    }
+    return toLegacyResolvedMessagingSecretStrategy({ type: 'address-derived', preMessagingSecret: secret.value });
+  }
+  log.warn(
+    'Contract compiled against Aztec.nr prior to 6.3 cannot use the recipient-tsk messaging secret strategy, so it ' +
+      'establishes a non-interactive handshake instead. Recompile it against Aztec.nr 6.3 or later to use the ' +
+      'recipient tsk.',
+    { sender, recipient },
+  );
+  return { type: 'new-non-interactive-handshake' };
+}
+
+/**
+ * An adapter for a retired `getPendingTaggedLogs` name. The old param wire could not select secret kinds, so it
+ * searches the legacy streams of every kind that has one, which are the only streams the contracts calling it tag
+ * messages with.
+ */
+function legacyPendingTaggedLogsOracle<W = never>(returnType?: {
+  legacyType: TypeMapping<W>;
+  mapping: (result: ReturnValueOf<'aztec_utl_getPendingTaggedLogsV5'>) => W;
+}): LegacyOracleEntry {
+  return legacyOracle({
+    modernOracle: 'aztec_utl_getPendingTaggedLogsV5',
+    params: {
+      legacyType: [
+        { name: 'scope', type: AZTEC_ADDRESS },
+        { name: 'providedSecrets', type: EPHEMERAL_ARRAY(PROVIDED_SECRET) },
+      ],
+      mapping: ([scope, providedSecrets]) => [
+        scope,
+        BoundedVec.from({ data: [], maxLength: 0 }),
+        BoundedVec.from({ data: [...LEGACY_STREAM_KINDS], maxLength: LEGACY_STREAM_KINDS.length }),
+        providedSecrets,
+      ],
+    },
+    returnType,
+  });
 }

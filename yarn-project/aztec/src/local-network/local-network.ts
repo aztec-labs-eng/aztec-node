@@ -38,7 +38,7 @@ import { foundry } from 'viem/chains';
 import { createAccountLogs } from '../cli/util.js';
 import { DefaultMnemonic } from '../mnemonic.js';
 import { getTokenAllowedSetupFunctions } from '../testing/token_allowed_setup.js';
-import { publishStandardAuthRegistry } from './auth_registry.js';
+import { publishStandardAuthRegistries } from './auth_registry.js';
 import { getBananaFPCAddress, setupBananaFPC } from './banana_fpc.js';
 import { getSponsoredFPCAddress } from './sponsored_fpc.js';
 
@@ -211,7 +211,7 @@ export async function createLocalNetwork(config: Partial<LocalNetworkConfig> = {
     userLog(accLogs.join(''));
 
     userLog('Publishing standard AuthRegistry contract...');
-    await publishStandardAuthRegistry(wallet, initialAccounts[0].address, setupWaitOpts);
+    await publishStandardAuthRegistries(wallet, initialAccounts[0].address, setupWaitOpts);
 
     await setupBananaFPC(initialAccounts, wallet, userLog, setupWaitOpts);
 

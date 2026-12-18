@@ -2,6 +2,8 @@ import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { FunctionSelector } from '@aztec-labs/stdlib/abi';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 
+import type { AuthorizationResponse } from './authorization_response.js';
+
 /** Information about a cross-contract utility call that requires authorization. */
 export type UtilityCallAuthorizationRequest = {
   /** The contract requesting the cross-contract call. */
@@ -22,23 +24,11 @@ export type UtilityCallAuthorizationRequest = {
   callerContext: 'private' | 'private view' | 'utility';
 };
 
-/** Authorization was granted. */
-type Authorized = { authorized: true };
-
-/** Authorization was denied. */
-type Denied = {
-  authorized: false;
-  /** Reason for denial, included in the error message. */
-  reason?: string;
-};
-
-/** Result of an authorization hook evaluation. */
-export type UtilityCallAuthorizationResponse = Authorized | Denied;
+/** @deprecated Use {@link AuthorizationResponse}. */
+export type UtilityCallAuthorizationResponse = AuthorizationResponse;
 
 /**
  * Hook called when a utility function attempts a cross-contract call.
  * Returns a response indicating whether the call is authorized and an optional denial reason.
  */
-export type AuthorizeUtilityCall = (
-  request: UtilityCallAuthorizationRequest,
-) => Promise<UtilityCallAuthorizationResponse>;
+export type AuthorizeUtilityCall = (request: UtilityCallAuthorizationRequest) => Promise<AuthorizationResponse>;

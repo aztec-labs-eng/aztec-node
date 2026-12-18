@@ -1,4 +1,8 @@
-use crate::messages::delivery::OnchainDeliveryMode;
+use crate::ephemeral::EphemeralArray;
+use crate::messages::delivery::{
+    messaging_secret_derivation::{compute_messaging_secret, MessagingSecretKind},
+    OnchainDeliveryMode,
+};
 use crate::note::{HintedNote, note_interface::NoteType};
 use crate::oracle::block_reference::BlockReference;
 
@@ -176,6 +180,28 @@ where
     notes_array
 }
 
+/// Returns every note at `storage_slot` that matches the selection, sorted as requested, as packed hinted notes.
+#[oracle(aztec_utl_getAllNotes)]
+pub(crate) unconstrained fn get_all_notes_oracle<Note, let M: u32>(
+    _owner: Option<AztecAddress>,
+    _storage_slot: Field,
+    _num_selects: u8,
+    _select_by_indexes: [u8; M],
+    _select_by_offsets: [u8; M],
+    _select_by_lengths: [u8; M],
+    _select_values: [Field; M],
+    _select_comparators: [u8; M],
+    _sort_by_indexes: [u8; M],
+    _sort_by_offsets: [u8; M],
+    _sort_by_lengths: [u8; M],
+    _sort_order: [u8; M],
+    _status: u8,
+) -> EphemeralArray<[Field; <HintedNote<Note> as Packable>::N]>
+where
+    // TODO(https://github.com/noir-lang/noir/issues/9399): `Note: Packable` should work here.
+    HintedNote<Note>: Packable,
+{}
+
 /// Where a settled note was created.
 ///
 /// None of this can be cheaply constrained: doing so requires proving the transaction, its inclusion in the block, and
@@ -207,35 +233,59 @@ unconstrained fn get_settled_note_origin_oracle(
     _note_nonce: Field,
 ) -> Option<NoteOrigin> {}
 
-// TODO: Oracles below are generic private log oracles and are not specific to notes. Move them somewhere else.
+// TODO(F-1014): Oracles below are generic private log oracles and are not specific to notes. Move them somewhere else,
+// and derive the address-derived pre messaging secret from `get_shared_secret` instead of an oracle of its own.
 
-/// Returns the sender-side address-derived app tagging secret for `(sender, recipient)`.
+/// Returns the sender-side address-derived messaging secret for `(sender, recipient)`.
 ///
-/// The secret is resolved by the simulator rather than computed by the contract.
+/// Returns `None` for an invalid recipient address, and fails if PXE does not hold `sender`'s keys or `sender` is not
+/// in the execution's scopes.
+pub unconstrained fn get_address_derived_messaging_secret(
+    sender: AztecAddress,
+    recipient: AztecAddress,
+) -> Option<Field> {
+    get_address_derived_pre_messaging_secret(sender, recipient).map(|pre_messaging_secret| {
+        compute_messaging_secret(MessagingSecretKind::address_derived(), pre_messaging_secret)
+    })
+}
+
+/// Returns the sender-side address-derived pre messaging secret for `(sender, recipient)` (see
+/// [`messaging_secret_derivation`](crate::messages::delivery::messaging_secret_derivation)).
 ///
-/// Returns `None` for an invalid recipient address.
+/// PXE siloes it to the executing contract, as the
+/// [requirements](crate::messages::delivery::messaging_secret_derivation#requirements) ask.
+///
+/// Returns `None` for an invalid recipient address, and fails if `sender`'s keys are not in the execution's scopes.
+pub(crate) unconstrained fn get_address_derived_pre_messaging_secret(
+    sender: AztecAddress,
+    recipient: AztecAddress,
+) -> Option<Field> {
+    get_address_derived_pre_messaging_secret_oracle(sender, recipient)
+}
+
+#[deprecated("use get_address_derived_messaging_secret")]
 pub unconstrained fn get_app_address_derived_tagging_secret(
     sender: AztecAddress,
     recipient: AztecAddress,
 ) -> Option<Field> {
-    get_app_address_derived_tagging_secret_oracle(sender, recipient)
+    get_address_derived_messaging_secret(sender, recipient)
 }
 
-#[deprecated("use get_app_address_derived_tagging_secret")]
+#[deprecated("use get_address_derived_messaging_secret")]
 pub unconstrained fn get_app_tagging_secret(sender: AztecAddress, recipient: AztecAddress) -> Option<Field> {
-    get_app_address_derived_tagging_secret(sender, recipient)
+    get_address_derived_messaging_secret(sender, recipient)
 }
 
-#[oracle(aztec_prv_getAppAddressDerivedTaggingSecret)]
-unconstrained fn get_app_address_derived_tagging_secret_oracle(
+#[oracle(aztec_prv_getAddressDerivedPreMessagingSecret)]
+unconstrained fn get_address_derived_pre_messaging_secret_oracle(
     _sender: AztecAddress,
     _recipient: AztecAddress,
 ) -> Option<Field> {}
 
 /// Returns the next sender-side tagging index for a given secret and delivery mode.
 ///
-/// The caller already holds the tagging `secret`, whether obtained from [`get_app_address_derived_tagging_secret`] or
-/// computed by the contract, and only needs the simulator to hand out a fresh per-secret, per-mode index; the caller
+/// The caller already holds the messaging `secret`, whether obtained from [`get_address_derived_messaging_secret`]
+/// or computed by the contract, and only needs the simulator to hand out a fresh per-secret, per-mode index; the caller
 /// computes the tag itself. `mode` is converted into the [`OnchainDeliveryMode`] selecting the per-mode index counter,
 /// so callers can pass either a concrete on-chain delivery builder or an explicit mode. Offchain messages are not
 /// tagged, so only the onchain delivery variants can be used by this oracle.
@@ -255,11 +305,10 @@ unconstrained fn get_next_tagging_index_oracle(_secret: Field, _mode: OnchainDel
 
 /// Gets the sender for tags.
 ///
-/// This unconstrained value is used as the sender when computing an unconstrained shared secret for a tag in order to
-/// emit a log. Constrained tagging should not use this as there is no guarantee that the recipient knows about the
-/// sender, and hence about the shared secret.
-///
-/// Returns the wallet-supplied default sender for tags, or `None` if no default was provided.
+/// Returns the wallet-supplied default sender that on-chain messages are delivered from when the delivery sets no
+/// sender override (see
+/// [`with_sender`](crate::messages::delivery::OnchainUnconstrainedDelivery::with_sender)), in either delivery mode, or
+/// `None` if no default was provided.
 pub(crate) unconstrained fn get_sender_for_tags() -> Option<AztecAddress> {
     get_sender_for_tags_oracle()
 }

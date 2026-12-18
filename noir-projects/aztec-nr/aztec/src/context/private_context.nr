@@ -1,13 +1,13 @@
 use crate::{
     context::{inputs::PrivateContextInputs, NoteExistenceRequest, NullifierExistenceRequest, ReturnsHash},
     hash::{hash_args, hash_calldata_array},
-    keys::constants::{NULLIFIER_INDEX, NUM_KEY_TYPES, OUTGOING_INDEX, public_key_domain_separators},
+    keys::constants::{NULLIFIER_INDEX, NUM_KEY_TYPES, OUTGOING_INDEX, public_key_domain_separators, TAGGING_INDEX},
     messaging::process_l1_to_l2_message,
     oracle::{
         block_header::get_block_header_at,
         call_private_function::call_private_function_internal,
         execution_cache,
-        key_validation_request::get_key_validation_request,
+        key_validation_request::try_get_key_validation_request,
         logs::notify_created_contract_class_log,
         notes::notify_nullified_note,
         nullifiers::notify_created_nullifier,
@@ -151,7 +151,7 @@ pub struct PrivateContext {
 
     pub(crate) note_hash_read_requests: BoundedVec<Scoped<Counted<Field>>, MAX_NOTE_HASH_READ_REQUESTS_PER_CALL>,
     pub(crate) nullifier_read_requests: BoundedVec<Scoped<Counted<Field>>, MAX_NULLIFIER_READ_REQUESTS_PER_CALL>,
-    key_validation_requests_and_separators: BoundedVec<KeyValidationRequestAndSeparator, MAX_KEY_VALIDATION_REQUESTS_PER_CALL>,
+    pub(crate) key_validation_requests_and_separators: BoundedVec<KeyValidationRequestAndSeparator, MAX_KEY_VALIDATION_REQUESTS_PER_CALL>,
 
     pub(crate) note_hashes: BoundedVec<Counted<NoteHash>, MAX_NOTE_HASHES_PER_CALL>,
     pub(crate) nullifiers: BoundedVec<Counted<Nullifier>, MAX_NULLIFIERS_PER_CALL>,
@@ -772,8 +772,7 @@ impl PrivateContext {
     /// keypair (the address keypair (which is effectively the same as the "incoming" keypair)) for all incoming &
     /// outgoing messages to a user.
     ///
-    /// Currently, all of the exposed encryption functions in aztec-nr ignore the outgoing viewing keys, and instead
-    /// encrypt all note logs and event logs to a user's address public key.
+    /// Currently, all of the exposed encryption functions in aztec-nr ignore the outgoing viewing keys.
     ///
     /// # Arguments
     /// * `ovpk_m_hash` - Hash of the outgoing viewing public key master
@@ -783,6 +782,15 @@ impl PrivateContext {
     ///
     pub fn request_ovsk_app(&mut self, ovpk_m_hash: Field) -> Field {
         self.request_sk_app(ovpk_m_hash, OUTGOING_INDEX)
+    }
+
+    /// Requests the app-siloed tagging secret key (tsk_app) for `tpk_m_hash`.
+    ///
+    /// `tpk_m_hash` is the hash of the master tagging public key (tpk_m) the key is validated against.
+    ///
+    /// See `request_nhk_app` and `request_sk_app` for more info.
+    pub(crate) fn request_tsk_app(&mut self, tpk_m_hash: Field) -> Field {
+        self.request_sk_app(tpk_m_hash, TAGGING_INDEX)
     }
 
     /// Pushes a Key Validation Request to the kernel.
@@ -826,7 +834,11 @@ impl PrivateContext {
 
             // Safety: Kernels verify that the key validation request is valid and below we verify that a request for
             // the correct public key has been received.
-            let request = unsafe { get_key_validation_request(pk_m_hash, key_index) };
+            let request = unsafe {
+                try_get_key_validation_request(pk_m_hash, key_index).expect(
+                    f"Key validation request denied: no scoped account has a key with hash {pk_m_hash}",
+                )
+            };
             assert_eq(request.pk_m_hash, pk_m_hash, "Obtained key validation request for wrong pk_m_hash");
 
             self.key_validation_requests_and_separators.push(
@@ -923,8 +935,8 @@ impl PrivateContext {
     /// The protocol does not dictate what encryption scheme should be used: a smart contract developer can choose
     /// whatever encryption scheme they like. Aztec-nr includes some off-the-shelf encryption libraries that developers
     /// might wish to use, for convenience. These libraries not only encrypt a plaintext (to produce a ciphertext);
-    /// they also prepend the ciphertext with a `tag` and `ephemeral public key` for easier message discovery. This is
-    /// a very dense topic, and we will be writing more libraries and docs soon.
+    /// they also prepend the ciphertext with a `tag` for easier message discovery. This is a very dense topic, and we
+    /// will be writing more libraries and docs soon.
     ///
     /// > Currently, AES128 CBC encryption is the main scheme included in > aztec.nr. > We are currently making
     /// significant changes to the interfaces of the > encryption library.
@@ -950,11 +962,34 @@ impl PrivateContext {
     ///
     /// ## Safety
     ///
-    /// The `tag` should be domain-separated (e.g. via [`crate::protocol::hash::compute_log_tag`]) to prevent
-    /// collisions between logs from different sources. Without domain separation, two unrelated log types that
-    /// happen to share a raw tag value become indistinguishable. Prefer the higher-level APIs
-    /// ([`crate::messages::delivery::MessageDelivery`] for messages, `self.emit(event)` for events) which
-    /// handle tagging automatically.
+    /// Prefer the higher-level APIs ([`crate::messages::delivery::MessageDelivery`] for messages, `self.emit(event)`
+    /// for events), which handle tagging automatically.
+    ///
+    /// Otherwise, compute the `tag` in the contract and domain-separate it, as those APIs do: with
+    /// [`crate::protocol::hash::compute_log_tag`] and a domain separator for the kind of log. Without domain
+    /// separation, two unrelated log types that happen to share a raw tag value become indistinguishable. Never emit a
+    /// tag that a caller or another party chose as is: it could be the tag of a constrained message, which would
+    /// interfere with constrained delivery.
+    ///
+    /// ```noir
+    /// // A log of the contract's own, tagged under the domain separator of its order logs.
+    /// #[external("private")]
+    /// fn publish_order(order_id: Field, ciphertext: [Field; PRIVATE_LOG_CIPHERTEXT_LEN]) {
+    ///     self.context.emit_private_log_unsafe(
+    ///         compute_log_tag(order_id, ORDER_LOG_TAG_DOM_SEP),
+    ///         BoundedVec::from_array(ciphertext),
+    ///     );
+    /// }
+    ///
+    /// // A message that the caller created: the contract domain-separates its raw tag instead of emitting it as is.
+    /// #[external("private")]
+    /// fn relay_message(raw_tag: Field, ciphertext: [Field; MESSAGE_CIPHERTEXT_LEN]) {
+    ///     self.context.emit_private_log_unsafe(
+    ///         unconstrained_log_tag_from_raw_tag(raw_tag),
+    ///         BoundedVec::from_array(ciphertext),
+    ///     );
+    /// }
+    /// ```
     pub fn emit_private_log_unsafe(&mut self, tag: Field, log: BoundedVec<Field, PRIVATE_LOG_CIPHERTEXT_LEN>) {
         self.emit_raw_note_log_unsafe(tag, log, 0);
     }
@@ -981,7 +1016,7 @@ impl PrivateContext {
     ///
     /// ## Safety
     ///
-    /// Same as [`PrivateContext::emit_private_log_unsafe`]: the `tag` should be domain-separated.
+    /// Same as [`PrivateContext::emit_private_log_unsafe`]: compute and domain-separate the `tag` in the contract.
     pub fn emit_raw_note_log_unsafe(
         &mut self,
         tag: Field,

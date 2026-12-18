@@ -1,8 +1,10 @@
 use crate::{
     context::inputs::PrivateContextInputs,
+    ephemeral::EphemeralArray,
     event::EventSelector,
-    messages::encoding::MESSAGE_CIPHERTEXT_LEN,
-    test::helpers::{tagging_secret_strategy::TaggingSecretStrategy, utils::TestAccount},
+    keys::post_quantum::mlkem768::PostQuantumPublicKey,
+    messages::offchain_messages::OFFCHAIN_MESSAGE_PAYLOAD_LEN,
+    test::helpers::{messaging_secret_strategy::MessagingSecretStrategy, utils::TestAccount},
 };
 
 use crate::protocol::{
@@ -21,7 +23,7 @@ use crate::protocol::{
 /// [`oracle::version`](crate::oracle::version), which covers oracles used during contract execution by PXE.
 ///
 /// The TypeScript counterparts are in `yarn-project/txe/src/oracle/txe_oracle_version.ts`.
-pub global TXE_ORACLE_VERSION_MAJOR: Field = 10;
+pub global TXE_ORACLE_VERSION_MAJOR: Field = 13;
 pub global TXE_ORACLE_VERSION_MINOR: Field = 0;
 
 /// Asserts that the TXE oracle interface version is compatible.
@@ -32,14 +34,9 @@ pub unconstrained fn assert_compatible_txe_oracle_version() {
 #[oracle(aztec_txe_assertCompatibleOracleVersion)]
 unconstrained fn assert_compatible_txe_oracle_version_oracle_call(major: Field, minor: Field) {}
 
-/// Upper bound on the number of raw offchain effects the TXE test environment will surface
-/// to Noir in a single `get_last_call_offchain_effects` query.
-pub(crate) global MAX_OFFCHAIN_EFFECTS_PER_TXE_QUERY: u32 = 64;
-
 /// Maximum number of fields in a single raw offchain effect payload.
-pub(crate) global MAX_OFFCHAIN_EFFECT_LEN: u32 = 2 + MESSAGE_CIPHERTEXT_LEN;
+pub(crate) global MAX_OFFCHAIN_EFFECT_LEN: u32 = 2 + OFFCHAIN_MESSAGE_PAYLOAD_LEN;
 
-global MAX_PRIVATE_EVENTS_PER_TXE_QUERY: u32 = 5;
 global MAX_EVENT_SERIALIZATION_LENGTH: u32 = 10;
 
 pub unconstrained fn deploy<let M: u32, let N: u32, let P: u32>(
@@ -114,11 +111,12 @@ pub unconstrained fn set_private_txe_context(
     set_private_txe_context_oracle(contract_address, anchor_block_number, gas_settings)
 }
 
-pub unconstrained fn execute_utility_function<let M: u32, let N: u32, let T: u32>(
+pub unconstrained fn execute_utility_function<let M: u32, let N: u32, let S: u32, let T: u32>(
     from: Option<AztecAddress>,
     contract_address: AztecAddress,
     function_selector: FunctionSelector,
     args: [Field; M],
+    scopes: [AztecAddress; S],
     authorized_utility_call_targets: [AztecAddress; T],
 ) -> [Field; N] {
     execute_utility_function_oracle(
@@ -126,6 +124,7 @@ pub unconstrained fn execute_utility_function<let M: u32, let N: u32, let T: u32
         contract_address,
         function_selector,
         args,
+        scopes,
         authorized_utility_call_targets,
     )
 }
@@ -170,7 +169,7 @@ pub unconstrained fn get_last_tx_effects() -> TxEffects {}
 /// Each effect is a variable-length field array (e.g. offchain messages have a different size
 /// than authwit authorization requests).
 #[oracle(aztec_txe_getLastCallOffchainEffects)]
-pub unconstrained fn get_last_call_offchain_effects() -> BoundedVec<BoundedVec<Field, MAX_OFFCHAIN_EFFECT_LEN>, MAX_OFFCHAIN_EFFECTS_PER_TXE_QUERY> {}
+pub unconstrained fn get_last_call_offchain_effects() -> EphemeralArray<BoundedVec<Field, MAX_OFFCHAIN_EFFECT_LEN>> {}
 
 /// The context of the last top-level call into TXE, as captured by the call executor. Refreshed on
 /// every top-level call.
@@ -198,7 +197,7 @@ pub(crate) unconstrained fn get_private_events(
     selector: EventSelector,
     contract_address: AztecAddress,
     scope: AztecAddress,
-) -> BoundedVec<BoundedVec<Field, MAX_EVENT_SERIALIZATION_LENGTH>, MAX_PRIVATE_EVENTS_PER_TXE_QUERY> {}
+) -> EphemeralArray<BoundedVec<Field, MAX_EVENT_SERIALIZATION_LENGTH>> {}
 
 #[oracle(aztec_txe_advanceBlocksBy)]
 pub unconstrained fn advance_blocks_by(blocks: u32) {}
@@ -223,6 +222,9 @@ pub unconstrained fn create_account(secret: Field, partial_address: Field) -> Te
 #[oracle(aztec_txe_addAccount)]
 pub unconstrained fn add_account(secret: Field) -> TestAccount {}
 
+#[oracle(aztec_txe_derivePostQuantumPublicKey)]
+pub unconstrained fn derive_post_quantum_public_key(account: AztecAddress) -> PostQuantumPublicKey {}
+
 #[oracle(aztec_txe_addAuthWitness)]
 pub unconstrained fn add_authwit(address: AztecAddress, message_hash: Field) {}
 
@@ -234,14 +236,25 @@ pub unconstrained fn send_l1_to_l2_message(
     recipient: AztecAddress,
 ) -> Field {}
 
-#[oracle(aztec_txe_setTaggingSecretStrategies)]
-pub unconstrained fn set_tagging_secret_strategies(
-    unconstrained_strategy: Option<TaggingSecretStrategy>,
-    constrained_strategy: Option<TaggingSecretStrategy>,
+#[oracle(aztec_txe_setMessagingSecretStrategies)]
+pub unconstrained fn set_messaging_secret_strategies(
+    unconstrained_strategy: Option<MessagingSecretStrategy>,
+    constrained_strategy: Option<MessagingSecretStrategy>,
 ) {}
+
+#[deprecated("use set_messaging_secret_strategies")]
+pub unconstrained fn set_tagging_secret_strategies(
+    unconstrained_strategy: Option<MessagingSecretStrategy>,
+    constrained_strategy: Option<MessagingSecretStrategy>,
+) {
+    set_messaging_secret_strategies(unconstrained_strategy, constrained_strategy)
+}
 
 #[oracle(aztec_txe_setAuthorizeAllUtilityCallTargets)]
 pub unconstrained fn set_authorize_all_utility_call_targets(authorize_all: bool) {}
+
+#[oracle(aztec_txe_setSignInteractiveHandshakes)]
+pub unconstrained fn set_sign_interactive_handshakes(sign: bool) {}
 
 #[oracle(aztec_txe_privateCallNewFlow)]
 unconstrained fn private_call_new_flow_oracle<let M: u32, let N: u32, let S: u32, let T: u32>(
@@ -266,11 +279,12 @@ unconstrained fn public_call_new_flow_oracle<let M: u32, let N: u32>(
 ) -> [Field; N] {}
 
 #[oracle(aztec_txe_executeUtilityFunction)]
-unconstrained fn execute_utility_function_oracle<let M: u32, let N: u32, let T: u32>(
+unconstrained fn execute_utility_function_oracle<let M: u32, let N: u32, let S: u32, let T: u32>(
     from: Option<AztecAddress>,
     contract_address: AztecAddress,
     function_selector: FunctionSelector,
     args: [Field; M],
+    scopes: [AztecAddress; S],
     authorized_utility_call_targets: [AztecAddress; T],
 ) -> [Field; N] {}
 

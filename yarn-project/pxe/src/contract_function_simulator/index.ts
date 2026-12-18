@@ -37,6 +37,7 @@ export {
   OPTION,
   PENDING_TAGGED_LOG,
   POINT,
+  POST_QUANTUM_PUBLIC_KEY,
   PROVIDED_SECRET,
   PUBLIC_KEYS,
   SCALAR,
@@ -79,10 +80,12 @@ export { HashedValuesCache } from './hashed_values_cache.js';
 export { pickNotes } from './pick_notes.js';
 export type { IMiscOracle, IUtilityExecutionOracle, IPrivateExecutionOracle } from './oracle/interfaces.js';
 export type { FactCollection } from './noir-structs/fact_collection.js';
+export type { FieldChunks } from './noir-structs/field_chunks.js';
+export type { MlKemEncapsulationResultData } from './noir-structs/ml_kem_encapsulation_result_data.js';
 export type { NoteData } from './noir-structs/note_data.js';
 export type { NullifierStatus } from './noir-structs/nullifier_status.js';
 export type { NoteOrigin } from './noir-structs/note_origin.js';
-export type { ResolvedTaggingStrategy } from './noir-structs/resolved_tagging_strategy.js';
+export type { ResolvedMessagingSecretStrategy } from './noir-structs/resolved_messaging_secret_strategy.js';
 export { TxResolverService } from '../messages/tx_resolver_service.js';
 export { UtilityExecutionOracle } from './oracle/utility_execution_oracle.js';
 export { PrivateExecutionOracle } from './oracle/private_execution_oracle.js';
@@ -98,6 +101,7 @@ export { packAsHintedNote } from './oracle/note_packing_utils.js';
 export { BoundedVec } from './noir-structs/bounded_vec.js';
 export type { ContractClassLogData } from './noir-structs/contract_class_log_data.js';
 export type { EmbeddedCurvePoint } from './noir-structs/embedded_curve_point.js';
+export type { ExistingHandshake } from './noir-structs/existing_handshake.js';
 export { EphemeralArray } from './noir-structs/ephemeral_array.js';
 export { Option } from './noir-structs/option.js';
 export type { UtilityContext } from './noir-structs/utility_context.js';
@@ -106,10 +110,13 @@ export type { LogRetrievalRequest } from './noir-structs/log_retrieval_request.j
 export type { LogRetrievalResponse } from './noir-structs/log_retrieval_response.js';
 export { NoteValidationRequest } from './noir-structs/note_validation_request.js';
 export type { PendingTaggedLog } from './noir-structs/pending_tagged_log.js';
+export type { RecipientInfo } from './noir-structs/recipient_info.js';
 export type { TxEffectData } from './noir-structs/tx_effect_data.js';
 export type { TxEffectWithBlockData } from './noir-structs/tx_effect_with_block_data.js';
 export type { ProvidedSecret } from './noir-structs/provided_secret.js';
+export type { MessagingSecretKind } from '@aztec-labs/stdlib/logs';
 export type { ResolvedTx } from './noir-structs/resolved_tx.js';
 export type { NullifierMembershipWitnessData } from './noir-structs/nullifier_membership_witness_data.js';
 export type { PublicDataWitnessData } from './noir-structs/public_data_witness_data.js';
+export { EphemeralArrayService } from './ephemeral_array_service.js';
 export { TransientArrayService } from './transient_array_service.js';

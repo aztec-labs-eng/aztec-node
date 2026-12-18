@@ -1,6 +1,7 @@
-[
-  "auth_registry_contract-AuthRegistry",
-  "handshake_registry_contract-HandshakeRegistry",
-  "public_checks_contract-PublicChecks",
-  "multi_call_entrypoint_contract-MultiCallEntrypoint"
-]
+{
+  "auth_registry_contract-AuthRegistry": "6.0.0",
+  "handshake_registry_contract-HandshakeRegistry": "unstable",
+  "post_quantum_public_key_registry_contract-PostQuantumPublicKeyRegistry": "unstable",
+  "public_checks_contract-PublicChecks": "6.0.0",
+  "multi_call_entrypoint_contract-MultiCallEntrypoint": "6.0.0"
+}

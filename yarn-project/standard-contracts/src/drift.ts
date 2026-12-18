@@ -2,6 +2,8 @@
 // (`scripts/generate_data.ts`) and the backup jest test (`standard_contract_data.test.ts`). Lives
 // outside `contract_data.ts` so that `prettier` (a devDependency used only here) does not become a
 // transitive runtime import of the published package.
+import { unique } from '@aztec-labs/foundation/collection';
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { promises as fs } from 'fs';
 import path from 'path';
@@ -10,72 +12,106 @@ import * as prettier from 'prettier';
 import {
   type ContractData,
   NOIR_STANDARD_ADDRESSES_PATHS,
+  STANDARD_CONTRACT_ARTIFACTS_LAZY_OUTPUT_PATH,
+  STANDARD_CONTRACT_ARTIFACTS_OUTPUT_PATH,
   STANDARD_CONTRACT_DATA_OUTPUT_PATH,
   STANDARD_CONTRACT_SALT,
-  standardContracts,
+  type StandardContractSource,
+  UNSTABLE_VERSION,
+  assertDistinctAddresses,
+  getArtifactName,
 } from './contract_data.js';
 
-function generateNames(names: string[]) {
+const GENERATED_HEADER = '// GENERATED FILE - DO NOT EDIT. RUN `yarn generate` or `yarn generate:data`';
+
+/** Renders an object with an entry for each contract, which has one for each of its versions, given the values. */
+function renderByVersion(contracts: StandardContractSource[], values: string[]): string {
+  const versions = contracts.map(({ contract, version }, i) => ({ contract, entry: `'${version}': ${values[i]}` }));
+  const entries = getContractNames(contracts).map(name => {
+    const versionEntries = versions.filter(({ contract }) => contract === name).map(({ entry }) => entry);
+    return `${name}: { ${versionEntries.join(', ')} }`;
+  });
+  return `{ ${entries.join(', ')} }`;
+}
+
+function getContractNames(contracts: StandardContractSource[]): string[] {
+  return unique(contracts.map(({ contract }) => contract));
+}
+
+function generateNames(contracts: StandardContractSource[]) {
   return `
     export const standardContractNames = [
-      ${names.map(name => `'${name}'`).join(',\n')}
+      ${getContractNames(contracts)
+        .map(name => `'${name}'`)
+        .join(',\n')}
     ] as const;
 
     export type StandardContractName = typeof standardContractNames[number];
+
+    /**
+     * The version of a standard contract that no stable release has shipped. The others are named after the first that
+     * did.
+     */
+    export const UNSTABLE_VERSION = '${UNSTABLE_VERSION}';
+
+    /** A value for every version of each standard contract, from the oldest to the latest. */
+    export type ByStandardContractVersion<T> = Record<StandardContractName, Record<string, T>>;
   `;
 }
 
-function generateSalts(names: string[]) {
+function generateSalts(contracts: StandardContractSource[]) {
+  const salt = `new Fr(${STANDARD_CONTRACT_SALT.toNumber()})`;
   return `
-    export const StandardContractSalt: Record<StandardContractName, Fr> = {
-      ${names.map(name => `${name}: new Fr(${STANDARD_CONTRACT_SALT.toNumber()})`).join(',\n')}
-    };
+    export const StandardContractSalt = ${renderByVersion(
+      contracts,
+      contracts.map(() => salt),
+    )} satisfies ByStandardContractVersion<Fr>;
   `;
 }
 
-function generateAddresses(names: string[], contractData: ContractData[]) {
+function generateAddresses(contracts: StandardContractSource[], contractData: ContractData[]) {
+  const addresses = contractData.map(d => `AztecAddress.fromStringUnsafe('${d.address.toString()}')`);
+  const latest = getContractNames(contracts).map(name => {
+    const { version } = contracts.findLast(({ contract }) => contract === name)!;
+    return `${name}: StandardContractAddress.${name}['${version}']`;
+  });
   return `
-    export const StandardContractAddress: Record<StandardContractName, AztecAddress> = {
-      ${contractData.map((d, i) => `${names[i]}: AztecAddress.fromStringUnsafe('${d.address.toString()}')`).join(',\n')}
-    };
+    export const StandardContractAddress = ${renderByVersion(contracts, addresses)} satisfies ByStandardContractVersion<AztecAddress>;
+
+    /**
+     * Address of the latest version of each standard contract, which is the one that contracts compiled with this
+     * release's Aztec.nr call. It changes between releases.
+     */
+    export const LatestStandardContractAddress: Record<StandardContractName, AztecAddress> = { ${latest.join(', ')} };
   `;
 }
 
-function generateClassIdPreimages(names: string[], contractData: ContractData[]) {
+function generateClassIdPreimages(contracts: StandardContractSource[], contractData: ContractData[]) {
+  const renderFr = (value: Fr) => `Fr.fromString('${value.toString()}')`;
+  const classIds = contractData.map(d => renderFr(d.classId));
+  const preimages = contractData.map(
+    d => `{
+      artifactHash: ${renderFr(d.artifactHash)},
+      privateFunctionsRoot: ${renderFr(d.privateFunctionsRoot)},
+      publicBytecodeCommitment: ${renderFr(d.publicBytecodeCommitment)},
+    }`,
+  );
+  const initializationHashes = contractData.map(d => renderFr(d.initializationHash));
+  const privateFunctions = contractData.map(d => {
+    const functions = d.privateFunctions.map(
+      fn =>
+        `{ selector: FunctionSelector.fromField(${renderFr(fn.selector.toField())}), vkHash: ${renderFr(fn.vkHash)} }`,
+    );
+    return `[${functions.join(', ')}]`;
+  });
   return `
-    export const StandardContractClassId: Record<StandardContractName, Fr> = {
-      ${contractData.map((d, i) => `${names[i]}: Fr.fromString('${d.classId.toString()}')`).join(',\n')}
-    };
+    export const StandardContractClassId = ${renderByVersion(contracts, classIds)} satisfies ByStandardContractVersion<Fr>;
 
-    export const StandardContractClassIdPreimage: Record<StandardContractName, { artifactHash: Fr; privateFunctionsRoot: Fr; publicBytecodeCommitment: Fr }> = {
-      ${contractData
-        .map(
-          (d, i) => `${names[i]}: {
-        artifactHash: Fr.fromString('${d.artifactHash.toString()}'),
-        privateFunctionsRoot: Fr.fromString('${d.privateFunctionsRoot.toString()}'),
-        publicBytecodeCommitment: Fr.fromString('${d.publicBytecodeCommitment.toString()}'),
-      }`,
-        )
-        .join(',\n')}
-    };
+    export const StandardContractClassIdPreimage = ${renderByVersion(contracts, preimages)} satisfies ByStandardContractVersion<{ artifactHash: Fr; privateFunctionsRoot: Fr; publicBytecodeCommitment: Fr }>;
 
-    export const StandardContractInitializationHash: Record<StandardContractName, Fr> = {
-      ${contractData.map((d, i) => `${names[i]}: Fr.fromString('${d.initializationHash.toString()}')`).join(',\n')}
-    };
+    export const StandardContractInitializationHash = ${renderByVersion(contracts, initializationHashes)} satisfies ByStandardContractVersion<Fr>;
 
-    export const StandardContractPrivateFunctions: Record<StandardContractName, { selector: FunctionSelector; vkHash: Fr }[]> = {
-      ${contractData
-        .map(
-          (d, i) =>
-            `${names[i]}: [${d.privateFunctions
-              .map(
-                fn =>
-                  `{ selector: FunctionSelector.fromField(Fr.fromString('${fn.selector.toField().toString()}')), vkHash: Fr.fromString('${fn.vkHash.toString()}') }`,
-              )
-              .join(', ')}]`,
-        )
-        .join(',\n')}
-    };
+    export const StandardContractPrivateFunctions = ${renderByVersion(contracts, privateFunctions)} satisfies ByStandardContractVersion<{ selector: FunctionSelector; vkHash: Fr }[]>;
   `;
 }
 
@@ -84,20 +120,61 @@ function generateClassIdPreimages(names: string[], contractData: ContractData[])
  * on the result before comparing against the committed file — the committed file has been
  * prettier-formatted, so unformatted bytes will not byte-match.
  */
-export function renderOutputFile(names: string[], contractData: ContractData[]): string {
+export function renderOutputFile(contracts: StandardContractSource[], contractData: ContractData[]): string {
   return `
-    // GENERATED FILE - DO NOT EDIT. RUN \`yarn generate\` or \`yarn generate:data\`
+    ${GENERATED_HEADER}
     import { Fr } from '@aztec-labs/foundation/curves/bn254';
     import { FunctionSelector } from '@aztec-labs/stdlib/abi';
     import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 
-    ${generateNames(names)}
+    ${generateNames(contracts)}
 
-    ${generateSalts(names)}
+    ${generateSalts(contracts)}
 
-    ${generateAddresses(names, contractData)}
+    ${generateAddresses(contracts, contractData)}
 
-    ${generateClassIdPreimages(names, contractData)}
+    ${generateClassIdPreimages(contracts, contractData)}
+  `;
+}
+
+const getArtifactImportPath = (contract: StandardContractSource) => `../artifacts/${getArtifactName(contract)}.json`;
+
+/** Renders the unformatted content of the module that imports every artifact statically. */
+function renderArtifactsFile(contracts: StandardContractSource[]): string {
+  const variables = contracts.map(contract => getArtifactName(contract).replace(/[-.]/g, '_'));
+  const imports = contracts.map(
+    (contract, i) => `import ${variables[i]} from '${getArtifactImportPath(contract)}' with { type: 'json' };`,
+  );
+  const loaders = variables.map(variable => `() => Promise.resolve(${variable})`);
+  return `
+    ${GENERATED_HEADER}
+    /* eslint-disable camelcase */
+    import type { NoirCompiledContract } from '@aztec-labs/stdlib/noir';
+
+    ${imports.sort().join('\n')}
+    import type { ByStandardContractVersion } from './standard_contract_data.js';
+
+    /** Returns the compiled artifact of each version of the standard contracts. */
+    export const standardContractArtifacts: ByStandardContractVersion<() => Promise<NoirCompiledContract>> = ${renderByVersion(contracts, loaders)};
+  `;
+}
+
+/** Renders the unformatted content of the module that imports each artifact when it is needed. */
+function renderLazyArtifactsFile(contracts: StandardContractSource[]): string {
+  const loaders = contracts.map(contract => `async () => (await import('${getArtifactImportPath(contract)}')).default`);
+  return `
+    ${GENERATED_HEADER}
+    import type { NoirCompiledContract } from '@aztec-labs/stdlib/noir';
+
+    import type { ByStandardContractVersion } from './standard_contract_data.js';
+
+    // Cannot assert these imports as it's incompatible with bundlers like vite
+    // https://github.com/vitejs/vite/issues/19095#issuecomment-2566074352
+    // Even if now supported by all major browsers, the MIME type is replaced with
+    // "text/javascript"
+    // In the meantime, these lazy imports are INCOMPATIBLE WITH NODEJS
+    /** Imports the compiled artifact of each version of the standard contracts. */
+    export const standardContractArtifacts: ByStandardContractVersion<() => Promise<NoirCompiledContract>> = ${renderByVersion(contracts, loaders)};
   `;
 }
 
@@ -150,19 +227,27 @@ export async function formatTs(filePath: string, content: string): Promise<strin
 export type RenderedTarget = { path: string; content: string };
 
 /**
- * Renders every generator output target (the TS data file plus each `standard_addresses.nr` twin)
+ * Renders every generator output target (the TS files plus each `standard_addresses.nr` twin)
  * from a list of derived `ContractData`. The TS output is prettier-formatted so the result is
- * byte-comparable against the committed file. Both the generator and the drift test build their
+ * byte-comparable against the committed files. Both the generator and the drift test build their
  * comparison against this single function.
  */
-export async function renderAllTargets(names: string[], contractData: ContractData[]): Promise<RenderedTarget[]> {
-  const tsContent = await formatTs(STANDARD_CONTRACT_DATA_OUTPUT_PATH, renderOutputFile(names, contractData));
-  const noirRows = standardContracts
+export async function renderAllTargets(
+  contracts: StandardContractSource[],
+  contractData: ContractData[],
+): Promise<RenderedTarget[]> {
+  assertDistinctAddresses(contracts, contractData);
+  const tsFiles = [
+    { path: STANDARD_CONTRACT_DATA_OUTPUT_PATH, content: renderOutputFile(contracts, contractData) },
+    { path: STANDARD_CONTRACT_ARTIFACTS_OUTPUT_PATH, content: renderArtifactsFile(contracts) },
+    { path: STANDARD_CONTRACT_ARTIFACTS_LAZY_OUTPUT_PATH, content: renderLazyArtifactsFile(contracts) },
+  ];
+  const noirRows = contracts
     .map((c, i) => ({ nrConst: c.nrConst, address: contractData[i].address }))
     .filter((row): row is { nrConst: string; address: AztecAddress } => row.nrConst !== null);
   const noirContent = renderNoirAddresses(noirRows);
   return [
-    { path: STANDARD_CONTRACT_DATA_OUTPUT_PATH, content: tsContent },
+    ...(await Promise.all(tsFiles.map(async f => ({ path: f.path, content: await formatTs(f.path, f.content) })))),
     ...NOIR_STANDARD_ADDRESSES_PATHS.map(p => ({ path: p, content: noirContent })),
   ];
 }

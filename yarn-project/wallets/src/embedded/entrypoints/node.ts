@@ -2,9 +2,6 @@ import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { type PXEConfig, getPXEConfig } from '@aztec-labs/pxe/config';
 import { type PXE, type PXECreationOptions, createPXE, openStore } from '@aztec-labs/pxe/server';
-import { getStandardAuthRegistry } from '@aztec-labs/standard-contracts/auth-registry';
-import { getStandardHandshakeRegistry } from '@aztec-labs/standard-contracts/handshake-registry';
-import { getStandardMultiCallEntrypoint } from '@aztec-labs/standard-contracts/multi-call-entrypoint';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/client';
 
 import { BundleAccountContractsProvider } from '../account-contract-providers/bundle.js';
@@ -49,13 +46,6 @@ export class NodeEmbeddedWallet extends EmbeddedWallet {
 
     const pxeOptions: PXECreationOptions = {
       ...mergedCreationOverrides,
-      preloadedContractsProvider: mergedCreationOverrides.preloadedContractsProvider ?? {
-        getPreloadedContracts: async () => [
-          await getStandardMultiCallEntrypoint(),
-          await getStandardAuthRegistry(),
-          await getStandardHandshakeRegistry(),
-        ],
-      },
       loggers: {
         store: rootLogger.createChild('pxe:data'),
         pxe: rootLogger.createChild('pxe:service'),

@@ -1,5 +1,5 @@
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
-import { STANDARD_MULTI_CALL_ENTRYPOINT_ADDRESS } from '@aztec-labs/standard-contracts/multi-call-entrypoint/constants';
+import { LatestStandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import {
   type FunctionAbi,
   FunctionCall,
@@ -18,7 +18,7 @@ import type { ChainInfo, EntrypointInterface } from './interfaces.js';
  * Implementation for an entrypoint interface that can execute multiple function calls in a single transaction
  */
 export class DefaultMultiCallEntrypoint implements EntrypointInterface {
-  constructor(private address: AztecAddress = STANDARD_MULTI_CALL_ENTRYPOINT_ADDRESS) {}
+  constructor(private address: AztecAddress = LatestStandardContractAddress.MultiCallEntrypoint) {}
 
   async createTxExecutionRequest(
     exec: ExecutionPayload,

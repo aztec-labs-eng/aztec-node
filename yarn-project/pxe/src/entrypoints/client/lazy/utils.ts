@@ -2,9 +2,7 @@ import { BBLazyPrivateKernelProver } from '@aztec-labs/bb-prover/client/lazy';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { LazyProtocolContractsProvider } from '@aztec-labs/protocol-contracts/providers/lazy';
 import { WASMSimulator } from '@aztec-labs/simulator/client';
-import { getStandardAuthRegistry } from '@aztec-labs/standard-contracts/auth-registry/lazy';
-import { getStandardHandshakeRegistry } from '@aztec-labs/standard-contracts/handshake-registry/lazy';
-import { getStandardMultiCallEntrypoint } from '@aztec-labs/standard-contracts/multi-call-entrypoint/lazy';
+import { getStandardContracts } from '@aztec-labs/standard-contracts/lazy';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/client';
 
 import type { PXEConfig } from '../../../config/index.js';
@@ -65,11 +63,7 @@ export async function createPXE(
   }
   const protocolContractsProvider = new LazyProtocolContractsProvider();
   const preloadedContractsProvider = options.preloadedContractsProvider ?? {
-    getPreloadedContracts: async () => [
-      await getStandardMultiCallEntrypoint(),
-      await getStandardAuthRegistry(),
-      await getStandardHandshakeRegistry(),
-    ],
+    getPreloadedContracts: () => getStandardContracts(),
   };
 
   const pxeLogger = loggers.pxe ?? createLogger('pxe:service', { actor });

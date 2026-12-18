@@ -1,5 +1,6 @@
 import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { memoize } from '@aztec-labs/foundation/decorators';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { KeyStore } from '@aztec-labs/key-store';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
@@ -13,18 +14,22 @@ import {
   ContractStore,
   FactService,
   FactStore,
+  MessagingSecretSourcesStore,
   NoteService,
   NoteStore,
   PrivateEventStore,
   RecipientTaggingStore,
   SenderTaggingStore,
   StagedWriteCoordinator,
-  TaggingSecretSourcesStore,
   composeHooks,
+  createPxeCaches,
+  reserveTaggingIndex,
   runOperation,
 } from '@aztec-labs/pxe/server';
-import type { ChangeSetId, OperationContributor } from '@aztec-labs/pxe/server';
+import type { ChangeSetId, OperationContributor, PxeCaches } from '@aztec-labs/pxe/server';
 import {
+  EphemeralArray,
+  EphemeralArrayService,
   ExecutionNoteCache,
   ExecutionTaggingIndexCache,
   HashedValuesCache,
@@ -44,8 +49,9 @@ import {
   extractCallStack,
   resolveAssertionMessageFromError,
   toACVMWitness,
+  witnessMapToFields,
 } from '@aztec-labs/simulator/client';
-import { STANDARD_AUTH_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/auth-registry/constants';
+import { StandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import { EventSelector, FunctionCall, FunctionSelector, FunctionType } from '@aztec-labs/stdlib/abi';
 import type { AuthWitness } from '@aztec-labs/stdlib/auth-witness';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -53,16 +59,23 @@ import { GasSettings } from '@aztec-labs/stdlib/gas';
 import { computeProtocolNullifier } from '@aztec-labs/stdlib/hash';
 import { PrivateContextInputs } from '@aztec-labs/stdlib/kernel';
 import { makeGlobalVariables } from '@aztec-labs/stdlib/testing';
-import { CallContext, GlobalVariables, OFFCHAIN_MESSAGE_IDENTIFIER, TxContext } from '@aztec-labs/stdlib/tx';
+import {
+  type BlockHeader,
+  CallContext,
+  GlobalVariables,
+  OFFCHAIN_MESSAGE_IDENTIFIER,
+  TxContext,
+} from '@aztec-labs/stdlib/tx';
 import { z } from 'zod';
 
 import { DEFAULT_ADDRESS } from './constants.js';
+import { makeResolveCustomRequestHook } from './oracle/interactive_handshake_responder.js';
 import type { IAvmExecutionOracle, ITxeExecutionOracle } from './oracle/interfaces.js';
-import type { GasSettingsData } from './oracle/noir-structs/gas_settings_data.js';
 import {
-  type TXETaggingSecretStrategies,
-  makeResolveTaggingSecretStrategyHook,
-} from './oracle/tagging_secret_strategy.js';
+  type TXEMessagingSecretStrategies,
+  makeResolveMessagingSecretStrategyHook,
+} from './oracle/messaging_secret_strategy.js';
+import type { GasSettingsData } from './oracle/noir-structs/gas_settings_data.js';
 import { TXEOraclePublicContext } from './oracle/txe_oracle_public_context.js';
 import { callTxeLegacyHandler } from './oracle/txe_oracle_registry.js';
 import { TXEOracleTopLevelContext, authorizeAllUtilityCallsHook } from './oracle/txe_oracle_top_level_context.js';
@@ -71,6 +84,7 @@ import { TXEPrivateExecutionOracle } from './oracle/txe_private_execution_oracle
 import { RPCTranslator, UnavailableOracleError } from './rpc_translator.js';
 import { TXEArchiver } from './state_machine/archiver.js';
 import { TXEStateMachine } from './state_machine/index.js';
+import { TXESynchronizer } from './state_machine/synchronizer.js';
 import { getSingleTxBlockRequestHash, insertTxEffectIntoWorldTrees, makeTXEBlock } from './utils/block_creation.js';
 import type { ForeignCallArgs, ForeignCallResult } from './utils/encoding.js';
 import { makeTxEffect } from './utils/tx_effect_creation.js';
@@ -124,7 +138,13 @@ type MethodNames<T> = {
  */
 export type TXEOracleFunctionName = Exclude<
   MethodNames<RPCTranslator>,
-  'constructor' | 'handlerAsMisc' | 'handlerAsUtility' | 'handlerAsPrivate' | 'handlerAsAvm' | 'handlerAsTxe'
+  | 'constructor'
+  | 'handlerAsMisc'
+  | 'handlerAsUtility'
+  | 'handlerAsUtilityOrTxe'
+  | 'handlerAsPrivate'
+  | 'handlerAsAvm'
+  | 'handlerAsTxe'
 >;
 
 export interface TXESessionStateHandler {
@@ -162,6 +182,7 @@ export interface TXESessionStateHandler {
     targetContractAddress: AztecAddress,
     functionSelector: FunctionSelector,
     args: Fr[],
+    scopes: AztecAddress[],
     authorizedUtilityCallTargets: AztecAddress[],
   ): Promise<Fr[]>;
 
@@ -178,21 +199,20 @@ export interface TXESessionStateHandler {
   ): Promise<Fr[]>;
 
   /** Syncs the target contract and returns the private events it emitted matching the given selector and scope. */
-  getPrivateEvents(selector: EventSelector, contractAddress: AztecAddress, scope: AztecAddress): Promise<Fr[][]>;
+  getPrivateEvents(
+    selector: EventSelector,
+    contractAddress: AztecAddress,
+    scope: AztecAddress,
+  ): Promise<EphemeralArray<Fr[]>>;
 
-  /**
-   * Captures a raw offchain effect payload for consumption from test environment. Called by the `emit_offchain_effect`
-   * oracle handler whenever a contract function emits an offchain message, at any call depth.
-   */
+  /** Records an offchain effect emitted by a contract function, at any call depth. */
   recordOffchainEffect(data: Fr[]): void;
 
   /**
-   * Returns the raw offchain effect payloads emitted by the last top-level call. Each payload follows the protocol
-   * convention documented on `OFFCHAIN_MESSAGE_IDENTIFIER`, i.e. `[identifier, recipient, ...ciphertext]`. Decoding into
-   * `OffchainMessage` structs happens on the Noir side of the test helper. Marks the buffer as queried so the
-   * unqueried-messages warning doesn't fire on the next reset.
+   * Returns the offchain effects emitted by the last top-level call. Marks the buffer as queried so the
+   * unqueried-messages warning doesn't fire on the next reset. Only available at the test's top level.
    */
-  getLastCallOffchainEffects(): Fr[][];
+  getLastCallOffchainEffects(): EphemeralArray<Fr[]>;
 
   /**
    * Returns the context of the last top-level call: its tx hash (absent if the call was tx-less) and the anchor
@@ -209,8 +229,8 @@ export interface TXESessionStateHandler {
  */
 interface LastCallState {
   /**
-   * Raw offchain effect payloads emitted by the currently-executing (or most recently completed) top-level call. Wiped
-   * at the start of every top-level entry point, appended to on every `emit_offchain_effect` oracle invocation.
+   * Offchain effects emitted by the currently-executing (or most recently completed) top-level call. Wiped at the start
+   * of every top-level entry point, appended to on every `emit_offchain_effect` oracle invocation.
    */
   offchainEffects: Fr[][];
   /**
@@ -242,12 +262,16 @@ function emptyLastCallState(): LastCallState {
 export class TXESession implements TXESessionStateHandler {
   private state: SessionState = { name: 'TOP_LEVEL' };
   private authwits: Map<string, AuthWitness> = new Map();
-  private taggingSecretStrategies: TXETaggingSecretStrategies = new Map();
+  private messagingSecretStrategies: TXEMessagingSecretStrategies = new Map();
   private authorizeAllUtilityCallTargets = false;
+  private signInteractiveHandshakes = false;
   private lastCallInfo: LastCallState = emptyLastCallState();
   private txeOracleVersion: { major: number; minor: number } | undefined;
-
-  private disposed = false;
+  /**
+   * Holds the ephemeral arrays of the test's top level, shared by every top-level oracle handler of the session and by
+   * the private and utility contexts of the test's closures. Contract functions the test calls get one per call frame.
+   */
+  private readonly topLevelEphemeralArrayService: EphemeralArrayService;
 
   private logger: Logger;
   private sessionStore: AztecAsyncKVStore;
@@ -265,7 +289,8 @@ export class TXESession implements TXESessionStateHandler {
   private accountStore: TXEAccountStore;
   private senderTaggingStore: SenderTaggingStore;
   private recipientTaggingStore: RecipientTaggingStore;
-  private taggingSecretSourcesStore: TaggingSecretSourcesStore;
+  private messagingSecretSourcesStore: MessagingSecretSourcesStore;
+  private readonly caches: PxeCaches;
   private capsuleStore: CapsuleStore;
   private factStore: FactStore;
   private privateEventStore: PrivateEventStore;
@@ -291,7 +316,8 @@ export class TXESession implements TXESessionStateHandler {
     this.accountStore = args.accountStore;
     this.senderTaggingStore = args.senderTaggingStore;
     this.recipientTaggingStore = args.recipientTaggingStore;
-    this.taggingSecretSourcesStore = args.taggingSecretSourcesStore;
+    this.messagingSecretSourcesStore = args.messagingSecretSourcesStore;
+    this.caches = args.caches;
     this.capsuleStore = args.capsuleStore;
     this.factStore = args.factStore;
     this.privateEventStore = args.privateEventStore;
@@ -301,132 +327,139 @@ export class TXESession implements TXESessionStateHandler {
     this.chainId = args.chainId;
     this.version = args.version;
     this.nextBlockTimestamp = args.nextBlockTimestamp;
+    this.topLevelEphemeralArrayService = args.topLevelEphemeralArrayService;
     this.artifactResolver = args.artifactResolver;
     this.rootPath = args.rootPath;
     this.packageName = args.packageName;
   }
 
   /**
-   * Tears down the per-session AVM simulator (process pool + CDB server), the `NativeWorldStateService`,
-   * and the `txe-session` LMDB. Called via IPC when the dispatcher detects the end of a test. Idempotent.
+   * Tears down the per-session AVM simulator (process pool + CDB server), the `NativeWorldStateService`, and the
+   * `txe-session` LMDB. Later calls, including those made while the first is in progress, wait for the same disposal.
    */
+  @memoize
   async dispose(): Promise<void> {
-    if (this.disposed) {
-      return;
-    }
-    this.disposed = true;
-    // Dispose the AVM pool before the world state: it kills the bb-avm-sim processes so they release their
-    // connection to the WSDB server, letting it shut down cleanly. Skipping this leaks a bb-avm-sim process
-    // (and keeps its WSDB alive) per session.
-    try {
-      await this.stateMachine.synchronizer.closeIpc();
-    } catch (err) {
-      this.logger.warn(`Error closing AVM simulator during session dispose`, err);
-    }
-    try {
-      await this.stateMachine.synchronizer.nativeWorldStateService.close();
-    } catch (err) {
-      this.logger.warn(`Error closing native world state during session dispose`, err);
-    }
-    try {
-      await this.sessionStore.close();
-    } catch (err) {
-      this.logger.warn(`Error closing session LMDB during dispose`, err);
-    }
+    await closeSessionResources(this.logger, this.sessionStore, this.stateMachine.synchronizer);
   }
 
+  /**
+   * Creates the session of a test. `signal` aborts the wait for the session's AVM simulator; if creation fails, what it
+   * already opened is closed.
+   */
   static async init(
     contractStore: ContractStore,
     artifactResolver: TXEArtifactResolver,
     rootPath: string,
     packageName: string,
+    signal?: AbortSignal,
   ) {
+    const logger = createLogger('txe:session');
+
     // Size LMDB's reader slots to the libuv pool (capped to 2 in bin/index.ts via
     // HARDWARE_CONCURRENCY): each native LMDB read needs a libuv worker thread to run, so any
     // slot beyond the pool size would sit idle while still consuming a semaphore + reader-table
     // entry per session.
     const store = await openEphemeralStore('txe-session', undefined, 2);
 
-    const addressStore = new AddressStore(store);
-    const privateEventStore = new PrivateEventStore(store);
-    const noteStore = new NoteStore(store);
-    const senderTaggingStore = new SenderTaggingStore(store);
-    const recipientTaggingStore = new RecipientTaggingStore(store);
-    const taggingSecretSourcesStore = new TaggingSecretSourcesStore(store);
-    const capsuleStore = new CapsuleStore(store);
-    const factStore = new FactStore(store);
-    const keyStore = new KeyStore(store);
-    const accountStore = new TXEAccountStore(store);
+    let synchronizer: TXESynchronizer | undefined;
+    try {
+      const addressStore = new AddressStore(store);
+      const privateEventStore = new PrivateEventStore(store);
+      const noteStore = new NoteStore(store);
+      const senderTaggingStore = new SenderTaggingStore(store);
+      const recipientTaggingStore = new RecipientTaggingStore(store);
+      const messagingSecretSourcesStore = new MessagingSecretSourcesStore(store);
+      const caches = createPxeCaches();
+      const capsuleStore = new CapsuleStore(store);
+      const factStore = new FactStore(store);
+      const keyStore = new KeyStore(store);
+      const accountStore = new TXEAccountStore(store);
 
-    const archiver = new TXEArchiver(store);
-    const anchorBlockStore = new AnchorBlockStore(store);
-    const stateMachine = await TXEStateMachine.create(archiver, anchorBlockStore, contractStore, noteStore);
+      const archiver = new TXEArchiver(store);
+      const anchorBlockStore = new AnchorBlockStore(store);
+      synchronizer = await TXESynchronizer.create(signal);
+      const stateMachine = TXEStateMachine.create(synchronizer, archiver, anchorBlockStore, contractStore, noteStore);
 
-    const stagedWriteCoordinator = new StagedWriteCoordinator({
-      kvStore: store,
-      stagedStores: [capsuleStore, factStore, senderTaggingStore, recipientTaggingStore, privateEventStore, noteStore],
-    });
+      const stagedWriteCoordinator = new StagedWriteCoordinator({
+        kvStore: store,
+        stagedStores: [
+          capsuleStore,
+          factStore,
+          senderTaggingStore,
+          recipientTaggingStore,
+          privateEventStore,
+          noteStore,
+        ],
+      });
 
-    const nextBlockTimestamp = BigInt(Math.floor(new Date().getTime() / 1000));
-    const version = new Fr(await stateMachine.node.getVersion());
-    const chainId = new Fr(await stateMachine.node.getChainId());
+      const nextBlockTimestamp = BigInt(Math.floor(new Date().getTime() / 1000));
+      const version = new Fr(await stateMachine.node.getVersion());
+      const chainId = new Fr(await stateMachine.node.getChainId());
 
-    const logger = createLogger('txe:session');
+      const initialChangeSetId = stagedWriteCoordinator.begin();
+      const topLevelEphemeralArrayService = new EphemeralArrayService();
 
-    const initialChangeSetId = stagedWriteCoordinator.begin();
+      const topLevelOracleHandler = new TXEOracleTopLevelContext({
+        stateMachine,
+        contractStore,
+        noteStore,
+        keyStore,
+        addressStore,
+        accountStore,
+        senderTaggingStore,
+        recipientTaggingStore,
+        messagingSecretSourcesStore,
+        caches,
+        capsuleStore,
+        factStore,
+        privateEventStore,
+        nextBlockTimestamp,
+        chainId,
+        version,
+        authwits: new Map(),
+        messagingSecretStrategies: new Map(),
+        authorizeAllUtilityCallTargets: false,
+        signInteractiveHandshakes: false,
+        ephemeralArrayService: topLevelEphemeralArrayService,
+        artifactResolver,
+        rootPath,
+        packageName,
+      });
 
-    const topLevelOracleHandler = new TXEOracleTopLevelContext({
-      stateMachine,
-      contractStore,
-      noteStore,
-      keyStore,
-      addressStore,
-      accountStore,
-      senderTaggingStore,
-      recipientTaggingStore,
-      taggingSecretSourcesStore,
-      capsuleStore,
-      factStore,
-      privateEventStore,
-      nextBlockTimestamp,
-      chainId,
-      version,
-      authwits: new Map(),
-      taggingSecretStrategies: new Map(),
-      authorizeAllUtilityCallTargets: false,
-      artifactResolver,
-      rootPath,
-      packageName,
-    });
+      await topLevelOracleHandler.mineDeploymentNullifiers(Object.values(StandardContractAddress.AuthRegistry));
 
-    await topLevelOracleHandler.mineDeploymentNullifiers([STANDARD_AUTH_REGISTRY_ADDRESS]);
-
-    return new TXESession({
-      logger,
-      sessionStore: store,
-      stateMachine,
-      oracleHandler: topLevelOracleHandler,
-      contractStore,
-      noteStore,
-      keyStore,
-      addressStore,
-      accountStore,
-      senderTaggingStore,
-      recipientTaggingStore,
-      taggingSecretSourcesStore,
-      capsuleStore,
-      factStore,
-      privateEventStore,
-      stagedWriteCoordinator,
-      operationContributors: [stateMachine.contractSyncService],
-      currentChangeSetId: initialChangeSetId,
-      chainId,
-      version,
-      nextBlockTimestamp,
-      artifactResolver,
-      rootPath,
-      packageName,
-    });
+      return new TXESession({
+        logger,
+        sessionStore: store,
+        stateMachine,
+        oracleHandler: topLevelOracleHandler,
+        contractStore,
+        noteStore,
+        keyStore,
+        addressStore,
+        accountStore,
+        senderTaggingStore,
+        recipientTaggingStore,
+        messagingSecretSourcesStore,
+        caches,
+        capsuleStore,
+        factStore,
+        privateEventStore,
+        stagedWriteCoordinator,
+        operationContributors: [stateMachine.contractSyncService],
+        currentChangeSetId: initialChangeSetId,
+        chainId,
+        version,
+        nextBlockTimestamp,
+        topLevelEphemeralArrayService,
+        artifactResolver,
+        rootPath,
+        packageName,
+      });
+    } catch (err) {
+      await closeSessionResources(logger, store, synchronizer);
+      throw err;
+    }
   }
 
   /**
@@ -493,7 +526,18 @@ export class TXESession implements TXESessionStateHandler {
     }
   }
 
-  /** Ends the current operation (committing its change set, or discarding it on failure) and begins a new one. */
+  /**
+   * Commits the current operation's change set and begins the next.
+   *
+   * Every top-level call and every {@link getPrivateEvents} is one operation, and so is each private, public or utility
+   * context, from entering it until the session returns to the top-level state. The operation's writes are staged in
+   * the session's open change set and committed here, so the next operation reads them back from the database.
+   *
+   * An operation that fails never reaches this, so its change set stays open with the failed operation's writes, and
+   * the next commit would include them. That commit never happens: Noir cannot recover from a failed oracle call, so
+   * the failure ends the test, and nargo sends no further calls to this session. It closes the test's connection
+   * instead, which disposes the session (see {@link dispose}) and drops the open change set with it.
+   */
   private async cycleOperation(): Promise<string> {
     const operationArgs = {
       stagedWriteCoordinator: this.stagedWriteCoordinator,
@@ -545,11 +589,11 @@ export class TXESession implements TXESessionStateHandler {
     return result;
   }
 
-  getLastCallOffchainEffects(): Fr[][] {
+  getLastCallOffchainEffects(): EphemeralArray<Fr[]> {
     this.lastCallInfo.queried = true;
     const effects = this.lastCallInfo.offchainEffects;
 
-    return effects;
+    return EphemeralArray.fromValues(this.topLevelEphemeralArrayService, effects);
   }
 
   getLastCallContext(): { txHash: Option<Fr>; anchorBlockTimestamp: bigint } {
@@ -608,6 +652,7 @@ export class TXESession implements TXESessionStateHandler {
     targetContractAddress: AztecAddress,
     functionSelector: FunctionSelector,
     args: Fr[],
+    scopes: AztecAddress[],
     authorizedUtilityCallTargets: AztecAddress[],
   ): Promise<Fr[]> {
     const handler = this.handlerAsTxe();
@@ -617,6 +662,7 @@ export class TXESession implements TXESessionStateHandler {
         targetContractAddress,
         functionSelector,
         args,
+        scopes,
         this.currentChangeSetId,
         authorizedUtilityCallTargets,
       );
@@ -655,12 +701,16 @@ export class TXESession implements TXESessionStateHandler {
     });
   }
 
-  async getPrivateEvents(selector: EventSelector, contractAddress: AztecAddress, scope: AztecAddress): Promise<Fr[][]> {
+  async getPrivateEvents(
+    selector: EventSelector,
+    contractAddress: AztecAddress,
+    scope: AztecAddress,
+  ): Promise<EphemeralArray<Fr[]>> {
     const handler = this.handlerAsTxe();
     await handler.syncContractNonOracleMethod(contractAddress, scope, this.currentChangeSetId);
-    // Cycle the change set to commit the stores after the contract sync.
+    const events = await handler.getPrivateEvents(selector, contractAddress, scope, this.currentChangeSetId);
     await this.cycleOperation();
-    return handler.getPrivateEvents(selector, contractAddress, scope, this.currentChangeSetId);
+    return EphemeralArray.fromValues(this.topLevelEphemeralArrayService, events);
   }
 
   private handlerAsTxe(): ITxeExecutionOracle {
@@ -719,7 +769,8 @@ export class TXESession implements TXESessionStateHandler {
       accountStore: this.accountStore,
       senderTaggingStore: this.senderTaggingStore,
       recipientTaggingStore: this.recipientTaggingStore,
-      taggingSecretSourcesStore: this.taggingSecretSourcesStore,
+      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+      caches: this.caches,
       capsuleStore: this.capsuleStore,
       factStore: this.factStore,
       privateEventStore: this.privateEventStore,
@@ -727,8 +778,10 @@ export class TXESession implements TXESessionStateHandler {
       chainId: this.chainId,
       version: this.version,
       authwits: this.authwits,
-      taggingSecretStrategies: this.taggingSecretStrategies,
+      messagingSecretStrategies: this.messagingSecretStrategies,
       authorizeAllUtilityCallTargets: this.authorizeAllUtilityCallTargets,
+      signInteractiveHandshakes: this.signInteractiveHandshakes,
+      ephemeralArrayService: this.topLevelEphemeralArrayService,
       artifactResolver: this.artifactResolver,
       rootPath: this.rootPath,
       packageName: this.packageName,
@@ -799,7 +852,8 @@ export class TXESession implements TXESessionStateHandler {
       aztecNode: this.stateMachine.node,
       senderTaggingStore: this.senderTaggingStore,
       recipientTaggingStore: this.recipientTaggingStore,
-      taggingSecretSourcesStore: this.taggingSecretSourcesStore,
+      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+      caches: this.caches,
       capsuleService: new CapsuleService(this.capsuleStore, await this.keyStore.getAccounts()),
       factService: new FactService(this.factStore, await this.keyStore.getAccounts()),
       privateEventStore: this.privateEventStore,
@@ -809,8 +863,10 @@ export class TXESession implements TXESessionStateHandler {
       scopes: await this.keyStore.getAccounts(),
       txResolver: this.stateMachine.txResolver,
       simulator: new WASMSimulator(),
-      hooks: this.buildExecutionHooks(),
+      hooks: this.buildExecutionHooks(anchorBlock!, taggingIndexCache),
       transientArrayService,
+      // Shares the top level's ephemeral arrays, so that they pass into and out of the closure.
+      ephemeralArrayService: this.topLevelEphemeralArrayService,
     });
 
     // We store the note and tagging index caches fed into the PrivateExecutionOracle (along with some other auxiliary
@@ -898,7 +954,8 @@ export class TXESession implements TXESessionStateHandler {
       addressStore: this.addressStore,
       aztecNode: this.stateMachine.node,
       recipientTaggingStore: this.recipientTaggingStore,
-      taggingSecretSourcesStore: this.taggingSecretSourcesStore,
+      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+      caches: this.caches,
       capsuleService: new CapsuleService(this.capsuleStore, await this.keyStore.getAccounts()),
       factService: new FactService(this.factStore, await this.keyStore.getAccounts()),
       privateEventStore: this.privateEventStore,
@@ -906,12 +963,15 @@ export class TXESession implements TXESessionStateHandler {
       contractSyncService: this.stateMachine.contractSyncService,
       l2TipsStore: this.stateMachine.l2TipsProvider,
       changeSetId: this.currentChangeSetId,
+      noteCache: undefined,
       scopes: await this.keyStore.getAccounts(),
       simulator: new WASMSimulator(),
       utilityExecutor: this.utilityExecutorForContractSync(anchorBlockHeader),
-      hooks: this.buildExecutionHooks(),
+      hooks: this.buildExecutionHooks(anchorBlockHeader),
       // Execution-tree root (top-level utility run): own store; nested frames inherit it.
       transientArrayService: new TransientArrayService(),
+      // Shares the top level's ephemeral arrays, so that they pass into and out of the closure.
+      ephemeralArrayService: this.topLevelEphemeralArrayService,
     });
 
     this.state = { name: 'UTILITY' };
@@ -932,7 +992,7 @@ export class TXESession implements TXESessionStateHandler {
     // accounts to PXE (via `addAccount`), etc. This is a slight inconsistency in the working model of this class, but
     // is not too bad. The `close` call below therefore only hands back the session-scoped values that a test
     // sets directly at the top level, outside any contract execution (e.g. via `advanceTimestampBy`,
-    // `addAuthWitness`, `setTaggingSecretStrategies`). The oracle handler is discarded on every state transition,
+    // `addAuthWitness`, `setMessagingSecretStrategies`). The oracle handler is discarded on every state transition,
     // so the session must seed these values into the contexts it creates later.
 
     // TODO: persisting authwits this way is quite unfortunate: they create a temporary utility context that would
@@ -941,8 +1001,9 @@ export class TXESession implements TXESessionStateHandler {
     ({
       nextBlockTimestamp: this.nextBlockTimestamp,
       authwits: this.authwits,
-      taggingSecretStrategies: this.taggingSecretStrategies,
+      messagingSecretStrategies: this.messagingSecretStrategies,
       authorizeAllUtilityCallTargets: this.authorizeAllUtilityCallTargets,
+      signInteractiveHandshakes: this.signInteractiveHandshakes,
     } = (this.oracleHandler as TXEOracleTopLevelContext).close());
   }
 
@@ -992,82 +1053,116 @@ export class TXESession implements TXESessionStateHandler {
 
   private utilityExecutorForContractSync(anchorBlock: any) {
     return async (call: FunctionCall, scopes: AztecAddress[]) => {
-      const anchoredContractData = new AnchoredContractData(
-        this.contractStore,
-        this.stateMachine.contractClassService,
-        anchorBlock!,
-      );
-      const entryPointArtifact = await anchoredContractData.getFunctionArtifactWithDebugMetadata(
-        call.to,
-        call.selector,
-      );
-      if (!entryPointArtifact) {
-        throw new Error(`Cannot run function ${call.selector} on ${call.to}: the contract is not registered.`);
-      }
-      if (entryPointArtifact.functionType !== FunctionType.UTILITY) {
-        throw new Error(`Cannot run ${entryPointArtifact.functionType} function as utility`);
-      }
-
-      try {
-        const simulator = new WASMSimulator();
-        const oracle = new UtilityExecutionOracle({
-          callContext: CallContext.from({
-            msgSender: AztecAddress.NULL_MSG_SENDER,
-            contractAddress: call.to,
-            functionSelector: call.selector,
-            isStaticCall: true,
-          }),
-          authWitnesses: [],
-          capsules: [],
-          anchorBlockHeader: anchorBlock!,
-          anchoredContractData,
-          noteStore: this.noteStore,
-          keyStore: this.keyStore,
-          addressStore: this.addressStore,
-          aztecNode: this.stateMachine.node,
-          recipientTaggingStore: this.recipientTaggingStore,
-          taggingSecretSourcesStore: this.taggingSecretSourcesStore,
-          capsuleService: new CapsuleService(this.capsuleStore, scopes),
-          factService: new FactService(this.factStore, scopes),
-          privateEventStore: this.privateEventStore,
-          txResolver: this.stateMachine.txResolver,
-          contractSyncService: this.stateMachine.contractSyncService,
-          l2TipsStore: this.stateMachine.l2TipsProvider,
-          changeSetId: this.currentChangeSetId,
-          scopes,
-          simulator,
-          utilityExecutor: this.utilityExecutorForContractSync(anchorBlock),
-          hooks: this.buildExecutionHooks(),
-          // Top-level utility entrypoint: gets a fresh store. Nested frames inherit it via UtilityExecutionOracle.
-          transientArrayService: new TransientArrayService(),
-        });
-        // Running utility functions of protocol contracts is not currently supported: the callback is built without a
-        // contract address, so it does not serve the protocol oracles.
-        await simulator
-          .executeUserCircuit(toACVMWitness(0, call.args), entryPointArtifact, buildACIRCallback(oracle))
-          .catch((err: Error) => {
-            err.message = resolveAssertionMessageFromError(err, entryPointArtifact);
-            throw new ExecutionError(
-              err.message,
-              {
-                contractAddress: call.to,
-                functionSelector: call.selector,
-              },
-              extractCallStack(err, entryPointArtifact.debug),
-              { cause: err },
-            );
-          });
-      } catch (err) {
-        throw createSimulationError(err instanceof Error ? err : new Error('Unknown error contract data sync'));
-      }
+      await this.executeUtilityCall(call, scopes, anchorBlock);
     };
   }
 
-  /** Execution hooks for the oracles this session builds. Every oracle construction site must use this. */
-  private buildExecutionHooks() {
+  /**
+   * Runs the utility function `call` with access to the keys of the accounts in `scopes`, returning its return values.
+   */
+  private async executeUtilityCall(
+    call: FunctionCall,
+    scopes: AztecAddress[],
+    anchorBlock: BlockHeader,
+  ): Promise<Fr[]> {
+    const anchoredContractData = new AnchoredContractData(
+      this.contractStore,
+      this.stateMachine.contractClassService,
+      anchorBlock!,
+    );
+    const entryPointArtifact = await anchoredContractData.getFunctionArtifactWithDebugMetadata(call.to, call.selector);
+    if (!entryPointArtifact) {
+      throw new Error(`Cannot run function ${call.selector} on ${call.to}: the contract is not registered.`);
+    }
+    if (entryPointArtifact.functionType !== FunctionType.UTILITY) {
+      throw new Error(`Cannot run ${entryPointArtifact.functionType} function as utility`);
+    }
+
+    try {
+      const simulator = new WASMSimulator();
+      const oracle = new UtilityExecutionOracle({
+        callContext: CallContext.from({
+          msgSender: AztecAddress.NULL_MSG_SENDER,
+          contractAddress: call.to,
+          functionSelector: call.selector,
+          isStaticCall: true,
+        }),
+        authWitnesses: [],
+        capsules: [],
+        anchorBlockHeader: anchorBlock!,
+        anchoredContractData,
+        noteStore: this.noteStore,
+        keyStore: this.keyStore,
+        addressStore: this.addressStore,
+        aztecNode: this.stateMachine.node,
+        recipientTaggingStore: this.recipientTaggingStore,
+        messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+        caches: this.caches,
+        capsuleService: new CapsuleService(this.capsuleStore, scopes),
+        factService: new FactService(this.factStore, scopes),
+        privateEventStore: this.privateEventStore,
+        txResolver: this.stateMachine.txResolver,
+        contractSyncService: this.stateMachine.contractSyncService,
+        l2TipsStore: this.stateMachine.l2TipsProvider,
+        changeSetId: this.currentChangeSetId,
+        noteCache: undefined,
+        scopes,
+        simulator,
+        utilityExecutor: this.utilityExecutorForContractSync(anchorBlock),
+        hooks: this.buildExecutionHooks(anchorBlock),
+        // Top-level utility entrypoint: gets a fresh store. Nested frames inherit it via UtilityExecutionOracle.
+        transientArrayService: new TransientArrayService(),
+        ephemeralArrayService: new EphemeralArrayService(),
+      });
+      // Running utility functions of protocol contracts is not currently supported: the callback is built without a
+      // contract address, so it does not serve the protocol oracles.
+      const acirExecutionResult = await simulator
+        .executeUserCircuit(toACVMWitness(0, call.args), entryPointArtifact, buildACIRCallback(oracle))
+        .catch((err: Error) => {
+          err.message = resolveAssertionMessageFromError(err, entryPointArtifact);
+          throw new ExecutionError(
+            err.message,
+            {
+              contractAddress: call.to,
+              functionSelector: call.selector,
+            },
+            extractCallStack(err, entryPointArtifact.debug),
+            { cause: err },
+          );
+        });
+      return witnessMapToFields(acirExecutionResult.returnWitness);
+    } catch (err) {
+      throw createSimulationError(err instanceof Error ? err : new Error('Unknown error during utility execution'));
+    }
+  }
+
+  /**
+   * Execution hooks for the oracles this session builds, anchored at `anchorBlock`. Every oracle construction site must
+   * use this, passing the tagging index cache of the private execution it builds, if any.
+   */
+  private buildExecutionHooks(anchorBlock: BlockHeader, taggingIndexCache?: ExecutionTaggingIndexCache) {
     return composeHooks({
-      resolveTaggingSecretStrategy: makeResolveTaggingSecretStrategyHook(this.taggingSecretStrategies),
+      resolveMessagingSecretStrategy: makeResolveMessagingSecretStrategyHook(this.messagingSecretStrategies),
       authorizeUtilityCall: this.authorizeAllUtilityCallTargets ? authorizeAllUtilityCallsHook : undefined,
+      resolveCustomRequest: this.signInteractiveHandshakes
+        ? makeResolveCustomRequestHook({
+            accountStore: this.accountStore,
+            contractStore: this.contractStore,
+            reserveTaggingIndex: args =>
+              reserveTaggingIndex(
+                args,
+                this.keyStore,
+                this.stateMachine.node,
+                this.senderTaggingStore,
+                this.caches.siloedTags,
+                this.stateMachine.l2TipsProvider,
+                anchorBlock,
+                this.currentChangeSetId,
+                taggingIndexCache,
+              ),
+            executeUtilityCall: (call, scopes) => this.executeUtilityCall(call, scopes, anchorBlock),
+          })
+        : undefined,
     });
   }
 }
@@ -1093,7 +1188,8 @@ type TXESessionCtorArgs = {
   accountStore: TXEAccountStore;
   senderTaggingStore: SenderTaggingStore;
   recipientTaggingStore: RecipientTaggingStore;
-  taggingSecretSourcesStore: TaggingSecretSourcesStore;
+  messagingSecretSourcesStore: MessagingSecretSourcesStore;
+  caches: PxeCaches;
   capsuleStore: CapsuleStore;
   factStore: FactStore;
   privateEventStore: PrivateEventStore;
@@ -1103,7 +1199,39 @@ type TXESessionCtorArgs = {
   chainId: Fr;
   version: Fr;
   nextBlockTimestamp: bigint;
+  topLevelEphemeralArrayService: EphemeralArrayService;
   artifactResolver: TXEArtifactResolver;
   rootPath: string;
   packageName: string;
 };
+
+/**
+ * Closes the resources of a session, or of a session whose creation failed before it had a synchronizer. Failures are
+ * logged rather than thrown, so that one resource failing to close does not keep the others open.
+ */
+async function closeSessionResources(
+  logger: Logger,
+  store: AztecAsyncKVStore,
+  synchronizer: TXESynchronizer | undefined,
+): Promise<void> {
+  if (synchronizer) {
+    // Dispose the AVM pool before the world state: it kills the bb-avm-sim processes so they release their
+    // connection to the WSDB server, letting it shut down cleanly. Skipping this leaks a bb-avm-sim process
+    // (and keeps its WSDB alive) per session.
+    try {
+      await synchronizer.closeIpc();
+    } catch (err) {
+      logger.warn(`Error closing the AVM simulator of a session`, err);
+    }
+    try {
+      await synchronizer.nativeWorldStateService.close();
+    } catch (err) {
+      logger.warn(`Error closing the native world state of a session`, err);
+    }
+  }
+  try {
+    await store.close();
+  } catch (err) {
+    logger.warn(`Error closing the LMDB of a session`, err);
+  }
+}

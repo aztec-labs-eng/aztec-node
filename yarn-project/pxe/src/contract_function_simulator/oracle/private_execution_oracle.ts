@@ -1,7 +1,6 @@
 import { MAX_FR_CALLDATA_TO_ALL_ENQUEUED_CALLS, PRIVATE_CONTEXT_INPUTS_LENGTH } from '@aztec-labs/constants';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { createLogger } from '@aztec-labs/foundation/log';
-import { allToCompletion } from '@aztec-labs/foundation/promise';
 import { Timer } from '@aztec-labs/foundation/timer';
 import { toACVMWitness } from '@aztec-labs/simulator/client';
 import {
@@ -15,13 +14,16 @@ import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { siloNullifier } from '@aztec-labs/stdlib/hash';
 import { PrivateContextInputs } from '@aztec-labs/stdlib/kernel';
 import {
-  AppTaggingSecret,
   ContractClassLog,
   ContractClassLogFields,
-  type OnchainDeliveryMode,
+  MessagingSecret,
+  OnchainDeliveryMode,
   type TaggingIndexRange,
+  computeAddressDerivedPreMessagingSecret,
+  computeArbitrarySecretPreMessagingSecret,
+  computeRecipientTskPreMessagingSecret,
 } from '@aztec-labs/stdlib/logs';
-import { Note, type NoteStatus } from '@aztec-labs/stdlib/note';
+import { Note } from '@aztec-labs/stdlib/note';
 import {
   CallContext,
   CountedContractClassLog,
@@ -30,25 +32,25 @@ import {
   type TxContext,
 } from '@aztec-labs/stdlib/tx';
 
+import type { AuthorizeClassicalOffchainDelivery } from '../../hooks/authorize_classical_offchain_delivery.js';
 import type { ResolveCustomRequest } from '../../hooks/resolve_custom_request.js';
 import {
-  type ResolveTaggingSecretStrategy,
-  type TaggingSecretStrategy,
-  defaultTaggingSecretStrategy,
-} from '../../hooks/resolve_tagging_secret_strategy.js';
-import { NoteService } from '../../notes/note_service.js';
-import { assertAllowedScope } from '../../storage/allowed_scopes.js';
+  type MessagingSecretStrategy,
+  type MessagingSecretStrategyRequest,
+  type ResolveMessagingSecretStrategy,
+  defaultMessagingSecretStrategy,
+  isMessagingSecretStrategyAvailable,
+} from '../../hooks/resolve_messaging_secret_strategy.js';
+import { assertAllowedScope, isAllowedScope } from '../../storage/allowed_scopes.js';
 import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
-import { syncSenderTaggingIndexes } from '../../tagging/index.js';
+import { getNextTaggingIndex } from '../../tagging/index.js';
+import { EphemeralArrayService } from '../ephemeral_array_service.js';
 import type { ExecutionNoteCache } from '../execution_note_cache.js';
 import { ExecutionTaggingIndexCache } from '../execution_tagging_index_cache.js';
 import type { HashedValuesCache } from '../hashed_values_cache.js';
-import { BoundedVec } from '../noir-structs/bounded_vec.js';
-import type { NoteData } from '../noir-structs/note_data.js';
-import type { NullifierStatus } from '../noir-structs/nullifier_status.js';
 import { Option } from '../noir-structs/option.js';
-import type { ResolvedTaggingStrategy } from '../noir-structs/resolved_tagging_strategy.js';
-import { pickNotes } from '../pick_notes.js';
+import type { RecipientInfo } from '../noir-structs/recipient_info.js';
+import type { ResolvedMessagingSecretStrategy } from '../noir-structs/resolved_messaging_secret_strategy.js';
 import type { IPrivateExecutionOracle } from './interfaces.js';
 import { executePrivateFunction } from './private_execution.js';
 import { UtilityExecutionOracle, type UtilityExecutionOracleArgs } from './utility_execution_oracle.js';
@@ -90,7 +92,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
   private readonly txContext: TxContext;
   private readonly protocolNullifier: Fr;
   private readonly executionCache: HashedValuesCache;
-  private readonly noteCache: ExecutionNoteCache;
+  declare protected readonly noteCache: ExecutionNoteCache;
   private readonly taggingIndexCache: ExecutionTaggingIndexCache;
   private readonly senderTaggingStore: SenderTaggingStore;
   private totalPublicCalldataCount: number;
@@ -107,7 +109,6 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
     this.txContext = args.txContext;
     this.protocolNullifier = args.protocolNullifier;
     this.executionCache = args.executionCache;
-    this.noteCache = args.noteCache;
     this.taggingIndexCache = args.taggingIndexCache;
     this.senderTaggingStore = args.senderTaggingStore;
     this.totalPublicCalldataCount = args.totalPublicCalldataCount ?? 0;
@@ -185,11 +186,8 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
   /**
    * Get the sender for tags.
    *
-   * This unconstrained value is used as the sender when computing an unconstrained shared secret
-   * for a tag in order to emit a log. Constrained tagging should not use this as there is no
-   * guarantee that the recipient knows about the sender, and hence about the shared secret.
-   *
-   * Returns the wallet-supplied default sender for tags, or `None` if no default was provided.
+   * Returns the wallet-supplied default sender that onchain messages are delivered from when the contract sets no
+   * sender override (`with_sender`), in either delivery mode, or `None` if no default was provided.
    */
   public getSenderForTags(): Promise<Option<AztecAddress>> {
     return Promise.resolve(this.defaultSenderForTags ? Option.some(this.defaultSenderForTags) : Option.none());
@@ -209,42 +207,104 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
   }
 
   /**
-   * Resolves the tagging strategy for a message via the wallet's {@link ResolveTaggingSecretStrategy} hook, or
-   * {@link defaultTaggingSecretStrategy} when no hook is configured. The contract receives a ready-to-use
-   * {@link ResolvedTaggingStrategy}.
+   * Asks the wallet's {@link AuthorizeClassicalOffchainDelivery} hook to authorize delivering a message to `recipient`
+   * offchain with no post-quantum secret. Authorizes it when no hook is configured.
+   *
+   * @throws If the hook denies the authorization.
    */
-  public async resolveTaggingStrategy(
-    sender: AztecAddress,
-    recipient: AztecAddress,
-    deliveryMode: OnchainDeliveryMode,
-  ): Promise<ResolvedTaggingStrategy> {
-    const strategy = await this.#chooseTaggingSecretStrategy(sender, recipient, deliveryMode);
-    return this.#resolveTaggingSecretStrategy(strategy, sender, recipient);
-  }
-
-  async #chooseTaggingSecretStrategy(
-    sender: AztecAddress,
-    recipient: AztecAddress,
-    deliveryMode: OnchainDeliveryMode,
-  ): Promise<TaggingSecretStrategy> {
-    const hook: ResolveTaggingSecretStrategy | undefined = this.hooks?.resolveTaggingSecretStrategy;
+  public async authorizeClassicalOffchainDelivery(recipient: AztecAddress): Promise<void> {
+    const hook: AuthorizeClassicalOffchainDelivery | undefined = this.hooks?.authorizeClassicalOffchainDelivery;
     if (!hook) {
-      return defaultTaggingSecretStrategy({ sender, recipient, deliveryMode });
+      return;
     }
 
     const contractClassId = await this.#getCurrentContractClassId(this.contractAddress);
-    return hook({
-      contractAddress: this.contractAddress,
-      contractClassId,
-      sender,
-      recipient,
-      deliveryMode,
-    });
+    const response = await hook({ contractAddress: this.contractAddress, contractClassId, recipient });
+    if (!response.authorized) {
+      const reason = response.reason ? `: ${response.reason}` : '';
+      throw new Error(
+        `Classical offchain delivery denied${reason}. ${this.contractAddress} attempted to deliver a message to ` +
+          `${recipient}, who has not registered a post-quantum public key. ` +
+          `See https://docs.aztec.network/errors/16`,
+      );
+    }
   }
 
   /**
-   * Resolves the class id the given contract runs at this simulation's anchor block. The instance no longer carries
-   * its class id (it is chain-derived), so it is resolved via the anchored contract data instead.
+   * Resolves the messaging secret strategy for a message via the wallet's {@link ResolveMessagingSecretStrategy} hook,
+   * or {@link defaultMessagingSecretStrategy} when no hook is configured. The contract receives a ready-to-use
+   * {@link ResolvedMessagingSecretStrategy}.
+   */
+  public async resolveMessagingSecretStrategyV3(
+    sender: AztecAddress,
+    recipient: AztecAddress,
+    deliveryMode: OnchainDeliveryMode,
+    { existingHandshake, hasPostQuantumPublicKey }: RecipientInfo,
+  ): Promise<ResolvedMessagingSecretStrategy> {
+    const strategy = await this.#chooseMessagingSecretStrategy({
+      contractAddress: this.contractAddress,
+      sender,
+      recipient,
+      deliveryMode,
+      existingHandshake: existingHandshake.value,
+      recipientTskAvailable: isAllowedScope(recipient, this.scopes) && (await this.keyStore.hasAccount(recipient)),
+      recipientHasPostQuantumPublicKey: hasPostQuantumPublicKey,
+    });
+    return this.#toResolvedMessagingSecretStrategy(strategy, sender, recipient);
+  }
+
+  async #chooseMessagingSecretStrategy(
+    request: Omit<MessagingSecretStrategyRequest, 'contractClassId'>,
+  ): Promise<MessagingSecretStrategy> {
+    const hook: ResolveMessagingSecretStrategy | undefined = this.hooks?.resolveMessagingSecretStrategy;
+    if (!hook) {
+      return defaultMessagingSecretStrategy(request);
+    }
+
+    const contractClassId = await this.#getCurrentContractClassId(this.contractAddress);
+    const strategy = await hook({ ...request, contractClassId });
+    // This only gives the wallet a clear error before proving: the Noir circuit constrains the resolved strategy
+    // against the delivery mode, which is what keeps an unavailable strategy from being used for a delivery.
+    if (!isMessagingSecretStrategyAvailable(request, strategy)) {
+      throw new Error(
+        `The resolveMessagingSecretStrategy hook chose the ${strategy.type} strategy, which ` +
+          `${this.#whyMessagingSecretStrategyIsUnavailable(request, strategy)}, for a message from ${request.sender} ` +
+          `to ${request.recipient} in contract ${request.contractAddress}`,
+      );
+    }
+    return strategy;
+  }
+
+  #whyMessagingSecretStrategyIsUnavailable(
+    request: Omit<MessagingSecretStrategyRequest, 'contractClassId'>,
+    strategy: MessagingSecretStrategy,
+  ): string {
+    switch (strategy.type) {
+      case 'existing-handshake':
+        return 'needs the sender to have established a handshake with the recipient';
+      case 'recipient-tsk':
+        return isAllowedScope(request.recipient, this.scopes)
+          ? "needs PXE to hold the recipient's keys"
+          : "needs the recipient to be in the execution's scopes";
+      case 'new-post-quantum-non-interactive-handshake':
+        return request.deliveryMode === OnchainDeliveryMode.UNCONSTRAINED
+          ? 'needs the recipient to have registered a post-quantum public key'
+          : `is not available for ${request.deliveryMode} delivery`;
+      case 'address-derived':
+      case 'arbitrary-secret':
+        return `is not available for ${request.deliveryMode} delivery`;
+      case 'new-non-interactive-handshake':
+      case 'new-interactive-handshake':
+        throw new Error(`The ${strategy.type} messaging secret strategy is always available`);
+      default: {
+        const _exhaustive: never = strategy;
+        throw new Error(`Unhandled messaging secret strategy: ${(_exhaustive as MessagingSecretStrategy).type}`);
+      }
+    }
+  }
+
+  /**
+   * Resolves the class id the given contract runs at this simulation's anchor block.
    */
   async #getCurrentContractClassId(address: AztecAddress): Promise<Fr> {
     const classId = await this.anchoredContractData.getCurrentClassId(address);
@@ -254,55 +314,77 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
     return classId;
   }
 
-  /** Resolves a wallet-provided {@link TaggingSecretStrategy} into the app-siloed secret handed to the contract. */
-  async #resolveTaggingSecretStrategy(
-    strategy: TaggingSecretStrategy,
+  /**
+   * Resolves a wallet-provided {@link MessagingSecretStrategy} into either a handshake for the contract to reuse or
+   * establish, or the pre messaging secret of the strategy's kind.
+   */
+  async #toResolvedMessagingSecretStrategy(
+    strategy: MessagingSecretStrategy,
     sender: AztecAddress,
     recipient: AztecAddress,
-  ): Promise<ResolvedTaggingStrategy> {
-    // PXE only performs the derivation; it does not reject a strategy that is unsound for the delivery mode (e.g. an
-    // address-derived or arbitrary-secret strategy for constrained delivery). That soundness check belongs in the
-    // Noir circuit, which constrains the resolved strategy against the delivery mode.
+  ): Promise<ResolvedMessagingSecretStrategy> {
     switch (strategy.type) {
-      case 'non-interactive-handshake':
-        return { type: 'non-interactive-handshake' };
-      case 'interactive-handshake':
-        return { type: 'interactive-handshake' };
+      case 'existing-handshake':
+        return { type: 'existing-handshake' };
+      case 'new-non-interactive-handshake':
+        return { type: 'new-non-interactive-handshake' };
+      case 'new-interactive-handshake':
+        return { type: 'new-interactive-handshake' };
+      case 'new-post-quantum-non-interactive-handshake':
+        return { type: 'new-post-quantum-non-interactive-handshake' };
       case 'address-derived': {
-        const secret = await this.#computeAddressDerivedSecret(sender, recipient);
-        if (secret === undefined) {
+        const preMessagingSecret = await this.#computeAddressDerivedPreMessagingSecret(sender, recipient);
+        if (preMessagingSecret === undefined) {
           // Callers must validate the recipient before reaching here, so an invalid one is unexpected.
-          throw new Error(`Cannot derive an address-derived tagging secret for invalid recipient ${recipient}`);
+          throw new Error(`Cannot derive an address-derived messaging secret for invalid recipient ${recipient}`);
         }
-        return { type: 'unconstrained-secret', secret };
+        return { type: 'address-derived', preMessagingSecret };
       }
-      case 'arbitrary-secret': {
+      case 'recipient-tsk': {
+        assertAllowedScope(recipient, this.scopes);
+        const recipientTsk = await this.keyStore.getMasterTaggingSecretKey(recipient);
+        return {
+          type: 'recipient-tsk',
+          preMessagingSecret: await computeRecipientTskPreMessagingSecret(
+            recipientTsk,
+            this.contractAddress,
+            recipient,
+          ),
+        };
+      }
+      case 'arbitrary-secret':
         // App-silo the raw arbitrary secret point here so wallets never replicate the derivation.
-        const appTaggingSecret = await AppTaggingSecret.computeFromArbitrarySecret(
-          strategy.secret,
-          this.contractAddress,
-          recipient,
-        );
-        return { type: 'unconstrained-secret', secret: appTaggingSecret.secret };
+        return {
+          type: 'arbitrary-secret',
+          preMessagingSecret: await computeArbitrarySecretPreMessagingSecret(
+            strategy.secret,
+            this.contractAddress,
+            recipient,
+          ),
+        };
+      default: {
+        const _exhaustive: never = strategy;
+        throw new Error(`Unhandled messaging secret strategy: ${(_exhaustive as MessagingSecretStrategy).type}`);
       }
     }
   }
 
   /**
-   * Returns the sender-side address-derived app tagging secret for `(sender, recipient)`.
+   * Returns the sender-side address-derived pre messaging secret for `(sender, recipient)`.
    *
-   * The caller obtains an index via {@link getNextTaggingIndex} and computes the final tag itself.
-   * The only expected `None` case is an invalid recipient address; missing sender data fails while deriving.
+   * The caller derives the messaging secret from it, obtains an index via {@link getNextTaggingIndex} and computes the
+   * final tag itself. The only expected `None` case is an invalid recipient address; missing sender data fails while
+   * deriving.
    *
    * @param sender - The address sending the log
    * @param recipient - The address receiving the log
-   * @returns The address-derived app tagging secret, or `None` if the recipient is invalid.
+   * @returns The address-derived pre messaging secret, or `None` if the recipient is invalid.
    */
-  public async getAppAddressDerivedTaggingSecret(sender: AztecAddress, recipient: AztecAddress): Promise<Option<Fr>> {
-    const secret = await this.#computeAddressDerivedSecret(sender, recipient);
+  public async getAddressDerivedPreMessagingSecret(sender: AztecAddress, recipient: AztecAddress): Promise<Option<Fr>> {
+    const secret = await this.#computeAddressDerivedPreMessagingSecret(sender, recipient);
 
     if (secret === undefined) {
-      this.logger.warn(`Computing a tagging secret for invalid recipient ${recipient} - returning no secret`, {
+      this.logger.warn(`Computing a messaging secret for invalid recipient ${recipient} - returning no secret`, {
         contractAddress: this.contractAddress,
       });
       return Option.none();
@@ -312,76 +394,56 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
   }
 
   /**
-   * Derives the app-siloed, recipient-directional secret from the sender's and recipient's address keys via ECDH.
+   * Derives the address-derived pre messaging secret from the sender's and recipient's address keys via ECDH.
    * Returns undefined if the recipient is not a valid address.
    */
-  async #computeAddressDerivedSecret(sender: AztecAddress, recipient: AztecAddress): Promise<Fr | undefined> {
+  async #computeAddressDerivedPreMessagingSecret(
+    sender: AztecAddress,
+    recipient: AztecAddress,
+  ): Promise<Fr | undefined> {
     assertAllowedScope(sender, this.scopes);
 
     const senderCompleteAddress = await this.getCompleteAddressOrFail(sender);
     const senderIvsk = await this.keyStore.getMasterIncomingViewingSecretKey(sender);
-    const appTaggingSecret = await AppTaggingSecret.computeAddressDerived({
+    return computeAddressDerivedPreMessagingSecret({
       localAddress: senderCompleteAddress,
       localIvsk: senderIvsk,
       externalAddress: recipient,
       app: this.contractAddress,
       recipient,
     });
-
-    return appTaggingSecret?.secret;
   }
 
   /**
    * Returns the next sender-side tagging index for a given secret and delivery mode.
    *
-   * @param secret - The tagging secret to allocate an index for.
+   * @param secret - The messaging secret to allocate an index for.
    * @param deliveryMode - The sender-side index namespace.
    * @returns The next index to use for this secret.
    */
   public async getNextTaggingIndex(secret: Fr, deliveryMode: OnchainDeliveryMode): Promise<number> {
-    const appTaggingSecret = new AppTaggingSecret(secret, this.contractAddress, deliveryMode);
-    const index = await this.#reserveNextIndexForSecret(appTaggingSecret);
+    const messagingSecret = new MessagingSecret(secret, this.contractAddress, deliveryMode);
+    const index = await this.#reserveNextIndexForSecret(messagingSecret);
     this.logger.debug(
       `Incrementing ${deliveryMode} tagging index for secret in contract ${this.contractAddress} to ${index}`,
     );
     return index;
   }
 
-  /** Resolves the next index for a given tagging secret, syncing from chain if it is missing from the in-tx cache. */
-  async #reserveNextIndexForSecret(secret: AppTaggingSecret): Promise<number> {
-    const index = await this.#getIndexToUseForSecret(secret);
+  /** Resolves the next index for a given messaging secret, syncing from chain if it is missing from the in-tx cache. */
+  async #reserveNextIndexForSecret(secret: MessagingSecret): Promise<number> {
+    const index = await getNextTaggingIndex(
+      secret,
+      this.aztecNode,
+      this.senderTaggingStore,
+      this.caches.siloedTags,
+      this.l2TipsStore,
+      this.anchorBlockHeader,
+      this.changeSetId,
+      this.taggingIndexCache,
+    );
     this.taggingIndexCache.setLastUsedIndex(secret, index);
     return index;
-  }
-
-  async #getIndexToUseForSecret(secret: AppTaggingSecret): Promise<number> {
-    // If we have the tagging index in the cache, we use it. If not we obtain it from the execution data provider.
-    const lastUsedIndexInTx = this.taggingIndexCache.getLastUsedIndex(secret);
-
-    if (lastUsedIndexInTx !== undefined) {
-      return lastUsedIndexInTx + 1;
-    } else {
-      // This is a tagging secret we've not yet used in this tx, so first sync our store to make sure its indices
-      // are up to date. We do this here because this store is not synced as part of the global sync because
-      // that'd be wasteful as most tagging secrets are not used in each tx.
-      const [{ finalized }, anchor] = await allToCompletion([
-        this.l2TipsStore.getL2Tips(),
-        this.anchorBlockHeader.toBlockParameter(),
-      ]);
-      await syncSenderTaggingIndexes(
-        secret,
-        this.aztecNode,
-        this.senderTaggingStore,
-        finalized.block.number,
-        anchor,
-        this.changeSetId,
-      );
-
-      const lastUsedIndex = await this.senderTaggingStore.getLastUsedIndex(secret, this.changeSetId);
-      // If lastUsedIndex is undefined, we've never used this secret, so start from 0
-      // Otherwise, the next index to use is one past the last used index
-      return lastUsedIndex === undefined ? 0 : lastUsedIndex + 1;
-    }
   }
 
   /**
@@ -404,103 +466,6 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
       throw new Error(`Preimage for hash ${hash.toString()} not found in cache`);
     }
     return Promise.resolve(preimage);
-  }
-
-  protected override async getSiloedNullifierStatuses(siloedNullifiers: Fr[]): Promise<NullifierStatus[]> {
-    // This must be overridden because while utility execution can only meaningfully check if a nullifier exists in
-    // the anchor block, during private execution there's also the possibility of it being pending, i.e. created in
-    // the current transaction.
-
-    this.logger.debug(`Checking existence of ${siloedNullifiers.length} nullifiers`, {
-      contractAddress: this.contractAddress,
-      siloedNullifiers,
-    });
-
-    const pendingNullifiers = this.noteCache.getNullifiers(this.contractAddress);
-    const isPending = siloedNullifiers.map(nullifier => pendingNullifiers.has(nullifier.toBigInt()));
-    const settledStatuses = await super.getSiloedNullifierStatuses(siloedNullifiers.filter((_, i) => !isPending[i]));
-
-    const pendingStatus: NullifierStatus = { exists: true, originBlock: Option.none() };
-    let nextSettled = 0;
-    return isPending.map(pending => (pending ? pendingStatus : settledStatuses[nextSettled++]));
-  }
-
-  /**
-   * Gets some notes for a storage slot.
-   *
-   * @remarks
-   * Check for pending notes with matching slot.
-   * Real notes coming from DB will have a leafIndex which
-   * represents their index in the note hash tree.
-   *
-   * @param owner - The owner of the notes. If undefined, returns notes for all owners.
-   * @param storageSlot - The storage slot.
-   * @param numSelects - The number of valid selects in selectBy and selectValues.
-   * @param selectBy - An array of indices of the fields to selects.
-   * @param selectValues - The values to match.
-   * @param selectComparators - The comparators to match by.
-   * @param sortBy - An array of indices of the fields to sort.
-   * @param sortOrder - The order of the corresponding index in sortBy. (1: DESC, 2: ASC, 0: Do nothing)
-   * @param limit - The number of notes to retrieve per query.
-   * @param offset - The starting index for pagination.
-   * @param status - The status of notes to fetch.
-   * @returns Array of note data.
-   */
-  public override async getNotes(
-    owner: Option<AztecAddress>,
-    storageSlot: Fr,
-    numSelects: number,
-    selectByIndexes: number[],
-    selectByOffsets: number[],
-    selectByLengths: number[],
-    selectValues: Fr[],
-    selectComparators: number[],
-    sortByIndexes: number[],
-    sortByOffsets: number[],
-    sortByLengths: number[],
-    sortOrder: number[],
-    limit: number,
-    offset: number,
-    status: NoteStatus,
-    maxNotes: number,
-    packedHintedNoteLength: number,
-  ): Promise<BoundedVec<NoteData>> {
-    // Nullified pending notes are already removed from the list.
-    const pendingNotes = this.noteCache.getNotes(this.callContext.contractAddress, owner.value, storageSlot);
-
-    const pendingNullifiers = this.noteCache.getNullifiers(this.callContext.contractAddress);
-
-    const noteService = new NoteService(this.noteStore, this.aztecNode, this.anchorBlockHeader, this.changeSetId);
-    const dbNotes = await noteService.getNotes(
-      this.callContext.contractAddress,
-      owner.value,
-      storageSlot,
-      status,
-      this.scopes,
-    );
-    const dbNotesFiltered = dbNotes.filter(n => !pendingNullifiers.has((n.siloedNullifier as Fr).value));
-
-    const notes = pickNotes<NoteData>([...dbNotesFiltered, ...pendingNotes], {
-      selects: selectByIndexes.slice(0, numSelects).map((index, i) => ({
-        selector: { index, offset: selectByOffsets[i], length: selectByLengths[i] },
-        value: selectValues[i],
-        comparator: selectComparators[i],
-      })),
-      sorts: sortByIndexes.map((index, i) => ({
-        selector: { index, offset: sortByOffsets[i], length: sortByLengths[i] },
-        order: sortOrder[i],
-      })),
-      limit,
-      offset,
-    });
-
-    this.logger.debug(
-      `Returning ${notes.length} notes for ${this.callContext.contractAddress} at ${storageSlot}: ${notes
-        .map(n => `${n.noteNonce.toString()}:[${n.note.items.map(i => i.toString()).join(',')}]`)
-        .join(', ')}`,
-    );
-
-    return BoundedVec.from({ data: notes, maxLength: maxNotes, elementSize: packedHintedNoteLength });
   }
 
   /**
@@ -697,7 +662,8 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
       aztecNode: this.aztecNode,
       senderTaggingStore: this.senderTaggingStore,
       recipientTaggingStore: this.recipientTaggingStore,
-      taggingSecretSourcesStore: this.taggingSecretSourcesStore,
+      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+      caches: this.caches,
       capsuleService: this.capsuleService,
       factService: this.factService,
       privateEventStore: this.privateEventStore,
@@ -713,6 +679,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
       hooks: this.hooks,
       l2TipsStore: this.l2TipsStore,
       transientArrayService: this.transientArrayService,
+      ephemeralArrayService: new EphemeralArrayService(),
     });
 
     const setupTime = simulatorSetupTimer.ms();

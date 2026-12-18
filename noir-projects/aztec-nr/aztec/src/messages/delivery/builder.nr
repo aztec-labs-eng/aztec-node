@@ -1,11 +1,11 @@
 use crate::protocol::address::AztecAddress;
+use super::messaging_secret_derivation::MessagingSecretDerivation;
 use super::mode::{DeliveryMode, OnchainDeliveryMode};
-use super::tag_derivation::TagDerivation;
 
 /// Specifies how to deliver a message to a recipient.
 ///
-/// All messages are delivered encrypted to their recipient's public address key, so no other account will be able to
-/// read their contents. This struct instead configures which **guarantees** exist regarding delivery.
+/// All messages are delivered encrypted for their recipient, so no other account will be able to read their contents.
+/// This struct instead configures which **guarantees** exist regarding delivery.
 ///
 /// There are two aspects to delivery guarantees:
 /// - the medium on which the message is sent (off-chain or on-chain)
@@ -23,7 +23,7 @@ use super::tag_derivation::TagDerivation;
 pub struct MessageDelivery {
     mode: DeliveryMode,
     sender_override: Option<AztecAddress>,
-    tag_derivation: Option<TagDerivation>,
+    messaging_secret_derivation: Option<MessagingSecretDerivation>,
 }
 
 impl MessageDelivery {
@@ -35,8 +35,8 @@ impl MessageDelivery {
         self.sender_override
     }
 
-    pub(crate) fn tag_derivation(self) -> Option<TagDerivation> {
-        self.tag_derivation
+    pub(crate) fn messaging_secret_derivation(self) -> Option<MessagingSecretDerivation> {
+        self.messaging_secret_derivation
     }
 
     /// Delivers the message fully off-chain, with no guarantees whatsoever.
@@ -83,10 +83,15 @@ impl MessageDelivery {
     /// ## Privacy
     ///
     /// No information is revealed on-chain about sender, recipient, or the message contents. The message itself
-    /// reveals no information about the sender or recipient, and requires knowledge of the recipient's private address
-    /// keys in order to obtain the plaintext.
+    /// reveals no information about the sender or recipient, and requires knowledge of the recipient's private keys in
+    /// order to obtain the plaintext.
+    ///
+    /// If the recipient has registered a post-quantum public key, the message is post-quantum, as
+    /// [`OffchainDelivery::via_hybrid_secret`] describes. If the recipient has not, the message is encrypted with a
+    /// secret derived from their address key alone, and the delivery fails if the wallet refuses this. The message does
+    /// not reveal which is the case, as all off-chain messages have the same length and format.
     pub fn offchain() -> OffchainDelivery {
-        OffchainDelivery {}
+        OffchainDelivery::new()
     }
 
     /// Delivers the message on-chain, but with no guarantees on the content.
@@ -128,17 +133,10 @@ impl MessageDelivery {
     ///
     /// ## Privacy
     ///
-    /// The message itself reveals no information on-chain about sender, recipient, or contents: obtaining the plaintext
-    /// requires the recipient's private address keys, and recognizing that a log was sent between a given sender and
-    /// recipient requires their shared tagging secret, which no third party can compute.
-    ///
-    /// The exception is the discovery tag. Reaching a recipient the sender has not handshaked with before establishes,
-    /// by default, a non-interactive handshake. This reveals to anyone who knows the recipient's address that a
-    /// handshake was made with them, but not by whom, nor the contents. An interactive handshake
-    /// ([`OnchainUnconstrainedDelivery::via_interactive_handshake`]) does not leak this, but it requires the
-    /// recipient's cooperation.
-    ///
-    /// Delivering to the sender itself uses an address-derived secret and reveals nothing.
+    /// The message itself reveals no information on-chain about sender, recipient, or contents: both obtaining the
+    /// plaintext and recognizing that a log was sent between a given sender and recipient require their shared
+    /// messaging secret. What deriving that secret reveals, and to whom, depends on the derivation: see the `via_*`
+    /// methods of [`OnchainUnconstrainedDelivery`].
     ///
     /// Delivering the message does produce on-chain information in the form of private logs, so transactions that
     /// deliver many messages this way might be identifiable by the large number of logs.
@@ -162,11 +160,15 @@ impl MessageDelivery {
     /// ## Guarantees
     ///
     /// The message will be stored on-chain in a private log, as part of the transaction's effects, and will be
-    /// retrievable in the future without requiring any backups. The ciphertext will be decryptable by the recipient
-    /// using their address private key and the ephemeral public key that accompanies the message.
+    /// retrievable in the future without requiring any backups. The recipient is guaranteed to find the message and
+    /// decrypt it, and the sender cannot alter its contents. No third party can make the delivery fail.
     ///
-    /// The log will be tagged in such a way that the recipient will be able to efficiently find it after querying for
-    /// handshakes.
+    /// ## Concurrent Deliveries
+    ///
+    /// Transactions that deliver messages from one contract with the same messaging secret must land one after another,
+    /// as concurrent ones can fail. Several such deliveries can share a single transaction however.
+    ///
+    /// Transactions that deliver to different recipients do not affect each other.
     ///
     /// ## Costs
     ///
@@ -182,18 +184,9 @@ impl MessageDelivery {
     ///
     /// ## Privacy
     ///
-    /// The message itself reveals no information on-chain about sender, recipient, or contents: obtaining the plaintext
-    /// requires the recipient's private address keys, and recognizing that a log was sent between a given sender and
-    /// recipient requires their shared tagging secret, which no third party can compute.
-    ///
-    /// The exception is the discovery tag. Constrained delivery is always backed by a handshake, established by
-    /// default as a non-interactive one the first time the sender reaches the recipient. A non-interactive handshake
-    /// reveals, to anyone who knows the recipient's address, that a handshake was made with them, but not by whom,
-    /// nor the contents. An interactive handshake ([`OnchainConstrainedDelivery::via_interactive_handshake`]) does
-    /// not leak this, but it requires the recipient's cooperation.
-    ///
-    /// Delivering the message does produce on-chain information in the form of private logs and nullifiers, so
-    /// transactions that deliver many messages this way might be identifiable by these markers.
+    /// The same as for [`MessageDelivery::onchain_unconstrained`], except that delivery also emits nullifiers, so
+    /// transactions that deliver many messages this way might be identifiable by the large number of logs and
+    /// nullifiers.
     pub fn onchain_constrained() -> OnchainConstrainedDelivery {
         OnchainConstrainedDelivery::new()
     }
@@ -206,42 +199,81 @@ pub trait MessageDeliveryBuilder {
 }
 
 /// Off-chain delivery. Returned by [`MessageDelivery::offchain`].
-pub struct OffchainDelivery {}
+///
+/// ## Implementation Details
+///
+/// A hybrid messaging secret is created for each message, with a fresh ephemeral key pair and a fresh encapsulation to
+/// the recipient's post-quantum public key. The message carries the ephemeral public key and the KEM ciphertext, which
+/// the recipient derives the secret from. Messages encrypted with a secret derived from the recipient's address key
+/// alone carry dummy ones, so that they look no different.
+///
+/// If the recipient's address or post-quantum public key is invalid, the message is encrypted with a random secret. The
+/// delivery does not fail, but no one can decrypt the message.
+pub struct OffchainDelivery {
+    messaging_secret_derivation: Option<MessagingSecretDerivation>,
+}
+
+impl OffchainDelivery {
+    fn new() -> Self {
+        Self { messaging_secret_derivation: Option::none() }
+    }
+
+    /// Requires the message to be post-quantum.
+    ///
+    /// The message is encrypted with a hybrid messaging secret, which combines a Diffie-Hellman exchange with the
+    /// recipient's address key and an encapsulation to the post-quantum public key they registered (see
+    /// [`get_post_quantum_public_key`](crate::keys::post_quantum::registry::get_post_quantum_public_key)). It therefore
+    /// stays private even if the address key is broken, for example with a quantum computer.
+    ///
+    /// The delivery fails if the recipient has not registered a post-quantum public key.
+    pub fn via_hybrid_secret(&mut self) -> Self {
+        self.messaging_secret_derivation = Option::some(MessagingSecretDerivation::hybrid());
+        *self
+    }
+}
 
 impl MessageDeliveryBuilder for OffchainDelivery {
     fn build_message_delivery(self) -> MessageDelivery {
         MessageDelivery {
             mode: DeliveryMode::offchain(),
             sender_override: Option::none(),
-            tag_derivation: Option::none(),
+            messaging_secret_derivation: self.messaging_secret_derivation,
         }
     }
 }
 
 /// On-chain unconstrained delivery. Returned by [`MessageDelivery::onchain_unconstrained`].
 ///
-/// By default the tag reuses a handshake already registered for the pair, and
-/// otherwise falls back to the wallet-resolved [tagging secret
-/// strategy][`crate::messages::delivery::ResolvedTaggingStrategy`]. The contract can also fix the
-/// derivation, and its choice is honored over this default.
+/// ## Messaging secret
+///
+/// The message is tagged and encrypted with a messaging secret that the sender and the recipient share. The wallet
+/// chooses how to derive the secret, including whether to reuse a handshake the sender has already established with the
+/// recipient. PXE's default is to reuse such a handshake if there is one, then the
+/// [recipient's tagging key][`OnchainUnconstrainedDelivery::via_recipient_tsk_secret`] when it can use the recipient's
+/// keys, as it can for the sender itself, then a
+/// [post-quantum non-interactive handshake][`OnchainUnconstrainedDelivery::via_post_quantum_non_interactive_handshake`]
+/// when the recipient has registered a post-quantum public key, and a
+/// [non-interactive handshake][`OnchainUnconstrainedDelivery::via_non_interactive_handshake`] otherwise.
+///
+/// The `via_*` methods choose the derivation instead, overriding the wallet. Each one describes what it reveals and
+/// what it requires.
 pub struct OnchainUnconstrainedDelivery {
     sender_override: Option<AztecAddress>,
-    tag_derivation: Option<TagDerivation>,
+    messaging_secret_derivation: Option<MessagingSecretDerivation>,
 }
 
 impl OnchainUnconstrainedDelivery {
     fn new() -> Self {
-        Self { sender_override: Option::none(), tag_derivation: Option::none() }
+        Self { sender_override: Option::none(), messaging_secret_derivation: Option::none() }
     }
 
-    /// Overrides the sender address used for discovery tag derivation.
+    /// Overrides the sender that the messaging secret is chosen for.
     ///
-    /// On-chain messages are tagged so that the recipient can find them efficiently without scanning all logs. The tag
-    /// is derived from a shared secret between a "sender" and the recipient. By default, the sender is the
-    /// wallet-supplied address (typically the account that initiated the transaction), but some contracts need to
-    /// override it so that recipients can discover the notes correctly. This is the case for account contracts in their
-    /// constructor: the deployer is the one that initiated the transaction, but any notes generated during deployment
-    /// should be tagged by the account contract itself.
+    /// By default, the sender is the wallet-supplied address (typically the account that initiated the transaction),
+    /// but some contracts need to override it so that recipients can discover the notes correctly. This is the case for
+    /// account contracts in their constructor: the deployer is the one that initiated the transaction, but any notes
+    /// generated during deployment should be sent by the account contract itself. See [`OnchainUnconstrainedDelivery`]
+    /// for how the messaging secret is chosen.
     ///
     /// ## Examples
     ///
@@ -253,35 +285,76 @@ impl OnchainUnconstrainedDelivery {
         *self
     }
 
-    /// Derives the discovery tag from a non-interactive handshake for the pair, reusing an existing one and creating a
-    /// fresh one only when none exists.
+    /// Derives the messaging secret from a handshake with the recipient, establishing a non-interactive one if none is
+    /// registered.
+    ///
+    /// Establishing the handshake reveals to anyone who knows the recipient's address that someone performed a
+    /// non-interactive handshake with them, though not who, and that the handshake is not post-quantum. As the
+    /// handshake is established in the transaction that delivers the first message, it also reveals that this
+    /// transaction likely carries a message for them, though nothing about the contents of that or any later message.
+    ///
+    /// Anyone able to break the recipient's address key, for example with a quantum computer, can compute its secret,
+    /// unlike that of a post-quantum non-interactive handshake
+    /// ([`OnchainUnconstrainedDelivery::via_post_quantum_non_interactive_handshake`]). An interactive handshake
+    /// ([`OnchainUnconstrainedDelivery::via_interactive_handshake`]) reveals nothing, but requires the recipient's
+    /// cooperation.
     pub fn via_non_interactive_handshake(&mut self) -> Self {
-        self.tag_derivation = Option::some(TagDerivation::non_interactive_handshake());
+        self.messaging_secret_derivation = Option::some(MessagingSecretDerivation::non_interactive_handshake());
         *self
     }
 
-    /// Derives the discovery tag from an interactive handshake.
+    /// Derives the messaging secret from a handshake with the recipient, establishing an interactive one if none is
+    /// registered.
     ///
-    /// Reuses an existing handshake for the pair, creating a fresh interactive one only when none exists.
-    ///
-    /// Unlike a non-interactive handshake, establishing an interactive one announces nothing onchain, but it requires
-    /// the recipient's cooperation: they must answer the registry's signed-authorization request, so the send fails
-    /// if they cannot be reached.
+    /// Establishing the handshake reveals nothing about the sender or the recipient to others, unlike a non-interactive
+    /// handshake ([`OnchainUnconstrainedDelivery::via_non_interactive_handshake`]). It does however require the
+    /// recipient's cooperation: they must sign it, so the send fails if they cannot be reached.
     pub fn via_interactive_handshake(&mut self) -> Self {
-        self.tag_derivation = Option::some(TagDerivation::interactive_handshake());
+        self.messaging_secret_derivation = Option::some(MessagingSecretDerivation::interactive_handshake());
         *self
     }
 
-    /// Derives the discovery tag from the address-derived secret for the `(sender, recipient)` pair, established via
-    /// Diffie-Hellman between their addresses. Leaves no on-chain trace and never consults the handshake registry.
+    /// Derives the messaging secret from a post-quantum handshake with the recipient, establishing a post-quantum
+    /// non-interactive one if none is registered.
     ///
-    /// ## Examples
+    /// Establishing the handshake reveals as much as a non-interactive handshake
+    /// ([`OnchainUnconstrainedDelivery::via_non_interactive_handshake`]) does, except that it shows the handshake is
+    /// post-quantum.
     ///
-    /// ```noir
-    /// MessageDelivery::onchain_unconstrained().via_address_derived_secret()
-    /// ```
+    /// Unlike that of a non-interactive handshake, its secret stays private even to someone able to break the
+    /// recipient's address key, for example with a quantum computer.
+    ///
+    /// Establishing the handshake fails if the recipient has not registered a post-quantum public key.
+    pub fn via_post_quantum_non_interactive_handshake(&mut self) -> Self {
+        self.messaging_secret_derivation = Option::some(
+            MessagingSecretDerivation::post_quantum_non_interactive_handshake(),
+        );
+        *self
+    }
+
+    /// Derives the messaging secret from the sender's and the recipient's address keys, via Diffie-Hellman.
+    ///
+    /// Reveals nothing about the sender or the recipient, and needs no handshake. Anyone able to break either party's
+    /// address key, for example with a quantum computer, can however compute the secret, unlike that of
+    /// [`OnchainUnconstrainedDelivery::via_recipient_tsk_secret`].
+    ///
+    /// The recipient only finds the message if their wallet looks for messages from the sender, which it does for the
+    /// recipient's own accounts and for the senders the recipient registers: the recipient must know to expect messages
+    /// from the sender.
     pub fn via_address_derived_secret(&mut self) -> Self {
-        self.tag_derivation = Option::some(TagDerivation::address_derived());
+        self.messaging_secret_derivation = Option::some(MessagingSecretDerivation::address_derived());
+        *self
+    }
+
+    /// Derives the messaging secret from the recipient's tagging key, regardless of the sender.
+    ///
+    /// Reveals nothing about the sender or the recipient, even to someone able to break the recipient's address key,
+    /// for example with a quantum computer, as the tagging key is independent of it.
+    ///
+    /// The send fails unless the sender's PXE holds the recipient's keys and the recipient is in the execution's
+    /// scopes, both of which are typically true when delivering to the sender itself.
+    pub fn via_recipient_tsk_secret(&mut self) -> Self {
+        self.messaging_secret_derivation = Option::some(MessagingSecretDerivation::recipient_tsk());
         *self
     }
 }
@@ -291,7 +364,7 @@ impl MessageDeliveryBuilder for OnchainUnconstrainedDelivery {
         MessageDelivery {
             mode: DeliveryMode::onchain_unconstrained(),
             sender_override: self.sender_override,
-            tag_derivation: self.tag_derivation,
+            messaging_secret_derivation: self.messaging_secret_derivation,
         }
     }
 }
@@ -304,20 +377,19 @@ impl From<OnchainUnconstrainedDelivery> for OnchainDeliveryMode {
 
 /// On-chain constrained delivery. Returned by [`MessageDelivery::onchain_constrained`].
 ///
-/// By default the tag reuses a handshake already registered for the pair, and otherwise falls back to the
-/// wallet-resolved [tagging secret strategy][`crate::messages::delivery::ResolvedTaggingStrategy`]. Constrained
-/// delivery only supports handshake-backed derivations.
+/// The messaging secret is chosen as for [`OnchainUnconstrainedDelivery`], except that not all derivations can be
+/// constrained: delivery fails if the wallet resolves one that cannot.
 pub struct OnchainConstrainedDelivery {
     sender_override: Option<AztecAddress>,
-    tag_derivation: Option<TagDerivation>,
+    messaging_secret_derivation: Option<MessagingSecretDerivation>,
 }
 
 impl OnchainConstrainedDelivery {
     fn new() -> Self {
-        Self { sender_override: Option::none(), tag_derivation: Option::none() }
+        Self { sender_override: Option::none(), messaging_secret_derivation: Option::none() }
     }
 
-    /// Overrides the sender address used for discovery tag derivation.
+    /// Overrides the sender that the messaging secret is chosen for.
     ///
     /// See [`OnchainUnconstrainedDelivery::with_sender`] for details.
     ///
@@ -331,25 +403,29 @@ impl OnchainConstrainedDelivery {
         *self
     }
 
-    /// Derives the discovery tag from a non-interactive handshake for the pair, reusing an existing one and creating a
-    /// fresh one only when none exists. Overrides the wallet's default resolution.
+    /// Derives the messaging secret from a handshake with the recipient that supports constrained delivery,
+    /// establishing a non-interactive one if none is registered.
     ///
-    /// Constrained delivery only supports constrained secrets (e.g., handshake-registry backed derivations)
+    /// See [`OnchainUnconstrainedDelivery::via_non_interactive_handshake`] for details.
     pub fn via_non_interactive_handshake(&mut self) -> Self {
-        self.tag_derivation = Option::some(TagDerivation::non_interactive_handshake());
+        self.messaging_secret_derivation = Option::some(MessagingSecretDerivation::non_interactive_handshake());
         *self
     }
 
-    /// Derives the discovery tag from an interactive handshake.
+    /// Derives the messaging secret from a handshake with the recipient that supports constrained delivery,
+    /// establishing an interactive one if none is registered.
     ///
-    /// Reuses an existing handshake for the pair, creating a fresh interactive one only when none exists. Overrides
-    /// the wallet's default resolution.
-    ///
-    /// Unlike a non-interactive handshake, establishing an interactive one announces nothing onchain, but it requires
-    /// the recipient's cooperation: they must answer the registry's signed-authorization request, so the send fails
-    /// if they cannot be reached.
+    /// See [`OnchainUnconstrainedDelivery::via_interactive_handshake`] for details.
     pub fn via_interactive_handshake(&mut self) -> Self {
-        self.tag_derivation = Option::some(TagDerivation::interactive_handshake());
+        self.messaging_secret_derivation = Option::some(MessagingSecretDerivation::interactive_handshake());
+        *self
+    }
+
+    /// Derives the messaging secret from the recipient's tagging key, regardless of the sender.
+    ///
+    /// See [`OnchainUnconstrainedDelivery::via_recipient_tsk_secret`] for details.
+    pub fn via_recipient_tsk_secret(&mut self) -> Self {
+        self.messaging_secret_derivation = Option::some(MessagingSecretDerivation::recipient_tsk());
         *self
     }
 }
@@ -359,7 +435,7 @@ impl MessageDeliveryBuilder for OnchainConstrainedDelivery {
         MessageDelivery {
             mode: DeliveryMode::onchain_constrained(),
             sender_override: self.sender_override,
-            tag_derivation: self.tag_derivation,
+            messaging_secret_derivation: self.messaging_secret_derivation,
         }
     }
 }
@@ -373,7 +449,7 @@ impl From<OnchainConstrainedDelivery> for OnchainDeliveryMode {
 mod test {
     use crate::protocol::address::AztecAddress;
     use crate::protocol::traits::FromField;
-    use super::{DeliveryMode, MessageDelivery, MessageDeliveryBuilder, OnchainDeliveryMode, TagDerivation};
+    use super::{DeliveryMode, MessageDelivery, MessageDeliveryBuilder, MessagingSecretDerivation, OnchainDeliveryMode};
 
     #[test]
     fn onchain_deliveries_default_to_no_sender() {
@@ -419,24 +495,67 @@ mod test {
     }
 
     #[test]
-    fn tag_derivation_defaults_to_none_and_via_methods_populate_it() {
-        assert(MessageDelivery::onchain_unconstrained().build_message_delivery().tag_derivation().is_none());
-        assert(MessageDelivery::onchain_constrained().build_message_delivery().tag_derivation().is_none());
+    fn messaging_secret_derivation_defaults_to_none_and_via_methods_populate_it() {
+        let default_unconstrained = MessageDelivery::onchain_unconstrained().build_message_delivery();
+        let default_constrained = MessageDelivery::onchain_constrained().build_message_delivery();
+        let default_offchain = MessageDelivery::offchain().build_message_delivery();
+        assert(default_unconstrained.messaging_secret_derivation().is_none());
+        assert(default_constrained.messaging_secret_derivation().is_none());
+        assert(default_offchain.messaging_secret_derivation().is_none());
 
         let unconstrained_delivery =
             MessageDelivery::onchain_unconstrained().via_address_derived_secret().build_message_delivery();
-        assert_eq(unconstrained_delivery.tag_derivation(), Option::some(TagDerivation::address_derived()));
+        assert_eq(
+            unconstrained_delivery.messaging_secret_derivation(),
+            Option::some(MessagingSecretDerivation::address_derived()),
+        );
 
         let constrained_delivery =
             MessageDelivery::onchain_constrained().via_non_interactive_handshake().build_message_delivery();
-        assert_eq(constrained_delivery.tag_derivation(), Option::some(TagDerivation::non_interactive_handshake()));
+        assert_eq(
+            constrained_delivery.messaging_secret_derivation(),
+            Option::some(MessagingSecretDerivation::non_interactive_handshake()),
+        );
 
         let unconstrained_interactive =
             MessageDelivery::onchain_unconstrained().via_interactive_handshake().build_message_delivery();
-        assert_eq(unconstrained_interactive.tag_derivation(), Option::some(TagDerivation::interactive_handshake()));
+        assert_eq(
+            unconstrained_interactive.messaging_secret_derivation(),
+            Option::some(MessagingSecretDerivation::interactive_handshake()),
+        );
+
+        let unconstrained_post_quantum_non_interactive = MessageDelivery::onchain_unconstrained()
+            .via_post_quantum_non_interactive_handshake()
+            .build_message_delivery();
+        assert_eq(
+            unconstrained_post_quantum_non_interactive.messaging_secret_derivation(),
+            Option::some(
+                MessagingSecretDerivation::post_quantum_non_interactive_handshake(),
+            ),
+        );
 
         let constrained_interactive =
             MessageDelivery::onchain_constrained().via_interactive_handshake().build_message_delivery();
-        assert_eq(constrained_interactive.tag_derivation(), Option::some(TagDerivation::interactive_handshake()));
+        assert_eq(
+            constrained_interactive.messaging_secret_derivation(),
+            Option::some(MessagingSecretDerivation::interactive_handshake()),
+        );
+
+        let unconstrained_recipient_tsk =
+            MessageDelivery::onchain_unconstrained().via_recipient_tsk_secret().build_message_delivery();
+        assert_eq(
+            unconstrained_recipient_tsk.messaging_secret_derivation(),
+            Option::some(MessagingSecretDerivation::recipient_tsk()),
+        );
+
+        let constrained_recipient_tsk =
+            MessageDelivery::onchain_constrained().via_recipient_tsk_secret().build_message_delivery();
+        assert_eq(
+            constrained_recipient_tsk.messaging_secret_derivation(),
+            Option::some(MessagingSecretDerivation::recipient_tsk()),
+        );
+
+        let offchain_hybrid = MessageDelivery::offchain().via_hybrid_secret().build_message_delivery();
+        assert_eq(offchain_hybrid.messaging_secret_derivation(), Option::some(MessagingSecretDerivation::hybrid()));
     }
 }

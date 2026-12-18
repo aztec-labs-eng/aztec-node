@@ -105,6 +105,7 @@ import {
   getUpdatedClassIdHints,
   getUpdatedClassIdHintsOfCalledContracts,
 } from '../private_kernel/private_kernel_inputs_provider.js';
+import type { PxeCaches } from '../pxe_caches.js';
 import type { AddressStore } from '../storage/address_store/address_store.js';
 import { CapsuleService } from '../storage/capsule_store/capsule_service.js';
 import type { CapsuleStore } from '../storage/capsule_store/capsule_store.js';
@@ -114,10 +115,11 @@ import type { FactStore } from '../storage/fact_store/index.js';
 import type { NoteStore } from '../storage/note_store/note_store.js';
 import type { PrivateEventStore } from '../storage/private_event_store/private_event_store.js';
 import type { ChangeSetId } from '../storage/staged_write_coordinator.js';
+import type { MessagingSecretSourcesStore } from '../storage/tagging_store/messaging_secret_sources_store.js';
 import type { RecipientTaggingStore } from '../storage/tagging_store/recipient_tagging_store.js';
 import type { SenderTaggingStore } from '../storage/tagging_store/sender_tagging_store.js';
-import type { TaggingSecretSourcesStore } from '../storage/tagging_store/tagging_secret_sources_store.js';
 import { AnchoredContractData } from './anchored_contract_data.js';
+import { EphemeralArrayService } from './ephemeral_array_service.js';
 import { ExecutionNoteCache } from './execution_note_cache.js';
 import { ExecutionTaggingIndexCache } from './execution_tagging_index_cache.js';
 import { HashedValuesCache } from './hashed_values_cache.js';
@@ -154,7 +156,8 @@ export type ContractFunctionSimulatorArgs = {
   l2TipsStore: L2TipsProvider;
   senderTaggingStore: SenderTaggingStore;
   recipientTaggingStore: RecipientTaggingStore;
-  taggingSecretSourcesStore: TaggingSecretSourcesStore;
+  messagingSecretSourcesStore: MessagingSecretSourcesStore;
+  caches: PxeCaches;
   capsuleStore: CapsuleStore;
   factStore: FactStore;
   privateEventStore: PrivateEventStore;
@@ -179,7 +182,8 @@ export class ContractFunctionSimulator {
   private readonly l2TipsStore: L2TipsProvider;
   private readonly senderTaggingStore: SenderTaggingStore;
   private readonly recipientTaggingStore: RecipientTaggingStore;
-  private readonly taggingSecretSourcesStore: TaggingSecretSourcesStore;
+  private readonly messagingSecretSourcesStore: MessagingSecretSourcesStore;
+  private readonly caches: PxeCaches;
   private readonly capsuleStore: CapsuleStore;
   private readonly factStore: FactStore;
   private readonly privateEventStore: PrivateEventStore;
@@ -199,7 +203,8 @@ export class ContractFunctionSimulator {
     this.l2TipsStore = args.l2TipsStore;
     this.senderTaggingStore = args.senderTaggingStore;
     this.recipientTaggingStore = args.recipientTaggingStore;
-    this.taggingSecretSourcesStore = args.taggingSecretSourcesStore;
+    this.messagingSecretSourcesStore = args.messagingSecretSourcesStore;
+    this.caches = args.caches;
     this.capsuleStore = args.capsuleStore;
     this.factStore = args.factStore;
     this.privateEventStore = args.privateEventStore;
@@ -298,7 +303,8 @@ export class ContractFunctionSimulator {
       aztecNode: this.aztecNode,
       senderTaggingStore: this.senderTaggingStore,
       recipientTaggingStore: this.recipientTaggingStore,
-      taggingSecretSourcesStore: this.taggingSecretSourcesStore,
+      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+      caches: this.caches,
       capsuleService: new CapsuleService(this.capsuleStore, scopes),
       factService: new FactService(this.factStore, scopes),
       privateEventStore: this.privateEventStore,
@@ -313,6 +319,7 @@ export class ContractFunctionSimulator {
       l2TipsStore: this.l2TipsStore,
       hooks: this.hooks,
       transientArrayService,
+      ephemeralArrayService: new EphemeralArrayService(),
     });
 
     const setupTime = simulatorSetupTimer.ms();
@@ -413,7 +420,8 @@ export class ContractFunctionSimulator {
       addressStore: this.addressStore,
       aztecNode: this.aztecNode,
       recipientTaggingStore: this.recipientTaggingStore,
-      taggingSecretSourcesStore: this.taggingSecretSourcesStore,
+      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+      caches: this.caches,
       capsuleService: new CapsuleService(this.capsuleStore, scopes),
       factService: new FactService(this.factStore, scopes),
       privateEventStore: this.privateEventStore,
@@ -421,12 +429,14 @@ export class ContractFunctionSimulator {
       contractSyncService: this.contractSyncService,
       l2TipsStore: this.l2TipsStore,
       changeSetId,
+      noteCache: undefined,
       scopes,
       simulator: this.simulator,
       hooks: this.hooks,
       utilityExecutor,
       // Execution-tree root (top-level utility run or contract sync): own store; nested frames inherit it.
       transientArrayService: new TransientArrayService(),
+      ephemeralArrayService: new EphemeralArrayService(),
     });
 
     try {

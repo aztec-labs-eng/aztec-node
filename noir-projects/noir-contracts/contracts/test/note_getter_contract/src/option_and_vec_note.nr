@@ -1,9 +1,9 @@
-use aztec::{macros::notes::note, protocol::traits::Packable};
+use aztec::{macros::notes::note, protocol::traits::{Deserialize, Packable, Serialize}};
 
 /// A note with `Option` and `BoundedVec` fields.
 ///
 /// `amount` packs to two fields and `values` to four, so `tag` lives at packed index 6.
-#[derive(Eq, Packable)]
+#[derive(Deserialize, Eq, Packable, Serialize)]
 #[note]
 pub struct OptionAndVecNote {
     amount: Option<u64>,

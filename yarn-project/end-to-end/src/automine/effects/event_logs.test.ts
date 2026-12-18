@@ -17,10 +17,10 @@ import {
   type ExampleNestedEvent,
   TestLogContract,
 } from '@aztec-labs/noir-test-contracts.js/TestLog';
-import { STANDARD_HANDSHAKE_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/handshake-registry/constants';
 import { MAX_LOGS_PER_TAG } from '@aztec-labs/stdlib/interfaces/api-limit';
 import { jest } from '@jest/globals';
 
+import { COMPILED_WITH_6_3_OR_LATER, HANDSHAKE_REGISTRY_ADDRESS } from '../../fixtures/contract_artifacts.js';
 import { AutomineTestContext } from '../automine_test_context.js';
 
 const TIMEOUT = 300_000;
@@ -66,11 +66,14 @@ describe('automine/effects/event_logs', () => {
     it('emits multiple events as private logs and decodes them', async () => {
       const preimages = makeTuple(5, makeTuple.bind(undefined, 4, Fr.random)) as Tuple<Tuple<Fr, 4>, 5>;
 
-      // The txs below are built concurrently, so without an existing handshake each would establish its own, and all
-      // but the first to land would be rejected for initializing the same registry slot.
-      await HandshakeRegistryContract.at(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, wallet)
-        .methods.non_interactive_handshake(account1Address, account2Address)
-        .send({ from: account1Address });
+      // The contracts of earlier releases need a handshake to send to another account. The txs below are built
+      // concurrently, so without an existing one each would establish its own, and all but the first to land would be
+      // rejected for initializing the same registry slot.
+      if (!COMPILED_WITH_6_3_OR_LATER) {
+        await HandshakeRegistryContract.at(HANDSHAKE_REGISTRY_ADDRESS, wallet)
+          .methods.non_interactive_handshake(account1Address, account2Address)
+          .send({ from: account1Address });
+      }
 
       const txs = await Promise.all(
         preimages.map(async preimage => {
@@ -317,12 +320,12 @@ describe('automine/effects/event_logs', () => {
     // The PXE's tagging cache reserves an index for every log emission attempted during private execution, but the
     // kernel may then squash some of those logs (e.g. when a note is created and nullified in the same tx, taking
     // its delivery log with it). The PXE must reconcile the recorded ranges against the kernel's surviving private
-    // logs before persisting them, otherwise a subsequent tx sharing the same tagging secret hits a
+    // logs before persisting them, otherwise a subsequent tx sharing the same messaging secret hits a
     // `Conflicting range` error when its tagging sync re-derives the range from on-chain data and notices a mismatch.
-    // Calls deliver_squashed_and_surviving_notes twice in sequence (same tagging secret for both).
+    // Calls deliver_squashed_and_surviving_notes twice in sequence (same messaging secret for both).
     // Verifies no Conflicting range error on the second call after the first squashes a log index.
-    it('does not throw `Conflicting range` across consecutive squashing txs sharing a tagging secret', async () => {
-      // Each call reserves two indexes for the (sender, sender, contract) tagging secret and squashes the first
+    it('does not throw `Conflicting range` across consecutive squashing txs sharing a messaging secret', async () => {
+      // Each call reserves two indexes for the (sender, sender, contract) messaging secret and squashes the first
       // delivery's (note, nullifier, log) triple. Pre-fix, the second call's tagging sync would observe that the
       // first tx had recorded `[N, N+1]` while only `[N+1]` actually landed on chain, and throw.
       // Using `account1Address` for both sender and recipient mirrors the original repro from #22949

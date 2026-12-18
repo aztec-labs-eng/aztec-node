@@ -16,7 +16,7 @@ unconstrained fn test_constructor() {
     let initial_value = 5;
     let (env, contract_address, owner) = setup(initial_value);
 
-    let counter = env.execute_utility(Counter::at(contract_address).get_counter(owner));
+    let counter = env.execute_utility([owner], Counter::at(contract_address).get_counter(owner));
     assert_eq(counter, initial_value);
 }
 
@@ -27,6 +27,6 @@ unconstrained fn test_increment() {
 
     env.call_private(owner, Counter::at(contract_address).increment(owner));
 
-    let counter = env.execute_utility(Counter::at(contract_address).get_counter(owner));
+    let counter = env.execute_utility([owner], Counter::at(contract_address).get_counter(owner));
     assert_eq(counter, initial_value + 1);
 }

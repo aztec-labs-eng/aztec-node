@@ -8,14 +8,16 @@ import {
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { Point } from '@aztec-labs/foundation/curves/grumpkin';
 import { withHexPrefix, withoutHexPrefix } from '@aztec-labs/foundation/string';
-import type { TaggingSecretStrategy } from '@aztec-labs/pxe/server';
+import type { MessagingSecretStrategy } from '@aztec-labs/pxe/server';
 import {
   ARRAY,
   AZTEC_ADDRESS,
   BLOCK_HEADER,
   BLOCK_NUMBER,
   BOOL,
+  EPHEMERAL_ARRAY,
   ETH_ADDRESS,
+  type EphemeralArray,
   FIELD,
   FIXED_ARRAY,
   FIXED_BOUNDED_VEC,
@@ -29,6 +31,7 @@ import {
   type Option,
   type OracleRegistryEntry,
   type OutputSlot,
+  POST_QUANTUM_PUBLIC_KEY,
   PUBLIC_KEYS,
   type ParamTypes,
   SCALAR,
@@ -47,12 +50,7 @@ import { CompleteAddress } from '@aztec-labs/stdlib/contract';
 import type { PrivateContextInputs } from '@aztec-labs/stdlib/kernel';
 import type { CallContext, TxContext } from '@aztec-labs/stdlib/tx';
 
-import {
-  MAX_OFFCHAIN_EFFECTS_PER_TXE_QUERY,
-  MAX_OFFCHAIN_EFFECT_LEN,
-  MAX_PRIVATE_EVENTS_PER_TXE_QUERY,
-  MAX_PRIVATE_EVENT_LEN,
-} from '../constants.js';
+import { MAX_OFFCHAIN_EFFECT_LEN, MAX_PRIVATE_EVENT_LEN } from '../constants.js';
 import type { ForeignCallArgs, ForeignCallResult } from '../utils/encoding.js';
 import type { GasData, GasSettingsData } from './noir-structs/gas_settings_data.js';
 import type { TxEffectsData } from './noir-structs/tx_effects_data.js';
@@ -82,25 +80,36 @@ const GAS_SETTINGS: TypeMapping<GasSettingsData> = STRUCT([
   { name: 'maxPriorityFeesPerGas', type: GAS_FEES },
 ]);
 
-// Tagging secret strategy discriminants. Must match the Noir test helper `TaggingSecretStrategy` in
-// aztec-nr `test/helpers/tagging_secret_strategy.nr`. This is a test-only oracle (only `set_tagging_secret_strategies`
-// reads it), so the mapping lives here on the TXE side rather than in the production oracle type mappings.
+// Messaging secret strategy discriminants. Must match the Noir test helper `MessagingSecretStrategy` in
+// aztec-nr `test/helpers/messaging_secret_strategy.nr`. This is a test-only oracle (only
+// `set_messaging_secret_strategies` reads it), so the mapping lives here on the TXE side rather than in the production
+// oracle type mappings.
 const STRATEGY_NON_INTERACTIVE_HANDSHAKE = 1;
 const STRATEGY_ARBITRARY_SECRET = 2;
 const STRATEGY_ADDRESS_DERIVED = 3;
 const STRATEGY_INTERACTIVE_HANDSHAKE = 4;
+const STRATEGY_RECIPIENT_TSK = 5;
+const STRATEGY_POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE = 6;
 
-const TAGGING_SECRET_STRATEGY: TypeMapping<TaggingSecretStrategy> = LEAF({
-  kind: 'tagging-secret-strategy',
+const MESSAGING_SECRET_STRATEGY: TypeMapping<MessagingSecretStrategy> = LEAF({
+  kind: 'messaging-secret-strategy',
   serialization: {
     fn: strategy => {
       switch (strategy.type) {
-        case 'non-interactive-handshake':
+        case 'existing-handshake':
+          throw new Error(
+            'Noir TestEnvironment tests cannot configure the existing-handshake messaging secret strategy',
+          );
+        case 'new-non-interactive-handshake':
           return [new Fr(STRATEGY_NON_INTERACTIVE_HANDSHAKE), Fr.ZERO, Fr.ZERO];
-        case 'interactive-handshake':
+        case 'new-interactive-handshake':
           return [new Fr(STRATEGY_INTERACTIVE_HANDSHAKE), Fr.ZERO, Fr.ZERO];
+        case 'new-post-quantum-non-interactive-handshake':
+          return [new Fr(STRATEGY_POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE), Fr.ZERO, Fr.ZERO];
         case 'address-derived':
           return [new Fr(STRATEGY_ADDRESS_DERIVED), Fr.ZERO, Fr.ZERO];
+        case 'recipient-tsk':
+          return [new Fr(STRATEGY_RECIPIENT_TSK), Fr.ZERO, Fr.ZERO];
         case 'arbitrary-secret':
           return [new Fr(STRATEGY_ARBITRARY_SECRET), strategy.secret.x, strategy.secret.y];
       }
@@ -112,15 +121,19 @@ const TAGGING_SECRET_STRATEGY: TypeMapping<TaggingSecretStrategy> = LEAF({
       const [x, y] = [xReader.readField(), yReader.readField()];
       switch (kind) {
         case STRATEGY_NON_INTERACTIVE_HANDSHAKE:
-          return { type: 'non-interactive-handshake' };
+          return { type: 'new-non-interactive-handshake' };
         case STRATEGY_INTERACTIVE_HANDSHAKE:
-          return { type: 'interactive-handshake' };
+          return { type: 'new-interactive-handshake' };
+        case STRATEGY_POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE:
+          return { type: 'new-post-quantum-non-interactive-handshake' };
         case STRATEGY_ADDRESS_DERIVED:
           return { type: 'address-derived' };
+        case STRATEGY_RECIPIENT_TSK:
+          return { type: 'recipient-tsk' };
         case STRATEGY_ARBITRARY_SECRET:
           return { type: 'arbitrary-secret', secret: Point.fromFields([x, y]) };
         default:
-          throw new Error(`Unrecognized tagging secret strategy kind: ${kind}`);
+          throw new Error(`Unrecognized messaging secret strategy kind: ${kind}`);
       }
     },
   },
@@ -163,9 +176,8 @@ const TXE_TX_EFFECTS: TypeMapping<TxEffectsData> = STRUCT([
   },
 ]);
 
-const TXE_OFFCHAIN_EFFECTS: TypeMapping<Fr[][]> = FIXED_BOUNDED_VEC(
+const TXE_OFFCHAIN_EFFECTS: TypeMapping<EphemeralArray<Fr[]>> = EPHEMERAL_ARRAY(
   FIXED_BOUNDED_VEC(FIELD, MAX_OFFCHAIN_EFFECT_LEN),
-  MAX_OFFCHAIN_EFFECTS_PER_TXE_QUERY,
 );
 
 const TXE_CALL_CONTEXT: TypeMapping<{ txHash: Option<Fr>; anchorBlockTimestamp: bigint }> = STRUCT([
@@ -187,9 +199,8 @@ export const EVENT_SELECTOR: TypeMapping<EventSelector> = SCALAR({
   deserialization: { fn: ([reader]) => EventSelector.fromField(reader.readField()) },
 });
 
-const TXE_PRIVATE_EVENTS: TypeMapping<Fr[][]> = FIXED_BOUNDED_VEC(
+const TXE_PRIVATE_EVENTS: TypeMapping<EphemeralArray<Fr[]>> = EPHEMERAL_ARRAY(
   FIXED_BOUNDED_VEC(FIELD, MAX_PRIVATE_EVENT_LEN),
-  MAX_PRIVATE_EVENTS_PER_TXE_QUERY,
 );
 
 export const TXE_ORACLE_REGISTRY = {
@@ -262,6 +273,11 @@ export const TXE_ORACLE_REGISTRY = {
     returnType: COMPLETE_ADDRESS,
   }),
 
+  aztec_txe_derivePostQuantumPublicKey: makeEntry({
+    params: [{ name: 'account', type: AZTEC_ADDRESS }],
+    returnType: POST_QUANTUM_PUBLIC_KEY,
+  }),
+
   aztec_txe_addAuthWitness: makeEntry({
     params: [
       { name: 'address', type: AZTEC_ADDRESS },
@@ -279,15 +295,28 @@ export const TXE_ORACLE_REGISTRY = {
     returnType: FIELD,
   }),
 
+  aztec_txe_setMessagingSecretStrategies: makeEntry({
+    params: [
+      { name: 'unconstrainedStrategy', type: OPTION(MESSAGING_SECRET_STRATEGY) },
+      { name: 'constrainedStrategy', type: OPTION(MESSAGING_SECRET_STRATEGY) },
+    ],
+  }),
+
+  // The retired name of `aztec_txe_setMessagingSecretStrategies`, which tests compiled against an earlier Aztec.nr
+  // still call.
   aztec_txe_setTaggingSecretStrategies: makeEntry({
     params: [
-      { name: 'unconstrainedStrategy', type: OPTION(TAGGING_SECRET_STRATEGY) },
-      { name: 'constrainedStrategy', type: OPTION(TAGGING_SECRET_STRATEGY) },
+      { name: 'unconstrainedStrategy', type: OPTION(MESSAGING_SECRET_STRATEGY) },
+      { name: 'constrainedStrategy', type: OPTION(MESSAGING_SECRET_STRATEGY) },
     ],
   }),
 
   aztec_txe_setAuthorizeAllUtilityCallTargets: makeEntry({
     params: [{ name: 'authorizeAll', type: BOOL }],
+  }),
+
+  aztec_txe_setSignInteractiveHandshakes: makeEntry({
+    params: [{ name: 'sign', type: BOOL }],
   }),
 
   aztec_txe_getLastBlockTimestamp: makeEntry({
@@ -328,6 +357,7 @@ export const TXE_ORACLE_REGISTRY = {
       { name: 'targetContractAddress', type: AZTEC_ADDRESS },
       { name: 'functionSelector', type: FUNCTION_SELECTOR },
       { name: 'args', type: ARRAY(FIELD) },
+      { name: 'scopes', type: ARRAY(AZTEC_ADDRESS) },
       { name: 'authorizedUtilityCallTargets', type: ARRAY(AZTEC_ADDRESS) },
     ],
     returnType: ARRAY(FIELD),

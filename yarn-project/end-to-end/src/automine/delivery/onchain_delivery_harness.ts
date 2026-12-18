@@ -2,14 +2,20 @@ import { type InitialAccountData, generateSchnorrAccounts } from '@aztec-labs/ac
 import type { FieldLike } from '@aztec-labs/aztec.js/abi';
 import { NO_FROM } from '@aztec-labs/aztec.js/account';
 import type { AztecAddress, CompleteAddress } from '@aztec-labs/aztec.js/addresses';
+import {
+  BatchCall,
+  type ContractFunctionInteraction,
+  type ContractInstanceWithAddress,
+} from '@aztec-labs/aztec.js/contracts';
 import type { AztecNode } from '@aztec-labs/aztec.js/node';
 import type { AccountManager } from '@aztec-labs/aztec.js/wallet';
+import { APP_MAX_CALLS } from '@aztec-labs/entrypoints/encoding';
 import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import {
   type DeliveryEvent,
   OnchainDeliveryTestContract,
 } from '@aztec-labs/noir-test-contracts.js/OnchainDeliveryTest';
-import type { CustomRequest, ResolveCustomRequest, ResolveTaggingSecretStrategy } from '@aztec-labs/pxe/config';
+import type { CustomRequest, ResolveCustomRequest, ResolveMessagingSecretStrategy } from '@aztec-labs/pxe/config';
 import type { AztecNodeDebug } from '@aztec-labs/stdlib/interfaces/client';
 import { jest } from '@jest/globals';
 
@@ -31,45 +37,87 @@ export type Mode = 'constrained' | 'unconstrained';
 // exercises cross-mode handshake reuse: bootstrap in one mode, deliver in the other on the same handshake.
 export type DeliveryMode = Mode | { events: Mode; notes: Mode };
 
+// What a cell's additional tests can use.
+export type DeliveryCell = {
+  // Bound to the sender's wallet.
+  contract: OnchainDeliveryTestContract;
+  sender: AztecAddress;
+  recipient: AztecAddress;
+  // The recipient PXE.
+  walletRecipient: TestWallet;
+  // The values of the notes the baseline assertions expect the recipient to have.
+  noteValues: bigint[];
+  // Reads the values of the recipient's notes from a wallet that holds the recipient.
+  readNoteValues: (wallet: TestWallet) => Promise<bigint[]>;
+  // Creates a PXE that holds the recipient and nothing else, as if restored from their keys.
+  restoreRecipientWallet: () => Promise<TestWallet>;
+  // Builds the sender's call that sends the recipient a note of `value`, in the cell's note mode.
+  sendNote: (value: bigint) => ContractFunctionInteraction;
+};
+
 const formatMode = (mode: DeliveryMode): string => (typeof mode === 'string' ? mode : `${mode.events}->${mode.notes}`);
 
 // Onchain private delivery has two orthogonal axes: the delivery MODE (constrained = nullifier-chained sequence;
-// unconstrained = no nullifier, windowed scan) and the tagging-secret SOURCE, which the wallet's
-// `resolveTaggingSecretStrategy` hook selects. This harness exercises (strategy, mode) cells end to end across two
+// unconstrained = no nullifier, windowed scan) and the messaging-secret SOURCE, which the wallet's
+// `resolveMessagingSecretStrategy` hook selects. This harness exercises (strategy, mode) cells end to end across two
 // PXEs that share only a node: the sender PXE sends, the recipient PXE discovers purely from onchain logs plus the
 // HandshakeRegistry.
 //
 // Cross-PXE is the meaningful setup: the recipient PXE holds no sender state, so a cell only "discovers" a message if
 // the source truly reached it.
 export function buildMessageDeliveryTest(opts: {
-  // Names the tagging-secret source, e.g. 'non-interactive handshake' or 'arbitrary secret'. The describe title is
-  // derived as `${strategy} x ${mode}`.
+  // Names the messaging-secret source, e.g. 'non-interactive handshake' or 'arbitrary secret'. The describe title is
+  // derived as `${strategy} x ${mode}`, followed by ` in one tx` when `txs` is 'one for all sends'.
   strategy: string;
   mode: DeliveryMode;
   // Required: every cell states its source explicitly rather than leaning on the PXE default (covered by unit tests).
-  senderHook: ResolveTaggingSecretStrategy;
+  senderHook: ResolveMessagingSecretStrategy;
   // Recipient-side setup the source requires (e.g. registering a raw arbitrary secret); runs once after deployment.
   recipientRegistration?: (
     recipient: TestWallet,
     recipientAddress: AztecAddress,
     sender: AztecAddress,
+    recipientAccount: InitialAccountData,
   ) => Promise<void>;
   // Serves the custom requests issued during the sender's simulations (e.g. the registry's interactive-handshake
   // signature request).
   customRequestResponder?: CustomRequestResponder;
+  // Who receives the deliveries:
+  // - 'recipient-pxe' (the default): an account only the recipient PXE holds.
+  // - 'recipient-and-sender-pxes': that account, also registered on the sender PXE and added to the scopes of each
+  //   send. The recipient PXE still holds no sender state.
+  // - 'sender': the recipient is the sender itself, and so the sender PXE acts as the recipient PXE.
+  recipientSetup?: 'recipient-pxe' | 'recipient-and-sender-pxes' | 'sender';
+  // How the sends are grouped into txs:
+  // - 'one per send' (the default): each send is its own tx.
+  // - 'one for all sends': every send goes in one tx, so each later send sees the earlier ones only as the tx's
+  //   pending state.
+  txs?: 'one per send' | 'one for all sends';
   // Extra `it()`s to register in this cell's suite, e.g. assertions against state a custom `senderHook` recorded.
   // Called inside the same `describe`, after the two baseline assertions below, so it shares their `beforeAll`
-  // instead of depending on Jest's cross-`describe` execution order.
-  additionalTests?: () => void;
+  // instead of depending on Jest's cross-`describe` execution order. `getCell` can only be called from within a test,
+  // as the `beforeAll` sets the cell up.
+  additionalTests?: (getCell: () => DeliveryCell) => void;
 }) {
-  const { strategy, mode, senderHook, recipientRegistration, customRequestResponder, additionalTests } = opts;
-  const description = `${strategy} x ${formatMode(mode)}`;
+  const {
+    strategy,
+    mode,
+    senderHook,
+    recipientRegistration,
+    customRequestResponder,
+    recipientSetup = 'recipient-pxe',
+    txs = 'one per send',
+    additionalTests,
+  } = opts;
+  const description = `${strategy} x ${formatMode(mode)}${txs === 'one for all sends' ? ' in one tx' : ''}`;
 
   describe(description, () => {
     jest.setTimeout(300_000);
 
-    const eventValues = [10n, 20n, 30n];
-    const noteValues = [40n, 50n, 60n];
+    // A tx holds at most APP_MAX_CALLS calls, which a single-tx cell splits between its events and its notes.
+    const maxSendsPerKind = txs === 'one for all sends' ? Math.floor(APP_MAX_CALLS / 2) : Infinity;
+    const eventValues = [10n, 20n, 30n].slice(0, maxSendsPerKind);
+    const noteValues = [40n, 50n, 60n].slice(0, maxSendsPerKind);
 
     let aztecNode: AztecNode & AztecNodeDebug;
     let walletSender: TestWallet;
@@ -77,8 +125,10 @@ export function buildMessageDeliveryTest(opts: {
     let sender: AztecAddress;
     let recipient: AztecAddress;
     let contractSender: OnchainDeliveryTestContract;
+    let contractInstance: ContractInstanceWithAddress;
     let teardownSender: () => Promise<void>;
     let teardownRecipient: () => Promise<void>;
+    const teardownsOfRestoredRecipients: (() => Promise<void>)[] = [];
     // Discovery results captured in beforeAll, so the assertions in the actual tests below stay pure.
     // A failure during delivery fails beforeAll loudly instead of being swallowed as an expected red.
     let discoveredEvents: FieldLike[];
@@ -98,8 +148,35 @@ export function buildMessageDeliveryTest(opts: {
     let recipientAccount: AccountManager | undefined;
     let customRequestCount = 0;
 
+    const createRecipientAccount = (wallet: TestWallet) =>
+      wallet.createSchnorrAccount(
+        additionallyFundedAccounts[0].secret,
+        additionallyFundedAccounts[0].salt,
+        additionallyFundedAccounts[0].signingKey,
+      );
+
+    const readNoteValues = async (wallet: TestWallet): Promise<bigint[]> => {
+      const contract = OnchainDeliveryTestContract.at(contractSender.address, wallet);
+      const { result } = await contract.methods.get_note_values(recipient).simulate({ from: recipient });
+      return result.storage.slice(0, Number(result.len));
+    };
+
+    const restoreRecipientWallet = async (): Promise<TestWallet> => {
+      const { wallet, teardown } = await setupPXEAndGetWallet(
+        aztecNode,
+        aztecNode,
+        {},
+        undefined,
+        'pxe-restored-recipient',
+      );
+      teardownsOfRestoredRecipients.push(teardown);
+      await createRecipientAccount(wallet);
+      await wallet.registerContract(contractInstance, OnchainDeliveryTestContract.artifact);
+      return wallet;
+    };
+
     beforeAll(async () => {
-      // The sender PXE holds the sender and carries this cell's tagging-secret-strategy hook. The recipient is funded
+      // The sender PXE holds the sender and carries this cell's messaging-secret-strategy hook. The recipient is funded
       // at genesis here but created and deployed on the isolated recipient PXE below, so it carries no sender state
       // from other cells.
       ({
@@ -113,7 +190,7 @@ export function buildMessageDeliveryTest(opts: {
         additionallyFundedAccounts: await generateSchnorrAccounts(1, 'schnorr'),
         pxeCreationOptions: {
           hooks: {
-            resolveTaggingSecretStrategy: senderHook,
+            resolveMessagingSecretStrategy: senderHook,
             resolveCustomRequest: async (request: CustomRequest) => {
               if (!customRequestResponder) {
                 throw new Error('A custom request arrived but this test cell has no customRequestResponder configured');
@@ -133,41 +210,58 @@ export function buildMessageDeliveryTest(opts: {
         },
       }));
 
-      ({ wallet: walletRecipient, teardown: teardownRecipient } = await setupPXEAndGetWallet(
-        aztecNode,
-        aztecNode,
-        {},
-        undefined,
-        'pxe-recipient',
-      ));
-      recipientAccount = await walletRecipient.createSchnorrAccount(
-        additionallyFundedAccounts[0].secret,
-        additionallyFundedAccounts[0].salt,
-        additionallyFundedAccounts[0].signingKey,
-      );
-      await (await recipientAccount.getDeployMethod()).send({ from: NO_FROM });
-      recipient = recipientAccount.address;
+      if (recipientSetup === 'sender') {
+        walletRecipient = walletSender;
+        teardownRecipient = () => Promise.resolve();
+        recipient = sender;
+      } else {
+        ({ wallet: walletRecipient, teardown: teardownRecipient } = await setupPXEAndGetWallet(
+          aztecNode,
+          aztecNode,
+          {},
+          undefined,
+          'pxe-recipient',
+        ));
+        recipientAccount = await createRecipientAccount(walletRecipient);
+        await (await recipientAccount.getDeployMethod()).send({ from: NO_FROM });
+        recipient = recipientAccount.address;
+      }
 
       await ensureHandshakeRegistryPublished(walletSender, sender);
-      const { contract: deployed, instance } = await OnchainDeliveryTestContract.deploy(walletSender).send({
-        from: sender,
-      });
-      contractSender = deployed;
+      ({ contract: contractSender, instance: contractInstance } = await OnchainDeliveryTestContract.deploy(
+        walletSender,
+      ).send({ from: sender }));
 
       await ensureHandshakeRegistryPublished(walletRecipient, recipient);
-      await walletRecipient.registerContract(instance, OnchainDeliveryTestContract.artifact);
+      await walletRecipient.registerContract(contractInstance, OnchainDeliveryTestContract.artifact);
 
-      await recipientRegistration?.(walletRecipient, recipient, sender);
+      await recipientRegistration?.(walletRecipient, recipient, sender, additionallyFundedAccounts[0]);
 
-      // Constrained sends to one pair are strictly ordered, so deliver one tx at a time. The first send bootstraps the
-      // handshake (when the source is a handshake); the rest reuse it.
-      const blockNumbers: number[] = [];
-      for (const value of eventValues) {
-        const { receipt } = await sendEvent(value).send({ from: sender });
-        blockNumbers.push(receipt.blockNumber!);
+      if (recipientSetup === 'recipient-and-sender-pxes') {
+        await createRecipientAccount(walletSender);
       }
-      for (const value of noteValues) {
-        await sendNote(value).send({ from: sender });
+      const sendOpts = {
+        from: sender,
+        additionalScopes: recipientSetup === 'recipient-and-sender-pxes' ? [recipient] : [],
+      };
+
+      // Constrained sends to one pair are strictly ordered, so separate txs are delivered one at a time. The first send
+      // bootstraps the handshake (when the source is a handshake); the rest reuse it.
+      const blockNumbers: number[] = [];
+      if (txs === 'one for all sends') {
+        const { receipt } = await new BatchCall(walletSender, [
+          ...eventValues.map(sendEvent),
+          ...noteValues.map(sendNote),
+        ]).send(sendOpts);
+        blockNumbers.push(receipt.blockNumber!);
+      } else {
+        for (const value of eventValues) {
+          const { receipt } = await sendEvent(value).send(sendOpts);
+          blockNumbers.push(receipt.blockNumber!);
+        }
+        for (const value of noteValues) {
+          await sendNote(value).send(sendOpts);
+        }
       }
 
       await walletRecipient.sync();
@@ -183,12 +277,11 @@ export function buildMessageDeliveryTest(opts: {
       );
       discoveredEvents = events.map(e => e.event.value);
 
-      const contractRecipient = OnchainDeliveryTestContract.at(contractSender.address, walletRecipient);
-      const { result } = await contractRecipient.methods.get_note_values(recipient).simulate({ from: recipient });
-      readNotes = result.storage.slice(0, Number(result.len));
+      readNotes = await readNoteValues(walletRecipient);
     });
 
     afterAll(async () => {
+      await Promise.all(teardownsOfRestoredRecipients.map(teardown => teardown()));
       await teardownRecipient();
       await teardownSender();
     });
@@ -205,11 +298,20 @@ export function buildMessageDeliveryTest(opts: {
     });
 
     if (customRequestResponder) {
-      it('the custom request hook fires exactly once, on the send that bootstraps the tagging secret', () => {
+      it('the custom request hook fires exactly once, on the send that bootstraps the messaging secret', () => {
         expect(customRequestCount).toBe(1);
       });
     }
 
-    additionalTests?.();
+    additionalTests?.(() => ({
+      contract: contractSender,
+      sender,
+      recipient,
+      walletRecipient,
+      noteValues,
+      readNoteValues,
+      restoreRecipientWallet,
+      sendNote,
+    }));
   });
 }

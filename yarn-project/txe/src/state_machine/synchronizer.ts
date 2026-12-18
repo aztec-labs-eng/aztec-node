@@ -20,14 +20,24 @@ export class TXESynchronizer implements WorldStateSynchronizer {
 
   constructor(public nativeWorldStateService: NativeWorldStateService) {}
 
-  static async create() {
+  /**
+   * Creates a world state and an AVM simulator connected to it. `signal` aborts the wait for the simulator; if creation
+   * fails, the world state is closed.
+   */
+  static async create(signal?: AbortSignal) {
     const nativeWorldStateService = await NativeWorldStateService.ephemeral();
 
     const synchronizer = new this(nativeWorldStateService);
 
-    synchronizer.avmSimulator = await AvmSimulatorPool.spawn({
-      wsdbIpcPath: nativeWorldStateService.getIpcPath(),
-    });
+    try {
+      synchronizer.avmSimulator = await AvmSimulatorPool.spawn(
+        { wsdbIpcPath: nativeWorldStateService.getIpcPath() },
+        signal,
+      );
+    } catch (err) {
+      await nativeWorldStateService.close();
+      throw err;
+    }
 
     return synchronizer;
   }

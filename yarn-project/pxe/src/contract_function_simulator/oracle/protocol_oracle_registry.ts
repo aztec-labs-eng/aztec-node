@@ -19,7 +19,8 @@ import {
   U32,
 } from './oracle_type_mappings.js';
 
-type OracleHandlers = {
+/** The oracle handler type of each oracle kind. */
+export type OracleHandlers = {
   misc: IMiscOracle;
   utl: IUtilityExecutionOracle;
   prv: IPrivateExecutionOracle;

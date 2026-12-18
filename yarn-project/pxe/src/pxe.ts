@@ -79,6 +79,7 @@ import {
   type PrivateKernelExecutionProverConfig,
 } from './private_kernel/private_kernel_execution_prover.js';
 import { PrivateKernelInputsProvider } from './private_kernel/private_kernel_inputs_provider.js';
+import { type PxeCaches, createPxeCaches } from './pxe_caches.js';
 import { AddressStore } from './storage/address_store/address_store.js';
 import { AnchorBlockStore } from './storage/anchor_block_store/anchor_block_store.js';
 import { CapsuleStore } from './storage/capsule_store/capsule_store.js';
@@ -88,13 +89,19 @@ import { NoteStore } from './storage/note_store/note_store.js';
 import { openPxeStores } from './storage/open_pxe_stores.js';
 import { PrivateEventStore } from './storage/private_event_store/private_event_store.js';
 import { type ChangeSetId, StagedWriteCoordinator } from './storage/staged_write_coordinator.js';
+import {
+  MessagingSecretSourcesStore,
+  type SharedSecretKind,
+} from './storage/tagging_store/messaging_secret_sources_store.js';
 import { RecipientTaggingStore } from './storage/tagging_store/recipient_tagging_store.js';
 import { SenderTaggingStore } from './storage/tagging_store/sender_tagging_store.js';
 import {
-  type SharedSecretKind,
-  TaggingSecretSourcesStore,
-} from './storage/tagging_store/tagging_secret_sources_store.js';
-import { persistSenderTaggingIndexRangesForTx } from './tagging/index.js';
+  type TaggingIndexReservation,
+  persistSenderTaggingIndexRangesForTx,
+  reserveTaggingIndex,
+} from './tagging/index.js';
+
+export type { TaggingIndexReservation } from './tagging/index.js';
 
 export type PackedPrivateEvent = InTx & {
   packedEvent: Fr[];
@@ -166,14 +173,13 @@ export type ExecuteUtilityOpts = {
 };
 
 /**
- * Supplies the set of "nice to have" contracts that every PXE preloads regardless of which wallet
- * drives it. Today this is just the standard multi-call entrypoint: the SDK's self-paid account
- * deploy flow ({@link DeployAccountMethod} with `from = NO_FROM`) routes its payload through it, so a
- * PXE that did not register it would fail contract sync with an opaque "no contract instance" error.
+ * Supplies the contracts that the PXE registers on startup, so that it can run them without a wallet or app registering
+ * them first. A PXE without the standard multi-call entrypoint, for example, fails the SDK's self-paid account deploy
+ * flow ({@link DeployAccountMethod} with `from = NO_FROM`), which routes its payload through it, with an opaque "no
+ * contract instance" error. `PXECreationOptions.preloadedContractsProvider` describes the default and how to extend it.
  *
- * Returning a list keeps this extensible: a wallet may supply its own provider that preloads
- * additional contracts. Injected the same way as {@link ProtocolContractsProvider} so the PXE never
- * statically imports the bundled artifacts, keeping the bundle/lazy split intact.
+ * Injected the same way as {@link ProtocolContractsProvider} so the PXE never statically imports the bundled artifacts,
+ * keeping the bundle/lazy split intact.
  */
 export type PreloadedContractsProvider = {
   /** Returns the contract instances and artifacts the PXE should preload on startup. */
@@ -211,8 +217,8 @@ export type PXECreateArgs = {
   hooks?: ExecutionHooks;
 };
 
-/** A source from which PXE derives the tagging secrets it scans for to discover incoming private logs. */
-export type TaggingSecretSource =
+/** A source from which PXE derives the messaging secrets it scans for to discover incoming private logs. */
+export type MessagingSecretSource =
   /**
    * Derives a shared secret via ECDH from an external `sender` address against every account registered in this PXE
    * (present and future), so registering one sender applies it to all of them. The address is not secret, so unlike
@@ -225,19 +231,28 @@ export type TaggingSecretSource =
    */
   | { kind: 'arbitrary-secret'; recipient: AztecAddress; secret: Point }
   /**
-   * A handshake known by the x-coordinate of its ephemeral public key (the value a recipient learns while authorizing
-   * an interactive handshake, which emits no discoverable announcement). The ephemeral key's y-coordinate is always
+   * A handshake known by the x-coordinate of its ephemeral public key. The ephemeral key's y-coordinate is always
    * positive by protocol construction, so the x-coordinate alone identifies it.
+   *
+   * @deprecated Recipients discover the handshakes of the standard handshake registry on their own, including the
+   * interactive ones they sign. This is only needed for the interactive handshakes of an older registry that emits no
+   * log for them. These handshakes only have legacy streams, so contracts compiled against Aztec.nr 6.3 or later only
+   * search them if their sync handler calls `with_legacy_wallet_registered_handshakes` of `SyncSecretsOptions`.
    */
   | { kind: 'handshake'; recipient: AztecAddress; ephPk: Fr };
 
 /**
- * The registered form of a {@link TaggingSecretSource}.
+ * The registered form of a {@link MessagingSecretSource}.
  */
-export type RegisteredTaggingSecretSource =
-  | Exclude<TaggingSecretSource, { kind: 'handshake' }>
+export type RegisteredMessagingSecretSource =
+  | Exclude<MessagingSecretSource, { kind: 'handshake' }>
   /** A handshake's resolved shared secret, derived at registration from the handshake's ephemeral key. */
   | { kind: 'handshake'; recipient: AztecAddress; secret: Point };
+
+/** @deprecated Use {@link MessagingSecretSource}. */
+export type TaggingSecretSource = MessagingSecretSource;
+/** @deprecated Use {@link RegisteredMessagingSecretSource}. */
+export type RegisteredTaggingSecretSource = RegisteredMessagingSecretSource;
 
 /**
  * Private eXecution Environment (PXE) is a library used by wallets to simulate private phase of transactions and to
@@ -256,8 +271,9 @@ export class PXE {
     private factStore: FactStore,
     private anchorBlockStore: AnchorBlockStore,
     private senderTaggingStore: SenderTaggingStore,
-    private taggingSecretSourcesStore: TaggingSecretSourcesStore,
+    private messagingSecretSourcesStore: MessagingSecretSourcesStore,
     private recipientTaggingStore: RecipientTaggingStore,
+    private caches: PxeCaches,
     private addressStore: AddressStore,
     private privateEventStore: PrivateEventStore,
     private contractSyncService: ContractSyncService,
@@ -321,7 +337,7 @@ export class PXE {
       noteStore,
       anchorBlockStore,
       senderTaggingStore,
-      taggingSecretSourcesStore,
+      messagingSecretSourcesStore,
       recipientTaggingStore,
       capsuleStore,
       keyStore,
@@ -393,8 +409,9 @@ export class PXE {
       factStore,
       anchorBlockStore,
       senderTaggingStore,
-      taggingSecretSourcesStore,
+      messagingSecretSourcesStore,
       recipientTaggingStore,
+      createPxeCaches(),
       addressStore,
       privateEventStore,
       contractSyncService,
@@ -439,7 +456,8 @@ export class PXE {
       l2TipsStore: this.l2TipsStore,
       senderTaggingStore: this.senderTaggingStore,
       recipientTaggingStore: this.recipientTaggingStore,
-      taggingSecretSourcesStore: this.taggingSecretSourcesStore,
+      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+      caches: this.caches,
       capsuleStore: this.capsuleStore,
       factStore: this.factStore,
       privateEventStore: this.privateEventStore,
@@ -860,6 +878,7 @@ export class PXE {
     // actually used to being reduced.
     await persistSenderTaggingIndexRangesForTx(
       this.senderTaggingStore,
+      this.caches.siloedTags,
       privateExecutionResult.entrypoint.taggingIndexRanges,
       publicInputs,
       () => txProvingResult.getTxHash(),
@@ -957,14 +976,15 @@ export class PXE {
   }
 
   /**
-   * Registers a source from which this PXE derives the tagging secrets it scans for to discover incoming private logs.
-   * See {@link TaggingSecretSource} for the meaning of each variant. Does nothing if the source is already registered.
+   * Registers a source from which this PXE derives the messaging secrets it scans for to discover incoming private
+   * logs. See {@link MessagingSecretSource} for the meaning of each variant. Does nothing if the source is already
+   * registered.
    *
    * After a new source is added we clear the cache tracking which contracts have finished syncing, so every contract
    * re-syncs against the new source's logs (whose notes/events could belong to any contract). Already-discovered
    * notes/events are not discarded.
    */
-  public async registerTaggingSecretSource(source: TaggingSecretSource): Promise<void> {
+  public async registerMessagingSecretSource(source: MessagingSecretSource): Promise<void> {
     let wasAdded: boolean;
 
     switch (source.kind) {
@@ -983,7 +1003,7 @@ export class PXE {
         break;
       default: {
         const _: never = source;
-        throw new Error('Unhandled tagging secret source kind');
+        throw new Error('Unhandled messaging secret source kind');
       }
     }
 
@@ -994,14 +1014,14 @@ export class PXE {
   }
 
   /**
-   * Removes a previously registered tagging secret source, identified by its registered form (see
-   * {@link getTaggingSecretSources}). Does nothing if it was not registered.
+   * Removes a previously registered messaging secret source, identified by its registered form (see
+   * {@link getMessagingSecretSources}). Does nothing if it was not registered.
    */
-  public async removeTaggingSecretSource(source: RegisteredTaggingSecretSource): Promise<void> {
+  public async removeMessagingSecretSource(source: RegisteredMessagingSecretSource): Promise<void> {
     switch (source.kind) {
       case 'address-derived': {
         const { sender } = source;
-        const wasRemoved = await this.taggingSecretSourcesStore.removeSender(sender);
+        const wasRemoved = await this.messagingSecretSourcesStore.removeSender(sender);
         this.log.info(
           wasRemoved
             ? `Removed sender:\n ${sender.toString()}`
@@ -1012,7 +1032,7 @@ export class PXE {
       case 'arbitrary-secret':
       case 'handshake': {
         const { kind, recipient, secret } = source;
-        const wasRemoved = await this.taggingSecretSourcesStore.removeSharedSecret(recipient, kind, secret);
+        const wasRemoved = await this.messagingSecretSourcesStore.removeSharedSecret(recipient, kind, secret);
         this.log.info(
           wasRemoved
             ? `Removed ${kind} shared secret for recipient:\n ${recipient.toString()}`
@@ -1022,33 +1042,100 @@ export class PXE {
       }
       default: {
         const _: never = source;
-        throw new Error('Unhandled tagging secret source kind');
+        throw new Error('Unhandled messaging secret source kind');
       }
     }
   }
 
   /**
-   * Retrieves the tagging secret sources registered in this PXE, in their registered form. Without a filter it
-   * returns every source; pass `{ kind }` to narrow to a single variant. See {@link RegisteredTaggingSecretSource}.
+   * Retrieves the messaging secret sources registered in this PXE, in their registered form. Without a filter it
+   * returns every source; pass `{ kind }` to narrow to a single variant. See {@link RegisteredMessagingSecretSource}.
    */
-  public getTaggingSecretSources<K extends RegisteredTaggingSecretSource['kind']>(filter: {
+  public getMessagingSecretSources<K extends RegisteredMessagingSecretSource['kind']>(filter: {
     kind: K;
-  }): Promise<Extract<RegisteredTaggingSecretSource, { kind: K }>[]>;
-  public getTaggingSecretSources(): Promise<RegisteredTaggingSecretSource[]>;
-  public async getTaggingSecretSources(filter?: {
-    kind?: RegisteredTaggingSecretSource['kind'];
-  }): Promise<RegisteredTaggingSecretSource[]> {
+  }): Promise<Extract<RegisteredMessagingSecretSource, { kind: K }>[]>;
+  public getMessagingSecretSources(): Promise<RegisteredMessagingSecretSource[]>;
+  public async getMessagingSecretSources(filter?: {
+    kind?: RegisteredMessagingSecretSource['kind'];
+  }): Promise<RegisteredMessagingSecretSource[]> {
     const [senders, secrets] = await allToCompletion([
-      this.taggingSecretSourcesStore.getSenders(),
-      this.taggingSecretSourcesStore.getAllSharedSecrets(),
+      this.messagingSecretSourcesStore.getSenders(),
+      this.messagingSecretSourcesStore.getAllSharedSecrets(),
     ]);
 
-    const sources: RegisteredTaggingSecretSource[] = [
-      ...senders.map((sender): RegisteredTaggingSecretSource => ({ kind: 'address-derived', sender })),
-      ...secrets.map(({ recipient, kind, secret }): RegisteredTaggingSecretSource => ({ kind, recipient, secret })),
+    const sources: RegisteredMessagingSecretSource[] = [
+      ...senders.map((sender): RegisteredMessagingSecretSource => ({ kind: 'address-derived', sender })),
+      ...secrets.map(({ recipient, kind, secret }): RegisteredMessagingSecretSource => ({ kind, recipient, secret })),
     ];
 
     return filter?.kind ? sources.filter(source => source.kind === filter.kind) : sources;
+  }
+
+  /**
+   * Reserves an index of the stream of `recipient`'s recipient-tsk secret in `contractAddress`, so that this PXE does
+   * not use it for any log it emits.
+   *
+   * The reserved index can be used to create the tag of a log that a third party emits, such as that of a message
+   * handed to them, which `recipient` then discovers like the messages they send themselves. This PXE never emits a log
+   * with the same tag, which matters because anyone could tell that logs that share a tag have the same recipient. For
+   * the same reason, each reserved index must be used for a single log.
+   *
+   * Reservations expire, so that an index whose log is never emitted does not stay reserved forever. A log included
+   * after the expiration timestamp may not be discovered, and its index may have been used for another log, so whoever
+   * emits it must set that timestamp as its tx's expiration timestamp.
+   *
+   * Only a limited number of `recipient`'s indexes in `contractAddress` can be reserved or pending finalization at a
+   * time, so the wallet must restrict who can call this function: otherwise a caller could use up the limit, and
+   * `recipient` could not reserve more until the reservations expire. Once at the limit, more can be reserved after
+   * logs with reserved indexes are finalized, or after their reservations expire.
+   *
+   * @throws If `recipient` is not an account of this PXE.
+   * @throws If too many of `recipient`'s indexes for `contractAddress` are reserved or pending finalization.
+   */
+  public reserveTaggingIndex({
+    recipient,
+    contractAddress,
+  }: {
+    recipient: AztecAddress;
+    contractAddress: AztecAddress;
+  }): Promise<TaggingIndexReservation> {
+    return this.operationQueue.runSynced(async ({ changeSetId, anchorBlockHeader }) => {
+      const { index, expirationTimestamp } = await reserveTaggingIndex(
+        { recipient, contractAddress },
+        this.keyStore,
+        this.node,
+        this.senderTaggingStore,
+        this.caches.siloedTags,
+        this.l2TipsStore,
+        anchorBlockHeader,
+        changeSetId,
+      );
+
+      this.log.debug(`Reserved tagging index ${index}`, { recipient, contractAddress, index, expirationTimestamp });
+      return { index, expirationTimestamp };
+    });
+  }
+
+  /** @deprecated Use {@link registerMessagingSecretSource}. */
+  public registerTaggingSecretSource(source: MessagingSecretSource): Promise<void> {
+    return this.registerMessagingSecretSource(source);
+  }
+
+  /** @deprecated Use {@link removeMessagingSecretSource}. */
+  public removeTaggingSecretSource(source: RegisteredMessagingSecretSource): Promise<void> {
+    return this.removeMessagingSecretSource(source);
+  }
+
+  /** @deprecated Use {@link getMessagingSecretSources}. */
+  public getTaggingSecretSources<K extends RegisteredMessagingSecretSource['kind']>(filter: {
+    kind: K;
+  }): Promise<Extract<RegisteredMessagingSecretSource, { kind: K }>[]>;
+  /** @deprecated Use {@link getMessagingSecretSources}. */
+  public getTaggingSecretSources(): Promise<RegisteredMessagingSecretSource[]>;
+  public getTaggingSecretSources(filter?: {
+    kind: RegisteredMessagingSecretSource['kind'];
+  }): Promise<RegisteredMessagingSecretSource[]> {
+    return filter ? this.getMessagingSecretSources(filter) : this.getMessagingSecretSources();
   }
 
   /** Registers a sender, skipping addresses that belong to a local account. Returns whether it was newly added. */
@@ -1065,7 +1152,7 @@ export class PXE {
       return false;
     }
 
-    const wasAdded = await this.taggingSecretSourcesStore.addSender(address);
+    const wasAdded = await this.messagingSecretSourcesStore.addSender(address);
     this.log.info(
       wasAdded ? `Added sender:\n ${address.toString()}` : `Sender:\n "${address.toString()}"\n already registered.`,
     );
@@ -1074,9 +1161,8 @@ export class PXE {
 
   /**
    * Derives the shared secret of a handshake from its ephemeral public key: the raw ECDH secret
-   * `S = addressSecret(recipient) * ephPk` with the forgery protection applied,
-   * matching the protected secret the registry stores and the derivation the recipient-side scan uses for
-   * handshakes discovered onchain. The ephemeral key is reconstructed from its x-coordinate with a positive y,
+   * `S = addressSecret(recipient) * ephPk` with the forgery protection applied, matching the secret that the older
+   * registries this source serves store. The ephemeral key is reconstructed from its x-coordinate with a positive y,
    * matching how the protocol generates it.
    *
    * @throws If `ephPk` is not the x-coordinate of a Grumpkin curve point, or if `recipient` is not an account of
@@ -1115,7 +1201,7 @@ export class PXE {
       throw new Error(`Shared secret ${secret} is not a valid non-zero point on the Grumpkin curve.`);
     }
 
-    const wasAdded = await this.taggingSecretSourcesStore.addSharedSecret(recipient, kind, secret);
+    const wasAdded = await this.messagingSecretSourcesStore.addSharedSecret(recipient, kind, secret);
     this.log.info(
       wasAdded
         ? `Added ${kind} shared secret for recipient:\n ${recipient.toString()}`

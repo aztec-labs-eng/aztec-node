@@ -18,8 +18,7 @@ import { PendingNoteHashesContractArtifact } from '@aztec-labs/noir-test-contrac
 import { StatefulTestContractArtifact } from '@aztec-labs/noir-test-contracts.js/StatefulTest';
 import { TestContractArtifact } from '@aztec-labs/noir-test-contracts.js/Test';
 import { WASMSimulator } from '@aztec-labs/simulator/client';
-import { HandshakeRegistryArtifact } from '@aztec-labs/standard-contracts/handshake-registry';
-import { STANDARD_HANDSHAKE_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/handshake-registry/constants';
+import { getStandardContracts } from '@aztec-labs/standard-contracts';
 import {
   type ContractArtifact,
   FunctionCall,
@@ -41,7 +40,7 @@ import { computeNoteHashNonce, computeSecretHash, computeUniqueNoteHash, siloNot
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/client';
 import type { MerkleTreeWriteOperations } from '@aztec-labs/stdlib/interfaces/server';
 import { KeyValidationRequest } from '@aztec-labs/stdlib/kernel';
-import { computeAppNullifierHidingKey, deriveKeys } from '@aztec-labs/stdlib/keys';
+import { computeAppNullifierHidingKey, computeAppTaggingSecretKey, deriveKeys } from '@aztec-labs/stdlib/keys';
 import { L1Actor, L1ToL2Message, L2Actor } from '@aztec-labs/stdlib/messaging';
 import { Note, NoteDao } from '@aztec-labs/stdlib/note';
 import { makeBlockHeader, makeL2Tips, randomContractInstanceWithAddress } from '@aztec-labs/stdlib/testing';
@@ -57,15 +56,16 @@ import type { ContractClassService } from '../../contract/contract_class_service
 import type { ContractSyncService } from '../../contract/contract_sync_service.js';
 import { syncScope } from '../../contract/helpers.js';
 import type { TxResolverService } from '../../messages/tx_resolver_service.js';
+import { createPxeCaches } from '../../pxe_caches.js';
 import type { AddressStore } from '../../storage/address_store/address_store.js';
 import type { CapsuleStore } from '../../storage/capsule_store/capsule_store.js';
 import type { ContractStore } from '../../storage/contract_store/contract_store.js';
 import type { FactStore } from '../../storage/fact_store/index.js';
 import type { NoteStore } from '../../storage/note_store/note_store.js';
 import type { PrivateEventStore } from '../../storage/private_event_store/private_event_store.js';
+import type { MessagingSecretSourcesStore } from '../../storage/tagging_store/messaging_secret_sources_store.js';
 import type { RecipientTaggingStore } from '../../storage/tagging_store/recipient_tagging_store.js';
 import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
-import type { TaggingSecretSourcesStore } from '../../storage/tagging_store/tagging_secret_sources_store.js';
 import { ContractFunctionSimulator } from '../contract_function_simulator.js';
 
 jest.setTimeout(60_000);
@@ -111,7 +111,7 @@ describe('Private Execution test suite', () => {
   let keyStore: MockProxy<KeyStore>;
   let senderTaggingStore: MockProxy<SenderTaggingStore>;
   let recipientTaggingStore: MockProxy<RecipientTaggingStore>;
-  let taggingSecretSourcesStore: MockProxy<TaggingSecretSourcesStore>;
+  let messagingSecretSourcesStore: MockProxy<MessagingSecretSourcesStore>;
   let aztecNode: MockProxy<AztecNode>;
   let capsuleStore: MockProxy<CapsuleStore>;
   let factStore: MockProxy<FactStore>;
@@ -139,6 +139,9 @@ describe('Private Execution test suite', () => {
   let ownerIvskM: GrumpkinScalar;
   let recipientIvskM: GrumpkinScalar;
   let senderForTagsIvskM: GrumpkinScalar;
+  let ownerTskM: GrumpkinScalar;
+  let recipientTskM: GrumpkinScalar;
+  let senderForTagsTskM: GrumpkinScalar;
 
   const TEST_CHANGE_SET_ID = 'test-change-set-id';
 
@@ -252,24 +255,33 @@ describe('Private Execution test suite', () => {
 
     const ownerPartialAddress = Fr.random();
     ownerCompleteAddress = await CompleteAddress.fromSecretKeyAndPartialAddress(ownerSk, ownerPartialAddress);
-    ({ masterNullifierHidingSecretKey: ownerNhkM, masterIncomingViewingSecretKey: ownerIvskM } =
-      await deriveKeys(ownerSk));
+    ({
+      masterNullifierHidingSecretKey: ownerNhkM,
+      masterIncomingViewingSecretKey: ownerIvskM,
+      masterTaggingSecretKey: ownerTskM,
+    } = await deriveKeys(ownerSk));
 
     const recipientPartialAddress = Fr.random();
     recipientCompleteAddress = await CompleteAddress.fromSecretKeyAndPartialAddress(
       recipientSk,
       recipientPartialAddress,
     );
-    ({ masterNullifierHidingSecretKey: recipientNhkM, masterIncomingViewingSecretKey: recipientIvskM } =
-      await deriveKeys(recipientSk));
+    ({
+      masterNullifierHidingSecretKey: recipientNhkM,
+      masterIncomingViewingSecretKey: recipientIvskM,
+      masterTaggingSecretKey: recipientTskM,
+    } = await deriveKeys(recipientSk));
 
     const senderForTagsPartialAddress = Fr.random();
     senderForTagsCompleteAddress = await CompleteAddress.fromSecretKeyAndPartialAddress(
       senderForTagsSk,
       senderForTagsPartialAddress,
     );
-    ({ masterNullifierHidingSecretKey: senderForTagsNhkM, masterIncomingViewingSecretKey: senderForTagsIvskM } =
-      await deriveKeys(senderForTagsSk));
+    ({
+      masterNullifierHidingSecretKey: senderForTagsNhkM,
+      masterIncomingViewingSecretKey: senderForTagsIvskM,
+      masterTaggingSecretKey: senderForTagsTskM,
+    } = await deriveKeys(senderForTagsSk));
 
     owner = ownerCompleteAddress.address;
     recipient = recipientCompleteAddress.address;
@@ -303,28 +315,21 @@ describe('Private Execution test suite', () => {
     factStore.getFactCollectionsByType.mockResolvedValue([]);
     l2TipsStore = mock<L2TipsProvider>();
     privateEventStore = mock<PrivateEventStore>();
-    taggingSecretSourcesStore = mock<TaggingSecretSourcesStore>();
+    messagingSecretSourcesStore = mock<MessagingSecretSourcesStore>();
     contractSyncService = mock<ContractSyncService>();
     txResolver = mock<TxResolverService>();
     txResolver.resolveTxs.mockResolvedValue([]);
     // Configure mock to actually perform sync_state calls (needed for nested call tests)
     contractSyncService.ensureContractSynced.mockImplementation(
-      async ({ contract, functionToInvokeAfterSync, utilityExecutor, anchorBlockHeader, scopes }) => {
+      async ({ contract, utilityExecutor, anchorBlockHeader, scopes }) => {
         for (const scope of scopes) {
-          await syncScope(
-            contract,
-            contractStore,
-            contractClassService,
-            anchorBlockHeader,
-            functionToInvokeAfterSync,
-            utilityExecutor,
-            scope,
-          );
+          await syncScope(contract, contractStore, contractClassService, anchorBlockHeader, utilityExecutor, scope);
         }
       },
     );
-    contracts = {};
-    contracts[STANDARD_HANDSHAKE_REGISTRY_ADDRESS.toString()] = HandshakeRegistryArtifact;
+    contracts = Object.fromEntries(
+      (await getStandardContracts()).map(({ address, artifact }) => [address.toString(), artifact]),
+    );
     anchorBlockHeader = makeBlockHeader();
     capsuleStore.readCapsuleArray.mockResolvedValue([]);
 
@@ -334,8 +339,8 @@ describe('Private Execution test suite', () => {
     senderTaggingStore.getPendingTxs.mockResolvedValue([]);
     senderTaggingStore.storePendingIndexes.mockResolvedValue();
 
-    taggingSecretSourcesStore.getSenders.mockResolvedValue([]);
-    taggingSecretSourcesStore.getSharedSecretsForRecipient.mockResolvedValue([]);
+    messagingSecretSourcesStore.getSenders.mockResolvedValue([]);
+    messagingSecretSourcesStore.getSharedSecretsForRecipient.mockResolvedValue([]);
 
     // Mock aztec node methods - the return array needs to have the same length as the number of tags
     // on the input.
@@ -369,46 +374,33 @@ describe('Private Execution test suite', () => {
 
     keyStore.getAccounts.mockResolvedValue([owner, recipient, senderForTags]);
 
-    keyStore.accountHasKey.mockImplementation((account: AztecAddress, pkMHash: Fr) => {
-      if (account.equals(owner)) {
-        return Promise.resolve(pkMHash.equals(ownerCompleteAddress.publicKeys.npkMHash));
-      }
-      if (account.equals(recipient)) {
-        return Promise.resolve(pkMHash.equals(recipientCompleteAddress.publicKeys.npkMHash));
-      }
-      if (account.equals(senderForTags)) {
-        return Promise.resolve(pkMHash.equals(senderForTagsCompleteAddress.publicKeys.npkMHash));
-      }
-      return Promise.resolve(false);
-    });
+    const appSecretKeys = [
+      { completeAddress: ownerCompleteAddress, nhkM: ownerNhkM, tskM: ownerTskM },
+      { completeAddress: recipientCompleteAddress, nhkM: recipientNhkM, tskM: recipientTskM },
+      { completeAddress: senderForTagsCompleteAddress, nhkM: senderForTagsNhkM, tskM: senderForTagsTskM },
+    ].flatMap(({ completeAddress: { address, publicKeys }, nhkM, tskM }) => [
+      {
+        account: address,
+        pkMHash: publicKeys.npkMHash,
+        computeSkApp: (app: AztecAddress) => computeAppNullifierHidingKey(nhkM, app),
+      },
+      {
+        account: address,
+        pkMHash: publicKeys.tpkMHash,
+        computeSkApp: (app: AztecAddress) => computeAppTaggingSecretKey(tskM, app),
+      },
+    ]);
+
+    keyStore.accountHasKey.mockImplementation((account: AztecAddress, pkMHash: Fr) =>
+      Promise.resolve(appSecretKeys.some(key => key.account.equals(account) && key.pkMHash.equals(pkMHash))),
+    );
 
     keyStore.getKeyValidationRequest.mockImplementation(async (pkMHash: Fr, contractAddress: AztecAddress) => {
-      if (pkMHash.equals(ownerCompleteAddress.publicKeys.npkMHash)) {
-        return Promise.resolve(
-          new KeyValidationRequest(
-            ownerCompleteAddress.publicKeys.npkMHash,
-            await computeAppNullifierHidingKey(ownerNhkM, contractAddress),
-          ),
-        );
+      const key = appSecretKeys.find(key => key.pkMHash.equals(pkMHash));
+      if (!key) {
+        throw new Error(`Unknown master public key hash: ${pkMHash}`);
       }
-      if (pkMHash.equals(recipientCompleteAddress.publicKeys.npkMHash)) {
-        return Promise.resolve(
-          new KeyValidationRequest(
-            recipientCompleteAddress.publicKeys.npkMHash,
-            await computeAppNullifierHidingKey(recipientNhkM, contractAddress),
-          ),
-        );
-      }
-      if (pkMHash.equals(senderForTagsCompleteAddress.publicKeys.npkMHash)) {
-        return Promise.resolve(
-          new KeyValidationRequest(
-            senderForTagsCompleteAddress.publicKeys.npkMHash,
-            await computeAppNullifierHidingKey(senderForTagsNhkM, contractAddress),
-          ),
-        );
-      }
-
-      throw new Error(`Unknown master public key hash: ${pkMHash}`);
+      return new KeyValidationRequest(pkMHash, await key.computeSkApp(contractAddress));
     });
 
     // We call insertLeaves here with no leaves to populate empty public data tree root --> this is necessary to be
@@ -486,7 +478,8 @@ describe('Private Execution test suite', () => {
       l2TipsStore,
       senderTaggingStore,
       recipientTaggingStore,
-      taggingSecretSourcesStore,
+      messagingSecretSourcesStore,
+      caches: createPxeCaches(),
       capsuleStore,
       factStore,
       privateEventStore,
@@ -614,7 +607,9 @@ describe('Private Execution test suite', () => {
         buildNote(80n, ownerCompleteAddress.address, storageSlot),
       ]);
 
-      noteStore.getNotes.mockResolvedValue(notes);
+      noteStore.getNotes.mockImplementation(filter =>
+        Promise.resolve(filter.contractAddress.equals(contractAddress) ? notes : []),
+      );
 
       const consumedNotes = await asyncMap(notes, async ({ note, noteNonce, randomness }) => {
         const noteHash = await computeNoteHash(note, owner, storageSlot, randomness);
@@ -661,7 +656,9 @@ describe('Private Execution test suite', () => {
       const storageSlot = StatefulTestContractArtifact.storageLayout['notes'].slot;
 
       const notes = await Promise.all([buildNote(balance, ownerCompleteAddress.address, storageSlot)]);
-      noteStore.getNotes.mockResolvedValue(notes);
+      noteStore.getNotes.mockImplementation(filter =>
+        Promise.resolve(filter.contractAddress.equals(contractAddress) ? notes : []),
+      );
 
       const consumedNotes = await asyncMap(notes, async ({ note, noteNonce, randomness }) => {
         const noteHash = await computeNoteHash(note, owner, storageSlot, randomness);

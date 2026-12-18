@@ -1,13 +1,32 @@
 /* eslint-disable camelcase */
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
-import { toACVMField } from '@aztec-labs/simulator/client';
+import { type ACVMField, toACVMField } from '@aztec-labs/simulator/client';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { KeyValidationRequest } from '@aztec-labs/stdlib/kernel';
+import { MessagingSecretKind } from '@aztec-labs/stdlib/logs';
 import { computeFeeJuiceMessageNullifier } from '@aztec-labs/stdlib/messaging';
+import { TxHash } from '@aztec-labs/stdlib/tx';
+import { jest } from '@jest/globals';
 
+import { EphemeralArrayService } from '../ephemeral_array_service.js';
+import type { BoundedVec } from '../noir-structs/bounded_vec.js';
+import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
+import { LEGACY_STREAM_KINDS, STREAM_KINDS } from '../noir-structs/messaging_secret_kind.js';
 import { Option } from '../noir-structs/option.js';
+import type { PendingTaggedLog } from '../noir-structs/pending_tagged_log.js';
 import { buildACIRCallback } from './acir_callback.js';
 import { LEGACY_ORACLE_REGISTRY, type LegacyOracleEntry } from './legacy_oracle_registry.js';
-import { FIELD, U32 } from './oracle_registry.js';
+import { FIELD, U32, makeEntry } from './oracle_registry.js';
+import { KEY_VALIDATION_REQUEST, type OutputSlot } from './oracle_type_mappings.js';
+
+// How aztec-nr serializes `OnchainDeliveryMode::onchain_unconstrained()` and `onchain_constrained()`. stdlib does not
+// export its own constants for these values, to keep its public API small.
+const ONCHAIN_UNCONSTRAINED_DELIVERY_MODE = 2;
+const ONCHAIN_CONSTRAINED_DELIVERY_MODE = 3;
+
+// How Aztec.nr prior to 6.3 numbers the kinds of `ResolvedTaggingStrategy`.
+const LEGACY_NEW_NON_INTERACTIVE_HANDSHAKE_KIND = 1;
+const LEGACY_UNCONSTRAINED_SECRET_KIND = 2;
 
 type Handler = Parameters<typeof buildACIRCallback>[0];
 
@@ -107,18 +126,260 @@ describe('legacy oracle dispatch', () => {
     );
   });
 
-  it('serves the retired getAppTaggingSecret name from the address-derived handler over the same wire', async () => {
+  it.each([
+    'aztec_prv_getAddressDerivedMessagingSecret',
+    'aztec_prv_getAppTaggingSecret',
+    'aztec_prv_getAppAddressDerivedTaggingSecret',
+  ])('serves the retired %s name the address-derived pre messaging secret over the same wire', async retiredName => {
     const secret = Fr.random();
     const handler = {
       isPrivate: true,
-      getAppAddressDerivedTaggingSecret: () => Promise.resolve(Option.some(secret)),
+      getAddressDerivedPreMessagingSecret: () => Promise.resolve(Option.some(secret)),
     } as unknown as Handler;
     const inputs = [[toACVMField(await AztecAddress.random())], [toACVMField(await AztecAddress.random())]];
 
     const callback = buildACIRCallback(handler);
 
-    const legacyWire = await callback['aztec_prv_getAppTaggingSecret'](...inputs);
-    expect(legacyWire).toEqual(await callback['aztec_prv_getAppAddressDerivedTaggingSecret'](...inputs));
+    const legacyWire = await callback[retiredName](...inputs);
+    expect(legacyWire).toEqual(await callback['aztec_prv_getAddressDerivedPreMessagingSecret'](...inputs));
+  });
+
+  it.each(['aztec_prv_resolveMessagingSecretStrategy', 'aztec_prv_resolveTaggingStrategy'])(
+    'reports no handshake or post-quantum key to the messaging secret strategy handler for the retired %s name',
+    async retiredName => {
+      const handlerCalls: unknown[][] = [];
+      const handler = {
+        isPrivate: true,
+        resolveMessagingSecretStrategyV3: (...args: unknown[]) => {
+          handlerCalls.push(args);
+          return Promise.resolve({ type: 'new-non-interactive-handshake' });
+        },
+      } as unknown as Handler;
+
+      const legacyWire = await buildACIRCallback(handler)[retiredName](
+        ...(await resolveInputs(ONCHAIN_UNCONSTRAINED_DELIVERY_MODE)),
+      );
+
+      expect(legacyWire).toEqual([
+        toACVMField(new Fr(LEGACY_NEW_NON_INTERACTIVE_HANDSHAKE_KIND)),
+        toACVMField(Fr.ZERO),
+      ]);
+      expect(handlerCalls[0].slice(3)).toEqual([{ existingHandshake: Option.none(), hasPostQuantumPublicKey: false }]);
+    },
+  );
+
+  // The contracts calling these names use the secret they get as their messaging secret, which tags their messages
+  // with its kind's legacy stream.
+  it.each([
+    ['aztec_prv_resolveMessagingSecretStrategy', 'address-derived'],
+    ['aztec_prv_resolveMessagingSecretStrategy', 'arbitrary-secret'],
+    ['aztec_prv_resolveTaggingStrategy', 'address-derived'],
+    ['aztec_prv_resolveTaggingStrategy', 'arbitrary-secret'],
+  ] as const)(
+    'serves the retired %s name a %s pre messaging secret as an unconstrained secret',
+    async (retiredName, type) => {
+      const preMessagingSecret = Fr.random();
+      const handler = {
+        isPrivate: true,
+        resolveMessagingSecretStrategyV3: () => Promise.resolve({ type, preMessagingSecret }),
+      } as unknown as Handler;
+
+      const legacyWire = await buildACIRCallback(handler)[retiredName](
+        ...(await resolveInputs(ONCHAIN_UNCONSTRAINED_DELIVERY_MODE)),
+      );
+
+      expect(legacyWire).toEqual([
+        toACVMField(new Fr(LEGACY_UNCONSTRAINED_SECRET_KIND)),
+        toACVMField(preMessagingSecret),
+      ]);
+    },
+  );
+
+  // Those contracts have no kind for a recipient-tsk secret, and the retired search names do not search its stream.
+  it.each([
+    ['aztec_prv_resolveMessagingSecretStrategy', 'unconstrained', ONCHAIN_UNCONSTRAINED_DELIVERY_MODE],
+    ['aztec_prv_resolveMessagingSecretStrategy', 'constrained', ONCHAIN_CONSTRAINED_DELIVERY_MODE],
+    ['aztec_prv_resolveTaggingStrategy', 'unconstrained', ONCHAIN_UNCONSTRAINED_DELIVERY_MODE],
+    ['aztec_prv_resolveTaggingStrategy', 'constrained', ONCHAIN_CONSTRAINED_DELIVERY_MODE],
+  ])(
+    'gives the retired %s name a non-interactive handshake in place of a recipient-tsk secret for %s delivery to another account',
+    async (retiredName, _deliveryModeName, deliveryMode) => {
+      const handler = {
+        isPrivate: true,
+        resolveMessagingSecretStrategyV3: () =>
+          Promise.resolve({ type: 'recipient-tsk', preMessagingSecret: Fr.random() }),
+      } as unknown as Handler;
+
+      const legacyWire = await buildACIRCallback(handler)[retiredName](...(await resolveInputs(deliveryMode)));
+
+      expect(legacyWire).toEqual([
+        toACVMField(new Fr(LEGACY_NEW_NON_INTERACTIVE_HANDSHAKE_KIND)),
+        toACVMField(Fr.ZERO),
+      ]);
+    },
+  );
+
+  it.each(['aztec_prv_resolveMessagingSecretStrategy', 'aztec_prv_resolveTaggingStrategy'])(
+    'gives the retired %s name a non-interactive handshake in place of a recipient-tsk secret for a constrained self-send',
+    async retiredName => {
+      const handler = {
+        isPrivate: true,
+        resolveMessagingSecretStrategyV3: () =>
+          Promise.resolve({ type: 'recipient-tsk', preMessagingSecret: Fr.random() }),
+      } as unknown as Handler;
+
+      const legacyWire = await buildACIRCallback(handler)[retiredName](
+        ...(await resolveSelfSendInputs(ONCHAIN_CONSTRAINED_DELIVERY_MODE)),
+      );
+
+      expect(legacyWire).toEqual([
+        toACVMField(new Fr(LEGACY_NEW_NON_INTERACTIVE_HANDSHAKE_KIND)),
+        toACVMField(Fr.ZERO),
+      ]);
+    },
+  );
+
+  it.each(['aztec_prv_resolveMessagingSecretStrategy', 'aztec_prv_resolveTaggingStrategy'])(
+    'gives the retired %s name an address-derived secret in place of a recipient-tsk secret for an unconstrained self-send',
+    async retiredName => {
+      const addressDerivedSecret = Fr.random();
+      const handler = {
+        isPrivate: true,
+        resolveMessagingSecretStrategyV3: () =>
+          Promise.resolve({ type: 'recipient-tsk', preMessagingSecret: Fr.random() }),
+        getAddressDerivedPreMessagingSecret: () => Promise.resolve(Option.some(addressDerivedSecret)),
+      } as unknown as Handler;
+
+      const legacyWire = await buildACIRCallback(handler)[retiredName](
+        ...(await resolveSelfSendInputs(ONCHAIN_UNCONSTRAINED_DELIVERY_MODE)),
+      );
+
+      expect(legacyWire).toEqual([
+        toACVMField(new Fr(LEGACY_UNCONSTRAINED_SECRET_KIND)),
+        toACVMField(addressDerivedSecret),
+      ]);
+    },
+  );
+
+  it('serves the retired getPendingTaggedLogsV2 name with the V5 wire minus the messaging secret', async () => {
+    const service = new EphemeralArrayService();
+    const pendingTaggedLog: PendingTaggedLog = {
+      log: [Fr.random(), Fr.random()],
+      context: {
+        txHash: TxHash.random(),
+        uniqueNoteHashesInTx: [Fr.random()],
+        firstNullifierInTx: Fr.random(),
+        blockNumber: 7,
+        blockHash: Fr.random(),
+      },
+      messagingSecret: Fr.random(),
+    };
+    const handler = {
+      isUtility: true,
+      getPendingTaggedLogsV5: () => Promise.resolve(EphemeralArray.fromValues(service, [pendingTaggedLog])),
+    } as unknown as Handler;
+    const scope = [toACVMField(await AztecAddress.random())];
+    const providedSecrets = [toACVMField(service.newArray([]))];
+    const noKinds = [STREAM_KINDS.map(() => toACVMField(0)), [toACVMField(0)]];
+    const legacyKinds = [LEGACY_STREAM_KINDS.map(kind => toACVMField(kind)), [toACVMField(LEGACY_STREAM_KINDS.length)]];
+    const inputs = [scope, providedSecrets];
+
+    const callback = buildACIRCallback(handler);
+
+    const readOnlyElement = ([slot]: OutputSlot[]) => {
+      if (Array.isArray(slot)) {
+        throw new Error(`Expected an ephemeral array slot, got ${slot}`);
+      }
+      const [element] = service.readArrayAt(Fr.fromString(slot));
+      return element;
+    };
+    const modernElement = readOnlyElement(
+      await callback['aztec_utl_getPendingTaggedLogsV5'](scope, ...noKinds, ...legacyKinds, providedSecrets),
+    );
+    const legacyElement = readOnlyElement(await callback['aztec_utl_getPendingTaggedLogsV2'](...inputs));
+
+    expect(modernElement.at(-1)).toEqual(pendingTaggedLog.messagingSecret);
+    expect(legacyElement).toEqual(modernElement.slice(0, -1));
+  });
+
+  it.each(['aztec_utl_getPendingTaggedLogs', 'aztec_utl_getPendingTaggedLogsV2', 'aztec_utl_getPendingTaggedLogsV3'])(
+    'searches only legacy streams, those of every kind that has one, for the retired %s name, which cannot select kinds',
+    async retiredName => {
+      const service = new EphemeralArrayService();
+      const getPendingTaggedLogsV5 = jest.fn((..._args: unknown[]) =>
+        Promise.resolve(EphemeralArray.fromValues<PendingTaggedLog>(service, [])),
+      );
+      const handler = { isUtility: true, getPendingTaggedLogsV5 } as unknown as Handler;
+      const scope = await AztecAddress.random();
+
+      await buildACIRCallback(handler)[retiredName]([toACVMField(scope)], [toACVMField(service.newArray([]))]);
+
+      const [calledScope, secretKinds, legacySecretKinds] = getPendingTaggedLogsV5.mock.calls[0];
+      expect(calledScope).toEqual(scope);
+      expect((secretKinds as BoundedVec<MessagingSecretKind>).data).toEqual([]);
+      expect((legacySecretKinds as BoundedVec<MessagingSecretKind>).data).toEqual(LEGACY_STREAM_KINDS);
+    },
+  );
+
+  describe('the retired getPendingTaggedLogsV4 name', () => {
+    const MAX_SECRET_KINDS = 16;
+
+    const callWithKinds = async (handler: Handler, kinds: MessagingSecretKind[]) => {
+      const service = new EphemeralArrayService();
+      return await buildACIRCallback(handler)['aztec_utl_getPendingTaggedLogsV4'](
+        [toACVMField(await AztecAddress.random())],
+        [...kinds, ...Array(MAX_SECRET_KINDS - kinds.length).fill(0)].map(kind => toACVMField(kind)),
+        [toACVMField(kinds.length)],
+        [toACVMField(service.newArray([]))],
+      );
+    };
+
+    it('searches only the legacy streams of the kinds it selects', async () => {
+      const service = new EphemeralArrayService();
+      const getPendingTaggedLogsV5 = jest.fn((..._args: unknown[]) =>
+        Promise.resolve(EphemeralArray.fromValues<PendingTaggedLog>(service, [])),
+      );
+      const handler = { isUtility: true, getPendingTaggedLogsV5 } as unknown as Handler;
+
+      await callWithKinds(handler, LEGACY_STREAM_KINDS);
+
+      const [, secretKinds, legacySecretKinds] = getPendingTaggedLogsV5.mock.calls[0];
+      expect((secretKinds as BoundedVec<MessagingSecretKind>).data).toEqual([]);
+      expect((legacySecretKinds as BoundedVec<MessagingSecretKind>).data).toEqual(LEGACY_STREAM_KINDS);
+    });
+
+    it('fails when it selects a kind that has no legacy stream', async () => {
+      const handler = { isUtility: true, getPendingTaggedLogsV5: jest.fn() } as unknown as Handler;
+
+      await expect(
+        callWithKinds(handler, [MessagingSecretKind.WALLET_REGISTERED_HANDSHAKE, MessagingSecretKind.RECIPIENT_TSK]),
+      ).rejects.toThrow('RECIPIENT_TSK messaging secret kind, which has no legacy stream');
+    });
+  });
+
+  it('serves the retired getKeyValidationRequest name the request the V2 handler finds', async () => {
+    const request = KeyValidationRequest.random();
+    const handler = {
+      isUtility: true,
+      getKeyValidationRequestV2: () => Promise.resolve(Option.some(request)),
+    } as unknown as Handler;
+    const inputs = [[toACVMField(Fr.random())], [toACVMField(new Fr(0))]];
+
+    const legacyWire = await buildACIRCallback(handler)['aztec_utl_getKeyValidationRequest'](...inputs);
+
+    expect(legacyWire).toEqual(makeEntry({ returnType: KEY_VALIDATION_REQUEST }).serializeReturn(request));
+  });
+
+  it('fails the retired getKeyValidationRequest call when no account in scope has the key', async () => {
+    const handler = {
+      isUtility: true,
+      getKeyValidationRequestV2: () => Promise.resolve(Option.none()),
+    } as unknown as Handler;
+    const inputs = [[toACVMField(Fr.random())], [toACVMField(new Fr(0))]];
+
+    await expect(buildACIRCallback(handler)['aztec_utl_getKeyValidationRequest'](...inputs)).rejects.toThrow(
+      'Key validation request denied',
+    );
   });
 
   it('rejects a legacy name that collides with a live oracle', () => {
@@ -132,4 +393,19 @@ describe('legacy oracle dispatch', () => {
 
     expect(() => buildACIRCallback(handler, { legacyRegistry })).toThrow('collides with a live oracle');
   });
+
+  /** The inputs of a retired name of the messaging secret strategy oracle, which lack the `recipientInfo` argument. */
+  async function resolveInputs(deliveryMode: number): Promise<ACVMField[][]> {
+    return [
+      [toACVMField(await AztecAddress.random())],
+      [toACVMField(await AztecAddress.random())],
+      [toACVMField(new Fr(deliveryMode))],
+    ];
+  }
+
+  /** The {@link resolveInputs} inputs of a self-send. */
+  async function resolveSelfSendInputs(deliveryMode: number): Promise<ACVMField[][]> {
+    const [account, , deliveryModeInput] = await resolveInputs(deliveryMode);
+    return [account, account, deliveryModeInput];
+  }
 });

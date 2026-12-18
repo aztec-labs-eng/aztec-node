@@ -2,13 +2,13 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { FieldReader } from '@aztec-labs/foundation/serialize';
 import { MembershipWitness } from '@aztec-labs/foundation/trees';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { OnchainDeliveryMode, Tag } from '@aztec-labs/stdlib/logs';
+import { MessagingSecretKind, OnchainDeliveryMode, Tag } from '@aztec-labs/stdlib/logs';
 
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
 import { BoundedVec } from '../noir-structs/bounded_vec.js';
 import { type LogRetrievalRequest, LogSource } from '../noir-structs/log_retrieval_request.js';
 import { Option } from '../noir-structs/option.js';
-import type { ResolvedTaggingStrategy } from '../noir-structs/resolved_tagging_strategy.js';
+import type { ResolvedMessagingSecretStrategy } from '../noir-structs/resolved_messaging_secret_strategy.js';
 import {
   ARRAY,
   AZTEC_ADDRESS,
@@ -18,9 +18,10 @@ import {
   FIELD,
   LOG_RETRIEVAL_REQUEST,
   MEMBERSHIP_WITNESS,
+  MESSAGING_SECRET_KIND,
   OPTION,
   POINT,
-  RESOLVED_TAGGING_STRATEGY,
+  RESOLVED_MESSAGING_SECRET_STRATEGY,
   type SlotShape,
   type TypeMapping,
   U8,
@@ -81,6 +82,27 @@ describe('oracle type mappings', () => {
     });
   });
 
+  describe('MESSAGING_SECRET_KIND', () => {
+    const allKinds = Object.values(MessagingSecretKind).filter(
+      (kind): kind is MessagingSecretKind => typeof kind === 'number',
+    );
+
+    it.each(allKinds)('deserializes the known kind %s', kind => {
+      expect(deserialize(MESSAGING_SECRET_KIND, new Fr(kind))).toEqual(kind);
+    });
+
+    it('rejects a kind this PXE does not know', () => {
+      const unknownKind = Math.max(...allKinds) + 1;
+      expect(() => deserialize(MESSAGING_SECRET_KIND, new Fr(unknownKind))).toThrow(
+        'Unrecognized messaging secret kind',
+      );
+    });
+
+    it('rejects zero, the padding of an unset kind', () => {
+      expect(() => deserialize(MESSAGING_SECRET_KIND, Fr.ZERO)).toThrow('Unrecognized messaging secret kind');
+    });
+  });
+
   // DELIVERY_MODE maps Noir's on-chain MessageDelivery variants (2 = unconstrained, 3 = constrained) to an onchain
   // delivery mode, and rejects any other value.
   describe('DELIVERY_MODE', () => {
@@ -97,22 +119,41 @@ describe('oracle type mappings', () => {
     });
   });
 
-  describe('RESOLVED_TAGGING_STRATEGY', () => {
+  describe('RESOLVED_MESSAGING_SECRET_STRATEGY', () => {
     const secret = new Fr(42);
 
     it('rejects an unknown strategy kind', () => {
-      expect(() => deserializeStrategy(new Fr(99), Fr.ZERO)).toThrow('Unrecognized resolved tagging strategy kind');
+      expect(() => deserializeStrategy(new Fr(99), Fr.ZERO)).toThrow(
+        'Unrecognized resolved messaging secret strategy kind',
+      );
     });
 
     it.each([
       ['non-interactive handshake', new Fr(1)],
       ['interactive handshake', new Fr(3)],
+      ['post-quantum non-interactive handshake', new Fr(7)],
     ])('rejects %s with a nonzero secret', (_name, kind) => {
-      expect(() => deserializeStrategy(kind, secret)).toThrow(`Resolved tagging strategy ${kind.toNumber()}`);
+      expect(() => deserializeStrategy(kind, secret)).toThrow(`Resolved messaging secret strategy ${kind.toNumber()}`);
     });
 
-    function deserializeStrategy(kind: Fr, secret: Fr): ResolvedTaggingStrategy {
-      return RESOLVED_TAGGING_STRATEGY.deserialization!.fn([new FieldReader([kind]), new FieldReader([secret])]);
+    it.each<ResolvedMessagingSecretStrategy>([
+      { type: 'existing-handshake' },
+      { type: 'new-non-interactive-handshake' },
+      { type: 'new-interactive-handshake' },
+      { type: 'new-post-quantum-non-interactive-handshake' },
+      { type: 'address-derived', preMessagingSecret: secret },
+      { type: 'arbitrary-secret', preMessagingSecret: secret },
+      { type: 'recipient-tsk', preMessagingSecret: secret },
+    ])('round-trips the $type strategy', resolved => {
+      const [kind, preMessagingSecret] = RESOLVED_MESSAGING_SECRET_STRATEGY.serialization!.fn(resolved);
+      expect(deserializeStrategy(kind as Fr, preMessagingSecret as Fr)).toEqual(resolved);
+    });
+
+    function deserializeStrategy(kind: Fr, secret: Fr): ResolvedMessagingSecretStrategy {
+      return RESOLVED_MESSAGING_SECRET_STRATEGY.deserialization!.fn([
+        new FieldReader([kind]),
+        new FieldReader([secret]),
+      ]);
     }
   });
 

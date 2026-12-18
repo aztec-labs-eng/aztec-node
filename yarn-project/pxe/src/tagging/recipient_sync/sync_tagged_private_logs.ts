@@ -3,8 +3,8 @@ import { times } from '@aztec-labs/foundation/collection';
 import { allToCompletion } from '@aztec-labs/foundation/promise';
 import { isDefined } from '@aztec-labs/foundation/types';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/client';
-import type { AppTaggingSecret, LogResult } from '@aztec-labs/stdlib/logs';
-import { OnchainDeliveryMode, SiloedTag } from '@aztec-labs/stdlib/logs';
+import type { LogResult, MessagingSecret } from '@aztec-labs/stdlib/logs';
+import { OnchainDeliveryMode } from '@aztec-labs/stdlib/logs';
 import type { BlockHeader } from '@aztec-labs/stdlib/tx';
 
 import type { ChangeSetId } from '../../storage/staged_write_coordinator.js';
@@ -15,12 +15,13 @@ import {
   unfinalizedTaggingIndexesWindowEnd,
 } from '../constants.js';
 import { type LogQueryAnchor, getAllPrivateLogsByTags } from '../get_all_logs_by_tags.js';
+import type { SiloedTagCache } from '../siloed_tag_cache.js';
 import { findHighestIndexes } from './utils/find_highest_indexes.js';
 
 /**
  * Fetches and syncs tagged private logs for multiple sender-recipient pairs, batching tag queries across all secrets
  * into shared RPC calls. Handles both constrained and unconstrained secrets, which differ in their scan strategy
- * but share the same batching infrastructure.
+ * but share the same batching infrastructure. Each log is returned with the secret whose tag found it.
  *
  * # Unconstrained secrets
  *
@@ -52,6 +53,10 @@ import { findHighestIndexes } from './utils/find_highest_indexes.js';
  *    If that *other* device would anchor to a block older than `B_N` then that tx could never be included in a block
  * because it would already have been expired.
  *
+ * An index can also be reserved for a transaction that another party proves. It must be included at most
+ * `MAX_TX_LIFETIME` seconds after the timestamp of the block the index was reserved at, so the same reasoning applies
+ * with that block in place of the anchor block.
+ *
  * Therefore, once we see that index `I` has been used in a block that is at least `MAX_TX_LIFETIME`
  * seconds old, we can safely stop syncing logs for all indexes <= `I` and set highestAgedIndex = `I`.
  *
@@ -63,10 +68,10 @@ import { findHighestIndexes } from './utils/find_highest_indexes.js';
  *
  * # Constrained secrets
  *
- * Constrained delivery enforces a contiguous index sequence (each send proves the predecessor's nullifier,
- * chaining back to the handshake), so there is only one sender and indexes are sequential. This means:
+ * Constrained delivery enforces a contiguous index sequence (each send proves its predecessor's nullifier, back to the
+ * send at index 0 that anchors the secret), so indexes are used in order with no gaps. This means:
  * - The lower bound is `highestFinalizedIndex + 1`. The `highestAgedIndex` mechanism is unnecessary because
- *   the nullifier chain prevents out-of-order index usage: no device can fill in a lower index after a higher
+ *   the sequence nullifiers prevent out-of-order index usage: no device can fill in a lower index after a higher
  *   one is already on-chain.
  * - Because the sequence is gapless, the scan stops at the first missing index: that gap proves the sequence has
  *   ended and no further logs exist. We exploit this with a doubling first-miss probe (see
@@ -85,13 +90,14 @@ import { findHighestIndexes } from './utils/find_highest_indexes.js';
  * advanced are kept for the next iteration.
  */
 export async function syncTaggedPrivateLogs(
-  secrets: AppTaggingSecret[],
+  secrets: MessagingSecret[],
   aztecNode: AztecNode,
   taggingStore: RecipientTaggingStore,
+  siloedTagCache: SiloedTagCache,
   anchorBlockHeader: BlockHeader,
   finalizedBlockNumber: BlockNumber,
   changeSetId: ChangeSetId,
-): Promise<LogResult[]> {
+): Promise<LogWithMessagingSecret[]> {
   if (secrets.length === 0) {
     return [];
   }
@@ -101,11 +107,11 @@ export async function syncTaggedPrivateLogs(
 
   // Read stored indexes from the db and compute the initial [start, end) range for each secret
   let pending = await getIndexRangesForSecrets(secrets, taggingStore, changeSetId);
-  const allLogs: LogResult[] = [];
+  const allLogs: LogWithMessagingSecret[] = [];
 
   while (pending.length > 0) {
     // Compute tags for all pending secrets and fetch logs in batched RPC calls
-    const logsPerSecret = await fetchLogsForSecrets(pending, aztecNode, anchor);
+    const logsPerSecret = await fetchLogsForSecrets(pending, aztecNode, siloedTagCache, anchor);
 
     const nextRound = await allToCompletion(
       pending.map(async (pendingSecret, i) => {
@@ -115,7 +121,7 @@ export async function syncTaggedPrivateLogs(
           return undefined;
         }
 
-        allLogs.push(...logsFoundWithSecret.map(({ log }) => log));
+        allLogs.push(...logsFoundWithSecret.map(({ log }) => ({ log, messagingSecret: pendingSecret.secret })));
 
         // Persist new indexes. If the finalized index moved forward, the window advances
         // and we need another round for this secret.
@@ -145,9 +151,15 @@ export async function syncTaggedPrivateLogs(
   return allLogs;
 }
 
+/** A tagged private log, together with the messaging secret whose tag found it. */
+export type LogWithMessagingSecret = {
+  log: LogResult;
+  messagingSecret: MessagingSecret;
+};
+
 /** Reads stored indexes for each secret and computes the initial index range to query. */
 function getIndexRangesForSecrets(
-  secrets: AppTaggingSecret[],
+  secrets: MessagingSecret[],
   taggingStore: RecipientTaggingStore,
   changeSetId: ChangeSetId,
 ): Promise<PendingSecret[]> {
@@ -186,6 +198,7 @@ function getIndexRangesForSecrets(
 async function fetchLogsForSecrets(
   pending: PendingSecret[],
   aztecNode: AztecNode,
+  siloedTagCache: SiloedTagCache,
   anchor: LogQueryAnchor,
 ): Promise<LogWithIndex[][]> {
   // Determine the index range for each secret
@@ -194,7 +207,7 @@ async function fetchLogsForSecrets(
   // Compute siloed tags for all indexes
   const tagsPerSecret = await allToCompletion(
     pending.map(({ secret }, i) =>
-      allToCompletion(indexesPerSecret[i].map(index => SiloedTag.compute({ extendedSecret: secret, index }))),
+      allToCompletion(indexesPerSecret[i].map(index => siloedTagCache.compute({ extendedSecret: secret, index }))),
     ),
   );
 
@@ -330,7 +343,7 @@ async function processUnconstrainedResults(
 
 /** Working scan state common to both delivery modes: the half-open [start, end) tag-index range to query this round. */
 type PendingSecretBase = {
-  secret: AppTaggingSecret;
+  secret: MessagingSecret;
   start: number;
   end: number;
 };

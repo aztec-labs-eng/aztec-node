@@ -4,7 +4,7 @@ import { Fr } from '@aztec-labs/aztec.js/fields';
 import { AuthRegistryContract } from '@aztec-labs/noir-contracts.js/AuthRegistry';
 import { AuthWitTestContract } from '@aztec-labs/noir-test-contracts.js/AuthWitTest';
 import { GenericProxyContract } from '@aztec-labs/noir-test-contracts.js/GenericProxy';
-import { STANDARD_AUTH_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/auth-registry';
+import { LatestStandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import { jest } from '@jest/globals';
 
 import { sendThroughAuthwitProxy } from '../../fixtures/authwit_proxy.js';
@@ -122,7 +122,7 @@ describe('automine/accounts/authwit', () => {
           isValidInPublic: true,
         });
 
-        const registry = AuthRegistryContract.at(STANDARD_AUTH_REGISTRY_ADDRESS, wallet);
+        const registry = AuthRegistryContract.at(LatestStandardContractAddress.AuthRegistry, wallet);
         await registry.methods.consume(account1Address, innerHash).send({ from: account2Address });
 
         expect(await wallet.lookupValidity(account1Address, intent, witness)).toEqual({
@@ -162,7 +162,7 @@ describe('automine/accounts/authwit', () => {
             isValidInPublic: false,
           });
 
-          const registry = AuthRegistryContract.at(STANDARD_AUTH_REGISTRY_ADDRESS, wallet);
+          const registry = AuthRegistryContract.at(LatestStandardContractAddress.AuthRegistry, wallet);
           await expect(
             registry.methods.consume(account1Address, innerHash).simulate({ from: account2Address }),
           ).rejects.toThrow(/unauthorized/);

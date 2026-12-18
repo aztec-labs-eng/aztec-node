@@ -5,7 +5,7 @@
  *
  * The Noir counterparts are in `noir-projects/aztec-nr/aztec/src/test/helpers/txe_oracles.nr`.
  */
-export const TXE_ORACLE_VERSION_MAJOR = 10;
+export const TXE_ORACLE_VERSION_MAJOR = 13;
 export const TXE_ORACLE_VERSION_MINOR = 0;
 
 /**
@@ -14,4 +14,4 @@ export const TXE_ORACLE_VERSION_MINOR = 0;
  *   - TXE_ORACLE_VERSION_MAJOR (and reset MINOR to 0) for breaking changes, or
  *   - TXE_ORACLE_VERSION_MINOR for additive changes (new oracle method added).
  */
-export const TXE_ORACLE_INTERFACE_HASH = '0fb8ff1b46d3ea75dd5fe623c4d80838fd7456c02af31c29468afceac90e4d65';
+export const TXE_ORACLE_INTERFACE_HASH = '0dfe793773ca2e5ebaa385c9fac6287548d3ff3ff114afec3205c6086d513cc2';

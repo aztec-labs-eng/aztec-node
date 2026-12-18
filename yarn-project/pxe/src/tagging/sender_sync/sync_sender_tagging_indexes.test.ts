@@ -2,20 +2,21 @@ import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { RevertCode } from '@aztec-labs/stdlib/avm';
-import { BlockHash } from '@aztec-labs/stdlib/block';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/client';
 import { type LogResult, OnchainDeliveryMode, PrivateLog } from '@aztec-labs/stdlib/logs';
-import { randomAppTaggingSecret, randomPrivateLogResult } from '@aztec-labs/stdlib/testing';
-import { type MinedTxStatus, TxEffect, TxExecutionResult, TxHash, TxStatus } from '@aztec-labs/stdlib/tx';
+import { randomMessagingSecret, randomPrivateLogResult } from '@aztec-labs/stdlib/testing';
+import { BlockHeader, type MinedTxStatus, TxEffect, TxExecutionResult, TxHash, TxStatus } from '@aztec-labs/stdlib/tx';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
 import { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
-import { type AppTaggingSecret, UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN } from '../index.js';
+import { type MessagingSecret, UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN } from '../index.js';
+import { SiloedTagCache } from '../siloed_tag_cache.js';
 import { computeSiloedTagForIndex, extractTags } from '../testing/tag_query_test_utils.js';
 import { syncSenderTaggingIndexes } from './sync_sender_tagging_indexes.js';
 import { minedReceipt } from './utils/test_utils.js';
 
-const MOCK_ANCHOR = { hash: BlockHash.random(), number: BlockNumber(100) };
+const ANCHOR_TIMESTAMP = 1_000_000n;
+const ANCHOR_BLOCK_HEADER = BlockHeader.random({ blockNumber: BlockNumber(100), timestamp: ANCHOR_TIMESTAMP });
 // The finalized tip the tests sync against, and log block numbers on either side of it.
 const MOCK_FINALIZED_BLOCK_NUMBER = BlockNumber(15);
 const FINALIZED_LOG_BLOCK = MOCK_FINALIZED_BLOCK_NUMBER - 1;
@@ -23,13 +24,13 @@ const UNFINALIZED_LOG_BLOCK = MOCK_FINALIZED_BLOCK_NUMBER + 1;
 
 describe('syncSenderTaggingIndexes', () => {
   // The secret to be used on the input of the syncSenderTaggingIndexes function.
-  let secret: AppTaggingSecret;
+  let secret: MessagingSecret;
 
   let aztecNode: MockProxy<AztecNode>;
   let taggingStore: SenderTaggingStore;
 
   async function setUp() {
-    secret = await randomAppTaggingSecret(OnchainDeliveryMode.UNCONSTRAINED);
+    secret = await randomMessagingSecret(OnchainDeliveryMode.UNCONSTRAINED);
 
     aztecNode = mock<AztecNode>();
     taggingStore = new SenderTaggingStore(await openTmpStore('test'));
@@ -53,7 +54,7 @@ describe('syncSenderTaggingIndexes', () => {
   it('updates the highest finalized index for a constrained secret', async () => {
     await setUp();
     // Override unconstrained secret from `setUp`
-    secret = await randomAppTaggingSecret(OnchainDeliveryMode.CONSTRAINED);
+    secret = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
 
     const finalizedIndex = 3;
 
@@ -353,7 +354,7 @@ describe('syncSenderTaggingIndexes', () => {
   it('leaves another secret pending when finalizing this one from the logs', async () => {
     await setUp();
 
-    const otherSecret = await randomAppTaggingSecret(OnchainDeliveryMode.UNCONSTRAINED);
+    const otherSecret = await randomMessagingSecret(OnchainDeliveryMode.UNCONSTRAINED);
     const revertedTxHash = TxHash.random();
 
     // Prove-time persist: a log for the synced secret in the setup phase and one for another secret in app logic.
@@ -381,7 +382,7 @@ describe('syncSenderTaggingIndexes', () => {
   it('finalizes another secret too when the receipt reports the whole tx succeeded', async () => {
     await setUp();
 
-    const otherSecret = await randomAppTaggingSecret(OnchainDeliveryMode.UNCONSTRAINED);
+    const otherSecret = await randomMessagingSecret(OnchainDeliveryMode.UNCONSTRAINED);
     const txHash = TxHash.random();
 
     await taggingStore.storePendingIndexes(
@@ -469,6 +470,36 @@ describe('syncSenderTaggingIndexes', () => {
     expect(await taggingStore.getLastUsedIndex(secret, 'test')).toBe(upperStraddleIndex);
   });
 
+  it('keeps the reservation of an index that can still be included after the anchor block', async () => {
+    await setUp();
+    await mockNodeLogs([]);
+    await taggingStore.reserveIndex(secret, 2, ANCHOR_TIMESTAMP, 'test');
+
+    await sync();
+
+    expect(await taggingStore.getLastUsedIndex(secret, 'test')).toBe(2);
+  });
+
+  it('drops the reservation of an index that was not emitted by the time it expired', async () => {
+    await setUp();
+    await mockNodeLogs([]);
+    await taggingStore.reserveIndex(secret, 2, ANCHOR_TIMESTAMP - 1n, 'test');
+
+    await sync();
+
+    expect(await taggingStore.getLastUsedIndex(secret, 'test')).toBeUndefined();
+  });
+
+  it('keeps using an index emitted before its reservation expired', async () => {
+    await setUp();
+    await mockNodeLogs([{ index: 2, txHash: TxHash.random(), blockNumber: UNFINALIZED_LOG_BLOCK }]);
+    await taggingStore.reserveIndex(secret, 2, ANCHOR_TIMESTAMP - 1n, 'test');
+
+    await sync();
+
+    expect(await taggingStore.getLastUsedIndex(secret, 'test')).toBe(2);
+  });
+
   /** Mocks the node into returning one log per entry at the secret's tag for that index, and nothing for other tags. */
   async function mockNodeLogs(logs: { index: number; txHash: TxHash; blockNumber: number }[]) {
     const logsByTag = new Map<string, LogResult[]>();
@@ -512,6 +543,14 @@ describe('syncSenderTaggingIndexes', () => {
   }
 
   function sync({ finalizedAt = MOCK_FINALIZED_BLOCK_NUMBER }: { finalizedAt?: BlockNumber } = {}) {
-    return syncSenderTaggingIndexes(secret, aztecNode, taggingStore, finalizedAt, MOCK_ANCHOR, 'test');
+    return syncSenderTaggingIndexes(
+      secret,
+      aztecNode,
+      taggingStore,
+      new SiloedTagCache(),
+      finalizedAt,
+      ANCHOR_BLOCK_HEADER,
+      'test',
+    );
   }
 });

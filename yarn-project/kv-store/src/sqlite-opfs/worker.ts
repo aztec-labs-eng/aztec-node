@@ -35,6 +35,9 @@ async function ensurePool(directory: string): Promise<SAHPoolUtil> {
       name: SAH_POOL_VFS_NAME,
       directory,
       initialCapacity: 8,
+      // By default a failed install deletes the pool's directory, and the next open then silently creates an empty
+      // database.
+      preserveOnInitFailure: true,
     });
     // initialCapacity only fills an empty pool. A first open cut short by a navigation leaves fewer files, which
     // fails every later open with SQLITE_CANTOPEN once the journal finds no free slot.
@@ -116,14 +119,14 @@ function releasePool(): void {
   pool = undefined;
 }
 
-async function handleExport(): Promise<Uint8Array> {
+function handleExport(): Uint8Array {
   if (!db || !dbPath) {
     throw new Error('SQLite worker: no database open to export');
   }
   if (!pool) {
     throw new Error('SQLite worker: no SAH Pool available (ephemeral DBs cannot be exported)');
   }
-  return await pool.exportFile(dbPath);
+  return pool.exportFile(dbPath);
 }
 
 function handleDeleteDb(dbName: string): void {
@@ -202,7 +205,7 @@ function respond(msg: WorkerResponse): void {
         return respond({ type: 'ok', id: req.id, rows });
       }
       case 'export': {
-        const bytes = await handleExport();
+        const bytes = handleExport();
         return respond({ type: 'ok', id: req.id, bytes });
       }
       case 'begin':

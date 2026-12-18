@@ -10,9 +10,18 @@
 
 use crate::authwit::account::DOM_SEP__TX_NULLIFIER;
 use crate::authwit::auth::DOM_SEP__AUTHWIT_NULLIFIER;
-use crate::keys::ecdh_shared_secret::{DOM_SEP__ECDH_FIELD_MASK, DOM_SEP__ECDH_SUBKEY};
+use crate::keys::hybrid_shared_secret::{DOM_SEP__APP_SILOED_HYBRID_SHARED_SECRET, DOM_SEP__HYBRID_SHARED_SECRET};
+use crate::keys::post_quantum::registry::DOM_SEP__POST_QUANTUM_PUBLIC_KEY_REGISTRY_LOG_TAG;
 use crate::macros::functions::initialization_utils::DOM_SEP__INITIALIZATION_NULLIFIER;
-use crate::messages::delivery::constrained_delivery::DOM_SEP__CONSTRAINED_MSG_NULLIFIER;
+use crate::messages::delivery::constrained_delivery::{
+    DOM_SEP__HANDSHAKE_SEQUENCE_NULLIFIER, DOM_SEP__RECIPIENT_TSK_SEQUENCE_NULLIFIER,
+};
+use crate::messages::delivery::messaging_secret_derivation::{
+    DOM_SEP__MESSAGING_SECRET, DOM_SEP__RECIPIENT_TSK_PRE_MESSAGING_SECRET,
+};
+use crate::messages::encryption::aes128::{
+    DOM_SEP__ECDH_FIELD_MASK, DOM_SEP__ECDH_SUBKEY, DOM_SEP__SALTED_MESSAGING_SECRET,
+};
 use crate::note::lifecycle::DOM_SEP__NOTE_RANDOMNESS;
 use crate::note::partial_note::{DOM_SEP__NOTE_COMPLETION_LOG_TAG, DOM_SEP__PARTIAL_NOTE_COMMITMENT};
 use crate::state_vars::single_use_claim::DOM_SEP__SINGLE_USE_CLAIM_NULLIFIER;
@@ -137,10 +146,38 @@ unconstrained fn domain_separators_are_valid() {
     all = all
         .push_back(
             derived(
-                DOM_SEP__CONSTRAINED_MSG_NULLIFIER,
-                "constrained_msg_nullifier",
+                DOM_SEP__HANDSHAKE_SEQUENCE_NULLIFIER,
+                "handshake_sequence_nullifier",
             ),
         );
+    all = all
+        .push_back(
+            derived(
+                DOM_SEP__RECIPIENT_TSK_PRE_MESSAGING_SECRET,
+                "recipient_tsk_pre_messaging_secret",
+            ),
+        );
+    all = all
+        .push_back(
+            derived(
+                DOM_SEP__RECIPIENT_TSK_SEQUENCE_NULLIFIER,
+                "recipient_tsk_sequence_nullifier",
+            ),
+        );
+    all = all.push_back(derived(DOM_SEP__SALTED_MESSAGING_SECRET, "salted_messaging_secret"));
+    all = all.push_back(derived(
+        DOM_SEP__POST_QUANTUM_PUBLIC_KEY_REGISTRY_LOG_TAG,
+        "post_quantum_public_key_registry_log_tag",
+    ));
+    all = all.push_back(derived(DOM_SEP__HYBRID_SHARED_SECRET, "hybrid_shared_secret"));
+    all = all
+        .push_back(
+            derived(
+                DOM_SEP__APP_SILOED_HYBRID_SHARED_SECRET,
+                "app_siloed_hybrid_shared_secret",
+            ),
+        );
+    all = all.push_back(derived(DOM_SEP__MESSAGING_SECRET, "messaging_secret"));
 
     assert_all_unique(all);
 }

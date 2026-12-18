@@ -50,6 +50,14 @@ export class RPCTranslator {
     return this.oracleHandler;
   }
 
+  private handlerAsUtilityOrTxe(): IUtilityExecutionOracle | ITxeExecutionOracle {
+    if (!('isUtility' in this.oracleHandler) && !('isTxe' in this.oracleHandler)) {
+      throw new UnavailableOracleError('Utility');
+    }
+
+    return this.oracleHandler;
+  }
+
   private handlerAsPrivate(): IPrivateExecutionOracle {
     if (!('isPrivate' in this.oracleHandler)) {
       throw new UnavailableOracleError('Private');
@@ -202,6 +210,15 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
+  aztec_txe_derivePostQuantumPublicKey(...inputs: ForeignCallArgs) {
+    return callTxeHandler({
+      oracle: 'aztec_txe_derivePostQuantumPublicKey',
+      inputs,
+      handler: ([account]) => this.handlerAsTxe().derivePostQuantumPublicKey(account),
+    });
+  }
+
+  // eslint-disable-next-line camelcase
   aztec_txe_addAuthWitness(...inputs: ForeignCallArgs) {
     return callTxeHandler({
       oracle: 'aztec_txe_addAuthWitness',
@@ -221,12 +238,22 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
+  aztec_txe_setMessagingSecretStrategies(...inputs: ForeignCallArgs) {
+    return callTxeHandler({
+      oracle: 'aztec_txe_setMessagingSecretStrategies',
+      inputs,
+      handler: ([unconstrainedStrategy, constrainedStrategy]) =>
+        this.handlerAsTxe().setMessagingSecretStrategies(unconstrainedStrategy, constrainedStrategy),
+    });
+  }
+
+  // eslint-disable-next-line camelcase
   aztec_txe_setTaggingSecretStrategies(...inputs: ForeignCallArgs) {
     return callTxeHandler({
       oracle: 'aztec_txe_setTaggingSecretStrategies',
       inputs,
       handler: ([unconstrainedStrategy, constrainedStrategy]) =>
-        this.handlerAsTxe().setTaggingSecretStrategies(unconstrainedStrategy, constrainedStrategy),
+        this.handlerAsTxe().setMessagingSecretStrategies(unconstrainedStrategy, constrainedStrategy),
     });
   }
 
@@ -236,6 +263,15 @@ export class RPCTranslator {
       oracle: 'aztec_txe_setAuthorizeAllUtilityCallTargets',
       inputs,
       handler: ([authorizeAll]) => this.handlerAsTxe().setAuthorizeAllUtilityCallTargets(authorizeAll),
+    });
+  }
+
+  // eslint-disable-next-line camelcase
+  aztec_txe_setSignInteractiveHandshakes(...inputs: ForeignCallArgs) {
+    return callTxeHandler({
+      oracle: 'aztec_txe_setSignInteractiveHandshakes',
+      inputs,
+      handler: ([sign]) => this.handlerAsTxe().setSignInteractiveHandshakes(sign),
     });
   }
 
@@ -348,6 +384,44 @@ export class RPCTranslator {
       oracle: 'aztec_utl_getPublicDataWitness',
       inputs,
       handler: ([blockHash, leafSlot]) => this.handlerAsUtility().getPublicDataWitness(blockHash, leafSlot),
+    });
+  }
+
+  // eslint-disable-next-line camelcase
+  aztec_utl_getAllNotes(...inputs: ForeignCallArgs) {
+    return callTxeHandler({
+      oracle: 'aztec_utl_getAllNotes',
+      inputs,
+      handler: ([
+        owner,
+        storageSlot,
+        numSelects,
+        selectByIndexes,
+        selectByOffsets,
+        selectByLengths,
+        selectValues,
+        selectComparators,
+        sortByIndexes,
+        sortByOffsets,
+        sortByLengths,
+        sortOrder,
+        status,
+      ]) =>
+        this.handlerAsUtility().getAllNotes(
+          owner,
+          storageSlot,
+          numSelects,
+          selectByIndexes,
+          selectByOffsets,
+          selectByLengths,
+          selectValues,
+          selectComparators,
+          sortByIndexes,
+          sortByOffsets,
+          sortByLengths,
+          sortOrder,
+          status,
+        ),
     });
   }
 
@@ -474,11 +548,11 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
-  aztec_utl_getKeyValidationRequest(...inputs: ForeignCallArgs) {
+  aztec_utl_getKeyValidationRequestV2(...inputs: ForeignCallArgs) {
     return callTxeHandler({
-      oracle: 'aztec_utl_getKeyValidationRequest',
+      oracle: 'aztec_utl_getKeyValidationRequestV2',
       inputs,
-      handler: ([pkMHash, keyIndex]) => this.handlerAsUtility().getKeyValidationRequest(pkMHash, keyIndex),
+      handler: ([pkMHash, keyIndex]) => this.handlerAsUtility().getKeyValidationRequestV2(pkMHash, keyIndex),
     });
   }
 
@@ -622,11 +696,12 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
-  aztec_utl_getPendingTaggedLogsV2(...inputs: ForeignCallArgs) {
+  aztec_utl_getPendingTaggedLogsV5(...inputs: ForeignCallArgs) {
     return callTxeHandler({
-      oracle: 'aztec_utl_getPendingTaggedLogsV2',
+      oracle: 'aztec_utl_getPendingTaggedLogsV5',
       inputs,
-      handler: ([scope, providedSecrets]) => this.handlerAsUtility().getPendingTaggedLogsV2(scope, providedSecrets),
+      handler: ([scope, secretKinds, legacySecretKinds, providedSecrets]) =>
+        this.handlerAsUtility().getPendingTaggedLogsV5(scope, secretKinds, legacySecretKinds, providedSecrets),
     });
   }
 
@@ -733,7 +808,7 @@ export class RPCTranslator {
     return callTxeHandler({
       oracle: 'aztec_utl_pushEphemeral',
       inputs,
-      handler: ([slot, elements]) => this.handlerAsUtility().pushEphemeral(slot, elements),
+      handler: ([slot, elements]) => this.handlerAsUtilityOrTxe().pushEphemeral(slot, elements),
     });
   }
 
@@ -742,7 +817,7 @@ export class RPCTranslator {
     return callTxeHandler({
       oracle: 'aztec_utl_popEphemeral',
       inputs,
-      handler: ([slot]) => this.handlerAsUtility().popEphemeral(slot),
+      handler: ([slot]) => this.handlerAsUtilityOrTxe().popEphemeral(slot),
     });
   }
 
@@ -751,7 +826,7 @@ export class RPCTranslator {
     return callTxeHandler({
       oracle: 'aztec_utl_getEphemeral',
       inputs,
-      handler: ([slot, index]) => this.handlerAsUtility().getEphemeral(slot, index),
+      handler: ([slot, index]) => this.handlerAsUtilityOrTxe().getEphemeral(slot, index),
     });
   }
 
@@ -760,7 +835,7 @@ export class RPCTranslator {
     return callTxeHandler({
       oracle: 'aztec_utl_setEphemeral',
       inputs,
-      handler: ([slot, index, elements]) => this.handlerAsUtility().setEphemeral(slot, index, elements),
+      handler: ([slot, index, elements]) => this.handlerAsUtilityOrTxe().setEphemeral(slot, index, elements),
     });
   }
 
@@ -769,7 +844,7 @@ export class RPCTranslator {
     return callTxeHandler({
       oracle: 'aztec_utl_getEphemeralLen',
       inputs,
-      handler: ([slot]) => this.handlerAsUtility().getEphemeralLen(slot),
+      handler: ([slot]) => this.handlerAsUtilityOrTxe().getEphemeralLen(slot),
     });
   }
 
@@ -778,7 +853,7 @@ export class RPCTranslator {
     return callTxeHandler({
       oracle: 'aztec_utl_removeEphemeral',
       inputs,
-      handler: ([slot, index]) => this.handlerAsUtility().removeEphemeral(slot, index),
+      handler: ([slot, index]) => this.handlerAsUtilityOrTxe().removeEphemeral(slot, index),
     });
   }
 
@@ -787,7 +862,7 @@ export class RPCTranslator {
     return callTxeHandler({
       oracle: 'aztec_utl_clearEphemeral',
       inputs,
-      handler: ([slot]) => this.handlerAsUtility().clearEphemeral(slot),
+      handler: ([slot]) => this.handlerAsUtilityOrTxe().clearEphemeral(slot),
     });
   }
 
@@ -878,6 +953,25 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
+  aztec_utl_mlKemEncapsulate(...inputs: ForeignCallArgs) {
+    return callTxeHandler({
+      oracle: 'aztec_utl_mlKemEncapsulate',
+      inputs,
+      handler: ([publicKey, seed]) => this.handlerAsUtility().mlKemEncapsulate(publicKey, seed),
+    });
+  }
+
+  // eslint-disable-next-line camelcase
+  aztec_utl_getHybridSharedSecret(...inputs: ForeignCallArgs) {
+    return callTxeHandler({
+      oracle: 'aztec_utl_getHybridSharedSecret',
+      inputs,
+      handler: ([address, ephPk, kemCiphertext, contractAddress]) =>
+        this.handlerAsUtility().getHybridSharedSecret(address, ephPk, kemCiphertext, contractAddress),
+    });
+  }
+
+  // eslint-disable-next-line camelcase
   aztec_utl_setContractSyncCacheInvalid(...inputs: ForeignCallArgs) {
     return callTxeHandler({
       oracle: 'aztec_utl_setContractSyncCacheInvalid',
@@ -893,10 +987,6 @@ export class RPCTranslator {
       oracle: 'aztec_utl_emitOffchainEffect',
       inputs,
       handler: ([data]) => {
-        // Record the raw payload against the currently-executing top-level call. The Noir side
-        // (via `env.offchain_messages()`) is responsible for decoding the protocol-reserved prefix
-        // (`OFFCHAIN_MESSAGE_IDENTIFIER`, recipient) and turning each payload into an `OffchainMessage` struct suitable
-        // for `offchain_receive`.
         this.stateHandler.recordOffchainEffect(data);
       },
     });
@@ -1198,12 +1288,13 @@ export class RPCTranslator {
     return callTxeHandler({
       oracle: 'aztec_txe_executeUtilityFunction',
       inputs,
-      handler: ([from, targetContractAddress, functionSelector, args, authorizedUtilityCallTargets]) =>
+      handler: ([from, targetContractAddress, functionSelector, args, scopes, authorizedUtilityCallTargets]) =>
         this.stateHandler.executeUtilityFunction(
           from,
           targetContractAddress,
           functionSelector,
           args,
+          scopes,
           authorizedUtilityCallTargets,
         ),
     });
@@ -1229,12 +1320,21 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
-  aztec_prv_resolveTaggingStrategy(...inputs: ForeignCallArgs) {
+  aztec_prv_resolveMessagingSecretStrategyV3(...inputs: ForeignCallArgs) {
     return callTxeHandler({
-      oracle: 'aztec_prv_resolveTaggingStrategy',
+      oracle: 'aztec_prv_resolveMessagingSecretStrategyV3',
       inputs,
-      handler: ([sender, recipient, deliveryMode]) =>
-        this.handlerAsPrivate().resolveTaggingStrategy(sender, recipient, deliveryMode),
+      handler: ([sender, recipient, deliveryMode, recipientInfo]) =>
+        this.handlerAsPrivate().resolveMessagingSecretStrategyV3(sender, recipient, deliveryMode, recipientInfo),
+    });
+  }
+
+  // eslint-disable-next-line camelcase
+  aztec_prv_authorizeClassicalOffchainDelivery(...inputs: ForeignCallArgs) {
+    return callTxeHandler({
+      oracle: 'aztec_prv_authorizeClassicalOffchainDelivery',
+      inputs,
+      handler: ([recipient]) => this.handlerAsPrivate().authorizeClassicalOffchainDelivery(recipient),
     });
   }
 
@@ -1248,11 +1348,11 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
-  aztec_prv_getAppAddressDerivedTaggingSecret(...inputs: ForeignCallArgs) {
+  aztec_prv_getAddressDerivedPreMessagingSecret(...inputs: ForeignCallArgs) {
     return callTxeHandler({
-      oracle: 'aztec_prv_getAppAddressDerivedTaggingSecret',
+      oracle: 'aztec_prv_getAddressDerivedPreMessagingSecret',
       inputs,
-      handler: ([sender, recipient]) => this.handlerAsPrivate().getAppAddressDerivedTaggingSecret(sender, recipient),
+      handler: ([sender, recipient]) => this.handlerAsPrivate().getAddressDerivedPreMessagingSecret(sender, recipient),
     });
   }
 

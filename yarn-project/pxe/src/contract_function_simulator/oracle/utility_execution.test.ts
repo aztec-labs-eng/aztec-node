@@ -1,18 +1,20 @@
-import { ARCHIVE_HEIGHT, NOTE_HASH_TREE_HEIGHT } from '@aztec-labs/constants';
+import { ARCHIVE_HEIGHT, DomainSeparator, NOTE_HASH_TREE_HEIGHT } from '@aztec-labs/constants';
 import { BlockNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
 import { Grumpkin } from '@aztec-labs/foundation/crypto/grumpkin';
+import { poseidon2HashWithSeparator } from '@aztec-labs/foundation/crypto/poseidon';
+import { randomBytes } from '@aztec-labs/foundation/crypto/random';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
-import { GrumpkinScalar } from '@aztec-labs/foundation/curves/grumpkin';
+import { GrumpkinScalar, Point } from '@aztec-labs/foundation/curves/grumpkin';
 import { MembershipWitness } from '@aztec-labs/foundation/trees';
 import type { KeyStore } from '@aztec-labs/key-store';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { StatefulTestContractArtifact } from '@aztec-labs/noir-test-contracts.js/StatefulTest';
 import { type CircuitSimulator, WASMSimulator, toACVMField } from '@aztec-labs/simulator/client';
-import { HandshakeRegistryArtifact } from '@aztec-labs/standard-contracts/handshake-registry';
-import { STANDARD_HANDSHAKE_REGISTRY_ADDRESS } from '@aztec-labs/standard-contracts/handshake-registry/constants';
+import { getStandardContracts } from '@aztec-labs/standard-contracts';
 import {
   type ContractArtifact,
+  EventSelector,
   FunctionCall,
   FunctionSelector,
   FunctionType,
@@ -27,11 +29,33 @@ import {
   type ContractInstanceWithAddress,
   computeContractAddressFromInstance,
 } from '@aztec-labs/stdlib/contract';
-import { computeUniqueNoteHash, siloNoteHash, siloNullifier } from '@aztec-labs/stdlib/hash';
+import {
+  computePrivateEventCommitment,
+  computeUniqueNoteHash,
+  siloNoteHash,
+  siloNullifier,
+} from '@aztec-labs/stdlib/hash';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/server';
-import { PublicKeys, deriveKeys, hashPublicKey } from '@aztec-labs/stdlib/keys';
-import { AppTaggingSecret, OnchainDeliveryMode, SiloedTag } from '@aztec-labs/stdlib/logs';
-import { Note, NoteDao, NoteStatus } from '@aztec-labs/stdlib/note';
+import {
+  KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES,
+  KemCiphertext,
+  PostQuantumPublicKey,
+  PublicKeys,
+  deriveKeys,
+  derivePostQuantumKeyPair,
+  hashPublicKey,
+  mlKemDecapsulate,
+  mlKemEncapsulate,
+} from '@aztec-labs/stdlib/keys';
+import {
+  MessagingSecret,
+  OnchainDeliveryMode,
+  SiloedTag,
+  computeAppSiloedHybridSharedSecret,
+  computeHybridSharedSecret,
+  deriveEcdhSharedSecretPoint,
+} from '@aztec-labs/stdlib/logs';
+import { Comparator, Note, NoteDao, NoteStatus } from '@aztec-labs/stdlib/note';
 import { makeL2Tips, randomContractInstanceWithAddress } from '@aztec-labs/stdlib/testing';
 import {
   BlockHeader,
@@ -45,12 +69,14 @@ import {
   TxHash,
   TxStatus,
 } from '@aztec-labs/stdlib/tx';
+import { Buffer } from 'buffer';
 import { mock } from 'jest-mock-extended';
 import type { _MockProxy } from 'jest-mock-extended/lib/Mock.js';
 
 import type { ContractClassService } from '../../contract/contract_class_service.js';
 import type { ContractSyncService } from '../../contract/contract_sync_service.js';
 import { TxResolverService } from '../../messages/tx_resolver_service.js';
+import { createPxeCaches } from '../../pxe_caches.js';
 import type { AddressStore } from '../../storage/address_store/address_store.js';
 import { CapsuleService } from '../../storage/capsule_store/capsule_service.js';
 import type { CapsuleStore } from '../../storage/capsule_store/capsule_store.js';
@@ -59,23 +85,29 @@ import { FactService, FactStore } from '../../storage/fact_store/index.js';
 import { type BlockReference, type FactScope, OriginBlockState } from '../../storage/fact_store/index.js';
 import type { NoteStore } from '../../storage/note_store/note_store.js';
 import type { PrivateEventStore } from '../../storage/private_event_store/private_event_store.js';
+import type { MessagingSecretSourcesStore } from '../../storage/tagging_store/messaging_secret_sources_store.js';
 import type { RecipientTaggingStore } from '../../storage/tagging_store/recipient_tagging_store.js';
 import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
-import type { TaggingSecretSourcesStore } from '../../storage/tagging_store/tagging_secret_sources_store.js';
 import { AnchoredContractData } from '../anchored_contract_data.js';
 import { ContractFunctionSimulator } from '../contract_function_simulator.js';
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
+import { ExecutionNoteCache } from '../execution_note_cache.js';
 import { BoundedVec } from '../noir-structs/bounded_vec.js';
 import type { EmbeddedCurvePoint } from '../noir-structs/embedded_curve_point.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
-import type { EventValidationRequest } from '../noir-structs/event_validation_request.js';
+import { EventValidationRequest } from '../noir-structs/event_validation_request.js';
+import { LEGACY_STREAM_KINDS, STREAM_KINDS } from '../noir-structs/messaging_secret_kind.js';
+import type { NoteData } from '../noir-structs/note_data.js';
 import { NoteValidationRequest } from '../noir-structs/note_validation_request.js';
 import { Option } from '../noir-structs/option.js';
 import type { ProvidedSecret } from '../noir-structs/provided_secret.js';
+import { SortOrder } from '../pick_notes.js';
 import { TransientArrayService } from '../transient_array_service.js';
 import { ORACLE_REGISTRY } from './oracle_registry.js';
 import { FACT } from './oracle_type_mappings.js';
 import { UtilityExecutionOracle, type UtilityExecutionOracleArgs } from './utility_execution_oracle.js';
+
+const standardContracts = await getStandardContracts();
 
 describe('Utility Execution test suite', () => {
   const simulator = new WASMSimulator();
@@ -88,7 +120,7 @@ describe('Utility Execution test suite', () => {
   let aztecNode: ReturnType<typeof mock<AztecNode>>;
   let senderTaggingStore: ReturnType<typeof mock<SenderTaggingStore>>;
   let recipientTaggingStore: ReturnType<typeof mock<RecipientTaggingStore>>;
-  let taggingSecretSourcesStore: ReturnType<typeof mock<TaggingSecretSourcesStore>>;
+  let messagingSecretSourcesStore: ReturnType<typeof mock<MessagingSecretSourcesStore>>;
   let capsuleStore: ReturnType<typeof mock<CapsuleStore>>;
   let factStore: FactStore;
   let privateEventStore: ReturnType<typeof mock<PrivateEventStore>>;
@@ -115,7 +147,7 @@ describe('Utility Execution test suite', () => {
     aztecNode = mock<AztecNode>();
     senderTaggingStore = mock<SenderTaggingStore>();
     recipientTaggingStore = mock<RecipientTaggingStore>();
-    taggingSecretSourcesStore = mock<TaggingSecretSourcesStore>();
+    messagingSecretSourcesStore = mock<MessagingSecretSourcesStore>();
     capsuleStore = mock<CapsuleStore>();
     factStore = new FactStore(await openTmpStore('utility-exec-fact-test'));
     factStore.beginChangeSet('test-change-set-id');
@@ -129,8 +161,8 @@ describe('Utility Execution test suite', () => {
     senderTaggingStore.getLastUsedIndex.mockResolvedValue(undefined);
     senderTaggingStore.getPendingTxs.mockResolvedValue([]);
     senderTaggingStore.storePendingIndexes.mockResolvedValue();
-    taggingSecretSourcesStore.getSenders.mockResolvedValue([]);
-    taggingSecretSourcesStore.getSharedSecretsForRecipient.mockResolvedValue([]);
+    messagingSecretSourcesStore.getSenders.mockResolvedValue([]);
+    messagingSecretSourcesStore.getSharedSecretsForRecipient.mockResolvedValue([]);
 
     l2TipsStore.getL2Tips.mockResolvedValue(makeL2Tips(anchorBlockHeader.globalVariables.blockNumber));
     aztecNode.getPrivateLogsByTags.mockImplementation(query => Promise.resolve(query.tags.map(() => [])));
@@ -152,7 +184,8 @@ describe('Utility Execution test suite', () => {
       l2TipsStore,
       senderTaggingStore,
       recipientTaggingStore,
-      taggingSecretSourcesStore,
+      messagingSecretSourcesStore,
+      caches: createPxeCaches(),
       capsuleStore,
       factStore,
       privateEventStore,
@@ -171,7 +204,7 @@ describe('Utility Execution test suite', () => {
     keyStore.getAccounts.mockResolvedValue([owner]);
 
     // Mock getMasterIncomingViewingSecretKey to return a valid scalar
-    // This is needed when LogService tries to compute directional app tagging secrets
+    // This is needed when LogService tries to compute directional messaging secrets
     keyStore.getMasterIncomingViewingSecretKey.mockImplementation((address: AztecAddress) => {
       if (address.equals(owner)) {
         return Promise.resolve(ownerIvskM);
@@ -209,7 +242,7 @@ describe('Utility Execution test suite', () => {
     const contractAddress = await computeContractAddressFromInstance(instanceFields);
 
     aztecNode.getPublicStorageAt.mockResolvedValue(Fr.ZERO);
-    // The init check calls check_nullifier_exists, which queries findLeavesIndexes.
+    // The init check looks up the settled initialization nullifier with findLeavesIndexes.
     aztecNode.findLeavesIndexes.mockImplementation((_referenceBlock, _treeId, leaves) =>
       Promise.resolve(leaves.map(() => ({ data: 1n, l2BlockNumber: BlockNumber(1), l2BlockHash: BlockHash.random() }))),
     );
@@ -378,6 +411,25 @@ describe('Utility Execution test suite', () => {
       utilityExecutionOracle = makeOracle({ contractAddress, scopes: [scope] });
     });
 
+    const makeTxEffect = (txHash: TxHash) => TxEffect.from({ ...TxEffect.empty(), txHash });
+    const makeMinedReceipt = (
+      txHash: TxHash,
+      txEffect = makeTxEffect(txHash),
+      blockNumber = BlockNumber(syncedBlockNumber),
+    ) =>
+      new MinedTxReceipt(
+        txHash,
+        TxStatus.FINALIZED,
+        TxExecutionResult.SUCCESS,
+        0n,
+        BlockHash.random(),
+        blockNumber,
+        SlotNumber(1),
+        0,
+        EpochNumber(1),
+        txEffect,
+      );
+
     describe('Respects synced block number', () => {
       it('throws when getting block for future block number', async () => {
         await expect(utilityExecutionOracle.getBlockHeader(BlockNumber(syncedBlockNumber + 1))).rejects.toThrow(
@@ -472,9 +524,8 @@ describe('Utility Execution test suite', () => {
       });
     });
 
-    // Pins the production oracle's default-authorization allowlist for cross-contract utility reads of the
-    // standard HandshakeRegistry: only get_non_interactive_handshakes and get_app_siloed_secrets are allowed,
-    // everything else is denied.
+    // Pins the production oracle's preauthorized cross-contract utility calls to the standard registries: only the calls
+    // listed for each registry are allowed without a hook, everything else is denied.
     describe('cross-contract utility authorization', () => {
       const prepareNestedUtilityCall = async (
         targetContractAddress: AztecAddress,
@@ -510,16 +561,10 @@ describe('Utility Execution test suite', () => {
       };
 
       let nestedSimulator: ReturnType<typeof makeNestedSimulator>;
-      // The standard HandshakeRegistry reads the oracle default-authorizes, mapped to the args each is called with.
-      let defaultAuthorizedHandshakeRegistryReads: Map<string, Fr[]>;
 
       beforeEach(() => {
         nestedSimulator = makeNestedSimulator();
         utilityExecutionOracle = makeOracle({ simulator: nestedSimulator });
-        defaultAuthorizedHandshakeRegistryReads = new Map<string, Fr[]>([
-          ['get_non_interactive_handshakes', []],
-          ['get_app_siloed_secrets', [Fr.random(), Fr.random()]],
-        ]);
       });
 
       afterEach(() => {
@@ -527,31 +572,133 @@ describe('Utility Execution test suite', () => {
         nestedSimulator.executeUserCircuit.mockClear();
       });
 
-      it.each(HandshakeRegistryArtifact.functions.map(fn => fn.name))(
-        'authorizes %s only if it is in the standard HandshakeRegistry read allowlist',
-        async name => {
-          const selector = await prepareNestedUtilityCall(
-            STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
-            HandshakeRegistryArtifact,
-            name,
-          );
+      // The preauthorized calls of each standard contract that has any, mapped to the args each is called with. A version
+      // has those of the functions that it declares.
+      const preauthorizedCalls = new Map<string, Map<string, Fr[]>>([
+        [
+          'HandshakeRegistry',
+          new Map([
+            ['get_incoming_handshakes', []],
+            ['get_outgoing_handshakes', [Fr.random(), Fr.random(), Fr.ZERO]],
+            ['get_non_interactive_handshakes', [Fr.random(), Fr.ZERO]],
+            ['get_app_siloed_secrets', [Fr.random(), Fr.random()]],
+          ]),
+        ],
+        ['PostQuantumPublicKeyRegistry', new Map([['get_post_quantum_public_key', [Fr.random()]]])],
+      ]);
 
-          if (defaultAuthorizedHandshakeRegistryReads.has(name)) {
-            const args = defaultAuthorizedHandshakeRegistryReads.get(name) ?? [];
-            await expect(
-              utilityExecutionOracle.callUtilityFunction(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, selector, args),
-            ).resolves.toEqual([]);
+      it.each(
+        standardContracts.flatMap(({ artifact, version, address }) =>
+          artifact.functions.map(fn => ({ contract: artifact.name, version, name: fn.name, address, artifact })),
+        ),
+      )(
+        'authorizes $name of $contract $version only if it is preauthorized',
+        async ({ contract, name, address, artifact }) => {
+          const selector = await prepareNestedUtilityCall(address, artifact, name);
+
+          const args = preauthorizedCalls.get(contract)?.get(name);
+          if (args) {
+            await expect(utilityExecutionOracle.callUtilityFunction(address, selector, args)).resolves.toEqual([]);
             expect(contractSyncService.ensureContractSynced).toHaveBeenCalled();
             expect(nestedSimulator.executeUserCircuit).toHaveBeenCalled();
           } else {
-            await expect(
-              utilityExecutionOracle.callUtilityFunction(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, selector, []),
-            ).rejects.toThrow('Cross-contract utility call denied: No authorizeUtilityCall hook configured');
+            await expect(utilityExecutionOracle.callUtilityFunction(address, selector, [])).rejects.toThrow(
+              'Cross-contract utility call denied: No authorizeUtilityCall hook configured',
+            );
             expect(contractSyncService.ensureContractSynced).not.toHaveBeenCalled();
             expect(nestedSimulator.executeUserCircuit).not.toHaveBeenCalled();
           }
         },
       );
+    });
+
+    // `summed_values` asserts that its contract is initialized, then sums the owner's notes. How its initialization
+    // check fails and what it returns show which of the transaction's nullifiers and notes a utility function it calls
+    // sees.
+    describe('utility calls within a transaction', () => {
+      const summedValues = {
+        ...getFunctionArtifactByName(StatefulTestContractArtifact, 'summed_values'),
+        contractName: StatefulTestContractArtifact.name,
+      };
+      const notesSlot = StatefulTestContractArtifact.storageLayout['notes'].slot;
+
+      let instance: ContractInstanceWithAddress;
+      let initializationNullifier: Fr;
+      let noteCache: ExecutionNoteCache;
+
+      const settledNote = (value: bigint, siloedNullifier = Fr.random()) =>
+        NoteDao.random({
+          note: buildNote(value),
+          contractAddress: instance.address,
+          owner,
+          storageSlot: notesSlot,
+          siloedNullifier,
+        });
+
+      const addPendingNote = (value: bigint, counter: number) =>
+        noteCache.addNewNote(
+          {
+            contractAddress: instance.address,
+            owner,
+            storageSlot: notesSlot,
+            randomness: Fr.random(),
+            noteNonce: Fr.ZERO,
+            note: buildNote(value),
+            siloedNullifier: undefined,
+            noteHash: Fr.random(),
+            isPending: true,
+          },
+          counter,
+        );
+
+      const callSummedValues = async () => {
+        const oracle = makeOracle({ contractAddress: instance.address, scopes: [owner], noteCache });
+        const selector = await FunctionSelector.fromNameAndParameters(summedValues.name, summedValues.parameters);
+        return oracle.callUtilityFunction(instance.address, selector, encodeArguments(summedValues, [owner]));
+      };
+
+      beforeEach(async () => {
+        // The initialization check requires the instance to be a valid preimage of the contract address.
+        instance = await randomContractInstanceWithAddress({ contractClassId: new Fr(42) });
+        initializationNullifier = await poseidon2HashWithSeparator(
+          [instance.address, instance.initializationHash],
+          DomainSeparator.PRIVATE_INITIALIZATION_NULLIFIER,
+        );
+        contractStore.getContractInstance.mockResolvedValue(instance);
+        contractStore.getFunctionArtifactWithDebugMetadata.mockResolvedValue(summedValues);
+        noteCache = new ExecutionNoteCache(Fr.ZERO);
+      });
+
+      // The initialization check requires a settled initialization nullifier, and fails with `Not initialized` instead
+      // when it sees none at all.
+      it('sees the nullifiers the transaction emitted', async () => {
+        aztecNode.findLeavesIndexes.mockImplementation((_referenceBlock, _treeId, leaves) =>
+          Promise.resolve(leaves.map(() => undefined)),
+        );
+        await noteCache.nullifierCreated(instance.address, initializationNullifier);
+
+        await expect(callSummedValues()).rejects.toThrow('Contract initialization is not yet settled');
+      });
+
+      it('sees the notes the transaction created, and not the settled notes it nullified', async () => {
+        aztecNode.findLeavesIndexes.mockImplementation((_referenceBlock, _treeId, leaves) =>
+          Promise.resolve(
+            leaves.map(() => ({ data: 1n, l2BlockNumber: BlockNumber(1), l2BlockHash: BlockHash.random() })),
+          ),
+        );
+        const nullifiedSettledValue = 1n;
+        const settledValue = 2n;
+        const pendingValue = 4n;
+        const nullifiedInner = Fr.random();
+        noteStore.getNotes.mockResolvedValue([
+          await settledNote(nullifiedSettledValue, await siloNullifier(instance.address, nullifiedInner)),
+          await settledNote(settledValue),
+        ]);
+        await noteCache.nullifyNote(instance.address, nullifiedInner, Fr.ZERO);
+        addPendingNote(pendingValue, 1);
+
+        await expect(callSummedValues()).resolves.toEqual([new Fr(settledValue + pendingValue)]);
+      });
     });
 
     describe('getSharedSecrets', () => {
@@ -600,7 +747,7 @@ describe('Utility Execution test suite', () => {
         const ephPksArray = EphemeralArray.fromValues<EmbeddedCurvePoint>(service, [ephPk]);
         const wrongAddress = await AztecAddress.random();
         await expect(utilityExecutionOracle.getSharedSecrets(owner, ephPksArray, wrongAddress)).rejects.toThrow(
-          /expected/,
+          `Contract ${contractAddress} is not allowed to act as ${wrongAddress}`,
         );
       });
 
@@ -615,7 +762,202 @@ describe('Utility Execution test suite', () => {
       });
     });
 
-    describe('getPendingTaggedLogsV2', () => {
+    describe('mlKemEncapsulate', () => {
+      const randomSeed = () => [...randomBytes(KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES)];
+
+      it('encapsulates a shared secret that the secret key decapsulates', () => {
+        const { publicKey, secretKey } = derivePostQuantumKeyPair(GrumpkinScalar.random());
+
+        const { sharedSecret, ciphertext } = utilityExecutionOracle.mlKemEncapsulate(
+          { fields: publicKey.toFields() },
+          randomSeed(),
+        ).value!;
+
+        const decapsulated = mlKemDecapsulate(KemCiphertext.fromFields(ciphertext.fields), secretKey);
+        expect(sharedSecret.fields).toEqual(decapsulated.toFields());
+      });
+
+      it('returns none for a key with out of range coefficients', () => {
+        // Every coefficient of this key is 4095, and ML-KEM-768 allows none above 3328.
+        const publicKey = PostQuantumPublicKey.fromBuffer(Buffer.alloc(PostQuantumPublicKey.SIZE_IN_BYTES, 0xff));
+
+        const encapsulation = utilityExecutionOracle.mlKemEncapsulate({ fields: publicKey.toFields() }, randomSeed());
+
+        expect(encapsulation.isNone()).toBe(true);
+      });
+
+      it('returns none for fields that do not encode a key', () => {
+        const fields = derivePostQuantumKeyPair(GrumpkinScalar.random()).publicKey.toFields();
+        fields[0] = fields[0].add(new Fr(1n << 248n));
+
+        expect(utilityExecutionOracle.mlKemEncapsulate({ fields }, randomSeed()).isNone()).toBe(true);
+      });
+    });
+
+    describe('getHybridSharedSecret', () => {
+      let oracle: UtilityExecutionOracle;
+      let ownerPublicKey: PostQuantumPublicKey;
+
+      /** Creates a hybrid shared secret with the owner, the way a sender does. */
+      const createHybridSharedSecret = async () => {
+        const ephSk = GrumpkinScalar.random();
+        const ephPk = await Grumpkin.mul(Grumpkin.generator, ephSk);
+        const { sharedSecret, ciphertext } = mlKemEncapsulate(
+          ownerPublicKey,
+          randomBytes(KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES),
+        )!;
+        const ownerPoint = await owner.toAddressPoint();
+        const secret = await computeHybridSharedSecret(
+          sharedSecret,
+          await deriveEcdhSharedSecretPoint(ephSk, ownerPoint),
+          ephPk,
+          ownerPoint,
+        );
+
+        return { secret, ephPk, kemCiphertext: { fields: ciphertext.toFields() } };
+      };
+
+      beforeEach(async () => {
+        const { masterIncomingViewingSecretKey, masterTaggingSecretKey } = await deriveKeys(ownerSecretKey);
+        const ownerIvpkMHash = await hashPublicKey(ownerCompleteAddress.publicKeys.ivpkM);
+        keyStore.getMasterSecretKey.mockImplementation((pkMHash: Fr) => {
+          if (pkMHash.equals(ownerIvpkMHash)) {
+            return Promise.resolve(masterIncomingViewingSecretKey);
+          }
+          throw new Error(`Unknown pk_m_hash ${pkMHash}`);
+        });
+        keyStore.getMasterTaggingSecretKey.mockImplementation((account: AztecAddress) => {
+          if (account.equals(owner)) {
+            return Promise.resolve(masterTaggingSecretKey);
+          }
+          throw new Error(`Unknown account ${account}`);
+        });
+
+        ownerPublicKey = derivePostQuantumKeyPair(masterTaggingSecretKey).publicKey;
+        oracle = makeOracle({ contractAddress, scopes: [owner] });
+      });
+
+      it('derives the app-siloed secret of a hybrid shared secret created with the recipient', async () => {
+        const { secret, ephPk, kemCiphertext } = await createHybridSharedSecret();
+
+        const appSiloedSecret = await oracle.getHybridSharedSecret(owner, ephPk, kemCiphertext, contractAddress);
+
+        expect(appSiloedSecret.value).toEqual(await computeAppSiloedHybridSharedSecret(secret, contractAddress));
+      });
+
+      it('returns different app-siloed secrets for different contract addresses', async () => {
+        const { ephPk, kemCiphertext } = await createHybridSharedSecret();
+        const otherContractAddress = await AztecAddress.random();
+        const otherOracle = makeOracle({ contractAddress: otherContractAddress, scopes: [owner] });
+
+        const appSiloedSecret = await oracle.getHybridSharedSecret(owner, ephPk, kemCiphertext, contractAddress);
+        const otherAppSiloedSecret = await otherOracle.getHybridSharedSecret(
+          owner,
+          ephPk,
+          kemCiphertext,
+          otherContractAddress,
+        );
+
+        expect(otherAppSiloedSecret.value).not.toEqual(appSiloedSecret.value);
+      });
+
+      it('derives a different app-siloed secret from another ephemeral public key', async () => {
+        const { ephPk, kemCiphertext } = await createHybridSharedSecret();
+        const { ephPk: otherEphPk } = await createHybridSharedSecret();
+
+        const appSiloedSecret = await oracle.getHybridSharedSecret(owner, ephPk, kemCiphertext, contractAddress);
+        const otherAppSiloedSecret = await oracle.getHybridSharedSecret(
+          owner,
+          otherEphPk,
+          kemCiphertext,
+          contractAddress,
+        );
+
+        expect(otherAppSiloedSecret.isSome()).toBe(true);
+        expect(otherAppSiloedSecret.value).not.toEqual(appSiloedSecret.value);
+      });
+
+      it('derives a different app-siloed secret from another KEM ciphertext', async () => {
+        const { ephPk, kemCiphertext } = await createHybridSharedSecret();
+        const { kemCiphertext: otherKemCiphertext } = await createHybridSharedSecret();
+
+        const appSiloedSecret = await oracle.getHybridSharedSecret(owner, ephPk, kemCiphertext, contractAddress);
+        const otherAppSiloedSecret = await oracle.getHybridSharedSecret(
+          owner,
+          ephPk,
+          otherKemCiphertext,
+          contractAddress,
+        );
+
+        expect(otherAppSiloedSecret.isSome()).toBe(true);
+        expect(otherAppSiloedSecret.value).not.toEqual(appSiloedSecret.value);
+      });
+
+      it('returns none for an ephemeral public key that is not on the curve', async () => {
+        const { ephPk, kemCiphertext } = await createHybridSharedSecret();
+        const offCurve = { x: ephPk.x, y: ephPk.y.add(Fr.ONE) };
+
+        const appSiloedSecret = await oracle.getHybridSharedSecret(owner, offCurve, kemCiphertext, contractAddress);
+
+        expect(appSiloedSecret.isNone()).toBe(true);
+      });
+
+      it('returns none for an ephemeral public key at infinity', async () => {
+        const { kemCiphertext } = await createHybridSharedSecret();
+
+        const appSiloedSecret = await oracle.getHybridSharedSecret(
+          owner,
+          Point.INFINITY,
+          kemCiphertext,
+          contractAddress,
+        );
+
+        expect(appSiloedSecret.isNone()).toBe(true);
+      });
+
+      it('returns none for fields that do not encode a KEM ciphertext', async () => {
+        const { ephPk, kemCiphertext } = await createHybridSharedSecret();
+        const fields = [...kemCiphertext.fields];
+        fields[0] = fields[0].add(new Fr(1n << 248n));
+
+        const appSiloedSecret = await oracle.getHybridSharedSecret(owner, ephPk, { fields }, contractAddress);
+
+        expect(appSiloedSecret.isNone()).toBe(true);
+      });
+
+      it('returns none for a recipient whose keys are not held', async () => {
+        const { ephPk, kemCiphertext } = await createHybridSharedSecret();
+
+        // `scope` is in the allowed scopes of this oracle, but was never registered as an account.
+        const appSiloedSecret = await utilityExecutionOracle.getHybridSharedSecret(
+          scope,
+          ephPk,
+          kemCiphertext,
+          contractAddress,
+        );
+
+        expect(appSiloedSecret.isNone()).toBe(true);
+      });
+
+      it('rejects when contract address does not match execution context', async () => {
+        const { ephPk, kemCiphertext } = await createHybridSharedSecret();
+        const wrongAddress = await AztecAddress.random();
+
+        await expect(oracle.getHybridSharedSecret(owner, ephPk, kemCiphertext, wrongAddress)).rejects.toThrow(
+          `Contract ${contractAddress} is not allowed to act as ${wrongAddress}`,
+        );
+      });
+
+      it('rejects a recipient outside the allowed scopes', async () => {
+        const { ephPk, kemCiphertext } = await createHybridSharedSecret();
+
+        await expect(
+          utilityExecutionOracle.getHybridSharedSecret(owner, ephPk, kemCiphertext, contractAddress),
+        ).rejects.toThrow(/not in the allowed scopes/);
+      });
+    });
+
+    describe('getPendingTaggedLogsV5', () => {
       const service = new EphemeralArrayService();
 
       it("uses the provided secret's delivery mode when querying pending log tags", async () => {
@@ -623,11 +965,11 @@ describe('Utility Execution test suite', () => {
         const providedMode = OnchainDeliveryMode.CONSTRAINED;
         const providedSecrets: ProvidedSecret[] = [{ secret: sharedSecret, mode: providedMode }];
         const constrainedModeTag = await SiloedTag.compute({
-          extendedSecret: new AppTaggingSecret(sharedSecret, contractAddress, providedMode),
+          extendedSecret: new MessagingSecret(sharedSecret, contractAddress, providedMode),
           index: 0,
         });
         const sameSecretUnconstrainedModeTag = await SiloedTag.compute({
-          extendedSecret: new AppTaggingSecret(sharedSecret, contractAddress, OnchainDeliveryMode.UNCONSTRAINED),
+          extendedSecret: new MessagingSecret(sharedSecret, contractAddress, OnchainDeliveryMode.UNCONSTRAINED),
           index: 0,
         });
         expect(constrainedModeTag.equals(sameSecretUnconstrainedModeTag)).toBe(false);
@@ -654,7 +996,12 @@ describe('Utility Execution test suite', () => {
         });
 
         const oracle = makeOracle({ scopes: [owner] });
-        const result = await oracle.getPendingTaggedLogsV2(owner, EphemeralArray.fromValues(service, providedSecrets));
+        const result = await oracle.getPendingTaggedLogsV5(
+          owner,
+          ALL_STREAM_KINDS,
+          ALL_LEGACY_STREAM_KINDS,
+          EphemeralArray.fromValues(service, providedSecrets),
+        );
 
         const queried = aztecNode.getPrivateLogsByTags.mock.calls.flatMap(([query]) =>
           query.tags.map(entry => ('tag' in entry ? entry.tag.value.toString() : entry.value.toString())),
@@ -672,6 +1019,7 @@ describe('Utility Execution test suite', () => {
               blockNumber: log.blockNumber,
               blockHash: log.blockHash.toFr(),
             },
+            messagingSecret: sharedSecret,
           },
         ]);
       });
@@ -679,8 +1027,10 @@ describe('Utility Execution test suite', () => {
       it('rejects a scope outside the allowed scopes', async () => {
         const outOfScope = await AztecAddress.random();
         await expect(
-          utilityExecutionOracle.getPendingTaggedLogsV2(
+          utilityExecutionOracle.getPendingTaggedLogsV5(
             outOfScope,
+            ALL_STREAM_KINDS,
+            ALL_LEGACY_STREAM_KINDS,
             EphemeralArray.fromValues<ProvidedSecret>(service, []),
           ),
         ).rejects.toThrow(/not in the allowed scopes/);
@@ -705,6 +1055,66 @@ describe('Utility Execution test suite', () => {
         );
 
         expect(result.readAll(service)).toEqual([true, false, true]);
+      });
+    });
+
+    describe('getAllNotes', () => {
+      const service = new EphemeralArrayService();
+      const storageSlot = new Fr(13);
+      const storedValues = [5, 11, 0, 8, 3, 1, 10, 7, 2, 9, 4, 6];
+      const wholeField = Fr.SIZE_IN_BYTES;
+
+      const valuesOf = (notes: EphemeralArray<NoteData>) =>
+        notes.readAll(service).map(({ note }) => Number(note.items[0].toBigInt()));
+
+      beforeEach(async () => {
+        noteStore.getNotes.mockResolvedValue(
+          await Promise.all(
+            storedValues.map(value =>
+              NoteDao.random({ contractAddress, storageSlot, note: new Note([new Fr(value)]) }),
+            ),
+          ),
+        );
+      });
+
+      it('returns every note when nothing is selected', async () => {
+        const notes = await utilityExecutionOracle.getAllNotes(
+          Option.none(),
+          storageSlot,
+          0,
+          [0],
+          [0],
+          [0],
+          [Fr.ZERO],
+          [0],
+          [0],
+          [0],
+          [0],
+          [SortOrder.NADA],
+          NoteStatus.ACTIVE,
+        );
+
+        expect(valuesOf(notes)).toEqual(storedValues);
+      });
+
+      it('returns every selected note, sorted as requested', async () => {
+        const notes = await utilityExecutionOracle.getAllNotes(
+          Option.none(),
+          storageSlot,
+          1,
+          [0],
+          [0],
+          [wholeField],
+          [new Fr(3)],
+          [Comparator.GTE],
+          [0],
+          [0],
+          [wholeField],
+          [SortOrder.ASC],
+          NoteStatus.ACTIVE,
+        );
+
+        expect(valuesOf(notes)).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11]);
       });
     });
 
@@ -811,31 +1221,12 @@ describe('Utility Execution test suite', () => {
         const otherContract = await AztecAddress.random();
 
         await expect(utilityExecutionOracle.getSettledNoteOrigin(noteHash, otherContract, noteNonce)).rejects.toThrow(
-          `Contract ${otherContract} is not allowed to access ${contractAddress}'s PXE DB`,
+          `Contract ${contractAddress} is not allowed to act as ${otherContract}`,
         );
       });
     });
 
     describe('tx effect oracles', () => {
-      const makeTxEffect = (txHash: TxHash) => TxEffect.from({ ...TxEffect.empty(), txHash });
-      const makeMinedReceipt = (
-        txHash: TxHash,
-        txEffect = makeTxEffect(txHash),
-        blockNumber = BlockNumber(syncedBlockNumber),
-      ) =>
-        new MinedTxReceipt(
-          txHash,
-          TxStatus.FINALIZED,
-          TxExecutionResult.SUCCESS,
-          0n,
-          BlockHash.random(),
-          blockNumber,
-          SlotNumber(1),
-          0,
-          EpochNumber(1),
-          txEffect,
-        );
-
       describe('getTxEffect', () => {
         it('returns the effect of a settled tx', async () => {
           const oracle = makeOracle({ scopes: [scope] });
@@ -1021,7 +1412,7 @@ describe('Utility Execution test suite', () => {
         const secret = Fr.random();
         const mode = OnchainDeliveryMode.CONSTRAINED;
         const tag = await SiloedTag.compute({
-          extendedSecret: new AppTaggingSecret(secret, contractAddress, mode),
+          extendedSecret: new MessagingSecret(secret, contractAddress, mode),
           index: 0,
         });
         const log = {
@@ -1039,8 +1430,10 @@ describe('Utility Execution test suite', () => {
           Promise.resolve(query.tags.map(entry => (('tag' in entry ? entry.tag : entry).equals(tag) ? [log] : []))),
         );
 
-        await oracle.getPendingTaggedLogsV2(
+        await oracle.getPendingTaggedLogsV5(
           owner,
+          ALL_STREAM_KINDS,
+          ALL_LEGACY_STREAM_KINDS,
           EphemeralArray.fromValues<ProvidedSecret>(service, [{ secret, mode }]),
         );
         await oracle.validateAndStoreEnqueuedNotesAndEvents(
@@ -1062,7 +1455,10 @@ describe('Utility Execution test suite', () => {
         const first = await makeNoteRequest(txHash);
         const second = await makeNoteRequest(txHash);
         aztecNode.getTxReceipt.mockResolvedValue(
-          makeMinedReceiptWithNoteHashes(txHash, [first.uniqueNoteHash, second.uniqueNoteHash]),
+          makeMinedReceipt(
+            txHash,
+            TxEffect.from({ ...TxEffect.empty(), txHash, noteHashes: [first.uniqueNoteHash, second.uniqueNoteHash] }),
+          ),
         );
 
         await oracle.validateAndStoreEnqueuedNotesAndEvents(
@@ -1076,11 +1472,69 @@ describe('Utility Execution test suite', () => {
         expect(storedNotes.map(note => note.noteHash)).toEqual([first.request.noteHash, second.request.noteHash]);
       });
 
-      async function makeNoteRequest(txHash: TxHash) {
+      it('rejects a note of another contract, storing none of its batch', async () => {
+        const oracle = makeOracle({ contractAddress, scopes: [owner] });
+        const otherContract = await AztecAddress.random();
+        const txHash = TxHash.random();
+        const own = await makeNoteRequest(txHash);
+        const foreign = await makeNoteRequest(txHash, otherContract);
+        aztecNode.getTxReceipt.mockResolvedValue(
+          makeMinedReceipt(
+            txHash,
+            TxEffect.from({ ...TxEffect.empty(), txHash, noteHashes: [own.uniqueNoteHash, foreign.uniqueNoteHash] }),
+          ),
+        );
+
+        await expect(
+          oracle.validateAndStoreEnqueuedNotesAndEvents(
+            EphemeralArray.fromValues(service, [own.request, foreign.request]),
+            EphemeralArray.fromValues<EventValidationRequest>(service, []),
+            owner,
+          ),
+        ).rejects.toThrow(`Contract ${contractAddress} is not allowed to act as ${otherContract}`);
+        expect(noteStore.addNotes).not.toHaveBeenCalled();
+      });
+
+      it('stores an event of another contract', async () => {
+        const oracle = makeOracle({ contractAddress, scopes: [owner] });
+        const otherContract = await AztecAddress.random();
+        const txHash = TxHash.random();
+        const eventTypeId = EventSelector.random();
+        const randomness = Fr.random();
+        const serializedEvent = [Fr.random()];
+        const eventCommitment = await computePrivateEventCommitment(randomness, eventTypeId.toField(), serializedEvent);
+        const siloedEventCommitment = await siloNullifier(otherContract, eventCommitment);
+        const request = new EventValidationRequest(
+          otherContract,
+          eventTypeId,
+          randomness,
+          serializedEvent,
+          eventCommitment,
+          txHash,
+        );
+        aztecNode.getTxReceipt.mockResolvedValue(
+          makeMinedReceipt(txHash, TxEffect.from({ ...TxEffect.empty(), txHash, nullifiers: [siloedEventCommitment] })),
+        );
+
+        await oracle.validateAndStoreEnqueuedNotesAndEvents(
+          EphemeralArray.fromValues<NoteValidationRequest>(service, []),
+          EphemeralArray.fromValues(service, [request]),
+          owner,
+        );
+
+        const [, , storedContent, storedCommitment, metadata] = privateEventStore.storePrivateEventLog.mock.calls[0];
+        expect([metadata.contractAddress, storedContent, storedCommitment]).toEqual([
+          otherContract,
+          serializedEvent,
+          siloedEventCommitment,
+        ]);
+      });
+
+      async function makeNoteRequest(txHash: TxHash, noteContractAddress: AztecAddress = contractAddress) {
         const noteNonce = Fr.random();
         const noteHash = Fr.random();
         const request = new NoteValidationRequest(
-          contractAddress,
+          noteContractAddress,
           owner,
           Fr.random(),
           Fr.random(),
@@ -1090,23 +1544,11 @@ describe('Utility Execution test suite', () => {
           Fr.random(),
           txHash,
         );
-        const uniqueNoteHash = await computeUniqueNoteHash(noteNonce, await siloNoteHash(contractAddress, noteHash));
-        return { request, uniqueNoteHash };
-      }
-
-      function makeMinedReceiptWithNoteHashes(txHash: TxHash, noteHashes: Fr[]) {
-        return new MinedTxReceipt(
-          txHash,
-          TxStatus.FINALIZED,
-          TxExecutionResult.SUCCESS,
-          0n,
-          BlockHash.random(),
-          BlockNumber(syncedBlockNumber),
-          SlotNumber(1),
-          0,
-          EpochNumber(1),
-          TxEffect.from({ ...TxEffect.empty(), txHash, noteHashes }),
+        const uniqueNoteHash = await computeUniqueNoteHash(
+          noteNonce,
+          await siloNoteHash(noteContractAddress, noteHash),
         );
+        return { request, uniqueNoteHash };
       }
     });
 
@@ -1240,7 +1682,7 @@ describe('Utility Execution test suite', () => {
         const otherContract = await AztecAddress.random();
         expect(() =>
           oracle.recordFact(otherContract, accountScope(), typeId, collectionId, factTypeId, payloadOf(1), noBlock),
-        ).toThrow(/not allowed to access/);
+        ).toThrow(/not allowed to act as/);
       });
 
       it('rejects a scope outside the allowed list', async () => {
@@ -1279,20 +1721,26 @@ describe('Utility Execution test suite', () => {
         addressStore,
         aztecNode,
         recipientTaggingStore,
-        taggingSecretSourcesStore,
+        messagingSecretSourcesStore,
+        caches: createPxeCaches(),
         capsuleService: new CapsuleService(capsuleStore, scopes),
         factService: new FactService(factStore, scopes),
         privateEventStore,
         txResolver,
         contractSyncService,
         changeSetId: 'test-change-set-id',
+        noteCache: undefined,
         scopes,
         l2TipsStore,
         simulator,
         utilityExecutor: () => Promise.resolve(),
         transientArrayService: new TransientArrayService(),
+        ephemeralArrayService: new EphemeralArrayService(),
         ...rest,
       });
     };
   });
 });
+
+const ALL_STREAM_KINDS = BoundedVec.from({ data: STREAM_KINDS, maxLength: STREAM_KINDS.length });
+const ALL_LEGACY_STREAM_KINDS = BoundedVec.from({ data: LEGACY_STREAM_KINDS, maxLength: LEGACY_STREAM_KINDS.length });

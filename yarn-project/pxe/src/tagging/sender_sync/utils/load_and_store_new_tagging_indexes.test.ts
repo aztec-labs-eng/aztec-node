@@ -3,38 +3,41 @@ import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { BlockHash } from '@aztec-labs/stdlib/block';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/server';
 import {
-  type AppTaggingSecret,
+  type MessagingSecret,
   OnchainDeliveryMode,
   type PrivateLogsQuery,
   type SiloedTag,
   randomLogResult,
 } from '@aztec-labs/stdlib/logs';
-import { randomAppTaggingSecret } from '@aztec-labs/stdlib/testing';
+import { randomMessagingSecret } from '@aztec-labs/stdlib/testing';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
 import type { SenderTaggingStore } from '../../../storage/tagging_store/sender_tagging_store.js';
+import { SiloedTagCache } from '../../siloed_tag_cache.js';
 import { computeSiloedTagForIndex, extractTags } from '../../testing/tag_query_test_utils.js';
 import { loadAndStoreNewTaggingIndexes } from './load_and_store_new_tagging_indexes.js';
 
 const MOCK_ANCHOR = { hash: BlockHash.random(), number: BlockNumber(100) };
 
 describe('loadAndStoreNewTaggingIndexes', () => {
-  let secret: AppTaggingSecret;
+  let secret: MessagingSecret;
   let aztecNode: MockProxy<AztecNode>;
   let taggingStore: MockProxy<SenderTaggingStore>;
+  let siloedTagCache: SiloedTagCache;
 
   function makeLog(txHash: TxHash, _tag: Fr) {
     return { ...randomLogResult(), txHash };
   }
 
   beforeAll(async () => {
-    secret = await randomAppTaggingSecret(OnchainDeliveryMode.UNCONSTRAINED);
+    secret = await randomMessagingSecret(OnchainDeliveryMode.UNCONSTRAINED);
   });
 
   beforeEach(() => {
     aztecNode = mock<AztecNode>();
     taggingStore = mock<SenderTaggingStore>();
+    siloedTagCache = new SiloedTagCache();
   });
 
   it('no logs found for the given window', async () => {
@@ -43,7 +46,7 @@ describe('loadAndStoreNewTaggingIndexes', () => {
       return Promise.resolve(tags.map(() => []));
     });
 
-    await loadAndStoreNewTaggingIndexes(secret, 0, 10, aztecNode, taggingStore, MOCK_ANCHOR, 'test');
+    await loadAndStoreNewTaggingIndexes(secret, 0, 10, aztecNode, taggingStore, siloedTagCache, MOCK_ANCHOR, 'test');
 
     expect(taggingStore.mergePendingIndexes).not.toHaveBeenCalled();
   });
@@ -58,7 +61,7 @@ describe('loadAndStoreNewTaggingIndexes', () => {
       return Promise.resolve(tags.map((t: SiloedTag) => (t.equals(tag) ? [makeLog(txHash, tag.value)] : [])));
     });
 
-    await loadAndStoreNewTaggingIndexes(secret, 0, 10, aztecNode, taggingStore, MOCK_ANCHOR, 'test');
+    await loadAndStoreNewTaggingIndexes(secret, 0, 10, aztecNode, taggingStore, siloedTagCache, MOCK_ANCHOR, 'test');
 
     expect(taggingStore.mergePendingIndexes).toHaveBeenCalledTimes(1);
     expect(taggingStore.mergePendingIndexes).toHaveBeenCalledWith(
@@ -89,7 +92,7 @@ describe('loadAndStoreNewTaggingIndexes', () => {
       );
     });
 
-    await loadAndStoreNewTaggingIndexes(secret, 0, 10, aztecNode, taggingStore, MOCK_ANCHOR, 'test');
+    await loadAndStoreNewTaggingIndexes(secret, 0, 10, aztecNode, taggingStore, siloedTagCache, MOCK_ANCHOR, 'test');
 
     expect(taggingStore.mergePendingIndexes).toHaveBeenCalledTimes(1);
     expect(taggingStore.mergePendingIndexes).toHaveBeenCalledWith(
@@ -121,7 +124,7 @@ describe('loadAndStoreNewTaggingIndexes', () => {
       );
     });
 
-    await loadAndStoreNewTaggingIndexes(secret, 0, 10, aztecNode, taggingStore, MOCK_ANCHOR, 'test');
+    await loadAndStoreNewTaggingIndexes(secret, 0, 10, aztecNode, taggingStore, siloedTagCache, MOCK_ANCHOR, 'test');
 
     expect(taggingStore.mergePendingIndexes).toHaveBeenCalledTimes(2);
     expect(taggingStore.mergePendingIndexes).toHaveBeenCalledWith(
@@ -150,7 +153,7 @@ describe('loadAndStoreNewTaggingIndexes', () => {
       );
     });
 
-    await loadAndStoreNewTaggingIndexes(secret, 0, 10, aztecNode, taggingStore, MOCK_ANCHOR, 'test');
+    await loadAndStoreNewTaggingIndexes(secret, 0, 10, aztecNode, taggingStore, siloedTagCache, MOCK_ANCHOR, 'test');
 
     expect(taggingStore.mergePendingIndexes).toHaveBeenCalledTimes(2);
     expect(taggingStore.mergePendingIndexes).toHaveBeenCalledWith(
@@ -202,7 +205,7 @@ describe('loadAndStoreNewTaggingIndexes', () => {
       );
     });
 
-    await loadAndStoreNewTaggingIndexes(secret, 0, 10, aztecNode, taggingStore, MOCK_ANCHOR, 'test');
+    await loadAndStoreNewTaggingIndexes(secret, 0, 10, aztecNode, taggingStore, siloedTagCache, MOCK_ANCHOR, 'test');
 
     expect(taggingStore.mergePendingIndexes).toHaveBeenCalledTimes(3);
     expect(taggingStore.mergePendingIndexes).toHaveBeenCalledWith(
@@ -246,7 +249,16 @@ describe('loadAndStoreNewTaggingIndexes', () => {
       );
     });
 
-    await loadAndStoreNewTaggingIndexes(secret, start, end, aztecNode, taggingStore, MOCK_ANCHOR, 'test');
+    await loadAndStoreNewTaggingIndexes(
+      secret,
+      start,
+      end,
+      aztecNode,
+      taggingStore,
+      siloedTagCache,
+      MOCK_ANCHOR,
+      'test',
+    );
 
     // Only the log at start should be stored; end is exclusive
     expect(taggingStore.mergePendingIndexes).toHaveBeenCalledTimes(1);

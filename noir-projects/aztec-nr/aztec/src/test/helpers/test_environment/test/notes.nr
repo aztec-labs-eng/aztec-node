@@ -4,7 +4,7 @@ use crate::note::{
     note_getter_options::NoteGetterOptions,
     note_viewer_options::NoteViewerOptions,
 };
-use crate::protocol::{address::AztecAddress, traits::FromField};
+use crate::protocol::{address::AztecAddress, constants::MAX_NOTE_HASH_READ_REQUESTS_PER_CALL, traits::FromField};
 use crate::test::{helpers::test_environment::TestEnvironment, mocks::mock_note::MockNote};
 
 global VALUE: Field = 7;
@@ -145,6 +145,26 @@ unconstrained fn view_multiple_discovered_settled_notes() {
         assert_eq(notes.len(), 2);
         assert_eq(notes.get(0), note);
         assert_eq(notes.get(1), other_note);
+    });
+}
+
+#[test]
+unconstrained fn view_more_discovered_settled_notes_than_a_private_function_can_read() {
+    let (env, owner) = setup();
+
+    let note_count = MAX_NOTE_HASH_READ_REQUESTS_PER_CALL + 1;
+    for i in 0..note_count {
+        let note = MockNote::new(VALUE + i as Field).build_note();
+        let note_message = env.private_context(|context| create_note(context, owner, STORAGE_SLOT, note));
+        env.discover_note(note_message);
+    }
+
+    env.utility_context(|_| {
+        let options = NoteViewerOptions::new().set_owner(owner);
+        let notes = view_notes(STORAGE_SLOT, options);
+
+        assert_eq(notes.len(), note_count);
+        notes.for_each(|i, note| assert_eq(note, MockNote::new(VALUE + i as Field).build_note()));
     });
 }
 

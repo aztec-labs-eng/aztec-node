@@ -6,7 +6,7 @@ import { sleep } from '@aztec-labs/foundation/sleep';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/server';
 import { OnchainDeliveryMode, type PrivateLogsQuery, randomLogResult } from '@aztec-labs/stdlib/logs';
-import { randomAppTaggingSecret } from '@aztec-labs/stdlib/testing';
+import { randomMessagingSecret } from '@aztec-labs/stdlib/testing';
 import { BlockHeader } from '@aztec-labs/stdlib/tx';
 import { mkdir, writeFile } from 'fs/promises';
 import { type MockProxy, mock } from 'jest-mock-extended';
@@ -15,6 +15,7 @@ import path from 'path';
 import { withRecording } from '../../node/benchmarked_node.js';
 import { RecipientTaggingStore } from '../../storage/tagging_store/recipient_tagging_store.js';
 import { UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN, syncTaggedPrivateLogs } from '../index.js';
+import { SiloedTagCache } from '../siloed_tag_cache.js';
 import { computeSiloedTagForIndex, extractTags } from '../testing/tag_query_test_utils.js';
 
 /**
@@ -164,7 +165,7 @@ describeBench('syncTaggedPrivateLogs constrained-sync bench', () => {
     aztecNode.getPrivateLogsByTags.mockReset();
     const taggingStore = new RecipientTaggingStore(await openTmpStore('bench'));
     taggingStore.beginChangeSet(CHANGE_SET_ID);
-    const secrets = await Promise.all(times(secretCount, () => randomAppTaggingSecret(deliveryMode)));
+    const secrets = await Promise.all(times(secretCount, () => randomMessagingSecret(deliveryMode)));
 
     // Seed the persisted finalized indexes to simulate a recipient that already synced prior finalized messages. The
     // per-secret writes are independent, so run them concurrently.
@@ -200,6 +201,7 @@ describeBench('syncTaggedPrivateLogs constrained-sync bench', () => {
       secrets,
       benchmarkedNode,
       taggingStore,
+      new SiloedTagCache(),
       ANCHOR_BLOCK_HEADER,
       FINALIZED_BLOCK_NUMBER,
       CHANGE_SET_ID,

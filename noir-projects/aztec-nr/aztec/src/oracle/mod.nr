@@ -24,6 +24,8 @@ pub mod aes128_decrypt;
 #[generate_oracle_tests]
 pub mod auth_witness;
 #[generate_oracle_tests]
+pub(crate) mod authorize_classical_offchain_delivery;
+#[generate_oracle_tests]
 pub mod block_header;
 pub mod block_reference;
 #[generate_oracle_tests]
@@ -57,10 +59,10 @@ pub mod resolve_custom_request;
     @[
         // TODO: needs a hand-written multi-scenario synthesizer entry (enum-like type with private fields,
         // one named scenario per constructor) on both sides.
-        quote { resolve_tagging_strategy_oracle },
+        quote { resolve_messaging_secret_strategy_oracle },
     ],
 )]
-pub mod resolve_tagging_strategy;
+pub mod resolve_messaging_secret_strategy;
 #[generate_oracle_tests]
 pub mod tx_phase;
 #[generate_oracle_tests]
@@ -75,6 +77,8 @@ pub mod get_l1_to_l2_membership_witness;
 pub mod get_nullifier_membership_witness;
 #[generate_oracle_tests]
 pub mod get_public_data_witness;
+#[generate_oracle_tests]
+pub mod hybrid_shared_secret;
 #[generate_oracle_tests_excluding(
     @[
         // TODO: cover once the test resolver can serve EphemeralArray contents.
@@ -99,10 +103,13 @@ pub mod logs;
     ],
 )]
 pub mod message_processing;
+#[generate_oracle_tests]
+pub(crate) mod mlkem_encapsulate;
 #[generate_oracle_tests_excluding(
     @[
         // TODO: implement once the test resolver can serve EphemeralArray contents.
         quote { get_notes_oracle },
+        quote { get_all_notes_oracle },
     ],
 )]
 pub mod notes;

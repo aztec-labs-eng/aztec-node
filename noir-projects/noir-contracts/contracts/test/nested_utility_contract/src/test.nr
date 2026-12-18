@@ -58,7 +58,7 @@ unconstrained fn read_sync_call_result(
 unconstrained fn same_contract_utility_call_from_utility_succeeds() {
     let (env, _, addr_a, _) = setup();
 
-    let result: Field = env.execute_utility(NestedUtility::at(addr_a).pow_utility(2, 10));
+    let result: Field = env.execute_utility([], NestedUtility::at(addr_a).pow_utility(2, 10));
     assert_eq(result, 1024);
 }
 
@@ -74,7 +74,7 @@ unconstrained fn same_contract_utility_call_from_private_succeeds() {
 unconstrained fn cross_contract_utility_call_from_utility_denied_by_default() {
     let (env, _, addr_a, addr_b) = setup();
 
-    let _: Field = env.execute_utility(NestedUtility::at(addr_a).delegate_pow_utility(addr_b, 2, 3));
+    let _: Field = env.execute_utility([], NestedUtility::at(addr_a).delegate_pow_utility(addr_b, 2, 3));
 }
 
 #[test(should_fail_with = "Cross-contract utility call denied")]
@@ -89,6 +89,7 @@ unconstrained fn cross_contract_utility_call_from_utility_succeeds_with_authoriz
     let (env, _, addr_a, addr_b) = setup();
 
     let result: Field = env.execute_utility_opts(
+        [],
         ExecuteUtilityOptions::new().with_authorized_utility_call_targets([addr_b]),
         NestedUtility::at(addr_a).delegate_pow_utility(addr_b, 2, 3),
     );
@@ -135,7 +136,7 @@ unconstrained fn all_call_types_succeed_with_all_utility_call_targets_authorized
     let (env, account, addr_a, addr_b) = setup_with_opts(TestEnvironmentOptions::new()
         .with_all_utility_call_targets_authorized());
 
-    let utility_result = env.execute_utility(NestedUtility::at(addr_a).delegate_pow_utility(addr_b, 2, 3));
+    let utility_result = env.execute_utility([], NestedUtility::at(addr_a).delegate_pow_utility(addr_b, 2, 3));
     assert_eq(utility_result, 8);
 
     let private_result = env.call_private(account, NestedUtility::at(addr_a).delegate_pow_private(addr_b, 2, 3));
@@ -178,7 +179,7 @@ unconstrained fn sync_state_call_denied_by_default() {
 unconstrained fn top_level_utility_observes_no_caller_by_default() {
     let (env, _, addr_a, _) = setup();
 
-    let result = env.execute_utility(NestedUtility::at(addr_a).get_msg_sender());
+    let result = env.execute_utility([], NestedUtility::at(addr_a).get_msg_sender());
     assert_eq(result, Option::none());
 }
 
@@ -188,6 +189,7 @@ unconstrained fn with_from_sets_observed_msg_sender() {
     let caller = AztecAddress::from_field(42);
 
     let result = env.execute_utility_opts(
+        [],
         ExecuteUtilityOptions::new().with_from(caller),
         NestedUtility::at(addr_a).get_msg_sender(),
     );
@@ -199,6 +201,7 @@ unconstrained fn cross_contract_utility_call_observes_calling_contract_as_msg_se
     let (env, _, addr_a, addr_b) = setup();
 
     let result = env.execute_utility_opts(
+        [],
         ExecuteUtilityOptions::new().with_authorized_utility_call_targets([addr_b]),
         NestedUtility::at(addr_a).delegate_get_msg_sender(addr_b),
     );
