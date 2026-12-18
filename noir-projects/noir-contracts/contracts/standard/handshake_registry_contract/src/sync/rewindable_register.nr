@@ -1,16 +1,16 @@
 use aztec::{
     ephemeral::EphemeralArray,
     facts::{
-        delete_fact_collection, deserialize_payload, Fact, FactCollection, FactScope, get_fact_collection,
-        record_retractable_fact, serialize_payload,
+        custom_type_id, delete_fact_collection, deserialize_payload, Fact, FactCollection, FactScope,
+        get_fact_collection, record_retractable_fact, serialize_payload,
     },
     oracle::block_reference::BlockReference,
-    protocol::{address::AztecAddress, hash::sha256_to_field, traits::{Deserialize, Serialize}},
+    protocol::{address::AztecAddress, traits::{Deserialize, Serialize}},
 };
 
 /// Fact type id of a register version. Registers are distinguished by their collection type and id, so all of them
 /// share a single fact type.
-global REWINDABLE_REGISTER_VALUE: Field = sha256_to_field("HANDSHAKE_REGISTRY::REWINDABLE_REGISTER_VALUE".as_bytes());
+global REWINDABLE_REGISTER_VALUE: Field = custom_type_id("REWINDABLE_REGISTER_VALUE");
 
 /// A reorg-aware mutable value.
 ///

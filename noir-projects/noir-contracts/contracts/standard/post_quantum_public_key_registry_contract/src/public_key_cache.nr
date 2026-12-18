@@ -1,26 +1,30 @@
 use aztec::{
-    facts::{deserialize_payload, Fact, FactScope, get_fact_collection, record_retractable_fact, serialize_payload},
+    facts::{
+        custom_type_id, deserialize_payload, Fact, FactScope, get_fact_collection, record_retractable_fact,
+        serialize_payload,
+    },
     keys::post_quantum::mlkem768::PostQuantumPublicKey,
     oracle::block_reference::BlockReference,
-    protocol::{address::AztecAddress, hash::sha256_to_field, traits::ToField},
+    protocol::{address::AztecAddress, traits::ToField},
 };
 
-/// Fact-collection type ID of the post-quantum public key caches.
+/// Type of the collections that cache post-quantum public keys.
 ///
 /// Each account has its own collection, identified by the account's address, which caches the account's key so that
 /// later reads need no node roundtrip.
 ///
-/// ## Lifecycle
+/// ## Facts
 ///
-/// A collection is in one of two states:
+/// - `POST_QUANTUM_PUBLIC_KEY_READ`: the key was found on the node.
 ///
-/// - **Empty**: the account's key has not been found on this device.
-/// - **Cached**: the collection holds a single `POST_QUANTUM_PUBLIC_KEY_READ` fact with the key.
+/// ## States
 ///
-/// The first read that finds the key takes the collection from **Empty** to **Cached**, with the block the key was
-/// published in as the fact's origin. It only goes back to **Empty** if that block is re-orged out, which retracts the
-/// fact. Reads never record a second fact, and collections are never deleted: a registered key never changes, so a
-/// cached key never becomes stale (outside of reorgs).
+/// - **Cached**: the collection has a single `POST_QUANTUM_PUBLIC_KEY_READ` fact, which the first read that finds the
+///   key records. Reads never record a second fact.
+///
+/// ## Termination
+///
+/// Collections are never deleted: a registered key never changes, so a cached key never becomes stale.
 ///
 /// ## Scope
 ///
@@ -28,14 +32,11 @@ use aztec::{
 /// reading it and is public anyway. All accounts therefore share the cached key. This only reveals to them that the
 /// key has been read on this device before, not which account nor contract read it, and other contracts cannot access
 /// the collection directly.
-global POST_QUANTUM_PUBLIC_KEY_CACHE_TYPE_ID: Field = sha256_to_field(
-    "POST_QUANTUM_PUBLIC_KEY_REGISTRY::POST_QUANTUM_PUBLIC_KEY_CACHE".as_bytes(),
-);
+global POST_QUANTUM_PUBLIC_KEY_CACHE_TYPE_ID: Field = custom_type_id("POST_QUANTUM_PUBLIC_KEY_CACHE");
 
-/// Fact type ID of a key found on the node. Its payload is the key's fields.
-global POST_QUANTUM_PUBLIC_KEY_READ: Field = sha256_to_field(
-    "POST_QUANTUM_PUBLIC_KEY_REGISTRY::POST_QUANTUM_PUBLIC_KEY_READ".as_bytes(),
-);
+/// The key was found on the node. Its payload is the key's fields, and its origin block is the block the key was
+/// published in.
+global POST_QUANTUM_PUBLIC_KEY_READ: Field = custom_type_id("POST_QUANTUM_PUBLIC_KEY_READ");
 
 /// Returns `account`'s cached key, if it was cached and had been published by `anchor_block_number`.
 pub(crate) unconstrained fn get_cached_public_key(

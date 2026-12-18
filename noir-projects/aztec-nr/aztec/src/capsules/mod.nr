@@ -1,9 +1,15 @@
-use crate::oracle::capsules;
+use crate::oracle::capsules::{copy_oracle, delete_oracle, load, set_capsule_oracle};
 use crate::protocol::{address::AztecAddress, traits::{Deserialize, Serialize}};
 
-/// A dynamically sized array backed by PXE's non-volatile database (called capsules). Values are persisted until
-/// deleted, so they can be e.g. stored during simulation of a transaction and later retrieved during witness
-/// generation. All values are scoped per contract address, so external contracts cannot access them.
+/// A dynamically sized array backed by PXE's non-volatile database (called capsules).
+///
+/// Values are persisted until deleted, so they can be e.g. stored during simulation of a transaction and later
+/// retrieved during witness generation. All values are scoped per contract address, so external contracts cannot
+/// access them.
+///
+/// Deprecated: use an [`EphemeralArray`](crate::ephemeral::EphemeralArray) or a
+/// [`TransientArray`](crate::transient::TransientArray) for data that only lives during the transaction, and
+/// [facts](crate::facts), which handle reorgs, for data that must be persisted.
 pub struct CapsuleArray<T> {
     contract_address: AztecAddress,
     /// The base slot is where the array length is stored in capsules. Array elements are stored in consecutive slots
@@ -21,6 +27,7 @@ impl<T> CapsuleArray<T> {
     /// Array elements are stored in contiguous slots
     /// following the base slot, so there should be sufficient space between array base slots to accommodate elements.
     /// A reasonable strategy is to make the base slot a hash of a unique value.
+    #[deprecated("use EphemeralArray for data within a transaction, or facts, which handle reorgs, for persisted data")]
     pub unconstrained fn at(contract_address: AztecAddress, base_slot: Field, scope: AztecAddress) -> Self {
         Self { contract_address, base_slot, scope }
     }
@@ -28,7 +35,7 @@ impl<T> CapsuleArray<T> {
     /// Returns the number of elements stored in the array.
     pub unconstrained fn len(self) -> u32 {
         // An uninitialized array defaults to a length of 0.
-        capsules::load(self.contract_address, self.base_slot, self.scope).unwrap_or(0) as u32
+        load(self.contract_address, self.base_slot, self.scope).unwrap_or(0) as u32
     }
 
     /// Stores a value at the end of the array.
@@ -40,19 +47,19 @@ impl<T> CapsuleArray<T> {
 
         // The slot corresponding to the index `current_length` is the first slot immediately after the end of the
         // array, which is where we want to place the new value.
-        capsules::store(
+        set_capsule_oracle(
             self.contract_address,
             self.slot_at(current_length),
-            value,
+            value.serialize(),
             self.scope,
         );
 
         // Then we simply update the length.
         let new_length = current_length + 1;
-        capsules::store(
+        set_capsule_oracle(
             self.contract_address,
             self.base_slot,
-            new_length,
+            new_length.serialize(),
             self.scope,
         );
     }
@@ -64,7 +71,7 @@ impl<T> CapsuleArray<T> {
     {
         assert(index < self.len(), "Attempted to read past the length of a CapsuleArray");
 
-        capsules::load(self.contract_address, self.slot_at(index), self.scope).unwrap()
+        load(self.contract_address, self.slot_at(index), self.scope).unwrap()
     }
 
     /// Deletes the value stored in the array at `index`. Throws if the index is out of bounds.
@@ -76,8 +83,8 @@ impl<T> CapsuleArray<T> {
         // array past the removed element one slot backward so that we don't end up with a gap and preserve the
         // contiguous slots. We can skip this when deleting the last element however.
         if index != current_length - 1 {
-            // The source and destination regions overlap, but `copy` supports this.
-            capsules::copy(
+            // The source and destination regions overlap, but `copy_oracle` supports this.
+            copy_oracle(
                 self.contract_address,
                 self.slot_at(index + 1),
                 self.slot_at(index),
@@ -88,15 +95,15 @@ impl<T> CapsuleArray<T> {
 
         // We can now delete the last element (which has either been copied to the slot immediately before it, or was
         // the element we meant to delete in the first place) and update the length.
-        capsules::delete(
+        delete_oracle(
             self.contract_address,
             self.slot_at(current_length - 1),
             self.scope,
         );
-        capsules::store(
+        set_capsule_oracle(
             self.contract_address,
             self.base_slot,
-            current_length - 1,
+            (current_length - 1).serialize(),
             self.scope,
         );
     }
@@ -138,7 +145,7 @@ mod test {
         env.private_context(|context| {
             let contract_address = context.this_address();
 
-            let array: CapsuleArray<Field> = CapsuleArray::at(contract_address, SLOT, scope);
+            let array: CapsuleArray<Field> = CapsuleArray { contract_address, base_slot: SLOT, scope };
             assert_eq(array.len(), 0);
         });
     }
@@ -150,7 +157,7 @@ mod test {
         env.private_context(|context| {
             let contract_address = context.this_address();
 
-            let array = CapsuleArray::at(contract_address, SLOT, scope);
+            let array = CapsuleArray { contract_address, base_slot: SLOT, scope };
             let _: Field = array.get(0);
         });
     }
@@ -162,7 +169,7 @@ mod test {
         env.private_context(|context| {
             let contract_address = context.this_address();
 
-            let array = CapsuleArray::at(contract_address, SLOT, scope);
+            let array = CapsuleArray { contract_address, base_slot: SLOT, scope };
             array.push(5);
 
             assert_eq(array.len(), 1);
@@ -177,7 +184,7 @@ mod test {
         env.private_context(|context| {
             let contract_address = context.this_address();
 
-            let array = CapsuleArray::at(contract_address, SLOT, scope);
+            let array = CapsuleArray { contract_address, base_slot: SLOT, scope };
             array.push(5);
 
             let _ = array.get(1);
@@ -191,7 +198,7 @@ mod test {
         env.private_context(|context| {
             let contract_address = context.this_address();
 
-            let array = CapsuleArray::at(contract_address, SLOT, scope);
+            let array = CapsuleArray { contract_address, base_slot: SLOT, scope };
 
             array.push(5);
             array.remove(0);
@@ -207,7 +214,7 @@ mod test {
         env.private_context(|context| {
             let contract_address = context.this_address();
 
-            let array = CapsuleArray::at(contract_address, SLOT, scope);
+            let array = CapsuleArray { contract_address, base_slot: SLOT, scope };
 
             array.push(7);
             array.push(8);
@@ -233,7 +240,7 @@ mod test {
         env.private_context(|context| {
             let contract_address = context.this_address();
 
-            let array = CapsuleArray::at(contract_address, SLOT, scope);
+            let array = CapsuleArray { contract_address, base_slot: SLOT, scope };
 
             array.push(7);
             array.push(8);
@@ -253,7 +260,7 @@ mod test {
         let scope = env.create_light_account();
         env.private_context(|context| {
             let contract_address = context.this_address();
-            let array = CapsuleArray::at(contract_address, SLOT, scope);
+            let array = CapsuleArray { contract_address, base_slot: SLOT, scope };
 
             array.push(4);
             array.push(5);
@@ -277,8 +284,8 @@ mod test {
         env.private_context(|context| {
             let contract_address = context.this_address();
 
-            let array_a = CapsuleArray::at(contract_address, SLOT, scope_a);
-            let array_b = CapsuleArray::at(contract_address, SLOT, scope_b);
+            let array_a = CapsuleArray { contract_address, base_slot: SLOT, scope: scope_a };
+            let array_b = CapsuleArray { contract_address, base_slot: SLOT, scope: scope_b };
 
             array_a.push(10);
             array_a.push(20);
