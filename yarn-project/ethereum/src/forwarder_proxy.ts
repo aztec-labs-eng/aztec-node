@@ -62,8 +62,7 @@ const FORWARDER_ARTIFACT = {
  */
 export async function deployForwarderProxy(client: ExtendedViemWalletClient, logger?: Logger): Promise<EthAddress> {
   const log = logger ?? createLogger('ethereum:forwarder');
-  const nonce = await client.getTransactionCount({ address: client.account.address });
-  const deployer = new L1Deployer(client, nonce, new DateProvider(), false, log, undefined, false);
+  const deployer = new L1Deployer(client, undefined, new DateProvider(), false, log, undefined, false);
 
   log.info('Deploying forwarder proxy contract');
   const deployment = await deployer.deploy(FORWARDER_ARTIFACT, []);

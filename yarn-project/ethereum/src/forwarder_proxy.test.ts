@@ -1,4 +1,5 @@
 import { createLogger } from '@aztec-labs/foundation/log';
+import { Buffer } from 'buffer';
 import { mnemonicToAccount } from 'viem/accounts';
 
 import { createForwarderProxyCliClient, deployForwarderProxy } from './forwarder_proxy.js';
@@ -29,7 +30,7 @@ describeWithAnvil('createForwarderProxyCliClient', () => {
     await stop();
   });
 
-  it('deploys the forwarder on a chain id viem has no definition for', async () => {
+  it('deploys the forwarder on a chain id other than mainnet, sepolia or anvil', async () => {
     const client = await createForwarderProxyCliClient(getPrivateKey(), rpcUrl, String(chainId));
 
     const address = await deployForwarderProxy(client, logger);
@@ -37,6 +38,10 @@ describeWithAnvil('createForwarderProxyCliClient', () => {
     const code = await client.getCode({ address: address.toString() });
     expect(code).toBeDefined();
     expect(code).not.toEqual('0x');
+
+    const second = await deployForwarderProxy(client, logger);
+    expect(second).not.toEqual(address);
+    expect(await client.getCode({ address: second.toString() })).not.toEqual('0x');
   });
 
   it.each(['sepolia', '', '0', '-1', '1.5'])('rejects chain id %j', async invalidChainId => {
