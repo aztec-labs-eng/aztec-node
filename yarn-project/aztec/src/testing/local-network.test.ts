@@ -1,9 +1,10 @@
 import { getInitialTestAccountsData } from '@aztec-labs/accounts/testing';
 import { describeAcrossL1Forks } from '@aztec-labs/ethereum/test';
+import { allToCompletion } from '@aztec-labs/foundation/promise';
 import { TokenContract } from '@aztec-labs/noir-contracts.js/Token';
 import { EmbeddedWallet } from '@aztec-labs/wallets/embedded';
 
-import { TEST_FEE_PADDING, setupLocalNetwork } from './local-network.js';
+import { type LocalNetwork, TEST_FEE_PADDING, setupLocalNetwork } from './local-network.js';
 
 describeAcrossL1Forks('setupLocalNetwork', () => {
   it('serves a live node on a random L1 port and tears down cleanly', async () => {
@@ -18,13 +19,19 @@ describeAcrossL1Forks('setupLocalNetwork', () => {
   }, 300_000);
 
   it('runs two networks in parallel on distinct ports', async () => {
-    const [a, b] = await Promise.all([setupLocalNetwork(), setupLocalNetwork()]);
+    const started: LocalNetwork[] = [];
+    const start = async () => {
+      const net = await setupLocalNetwork();
+      started.push(net);
+      return net;
+    };
     try {
+      const [a, b] = await allToCompletion([start(), start()]);
       expect(a.l1RpcUrl).not.toEqual(b.l1RpcUrl);
       expect(await a.node.getBlockNumber()).toBeGreaterThanOrEqual(0);
       expect(await b.node.getBlockNumber()).toBeGreaterThanOrEqual(0);
     } finally {
-      await Promise.all([a.stop(), b.stop()]);
+      await allToCompletion(started.map(net => net.stop()));
     }
   }, 300_000);
 

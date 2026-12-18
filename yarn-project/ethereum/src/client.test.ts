@@ -15,12 +15,14 @@ import {
 } from 'viem';
 import { foundry, sepolia } from 'viem/chains';
 
+import { createEthereumChain } from './chain.js';
 import {
   L1RpcError,
   L1RpcNullResultError,
   createExtendedL1Client,
   getL1RpcErrorCode,
   getL1RpcHttpStatus,
+  getPublicClient,
   getRpcUrlsFromClient,
   isAlreadyKnownTxError,
   isL1RpcHttpStatus,
@@ -537,5 +539,147 @@ describe('isTransientL1RpcError', () => {
     ['a null answer', wrap(new L1RpcNullResultError('eth_sendRawTransaction'))],
   ])('treats %s as definitive', (_, err) => {
     expect(isTransientL1RpcError(err)).toBe(false);
+  });
+});
+
+describe('waitForTransactionReceipt on automine Anvil', () => {
+  const privateKey = `0x${'01'.repeat(32)}` as const;
+  const txHash = `0x${'22'.repeat(32)}` as const;
+  const replacementHash = `0x${'44'.repeat(32)}` as const;
+  const zeroHash = `0x${'00'.repeat(32)}` as const;
+  const address = `0x${'33'.repeat(20)}` as const;
+  const zeroBloom = `0x${'00'.repeat(256)}` as const;
+
+  let servers: RecordingRpcServer[] = [];
+
+  afterEach(async () => {
+    await Promise.all(servers.map(server => server.close()));
+    servers = [];
+  });
+
+  const makeReceipt = (hash: `0x${string}`) => ({
+    blockHash: zeroHash,
+    blockNumber: '0x1',
+    contractAddress: null,
+    cumulativeGasUsed: '0x5208',
+    effectiveGasPrice: '0x1',
+    from: address,
+    gasUsed: '0x5208',
+    logs: [],
+    logsBloom: zeroBloom,
+    status: '0x1',
+    to: address,
+    transactionHash: hash,
+    transactionIndex: '0x0',
+    type: '0x0',
+  });
+
+  const makePendingTx = (hash: `0x${string}`) => ({
+    blockHash: null,
+    blockNumber: null,
+    from: address,
+    gas: '0x5208',
+    gasPrice: '0x1',
+    hash,
+    input: '0x',
+    nonce: '0x0',
+    to: address,
+    transactionIndex: null,
+    value: '0x0',
+    type: '0x0',
+    v: '0x0',
+    r: zeroHash,
+    s: zeroHash,
+  });
+
+  const startDelayedMineServer = async () => {
+    let blockNumberCalls = 0;
+    let mined = false;
+    const blockOneSeen = promiseWithResolvers<void>();
+
+    const server = await startRecordingRpcServer({
+      answer: async method => {
+        switch (method) {
+          case 'eth_blockNumber':
+            blockNumberCalls++;
+            if (blockNumberCalls === 1) {
+              return '0x0';
+            }
+            mined = true;
+            setImmediate(() => blockOneSeen.resolve());
+            return '0x1';
+          case 'eth_getTransactionByHash':
+            return makePendingTx(txHash);
+          case 'eth_getTransactionReceipt':
+            return mined ? makeReceipt(txHash) : null;
+          case 'eth_getBlockByNumber':
+            await blockOneSeen.promise;
+            return { number: '0x0', hash: zeroHash, timestamp: '0x1', transactions: [] };
+          default:
+            throw new Error(`unexpected method ${method}`);
+        }
+      },
+    });
+    servers.push(server);
+    return server;
+  };
+
+  it('resolves when block 1 mines while a block-0 replacement check would overlap (foundry chain)', async () => {
+    const server = await startDelayedMineServer();
+    const client = createExtendedL1Client([server.url], privateKey, foundry, 20);
+
+    const receipt = await client.waitForTransactionReceipt({ hash: txHash, timeout: 500 });
+    expect(receipt.status).toBe('success');
+    expect(receipt.blockNumber).toBe(1n);
+  });
+
+  it('resolves when block 1 mines while a block-0 replacement check would overlap (createEthereumChain)', async () => {
+    const server = await startDelayedMineServer();
+    const chain = createEthereumChain([server.url], foundry.id);
+    const client = createExtendedL1Client([server.url], privateKey, chain.chainInfo, 20);
+
+    const receipt = await client.waitForTransactionReceipt({ hash: txHash, timeout: 500 });
+    expect(receipt.status).toBe('success');
+    expect(receipt.blockNumber).toBe(1n);
+  });
+
+  it('resolves on getPublicClient for an Anvil chain', async () => {
+    const server = await startDelayedMineServer();
+    const client = getPublicClient({ l1RpcUrls: [server.url], l1ChainId: foundry.id, viemPollingIntervalMS: 20 });
+
+    const receipt = await client.waitForTransactionReceipt({ hash: txHash, timeout: 500 });
+    expect(receipt.status).toBe('success');
+    expect(receipt.blockNumber).toBe(1n);
+  });
+
+  it('still detects replaced transactions on public chains', async () => {
+    const server = await startRecordingRpcServer({
+      answer: method => {
+        switch (method) {
+          case 'eth_blockNumber':
+            return '0x1';
+          case 'eth_getTransactionByHash':
+            return makePendingTx(txHash);
+          case 'eth_getTransactionReceipt':
+            return server.methods.includes('eth_getBlockByNumber') ? makeReceipt(replacementHash) : null;
+          case 'eth_getBlockByNumber':
+            return {
+              number: '0x1',
+              hash: zeroHash,
+              timestamp: '0x1',
+              transactions: [
+                { ...makePendingTx(replacementHash), blockHash: zeroHash, blockNumber: '0x1', transactionIndex: '0x0' },
+              ],
+            };
+          default:
+            throw new Error(`unexpected method ${method}`);
+        }
+      },
+    });
+    servers.push(server);
+
+    const client = createExtendedL1Client([server.url], privateKey, sepolia, 20);
+    const receipt = await client.waitForTransactionReceipt({ hash: txHash, timeout: 500 });
+    expect(receipt.transactionHash).toBe(replacementHash);
   });
 });
