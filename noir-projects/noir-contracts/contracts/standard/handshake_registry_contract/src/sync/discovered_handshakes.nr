@@ -1,9 +1,11 @@
 use aztec::{
     ephemeral::EphemeralArray,
-    facts::{deserialize_payload, FactScope, get_fact_collection, record_retractable_fact, serialize_payload},
+    facts::{
+        custom_type_id, deserialize_payload, FactScope, get_fact_collection, record_retractable_fact, serialize_payload,
+    },
     messages::delivery::handshake::HandshakeDetails,
     oracle::block_reference::BlockReference,
-    protocol::{address::AztecAddress, hash::sha256_to_field, traits::{Deserialize, Serialize}},
+    protocol::{address::AztecAddress, traits::{Deserialize, Serialize}},
 };
 
 /// A handshake discovered during sync.
@@ -13,16 +15,35 @@ pub(crate) struct DiscoveredHandshake {
     pub(crate) details: HandshakeDetails,
 }
 
-/// Fact-collection type id of the per-recipient discovered handshakes populated by [`record_discovered_handshake`]
-/// and read by [`get_all_discovered_handshakes`]. Each recipient (the fact scope) has a single collection of this
-/// type holding one fact per discovered handshake, in discovery order.
-global DISCOVERED_HANDSHAKES_TYPE_ID: Field = sha256_to_field("HANDSHAKE_REGISTRY::DISCOVERED_HANDSHAKES".as_bytes());
+/// Type of the collection with the handshakes discovered for a recipient.
+///
+/// Each recipient has a single collection of this type. [`record_discovered_handshake`] adds to it, and
+/// [`get_all_discovered_handshakes`] reads it.
+///
+/// ## Facts
+///
+/// - `HANDSHAKE_DISCOVERED`: a handshake was discovered.
+///
+/// ## States
+///
+/// - **Discovered**: the collection has a `HANDSHAKE_DISCOVERED` fact for each handshake discovered. Each discovery
+///   records another fact.
+///
+/// ## Termination
+///
+/// The collection is never deleted, since messages can be sent over a handshake at any time after it is established.
+///
+/// ## Scope
+///
+/// The collection is in the scope of the recipient, which is the only one that uses its handshakes.
+global DISCOVERED_HANDSHAKES_TYPE_ID: Field = custom_type_id("DISCOVERED_HANDSHAKES");
 
-/// Collection id of the singleton discovered-handshakes collection.
+/// Collection id of the single collection of type `DISCOVERED_HANDSHAKES_TYPE_ID`.
 global DISCOVERED_HANDSHAKES_COLLECTION_ID: Field = 0;
 
-/// Fact type id of the fact storing a serialized [`DiscoveredHandshake`] inside the discovered-handshakes collection.
-global HANDSHAKE_DISCOVERED: Field = sha256_to_field("HANDSHAKE_REGISTRY::HANDSHAKE_DISCOVERED".as_bytes());
+/// A handshake was discovered. Its payload is the [`DiscoveredHandshake`], and its origin block is that of the
+/// transaction that stored the handshake.
+global HANDSHAKE_DISCOVERED: Field = custom_type_id("HANDSHAKE_DISCOVERED");
 
 /// Records a discovered handshake for `recipient`.
 ///

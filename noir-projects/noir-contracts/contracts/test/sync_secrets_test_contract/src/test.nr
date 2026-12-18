@@ -1,6 +1,5 @@
-use crate::{SelectedSecretKinds, SyncSecretsTest};
+use crate::{select_secret_kinds, SelectedSecretKinds, SyncSecretsTest};
 use aztec::ephemeral::EphemeralArray;
-use aztec::oracle::capsules;
 use aztec::test::helpers::test_environment::TestEnvironment;
 
 global RECIPIENT_TSK_NOTE_VALUE: Field = 1;
@@ -53,14 +52,7 @@ unconstrained fn sync_and_get_note_values(selected_kinds: SelectedSecretKinds) -
     let contract_address = env.deploy("SyncSecretsTest").without_initializer();
     let test_contract = SyncSecretsTest::at(contract_address);
 
-    env.utility_context_at(contract_address, |_| {
-        capsules::store(
-            contract_address,
-            crate::SELECTED_SECRET_KINDS_SLOT,
-            selected_kinds,
-            owner,
-        );
-    });
+    env.utility_context_at(contract_address, |_| { select_secret_kinds(contract_address, owner, selected_kinds); });
 
     env.call_private(owner, test_contract.create_note_via_recipient_tsk_secret(owner, RECIPIENT_TSK_NOTE_VALUE));
     env.call_private(owner, test_contract.create_note_via_address_derived_secret(owner, ADDRESS_DERIVED_NOTE_VALUE));
