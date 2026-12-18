@@ -173,13 +173,14 @@ Every one of these reads is pinned to the hash of the L1 block the archiver is s
 
 ### The node stops sending L1 requests to RPC URLs that fall behind ([#587](https://github.com/aztec-labs-eng/aztec-node/pull/587))
 
-With two or more URLs in `ETHEREUM_HOSTS`, the node used to send every request to the first one, and moved to the next only when a request failed. A URL that still answered but had fallen behind the chain kept getting all the traffic. The node now checks every URL's latest block every few seconds. It stops using a URL that falls behind the others or stops answering, and uses it again once it has caught up. A URL on a different L1 chain is never used, and the node logs an error naming it.
+With two or more URLs in `ETHEREUM_HOSTS`, the node used to send every request to the first one, and moved to the next only when a request failed. A URL that still answered but had fallen behind the chain kept getting all the traffic. The node now checks the latest block of the URL it sends requests to every few seconds, along with any URL listed ahead of it that it stopped using. It checks the rest every two minutes, and every few seconds again while the URL in use fails, falls behind, goes back, or reports the same block for two L1 slots. It stops using a URL that falls behind the others or stops answering, and uses it again once it has caught up. A URL on a different L1 chain is never used, and the node logs an error naming it.
 
-If every URL falls behind at once, the node keeps using all of them, in the order you listed them. The logs show `Demoted L1 RPC URL` when a URL is set aside and `Restored L1 RPC URL` when it is back.
+If every URL falls behind at once, the node keeps using all of them, in the order you listed them. The logs show `Demoted L1 RPC URL` when a URL is set aside and `Restored L1 RPC URL` when it is back. They also show when the node starts checking every URL every few seconds, and why, and when it goes back to the slower schedule.
 
 The defaults should suit most setups. New variables tune the checks:
 
-- `ETHEREUM_HOSTS_GRADER_INTERVAL_MS` (default 4000): how often each URL is checked.
+- `ETHEREUM_HOSTS_GRADER_INTERVAL_MS` (default 4000): how often the URL in use is checked.
+- `ETHEREUM_HOSTS_GRADER_FALLBACK_INTERVAL_MS` (default 120000): how often the backup URLs after it are checked while it is healthy. A backup can fall behind for up to this long before the node notices, and the URL in use can fall a few blocks behind for about as long. Set it to the value of `ETHEREUM_HOSTS_GRADER_INTERVAL_MS` to check every URL every round. With 12 nodes sharing one backup, the default sends that backup about 8,600 block-number checks a day instead of about 260,000.
 - `ETHEREUM_HOSTS_GRADER_PROBE_TIMEOUT_MS` (default 1000): how long a check waits for an answer.
 - `ETHEREUM_HOSTS_GRADER_MAX_BLOCKS_BEHIND` (default 2): how many blocks a URL may trail the others.
 - `ETHEREUM_HOSTS_GRADER_THRESHOLD` (default 3) and `ETHEREUM_HOSTS_GRADER_WINDOW` (default 5): a URL is set aside after 3 bad checks among its last 5, and comes back after 3 good checks in a row.

@@ -29,6 +29,11 @@ export type L1ReaderConfig = {
 export type L1RpcGraderConfig = {
   /** Interval in ms between rounds in which the grader asks every L1 RPC URL for its latest block number. */
   l1RpcGraderIntervalMS: number;
+  /**
+   * Interval in ms between rounds that also probe the backup L1 RPC URLs after the one requests go to first, while that
+   * one looks healthy. At or below `l1RpcGraderIntervalMS`, every round probes every URL.
+   */
+  l1RpcGraderFallbackIntervalMS: number;
   /** Timeout in ms of each probe the grader sends. */
   l1RpcGraderProbeTimeoutMS: number;
   /** Blocks an L1 RPC URL may trail the highest block reported by any URL before its sample counts as lagging. */
@@ -48,6 +53,15 @@ export const l1RpcGraderConfigMappings: ConfigMappingsType<L1RpcGraderConfig> = 
       'Interval in ms between rounds in which the node asks every L1 RPC URL for its latest block number, to stop ' +
       'using the ones that lag behind or do not answer. Only used when two or more ETHEREUM_HOSTS are set.',
     ...numberConfigHelper(4_000),
+  },
+  l1RpcGraderFallbackIntervalMS: {
+    env: 'ETHEREUM_HOSTS_GRADER_FALLBACK_INTERVAL_MS',
+    description:
+      'Interval in ms between the L1 RPC grader rounds that also probe the backup URLs after the one requests go to ' +
+      'first, while that one looks healthy. Rounds in between probe only that URL and any URL ahead of it waiting to ' +
+      'recover. Every URL is probed on each round when the first one fails, lags, goes back or stops advancing, and ' +
+      'when every URL is demoted. A value at or below ETHEREUM_HOSTS_GRADER_INTERVAL_MS probes every URL on each round.',
+    ...numberConfigHelper(120_000),
   },
   l1RpcGraderProbeTimeoutMS: {
     env: 'ETHEREUM_HOSTS_GRADER_PROBE_TIMEOUT_MS',

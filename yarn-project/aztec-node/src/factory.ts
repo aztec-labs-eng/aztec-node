@@ -180,7 +180,12 @@ export async function createAztecNodeService(
   const makeL1Client = (urls: string[], graderName: string): ViemPublicClient => {
     const transport = makeL1HttpTransport(urls, {
       timeout: config.l1HttpTimeoutMS,
-      grader: { config, chainId: config.l1ChainId, logger: log.createChild(graderName) },
+      grader: {
+        config,
+        chainId: config.l1ChainId,
+        ethereumSlotDuration: config.ethereumSlotDuration,
+        logger: log.createChild(graderName),
+      },
     });
     if (transport.grader) {
       l1RpcGraders.push(transport.grader);

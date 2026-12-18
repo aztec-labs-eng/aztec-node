@@ -19,9 +19,11 @@ export type L1RpcGraderOptions = {
   config: L1RpcGraderConfig;
   /** Chain id every URL must report. A URL on another chain is never used. */
   chainId: number;
+  /** Duration of an L1 slot in seconds. The active URL is suspect once its head has not moved for two slots. */
+  ethereumSlotDuration: number;
   /** Called with the new order, as indices into the configured URLs, whenever it changes. */
   onOrderChange?: (order: readonly number[]) => void;
-  /** Logger for demotions, restorations and chain mismatches. */
+  /** Logger for demotions, restorations, chain mismatches and changes in how often URLs are probed. */
   logger?: Logger;
 };
 
@@ -70,22 +72,49 @@ type UrlState = {
   blocksBehind?: bigint;
   /** Whether the URL's last probe failed or timed out. */
   unreachable: boolean;
+  /** Block number of the URL's last successful probe. */
+  lastBlockNumber?: bigint;
+  /**
+   * The highest block number the URL reported while probed in every round, and when it first reported it. Cleared by
+   * a round that skips the URL, so the time it spent on the sparse schedule never makes it look stalled.
+   */
+  progress?: { blockNumber: bigint; at: number };
 };
 
 type ProbeResult = { type: 'ok'; blockNumber: bigint } | { type: 'unreachable' } | { type: 'wrong-chain' };
 
+/** Why the active URL is suspect, which makes the grader check every URL on each round. */
+type SuspectReason = 'unreachable' | 'wrong-chain' | 'regressed' | 'lagging' | 'stalled';
+
+/** Frequent full checks while the active URL is suspect, until enough good rounds in a row clear it. */
+type Suspicion = { index: number; reason: SuspectReason; since: number; goodRounds: number };
+
 /**
- * Probes every L1 RPC URL for its latest block number on a fixed interval, and orders the URLs so that requests go to
- * the ones that keep up with the chain. The head is the highest block number any URL has reported so far, so losing
- * the URL that is furthest ahead does not make a lagging one look caught up. A sample is bad when the URL trails the
- * head by more than `l1RpcGraderMaxBlocksBehind` blocks, which also absorbs a shallow reorg, or when its probe fails or
- * times out. Only a probe that answers within that many blocks is good, so a failed probe never counts towards
- * restoring a URL that was demoted for lagging: it stays out until it shows that it caught up.
+ * Full checks run to confirm that a backup after the active URL went bad, or that a demoted one recovered, for at
+ * most a sample window's worth of rounds. Maps each backup awaiting confirmation to what is being confirmed.
+ */
+type Confirmation = { pending: Map<number, 'demotion' | 'recovery'>; roundsLeft: number; since: number };
+
+/**
+ * Probes L1 RPC URLs for their latest block number, and orders the URLs so that requests go to the ones that keep up
+ * with the chain. The head is the highest block number any URL has reported so far, so losing the URL that is furthest
+ * ahead does not make a lagging one look caught up. A sample is bad when the URL trails the head by more than
+ * `l1RpcGraderMaxBlocksBehind` blocks, which also absorbs a shallow reorg, or when its probe fails or times out. Only a
+ * probe that answers within that many blocks is good, so a failed probe never counts towards restoring a URL that was
+ * demoted for lagging: it stays out until it shows that it caught up.
  *
  * The order is the healthy URLs in the configured order. Demoted URLs are left out, unless `l1RpcGraderKeepDemoted`
  * is set, which puts them after the healthy ones in the configured order. When every URL is demoted, the grader falls
  * back to the configured order. A URL that reports a chain id other than the expected one is never used again, not
  * even in that fallback, so the order is empty when every URL is on the wrong chain.
+ *
+ * Each round, on `l1RpcGraderIntervalMS`, probes the active URL, which is the first one in the configured order that
+ * is not demoted, and every URL ahead of it, which are the demoted ones waiting to recover. The backups after it are
+ * checked along with them every `l1RpcGraderFallbackIntervalMS`, so that a URL that answers but falls behind is still
+ * compared with the others. A round checks every URL instead when the grader starts, when every URL is demoted, when
+ * the active URL is suspect (its probe fails, it reports a lower block number than before or lags the head, or its
+ * head has not moved for two L1 slots), and for a few rounds to confirm that a backup went bad or recovered. A round
+ * whose active URL looks suspect probes the rest of the URLs right away and grades them all together.
  */
 export class L1RpcGrader {
   private readonly states: UrlState[];
@@ -95,14 +124,29 @@ export class L1RpcGrader {
   private head = -1n;
   private readonly log: Logger;
 
+  private fullCheckDue = true;
+  private lastFullCheckAt = -Infinity;
+  private suspicion: Suspicion | undefined;
+  private confirmation: Confirmation | undefined;
+
   constructor(
     private readonly urls: readonly string[],
     private readonly probes: L1RpcProbes,
     private readonly opts: L1RpcGraderOptions,
   ) {
-    const { l1RpcGraderThreshold: threshold, l1RpcGraderWindow: window } = opts.config;
+    const {
+      l1RpcGraderThreshold: threshold,
+      l1RpcGraderWindow: window,
+      l1RpcGraderFallbackIntervalMS: fallbackInterval,
+    } = opts.config;
     if (!Number.isInteger(threshold) || threshold < 1 || !Number.isInteger(window) || window < threshold) {
       throw new Error(`Invalid L1 RPC grader settings: need 1 <= threshold (${threshold}) <= window (${window})`);
+    }
+    if (!Number.isSafeInteger(fallbackInterval) || fallbackInterval <= 0) {
+      throw new Error(`Invalid L1 RPC grader fallback interval ${fallbackInterval}: need a positive integer`);
+    }
+    if (!(opts.ethereumSlotDuration > 0)) {
+      throw new Error(`Invalid L1 slot duration ${opts.ethereumSlotDuration} for the L1 RPC grader`);
     }
     this.log = opts.logger ?? createLogger('ethereum:l1-rpc-grader');
     this.states = urls.map(() => ({
@@ -112,7 +156,7 @@ export class L1RpcGrader {
     }));
     this.order = urls.map((_, index) => index);
     this.loop = new RunningPromise(
-      () => this.probeAll(),
+      () => this.runRound(),
       this.log,
       opts.config.l1RpcGraderIntervalMS,
       err => this.log.warn('Failed to grade L1 RPC URLs', { err }),
@@ -120,10 +164,17 @@ export class L1RpcGrader {
   }
 
   /**
-   * Starts probing, with the first round right away. It can be started again after {@link stop}, keeping what it has
-   * learnt about each URL.
+   * Starts probing, with a round that checks every URL right away. It can be started again after {@link stop},
+   * keeping what it has learnt about each URL.
    */
   public start(): void {
+    // The round on start checks every URL and starts the schedule afresh. Time spent stopped is not time a URL stalled.
+    this.fullCheckDue = true;
+    this.suspicion = undefined;
+    this.confirmation = undefined;
+    for (const state of this.states) {
+      state.progress = undefined;
+    }
     this.loop.start();
   }
 
@@ -139,26 +190,96 @@ export class L1RpcGrader {
     return this.order;
   }
 
-  /** Probes every URL once and updates the order. Runs on the grader's interval once started. */
+  /** Probes every URL once and updates the order. */
   public async probeAll(): Promise<void> {
-    const results = await Promise.all(this.urls.map((_, index) => this.probe(index)));
-    const heights = results.flatMap(result => (result.type === 'ok' ? [result.blockNumber] : []));
-    const head = heights.reduce((max, height) => (height > max ? height : max), this.head);
+    const now = this.now();
+    const results = await this.probeEach(this.usable(), []);
+    this.grade(results, true, now);
+  }
+
+  /** Runs one round on the grader's interval, probing the URLs the schedule calls for. */
+  private async runRound(): Promise<void> {
+    const now = this.now();
+    const active = this.activeIndex();
+    if (active === undefined || this.isFullCheckDue(now)) {
+      return this.probeAll();
+    }
+
+    const usable = this.usable();
+    let results = await this.probeEach(
+      usable.filter(index => index <= active),
+      [],
+    );
+    if (this.assess(active, results[active], this.headWith(results), now) !== undefined) {
+      results = await this.probeEach(
+        usable.filter(index => index > active),
+        results,
+      );
+    }
+    this.grade(
+      results,
+      usable.every(index => results[index] !== undefined),
+      now,
+    );
+  }
+
+  /**
+   * Whether this round must check every URL: on start, while the active URL is suspect, while confirming a backup's
+   * state, and once the fallback interval has passed since the last round that checked every URL.
+   */
+  private isFullCheckDue(now: number): boolean {
+    return (
+      this.fullCheckDue ||
+      this.suspicion !== undefined ||
+      this.confirmation !== undefined ||
+      now - this.lastFullCheckAt >= this.opts.config.l1RpcGraderFallbackIntervalMS
+    );
+  }
+
+  /** Probes the given URLs in parallel, adding their results to those already collected this round. */
+  private async probeEach(
+    indices: number[],
+    results: (ProbeResult | undefined)[],
+  ): Promise<(ProbeResult | undefined)[]> {
+    const probed = await Promise.all(indices.map(index => this.probe(index)));
+    const merged = [...results];
+    indices.forEach((index, i) => (merged[index] = probed[i]));
+    return merged;
+  }
+
+  /**
+   * Records a round's results, which leave out the URLs it skipped, and updates the order and the schedule. A skipped
+   * URL keeps its samples, lag and reachability as they were.
+   */
+  private grade(results: (ProbeResult | undefined)[], full: boolean, now: number): void {
+    const activeBefore = this.activeIndex();
+    const head = this.headWith(results);
     this.head = head;
     const wasDemoted = this.states.map((_, index) => this.isDemoted(index));
+    const suspectReasons = this.states.map((_, index) => this.assess(index, results[index], head, now));
 
     const maxBlocksBehind = BigInt(this.opts.config.l1RpcGraderMaxBlocksBehind);
-    results.forEach((result, index) => {
-      const state = this.states[index];
+    const bad: (boolean | undefined)[] = [];
+    for (const [index, state] of this.states.entries()) {
+      const result = results[index];
+      if (result === undefined) {
+        state.progress = undefined;
+        continue;
+      }
       if (result.type === 'wrong-chain') {
-        return;
+        continue;
       }
       state.unreachable = result.type === 'unreachable';
       if (result.type === 'ok') {
         state.blocksBehind = head - result.blockNumber;
+        state.lastBlockNumber = result.blockNumber;
+        if (state.progress === undefined || result.blockNumber > state.progress.blockNumber) {
+          state.progress = { blockNumber: result.blockNumber, at: now };
+        }
       }
-      state.samples.record(result.type === 'unreachable' || head - result.blockNumber > maxBlocksBehind);
-    });
+      bad[index] = result.type === 'unreachable' || head - result.blockNumber > maxBlocksBehind;
+      state.samples.record(bad[index]);
+    }
 
     this.states.forEach((state, index) => {
       const demoted = this.isDemoted(index);
@@ -175,6 +296,165 @@ export class L1RpcGrader {
     });
 
     this.updateOrder();
+    if (full) {
+      this.fullCheckDue = false;
+      this.lastFullCheckAt = now;
+    }
+    this.updateSchedule(activeBefore, suspectReasons, bad, wasDemoted, full, now);
+  }
+
+  /** Decides from a round's results whether the next rounds must check every URL. */
+  private updateSchedule(
+    activeBefore: number | undefined,
+    suspectReasons: (SuspectReason | undefined)[],
+    bad: (boolean | undefined)[],
+    wasDemoted: boolean[],
+    full: boolean,
+    now: number,
+  ): void {
+    const active = this.activeIndex();
+    const activeChanged = active !== activeBefore;
+    if (activeChanged) {
+      this.endSuspicion('the active URL changed', now);
+      this.endConfirmation('the active URL changed', now);
+    }
+    if (active === undefined) {
+      return;
+    }
+
+    // A URL that takes over is judged on its own result in this round, so a healthy one returns to the sparse schedule
+    // at once, even when the URL it replaced is still down.
+    const reason = suspectReasons[active];
+    if (this.suspicion) {
+      this.suspicion.goodRounds = reason === undefined ? this.suspicion.goodRounds + 1 : 0;
+      if (this.suspicion.goodRounds >= this.opts.config.l1RpcGraderThreshold) {
+        this.endSuspicion('it answered well and its head moved', now);
+      }
+    } else if (reason !== undefined) {
+      this.suspicion = { index: active, reason, since: now, goodRounds: 0 };
+      this.log.info(`Checking every L1 RPC URL on each round while ${this.describe(active)} is suspect`, {
+        url: this.describe(active),
+        reason,
+      });
+    }
+
+    // An anomaly in the round the active URL changes is left for the new schedule's next full check to find again.
+    if (full && !activeChanged) {
+      this.updateConfirmation(active, bad, wasDemoted, now);
+    }
+  }
+
+  /**
+   * Tracks the backups after the active URL that went bad or recovered in a round that checked them, and keeps checking
+   * every URL until each is confirmed or a sample window's worth of rounds has passed since the first one.
+   */
+  private updateConfirmation(active: number, bad: (boolean | undefined)[], wasDemoted: boolean[], now: number): void {
+    if (this.confirmation) {
+      this.confirmation.roundsLeft--;
+      for (const [index, kind] of this.confirmation.pending) {
+        if (this.isConfirmed(index, kind, bad[index])) {
+          this.confirmation.pending.delete(index);
+        }
+      }
+    }
+
+    for (const index of this.usable().filter(index => index > active)) {
+      const kind = wasDemoted[index]
+        ? bad[index] === false
+          ? 'recovery'
+          : undefined
+        : bad[index]
+          ? 'demotion'
+          : undefined;
+      if (kind === undefined || this.isConfirmed(index, kind, bad[index]) || this.confirmation?.pending.has(index)) {
+        continue;
+      }
+      if (!this.confirmation) {
+        this.confirmation = { pending: new Map(), roundsLeft: this.opts.config.l1RpcGraderWindow - 1, since: now };
+        this.log.info(`Checking every L1 RPC URL on each round to confirm the state of a backup`, {
+          url: this.describe(index),
+          confirming: kind,
+        });
+      }
+      this.confirmation.pending.set(index, kind);
+    }
+
+    if (this.confirmation && (this.confirmation.pending.size === 0 || this.confirmation.roundsLeft <= 0)) {
+      this.endConfirmation(
+        this.confirmation.pending.size === 0 ? 'every backup was confirmed' : 'the window ended',
+        now,
+      );
+    }
+  }
+
+  private isConfirmed(index: number, kind: 'demotion' | 'recovery', bad: boolean | undefined): boolean {
+    return kind === 'demotion' ? this.isDemoted(index) : !this.isDemoted(index) || bad === true;
+  }
+
+  private endSuspicion(why: string, now: number): void {
+    if (!this.suspicion) {
+      return;
+    }
+    this.log.info(`Back to checking backup L1 RPC URLs every fallback interval since ${why}`, {
+      url: this.describe(this.suspicion.index),
+      reason: this.suspicion.reason,
+      durationMs: Math.round(now - this.suspicion.since),
+    });
+    this.suspicion = undefined;
+  }
+
+  private endConfirmation(why: string, now: number): void {
+    if (!this.confirmation) {
+      return;
+    }
+    this.log.info(`Stopped confirming the state of backup L1 RPC URLs since ${why}`, {
+      durationMs: Math.round(now - this.confirmation.since),
+    });
+    this.confirmation = undefined;
+  }
+
+  /** Returns why a URL looks suspect given its result in a round, or undefined when it looks healthy. */
+  private assess(index: number, result: ProbeResult | undefined, head: bigint, now: number): SuspectReason | undefined {
+    if (result === undefined) {
+      return undefined;
+    }
+    if (result.type !== 'ok') {
+      return result.type;
+    }
+    const state = this.states[index];
+    if (state.lastBlockNumber !== undefined && result.blockNumber < state.lastBlockNumber) {
+      return 'regressed';
+    }
+    if (head - result.blockNumber > BigInt(this.opts.config.l1RpcGraderMaxBlocksBehind)) {
+      return 'lagging';
+    }
+    const progress = state.progress;
+    const stallMs = 2 * this.opts.ethereumSlotDuration * 1000;
+    if (progress && result.blockNumber <= progress.blockNumber && now - progress.at >= stallMs) {
+      return 'stalled';
+    }
+    return undefined;
+  }
+
+  private headWith(results: (ProbeResult | undefined)[]): bigint {
+    return results.reduce(
+      (max, result) => (result?.type === 'ok' && result.blockNumber > max ? result.blockNumber : max),
+      this.head,
+    );
+  }
+
+  /** The first URL in the configured order that is neither demoted nor on the wrong chain, if any. */
+  private activeIndex(): number | undefined {
+    const index = this.states.findIndex((state, index) => state.chain !== 'wrong-chain' && !this.isDemoted(index));
+    return index === -1 ? undefined : index;
+  }
+
+  private usable(): number[] {
+    return this.urls.map((_, index) => index).filter(index => this.states[index].chain !== 'wrong-chain');
+  }
+
+  private now(): number {
+    return performance.now();
   }
 
   private async probe(index: number): Promise<ProbeResult> {

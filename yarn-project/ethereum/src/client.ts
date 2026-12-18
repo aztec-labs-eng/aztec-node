@@ -145,7 +145,13 @@ export type L1HttpTransportOptions = {
    * Runs an {@link L1RpcGrader} over the URLs, so that requests skip the ones that lag behind or do not answer. Only
    * long-lived node clients should ask for one, since it probes every URL on an interval until stopped.
    */
-  grader?: { config: L1RpcGraderConfig; chainId: number; logger?: Logger };
+  grader?: {
+    config: L1RpcGraderConfig;
+    chainId: number;
+    /** Duration of an L1 slot in seconds, which sets how long a URL may report the same block before it is suspect. */
+    ethereumSlotDuration: number;
+    logger?: Logger;
+  };
 };
 
 /**
@@ -159,7 +165,7 @@ export function makeL1HttpTransport(rpcUrls: string[], opts?: L1HttpTransportOpt
     return wrapL1RpcTransport(configured);
   }
 
-  const { config, chainId, logger } = opts.grader;
+  const { config, chainId, ethereumSlotDuration, logger } = opts.grader;
   const probeTransports = transports.map(transport =>
     transport({ retryCount: 0, timeout: config.l1RpcGraderProbeTimeoutMS }),
   );
@@ -184,6 +190,7 @@ export function makeL1HttpTransport(rpcUrls: string[], opts?: L1HttpTransportOpt
     {
       config,
       chainId,
+      ethereumSlotDuration,
       logger,
       onOrderChange: order =>
         (current = order.length > 0 ? makeL1Fallback(order.map(index => transports[index])) : undefined),
