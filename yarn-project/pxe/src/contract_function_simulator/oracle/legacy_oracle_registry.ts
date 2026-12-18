@@ -1,16 +1,16 @@
 /* eslint-disable camelcase */
 import { MAX_NOTE_HASHES_PER_TX, PRIVATE_LOG_CIPHERTEXT_LEN, PRIVATE_LOG_SIZE_IN_FIELDS } from '@aztec-labs/constants';
 import { createLogger } from '@aztec-labs/foundation/log';
+import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import type { KeyValidationRequest } from '@aztec-labs/stdlib/kernel';
-import { MessagingSecretKind, OnchainDeliveryMode } from '@aztec-labs/stdlib/logs';
+import { OnchainDeliveryMode } from '@aztec-labs/stdlib/logs';
 import { computeFeeJuiceMessageNullifier } from '@aztec-labs/stdlib/messaging';
 
-import { BoundedVec } from '../noir-structs/bounded_vec.js';
 import type { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import type { LogRetrievalResponse } from '../noir-structs/log_retrieval_response.js';
-import { LEGACY_STREAM_KINDS } from '../noir-structs/messaging_secret_kind.js';
 import { Option } from '../noir-structs/option.js';
 import type { PendingTaggedLog } from '../noir-structs/pending_tagged_log.js';
+import type { ProvidedSecret } from '../noir-structs/provided_secret.js';
 import type { RecipientInfo } from '../noir-structs/recipient_info.js';
 import {
   type LegacyResolvedMessagingSecretStrategy,
@@ -18,7 +18,7 @@ import {
   toLegacyResolvedMessagingSecretStrategy,
 } from '../noir-structs/resolved_messaging_secret_strategy.js';
 import type { ResolvedTx } from '../noir-structs/resolved_tx.js';
-import type { IPrivateExecutionOracle } from './interfaces.js';
+import type { IPrivateExecutionOracle, IUtilityExecutionOracle } from './interfaces.js';
 import {
   type InferDeserializedParams,
   ORACLE_REGISTRY,
@@ -28,14 +28,12 @@ import {
 } from './oracle_registry.js';
 import {
   AZTEC_ADDRESS,
-  BOUNDED_VEC,
   DELIVERY_MODE,
   EPHEMERAL_ARRAY,
   FIELD,
   FIXED_BOUNDED_VEC,
   KEY_VALIDATION_REQUEST,
   LEGACY_RESOLVED_MESSAGING_SECRET_STRATEGY,
-  MESSAGING_SECRET_KIND,
   PROVIDED_SECRET,
   RESOLVED_TX,
   STRUCT,
@@ -79,8 +77,8 @@ const PENDING_TAGGED_LOG_V2: TypeMapping<PendingTaggedLogV2> = STRUCT<PendingTag
  * New Aztec.nr calls the current name in `ORACLE_REGISTRY`; old bytecode keeps calling the name compiled into it and
  * is served from here, so versioning an oracle's wire (e.g. adding return fields) stops being a breaking change.
  *
- * Append-only. Drop an entry only once the `ORACLE_VERSION_MAJOR` that introduced its successor is retired, since
- * older contracts can no longer run against this environment.
+ * Append-only. Drop an entry only once the `ORACLE_VERSION_MAJOR` that introduced its successor is retired, since older
+ * contracts can no longer run against this environment.
  */
 export const LEGACY_ORACLE_REGISTRY: Record<string, LegacyOracleEntry> = {
   aztec_utl_getL1ToL2MembershipWitness: legacyOracle({
@@ -120,29 +118,6 @@ export const LEGACY_ORACLE_REGISTRY: Record<string, LegacyOracleEntry> = {
     legacyType: EPHEMERAL_ARRAY(PENDING_TAGGED_LOG_V2),
     // We can map this directly, since the new type is a superset of the old type
     mapping: result => result as unknown as EphemeralArray<PendingTaggedLogV2>,
-  }),
-  aztec_utl_getPendingTaggedLogsV3: legacyPendingTaggedLogsOracle(),
-  // Contracts calling this name only tag messages with legacy streams, so it searches the legacy streams of the kinds
-  // they select, and fails for a kind that has none.
-  aztec_utl_getPendingTaggedLogsV4: legacyOracle({
-    modernOracle: 'aztec_utl_getPendingTaggedLogsV5',
-    params: {
-      legacyType: [
-        { name: 'scope', type: AZTEC_ADDRESS },
-        { name: 'secretKinds', type: BOUNDED_VEC(MESSAGING_SECRET_KIND) },
-        { name: 'providedSecrets', type: EPHEMERAL_ARRAY(PROVIDED_SECRET) },
-      ],
-      mapping: ([scope, secretKinds, providedSecrets]) => {
-        const kindWithoutLegacyStream = secretKinds.data.find(kind => !LEGACY_STREAM_KINDS.includes(kind));
-        if (kindWithoutLegacyStream !== undefined) {
-          throw new Error(
-            `Contract selected the ${MessagingSecretKind[kindWithoutLegacyStream]} messaging secret kind, which has no ` +
-              'legacy stream to search. Recompile it against Aztec.nr 6.2 or later to search it.',
-          );
-        }
-        return [scope, BoundedVec.from({ data: [], maxLength: 0 }), secretKinds, providedSecrets];
-      },
-    },
   }),
   // The messaging secrets of the contracts calling these names are their pre messaging secrets, which are their legacy
   // streams.
@@ -254,6 +229,11 @@ export interface LegacyOracleEntry {
    * The mapping may be async. Omit when the return wire is unchanged.
    */
   returnType?: { legacyType: TypeMapping; mapping: (result: any, handlerArgs: any, handler: any) => unknown };
+  /**
+   * Serves the call in place of `modernOracle`'s handler method, from the args `params.mapping` returns, for a retired
+   * name that needs a handler method no current oracle's wire reaches. Its result goes to `returnType.mapping`.
+   */
+  serve?: (handler: any, args: any) => unknown;
 }
 
 function legacyOracle<K extends keyof Registry, W = never, const TLegacyParams extends RegistryParam[] = []>(entry: {
@@ -308,24 +288,23 @@ async function toLegacyStrategyForRetiredName(
  * searches the legacy streams of every kind that has one, which are the only streams the contracts calling it tag
  * messages with.
  */
-function legacyPendingTaggedLogsOracle<W = never>(returnType?: {
+function legacyPendingTaggedLogsOracle<W>(returnType: {
   legacyType: TypeMapping<W>;
-  mapping: (result: ReturnValueOf<'aztec_utl_getPendingTaggedLogsV5'>) => W;
+  mapping: (result: ReturnValueOf<'aztec_utl_getPendingTaggedLogsV6'>) => W;
 }): LegacyOracleEntry {
-  return legacyOracle({
-    modernOracle: 'aztec_utl_getPendingTaggedLogsV5',
+  return {
+    modernOracle: 'aztec_utl_getPendingTaggedLogsV6',
     params: {
       legacyType: [
         { name: 'scope', type: AZTEC_ADDRESS },
         { name: 'providedSecrets', type: EPHEMERAL_ARRAY(PROVIDED_SECRET) },
       ],
-      mapping: ([scope, providedSecrets]) => [
-        scope,
-        BoundedVec.from({ data: [], maxLength: 0 }),
-        BoundedVec.from({ data: [...LEGACY_STREAM_KINDS], maxLength: LEGACY_STREAM_KINDS.length }),
-        providedSecrets,
-      ],
+      mapping: legacyArgs => legacyArgs,
     },
     returnType,
-  });
+    serve: (
+      handler: IUtilityExecutionOracle,
+      [scope, providedSecrets]: [AztecAddress, EphemeralArray<ProvidedSecret>],
+    ) => handler.getPendingTaggedLogsFromLegacyStreams(scope, providedSecrets),
+  };
 }

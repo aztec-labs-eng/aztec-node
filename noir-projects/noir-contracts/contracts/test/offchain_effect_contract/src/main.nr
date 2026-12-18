@@ -7,10 +7,7 @@ use aztec::macros::aztec;
 contract OffchainEffect {
     use aztec::{
         macros::{events::event, functions::{external, view}, storage::storage},
-        messages::{
-            delivery::MessageDelivery, encoding::MESSAGE_CIPHERTEXT_LEN,
-            offchain_messages::deliver_offchain_message_with_ecdh_secret,
-        },
+        messages::delivery::{do_private_message_delivery, MessageDelivery},
         note::note_viewer_options::NoteViewerOptions,
         oracle::offchain_effect::emit_offchain_effect,
         protocol::{address::AztecAddress, traits::{Deserialize, Serialize}},
@@ -68,22 +65,19 @@ contract OffchainEffect {
         self.storage.balances.at(owner).insert(note).deliver_to(self.msg_sender(), MessageDelivery::offchain());
     }
 
-    /// Emits a single offchain message in a regular (non-static) private call. The matching
-    /// view function below lets tests contrast the two call shapes.
-    #[external("private")]
-    fn call_deliver_offchain_message(ciphertext: [Field; MESSAGE_CIPHERTEXT_LEN], recipient: AztecAddress) {
-        // Safety: Offchain messages are by definition unconstrained.
-        unsafe { deliver_offchain_message_with_ecdh_secret(ciphertext, recipient) };
-    }
-
-    /// Static variant of `call_deliver_offchain_message`. Used to verify that TXE correctly captures and exposes the
-    /// call context
-    /// of offchain effects emitted during a static call.
+    /// Static counterpart of `emit_event_as_offchain_message_for_msg_sender`, which delivers a message to the caller
+    /// without emitting anything else, as a static call may not. Used to verify that TXE correctly captures and exposes
+    /// the call context of offchain effects emitted during a static call.
     #[external("private")]
     #[view]
-    fn view_deliver_offchain_message(ciphertext: [Field; MESSAGE_CIPHERTEXT_LEN], recipient: AztecAddress) {
-        // Safety: Offchain messages are by definition unconstrained.
-        unsafe { deliver_offchain_message_with_ecdh_secret(ciphertext, recipient) };
+    fn view_deliver_offchain_message_to_msg_sender(a: Field, b: Field, c: Field) {
+        do_private_message_delivery(
+            self.context,
+            || [a, b, c],
+            Option::none(),
+            self.msg_sender(),
+            MessageDelivery::offchain(),
+        );
     }
 
     #[external("utility")]

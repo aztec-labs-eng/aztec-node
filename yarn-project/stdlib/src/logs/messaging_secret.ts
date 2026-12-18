@@ -40,6 +40,8 @@ export enum MessagingSecretKind {
   HANDSHAKE = 5,
   /** Derived from a hybrid shared secret. */
   HYBRID = 6,
+  /** Derived from an ECDH shared secret. */
+  ECDH = 7,
 }
 
 /**

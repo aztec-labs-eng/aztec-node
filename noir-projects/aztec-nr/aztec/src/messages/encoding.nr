@@ -2,11 +2,14 @@
 use crate::protocol::constants::PRIVATE_LOG_CIPHERTEXT_LEN;
 use crate::utils::array;
 
-// We reassign to the constant here to communicate the distinction between a log and a message. In Aztec.nr, unlike in
-// protocol circuits, we have a concept of a message that can be emitted either as a private log or as an offchain
-// message. Message is a piece of data that is to be eventually delivered to a contract via the `process_message(...)`
-// utility function function that is injected by the #[aztec] macro. Note: PRIVATE_LOG_CIPHERTEXT_LEN is an amount of
-// fields, so MESSAGE_CIPHERTEXT_LEN is the size of the message in fields.
+/// Size of a message's ciphertext in fields (see the [message layout](crate::messages#message-layout)).
+pub global MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS: u32 = PRIVATE_LOG_CIPHERTEXT_LEN - SALT_SIZE_IN_FIELDS;
+
+/// Deprecated: use [`MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS`] for the size of a message's ciphertext, or
+/// [`PRIVATE_LOG_CIPHERTEXT_LEN`] for the number of fields that follow a private log's tag.
+///
+/// Despite its name, this is not the size of a message's ciphertext: it also counts the salt that precedes the
+/// ciphertext (see the [message layout](crate::messages#message-layout)), which is not part of the ciphertext.
 pub global MESSAGE_CIPHERTEXT_LEN: u32 = PRIVATE_LOG_CIPHERTEXT_LEN;
 
 // TODO(#12750): The global variables below should not be here as they are AES128 specific.
@@ -16,14 +19,13 @@ pub(crate) global HEADER_CIPHERTEXT_SIZE_IN_BYTES: u32 = 16;
 // 16-byte AES block size), a full 16-byte padding block is always appended.
 pub(crate) global AES128_PKCS7_EXPANSION_IN_BYTES: u32 = 16;
 
-pub global SALT_OR_EPH_PK_X_SIZE_IN_FIELDS: u32 = 1;
+pub global SALT_SIZE_IN_FIELDS: u32 = 1;
 
-// (15 - 1) * 31 - 16 - 16 = 402. Note: We multiply by 31 because ciphertext bytes are stored in fields using
+// 14 * 31 - 16 - 16 = 402. Note: We multiply by 31 because ciphertext bytes are stored in fields using
 // encode_bytes_as_fields, which packs 31 bytes per field (since a Field is ~254 bits and can safely store 31 whole
 // bytes).
-pub(crate) global MESSAGE_PLAINTEXT_SIZE_IN_BYTES: u32 = (MESSAGE_CIPHERTEXT_LEN - SALT_OR_EPH_PK_X_SIZE_IN_FIELDS) * 31
-    - HEADER_CIPHERTEXT_SIZE_IN_BYTES
-    - AES128_PKCS7_EXPANSION_IN_BYTES;
+pub(crate) global MESSAGE_PLAINTEXT_SIZE_IN_BYTES: u32 =
+    MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS * 31 - HEADER_CIPHERTEXT_SIZE_IN_BYTES - AES128_PKCS7_EXPANSION_IN_BYTES;
 // The plaintext bytes represent Field values that were originally serialized using encode_fields_as_bytes, which
 // converts each Field to 32 bytes. To convert the plaintext bytes back to fields, we divide by 32. 402 / 32 = 12
 pub global MESSAGE_PLAINTEXT_LEN: u32 = MESSAGE_PLAINTEXT_SIZE_IN_BYTES / 32;

@@ -100,7 +100,6 @@ import { BoundedVec } from '../noir-structs/bounded_vec.js';
 import type { EmbeddedCurvePoint } from '../noir-structs/embedded_curve_point.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import { EventValidationRequest } from '../noir-structs/event_validation_request.js';
-import { LEGACY_STREAM_KINDS } from '../noir-structs/messaging_secret_kind.js';
 import type { NoteData } from '../noir-structs/note_data.js';
 import { NoteValidationRequest } from '../noir-structs/note_validation_request.js';
 import { Option } from '../noir-structs/option.js';
@@ -992,7 +991,7 @@ describe('Utility Execution test suite', () => {
       });
     });
 
-    describe('getPendingTaggedLogsV5', () => {
+    describe('getPendingTaggedLogsV6', () => {
       const service = new EphemeralArrayService();
 
       it("uses the provided secret's delivery mode when querying pending log tags", async () => {
@@ -1031,10 +1030,9 @@ describe('Utility Execution test suite', () => {
         });
 
         const oracle = makeOracle({ scopes: [owner] });
-        const result = await oracle.getPendingTaggedLogsV5(
+        const result = await oracle.getPendingTaggedLogsV6(
           owner,
           ALL_STREAM_KINDS,
-          ALL_LEGACY_STREAM_KINDS,
           EphemeralArray.fromValues(service, providedSecrets),
         );
 
@@ -1062,13 +1060,51 @@ describe('Utility Execution test suite', () => {
       it('rejects a scope outside the allowed scopes', async () => {
         const outOfScope = await AztecAddress.random();
         await expect(
-          utilityExecutionOracle.getPendingTaggedLogsV5(
+          utilityExecutionOracle.getPendingTaggedLogsV6(
             outOfScope,
             ALL_STREAM_KINDS,
-            ALL_LEGACY_STREAM_KINDS,
             EphemeralArray.fromValues<ProvidedSecret>(service, []),
           ),
         ).rejects.toThrow(/not in the allowed scopes/);
+      });
+
+      it('leaves the logs on legacy streams to getPendingTaggedLogsFromLegacyStreams', async () => {
+        const handshakeSecret = await Point.random();
+        messagingSecretSourcesStore.getSharedSecretsForRecipient.mockResolvedValue([
+          { kind: 'handshake', secret: handshakeSecret },
+        ]);
+        const handshakeTag = await SiloedTag.compute({
+          extendedSecret: await MessagingSecret.computeFromHandshakeSecret(
+            handshakeSecret,
+            contractAddress,
+            OnchainDeliveryMode.UNCONSTRAINED,
+          ),
+          index: 0,
+        });
+        const log = {
+          logData: [Fr.random(), Fr.random()],
+          blockNumber: anchorBlockHeader.globalVariables.blockNumber,
+          blockHash: await anchorBlockHeader.hash(),
+          blockTimestamp: anchorBlockHeader.globalVariables.timestamp,
+          txHash: TxHash.random(),
+          txIndexWithinBlock: 0,
+          logIndexWithinTx: 0,
+          noteHashes: [Fr.random()],
+          nullifiers: [Fr.random()],
+        };
+        aztecNode.getPrivateLogsByTags.mockImplementation(query =>
+          Promise.resolve(
+            query.tags.map(entry => (('tag' in entry ? entry.tag : entry).equals(handshakeTag) ? [log] : [])),
+          ),
+        );
+        const oracle = makeOracle({ scopes: [owner] });
+        const noProvidedSecrets = EphemeralArray.fromValues<ProvidedSecret>(service, []);
+
+        const fromCurrentStreams = await oracle.getPendingTaggedLogsV6(owner, ALL_STREAM_KINDS, noProvidedSecrets);
+        const fromLegacyStreams = await oracle.getPendingTaggedLogsFromLegacyStreams(owner, noProvidedSecrets);
+
+        expect(fromCurrentStreams.readAll(service)).toEqual([]);
+        expect(fromLegacyStreams.readAll(service).map(found => found.context.txHash)).toEqual([log.txHash]);
       });
     });
 
@@ -1465,10 +1501,9 @@ describe('Utility Execution test suite', () => {
           Promise.resolve(query.tags.map(entry => (('tag' in entry ? entry.tag : entry).equals(tag) ? [log] : []))),
         );
 
-        await oracle.getPendingTaggedLogsV5(
+        await oracle.getPendingTaggedLogsV6(
           owner,
           ALL_STREAM_KINDS,
-          ALL_LEGACY_STREAM_KINDS,
           EphemeralArray.fromValues<ProvidedSecret>(service, [{ secret, mode }]),
         );
         await oracle.validateAndStoreEnqueuedNotesAndEvents(
@@ -1778,4 +1813,3 @@ describe('Utility Execution test suite', () => {
 });
 
 const ALL_STREAM_KINDS = BoundedVec.from({ data: STREAM_KINDS, maxLength: STREAM_KINDS.length });
-const ALL_LEGACY_STREAM_KINDS = BoundedVec.from({ data: LEGACY_STREAM_KINDS, maxLength: LEGACY_STREAM_KINDS.length });

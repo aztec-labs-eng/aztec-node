@@ -21,16 +21,14 @@ pub(crate) unconstrained fn get_pending_tagged_logs(
     get_pending_tagged_logs_oracle(
         scope,
         sync_secrets.secret_kinds(),
-        sync_secrets.legacy_secret_kinds(),
         sync_secrets.provided_secrets,
     )
 }
 
-#[oracle(aztec_utl_getPendingTaggedLogsV5)]
+#[oracle(aztec_utl_getPendingTaggedLogsV6)]
 unconstrained fn get_pending_tagged_logs_oracle(
     scope: AztecAddress,
     secret_kinds: BoundedVec<MessagingSecretKind, MAX_MESSAGING_SECRET_KINDS>,
-    legacy_secret_kinds: BoundedVec<MessagingSecretKind, MAX_MESSAGING_SECRET_KINDS>,
     provided_secrets: EphemeralArray<ProvidedSecret>,
 ) -> EphemeralArray<PendingTaggedLog> {}
 

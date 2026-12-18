@@ -12,7 +12,8 @@ pub mod process_message;
 use crate::{
     messages::{
         discovery::{process_message::process_message_ciphertext, sync_secrets_options::SyncSecretsOptions},
-        encoding::MAX_MESSAGE_CONTENT_LEN,
+        encoding::{MAX_MESSAGE_CONTENT_LEN, MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS, SALT_SIZE_IN_FIELDS},
+        encryption::EncryptedMessage,
         logs::note::MAX_NOTE_PACKED_LEN,
         processing::{
             offchain::OffchainInboxSync, OffchainMessageWithTx, pending_tagged_log::PendingTaggedLog, ResolvedTx,
@@ -22,6 +23,9 @@ use crate::{
     oracle::message_processing,
     utils::array,
 };
+
+/// Offset of the message ciphertext in the log of a message (see the [message layout](crate::messages#message-layout)).
+global MESSAGE_CIPHERTEXT_OFFSET: u32 = 1 + SALT_SIZE_IN_FIELDS;
 
 pub struct NoteHashAndNullifier {
     /// The result of [`crate::note::note_interface::NoteHash::compute_note_hash`].
@@ -176,21 +180,28 @@ pub unconstrained fn do_sync_state_with_secrets(
 
     let logs = message_processing::get_pending_tagged_logs(scope, sync_secrets);
     logs.for_each(|_i, pending_tagged_log: PendingTaggedLog| {
-        if pending_tagged_log.log.len() == 0 {
-            aztecnr_warn_log_format!("Skipping empty log from tx {0}")([pending_tagged_log.context.tx_hash]);
+        let log_len = pending_tagged_log.log.len();
+        if log_len < MESSAGE_CIPHERTEXT_OFFSET + MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS {
+            aztecnr_warn_log_format!(
+                "Skipping log with {0} fields from tx {1}, too few to hold a message",
+            )(
+                [log_len as Field, pending_tagged_log.context.tx_hash],
+            );
         } else {
             aztecnr_debug_log_format!("Processing log with tag {0}")([pending_tagged_log.log.get(0)]);
 
-            // We remove the tag from the pending tagged log and process the message ciphertext contained in it.
-            let message_ciphertext = array::subbvec(pending_tagged_log.log, 1);
+            let message = EncryptedMessage {
+                salt: pending_tagged_log.log.get(1),
+                ciphertext: array::subarray(pending_tagged_log.log.storage(), MESSAGE_CIPHERTEXT_OFFSET),
+            };
 
             process_message_ciphertext(
                 contract_address,
                 compute_note_hash,
                 compute_note_nullifier,
                 process_custom_message,
-                message_ciphertext,
-                Option::some(pending_tagged_log.messaging_secret),
+                message,
+                pending_tagged_log.messaging_secret,
                 pending_tagged_log.context,
                 scope,
             );
@@ -205,7 +216,7 @@ pub unconstrained fn do_sync_state_with_secrets(
                 compute_note_hash,
                 compute_note_nullifier,
                 process_custom_message,
-                msg.message_ciphertext,
+                msg.message,
                 msg.messaging_secret,
                 msg.resolved_tx,
                 scope,
@@ -235,12 +246,11 @@ mod test {
         logs::note::MAX_NOTE_PACKED_LEN,
         processing::{offchain::OffchainInboxSync, pending_tagged_log::PendingTaggedLog},
     };
-    use crate::protocol::{address::AztecAddress, traits::Serialize};
+    use crate::protocol::{address::AztecAddress, constants::PRIVATE_LOG_SIZE_IN_FIELDS, traits::Serialize};
     use crate::test::helpers::test_environment::TestEnvironment;
     use std::test::OracleMock;
 
-    #[test]
-    unconstrained fn do_sync_state_does_not_panic_on_empty_logs() {
+    unconstrained fn sync_a_single_log(log: BoundedVec<Field, PRIVATE_LOG_SIZE_IN_FIELDS>) {
         let mut env = TestEnvironment::new();
         let scope = env.create_light_account();
 
@@ -255,9 +265,9 @@ mod test {
             // Populate an ephemeral array and mock the oracle call to return its slot, so do_sync_state processes a
             // non-empty log list.
             let logs = EphemeralArray::<PendingTaggedLog>::empty();
-            logs.push(PendingTaggedLog { log: BoundedVec::new(), context: std::mem::zeroed(), messaging_secret: 0 });
+            logs.push(PendingTaggedLog { log, context: std::mem::zeroed(), messaging_secret: 0 });
             assert_eq(logs.len(), 1);
-            let mock = std::test::OracleMock::mock("aztec_utl_getPendingTaggedLogsV5");
+            let mock = std::test::OracleMock::mock("aztec_utl_getPendingTaggedLogsV6");
             let _ = mock.returns(logs.slot);
 
             let no_handler: Option<CustomMessageHandler> = Option::none();
@@ -271,10 +281,25 @@ mod test {
                 scope,
             );
 
-            // Guards against the mocked oracle name going stale: if sync stops calling it, the crafted empty log
-            // above is never consumed and the test silently stops covering the empty-payload path.
+            // Guards against the mocked oracle name going stale: if sync stops calling it, the crafted log above is
+            // never consumed and the test silently stops covering its path.
             assert_eq(mock.times_called(), 1);
         });
+    }
+
+    #[test]
+    unconstrained fn do_sync_state_does_not_panic_on_empty_logs() {
+        sync_a_single_log(BoundedVec::new());
+    }
+
+    #[test]
+    unconstrained fn do_sync_state_does_not_panic_on_a_log_with_only_a_tag() {
+        sync_a_single_log(BoundedVec::from_array([1]));
+    }
+
+    #[test]
+    unconstrained fn do_sync_state_does_not_panic_on_a_log_one_field_short_of_a_message() {
+        sync_a_single_log(BoundedVec::from_array([1; PRIVATE_LOG_SIZE_IN_FIELDS - 1]));
     }
 
     unconstrained fn dummy_compute_note_hash(
