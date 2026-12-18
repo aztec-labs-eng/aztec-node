@@ -1400,7 +1400,7 @@ describe('SessionManager', () => {
 
     const id = await manager.startProof(epoch, 11);
     expect(stubs).toHaveLength(1);
-    expect(id).toBe(stubs[0].uuid);
+    expect(id).toBe(stubs[0].getId());
     stubs[0].terminate('completed');
   });
 
@@ -1448,7 +1448,7 @@ describe('SessionManager', () => {
     store.listInSlotRange.mockReturnValue(canonical);
 
     const id = await manager.startProof(epoch, 10);
-    expect(id).toBe(stubs[0].uuid);
+    expect(id).toBe(stubs[0].getId());
     stubs[0].terminate('completed');
   });
 
