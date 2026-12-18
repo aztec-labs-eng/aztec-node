@@ -76,8 +76,8 @@ export class OutboxTreesResolver {
     messageIndexInTx?: number,
   ): Promise<L2ToL1MembershipWitness | undefined> {
     // Read the tx effect once up front only to learn which epoch's Outbox roots to fetch. The roots
-    // read hits L1, so it stays outside the store transaction below: holding the archiver's writer
-    // lock across a network round-trip would stall block sync.
+    // read hits L1, so it stays outside the store snapshot below: an open snapshot holds one of the
+    // store's reader slots, which should not be kept across a network round-trip.
     const indexed = await this.archiver.getTxEffect(txHash);
     if (!indexed) {
       this.log.trace(`No tx effect for tx, no witness available`, { txHash });
@@ -94,16 +94,17 @@ export class OutboxTreesResolver {
 
     const syncedBefore = await this.getSyncedL1BlockNumber();
     try {
-      // Assemble the witness inside a single store transaction so every archiver read it depends on
+      // Assemble the witness inside a single read-only transaction so every archiver read it depends on
       // (the tx effect, the epoch's blocks, the target block and the checkpoint metadata) observes one
-      // consistent snapshot. `transactionAsync` serializes against writers, and the substore reads
-      // below bind to it automatically, so no store commit can land mid-assembly and splice together
-      // two different chain states — which would otherwise surface as a spurious "message does not
-      // exist" error even when the tx-effect index is healthy.
-      return await this.store.transactionAsync(async () => {
+      // consistent snapshot. The substore reads below bind to it automatically, so a store commit that
+      // lands mid-assembly cannot splice together two different chain states — which would otherwise
+      // surface as a spurious "message does not exist" error even when the tx-effect index is healthy.
+      // Starting a write inside it throws, so the archiver getters used here must not open a write
+      // transaction.
+      return await this.store.readOnlyTransaction(async () => {
         // Re-read the tx effect within the snapshot so the receipt's block number and tx index stay
         // consistent with the block and checkpoint data read while building the witness. The epoch is
-        // reused from the pre-transaction read (it selected the roots above); if a reorg moved the tx
+        // reused from the pre-snapshot read (it selected the roots above); if a reorg moved the tx
         // to a different epoch in between, the block lookups simply miss and the helper returns
         // undefined for the caller to retry.
         const indexedInSnapshot = await this.archiver.getTxEffect(txHash);

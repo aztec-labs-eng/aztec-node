@@ -10,16 +10,27 @@ import {
 import { times, unique } from '@aztec-labs/foundation/collection';
 import { sha256Trunc } from '@aztec-labs/foundation/crypto/sha256';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { withTimeout } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
+import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
+import type { PublishedCheckpoint } from '@aztec-labs/stdlib/checkpoint';
+import { EmptyL1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import { type L2ToL1MembershipWitness, computeEpochOutHash } from '@aztec-labs/stdlib/messaging';
-import { TxHash } from '@aztec-labs/stdlib/tx';
+import { BlockHeader, TxHash } from '@aztec-labs/stdlib/tx';
 import { Buffer } from 'buffer';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
+import { type ArchiverDataStores, createArchiverDataStores } from '../store/data_stores.js';
+import { makeChainedCheckpoints } from '../test/mock_structs.js';
+import { createNoopL1Archiver } from '../test/noop_l1_archiver.js';
 import { type OutboxTreesArchiverView, OutboxTreesResolver } from './outbox_trees_resolver.js';
 
 /** Slots per epoch used to map fixture slot numbers back to epochs via `getEpochAtSlot`. */
 const EPOCH_DURATION = 32;
+
+/** Bounds the waits that only settle if reads and writes do not queue behind each other. */
+const CONCURRENCY_TIMEOUT_MS = 10_000;
 
 describe('OutboxTreesResolver lazy roots cache', () => {
   let outbox: MockProxy<OutboxContract>;
@@ -234,16 +245,140 @@ describe('OutboxTreesResolver witness building', () => {
   });
 });
 
+describe('OutboxTreesResolver over a real store', () => {
+  const EPOCH = EpochNumber(0);
+
+  let db: AztecAsyncKVStore;
+  let stores: ArchiverDataStores;
+  let checkpoints: PublishedCheckpoint[];
+  let txHash: TxHash;
+  let message: Fr;
+  let root: Fr;
+  let resolver: OutboxTreesResolver;
+
+  /** Runs after the resolver has read the tx effect for its witness, and before it reads the epoch's blocks. */
+  let beforeEpochRead: () => Promise<void>;
+
+  beforeEach(async () => {
+    db = await openTmpStore('outbox_trees_resolver_test');
+    const initialHeader = BlockHeader.empty();
+    stores = createArchiverDataStores(db, await initialHeader.hash());
+    const archiver = await createNoopL1Archiver(
+      stores,
+      { ...EmptyL1RollupConstants, epochDuration: EPOCH_DURATION, genesisArchiveRoot: Fr.random() },
+      undefined,
+      initialHeader,
+    );
+
+    checkpoints = await makeCheckpoints(2);
+    await stores.blocks.addCheckpoints(checkpoints);
+    const txEffect = checkpoints[1].checkpoint.blocks[0].body.txEffects[1];
+    txHash = txEffect.txHash;
+    message = txEffect.l2ToL1Msgs[1];
+
+    root = computeEpochOutHash(
+      checkpoints.map(({ checkpoint }) =>
+        checkpoint.blocks.map(block => block.body.txEffects.map(({ l2ToL1Msgs }) => l2ToL1Msgs)),
+      ),
+    );
+    const roots = makeZeroRoots();
+    roots[1] = root;
+    const outbox = mock<OutboxContract>();
+    outbox.getRoots.mockResolvedValue(roots);
+
+    beforeEpochRead = () => Promise.resolve();
+    const view: OutboxTreesArchiverView = {
+      getBlocks: async query => {
+        await beforeEpochRead();
+        return archiver.getBlocks(query);
+      },
+      getBlock: query => archiver.getBlock(query),
+      getCheckpointsData: query => archiver.getCheckpointsData(query),
+      getTxEffect: hash => archiver.getTxEffect(hash),
+    };
+    resolver = new OutboxTreesResolver(outbox, view, db, () => Promise.resolve(100n), EPOCH_DURATION);
+  });
+
+  afterEach(async () => {
+    await db.close();
+  });
+
+  const makeCheckpoints = (count: number, options: Parameters<typeof makeChainedCheckpoints>[1] = {}) =>
+    makeChainedCheckpoints(count, {
+      txsPerBlock: 2,
+      makeCheckpointOptions: checkpointNumber => ({
+        slotNumber: SlotNumber(Number(checkpointNumber)),
+        txOptions: { numL2ToL1Msgs: 2, maxEffects: 1, numPublicCallsPerTx: 0 },
+      }),
+      ...options,
+    });
+
+  const expectWitness = (witness: L2ToL1MembershipWitness | undefined) => {
+    assertWitness(witness, message, { epoch: EPOCH }, 2);
+    expect(witness!.root).toEqual(root);
+  };
+
+  it('serves the last committed state while a write is still running', async () => {
+    const writeStaged = promiseWithResolvers<void>();
+    const finishWrite = promiseWithResolvers<void>();
+    const write = db.transactionAsync(async () => {
+      await stores.blocks.removeCheckpointsAfter(CheckpointNumber(0));
+      writeStaged.resolve();
+      await finishWrite.promise;
+    });
+    await writeStaged.promise;
+
+    const request = resolver.getL2ToL1MembershipWitness(txHash, message);
+    try {
+      expectWitness(await withTimeout(request, CONCURRENCY_TIMEOUT_MS, 'Witness request waited for the running write'));
+    } finally {
+      finishWrite.resolve();
+      await Promise.allSettled([write, request]);
+    }
+
+    expect(await resolver.getL2ToL1MembershipWitness(txHash, message)).toBeUndefined();
+  });
+
+  it('lets a reorg commit mid-request and still answers from the chain it started on', async () => {
+    const replacement = await makeCheckpoints(1, {
+      startCheckpointNumber: CheckpointNumber(2),
+      startBlockNumber: 2,
+      previousArchive: checkpoints[0].checkpoint.blocks[0].archive,
+    });
+    const requestPaused = promiseWithResolvers<void>();
+    const resumeRequest = promiseWithResolvers<void>();
+    beforeEpochRead = () => {
+      requestPaused.resolve();
+      return resumeRequest.promise;
+    };
+
+    const request = resolver.getL2ToL1MembershipWitness(txHash, message);
+    await requestPaused.promise;
+    const reorg = db.transactionAsync(async () => {
+      await stores.blocks.removeCheckpointsAfter(CheckpointNumber(1));
+      await stores.blocks.addCheckpoints(replacement);
+    });
+    try {
+      await withTimeout(reorg, CONCURRENCY_TIMEOUT_MS, 'Write waited for the witness request');
+    } finally {
+      resumeRequest.resolve();
+      await Promise.allSettled([reorg, request]);
+    }
+
+    expectWitness(await request);
+    expect(await resolver.getL2ToL1MembershipWitness(txHash, message)).toBeUndefined();
+  });
+});
+
 // --- Helpers ----------------------------------------------------------------
 
 /**
- * Store double whose `transactionAsync` just runs the callback. The archiver view is mocked here, so
- * there is no real snapshot to isolate; the resolver only needs the callback invoked. Snapshot
- * consistency of the real store is covered by the kv-store transaction tests.
+ * Store double whose `readOnlyTransaction` just runs the callback, for the tests that mock the archiver
+ * view and so have no real snapshot to isolate. Snapshot behavior is tested over a real store above.
  */
 function makeFakeStore(): AztecAsyncKVStore {
   const store = mock<AztecAsyncKVStore>();
-  store.transactionAsync.mockImplementation(callback => callback());
+  store.readOnlyTransaction.mockImplementation(callback => callback());
   return store;
 }
 
@@ -370,7 +505,7 @@ function wireWitnessFixture(
 function assertWitness(
   witness: L2ToL1MembershipWitness | undefined,
   targetMessage: Fr,
-  fixture: Fixture,
+  fixture: Pick<Fixture, 'epoch'>,
   expectedNumCheckpointsInEpoch: number,
 ) {
   expect(witness).toBeDefined();
