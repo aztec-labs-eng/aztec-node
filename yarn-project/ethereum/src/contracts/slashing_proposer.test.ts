@@ -469,6 +469,54 @@ describeAcrossL1Forks('SlashingProposer', () => {
       expect(reads).toEqual([['getSlashTargetCommittees'], ['getTally']]);
     });
 
+    it('reuses the committees it is given and reads the committees of the other rounds', async () => {
+      const payload = await slashingProposer.getPayload(round);
+      const target = payload.actions[0].validator;
+      const { committees } = await slashingProposer.getTally(round);
+
+      const { result, reads } = await recordReads(() =>
+        slashingProposer.getPayloadsTargeting([target], [round - 2n, round, round - 1n, round], blockAfterQuorum, {
+          committees: new Map([[round, committees]]),
+        }),
+      );
+      expect(result).toEqual([payload, payload]);
+      expect(reads.flat().filter(read => read === 'getSlashTargetCommittees')).toHaveLength(2);
+    });
+
+    it('reads no committees when it is given all of them', async () => {
+      const payload = await slashingProposer.getPayload(round);
+      const { committees } = await slashingProposer.getTally(round);
+
+      const { result, reads } = await recordReads(() =>
+        slashingProposer.getPayloadsTargeting([payload.actions[0].validator], [round], blockAfterQuorum, {
+          committees: new Map([[round, committees]]),
+        }),
+      );
+      expect(result).toEqual([payload]);
+      expect(reads).toEqual([['getTally'], ['getPayloadAddress']]);
+    });
+
+    it('starts no further reads once aborted, even if a read answers late', async () => {
+      const [target] = (await slashingProposer.getPayload(round)).actions;
+      const controller = new AbortController();
+      const read = writeClient.multicall.bind(writeClient);
+      const multicall = jest.spyOn(writeClient, 'multicall').mockImplementation(((args: Parameters<typeof read>[0]) => {
+        controller.abort();
+        return read(args);
+      }) as typeof read);
+
+      try {
+        await expect(
+          slashingProposer.getPayloadsTargeting([target.validator], [round], blockAfterQuorum, {
+            signal: controller.signal,
+          }),
+        ).rejects.toThrow();
+        expect(multicall).toHaveBeenCalledTimes(1);
+      } finally {
+        multicall.mockRestore();
+      }
+    });
+
     it('fails if any of the reads fails', async () => {
       // Voting was not open yet in round 0, so it has no target committees
       await expect(

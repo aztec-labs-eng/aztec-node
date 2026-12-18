@@ -164,17 +164,24 @@ export class SlashingProposerContract {
    * Returns the payloads of the given rounds that slash any of `validators`, at the L1 block `blockHash`. Each comes
    * with all of its slashes, including those of other validators. Rounds that do not target any of `validators` are not
    * tallied, as that is expensive, and the reads of the rest are batched into few L1 requests.
+   * @param opts.committees - The target committees of some of the rounds, as `getSlashTargetCommittees` returns them,
+   * which are not read again. Only pass committees that can no longer change on L1.
+   * @param opts.signal - Once aborted, no further L1 requests are sent. Requests already sent are not cancelled.
    */
   public async getPayloadsTargeting(
     validators: EthAddress[],
     rounds: bigint[],
     blockHash: Hex,
+    opts: { committees?: Map<bigint, EthAddress[][]>; signal?: AbortSignal } = {},
   ): Promise<SlashPayload[]> {
+    const { committees: knownCommittees = new Map<bigint, EthAddress[][]>(), signal } = opts;
     const params = pinnedMulticallParams(blockHash);
     const targets = new Set<string>(validators.map(validator => validator.toString()));
     const isTarget = (address: Hex) => targets.has(address.toLowerCase());
 
-    const committees = await readInChunks(rounds, ROUND_COMMITTEES_PER_CALL, chunk =>
+    signal?.throwIfAborted();
+    const unknownRounds = rounds.filter(round => !knownCommittees.has(round));
+    const readCommittees = await readInChunks(unknownRounds, ROUND_COMMITTEES_PER_CALL, chunk =>
       this.client.multicall({
         contracts: chunk.map(round => ({
           ...this.contractParams,
@@ -184,10 +191,17 @@ export class SlashingProposerContract {
         ...params,
       }),
     );
+    const readCommitteesByRound = new Map(unknownRounds.map((round, i) => [round, readCommittees[i]]));
     const targetingRounds = rounds
-      .map((round, i) => ({ round, committees: committees[i] }))
+      .map(round => ({
+        round,
+        committees:
+          knownCommittees.get(round)?.map(committee => committee.map(address => address.toString())) ??
+          readCommitteesByRound.get(round)!,
+      }))
       .filter(({ committees }) => committees.some(committee => committee.some(isTarget)));
 
+    signal?.throwIfAborted();
     const tallies = await readInChunks(targetingRounds, ROUND_TALLIES_PER_CALL, chunk =>
       this.client.multicall({
         contracts: chunk.map(({ round, committees }) => ({
@@ -203,6 +217,7 @@ export class SlashingProposerContract {
       .filter(({ tally }) => tally.some(({ validator }) => isTarget(validator)));
 
     // The address commits to every slash of the round, so it has to be derived from the whole tally
+    signal?.throwIfAborted();
     const addresses = await readInChunks(slashes, PAYLOAD_ADDRESSES_PER_CALL, chunk =>
       this.client.multicall({
         contracts: chunk.map(({ round, tally }) => ({

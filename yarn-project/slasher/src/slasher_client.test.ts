@@ -12,6 +12,7 @@ import { EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb';
@@ -649,18 +650,97 @@ describe('SlasherClient', () => {
         expectActionVoteOffenses(actions[1], currentRound, [1, 1, 1]);
       });
 
-      it('votes for every offense if the L1 reads do not complete in time', async () => {
+      it('falls back on timeout and starts no further L1 reads when a late response arrives', async () => {
         jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
         try {
-          rollup.getAttesterViews.mockReturnValue(new Promise(() => {}));
+          const gate = promiseWithResolvers<void>();
+          const answerViews = rollup.getAttesterViews.getMockImplementation()!;
+          rollup.getAttesterViews.mockImplementation(async (validators, pin) => {
+            await gate.promise;
+            return answerViews(validators, pin);
+          });
+          rounds.set(15n, { penalties: [[committee[0], slashingUnit * 10n]] });
           await addInactivity(committee[0]);
 
           const votes = getVotes();
           await jest.advanceTimersByTimeAsync(60_000);
           expect((await votes)?.slice(0, 3)).toEqual([1, 0, 1]);
+
+          gate.resolve();
+          await new Promise(resolve => setImmediate(resolve));
+          expect(slashingProposer.getPayloadsTargeting).not.toHaveBeenCalled();
+          expect(slasherContract.arePayloadsVetoed).not.toHaveBeenCalled();
         } finally {
           jest.useRealTimers();
         }
+      });
+
+      describe('inactivity offenses with no amount', () => {
+        // Round 19 votes on round 17, which starts at epoch 68 and has none of the offenses set up above
+        const slot = SlotNumber(19 * roundSize + 10);
+        const epoch = 68n;
+
+        it('does not read from L1 for them', async () => {
+          await addOffense({ validator: committee[0], amount: 0n, epochOrSlot: epoch });
+          await addOffense({
+            validator: committee[1],
+            offenseType: OffenseType.DUPLICATE_PROPOSAL,
+            epochOrSlot: epoch * BigInt(epochDuration),
+          });
+
+          expect((await getVotes(slot))?.slice(0, 3)).toEqual([0, 1, 0]);
+          expect(getBlock).not.toHaveBeenCalled();
+        });
+
+        it('only looks up the validators with a positive inactivity amount', async () => {
+          setAttester(committee[1], AttesterStatus.EXITING, 0n);
+          await addOffense({ validator: committee[0], amount: 0n, epochOrSlot: epoch });
+          await addOffense({ validator: committee[1], epochOrSlot: epoch });
+          await addOffense({ validator: committee[3], epochOrSlot: epoch });
+
+          expect((await getVotes(slot))?.slice(0, 4)).toEqual([0, 0, 0, 1]);
+          expect(rollup.getAttesterViews).toHaveBeenCalledWith([committee[1], committee[3]], blockHash);
+          expect(await slasherClient.gatherOffensesForRound(19n)).toHaveLength(3);
+        });
+      });
+
+      describe('committees of pending rounds', () => {
+        let finalized: Map<number, EthAddress[]>;
+
+        const epochCommittee = (epoch: number) => times(3, i => EthAddress.fromNumber(epoch * 10 + i));
+        const finalize = (...epochs: number[]) => epochs.forEach(e => finalized.set(e, epochCommittee(e)));
+        const knownCommittees = () => slashingProposer.getPayloadsTargeting.mock.calls.map(([, , , opts]) => opts);
+
+        beforeEach(async () => {
+          finalized = new Map();
+          mockEpochCache.getFinalizedCommittee.mockImplementation(epoch => finalized.get(epoch));
+          rounds.set(15n, { penalties: [[committee[0], slashingUnit * 2n]] });
+          rounds.set(16n, { penalties: [[committee[0], slashingUnit * 2n]] });
+          rounds.set(17n, { penalties: [[committee[0], slashingUnit * 2n]] });
+          await addInactivity(committee[0]);
+          await addInactivity(committee[1]);
+        });
+
+        it('reuses the finalized committees of the epochs each round votes on and reads the rest from L1', async () => {
+          // Round 15 votes on round 13 (epochs 52-55), whose own epochs 60-63 are also cached. Round 16 votes on epochs
+          // 56-59, of which one is not finalized, and round 17 on epochs 60-63.
+          finalize(52, 53, 54, 55, 56, 57, 58, 60, 61, 62, 63);
+
+          expect((await getVotes())?.slice(0, 3)).toEqual([0, 1, 0]);
+          expect(knownCommittees()).toEqual([
+            expect.objectContaining({
+              committees: new Map([
+                [15n, [52, 53, 54, 55].map(epochCommittee)],
+                [17n, [60, 61, 62, 63].map(epochCommittee)],
+              ]),
+            }),
+          ]);
+        });
+
+        it('reads every committee from L1 when none of them is finalized', async () => {
+          expect((await getVotes())?.slice(0, 3)).toEqual([0, 1, 0]);
+          expect(knownCommittees()).toEqual([expect.objectContaining({ committees: new Map() })]);
+        });
       });
     });
 

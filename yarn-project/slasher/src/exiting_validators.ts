@@ -1,3 +1,4 @@
+import type { EpochCache } from '@aztec-labs/epoch-cache';
 import {
   AttesterStatus,
   type RollupContract,
@@ -8,7 +9,7 @@ import { maxBigint, minBigint, sumBigint } from '@aztec-labs/foundation/bigint';
 import { times } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { getSlotAtTimestamp } from '@aztec-labs/stdlib/epoch-helpers';
-import { getRoundForSlot } from '@aztec-labs/stdlib/slashing';
+import { getEpochsForRound, getRoundForSlot } from '@aztec-labs/stdlib/slashing';
 import type { Hex } from 'viem';
 
 import type { SlashRoundMonitorSettings } from './slash_round_monitor.js';
@@ -36,16 +37,26 @@ export type ExitingValidator = {
  *
  * The pending slashes are those of closed rounds before `currentRound` that can still be executed, reached quorum, and
  * are not vetoed. They are assumed to execute, even if slashing is paused, since a pause can be lifted early. All state
- * is read from L1 at the same block, so a slash is never counted both as pending and in the stake.
+ * that can change is read from L1 at the same block, so a slash is never counted both as pending and in the stake.
+ *
+ * After a rotation we intentionally ignore penalties that the previous slasher can still execute.
  * @param currentRound - The round being voted on, which may not have started yet at the latest L1 block
+ * @param signal - Once aborted, no further L1 requests are sent
  */
 export async function getExitingValidators(
   validators: EthAddress[],
   currentRound: bigint,
-  contracts: { rollup: RollupContract; slashingProposer: SlashingProposerContract; slasher: SlasherContract },
+  deps: {
+    rollup: RollupContract;
+    slashingProposer: SlashingProposerContract;
+    slasher: SlasherContract;
+    epochCache: Pick<EpochCache, 'getFinalizedCommittee'>;
+  },
   settings: ExitingValidatorsSettings,
+  signal: AbortSignal,
 ): Promise<{ exitingValidators: ExitingValidator[]; l1BlockNumber: bigint; l1BlockHash: Hex }> {
-  const { rollup, slashingProposer, slasher } = contracts;
+  signal.throwIfAborted();
+  const { rollup, slashingProposer, slasher, epochCache } = deps;
   const {
     hash: l1BlockHash,
     number: l1BlockNumber,
@@ -61,10 +72,12 @@ export async function getExitingValidators(
   const openRound = minBigint(currentRound, getRoundForSlot(getSlotAtTimestamp(timestamp, settings), settings).round);
   const rounds = times(Number(maxBigint(0n, openRound - oldestRound)), i => oldestRound + BigInt(i));
 
+  signal.throwIfAborted();
   const [views, roundInfos] = await Promise.all([
     rollup.getAttesterViews(validators, l1BlockHash),
     slashingProposer.getRounds(rounds, l1BlockHash),
   ]);
+  signal.throwIfAborted();
 
   const isActive = (i: number) => views[i].status === AttesterStatus.VALIDATING;
   const activeValidators = validators.filter((_, i) => isActive(i));
@@ -75,8 +88,12 @@ export async function getExitingValidators(
   );
   const payloads =
     activeValidators.length > 0
-      ? await slashingProposer.getPayloadsTargeting(activeValidators, pendingRounds, l1BlockHash)
+      ? await slashingProposer.getPayloadsTargeting(activeValidators, pendingRounds, l1BlockHash, {
+          committees: getFinalizedSlashTargetCommittees(pendingRounds, epochCache, settings),
+          signal,
+        })
       : [];
+  signal.throwIfAborted();
   const vetoed = await slasher.arePayloadsVetoed(
     payloads.map(p => p.address),
     l1BlockHash,
@@ -99,4 +116,23 @@ export async function getExitingValidators(
         pendingPenalties === undefined || effectiveBalance - pendingPenalties < settings.localEjectionThreshold,
     );
   return { exitingValidators, l1BlockNumber, l1BlockHash };
+}
+
+/**
+ * L1 tallies votes by seat, so use the cache only when every target epoch has a finalized committee in L1 order.
+ */
+function getFinalizedSlashTargetCommittees(
+  rounds: bigint[],
+  epochCache: Pick<EpochCache, 'getFinalizedCommittee'>,
+  settings: ExitingValidatorsSettings,
+): Map<bigint, EthAddress[][]> {
+  const result = new Map<bigint, EthAddress[][]>();
+  for (const round of rounds) {
+    const epochs = getEpochsForRound(round - BigInt(settings.slashingOffsetInRounds), settings);
+    const committees = epochs.map(epoch => epochCache.getFinalizedCommittee(epoch));
+    if (committees.every(committee => committee !== undefined)) {
+      result.set(round, committees);
+    }
+  }
+  return result;
 }

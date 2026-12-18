@@ -453,7 +453,7 @@ export class SlasherClient implements ProposerSlashActionProvider, SlasherClient
     currentRound: bigint,
   ): Promise<SlashVoteOffense[]> {
     const inactiveValidators = uniqueBy(
-      offenses.filter(o => o.offenseType === OffenseType.INACTIVITY).map(o => o.validator),
+      offenses.filter(o => o.offenseType === OffenseType.INACTIVITY && o.amount > 0n).map(o => o.validator),
       validator => validator.toString(),
     );
     if (inactiveValidators.length === 0) {
@@ -461,9 +461,16 @@ export class SlasherClient implements ProposerSlashActionProvider, SlasherClient
     }
 
     try {
-      const { rollup, slashingProposer, slasher, settings } = this;
+      const { rollup, slashingProposer, slasher, epochCache, settings } = this;
       const { exitingValidators, l1BlockNumber, l1BlockHash } = await executeTimeout(
-        () => getExitingValidators(inactiveValidators, currentRound, { rollup, slashingProposer, slasher }, settings),
+        signal =>
+          getExitingValidators(
+            inactiveValidators,
+            currentRound,
+            { rollup, slashingProposer, slasher, epochCache },
+            settings,
+            signal,
+          ),
         EXITING_VALIDATORS_TIMEOUT_MS,
         'getExitingValidators',
       );
