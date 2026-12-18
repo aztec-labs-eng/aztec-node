@@ -429,10 +429,13 @@ export class L1RpcGrader {
     const url = suspicion && this.describe(suspicion.index);
     const logged = this.schedule.frequent;
     if (reason === undefined && logged) {
-      this.log.info('Back to checking backup L1 RPC URLs every fallback interval', {
-        probing: 'fallback-interval',
-        durationMs: Math.round(now - logged.since),
-      });
+      // With every URL on the wrong chain nothing is probed again, as the error logged then says.
+      if (this.usable().length > 0) {
+        this.log.info('Back to checking backup L1 RPC URLs every fallback interval', {
+          probing: 'fallback-interval',
+          durationMs: Math.round(now - logged.since),
+        });
+      }
       this.schedule.frequent = undefined;
     } else if (reason !== undefined && (reason !== logged?.reason || url !== logged.url)) {
       this.log.info('Checking every L1 RPC URL on each round', {

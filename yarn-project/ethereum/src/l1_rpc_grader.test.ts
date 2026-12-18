@@ -934,6 +934,16 @@ describe('L1RpcGrader', () => {
           { t: 48, probing: 'fallback-interval' },
         ]);
       });
+
+      it('does not log a return to the fallback interval when the last usable URL is on the wrong chain', async () => {
+        chainIds = [1, 1];
+        scripts = [ok, onlyAt([0], failing)];
+        startGrader();
+        await runTo(130);
+
+        expect(grader!.getOrder()).toEqual([]);
+        expect(scheduleLogs).toEqual([{ t: 0, probing: 'every-round', reason: 'suspect' }]);
+      });
     });
 
     describe('timing and configuration', () => {
