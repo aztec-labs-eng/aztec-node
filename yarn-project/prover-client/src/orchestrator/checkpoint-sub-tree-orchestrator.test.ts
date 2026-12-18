@@ -194,6 +194,9 @@ describe('prover/orchestrator/checkpoint-sub-tree', () => {
         spies
           .flatMap(({ method, spy }) =>
             spy.mock.calls.map(([inputs], i) => {
+              if (!inputs) {
+                throw new Error(`${method} was called without inputs`);
+              }
               const inputsHash = createHash('sha256').update(inputs.toBuffer()).digest('hex');
               return { order: spy.mock.invocationCallOrder[i], proof: `${method}:${inputsHash}` };
             }),
