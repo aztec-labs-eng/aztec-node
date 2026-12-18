@@ -1,11 +1,11 @@
-import { BlockNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
+import { BlockNumber, type EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import { SerialQueue } from '@aztec-labs/foundation/queue';
 import { type DateProvider, Timer } from '@aztec-labs/foundation/timer';
 import type { EpochProverFactory } from '@aztec-labs/prover-client';
 import type { CheckpointSubTreeOrchestrator, ChonkCache } from '@aztec-labs/prover-client/orchestrator';
 import type { L2Block, L2BlockSource } from '@aztec-labs/stdlib/block';
-import { getEpochAtSlot } from '@aztec-labs/stdlib/epoch-helpers';
+import { type L1RollupConstants, getEpochAtSlot } from '@aztec-labs/stdlib/epoch-helpers';
 import type { ITxProvider, WorldStateSynchronizer } from '@aztec-labs/stdlib/interfaces/server';
 import type { L1ToL2MessageSource } from '@aztec-labs/stdlib/messaging';
 import type { BlockHeader } from '@aztec-labs/stdlib/tx';
@@ -17,6 +17,23 @@ const MAX_SLOTS_IN_PROGRESS = 4;
 
 /** How many blocks are fetched from the archiver at a time. */
 const BLOCKS_PER_FETCH = 100;
+
+/**
+ * Reads the latest checkpointed block number and its epoch, or `undefined` when the block's header is unavailable.
+ * Used by early block and early checkpoint proving to avoid submitting jobs for a newer epoch before a checkpoint
+ * of that epoch has landed on L1 (which would cause the broker to drop jobs of earlier epochs).
+ */
+export async function getCheckpointedEpoch(
+  l2BlockSource: Pick<L2BlockSource, 'getBlockNumber' | 'getBlockData'>,
+  l1Constants: L1RollupConstants,
+): Promise<{ checkpointedBlock: BlockNumber; checkpointedEpoch: EpochNumber | undefined }> {
+  const checkpointedBlock = (await l2BlockSource.getBlockNumber({ tag: 'checkpointed' })) ?? BlockNumber.ZERO;
+  const checkpointedHeader = (await l2BlockSource.getBlockData({ number: checkpointedBlock }))?.header;
+  return {
+    checkpointedBlock,
+    checkpointedEpoch: checkpointedHeader ? getEpochAtSlot(checkpointedHeader.getSlot(), l1Constants) : undefined,
+  };
+}
 
 /** What early proving reads blocks, messages and transactions from, and what it proves them with. */
 export type EarlyBlockProverDeps = BlockExecutionDeps & {
@@ -128,13 +145,14 @@ export class EarlyBlockProver {
   private async catchUpTo(tip: BlockNumber): Promise<void> {
     // Checkpointed blocks are proven by their `CheckpointProver`. On the first call this also places the cursor,
     // so a node that starts mid-chain does not walk back through history.
-    const checkpointed = (await this.deps.l2BlockSource.getBlockNumber({ tag: 'checkpointed' })) ?? BlockNumber.ZERO;
-    const checkpointedHeader = (await this.deps.l2BlockSource.getBlockData({ number: checkpointed }))?.header;
-    if (!checkpointedHeader) {
+    const l1Constants = await this.deps.l2BlockSource.getL1Constants();
+    const { checkpointedBlock: checkpointed, checkpointedEpoch } = await getCheckpointedEpoch(
+      this.deps.l2BlockSource,
+      l1Constants,
+    );
+    if (checkpointedEpoch === undefined) {
       throw new Error(`Header of checkpointed block ${checkpointed} not found`);
     }
-    const l1Constants = await this.deps.l2BlockSource.getL1Constants();
-    const checkpointedEpoch = getEpochAtSlot(checkpointedHeader.getSlot(), l1Constants);
 
     let from = BlockNumber(Math.max(this.lastBlock ?? checkpointed, checkpointed) + 1);
     while (from <= tip && !this.stopped) {

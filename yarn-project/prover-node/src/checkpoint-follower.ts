@@ -2,16 +2,21 @@ import { BlockNumber, CheckpointNumber, EpochNumber } from '@aztec-labs/foundati
 import { unique } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
+import { SerialQueue } from '@aztec-labs/foundation/queue';
+import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { getLastSiblingPath } from '@aztec-labs/prover-client/helpers';
 import {
+  type ArchiverEmitter,
   EventDrivenL2BlockStream,
   type L2BlockId,
   type L2BlockSource,
+  L2BlockSourceEvents,
   type L2BlockStreamEvent,
   type L2BlockStreamEventHandler,
   L2TipsMemoryStore,
+  getBlockSourceEmitter,
 } from '@aztec-labs/stdlib/block';
-import type { Checkpoint, CommonCheckpointData, PublishedCheckpoint } from '@aztec-labs/stdlib/checkpoint';
+import { Checkpoint, type CommonCheckpointData, type PublishedCheckpoint } from '@aztec-labs/stdlib/checkpoint';
 import {
   type L1RollupConstants,
   getEpochAtSlot,
@@ -23,6 +28,7 @@ import type { L1ToL2MessageSource } from '@aztec-labs/stdlib/messaging';
 import { MerkleTreeId } from '@aztec-labs/stdlib/trees';
 
 import type { CheckpointStore, RegisterCheckpointData } from './checkpoint-store.js';
+import { getCheckpointedEpoch } from './early-block-prover.js';
 import type { EpochProofStatus } from './epoch-proof-status.js';
 
 /**
@@ -51,7 +57,7 @@ export type CheckpointFollowerDeps = {
   worldState: Pick<WorldStateSynchronizer, 'syncImmediate' | 'getSnapshot' | 'status'>;
   checkpointStore: Pick<
     CheckpointStore,
-    'getByCheckpoint' | 'addOrUpdate' | 'cancelAndRemoveAboveBlock' | 'listForEpoch'
+    'getByCheckpoint' | 'addOrUpdate' | 'cancelAndRemoveAboveBlock' | 'cancelAndRemoveUnconfirmed' | 'listForEpoch'
   >;
   proofStatus: Pick<EpochProofStatus, 'isEpochFullyProven' | 'readOwnFullEpochProof' | 'getLastFullyProvenEpoch'>;
   handlers: CheckpointFollowerHandlers;
@@ -60,6 +66,8 @@ export type CheckpointFollowerDeps = {
     pollIntervalMs: number;
     /** A node that never proves full epochs has no use for the checkpoints of an epoch that is already proven. */
     disableFullEpochProving: boolean;
+    /** Register proposed (P2P, not-yet-L1-confirmed) checkpoints early so proving can start ahead of L1 inclusion. */
+    earlyCheckpointProving?: boolean;
   };
   bindings?: LoggerBindings;
 };
@@ -79,7 +87,16 @@ export type CheckpointFollowerDeps = {
 export class CheckpointFollower implements L2BlockStreamEventHandler {
   private readonly log: Logger;
   private readonly tipsStore: L2TipsMemoryStore;
+  private readonly workQueue = new SerialQueue();
   private blockStream: EventDrivenL2BlockStream | undefined;
+  private proposedCheckpointPoller: RunningPromise | undefined;
+  private readonly emitter: ArchiverEmitter | undefined;
+
+  private readonly onSourceUpdated = () => {
+    void this.proposedCheckpointPoller
+      ?.trigger()
+      .catch(err => this.log.debug(`Error triggering proposed checkpoint sync`, { err }));
+  };
 
   /**
    * Highest checkpoint number that has been registered or deliberately skipped. Catch-up walks from here to each
@@ -90,6 +107,8 @@ export class CheckpointFollower implements L2BlockStreamEventHandler {
   constructor(private readonly deps: CheckpointFollowerDeps) {
     this.log = createLogger('prover-node:checkpoint-follower', deps.bindings);
     this.tipsStore = new L2TipsMemoryStore(deps.l2BlockSource.getGenesisBlockHash());
+    this.emitter = getBlockSourceEmitter(deps.l2BlockSource);
+    this.workQueue.start();
   }
 
   /**
@@ -103,44 +122,77 @@ export class CheckpointFollower implements L2BlockStreamEventHandler {
       tipsOnly: true,
     });
     this.blockStream.start();
+    if (this.deps.config.earlyCheckpointProving) {
+      this.proposedCheckpointPoller = new RunningPromise(
+        async () => {
+          // Run the block stream pass first so a newly confirmed L1 checkpoint is promoted before we inspect
+          // proposed checkpoints (the archiver deletes the proposed entry when promoting it to L1).
+          await this.blockStream?.sync();
+          await this.syncProposedCheckpoint();
+        },
+        this.log,
+        this.deps.config.pollIntervalMs,
+      );
+      this.emitter?.on(L2BlockSourceEvents.L2BlockSourceUpdated, this.onSourceUpdated);
+      this.proposedCheckpointPoller.start();
+    }
     return resumeAfterEpoch;
   }
 
   /** Stops the block stream and waits for the event being handled, if any. */
   public async stop(): Promise<void> {
+    this.emitter?.off(L2BlockSourceEvents.L2BlockSourceUpdated, this.onSourceUpdated);
+    await this.proposedCheckpointPoller?.stop();
     await this.blockStream?.stop();
+    await this.workQueue.end();
   }
 
   public getLastProcessedCheckpoint(): CheckpointNumber {
     return this.lastProcessedCheckpoint;
   }
 
-  public async handleBlockStreamEvent(event: L2BlockStreamEvent): Promise<void> {
-    switch (event.type) {
-      case 'chain-checkpointed':
-        await this.catchUpTo(event.checkpoint.number);
-        this.deps.handlers.onChainCheckpointed?.(BlockNumber(event.block.number));
-        break;
-      case 'chain-pruned':
-        await this.handlePrune(event.block);
-        break;
-      case 'chain-proven':
-        this.deps.handlers.onChainProven(BlockNumber(event.block.number));
-        break;
-      case 'chain-proposed':
-        this.deps.handlers.onChainProposed?.(BlockNumber(event.block.number));
-        break;
-      // `blocks-added` is never emitted in tips-only mode, and `chain-finalized` carries nothing to act on. Both
-      // are still recorded in the tips store below.
-      case 'chain-finalized':
-      case 'blocks-added':
-        break;
-      default: {
-        const _: never = event;
-        break;
+  public handleBlockStreamEvent(event: L2BlockStreamEvent): Promise<void> {
+    return this.workQueue.put(async () => {
+      switch (event.type) {
+        case 'chain-checkpointed':
+          await this.catchUpTo(event.checkpoint.number);
+          this.deps.handlers.onChainCheckpointed?.(BlockNumber(event.block.number));
+          break;
+        case 'chain-pruned':
+          await this.handlePrune(event.block);
+          break;
+        case 'chain-proven':
+          this.deps.handlers.onChainProven(BlockNumber(event.block.number));
+          break;
+        case 'chain-proposed':
+          this.deps.handlers.onChainProposed?.(BlockNumber(event.block.number));
+          break;
+        // `blocks-added` is never emitted in tips-only mode, and `chain-finalized` carries nothing to act on. Both
+        // are still recorded in the tips store below.
+        case 'chain-finalized':
+        case 'blocks-added':
+          break;
+        default: {
+          const _: never = event;
+          break;
+        }
       }
+      await this.tipsStore.handleBlockStreamEvent(event);
+      if (
+        this.deps.config.earlyCheckpointProving &&
+        (event.type === 'chain-proposed' || event.type === 'chain-checkpointed' || event.type === 'chain-pruned')
+      ) {
+        await this.doSyncProposedCheckpoint();
+      }
+    });
+  }
+
+  /** Serialized check for a newly proposed (P2P) checkpoint in the archiver. */
+  public syncProposedCheckpoint(): Promise<void> {
+    if (!this.deps.config.earlyCheckpointProving) {
+      return Promise.resolve();
     }
-    await this.tipsStore.handleBlockStreamEvent(event);
+    return this.workQueue.put(() => this.doSyncProposedCheckpoint());
   }
 
   /**
@@ -257,9 +309,20 @@ export class CheckpointFollower implements L2BlockStreamEventHandler {
       slotNumber: checkpoint.header.slotNumber,
     });
 
-    // A retry can revisit a checkpoint already in the store. Its register data would be discarded, and collecting it
-    // reads world-state history that may since have been pruned.
-    if (!this.deps.checkpointStore.getByCheckpoint(checkpoint)) {
+    // A retry can revisit a checkpoint already in the store, or L1 may confirm an early proposed checkpoint that
+    // was registered ahead of L1. In either case reuse the existing prover (promoting it if unconfirmed) rather than
+    // re-reading world-state history that may since have been pruned.
+    const existing = this.deps.checkpointStore.getByCheckpoint(checkpoint);
+    if (existing) {
+      if (!existing.isConfirmed()) {
+        existing.markConfirmed(published.verbatimAttestations);
+      }
+    } else {
+      // Remove any unconfirmed proposed checkpoint that contradicts or is overtaken by this L1 checkpoint.
+      await this.dropUnconfirmedProvers(
+        p =>
+          p.checkpoint.number <= checkpoint.number || p.checkpoint.header.slotNumber === checkpoint.header.slotNumber,
+      );
       const registerData = await this.collectRegisterData(checkpoint, published);
       await this.deps.checkpointStore.addOrUpdate(checkpoint, registerData);
     }
@@ -277,7 +340,7 @@ export class CheckpointFollower implements L2BlockStreamEventHandler {
   /** Gathers what a checkpoint prover needs beyond the checkpoint itself. */
   private async collectRegisterData(
     checkpoint: Checkpoint,
-    published: Pick<PublishedCheckpoint, 'verbatimAttestations'>,
+    published: { verbatimAttestations?: PublishedCheckpoint['verbatimAttestations']; confirmedOnL1?: boolean },
   ): Promise<RegisterCheckpointData> {
     const previousBlockNumber = BlockNumber(checkpoint.blocks[0].number - 1);
     const previousBlockHeader = await this.getBlockHeader(previousBlockNumber);
@@ -307,6 +370,7 @@ export class CheckpointFollower implements L2BlockStreamEventHandler {
     );
     return {
       verbatimAttestations: published.verbatimAttestations,
+      confirmedOnL1: published.confirmedOnL1 ?? true,
       previousBlockHeader,
       l1ToL2Messages,
       previousInboxRollingHash,
@@ -420,10 +484,21 @@ export class CheckpointFollower implements L2BlockStreamEventHandler {
           `No block data found for prune target block ${prunedToBlock.number}; cannot clamp checkpoint cursor`,
         );
       }
-      // One below the checkpoint that holds the target block: a target inside a checkpoint leaves that checkpoint
-      // partly orphaned, so it must be registered again. Moving back too far only re-registers a checkpoint. Not
-      // moving back far enough would skip a rebuilt checkpoint with the same number.
-      cursorFloor = CheckpointNumber(Math.max(0, Number(targetData.checkpointNumber) - 1));
+      const [targetCheckpoint] = await this.deps.l2BlockSource.getCheckpointsData({
+        from: targetData.checkpointNumber,
+        limit: 1,
+      });
+      const isLastBlockOfCheckpoint =
+        targetCheckpoint !== undefined &&
+        targetCheckpoint.checkpointNumber === targetData.checkpointNumber &&
+        targetCheckpoint.startBlock + targetCheckpoint.blockCount - 1 === prunedToBlock.number;
+      // Keep the cursor at the target's checkpoint when the prune target is its last block (e.g. a proposed
+      // checkpoint missed L1 and pruned back to the confirmed tip), so the next proposed checkpoint stays contiguous
+      // with the cursor and can be proven early. Step back one when the target falls inside the checkpoint (partly
+      // orphaned) or its checkpoint metadata is unavailable.
+      cursorFloor = isLastBlockOfCheckpoint
+        ? targetData.checkpointNumber
+        : CheckpointNumber(Math.max(0, Number(targetData.checkpointNumber) - 1));
     }
 
     const affected = this.deps.checkpointStore.cancelAndRemoveAboveBlock(prunedToBlock.number);
@@ -441,6 +516,86 @@ export class CheckpointFollower implements L2BlockStreamEventHandler {
       EpochNumber(n),
     );
     await this.deps.handlers.onPruned(affectedEpochs);
+  }
+
+  /**
+   * Registers the archiver's leading proposed (P2P, not-yet-L1-confirmed) checkpoint in the store so sub-tree and
+   * partial top-tree proving can start before L1 inclusion. Failures are logged and never stall L1 catch-up.
+   */
+  private async doSyncProposedCheckpoint(): Promise<void> {
+    try {
+      const proposed = await this.deps.l2BlockSource.getProposedCheckpointData();
+      if (!proposed) {
+        // The archiver clears proposedCheckpointData both when pruning/abandoning a proposal and when promoting it
+        // to L1. Leave unconfirmed provers at or below the archiver's checkpointed tip alone so the pending
+        // chain-checkpointed event promotes them in place rather than cancelling and recreating them.
+        const tips = await this.deps.l2BlockSource.getL2Tips();
+        const checkpointedNumber = tips?.checkpointed?.checkpoint?.number ?? CheckpointNumber.ZERO;
+        await this.dropUnconfirmedProvers(p => p.checkpoint.number > checkpointedNumber);
+        return;
+      }
+
+      if (proposed.checkpointNumber <= this.lastProcessedCheckpoint) {
+        await this.dropUnconfirmedProvers(p => p.checkpoint.number <= this.lastProcessedCheckpoint);
+        return;
+      }
+
+      if (proposed.checkpointNumber !== this.lastProcessedCheckpoint + 1) {
+        return;
+      }
+
+      const l1Constants = await this.deps.l2BlockSource.getL1Constants();
+      const epochNumber = getEpochAtSlot(proposed.header.slotNumber, l1Constants);
+
+      const { checkpointedEpoch } = await getCheckpointedEpoch(this.deps.l2BlockSource, l1Constants);
+      if (checkpointedEpoch === undefined || epochNumber > checkpointedEpoch) {
+        return;
+      }
+
+      if (await this.isEpochSkippable(epochNumber, l1Constants)) {
+        return;
+      }
+
+      const expectedId = `${proposed.checkpointNumber}:${proposed.header.slotNumber}:${proposed.archive.root.toString()}`;
+      const existingInEpoch = await this.deps.checkpointStore.listForEpoch(epochNumber);
+      if (existingInEpoch.some(p => p.id === expectedId)) {
+        return;
+      }
+
+      const blocks = await this.deps.l2BlockSource.getBlocks({
+        from: proposed.startBlock,
+        limit: proposed.blockCount,
+      });
+      if (blocks.length !== proposed.blockCount || !blocks.at(-1)!.archive.root.equals(proposed.archive.root)) {
+        return;
+      }
+
+      await this.dropUnconfirmedProvers(p => p.id !== expectedId);
+
+      const checkpoint = new Checkpoint(proposed.archive, proposed.header, blocks, proposed.checkpointNumber);
+      const registerData = await this.collectRegisterData(checkpoint, {
+        verbatimAttestations: undefined,
+        confirmedOnL1: false,
+      });
+      await this.deps.checkpointStore.addOrUpdate(checkpoint, registerData);
+      this.log.info(`Registered early proposed checkpoint ${checkpoint.number} for epoch ${epochNumber}`, {
+        checkpointNumber: checkpoint.number,
+        epochNumber,
+        slotNumber: checkpoint.header.slotNumber,
+        archiveRoot: checkpoint.archive.root.toString(),
+      });
+      await this.deps.handlers.onCheckpointRegistered(epochNumber);
+    } catch (err) {
+      this.log.warn(`Failed to sync early proposed checkpoint`, { err });
+    }
+  }
+
+  private async dropUnconfirmedProvers(predicate?: (prover: { checkpoint: Checkpoint; id: string }) => boolean) {
+    const removed = this.deps.checkpointStore.cancelAndRemoveUnconfirmed(predicate);
+    if (removed.length > 0) {
+      const affectedEpochs = unique(removed.map(p => Number(p.epochNumber))).map(n => EpochNumber(n));
+      await this.deps.handlers.onPruned(affectedEpochs);
+    }
   }
 }
 
