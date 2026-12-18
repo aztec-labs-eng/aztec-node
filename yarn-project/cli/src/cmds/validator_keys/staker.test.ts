@@ -4,8 +4,11 @@ import { deriveBlsKeyFromMnemonic } from '@aztec-labs/foundation/crypto/bls';
 import { computeBn254G1PublicKey, computeBn254G2PublicKey } from '@aztec-labs/foundation/crypto/bn254';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import type { LogFn } from '@aztec-labs/foundation/log';
 import { bufferToHex } from '@aztec-labs/foundation/string';
+import { keystoreSchema } from '@aztec-labs/node-keystore/schemas';
 import type { AttesterAccount, BLSAccount, EthAccount } from '@aztec-labs/node-keystore/types';
+import { jest } from '@jest/globals';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { Buffer } from 'buffer';
 import { generateMnemonic, mnemonicToAccount, privateKeyToAddress } from 'viem/accounts';
@@ -30,6 +33,20 @@ function deriveKeysFromMnemonic(mnemonic: string, accountIndex = 0, addressIndex
       : (account.address as any),
     blsPrivateKey,
   };
+}
+
+/** Parses an attester the way `loadKeystoreFile` does, which turns bare addresses into `EthAddress` instances. */
+function attesterFromKeystore(attester: unknown) {
+  const keystore = keystoreSchema.parse({
+    schemaVersion: 2,
+    feeRecipient: '0x' + '01'.padStart(64, '0'),
+    validators: [{ attester }],
+  });
+  const [validator] = keystore.validators ?? [];
+  if (!validator) {
+    throw new Error('Expected the keystore to hold one validator');
+  }
+  return validator.attester;
 }
 
 describe('staker command', () => {
@@ -234,6 +251,46 @@ describe('staker command', () => {
       // Should produce output since we have both ETH address and BLS key
       expect(results.length).toBe(1);
       expect(results[0].attester).toBe('0x1234567890123456789012345678901234567890');
+    });
+
+    it('should handle an attester whose ETH account is a bare address loaded from a keystore', async () => {
+      const { blsPrivateKey } = deriveKeysFromMnemonic(generateRandomMnemonic());
+      const address = '0x1234567890123456789012345678901234567890';
+
+      const results = await processAttesterAccounts(
+        attesterFromKeystore({ eth: address, bls: blsPrivateKey }),
+        mockGse,
+      );
+
+      expect(results.map(r => r.attester.toLowerCase())).toEqual([address]);
+      const expectedG1 = await computeBn254G1PublicKey(blsPrivateKey as string);
+      expect(results[0].publicKeyG1.x).toBe('0x' + expectedG1.x.toString(16).padStart(64, '0'));
+    });
+
+    it('should warn about each attester it skips and say why', async () => {
+      const { blsPrivateKey } = deriveKeysFromMnemonic(generateRandomMnemonic());
+      const bareAddress = '0x1111111111111111111111111111111111111111';
+      const noPasswordAddress = '0x2222222222222222222222222222222222222222';
+      const log = jest.fn<LogFn>();
+
+      const results = await processAttesterAccounts(
+        attesterFromKeystore([
+          bareAddress,
+          { eth: noPasswordAddress, bls: { path: '/tmp/nonexistent-bls-keystore.json' } },
+          { eth: { path: '/tmp/nonexistent-eth-keystore.json' }, bls: blsPrivateKey },
+        ]),
+        mockGse,
+        undefined,
+        log,
+      );
+
+      expect(results).toEqual([]);
+      const warnings = log.mock.calls.map(([message]) => message.toLowerCase());
+      expect(warnings).toEqual([
+        expect.stringMatching(new RegExp(`${bareAddress}.*no bls key`)),
+        expect.stringMatching(new RegExp(`${noPasswordAddress}.*bls key.*password`)),
+        expect.stringMatching(/eth key.*password/),
+      ]);
     });
 
     it('should skip mnemonic configs', async () => {
