@@ -1,4 +1,5 @@
 use crate::{SelectedSecretKinds, SyncSecretsTest};
+use aztec::ephemeral::EphemeralArray;
 use aztec::oracle::capsules;
 use aztec::test::helpers::test_environment::TestEnvironment;
 
@@ -20,7 +21,8 @@ unconstrained fn sync_with_recipient_tsk_finds_only_its_note() {
         SelectedSecretKinds { recipient_tsk: true, address_derived: false },
     );
 
-    assert_eq(values, BoundedVec::from_array([RECIPIENT_TSK_NOTE_VALUE]));
+    assert_eq(values.len(), 1);
+    assert_eq(values.get(0), RECIPIENT_TSK_NOTE_VALUE);
 }
 
 #[test]
@@ -29,7 +31,8 @@ unconstrained fn sync_with_address_derived_finds_only_its_note() {
         SelectedSecretKinds { recipient_tsk: false, address_derived: true },
     );
 
-    assert_eq(values, BoundedVec::from_array([ADDRESS_DERIVED_NOTE_VALUE]));
+    assert_eq(values.len(), 1);
+    assert_eq(values.get(0), ADDRESS_DERIVED_NOTE_VALUE);
 }
 
 #[test]
@@ -44,7 +47,7 @@ unconstrained fn sync_with_both_kinds_finds_both_notes() {
 }
 
 /// Delivers one note with each kind of messaging secret, then returns the notes a sync with `selected_kinds` finds.
-unconstrained fn sync_and_get_note_values(selected_kinds: SelectedSecretKinds) -> BoundedVec<Field, 10> {
+unconstrained fn sync_and_get_note_values(selected_kinds: SelectedSecretKinds) -> EphemeralArray<Field> {
     let mut env = TestEnvironment::new();
     let owner = env.create_light_account();
     let contract_address = env.deploy("SyncSecretsTest").without_initializer();

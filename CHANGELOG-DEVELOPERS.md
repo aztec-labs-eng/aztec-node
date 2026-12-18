@@ -53,6 +53,14 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Breaking changes
 
+- **`offchain_receive` takes an `EphemeralArray<OffchainMessage>`, so it receives any number of messages in one call**, in contracts compiled with this version's Aztec.nr. `MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL` is removed, and `aztec::messages::processing::offchain::receive` takes an `EphemeralArray<OffchainMessage>` too. Aztec.js callers keep passing a plain array. Noir tests pass `env.offchain_messages()` straight to `offchain_receive`:
+
+  ```diff
+  - let batch: BoundedVec<_, MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL> = env.offchain_messages().to_bounded_vec();
+  - env.execute_utility([sender, recipient], Token::at(token).offchain_receive(batch));
+  + env.execute_utility([sender, recipient], Token::at(token).offchain_receive(env.offchain_messages()));
+  ```
+
 - **Poseidon2 encryption is removed**: the `aztec::messages::encryption::poseidon2` module, with `poseidon2_encrypt` and `poseidon2_decrypt`. Aztec.nr does not use it to encrypt messages. A contract that uses it can copy the module from an earlier release, or encrypt with `aztec::messages::encryption::aes128` instead.
 - **`WithHash::get_value`, `ResolvedTaggingStrategy::is_unconstrained_secret`, `aztec::hash::compute_public_bytecode_commitment` and the `PartialNote` trait are removed**, since nothing used them. Instead of `WithHash::get_value`, use the value that was passed to `WithHash::new`. The others have no replacement.
 - **`view_notes` and `PrivateSet::view_notes` return every matching note, in an `EphemeralArray`**, so contracts no longer read notes in pages of `MAX_NOTES_PER_PAGE` with one call per page. `NoteViewerOptions` loses `limit`, `offset`, `set_limit` and `set_offset`. Read the notes with `len()` and `get(i)`, or with `for_each`, `map` and `filter`. A utility function can return the `EphemeralArray` as it is. Contracts built with this version need a PXE on oracle interface 33.14 or later.
