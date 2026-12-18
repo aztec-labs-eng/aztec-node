@@ -13,7 +13,7 @@
 # Expected toolchain versions.
 export expected_min_clang_version=20.0.0
 export expected_min_cmake_version=3.24
-export expected_min_node_version=26.12.0
+export expected_min_node_version=26.15.1
 export expected_min_zig_version=0.15.1
 export expected_abs_rust_version=1.89.0
 export expected_abs_foundry_version=1.8.5
