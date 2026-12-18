@@ -253,8 +253,7 @@ export class L1RpcGrader {
   private isFullCheckDue(now: number): boolean {
     return (
       this.schedule.fullCheckDue ||
-      this.schedule.suspicion !== undefined ||
-      this.schedule.confirmation !== undefined ||
+      this.frequentReason() !== undefined ||
       now - this.schedule.lastFullCheckAt >= this.opts.config.l1RpcGraderFallbackIntervalMS
     );
   }
