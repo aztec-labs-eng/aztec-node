@@ -2,8 +2,8 @@ import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
 import type { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Signature } from '@aztec-labs/foundation/eth-signature';
-import { KeystoreManager, loadKeystoreFile } from '@aztec-labs/node-keystore';
-import type { EthRemoteSignerConfig } from '@aztec-labs/node-keystore';
+import { KeystoreManager, ethPrivateKeySchema, loadKeystoreFile } from '@aztec-labs/node-keystore';
+import type { EthRemoteSignerConfig, KeyStore } from '@aztec-labs/node-keystore';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { InvalidValidatorPrivateKeyError } from '@aztec-labs/stdlib/validators';
 import type { SigningContext } from '@aztec-labs/validator-ha-signer/types';
@@ -67,28 +67,26 @@ export class NodeKeystoreAdapter implements ExtendedValidatorKeyStore {
    * Note: Fee recipient is a temporary placeholder, replace with actual fee recipient when implemented.
    */
   static fromPrivateKeys(privateKeys: string[]): NodeKeystoreAdapter {
-    // Minimal validation: 0x + 64 hex
-    const isPk = (s: string) => /^0x[0-9a-fA-F]{64}$/.test(s);
-    for (const pk of privateKeys) {
-      if (!isPk(pk)) {
+    const keys = privateKeys.map(pk => {
+      const parsed = ethPrivateKeySchema.safeParse(pk);
+      if (!parsed.success) {
         throw new InvalidValidatorPrivateKeyError();
       }
-    }
+      return parsed.data;
+    });
 
-    const validators = privateKeys.map(pk => {
-      const account = privateKeyToAccount(pk as `0x${string}`);
-      const ethAddress = account.address as `0x${string}`;
-      // TODO: Temporary fee recipient, replace with actual fee recipient when implemented
-      const feeRecipient = `0x${ethAddress.slice(2).padStart(64, '0')}` as `0x${string}`;
+    const validators = keys.map(pk => {
+      const ethAddress = EthAddress.fromString(privateKeyToAccount(pk).address);
       return {
-        attester: pk as `0x${string}`,
-        publisher: pk as `0x${string}`,
+        attester: pk,
+        publisher: pk,
         coinbase: ethAddress,
-        feeRecipient,
+        // TODO: Temporary fee recipient, replace with actual fee recipient when implemented
+        feeRecipient: AztecAddress.fromFieldUnsafe(ethAddress.toField()),
       };
     });
 
-    const cfg = { schemaVersion: 1, validators } as const;
+    const cfg: KeyStore = { schemaVersion: 1, validators };
     return NodeKeystoreAdapter.fromKeystoreConfig(cfg);
   }
 
@@ -98,19 +96,15 @@ export class NodeKeystoreAdapter implements ExtendedValidatorKeyStore {
    * Note: Fee recipient is a temporary placeholder, replace with actual fee recipient when implemented.
    */
   static fromWeb3Signer(web3SignerUrl: string, addresses: EthAddress[]): NodeKeystoreAdapter {
-    const validators = addresses.map(address => {
-      const ethAddress = address.toString() as `0x${string}`;
+    const validators = addresses.map(address => ({
+      attester: { address, remoteSignerUrl: web3SignerUrl },
+      publisher: { address, remoteSignerUrl: web3SignerUrl },
+      coinbase: address,
       // TODO: Temporary fee recipient, replace with actual fee recipient when implemented
-      const feeRecipient = `0x${ethAddress.slice(2).padStart(64, '0')}` as `0x${string}`;
-      return {
-        attester: { address: ethAddress, remoteSignerUrl: web3SignerUrl },
-        publisher: { address: ethAddress, remoteSignerUrl: web3SignerUrl },
-        coinbase: ethAddress,
-        feeRecipient,
-      };
-    });
+      feeRecipient: AztecAddress.fromFieldUnsafe(address.toField()),
+    }));
 
-    const cfg = { schemaVersion: 1, validators } as const;
+    const cfg: KeyStore = { schemaVersion: 1, validators };
     return NodeKeystoreAdapter.fromKeystoreConfig(cfg);
   }
 
