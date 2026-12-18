@@ -157,6 +157,18 @@ describe('SafeJsonRpcClient', () => {
         { status: 'rejected', reason: expect.objectContaining({ message: 'Failed request' }) },
       ]);
     });
+
+    it.each([null, undefined])('rejects every call when the server responds with %p', async response => {
+      stFetch.mockResolvedValueOnce({ response, headers: new Headers() });
+      const p1 = client.setValue('1');
+      const p2 = client.getValue();
+
+      const results = await Promise.allSettled([p1, p2]);
+      expect(results).toEqual([
+        { status: 'rejected', reason: expect.objectContaining({ message: 'Failed request' }) },
+        { status: 'rejected', reason: expect.objectContaining({ message: 'Failed request' }) },
+      ]);
+    });
   });
 
   describe('manual batching', () => {
