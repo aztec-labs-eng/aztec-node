@@ -126,6 +126,17 @@ export function createSafeJsonRpcClient<T extends object>(
     log.debug(`Executing JSON-RPC batch of size: ${rpcCalls.length} body size: ${bodySize} bytes`, {
       methods: rpcCalls.map(({ request }) => request.method),
     });
+
+    const failAll = (data: unknown) => {
+      const message =
+        typeof data === 'object' && data !== null && 'message' in data && typeof data.message === 'string'
+          ? data.message
+          : 'Failed request';
+      for (const { request, deferred } of rpcCalls) {
+        deferred.resolve({ id: request.id, jsonrpc: '2.0', error: { code: -32000, data, message } });
+      }
+    };
+
     try {
       const { response, headers } = await fetch(
         host,
@@ -142,18 +153,7 @@ export function createSafeJsonRpcClient<T extends object>(
           `Invalid response received from JSON-RPC server. Expected array of responses of length ${rpcCalls.length}`,
           { response },
         );
-        for (let i = 0; i < rpcCalls.length; i++) {
-          const { request, deferred } = rpcCalls[i];
-          deferred.resolve({
-            id: request.id,
-            jsonrpc: '2.0',
-            error: {
-              code: -32000,
-              data: response,
-              message: response.message ?? 'Failed request',
-            },
-          });
-        }
+        failAll(response);
       } else {
         for (let i = 0; i < response.length; i++) {
           const resp: JsonRpcResponse = response[i];
@@ -190,18 +190,7 @@ export function createSafeJsonRpcClient<T extends object>(
         return; // Return early, the promises are already rejected
       }
       log.warn(`Failed to fetch from the remote server`, err);
-      for (let i = 0; i < rpcCalls.length; i++) {
-        const { request, deferred } = rpcCalls[i];
-        deferred.resolve({
-          id: request.id,
-          jsonrpc: '2.0',
-          error: {
-            code: -32000,
-            data: err,
-            message: (err as any).message ?? 'Failed request',
-          },
-        });
-      }
+      failAll(err);
     }
   };
 
