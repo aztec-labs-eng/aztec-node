@@ -18,12 +18,13 @@ pub(crate) comptime global OFFCHAIN_RECEIVE_PARAM_NAME: Quoted = quote { message
 /// Return type of the function.
 pub(crate) comptime global OFFCHAIN_RECEIVE_RETURN_TYPE: Quoted = quote { () };
 
-/// The parameter type `BoundedVec<OffchainMessage, MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL>`.
+/// The type of the parameter's elements, `OffchainMessage`.
+pub(crate) comptime fn offchain_receive_message_type(prefix: Quoted) -> Quoted {
+    quote { $prefix::messages::processing::offchain::OffchainMessage }
+}
+
+/// The parameter type `EphemeralArray<OffchainMessage>`.
 pub(crate) comptime fn offchain_receive_param_type(prefix: Quoted) -> Quoted {
-    quote {
-        BoundedVec<
-            $prefix::messages::processing::offchain::OffchainMessage,
-            $prefix::messages::processing::offchain::MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL,
-        >
-    }
+    let message_type = offchain_receive_message_type(prefix);
+    quote { $prefix::ephemeral::EphemeralArray<$message_type> }
 }

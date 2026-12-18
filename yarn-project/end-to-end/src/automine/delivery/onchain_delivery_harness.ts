@@ -158,7 +158,7 @@ export function buildMessageDeliveryTest(opts: {
     const readNoteValues = async (wallet: TestWallet): Promise<bigint[]> => {
       const contract = OnchainDeliveryTestContract.at(contractSender.address, wallet);
       const { result } = await contract.methods.get_note_values(recipient).simulate({ from: recipient });
-      return result.storage.slice(0, Number(result.len));
+      return result;
     };
 
     const restoreRecipientWallet = async (): Promise<TestWallet> => {

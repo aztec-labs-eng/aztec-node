@@ -26,6 +26,7 @@ pub struct SelectedSecretKinds {
 
 #[aztec(::aztec::macros::AztecConfig::new().custom_sync_state(crate::sync_with_selected_secret_kinds))]
 contract SyncSecretsTest {
+    use aztec::ephemeral::EphemeralArray;
     use aztec::macros::{functions::external, storage::storage};
     use aztec::messages::delivery::MessageDelivery;
     use aztec::note::note_viewer_options::NoteViewerOptions;
@@ -51,8 +52,8 @@ contract SyncSecretsTest {
     }
 
     #[external("utility")]
-    unconstrained fn get_note_values(owner: AztecAddress) -> BoundedVec<Field, 10> {
-        self.storage.notes.at(owner).view_notes(NoteViewerOptions::new()).map(|note| note.value).to_bounded_vec()
+    unconstrained fn get_note_values(owner: AztecAddress) -> EphemeralArray<Field> {
+        self.storage.notes.at(owner).view_notes(NoteViewerOptions::new()).map(|note| note.value)
     }
 }
 
