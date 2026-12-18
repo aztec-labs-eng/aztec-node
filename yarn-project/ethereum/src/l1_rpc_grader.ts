@@ -273,7 +273,6 @@ export class L1RpcGrader {
     const wasDemoted = this.states.map((_, index) => this.isDemoted(index));
     const suspectReasons = this.states.map((_, index) => this.assess(index, results[index], head, now));
 
-    const maxBlocksBehind = BigInt(this.opts.config.l1RpcGraderMaxBlocksBehind);
     const bad: (boolean | undefined)[] = [];
     for (const [index, state] of this.states.entries()) {
       const result = results[index];
@@ -292,7 +291,7 @@ export class L1RpcGrader {
           state.progress = { blockNumber: result.blockNumber, at: now };
         }
       }
-      bad[index] = result.type === 'unreachable' || head - result.blockNumber > maxBlocksBehind;
+      bad[index] = result.type === 'unreachable' || this.isLagging(head, result.blockNumber);
       state.samples.record(bad[index]);
     }
 
@@ -451,7 +450,7 @@ export class L1RpcGrader {
     if (state.lastBlockNumber !== undefined && result.blockNumber < state.lastBlockNumber) {
       return 'regressed';
     }
-    if (head - result.blockNumber > BigInt(this.opts.config.l1RpcGraderMaxBlocksBehind)) {
+    if (this.isLagging(head, result.blockNumber)) {
       return 'lagging';
     }
     const progress = state.progress;
@@ -460,6 +459,11 @@ export class L1RpcGrader {
       return 'stalled';
     }
     return undefined;
+  }
+
+  /** Whether a URL that reports this block number trails the head by more than the allowed number of blocks. */
+  private isLagging(head: bigint, blockNumber: bigint): boolean {
+    return head - blockNumber > BigInt(this.opts.config.l1RpcGraderMaxBlocksBehind);
   }
 
   private headWith(results: (ProbeResult | undefined)[]): bigint {
