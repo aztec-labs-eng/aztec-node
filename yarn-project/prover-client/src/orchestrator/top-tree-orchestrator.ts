@@ -168,6 +168,12 @@ export class TopTreeOrchestrator extends ProvingScheduler {
     }
     this.state.setEndBlobAccumulator(runningBlobAccumulator);
 
+    // The padding checkpoint of a single-checkpoint epoch proof has constant inputs, so prove it up front rather than
+    // waiting for the checkpoint root it pairs with.
+    if (totalNumCheckpoints === 1) {
+      this.enqueueEpochPadding(this.state);
+    }
+
     // For each checkpoint, await its block proofs promise then enqueue the checkpoint root.
     // Each await runs independently — checkpoints whose sub-trees finish first start their
     // root proofs first, in parallel with later checkpoints' block-level proving.
@@ -263,7 +269,7 @@ export class TopTreeOrchestrator extends ProvingScheduler {
             this.logger.debug(`Completed checkpoint root proof for checkpoint ${checkpointIndex}`);
             const leafLocation = state.setCheckpointRootRollupProof(checkpointIndex, result);
             if (state.totalNumCheckpoints === 1) {
-              this.enqueueEpochPadding(state);
+              this.checkAndEnqueueRootRollup(state);
             } else {
               this.checkAndEnqueueNextCheckpointMergeRollup(state, leafLocation);
             }
