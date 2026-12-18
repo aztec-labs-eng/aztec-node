@@ -39,15 +39,8 @@
 //! - **Arbitrary secret**: a secret registered for the recipient, siloed to the contract and hashed with the
 //!   recipient's address. Supports unconstrained delivery only.
 //! - **Hybrid**: a hybrid shared secret siloed to the contract. Supports offchain delivery.
-//!
-//! ## Legacy Streams
-//!
-//! Contracts compiled using versions of aztec.nr prior to 6.2 do not use [`compute_messaging_secret`]: their messaging
-//! secrets are the address-derived and arbitrary-secret pre messaging secrets themselves, and those of
-//! the handshakes registered in a wallet by hand are the handshakes' points siloed to the contract. PXE does not search
-//! for these legacy streams on contracts using 6.2 or later: to do so they need to opt into them with the deprecated
-//! `with_legacy_*` methods of
-//! [`SyncSecretsOptions`](crate::messages::discovery::sync_secrets_options::SyncSecretsOptions).
+//! - **ECDH**: the ECDH shared secret between an ephemeral key and the recipient's address key, siloed to the contract.
+//!   Supports offchain delivery.
 
 use crate::context::PrivateContext;
 use crate::keys::getters::{KeyType, try_get_sk_app};
@@ -96,10 +89,8 @@ impl MessagingSecretKind {
         Self { inner: 3 }
     }
 
-    /// A handshake registered in a wallet by hand, which only has legacy streams.
-    pub(crate) fn wallet_registered_handshake() -> Self {
-        Self { inner: 4 }
-    }
+    // Kind 4 is the handshakes registered in a wallet by hand. Only contracts compiled against Aztec.nr 6.2 or earlier
+    // search them, but PXE serves them under this number, so no other kind can use it.
 
     /// Derived from a handshake of the handshake registry, of any kind.
     pub(crate) fn handshake() -> Self {
@@ -109,6 +100,11 @@ impl MessagingSecretKind {
     /// Derived from a hybrid shared secret.
     pub(crate) fn hybrid() -> Self {
         Self { inner: 6 }
+    }
+
+    /// Derived from an ECDH shared secret.
+    pub(crate) fn ecdh() -> Self {
+        Self { inner: 7 }
     }
 }
 
@@ -570,7 +566,6 @@ mod test {
             MessagingSecretKind::recipient_tsk(),
             MessagingSecretKind::address_derived(),
             MessagingSecretKind::arbitrary_secret(),
-            MessagingSecretKind::wallet_registered_handshake(),
             MessagingSecretKind::handshake(),
             MessagingSecretKind::hybrid(),
         ];

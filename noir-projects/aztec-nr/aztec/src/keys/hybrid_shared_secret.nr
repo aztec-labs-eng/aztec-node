@@ -7,14 +7,14 @@
 
 use crate::{
     keys::{
-        ecdh_shared_secret::{compute_app_siloed_shared_secret_from_point, derive_ecdh_shared_secret},
+        ecdh_shared_secret::derive_ecdh_shared_secret,
         ephemeral::generate_positive_ephemeral_key_pair,
         post_quantum::mlkem768::{KEM_CIPHERTEXT_SIZE_IN_FIELDS, KemCiphertext, KemSharedSecret, PostQuantumPublicKey},
     },
     logging::aztecnr_warn_log_format,
-    oracle::{mlkem_encapsulate::mlkem_encapsulate, random::random, shared_secret::get_shared_secret},
+    oracle::{mlkem_encapsulate::mlkem_encapsulate, random::{random, random_bytes}},
     protocol::{address::AztecAddress, hash::poseidon2_hash_with_separator, point::EmbeddedCurvePoint, traits::ToField},
-    utils::point::point_from_x_coord_and_sign,
+    utils::{array, conversion::bytes_as_fields::encode_bytes_as_fields, point::point_from_x_coord_and_sign},
 };
 
 /// Domain separator for hybrid shared secrets.
@@ -31,47 +31,19 @@ pub(crate) global DOM_SEP__HYBRID_SHARED_SECRET: u32 = 2111733946;
 struct HybridSharedSecret {
     // The unsiloed hybrid shared secret.
     secret: Field,
-    // The unsiloed ECDH shared secret.
-    ecdh_shared_secret: EmbeddedCurvePoint,
     eph_pk: EmbeddedCurvePoint,
     kem_ciphertext: KemCiphertext,
 }
 
 /// A hybrid shared secret a sender created with a recipient, siloed to a contract.
 ///
-/// The sender sends `key_share` to the recipient as the x-coordinate of its ephemeral public key and its
-/// [masked KEM ciphertext](AppSiloedHybridSharedSecret::masked_kem_ciphertext). The recipient recovers the key share
-/// with [`unmask_hybrid_key_share`], and gets `secret` for it from
-/// [`get_hybrid_shared_secret`](crate::oracle::hybrid_shared_secret::get_hybrid_shared_secret).
+/// The sender sends `key_share` to the recipient (see [`HybridKeyShare::encode`]), and the recipient gets `secret` for
+/// it from [`get_hybrid_shared_secret`](crate::oracle::hybrid_shared_secret::get_hybrid_shared_secret).
 pub struct AppSiloedHybridSharedSecret {
     /// The hybrid shared secret siloed to the contract, which only the sender and the recipient know.
     pub secret: Field,
     /// What the recipient derives `secret` from.
     pub key_share: HybridKeyShare,
-    // The app-siloed ECDH shared secret of the key share's ephemeral public key and the recipient's address.
-    // TODO(F-1029): mask at the message layer instead, so that this type holds no mask key.
-    mask_key: Field,
-}
-
-impl AppSiloedHybridSharedSecret {
-    /// Returns the KEM ciphertext of `key_share`, masked so that it looks uniformly random to anyone other than the
-    /// sender, the recipient, and those able to break the recipient's address key.
-    ///
-    /// The recipient unmasks it with [`unmask_hybrid_key_share`].
-    ///
-    /// ## Implementation Details
-    ///
-    /// Each field is masked with a mask derived from the app-siloed ECDH shared secret of the key share's ephemeral
-    /// public key and the recipient's address.
-    ///
-    /// The mask derives from the ECDH shared secret because the recipient derives it from the ephemeral public key
-    /// alone, while deriving the KEM shared secret requires the KEM ciphertext that the mask hides. Someone able to
-    /// break
-    /// the recipient's address key, for example with a quantum computer, can therefore unmask the KEM ciphertext. That
-    /// does not reveal the hybrid shared secret, as the KEM ciphertext alone does not reveal the KEM shared secret.
-    pub fn masked_kem_ciphertext(self) -> [Field; KEM_CIPHERTEXT_SIZE_IN_FIELDS] {
-        self.key_share.kem_ciphertext.fields.mapi(|i, field| field + compute_key_share_field_mask(self.mask_key, i))
-    }
 }
 
 /// What a recipient derives an app-siloed hybrid shared secret from: the sender's ephemeral public key, and the
@@ -87,6 +59,30 @@ pub struct HybridKeyShare {
     pub eph_pk: EmbeddedCurvePoint,
     /// The ciphertext of the sender's encapsulation to the recipient's post-quantum public key.
     pub kem_ciphertext: KemCiphertext,
+}
+
+/// Size of an encoded [`HybridKeyShare`] in fields.
+///
+/// The encoding is the x-coordinate of its ephemeral public key, followed by its KEM ciphertext.
+pub global HYBRID_KEY_SHARE_SIZE_IN_FIELDS: u32 = 1 + KEM_CIPHERTEXT_SIZE_IN_FIELDS;
+
+impl HybridKeyShare {
+    /// Encodes the key share into fields, from which [`HybridKeyShare::decode`] recovers it.
+    ///
+    /// Only the x-coordinate of the ephemeral public key is encoded, so the key share is recovered only if the key's
+    /// y-coordinate is positive, as it is in the key shares that [`create_app_siloed_hybrid_shared_secret`] creates.
+    pub fn encode(self) -> [Field; HYBRID_KEY_SHARE_SIZE_IN_FIELDS] {
+        [self.eph_pk.x].concat(self.kem_ciphertext.fields)
+    }
+
+    /// Decodes a key share that [`HybridKeyShare::encode`] encoded.
+    ///
+    /// Returns `None` if the first field is not the x-coordinate of a point.
+    pub fn decode(fields: [Field; HYBRID_KEY_SHARE_SIZE_IN_FIELDS]) -> Option<Self> {
+        point_from_x_coord_and_sign(fields[0], true).map(|eph_pk| {
+            HybridKeyShare { eph_pk, kem_ciphertext: KemCiphertext { fields: array::subarray(fields, 1) } }
+        })
+    }
 }
 
 /// Creates a hybrid shared secret with `recipient`, siloed to `contract_address`.
@@ -111,10 +107,6 @@ pub unconstrained fn create_app_siloed_hybrid_shared_secret(
                     eph_pk: hybrid_shared_secret.eph_pk,
                     kem_ciphertext: hybrid_shared_secret.kem_ciphertext,
                 },
-                mask_key: compute_app_siloed_shared_secret_from_point(
-                    hybrid_shared_secret.ecdh_shared_secret,
-                    contract_address,
-                ),
             }
         })
         .unwrap_or_else(|| {
@@ -130,63 +122,22 @@ pub unconstrained fn create_app_siloed_hybrid_shared_secret(
         })
 }
 
-/// Recovers the key share that a message carries for `recipient` as `eph_pk_x`, the x-coordinate of its ephemeral
-/// public key, and `masked_kem_ciphertext` (see [`AppSiloedHybridSharedSecret::masked_kem_ciphertext`]).
-///
-/// `contract_address` must be the address of the calling contract. For a recipient or contract other than those the
-/// secret was created with, the key share recovered is malformed, and
-/// [`get_hybrid_shared_secret`](crate::oracle::hybrid_shared_secret::get_hybrid_shared_secret) returns `None` for it
-/// (except with negligible probability). The same holds for the random secrets that
-/// [`create_app_siloed_hybrid_shared_secret`] returns for invalid recipients and keys.
-///
-/// Returns `None` if `eph_pk_x` is not the x-coordinate of a point, or if PXE does not hold `recipient`'s keys.
-pub unconstrained fn unmask_hybrid_key_share(
-    recipient: AztecAddress,
-    eph_pk_x: Field,
-    masked_kem_ciphertext: [Field; KEM_CIPHERTEXT_SIZE_IN_FIELDS],
-    contract_address: AztecAddress,
-) -> Option<HybridKeyShare> {
-    point_from_x_coord_and_sign(eph_pk_x, true).and_then(|eph_pk| {
-        get_shared_secret(recipient, eph_pk, contract_address).map(|mask_key| {
-            HybridKeyShare {
-                eph_pk,
-                kem_ciphertext: KemCiphertext {
-                    fields: masked_kem_ciphertext.mapi(|i, field| field - compute_key_share_field_mask(mask_key, i)),
-                },
-            }
-        })
-    })
-}
-
 /// Returns an [`AppSiloedHybridSharedSecret`] that no recipient can derive.
 ///
-/// Every call returns a different one. Its masked KEM ciphertext cannot be told apart from those of the secrets that
-/// [`create_app_siloed_hybrid_shared_secret`] creates, except by someone able to break the address key of the recipient
-/// it is sent to, who can tell that it does not unmask to a KEM ciphertext. Its key share's KEM ciphertext is all
-/// zeros.
+/// Every call returns a different one. Like those of the secrets that [`create_app_siloed_hybrid_shared_secret`]
+/// creates, its key share's ephemeral public key has a positive y-coordinate, and every field of its KEM ciphertext
+/// fits in 31 bytes.
 unconstrained fn random_app_siloed_hybrid_shared_secret() -> AppSiloedHybridSharedSecret {
     let (_, eph_pk) = generate_positive_ephemeral_key_pair();
-    // Masked with a random key, any KEM ciphertext looks uniformly random.
     AppSiloedHybridSharedSecret {
         secret: random(),
         key_share: HybridKeyShare {
             eph_pk,
-            kem_ciphertext: KemCiphertext { fields: [0; KEM_CIPHERTEXT_SIZE_IN_FIELDS] },
+            kem_ciphertext: KemCiphertext {
+                fields: encode_bytes_as_fields(random_bytes::<KEM_CIPHERTEXT_SIZE_IN_FIELDS * 31>()),
+            },
         },
-        mask_key: random(),
     }
-}
-
-/// Domain separator for the masks of the KEM ciphertext fields of [`HybridKeyShare`]s.
-pub(crate) global DOM_SEP__HYBRID_KEY_SHARE_FIELD_MASK: u32 = 1521214351;
-
-/// Computes the mask of the field at `index` of a KEM ciphertext whose mask key is `mask_key` (see
-/// [`AppSiloedHybridSharedSecret::masked_kem_ciphertext`]).
-fn compute_key_share_field_mask(mask_key: Field, index: u32) -> Field {
-    poseidon2_hash_with_separator(
-        [mask_key, index as Field],
-        DOM_SEP__HYBRID_KEY_SHARE_FIELD_MASK,
-    )
 }
 
 /// Creates a hybrid shared secret with `recipient`.
@@ -209,18 +160,15 @@ unconstrained fn create_hybrid_shared_secret(
             // By making the eph_pk positive, we can let the recipient reconstruct it from just the x-coordinate,
             // reducing how much data needs to be sent to them.
             let (eph_sk, eph_pk) = generate_positive_ephemeral_key_pair();
-            let ecdh_shared_secret = derive_ecdh_shared_secret(eph_sk, recipient_point.inner);
-
             HybridSharedSecret {
                 secret: compute_hybrid_shared_secret(
                     encapsulation.shared_secret,
-                    ecdh_shared_secret,
+                    derive_ecdh_shared_secret(eph_sk, recipient_point.inner),
                     eph_pk,
                     recipient_point.inner,
                 ),
                 eph_pk,
                 kem_ciphertext: encapsulation.ciphertext,
-                ecdh_shared_secret,
             }
         })
     })
@@ -264,7 +212,7 @@ fn compute_app_siloed_hybrid_shared_secret(hybrid_shared_secret: Field, contract
     )
 }
 
-pub(crate) mod test {
+mod test {
     use crate::keys::post_quantum::mlkem768::{KEM_CIPHERTEXT_SIZE_IN_FIELDS, KemCiphertext, KemSharedSecret};
     use crate::oracle::hybrid_shared_secret::get_hybrid_shared_secret;
     use crate::protocol::{address::AztecAddress, point::EmbeddedCurvePoint, traits::{FromField, ToField}};
@@ -272,11 +220,11 @@ pub(crate) mod test {
         post_quantum::make_invalid_post_quantum_public_key, test_environment::TestEnvironment,
         txe_oracles::derive_post_quantum_public_key,
     };
-    use crate::utils::point::get_sign_of_point;
+    use crate::utils::{math::TWO_POW_248, point::get_sign_of_point};
     use super::{
         AppSiloedHybridSharedSecret, compute_app_siloed_hybrid_shared_secret, compute_hybrid_shared_secret,
         create_app_siloed_hybrid_shared_secret, create_hybrid_shared_secret, HybridKeyShare,
-        random_app_siloed_hybrid_shared_secret, unmask_hybrid_key_share,
+        random_app_siloed_hybrid_shared_secret,
     };
     use std::ops::Neg;
 
@@ -302,40 +250,15 @@ pub(crate) mod test {
         y: 0x14cc8e83df1b5cbb163bd2c94005cb0707fe570def5a165242b1c1419cb014cb,
     };
 
-    /// 2^248: the values below it fit in 31 bytes, as every field of a KEM ciphertext does.
-    global TWO_POW_248: Field = 2.pow_32(248);
-
-    /// The most fields of a masked KEM ciphertext that may fit in 31 bytes without failing
-    /// [`assert_reveals_no_kem_ciphertext`].
-    ///
-    /// Unmasked, all 36 fields of a KEM ciphertext fit in 31 bytes. Masked, each looks uniformly random, and fits with
-    /// a probability of about 1 in 48, so more than 7 of them fit with a probability of only about 1e-6.
-    global MAX_MASKED_FIELDS_THAT_FIT: u32 = 7;
-
-    /// Asserts that `masked_kem_ciphertext` looks uniformly random, rather than like a KEM ciphertext.
-    pub(crate) fn assert_reveals_no_kem_ciphertext(masked_kem_ciphertext: [Field; KEM_CIPHERTEXT_SIZE_IN_FIELDS]) {
-        let mut fields_that_fit = 0;
-        for field in masked_kem_ciphertext {
-            if field.lt(TWO_POW_248) {
-                fields_that_fit += 1;
-            }
-        }
-        assert(fields_that_fit <= MAX_MASKED_FIELDS_THAT_FIT);
-    }
-
     /// Derives `recipient`'s app-siloed hybrid shared secret from the key share of `created`, as a message carries it.
-    unconstrained fn derive_from_masked_key_share(
+    unconstrained fn derive_from_encoded_key_share(
         recipient: AztecAddress,
         created: AppSiloedHybridSharedSecret,
         contract_address: AztecAddress,
     ) -> Option<Field> {
-        unmask_hybrid_key_share(
-            recipient,
-            created.key_share.eph_pk.x,
-            created.masked_kem_ciphertext(),
-            contract_address,
-        )
-            .and_then(|key_share| get_hybrid_shared_secret(recipient, key_share, contract_address))
+        HybridKeyShare::decode(created.key_share.encode()).and_then(|key_share| {
+            get_hybrid_shared_secret(recipient, key_share, contract_address)
+        })
     }
 
     // PXE derives the recipient's side in TypeScript, whose tests pin the same value for the same inputs.
@@ -481,33 +404,39 @@ pub(crate) mod test {
     }
 
     #[test]
-    unconstrained fn recipient_unmasks_the_key_share_of_a_created_app_siloed_hybrid_shared_secret() {
+    unconstrained fn decoding_an_encoded_key_share_of_a_created_app_siloed_hybrid_shared_secret_recovers_it() {
         let mut env = TestEnvironment::new();
         let recipient = env.create_light_account();
         let recipient_post_quantum_public_key = derive_post_quantum_public_key(recipient);
 
         env.utility_context(|context| {
-            let contract_address = context.this_address();
             let created = create_app_siloed_hybrid_shared_secret(
                 recipient,
                 recipient_post_quantum_public_key,
-                contract_address,
+                context.this_address(),
             );
 
-            let key_share = unmask_hybrid_key_share(
-                recipient,
-                created.key_share.eph_pk.x,
-                created.masked_kem_ciphertext(),
-                contract_address,
-            )
-                .unwrap();
+            let key_share = HybridKeyShare::decode(created.key_share.encode()).unwrap();
             assert_eq(key_share.eph_pk, created.key_share.eph_pk);
             assert_eq(key_share.kem_ciphertext, created.key_share.kem_ciphertext);
         });
     }
 
     #[test]
-    unconstrained fn recipient_derives_a_created_app_siloed_hybrid_shared_secret_from_its_masked_key_share() {
+    unconstrained fn an_encoded_key_share_does_not_decode_if_its_first_field_is_not_an_x_coordinate() {
+        let mut encoded = HybridKeyShare {
+            eph_pk: EPH_PK,
+            kem_ciphertext: KemCiphertext { fields: [0; KEM_CIPHERTEXT_SIZE_IN_FIELDS] },
+        }
+            .encode();
+        // x = 3 is a non-residue for the curve, so it is the x-coordinate of no point.
+        encoded[0] = 3;
+
+        assert(HybridKeyShare::decode(encoded).is_none());
+    }
+
+    #[test]
+    unconstrained fn recipient_derives_a_created_app_siloed_hybrid_shared_secret_from_its_encoded_key_share() {
         let mut env = TestEnvironment::new();
         let recipient = env.create_light_account();
         let recipient_post_quantum_public_key = derive_post_quantum_public_key(recipient);
@@ -521,7 +450,7 @@ pub(crate) mod test {
             );
 
             assert_eq(
-                derive_from_masked_key_share(recipient, created, contract_address),
+                derive_from_encoded_key_share(recipient, created, contract_address),
                 Option::some(created.secret),
             );
         });
@@ -542,7 +471,10 @@ pub(crate) mod test {
                 contract_address,
             );
 
-            assert(derive_from_masked_key_share(other_recipient, created, contract_address).is_none());
+            assert(
+                derive_from_encoded_key_share(other_recipient, created, contract_address)
+                    != Option::some(created.secret),
+            );
         });
     }
 
@@ -564,7 +496,10 @@ pub(crate) mod test {
 
         let other_contract_address = AztecAddress::from_field(contract_address.to_field() + 1);
         env.utility_context_at(other_contract_address, |_| {
-            assert(derive_from_masked_key_share(recipient, created, other_contract_address).is_none());
+            assert(
+                derive_from_encoded_key_share(recipient, created, other_contract_address)
+                    != Option::some(created.secret),
+            );
         });
     }
 
@@ -581,7 +516,7 @@ pub(crate) mod test {
                 contract_address,
             );
 
-            assert(derive_from_masked_key_share(recipient, created, contract_address).is_none());
+            assert(derive_from_encoded_key_share(recipient, created, contract_address).is_none());
         });
     }
 
@@ -596,100 +531,30 @@ pub(crate) mod test {
             let created =
                 create_app_siloed_hybrid_shared_secret(recipient, other_post_quantum_public_key, contract_address);
 
-            let derived = derive_from_masked_key_share(recipient, created, contract_address);
+            let derived = derive_from_encoded_key_share(recipient, created, contract_address);
             assert(derived.unwrap() != created.secret);
         });
     }
 
     #[test]
-    unconstrained fn recipient_does_not_unmask_a_key_share_with_an_invalid_x_coordinate() {
+    unconstrained fn recipient_does_not_derive_a_secret_from_a_key_share_with_a_field_that_does_not_fit_in_31_bytes() {
         let mut env = TestEnvironment::new();
         let recipient = env.create_light_account();
         let recipient_post_quantum_public_key = derive_post_quantum_public_key(recipient);
 
         env.utility_context(|context| {
             let contract_address = context.this_address();
-            let created = create_app_siloed_hybrid_shared_secret(
+            let mut key_share = create_app_siloed_hybrid_shared_secret(
                 recipient,
                 recipient_post_quantum_public_key,
                 contract_address,
-            );
-
-            // x = 3 is a non-residue for the curve, so it is the x-coordinate of no point.
-            assert(
-                unmask_hybrid_key_share(
-                    recipient,
-                    3,
-                    created.masked_kem_ciphertext(),
-                    contract_address,
-                )
-                    .is_none(),
-            );
-        });
-    }
-
-    #[test]
-    unconstrained fn recipient_does_not_derive_a_secret_when_a_masked_field_does_not_unmask_to_31_bytes() {
-        let mut env = TestEnvironment::new();
-        let recipient = env.create_light_account();
-        let recipient_post_quantum_public_key = derive_post_quantum_public_key(recipient);
-
-        env.utility_context(|context| {
-            let contract_address = context.this_address();
-            let created = create_app_siloed_hybrid_shared_secret(
-                recipient,
-                recipient_post_quantum_public_key,
-                contract_address,
-            );
-            let mut masked_kem_ciphertext = created.masked_kem_ciphertext();
-            // The field unmasked to a value below 2^248, so it now unmasks to one of at least p - 2^248.
-            masked_kem_ciphertext[0] -= TWO_POW_248;
-
-            let key_share = unmask_hybrid_key_share(
-                recipient,
-                created.key_share.eph_pk.x,
-                masked_kem_ciphertext,
-                contract_address,
-            );
-            assert(get_hybrid_shared_secret(recipient, key_share.unwrap(), contract_address).is_none());
-        });
-    }
-
-    #[test]
-    unconstrained fn created_masked_kem_ciphertext_reveals_no_kem_ciphertext() {
-        let mut env = TestEnvironment::new();
-        let recipient = env.create_light_account();
-        let recipient_post_quantum_public_key = derive_post_quantum_public_key(recipient);
-
-        env.utility_context(|context| {
-            assert_reveals_no_kem_ciphertext(create_app_siloed_hybrid_shared_secret(
-                recipient,
-                recipient_post_quantum_public_key,
-                context.this_address(),
             )
-                .masked_kem_ciphertext());
+                .key_share;
+            // The field is below 2^248, so it now is at least p - 2^248.
+            key_share.kem_ciphertext.fields[0] -= TWO_POW_248;
+
+            assert(get_hybrid_shared_secret(recipient, key_share, contract_address).is_none());
         });
-    }
-
-    // With a mask shared by several fields, the differences between those masked fields would reveal the differences
-    // between the KEM ciphertext's fields.
-    #[test]
-    fn masked_kem_ciphertext_masks_each_field_differently() {
-        let masked_kem_ciphertext = AppSiloedHybridSharedSecret {
-            secret: 0,
-            key_share: HybridKeyShare {
-                eph_pk: EPH_PK,
-                kem_ciphertext: KemCiphertext { fields: [0; KEM_CIPHERTEXT_SIZE_IN_FIELDS] },
-            },
-            mask_key: 7,
-        }
-            .masked_kem_ciphertext();
-
-        for i in 0..KEM_CIPHERTEXT_SIZE_IN_FIELDS {
-            for j in 0..i {
-                assert(masked_kem_ciphertext[i] != masked_kem_ciphertext[j]);
-            }
-        }
     }
 
     #[test]
@@ -705,7 +570,6 @@ pub(crate) mod test {
             assert(other_created.secret != created.secret);
             assert(other_created.eph_pk != created.eph_pk);
             assert(other_created.kem_ciphertext != created.kem_ciphertext);
-            assert(other_created.ecdh_shared_secret != created.ecdh_shared_secret);
         });
     }
 
@@ -773,34 +637,39 @@ pub(crate) mod test {
         );
     }
 
-    // Created secrets differ in every field of their masked KEM ciphertexts, so a field that repeated across random
-    // ones
-    // would set them apart.
     #[test]
-    unconstrained fn random_secrets_differ_in_every_field_of_their_masked_kem_ciphertexts() {
+    unconstrained fn random_secrets_have_kem_ciphertexts_whose_fields_fit_in_31_bytes() {
+        let env = TestEnvironment::new();
+
+        env.utility_context(|_| {
+            for field in random_app_siloed_hybrid_shared_secret().key_share.kem_ciphertext.fields {
+                assert(field.lt(TWO_POW_248));
+            }
+        });
+    }
+
+    #[test]
+    unconstrained fn each_call_returns_a_different_random_secret() {
         let env = TestEnvironment::new();
 
         env.utility_context(|_| {
             let random = random_app_siloed_hybrid_shared_secret();
             let other = random_app_siloed_hybrid_shared_secret();
 
-            assert(other.key_share.eph_pk.x != random.key_share.eph_pk.x);
-            let masked_kem_ciphertext = random.masked_kem_ciphertext();
-            let other_masked_kem_ciphertext = other.masked_kem_ciphertext();
-            for i in 0..KEM_CIPHERTEXT_SIZE_IN_FIELDS {
-                assert(other_masked_kem_ciphertext[i] != masked_kem_ciphertext[i]);
-            }
+            assert(other.secret != random.secret);
+            assert(other.key_share.encode() != random.key_share.encode());
         });
     }
 
     #[test]
-    unconstrained fn random_masked_kem_ciphertext_reveals_no_kem_ciphertext() {
+    unconstrained fn random_secret_has_an_ephemeral_public_key_with_a_positive_y_coordinate() {
         let env = TestEnvironment::new();
 
         env.utility_context(|_| {
-            assert_reveals_no_kem_ciphertext(
-                random_app_siloed_hybrid_shared_secret().masked_kem_ciphertext(),
-            )
+            // About half of all points are negative, so a few secrets give high confidence that none is.
+            for _ in 0..10 {
+                assert(get_sign_of_point(random_app_siloed_hybrid_shared_secret().key_share.eph_pk));
+            }
         });
     }
 }

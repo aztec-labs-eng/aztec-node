@@ -27,6 +27,7 @@ export async function createInteractiveHandshakeMessage(
   return {
     expirationTimestamp: BigInt(message.expiration_timestamp),
     rawTag: new Fr(message.raw_tag),
-    ciphertext: message.ciphertext.map((field: bigint) => new Fr(field)),
+    salt: new Fr(message.encrypted_message.salt),
+    ciphertext: message.encrypted_message.ciphertext.map((field: bigint) => new Fr(field)),
   };
 }

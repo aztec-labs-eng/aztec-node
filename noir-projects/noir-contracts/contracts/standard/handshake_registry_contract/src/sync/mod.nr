@@ -42,9 +42,8 @@ pub(crate) unconstrained fn handshake_registry_sync(
     recipient: AztecAddress,
 ) {
     // Handshakes are delivered to their recipients via two different mechanisms:
-    //  - non-interactive ones, post-quantum or not, are encrypted for the recipient by the sender, and placed in logs
-    //    with public tags (i.e. with no secrets other than the recipient's address). This is what makes them less
-    //    private.
+    //  - non-interactive ones, post-quantum or not, are placed by the sender in logs with public tags (i.e. with no
+    //    secrets other than the recipient's address). This is what makes them less private.
     //  - interactive ones are encrypted and tagged by the recipient, who hands the raw payload to the sender, and are
     //    processed as standard custom messages.
     //

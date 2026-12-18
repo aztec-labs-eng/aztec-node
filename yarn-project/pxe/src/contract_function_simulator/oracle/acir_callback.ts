@@ -65,7 +65,8 @@ function buildCurrentAndLegacyOracleCallbacks(
   }
 
   // Legacy oracle names: served for contracts compiled against a retired oracle version. Each reuses the current
-  // handler of its `modernOracle` and reshapes the wire (params and/or return) back to what the old bytecode expects.
+  // handler of its `modernOracle`, or serves the call itself, and reshapes the wire (params and/or return) back to what
+  // the old bytecode expects.
   for (const [legacyKey, legacy] of Object.entries(legacyRegistry)) {
     const { oracleKind } = parseOracleName(legacyKey, 'Legacy oracle');
     if (legacyKey in target) {
@@ -82,7 +83,9 @@ function buildCurrentAndLegacyOracleCallbacks(
       assertHandlerSupportsOracleKind(handler, oracleKind);
       const legacyArgs = paramSource.deserializeParams(inputs).map(p => p.value);
       const positional = paramOverride ? await paramOverride.mapping(legacyArgs) : legacyArgs;
-      const result = await (handler as any)[methodName](...positional);
+      const result = legacy.serve
+        ? await legacy.serve(handler, positional)
+        : await (handler as any)[methodName](...positional);
       return returnSource.serializeReturn(
         returnOverride ? await returnOverride.mapping(result, positional, handler) : result,
       );
