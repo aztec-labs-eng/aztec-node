@@ -105,6 +105,13 @@ export const ORACLE_REGISTRY = {
     ],
   }),
 
+  aztec_misc_assertOracleVersionAtLeast: makeEntry({
+    params: [
+      { name: 'major', type: U32 },
+      { name: 'minor', type: U32 },
+    ],
+  }),
+
   aztec_misc_getRandomField: makeEntry({ returnType: FIELD }),
 
   aztec_misc_log: makeEntry({

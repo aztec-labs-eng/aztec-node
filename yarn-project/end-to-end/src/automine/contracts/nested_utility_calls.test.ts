@@ -71,6 +71,85 @@ describe('automine/contracts/nested_utility_calls', () => {
     );
   });
 
+  it('passes and returns ephemeral arrays as plain arrays', async () => {
+    const { result: range } = await contractA.methods.range(3).simulate({ from: defaultAccountAddress });
+    expect(range).toEqual([0n, 1n, 2n]);
+
+    const { result: sum } = await contractA.methods
+      .push_100_and_sum([1n, 2n, 3n])
+      .simulate({ from: defaultAccountAddress });
+    expect(sum).toEqual(1n + 2n + 3n + 100n);
+
+    const { result: none } = await contractA.methods.non_empty([]).simulate({ from: defaultAccountAddress });
+    expect(none).toBeUndefined();
+
+    const { result: some } = await contractA.methods.non_empty([7n, 8n]).simulate({ from: defaultAccountAddress });
+    expect(some).toEqual([7n, 8n]);
+  });
+
+  it('passes and returns ephemeral arrays in every supported shape', async () => {
+    const from = defaultAccountAddress;
+
+    const { result: inTuple } = await contractA.methods.double_in_tuple([[1n, 2n], 3]).simulate({ from });
+    expect(inTuple).toEqual([[2n, 4n], 6n]);
+
+    const { result: inFixedArray } = await contractA.methods.double_in_fixed_array([[1n, 2n], [3n]]).simulate({ from });
+    expect(inFixedArray).toEqual([[2n, 4n], [6n]]);
+
+    const { result: inBoundedVec } = await contractA.methods.double_in_bounded_vec([[1n, 2n], []]).simulate({ from });
+    expect(inBoundedVec).toEqual({ storage: [[2n, 4n], [], []], len: 2n });
+
+    const { result: points } = await contractA.methods
+      .double_points([
+        { x: 1n, y: 2 },
+        { x: 3n, y: 4 },
+      ])
+      .simulate({ from });
+    expect(points).toEqual([
+      { x: 2n, y: 4n },
+      { x: 6n, y: 8n },
+    ]);
+
+    const { result: pairs } = await contractA.methods
+      .double_pairs([
+        [1n, 2],
+        [3n, 4],
+      ])
+      .simulate({ from });
+    expect(pairs).toEqual([
+      [2n, 4n],
+      [6n, 8n],
+    ]);
+
+    const { result: rows } = await contractA.methods
+      .double_rows([
+        [1n, 2n],
+        [3n, 4n],
+      ])
+      .simulate({ from });
+    expect(rows).toEqual([
+      [2n, 4n],
+      [6n, 8n],
+    ]);
+
+    const { result: page } = await contractA.methods
+      .double_page({ items: [1n, 2n], total: 3, points: [{ x: 4n, y: 5 }] })
+      .simulate({ from });
+    expect(page).toEqual({ items: [2n, 4n], total: 6n, points: [{ x: 8n, y: 10n }] });
+  });
+
+  it('passes a struct with numeric generics', async () => {
+    const { result } = await contractA.methods
+      .matrix_sum({
+        cells: [
+          [1n, 2n, 3n],
+          [4n, 5n, 6n],
+        ],
+      })
+      .simulate({ from: defaultAccountAddress });
+    expect(result).toEqual(1n + 2n + 3n + 4n + 5n + 6n);
+  });
+
   it('top-level utility has no caller, so its msg_sender is none', async () => {
     // A top-level utility call is not reached via a cross-contract call, so it observes no caller regardless of the
     // `from` supplied for the simulation.
@@ -180,6 +259,21 @@ describe('authorizeUtilityCall hook', () => {
       });
     },
   );
+
+  // The callee gets a copy of the caller's array, and the caller a copy of the one the callee returns.
+  it('passes ephemeral arrays across a cross-contract utility call', async () => {
+    hookAllows = true;
+
+    const { result: range } = await contractA.methods
+      .delegate_range(contractB.address, 3)
+      .simulate({ from: defaultAccountAddress });
+    expect(range).toEqual([0n, 1n, 2n]);
+
+    const { result: sumAndLength } = await contractA.methods
+      .delegate_push_100_and_sum(contractB.address, [1n, 2n, 3n])
+      .simulate({ from: defaultAccountAddress });
+    expect(sumAndLength).toEqual([1n + 2n + 3n + 100n, 3n]);
+  });
 
   it('nested utility call sees the calling contract as its msg_sender', async () => {
     hookAllows = true;

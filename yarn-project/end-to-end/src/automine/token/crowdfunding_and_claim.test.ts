@@ -147,12 +147,11 @@ describe('automine/token/crowdfunding_and_claim', () => {
       await crowdfundingContract.methods.donate(donationAmount).send({ from: donor1Address, authWitnesses: [witness] });
 
       // The donor should have exactly one note
-      const pageIndex = 0;
       const { result: notes } = await crowdfundingContract.methods
-        .get_donation_notes(donor1Address, pageIndex)
+        .get_donation_notes(donor1Address)
         .simulate({ from: donor1Address });
-      expect(notes.len).toEqual(1n);
-      uintNote = notes.storage[0];
+      expect(notes).toHaveLength(1);
+      uintNote = notes[0];
     }
 
     // 2) We claim the reward token via the Claim contract
@@ -209,12 +208,11 @@ describe('automine/token/crowdfunding_and_claim', () => {
     await crowdfundingContract.methods.donate(donationAmount).send({ from: donorAddress, authWitnesses: [witness] });
 
     // The donor should have exactly one note
-    const pageIndex = 0;
     const { result: notes } = await crowdfundingContract.methods
-      .get_donation_notes(donorAddress, pageIndex)
+      .get_donation_notes(donorAddress)
       .simulate({ from: donorAddress });
-    expect(notes.len).toEqual(1n);
-    const anotherDonationNote = notes.storage[0];
+    expect(notes).toHaveLength(1);
+    const anotherDonationNote = notes[0];
 
     // 2) We try to claim the reward token via the Claim contract with the unrelated wallet - the owner check
     // should fail because the msg_sender is not the note owner.
@@ -275,12 +273,11 @@ describe('automine/token/crowdfunding_and_claim', () => {
       .send({ from: donor1Address, authWitnesses: [witness] });
 
     // 3) Get the donation note
-    const pageIndex = 0;
     const { result: notes2 } = await otherCrowdfundingContract.methods
-      .get_donation_notes(donor1Address, pageIndex)
+      .get_donation_notes(donor1Address)
       .simulate({ from: donor1Address });
-    expect(notes2.len).toEqual(1n);
-    const otherContractNote = notes2.storage[0];
+    expect(notes2).toHaveLength(1);
+    const otherContractNote = notes2[0];
 
     // 4) Try to claim rewards using note from other contract
     await expect(

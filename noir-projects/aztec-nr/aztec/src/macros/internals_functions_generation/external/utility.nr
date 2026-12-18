@@ -1,4 +1,6 @@
-use crate::macros::utils::{fn_has_noinitcheck, module_has_initializer, module_has_storage};
+use crate::macros::utils::{
+    fn_has_noinitcheck, fn_takes_or_returns_ephemeral_array, module_has_initializer, module_has_storage,
+};
 
 /// Emits a per-contract helper that builds the `self` value used by every utility external function.
 ///
@@ -49,9 +51,16 @@ pub(crate) comptime fn generate_utility_external(f: FunctionDefinition) -> Quote
         quote {}
     };
 
+    let ephemeral_arrays_check = if fn_takes_or_returns_ephemeral_array(f) {
+        quote { aztec::oracle::call_utility_function::assert_copies_ephemeral_arrays(); }
+    } else {
+        quote {}
+    };
+
     // A quote to be injected at the beginning of the function body.
     let to_prepend = quote {
         aztec::oracle::version::assert_compatible_oracle_version();
+        $ephemeral_arrays_check
         $contract_self_creation
         $init_check
     };
