@@ -1,16 +1,17 @@
 mod multi_log;
+mod test;
 
-use crate::multi_log::{MULTI_LOG_PARTS_SEPARATOR, MultiLog};
+use crate::multi_log::{delete_finalized_multi_logs, MultiLog};
 use ::aztec::{
     event::{event_interface::compute_private_serialized_event_commitment, EventSelector},
     messages::{
+        discovery::{ComputeNoteHash, ComputeNoteNullifier, CustomMessageHandler, do_sync_state},
         encoding::MAX_MESSAGE_CONTENT_LEN,
         logs::event::MAX_EVENT_SERIALIZED_LEN,
         msg_type::custom_msg_type_id,
-        processing::{enqueue_event_for_validation, ResolvedTx},
+        processing::{enqueue_event_for_validation, offchain::OffchainInboxSync, ResolvedTx},
     },
-    oracle::capsules,
-    protocol::{address::AztecAddress, hash::poseidon2_hash, traits::FromField},
+    protocol::{address::AztecAddress, traits::FromField},
 };
 use ::aztec::macros::aztec;
 
@@ -22,8 +23,7 @@ global NUM_MULTI_LOG_PARTS: u32 = 2;
 
 /// Reassembles multi-log messages.
 ///
-/// Parts of an event are accumulated in a single capsule keyed by `message_id`. Each part is placed directly at
-/// its index in a fixed-size array; a part with `len() == 0` hasn't arrived yet. When all parts are present, the
+/// Parts of an event are recorded as facts, in a collection identified by `message_id`. When all parts are present, the
 /// full event is reconstructed and enqueued for validation.
 // #[contract_library_method]
 unconstrained fn handle_multi_log_message(
@@ -39,13 +39,14 @@ unconstrained fn handle_multi_log_message(
 
         // First field of every part's content is the message_id (= randomness).
         let message_id = msg_content.get(0);
-        let slot = poseidon2_hash([MULTI_LOG_PARTS_SEPARATOR, message_id]);
-
-        // Load (or initialize) the pending event and place this part at its index.
-        let mut multi_log: MultiLog<NUM_MULTI_LOG_PARTS> = capsules::load(contract_address, slot, scope).unwrap_or(
-            MultiLog { parts: [BoundedVec::new(); NUM_MULTI_LOG_PARTS] },
+        let multi_log = MultiLog::<NUM_MULTI_LOG_PARTS>::receive_part(
+            contract_address,
+            scope,
+            message_id,
+            part_number,
+            msg_content,
+            resolved_tx.block_reference(),
         );
-        multi_log.parts[part_number] = msg_content;
 
         if multi_log.is_complete() {
             // All parts present, reassemble the event in part order.
@@ -71,8 +72,6 @@ unconstrained fn handle_multi_log_message(
                 }
             }
 
-            capsules::delete(contract_address, slot, scope);
-
             let event_type_id = EventSelector::from_field(event_type_id_field);
             let event_commitment =
                 compute_private_serialized_event_commitment(serialized_event, randomness, event_type_id_field);
@@ -85,19 +84,41 @@ unconstrained fn handle_multi_log_message(
                 event_commitment,
                 resolved_tx.tx_hash,
             );
-        } else {
-            capsules::store(contract_address, slot, multi_log, scope);
         }
     } else {
         panic(f"Unknown message type id: {msg_type_id}");
     }
 }
 
+/// Processes all messages, and then deletes the multi-log events that are finalized.
+unconstrained fn sync_multi_logs(
+    contract_address: AztecAddress,
+    compute_note_hash: ComputeNoteHash,
+    compute_note_nullifier: ComputeNoteNullifier,
+    process_custom_message: Option<CustomMessageHandler>,
+    offchain_inbox_sync: Option<OffchainInboxSync>,
+    scope: AztecAddress,
+) {
+    do_sync_state(
+        contract_address,
+        compute_note_hash,
+        compute_note_nullifier,
+        process_custom_message,
+        offchain_inbox_sync,
+        scope,
+    );
+    delete_finalized_multi_logs(contract_address, scope);
+}
+
 /// Tests the custom message handler feature by implementing a multi-log event pattern: a single event is split across
 /// multiple private messages (each carrying a part), and the custom message handler reassembles the parts into the full
 /// event before enqueueing it for validation. This exercises custom message type IDs, the `AztecConfig` builder, and
-/// capsule-based accumulation of out-of-order message parts.
-#[aztec(::aztec::macros::AztecConfig::new().custom_message_handler(crate::handle_multi_log_message))]
+/// fact-based accumulation of out-of-order message parts.
+#[aztec(
+    ::aztec::macros::AztecConfig::new().custom_message_handler(crate::handle_multi_log_message).custom_sync_state(
+        crate::sync_multi_logs,
+    ),
+)]
 contract CustomMessage {
     use crate::multi_log::MultiLog;
     use crate::{MULTI_LOG_MSG_TYPE_ID, NUM_MULTI_LOG_PARTS};

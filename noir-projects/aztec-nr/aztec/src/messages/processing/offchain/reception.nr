@@ -1,98 +1,60 @@
 //! The state machine of a single offchain message reception process.
 //!
 //! Offchain processing needs to handle some complexity, including the possibility of reorgs reverting message effects,
-//! and the need to reprocess messages in that case. The state chart below summarizes the current behavior.
+//! and the need to reprocess messages in that case.
+//!
+//! Each received message is followed with its own [fact collection](crate::facts::FactCollection) of type
+//! `OFFCHAIN_RECEPTION_TYPE_ID`, identified by a hash of the `OffchainMessage`, so that receiving the same message
+//! again does not start another process. The state chart below summarizes the current behavior.
 //!
 //! ```text
-//!                   offchain_receive() (process starts)
-//!                         |
-//!                         v
-//!                     +-----------+     tx found onchain        +-----------+
-//!                ---- |           | --------------------------> |           |
-//!  tx not found  |    |           |                             |           |     discover notes,
-//!                |--> | RECEIVED  |                             | PROCESSED | ~~> events, etc
-//!                     |           | <-------------------------- |           |
-//!                     |           |   tx block re-orged         |           |
-//!                     +-----------+                             +-----------+
-//!                         |                                         |
-//!                         |  TTL expired                            |  tx block finalized
-//!                         v                                         v
-//!                   +---------------------------------------------------------+
-//!                   |               TERMINATED (process ends)                 |
-//!                   +---------------------------------------------------------+
+//!            message received
+//!                    |
+//!                    v
+//!              +-----------+     transaction found     +-----------+
+//!         ---- |           | ------------------------> |           |
+//! tx not  |    |  RECEIVED |                           | PROCESSED | ~~> process contents
+//! found   ---> |           | <------------------------ |           |
+//!              +-----------+     tx's block pruned     +-----------+
+//!                    |                                       |
+//!                    | message                               | tx's
+//!                    | expired                               | block finalized
+//!                    v                                       v
+//!              +---------------------------------------------------+
+//!              |                     TERMINATED                    |
+//!              +---------------------------------------------------+
 //! ```
+//!
+//! ## Facts
+//!
+//! - `OFFCHAIN_MESSAGE_RECEIVED`: the message was received.
+//! - `OFFCHAIN_MESSAGE_PROCESSED`: the message was processed.
 //!
 //! ## States
 //!
-//! - **Received**: the message is stored but its originating transaction has not been found onchain yet (or the
-//!   message is tx-less; see below). While the reception process is in this state, it keeps looking for the
-//    transaction onchain.
-//! - **Processed**: the message has been handed off for processing. If there weren't reorgs, reaching this state would
-//!   be equivalent to terminating the reception process. Since reorgs are a possibility, this state is not terminal
-//!   until the block the originating transaction was found in finalizes.
-//! - **Terminated**: nothing else can be done with the message, either because its originating transaction never
-//!   appeared within the TTL, or because the block it was processed in has finalized. This is the terminal state of
-//!   this process.
+//! `OffchainReception::step` advances a reception by one step each time the contract syncs.
 //!
-//! ## Transitions (each evaluated by [`OffchainReception::step`])
+//! - **Received**: the collection only has an `OFFCHAIN_MESSAGE_RECEIVED` fact. The message's originating transaction
+//!   has not been found onchain yet (or the message is tx-less; see below), so each sync looks for it. Once it is
+//!   found, the message (packaged with its transaction context) is queued to have its actual contents processed (which
+//!   can lead for example to the discovery of notes and events), and the reception moves to **Processed**.
+//! - **Processed**: the collection also has an `OFFCHAIN_MESSAGE_PROCESSED` fact.
 //!
-//! - **Received -> Processed**: the originating transaction is found onchain. The message (packaged with its
-//!   transaction context) is queued to have its actual contents processed (which can lead for example to the discovery
-//!   of notes and events).
-//! - **Processed -> Received**: the block where the message transaction was originally found is re-orged out.
-//! - **Received -> Terminated**: the message TTL has elapsed (see below), so the originating transaction can no longer
-//!   appear and the message is no longer processable.
-//! - **Processed -> Terminated**: the block the originating transaction was found in has finalized, so the effects of
-//!   its processing are permanent and reorg-proof.
+//! ## Termination
 //!
-//! # Message reception lifecycle and the TTL
+//! - **Received**: the collection is deleted once the message expires, as its originating transaction can then no
+//!   longer appear. A message expires once `now > anchor_block_timestamp + MAX_MSG_TTL`, where `MAX_MSG_TTL` is
+//!   [`MAX_TX_LIFETIME`](crate::protocol::constants::MAX_TX_LIFETIME) plus a safety margin of 2 hours.
+//! - **Processed**: the collection is deleted once the block the transaction was found in is finalized.
 //!
-//! A reception expires once `now > anchor_block_timestamp + MAX_MSG_TTL`, where `MAX_MSG_TTL = MAX_TX_LIFETIME + 2h`.
-//! A transaction anchored at a given block can only be mined within
-//! [`MAX_TX_LIFETIME`](crate::protocol::constants::MAX_TX_LIFETIME) of that block, so once that
-//! window (plus a safety margin of 2 hours) has elapsed the originating transaction can no longer appear, and it is
-//! safe to stop looking for it.
+//! ## Scope
 //!
-//! The TTL only matters for unprocessed messages. Already-processed message receptions complete when the block that
-//! included the originating transaction finalizes, which is exactly when the processing becomes reorg-proof.
+//! Collections are in the scope of the message's recipient.
 //!
-//! # Current limitations, future plans
+//! ## Current limitations, future plans
 //!
 //! - Tx-less messages never reach `Processed` and are only ever removed by expiry. This will be supported in the
 //!   future.
-//!
-//! # Implementation
-//!
-//! [`OffchainReception::init`] creates a [fact collection](crate::facts::FactCollection) of type
-//! `OFFCHAIN_RECEPTION_TYPE_ID`. The fact collection is identified by a hash of the `OffchainMessage` it tracks, which
-//! makes duplicate calls to `init` idempotent.
-//!
-//! Upon reception, an `OFFCHAIN_MESSAGE_RECEIVED` [non-retractable fact](crate::facts::record_non_retractable_fact) is
-//! recorded. The fact's payload is the `OffchainMessage` itself, which persists it to be subsequently processed.
-//! A fact collection with just an `OFFCHAIN_MESSAGE_RECEIVED` fact represents an active reception process in the
-//! RECEIVED state from our state chart above.
-//!
-//! The message reception state machine is driven externally, advancing one step at a time each time
-//! [`OffchainReception::step`] is invoked. [`OffchainReception::step`] implements the rest of the reception state
-//! machine described above.
-//!
-//! When stepping, if the transaction to the message is found onchain, an `OFFCHAIN_MESSAGE_PROCESSED`
-//! [retractable fact](crate::facts::record_retractable_fact) associated to the block where the transaction was found is
-//! recorded.
-//! Note that since this fact is retractable, a reorg dropping said block would result in the fact being automatically
-//! removed by PXE, effectively pushing the reception process back to `RECEIVED` state.
-//!
-//! To determine in which state of the reception process we are we just analyze the recorded facts:
-//!
-//! - If there is an `OFFCHAIN_MESSAGE_PROCESSED` fact we are in PROCESSED state. Once that fact's origin block has
-//!   finalized the processing is reorg-proof, so the [fact collection](crate::facts::FactCollection) can (and should)
-//!   be deleted; until then there is nothing to do.
-//! - If there is only an `OFFCHAIN_MESSAGE_RECEIVED` fact we are in RECEIVED state, so we check if the message
-//!   transaction is now available onchain, and if so, exercise the RECEIVED->PROCESSED transition. Otherwise, once the
-//!   TTL has elapsed the originating transaction can no longer appear and the collection can (and should) be deleted.
-//!
-//! The PROCESSED->RECEIVED transition is transparently handled by PXE: if a re-org caused the message transaction to
-//! fall off the chain, the `OFFCHAIN_MESSAGE_PROCESSED` fact disappears, taking us back to the RECEIVED state.
 
 use crate::{
     ephemeral::EphemeralArray,
@@ -129,16 +91,15 @@ pub(crate) global MAX_MSG_TTL: u64 = MAX_TX_LIFETIME + 7200;
 /// (7200 == 2 hours)
 pub(crate) global MAX_ANCHOR_FUTURE_SKEW: u64 = MAX_TX_LIFETIME + 7200;
 
-/// Fact type id of the fact that stores the offchain message body inside a reception collection.
+/// The message was received. Its payload is the `OffchainMessage`, and it is not retractable, since it does not come
+/// from the chain.
 global OFFCHAIN_MESSAGE_RECEIVED: Field = sha256_to_field("AZTEC_NR::OFFCHAIN_MESSAGE_RECEIVED".as_bytes());
 
-/// Fact type id to mark an offchain message as processed.
-///
-/// A reception is in "processed state" exactly when its collection carries a fact of this type.
+/// The message was processed. It has no payload, and its origin block is the block its transaction was found in.
 pub(crate) global OFFCHAIN_MESSAGE_PROCESSED: Field =
     sha256_to_field("AZTEC_NR::OFFCHAIN_MESSAGE_PROCESSED".as_bytes());
 
-/// Fact-collection type id shared by every offchain message reception in the [fact store](crate::facts).
+/// Type of the collections that follow offchain messages. See the module docs.
 pub(crate) global OFFCHAIN_RECEPTION_TYPE_ID: Field =
     sha256_to_field("AZTEC_NR::OFFCHAIN_RECEPTION_TYPE_ID".as_bytes());
 

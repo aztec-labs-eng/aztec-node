@@ -17,22 +17,24 @@ use crate::protocol::{
 
 mod test;
 
-/// Fact-collection type ID of the `PublicImmutable` value caches.
+/// Type of the collections that cache the values of `PublicImmutable`s.
 ///
 /// Each `PublicImmutable` has its own collection in the [fact store](crate::facts), identified by its storage slot,
 /// which caches the value so that later reads need no node roundtrip.
 ///
-/// ## Lifecycle
+/// ## Facts
 ///
-/// A collection is in one of two states:
+/// - `PUBLIC_IMMUTABLE_VALUE_READ`: the value was read.
 ///
-/// - **Empty**: the value has not been read, so nothing is cached.
-/// - **Cached**: the collection holds a single `PUBLIC_IMMUTABLE_VALUE_READ` fact with the value.
+/// ## States
 ///
-/// The first read of an initialized `PublicImmutable` takes its collection from **Empty** to **Cached**. It only goes
-/// back to **Empty** if the block the value was read at is re-orged out, which retracts the fact. Reads never record a
-/// second fact, and collections are never deleted: an initialized `PublicImmutable` never changes, so a cached value
-/// never becomes stale (outside of reorgs).
+/// - **Cached**: the collection has a single `PUBLIC_IMMUTABLE_VALUE_READ` fact, which the first read of the
+///   initialized `PublicImmutable` records. Reads never record a second fact.
+///
+/// ## Termination
+///
+/// Collections are never deleted: an initialized `PublicImmutable` never changes, so a cached value never becomes
+/// stale.
 ///
 /// ## Scope
 ///
@@ -42,10 +44,8 @@ mod test;
 /// access the collection.
 global PUBLIC_IMMUTABLE_CACHE_TYPE_ID: Field = sha256_to_field("AZTEC_NR::PUBLIC_IMMUTABLE_CACHE_TYPE_ID".as_bytes());
 
-/// Fact type ID of an observed `PublicImmutable` value.
-///
-/// A fact of this type states that the value was read from the node at the fact's origin block. Its payload is the
-/// packed value.
+/// The value was read from the node. Its payload is the packed value, and its origin block is the block it was read
+/// at.
 global PUBLIC_IMMUTABLE_VALUE_READ: Field = sha256_to_field("AZTEC_NR::PUBLIC_IMMUTABLE_VALUE_READ".as_bytes());
 
 /// Immutable public values.

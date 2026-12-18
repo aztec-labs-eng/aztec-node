@@ -633,7 +633,11 @@ describe('Utility Execution test suite', () => {
             expect(contractSyncService.ensureContractSynced).toHaveBeenCalled();
             expect(nestedSimulator.executeUserCircuit).toHaveBeenCalled();
           } else {
-            await expect(utilityExecutionOracle.callUtilityFunction(address, selector, [])).rejects.toThrow(
+            // The arguments are read before the call is authorized, so they have to match the function's parameters.
+            const zeroedArgs = getFunctionArtifactByName(artifact, name).parameters.flatMap(param =>
+              times(abiTypeSize(param.type), () => Fr.ZERO),
+            );
+            await expect(utilityExecutionOracle.callUtilityFunction(address, selector, zeroedArgs)).rejects.toThrow(
               'Cross-contract utility call denied: No authorizeUtilityCall hook configured',
             );
             expect(contractSyncService.ensureContractSynced).not.toHaveBeenCalled();
