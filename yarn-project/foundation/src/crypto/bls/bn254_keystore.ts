@@ -197,7 +197,9 @@ export function loadBn254Keystore(filePath: string): Bn254Keystore {
     }
     if (error && typeof error === 'object' && 'issues' in error) {
       const issues = (error as any).issues ?? [];
-      const message = issues.map((e: any) => `${e.message} at ${e.path?.join('.') ?? 'root'}`).join('; ');
+      const message = issues
+        .map((e: any) => `${e.message} at ${e.path?.length ? e.path.join('.') : 'root'}`)
+        .join('; ');
       throw new Bn254KeystoreError(`Invalid BN254 keystore format: ${message}`);
     }
     throw new Bn254KeystoreError(`Failed to load keystore from ${filePath}: ${String(error)}`, error as Error);

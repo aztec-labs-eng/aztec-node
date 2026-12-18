@@ -51,7 +51,7 @@ export function loadKeystoreFile(filePath: string): KeyStore {
       const message =
         issues
           .map((e: any) => {
-            const path = Array.isArray(e.path) ? e.path.join('.') : String(e.path ?? 'root');
+            const path = e.path?.length ? e.path.join('.') : 'root';
             return `${e.message} (${path})`;
           })
           .join('. ') || 'Schema validation error';
