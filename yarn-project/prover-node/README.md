@@ -277,8 +277,12 @@ the provers.
 
 ## The `startProof` and `getJobs` API
 
-`startProof(epoch)` asks for a proof of the checkpoints the store holds for the epoch right now. It returns a session
-id at once and does not wait for the proof.
+`startProof(epoch, minCheckpoint?)` asks for a proof of the checkpoints the store holds for the epoch right now. It
+returns a session id at once and does not wait for the proof.
+
+- When `minCheckpoint` is provided, it rejects with `CheckpointNotRegisteredError` until the store has registered at
+  least that checkpoint for the epoch, or with `CheckpointOutOfEpochError` if `minCheckpoint` cannot belong to the
+  epoch.
 
 - It creates a partial session from the epoch's first slot to the slot of the last stored checkpoint.
 - If a running partial session already proves those checkpoints, it returns that session's id. A running full

@@ -1,4 +1,6 @@
+import { LruMap } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { ProvingError } from '@aztec-labs/stdlib/errors';
 import { InboxParityPrivateInputs } from '@aztec-labs/stdlib/parity';
 import { makeInboxParityPrivateInputs } from '@aztec-labs/stdlib/testing';
@@ -7,11 +9,12 @@ import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
 import { promises as fs } from 'fs';
+import { gzipSync } from 'node:zlib';
 import * as os from 'os';
 import * as path from 'path';
 
 import { BBJsInstance } from '../../bb/bb_js_backend.js';
-import { BBNativeRollupProver, type BBProverConfig } from './bb_prover.js';
+import { BBNativeRollupProver, type BBProverConfig, getDecompressedBytecode } from './bb_prover.js';
 
 describe('BBNativeRollupProver', () => {
   let workingDirectory: string;
@@ -183,5 +186,104 @@ describe('BBNativeRollupProver', () => {
     const err = await proveWith(await makeProver(`${writeParityReturn}\n${writeWitness}`));
     expect(err).toBeInstanceOf(ProvingError);
     expect(err).toMatchObject({ retry: false, message: expect.stringContaining(reason) });
+  });
+});
+
+describe('getDecompressedBytecode', () => {
+  function gzipBase64(content: string): string {
+    return gzipSync(Buffer.from(content, 'utf8')).toString('base64');
+  }
+
+  it('caches decompressed bytecode across sequential and concurrent calls', async () => {
+    const cache = new LruMap<string, Promise<Uint8Array>>(8);
+    const encoded = gzipBase64('circuit-bytecode-payload');
+    let calls = 0;
+    const decompress = (buf: Buffer) => {
+      calls++;
+      return Promise.resolve(new Uint8Array(buf));
+    };
+
+    const [a, b] = await Promise.all([
+      getDecompressedBytecode(encoded, cache, decompress),
+      getDecompressedBytecode(encoded, cache, decompress),
+    ]);
+    const c = await getDecompressedBytecode(encoded, cache, decompress);
+
+    expect(calls).toBe(1);
+    expect(a).toEqual(b);
+    expect(c).toEqual(a);
+  });
+
+  it('distinguishes different bytecodes of identical length by content digest', async () => {
+    const cache = new LruMap<string, Promise<Uint8Array>>(8);
+    const a = gzipBase64('payload-AAAA');
+    const b = gzipBase64('payload-BBBB');
+    expect(a.length).toBe(b.length);
+
+    const decodedA = await getDecompressedBytecode(a, cache);
+    const decodedB = await getDecompressedBytecode(b, cache);
+
+    expect(Buffer.from(decodedA).toString('utf8')).toBe('payload-AAAA');
+    expect(Buffer.from(decodedB).toString('utf8')).toBe('payload-BBBB');
+    expect(cache.size).toBe(2);
+  });
+
+  it('evicts the least recently used entry when exceeding the cache cap', async () => {
+    const cache = new LruMap<string, Promise<Uint8Array>>(2);
+    let calls = 0;
+    const decompress = (buf: Buffer) => {
+      calls++;
+      return Promise.resolve(new Uint8Array(buf));
+    };
+
+    const a = Buffer.from('aaa').toString('base64');
+    const b = Buffer.from('bbb').toString('base64');
+    const c = Buffer.from('ccc').toString('base64');
+
+    await getDecompressedBytecode(a, cache, decompress);
+    await getDecompressedBytecode(b, cache, decompress);
+    // Refresh recency of `a`, making `b` the least recently used entry.
+    await getDecompressedBytecode(a, cache, decompress);
+    await getDecompressedBytecode(c, cache, decompress);
+    expect(calls).toBe(3);
+
+    // `a` is still cached; `b` was evicted and must be decompressed again.
+    await getDecompressedBytecode(a, cache, decompress);
+    expect(calls).toBe(3);
+    await getDecompressedBytecode(b, cache, decompress);
+    expect(calls).toBe(4);
+  });
+
+  it('evicts rejected decompressions without deleting a newer entry for the same key', async () => {
+    const cache = new LruMap<string, Promise<Uint8Array>>(1);
+    const keyA = Buffer.from('key-a').toString('base64');
+    const keyB = Buffer.from('key-b').toString('base64');
+
+    // First attempt fails and is evicted so a retry succeeds.
+    await expect(getDecompressedBytecode(keyA, cache, () => Promise.reject(new Error('corrupt')))).rejects.toThrow(
+      'corrupt',
+    );
+    expect(cache.size).toBe(0);
+
+    // Stale rejection after eviction and re-insertion must not delete the newer entry.
+    const stale = promiseWithResolvers<Uint8Array>();
+    const stalePromise = getDecompressedBytecode(keyA, cache, () => stale.promise);
+    // Evict keyA with keyB (capacity 1), then re-insert a fresh promise for keyA.
+    await getDecompressedBytecode(keyB, cache, buf => Promise.resolve(new Uint8Array(buf)));
+    const freshBytes = new Uint8Array([1, 2, 3]);
+    const freshPromise = getDecompressedBytecode(keyA, cache, () => Promise.resolve(freshBytes));
+    await expect(freshPromise).resolves.toEqual(freshBytes);
+
+    stale.reject(new Error('late failure'));
+    await expect(stalePromise).rejects.toThrow('late failure');
+
+    // The newer entry must remain cached.
+    let reDecompressed = false;
+    const result = await getDecompressedBytecode(keyA, cache, () => {
+      reDecompressed = true;
+      return Promise.resolve(new Uint8Array([9]));
+    });
+    expect(reDecompressed).toBe(false);
+    expect(result).toEqual(freshBytes);
   });
 });

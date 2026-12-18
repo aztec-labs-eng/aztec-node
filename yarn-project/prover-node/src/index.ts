@@ -5,3 +5,8 @@ export * from './monitors/index.js';
 export * from './proof-publishing-service.js';
 export * from './prover-node-publisher.js';
 export * from './prover-node.js';
+export {
+  CheckpointNotRegisteredError,
+  CheckpointOutOfEpochError,
+  InvalidMinCheckpointError,
+} from './session-manager.js';

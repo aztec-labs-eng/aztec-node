@@ -7,6 +7,7 @@ import { Buffer } from 'buffer';
 
 import { computeBlobCommitment, computeChallengeZ, computeEthVersionedBlobHash } from './hash.js';
 import type { BlobJson } from './interface.js';
+import { cachedEvaluation } from './kzg_cache.js';
 import { getBytesPerBlob, getBytesPerCommitment, getKzg } from './kzg_context.js';
 
 export { FIELDS_PER_BLOB };
@@ -138,8 +139,12 @@ export class Blob {
    */
   async evaluate(challengeZ: Fr, verifyProof = false) {
     const kzg = getKzg();
-    const res = await kzg.asyncComputeKzgProof(this.data, challengeZ.toBuffer());
-    if (verifyProof && !kzg.verifyKzgProof(this.commitment, challengeZ.toBuffer(), res[1], res[0])) {
+    const challengeBuffer = challengeZ.toBuffer();
+    const res = await cachedEvaluation(this.data, challengeBuffer, async () => {
+      const [proof, y] = await kzg.asyncComputeKzgProof(this.data, challengeBuffer);
+      return [proof, y];
+    });
+    if (verifyProof && !kzg.verifyKzgProof(this.commitment, challengeBuffer, res[1], res[0])) {
       throw new Error(`KZG proof did not verify.`);
     }
 

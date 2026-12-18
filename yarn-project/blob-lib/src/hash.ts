@@ -5,6 +5,7 @@ import { BLS12Fr } from '@aztec-labs/foundation/curves/bls12';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { Buffer } from 'buffer';
 
+import { cachedCommitment } from './kzg_cache.js';
 import { getBytesPerBlob, getBytesPerCommitment, getKzg } from './kzg_context.js';
 import { SpongeBlob } from './sponge_blob.js';
 
@@ -51,7 +52,7 @@ export async function computeBlobCommitment(data: Uint8Array): Promise<Buffer> {
     throw new Error(`Expected ${getBytesPerBlob()} bytes per blob. Got ${data.length}.`);
   }
 
-  return Buffer.from(await getKzg().asyncBlobToKzgCommitment(data));
+  return await cachedCommitment(data, async () => Buffer.from(await getKzg().asyncBlobToKzgCommitment(data)));
 }
 
 /**
