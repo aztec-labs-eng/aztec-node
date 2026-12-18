@@ -94,7 +94,6 @@
     "@typescript/native-preview": "7.0.0-dev.20260113.1",
     "esbuild": "^0.27.0",
     "jest": "^30.0.0",
-    "jest-mock-extended": "^4.0.0",
     "ts-node": "^10.9.1",
     "typescript": "^5.3.3"
   },

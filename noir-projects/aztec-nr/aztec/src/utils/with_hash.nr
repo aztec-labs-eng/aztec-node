@@ -24,10 +24,6 @@ where
         Self { value, packed, hash: poseidon2_hash(packed) }
     }
 
-    pub fn get_value(self) -> T {
-        self.value
-    }
-
     pub fn get_hash(self) -> Field {
         self.hash
     }

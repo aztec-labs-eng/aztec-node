@@ -6,11 +6,7 @@ import { SchnorrAccountContract, SchnorrInitializerlessAccountContract } from '@
 import { StubSchnorrAccountContractArtifact, createStubSchnorrAccount } from '@aztec-labs/accounts/schnorr/stub';
 import { getIdentities } from '@aztec-labs/accounts/utils';
 import { type Account, type AccountContract, NO_FROM } from '@aztec-labs/aztec.js/account';
-import {
-  ContractFunctionInteraction,
-  type InteractionFeeOptions,
-  getContractClassFromArtifact,
-} from '@aztec-labs/aztec.js/contracts';
+import { ContractFunctionInteraction, getContractClassFromArtifact } from '@aztec-labs/aztec.js/contracts';
 import type { AztecNode } from '@aztec-labs/aztec.js/node';
 import { AccountManager, type Aliased } from '@aztec-labs/aztec.js/wallet';
 import { TxSimulationResultWithAppOffset } from '@aztec-labs/aztec.js/wallet';
@@ -26,7 +22,7 @@ import { createPXE, getPXEConfig } from '@aztec-labs/pxe/server';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import type { Gas, GasUsed } from '@aztec-labs/stdlib/gas';
 import { NoteDao } from '@aztec-labs/stdlib/note';
-import type { SimulationOverrides, TxExecutionRequest, TxProvingResult } from '@aztec-labs/stdlib/tx';
+import type { SimulationOverrides, TxExecutionRequest } from '@aztec-labs/stdlib/tx';
 import { ExecutionPayload, mergeExecutionPayloads } from '@aztec-labs/stdlib/tx';
 import { BaseWallet, type SimulateViaEntrypointOptions, getGasLimits } from '@aztec-labs/wallet-sdk/base-wallet';
 
@@ -109,46 +105,6 @@ export class CLIWallet extends BaseWallet {
   async estimateGasLimits(gasUsed: GasUsed): Promise<{ gasLimits: Gas; teardownGasLimits: Gas }> {
     const maxTxGasLimits = await this.getMaxTxGasLimits();
     return getGasLimits(gasUsed, maxTxGasLimits, DEFAULT_ESTIMATED_GAS_PADDING);
-  }
-
-  private async createCancellationTxExecutionRequest(
-    from: AztecAddress,
-    txNonce: Fr,
-    increasedFee: InteractionFeeOptions,
-  ) {
-    const executionPayload = ExecutionPayload.empty();
-    const feeOptions = await this.completeFeeOptions({
-      from,
-      feePayer: executionPayload.feePayer,
-      gasSettings: increasedFee.gasSettings,
-    });
-    const feeExecutionPayload = await feeOptions.walletFeePaymentMethod?.getExecutionPayload();
-    const fromAccount = await this.getAccountFromAddress(from);
-    const chainInfo = await this.getChainInfo();
-    const executionOptions: DefaultAccountEntrypointOptions = {
-      txNonce,
-      cancellable: this.cancellableTransactions,
-      // If from is an address, feeOptions include the way the account contract should handle the fee payment
-      feePaymentMethodOptions: feeOptions.accountFeePaymentMethodOptions!,
-    };
-    return await fromAccount.createTxExecutionRequest(
-      feeExecutionPayload ?? executionPayload,
-      feeOptions.gasSettings,
-      chainInfo,
-      executionOptions,
-    );
-  }
-
-  async proveCancellationTx(
-    from: AztecAddress,
-    txNonce: Fr,
-    increasedFee: InteractionFeeOptions,
-  ): Promise<TxProvingResult> {
-    const cancellationTxRequest = await this.createCancellationTxExecutionRequest(from, txNonce, increasedFee);
-    return await this.pxe.proveTx(cancellationTxRequest, {
-      scopes: this.scopesFrom(from, [], undefined),
-      senderForTags: from,
-    });
   }
 
   override async getAccountFromAddress(address: AztecAddress) {

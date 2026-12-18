@@ -25,6 +25,7 @@ impl Empty for AuthorizationSelector {
 }
 
 impl AuthorizationSelector {
+    #[deprecated("use from_field")]
     pub fn from_u32(value: u32) -> Self {
         Self { inner: value }
     }
