@@ -91,7 +91,8 @@ export const l1RpcGraderConfigMappings: ConfigMappingsType<L1RpcGraderConfig> = 
     description:
       'Number of bad samples (lagging or unreachable) within the window that demote an L1 RPC URL, and of ' +
       'consecutive good samples that restore it. Also the number of good rounds in a row after which the node stops ' +
-      'probing every URL on each round once the first one failed, lagged, went back or stopped advancing.',
+      'probing every URL on each round once the one requests go to first failed, lagged, went back or stopped ' +
+      'advancing.',
     ...numberConfigHelper(3),
   },
   l1RpcGraderWindow: {
