@@ -1376,7 +1376,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
           functionSelector,
           functionName: targetArtifact.name,
           // An ephemeral array's slot does not contain meaningful information for the wallet nor the end user: we
-          // insteadonly extract its contents so that they can be inspected.
+          // instead only extract its contents so that they can be inspected.
           args: extractEphemeralArrayContents(getParameterTypes(targetArtifact), args, this.ephemeralArrayService),
           callerContext: this.callerContext,
         };

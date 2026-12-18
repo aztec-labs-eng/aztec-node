@@ -41,6 +41,29 @@ describe('encodeArgs', () => {
     ]);
   });
 
+  it('parses booleans inside an array', () => {
+    const flags: AbiType = { kind: 'array', length: 2, type: { kind: 'boolean' } };
+
+    expect(encodeArgs(['[true, false]'], [parameter(flags)])).toEqual([[true, false]]);
+  });
+
+  it('parses struct fields set to zero or false', () => {
+    const flagged: AbiType = {
+      kind: 'struct',
+      path: 'test::Flagged',
+      fields: [
+        { name: 'x', type: field },
+        { name: 'flag', type: { kind: 'boolean' } },
+      ],
+    };
+
+    expect(encodeArgs(['{"x": 0, "flag": false}'], [parameter(flagged)])).toEqual([{ x: 0n, flag: false }]);
+  });
+
+  it('throws when a struct field is missing', () => {
+    expect(() => encodeArgs(['{"x": 1}'], [parameter(point)])).toThrow('Expected field y not found in struct values.');
+  });
+
   describe('ephemeral arrays', () => {
     it('parses an ephemeral array as an array of its elements', () => {
       expect(encodeArgs(['[1, 2, 3]'], [parameter(ephemeralArrayOf(field))])).toEqual([[1n, 2n, 3n]]);

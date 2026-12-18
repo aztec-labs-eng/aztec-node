@@ -63,10 +63,10 @@ function encodeArg(arg: any, abiType: AbiType, name: string): any {
     }
     return res;
   } else if (kind === 'boolean') {
-    if (arg === 'true') {
+    if (arg === 'true' || arg === true) {
       return true;
     }
-    if (arg === 'false') {
+    if (arg === 'false' || arg === false) {
       return false;
     } else {
       throw Error(`Invalid boolean value passed for ${name}: ${arg}.`);
@@ -105,7 +105,7 @@ function encodeArg(arg: any, abiType: AbiType, name: string): any {
     for (const field of abiType.fields) {
       // Remove field name from list as it's present
       const arg = obj[field.name];
-      if (!arg) {
+      if (arg === undefined) {
         throw Error(`Expected field ${field.name} not found in struct ${name}.`);
       }
       res[field.name] = encodeArg(obj[field.name], field.type, field.name);
