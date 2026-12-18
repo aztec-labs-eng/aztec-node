@@ -1,4 +1,3 @@
-import { Buffer } from 'buffer';
 import { prettyPrintJSON } from '@aztec-labs/cli/utils';
 import { createEthereumChain } from '@aztec-labs/ethereum/chain';
 import { GSEContract } from '@aztec-labs/ethereum/contracts';
@@ -6,14 +5,14 @@ import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { LogFn } from '@aztec-labs/foundation/log';
+import { LocalSigner } from '@aztec-labs/node-keystore';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
+import { Buffer } from 'buffer';
 import { readFile, writeFile } from 'fs/promises';
 import { basename, dirname, join } from 'path';
 import { createPublicClient, fallback, http } from 'viem';
 import { generateMnemonic, mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
-
-import { LocalSigner } from '@aztec-labs/node-keystore';
 
 import { type BlsKeyDerivationOptions, resolveBlsKeyDerivationPolicy } from './bls_key_derivation.js';
 import { addRouterRegistrations } from './coinbase_router.js';
@@ -270,13 +269,15 @@ export async function newValidatorKeystore(options: NewValidatorKeystoreOptions,
         i =>
           new LocalSigner(
             Buffer32.fromBuffer(
-              Buffer.from(mnemonicToAccount(mnemonic, { accountIndex, addressIndex: addressIndex + i }).getHdKey().privateKey!),
+              Buffer.from(
+                mnemonicToAccount(mnemonic, { accountIndex, addressIndex: addressIndex + i }).getHdKey().privateKey!,
+              ),
             ),
           ),
       );
       await addRouterRegistrations(allStakerOutputs, signers, publicClient, {
         router: coinbaseRouter,
-        providerId: providerId ?? 0,
+        providerId,
       });
       // Propose with the router coinbase from the start, so rewards go through the router with no later edit.
       for (const [i, validator] of validators.entries()) {

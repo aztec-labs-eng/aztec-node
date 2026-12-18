@@ -1,11 +1,8 @@
-import type { ViemClient } from '@aztec-labs/ethereum/types';
 import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
+import type { ViemClient } from '@aztec-labs/ethereum/types';
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { makeEthSignDigest, tryRecoverAddress } from '@aztec-labs/foundation/crypto/secp256k1-signer';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-
-/** Provider ID meaning "no provider": a sequencer that stakes for itself and keeps all of its rewards. */
-export const SELF_PROVIDER_ID = 0;
 
 const coinbaseRouterAbi = [
   {
@@ -32,21 +29,22 @@ const coinbaseRouterAbi = [
 ] as const;
 
 /**
- * An attester's registration with the coinbase router: its key's signature over the router's registration message
- * for `providerId`, which anyone can submit in `registerKeys(providerId, attesters, signatures)`, and the coinbase the
- * attester proposes with so that its rewards go through the router.
+ * An attester's coinbase router entry: the coinbase the attester proposes with so that its rewards go through the
+ * router and, for a provider's attester, its key's signature over the router's registration message for
+ * `providerId`, which anyone can submit in `registerKeys(providerId, attesters, signatures)`. A sequencer staking
+ * for itself has no provider and no signature: the router pays an unregistered attester 100% to its stake owner.
  */
 export type CoinbaseRouterRegistration = {
   router: string;
-  providerId: number;
   coinbase: string;
-  signature: `0x${string}`;
+  providerId?: number;
+  signature?: `0x${string}`;
 };
 
-/** Where to register attesters: the coinbase router, and the provider they run for (`SELF_PROVIDER_ID` for solo). */
+/** The coinbase router, and the provider the attesters run for; no provider for a sequencer staking for itself. */
 export type CoinbaseRouterTarget = {
   router: EthAddress;
-  providerId: number;
+  providerId?: number;
 };
 
 /**
@@ -54,14 +52,23 @@ export type CoinbaseRouterTarget = {
  * own address and the provider ID, so the CLI never has to know its format. Fails early on a provider the router
  * doesn't know, which would otherwise only show up when `registerKeys` reverts.
  */
-export async function getRegistrationMessage(client: ViemClient, target: CoinbaseRouterTarget): Promise<Buffer32> {
+export async function getRegistrationMessage(
+  client: ViemClient,
+  target: { router: EthAddress; providerId: number },
+): Promise<Buffer32> {
   const address = target.router.toString();
+  if (!(target.providerId > 0)) {
+    throw new Error('Only a provider registers attesters with the coinbase router; provider IDs start at 1');
+  }
   const providerId = BigInt(target.providerId);
-  if (target.providerId !== SELF_PROVIDER_ID) {
-    const admin = await client.readContract({ address, abi: coinbaseRouterAbi, functionName: 'adminOf', args: [providerId] });
-    if (BigInt(admin) === 0n) {
-      throw new Error(`Provider ${target.providerId} is not registered with the StakingRegistry or the coinbase router`);
-    }
+  const admin = await client.readContract({
+    address,
+    abi: coinbaseRouterAbi,
+    functionName: 'adminOf',
+    args: [providerId],
+  });
+  if (BigInt(admin) === 0n) {
+    throw new Error(`Provider ${target.providerId} is not registered with the StakingRegistry or the coinbase router`);
   }
   const message = await client.readContract({
     address,
@@ -100,8 +107,8 @@ export async function signRegistrations(
 }
 
 /**
- * Adds the coinbase router registration to each staker output entry, signed by that entry's attester key from
- * `signers`. One file then carries everything to stake a sequencer and register it with the router.
+ * Adds the router coinbase to each staker output entry and, with a provider, the registration signed by that entry's
+ * attester key from `signers`. One file then carries everything to stake a sequencer and register it with the router.
  */
 export async function addRouterRegistrations(
   outputs: { attester: string; coinbaseRouter?: CoinbaseRouterRegistration }[],
@@ -110,12 +117,15 @@ export async function addRouterRegistrations(
   target: CoinbaseRouterTarget,
 ): Promise<void> {
   const router = target.router.toString();
-  const message = await getRegistrationMessage(client, target);
-  const signatures = await signRegistrations(
-    outputs.map(o => o.attester),
-    signers,
-    message,
-  );
+  const providerId = target.providerId;
+  const signatures =
+    providerId === undefined
+      ? undefined
+      : await signRegistrations(
+          outputs.map(o => o.attester),
+          signers,
+          await getRegistrationMessage(client, { router: target.router, providerId }),
+        );
   for (const [i, output] of outputs.entries()) {
     const coinbase = await client.readContract({
       address: router,
@@ -123,6 +133,8 @@ export async function addRouterRegistrations(
       functionName: 'coinbaseOf',
       args: [EthAddress.fromString(output.attester).toString()],
     });
-    output.coinbaseRouter = { router, providerId: target.providerId, coinbase, signature: signatures[i] };
+    output.coinbaseRouter = signatures
+      ? { router, coinbase, providerId, signature: signatures[i] }
+      : { router, coinbase };
   }
 }

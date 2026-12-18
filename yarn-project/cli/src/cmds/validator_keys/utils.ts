@@ -55,6 +55,9 @@ export function validateCoinbaseRouterOptions(options: {
   if (options.coinbaseRouter && !options.stakerOutput) {
     throw new Error('--coinbase-router adds the router registration to the staker output; use it with --staker-output');
   }
+  if (options.providerId !== undefined && !(options.providerId > 0)) {
+    throw new Error('--provider-id starts at 1; leave it out for a sequencer staking for itself');
+  }
   if (options.providerId !== undefined && !options.coinbaseRouter) {
     throw new Error('--provider-id needs --coinbase-router');
   }

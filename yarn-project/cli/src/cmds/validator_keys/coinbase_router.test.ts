@@ -4,11 +4,10 @@ import { makeEthSignDigest, recoverAddress } from '@aztec-labs/foundation/crypto
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { Signature } from '@aztec-labs/foundation/eth-signature';
 import { LocalSigner } from '@aztec-labs/node-keystore';
-
 import { mock } from 'jest-mock-extended';
 import { hashMessage, recoverMessageAddress } from 'viem';
 
-import { SELF_PROVIDER_ID, addRouterRegistrations, getRegistrationMessage, signRegistrations } from './coinbase_router.js';
+import { addRouterRegistrations, getRegistrationMessage, signRegistrations } from './coinbase_router.js';
 
 describe('coinbase router registration', () => {
   const router = EthAddress.random();
@@ -61,9 +60,13 @@ describe('coinbase router registration', () => {
     await expect(signRegistrations([EthAddress.random().toString()], signers, message)).rejects.toThrow(/No key found/);
   });
 
-  it('reads the message from the router for a solo sequencer without needing a provider', async () => {
-    await expect(getRegistrationMessage(mockRouter(), { router, providerId: SELF_PROVIDER_ID })).resolves.toEqual(
-      message,
+  it('reads the message from the router for a known provider', async () => {
+    await expect(getRegistrationMessage(mockRouter(), { router, providerId: 7 })).resolves.toEqual(message);
+  });
+
+  it('refuses provider 0: a sequencer staking for itself never registers', async () => {
+    await expect(getRegistrationMessage(mockRouter(), { router, providerId: 0 })).rejects.toThrow(
+      /provider IDs start at 1/,
     );
   });
 
@@ -74,7 +77,9 @@ describe('coinbase router registration', () => {
   });
 
   it("adds each attester's signed registration and router coinbase to its staker output entry", async () => {
-    const outputs: { attester: string; coinbaseRouter?: any }[] = signers.map(s => ({ attester: s.address.toString() }));
+    const outputs: { attester: string; coinbaseRouter?: any }[] = signers.map(s => ({
+      attester: s.address.toString(),
+    }));
 
     await addRouterRegistrations(outputs, signers, mockRouter(), { router, providerId: 7 });
 
@@ -86,5 +91,24 @@ describe('coinbase router registration', () => {
         coinbase: coinbases.get(signers[i].address.toString().toLowerCase())!.toString(),
       });
     }
+  });
+
+  it('adds only the router coinbase, unsigned, for a sequencer staking for itself', async () => {
+    const outputs: { attester: string; coinbaseRouter?: any }[] = signers.map(s => ({
+      attester: s.address.toString(),
+    }));
+    const client = mockRouter();
+
+    await addRouterRegistrations(outputs, signers, client, { router });
+
+    for (const [i, output] of outputs.entries()) {
+      expect(output.coinbaseRouter).toEqual({
+        router: router.toString(),
+        coinbase: coinbases.get(signers[i].address.toString().toLowerCase())!.toString(),
+      });
+    }
+    expect(client.readContract).not.toHaveBeenCalledWith(
+      expect.objectContaining({ functionName: 'registrationMessage' }),
+    );
   });
 });

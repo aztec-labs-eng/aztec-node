@@ -9,15 +9,15 @@ import { defaultBlsPath } from './utils.js';
 function coinbaseRouterOption() {
   return new Option(
     '--coinbase-router <address>',
-    'Coinbase router address. Adds to each staker output entry the attester key signature that registers it with the router, so the same file also registers its rewards',
+    'Coinbase router address. Adds the router coinbase of each attester to the staker output and, with --provider-id, the attester key signature that registers it with the router',
   ).argParser(parseEthereumAddress);
 }
 
 function providerIdOption() {
   return new Option(
     '--provider-id <id>',
-    'StakingRegistry provider ID the attesters run for, for providers adding them to their queue. Defaults to 0: a sequencer staking for itself',
-  ).argParser(value => parseOptionalInteger(value, 0));
+    'StakingRegistry provider ID the attesters run for, for providers adding them to their queue. Leave it out for a sequencer staking for itself: it never registers',
+  ).argParser(value => parseOptionalInteger(value, 1));
 }
 
 function blsKeyDerivationV6Option() {

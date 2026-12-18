@@ -388,7 +388,7 @@ export async function generateStakerJson(options: StakerOptions, log: LogFn): Pr
   if (coinbaseRouter) {
     const manager = new KeystoreManager(withAttesterPassword(keystore, password));
     const signers = keystore.validators.flatMap((_, i) => manager.createAttesterSigners(i));
-    await addRouterRegistrations(allOutputs, signers, publicClient, { router: coinbaseRouter, providerId: providerId ?? 0 });
+    await addRouterRegistrations(allOutputs, signers, publicClient, { router: coinbaseRouter, providerId });
   }
 
   // Write a single JSON file with all staker outputs
