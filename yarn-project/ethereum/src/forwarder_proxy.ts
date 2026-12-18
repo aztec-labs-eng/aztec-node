@@ -3,9 +3,9 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { DateProvider } from '@aztec-labs/foundation/timer';
-import { type Hex, extractChain } from 'viem';
-import { anvil, mainnet, sepolia } from 'viem/chains';
+import type { Hex } from 'viem';
 
+import { createEthereumChain } from './chain.js';
 import { L1Deployer } from './deploy_l1_contract.js';
 import type { ExtendedViemWalletClient } from './types.js';
 
@@ -73,8 +73,34 @@ export async function deployForwarderProxy(client: ExtendedViemWalletClient, log
 }
 
 /**
+ * Creates the L1 client that the command line entry point deploys the forwarder proxy with.
+ * @param privateKey - The deployer's private key, with or without the 0x prefix
+ * @param rpcUrl - The L1 RPC URL
+ * @param chainId - The L1 chain id, as given on the command line
+ */
+export async function createForwarderProxyCliClient(
+  privateKey: string,
+  rpcUrl: string,
+  chainId: string,
+): Promise<ExtendedViemWalletClient> {
+  const parsedChainId = Number(chainId);
+  if (!Number.isSafeInteger(parsedChainId) || parsedChainId <= 0) {
+    throw new Error(`Invalid chain id "${chainId}": expected a positive integer`);
+  }
+
+  // Dynamic import to avoid pulling in dependencies at module load time
+  const { createExtendedL1Client } = await import('./client.js');
+
+  return createExtendedL1Client(
+    [rpcUrl],
+    privateKey.startsWith('0x') ? privateKey : `0x${privateKey}`,
+    createEthereumChain([rpcUrl], parsedChainId).chainInfo,
+  );
+}
+
+/**
  * Main function for deploying the forwarder proxy from command line.
- * Usage: node forwarder_proxy.js <private_key> <rpc_url>
+ * Usage: node forwarder_proxy.js <private_key> <rpc_url> <chain_id>
  */
 async function main() {
   const args = process.argv.slice(2);
@@ -84,15 +110,7 @@ async function main() {
   }
 
   const [privateKey, rpcUrl, chainId] = args;
-
-  // Dynamic import to avoid pulling in dependencies at module load time
-  const { createExtendedL1Client } = await import('./client.js');
-
-  const client = createExtendedL1Client(
-    [rpcUrl],
-    privateKey.startsWith('0x') ? privateKey : `0x${privateKey}`,
-    extractChain({ chains: [mainnet, sepolia, anvil], id: parseInt(chainId) as any }),
-  );
+  const client = await createForwarderProxyCliClient(privateKey, rpcUrl, chainId);
   const address = await deployForwarderProxy(client);
 
   console.log(`Forwarder proxy deployed at: ${address.toString()}`);
