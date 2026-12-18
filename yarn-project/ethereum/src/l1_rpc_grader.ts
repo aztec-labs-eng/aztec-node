@@ -95,6 +95,19 @@ type Suspicion = { index: number; reason: SuspectReason; since: number; goodRoun
  */
 type Confirmation = { pending: Map<number, 'demotion' | 'recovery'>; roundsLeft: number; since: number };
 
+/** What decides which URLs a round probes. Replaced whole on each start, so the schedule always starts afresh. */
+type Schedule = {
+  /** Whether the next round must check every URL, as the first round after a start does. */
+  fullCheckDue: boolean;
+  lastFullCheckAt: number;
+  suspicion: Suspicion | undefined;
+  confirmation: Confirmation | undefined;
+};
+
+function newSchedule(): Schedule {
+  return { fullCheckDue: true, lastFullCheckAt: -Infinity, suspicion: undefined, confirmation: undefined };
+}
+
 /**
  * Probes L1 RPC URLs for their latest block number, and orders the URLs so that requests go to the ones that keep up
  * with the chain. The head is the highest block number any URL has reported so far, so losing the URL that is furthest
@@ -124,10 +137,7 @@ export class L1RpcGrader {
   private head = -1n;
   private readonly log: Logger;
 
-  private fullCheckDue = true;
-  private lastFullCheckAt = -Infinity;
-  private suspicion: Suspicion | undefined;
-  private confirmation: Confirmation | undefined;
+  private schedule = newSchedule();
 
   constructor(
     private readonly urls: readonly string[],
@@ -169,9 +179,7 @@ export class L1RpcGrader {
    */
   public start(): void {
     // The round on start checks every URL and starts the schedule afresh. Time spent stopped is not time a URL stalled.
-    this.fullCheckDue = true;
-    this.suspicion = undefined;
-    this.confirmation = undefined;
+    this.schedule = newSchedule();
     for (const state of this.states) {
       state.progress = undefined;
     }
@@ -229,10 +237,10 @@ export class L1RpcGrader {
    */
   private isFullCheckDue(now: number): boolean {
     return (
-      this.fullCheckDue ||
-      this.suspicion !== undefined ||
-      this.confirmation !== undefined ||
-      now - this.lastFullCheckAt >= this.opts.config.l1RpcGraderFallbackIntervalMS
+      this.schedule.fullCheckDue ||
+      this.schedule.suspicion !== undefined ||
+      this.schedule.confirmation !== undefined ||
+      now - this.schedule.lastFullCheckAt >= this.opts.config.l1RpcGraderFallbackIntervalMS
     );
   }
 
@@ -297,8 +305,8 @@ export class L1RpcGrader {
 
     this.updateOrder();
     if (full) {
-      this.fullCheckDue = false;
-      this.lastFullCheckAt = now;
+      this.schedule.fullCheckDue = false;
+      this.schedule.lastFullCheckAt = now;
     }
     this.updateSchedule(activeBefore, suspectReasons, bad, wasDemoted, full, now);
   }
@@ -325,13 +333,13 @@ export class L1RpcGrader {
     // A URL that takes over is judged on its own result in this round, so a healthy one returns to the sparse schedule
     // at once, even when the URL it replaced is still down.
     const reason = suspectReasons[active];
-    if (this.suspicion) {
-      this.suspicion.goodRounds = reason === undefined ? this.suspicion.goodRounds + 1 : 0;
-      if (this.suspicion.goodRounds >= this.opts.config.l1RpcGraderThreshold) {
+    if (this.schedule.suspicion) {
+      this.schedule.suspicion.goodRounds = reason === undefined ? this.schedule.suspicion.goodRounds + 1 : 0;
+      if (this.schedule.suspicion.goodRounds >= this.opts.config.l1RpcGraderThreshold) {
         this.endSuspicion('it answered well and its head moved', now);
       }
     } else if (reason !== undefined) {
-      this.suspicion = { index: active, reason, since: now, goodRounds: 0 };
+      this.schedule.suspicion = { index: active, reason, since: now, goodRounds: 0 };
       this.log.info(`Checking every L1 RPC URL on each round while ${this.describe(active)} is suspect`, {
         url: this.describe(active),
         reason,
@@ -349,11 +357,11 @@ export class L1RpcGrader {
    * every URL until each is confirmed or a sample window's worth of rounds has passed since the first one.
    */
   private updateConfirmation(active: number, bad: (boolean | undefined)[], wasDemoted: boolean[], now: number): void {
-    if (this.confirmation) {
-      this.confirmation.roundsLeft--;
-      for (const [index, kind] of this.confirmation.pending) {
+    if (this.schedule.confirmation) {
+      this.schedule.confirmation.roundsLeft--;
+      for (const [index, kind] of this.schedule.confirmation.pending) {
         if (this.isConfirmed(index, kind, bad[index])) {
-          this.confirmation.pending.delete(index);
+          this.schedule.confirmation.pending.delete(index);
         }
       }
     }
@@ -366,22 +374,33 @@ export class L1RpcGrader {
         : bad[index]
           ? 'demotion'
           : undefined;
-      if (kind === undefined || this.isConfirmed(index, kind, bad[index]) || this.confirmation?.pending.has(index)) {
+      if (
+        kind === undefined ||
+        this.isConfirmed(index, kind, bad[index]) ||
+        this.schedule.confirmation?.pending.has(index)
+      ) {
         continue;
       }
-      if (!this.confirmation) {
-        this.confirmation = { pending: new Map(), roundsLeft: this.opts.config.l1RpcGraderWindow - 1, since: now };
+      if (!this.schedule.confirmation) {
+        this.schedule.confirmation = {
+          pending: new Map(),
+          roundsLeft: this.opts.config.l1RpcGraderWindow - 1,
+          since: now,
+        };
         this.log.info(`Checking every L1 RPC URL on each round to confirm the state of a backup`, {
           url: this.describe(index),
           confirming: kind,
         });
       }
-      this.confirmation.pending.set(index, kind);
+      this.schedule.confirmation.pending.set(index, kind);
     }
 
-    if (this.confirmation && (this.confirmation.pending.size === 0 || this.confirmation.roundsLeft <= 0)) {
+    if (
+      this.schedule.confirmation &&
+      (this.schedule.confirmation.pending.size === 0 || this.schedule.confirmation.roundsLeft <= 0)
+    ) {
       this.endConfirmation(
-        this.confirmation.pending.size === 0 ? 'every backup was confirmed' : 'the window ended',
+        this.schedule.confirmation.pending.size === 0 ? 'every backup was confirmed' : 'the window ended',
         now,
       );
     }
@@ -392,25 +411,25 @@ export class L1RpcGrader {
   }
 
   private endSuspicion(why: string, now: number): void {
-    if (!this.suspicion) {
+    if (!this.schedule.suspicion) {
       return;
     }
     this.log.info(`Back to checking backup L1 RPC URLs every fallback interval since ${why}`, {
-      url: this.describe(this.suspicion.index),
-      reason: this.suspicion.reason,
-      durationMs: Math.round(now - this.suspicion.since),
+      url: this.describe(this.schedule.suspicion.index),
+      reason: this.schedule.suspicion.reason,
+      durationMs: Math.round(now - this.schedule.suspicion.since),
     });
-    this.suspicion = undefined;
+    this.schedule.suspicion = undefined;
   }
 
   private endConfirmation(why: string, now: number): void {
-    if (!this.confirmation) {
+    if (!this.schedule.confirmation) {
       return;
     }
     this.log.info(`Stopped confirming the state of backup L1 RPC URLs since ${why}`, {
-      durationMs: Math.round(now - this.confirmation.since),
+      durationMs: Math.round(now - this.schedule.confirmation.since),
     });
-    this.confirmation = undefined;
+    this.schedule.confirmation = undefined;
   }
 
   /** Returns why a URL looks suspect given its result in a round, or undefined when it looks healthy. */
