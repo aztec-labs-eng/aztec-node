@@ -2,6 +2,7 @@ import { CheckpointNumber, SlotNumber } from '@aztec-labs/foundation/branded-typ
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { InvalidValidatorPrivateKeyError } from '@aztec-labs/stdlib/validators';
 import { DutyType, type SigningContext } from '@aztec-labs/validator-ha-signer/types';
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { TypedDataDefinition } from 'viem';
@@ -320,6 +321,36 @@ describe('NodeKeystoreAdapter', () => {
       await expect(adaptor.signMessageWithAddress(addr(A.UNKNOWN), fixedBuffer32(), context)).rejects.toThrow(
         `No signer found for address ${lower(A.UNKNOWN)}`,
       );
+    });
+  });
+
+  describe('fromPrivateKeys', () => {
+    it('resolves coinbase, fee recipient and publisher to address instances', () => {
+      const ad = NodeKeystoreAdapter.fromPrivateKeys([K.ATTESTER_1, K.ATTESTER_3]);
+
+      expect(ad.getAttesterAddresses()).toEqual([A.ATTESTER_1, A.ATTESTER_3]);
+      expect(ad.getCoinbaseAddress(A.ATTESTER_3)).toEqual(A.ATTESTER_3);
+      expect(ad.getFeeRecipient(A.ATTESTER_3)).toBeInstanceOf(AztecAddress);
+      expect(ad.getAttestorForPublisher(A.ATTESTER_3)).toEqual(A.ATTESTER_3);
+      expect(ad.getRemoteSignerConfig(A.ATTESTER_3)).toBeUndefined();
+    });
+
+    it('rejects a malformed private key', () => {
+      expect(() => NodeKeystoreAdapter.fromPrivateKeys([K.ATTESTER_1, '0x1234'])).toThrow(
+        InvalidValidatorPrivateKeyError,
+      );
+    });
+  });
+
+  describe('fromWeb3Signer', () => {
+    it('resolves remote signer, publisher, coinbase and fee recipient for each address', () => {
+      const ad = NodeKeystoreAdapter.fromWeb3Signer(RS.URL_1, [A.ATTESTER_1, A.ATTESTER_2]);
+
+      expect(ad.getAttesterAddresses()).toEqual([A.ATTESTER_1, A.ATTESTER_2]);
+      expect(ad.getRemoteSignerConfig(A.ATTESTER_2)).toEqual({ remoteSignerUrl: RS.URL_1 });
+      expect(ad.getAttestorForPublisher(A.ATTESTER_2)).toEqual(A.ATTESTER_2);
+      expect(ad.getCoinbaseAddress(A.ATTESTER_2)).toEqual(A.ATTESTER_2);
+      expect(ad.getFeeRecipient(A.ATTESTER_2)).toBeInstanceOf(AztecAddress);
     });
   });
 });
