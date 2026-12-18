@@ -190,6 +190,10 @@ export function createSafeJsonRpcClient<T extends object>(
         return; // Return early, the promises are already rejected
       }
       log.warn(`Failed to fetch from the remote server`, err);
+      const message =
+        typeof err === 'object' && err !== null && 'message' in err && typeof err.message === 'string'
+          ? err.message
+          : 'Failed request';
       for (let i = 0; i < rpcCalls.length; i++) {
         const { request, deferred } = rpcCalls[i];
         deferred.resolve({
@@ -198,7 +202,7 @@ export function createSafeJsonRpcClient<T extends object>(
           error: {
             code: -32000,
             data: err,
-            message: (err as any).message ?? 'Failed request',
+            message,
           },
         });
       }
