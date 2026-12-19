@@ -2,14 +2,7 @@
 
 use crate::protocol::{
     address::{AztecAddress, EthAddress},
-    constants::{
-<<<<<<< HEAD
-        DOM_SEP__FUNCTION_ARGS, DOM_SEP__MESSAGE_NULLIFIER, DOM_SEP__PUBLIC_BYTECODE, DOM_SEP__PUBLIC_CALLDATA,
-        DOM_SEP__SECRET_HASH, MAX_PACKED_PUBLIC_BYTECODE_SIZE_IN_FIELDS,
-=======
-        DOM_SEP__FUNCTION_ARGS, DOM_SEP__MESSAGE_NULLIFIER, DOM_SEP__PRIVATE_CONTENT_HASH, DOM_SEP__PUBLIC_CALLDATA,
->>>>>>> 97d4ce163b (chore: delete dead code (#887))
-    },
+    constants::{DOM_SEP__FUNCTION_ARGS, DOM_SEP__MESSAGE_NULLIFIER, DOM_SEP__PUBLIC_CALLDATA, DOM_SEP__SECRET_HASH},
     hash::{poseidon2_hash_with_separator, sha256_to_field},
     traits::ToField,
 };
