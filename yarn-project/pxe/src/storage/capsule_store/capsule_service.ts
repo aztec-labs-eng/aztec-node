@@ -68,36 +68,4 @@ export class CapsuleService {
     assertAllowedScope(scope, this.allowedScopes);
     return this.capsuleStore.copyCapsule(contractAddress, srcSlot, dstSlot, numEntries, changeSetId, scope);
   }
-
-  appendToCapsuleArray(
-    contractAddress: AztecAddress,
-    baseSlot: Fr,
-    content: Fr[][],
-    changeSetId: ChangeSetId,
-    scope: AztecAddress,
-  ): Promise<void> {
-    assertAllowedScope(scope, this.allowedScopes);
-    return this.capsuleStore.appendToCapsuleArray(contractAddress, baseSlot, content, changeSetId, scope);
-  }
-
-  readCapsuleArray(
-    contractAddress: AztecAddress,
-    baseSlot: Fr,
-    changeSetId: ChangeSetId,
-    scope: AztecAddress,
-  ): Promise<Fr[][]> {
-    assertAllowedScope(scope, this.allowedScopes);
-    return this.capsuleStore.readCapsuleArray(contractAddress, baseSlot, changeSetId, scope);
-  }
-
-  setCapsuleArray(
-    contractAddress: AztecAddress,
-    baseSlot: Fr,
-    content: Fr[][],
-    changeSetId: ChangeSetId,
-    scope: AztecAddress,
-  ) {
-    assertAllowedScope(scope, this.allowedScopes);
-    return this.capsuleStore.setCapsuleArray(contractAddress, baseSlot, content, changeSetId, scope);
-  }
 }

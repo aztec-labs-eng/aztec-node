@@ -131,24 +131,25 @@ export async function createProverNode(
       telemetry,
     });
 
+  const specificProverNodeConfig = {
+    proverNodeMaxPendingJobs: config.proverNodeMaxPendingJobs,
+    proverNodePollingIntervalMs: config.proverNodePollingIntervalMs,
+    proverNodeMaxParallelBlocksPerEpoch: config.proverNodeMaxParallelBlocksPerEpoch,
+    proverNodeFailedEpochStore: config.proverNodeFailedEpochStore,
+    proverNodeEpochProvingDelayMs: config.proverNodeEpochProvingDelayMs,
+    proverNodeDisableProofPublish: config.proverNodeDisableProofPublish,
+    proverNodeDisableFullEpochProving: config.proverNodeDisableFullEpochProving,
+    proverNodeEarlyBlockProving: config.proverNodeEarlyBlockProving,
+    txGatheringTimeoutMs: config.txGatheringTimeoutMs,
+    txGatheringIntervalMs: config.txGatheringIntervalMs,
+    txGatheringBatchSize: config.txGatheringBatchSize,
+    txGatheringMaxParallelRequestsPerNode: config.txGatheringMaxParallelRequestsPerNode,
+    proofSubmissionTargetAddress: config.proofSubmissionTargetAddress,
+  } satisfies Record<keyof SpecificProverNodeConfig, unknown> & SpecificProverNodeConfig;
+
   const proverNodeConfig = {
-    ...pick(
-      config,
-      'proverNodeMaxPendingJobs',
-      'proverNodeMaxParallelBlocksPerEpoch',
-      'proverNodePollingIntervalMs',
-      'proverNodeEpochProvingDelayMs',
-      'txGatheringMaxParallelRequests',
-      'txGatheringIntervalMs',
-      'txGatheringTimeoutMs',
-      'proverNodeFailedEpochStore',
-      'proverNodeDisableProofPublish',
-      'proverNodeDisableFullEpochProving',
-      'proverNodeEarlyBlockProving',
-      'dataDirectory',
-      'l1ChainId',
-      'rollupVersion',
-    ),
+    ...specificProverNodeConfig,
+    ...pick(config, 'dataDirectory', 'l1ChainId', 'rollupVersion'),
   };
 
   const l1Metrics = new L1Metrics(telemetry.getMeter('ProverNodeL1Metrics'), publicClient, l1TxUtils.length, 'prover');

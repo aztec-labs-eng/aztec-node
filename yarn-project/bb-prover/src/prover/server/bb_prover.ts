@@ -10,6 +10,7 @@ import {
   RECURSIVE_PROOF_LENGTH,
   ULTRA_KECCAK_PROOF_LENGTH,
 } from '@aztec-labs/constants';
+import { LruMap } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { isRetryableError, isSystemError } from '@aztec-labs/foundation/error';
 import { runInDirectory } from '@aztec-labs/foundation/fs';
@@ -78,6 +79,7 @@ import { VerificationKeyData } from '@aztec-labs/stdlib/vks';
 import { Attributes, type TelemetryClient, getTelemetryClient, trackSpan } from '@aztec-labs/telemetry-client';
 import { Buffer } from 'buffer';
 import { promises as fs } from 'fs';
+import { createHash } from 'node:crypto';
 import * as path from 'path';
 
 import { BBJsFactory, type BBJsProofResult } from '../../bb/bb_js_backend.js';
@@ -94,6 +96,8 @@ class InvalidProofError extends ProvingError {}
 export interface BBProverConfig extends BBConfig, ACVMConfig {
   /** Optional boosted bb for proof generation only. Verification always uses bbBinaryPath. */
   bbBoostedBinaryPath?: string;
+  /** Threads for each bb process that generates a proof. Defaults to bb.js's min(16, CPUs). */
+  bbProverThreads?: number;
   // list of circuits supported by this prover. defaults to all circuits if empty
   circuitFilter?: ServerProtocolArtifact[];
 }
@@ -110,8 +114,14 @@ export class BBNativeRollupProver implements ServerCircuitProver {
     private config: BBProverConfig,
     telemetry: TelemetryClient,
   ) {
+    if (
+      config.bbProverThreads !== undefined &&
+      (!Number.isSafeInteger(config.bbProverThreads) || config.bbProverThreads < 1)
+    ) {
+      throw new Error(`bbProverThreads must be a positive integer, got ${config.bbProverThreads}`);
+    }
     this.instrumentation = new ProverInstrumentation(telemetry, 'BBNativeRollupProver');
-    const options = { logger, debugDir: config.bbDebugOutputDir };
+    const options = { logger, debugDir: config.bbDebugOutputDir, threads: config.bbProverThreads };
     this.stableFactory = new BBJsFactory(config.bbBinaryPath, options);
     if (config.bbBoostedBinaryPath) {
       this.boostedFactory = new BBJsFactory(config.bbBoostedBinaryPath, options);
@@ -120,6 +130,11 @@ export class BBNativeRollupProver implements ServerCircuitProver {
 
   get tracer() {
     return this.instrumentation.tracer;
+  }
+
+  /** Destroys the underlying bb.js factories and any pooled bb processes. */
+  public async stop(): Promise<void> {
+    await Promise.all([this.stableFactory.destroy(), this.boostedFactory?.destroy()]);
   }
 
   static async new(config: BBProverConfig, telemetry: TelemetryClient = getTelemetryClient()) {
@@ -453,8 +468,8 @@ export class BBNativeRollupProver implements ServerCircuitProver {
       eventName: 'circuit-witness-generation',
     } satisfies CircuitWitnessGenerationStats);
 
-    // Decompress bytecode for bb.js
-    const bytecode = await gunzip(Buffer.from(artifact.bytecode, 'base64'));
+    // Decompress bytecode for bb.js, cached per process by bytecode digest
+    const bytecode = await getDecompressedBytecode(artifact.bytecode);
 
     // Server circuits have private arguments and a public return. Bind the proof to this job's ACVM return,
     // not to public inputs supplied by the alternate prover alongside its proof.
@@ -701,4 +716,32 @@ function splitBufferToFieldArrays(buffer: Buffer): Uint8Array[] {
     fields.push(new Uint8Array(buffer.subarray(i, i + 32)));
   }
   return fields;
+}
+
+const MAX_DECOMPRESSED_BYTECODE_CACHE_ENTRIES = 64;
+
+const decompressedBytecodeCache = new LruMap<string, Promise<Uint8Array>>(MAX_DECOMPRESSED_BYTECODE_CACHE_ENTRIES);
+
+/**
+ * Returns decompressed circuit bytecode, memoized per process in a bounded LRU cache keyed by SHA-256 of the
+ * base64-encoded bytecode. Evicts failed decompressions without clobbering newer entries for the same key.
+ */
+export function getDecompressedBytecode(
+  bytecodeBase64: string,
+  cache: LruMap<string, Promise<Uint8Array>> = decompressedBytecodeCache,
+  decompress: (buf: Buffer) => Promise<Uint8Array> = gunzip,
+): Promise<Uint8Array> {
+  const key = createHash('sha256').update(bytecodeBase64).digest('hex');
+  const cached = cache.get(key);
+  if (cached) {
+    return cached;
+  }
+  const bytecode = (async () => await decompress(Buffer.from(bytecodeBase64, 'base64')))();
+  cache.set(key, bytecode);
+  void bytecode.catch(() => {
+    if (cache.get(key) === bytecode) {
+      cache.delete(key);
+    }
+  });
+  return bytecode;
 }
