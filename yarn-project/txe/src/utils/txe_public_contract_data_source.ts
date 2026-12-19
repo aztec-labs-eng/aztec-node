@@ -1,7 +1,7 @@
 import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { ContractStore } from '@aztec-labs/pxe/server';
-import { type ContractArtifact, FunctionSelector } from '@aztec-labs/stdlib/abi';
+import { FunctionSelector } from '@aztec-labs/stdlib/abi';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import type { ContractClassPublic, ContractDataSource, ContractInstanceWithAddress } from '@aztec-labs/stdlib/contract';
 
@@ -42,11 +42,6 @@ export class TXEPublicContractDataSource implements ContractDataSource {
 
   getContractClassIds(): Promise<Fr[]> {
     throw new Error('Method not implemented.');
-  }
-
-  async getContractArtifact(address: AztecAddress): Promise<ContractArtifact | undefined> {
-    const instance = await this.getContract(address);
-    return instance && this.contractStore.getContractArtifact(instance.originalContractClassId);
   }
 
   async getDebugFunctionName(address: AztecAddress, selector: FunctionSelector): Promise<string | undefined> {

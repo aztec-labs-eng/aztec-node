@@ -62,11 +62,6 @@ impl ResolvedMessagingSecretStrategy {
         Self { kind: RECIPIENT_TSK, pre_messaging_secret }
     }
 
-    /// Whether this is a pre messaging secret that only supports unconstrained delivery.
-    pub fn is_unconstrained_secret(self) -> bool {
-        (self.kind == ADDRESS_DERIVED) | (self.kind == ARBITRARY_SECRET)
-    }
-
     /// Resolves this strategy into the [`OnchainDeliverySecrets`] that the message's tag and encryption derive
     /// from.
     ///

@@ -52,7 +52,6 @@ export {
   tryFieldWidth,
   isArrayMapping,
   isBoundedVecMapping,
-  isEphemeralArrayMapping,
   isFixedArrayMapping,
   isFixedBoundedVecMapping,
   isOptionMapping,
