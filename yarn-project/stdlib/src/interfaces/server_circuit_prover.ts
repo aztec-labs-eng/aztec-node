@@ -43,6 +43,9 @@ import type { PublicInputsAndRecursiveProof } from './proving-job.js';
  * `ProvingJob.prioritySlot`.
  */
 export interface ServerCircuitProver {
+  /** Releases long-lived resources such as pooled bb processes. Optional: most provers hold none. */
+  stop?(): Promise<void>;
+
   /**
    * Creates the checkpoint's single InboxParity proof. The circuit variant (ladder size) is selected from
    * `inputs.size`.

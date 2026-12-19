@@ -515,6 +515,7 @@ describe('SequencerPublisher', () => {
     let getNextPublisher: jest.MockedFunction<
       (excludeAddresses: EthAddress[], requirement?: SendCostRequirement) => Promise<L1TxUtils | undefined>
     >;
+    let rotatingDateProvider: TestDateProvider;
     let rotatingPublisher: SequencerPublisher;
 
     beforeEach(() => {
@@ -550,6 +551,7 @@ describe('SequencerPublisher', () => {
         }),
       );
 
+      rotatingDateProvider = new TestDateProvider();
       rotatingPublisher = new SequencerPublisher(
         {
           ethereumSlotDuration: 12,
@@ -565,7 +567,7 @@ describe('SequencerPublisher', () => {
           epochCache,
           slashingProposerContract,
           governanceProposerContract,
-          dateProvider: new TestDateProvider(),
+          dateProvider: rotatingDateProvider,
           metrics: l1Metrics,
           lastActions: {},
           getNextPublisher,
@@ -715,41 +717,30 @@ describe('SequencerPublisher', () => {
       expect(getNextPublisher).not.toHaveBeenCalled();
     });
 
-    it('stops rotating once txTimeoutAt elapses mid-rotation', async () => {
+    it('stops rotating once txTimeoutAt elapses mid-rotation according to dateProvider', async () => {
       // First forward throws; getNextPublisher rotates to a new publisher; but by then the
-      // deadline has elapsed and the rotation loop should bail before the second forward call.
-      // Use jest fake timers to control `Date.now()` deterministically — the rotation loop
-      // checks the deadline via `new Date() > txConfig.txTimeoutAt`, so faking the system clock
-      // is the cleanest way to model "deadline elapses mid-rotation" without racing wall-clock
-      // setTimeout against CI host speed.
-      jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
-      try {
-        jest.setSystemTime(new Date('2026-01-01T00:00:00Z'));
-        const futureTimeout = new Date(Date.now() + 1000);
-        forwardSpy.mockImplementationOnce(() => {
-          // Simulate enough wall-clock advance during the forward to push past the deadline,
-          // so the loop's next deadline check bails before the second attempt.
-          jest.setSystemTime(Date.now() + 5000);
-          return Promise.reject(new Error('RPC error on first'));
-        });
-        getNextPublisher.mockResolvedValueOnce(secondL1TxUtils);
+      // deadline has elapsed according to dateProvider (even though wall-clock time has not
+      // reached futureTimeout) and the rotation loop should bail before the second forward call.
+      const futureTimeout = new Date(rotatingDateProvider.now() + 60_000);
+      forwardSpy.mockImplementationOnce(() => {
+        rotatingDateProvider.setTime(futureTimeout.getTime() + 5_000);
+        return Promise.reject(new Error('RPC error on first'));
+      });
+      getNextPublisher.mockResolvedValueOnce(secondL1TxUtils);
 
-        await rotatingPublisher.enqueueProposeCheckpoint(
-          new Checkpoint(l2Block.archive, header, [l2Block], l2Block.checkpointNumber),
-          CommitteeAttestationsAndSigners.empty(testSignatureContext),
-          Signature.empty(),
-          0n,
-          { txTimeoutAt: futureTimeout },
-        );
-        const result = await rotatingPublisher.sendRequests();
+      await rotatingPublisher.enqueueProposeCheckpoint(
+        new Checkpoint(l2Block.archive, header, [l2Block], l2Block.checkpointNumber),
+        CommitteeAttestationsAndSigners.empty(testSignatureContext),
+        Signature.empty(),
+        0n,
+        { txTimeoutAt: futureTimeout },
+      );
+      const result = await rotatingPublisher.sendRequests();
 
-        expect(result).toBeUndefined();
-        // forward was attempted exactly once (the first publisher); rotation was aborted before
-        // the second attempt because the deadline had passed.
-        expect(forwardSpy).toHaveBeenCalledTimes(1);
-      } finally {
-        jest.useRealTimers();
-      }
+      expect(result).toBeUndefined();
+      // forward was attempted exactly once (the first publisher); rotation was aborted before
+      // the second attempt because the deadline had passed.
+      expect(forwardSpy).toHaveBeenCalledTimes(1);
     });
 
     it('does not rotate when forward throws MulticallForwarderRevertedError (on-chain failure)', async () => {

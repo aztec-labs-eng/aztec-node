@@ -908,7 +908,7 @@ export class SequencerPublisher implements Disposable {
     let currentPublisher = this.l1TxUtils;
 
     while (true) {
-      if (txConfig.txTimeoutAt && new Date() > txConfig.txTimeoutAt) {
+      if (txConfig.txTimeoutAt && this.dateProvider.now() > txConfig.txTimeoutAt.getTime()) {
         this.log.warn(`Tx timeout (${txConfig.txTimeoutAt.toISOString()}) elapsed; stopping publisher rotation`, {
           triedAddresses: triedAddresses.map(a => a.toString()),
         });

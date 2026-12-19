@@ -32,6 +32,18 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `BB_PROVER_THREADS` sets the thread count for proving bb processes
+
+Set `BB_PROVER_THREADS` on a prover agent or prover node to control how many threads each `bb` proving process uses (for both `BB_BINARY_PATH` and `BB_BOOSTED_BINARY_PATH`). Non-integer values or values below 1 are rejected when the configuration is read.
+
+**Migration**: none. Leave `BB_PROVER_THREADS` unset to keep the default of `min(16, CPUs)`.
+
+### `PROVER_FACADE_POLL_INTERVAL_MS` configures how often the prover node polls the broker for finished jobs
+
+Set `PROVER_FACADE_POLL_INTERVAL_MS` (milliseconds, default `1000`) to tune how frequently the prover client polls the proving broker for completed jobs. Lower values reduce the wait between dependent proving jobs on the critical path. Non-integer values or values below 1 are rejected when the configuration is read. Already-settled jobs are now fetched immediately on enqueue instead of waiting for the next poll.
+
+**Migration**: none. The default of `1000` matches the previous hardcoded interval.
+
 ### `prover_startProof` accepts an optional `minCheckpoint` parameter
 
 The `prover_startProof` admin JSON-RPC method now accepts an optional non-negative integer `minCheckpoint` as a second parameter. When provided, the call rejects until the prover node has registered at least that checkpoint for the requested epoch, and fails immediately if `minCheckpoint` cannot belong to that epoch.
