@@ -31,7 +31,19 @@ describe('ProvingNodeApiSchema', () => {
   });
 
   it('startProof', async () => {
-    await context.client.startProof(BlockNumber(1));
+    await expect(context.client.startProof(BlockNumber(1))).resolves.toBe('job-1');
+    await expect(context.client.startProof(BlockNumber(1), 0)).resolves.toBe('job-1-0');
+    await expect(context.client.startProof(BlockNumber(1), 5)).resolves.toBe('job-1-5');
+    await expect(context.client.startProof(BlockNumber(1), -1)).rejects.toThrow();
+    await expect(context.client.startProof(BlockNumber(1), 1.5)).rejects.toThrow();
+
+    // Verify backward compatibility with 1-argument JSON-RPC payloads omitting the optional second arg.
+    const response = await fetch(context.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'startProof', params: [1] }),
+    });
+    expect(await response.json()).toEqual({ jsonrpc: '2.0', id: 1, result: 'job-1' });
   });
 });
 
@@ -49,8 +61,12 @@ class MockProverNode implements ProverNodeApi {
     ]);
   }
 
-  startProof(epochNumber: number): Promise<string> {
+  startProof(epochNumber: number, minCheckpoint?: number): Promise<string> {
     expect(typeof epochNumber).toBe('number');
+    if (minCheckpoint !== undefined) {
+      expect(typeof minCheckpoint).toBe('number');
+      return Promise.resolve(`job-${epochNumber}-${minCheckpoint}`);
+    }
     return Promise.resolve(`job-${epochNumber}`);
   }
 }
