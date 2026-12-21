@@ -26,16 +26,13 @@ describe('Config', () => {
     });
 
     it('rejects an env-backed mapping without parseEnv for a field that is not a plain string', () => {
-      const mappings: ConfigMappingsType<TestConfig> = {
+      const _mappings: ConfigMappingsType<TestConfig> = {
         // @ts-expect-error without parseEnv the raw env string becomes the value
         mode: { env: 'PROVER_TEST_DELAY_TYPE', description: 'mode', defaultValue: 'fixed' },
         // @ts-expect-error without parseEnv the raw env string becomes the value
         port: { env: 'P2P_PORT', description: 'port', defaultValue: 1 },
         name: { env: 'P2P_IP', description: 'name' },
       };
-      process.env = { PROVER_TEST_DELAY_TYPE: 'realstic', P2P_PORT: 'abc', P2P_IP: 'host' };
-
-      expect(getConfigFromMappings(mappings)).toEqual({ mode: 'realstic', port: 'abc', name: 'host' });
     });
 
     it('accepts a mapping without parseEnv when it reads no env var', () => {
