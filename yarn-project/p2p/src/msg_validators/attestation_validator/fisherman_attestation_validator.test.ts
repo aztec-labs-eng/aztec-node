@@ -3,6 +3,7 @@ import { makeMembershipLookup, makeProposerLookup } from '@aztec-labs/epoch-cach
 import { EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { Secp256k1Signer } from '@aztec-labs/foundation/crypto/secp256k1-signer';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { EmptyL1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import { PeerErrorSeverity } from '@aztec-labs/stdlib/p2p';
 import { CheckpointHeader } from '@aztec-labs/stdlib/rollup';
 import {
@@ -37,10 +38,11 @@ describe('FishermanAttestationValidator', () => {
   beforeEach(() => {
     epochCache = mock<EpochCacheInterface>();
     epochCache.getL1Constants.mockReturnValue({
+      ...EmptyL1RollupConstants,
       l1GenesisTime: 0n,
       slotDuration: 72,
       ethereumSlotDuration: 12,
-    } as any);
+    });
     attestationPool = mock<AttestationPool>();
     validator = new FishermanAttestationValidator(epochCache, makeTimetable(), attestationPool, getTelemetryClient(), {
       signatureContext: TEST_COORDINATION_SIGNATURE_CONTEXT,

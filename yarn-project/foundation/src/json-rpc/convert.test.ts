@@ -6,7 +6,7 @@ import { mapSchema, setSchema } from '../schemas/utils.js';
 import { jsonStringify } from './convert.js';
 
 describe('jsonStringify', () => {
-  const test = (value: any, schema: ZodTypeAny) => {
+  const test = (value: unknown, schema: ZodTypeAny) => {
     const json = jsonStringify(value);
     expect(schema.parse(JSON.parse(json))).toEqual(value);
   };

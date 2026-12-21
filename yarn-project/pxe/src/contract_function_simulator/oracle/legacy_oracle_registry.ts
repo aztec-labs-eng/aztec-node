@@ -6,7 +6,6 @@ import { MessagingSecretKind, OnchainDeliveryMode } from '@aztec-labs/stdlib/log
 import { computeFeeJuiceMessageNullifier } from '@aztec-labs/stdlib/messaging';
 
 import { BoundedVec } from '../noir-structs/bounded_vec.js';
-import type { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import type { LogRetrievalResponse } from '../noir-structs/log_retrieval_response.js';
 import { LEGACY_STREAM_KINDS } from '../noir-structs/messaging_secret_kind.js';
 import { Option } from '../noir-structs/option.js';
@@ -107,18 +106,18 @@ export const LEGACY_ORACLE_REGISTRY: Record<string, LegacyOracleEntry> = {
     returnType: {
       legacyType: EPHEMERAL_ARRAY(EPHEMERAL_ARRAY(LEGACY_LOG_RETRIEVAL_RESPONSE)),
       // We can map this directly, since the new type is a superset of the old type
-      mapping: result => result as unknown as EphemeralArray<EphemeralArray<LegacyLogRetrievalResponse>>,
+      mapping: result => result,
     },
   }),
   aztec_utl_getPendingTaggedLogs: legacyPendingTaggedLogsOracle({
     legacyType: EPHEMERAL_ARRAY(LEGACY_PENDING_TAGGED_LOG),
     // We can map this directly, since `ResolvedTx` carries the legacy context's fields under the same names
-    mapping: result => result as unknown as EphemeralArray<LegacyPendingTaggedLog>,
+    mapping: result => result,
   }),
   aztec_utl_getPendingTaggedLogsV2: legacyPendingTaggedLogsOracle({
     legacyType: EPHEMERAL_ARRAY(PENDING_TAGGED_LOG_V2),
     // We can map this directly, since the new type is a superset of the old type
-    mapping: result => result as unknown as EphemeralArray<PendingTaggedLogV2>,
+    mapping: result => result,
   }),
   aztec_utl_getPendingTaggedLogsV3: legacyPendingTaggedLogsOracle(),
   // Contracts calling this name only tag messages with legacy streams, so it searches the legacy streams of the kinds

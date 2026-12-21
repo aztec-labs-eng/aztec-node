@@ -16,10 +16,10 @@ import { type MockProxy, mock } from 'jest-mock-extended';
 import { type P2PConfig, getP2PDefaultConfig } from '../../config.js';
 import type { AttestationPool } from '../../mem_pools/attestation_pool/attestation_pool.js';
 import type { TxPoolV2 } from '../../mem_pools/tx_pool_v2/interfaces.js';
-import { ReqRespSubProtocol } from '../../services/reqresp/interface.js';
+import { type ReqRespResponse, ReqRespSubProtocol } from '../../services/reqresp/interface.js';
 import { BlockTxsRequest, BlockTxsResponse } from '../../services/reqresp/protocols/block_txs/block_txs_reqresp.js';
 import { ReqRespStatus } from '../../services/reqresp/status.js';
-import { makeAndStartTestP2PClients } from '../../test-helpers/index.js';
+import { getLibP2PService, makeAndStartTestP2PClients } from '../../test-helpers/index.js';
 import { createMockTxWithMetadata } from '../../test-helpers/mock-tx-helpers.js';
 import type { P2PClient } from '../p2p_client.js';
 
@@ -137,17 +137,13 @@ describe('p2p client integration block txs protocol ', () => {
   };
 
   const sendBlockTxsRequest = (blockProposal: BlockProposal, missingHashes: TxHash[], includeFullTxHashes = false) => {
-    const [client1, client2] = clients as any;
+    const [service1, service2] = clients.map(getLibP2PService);
     const request = BlockTxsRequest.fromTxsSourceAndMissingTxs(blockProposal, missingHashes, includeFullTxHashes);
     if (!request) {
       return undefined;
     }
 
-    return client1.p2pService.reqresp.sendRequestToPeer(
-      client2.p2pService.node.peerId,
-      ReqRespSubProtocol.BLOCK_TXS,
-      request.toBuffer(),
-    );
+    return service1.sendRequestToPeer(service2['node'].peerId, ReqRespSubProtocol.BLOCK_TXS, request.toBuffer());
   };
 
   it('responds with an empty, block-less response when peer does not have the requested block proposal', async () => {
@@ -159,7 +155,7 @@ describe('p2p client integration block txs protocol ', () => {
 
     // The responder never returns NOT_FOUND: it services what it can and signals it lacks the block via
     // an empty bitvector. With no proposal and no explicit hashes, there is nothing to serve.
-    expect(response.status).toBe(ReqRespStatus.SUCCESS);
+    expectSuccess(response);
     const blockTxsResponse = BlockTxsResponse.fromBuffer(response.data);
     expect(blockTxsResponse.peerHasBlock()).toBe(false);
     expect(blockTxsResponse.txs.length).toBe(0);
@@ -182,7 +178,7 @@ describe('p2p client integration block txs protocol ', () => {
       txHashes.filter((_, i) => requestedIndices.includes(i)),
     );
 
-    expect(response.status).toBe(ReqRespStatus.SUCCESS);
+    expectSuccess(response);
     const blockTxsResponse = BlockTxsResponse.fromBuffer(response.data);
     expect(blockTxsResponse.peerHasBlock()).toBe(true);
     expect(blockTxsResponse.txs.length).toBe(requestedIndices.length);
@@ -218,7 +214,7 @@ describe('p2p client integration block txs protocol ', () => {
       txHashes.filter((_, i) => requestedIndices.includes(i)),
     );
 
-    expect(response.status).toBe(ReqRespStatus.SUCCESS);
+    expectSuccess(response);
     const blockTxsResponse = BlockTxsResponse.fromBuffer(response.data);
     expect(blockTxsResponse.peerHasBlock()).toBe(true);
     expect(blockTxsResponse.txs.length).toBe(2); // Only txs at indices 0 and 2 are returned
@@ -242,7 +238,7 @@ describe('p2p client integration block txs protocol ', () => {
       txHashes.filter((_, i) => requestedIndices.includes(i)),
     );
 
-    expect(response.status).toBe(ReqRespStatus.SUCCESS);
+    expectSuccess(response);
     const blockTxsResponse = BlockTxsResponse.fromBuffer(response.data);
     expect(blockTxsResponse.peerHasBlock()).toBe(true);
     expect(blockTxsResponse.txs.length).toBe(0);
@@ -267,7 +263,7 @@ describe('p2p client integration block txs protocol ', () => {
       true, // includeFullTxHashes=true
     );
 
-    expect(response.status).toBe(ReqRespStatus.SUCCESS);
+    expectSuccess(response);
     const blockTxsResponse = BlockTxsResponse.fromBuffer(response.data);
     expect(blockTxsResponse.peerHasBlock()).toBe(true);
     expect(blockTxsResponse.txs.length).toBe(requestedIndices.length);
@@ -304,7 +300,7 @@ describe('p2p client integration block txs protocol ', () => {
       true, // includeFullTxHashes=true
     );
 
-    expect(response.status).toBe(ReqRespStatus.SUCCESS);
+    expectSuccess(response);
     const blockTxsResponse = BlockTxsResponse.fromBuffer(response.data);
     expect(blockTxsResponse.peerHasBlock()).toBe(true);
     expect(blockTxsResponse.txs.length).toBe(2); // Only 2 txs returned
@@ -343,7 +339,7 @@ describe('p2p client integration block txs protocol ', () => {
     const differentBlockProposal = await createBlockProposal(blockNumber, Fr.random(), txHashes);
     const response = await sendBlockTxsRequest(differentBlockProposal, requestedHashes, true);
 
-    expect(response.status).toBe(ReqRespStatus.SUCCESS);
+    expectSuccess(response);
     const blockTxsResponse = BlockTxsResponse.fromBuffer(response.data);
 
     // When the peer doesn't have the proposal but has txs, it signals so with an empty bitvector.
@@ -371,7 +367,7 @@ describe('p2p client integration block txs protocol ', () => {
     const differentBlockProposal = await createBlockProposal(blockNumber, Fr.random(), txHashes);
     const response = await sendBlockTxsRequest(differentBlockProposal, requestedHashes, true);
 
-    expect(response.status).toBe(ReqRespStatus.SUCCESS);
+    expectSuccess(response);
     const blockTxsResponse = BlockTxsResponse.fromBuffer(response.data);
 
     expect(blockTxsResponse.peerHasBlock()).toBe(false);
@@ -393,7 +389,7 @@ describe('p2p client integration block txs protocol ', () => {
     const differentBlockProposal = await createBlockProposal(blockNumber, Fr.random(), txHashes);
     const response = await sendBlockTxsRequest(differentBlockProposal, requestedHashes, true);
 
-    expect(response.status).toBe(ReqRespStatus.SUCCESS);
+    expectSuccess(response);
     const blockTxsResponse = BlockTxsResponse.fromBuffer(response.data);
 
     expect(blockTxsResponse.peerHasBlock()).toBe(false);
@@ -418,7 +414,7 @@ describe('p2p client integration block txs protocol ', () => {
     // Without the proposal AND without explicit tx hashes (includeFullTxHashes=false), the responder has
     // nothing to serve by index, so it returns an empty response signalling it lacks the block rather
     // than NOT_FOUND. The requester learns this via peerHasBlock().
-    expect(response.status).toBe(ReqRespStatus.SUCCESS);
+    expectSuccess(response);
     const blockTxsResponse = BlockTxsResponse.fromBuffer(response.data);
     expect(blockTxsResponse.peerHasBlock()).toBe(false);
     expect(blockTxsResponse.txs.length).toBe(0);
@@ -436,34 +432,35 @@ describe('p2p client integration block txs protocol ', () => {
       Promise.resolve(hashes.map(h => hashToTx.get(h.toString())!)),
     );
 
-    const [client1, client2] = clients as any;
-    const peerManager = client1.p2pService.peerManager;
-    const penalizeSpy = jest.spyOn(peerManager, 'penalizePeer');
+    const [service1, service2] = clients.map(getLibP2PService);
+    const penalizeSpy = jest.spyOn(service1['peerManager'], 'penalizePeer');
 
     // Build and send a real reqresp BLOCK_TXS request over libp2p (includeFullTxHashes=true so
     // the responder hits the "matched by hash" branch instead of NOT_FOUND).
     const requestedHashes = [txHashes[1], txHashes[3]];
     const sourceProposal = await createBlockProposal(blockNumber, Fr.random(), txHashes);
     const request = BlockTxsRequest.fromTxsSourceAndMissingTxs(sourceProposal, requestedHashes, true)!;
-    const response = await client1.p2pService.reqresp.sendRequestToPeer(
-      client2.p2pService.node.peerId,
+    const response = await service1.sendRequestToPeer(
+      service2['node'].peerId,
       ReqRespSubProtocol.BLOCK_TXS,
       request.toBuffer(),
     );
 
-    expect(response.status).toBe(ReqRespStatus.SUCCESS);
+    expectSuccess(response);
     const decoded = BlockTxsResponse.fromBuffer(response.data);
     expect(decoded.peerHasBlock()).toBe(false);
 
     // Run the response through client1's real validation — this is what BatchTxRequester does in
     // production. The peer must not be penalized.
-    await (client1.p2pService as any).validateRequestedBlockTxsConsistency(
-      request,
-      decoded,
-      client2.p2pService.node.peerId,
-    );
+    await service1['validateRequestedBlockTxsConsistency'](request, decoded, service2['node'].peerId);
 
     expect(penalizeSpy).not.toHaveBeenCalledWith(expect.anything(), PeerErrorSeverity.MidToleranceError);
     expect(penalizeSpy).not.toHaveBeenCalledWith(expect.anything(), PeerErrorSeverity.LowToleranceError);
   });
 });
+
+function expectSuccess(
+  response: ReqRespResponse | undefined,
+): asserts response is { status: ReqRespStatus.SUCCESS; data: Buffer } {
+  expect(response?.status).toBe(ReqRespStatus.SUCCESS);
+}

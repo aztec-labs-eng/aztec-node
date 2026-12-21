@@ -56,7 +56,7 @@ import {
   getTelemetryClient,
   trackSpan,
 } from '@aztec-labs/telemetry-client';
-import { FullNodeCheckpointsBuilder, NodeKeystoreAdapter, type ValidatorClient } from '@aztec-labs/validator-client';
+import { NodeKeystoreAdapter, type ValidatorClient } from '@aztec-labs/validator-client';
 import EventEmitter from 'node:events';
 
 import { DefaultSequencerConfig } from '../config.js';
@@ -64,7 +64,7 @@ import type { GlobalVariableBuilder } from '../global_variable_builder/global_bu
 import { INVALIDATE_REQUIREMENT, getProposeRequirement } from '../publisher/gas_constants.js';
 import type { AttestorPublisherPair, SequencerPublisherFactory } from '../publisher/sequencer-publisher-factory.js';
 import type { SequencerPublisher } from '../publisher/sequencer-publisher.js';
-import { CheckpointProposalJob } from './checkpoint_proposal_job.js';
+import { CheckpointProposalJob, type ProposalCheckpointsBuilder } from './checkpoint_proposal_job.js';
 import { CheckpointProposalJobMetrics } from './checkpoint_proposal_job_metrics.js';
 import type { CheckpointProposalJobTestHooks } from './checkpoint_proposal_job_test_hooks.js';
 import { CheckpointVoter } from './checkpoint_voter.js';
@@ -161,7 +161,7 @@ export class Sequencer extends (EventEmitter as new () => TypedEventEmitter<Sequ
     protected slasherClient: SlasherClientInterface | undefined,
     protected l2BlockSource: L2BlockSource & L2BlockSink & ProposedCheckpointSink,
     protected l1ToL2MessageSource: L1ToL2MessageSource,
-    protected checkpointsBuilder: FullNodeCheckpointsBuilder,
+    protected checkpointsBuilder: ProposalCheckpointsBuilder,
     protected l1Constants: SequencerRollupConstants,
     protected dateProvider: DateProvider,
     protected epochCache: EpochCache,

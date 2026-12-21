@@ -2,20 +2,23 @@ import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { BlockHash, type L2Frontier } from '@aztec-labs/stdlib/block';
 import { jest } from '@jest/globals';
 
-import type { BlockStore } from './block_store.js';
 import { L2FrontierCache } from './l2_frontier_cache.js';
 
 describe('L2FrontierCache', () => {
-  type StoreFrontier = Omit<L2Frontier, 'l1SyncPoint'>;
+  /** The store's frontier, tagged so a test can tell one load from another. */
+  type StoreFrontier = Omit<L2Frontier, 'l1SyncPoint'> & { marker?: string };
+
+  const makeStoreFrontier = (marker?: string) =>
+    ({ pendingChainValidationStatus: { valid: true }, marker }) as StoreFrontier;
 
   let getL2Frontier: jest.Mock<(genesisBlockHash: BlockHash) => Promise<StoreFrontier>>;
   let cache: L2FrontierCache;
 
   beforeEach(() => {
-    getL2Frontier = jest.fn<(genesisBlockHash: BlockHash) => Promise<StoreFrontier>>().mockResolvedValue({
-      pendingChainValidationStatus: { valid: true },
-    } as StoreFrontier);
-    cache = new L2FrontierCache({ getL2Frontier } as unknown as BlockStore, BlockHash.random());
+    getL2Frontier = jest
+      .fn<(genesisBlockHash: BlockHash) => Promise<StoreFrontier>>()
+      .mockResolvedValue(makeStoreFrontier());
+    cache = new L2FrontierCache({ getL2Frontier }, BlockHash.random());
   });
 
   // The no-op block-stream poll relies on this: once warm, repeated reads must not re-enter the block
@@ -63,21 +66,21 @@ describe('L2FrontierCache', () => {
     // reloads. A reader must never see the post-pass data under the pre-pass anchor, because a fee priced
     // at block 1 would miss the checkpoint that data already includes.
     cache.setL1SyncPoint({ blockNumber: 1n, blockHash: Buffer32.ZERO });
-    getL2Frontier.mockResolvedValue({ pendingChainValidationStatus: { valid: true }, marker: 'before' } as any);
+    getL2Frontier.mockResolvedValue(makeStoreFrontier('before'));
     await cache.getL2Frontier();
 
     cache.setL1SyncPoint({ blockNumber: 2n, blockHash: Buffer32.ZERO });
     const duringPass = await cache.getL2Frontier();
     // The anchor is already at 2 while the data is still the pre-pass one: stale data under a fresh anchor.
     expect(duringPass.l1SyncPoint?.blockNumber).toEqual(2n);
-    expect((duringPass as any).marker).toEqual('before');
+    expect(duringPass).toHaveProperty('marker', 'before');
 
-    getL2Frontier.mockResolvedValue({ pendingChainValidationStatus: { valid: true }, marker: 'after' } as any);
+    getL2Frontier.mockResolvedValue(makeStoreFrontier('after'));
     await cache.refresh();
 
     const afterPass = await cache.getL2Frontier();
     expect(afterPass.l1SyncPoint?.blockNumber).toEqual(2n);
-    expect((afterPass as any).marker).toEqual('after');
+    expect(afterPass).toHaveProperty('marker', 'after');
   });
 
   it('returns a fresh object per update, so a snapshot a reader holds cannot change under it', async () => {

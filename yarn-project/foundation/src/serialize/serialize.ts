@@ -128,7 +128,7 @@ export function serializeToBufferArray(...objs: Bufferable[]): Buffer[] {
     } else if ('toBuffer' in obj) {
       ret.push(obj.toBuffer());
     } else {
-      throw new Error(`Cannot serialize input to buffer: ${typeof obj} ${(obj as any).constructor?.name}`);
+      throw new Error(`Cannot serialize input to buffer: ${typeof obj} ${obj.constructor?.name}`);
     }
   }
   return ret;
@@ -157,7 +157,8 @@ export function serializeToFields(...objs: Fieldable[]): Fr[] {
     } else if (Buffer.isBuffer(obj)) {
       ret.push(Fr.fromBuffer(obj));
     } else {
-      throw new Error(`Cannot serialize input to field: ${typeof obj} ${(obj as any).constructor?.name}`);
+      const unsupported: object = obj;
+      throw new Error(`Cannot serialize input to field: ${typeof unsupported} ${unsupported.constructor?.name}`);
     }
   }
   return ret;

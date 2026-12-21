@@ -4,7 +4,6 @@ import { Fr } from '@aztec-labs/aztec.js/fields';
 import type { Logger } from '@aztec-labs/aztec.js/log';
 import { waitForTx } from '@aztec-labs/aztec.js/node';
 import { EthCheatCodes } from '@aztec-labs/aztec/testing';
-import type { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
 import type { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { ViemClient } from '@aztec-labs/ethereum/types';
 import { times, unique } from '@aztec-labs/foundation/collection';
@@ -142,7 +141,7 @@ describe('single-node/sequencer/multi_eoa', () => {
       });
       const deployMethodTx = await proveInteraction(wallet, deployMethod, { from: defaultAccountAddress });
 
-      const l1Utils: L1TxUtils[] = (publisherManager as any).publishers;
+      const l1Utils = publisherManager['publishers'];
 
       let blockedSender: EthAddress | undefined;
       const blockedTxs: Hex[] = [];

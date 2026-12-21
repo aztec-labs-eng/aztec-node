@@ -914,7 +914,7 @@ describeAcrossL1Forks('L1Publisher integration', () => {
       // and sendRequests returns undefined (no surviving actions). The drop is reported via a
       // warn log carrying the on-chain revert reason (raw hex selector since the propose request
       // has no ABI attached).
-      const loggerWarnSpy = jest.spyOn((publisher as any).log, 'warn');
+      const loggerWarnSpy = jest.spyOn(publisher['log'], 'warn');
       await publisher.enqueueProposeCheckpoint(checkpoint, attestationsAndSigners, Signature.empty(), 0n);
       await progressToSlot(BigInt(checkpoint.header.slotNumber));
       const result = await publisher.sendRequests();
@@ -947,7 +947,7 @@ describeAcrossL1Forks('L1Publisher integration', () => {
 
       // Enqueue no longer simulates — the bundle simulate at send time drops the failing propose
       // and sendRequests returns undefined.
-      const loggerWarnSpy = jest.spyOn((publisher as any).log, 'warn');
+      const loggerWarnSpy = jest.spyOn(publisher['log'], 'warn');
       await publisher.enqueueProposeCheckpoint(
         checkpoint,
         attestationsAndSigners,
@@ -991,7 +991,7 @@ describeAcrossL1Forks('L1Publisher integration', () => {
 
       // Enqueue no longer simulates — the bundle simulate at send time drops the failing propose
       // and sendRequests returns undefined.
-      const loggerWarnSpy = jest.spyOn((publisher as any).log, 'warn');
+      const loggerWarnSpy = jest.spyOn(publisher['log'], 'warn');
       await publisher.enqueueProposeCheckpoint(checkpoint, attestationsAndSigners, wrongSig, 0n);
       await progressToSlot(BigInt(checkpoint.header.slotNumber));
       const result = await publisher.sendRequests();
@@ -1113,7 +1113,7 @@ describeAcrossL1Forks('L1Publisher integration', () => {
         l1ContractAddresses.rollupAddress,
         block.slot,
         EthAddress.random(),
-        (_payload: any) => Promise.resolve(Signature.random().toString()),
+        () => Promise.resolve(Signature.random().toString()),
       );
 
       const result = await publisher.sendRequests();
@@ -1130,7 +1130,7 @@ describeAcrossL1Forks('L1Publisher integration', () => {
 
       // Enqueue no longer simulates per action — the bundle simulate at send time drops the
       // failing propose and reports the on-chain revert reason via a warn log.
-      const loggerWarnSpy = jest.spyOn((publisher as any).log, 'warn');
+      const loggerWarnSpy = jest.spyOn(publisher['log'], 'warn');
       await publisher.enqueueProposeCheckpoint(
         checkpoint,
         CommitteeAttestationsAndSigners.empty(getSignatureContext()),

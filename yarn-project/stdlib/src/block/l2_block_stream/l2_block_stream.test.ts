@@ -1,14 +1,16 @@
-import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import { BlockNumber, CheckpointNumber, IndexWithinCheckpoint } from '@aztec-labs/foundation/branded-types';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { type MockProxy, mock } from 'jest-mock-extended';
 import times from 'lodash.times';
 
-import type { BlockHeader } from '../../tx/block_header.js';
+import { AppendOnlyTreeSnapshot } from '../../trees/append_only_tree_snapshot.js';
+import { BlockHeader } from '../../tx/block_header.js';
+import { GlobalVariables } from '../../tx/global_variables.js';
 import type { BlockData } from '../block_data.js';
 import { BlockHash } from '../block_hash.js';
-import type { L2Block } from '../l2_block.js';
+import { L2Block } from '../l2_block.js';
 import type { BlocksQuery, L2BlockId, L2BlockSource, LocalL2Tips } from '../l2_block_source.js';
 import type {
   L2BlockStreamEvent,
@@ -25,26 +27,6 @@ describe('L2BlockStream', () => {
   let latest: number = 0;
 
   const makeHash = (number: number) => new Fr(number).toString();
-
-  // `hash` is a shared function reference (not a per-call closure) so two makeBlock(n) objects compare equal under
-  // toEqual; called as a method it hashes `this.number`. The completion check in downloadBlocks calls it.
-  const makeBlock = (number: number) =>
-    ({
-      number: BlockNumber(number),
-      header: makeHeader(number),
-      checkpointNumber: CheckpointNumber(number),
-      indexWithinCheckpoint: 0,
-      hash: blockHashFromNumber,
-    }) as unknown as L2Block;
-
-  const makeBlockData = (number: number, checkpointNum: number): BlockData =>
-    ({
-      header: makeHeader(number),
-      checkpointNumber: CheckpointNumber(checkpointNum),
-      indexWithinCheckpoint: 0,
-    }) as unknown as BlockData;
-
-  const makeHeader = (number: number) => ({ number, hash: blockHashFromNumber }) as unknown as BlockHeader;
 
   const makeBlockId = (number: number): L2BlockId => ({ number: BlockNumber(number), hash: makeHash(number) });
 
@@ -108,6 +90,17 @@ describe('L2BlockStream', () => {
     }
     return Promise.resolve(query.number > latest ? undefined : makeBlockData(query.number, query.number));
   };
+
+  /** Serves blocks up to `tip` by number only. Those from `forkedFrom` on belong to a new fork, with other hashes. */
+  const serveForkedBlockData =
+    (forkedFrom: number, tip: number): L2BlockSource['getBlockData'] =>
+    query => {
+      if (!('number' in query) || query.number > tip) {
+        return Promise.resolve(undefined);
+      }
+      const hashNumber = query.number >= forkedFrom ? forkedHashNumber(query.number) : query.number;
+      return Promise.resolve(makeBlockData(query.number, query.number, hashNumber));
+    };
 
   describe('with mock local data provider', () => {
     let localData: TestL2BlockStreamLocalDataProvider;
@@ -713,12 +706,8 @@ describe('L2BlockStream', () => {
           return Promise.resolve(undefined);
         }
         // Blocks 1-3 are the common ancestor (same hash); block 4 is on the new fork (different hash).
-        const checkpointNum = query.number;
-        const data =
-          query.number === 4
-            ? ({ header: { hash: () => Promise.resolve(new BlockHash(new Fr(4000))) } } as unknown as BlockData)
-            : makeBlockData(query.number, checkpointNum);
-        return Promise.resolve(data);
+        const hashNumber = query.number === 4 ? 4000 : query.number;
+        return Promise.resolve(makeBlockData(query.number, query.number, hashNumber));
       });
       blockSource.getL2Tips.mockResolvedValue({
         proposed: { number: BlockNumber(4), hash: new Fr(4000).toString() },
@@ -848,20 +837,11 @@ describe('L2BlockStream', () => {
 
       // Now drop a gap into the local history: delete the hash for block 7 (simulating sparse history), so the
       // walk-back hits a both-undefined height inside (sourceProposed, localProposed].
-      const store = localData as unknown as { blockHashes: Map<number, string> };
-      store.blockHashes.delete(7);
+      localData.forgetBlockHash(7);
 
       // Source reorgs below the local proposed tip: blocks 4+ changed, new proposed=6 on a fork. Block 4 onward has
       // new hashes; the source no longer serves blocks above 6. True divergence is after block 3.
-      blockSource.getBlockData.mockImplementation(query => {
-        if (!('number' in query) || query.number > 6) {
-          return Promise.resolve(undefined);
-        }
-        const forked = query.number >= 4;
-        return Promise.resolve({
-          header: { hash: () => Promise.resolve(new BlockHash(new Fr(forked ? query.number + 1000 : query.number))) },
-        } as unknown as BlockData);
-      });
+      blockSource.getBlockData.mockImplementation(serveForkedBlockData(4, 6));
       blockSource.getL2Tips.mockResolvedValue({
         proposed: { number: BlockNumber(6), hash: new Fr(1006).toString() },
         checkpointed: makeTipId(0),
@@ -895,15 +875,7 @@ describe('L2BlockStream', () => {
 
       // The source reorged after the snapshot. Live getBlockData reflects the post-reorg chain: heights 6-11 carry
       // new-fork hashes, heights <= 5 keep the old (shared) hashes. True divergence is after block 5.
-      blockSource.getBlockData.mockImplementation(query => {
-        if (!('number' in query) || query.number > 11) {
-          return Promise.resolve(undefined);
-        }
-        const forked = query.number >= 6;
-        return Promise.resolve({
-          header: { hash: () => Promise.resolve(new BlockHash(new Fr(forked ? query.number + 1000 : query.number))) },
-        } as unknown as BlockData);
-      });
+      blockSource.getBlockData.mockImplementation(serveForkedBlockData(6, 11));
 
       // FIRST getL2Tips (the pass snapshot) reports proposed=11 (old-fork hash, so the walk's first comparison at 10
       // misses the cache) and checkpointed=8 with the OLD-fork hash — the stale tier seed that, if cached, equals the
@@ -994,15 +966,7 @@ describe('L2BlockStream', () => {
 
       // Reorg: blocks 37-40 changed on the source (new fork), new proposed=45. The store still holds 37-40 with the
       // old hashes, so the walk-back detects divergence after block 36 and prunes, then downloads 37-45.
-      blockSource.getBlockData.mockImplementation(query => {
-        if (!('number' in query) || query.number > 45) {
-          return Promise.resolve(undefined);
-        }
-        const forked = query.number >= 37;
-        return Promise.resolve({
-          header: { hash: () => Promise.resolve(new BlockHash(new Fr(forked ? query.number + 1000 : query.number))) },
-        } as unknown as BlockData);
-      });
+      blockSource.getBlockData.mockImplementation(serveForkedBlockData(37, 45));
       blockSource.getBlocks.mockImplementation((query: BlocksQuery) =>
         'from' in query
           ? Promise.resolve(
@@ -1035,7 +999,7 @@ describe('L2BlockStream', () => {
         {
           type: 'chain-proposed',
           block: { number: BlockNumber(45), hash: new Fr(1045).toString() },
-          header: makeHeader(45),
+          header: makeHeader(45, forkedHashNumber(45)),
         },
       ]);
       const pruneEvents = storeHandler.events.filter(e => e.type === 'chain-pruned');
@@ -1209,15 +1173,7 @@ describe('L2BlockStream', () => {
 
       // Reorg after block 3: heights 1-3 keep their old (shared) hashes, heights 4+ are on the new fork. The new fork
       // extends to proposed=8.
-      blockSource.getBlockData.mockImplementation(query => {
-        if (!('number' in query) || query.number > 8) {
-          return Promise.resolve(undefined);
-        }
-        const forked = query.number >= 4;
-        return Promise.resolve({
-          header: { hash: () => Promise.resolve(new BlockHash(new Fr(forked ? query.number + 1000 : query.number))) },
-        } as unknown as BlockData);
-      });
+      blockSource.getBlockData.mockImplementation(serveForkedBlockData(4, 8));
       blockSource.getBlocks.mockImplementation((query: BlocksQuery) =>
         'from' in query
           ? Promise.resolve(
@@ -1300,15 +1256,7 @@ describe('L2BlockStream', () => {
         proven: makeTipId(0),
         finalized: makeTipId(0),
       });
-      blockSource.getBlockData.mockImplementation(query => {
-        if (!('number' in query) || query.number > 8) {
-          return Promise.resolve(undefined);
-        }
-        const forked = query.number >= 3;
-        return Promise.resolve({
-          header: { hash: () => Promise.resolve(new BlockHash(new Fr(forked ? query.number + 1000 : query.number))) },
-        } as unknown as BlockData);
-      });
+      blockSource.getBlockData.mockImplementation(serveForkedBlockData(3, 8));
 
       const log = mock<Logger>();
       const blockStream = new TestL2BlockStream(blockSource, localData, handler, log, { batchSize: 10 });
@@ -1363,15 +1311,7 @@ describe('L2BlockStream', () => {
         proven: makeTipId(0),
         finalized: makeTipId(0),
       });
-      blockSource.getBlockData.mockImplementation(query => {
-        if (!('number' in query) || query.number > 4) {
-          return Promise.resolve(undefined);
-        }
-        const forked = query.number >= 1;
-        return Promise.resolve({
-          header: { hash: () => Promise.resolve(new BlockHash(new Fr(forked ? query.number + 1000 : query.number))) },
-        } as unknown as BlockData);
-      });
+      blockSource.getBlockData.mockImplementation(serveForkedBlockData(1, 4));
 
       const blockStream = new TestL2BlockStream(blockSource, localData, handler, undefined, { batchSize: 10 });
       await blockStream.work();
@@ -1401,15 +1341,7 @@ describe('L2BlockStream', () => {
       handler.clearEvents();
 
       // Reorg: blocks 7-9 changed (fork), new proposed=12, checkpointed=12, proven=10, finalized=8.
-      blockSource.getBlockData.mockImplementation(query => {
-        if (!('number' in query) || query.number > 12) {
-          return Promise.resolve(undefined);
-        }
-        const forked = query.number >= 7;
-        return Promise.resolve({
-          header: { hash: () => Promise.resolve(new BlockHash(new Fr(forked ? query.number + 1000 : query.number))) },
-        } as unknown as BlockData);
-      });
+      blockSource.getBlockData.mockImplementation(serveForkedBlockData(7, 12));
       blockSource.getBlocks.mockImplementation((query: BlocksQuery) =>
         'from' in query
           ? Promise.resolve(
@@ -1599,25 +1531,37 @@ function collapseConsecutive<T>(items: T[]): T[] {
   return items.filter((item, i) => i === 0 || item !== items[i - 1]);
 }
 
-/** Shared block-hash function: hashes `this.number`. A single reference so equal-numbered objects compare equal. */
-function blockHashFromNumber(this: { number: number }): Promise<BlockHash> {
-  return Promise.resolve(new BlockHash(new Fr(this.number)));
+/** An empty header for the given block, with its hash preset to `hashNumber` so tests can predict it. */
+function makeHeader(number: number, hashNumber = number): BlockHeader {
+  const header = BlockHeader.empty({ globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(number) }) });
+  header.setHash(new BlockHash(new Fr(hashNumber)));
+  return header;
 }
 
-/** Shared forked block-hash function: hashes `this.number + 1000`, simulating a same-height fork swap. */
-function forkedBlockHashFromNumber(this: { number: number }): Promise<BlockHash> {
-  return Promise.resolve(new BlockHash(new Fr(this.number + 1000)));
+function makeBlock(number: number, hashNumber = number): L2Block {
+  const block = L2Block.empty(makeHeader(number, hashNumber));
+  block.checkpointNumber = CheckpointNumber(number);
+  return block;
 }
 
-/** A block whose hash is forked (number + 1000), used to simulate same-height fork swaps. */
-function makeForkedBlock(number: number) {
+function makeBlockData(number: number, checkpointNumber: number, hashNumber = number): BlockData {
   return {
-    number: BlockNumber(number),
-    header: { number, hash: blockHashFromNumber },
-    checkpointNumber: CheckpointNumber(number),
-    indexWithinCheckpoint: 0,
-    hash: forkedBlockHashFromNumber,
-  } as unknown as L2Block;
+    header: makeHeader(number, hashNumber),
+    archive: AppendOnlyTreeSnapshot.empty(),
+    blockHash: new BlockHash(new Fr(hashNumber)),
+    checkpointNumber: CheckpointNumber(checkpointNumber),
+    indexWithinCheckpoint: IndexWithinCheckpoint(0),
+  };
+}
+
+/** The hash a block gets when it sits on the new fork. */
+function forkedHashNumber(number: number) {
+  return number + 1000;
+}
+
+/** A block on the new fork, used to simulate same-height fork swaps. */
+function makeForkedBlock(number: number) {
+  return makeBlock(number, forkedHashNumber(number));
 }
 
 /** Builds a checkpoint id from a plain number, isolated so the branded-type lint rule sees no BlockNumber flow. */
@@ -1749,6 +1693,11 @@ class TestL2TipsMemoryStore extends L2TipsMemoryStore {
     // initialBlockHash must match the test mock's genesis hash (new Fr(0)) so that
     // areBlockHashesEqualAt(0) compares matching values and finds no reorg at genesis.
     super(new BlockHash(new Fr(0)));
+  }
+
+  /** Drops one recorded hash, leaving a gap in the local history. */
+  public forgetBlockHash(blockNumber: number) {
+    this.blockHashes.delete(blockNumber);
   }
 
   protected override computeBlockHash(block: L2Block): Promise<`0x${string}`> {

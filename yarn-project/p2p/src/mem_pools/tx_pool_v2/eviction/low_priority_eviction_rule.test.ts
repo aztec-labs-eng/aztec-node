@@ -10,7 +10,7 @@ describe('LowPriorityEvictionRule', () => {
   let pool: PoolOperations;
   let rule: LowPriorityEvictionRule;
 
-  let deleteTxsMock: jest.MockedFunction<any>;
+  let deleteTxsMock: jest.MockedFunction<PoolOperations['deleteTxs']>;
 
   // Create mock pool operations
   const createPoolOps = (pendingTxCount: number, lowestPriorityPending: string[] = []): PoolOperations => {

@@ -44,13 +44,14 @@ import {
   L2BlockSourceEvents,
   type L2Tips,
 } from '@aztec-labs/stdlib/block';
-import type { CheckpointData, ProposedCheckpointData } from '@aztec-labs/stdlib/checkpoint';
+import { type CheckpointData, L1PublishedData, type ProposedCheckpointData } from '@aztec-labs/stdlib/checkpoint';
 import type { ContractDataSource, ContractInstanceWithAddress } from '@aztec-labs/stdlib/contract';
 import { EmptyL1RollupConstants, type L1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import { GasFees, TestRollupFeeConfigProvider } from '@aztec-labs/stdlib/gas';
 import type {
   L2LogsSource,
   MerkleTreeReadOperations,
+  ResolvedSequencerConfig,
   WorldStateSynchronizer,
 } from '@aztec-labs/stdlib/interfaces/server';
 import { SiloedTag, Tag } from '@aztec-labs/stdlib/logs';
@@ -88,6 +89,7 @@ import { getPackageVersion } from '@aztec-labs/stdlib/update-checker';
 import type { ValidatorClient } from '@aztec-labs/validator-client';
 import { WorldStateSynchronizerError } from '@aztec-labs/world-state';
 import { jest } from '@jest/globals';
+import { Buffer } from 'buffer';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { type MockProxy, mock } from 'jest-mock-extended';
 import { randomUUID } from 'node:crypto';
@@ -195,7 +197,7 @@ describe('aztec node', () => {
     feeProvider.getCurrentMinFees.mockResolvedValue(new GasFees(0, BlockNumber.ZERO));
 
     merkleTreeOps = mock<MerkleTreeReadOperations>();
-    merkleTreeOps.findLeafIndices.mockImplementation((treeId: MerkleTreeId, _value: any[]) => {
+    merkleTreeOps.findLeafIndices.mockImplementation((treeId: MerkleTreeId) => {
       if (treeId === MerkleTreeId.ARCHIVE) {
         return Promise.resolve([1n]);
       } else {
@@ -294,7 +296,7 @@ describe('aztec node', () => {
     };
 
     // Inject a spurious config value to test that the config is correctly picked up
-    (nodeConfig as any).nonExistingConfig = 'foo';
+    Object.assign(nodeConfig, { nonExistingConfig: 'foo' });
 
     const rollupContract = mock<RollupContract>();
     // EpochCache needs a rollup object for other methods, but these tests mock `getEpochAndSlotInNextL1Slot` directly.
@@ -366,12 +368,12 @@ describe('aztec node', () => {
 
       // We make a nullifier from `doubleSpendWithExistingTx` a part of the nullifier tree, so it gets rejected as double spend
       const doubleSpendNullifier = doubleSpendWithExistingTx.data.forRollup!.end.nullifiers[0].toBuffer();
-      merkleTreeOps.findLeafIndices.mockImplementation((treeId: MerkleTreeId, value: any[]) => {
+      merkleTreeOps.findLeafIndices.mockImplementation((treeId: MerkleTreeId, [leaf]) => {
         let retVal: [bigint | undefined] = [undefined];
         if (treeId === MerkleTreeId.ARCHIVE) {
           retVal = [1n];
         } else if (treeId === MerkleTreeId.NULLIFIER_TREE) {
-          retVal = value[0].equals(doubleSpendNullifier) ? [1n] : [undefined];
+          retVal = Buffer.isBuffer(leaf) && leaf.equals(doubleSpendNullifier) ? [1n] : [undefined];
         }
         return Promise.resolve(retVal);
       });
@@ -771,15 +773,8 @@ describe('aztec node', () => {
       it('returns results for all found leaves', async () => {
         merkleTreeOps.findLeafIndices.mockResolvedValue([10n, 20n]);
         merkleTreeOps.getBlockNumbersForLeafIndices.mockResolvedValue([BlockNumber(1), BlockNumber(2)]);
-        (merkleTreeOps as any).getLeafValue.mockImplementation((_treeId: any, index: bigint) => {
-          if (index === 1n) {
-            return Promise.resolve(blockHash1);
-          }
-          if (index === 2n) {
-            return Promise.resolve(blockHash2);
-          }
-          return Promise.resolve(undefined);
-        });
+        merkleTreeOps.getLeafValue.calledWith(MerkleTreeId.ARCHIVE, 1n).mockResolvedValue(blockHash1);
+        merkleTreeOps.getLeafValue.calledWith(MerkleTreeId.ARCHIVE, 2n).mockResolvedValue(blockHash2);
 
         const result = await node.findLeavesIndexes('latest', MerkleTreeId.NOTE_HASH_TREE, [Fr.random(), Fr.random()]);
 
@@ -800,15 +795,8 @@ describe('aztec node', () => {
       it('returns correct results when some leaves are not found', async () => {
         merkleTreeOps.findLeafIndices.mockResolvedValue([undefined, 10n, 20n]);
         merkleTreeOps.getBlockNumbersForLeafIndices.mockResolvedValue([BlockNumber(1), BlockNumber(2)]);
-        (merkleTreeOps as any).getLeafValue.mockImplementation((_treeId: any, index: bigint) => {
-          if (index === 1n) {
-            return Promise.resolve(blockHash1);
-          }
-          if (index === 2n) {
-            return Promise.resolve(blockHash2);
-          }
-          return Promise.resolve(undefined);
-        });
+        merkleTreeOps.getLeafValue.calledWith(MerkleTreeId.ARCHIVE, 1n).mockResolvedValue(blockHash1);
+        merkleTreeOps.getLeafValue.calledWith(MerkleTreeId.ARCHIVE, 2n).mockResolvedValue(blockHash2);
 
         const result = await node.findLeavesIndexes('latest', MerkleTreeId.NOTE_HASH_TREE, [
           Fr.random(),
@@ -831,15 +819,8 @@ describe('aztec node', () => {
       it('handles multiple leaves in the same block', async () => {
         merkleTreeOps.findLeafIndices.mockResolvedValue([10n, 20n, 30n]);
         merkleTreeOps.getBlockNumbersForLeafIndices.mockResolvedValue([BlockNumber(1), BlockNumber(1), BlockNumber(2)]);
-        (merkleTreeOps as any).getLeafValue.mockImplementation((_treeId: any, index: bigint) => {
-          if (index === 1n) {
-            return Promise.resolve(blockHash1);
-          }
-          if (index === 2n) {
-            return Promise.resolve(blockHash2);
-          }
-          return Promise.resolve(undefined);
-        });
+        merkleTreeOps.getLeafValue.calledWith(MerkleTreeId.ARCHIVE, 1n).mockResolvedValue(blockHash1);
+        merkleTreeOps.getLeafValue.calledWith(MerkleTreeId.ARCHIVE, 2n).mockResolvedValue(blockHash2);
 
         const result = await node.findLeavesIndexes('latest', MerkleTreeId.NOTE_HASH_TREE, [
           Fr.random(),
@@ -1585,7 +1566,7 @@ describe('aztec node', () => {
           packageVersion: getPackageVersion(),
           peerProofVerifier: new TestCircuitVerifier(),
           rpcProofVerifier: new TestCircuitVerifier(),
-          validatorClient: validatorClient as unknown as ValidatorClient,
+          validatorClient,
           keyStoreManager: new KeystoreManager(keyStore),
         });
       });
@@ -1651,7 +1632,7 @@ describe('aztec node', () => {
       });
 
       it('does not update slasher if slashSelfAllowed is true', async () => {
-        (nodeWithValidator as any).config.slashSelfAllowed = true;
+        nodeWithValidator['config'].slashSelfAllowed = true;
         await nodeWithValidator.reloadKeystore();
 
         expect(validatorClient.reloadKeystore).toHaveBeenCalledTimes(1);
@@ -1775,7 +1756,7 @@ describe('aztec node', () => {
           packageVersion: getPackageVersion(),
           peerProofVerifier: new TestCircuitVerifier(),
           rpcProofVerifier: new TestCircuitVerifier(),
-          validatorClient: validatorClient as unknown as ValidatorClient,
+          validatorClient,
           keyStoreManager: new KeystoreManager(initialKeyStore),
         });
 
@@ -1816,7 +1797,7 @@ describe('aztec node', () => {
 
     beforeEach(() => {
       const sequencer = mock<Sequencer>();
-      sequencer.getConfig.mockReturnValue({ minTxsPerBlock: INITIAL_MIN_TXS_PER_BLOCK } as any);
+      sequencer.getConfig.mockReturnValue(mock<ResolvedSequencerConfig>({ minTxsPerBlock: INITIAL_MIN_TXS_PER_BLOCK }));
 
       sequencerClient = mock<SequencerClient>();
       sequencerClient.getSequencer.mockReturnValue(sequencer);
@@ -1873,7 +1854,7 @@ describe('aztec node', () => {
 
     beforeEach(() => {
       const sequencer = mock<Sequencer>();
-      sequencer.getConfig.mockReturnValue({ minTxsPerBlock: INITIAL_MIN_TXS_PER_BLOCK } as any);
+      sequencer.getConfig.mockReturnValue(mock<ResolvedSequencerConfig>({ minTxsPerBlock: INITIAL_MIN_TXS_PER_BLOCK }));
 
       sequencerClient = mock<SequencerClient>();
       sequencerClient.getSequencer.mockReturnValue(sequencer);
@@ -2040,7 +2021,7 @@ describe('aztec node', () => {
         feeAssetPriceModifier: 0n,
         attestations: [],
         verbatimAttestations: CommitteeAttestationsAndSigners.packAttestations([]),
-        l1: { blockNumber: 10n, blockTimestamp: 1000n, blockHash: '0x0000' } as any,
+        l1: new L1PublishedData(10n, 1000n, '0x0000'),
       };
     }
 

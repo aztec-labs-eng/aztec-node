@@ -7,8 +7,8 @@ import { EventSelector, FunctionCall, FunctionSelector, FunctionType } from '@az
 import { AuthWitness } from '@aztec-labs/stdlib/auth-witness';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { BlockHash } from '@aztec-labs/stdlib/block';
-import type { ContractInstancePreimageWithAddress } from '@aztec-labs/stdlib/contract';
-import { PublicKeys } from '@aztec-labs/stdlib/keys';
+import type { ContractInstancePreimage, ContractInstancePreimageWithAddress } from '@aztec-labs/stdlib/contract';
+import { type MasterSecretKeys, PublicKeys } from '@aztec-labs/stdlib/keys';
 import {
   DroppedTxReceipt,
   ExecutionPayload,
@@ -26,6 +26,7 @@ import {
   type OffchainMessage,
   type SendReturn,
 } from '../contract/interaction_options.js';
+import type { CallIntent, IntentInnerHash } from '../utils/authwit.js';
 import type { AppCapabilities, WalletCapabilities } from './capabilities.js';
 import { TxSimulationResultWithAppOffset } from './tx_simulation_result_with_app_offset.js';
 import type {
@@ -453,9 +454,13 @@ class MockWallet implements Wallet {
     return [{ alias: 'account1', item: await AztecAddress.random() }];
   }
 
-  async registerContract(_instanceData: any, _artifact?: any, _secretKey?: Fr): Promise<void> {}
+  async registerContract(
+    _instance: ContractInstancePreimage,
+    _artifact?: ContractArtifact,
+    _secretKeyOrKeys?: Fr | MasterSecretKeys,
+  ): Promise<void> {}
 
-  async registerContractClass(_artifact: any): Promise<void> {}
+  async registerContractClass(_artifact: ContractArtifact): Promise<void> {}
 
   async simulateTx(_exec: ExecutionPayload, opts: SimulateOptions): Promise<TxSimulationResultWithAppOffset> {
     this.lastSimulateOpts = opts;
@@ -463,7 +468,7 @@ class MockWallet implements Wallet {
   }
 
   executeUtility(
-    _call: any,
+    _call: FunctionCall,
     _opts: { scopes: AztecAddress[]; authWitnesses?: AuthWitness[] },
   ): Promise<UtilityExecutionResult> {
     return Promise.resolve(UtilityExecutionResult.random());
@@ -493,7 +498,7 @@ class MockWallet implements Wallet {
     }) as Promise<SendReturn<W>>;
   }
 
-  createAuthWit(_from: AztecAddress, _messageHashOrIntent: any): Promise<AuthWitness> {
+  createAuthWit(_from: AztecAddress, _messageHashOrIntent: IntentInnerHash | CallIntent): Promise<AuthWitness> {
     return Promise.resolve(AuthWitness.random());
   }
 
@@ -510,7 +515,7 @@ class MockWallet implements Wallet {
   }
 
   async batch<const T extends readonly BatchedMethod[]>(methods: T): Promise<BatchResults<T>> {
-    const results: any[] = [];
+    const results: { name: string; result: unknown }[] = [];
     for (const method of methods) {
       const { name, args } = method;
       // Type safety is guaranteed by the BatchedMethod type, which ensures that:
@@ -518,8 +523,7 @@ class MockWallet implements Wallet {
       // 2. `args` matches the parameter types of that specific method
       // 3. The return type is correctly mapped in BatchResults<T>
       // We use dynamic dispatch here for simplicity, but the types are enforced at the call site.
-      const fn = (this as any)[name] as (...args: any[]) => Promise<any>;
-      const result = await fn.apply(this, args);
+      const result: unknown = await Reflect.apply(this[name], this, args);
       // Wrap result with method name for discriminated union deserialization
       results.push({ name, result });
     }

@@ -50,6 +50,11 @@ export enum SupportedTokenContracts {
   PrivateTokenContract = 'PrivateTokenContract',
 }
 
+/** Returns whether the value names one of the token contracts the bot can use. */
+function isSupportedTokenContract(value: string): value is SupportedTokenContracts {
+  return Object.values<string>(SupportedTokenContracts).includes(value);
+}
+
 export type BotConfig = {
   /** The URL to the Aztec node to check for tx pool status. */
   nodeUrl: string | undefined;
@@ -288,14 +293,14 @@ export const botConfigMappings: ConfigMappingsType<BotConfig> = {
     description: 'Token contract to use',
     defaultValue: SupportedTokenContracts.TokenContract,
     parseEnv(val) {
-      if (!Object.values(SupportedTokenContracts).includes(val as any)) {
+      if (!isSupportedTokenContract(val)) {
         throw new Error(
           `Invalid value for BOT_TOKEN_CONTRACT: ${val}. Valid values: ${Object.values(SupportedTokenContracts).join(
             ', ',
           )}`,
         );
       }
-      return val as SupportedTokenContracts;
+      return val;
     },
   },
   maxConsecutiveErrors: {

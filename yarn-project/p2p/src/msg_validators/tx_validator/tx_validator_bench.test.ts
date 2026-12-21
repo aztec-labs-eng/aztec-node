@@ -223,7 +223,7 @@ describe('TxValidator: Benchmarks', () => {
     await worldStateService.close();
 
     if (process.env.BENCH_OUTPUT) {
-      const data: any[] = [];
+      const data: { name: string; value: number; unit: string }[] = [];
       for (const { name, histogram, unit } of entries) {
         data.push({ name: `TxValidator/${name}/avg`, value: histogram.mean, unit });
         data.push({ name: `TxValidator/${name}/p50`, value: histogram.percentile(50), unit });

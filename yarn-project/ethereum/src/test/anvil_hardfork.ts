@@ -18,7 +18,7 @@ export async function assertAnvilSupportsHardfork(hardfork: string): Promise<voi
   try {
     res = await startAnvil({ port: 0, hardfork });
     const client = createPublicClient({ transport: http(res.rpcUrl, { batch: false }) });
-    await client.request({ method: 'evm_mine' as any, params: [] as any });
+    await client.request<{ Method: 'evm_mine'; Parameters: []; ReturnType: Hex }>({ method: 'evm_mine', params: [] });
     const block = await client.getBlock({ blockTag: 'latest' });
     if (isAmsterdamBlock(block) !== (hardfork === 'amsterdam')) {
       throw new Error(`anvil --hardfork ${hardfork} mined block ${block.number} with the wrong header shape`);

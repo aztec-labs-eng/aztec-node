@@ -46,10 +46,8 @@ async function ensurePool(directory: string): Promise<SAHPoolUtil> {
     // Encrypted DBs must be opened through this wrapper so sqlite3mc can
     // intercept file I/O; plain DBs continue using the SAH Pool VFS directly.
     // The wrapper name is `multipleciphers-<underlying>`.
-    (s.capi as unknown as { sqlite3mc_vfs_create(name: string, makeDefault: number): number }).sqlite3mc_vfs_create(
-      SAH_POOL_VFS_NAME,
-      0,
-    );
+    const capi: typeof s.capi & { sqlite3mc_vfs_create?(name: string, makeDefault: number): number } = s.capi;
+    capi.sqlite3mc_vfs_create!(SAH_POOL_VFS_NAME, 0);
   }
   return pool!;
 }

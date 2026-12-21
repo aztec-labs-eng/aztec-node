@@ -1,29 +1,46 @@
+import { ARCHIVE_HEIGHT } from '@aztec-labs/constants';
 import type { RollupContract } from '@aztec-labs/ethereum/contracts';
-import { BlockNumber, CheckpointNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
+import {
+  BlockNumber,
+  CheckpointNumber,
+  EpochNumber,
+  IndexWithinCheckpoint,
+  SlotNumber,
+  TreeLeafIndex,
+} from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { SiblingPath } from '@aztec-labs/foundation/trees';
 import type { EpochProverFactory } from '@aztec-labs/prover-client';
+import type { ChonkVerifierProofResult } from '@aztec-labs/prover-client/orchestrator';
 import type { AvmSimulator } from '@aztec-labs/simulator/server';
 import {
   type BlockData,
+  BlockHash,
+  type BlockQuery,
+  Body,
+  CommitteeAttestationsAndSigners,
   L2Block,
   type L2BlockSource,
   type L2BlockStreamEvent,
   type L2Tips,
   type L2TipsMemoryStore,
 } from '@aztec-labs/stdlib/block';
-import type { Checkpoint, CheckpointData, PublishedCheckpoint } from '@aztec-labs/stdlib/checkpoint';
+import { Checkpoint, type CheckpointData, L1PublishedData, PublishedCheckpoint } from '@aztec-labs/stdlib/checkpoint';
 import type { ContractDataSource } from '@aztec-labs/stdlib/contract';
 import { EmptyL1RollupConstants, getEpochAtSlot } from '@aztec-labs/stdlib/epoch-helpers';
 import type {
   EpochProverManager,
   ITxProvider,
+  MerkleTreeReadOperations,
   WorldStateSyncStatus,
   WorldStateSynchronizer,
   WorldStateSynchronizerStatus,
 } from '@aztec-labs/stdlib/interfaces/server';
 import type { InboxMessageRange, L1ToL2MessageSource } from '@aztec-labs/stdlib/messaging';
-import { BlockHeader, GlobalVariables } from '@aztec-labs/stdlib/tx';
+import { CheckpointHeader } from '@aztec-labs/stdlib/rollup';
+import { AppendOnlyTreeSnapshot, type MerkleTreeId, type TreeHeights } from '@aztec-labs/stdlib/trees';
+import { BlockHeader, GlobalVariables, PartialStateReference, StateReference } from '@aztec-labs/stdlib/tx';
 import { L1Metrics } from '@aztec-labs/telemetry-client';
 import { jest } from '@jest/globals';
 import { mock } from 'jest-mock-extended';
@@ -38,6 +55,7 @@ import type { ProverNodePublisher } from './prover-node-publisher.js';
 import { ProverNode } from './prover-node.js';
 import type { ProverPublisherFactory } from './prover-publisher-factory.js';
 import { SessionManager } from './session-manager.js';
+import { StubCheckpointProver } from './test/stub-checkpoint-prover.js';
 
 describe('ProverNode', () => {
   let proverNode: TestProverNode;
@@ -82,7 +100,7 @@ describe('ProverNode', () => {
     prover.getProverId.mockReturnValue(EthAddress.ZERO);
     // World state keeps all history unless a test prunes it.
     mockOldestHistoricBlock(0);
-    l2BlockSource.getGenesisBlockHash.mockReturnValue('0x00' as any);
+    l2BlockSource.getGenesisBlockHash.mockReturnValue(BlockHash.ZERO);
     l2BlockSource.getL1Constants.mockResolvedValue(l1Constants);
     l2BlockSource.getL2Tips.mockResolvedValue({} as L2Tips);
     // Registering a checkpoint reads the consumed messages as a compact leaf-count range; these tests
@@ -175,7 +193,7 @@ describe('ProverNode', () => {
     await follower.handleBlockStreamEvent(event);
 
     // Only the most recent two epochs' worth were fetched and registered; the cursor lands at the tip.
-    const fetchRanges = fetchSpy.mock.calls.map(([q]) => q as any).filter(q => 'from' in q);
+    const fetchRanges = fetchSpy.mock.calls.map(([q]) => q).filter(q => 'from' in q);
     expect(fetchRanges).toEqual([{ from: CheckpointNumber(99), limit: 2 }]);
     expect(
       proverNode
@@ -201,7 +219,7 @@ describe('ProverNode', () => {
     setupNotFullyProven();
     await follower.handleBlockStreamEvent(mineCheckpoint(makeCheckpoint(2, 2, 2)));
     // The prune target (block 1) resolves to checkpoint 1, clamping the cursor to checkpoint 0.
-    l2BlockSource.getBlockData.mockResolvedValue({ checkpointNumber: CheckpointNumber(1) } as any);
+    l2BlockSource.getBlockData.mockResolvedValue(makeBlockData({ checkpointNumber: CheckpointNumber(1) }));
 
     await follower.handleBlockStreamEvent({
       type: 'chain-pruned',
@@ -229,10 +247,7 @@ describe('ProverNode', () => {
 
     // The prune target is block 2 (in checkpoint 2), but the event's checkpointed tip is inflated to the rebuilt 3.
     // getBlockData also feeds collectRegisterData when the rebuild re-registers, so it carries a header too.
-    l2BlockSource.getBlockData.mockResolvedValue({
-      checkpointNumber: CheckpointNumber(2),
-      header: { lastArchive: { root: Fr.ZERO }, state: { l1ToL2MessageTree: { nextAvailableLeafIndex: 0 } } },
-    } as any);
+    l2BlockSource.getBlockData.mockResolvedValue(makeBlockData({ checkpointNumber: CheckpointNumber(2) }));
     await follower.handleBlockStreamEvent({
       type: 'chain-pruned',
       block: { number: BlockNumber(2), hash: '0x02' },
@@ -295,12 +310,14 @@ describe('ProverNode', () => {
     l2BlockSource.getSyncedL2SlotNumber.mockResolvedValue(SlotNumber(4));
 
     const expiredBlock = await L2Block.random(BlockNumber(1), { txsPerBlock: 1 });
-    l2BlockSource.getCheckpointsData.mockResolvedValue([{ startBlock: BlockNumber(1), blockCount: 1 } as any]);
+    l2BlockSource.getCheckpointsData.mockResolvedValue([
+      mock<CheckpointData>({ startBlock: BlockNumber(1), blockCount: 1 }),
+    ]);
     l2BlockSource.getBlocks.mockResolvedValue([expiredBlock]);
 
     const txHash = expiredBlock.body.txEffects[0].txHash.toString();
     const cache = proverNode.getChonkCache();
-    void cache.getOrCompute(txHash, () => Promise.resolve({} as any));
+    void cache.getOrCompute(txHash, () => Promise.resolve(mock<ChonkVerifierProofResult>()));
     expect(cache.get(txHash)).toBeDefined();
 
     const reapSpy = jest.spyOn(proverNode.getCheckpointStore(), 'reapExpired');
@@ -456,8 +473,14 @@ describe('ProverNode', () => {
     // absent so isProvenBlockLastOfItsEpoch falls through to isEpochComplete and reports the
     // proven tip as the epoch's last block.
     l2BlockSource.getBlockNumber.mockResolvedValue(BlockNumber(1));
-    l2BlockSource.getBlockData.mockImplementation((query: any) =>
-      Promise.resolve(Number(query.number) === 1 ? ({ header: { getSlot: () => SlotNumber(1) } } as any) : undefined),
+    l2BlockSource.getBlockData.mockImplementation(query =>
+      Promise.resolve(
+        'number' in query && query.number === 1
+          ? makeBlockData({
+              header: BlockHeader.empty({ globalVariables: GlobalVariables.empty({ slotNumber: SlotNumber(1) }) }),
+            })
+          : undefined,
+      ),
     );
     l2BlockSource.isEpochComplete.mockResolvedValue(true);
     readOwnFullEpochProof.mockImplementation((epoch, length) =>
@@ -560,7 +583,7 @@ describe('ProverNode', () => {
     mockOldestHistoricBlock(2);
     readOwnFullEpochProof.mockResolvedValue(false);
     const first = makeCheckpoint(1, 1, 1);
-    mineCheckpoint({ ...first, blocks: [1, 2, 3].map(n => makeCheckpoint(1, 1, n).blocks[0]) } as Checkpoint);
+    mineCheckpoint(Checkpoint.from({ ...first, blocks: [1, 2, 3].map(n => makeBlock(n)) }));
     const event = mineCheckpoint(makeCheckpoint(2, 4, 4));
 
     await follower.handleBlockStreamEvent(event);
@@ -673,7 +696,7 @@ describe('ProverNode', () => {
     it('is true when the archiver holds a block at the checkpoint tip with a matching archive root', async () => {
       const archiveRoot = Fr.random();
       const checkpoint = makeCheckpoint(3, 3, 3, archiveRoot);
-      l2BlockSource.getBlock.mockResolvedValue({ archive: { root: archiveRoot } } as unknown as L2Block);
+      l2BlockSource.getBlock.mockResolvedValue(makeBlock(3, archiveRoot));
 
       await expect(proverNode.getFailureUploader().isCheckpointCanonical(checkpoint)).resolves.toBe(true);
     });
@@ -687,7 +710,7 @@ describe('ProverNode', () => {
 
     it('is false when the tip block was replaced by a reorg (archive root differs)', async () => {
       const checkpoint = makeCheckpoint(3, 3, 3, Fr.random());
-      l2BlockSource.getBlock.mockResolvedValue({ archive: { root: Fr.random() } } as unknown as L2Block);
+      l2BlockSource.getBlock.mockResolvedValue(makeBlock(3, Fr.random()));
 
       await expect(proverNode.getFailureUploader().isCheckpointCanonical(checkpoint)).resolves.toBe(false);
     });
@@ -704,9 +727,7 @@ describe('ProverNode', () => {
     });
     const checkpoint = makeCheckpoint(3, 3, 3);
     l2BlockSource.getBlock.mockResolvedValue(undefined);
-    const failedProver = { id: 'prover-3', checkpoint } as unknown as Parameters<
-      typeof proverNode.tryUploadCheckpointFailure
-    >[0];
+    const failedProver = new StubCheckpointProver({ checkpoint, epochNumber: EpochNumber(3) }, { isFailed: true });
 
     await expect(proverNode.tryUploadCheckpointFailure(failedProver)).resolves.toBeUndefined();
     expect(l2BlockSource.getBlock).toHaveBeenCalledWith({ number: checkpoint.blocks.at(-1)!.number });
@@ -779,7 +800,7 @@ describe('ProverNode', () => {
     expect(onChainCheckpointed).toHaveBeenCalledWith(BlockNumber(1));
 
     // A prune that removes no checkpoint prover still reaches the early block prover.
-    l2BlockSource.getBlockData.mockResolvedValue(mock<BlockData>({ checkpointNumber: CheckpointNumber(1) }));
+    l2BlockSource.getBlockData.mockResolvedValue(makeBlockData({ checkpointNumber: CheckpointNumber(1) }));
     await follower.handleBlockStreamEvent({
       type: 'chain-pruned',
       block: { number: BlockNumber(1), hash: '0x01' },
@@ -809,9 +830,11 @@ describe('ProverNode', () => {
     expect(cp1Prover?.isConfirmed()).toBe(true);
 
     const cp2 = makeCheckpoint(2, 2, 2);
-    (cp2.blocks[0] as any).archive = cp2.archive;
-    l2BlockSource.getBlockNumber.mockImplementation(((query?: any) =>
-      Promise.resolve(query && 'tag' in query && query.tag === 'checkpointed' ? BlockNumber(1) : undefined)) as any);
+    Object.assign(cp2.blocks[0], { archive: cp2.archive });
+    l2BlockSource.getBlockNumber.mockImplementation(((query?: BlockQuery) =>
+      Promise.resolve(
+        query && 'tag' in query && query.tag === 'checkpointed' ? BlockNumber(1) : undefined,
+      )) as L2BlockSource['getBlockNumber']);
     l2BlockSource.getBlockData.mockImplementation(query => {
       if ('number' in query && query.number === BlockNumber(1)) {
         return Promise.resolve({
@@ -852,7 +875,7 @@ describe('ProverNode', () => {
         checkpoint: { number: cp2.number, hash: '0x02' },
         block: { number: BlockNumber(2), hash: '0x02' },
       },
-    } as any);
+    } as L2Tips);
     await follower.syncProposedCheckpoint();
 
     expect(earlyProver!.isCancelled()).toBe(false);
@@ -880,8 +903,10 @@ describe('ProverNode', () => {
     await follower.handleBlockStreamEvent(mineCheckpoint(cp1));
 
     const configureSlotMocks = (proposedCp: Checkpoint | undefined) => {
-      l2BlockSource.getBlockNumber.mockImplementation(((query?: any) =>
-        Promise.resolve(query && 'tag' in query && query.tag === 'checkpointed' ? BlockNumber(1) : undefined)) as any);
+      l2BlockSource.getBlockNumber.mockImplementation(((query?: BlockQuery) =>
+        Promise.resolve(
+          query && 'tag' in query && query.tag === 'checkpointed' ? BlockNumber(1) : undefined,
+        )) as L2BlockSource['getBlockNumber']);
       l2BlockSource.getBlockData.mockImplementation(query => {
         if ('number' in query && query.number === BlockNumber(1)) {
           return Promise.resolve({
@@ -918,7 +943,7 @@ describe('ProverNode', () => {
 
     // Proposed checkpoint 2 arrives at slot 2 and is registered early.
     const missedCp2 = makeCheckpoint(2, 2, 2);
-    (missedCp2.blocks[0] as any).archive = missedCp2.archive;
+    Object.assign(missedCp2.blocks[0], { archive: missedCp2.archive });
     configureSlotMocks(missedCp2);
     await follower.syncProposedCheckpoint();
     const missedProver = proverNode.getCheckpointStore().getByCheckpoint(missedCp2);
@@ -937,7 +962,7 @@ describe('ProverNode', () => {
 
     // A replacement checkpoint 2 is proposed at slot 3 and must be registered early without waiting for L1.
     const replacementCp2 = makeCheckpoint(2, 3, 2);
-    (replacementCp2.blocks[0] as any).archive = replacementCp2.archive;
+    Object.assign(replacementCp2.blocks[0], { archive: replacementCp2.archive });
     configureSlotMocks(replacementCp2);
     await follower.syncProposedCheckpoint();
 
@@ -1042,7 +1067,7 @@ describe('ProverNode', () => {
     l2BlockSource.getBlockData.mockImplementation(query =>
       Promise.resolve(
         'number' in query && query.number === 5
-          ? mock<BlockData>({
+          ? makeBlockData({
               header: BlockHeader.empty({ globalVariables: GlobalVariables.empty({ slotNumber: SlotNumber(5) }) }),
             })
           : undefined,
@@ -1142,12 +1167,39 @@ describe('ProverNode', () => {
       return Promise.resolve(
         slot === undefined
           ? undefined
-          : mock<BlockData>({
+          : makeBlockData({
               header: BlockHeader.empty({ globalVariables: GlobalVariables.empty({ slotNumber: SlotNumber(slot) }) }),
             }),
       );
     });
     l2BlockSource.isEpochComplete.mockResolvedValue(true);
+  }
+
+  function makeBlockData(fields: Partial<BlockData> = {}): BlockData {
+    return {
+      header: BlockHeader.empty(),
+      archive: AppendOnlyTreeSnapshot.empty(),
+      blockHash: BlockHash.random(),
+      checkpointNumber: CheckpointNumber(1),
+      indexWithinCheckpoint: IndexWithinCheckpoint(0),
+      ...fields,
+    };
+  }
+
+  /** The light metadata the block source keeps for `checkpoint`. */
+  function makeCheckpointData(checkpoint: Checkpoint): CheckpointData {
+    return {
+      checkpointNumber: checkpoint.number,
+      header: checkpoint.header,
+      archive: checkpoint.archive,
+      startBlock: checkpoint.blocks[0].number,
+      blockCount: checkpoint.blocks.length,
+      checkpointOutHash: Fr.ZERO,
+      feeAssetPriceModifier: 0n,
+      attestations: [],
+      verbatimAttestations: CommitteeAttestationsAndSigners.packAttestations([]),
+      l1: L1PublishedData.random(),
+    };
   }
 
   function mockOldestHistoricBlock(block: number) {
@@ -1164,9 +1216,7 @@ describe('ProverNode', () => {
     setupRegistrationSuccess();
     // getBlockData returns a header that lets isEpochFullyProven bail out as "not proven"
     // and supplies a lastArchive.root plus an L1-to-L2 leaf count for collectRegisterData.
-    l2BlockSource.getBlockData.mockResolvedValue({
-      header: { lastArchive: { root: Fr.ZERO }, state: { l1ToL2MessageTree: { nextAvailableLeafIndex: 0 } } },
-    } as any);
+    l2BlockSource.getBlockData.mockResolvedValue(makeBlockData());
   }
 
   /**
@@ -1176,14 +1226,14 @@ describe('ProverNode', () => {
    * proven-tip mocks themselves.
    */
   function setupRegistrationSuccess() {
-    worldState.syncImmediate.mockResolvedValue(undefined as any);
-    l2BlockSource.getBlockData.mockResolvedValue({
-      header: { lastArchive: { root: Fr.ZERO }, state: { l1ToL2MessageTree: { nextAvailableLeafIndex: 0 } } },
-    } as any);
-    worldState.getSnapshot.mockReturnValue({
-      getTreeInfo: () => Promise.resolve({ size: 1n }),
-      getSiblingPath: () => Promise.resolve({ toFields: () => [] }),
-    } as any);
+    worldState.syncImmediate.mockImplementation(blockNumber => Promise.resolve(blockNumber ?? BlockNumber.ZERO));
+    l2BlockSource.getBlockData.mockResolvedValue(makeBlockData());
+    const snapshot = mock<MerkleTreeReadOperations>();
+    snapshot.getTreeInfo.mockImplementation(treeId =>
+      Promise.resolve({ treeId, root: Fr.ZERO.toBuffer(), size: 1n, depth: ARCHIVE_HEIGHT }),
+    );
+    snapshot.getSiblingPath.mockResolvedValue(SiblingPath.random<TreeHeights[MerkleTreeId]>(ARCHIVE_HEIGHT));
+    worldState.getSnapshot.mockReturnValue(snapshot);
   }
 
   function makeCheckpoint(
@@ -1194,21 +1244,28 @@ describe('ProverNode', () => {
     inboxRollingHash: Fr = Fr.ZERO,
     l1ToL2LeafCount: number = 0,
   ): Checkpoint {
-    return {
-      number: CheckpointNumber(checkpointNumber),
-      header: { slotNumber: SlotNumber(slot), inboxRollingHash },
-      archive: { root: archiveRoot },
-      blocks: [
-        {
-          number: blockNumber,
-          header: {
-            hash: () => Promise.resolve('0x01'),
-            state: { l1ToL2MessageTree: { nextAvailableLeafIndex: l1ToL2LeafCount } },
-          },
-        },
-      ],
-      hash: () => new Fr(checkpointNumber),
-    } as unknown as Checkpoint;
+    return new Checkpoint(
+      new AppendOnlyTreeSnapshot(archiveRoot, TreeLeafIndex(blockNumber + 1)),
+      CheckpointHeader.empty({ slotNumber: SlotNumber(slot), inboxRollingHash }),
+      [makeBlock(blockNumber, archiveRoot, l1ToL2LeafCount)],
+      CheckpointNumber(checkpointNumber),
+    );
+  }
+
+  function makeBlock(blockNumber: number, archiveRoot: Fr = Fr.random(), l1ToL2LeafCount: number = 0): L2Block {
+    return new L2Block(
+      new AppendOnlyTreeSnapshot(archiveRoot, TreeLeafIndex(blockNumber + 1)),
+      BlockHeader.empty({
+        globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(blockNumber) }),
+        state: new StateReference(
+          new AppendOnlyTreeSnapshot(Fr.ZERO, TreeLeafIndex(l1ToL2LeafCount)),
+          PartialStateReference.empty(),
+        ),
+      }),
+      Body.empty(),
+      CheckpointNumber(1),
+      IndexWithinCheckpoint(0),
+    );
   }
 
   /** A message range starting at position zero, holding `messages` and ending at `endRollingHash`. */
@@ -1234,7 +1291,8 @@ describe('ProverNode', () => {
   }
 
   function makePublishedCheckpoint(checkpoint: Checkpoint): PublishedCheckpoint {
-    return { checkpoint, attestations: [] } as unknown as PublishedCheckpoint;
+    const verbatimAttestations = CommitteeAttestationsAndSigners.packAttestations([]);
+    return new PublishedCheckpoint(checkpoint, L1PublishedData.random(), [], verbatimAttestations);
   }
 
   /** Registry of mined checkpoints. */
@@ -1248,7 +1306,7 @@ describe('ProverNode', () => {
    */
   function mineCheckpoint(checkpoint: Checkpoint): L2BlockStreamEvent {
     mined.set(Number(checkpoint.number), checkpoint);
-    l2BlockSource.getCheckpoint.mockImplementation((query: any) => {
+    l2BlockSource.getCheckpoint.mockImplementation(query => {
       if (!('number' in query)) {
         return Promise.resolve(undefined);
       }
@@ -1261,37 +1319,24 @@ describe('ProverNode', () => {
         makeMaybePublished(found ?? (belowWindow ? makeCheckpoint(number, number, number) : undefined)),
       );
     });
-    l2BlockSource.getCheckpointsData.mockImplementation(async (query: any) => {
+    l2BlockSource.getCheckpointsData.mockImplementation(async query => {
       if ('epoch' in query) {
         // Follow the constants the test has mocked, so the epoch split matches the rest of the node.
         const constants = await l2BlockSource.getL1Constants();
         return Promise.resolve(
           [...mined.values()]
             .filter(cp => getEpochAtSlot(cp.header.slotNumber, constants) === query.epoch)
-            .map(cp =>
-              mock<CheckpointData>({
-                checkpointNumber: cp.number,
-                header: cp.header,
-                archive: cp.archive,
-                startBlock: BlockNumber(cp.blocks[0].number),
-                blockCount: cp.blocks.length,
-              }),
-            ),
+            .map(cp => makeCheckpointData(cp)),
         );
       }
       if (!('from' in query)) {
         return Promise.resolve([]);
       }
-      const data = [];
+      const data: CheckpointData[] = [];
       for (let n = Number(query.from); n < Number(query.from) + query.limit; n++) {
         const cp = mined.get(n);
         if (cp) {
-          data.push({
-            checkpointNumber: cp.number,
-            header: cp.header,
-            startBlock: BlockNumber(cp.blocks[0].number),
-            blockCount: cp.blocks.length,
-          } as any);
+          data.push(makeCheckpointData(cp));
         }
       }
       return Promise.resolve(data);

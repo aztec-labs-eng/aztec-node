@@ -89,18 +89,18 @@ export class ProvingBroker implements ProvingJobProducer, ProvingJobConsumer, Pr
 
   // Scheduling metadata for every known job (id, type, epochNumber, prioritySlot). The large `inputsUri` is NOT held
   // here — it lives in the database and is read on demand when a job is dispatched to an agent.
-  private jobsCache = new Map<ProvingJobId, ProvingJobMetadata>();
+  protected jobsCache = new Map<ProvingJobId, ProvingJobMetadata>();
   // Settled status for every settled job. The large fulfilled proof `value` is NOT held here — it lives
   // in the database (read on demand in getProvingJobStatus) and, transiently, in `pendingResults` while
   // its database write is in flight. Small payloads (rejected reason, aborted) are kept inline.
-  private resultsCache = new Map<ProvingJobId, SettledRecord>();
+  protected resultsCache = new Map<ProvingJobId, SettledRecord>();
   // Transient hold of a fulfilled result's full value, from the moment it settles until its database
   // write commits, so status reads are read-your-writes without retaining every proof. Evicted once the
   // value is durable in the database; kept only if that write failed (preserving the result in memory).
-  private pendingResults = new Map<ProvingJobId, ProvingJobSettledResult>();
+  protected pendingResults = new Map<ProvingJobId, ProvingJobSettledResult>();
 
   // tracks when each job was enqueued
-  private enqueuedAt = new Map<ProvingJobId, Timer>();
+  protected enqueuedAt = new Map<ProvingJobId, Timer>();
 
   // keeps track of which jobs are currently being processed
   // in the event of a crash this information is lost, but that's ok
@@ -113,7 +113,7 @@ export class ProvingBroker implements ProvingJobProducer, ProvingJobConsumer, Pr
 
   // a map of promises that are resolved when a job settles. Carries no payload (settled status/results
   // are read from resultsCache/pendingResults/DB) so it never pins a proof value in memory.
-  private promises = new Map<ProvingJobId, PromiseWithResolvers<void>>();
+  protected promises = new Map<ProvingJobId, PromiseWithResolvers<void>>();
 
   private cleanupPromise: RunningPromise;
   private msTimeSource = () => Date.now();
@@ -768,7 +768,7 @@ export class ProvingBroker implements ProvingJobProducer, ProvingJobConsumer, Pr
     return this.#getProvingJob(filter);
   }
 
-  private async cleanupPass() {
+  protected async cleanupPass() {
     this.reEnqueueExpiredJobs();
     const oldestEpochToKeep = this.oldestEpochToKeep();
     if (oldestEpochToKeep > 0) {

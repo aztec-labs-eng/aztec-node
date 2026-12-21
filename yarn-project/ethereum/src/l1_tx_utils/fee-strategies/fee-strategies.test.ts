@@ -1,7 +1,8 @@
 import { createLogger } from '@aztec-labs/foundation/log';
-import { jest } from '@jest/globals';
+import { mock } from 'jest-mock-extended';
+import type { GetBlockReturnType } from 'viem';
 
-import type { ViemClient } from '../../types.js';
+import type { ViemPublicClient } from '../../types.js';
 import type { L1TxUtilsConfig } from '../config.js';
 import { P75AllTxsPriorityFeeStrategy } from './p75_competitive.js';
 import type { PriorityFeeStrategy, PriorityFeeStrategyContext } from './types.js';
@@ -9,24 +10,29 @@ import type { PriorityFeeStrategy, PriorityFeeStrategyContext } from './types.js
 const logger = createLogger('ethereum:test:fee-strategies');
 
 describe('PriorityFeeStrategy', () => {
+  /** Makes a client whose latest block is number 100 and whose pending block is empty. */
+  const makeClient = () => {
+    const client = mock<ViemPublicClient>();
+    client.getBlock
+      .calledWith(expect.objectContaining({ blockTag: 'latest' }))
+      .mockResolvedValue(mock<GetBlockReturnType>({ number: 100n, baseFeePerGas: 1000000000n, transactions: [] }));
+    client.getBlock
+      .calledWith(expect.objectContaining({ blockTag: 'pending' }))
+      .mockResolvedValue(mock<GetBlockReturnType>({ transactions: [] }));
+    client.getBlobBaseFee.mockResolvedValue(100000000n);
+    client.estimateMaxPriorityFeePerGas.mockResolvedValue(1000000000n);
+    client.getFeeHistory.mockResolvedValue({
+      oldestBlock: 100n,
+      baseFeePerGas: [1000000000n, 1000000000n],
+      gasUsedRatio: [0.5],
+      reward: [[1000000000n]],
+    });
+    return client;
+  };
+
   describe('execute runs all RPC calls internally', () => {
     it('P75AllTxsPriorityFeeStrategy executes and returns priority fee with block data', async () => {
-      const mockClient = {
-        getBlock: jest.fn().mockImplementation((args: any) => {
-          if (args.blockTag === 'latest') {
-            return Promise.resolve({
-              number: 100n,
-              baseFeePerGas: 1000000000n,
-              transactions: [],
-            });
-          }
-          // pending block
-          return Promise.resolve({ transactions: [] });
-        }),
-        getBlobBaseFee: jest.fn<() => Promise<bigint>>().mockResolvedValue(100000000n),
-        estimateMaxPriorityFeePerGas: jest.fn<() => Promise<bigint>>().mockResolvedValue(1000000000n),
-        getFeeHistory: jest.fn<() => Promise<{ reward: bigint[][] }>>().mockResolvedValue({ reward: [[1000000000n]] }),
-      } as unknown as ViemClient;
+      const mockClient = makeClient();
 
       const context: PriorityFeeStrategyContext = {
         gasConfig: {} as L1TxUtilsConfig,
@@ -53,21 +59,8 @@ describe('PriorityFeeStrategy', () => {
     });
 
     it('returns blob base fee for blob transactions', async () => {
-      const mockClient = {
-        getBlock: jest.fn().mockImplementation((args: any) => {
-          if (args.blockTag === 'latest') {
-            return Promise.resolve({
-              number: 100n,
-              baseFeePerGas: 1000000000n,
-              transactions: [],
-            });
-          }
-          return Promise.resolve({ transactions: [] });
-        }),
-        getBlobBaseFee: jest.fn<() => Promise<bigint>>().mockResolvedValue(500000000n),
-        estimateMaxPriorityFeePerGas: jest.fn<() => Promise<bigint>>().mockResolvedValue(1000000000n),
-        getFeeHistory: jest.fn<() => Promise<{ reward: bigint[][] }>>().mockResolvedValue({ reward: [[1000000000n]] }),
-      } as unknown as ViemClient;
+      const mockClient = makeClient();
+      mockClient.getBlobBaseFee.mockResolvedValue(500000000n);
 
       const context: PriorityFeeStrategyContext = {
         gasConfig: {} as L1TxUtilsConfig,
@@ -83,21 +76,13 @@ describe('PriorityFeeStrategy', () => {
     });
 
     it('handles RPC failures gracefully', async () => {
-      const mockClient = {
-        getBlock: jest.fn().mockImplementation((args: any) => {
-          if (args.blockTag === 'latest') {
-            return Promise.resolve({
-              number: 100n,
-              baseFeePerGas: 1000000000n,
-              transactions: [],
-            });
-          }
-          return Promise.reject(new Error('RPC error'));
-        }),
-        getBlobBaseFee: jest.fn<() => Promise<bigint>>().mockRejectedValue(new Error('RPC error')),
-        estimateMaxPriorityFeePerGas: jest.fn<() => Promise<bigint>>().mockRejectedValue(new Error('RPC error')),
-        getFeeHistory: jest.fn<() => Promise<unknown>>().mockRejectedValue(new Error('RPC error')),
-      } as unknown as ViemClient;
+      const mockClient = makeClient();
+      mockClient.getBlock
+        .calledWith(expect.objectContaining({ blockTag: 'pending' }))
+        .mockRejectedValue(new Error('RPC error'));
+      mockClient.getBlobBaseFee.mockRejectedValue(new Error('RPC error'));
+      mockClient.estimateMaxPriorityFeePerGas.mockRejectedValue(new Error('RPC error'));
+      mockClient.getFeeHistory.mockRejectedValue(new Error('RPC error'));
 
       const context: PriorityFeeStrategyContext = {
         gasConfig: {} as L1TxUtilsConfig,
@@ -114,12 +99,13 @@ describe('PriorityFeeStrategy', () => {
     });
 
     it('throws if latest block fetch fails', async () => {
-      const mockClient = {
-        getBlock: jest.fn<() => Promise<any>>().mockRejectedValue(new Error('RPC error')),
-        getBlobBaseFee: jest.fn<() => Promise<bigint>>().mockResolvedValue(100000000n),
-        estimateMaxPriorityFeePerGas: jest.fn<() => Promise<bigint>>().mockResolvedValue(1000000000n),
-        getFeeHistory: jest.fn<() => Promise<{ reward: bigint[][] }>>().mockResolvedValue({ reward: [[1000000000n]] }),
-      } as unknown as ViemClient;
+      const mockClient = makeClient();
+      mockClient.getBlock
+        .calledWith(expect.objectContaining({ blockTag: 'latest' }))
+        .mockRejectedValue(new Error('RPC error'));
+      mockClient.getBlock
+        .calledWith(expect.objectContaining({ blockTag: 'pending' }))
+        .mockRejectedValue(new Error('RPC error'));
 
       const context: PriorityFeeStrategyContext = {
         gasConfig: {} as L1TxUtilsConfig,
@@ -152,12 +138,7 @@ describe('PriorityFeeStrategy', () => {
         },
       };
 
-      const mockClient = {
-        getBlock: jest.fn<() => Promise<any>>().mockResolvedValue({
-          number: 100n,
-          baseFeePerGas: 1000000000n,
-        }),
-      } as unknown as ViemClient;
+      const mockClient = makeClient();
 
       const context: PriorityFeeStrategyContext = {
         gasConfig: {} as L1TxUtilsConfig,

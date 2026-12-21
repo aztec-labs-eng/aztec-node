@@ -7,16 +7,18 @@ import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { CommitteeAttestationsAndSigners, type L2BlockSource } from '@aztec-labs/stdlib/block';
 import { Checkpoint } from '@aztec-labs/stdlib/checkpoint';
 import { EmptyL1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
+import { BlockHeader } from '@aztec-labs/stdlib/tx';
 import { mock } from 'jest-mock-extended';
 
 import { CheckpointStore } from './checkpoint-store.js';
-import type { CheckpointProver } from './job/checkpoint-prover.js';
+import type { CheckpointProverArgs, CheckpointProverDeps } from './job/checkpoint-prover.js';
+import { StubCheckpointProver } from './test/stub-checkpoint-prover.js';
 
 describe('CheckpointStore', () => {
   let store: CheckpointStore;
   let blockSource: ReturnType<typeof mock<Pick<L2BlockSource, 'getL1Constants' | 'isEpochComplete'>>>;
   /** Track stub provers we hand back from the factory. */
-  const stubs: StubProver[] = [];
+  const stubs: StubCheckpointProver[] = [];
 
   // Single-slot epochs make every checkpoint live in its own epoch and slot range.
   const l1Constants = { ...EmptyL1RollupConstants, epochDuration: 1 };
@@ -29,12 +31,12 @@ describe('CheckpointStore', () => {
     store = new CheckpointStore(
       blockSource,
       // The deps are not exercised — the factory below ignores them.
-      {} as any,
+      mock<Omit<CheckpointProverDeps, 'log'>>(),
       undefined,
       (args, _deps) => {
-        const stub = makeStubProver(args.checkpoint, args.epochNumber, args.prioritySlot, args.confirmedOnL1);
+        const stub = new StubCheckpointProver(args);
         stubs.push(stub);
-        return stub as unknown as CheckpointProver;
+        return stub;
       },
     );
   });
@@ -263,59 +265,16 @@ describe('CheckpointStore', () => {
   });
 });
 
-/** Minimal CheckpointProver-shaped stub for store-level tests. */
-type StubProver = {
-  id: string;
-  checkpoint: Checkpoint;
-  slotNumber: SlotNumber;
-  prioritySlot: SlotNumber | undefined;
-  epochNumber: EpochNumber;
-  cancelled: boolean;
-  confirmed: boolean;
-  isConfirmed(): boolean;
-  isCancelled(): boolean;
-  cancel(opts?: { routine?: boolean }): void;
-  whenDone(): Promise<void>;
-};
-
-function makeStubProver(
-  checkpoint: Checkpoint,
-  epochNumber: EpochNumber,
-  prioritySlot?: SlotNumber,
-  confirmedOnL1 = true,
-): StubProver {
-  const id = `${checkpoint.number}:${checkpoint.header.slotNumber}:${checkpoint.archive.root.toString()}`;
-  return {
-    id,
-    checkpoint,
-    slotNumber: checkpoint.header.slotNumber,
-    prioritySlot,
-    epochNumber,
-    cancelled: false,
-    confirmed: confirmedOnL1,
-    isConfirmed() {
-      return this.confirmed;
-    },
-    isCancelled() {
-      return this.cancelled;
-    },
-    cancel() {
-      this.cancelled = true;
-    },
-    whenDone() {
-      return Promise.resolve();
-    },
-  };
-}
-
-function makeRegisterData(overrides: { verbatimAttestations?: any; confirmedOnL1?: boolean } = {}) {
+function makeRegisterData(
+  overrides: { verbatimAttestations?: CheckpointProverArgs['verbatimAttestations']; confirmedOnL1?: boolean } = {},
+) {
   return {
     verbatimAttestations:
       'verbatimAttestations' in overrides
         ? overrides.verbatimAttestations
         : CommitteeAttestationsAndSigners.packAttestations([]),
     confirmedOnL1: overrides.confirmedOnL1 ?? true,
-    previousBlockHeader: {} as any,
+    previousBlockHeader: BlockHeader.empty(),
     l1ToL2Messages: [],
     previousInboxRollingHash: Fr.ZERO,
     previousArchiveSiblingPath: makeTuple(ARCHIVE_HEIGHT, () => Fr.ZERO),

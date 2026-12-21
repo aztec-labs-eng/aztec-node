@@ -31,6 +31,7 @@ import { EthCheatCodes, EthCheatCodesWithState, startAnvil, warmBlobKzg } from '
 import type { Anvil } from '@aztec-labs/ethereum/test';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { BlockNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
+import { compact } from '@aztec-labs/foundation/collection';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { randomBytes } from '@aztec-labs/foundation/crypto/random';
 import { tryRmDir } from '@aztec-labs/foundation/fs';
@@ -563,11 +564,7 @@ async function setupInner<TDeployExtraL1ContractsReturnType = unknown>(
     // as `undefined`. A blind Object.assign would then clobber the temp `dataDirectory` set earlier
     // in this function and crash `setupSharedBlobStorage`.
     if (opts.l1ContractsArgs) {
-      for (const [key, value] of Object.entries(opts.l1ContractsArgs)) {
-        if (value !== undefined) {
-          (config as unknown as Record<string, unknown>)[key] = value;
-        }
-      }
+      Object.assign(config, compact(opts.l1ContractsArgs));
     }
 
     // Deploy any test-specific L1 contracts while automine is still on and before the node starts,

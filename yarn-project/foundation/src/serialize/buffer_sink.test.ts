@@ -189,7 +189,8 @@ describe('BufferSink', () => {
     });
 
     it('throws on an unsupported value', () => {
-      expect(() => serializeToSink(new BufferSink(), { not: 'serializable' } as any)).toThrow(/Cannot serialize/);
+      // @ts-expect-error an object with no serialization method is not bufferable
+      expect(() => serializeToSink(new BufferSink(), { not: 'serializable' })).toThrow(/Cannot serialize/);
     });
   });
 

@@ -15,12 +15,12 @@ import {
 } from '@aztec-labs/stdlib/block';
 import type { ContractDataSource } from '@aztec-labs/stdlib/contract';
 import { EmptyL1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
-import { GasFees } from '@aztec-labs/stdlib/gas';
+import { Gas, GasFees, GasSettings } from '@aztec-labs/stdlib/gas';
 import type { MerkleTreeWriteOperations, WorldStateSynchronizer } from '@aztec-labs/stdlib/interfaces/server';
 import type { L1ToL2MessageSource } from '@aztec-labs/stdlib/messaging';
-import { mockTx } from '@aztec-labs/stdlib/testing';
+import { mockProcessedTx, mockTx } from '@aztec-labs/stdlib/testing';
 import { MerkleTreeId } from '@aztec-labs/stdlib/trees';
-import { BlockHeader, GlobalVariables, TxEffect } from '@aztec-labs/stdlib/tx';
+import { BlockHeader, GlobalVariables } from '@aztec-labs/stdlib/tx';
 import { WorldStateSynchronizerError } from '@aztec-labs/world-state';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
@@ -139,8 +139,7 @@ describe('NodePublicCallsSimulator', () => {
 
     worldStateSynchronizer.syncImmediate.mockResolvedValue(LATEST_BLOCK);
     // The fork is an AsyncDisposable; provide the hook so `await using` does not throw.
-    (merkleTreeFork as unknown as { [Symbol.asyncDispose]: () => Promise<void> })[Symbol.asyncDispose] = () =>
-      Promise.resolve();
+    merkleTreeFork[Symbol.asyncDispose].mockResolvedValue();
     worldStateSynchronizer.fork.mockResolvedValue(merkleTreeFork);
     merkleTreeFork.getTreeInfo.mockResolvedValue({
       treeId: MerkleTreeId.L1_TO_L2_MESSAGE_TREE,
@@ -160,15 +159,16 @@ describe('NodePublicCallsSimulator', () => {
       .spyOn(PublicProcessorFactory.prototype, 'create')
       .mockImplementation((_fork, globalVariables: GlobalVariables) => {
         builtGlobals = globalVariables;
-        const processedTx = {
-          revertReason: undefined,
-          globalVariables,
-          txEffect: TxEffect.empty(),
-          gasUsed: { totalGas: undefined, teardownGas: undefined, publicGas: undefined, billedGas: undefined },
-        };
-        return {
-          process: () => Promise.resolve([[processedTx], [], [], [], []]),
-        } as unknown as PublicProcessor;
+        const processor = mock<PublicProcessor>();
+        const gasSettings = GasSettings.fallback({
+          gasLimits: Gas.empty(),
+          maxFeesPerGas: globalVariables.gasFees,
+        });
+        processor.process.mockImplementation(async () => {
+          const processedTx = await mockProcessedTx({ globalVariables, gasSettings });
+          return [[processedTx], [], [], [], []];
+        });
+        return processor;
       });
 
     simulator = new NodePublicCallsSimulator({

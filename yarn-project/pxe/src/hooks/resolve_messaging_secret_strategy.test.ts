@@ -92,7 +92,8 @@ describe('isMessagingSecretStrategyAvailable', () => {
   });
 
   it('fails for a strategy it does not know', () => {
-    const strategy = { type: 'unknown-strategy' } as unknown as MessagingSecretStrategy;
+    // @ts-expect-error a wallet may return a strategy that PXE does not know
+    const strategy: MessagingSecretStrategy = { type: 'unknown-strategy' };
 
     expect(() => isMessagingSecretStrategyAvailable(makeRequest(), strategy)).toThrow(
       'Unhandled messaging secret strategy: unknown-strategy',

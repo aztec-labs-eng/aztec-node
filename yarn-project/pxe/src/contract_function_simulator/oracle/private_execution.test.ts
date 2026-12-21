@@ -193,7 +193,7 @@ describe('Private Execution test suite', () => {
     anchorBlockHeader: BlockHeader;
     msgSender?: AztecAddress;
     contractAddress?: AztecAddress;
-    args?: any[];
+    args?: unknown[];
     txContext?: Partial<FieldsOf<TxContext>>;
   }) => {
     const functionArtifact = getFunctionArtifactByName(artifact, functionName);
@@ -781,7 +781,7 @@ describe('Private Execution test suite', () => {
 
       let preimage: L1ToL2Message;
 
-      let args: any[];
+      let args: ReturnType<typeof computeArgs>;
 
       beforeEach(() => {
         bridgedAmount = 100n;
@@ -1300,7 +1300,7 @@ describe('Private Execution test suite', () => {
   describe('Private global variables', () => {
     let chainId: Fr;
     let version: Fr;
-    let args: any[];
+    let args: Fr[];
 
     beforeEach(() => {
       chainId = Fr.random();

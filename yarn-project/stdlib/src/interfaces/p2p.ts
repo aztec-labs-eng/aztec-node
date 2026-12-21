@@ -1,4 +1,8 @@
-import type { CheckpointProposalHash, SlotNumber } from '@aztec-labs/foundation/branded-types';
+import {
+  type CheckpointProposalHash,
+  CheckpointProposalHashSchema,
+  type SlotNumber,
+} from '@aztec-labs/foundation/branded-types';
 import { bufferSchemaFor } from '@aztec-labs/foundation/schemas';
 import { z } from 'zod';
 
@@ -117,10 +121,7 @@ export const ProposalsForSlotSchema = z.object({
 
 export const P2PApiSchema: ApiSchemaFor<P2PApi> = {
   getCheckpointAttestationsForSlot: z.function({
-    input: z.tuple([
-      schemas.SlotNumber,
-      optional(z.string().regex(/^0x[0-9a-fA-F]+$/) as unknown as z.ZodType<CheckpointProposalHash>),
-    ]),
+    input: z.tuple([schemas.SlotNumber, optional(CheckpointProposalHashSchema)]),
     output: z.array(CheckpointAttestation.schema),
   }),
   getPendingTxs: z.function({

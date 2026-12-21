@@ -1,6 +1,6 @@
 import type { EpochCacheInterface } from '@aztec-labs/epoch-cache';
 import { makeMembershipLookup, makeProposerLookup } from '@aztec-labs/epoch-cache/test';
-import { BlockNumber, IndexWithinCheckpoint, SlotNumber } from '@aztec-labs/foundation/branded-types';
+import { BlockNumber, EpochNumber, IndexWithinCheckpoint, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { getDefaultConfig } from '@aztec-labs/foundation/config';
 import { Secp256k1Signer } from '@aztec-labs/foundation/crypto/secp256k1-signer';
@@ -8,8 +8,9 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb';
-import type { L2Block, L2BlockSource } from '@aztec-labs/stdlib/block';
+import { Body, L2Block, type L2BlockSource } from '@aztec-labs/stdlib/block';
 import type { ContractDataSource } from '@aztec-labs/stdlib/contract';
+import { EmptyL1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import {
   Gas,
   GasFees,
@@ -43,7 +44,9 @@ import {
   TX_ERROR_INCORRECT_VK_TREE_ROOT,
   TX_ERROR_INVALID_EXPIRATION_TIMESTAMP,
   TX_ERROR_INVALID_PROOF,
+  type Tx,
   TxArray,
+  TxEffect,
   TxHash,
   TxHashArray,
 } from '@aztec-labs/stdlib/tx';
@@ -54,12 +57,14 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import type { Message, PeerId } from '@libp2p/interface';
 import { TopicValidatorResult } from '@libp2p/interface';
 import { multiaddr } from '@multiformats/multiaddr';
+import { Buffer } from 'buffer';
 import EventEmitter from 'events';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
 import { type P2PConfig, p2pConfigMappings } from '../../config.js';
 import {
   AttestationPool,
+  type AttestationPoolApi,
   MAX_ATTESTATIONS_PER_SLOT_AND_SIGNER,
   MAX_BLOCK_PROPOSALS_PER_POSITION,
   MAX_CHECKPOINT_PROPOSALS_PER_SLOT,
@@ -79,7 +84,12 @@ import { PeerScoreState, PeerScoring } from '../peer-manager/peer_scoring.js';
 import type { ReqRespInterface } from '../reqresp/interface.js';
 import { BitVector } from '../reqresp/protocols/block_txs/bitvector.js';
 import { BlockTxsRequest, BlockTxsResponse } from '../reqresp/protocols/block_txs/block_txs_reqresp.js';
-import type { PeerDiscoveryService } from '../service.js';
+import {
+  type P2PBlockReceivedCallback,
+  type P2PCheckpointReceivedCallback,
+  type PeerDiscoveryService,
+  PeerDiscoveryState,
+} from '../service.js';
 import { LibP2PService } from './libp2p_service.js';
 
 describe('LibP2PService', () => {
@@ -99,11 +109,11 @@ describe('LibP2PService', () => {
     });
     reportMessageValidationResultSpy = jest.fn();
     mockNode = mock<PubSubLibp2p>();
-    mockNode.services = {
+    mockNode.services = mock<PubSubLibp2p['services']>({
       pubsub: {
         reportMessageValidationResult: reportMessageValidationResultSpy,
       },
-    } as any;
+    });
     mockArchiver = mock<L2BlockSource & ContractDataSource>();
 
     service = createTestLibP2PService({
@@ -183,21 +193,22 @@ describe('LibP2PService', () => {
       txPool = mock<TxPoolV2>();
 
       const txNode = mock<PubSubLibp2p>();
-      txNode.services = {
+      txNode.services = mock<PubSubLibp2p['services']>({
         pubsub: {
           reportMessageValidationResult: txReportSpy,
         },
-      } as any;
+      });
 
       const txArchiver = mock<L2BlockSource & ContractDataSource>();
       txArchiver.getBlockNumber.mockResolvedValue(BlockNumber(1));
 
       const txEpochCache = mock<EpochCacheInterface>();
       txEpochCache.getEpochAndSlotInNextL1Slot.mockReturnValue({
-        epoch: 0n,
-        slot: 1n,
+        epoch: EpochNumber(0),
+        slot: SlotNumber(1),
         ts: 100n,
-      } as any);
+        nowSeconds: 88n,
+      });
 
       txService = createTestLibP2PService({
         peerManager: txPeerManager,
@@ -702,36 +713,33 @@ describe('LibP2PService', () => {
   });
 
   describe('validateRequestedBlockTxsConsistency', () => {
+    /** Derives a tx hash from a name, so that requests, responses and blocks can refer to the same tx. */
+    function txHashOf(name: string): TxHash {
+      return new TxHash(Fr.fromBufferReduce(Buffer.from(name)));
+    }
+
     function makeRequest(archiveRoot: Fr, length: number, indices: number[], txHashes: string[] = []): BlockTxsRequest {
-      const hashes = txHashes.map(h => ({ toString: () => h })) as unknown as TxHashArray;
+      const hashes = new TxHashArray(...txHashes.map(txHashOf));
       return new BlockTxsRequest(archiveRoot, BitVector.init(length, indices), Buffer32.random(), hashes);
     }
 
     function makeResponse(length: number, indices: number[], txHashes: string[]): BlockTxsResponse {
-      const txs = txHashes.map(h => ({
-        getTxHash: () => ({ toString: () => h }),
-      })) as MockTx[];
-      return new BlockTxsResponse(txs as TxArray, BitVector.init(length, indices));
+      const txs = txHashes.map(h => mock<Tx>({ getTxHash: () => txHashOf(h) }));
+      return new BlockTxsResponse(new TxArray(...txs), BitVector.init(length, indices));
     }
 
-    /** Builds a minimal archived block whose txEffects carry the given tx hashes, for archiver-fallback tests. */
+    /** Builds an archived block whose txEffects carry the given tx hashes, for archiver-fallback tests. */
     function makeArchivedBlock(txHashes: string[]): L2Block {
-      return {
-        body: { txEffects: txHashes.map(h => ({ txHash: { toString: () => h } })) },
-      } as unknown as L2Block;
+      const block = L2Block.empty();
+      block.body = new Body(txHashes.map(h => TxEffect.from({ ...TxEffect.empty(), txHash: txHashOf(h) })));
+      return block;
     }
 
     /** Sets up the mempools with a mock attestation pool that returns a proposal with given tx hashes. */
     function setProposalTxHashes(svc: TestLibP2PService, txHashes: string[]): void {
-      // Create a partial mock of the attestation pool that only implements getBlockProposalByArchive.
       // The validation code only accesses `txHashes` from the returned proposal.
-      const mockAttestationPool: MockAttestationPoolForTests = {
-        getBlockProposalByArchive: (_: string) =>
-          Promise.resolve({
-            txHashes: txHashes.map(s => ({ toString: () => s })),
-          }),
-      };
-      svc.setAttestationPool(mockAttestationPool);
+      const proposal = mock<BlockProposal>({ txHashes: txHashes.map(txHashOf) });
+      svc.setAttestationPool(mock<AttestationPoolApi>({ getBlockProposalByArchive: () => Promise.resolve(proposal) }));
     }
 
     it('should penalize and reject on duplicate txs', async () => {
@@ -874,10 +882,9 @@ describe('LibP2PService', () => {
 
       // Neither the attestation pool nor the archiver knows this block, so we cannot verify the
       // membership of the returned txs. This is not a peer fault, so no penalty is applied.
-      const mockAttestationPool: MockAttestationPoolForTests = {
-        getBlockProposalByArchive: (_: string) => Promise.resolve(undefined),
-      };
-      service.setAttestationPool(mockAttestationPool);
+      service.setAttestationPool(
+        mock<AttestationPoolApi>({ getBlockProposalByArchive: () => Promise.resolve(undefined) }),
+      );
       mockArchiver.getBlock.mockResolvedValue(undefined);
 
       const ok = await service.validateRequestedBlockTxsConsistency(request, response, mockPeerId);
@@ -895,7 +902,9 @@ describe('LibP2PService', () => {
       const response = makeResponse(5, [0, 2, 4], ['0xgood0', '0xgood2', '0xgood4']);
 
       // No proposal (the prover never received it), but the mined block is in the archiver.
-      service.setAttestationPool({ getBlockProposalByArchive: (_: string) => Promise.resolve(undefined) });
+      service.setAttestationPool(
+        mock<AttestationPoolApi>({ getBlockProposalByArchive: () => Promise.resolve(undefined) }),
+      );
       mockArchiver.getBlock.mockResolvedValue(
         makeArchivedBlock(['0xgood0', '0xother1', '0xgood2', '0xother3', '0xgood4']),
       );
@@ -942,7 +951,7 @@ describe('LibP2PService', () => {
     let mockTxPool: MockProxy<TxPoolV2>;
     let mockEpochCache: MockProxy<EpochCacheInterface>;
     let signer: Secp256k1Signer;
-    let blockReceivedCallback: jest.Mock;
+    let blockReceivedCallback: jest.Mock<P2PBlockReceivedCallback>;
     let duplicateProposalCallback: jest.Mock;
 
     const targetSlot = SlotNumber(100);
@@ -970,9 +979,9 @@ describe('LibP2PService', () => {
         mockEpochCache,
       );
 
-      blockReceivedCallback = jest.fn().mockImplementation(() => Promise.resolve<boolean>(true));
+      blockReceivedCallback = jest.fn<P2PBlockReceivedCallback>().mockResolvedValue(true);
       duplicateProposalCallback = jest.fn();
-      service.registerBlockReceivedCallback(blockReceivedCallback as any);
+      service.registerBlockReceivedCallback(blockReceivedCallback);
       service.registerDuplicateProposalCallback(duplicateProposalCallback);
     });
 
@@ -1299,9 +1308,9 @@ describe('LibP2PService', () => {
     let mockTxPool: MockProxy<TxPoolV2>;
     let mockEpochCache: MockProxy<EpochCacheInterface>;
     let signer: Secp256k1Signer;
-    let blockReceivedCallback: jest.Mock;
-    let validatorCheckpointReceivedCallback: jest.Mock;
-    let allNodesCheckpointReceivedCallback: jest.Mock;
+    let blockReceivedCallback: jest.Mock<P2PBlockReceivedCallback>;
+    let validatorCheckpointReceivedCallback: jest.Mock<P2PCheckpointReceivedCallback>;
+    let allNodesCheckpointReceivedCallback: jest.Mock<P2PCheckpointReceivedCallback>;
     let duplicateProposalCallback: jest.Mock;
 
     const targetSlot = SlotNumber(100);
@@ -1329,13 +1338,13 @@ describe('LibP2PService', () => {
         mockEpochCache,
       );
 
-      blockReceivedCallback = jest.fn().mockImplementation(() => Promise.resolve(true));
-      allNodesCheckpointReceivedCallback = jest.fn().mockImplementation(() => Promise.resolve([]));
-      validatorCheckpointReceivedCallback = jest.fn().mockImplementation(() => Promise.resolve([]));
+      blockReceivedCallback = jest.fn<P2PBlockReceivedCallback>().mockResolvedValue(true);
+      allNodesCheckpointReceivedCallback = jest.fn<P2PCheckpointReceivedCallback>().mockResolvedValue([]);
+      validatorCheckpointReceivedCallback = jest.fn<P2PCheckpointReceivedCallback>().mockResolvedValue([]);
       duplicateProposalCallback = jest.fn();
-      service.registerBlockReceivedCallback(blockReceivedCallback as any);
-      service.registerValidatorCheckpointReceivedCallback(validatorCheckpointReceivedCallback as any);
-      service.registerAllNodesCheckpointReceivedCallback(allNodesCheckpointReceivedCallback as any);
+      service.registerBlockReceivedCallback(blockReceivedCallback);
+      service.registerValidatorCheckpointReceivedCallback(validatorCheckpointReceivedCallback);
+      service.registerAllNodesCheckpointReceivedCallback(allNodesCheckpointReceivedCallback);
       service.registerDuplicateProposalCallback(duplicateProposalCallback);
     });
 
@@ -1395,7 +1404,7 @@ describe('LibP2PService', () => {
         TopicValidatorResult.Accept,
       );
       expect(blockReceivedCallback).toHaveBeenCalledTimes(1);
-      expect((blockReceivedCallback.mock.calls[0][0] as BlockProposal).archive.toString()).toBe(finalBlockArchive);
+      expect(blockReceivedCallback.mock.calls[0][0].archive.toString()).toBe(finalBlockArchive);
       expect(await attestationPool.getBlockProposalByArchive(finalBlockArchive)).toBeDefined();
       expect(validatorCheckpointReceivedCallback).toHaveBeenCalledTimes(1);
       expect(allNodesCheckpointReceivedCallback).toHaveBeenCalledTimes(1);
@@ -1422,9 +1431,9 @@ describe('LibP2PService', () => {
         mockEpochCache,
         { skipCheckpointProposalValidation: true },
       );
-      service.registerBlockReceivedCallback(blockReceivedCallback as any);
-      service.registerValidatorCheckpointReceivedCallback(validatorCheckpointReceivedCallback as any);
-      service.registerAllNodesCheckpointReceivedCallback(allNodesCheckpointReceivedCallback as any);
+      service.registerBlockReceivedCallback(blockReceivedCallback);
+      service.registerValidatorCheckpointReceivedCallback(validatorCheckpointReceivedCallback);
+      service.registerAllNodesCheckpointReceivedCallback(allNodesCheckpointReceivedCallback);
 
       const { full, withoutFinalBlock } = await makeFullAndWithoutFinalBlock();
 
@@ -1614,9 +1623,9 @@ describe('LibP2PService', () => {
         mockEpochCache,
         { skipCheckpointProposalValidation: true },
       );
-      service.registerBlockReceivedCallback(blockReceivedCallback as any);
-      service.registerValidatorCheckpointReceivedCallback(validatorCheckpointReceivedCallback as any);
-      service.registerAllNodesCheckpointReceivedCallback(allNodesCheckpointReceivedCallback as any);
+      service.registerBlockReceivedCallback(blockReceivedCallback);
+      service.registerValidatorCheckpointReceivedCallback(validatorCheckpointReceivedCallback);
+      service.registerAllNodesCheckpointReceivedCallback(allNodesCheckpointReceivedCallback);
 
       const checkpointHeader = makeCheckpointHeader(1, { slotNumber: targetSlot });
       const blockHeader = makeBlockHeader(1, { slotNumber: targetSlot });
@@ -1736,7 +1745,7 @@ describe('LibP2PService', () => {
 
       // But the lastBlock IS processed since it was valid
       expect(blockReceivedCallback).toHaveBeenCalled();
-      const receivedBlock = blockReceivedCallback.mock.calls[0][0] as BlockProposal;
+      const receivedBlock = blockReceivedCallback.mock.calls[0][0];
       expect(receivedBlock.archive.toString()).toBe(extraProposal.getBlockProposal()!.archive.toString());
 
       // The lastBlock is stored in the attestation pool
@@ -1853,9 +1862,9 @@ describe('LibP2PService', () => {
     let mockTxPool: MockProxy<TxPoolV2>;
     let mockEpochCache: MockProxy<EpochCacheInterface>;
     let signer: Secp256k1Signer;
-    let blockReceivedCallback: jest.Mock;
-    let allNodesCheckpointReceivedCallback: jest.Mock;
-    let validatorCheckpointReceivedCallback: jest.Mock;
+    let blockReceivedCallback: jest.Mock<P2PBlockReceivedCallback>;
+    let allNodesCheckpointReceivedCallback: jest.Mock<P2PCheckpointReceivedCallback>;
+    let validatorCheckpointReceivedCallback: jest.Mock<P2PCheckpointReceivedCallback>;
     let duplicateProposalCallback: jest.Mock;
     let oversizedProposalCallback: jest.Mock;
 
@@ -1889,14 +1898,14 @@ describe('LibP2PService', () => {
         { maxBlocksPerCheckpoint: MAX_BLOCKS },
       );
 
-      blockReceivedCallback = jest.fn().mockImplementation(() => Promise.resolve(true));
-      allNodesCheckpointReceivedCallback = jest.fn().mockImplementation(() => Promise.resolve([]));
-      validatorCheckpointReceivedCallback = jest.fn().mockImplementation(() => Promise.resolve([]));
+      blockReceivedCallback = jest.fn<P2PBlockReceivedCallback>().mockResolvedValue(true);
+      allNodesCheckpointReceivedCallback = jest.fn<P2PCheckpointReceivedCallback>().mockResolvedValue([]);
+      validatorCheckpointReceivedCallback = jest.fn<P2PCheckpointReceivedCallback>().mockResolvedValue([]);
       duplicateProposalCallback = jest.fn();
       oversizedProposalCallback = jest.fn();
-      service.registerBlockReceivedCallback(blockReceivedCallback as any);
-      service.registerAllNodesCheckpointReceivedCallback(allNodesCheckpointReceivedCallback as any);
-      service.registerValidatorCheckpointReceivedCallback(validatorCheckpointReceivedCallback as any);
+      service.registerBlockReceivedCallback(blockReceivedCallback);
+      service.registerAllNodesCheckpointReceivedCallback(allNodesCheckpointReceivedCallback);
+      service.registerValidatorCheckpointReceivedCallback(validatorCheckpointReceivedCallback);
       service.registerDuplicateProposalCallback(duplicateProposalCallback);
       service.registerOversizedProposalCallback(oversizedProposalCallback);
     });
@@ -2367,11 +2376,11 @@ describe('LibP2PService', () => {
       peerDiscoveryEmitter = new EventEmitter() as PeerDiscoveryService;
       peerDiscoveryEmitter.start = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
       peerDiscoveryEmitter.stop = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
-      peerDiscoveryEmitter.getKadValues = jest.fn<() => any[]>().mockReturnValue([]);
+      peerDiscoveryEmitter.getKadValues = jest.fn<PeerDiscoveryService['getKadValues']>().mockReturnValue([]);
       peerDiscoveryEmitter.runRandomNodesQuery = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
       peerDiscoveryEmitter.isBootstrapPeer = jest.fn<() => boolean>().mockReturnValue(false);
-      peerDiscoveryEmitter.getStatus = jest.fn().mockReturnValue('running') as any;
-      peerDiscoveryEmitter.getEnr = jest.fn().mockReturnValue(undefined) as any;
+      peerDiscoveryEmitter.getStatus = () => PeerDiscoveryState.RUNNING;
+      peerDiscoveryEmitter.getEnr = () => undefined;
       peerDiscoveryEmitter.bootstrapNodeEnrs = [];
 
       addObservedAddr = jest.fn();
@@ -2379,19 +2388,18 @@ describe('LibP2PService', () => {
       removeObservedAddr = jest.fn();
 
       ipNode = mock<PubSubLibp2p>();
-      ipNode.services = {
+      ipNode.services = mock<PubSubLibp2p['services']>({
         pubsub: {
           reportMessageValidationResult: jest.fn(),
           subscribe: jest.fn(),
           addEventListener: jest.fn(),
           removeEventListener: jest.fn(),
-          getTopics: jest.fn().mockReturnValue([]),
         },
         components: {
           addressManager: { addObservedAddr, confirmObservedAddr, removeObservedAddr },
         },
-      } as any;
-      ipNode.start = jest.fn<() => Promise<void>>().mockResolvedValue(undefined) as any;
+      });
+      ipNode.start.mockReturnValue(Promise.resolve());
     });
 
     it('should update libp2p AddressManager when discv5 emits ip:changed', async () => {
@@ -2457,19 +2465,6 @@ describe('LibP2PService', () => {
     });
   });
 });
-
-/** Mock type for tx objects used in block txs validation tests. */
-interface MockTx {
-  getTxHash(): { toString(): string };
-}
-
-/**
- * Minimal attestation pool interface for tests that only need getBlockProposalByArchive.
- * This allows creating partial mocks without implementing the full AttestationPool interface.
- */
-interface MockAttestationPoolForTests {
-  getBlockProposalByArchive(id: string): Promise<{ txHashes: { toString(): string }[] } | undefined>;
-}
 
 /** Options for creating a test LibP2PService instance. */
 interface CreateTestLibP2PServiceOptions {
@@ -2646,8 +2641,8 @@ class TestLibP2PService extends LibP2PService {
   }
 
   /** Sets the attestation pool on the mempools for test setup. */
-  public setAttestationPool(attestationPool: MockAttestationPoolForTests): void {
-    (this.mempools as any).attestationPool = attestationPool;
+  public setAttestationPool(attestationPool: AttestationPoolApi): void {
+    this.mempools.attestationPool = attestationPool;
   }
 }
 
@@ -2666,16 +2661,22 @@ function createTestLibP2PService(options: CreateTestLibP2PServiceOptions): TestL
   } = options;
 
   epochCache.getL1Constants.mockReturnValue({
+    ...EmptyL1RollupConstants,
     l1GenesisTime: 0n,
     slotDuration: 36,
     ethereumSlotDuration: 12,
-  } as any);
+  });
 
   // Pin wall-clock time inside the pipelined receive window for the slot the proposal tests use
   // (SlotNumber(100)). With genesis 0, S=36, E=12, slot 100 starts at 3600s, so its checkpoint
   // receive window is [3552s, 3588s] and its attestation window is [3552s, 3612s]; 3570s sits inside
   // both. The validators read `getEpochAndSlotNow().nowMs` as the current time.
-  epochCache.getEpochAndSlotNow.mockReturnValue({ nowMs: 3_570_000n } as any);
+  epochCache.getEpochAndSlotNow.mockReturnValue({
+    epoch: EpochNumber(0),
+    slot: SlotNumber(99),
+    ts: 3564n,
+    nowMs: 3_570_000n,
+  });
 
   const mempools = mock<MemPools>();
   mempools.attestationPool = attestationPool;
@@ -2708,11 +2709,11 @@ function createTestLibP2PServiceWithPools(
   configOverrides?: Partial<P2PConfig>,
 ): TestLibP2PService {
   const mockNode = mock<PubSubLibp2p>();
-  mockNode.services = {
+  mockNode.services = mock<PubSubLibp2p['services']>({
     pubsub: {
       reportMessageValidationResult: reportMessageValidationResultSpy,
     },
-  } as any;
+  });
 
   return createTestLibP2PService({
     peerManager: mockPeerManager,

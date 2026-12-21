@@ -1,7 +1,9 @@
 import { deriveBlsPrivateKey } from '@aztec-labs/foundation/crypto/bls';
 import { decryptBn254Keystore } from '@aztec-labs/foundation/crypto/bls/bn254_keystore';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { loadKeystoreFile } from '@aztec-labs/node-keystore/loader';
-import type { KeyStore } from '@aztec-labs/node-keystore/types';
+import { blsPrivateKeySchema, ethPrivateKeySchema } from '@aztec-labs/node-keystore/schemas';
+import type { KeyStore, ValidatorKeyStore } from '@aztec-labs/node-keystore/types';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { Command, Option } from 'commander';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
@@ -24,16 +26,14 @@ import {
   writeEthJsonV3ToFile,
   writeKeystoreFile,
 } from './shared.js';
+import { getEthBlsAttester, getKeyFile } from './test_utils.js';
 import { validateFundingAccountOptions, validatePublisherOptions } from './utils.js';
 
 const TEST_MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 
 function getEncryptedAttester(keystore: KeyStore) {
-  const validator = keystore.validators?.[0];
-  if (!validator || typeof validator.attester !== 'object' || !('eth' in validator.attester)) {
-    throw new Error('Expected encrypted attester with ETH and BLS key references');
-  }
-  return validator.attester as any;
+  const { eth, bls } = getEthBlsAttester(keystore.validators![0]);
+  return { eth: getKeyFile(eth), bls: getKeyFile(bls) };
 }
 
 describe('validator keys utilities', () => {
@@ -115,7 +115,7 @@ describe('validator keys utilities', () => {
     });
 
     it('throws when neither mnemonic nor ikm provided', () => {
-      expect(() => deriveBlsPrivateKey(undefined as any, undefined as any, 'm/12381/3600/0/0/0')).toThrow();
+      expect(() => deriveBlsPrivateKey(undefined, undefined, 'm/12381/3600/0/0/0')).toThrow();
     });
 
     it('computes a compressed public key from a private scalar', async () => {
@@ -138,7 +138,7 @@ describe('validator keys utilities', () => {
     it('returns an account object when remote signer is provided', () => {
       const remote = 'http://localhost:8546';
       const expected = mnemonicToAccount(TEST_MNEMONIC, { accountIndex: 0, addressIndex: 1 }).address;
-      const out = deriveEthAttester(TEST_MNEMONIC, 0, 1, remote) as any;
+      const out = deriveEthAttester(TEST_MNEMONIC, 0, 1, remote);
       expect(out).toMatchObject({ address: expected, remoteSignerUrl: remote });
     });
   });
@@ -156,8 +156,8 @@ describe('validator keys utilities', () => {
       expect(validators.length).toBe(2);
       expect(summaries.length).toBe(2);
       // attester field should contain eth and bls when mnemonic present
-      const att0 = validators[0].attester as any;
-      expect(att0.eth || att0.remoteSignerUrl).toBeDefined();
+      const att0 = getEthBlsAttester(validators[0]);
+      expect(att0.eth).toBeDefined();
       expect(att0.bls).toBeDefined();
       // summaries contain addresses
       expect(typeof summaries[0].attesterEth).toBe('string');
@@ -175,9 +175,9 @@ describe('validator keys utilities', () => {
         mnemonic: TEST_MNEMONIC,
         feeRecipient: feeRecipient,
       });
-      const v = validators[0] as any;
-      expect(Array.isArray(v.publisher)).toBe(true);
-      expect(v.publisher.length).toBe(3);
+      const { publisher } = validators[0];
+      expect(Array.isArray(publisher)).toBe(true);
+      expect(publisher).toHaveLength(3);
       expect(summaries[0].publisherEth!.length).toBe(3);
     });
 
@@ -203,8 +203,8 @@ describe('validator keys utilities', () => {
       });
 
       // Extract attesters
-      const att1 = v1[0].attester as any;
-      const att2 = v2[0].attester as any;
+      const att1 = getEthBlsAttester(v1[0]);
+      const att2 = getEthBlsAttester(v2[0]);
 
       // Assert ETH addresses are different
       expect(att1.eth).not.toEqual(att2.eth);
@@ -239,8 +239,8 @@ describe('validator keys utilities', () => {
       });
 
       // Extract attesters
-      const att1 = v1[0].attester as any;
-      const att2 = v2[0].attester as any;
+      const att1 = getEthBlsAttester(v1[0]);
+      const att2 = getEthBlsAttester(v2[0]);
 
       // Assert ETH addresses are different
       expect(att1.eth).not.toEqual(att2.eth);
@@ -276,7 +276,7 @@ describe('validator keys utilities', () => {
     });
 
     it('uses provided coinbase when explicitly set', async () => {
-      const customCoinbase = '0x1234567890123456789012345678901234567890' as any;
+      const customCoinbase = EthAddress.fromString('0x1234567890123456789012345678901234567890');
       const { validators, summaries } = await buildValidatorEntries({
         validatorCount: 1,
         publisherCount: 0,
@@ -292,7 +292,7 @@ describe('validator keys utilities', () => {
 
       // Coinbase should be the custom value, not the attester address
       expect(validator.coinbase).toBe(customCoinbase);
-      expect(validator.coinbase).not.toBe(summaries[0].attesterEth);
+      expect(validator.coinbase).not.toEqual(EthAddress.fromString(summaries[0].attesterEth!));
     });
   });
 
@@ -452,7 +452,7 @@ describe('validator keys utilities', () => {
           count: 2,
           publisherCount: 1,
           mnemonic: TEST_MNEMONIC,
-          feeRecipient: ('0x' + '04'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -478,7 +478,7 @@ describe('validator keys utilities', () => {
             publisherCount: 0,
             // no mnemonic on purpose
             remoteSigner: 'http://localhost:9000',
-            feeRecipient: ('0x' + '05'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
           log,
         ),
@@ -499,7 +499,7 @@ describe('validator keys utilities', () => {
           mnemonic: TEST_MNEMONIC,
           password,
           encryptedKeystoreDir: tmp,
-          feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -524,7 +524,7 @@ describe('validator keys utilities', () => {
             count: 1,
             mnemonic: TEST_MNEMONIC,
             password: '',
-            feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
           log,
         ),
@@ -547,7 +547,7 @@ describe('validator keys utilities', () => {
           mnemonic: TEST_MNEMONIC,
           passwordFile,
           encryptedKeystoreDir: tmp,
-          feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -610,7 +610,7 @@ describe('validator keys utilities', () => {
             count: 1,
             mnemonic: TEST_MNEMONIC,
             passwordFile: emptyPasswordFile,
-            feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
           log,
         ),
@@ -632,7 +632,7 @@ describe('validator keys utilities', () => {
             mnemonic: TEST_MNEMONIC,
             password: 'flag-password',
             passwordFile,
-            feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
           log,
         ),
@@ -655,7 +655,7 @@ describe('validator keys utilities', () => {
           ethPassword,
           blsPassword,
           encryptedKeystoreDir: tmp,
-          feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -681,7 +681,7 @@ describe('validator keys utilities', () => {
           password: sharedPassword,
           blsPassword,
           encryptedKeystoreDir: tmp,
-          feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -745,7 +745,7 @@ describe('validator keys utilities', () => {
             count: 1,
             mnemonic: TEST_MNEMONIC,
             ethPassword: 'eth-password-123',
-            feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
           log,
         ),
@@ -768,7 +768,7 @@ describe('validator keys utilities', () => {
             ethPassword: 'eth-password-123',
             ethPasswordFile,
             blsPassword: 'bls-password-123',
-            feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
           log,
         ),
@@ -786,7 +786,7 @@ describe('validator keys utilities', () => {
           count: 1,
           password: 'test-password-123',
           encryptedKeystoreDir: tmp,
-          feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -806,7 +806,7 @@ describe('validator keys utilities', () => {
           password: 'test-password-123',
           encryptedKeystoreDir: tmp,
           json: true,
-          feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -826,7 +826,7 @@ describe('validator keys utilities', () => {
           file: 'plaintext-json-output.json',
           count: 1,
           json: true,
-          feeRecipient: ('0x' + '07'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -851,7 +851,7 @@ describe('validator keys utilities', () => {
           mnemonic: TEST_MNEMONIC,
           password,
           encryptedKeystoreDir: tmp,
-          feeRecipient: ('0x' + '0e'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -861,17 +861,8 @@ describe('validator keys utilities', () => {
       expect(keystore.validators).toBeDefined();
       expect(keystore.validators!.length).toBe(1);
 
-      const validator = keystore.validators![0];
-      expect(validator.attester).toBeDefined();
-
-      // Should have ETH and BLS keys as encrypted file references
-      const att = typeof validator.attester === 'object' && 'eth' in validator.attester ? validator.attester : null;
-      expect(att).not.toBeNull();
-      expect(att!.eth).toBeDefined();
-      expect(att!.bls).toBeDefined();
-
-      // Verify BLS key is a BN254 keystore reference
-      const blsConfig = att!.bls as any;
+      // Should have ETH and BLS keys as encrypted file references, the BLS one to a BN254 keystore
+      const { bls: blsConfig } = getEncryptedAttester(keystore);
       expect(blsConfig.path).toBeDefined();
       expect(blsConfig.password).toBe(password);
 
@@ -899,7 +890,7 @@ describe('validator keys utilities', () => {
           count: 1,
           publishers: [publisherKey],
           mnemonic: TEST_MNEMONIC,
-          feeRecipient: ('0x' + '0f'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -925,7 +916,7 @@ describe('validator keys utilities', () => {
           count: 2,
           publishers: [publisherKeyNoPrefix],
           mnemonic: TEST_MNEMONIC,
-          feeRecipient: ('0x' + '0d'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -951,7 +942,7 @@ describe('validator keys utilities', () => {
             count: 1,
             publishers: [invalidPublisherKey],
             mnemonic: TEST_MNEMONIC,
-            feeRecipient: ('0x' + '0c'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
           log,
         ),
@@ -972,7 +963,7 @@ describe('validator keys utilities', () => {
           count: 1,
           publishers: [publisherKey1, publisherKey2],
           mnemonic: TEST_MNEMONIC,
-          feeRecipient: ('0x' + '0e'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -995,7 +986,7 @@ describe('validator keys utilities', () => {
           count: 1,
           mnemonic: TEST_MNEMONIC,
           fundingAccount: fundingKey,
-          feeRecipient: ('0x' + '11'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         s => s,
       );
@@ -1015,14 +1006,15 @@ describe('validator keys utilities', () => {
           mnemonic: TEST_MNEMONIC,
           fundingAccount: fundingAddress,
           remoteSigner,
-          feeRecipient: ('0x' + '12'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         s => s,
       );
       const keystore: KeyStore = loadKeystoreFile(path);
-      const funder = keystore.fundingAccount as any;
-      expect(funder.remoteSignerUrl).toBe(remoteSigner);
-      expect(funder.address.toString().toLowerCase()).toBe(fundingAddress);
+      expect(keystore.fundingAccount).toEqual({
+        address: EthAddress.fromString(fundingAddress),
+        remoteSignerUrl: remoteSigner,
+      });
     });
 
     it('rejects a funding-account address without a remote signer', async () => {
@@ -1034,7 +1026,7 @@ describe('validator keys utilities', () => {
             count: 1,
             mnemonic: TEST_MNEMONIC,
             fundingAccount: '0x' + '03'.repeat(20),
-            feeRecipient: ('0x' + '13'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
           s => s,
         ),
@@ -1050,7 +1042,7 @@ describe('validator keys utilities', () => {
             count: 1,
             mnemonic: TEST_MNEMONIC,
             fundingAccount: '0xdead',
-            feeRecipient: ('0x' + '14'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
           s => s,
         ),
@@ -1068,12 +1060,12 @@ describe('validator keys utilities', () => {
           fundingAccount: '0x' + 'cd'.repeat(32),
           password: 'funding-test-pw',
           encryptedKeystoreDir: tmp,
-          feeRecipient: ('0x' + '15'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         s => s,
       );
       const keystore: KeyStore = loadKeystoreFile(path);
-      const funder = keystore.fundingAccount as any;
+      const funder = getKeyFile(keystore.fundingAccount);
       expect(typeof funder.path).toBe('string');
       expect(existsSync(funder.path)).toBe(true);
     });
@@ -1081,21 +1073,22 @@ describe('validator keys utilities', () => {
 
   describe('materialization helpers (invoked directly)', () => {
     it('replaces plaintext keys with file references', async () => {
-      const validators = [
-        { attester: '0x' + '0a'.repeat(32), feeRecipient: ('0x' + '09'.repeat(32)) as unknown as AztecAddress },
+      const validators: ValidatorKeyStore[] = [
+        { attester: ethPrivateKeySchema.parse('0x' + '0a'.repeat(32)), feeRecipient },
         {
-          attester: { eth: '0x' + '0b'.repeat(32), bls: '0x' + '0c'.repeat(32) },
-          feeRecipient: ('0x' + '08'.repeat(32)) as unknown as AztecAddress,
+          attester: {
+            eth: ethPrivateKeySchema.parse('0x' + '0b'.repeat(32)),
+            bls: blsPrivateKeySchema.parse('0x' + '0c'.repeat(32)),
+          },
+          feeRecipient,
         },
-      ] as any;
+      ];
       const dirA = mkdtempSync(join(tmpdir(), 'aztec-mat-a-'));
       await writeEthJsonV3ToFile(validators, { outDir: dirA, password: '' });
       await writeBlsBn254ToFile(validators, { outDir: dirA, password: '' });
-      const a0 = validators[0] as any;
-      const a1 = validators[1] as any;
-      expect(typeof a0.attester.path === 'string' || typeof a0.attester.eth?.path === 'string').toBeTruthy();
-      expect(typeof a1.attester.eth.path).toBe('string');
-      expect(typeof a1.attester.bls.path).toBe('string');
+      const keyFile = { path: expect.any(String), password: '' };
+      expect(validators[0].attester).toEqual(keyFile);
+      expect(validators[1].attester).toEqual({ eth: keyFile, bls: keyFile });
       rmSync(dirA, { recursive: true, force: true });
     });
   });
@@ -1108,10 +1101,10 @@ describe('validator keys utilities', () => {
         validators: [
           {
             attester: '0x' + '0a'.repeat(32),
-            feeRecipient: ('0x' + '06'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
           },
         ],
-      } as any;
+      };
       writeFileSync(existing, JSON.stringify(baseKeystore, null, 2), 'utf-8');
 
       const logs: string[] = [];
@@ -1122,7 +1115,7 @@ describe('validator keys utilities', () => {
           dataDir: tmp,
           count: 2,
           mnemonic: TEST_MNEMONIC,
-          feeRecipient: ('0x' + '06'.repeat(32)) as unknown as AztecAddress,
+          feeRecipient,
         },
         log,
       );
@@ -1135,17 +1128,17 @@ describe('validator keys utilities', () => {
 
     it('throws if keystore schema validation fails', async () => {
       const missing = join(tmp, 'missing-fee.json');
-      const badKeystore = { schemaVersion: 1, validators: [{}] } as any;
+      const badKeystore = { schemaVersion: 1, validators: [{}] };
       writeFileSync(missing, JSON.stringify(badKeystore, null, 2), 'utf-8');
       await expect(
         addValidatorKeys(
           missing,
+          // @ts-expect-error no feeRecipient provided and none in file
           {
             dataDir: tmp,
             count: 1,
             mnemonic: TEST_MNEMONIC,
-            // no feeRecipient provided and none in file
-          } as any,
+          },
           () => {},
         ),
       ).rejects.toThrow('Schema validation failed');
@@ -1156,7 +1149,7 @@ describe('validator keys utilities', () => {
     const writeBaseKeystore = (path: string, extra: Record<string, unknown> = {}) => {
       const baseKeystore = {
         schemaVersion: 1,
-        validators: [{ attester: '0x' + '0a'.repeat(32), feeRecipient: ('0x' + '06'.repeat(32)) as unknown as string }],
+        validators: [{ attester: '0x' + '0a'.repeat(32), feeRecipient: '0x' + '06'.repeat(32) }],
         ...extra,
       };
       writeFileSync(path, JSON.stringify(baseKeystore, null, 2), 'utf-8');
@@ -1198,9 +1191,10 @@ describe('validator keys utilities', () => {
       await setFundingAccount(existing, fundingAddress, { remoteSigner }, s => s);
 
       const updated: KeyStore = loadKeystoreFile(existing);
-      const funder = updated.fundingAccount as any;
-      expect(funder.remoteSignerUrl).toBe(remoteSigner);
-      expect(funder.address.toString().toLowerCase()).toBe(fundingAddress);
+      expect(updated.fundingAccount).toEqual({
+        address: EthAddress.fromString(fundingAddress),
+        remoteSignerUrl: remoteSigner,
+      });
     });
 
     it('inherits the keystore remote signer for an address when --remote-signer is omitted', async () => {
@@ -1212,9 +1206,7 @@ describe('validator keys utilities', () => {
 
       const updated: KeyStore = loadKeystoreFile(existing);
       // Stored as a bare address (no inline remoteSignerUrl); resolved via the keystore-level signer at runtime.
-      const funder = updated.fundingAccount as any;
-      expect(funder.remoteSignerUrl).toBeUndefined();
-      expect(funder.toString().toLowerCase()).toBe(fundingAddress);
+      expect(updated.fundingAccount).toEqual(EthAddress.fromString(fundingAddress));
     });
 
     it('rejects an address without a remote signer', async () => {
@@ -1240,7 +1232,7 @@ describe('validator keys utilities', () => {
       await setFundingAccount(existing, '0x' + 'cd'.repeat(32), { password: '', encryptedKeystoreDir: tmp }, s => s);
 
       const updated: KeyStore = loadKeystoreFile(existing);
-      const funder = updated.fundingAccount as any;
+      const funder = getKeyFile(updated.fundingAccount);
       expect(typeof funder.path).toBe('string');
       expect(existsSync(funder.path)).toBe(true);
     });
@@ -1254,7 +1246,7 @@ describe('validator keys utilities', () => {
       await generateBlsKeypair({ mnemonic: TEST_MNEMONIC, out }, log);
       expect(existsSync(out)).toBe(true);
       expect(logs.some(l => l.includes('Wrote BLS keypair to'))).toBe(true);
-      const obj = JSON.parse(readFileSync(out, 'utf-8')) as any;
+      const obj = JSON.parse(readFileSync(out, 'utf-8'));
       expect(obj).toHaveProperty('privateKey');
       expect(obj).toHaveProperty('publicKey');
       expect(obj.path).toBe('m/12381/3600/0/0/0');
@@ -1282,7 +1274,7 @@ describe('validator keys utilities', () => {
             file: 'staker-test.json',
             count: 1,
             mnemonic: TEST_MNEMONIC,
-            feeRecipient: ('0x' + '04'.repeat(32)) as unknown as AztecAddress,
+            feeRecipient,
             stakerOutput: true,
             // Missing gseAddress
             l1RpcUrls: ['http://localhost:8545'],

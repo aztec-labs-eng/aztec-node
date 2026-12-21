@@ -102,10 +102,8 @@ export class MerkleTreesFacade implements MerkleTreeReadOperations {
     return resp ? deserializeIndexedLeaf(resp) : undefined;
   }
 
-  async getLeafValue<ID extends MerkleTreeId>(
-    treeId: ID,
-    leafIndex: bigint,
-  ): Promise<MerkleTreeLeafType<ID> | undefined> {
+  getLeafValue<ID extends MerkleTreeId>(treeId: ID, leafIndex: bigint): Promise<MerkleTreeLeafType<ID> | undefined>;
+  async getLeafValue(treeId: MerkleTreeId, leafIndex: bigint): Promise<MerkleTreeLeafType<MerkleTreeId> | undefined> {
     const resp = await this.instance.getLeafValue(treeId, this.revision, leafIndex);
 
     if (!resp) {
@@ -114,9 +112,9 @@ export class MerkleTreesFacade implements MerkleTreeReadOperations {
 
     const leaf = deserializeLeafValue(resp);
     if (leaf instanceof Fr) {
-      return treeId === MerkleTreeId.ARCHIVE ? (new BlockHash(leaf) as any) : (leaf as any);
+      return treeId === MerkleTreeId.ARCHIVE ? new BlockHash(leaf) : leaf;
     } else {
-      return leaf.toBuffer() as any;
+      return leaf.toBuffer();
     }
   }
 
@@ -134,7 +132,7 @@ export class MerkleTreesFacade implements MerkleTreeReadOperations {
   async getSiblingPath<N extends number>(treeId: MerkleTreeId, leafIndex: bigint): Promise<SiblingPath<N>> {
     const siblingPath = await this.instance.getSiblingPath(treeId, this.revision, leafIndex);
 
-    return new SiblingPath(siblingPath.length, siblingPath) as any;
+    return new SiblingPath<N>(siblingPath.length as N, siblingPath);
   }
 
   async getStateReference(): Promise<StateReference> {
@@ -203,7 +201,7 @@ export class MerkleTreesForkFacade extends MerkleTreesFacade implements MerkleTr
     await this.instance.appendLeaves(
       treeId,
       this.revision.forkId,
-      leaves.map(leaf => serializeLeaf(hydrateLeaf(treeId, leaf as any))),
+      leaves.map(leaf => serializeLeaf(hydrateLeaf(treeId, leaf))),
     );
   }
 
@@ -217,7 +215,7 @@ export class MerkleTreesForkFacade extends MerkleTreesFacade implements MerkleTr
 
     return {
       newSubtreeSiblingPath: new SiblingPath<SubtreeSiblingPathHeight>(
-        resp.subtreePath.length as any,
+        resp.subtreePath.length as SubtreeSiblingPathHeight,
         resp.subtreePath,
       ),
       sortedNewLeaves: resp.sortedLeaves
@@ -228,7 +226,7 @@ export class MerkleTreesForkFacade extends MerkleTreesFacade implements MerkleTr
       lowLeavesWitnessData: resp.lowLeafWitnessData.map(data => ({
         index: BigInt(data.index),
         leafPreimage: deserializeIndexedLeaf(data.leaf),
-        siblingPath: new SiblingPath<TreeHeight>(data.path.length as any, data.path),
+        siblingPath: new SiblingPath<TreeHeight>(data.path.length as TreeHeight, data.path),
       })),
     };
   }
@@ -244,12 +242,12 @@ export class MerkleTreesForkFacade extends MerkleTreesFacade implements MerkleTr
       lowLeavesWitnessData: resp.lowLeafWitnessData.map(data => ({
         index: BigInt(data.index),
         leafPreimage: deserializeIndexedLeaf(data.leaf),
-        siblingPath: new SiblingPath<TreeHeight>(data.path.length as any, data.path),
+        siblingPath: new SiblingPath<TreeHeight>(data.path.length as TreeHeight, data.path),
       })),
       insertionWitnessData: resp.insertionWitnessData.map(data => ({
         index: BigInt(data.index),
         leafPreimage: deserializeIndexedLeaf(data.leaf),
-        siblingPath: new SiblingPath<TreeHeight>(data.path.length as any, data.path),
+        siblingPath: new SiblingPath<TreeHeight>(data.path.length as TreeHeight, data.path),
       })),
     };
   }

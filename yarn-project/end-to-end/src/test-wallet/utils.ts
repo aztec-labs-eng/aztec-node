@@ -188,7 +188,7 @@ export class AztecNodeProxy {
           return Reflect.get(obj, prop, receiver);
         }
         // Everything else is forwarded to the current target node.
-        const val = (obj.target as unknown as Record<string | symbol, unknown>)[prop];
+        const val = obj.target[prop as keyof AztecNode];
         return typeof val === 'function' ? val.bind(obj.target) : val;
       },
     });

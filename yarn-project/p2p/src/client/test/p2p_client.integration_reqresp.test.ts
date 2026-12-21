@@ -12,10 +12,9 @@ import type { P2PClient } from '../../client/p2p_client.js';
 import { type P2PConfig, getP2PDefaultConfig } from '../../config.js';
 import type { AttestationPool } from '../../mem_pools/attestation_pool/attestation_pool.js';
 import type { TxPoolV2 } from '../../mem_pools/tx_pool_v2/interfaces.js';
-import type { LibP2PService } from '../../services/libp2p/libp2p_service.js';
-import type { ReqRespInterface } from '../../services/reqresp/interface.js';
 import { ReqRespSubProtocol } from '../../services/reqresp/interface.js';
 import { ReqRespStatus } from '../../services/reqresp/status.js';
+import { getLibP2PService } from '../../test-helpers/client-internals.js';
 import { makeAndStartTestP2PClients } from '../../test-helpers/make-test-p2p-clients.js';
 import { MockGossipSubNetwork } from '../../test-helpers/mock-pubsub.js';
 import { createMockTxWithMetadata } from '../../test-helpers/mock-tx-helpers.js';
@@ -99,18 +98,6 @@ describe('p2p client integration reqresp', () => {
     await sleep(1000);
   };
 
-  /** Extracts the reqresp interface from a P2PClient via the private p2pService. */
-  const getReqResp = (client: P2PClient): ReqRespInterface => {
-    const p2pService = (client as any).p2pService as LibP2PService;
-    return (p2pService as any).reqresp as ReqRespInterface;
-  };
-
-  /** Extracts the peer ID from a P2PClient via the mock PubSub node. */
-  const getPeerId = (client: P2PClient) => {
-    const p2pService = (client as any).p2pService as LibP2PService;
-    return (p2pService as any).node.peerId;
-  };
-
   it('sendRequestToPeer routes to the correct peer handler', async () => {
     const numberOfNodes = 2;
     const mockGossipSubNetwork = new MockGossipSubNetwork();
@@ -138,8 +125,8 @@ describe('p2p client integration reqresp', () => {
     txPool.getTxByHash.mockImplementation((hash: TxHash) => Promise.resolve(hash.equals(txHash) ? tx : undefined));
 
     // Get node-1's peer ID and node-2's reqresp
-    const node1PeerId = getPeerId(clients[0]);
-    const reqresp = getReqResp(clients[1]);
+    const node1PeerId = getLibP2PService(clients[0])['node'].peerId;
+    const reqresp = getLibP2PService(clients[1])['reqresp'];
 
     // Send a direct request to node-1
     const response = await reqresp.sendRequestToPeer(

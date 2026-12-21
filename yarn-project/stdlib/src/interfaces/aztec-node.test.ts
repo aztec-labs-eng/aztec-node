@@ -204,7 +204,8 @@ describe('AztecNodeApiSchema', () => {
 
     // A key that is not a selector is dropped on the way in, as for every other block selector.
     await context.client.getBlockHashMembershipWitnessAtArchive(
-      { archive, futureOption: true } as unknown as ArchiveBlockParameter,
+      // @ts-expect-error an option this version of the API does not know
+      { archive, futureOption: true },
       BlockHash.random(),
     );
     expect(handler.lastGetBlockHashMembershipWitnessAtArchiveArgs?.[0]).toEqual({ archive });
@@ -258,7 +259,8 @@ describe('AztecNodeApiSchema', () => {
     // A client built against a later version of the API sends fields this one has never heard of, in the selector
     // and in the options alike. The handler is served the request without them rather than the call being refused.
     await context.client.getBlock(
-      { number: BlockNumber(1), futureOption: true } as unknown as BlockParameter,
+      // @ts-expect-error an option this version of the API does not know
+      { number: BlockNumber(1), futureOption: true },
       {
         includeTransactions: true,
         futureOption: true,
@@ -268,10 +270,12 @@ describe('AztecNodeApiSchema', () => {
 
     // An invalid value for a key it does know still fails, whatever else rides along.
     await expect(
-      context.client.getBlock({ number: -1, futureOption: true } as unknown as BlockParameter),
+      // @ts-expect-error a negative block number and an unknown option
+      context.client.getBlock({ number: -1, futureOption: true }),
     ).rejects.toThrow();
     // So does an object left naming no block at all.
-    await expect(context.client.getBlock({ futureOption: true } as unknown as BlockParameter)).rejects.toThrow();
+    // @ts-expect-error a selector with nothing but an unknown option
+    await expect(context.client.getBlock({ futureOption: true })).rejects.toThrow();
   });
 
   it('getBlockData', async () => {
@@ -409,7 +413,8 @@ describe('AztecNodeApiSchema', () => {
     await expect(
       context.client.getPrivateLogsByTags({
         tags: [SiloedTag.random()],
-        referenceBlock: BlockNumber(1) as unknown as BlockHash,
+        // @ts-expect-error a bare block number is not a valid anchor
+        referenceBlock: BlockNumber(1),
       }),
     ).rejects.toThrow();
   });
@@ -502,8 +507,8 @@ describe('AztecNodeApiSchema', () => {
     if (typeof block === 'object' && 'archive' in block) {
       expect(handler.lastReferenceBlock).toEqual({ archive: expect.any(Fr) });
     } else if (BlockHash.isBlockHash(block)) {
-      expect(BlockHash.isBlockHash(handler.lastReferenceBlock)).toBe(true);
-      expect((handler.lastReferenceBlock as unknown as BlockHash).toString()).toEqual(block.toString());
+      expect(handler.lastReferenceBlock).toBeInstanceOf(BlockHash);
+      expect(String(handler.lastReferenceBlock)).toEqual(block.toString());
     } else {
       expect(handler.lastReferenceBlock).toEqual(block);
     }

@@ -103,10 +103,11 @@ export async function deployAndInitializeTokenAndBridgeContracts(
   }
 
   // initialize portal
-  await tokenPortal.write.initialize(
-    [rollupRegistryAddress.toString(), underlyingERC20Address!.toString(), bridge.address.toString()],
-    {} as any,
-  );
+  await tokenPortal.write.initialize([
+    rollupRegistryAddress.toString(),
+    underlyingERC20Address!.toString(),
+    bridge.address.toString(),
+  ]);
 
   const underlyingERC20 = getContract({
     address: underlyingERC20Address.toString(),

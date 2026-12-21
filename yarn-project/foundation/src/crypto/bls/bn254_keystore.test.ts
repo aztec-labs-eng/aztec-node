@@ -234,8 +234,8 @@ describe('BN254 Keystore', () => {
 
     it('throws on unsupported KDF function', async () => {
       const keystore = await createBn254Keystore(testPassword, testPrivateKey, testPublicKey, testPath);
-      // Manually modify to unsupported KDF
-      (keystore.crypto.kdf as any).function = 'scrypt';
+      // @ts-expect-error manually modify to an unsupported KDF, which the type does not allow
+      keystore.crypto.kdf.function = 'scrypt';
 
       expect(() => decryptBn254KeystoreFromObject(keystore, testPassword)).toThrow(Bn254KeystoreError);
       expect(() => decryptBn254KeystoreFromObject(keystore, testPassword)).toThrow(/Unsupported KDF function/);
@@ -243,8 +243,8 @@ describe('BN254 Keystore', () => {
 
     it('throws on unsupported cipher function', async () => {
       const keystore = await createBn254Keystore(testPassword, testPrivateKey, testPublicKey, testPath);
-      // Manually modify to unsupported cipher
-      (keystore.crypto.cipher as any).function = 'aes-256-gcm';
+      // @ts-expect-error manually modify to an unsupported cipher, which the type does not allow
+      keystore.crypto.cipher.function = 'aes-256-gcm';
 
       expect(() => decryptBn254KeystoreFromObject(keystore, testPassword)).toThrow(Bn254KeystoreError);
       expect(() => decryptBn254KeystoreFromObject(keystore, testPassword)).toThrow(/Unsupported cipher function/);

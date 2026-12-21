@@ -63,10 +63,10 @@ type FailedAuthHandshakeEntry = {
 };
 
 export class PeerManager implements PeerManagerInterface {
-  private cachedPeers: Map<string, CachedPeer> = new Map();
+  protected cachedPeers: Map<string, CachedPeer> = new Map();
   private heartbeatCounter: number = 0;
   private displayPeerCountsPeerHeartbeat: number = 0;
-  private timedOutPeers: Map<string, TimedOutPeer> = new Map();
+  protected timedOutPeers: Map<string, TimedOutPeer> = new Map();
   private trustedPeers: Set<string> = new Set();
   private trustedPeersInitialized: boolean = false;
   private privatePeers: Set<string> = new Set();
@@ -75,7 +75,7 @@ export class PeerManager implements PeerManagerInterface {
   private authenticatedPeerIdToValidatorAddress: Map<string, EthAddress> = new Map();
   private authenticatedValidatorAddressToPeerId: Map<string, PeerId> = new Map();
   private peersToBeDisconnected: Set<string> = new Set();
-  private failedAuthHandshakes: Map<string, FailedAuthHandshakeEntry> = new Map();
+  protected failedAuthHandshakes: Map<string, FailedAuthHandshakeEntry> = new Map();
   private validatorAddresses: EthAddress[] = [];
   private initializedPreferredPeers: boolean = false;
   private consecutiveZeroPeerHeartbeats: number = 0;
@@ -83,7 +83,7 @@ export class PeerManager implements PeerManagerInterface {
   private zeroPeerWarningIssued: boolean = false;
   private lastConnectedPeerAtMs: number | undefined;
 
-  private metrics: PeerManagerMetrics;
+  protected metrics: PeerManagerMetrics;
   private handlers: {
     handleConnectedPeerEvent: (e: CustomEvent<PeerId>) => void;
     handleDisconnectedPeerEvent: (e: CustomEvent<PeerId>) => void;
@@ -95,7 +95,7 @@ export class PeerManager implements PeerManagerInterface {
     private peerDiscoveryService: PeerDiscoveryService,
     private config: P2PConfig,
     telemetryClient: TelemetryClient,
-    private logger = createLogger('p2p:peer-manager'),
+    protected logger = createLogger('p2p:peer-manager'),
     private peerScoring: PeerScoring,
     private reqresp: ReqResp,
     private readonly worldStateSynchronizer: WorldStateSynchronizer,
@@ -384,7 +384,7 @@ export class PeerManager implements PeerManagerInterface {
    * Performs Status Handshake with a connected peer.
    * @param e - The connected peer event.
    */
-  private handleConnectedPeerEvent(e: CustomEvent<PeerId>) {
+  protected handleConnectedPeerEvent(e: CustomEvent<PeerId>) {
     const peerId = e.detail;
     this.logger.verbose(`Connected to peer ${peerId.toString()}`);
     this.metrics.peerConnected(peerId);
@@ -411,7 +411,7 @@ export class PeerManager implements PeerManagerInterface {
    * Simply logs the type of disconnected peer.
    * @param e - The disconnected peer event.
    */
-  private handleDisconnectedPeerEvent(e: CustomEvent<PeerId>) {
+  protected handleDisconnectedPeerEvent(e: CustomEvent<PeerId>) {
     const peerId = e.detail;
     const peerIdStr = peerId.toString();
     this.metrics.peerDisconnected(peerId);
@@ -443,7 +443,7 @@ export class PeerManager implements PeerManagerInterface {
    * @returns True if the peer is trusted, false otherwise.
    * Note: This function will return false and log a warning if the trusted peers are not initialized.
    */
-  private isTrustedPeer(peerId: PeerId): boolean {
+  protected isTrustedPeer(peerId: PeerId): boolean {
     if (!this.trustedPeersInitialized) {
       this.logger.warn('Trusted peers not initialized, returning false');
       return false;
@@ -482,7 +482,7 @@ export class PeerManager implements PeerManagerInterface {
    * @param peerId - The peer ID.
    * @returns True if the peer is private, false otherwise.
    */
-  private isPrivatePeer(peerId: PeerId): boolean {
+  protected isPrivatePeer(peerId: PeerId): boolean {
     if (!this.privatePeersInitialized) {
       this.logger.warn('Private peers not initialized, returning false');
       return false;
@@ -506,7 +506,7 @@ export class PeerManager implements PeerManagerInterface {
    * @param peerId - The peer ID.
    * @returns True if the peer is preferred, false otherwise.
    */
-  private isPreferredPeer(peerId: PeerId): boolean {
+  protected isPreferredPeer(peerId: PeerId): boolean {
     return this.preferredPeers.has(peerId.toString());
   }
 
@@ -638,7 +638,7 @@ export class PeerManager implements PeerManagerInterface {
   /**
    * Discovers peers.
    */
-  private discover() {
+  protected discover() {
     const connections = this.libP2PNode.getConnections();
 
     const healthyConnections = this.prioritizePeers(this.pruneUnhealthyPeers(this.getNonProtectedPeers(connections)));
@@ -714,7 +714,7 @@ export class PeerManager implements PeerManagerInterface {
     return this.trustedPeers.size + this.privatePeers.size + this.preferredPeers.size;
   }
 
-  private pruneUnhealthyPeers(connections: Connection[]): Connection[] {
+  protected pruneUnhealthyPeers(connections: Connection[]): Connection[] {
     const connectedHealthyPeers: Connection[] = [];
 
     for (const peer of connections) {
@@ -767,7 +767,7 @@ export class PeerManager implements PeerManagerInterface {
     }
   }
 
-  private async goodbyeAndDisconnectPeer(peer: PeerId, reason: GoodByeReason) {
+  protected async goodbyeAndDisconnectPeer(peer: PeerId, reason: GoodByeReason) {
     this.logger.debug(`Disconnecting peer ${peer.toString()} with reason ${prettyGoodbyeReason(reason)}`);
 
     this.metrics.recordGoodbyeSent(reason);
@@ -956,7 +956,7 @@ export class PeerManager implements PeerManagerInterface {
     return true;
   }
 
-  private pruneCachedPeers() {
+  protected pruneCachedPeers() {
     let peersToDelete = this.cachedPeers.size - MAX_CACHED_PEERS;
     if (peersToDelete <= 0) {
       return;
@@ -1127,7 +1127,7 @@ export class PeerManager implements PeerManagerInterface {
   /*
    * Marks when peer fails auth handshake
    * */
-  private markAuthHandshakeFailed(peerId: PeerId) {
+  protected markAuthHandshakeFailed(peerId: PeerId) {
     const now = this.dateProvider.now();
     const peerIdStr = peerId.toString();
 
@@ -1162,7 +1162,7 @@ export class PeerManager implements PeerManagerInterface {
    * Marks when peer exchanges auth handshake
    * Removes any failed previous attempts
    * */
-  private markAuthHandshakeSuccess(peerId: PeerId) {
+  protected markAuthHandshakeSuccess(peerId: PeerId) {
     this.failedAuthHandshakes.delete(peerId.toString());
 
     const connections = this.libP2PNode.getConnections(peerId);

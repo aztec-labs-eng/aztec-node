@@ -1,13 +1,15 @@
 /* eslint-disable camelcase */
 import { GSEContract } from '@aztec-labs/ethereum/contracts';
+import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { deriveBlsKeyFromMnemonic } from '@aztec-labs/foundation/crypto/bls';
 import { computeBn254G1PublicKey, computeBn254G2PublicKey } from '@aztec-labs/foundation/crypto/bn254';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
-import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { bufferToHex } from '@aztec-labs/foundation/string';
 import type { AttesterAccount, BLSAccount, EthAccount } from '@aztec-labs/node-keystore/types';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { Buffer } from 'buffer';
+import { mock } from 'jest-mock-extended';
 import { generateMnemonic, mnemonicToAccount, privateKeyToAddress } from 'viem/accounts';
 
 import { assertWithinProofOfPossessionGasLimit, processAttesterAccounts } from './staker.js';
@@ -25,9 +27,7 @@ function deriveKeysFromMnemonic(mnemonic: string, accountIndex = 0, addressIndex
   ) as BLSAccount;
 
   return {
-    ethPrivateKey: account.getHdKey().privateKey
-      ? (bufferToHex(Buffer.from(account.getHdKey().privateKey!)) as EthAccount)
-      : (account.address as any),
+    ethPrivateKey: bufferToHex(Buffer.from(account.getHdKey().privateKey!)) as EthAccount,
     blsPrivateKey,
   };
 }
@@ -42,7 +42,7 @@ describe('staker command', () => {
     makeRegistrationTupleCalls = [];
 
     // Mock GSEContract with makeRegistrationTuple
-    mockGse = {
+    mockGse = mock<GSEContract>({
       makeRegistrationTuple: (secretKey: bigint) => {
         makeRegistrationTupleCallCount++;
         makeRegistrationTupleCalls.push(secretKey);
@@ -51,12 +51,13 @@ describe('staker command', () => {
         // In reality, this would call the contract
         const x = BigInt('0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef');
         const y = BigInt('0xfedcba0987654321fedcba0987654321fedcba0987654321fedcba0987654321');
-        return {
+        return Promise.resolve({
           proofOfPossession: { x, y },
-          publicKey: { x, y },
-        };
+          publicKeyInG1: { x, y },
+          publicKeyInG2: { x0: x, x1: x, y0: y, y1: y },
+        });
       },
-    } as any;
+    });
   });
 
   describe('processAttesterAccounts', () => {
@@ -195,7 +196,7 @@ describe('staker command', () => {
       const mnemonic = generateRandomMnemonic();
       const { ethPrivateKey } = deriveKeysFromMnemonic(mnemonic);
 
-      const attester: AttesterAccount = ethPrivateKey as any;
+      const attester: AttesterAccount = ethPrivateKey;
 
       const results = await processAttesterAccounts(attester, mockGse);
 
@@ -223,7 +224,7 @@ describe('staker command', () => {
 
       const attester: AttesterAccount = {
         eth: {
-          address: '0x1234567890123456789012345678901234567890' as unknown as EthAddress,
+          address: EthAddress.fromString('0x1234567890123456789012345678901234567890'),
           remoteSignerUrl: 'http://test',
         },
         bls: blsPrivateKey,
@@ -242,7 +243,7 @@ describe('staker command', () => {
       const mnemonicConfig = {
         mnemonic,
         addressIndex: 0,
-      } as any;
+      };
 
       const results = await processAttesterAccounts(mnemonicConfig, mockGse);
 
@@ -348,19 +349,16 @@ describe('staker command', () => {
         (err: Error) => err.message,
       );
 
-    const gseWithLimit = (limit: bigint) =>
-      ({
-        ...mockGse,
-        address: { toString: () => '0x' + '12'.repeat(20) },
-        client: {
-          readContract: ({ functionName }: { functionName: string }) => {
-            if (functionName !== 'proofOfPossessionGasLimit') {
-              throw new Error(`Unexpected call to ${functionName}`);
-            }
-            return Promise.resolve(limit);
-          },
-        },
-      }) as unknown as GSEContract;
+    const gseWithLimit = (limit: bigint) => {
+      const failOnUnexpectedCall = () => {
+        throw new Error('Unexpected call to the L1 client');
+      };
+      const client = mock<ViemPublicClient>({}, { fallbackMockImplementation: failOnUnexpectedCall });
+      client.readContract
+        .calledWith(expect.objectContaining({ functionName: 'proofOfPossessionGasLimit' }))
+        .mockResolvedValue(limit);
+      return new GSEContract(client, EthAddress.fromString('0x' + '12'.repeat(20)));
+    };
 
     it('accepts keys estimated within the GSE proof-of-possession gas limit', async () => {
       const outputs = await outputsFor(['m/12381/3600/0/0/1', 'm/12381/3600/0/0/384795']);

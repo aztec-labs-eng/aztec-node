@@ -13,7 +13,7 @@ describe('applyPublicDataOverrides', () => {
 
   beforeEach(() => {
     fork = mock<MerkleTreeWriteOperations>();
-    fork.sequentialInsert.mockResolvedValue({ lowLeavesWitnesses: [], insertionWitnesses: [] } as any);
+    fork.sequentialInsert.mockResolvedValue({ lowLeavesWitnessData: [], insertionWitnessData: [] });
   });
 
   it('does nothing when overrides is undefined', async () => {

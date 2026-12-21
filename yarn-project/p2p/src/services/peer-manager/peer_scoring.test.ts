@@ -245,7 +245,7 @@ describe('PeerScoring', () => {
 
     // The sweep dropped the expired ban from the map proactively, without a getScore read, and kept
     // the active one.
-    const bannedPeers = (peerScoring as any).bannedPeers as Map<string, unknown>;
+    const bannedPeers = peerScoring['bannedPeers'];
     expect(bannedPeers.has(expiredPeer)).toBe(false);
     expect(bannedPeers.has(activePeer)).toBe(true);
   });

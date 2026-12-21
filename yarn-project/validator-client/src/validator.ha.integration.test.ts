@@ -19,6 +19,7 @@ import type { P2P, TxProvider } from '@aztec-labs/p2p';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import type { L2BlockSink, L2BlockSource } from '@aztec-labs/stdlib/block';
 import { CheckpointReexecutionTracker } from '@aztec-labs/stdlib/checkpoint';
+import { EmptyL1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import { TestRollupFeeConfigProvider } from '@aztec-labs/stdlib/gas';
 import type {
   SlasherConfig,
@@ -113,10 +114,11 @@ describe('ValidatorClient HA Integration', () => {
     worldState = mock<WorldStateSynchronizer>();
     epochCache = mock<EpochCache>();
     epochCache.getL1Constants.mockReturnValue({
+      ...EmptyL1RollupConstants,
       l1GenesisTime: 0n,
       slotDuration,
       ethereumSlotDuration: 4,
-    } as any);
+    });
     // Default mock: return all addresses passed (all are in committee)
     epochCache.filterInCommittee.mockImplementation((_slot, addresses) =>
       Promise.resolve(makeMembershipLookup(addresses)),
@@ -192,9 +194,8 @@ describe('ValidatorClient HA Integration', () => {
     }
 
     // Close pglite instance
-    if (pglite) {
+    if (pglite && !pglite.closed) {
       await pglite.close();
-      pglite = undefined as any;
     }
   });
 
@@ -217,7 +218,7 @@ describe('ValidatorClient HA Integration', () => {
     // Track pool for cleanup
     pools.push(pool);
     // Create HA signer with pglite pool
-    const { signer: haSigner } = await createHASigner(config, { pool: pool as any });
+    const { signer: haSigner } = await createHASigner(config, { pool });
 
     // Create base keystore
     const baseKeyStore = NodeKeystoreAdapter.fromKeyStoreManager(keyStoreManager);
@@ -260,7 +261,7 @@ describe('ValidatorClient HA Integration', () => {
       l1ToL2MessageSource,
       config,
       blobClient,
-      undefined as unknown as ValidatorHASigner,
+      haSigner,
       dateProvider,
       getTelemetryClient(),
     ) as ValidatorClient;
@@ -344,7 +345,7 @@ describe('ValidatorClient HA Integration', () => {
       expect(failureCount).toBe(4);
 
       // Verify the successful proposal is valid
-      const successfulResult = results.find(r => r.status === 'fulfilled') as PromiseFulfilledResult<any> | undefined;
+      const successfulResult = results.find(r => r.status === 'fulfilled');
       expect(successfulResult).toBeDefined();
       expect(successfulResult?.value).toBeDefined();
       expect(successfulResult?.value?.getSender()).toEqual(proposerAddress);
@@ -455,7 +456,7 @@ describe('ValidatorClient HA Integration', () => {
       // Count total attestations across all validators
       // HA coordination will ensure only one validator succeeds per address
       const totalAttestations = results
-        .filter((r): r is PromiseFulfilledResult<any> => r.status === 'fulfilled')
+        .filter(r => r.status === 'fulfilled')
         .reduce((sum, r) => sum + r.value.length, 0);
 
       // We have 5 validator addresses, so total attestations should be 5

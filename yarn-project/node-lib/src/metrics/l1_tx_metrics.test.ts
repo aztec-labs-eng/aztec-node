@@ -41,9 +41,9 @@ describe('L1TxMetrics', () => {
         return { record: (v: number) => values.push(v) } as Histogram;
       },
       createUpDownCounter: () => ({ add: () => {} }) as UpDownCounter,
-      createGauge: () => ({ record: () => {} }) as any,
-      createObservableGauge: () => ({ addCallback: () => {}, removeCallback: () => {} }) as any,
-      createObservableUpDownCounter: () => ({ addCallback: () => {}, removeCallback: () => {} }) as any,
+      createGauge: () => ({ record: () => {} }),
+      createObservableGauge: () => ({ addCallback: () => {}, removeCallback: () => {} }),
+      createObservableUpDownCounter: () => ({ addCallback: () => {}, removeCallback: () => {} }),
       addBatchObservableCallback: () => {},
       removeBatchObservableCallback: () => {},
     };

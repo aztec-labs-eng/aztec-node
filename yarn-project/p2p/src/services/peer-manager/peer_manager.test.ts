@@ -16,10 +16,10 @@ import type {
 import { PeerErrorSeverity } from '@aztec-labs/stdlib/p2p';
 import { Attributes, getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { jest } from '@jest/globals';
-import type { PeerId } from '@libp2p/interface';
+import type { Connection, PeerId, PeerStore } from '@libp2p/interface';
 import { peerIdFromString } from '@libp2p/peer-id';
 import { createSecp256k1PeerId } from '@libp2p/peer-id-factory';
-import { type Multiaddr, multiaddr } from '@multiformats/multiaddr';
+import { multiaddr } from '@multiformats/multiaddr';
 import { type ENR, SignableENR } from '@nethermindeth/enr';
 import { Buffer } from 'buffer';
 import { type MockProxy, mock } from 'jest-mock-extended';
@@ -32,19 +32,82 @@ import { ReqRespSubProtocol } from '../reqresp/interface.js';
 import { AuthRequest, AuthResponse, GoodByeReason, StatusMessage } from '../reqresp/protocols/index.js';
 import { ReqResp } from '../reqresp/reqresp.js';
 import { ReqRespStatus } from '../reqresp/status.js';
+import type { PeerDiscoveryService } from '../service.js';
 import { PeerManager } from './peer_manager.js';
 import { PeerScoreState, PeerScoring } from './peer_scoring.js';
 
-describe('PeerManager', () => {
-  const mockLibP2PNode: any = createMockLibP2PNode();
+/** Exposes the internals that the tests inspect, spy on or drive directly. */
+class TestPeerManager extends PeerManager {
+  declare public cachedPeers: PeerManager['cachedPeers'];
+  declare public timedOutPeers: PeerManager['timedOutPeers'];
+  declare public failedAuthHandshakes: PeerManager['failedAuthHandshakes'];
+  declare public metrics: PeerManager['metrics'];
+  declare public logger: PeerManager['logger'];
 
-  const mockPeerDiscoveryService: any = {
-    on: jest.fn(),
-    off: jest.fn(),
-    isBootstrapPeer: jest.fn().mockReturnValue(false),
-    runRandomNodesQuery: jest.fn(),
-    getKadValues: jest.fn().mockReturnValue([]),
-  };
+  public override handleConnectedPeerEvent(e: CustomEvent<PeerId>) {
+    return super.handleConnectedPeerEvent(e);
+  }
+
+  public override handleDisconnectedPeerEvent(e: CustomEvent<PeerId>) {
+    return super.handleDisconnectedPeerEvent(e);
+  }
+
+  public override discover() {
+    return super.discover();
+  }
+
+  public override isTrustedPeer(peerId: PeerId) {
+    return super.isTrustedPeer(peerId);
+  }
+
+  public override isPrivatePeer(peerId: PeerId) {
+    return super.isPrivatePeer(peerId);
+  }
+
+  public override isPreferredPeer(peerId: PeerId) {
+    return super.isPreferredPeer(peerId);
+  }
+
+  public override pruneUnhealthyPeers(connections: Connection[]) {
+    return super.pruneUnhealthyPeers(connections);
+  }
+
+  public override pruneCachedPeers() {
+    return super.pruneCachedPeers();
+  }
+
+  public override goodbyeAndDisconnectPeer(peer: PeerId, reason: GoodByeReason) {
+    return super.goodbyeAndDisconnectPeer(peer, reason);
+  }
+
+  public override markAuthHandshakeFailed(peerId: PeerId) {
+    return super.markAuthHandshakeFailed(peerId);
+  }
+
+  public override markAuthHandshakeSuccess(peerId: PeerId) {
+    return super.markAuthHandshakeSuccess(peerId);
+  }
+}
+
+// Fields are assigned after creating the mock, since mock<T>(fields) wraps them in proxies that break their private members.
+
+/** Builds one open connection to each of the given peers. */
+function connectionsTo(...peers: PeerId[]): Connection[] {
+  return peers.map(remotePeer => Object.assign(mock<Connection>(), { remotePeer }));
+}
+
+/** Builds an open connection from the given IP address, optionally of a known peer. */
+function connectionFrom(ipAddress: string, remotePeer?: PeerId): Connection {
+  const remoteAddr = multiaddr(`/ip4/${ipAddress}/tcp/8000`);
+  return Object.assign(mock<Connection>(), { remoteAddr }, remotePeer && { remotePeer });
+}
+
+describe('PeerManager', () => {
+  const mockLibP2PNode = createMockLibP2PNode();
+
+  const mockPeerDiscoveryService = mock<PeerDiscoveryService>();
+  mockPeerDiscoveryService.isBootstrapPeer.mockReturnValue(false);
+  mockPeerDiscoveryService.getKadValues.mockReturnValue([]);
 
   const mockEpochCache = mock<EpochCache>();
 
@@ -52,7 +115,7 @@ describe('PeerManager', () => {
 
   let peerScoring: PeerScoring;
 
-  let peerManager: PeerManager;
+  let peerManager: TestPeerManager;
   // The function provided to the discovery servive callback will be run here
   let discoveredPeerCallback: (enr: ENR) => Promise<void>;
 
@@ -68,10 +131,11 @@ describe('PeerManager', () => {
     mockEpochCache.getRegisteredValidators.mockResolvedValue([]);
 
     // Capture the callback for discovered peers
-    mockPeerDiscoveryService.on.mockImplementation((event: string, callback: any) => {
+    mockPeerDiscoveryService.on.mockImplementation((event: string, callback: unknown) => {
       if ((event as PeerEvent) === PeerEvent.DISCOVERED) {
-        discoveredPeerCallback = callback;
+        discoveredPeerCallback = callback as (enr: ENR) => Promise<void>;
       }
+      return mockPeerDiscoveryService;
     });
 
     mockReqResp = mock<ReqResp>();
@@ -106,6 +170,7 @@ describe('PeerManager', () => {
       const peerId = await createSecp256k1PeerId();
       mockLibP2PNode.getDialQueue.mockReturnValue([
         {
+          id: 'dial-1',
           peerId,
           status: 'queued',
           multiaddrs: [multiaddr('/ip4/127.0.0.1/tcp/8000')],
@@ -129,8 +194,9 @@ describe('PeerManager', () => {
 
     it('should handle heartbeat', async () => {
       // Mock some connected peers
-      const connections = [{ remotePeer: 'peer1' }, { remotePeer: 'peer2' }];
-      mockLibP2PNode.getConnections.mockReturnValue(connections);
+      mockLibP2PNode.getConnections.mockReturnValue(
+        connectionsTo(await createSecp256k1PeerId(), await createSecp256k1PeerId()),
+      );
 
       await peerManager.heartbeat();
 
@@ -143,7 +209,7 @@ describe('PeerManager', () => {
       const peerId2 = await createSecp256k1PeerId();
       mockLibP2PNode.getPeers.mockReturnValue([peerId, peerId2]);
 
-      const goodbyeAndDisconnectPeerSpy = jest.spyOn(peerManager as any, 'goodbyeAndDisconnectPeer');
+      const goodbyeAndDisconnectPeerSpy = jest.spyOn(peerManager, 'goodbyeAndDisconnectPeer');
 
       await peerManager.stop();
 
@@ -154,8 +220,6 @@ describe('PeerManager', () => {
   });
 
   describe('peer timeout functionality', () => {
-    const discoverOnce = () => (peerManager as unknown as { discover(): Promise<void> }).discover();
-    const timedOutPeersOf = () => (peerManager as unknown as { timedOutPeers: Map<string, unknown> }).timedOutPeers;
     it('should attempt to dial a discovered peer', async () => {
       const enr = await createMockENR();
       await discoveredPeerCallback(enr);
@@ -164,12 +228,12 @@ describe('PeerManager', () => {
     });
 
     it('should report peer count metric', async () => {
-      const recordPeerCountSpy = jest.spyOn((peerManager as any).metrics, 'recordPeerCount');
+      const recordPeerCountSpy = jest.spyOn(peerManager.metrics, 'recordPeerCount');
       const peerId = await createSecp256k1PeerId();
 
-      mockLibP2PNode.getConnections.mockReturnValue([{ remotePeer: peerId }]);
+      mockLibP2PNode.getConnections.mockReturnValue(connectionsTo(peerId));
 
-      await discoverOnce();
+      peerManager.discover();
 
       await retryFastUntil(() => recordPeerCountSpy.mock.calls.length > 0, 'peer count metric to be recorded');
 
@@ -188,12 +252,12 @@ describe('PeerManager', () => {
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 1, 'first dial to complete');
 
       // Second attempt
-      await discoverOnce();
+      peerManager.discover();
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 2, 'second dial to complete');
       expect(mockLibP2PNode.dial).toHaveBeenCalledTimes(2);
 
       // Third attempt
-      await discoverOnce();
+      peerManager.discover();
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 3, 'third dial to complete');
       expect(mockLibP2PNode.dial).toHaveBeenCalledTimes(3);
 
@@ -214,9 +278,9 @@ describe('PeerManager', () => {
       expect(mockLibP2PNode.peerStore.delete).not.toHaveBeenCalled();
 
       // Exhaust the remaining retries.
-      await discoverOnce();
+      peerManager.discover();
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 2, 'second dial to complete');
-      await discoverOnce();
+      peerManager.discover();
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 3, 'third dial to complete');
 
       // Once retries are exhausted the address-book record is removed, so a stream of
@@ -237,13 +301,13 @@ describe('PeerManager', () => {
 
       await discoveredPeerCallback(enr);
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 1, 'first dial to complete');
-      await discoverOnce();
+      peerManager.discover();
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 2, 'second dial to complete');
-      await discoverOnce();
+      peerManager.discover();
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 3, 'third dial to complete');
       // The peer is moved to the timeout set just before the delete decision, so waiting for it makes
       // the no-deletion assertion fire after exhaustion handling rather than before it could delete.
-      await retryFastUntil(() => timedOutPeersOf().has(peerId.toString()), 'exhaustion handling to complete');
+      await retryFastUntil(() => peerManager.timedOutPeers.has(peerId.toString()), 'exhaustion handling to complete');
 
       // A configured preferred peer must survive dial failure so the operator's peer stays durable.
       expect(mockLibP2PNode.peerStore.delete).not.toHaveBeenCalled();
@@ -256,16 +320,16 @@ describe('PeerManager', () => {
       // An inbound connect or a concurrent rediscovery can hold the peer while our dial fails.
       // Report the connection per-peer while the global count stays empty so dialing still runs.
       mockLibP2PNode.getConnections.mockImplementation((pid?: PeerId) =>
-        pid?.toString() === peerId.toString() ? [{ remotePeer: peerId }] : [],
+        pid?.toString() === peerId.toString() ? connectionsTo(peerId) : [],
       );
 
       await discoveredPeerCallback(enr);
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 1, 'first dial to complete');
-      await discoverOnce();
+      peerManager.discover();
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 2, 'second dial to complete');
-      await discoverOnce();
+      peerManager.discover();
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 3, 'third dial to complete');
-      await retryFastUntil(() => timedOutPeersOf().has(peerId.toString()), 'exhaustion handling to complete');
+      await retryFastUntil(() => peerManager.timedOutPeers.has(peerId.toString()), 'exhaustion handling to complete');
 
       // We hold a live connection, so the record (identity, gossipsub tags, redial addresses) must stay.
       expect(mockLibP2PNode.peerStore.delete).not.toHaveBeenCalled();
@@ -276,10 +340,10 @@ describe('PeerManager', () => {
       await discoveredPeerCallback(enr);
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 1, 'first dial to complete');
       // Second attempt - on heartbeat
-      await discoverOnce();
+      peerManager.discover();
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 2, 'second dial to complete');
       // Third attempt - on heartbeat
-      await discoverOnce();
+      peerManager.discover();
     };
 
     it('should timeout a peer after max dial attempts and ignore it for the timeout period', async () => {
@@ -353,29 +417,22 @@ describe('PeerManager', () => {
       const peerId = await enr.peerId();
       const peerIdStr = peerId.toString();
 
-      const mockConnection = {
-        remoteAddr: {
-          nodeAddress: () => ({ address: '192.168.1.100' }),
-        },
-      };
-      mockLibP2PNode.getConnections.mockReturnValue([mockConnection]);
+      mockLibP2PNode.getConnections.mockReturnValue([connectionFrom('192.168.1.100')]);
 
+      // Creating the peer manager also points discoveredPeerCallback at it
       const pm = createMockPeerManager('test', mockLibP2PNode, 3, [], [], [], {
         p2pMaxFailedAuthAttemptsAllowed: 2,
       });
-      // Re-capture the discoveredPeerCallback for this new peer manager
-      const onCalls = mockPeerDiscoveryService.on.mock.calls;
-      const lastPeerCb = onCalls[onCalls.length - 1][1];
 
       // Mark auth handshake as failed 3 times (exceeding threshold of 2)
       for (let i = 0; i < 3; i++) {
-        (pm as any).markAuthHandshakeFailed(peerId);
+        pm.markAuthHandshakeFailed(peerId);
       }
 
       expect(pm.isPeerAllowedToConnect(peerIdStr)).toBe(false);
 
       mockLibP2PNode.dial.mockClear();
-      await lastPeerCb(enr);
+      await discoveredPeerCallback(enr);
       expect(mockLibP2PNode.dial).not.toHaveBeenCalled();
     });
 
@@ -413,11 +470,7 @@ describe('PeerManager', () => {
       const healthyPeerId = await createSecp256k1PeerId();
 
       // Mock the connections to return our test peers
-      mockLibP2PNode.getConnections.mockReturnValue([
-        { remotePeer: bannedPeerId },
-        { remotePeer: disconnectPeerId },
-        { remotePeer: healthyPeerId },
-      ]);
+      mockLibP2PNode.getConnections.mockReturnValue(connectionsTo(bannedPeerId, disconnectPeerId, healthyPeerId));
 
       // Set the peer scores to trigger different states
       peerManager.penalizePeer(bannedPeerId, PeerErrorSeverity.LowToleranceError); // Will set score below -100
@@ -469,13 +522,9 @@ describe('PeerManager', () => {
       const lowScoringPeerId2 = await createSecp256k1PeerId();
 
       // Mock the connections to return our test peers
-      mockLibP2PNode.getConnections.mockReturnValue([
-        { remotePeer: lowScoringPeerId1 },
-        { remotePeer: peerId1 },
-        { remotePeer: peerId2 },
-        { remotePeer: lowScoringPeerId2 },
-        { remotePeer: peerId3 },
-      ]);
+      mockLibP2PNode.getConnections.mockReturnValue(
+        connectionsTo(lowScoringPeerId1, peerId1, peerId2, lowScoringPeerId2, peerId3),
+      );
 
       // Set the peer scores to trigger different states
       peerManager.penalizePeer(lowScoringPeerId1, PeerErrorSeverity.MidToleranceError);
@@ -540,7 +589,7 @@ describe('PeerManager', () => {
       expect(peerManager.getPeerScore(peerId.toString())).toBeLessThan(0);
 
       // Mock connections to include the trusted peer
-      mockLibP2PNode.getConnections.mockReturnValue([{ remotePeer: peerId }]);
+      mockLibP2PNode.getConnections.mockReturnValue(connectionsTo(peerId));
 
       // Trigger heartbeat which should call pruneUnhealthyPeers
       await peerManager.heartbeat();
@@ -570,7 +619,7 @@ describe('PeerManager', () => {
       peerManager.penalizePeer(trustedPeerId, PeerErrorSeverity.LowToleranceError);
 
       // Mock connections to include both peers
-      mockLibP2PNode.getConnections.mockReturnValue([{ remotePeer: untrustedPeerId }, { remotePeer: trustedPeerId }]);
+      mockLibP2PNode.getConnections.mockReturnValue(connectionsTo(untrustedPeerId, trustedPeerId));
 
       // Trigger heartbeat which should call pruneUnhealthyPeers
       await peerManager.heartbeat();
@@ -597,7 +646,7 @@ describe('PeerManager', () => {
       peerManager.addTrustedPeer(trustedPeerId);
 
       // Mock connections to include both peers
-      mockLibP2PNode.getConnections.mockReturnValue([{ remotePeer: trustedPeerId }, { remotePeer: regularPeerId }]);
+      mockLibP2PNode.getConnections.mockReturnValue(connectionsTo(trustedPeerId, regularPeerId));
 
       // Penalize both peers to give them low scores
       peerManager.penalizePeer(trustedPeerId, PeerErrorSeverity.LowToleranceError);
@@ -638,8 +687,7 @@ describe('PeerManager', () => {
         addedUnixMs: Date.now() - 1000, // Added 1 second ago
       };
 
-      // Access the private cachedPeers map using type assertion
-      const cachedPeersMap = (peerManager as any).cachedPeers;
+      const cachedPeersMap = peerManager.cachedPeers;
       cachedPeersMap.set(trustedPeerId.toString(), trustedCachedPeer);
 
       // Add many regular peers to the cache to trigger pruning
@@ -658,7 +706,7 @@ describe('PeerManager', () => {
       }
 
       // Trigger pruning of cached peers
-      (peerManager as any).pruneCachedPeers();
+      peerManager.pruneCachedPeers();
 
       // Verify that the trusted peer is still in the cache
       expect(cachedPeersMap.has(trustedPeerId.toString())).toBe(true);
@@ -670,7 +718,7 @@ describe('PeerManager', () => {
     it('should not remove trusted peers from the cache even when all peers are trusted', async () => {
       // Create multiple trusted peers exceeding the MAX_CACHED_PEERS limit
       const trustedPeerIds: PeerId[] = [];
-      const cachedPeersMap = (peerManager as any).cachedPeers;
+      const cachedPeersMap = peerManager.cachedPeers;
 
       // Clear the cache first
       cachedPeersMap.clear();
@@ -698,7 +746,7 @@ describe('PeerManager', () => {
       expect(cachedPeersMap.size).toBe(110);
 
       // Trigger pruning of cached peers
-      (peerManager as any).pruneCachedPeers();
+      peerManager.pruneCachedPeers();
 
       // Verify that all trusted peers are still in the cache (no pruning occurred)
       for (const trustedPeerId of trustedPeerIds) {
@@ -716,11 +764,8 @@ describe('PeerManager', () => {
       // Create a peer ID
       const peerId = await createSecp256k1PeerId();
 
-      // Access the private isTrustedPeer method using type assertion
-      const isTrustedPeer = (newPeerManager as any).isTrustedPeer.bind(newPeerManager);
-
       // Verify that isTrustedPeer returns false when trusted peers are not initialized
-      expect(isTrustedPeer(peerId)).toBe(false);
+      expect(newPeerManager.isTrustedPeer(peerId)).toBe(false);
     });
 
     it('should not disconnect trusted peers when max peer count is reached', async () => {
@@ -760,17 +805,13 @@ describe('PeerManager', () => {
       peerManager.penalizePeer(trustedPeerId2, PeerErrorSeverity.LowToleranceError);
 
       // Mock connections to include all peers
-      mockLibP2PNode.getConnections.mockReturnValue([
-        { remotePeer: trustedPeerId1 },
-        { remotePeer: trustedPeerId2 },
-        { remotePeer: regularPeerId1 },
-        { remotePeer: regularPeerId2 },
-        { remotePeer: regularPeerId3 },
-      ]);
+      mockLibP2PNode.getConnections.mockReturnValue(
+        connectionsTo(trustedPeerId1, trustedPeerId2, regularPeerId1, regularPeerId2, regularPeerId3),
+      );
 
       // Mock the pruneUnhealthyPeers method to return the connections unchanged
       // This ensures prioritizePeers gets the correct connections
-      jest.spyOn(peerManager as any, 'pruneUnhealthyPeers').mockImplementation(connections => connections);
+      jest.spyOn(peerManager, 'pruneUnhealthyPeers').mockImplementation(connections => connections);
 
       // First heartbeat: prioritizePeers marks peers for disconnect (sends goodbye and schedules)
       await peerManager.heartbeat();
@@ -815,7 +856,7 @@ describe('PeerManager', () => {
 
       peerManager.addPrivatePeer(privatePeerId);
 
-      mockLibP2PNode.getConnections.mockReturnValue([{ remotePeer: privatePeerId }, { remotePeer: regularPeerId }]);
+      mockLibP2PNode.getConnections.mockReturnValue(connectionsTo(privatePeerId, regularPeerId));
 
       peerManager.penalizePeer(privatePeerId, PeerErrorSeverity.LowToleranceError);
       peerManager.penalizePeer(privatePeerId, PeerErrorSeverity.LowToleranceError);
@@ -850,7 +891,7 @@ describe('PeerManager', () => {
         addedUnixMs: Date.now() - 1000,
       };
 
-      const cachedPeersMap = (peerManager as any).cachedPeers;
+      const cachedPeersMap = peerManager.cachedPeers;
       cachedPeersMap.set(privatePeerId.toString(), privateCachedPeer);
 
       for (let i = 0; i < 101; i++) {
@@ -866,7 +907,7 @@ describe('PeerManager', () => {
         cachedPeersMap.set(regularPeerId.toString(), regularCachedPeer);
       }
 
-      (peerManager as any).pruneCachedPeers();
+      peerManager.pruneCachedPeers();
 
       expect(cachedPeersMap.has(privatePeerId.toString())).toBe(true);
       expect(cachedPeersMap.size).toBeLessThanOrEqual(100);
@@ -877,9 +918,7 @@ describe('PeerManager', () => {
 
       const peerId = await createSecp256k1PeerId();
 
-      const isPrivatePeer = (newPeerManager as any).isPrivatePeer.bind(newPeerManager);
-
-      expect(isPrivatePeer(peerId)).toBe(false);
+      expect(newPeerManager.isPrivatePeer(peerId)).toBe(false);
     });
 
     it('should initialize private peers from config', async () => {
@@ -891,9 +930,7 @@ describe('PeerManager', () => {
 
       await newPeerManager.initializePeers();
 
-      const isPrivatePeer = (newPeerManager as any).isPrivatePeer.bind(newPeerManager);
-
-      expect(isPrivatePeer(peerId)).toBe(true);
+      expect(newPeerManager.isPrivatePeer(peerId)).toBe(true);
     });
 
     it('should handle a peer being both trusted and private', async () => {
@@ -902,7 +939,7 @@ describe('PeerManager', () => {
       peerManager.addTrustedPeer(trustedAndPrivatePeerId);
       peerManager.addPrivatePeer(trustedAndPrivatePeerId);
 
-      mockLibP2PNode.getConnections.mockReturnValue([{ remotePeer: trustedAndPrivatePeerId }]);
+      mockLibP2PNode.getConnections.mockReturnValue(connectionsTo(trustedAndPrivatePeerId));
 
       mockLibP2PNode.getPeers.mockReturnValue([trustedAndPrivatePeerId]);
 
@@ -931,7 +968,7 @@ describe('PeerManager', () => {
 
       peerManager.addPreferredPeer(preferredPeerId);
 
-      mockLibP2PNode.getConnections.mockReturnValue([{ remotePeer: preferredPeerId }, { remotePeer: regularPeerId }]);
+      mockLibP2PNode.getConnections.mockReturnValue(connectionsTo(preferredPeerId, regularPeerId));
 
       peerManager.penalizePeer(preferredPeerId, PeerErrorSeverity.LowToleranceError);
       peerManager.penalizePeer(preferredPeerId, PeerErrorSeverity.LowToleranceError);
@@ -966,7 +1003,7 @@ describe('PeerManager', () => {
         addedUnixMs: Date.now() - 1000,
       };
 
-      const cachedPeersMap = (peerManager as any).cachedPeers;
+      const cachedPeersMap = peerManager.cachedPeers;
       cachedPeersMap.set(preferredPeerId.toString(), preferredCachePeer);
 
       for (let i = 0; i < 101; i++) {
@@ -982,7 +1019,7 @@ describe('PeerManager', () => {
         cachedPeersMap.set(regularPeerId.toString(), regularCachedPeer);
       }
 
-      (peerManager as any).pruneCachedPeers();
+      peerManager.pruneCachedPeers();
 
       expect(cachedPeersMap.has(preferredPeerId.toString())).toBe(true);
       expect(cachedPeersMap.size).toBeLessThanOrEqual(100);
@@ -993,9 +1030,7 @@ describe('PeerManager', () => {
 
       const peerId = await createSecp256k1PeerId();
 
-      const isPreferredPeer = (newPeerManager as any).isPreferredPeer.bind(newPeerManager);
-
-      expect(isPreferredPeer(peerId)).toBe(false);
+      expect(newPeerManager.isPreferredPeer(peerId)).toBe(false);
     });
 
     it('should initialize preferred peers from config', async () => {
@@ -1010,9 +1045,7 @@ describe('PeerManager', () => {
       newPeerManager.registerThisValidatorAddresses(validatorAddress);
       await newPeerManager.heartbeat();
 
-      const isPreferredPeer = (newPeerManager as any).isPreferredPeer.bind(newPeerManager);
-
-      expect(isPreferredPeer(peerId)).toBe(true);
+      expect(newPeerManager.isPreferredPeer(peerId)).toBe(true);
     });
 
     describe('updatePreferredPeers', () => {
@@ -1025,7 +1058,7 @@ describe('PeerManager', () => {
         return { peerId, enr: enr.encodeTxt() };
       };
 
-      let node: any;
+      let node: ReturnType<typeof createMockLibP2PNode>;
       let manager: PeerManager;
 
       beforeEach(() => {
@@ -1043,7 +1076,7 @@ describe('PeerManager', () => {
 
         const [mergedPeerId, mergedData] = node.peerStore.merge.mock.calls[0];
         expect(mergedPeerId.toString()).toEqual(peer.peerId.toString());
-        expect(mergedData.multiaddrs.map((addr: Multiaddr) => addr.toString())).toEqual(['/ip4/127.0.0.1/tcp/9001']);
+        expect(mergedData.multiaddrs!.map(addr => addr.toString())).toEqual(['/ip4/127.0.0.1/tcp/9001']);
       });
 
       it('removes peers that are no longer preferred', async () => {
@@ -1061,9 +1094,7 @@ describe('PeerManager', () => {
 
       it('disconnects a removed peer that is no longer authenticated when only validators are allowed', async () => {
         const validatorOnlyNode = createMockLibP2PNode([], []);
-        validatorOnlyNode.getConnections.mockImplementation((peerId?: PeerId) =>
-          peerId ? [{ remotePeer: peerId }] : [],
-        );
+        validatorOnlyNode.getConnections.mockImplementation(peerId => (peerId ? connectionsTo(peerId) : []));
         const validatorOnlyManager = createMockPeerManager('test', validatorOnlyNode, 3, [], [], [], {
           p2pAllowOnlyValidators: true,
         });
@@ -1077,7 +1108,7 @@ describe('PeerManager', () => {
       });
 
       it('keeps a removed peer connected when validator-only mode is off', async () => {
-        node.getConnections.mockImplementation((peerId?: PeerId) => (peerId ? [{ remotePeer: peerId }] : []));
+        node.getConnections.mockImplementation(peerId => (peerId ? connectionsTo(peerId) : []));
         const dropped = await createPreferredPeer(9002);
 
         await manager.updatePreferredPeers([dropped.enr]);
@@ -1235,10 +1266,8 @@ describe('PeerManager', () => {
       );
 
       // Our private peer connects
-      const ev = {
-        detail: privatePeerId,
-      };
-      (newPeerManager as any).handleConnectedPeerEvent(ev);
+      const ev = new CustomEvent(PeerEvent.CONNECTED, { detail: privatePeerId });
+      newPeerManager.handleConnectedPeerEvent(ev);
 
       await retryFastUntil(() => mockReqResp.sendRequestToPeer.mock.calls.length >= 1, 'status request to be sent');
 
@@ -1291,10 +1320,8 @@ describe('PeerManager', () => {
       );
 
       // Our private peer connects
-      const ev = {
-        detail: trustedPeerId,
-      };
-      (newPeerManager as any).handleConnectedPeerEvent(ev);
+      const ev = new CustomEvent(PeerEvent.CONNECTED, { detail: trustedPeerId });
+      newPeerManager.handleConnectedPeerEvent(ev);
 
       await retryFastUntil(() => mockReqResp.sendRequestToPeer.mock.calls.length >= 1, 'status request to be sent');
 
@@ -1351,10 +1378,8 @@ describe('PeerManager', () => {
       );
 
       // Our private peer connects
-      const ev = {
-        detail: preferredPeerId,
-      };
-      (newPeerManager as any).handleConnectedPeerEvent(ev);
+      const ev = new CustomEvent(PeerEvent.CONNECTED, { detail: preferredPeerId });
+      newPeerManager.handleConnectedPeerEvent(ev);
 
       await retryFastUntil(() => mockReqResp.sendRequestToPeer.mock.calls.length >= 1, 'status request to be sent');
 
@@ -1410,10 +1435,8 @@ describe('PeerManager', () => {
       );
 
       // Adding a connection should trigger the auth request as we are configured to only allow validators
-      const ev = {
-        detail: peerId,
-      };
-      (newPeerManager as any).handleConnectedPeerEvent(ev);
+      const ev = new CustomEvent(PeerEvent.CONNECTED, { detail: peerId });
+      newPeerManager.handleConnectedPeerEvent(ev);
 
       await retryFastUntil(() => mockReqResp.sendRequestToPeer.mock.calls.length >= 1, 'auth request to be sent');
 
@@ -1460,10 +1483,8 @@ describe('PeerManager', () => {
         },
       );
 
-      const ev = {
-        detail: peerId,
-      };
-      (newPeerManager as any).handleConnectedPeerEvent(ev);
+      const ev = new CustomEvent(PeerEvent.CONNECTED, { detail: peerId });
+      newPeerManager.handleConnectedPeerEvent(ev);
 
       await retryFastUntil(() => mockReqResp.sendRequestToPeer.mock.calls.length >= 1, 'auth request to be sent');
 
@@ -1524,10 +1545,8 @@ describe('PeerManager', () => {
         },
       );
 
-      const ev = {
-        detail: peerId,
-      };
-      (newPeerManager as any).handleConnectedPeerEvent(ev);
+      const ev = new CustomEvent(PeerEvent.CONNECTED, { detail: peerId });
+      newPeerManager.handleConnectedPeerEvent(ev);
 
       await retryFastUntil(() => mockReqResp.sendRequestToPeer.mock.calls.length >= 1, 'auth request to be sent');
 
@@ -1598,10 +1617,8 @@ describe('PeerManager', () => {
         },
       );
 
-      const ev = {
-        detail: peerId,
-      };
-      (newPeerManager as any).handleConnectedPeerEvent(ev);
+      const ev = new CustomEvent(PeerEvent.CONNECTED, { detail: peerId });
+      newPeerManager.handleConnectedPeerEvent(ev);
 
       await retryFastUntil(() => mockReqResp.sendRequestToPeer.mock.calls.length >= 1, 'auth request to be sent');
 
@@ -1665,10 +1682,8 @@ describe('PeerManager', () => {
         },
       );
 
-      const ev = {
-        detail: peerId,
-      };
-      (newPeerManager as any).handleConnectedPeerEvent(ev);
+      const ev = new CustomEvent(PeerEvent.CONNECTED, { detail: peerId });
+      newPeerManager.handleConnectedPeerEvent(ev);
 
       await retryFastUntil(() => mockReqResp.sendRequestToPeer.mock.calls.length >= 1, 'auth request to be sent');
 
@@ -1744,10 +1759,8 @@ describe('PeerManager', () => {
         },
       );
 
-      const ev = {
-        detail: peerId,
-      };
-      (newPeerManager as any).handleConnectedPeerEvent(ev);
+      const ev = new CustomEvent(PeerEvent.CONNECTED, { detail: peerId });
+      newPeerManager.handleConnectedPeerEvent(ev);
 
       await retryFastUntil(() => mockReqResp.sendRequestToPeer.mock.calls.length >= 1, 'auth request to be sent');
 
@@ -1766,16 +1779,14 @@ describe('PeerManager', () => {
       expect(newPeerManager.getPeerScore(peerId.toString())).toBeGreaterThanOrEqual(0);
 
       // Now the peer becomes disconnected
-      const ev2 = {
-        detail: peerId,
-      };
-      (newPeerManager as any).handleDisconnectedPeerEvent(ev2);
+      const ev2 = new CustomEvent(PeerEvent.DISCONNECTED, { detail: peerId });
+      newPeerManager.handleDisconnectedPeerEvent(ev2);
 
       // Peer should no longer be authenticated
       expect(newPeerManager.isAuthenticatedPeer(peerId)).toBe(false);
 
       // Reconnecting should trigger a new auth process
-      (newPeerManager as any).handleConnectedPeerEvent(ev);
+      newPeerManager.handleConnectedPeerEvent(ev);
 
       await retryFastUntil(
         () => mockReqResp.sendRequestToPeer.mock.calls.length >= 2,
@@ -1844,10 +1855,8 @@ describe('PeerManager', () => {
         },
       );
 
-      const ev = {
-        detail: peerId,
-      };
-      (newPeerManager as any).handleConnectedPeerEvent(ev);
+      const ev = new CustomEvent(PeerEvent.CONNECTED, { detail: peerId });
+      newPeerManager.handleConnectedPeerEvent(ev);
 
       await retryFastUntil(() => mockReqResp.sendRequestToPeer.mock.calls.length >= 1, 'first auth request to be sent');
 
@@ -1863,10 +1872,8 @@ describe('PeerManager', () => {
       expect(newPeerManager.isAuthenticatedPeer(peerId)).toBe(true);
 
       // Now a second peer will attempt to auth with the same validator key
-      const ev2 = {
-        detail: peerId2,
-      };
-      (newPeerManager as any).handleConnectedPeerEvent(ev2);
+      const ev2 = new CustomEvent(PeerEvent.CONNECTED, { detail: peerId2 });
+      newPeerManager.handleConnectedPeerEvent(ev2);
 
       await retryFastUntil(
         () => mockReqResp.sendRequestToPeer.mock.calls.length >= 2,
@@ -1885,11 +1892,11 @@ describe('PeerManager', () => {
       expect(newPeerManager.isAuthenticatedPeer(peerId2)).toBe(false);
 
       // Now, both peers disconnect
-      (newPeerManager as any).handleDisconnectedPeerEvent(ev);
-      (newPeerManager as any).handleDisconnectedPeerEvent(ev2);
+      newPeerManager.handleDisconnectedPeerEvent(ev);
+      newPeerManager.handleDisconnectedPeerEvent(ev2);
 
       // Now the second peer should be able to connect and auth
-      (newPeerManager as any).handleConnectedPeerEvent(ev2);
+      newPeerManager.handleConnectedPeerEvent(ev2);
 
       await retryFastUntil(() => mockReqResp.sendRequestToPeer.mock.calls.length >= 3, 'third auth request to be sent');
 
@@ -1919,15 +1926,10 @@ describe('PeerManager', () => {
       const peerId = await createSecp256k1PeerId();
       const peerIdStr = peerId.toString();
 
-      const mockConnection = {
-        remoteAddr: {
-          nodeAddress: () => ({ address: '192.168.1.100' }),
-        },
-      };
-      mockLibP2PNode.getConnections.mockReturnValue([mockConnection]);
+      mockLibP2PNode.getConnections.mockReturnValue([connectionFrom('192.168.1.100')]);
 
       // Mark auth handshake as failed once (should be below threshold)
-      (peerManager as any).markAuthHandshakeFailed(peerId);
+      peerManager.markAuthHandshakeFailed(peerId);
 
       expect(peerManager.isPeerAllowedToConnect(peerIdStr)).toBe(true);
       expect(peerManager.isAddressAllowedToConnect('192.168.1.100')).toBe(true);
@@ -1939,18 +1941,13 @@ describe('PeerManager', () => {
       const ipAddress = '192.168.1.100';
 
       // Mock connection to provide IP address
-      const mockConnection = {
-        remoteAddr: {
-          nodeAddress: () => ({ address: ipAddress }),
-        },
-      };
-      mockLibP2PNode.getConnections.mockReturnValue([mockConnection]);
+      mockLibP2PNode.getConnections.mockReturnValue([connectionFrom(ipAddress)]);
 
       const peerManager = createMockPeerManager('test', mockLibP2PNode, 3);
 
       // Mark auth handshake as failed 4 times (exceeding default threshold of 3)
       for (let i = 0; i < 4; i++) {
-        (peerManager as any).markAuthHandshakeFailed(peerId);
+        peerManager.markAuthHandshakeFailed(peerId);
       }
 
       expect(peerManager.isPeerAllowedToConnect(peerIdStr)).toBe(false);
@@ -1994,21 +1991,16 @@ describe('PeerManager', () => {
       const peerIdStr = peerId.toString();
       const ipAddress = '192.168.1.100';
 
-      const mockConnection = {
-        remoteAddr: {
-          nodeAddress: () => ({ address: ipAddress }),
-        },
-      };
-      mockLibP2PNode.getConnections.mockReturnValue([mockConnection]);
+      mockLibP2PNode.getConnections.mockReturnValue([connectionFrom(ipAddress)]);
 
       // Mark auth handshake as failed multiple times
-      (peerManager as any).markAuthHandshakeFailed(peerId);
-      (peerManager as any).markAuthHandshakeFailed(peerId);
-      (peerManager as any).markAuthHandshakeFailed(peerId);
+      peerManager.markAuthHandshakeFailed(peerId);
+      peerManager.markAuthHandshakeFailed(peerId);
+      peerManager.markAuthHandshakeFailed(peerId);
 
-      const failedHandshakes = (peerManager as any).failedAuthHandshakes;
-      expect(failedHandshakes.get(peerIdStr).count).toBe(3);
-      expect(failedHandshakes.get(ipAddress).count).toBe(3);
+      const failedHandshakes = peerManager.failedAuthHandshakes;
+      expect(failedHandshakes.get(peerIdStr)?.count).toBe(3);
+      expect(failedHandshakes.get(ipAddress)?.count).toBe(3);
     });
 
     it('should clear failure counters on successful auth handshake', async () => {
@@ -2016,23 +2008,18 @@ describe('PeerManager', () => {
       const peerIdStr = peerId.toString();
       const ipAddress = '192.168.1.100';
 
-      const mockConnection = {
-        remoteAddr: {
-          nodeAddress: () => ({ address: ipAddress }),
-        },
-      };
-      mockLibP2PNode.getConnections.mockReturnValue([mockConnection]);
+      mockLibP2PNode.getConnections.mockReturnValue([connectionFrom(ipAddress)]);
 
       // Mark auth handshake as failed
-      (peerManager as any).markAuthHandshakeFailed(peerId);
+      peerManager.markAuthHandshakeFailed(peerId);
 
       // Verify counters are set
-      const failedHandshakes = (peerManager as any).failedAuthHandshakes;
+      const failedHandshakes = peerManager.failedAuthHandshakes;
       expect(failedHandshakes.has(peerIdStr)).toBe(true);
       expect(failedHandshakes.has(ipAddress)).toBe(true);
 
       // Mark auth handshake as successful
-      (peerManager as any).markAuthHandshakeSuccess(peerId);
+      peerManager.markAuthHandshakeSuccess(peerId);
 
       // Verify counters are cleared
       expect(failedHandshakes.has(peerIdStr)).toBe(false);
@@ -2044,18 +2031,13 @@ describe('PeerManager', () => {
       const peerIdStr = peerId.toString();
       const ipAddress = '192.168.1.100';
 
-      const mockConnection = {
-        remoteAddr: {
-          nodeAddress: () => ({ address: ipAddress }),
-        },
-      };
-      mockLibP2PNode.getConnections.mockReturnValue([mockConnection]);
+      mockLibP2PNode.getConnections.mockReturnValue([connectionFrom(ipAddress)]);
 
       const configuredPeerManager = createMockPeerManager('test', mockLibP2PNode, 3);
 
       // Fail auth handshake enough times to trigger denial
       for (let i = 0; i < 4; i++) {
-        (configuredPeerManager as any).markAuthHandshakeFailed(peerId);
+        configuredPeerManager.markAuthHandshakeFailed(peerId);
       }
 
       // Should be denied
@@ -2070,7 +2052,7 @@ describe('PeerManager', () => {
       expect(configuredPeerManager.isAddressAllowedToConnect(ipAddress)).toBe(true);
 
       // Verify entries were cleaned up
-      const failedHandshakes = (configuredPeerManager as any).failedAuthHandshakes;
+      const failedHandshakes = configuredPeerManager.failedAuthHandshakes;
       expect(failedHandshakes.has(peerIdStr)).toBe(false);
       expect(failedHandshakes.has(ipAddress)).toBe(false);
     });
@@ -2082,25 +2064,17 @@ describe('PeerManager', () => {
       const ipAddress2 = '192.168.1.101';
 
       // First failure from IP1
-      mockLibP2PNode.getConnections.mockReturnValue([
-        {
-          remoteAddr: { nodeAddress: () => ({ address: ipAddress1 }) },
-        },
-      ]);
-      (peerManager as any).markAuthHandshakeFailed(peerId);
+      mockLibP2PNode.getConnections.mockReturnValue([connectionFrom(ipAddress1)]);
+      peerManager.markAuthHandshakeFailed(peerId);
 
       // Second failure from IP2
-      mockLibP2PNode.getConnections.mockReturnValue([
-        {
-          remoteAddr: { nodeAddress: () => ({ address: ipAddress2 }) },
-        },
-      ]);
-      (peerManager as any).markAuthHandshakeFailed(peerId);
+      mockLibP2PNode.getConnections.mockReturnValue([connectionFrom(ipAddress2)]);
+      peerManager.markAuthHandshakeFailed(peerId);
 
-      const failedHandshakes = (peerManager as any).failedAuthHandshakes;
-      expect(failedHandshakes.get(peerIdStr).count).toBe(2);
-      expect(failedHandshakes.get(ipAddress1).count).toBe(1);
-      expect(failedHandshakes.get(ipAddress2).count).toBe(1);
+      const failedHandshakes = peerManager.failedAuthHandshakes;
+      expect(failedHandshakes.get(peerIdStr)?.count).toBe(2);
+      expect(failedHandshakes.get(ipAddress1)?.count).toBe(1);
+      expect(failedHandshakes.get(ipAddress2)?.count).toBe(1);
     });
 
     it('should update timestamp on repeated failures', async () => {
@@ -2108,26 +2082,22 @@ describe('PeerManager', () => {
       const peerIdStr = peerId.toString();
 
       // Mock connection
-      mockLibP2PNode.getConnections.mockReturnValue([
-        {
-          remoteAddr: { nodeAddress: () => ({ address: '192.168.1.100' }) },
-        },
-      ]);
+      mockLibP2PNode.getConnections.mockReturnValue([connectionFrom('192.168.1.100')]);
 
       // First failure
-      (peerManager as any).markAuthHandshakeFailed(peerId);
-      const failedHandshakes = (peerManager as any).failedAuthHandshakes;
-      const firstTimestamp = failedHandshakes.get(peerIdStr).lastFailureTimestamp;
+      peerManager.markAuthHandshakeFailed(peerId);
+      const failedHandshakes = peerManager.failedAuthHandshakes;
+      const firstTimestamp = failedHandshakes.get(peerIdStr)!.lastFailureTimestamp;
 
       // Advance time
       jest.advanceTimersByTime(10000);
 
       // Second failure
-      (peerManager as any).markAuthHandshakeFailed(peerId);
-      const secondTimestamp = failedHandshakes.get(peerIdStr).lastFailureTimestamp;
+      peerManager.markAuthHandshakeFailed(peerId);
+      const secondTimestamp = failedHandshakes.get(peerIdStr)!.lastFailureTimestamp;
 
       expect(secondTimestamp).toBeGreaterThan(firstTimestamp);
-      expect(failedHandshakes.get(peerIdStr).count).toBe(2);
+      expect(failedHandshakes.get(peerIdStr)?.count).toBe(2);
     });
 
     it('should clean up expired failed-auth entries during heartbeat', async () => {
@@ -2135,17 +2105,11 @@ describe('PeerManager', () => {
       const peerIdStr = peerId.toString();
       const ipAddress = '10.0.0.1';
 
-      const mockConnection = {
-        remotePeer: peerId,
-        remoteAddr: {
-          nodeAddress: () => ({ address: ipAddress }),
-        },
-      };
-      mockLibP2PNode.getConnections.mockReturnValue([mockConnection]);
+      mockLibP2PNode.getConnections.mockReturnValue([connectionFrom(ipAddress, peerId)]);
 
       // Exceed the threshold so the peer is blocked
       for (let i = 0; i < 4; i++) {
-        (peerManager as any).markAuthHandshakeFailed(peerId);
+        peerManager.markAuthHandshakeFailed(peerId);
       }
 
       expect(peerManager.isPeerAllowedToConnect(peerIdStr)).toBe(false);
@@ -2158,7 +2122,7 @@ describe('PeerManager', () => {
       // connection-allowed check (isPeerAllowedToConnect / isAddressAllowedToConnect) first
       await peerManager.heartbeat();
 
-      const failedHandshakes = (peerManager as any).failedAuthHandshakes;
+      const failedHandshakes = peerManager.failedAuthHandshakes;
       expect(failedHandshakes.has(peerIdStr)).toBe(false);
       expect(failedHandshakes.has(ipAddress)).toBe(false);
     });
@@ -2167,19 +2131,14 @@ describe('PeerManager', () => {
       const peerId = await createSecp256k1PeerId();
       const peerIdStr = peerId.toString();
 
-      const mockConnection = {
-        remoteAddr: {
-          nodeAddress: () => ({ address: '192.168.1.100' }),
-        },
-      };
-      mockLibP2PNode.getConnections.mockReturnValue([mockConnection]);
+      mockLibP2PNode.getConnections.mockReturnValue([connectionFrom('192.168.1.100')]);
 
       // First failure: ban time should be 5 minutes (base)
-      (peerManager as any).markAuthHandshakeFailed(peerId);
-      const timedOutPeers = (peerManager as any).timedOutPeers;
+      peerManager.markAuthHandshakeFailed(peerId);
+      const timedOutPeers = peerManager.timedOutPeers;
       expect(timedOutPeers.has(peerIdStr)).toBe(true);
 
-      const firstTimeout = timedOutPeers.get(peerIdStr).timeoutUntilMs;
+      const firstTimeout = timedOutPeers.get(peerIdStr)!.timeoutUntilMs;
       const now = Date.now();
       // 5 min base * 2^0 = 5 min
       expect(firstTimeout - now).toBeGreaterThanOrEqual(4 * 60 * 1000);
@@ -2187,8 +2146,8 @@ describe('PeerManager', () => {
 
       // Second failure: ban time should double
       jest.advanceTimersByTime(10000);
-      (peerManager as any).markAuthHandshakeFailed(peerId);
-      const secondTimeout = timedOutPeers.get(peerIdStr).timeoutUntilMs;
+      peerManager.markAuthHandshakeFailed(peerId);
+      const secondTimeout = timedOutPeers.get(peerIdStr)!.timeoutUntilMs;
       const now2 = Date.now();
       // 5 min base * 2^1 = 10 min
       expect(secondTimeout - now2).toBeGreaterThanOrEqual(9 * 60 * 1000);
@@ -2199,19 +2158,20 @@ describe('PeerManager', () => {
       const peerId = await createSecp256k1PeerId();
       const peerIdStr = peerId.toString();
 
-      const mockConnection = {
-        remoteAddr: {
-          nodeAddress: () => ({ address: '192.168.1.100' }),
-        },
-      };
-      mockLibP2PNode.getConnections.mockReturnValue([mockConnection]);
+      mockLibP2PNode.getConnections.mockReturnValue([connectionFrom('192.168.1.100')]);
 
       // Manually add peer to cached peers
-      (peerManager as any).cachedPeers.set(peerIdStr, { peerId });
+      peerManager.cachedPeers.set(peerIdStr, {
+        peerId,
+        enr: await createMockENR(),
+        multiaddrTcp: multiaddr('/ip4/127.0.0.1/tcp/8000'),
+        dialAttempts: 0,
+        addedUnixMs: Date.now(),
+      });
 
-      (peerManager as any).markAuthHandshakeFailed(peerId);
+      peerManager.markAuthHandshakeFailed(peerId);
 
-      expect((peerManager as any).cachedPeers.has(peerIdStr)).toBe(false);
+      expect(peerManager.cachedPeers.has(peerIdStr)).toBe(false);
     });
 
     it('should handle auth failure during actual handshake process', async () => {
@@ -2224,13 +2184,7 @@ describe('PeerManager', () => {
 
       mockEpochCache.getRegisteredValidators.mockResolvedValue([signer.address]);
 
-      const mockConnection = {
-        remoteAddr: {
-          nodeAddress: () => ({ address: ipAddress }),
-        },
-        remotePeer: peerId,
-      };
-      mockLibP2PNode.getConnections.mockReturnValue([mockConnection]);
+      mockLibP2PNode.getConnections.mockReturnValue([connectionFrom(ipAddress, peerId)]);
 
       const peerManager = createMockPeerManager('test', mockLibP2PNode, 3, [], [], [], {
         p2pAllowOnlyValidators: true,
@@ -2250,8 +2204,8 @@ describe('PeerManager', () => {
       );
 
       for (let i = 0; i < 3; i++) {
-        const ev = { detail: peerId };
-        (peerManager as any).handleConnectedPeerEvent(ev);
+        const ev = new CustomEvent(PeerEvent.CONNECTED, { detail: peerId });
+        peerManager.handleConnectedPeerEvent(ev);
         // Wait for auth handshake to complete
         await retryFastUntil(
           () => mockReqResp.sendRequestToPeer.mock.calls.length >= i + 1,
@@ -2271,8 +2225,11 @@ describe('PeerManager', () => {
   describe('disconnect penalty retention', () => {
     // Drive the real DISCONNECTED listener instead of the private handler.
     function fireDisconnect(node: ReturnType<typeof createMockLibP2PNode>, peerId: PeerId): void {
-      const call = node.addEventListener.mock.calls.find((c: unknown[]) => c[0] === PeerEvent.DISCONNECTED);
-      call[1](new CustomEvent(PeerEvent.DISCONNECTED, { detail: peerId }));
+      const [, listener] = node.addEventListener.mock.calls.find(([event]) => event === PeerEvent.DISCONNECTED)!;
+      if (typeof listener !== 'function') {
+        throw new Error('Expected a listener function for the disconnected event');
+      }
+      listener(new CustomEvent(PeerEvent.DISCONNECTED, { detail: peerId }));
     }
 
     it('keeps a disconnected non-healthy peer score so a reconnect resumes its penalty', async () => {
@@ -2324,7 +2281,7 @@ describe('PeerManager', () => {
       const peerId = await createSecp256k1PeerId();
 
       // Get reference to the counter's add function
-      const goodbyeReceivedMetric = jest.spyOn((peerManager as any).metrics.receivedGoodbyes, 'add');
+      const goodbyeReceivedMetric = jest.spyOn(peerManager.metrics['receivedGoodbyes'], 'add');
 
       // Test receiving goodbye for different reasons
       peerManager.goodbyeReceived(peerId, GoodByeReason.BANNED);
@@ -2341,10 +2298,10 @@ describe('PeerManager', () => {
       const peerId = await createSecp256k1PeerId();
 
       // Get reference to the counter's add function
-      const goodbyeSentMetric = jest.spyOn((peerManager as any).metrics.sentGoodbyes, 'add');
+      const goodbyeSentMetric = jest.spyOn(peerManager.metrics['sentGoodbyes'], 'add');
 
       // Mock connections to include our test peer
-      mockLibP2PNode.getConnections.mockReturnValue([{ remotePeer: peerId }]);
+      mockLibP2PNode.getConnections.mockReturnValue(connectionsTo(peerId));
 
       // Test sending goodbye for different scenarios
 
@@ -2356,7 +2313,7 @@ describe('PeerManager', () => {
       expect(goodbyeSentMetric).toHaveBeenCalledWith(1, { [Attributes.P2P_GOODBYE_REASON]: 'banned' });
 
       // Reset mocks
-      mockLibP2PNode.getPeers.mockReturnValue([{ remotePeer: peerId }]);
+      mockLibP2PNode.getPeers.mockReturnValue([peerId]);
 
       // Test shutdown scenario
       await peerManager.stop();
@@ -2381,7 +2338,7 @@ describe('PeerManager', () => {
 
     it('does not warn before the threshold of consecutive zero-peer heartbeats', async () => {
       const manager = createManager();
-      const warnSpy = jest.spyOn((manager as any).logger, 'warn');
+      const warnSpy = jest.spyOn(manager.logger, 'warn');
 
       await runHeartbeats(manager, zeroPeerHeartbeatsThreshold - 1);
 
@@ -2390,7 +2347,7 @@ describe('PeerManager', () => {
 
     it('warns once zero peers persists across consecutive heartbeats', async () => {
       const manager = createManager();
-      const warnSpy = jest.spyOn((manager as any).logger, 'warn');
+      const warnSpy = jest.spyOn(manager.logger, 'warn');
 
       await runHeartbeats(manager, zeroPeerHeartbeatsThreshold);
 
@@ -2403,7 +2360,7 @@ describe('PeerManager', () => {
 
     it('throttles repeated warnings while peers stay at zero', async () => {
       const manager = createManager();
-      const warnSpy = jest.spyOn((manager as any).logger, 'warn');
+      const warnSpy = jest.spyOn(manager.logger, 'warn');
 
       await runHeartbeats(manager, zeroPeerHeartbeatsThreshold + heartbeatsPerWarning - 1);
       expect(warnSpy).toHaveBeenCalledTimes(1);
@@ -2414,7 +2371,7 @@ describe('PeerManager', () => {
 
     it('does not warn while peers are connected', async () => {
       const manager = createManager();
-      const warnSpy = jest.spyOn((manager as any).logger, 'warn');
+      const warnSpy = jest.spyOn(manager.logger, 'warn');
       mockLibP2PNode.getPeers.mockReturnValue([await createSecp256k1PeerId()]);
 
       await runHeartbeats(manager, zeroPeerHeartbeatsThreshold + 5);
@@ -2424,8 +2381,8 @@ describe('PeerManager', () => {
 
     it('logs once when connectivity is restored after a warning', async () => {
       const manager = createManager();
-      const warnSpy = jest.spyOn((manager as any).logger, 'warn');
-      const infoSpy = jest.spyOn((manager as any).logger, 'info');
+      const warnSpy = jest.spyOn(manager.logger, 'warn');
+      const infoSpy = jest.spyOn(manager.logger, 'info');
 
       await runHeartbeats(manager, zeroPeerHeartbeatsThreshold);
       expect(warnSpy).toHaveBeenCalledTimes(1);
@@ -2442,18 +2399,15 @@ describe('PeerManager', () => {
     });
   });
 
-  function createMockLibP2PNode(peers?: PeerId[], connections?: any[]): any {
-    return {
-      addEventListener: jest.fn(),
-      removeEventListener: jest.fn(),
-      getPeers: jest.fn().mockReturnValue(peers),
-      getDialQueue: jest.fn().mockReturnValue([]),
-      getConnections: jest.fn().mockReturnValue(connections),
-      peerStore: { merge: jest.fn(), delete: jest.fn() },
-      dial: jest.fn().mockImplementation(() => Promise.resolve()),
-      hangUp: jest.fn(),
-      services: { pubsub: { direct: new Set() } },
-    };
+  function createMockLibP2PNode(peers: PeerId[] = [], connections: Connection[] = []) {
+    const node = Object.assign(mock<FullLibp2p>(), {
+      peerStore: mock<PeerStore>(),
+      services: { pubsub: { direct: new Set<string>() } },
+    });
+    node.getPeers.mockReturnValue(peers);
+    node.getDialQueue.mockReturnValue([]);
+    node.getConnections.mockReturnValue(connections);
+    return node;
   }
 
   function createMockPeerManager(
@@ -2467,7 +2421,7 @@ describe('PeerManager', () => {
     protocolVersion = 'Version 1.2',
     latestBlockHash = '0x1234567890abcdef',
     epochCache = mockEpochCache,
-  ): PeerManager {
+  ): TestPeerManager {
     const config = {
       ...getP2PDefaultConfig(),
       ...additionalConfig,
@@ -2490,7 +2444,7 @@ describe('PeerManager', () => {
         } as WorldStateSynchronizerStatus),
     };
 
-    return new PeerManager(
+    return new TestPeerManager(
       node,
       mockPeerDiscoveryService,
       config,

@@ -292,7 +292,7 @@ export class MockCheckpointsBuilder implements ICheckpointsBuilder {
     previousInboxRollingHash: Fr,
     _fork: MerkleTreeWriteOperations,
     _bindings?: LoggerBindings,
-  ): Promise<ICheckpointBlockBuilder> {
+  ): Promise<MockCheckpointBuilder> {
     this.startCheckpointCalls.push({
       checkpointNumber,
       constants,

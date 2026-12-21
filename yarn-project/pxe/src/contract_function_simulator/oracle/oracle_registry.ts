@@ -717,7 +717,7 @@ export function makeEntry<const TParams extends RegistryParam[] = [], TReturnVal
       if (offset !== inputs.length) {
         throw new Error(`Oracle received ${inputs.length} input slot(s) but the registry specifies ${offset}`);
       }
-      return named as unknown as InferDeserializedParams<TParams>;
+      return named as InferDeserializedParams<TParams>;
     },
     serializeReturn(result: TReturnValue): OutputSlot[] {
       if (returnType?.serialization === undefined) {

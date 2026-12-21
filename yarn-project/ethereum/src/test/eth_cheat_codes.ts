@@ -110,16 +110,16 @@ export class EthCheatCodes {
     });
   }
 
-  public rpcCall(method: string, params: any[]) {
+  public rpcCall<TResult = any>(method: string, params: any[]): Promise<TResult> {
     this.logger.debug(`Calling ${method} with params: ${jsonStringify(params)} on ${this.rpcUrls.join(', ')}`);
-    return this.doRpcCall(method, params);
+    return this.doRpcCall<TResult>(method, params);
   }
 
-  private async doRpcCall(method: string, params: any[]) {
-    return (await this.publicClient.transport.request({
+  private async doRpcCall<TResult>(method: string, params: any[]): Promise<TResult> {
+    return await this.publicClient.transport.request<{ Method: string; Parameters: any[]; ReturnType: TResult }>({
       method,
       params,
-    })) as any;
+    });
   }
 
   /**
@@ -128,7 +128,7 @@ export class EthCheatCodes {
    */
   public async isAutoMining(): Promise<boolean> {
     try {
-      const res = await this.doRpcCall('anvil_getAutomine', []);
+      const res = await this.doRpcCall<boolean>('anvil_getAutomine', []);
       return res;
     } catch (err) {
       this.logger.error(`Calling "anvil_getAutomine" failed with:`, err);
@@ -141,7 +141,7 @@ export class EthCheatCodes {
    * @returns The current block number
    */
   public async blockNumber(): Promise<number> {
-    const res = await this.doRpcCall('eth_blockNumber', []);
+    const res = await this.doRpcCall<Hex>('eth_blockNumber', []);
     return parseInt(res, 16);
   }
 
@@ -150,7 +150,7 @@ export class EthCheatCodes {
    * @returns The current chainId
    */
   public async chainId(): Promise<number> {
-    const res = await this.doRpcCall('eth_chainId', []);
+    const res = await this.doRpcCall<Hex>('eth_chainId', []);
     return parseInt(res, 16);
   }
 
@@ -161,7 +161,7 @@ export class EthCheatCodes {
    * @returns The latest block timestamp in seconds
    */
   public async lastBlockTimestamp(): Promise<number> {
-    const res = await this.doRpcCall('eth_getBlockByNumber', ['latest', true]);
+    const res = await this.doRpcCall<{ timestamp: Hex }>('eth_getBlockByNumber', ['latest', true]);
     return parseInt(res.timestamp, 16);
   }
 
@@ -171,7 +171,7 @@ export class EthCheatCodes {
    * @returns The pending block timestamp in seconds.
    */
   public async nextBlockTimestamp(): Promise<number> {
-    const res = await this.doRpcCall('eth_getBlockByNumber', ['pending', false]);
+    const res = await this.doRpcCall<{ timestamp: Hex }>('eth_getBlockByNumber', ['pending', false]);
     return parseInt(res.timestamp, 16);
   }
 
@@ -241,7 +241,7 @@ export class EthCheatCodes {
   }
 
   public async getBalance(account: EthAddress | Hex): Promise<bigint> {
-    const res = await this.doRpcCall('eth_getBalance', [account.toString(), 'latest']);
+    const res = await this.doRpcCall<Hex>('eth_getBalance', [account.toString(), 'latest']);
     return BigInt(res);
   }
 
@@ -625,12 +625,12 @@ export class EthCheatCodes {
   }
 
   public async getTxPoolStatus(): Promise<{ pending: number; queued: number }> {
-    const { pending, queued } = await this.doRpcCall('txpool_status', []);
+    const { pending, queued } = await this.doRpcCall<{ pending: Hex; queued: Hex }>('txpool_status', []);
     return { pending: hexToNumber(pending), queued: hexToNumber(queued) };
   }
 
   public async getTxPoolContents(): Promise<TxPoolTransaction[]> {
-    const txpoolContent = await this.doRpcCall('txpool_content', []);
+    const txpoolContent = await this.doRpcCall<TxPoolContent>('txpool_content', []);
     return mapTxPoolContent(txpoolContent);
   }
 
@@ -687,7 +687,7 @@ export class EthCheatCodes {
 
   /** Returns the gas limit of the latest mined L1 block. */
   public async getBlockGasLimit(): Promise<bigint> {
-    const block = await this.doRpcCall('eth_getBlockByNumber', ['latest', false]);
+    const block = await this.doRpcCall<{ gasLimit: Hex }>('eth_getBlockByNumber', ['latest', false]);
     return BigInt(block.gasLimit);
   }
 

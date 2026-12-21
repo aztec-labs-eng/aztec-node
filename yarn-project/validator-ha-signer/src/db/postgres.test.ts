@@ -7,7 +7,7 @@ import { mkdtemp, rm } from 'fs/promises';
 import { runner } from 'node-pg-migrate';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import type { QueryResult } from 'pg';
+import type { ClientBase, QueryResult } from 'pg';
 
 import { Client, Pool } from '../test/pglite_pool.js';
 import { PostgresSlashingProtectionDatabase } from './postgres.js';
@@ -627,7 +627,7 @@ describe('PostgresSlashingProtectionDatabase', () => {
 
       // Mock pool.query to return no rows on first numRetries calls, then rows on subsequent call
       const originalQuery = pool.query.bind(pool);
-      jest.spyOn(pool, 'query').mockImplementation(async (text: string, values?: any[]) => {
+      jest.spyOn(pool, 'query').mockImplementation(async (text: string, values?: unknown[]) => {
         callCount++;
         if (callCount <= numRetries) {
           // First numRetries calls: simulate race condition - no rows returned
@@ -1607,7 +1607,8 @@ describe('migrations', () => {
     await client.connect();
 
     const runnerOptions = {
-      dbClient: client as any,
+      // The PGlite client implements only the part of the pg client that the runner calls.
+      dbClient: client as Client & ClientBase,
       dir: migrationsDir,
       migrationsTable: 'pgmigrations',
       noLock: true,

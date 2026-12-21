@@ -10,17 +10,17 @@ import { DateProvider, TestDateProvider } from '@aztec-labs/foundation/timer';
 import { getErrorCause } from '@aztec-labs/foundation/types';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
-import { type MockProxy, mock } from 'jest-mock-extended';
+import { type MockProxy, mock, mockFn } from 'jest-mock-extended';
 import assert from 'node:assert';
 import {
   type Abi,
-  type BlockTag,
-  type GetTransactionParameters,
+  type BlockOverrides,
+  type Chain,
+  type GetBlockReturnType,
   type Hex,
   MethodNotFoundRpcError,
   RpcRequestError,
   TransactionNotFoundError,
-  type TransactionSerializable,
   createPublicClient,
   encodeErrorResult,
   encodeFunctionData,
@@ -506,8 +506,8 @@ describeAcrossL1Forks('L1TxUtils', () => {
 
       // Capture the replacement tx when it is being signed
       const originalSign = l1Client.signTransaction;
-      const signedTxs: TransactionSerializable[] = [];
-      using _spy = jest.spyOn(l1Client, 'signTransaction').mockImplementation((arg: any) => {
+      const signedTxs: Parameters<typeof originalSign>[0][] = [];
+      using _spy = jest.spyOn(l1Client, 'signTransaction').mockImplementation(arg => {
         signedTxs.push(arg);
         return originalSign(arg);
       });
@@ -533,7 +533,7 @@ describeAcrossL1Forks('L1TxUtils', () => {
 
       // Ensure we captured a replacement tx being signed
       expect(signedTxs.length).toBeGreaterThan(0);
-      const replacement = signedTxs[signedTxs.length - 1] as any;
+      const replacement = signedTxs[signedTxs.length - 1];
 
       // Assert fix: maxFeePerBlobGas is populated and non-zero on replacement
       expect(replacement.maxFeePerBlobGas).toBeDefined();
@@ -1066,19 +1066,19 @@ describeAcrossL1Forks('L1TxUtils', () => {
       // Mock pending block with transactions having higher fees
       const originalGetBlock = l1Client.getBlock;
       const mockPendingFee = WEI_CONST * 3n; // 3 gwei pending txs
-      l1Client.getBlock = ((params: any) => {
-        if (params?.blockTag === 'pending') {
-          return Promise.resolve({
-            transactions: [
-              { maxPriorityFeePerGas: WEI_CONST }, // 1 gwei
-              { maxPriorityFeePerGas: WEI_CONST * 2n }, // 2 gwei
-              { maxPriorityFeePerGas: mockPendingFee }, // 3 gwei
-              { maxPriorityFeePerGas: WEI_CONST * 4n }, // 4 gwei (outlier)
-            ],
-          } as any);
-        }
-        return originalGetBlock(params);
-      }) as any;
+      const pendingFees = [
+        WEI_CONST, // 1 gwei
+        WEI_CONST * 2n, // 2 gwei
+        mockPendingFee, // 3 gwei
+        WEI_CONST * 4n, // 4 gwei (outlier)
+      ];
+      const pendingBlock = mock<GetBlockReturnType<Chain, true, 'pending'>>({
+        transactions: pendingFees.map(maxPriorityFeePerGas => ({ maxPriorityFeePerGas })),
+      });
+      const getBlock = mockFn<typeof originalGetBlock>();
+      getBlock.calledWith(expect.anything()).mockImplementation(originalGetBlock);
+      getBlock.calledWith(expect.objectContaining({ blockTag: 'pending' })).mockResolvedValue(pendingBlock);
+      l1Client.getBlock = getBlock;
 
       // Mock fee history to return moderate fees
       const originalGetFeeHistory = l1Client.getFeeHistory;
@@ -1091,7 +1091,7 @@ describeAcrossL1Forks('L1TxUtils', () => {
           reward: [
             [WEI_CONST / 2n, WEI_CONST, mockHistoricalFee], // 25th, 50th, 75th percentile
           ],
-        } as any);
+        });
 
       const originalEstimate = l1Client.estimateMaxPriorityFeePerGas;
       l1Client.estimateMaxPriorityFeePerGas = () => Promise.resolve(WEI_CONST); // 1 gwei
@@ -1268,7 +1268,7 @@ describeAcrossL1Forks('L1TxUtils', () => {
         });
 
         fail('Should have thrown an error');
-      } catch (err: any) {
+      } catch (err) {
         // Verify the original error has the ABI
         const originalError = jsonStringify(err);
         expect(originalError).toContain('uniqueTestFunction');
@@ -1322,12 +1322,9 @@ describeAcrossL1Forks('L1TxUtils', () => {
       };
 
       // Test that simulation throws and returns the error message
-      try {
-        await gasUtils.simulate(request, undefined, undefined, abi);
-      } catch (err: any) {
-        const { message } = formatViemError(err, abi);
-        expect(message).toContain('Test_Error(33)');
-      }
+      const err: unknown = await gasUtils.simulate(request, undefined, undefined, abi).catch(err => err);
+      const { message } = formatViemError(err, abi);
+      expect(message).toContain('Test_Error(33)');
 
       // Test that we can send and monitor a tx that reverts if we skip simulation
       const result = await gasUtils.sendAndMonitorTransaction(request, { gasLimit: 100_000n });
@@ -1563,47 +1560,18 @@ describeAcrossL1Forks('L1TxUtils', () => {
 
       const originalSendRawTransaction = l1Client.sendRawTransaction;
       let cancellationSent = false;
-      let txBeingSigned: TransactionSerializable | undefined = undefined;
-
-      const sentTxs: Map<Hex, TransactionSerializable> = new Map();
 
       // We need to intercept the call to send a transaction to L1.
       // We let the first one through but no more.
       // This blocks any cancellations
-      using _1 = jest
+      using _spy = jest
         .spyOn(l1Client, 'sendRawTransaction')
-        .mockImplementationOnce(async arg => {
-          // This is the actual transaction
-          const sentTx = { ...txBeingSigned! };
-          const hash = await originalSendRawTransaction.call(this, arg);
-          sentTxs.set(hash, sentTx);
-          return hash;
-        })
+        .mockImplementationOnce(originalSendRawTransaction)
         .mockImplementation(arg => {
           // Do nothing, there are any/all cancellations
-          const sentTx = txBeingSigned!;
-          const hash = computeSignedTransactionHash(arg.serializedTransaction);
-          sentTxs.set(hash, sentTx);
           cancellationSent = true;
-          return Promise.resolve(hash);
+          return Promise.resolve(computeSignedTransactionHash(arg.serializedTransaction));
         });
-
-      // Return the previously signed/sent transaction. We use a cache here as cancels are not sent to Anvil
-      using _2 = jest
-        .spyOn(l1Client, 'getTransaction')
-        .mockImplementation((arg: GetTransactionParameters<BlockTag>) => {
-          // Do nothing
-          const tx = sentTxs.get(arg.hash!);
-          return Promise.resolve(tx as any);
-        });
-
-      // We need to capture the transactions at the point of being signed otherwise there is no nonce!
-      const originalSign = l1Client.signTransaction;
-
-      using _3 = jest.spyOn(l1Client, 'signTransaction').mockImplementation((arg: any) => {
-        txBeingSigned = arg;
-        return originalSign(txBeingSigned as any);
-      });
 
       // Send initial transaction
       const { state } = await gasUtils.sendTransaction(request);
@@ -1974,12 +1942,12 @@ describeAcrossL1Forks('L1TxUtils', () => {
     }, 10_000);
 
     it('ensures block gas limit is set when using MAX_L1_TX_LIMIT', async () => {
-      let capturedBlockOverrides: any = {};
+      let capturedBlockOverrides: BlockOverrides<bigint, number> = {};
       const originalSimulate = gasUtils['_simulate'].bind(gasUtils);
 
       const spy = jest
-        .spyOn(gasUtils as any, '_simulate')
-        .mockImplementation((call: any, blockOverrides: any, stateOverrides: any, gasConfig: any, abi: any) => {
+        .spyOn(gasUtils, '_simulate')
+        .mockImplementation((call, blockOverrides = {}, stateOverrides, gasConfig, abi) => {
           capturedBlockOverrides = blockOverrides;
           return originalSimulate(call, blockOverrides, stateOverrides, gasConfig, abi);
         });
@@ -2004,12 +1972,12 @@ describeAcrossL1Forks('L1TxUtils', () => {
     });
 
     it('ensures block gas limit is set when using MAX_L1_TX_LIMIT with custom block overrides', async () => {
-      let capturedBlockOverrides: any = {};
+      let capturedBlockOverrides: BlockOverrides<bigint, number> = {};
       const originalSimulate = gasUtils['_simulate'].bind(gasUtils);
 
       const spy = jest
-        .spyOn(gasUtils as any, '_simulate')
-        .mockImplementation((call: any, blockOverrides: any, stateOverrides: any, gasConfig: any, abi: any) => {
+        .spyOn(gasUtils, '_simulate')
+        .mockImplementation((call, blockOverrides = {}, stateOverrides, gasConfig, abi) => {
           capturedBlockOverrides = blockOverrides;
           return originalSimulate(call, blockOverrides, stateOverrides, gasConfig, abi);
         });
@@ -2404,28 +2372,40 @@ describeAcrossL1Forks('L1TxUtils', () => {
     });
 
     it('reports an execution revert mentioning insufficient funds as a simulation failure', async () => {
-      const readOnlyUtils = new ReadOnlyL1TxUtils(publicClient, logger, dateProvider);
       const data = encodeErrorResult({
         abi: [{ type: 'error', name: 'Error', inputs: [{ type: 'string', name: 'message' }] }],
         errorName: 'Error',
         args: ['insufficient funds for fee'],
       });
-      // Only the fields _simulate reads; the full viem return type carries every block field.
-      const failedSimulation = [
-        { gasUsed: 1_000n, calls: [{ status: 'failure', error: undefined, data }] },
-      ] as unknown as Awaited<ReturnType<typeof publicClient.simulateBlocks>>;
-      using _simulateBlocksSpy = jest.spyOn(publicClient, 'simulateBlocks').mockResolvedValue(failedSimulation);
-
-      const promise = readOnlyUtils.simulate({
-        to: '0x1234567890123456789012345678901234567890',
-        data: '0xabcdef',
-        value: 0n,
+      const revertedCall = {
+        status: '0x0',
+        returnData: '0x',
+        gasUsed: '0x3e8',
+        logs: [],
+        error: { code: 3, message: 'execution reverted: insufficient funds for fee', data },
+      };
+      const server = await startRecordingRpcServer({
+        forwardTo: rpcUrl,
+        answer: (method, forward) =>
+          method === 'eth_simulateV1' ? [{ gasUsed: '0x3e8', calls: [revertedCall] }] : forward(),
       });
+      try {
+        const client = getPublicClient({ l1RpcUrls: [server.url], l1ChainId: foundry.id });
+        const readOnlyUtils = new ReadOnlyL1TxUtils(client, logger, dateProvider);
 
-      await expect(promise).rejects.toThrow(
-        'L1 transaction simulation failed with error Error(insufficient funds for fee)',
-      );
-      await expect(promise).rejects.not.toThrow(/rejected the eth_simulateV1 request/);
+        const promise = readOnlyUtils.simulate({
+          to: '0x1234567890123456789012345678901234567890',
+          data: '0xabcdef',
+          value: 0n,
+        });
+
+        await expect(promise).rejects.toThrow(
+          'L1 transaction simulation failed with error Error(insufficient funds for fee)',
+        );
+        await expect(promise).rejects.not.toThrow(/rejected the eth_simulateV1 request/);
+      } finally {
+        await server.close();
+      }
     });
 
     it('L1TxUtils can be instantiated with wallet client and has write methods', () => {
@@ -2455,7 +2435,8 @@ describeAcrossL1Forks('L1TxUtils', () => {
 
     it('L1TxUtils cannot be instantiated with public client', () => {
       expect(() => {
-        createL1TxUtils(publicClient as any, { logger });
+        // @ts-expect-error a public client has no account to send transactions from
+        createL1TxUtils(publicClient, { logger });
       }).toThrow();
     });
   });
@@ -2478,5 +2459,9 @@ class TestL1TxUtils extends L1TxUtils {
 
   public override monitorTransaction(state: L1TxState) {
     return super.monitorTransaction(state);
+  }
+
+  public override _simulate(...args: Parameters<L1TxUtils['_simulate']>) {
+    return super._simulate(...args);
   }
 }

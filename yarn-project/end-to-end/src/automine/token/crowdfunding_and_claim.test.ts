@@ -52,7 +52,7 @@ describe('automine/token/crowdfunding_and_claim', () => {
   let _aztecNode: AztecNode & AztecNodeDebug;
   let deadline: number; // end of crowdfunding period
 
-  let uintNote!: any;
+  let uintNote!: Parameters<ClaimContract['methods']['claim']>[0];
 
   beforeAll(async () => {
     ({

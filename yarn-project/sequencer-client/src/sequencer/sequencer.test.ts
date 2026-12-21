@@ -6,7 +6,7 @@ import {
   makeProposerLookup,
   makeUnstableCommittee,
 } from '@aztec-labs/epoch-cache/test';
-import { type InboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
+import { type CheckpointLog, type InboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import { NoAffordablePublisherError } from '@aztec-labs/ethereum/publisher-manager';
 import {
   BlockNumber,
@@ -24,7 +24,7 @@ import { Signature } from '@aztec-labs/foundation/eth-signature';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { TestDateProvider } from '@aztec-labs/foundation/timer';
-import type { P2P } from '@aztec-labs/p2p';
+import { type P2P, P2PClientState } from '@aztec-labs/p2p';
 import type { SlasherClientInterface } from '@aztec-labs/slasher';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import {
@@ -58,9 +58,10 @@ import { CheckpointHeader } from '@aztec-labs/stdlib/rollup';
 import { FAST_PROFILE_ETHEREUM_SLOT_DURATION } from '@aztec-labs/stdlib/timetable';
 import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
 import { BlockHeader, GlobalVariables, type Tx } from '@aztec-labs/stdlib/tx';
-import type { FullNodeCheckpointsBuilder, ValidatorClient } from '@aztec-labs/validator-client';
+import type { ValidatorClient } from '@aztec-labs/validator-client';
 import { expect, jest } from '@jest/globals';
 import { type MockProxy, mock, mockDeep, mockFn } from 'jest-mock-extended';
+import type { TransactionReceipt } from 'viem';
 
 import type { GlobalVariableBuilder } from '../global_variable_builder/global_builder.js';
 import { INVALIDATE_REQUIREMENT, getProposeRequirement } from '../publisher/gas_constants.js';
@@ -69,6 +70,7 @@ import type { InvalidateCheckpointRequest, SequencerPublisher } from '../publish
 import { MockCheckpointBuilder, MockCheckpointsBuilder } from '../test/utils.js';
 import * as TestUtils from '../test/utils.js';
 import type { CheckpointProposalJob } from './checkpoint_proposal_job.js';
+import type { SequencerEvents } from './events.js';
 import { SequencerMetrics } from './metrics.js';
 import { Sequencer } from './sequencer.js';
 import { SequencerState } from './utils.js';
@@ -255,7 +257,7 @@ describe('sequencer', () => {
     publisher.enqueuePruneIfPrunable.mockResolvedValue(false);
     publisher.getL1FeeAboveCap.mockResolvedValue(undefined);
     publisher.sendRequestsAt.mockResolvedValue({
-      result: { receipt: { status: 'success' } as any },
+      result: { receipt: mock<TransactionReceipt>({ status: 'success' }) },
       successfulActions: ['propose'],
       failedActions: [],
       sentActions: ['propose'],
@@ -277,9 +279,11 @@ describe('sequencer', () => {
     rollupContract.isEscapeHatchOpen.mockResolvedValue(false);
     rollupContract.isEpochSetUp.mockResolvedValue(true);
     // Default rollup reads used by pipelined fee-header derivation.
-    rollupContract.getCheckpoint.mockResolvedValue({
-      feeHeader: { manaUsed: 0n, excessMana: 0n, ethPerFeeAsset: 1n, protocolFee: 0n, proverCost: 0n },
-    } as any);
+    rollupContract.getCheckpoint.mockResolvedValue(
+      mock<CheckpointLog>({
+        feeHeader: { manaUsed: 0n, excessMana: 0n, ethPerFeeAsset: 1n, protocolFee: 0n, proverCost: 0n },
+      }),
+    );
     rollupContract.getManaTarget.mockResolvedValue(10_000n);
 
     globalVariableBuilder = mock<GlobalVariableBuilder>();
@@ -438,7 +442,7 @@ describe('sequencer', () => {
       slasherClient,
       l2BlockSource,
       l1ToL2MessageSource,
-      checkpointsBuilder as unknown as FullNodeCheckpointsBuilder,
+      checkpointsBuilder,
       l1Constants,
       dateProvider,
       epochCache,
@@ -473,7 +477,7 @@ describe('sequencer', () => {
         slasherClient,
         l2BlockSource,
         l1ToL2MessageSource,
-        checkpointsBuilder as unknown as FullNodeCheckpointsBuilder,
+        checkpointsBuilder,
         constants,
         dateProvider,
         epochCache,
@@ -1171,7 +1175,7 @@ describe('sequencer', () => {
         pub.enqueueSlashingActions.mockResolvedValue(true);
         pub.enqueuePruneIfPrunable.mockResolvedValue(false);
         pub.sendRequestsAt.mockResolvedValue({
-          result: { receipt: { status: 'success' } as any },
+          result: { receipt: mock<TransactionReceipt>({ status: 'success' }) },
           successfulActions: ['propose'],
           failedActions: [],
           sentActions: ['propose'],
@@ -1953,8 +1957,9 @@ describe('sequencer', () => {
       l2BlockSource.getL2Tips.mockResolvedValue(tipsWithBlock1);
       l1ToL2MessageSource.getL2Tips.mockResolvedValue(tipsWithBlock1);
       p2p.getStatus.mockResolvedValue({
+        state: P2PClientState.RUNNING,
         syncedToL2Block: { number: BlockNumber(1), hash: nonGenesisHash },
-      } as any);
+      });
       l2BlockSource.getBlockData.mockResolvedValue({
         header: BlockHeader.empty({ globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(1) }) }),
         archive: AppendOnlyTreeSnapshot.empty(),
@@ -2002,7 +2007,7 @@ describe('sequencer', () => {
       };
       rollupContract.getCheckpoint.mockImplementation((_checkpoint, opts) =>
         opts?.blockNumber === syncPointBlock
-          ? Promise.resolve({ feeHeader: grandparentFeeHeader } as any)
+          ? Promise.resolve(mock<CheckpointLog>({ feeHeader: grandparentFeeHeader }))
           : Promise.reject(new Error(`Unexpected read at L1 block ${opts?.blockNumber}`)),
       );
       // Governance raised the target after the sync point: L1's latest state has 2000, the sync point 1000.
@@ -2054,8 +2059,9 @@ describe('sequencer', () => {
       l2BlockSource.getL2Tips.mockResolvedValue(tips);
       l1ToL2MessageSource.getL2Tips.mockResolvedValue(tips);
       p2p.getStatus.mockResolvedValue({
+        state: P2PClientState.RUNNING,
         syncedToL2Block: { number: BlockNumber(3), hash: nonGenesisHash },
-      } as any);
+      });
       l2BlockSource.getBlockData.mockResolvedValue({
         header: BlockHeader.empty({ globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(3) }) }),
         archive: AppendOnlyTreeSnapshot.empty(),
@@ -2063,7 +2069,9 @@ describe('sequencer', () => {
         checkpointNumber: CheckpointNumber(3),
         indexWithinCheckpoint: IndexWithinCheckpoint(0),
       } satisfies BlockData);
-      l2BlockSource.getProposedCheckpointData.mockResolvedValue({ checkpointNumber: CheckpointNumber(2) } as any);
+      l2BlockSource.getProposedCheckpointData.mockResolvedValue(
+        mock<ProposedCheckpointData>({ checkpointNumber: CheckpointNumber(2) }),
+      );
 
       await sequencer.work();
 
@@ -2116,8 +2124,9 @@ describe('sequencer', () => {
       l2BlockSource.getL2Tips.mockResolvedValue(tipsWithBlock1);
       l1ToL2MessageSource.getL2Tips.mockResolvedValue(tipsWithBlock1);
       p2p.getStatus.mockResolvedValue({
+        state: P2PClientState.RUNNING,
         syncedToL2Block: { number: BlockNumber(1), hash: nonGenesisHash },
-      } as any);
+      });
       l2BlockSource.getBlockData.mockResolvedValue({
         header: BlockHeader.empty({ globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(1) }) }),
         archive: AppendOnlyTreeSnapshot.empty(),
@@ -2147,7 +2156,7 @@ describe('sequencer', () => {
     it('emits preparing-checkpoint with snapshot-pinned tips when no override applies', async () => {
       await setupSingleTxBlock();
 
-      const events: any[] = [];
+      const events: Parameters<SequencerEvents['preparing-checkpoint']>[0][] = [];
       sequencer.on('preparing-checkpoint', args => events.push(args));
 
       await sequencer.work();
@@ -2208,7 +2217,10 @@ describe('sequencer', () => {
       };
       l2BlockSource.getL2Tips.mockResolvedValue(tips);
       l1ToL2MessageSource.getL2Tips.mockResolvedValue(tips);
-      p2p.getStatus.mockResolvedValue({ syncedToL2Block: { number: opts.blockNumber, hash } } as any);
+      p2p.getStatus.mockResolvedValue({
+        state: P2PClientState.RUNNING,
+        syncedToL2Block: { number: opts.blockNumber, hash },
+      });
       l2BlockSource.getBlockData.mockResolvedValue({
         header: BlockHeader.empty({
           globalVariables: GlobalVariables.empty({ blockNumber: opts.blockNumber, slotNumber: opts.blockSlot }),

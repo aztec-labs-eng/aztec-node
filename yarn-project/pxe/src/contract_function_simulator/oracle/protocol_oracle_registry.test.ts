@@ -7,15 +7,19 @@ import { ProtocolContractAddress } from '@aztec-labs/protocol-contracts';
 import { toACVMField } from '@aztec-labs/simulator/client';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { computeFeeJuiceMessageNullifier } from '@aztec-labs/stdlib/messaging';
+import { mock } from 'jest-mock-extended';
 
 import { PROTOCOL_ORACLE_VERSION } from '../../oracle_version.js';
 import { Option } from '../noir-structs/option.js';
 import { UnavailableOracleError, buildACIRCallback } from './acir_callback.js';
+import type { IMiscOracle, IPrivateExecutionOracle, IUtilityExecutionOracle } from './interfaces.js';
 import type { LegacyOracleEntry } from './legacy_oracle_registry.js';
 import { FIELD, U32 } from './oracle_registry.js';
 import type { ProtocolOracleEntry } from './protocol_oracle_registry.js';
 
 type Handler = Parameters<typeof buildACIRCallback>[0];
+type PrivateHandler = IMiscOracle & IPrivateExecutionOracle;
+type UtilityHandler = IMiscOracle & IUtilityExecutionOracle;
 
 describe('protocol oracle dispatch', () => {
   const protocolContract = ProtocolContractAddress.FeeJuice;
@@ -25,13 +29,13 @@ describe('protocol oracle dispatch', () => {
     const nullifierOwner = await AztecAddress.random();
 
     let handlerArgs: unknown[] | undefined;
-    const handler = {
+    const handler = mock<PrivateHandler>({
       isPrivate: true,
       isNullifierPending: (...args: unknown[]) => {
         handlerArgs = args;
         return Promise.resolve(true);
       },
-    } as unknown as Handler;
+    });
 
     const callback = buildACIRCallback(handler, { contractAddress: protocolContract });
     const wire = await callback['aztec_protocol_prv_isNullifierPending'](
@@ -44,7 +48,7 @@ describe('protocol oracle dispatch', () => {
   });
 
   it('is not served to callers that are not protocol contracts', async () => {
-    const handler = { isPrivate: true, notifyCreatedNullifier: () => Promise.resolve() } as unknown as Handler;
+    const handler = mock<PrivateHandler>({ isPrivate: true, notifyCreatedNullifier: () => Promise.resolve() });
     const inputs = [[toACVMField(Fr.random())]];
 
     const calledByAppContract = buildACIRCallback(handler, { contractAddress: await AztecAddress.random() });
@@ -75,7 +79,7 @@ describe('protocol oracle dispatch', () => {
   });
 
   it('is unavailable to executions without the oracle handler of its kind', async () => {
-    const utilityHandler = { isMisc: true, isUtility: true } as unknown as Handler;
+    const utilityHandler = mock<UtilityHandler>({ isMisc: true, isUtility: true });
 
     const callback = buildACIRCallback(utilityHandler, { contractAddress: protocolContract });
 
@@ -126,13 +130,13 @@ describe('protocol oracle dispatch', () => {
     );
 
     let handlerArgs: unknown[] | undefined;
-    const handler = {
+    const handler = mock<UtilityHandler>({
       isUtility: true,
       getL1ToL2MembershipWitnessV2: (...args: unknown[]) => {
         handlerArgs = args;
         return Promise.resolve(witness);
       },
-    } as unknown as Handler;
+    });
 
     const callback = buildACIRCallback(handler, { contractAddress: protocolContract });
     const wire = await callback['aztec_protocol_utl_getL1ToL2MembershipWitness'](

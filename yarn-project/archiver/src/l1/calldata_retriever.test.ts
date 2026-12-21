@@ -32,6 +32,7 @@ import {
   multicall3Abi,
   toFunctionSelector,
 } from 'viem';
+import { mainnet } from 'viem/chains';
 
 import { CheckpointCalldataUnavailableError } from '../errors.js';
 import type { ArchiverInstrumentation } from '../modules/instrumentation.js';
@@ -81,6 +82,14 @@ class TestCalldataRetriever extends CalldataRetriever {
   ) {
     return super.tryDecodeAndVerifyPropose(proposeCalldata, expectedHashes, checkpointNumber, blockHash);
   }
+
+  public override computeAttestationsHash(verbatimAttestations: ViemCommitteeAttestations): Hex {
+    return super.computeAttestationsHash(verbatimAttestations);
+  }
+
+  public override computePayloadDigest(header: CheckpointHeader, archiveRoot: Fr, feeAssetPriceModifier: bigint): Hex {
+    return super.computePayloadDigest(header, archiveRoot, feeAssetPriceModifier);
+  }
 }
 
 describe('CalldataRetriever', () => {
@@ -100,7 +109,7 @@ describe('CalldataRetriever', () => {
     txHash = '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef';
     publicClient = mock<ViemPublicClient>();
     // CalldataRetriever reads `publicClient.chain.id` to build the EIP-712 signing context.
-    (publicClient as unknown as { chain: { id: number } }).chain = { id: 1 };
+    publicClient.chain = mainnet;
     debugClient = mock<ViemPublicDebugClient>();
     logger = createLogger('test:calldata_retriever');
     instrumentation = mock<ArchiverInstrumentation>();
@@ -161,8 +170,8 @@ describe('CalldataRetriever', () => {
     attestationsHash: Hex = '0x1111111111111111111111111111111111111111111111111111111111111111',
     payloadDigest: Hex = '0x2222222222222222222222222222222222222222222222222222222222222222',
   ): { attestationsHash: Hex; payloadDigest: Hex } {
-    jest.spyOn(retriever as any, 'computeAttestationsHash').mockReturnValue(attestationsHash);
-    jest.spyOn(retriever as any, 'computePayloadDigest').mockReturnValue(payloadDigest);
+    jest.spyOn(retriever, 'computeAttestationsHash').mockReturnValue(attestationsHash);
+    jest.spyOn(retriever, 'computePayloadDigest').mockReturnValue(payloadDigest);
     return { attestationsHash, payloadDigest };
   }
 
@@ -386,7 +395,7 @@ describe('CalldataRetriever', () => {
 
       // Mock only payloadDigest computation; use real attestationsHash
       jest
-        .spyOn(retriever as any, 'computePayloadDigest')
+        .spyOn(retriever, 'computePayloadDigest')
         .mockReturnValue('0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' as Hex);
 
       const result = await retriever.getCheckpointFromRollupTx(txHash, [], checkpointNumber, {
@@ -457,7 +466,7 @@ describe('CalldataRetriever', () => {
 
       // Mock only attestationsHash computation; use real payloadDigest
       jest
-        .spyOn(retriever as any, 'computeAttestationsHash')
+        .spyOn(retriever, 'computeAttestationsHash')
         .mockReturnValue('0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' as Hex);
 
       const result = await retriever.getCheckpointFromRollupTx(txHash, [], checkpointNumber, {

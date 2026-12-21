@@ -1,9 +1,6 @@
 import { BatchedBlob } from '@aztec-labs/blob-lib/types';
-import { ARCHIVE_HEIGHT } from '@aztec-labs/constants';
-import { makeTuple } from '@aztec-labs/foundation/array';
 import { BlockNumber, CheckpointNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
-import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
@@ -15,13 +12,14 @@ import { CommitteeAttestation, CommitteeAttestationsAndSigners, type L2BlockSour
 import { Checkpoint, L1PublishedData, PublishedCheckpoint } from '@aztec-labs/stdlib/checkpoint';
 import { Proof } from '@aztec-labs/stdlib/proofs';
 import { RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
-import { BlockHeader } from '@aztec-labs/stdlib/tx';
 import { getTelemetryClient } from '@aztec-labs/telemetry-client';
+import { jest } from '@jest/globals';
 import { mock } from 'jest-mock-extended';
 
 import { ProverNodeJobMetrics } from '../metrics.js';
 import type { ProofPublishingService, PublishCandidate, PublishOutcome } from '../proof-publishing-service.js';
-import { CheckpointProver } from './checkpoint-prover.js';
+import { StubCheckpointProver } from '../test/stub-checkpoint-prover.js';
+import type { CheckpointProver, CheckpointProverArgs } from './checkpoint-prover.js';
 import {
   type EpochProvingJobState,
   EpochSession,
@@ -30,6 +28,8 @@ import {
   type SessionSpec,
 } from './epoch-session.js';
 import type { TopTreeProof } from './top-tree-job.js';
+
+type ConfirmedAttestations = Awaited<ReturnType<CheckpointProver['whenConfirmed']>>;
 
 describe('EpochSession', () => {
   let proverFactory: ReturnType<typeof mock<EpochProverFactory>>;
@@ -175,7 +175,7 @@ describe('EpochSession', () => {
       publishingService.submit.mockResolvedValue('published');
       const session = new EpochSession(
         makeSpec(),
-        [{ ...stubProver, getVerbatimAttestations: () => registered } as CheckpointProver],
+        [makeStubProver(cp, { verbatimAttestations: registered })],
         makeDeps(),
       );
       await session.start();
@@ -204,7 +204,7 @@ describe('EpochSession', () => {
         publishingService.submit.mockResolvedValue('published');
         const session = new EpochSession(
           makeSpec(),
-          [{ ...stubProver, getVerbatimAttestations: () => registered } as CheckpointProver],
+          [makeStubProver(cp, { verbatimAttestations: registered })],
           makeDeps(),
         );
         await session.start();
@@ -533,8 +533,8 @@ describe('EpochSession', () => {
 
   describe('early (unconfirmed) checkpoint confirmation gate', () => {
     it('waits for L1 confirmation before submitting and submits once confirmed', async () => {
-      const confirmed = promiseWithResolvers<any>();
-      const attestations = { head: '0x1234', tail: '0x5678' };
+      const confirmed = promiseWithResolvers<ConfirmedAttestations>();
+      const attestations = CommitteeAttestationsAndSigners.packAttestations(times(3, CommitteeAttestation.random));
       const earlyProver = makeStubProver(cp, { confirmed: false, confirmedPromise: confirmed.promise });
       let submitted = false;
       publishingService.submit.mockImplementation(() => {
@@ -551,10 +551,9 @@ describe('EpochSession', () => {
       expect(session.isTerminal()).toBe(false);
 
       // L1 confirms the checkpoint with matching archive root.
-      l2BlockSource.getCheckpoint.mockResolvedValue({
-        checkpoint: cp,
-        verbatimAttestations: attestations,
-      } as any);
+      l2BlockSource.getCheckpoint.mockResolvedValue(
+        new PublishedCheckpoint(cp, L1PublishedData.random(), [], attestations),
+      );
       confirmed.resolve(attestations);
 
       const state = await done;
@@ -563,7 +562,7 @@ describe('EpochSession', () => {
     });
 
     it('exits cancelled without submitting if cancelled while waiting for L1 confirmation', async () => {
-      const confirmed = promiseWithResolvers<any>();
+      const confirmed = promiseWithResolvers<ConfirmedAttestations>();
       const earlyProver = makeStubProver(cp, { confirmed: false, confirmedPromise: confirmed.promise });
 
       const session = new TestEpochSession({ ...makeSpec(), kind: 'partial' }, [earlyProver], makeDeps());
@@ -577,10 +576,10 @@ describe('EpochSession', () => {
     });
 
     it('exits stopped without submitting if the unconfirmed prover is cancelled before L1 confirmation', async () => {
-      const confirmed = promiseWithResolvers<any>();
+      const confirmed = promiseWithResolvers<ConfirmedAttestations>();
       let proverCancelled = false;
       const earlyProver = makeStubProver(cp, { confirmed: false, confirmedPromise: confirmed.promise });
-      (earlyProver as any).isCancelled = () => proverCancelled;
+      jest.spyOn(earlyProver, 'isCancelled').mockImplementation(() => proverCancelled);
 
       const session = new TestEpochSession({ ...makeSpec(), kind: 'partial' }, [earlyProver], makeDeps());
       const done = session.start();
@@ -663,10 +662,10 @@ function makeStubProver(
     isCancelled?: boolean;
     prioritySlot?: SlotNumber;
     confirmed?: boolean;
-    confirmedPromise?: Promise<any>;
+    confirmedPromise?: Promise<ConfirmedAttestations>;
+    verbatimAttestations?: CheckpointProverArgs['verbatimAttestations'];
   } = {},
 ): CheckpointProver {
-  const id = CheckpointProver.idFor(checkpoint);
   // By default whenSubTreeProofsReady never resolves in these tests; the prove override
   // bypasses any path that would actually await it.
   const subTreeProofs: Promise<never> = opts.subTreeProofsError
@@ -675,32 +674,23 @@ function makeStubProver(
   // Suppress unhandled-rejection noise — tests that need the rejection observe it
   // explicitly via the proveOverride hook.
   subTreeProofs.catch(() => {});
-  const defaultAttestations = { head: '0x', tail: '0x' };
-  const isConfirmed = opts.confirmed ?? true;
-  const confirmedPromise = opts.confirmedPromise ?? Promise.resolve(defaultAttestations);
-  confirmedPromise.catch(() => {});
-  return {
-    id,
-    checkpoint,
-    epochNumber: EpochNumber(5),
-    slotNumber: checkpoint.header.slotNumber,
-    prioritySlot: opts.prioritySlot ?? checkpoint.header.slotNumber,
-    getVerbatimAttestations: () => (isConfirmed ? defaultAttestations : undefined),
-    previousBlockHeader: BlockHeader.empty(),
-    l1ToL2Messages: [],
-    previousArchiveSiblingPath: makeTuple(ARCHIVE_HEIGHT, () => Fr.ZERO),
-    txs: new Map(),
-    whenSubTreeProofsReady: () => subTreeProofs,
-    isConfirmed: () => isConfirmed,
-    whenConfirmed: () => confirmedPromise,
-    isCancelled: () => opts.isCancelled ?? false,
-    // A prover configured with a subTreeProofsError is one whose sub-tree proofs rejected — i.e. failed,
-    // unless the caller decouples the two (e.g. to model a cancelled-but-not-failed prune).
-    isFailed: () => opts.isFailed ?? opts.subTreeProofsError !== undefined,
-    cancel: () => {},
-    whenDone: () => Promise.resolve(),
-    getAbortSignal: () => new AbortController().signal,
-  } as unknown as CheckpointProver;
+  return new StubCheckpointProver(
+    {
+      checkpoint,
+      epochNumber: EpochNumber(5),
+      prioritySlot: opts.prioritySlot,
+      verbatimAttestations: opts.verbatimAttestations ?? CommitteeAttestationsAndSigners.packAttestations([]),
+      confirmedOnL1: opts.confirmed ?? true,
+    },
+    {
+      subTreeProofs,
+      isCancelled: opts.isCancelled,
+      // A prover configured with a subTreeProofsError is one whose sub-tree proofs rejected — i.e. failed,
+      // unless the caller decouples the two (e.g. to model a cancelled-but-not-failed prune).
+      isFailed: opts.isFailed ?? opts.subTreeProofsError !== undefined,
+      confirmed: opts.confirmedPromise,
+    },
+  );
 }
 
 /** Builds a syntactically valid BatchedBlob — values are random but the shape is real. */
