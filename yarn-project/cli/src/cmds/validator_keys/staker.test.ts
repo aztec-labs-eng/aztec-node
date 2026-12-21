@@ -297,6 +297,23 @@ describe('staker command', () => {
       ]);
     });
 
+    it('should throw on an ETH or BLS account whose shape it does not recognise', async () => {
+      const { ethPrivateKey, blsPrivateKey } = deriveKeysFromMnemonic(generateRandomMnemonic());
+
+      await expect(
+        processAttesterAccounts(
+          { eth: { keyId: 'unknown' }, bls: blsPrivateKey } as unknown as AttesterAccount,
+          mockGse,
+        ),
+      ).rejects.toThrow(/eth account/i);
+      await expect(
+        processAttesterAccounts(
+          { eth: ethPrivateKey, bls: { keyId: 'unknown' } } as unknown as AttesterAccount,
+          mockGse,
+        ),
+      ).rejects.toThrow(/bls account/i);
+    });
+
     it('should skip mnemonic configs', async () => {
       const mnemonic = generateRandomMnemonic();
 

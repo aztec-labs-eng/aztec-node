@@ -92,6 +92,13 @@ function isEthAddress(value: unknown): value is string {
   return typeof value === 'string' && /^0x[0-9a-fA-F]{40}$/.test(value);
 }
 
+/** Describes an account by its type or field names only, since its values may hold keys or passwords. */
+function describeAccountShape(account: unknown): string {
+  return typeof account === 'object' && account !== null
+    ? `an object with fields ${Object.keys(account).join(', ') || '(none)'}`
+    : `a ${typeof account}`;
+}
+
 /**
  * Decrypt a BLS private key from an encrypted keystore file
  */
@@ -108,7 +115,7 @@ function decryptBlsKey(bls: BLSAccount, password?: string): string | undefined {
     return decryptBn254Keystore(bls.path, pwd);
   }
 
-  return undefined;
+  throw new Error(`Unrecognised BLS account in the keystore: ${describeAccountShape(bls)}`);
 }
 
 /**
@@ -164,7 +171,7 @@ async function getEthAddress(eth: EthAccount | string, password?: string): Promi
     return undefined;
   }
 
-  return undefined;
+  throw new Error(`Unrecognised ETH account in the keystore: ${describeAccountShape(eth)}`);
 }
 
 /**
