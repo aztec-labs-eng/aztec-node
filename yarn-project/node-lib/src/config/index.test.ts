@@ -27,4 +27,20 @@ describe('shared node config', () => {
 
     expect(config.enableAutoShutdown).toBe(true);
   });
+
+  it('parses SYNC_MODE', () => {
+    process.env.SYNC_MODE = 'force-snapshot';
+
+    const config = getConfigFromMappings<SharedNodeConfig>(sharedNodeConfigMappings);
+
+    expect(config.syncMode).toBe('force-snapshot');
+  });
+
+  it('rejects an unknown SYNC_MODE, naming the variable and the accepted values', () => {
+    process.env.SYNC_MODE = 'snapshots';
+
+    expect(() => getConfigFromMappings<SharedNodeConfig>(sharedNodeConfigMappings)).toThrow(
+      /SYNC_MODE.*must be one of full, snapshot, force-snapshot/,
+    );
+  });
 });

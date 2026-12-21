@@ -2,6 +2,7 @@ import { type L1ReaderConfig, l1ReaderConfigMappings } from '@aztec-labs/ethereu
 import {
   type ConfigMappingsType,
   booleanConfigHelper,
+  enumConfigHelper,
   getDefaultConfig,
   numberConfigHelper,
   optionalNumberConfigHelper,
@@ -173,7 +174,7 @@ export const proverAgentConfigMappings: ConfigMappingsType<ProverAgentConfig> = 
   proverTestDelayType: {
     env: 'PROVER_TEST_DELAY_TYPE',
     description: 'The type of artificial delay to introduce',
-    defaultValue: 'fixed',
+    ...enumConfigHelper(['fixed', 'realistic'], 'fixed'),
   },
   proverTestDelayMs: {
     env: 'PROVER_TEST_DELAY_MS',

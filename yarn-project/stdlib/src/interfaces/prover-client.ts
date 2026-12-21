@@ -1,4 +1,9 @@
-import { type ConfigMappingsType, booleanConfigHelper, numberConfigHelper } from '@aztec-labs/foundation/config';
+import {
+  type ConfigMappingsType,
+  booleanConfigHelper,
+  enumConfigHelper,
+  numberConfigHelper,
+} from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { z } from 'zod';
 
@@ -75,6 +80,7 @@ export const proverConfigMappings: ConfigMappingsType<ProverConfig> = {
   proverTestDelayType: {
     env: 'PROVER_TEST_DELAY_TYPE',
     description: 'The type of artificial delay to introduce',
+    ...enumConfigHelper(['fixed', 'realistic']),
   },
   proverTestDelayMs: {
     env: 'PROVER_TEST_DELAY_MS',

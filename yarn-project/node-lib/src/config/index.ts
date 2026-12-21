@@ -1,4 +1,4 @@
-import { type ConfigMappingsType, booleanConfigHelper } from '@aztec-labs/foundation/config';
+import { type ConfigMappingsType, booleanConfigHelper, enumConfigHelper } from '@aztec-labs/foundation/config';
 
 export type SharedNodeConfig = {
   /** Whether to populate the genesis state with initial fee juice for the test accounts */
@@ -48,7 +48,7 @@ export const sharedNodeConfigMappings: ConfigMappingsType<SharedNodeConfig> = {
     env: 'SYNC_MODE',
     description:
       'Set sync mode to `full` to always sync via L1, `snapshot` to download a snapshot if there is no local data, `force-snapshot` to download even if there is local data.',
-    defaultValue: 'snapshot',
+    ...enumConfigHelper(['full', 'snapshot', 'force-snapshot'], 'snapshot'),
   },
   snapshotsUrls: {
     env: 'SYNC_SNAPSHOTS_URLS',

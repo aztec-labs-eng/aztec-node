@@ -32,6 +32,12 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `SYNC_MODE`, `PROVER_TEST_DELAY_TYPE` and `P2P_BROADCAST_PORT` reject invalid values at startup
+
+These variables, and the matching `--sync-mode` and `--p2p.p2pBroadcastPort` flags, used to accept any value. A typo in `SYNC_MODE` or `PROVER_TEST_DELAY_TYPE` passed through unchecked and only surfaced later, or the node quietly behaved as if the default were set. A `P2P_BROADCAST_PORT` was kept as a string, so a value that was not a port number was only caught, if at all, when the node built its ENR. The node now fails to start on such a value, with an error that names the variable and, for `SYNC_MODE` and `PROVER_TEST_DELAY_TYPE`, lists the accepted values: `full`, `snapshot` or `force-snapshot`, and `fixed` or `realistic`. Matching ignores case, so `Snapshot` is read as `snapshot`.
+
+**Migration**: none for a valid value. A node that now fails at startup had an invalid value: set one of the accepted values, or unset the variable to use the default.
+
 ### `BB_PROVER_THREADS` sets the thread count for proving bb processes
 
 Set `BB_PROVER_THREADS` on a prover agent or prover node to control how many threads each `bb` proving process uses (for both `BB_BINARY_PATH` and `BB_BOOSTED_BINARY_PATH`). Non-integer values or values below 1 are rejected when the configuration is read.

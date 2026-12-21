@@ -3,6 +3,7 @@ import { jest } from '@jest/globals';
 import {
   type ConfigMappingsType,
   bigintConfigHelper,
+  enumConfigHelper,
   floatConfigHelper,
   getConfigFromMappings,
   numberConfigHelper,
@@ -11,6 +12,55 @@ import {
 } from './index.js';
 
 describe('Config', () => {
+  describe('ConfigMappingsType', () => {
+    type TestConfig = { mode: 'fixed' | 'realistic'; port: number; name: string };
+    let env: NodeJS.ProcessEnv;
+
+    beforeEach(() => {
+      env = process.env;
+      process.env = {};
+    });
+
+    afterEach(() => {
+      process.env = env;
+    });
+
+    it('rejects an env-backed mapping without parseEnv for a field that is not a plain string', () => {
+      const mappings: ConfigMappingsType<TestConfig> = {
+        // @ts-expect-error without parseEnv the raw env string becomes the value
+        mode: { env: 'PROVER_TEST_DELAY_TYPE', description: 'mode', defaultValue: 'fixed' },
+        // @ts-expect-error without parseEnv the raw env string becomes the value
+        port: { env: 'P2P_PORT', description: 'port', defaultValue: 1 },
+        name: { env: 'P2P_IP', description: 'name' },
+      };
+      process.env = { PROVER_TEST_DELAY_TYPE: 'realstic', P2P_PORT: 'abc', P2P_IP: 'host' };
+
+      expect(getConfigFromMappings(mappings)).toEqual({ mode: 'realstic', port: 'abc', name: 'host' });
+    });
+
+    it('accepts a mapping without parseEnv when it reads no env var', () => {
+      const mappings: ConfigMappingsType<TestConfig> = {
+        mode: { description: 'mode', defaultValue: 'fixed' },
+        port: { description: 'port', defaultValue: 1 },
+        name: { env: 'P2P_IP', description: 'name' },
+      };
+
+      expect(getConfigFromMappings(mappings)).toEqual({ mode: 'fixed', port: 1, name: undefined });
+    });
+  });
+
+  describe('enumConfigHelper', () => {
+    it('matches regardless of case and surrounding whitespace', () => {
+      const { parseEnv } = enumConfigHelper(['fixed', 'realistic']);
+      expect(parseEnv?.(' Realistic ')).toBe('realistic');
+    });
+
+    it('rejects an unknown value, listing the accepted ones', () => {
+      const { parseEnv } = enumConfigHelper(['fixed', 'realistic']);
+      expect(() => parseEnv?.('realstic')).toThrow(/must be one of fixed, realistic/);
+    });
+  });
+
   describe('getConfigFromMappings', () => {
     describe('deprecatedFallback', () => {
       const originalEnv = process.env;

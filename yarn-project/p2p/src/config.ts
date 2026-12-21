@@ -343,6 +343,7 @@ export const p2pConfigMappings: ConfigMappingsType<P2PConfig> = {
   p2pBroadcastPort: {
     env: 'P2P_BROADCAST_PORT',
     description: `The port to broadcast the P2P service on (included in the node's ENR). Defaults to P2P_PORT.`,
+    ...optionalNumberConfigHelper(),
   },
   p2pIp: {
     env: 'P2P_IP',

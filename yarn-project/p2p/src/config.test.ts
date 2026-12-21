@@ -3,9 +3,34 @@ import { FunctionSelector } from '@aztec-labs/stdlib/abi';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { Gas } from '@aztec-labs/stdlib/gas';
 
-import { getP2PDefaultConfig, parseAllowList } from './config.js';
+import { getP2PConfigFromEnv, getP2PDefaultConfig, parseAllowList } from './config.js';
 
 describe('config', () => {
+  describe('P2P_BROADCAST_PORT', () => {
+    let env: NodeJS.ProcessEnv;
+
+    beforeEach(() => {
+      env = process.env;
+      process.env = {};
+    });
+
+    afterEach(() => {
+      process.env = env;
+    });
+
+    it('reads the port as a number', () => {
+      process.env.P2P_BROADCAST_PORT = '40400';
+
+      expect(getP2PConfigFromEnv().p2pBroadcastPort).toBe(40400);
+    });
+
+    it('rejects a value that is not a port number', () => {
+      process.env.P2P_BROADCAST_PORT = 'abc';
+
+      expect(() => getP2PConfigFromEnv()).toThrow(/P2P_BROADCAST_PORT/);
+    });
+  });
+
   it('parses allow list with required selectors', async () => {
     const instanceFunction = { address: await AztecAddress.random(), selector: FunctionSelector.random() };
     const classFunction = { classId: Fr.random(), selector: FunctionSelector.random() };
