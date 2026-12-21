@@ -1,7 +1,7 @@
 import { LatestStandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import { type ABIParameterVisibility, type FunctionAbi, FunctionType } from '@aztec-labs/stdlib/abi';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { PostQuantumPublicKey } from '@aztec-labs/stdlib/keys';
+import { KemPublicKey, P521PublicKey, type PostQuantumPublicKey } from '@aztec-labs/stdlib/keys';
 import type { TxProfileResult } from '@aztec-labs/stdlib/tx';
 
 import { ContractFunctionInteraction } from '../contract/contract_function_interaction.js';
@@ -40,7 +40,14 @@ export class RegisterPostQuantumPublicKeyInteraction extends ContractFunctionInt
     publicKey: PostQuantumPublicKey,
     registry: AztecAddress = LatestStandardContractAddress.PostQuantumPublicKeyRegistry,
   ) {
-    super(wallet, registry, getRegisterAbi(), [{ fields: publicKey.toFields() }]);
+    super(wallet, registry, getRegisterAbi(), [
+      {
+        // eslint-disable-next-line camelcase
+        kem_public_key: { fields: publicKey.kemPublicKey.toFields() },
+        // eslint-disable-next-line camelcase
+        p521_public_key: { fields: publicKey.p521PublicKey.toFields() },
+      },
+    ]);
   }
 
   /**
@@ -94,11 +101,33 @@ function getRegisterAbi(): FunctionAbi {
         name: 'public_key',
         type: {
           kind: 'struct',
-          path: 'aztec::keys::post_quantum::mlkem768::PostQuantumPublicKey',
+          path: 'aztec::keys::post_quantum::PostQuantumPublicKey',
           fields: [
             {
-              name: 'fields',
-              type: { kind: 'array', length: PostQuantumPublicKey.SIZE_IN_FIELDS, type: { kind: 'field' } },
+              name: 'kem_public_key',
+              type: {
+                kind: 'struct',
+                path: 'aztec::keys::post_quantum::mlkem768::KemPublicKey',
+                fields: [
+                  {
+                    name: 'fields',
+                    type: { kind: 'array', length: KemPublicKey.SIZE_IN_FIELDS, type: { kind: 'field' } },
+                  },
+                ],
+              },
+            },
+            {
+              name: 'p521_public_key',
+              type: {
+                kind: 'struct',
+                path: 'aztec::keys::post_quantum::p521::P521PublicKey',
+                fields: [
+                  {
+                    name: 'fields',
+                    type: { kind: 'array', length: P521PublicKey.SIZE_IN_FIELDS, type: { kind: 'field' } },
+                  },
+                ],
+              },
             },
           ],
         },

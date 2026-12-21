@@ -3,7 +3,7 @@ import { ARCHIVE_HEIGHT, L1_TO_L2_MSG_TREE_HEIGHT, NOTE_HASH_TREE_HEIGHT } from 
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { FieldReader } from '@aztec-labs/foundation/serialize';
 import { toACVMField } from '@aztec-labs/simulator/client';
-import { KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES } from '@aztec-labs/stdlib/keys';
+import { KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES, P521_ECDH_SEED_SIZE_IN_BYTES } from '@aztec-labs/stdlib/keys';
 
 import {
   ARRAY,
@@ -26,6 +26,7 @@ import {
   FUNCTION_SELECTOR,
   type InputSlot,
   KEM_CIPHERTEXT,
+  KEM_PUBLIC_KEY,
   KEY_VALIDATION_REQUEST,
   LOG_RETRIEVAL_REQUEST,
   LOG_RETRIEVAL_RESPONSE,
@@ -41,9 +42,10 @@ import {
   NULLIFIER_STATUS,
   OPTION,
   type OutputSlot,
+  P521_ECDH_RESULT,
+  P521_PUBLIC_KEY,
   PENDING_TAGGED_LOG,
   POINT,
-  POST_QUANTUM_PUBLIC_KEY,
   PROVIDED_SECRET,
   PUBLIC_DATA_WITNESS,
   PUBLIC_KEYS_AND_PARTIAL_ADDRESS,
@@ -382,16 +384,24 @@ export const ORACLE_REGISTRY = {
 
   aztec_utl_mlKemEncapsulate: makeEntry({
     params: [
-      { name: 'publicKey', type: POST_QUANTUM_PUBLIC_KEY },
+      { name: 'publicKey', type: KEM_PUBLIC_KEY },
       { name: 'seed', type: FIXED_ARRAY(U8, KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES) },
     ],
     returnType: OPTION(ML_KEM_ENCAPSULATION_RESULT),
   }),
 
+  aztec_utl_p521Ecdh: makeEntry({
+    params: [
+      { name: 'publicKey', type: P521_PUBLIC_KEY },
+      { name: 'seed', type: FIXED_ARRAY(U8, P521_ECDH_SEED_SIZE_IN_BYTES) },
+    ],
+    returnType: OPTION(P521_ECDH_RESULT),
+  }),
+
   aztec_utl_getHybridSharedSecret: makeEntry({
     params: [
       { name: 'address', type: AZTEC_ADDRESS },
-      { name: 'ephPk', type: POINT },
+      { name: 'ephPk', type: P521_PUBLIC_KEY },
       { name: 'kemCiphertext', type: KEM_CIPHERTEXT },
       { name: 'contractAddress', type: AZTEC_ADDRESS },
     ],

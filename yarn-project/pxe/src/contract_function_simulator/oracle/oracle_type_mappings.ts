@@ -26,7 +26,14 @@ import { BlockHash } from '@aztec-labs/stdlib/block';
 import type { ContractInstancePreimage, PartialAddress } from '@aztec-labs/stdlib/contract';
 import type { GasFees } from '@aztec-labs/stdlib/gas';
 import { KeyValidationRequest } from '@aztec-labs/stdlib/kernel';
-import { KemCiphertext, KemSharedSecret, PostQuantumPublicKey, type PublicKeys } from '@aztec-labs/stdlib/keys';
+import {
+  KemCiphertext,
+  KemPublicKey,
+  KemSharedSecret,
+  P521PublicKey,
+  P521SharedSecret,
+  type PublicKeys,
+} from '@aztec-labs/stdlib/keys';
 import {
   type FlatPublicLogs,
   type MessagingSecretKind,
@@ -80,7 +87,9 @@ import { NoteValidationRequest } from '../noir-structs/note_validation_request.j
 import type { NullifierMembershipWitnessData } from '../noir-structs/nullifier_membership_witness_data.js';
 import type { NullifierStatus } from '../noir-structs/nullifier_status.js';
 import { Option } from '../noir-structs/option.js';
+import type { P521EcdhResultData } from '../noir-structs/p521_ecdh_result_data.js';
 import type { PendingTaggedLog } from '../noir-structs/pending_tagged_log.js';
+import type { PostQuantumPublicKeyData } from '../noir-structs/post_quantum_public_key_data.js';
 import type { ProvidedSecret } from '../noir-structs/provided_secret.js';
 import type { PublicDataWitnessData } from '../noir-structs/public_data_witness_data.js';
 import type { RecipientInfo } from '../noir-structs/recipient_info.js';
@@ -648,8 +657,17 @@ export const MESSAGING_SECRET_KIND: TypeMapping<MessagingSecretKind> = SCALAR({
   },
 });
 
-export const POST_QUANTUM_PUBLIC_KEY: TypeMapping<FieldChunks> = STRUCT([
-  { name: 'fields', type: FIXED_ARRAY(FIELD, PostQuantumPublicKey.SIZE_IN_FIELDS) },
+export const KEM_PUBLIC_KEY: TypeMapping<FieldChunks> = STRUCT([
+  { name: 'fields', type: FIXED_ARRAY(FIELD, KemPublicKey.SIZE_IN_FIELDS) },
+]);
+
+export const P521_PUBLIC_KEY: TypeMapping<FieldChunks> = STRUCT([
+  { name: 'fields', type: FIXED_ARRAY(FIELD, P521PublicKey.SIZE_IN_FIELDS) },
+]);
+
+export const POST_QUANTUM_PUBLIC_KEY: TypeMapping<PostQuantumPublicKeyData> = STRUCT([
+  { name: 'kemPublicKey', type: KEM_PUBLIC_KEY },
+  { name: 'p521PublicKey', type: P521_PUBLIC_KEY },
 ]);
 
 const KEM_SHARED_SECRET: TypeMapping<FieldChunks> = STRUCT([
@@ -663,6 +681,15 @@ export const KEM_CIPHERTEXT: TypeMapping<FieldChunks> = STRUCT([
 export const ML_KEM_ENCAPSULATION_RESULT: TypeMapping<MlKemEncapsulationResultData> = STRUCT([
   { name: 'sharedSecret', type: KEM_SHARED_SECRET },
   { name: 'ciphertext', type: KEM_CIPHERTEXT },
+]);
+
+const P521_SHARED_SECRET: TypeMapping<FieldChunks> = STRUCT([
+  { name: 'fields', type: FIXED_ARRAY(FIELD, P521SharedSecret.SIZE_IN_FIELDS) },
+]);
+
+export const P521_ECDH_RESULT: TypeMapping<P521EcdhResultData> = STRUCT([
+  { name: 'sharedSecret', type: P521_SHARED_SECRET },
+  { name: 'ephPk', type: P521_PUBLIC_KEY },
 ]);
 
 // ─── Combinator Type Mappings ────────────────────────────────────────────────

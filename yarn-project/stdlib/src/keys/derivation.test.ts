@@ -1,3 +1,4 @@
+import { randomBytes } from '@aztec-labs/foundation/crypto/random';
 import { sha256 } from '@aztec-labs/foundation/crypto/sha256';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { GrumpkinScalar } from '@aztec-labs/foundation/curves/grumpkin';
@@ -6,6 +7,7 @@ import { ml_kem768 as mlKem768 } from '@noble/post-quantum/ml-kem.js';
 import { Buffer } from 'buffer';
 
 import { computeAddress, computePreaddress, derivePostQuantumKeyPair } from './derivation.js';
+import { P521_ECDH_SEED_SIZE_IN_BYTES, deriveP521SharedSecret, p521Ecdh } from './p521.js';
 import { PublicKey, hashPublicKey } from './public_key.js';
 import { PublicKeys } from './public_keys.js';
 
@@ -86,20 +88,31 @@ describe('🔑', () => {
 });
 
 describe('derivePostQuantumKeyPair', () => {
-  it('derives a pair whose secret key decapsulates what is encapsulated to its public key', () => {
-    const { publicKey, secretKey } = derivePostQuantumKeyPair(GrumpkinScalar.random());
+  it('derives an ML-KEM-768 pair whose secret key decapsulates what is encapsulated to its public key', () => {
+    const { publicKey, kemSecretKey } = derivePostQuantumKeyPair(GrumpkinScalar.random());
 
-    const { cipherText, sharedSecret } = mlKem768.encapsulate(publicKey.toBuffer());
+    const { cipherText, sharedSecret } = mlKem768.encapsulate(publicKey.kemPublicKey.toBuffer());
 
-    expect(Buffer.from(mlKem768.decapsulate(cipherText, secretKey))).toEqual(Buffer.from(sharedSecret));
+    expect(Buffer.from(mlKem768.decapsulate(cipherText, kemSecretKey))).toEqual(Buffer.from(sharedSecret));
+  });
+
+  it('derives a P-521 pair whose secret key recovers the shared secret of an exchange with its public key', () => {
+    const { publicKey, p521SecretKey } = derivePostQuantumKeyPair(GrumpkinScalar.random());
+
+    const { sharedSecret, ephPk } = p521Ecdh(publicKey.p521PublicKey, randomBytes(P521_ECDH_SEED_SIZE_IN_BYTES))!;
+
+    expect(deriveP521SharedSecret(p521SecretKey, ephPk)).toEqual(sharedSecret);
   });
 
   it('derives the fixed public key for a fixed tagging key', () => {
     const { publicKey } = derivePostQuantumKeyPair(new GrumpkinScalar(1n));
 
-    // The key is 1184 bytes long, so this pins its hash.
-    expect(sha256(publicKey.toBuffer()).toString('hex')).toMatchInlineSnapshot(
-      `"8a6e213f75431543e033aa06b9fa20537be2ddae96ca92325535294cef7ac057"`,
+    // The KEM public key is 1184 bytes long, so this pins its hash.
+    expect(sha256(publicKey.kemPublicKey.toBuffer()).toString('hex')).toMatchInlineSnapshot(
+      `"b715101242b2f87c320944c7c65eedb402bd69354fa72b8e24c98eca8723b77c"`,
+    );
+    expect(publicKey.p521PublicKey.toBuffer().toString('hex')).toMatchInlineSnapshot(
+      `"03004fe94d97146c322c1c178ea6774f55a5f1cf3345543f685bbbf2b1c50ab8f70ebd1919a2be191b80fc8a50f70c088f0809daf0e488d657e40adfb0cb8f6954c28d"`,
     );
   });
 
@@ -107,6 +120,7 @@ describe('derivePostQuantumKeyPair', () => {
     const a = derivePostQuantumKeyPair(GrumpkinScalar.random());
     const b = derivePostQuantumKeyPair(GrumpkinScalar.random());
 
-    expect(b.publicKey.toBuffer()).not.toEqual(a.publicKey.toBuffer());
+    expect(b.publicKey.kemPublicKey.toBuffer()).not.toEqual(a.publicKey.kemPublicKey.toBuffer());
+    expect(b.publicKey.p521PublicKey.toBuffer()).not.toEqual(a.publicKey.p521PublicKey.toBuffer());
   });
 });

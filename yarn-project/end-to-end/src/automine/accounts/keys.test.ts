@@ -11,7 +11,8 @@ import { TestContract } from '@aztec-labs/noir-test-contracts.js/Test';
 import { LatestStandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import { siloNullifier } from '@aztec-labs/stdlib/hash';
 import {
-  PostQuantumPublicKey,
+  KemPublicKey,
+  P521PublicKey,
   computeAppNullifierHidingKey,
   computeAppSecretKey,
   deriveKeys,
@@ -164,14 +165,19 @@ describe('automine/accounts/keys', () => {
           .simulate({ from: defaultAccountAddress });
         return result === undefined
           ? undefined
-          : PostQuantumPublicKey.fromFields(result.fields.map((f: bigint) => new Fr(f)));
+          : {
+              kemPublicKey: KemPublicKey.fromFields(result.kem_public_key.fields.map((f: bigint) => new Fr(f))),
+              p521PublicKey: P521PublicKey.fromFields(result.p521_public_key.fields.map((f: bigint) => new Fr(f))),
+            };
       };
 
       expect(await getRegisteredKey()).toBeUndefined();
 
       await new RegisterPostQuantumPublicKeyInteraction(wallet, defaultAccountAddress, publicKey).send();
 
-      expect((await getRegisteredKey())?.toBuffer()).toEqual(publicKey.toBuffer());
+      const registeredKey = await getRegisteredKey();
+      expect(registeredKey?.kemPublicKey.toBuffer()).toEqual(publicKey.kemPublicKey.toBuffer());
+      expect(registeredKey?.p521PublicKey.toBuffer()).toEqual(publicKey.p521PublicKey.toBuffer());
     });
   });
 });

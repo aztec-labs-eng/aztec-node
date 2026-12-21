@@ -1,5 +1,6 @@
 import { DomainSeparator } from '@aztec-labs/constants';
 import { Grumpkin } from '@aztec-labs/foundation/crypto/grumpkin';
+import { computeP521PublicKey, deriveP521SecretKey } from '@aztec-labs/foundation/crypto/p521';
 import { poseidon2HashWithSeparator } from '@aztec-labs/foundation/crypto/poseidon';
 import { sha512, sha512ToGrumpkinScalar } from '@aztec-labs/foundation/crypto/sha512';
 import { Fq, Fr } from '@aztec-labs/foundation/curves/bn254';
@@ -9,17 +10,25 @@ import { ml_kem768 as mlKem768 } from '@noble/post-quantum/ml-kem.js';
 import { Buffer } from 'buffer';
 
 import { AztecAddress } from '../aztec-address/index.js';
+import { KemPublicKey } from './kem_public_key.js';
 import type { KeyPrefix } from './key_types.js';
-import { PostQuantumPublicKey } from './post_quantum_public_key.js';
+import { P521PublicKey } from './p521_public_key.js';
+import type { PostQuantumPublicKey } from './post_quantum_public_key.js';
 import { PublicKey, hashPublicKey } from './public_key.js';
 import { PublicKeys } from './public_keys.js';
 import { getKeyGenerator } from './utils.js';
 
 /**
- * Domain separator for the seed of an account's post-quantum key pair, derived from its name like every domain
- * separator.
+ * Domain separator for the seed of the ML-KEM-768 key pair of an account's post-quantum key pair, derived from its name
+ * like every domain separator.
  */
-const DOM_SEP__POST_QUANTUM_KEY_PAIR_SEED = 3053071212;
+const DOM_SEP__KEM_KEY_PAIR_SEED = 3982116139;
+
+/**
+ * Domain separator for the seed of the P-521 key pair of an account's post-quantum key pair, derived from its name like
+ * every domain separator.
+ */
+const DOM_SEP__P521_KEY_PAIR_SEED = 4160342009;
 
 export function computeAppNullifierHidingKey(
   masterNullifierHidingSecretKey: GrumpkinScalar,
@@ -66,13 +75,15 @@ export function deriveMasterFallbackSecretKey(secretKey: Fr): GrumpkinScalar {
 }
 
 /**
- * Derives an account's post-quantum key pair, an ML-KEM-768 one, from its master tagging secret key.
+ * Derives an account's post-quantum key pair from its master tagging secret key.
  *
- * The pair is deterministic, so it needs no backup: anyone holding the account's privacy keys derives the same pair.
+ * The pair is made of an ML-KEM-768 key pair and a P-521 one, whose secret keys are returned separately. It is
+ * deterministic, so it needs no backup: anyone holding the account's privacy keys derives the same pair.
  */
 export function derivePostQuantumKeyPair(masterTaggingSecretKey: GrumpkinScalar): {
   publicKey: PostQuantumPublicKey;
-  secretKey: Buffer;
+  kemSecretKey: Buffer;
+  p521SecretKey: Buffer;
 } {
   // TODO(F-961): handle this pair like the other master keys: with wallets deriving it as they see fit (e.g. from the
   // account's secret key) and then handing it to PXE's key store. It is derived from `tsk_m` for now because PXE
@@ -80,9 +91,21 @@ export function derivePostQuantumKeyPair(masterTaggingSecretKey: GrumpkinScalar)
   // written by earlier PXE versions (before this key existed), with no store migration. The derivation is safe, since
   // `tpk_m` is only ever shared as a hash and so a post-quantum attacker cannot recover `tsk_m`, but less flexible,
   // since wallets cannot choose how the pair is derived.
-  const seed = sha512(serializeToBuffer([masterTaggingSecretKey, DOM_SEP__POST_QUANTUM_KEY_PAIR_SEED]));
-  const { publicKey, secretKey } = mlKem768.keygen(seed);
-  return { publicKey: PostQuantumPublicKey.fromBuffer(Buffer.from(publicKey)), secretKey: Buffer.from(secretKey) };
+  const kemSeed = sha512(serializeToBuffer([masterTaggingSecretKey, DOM_SEP__KEM_KEY_PAIR_SEED]));
+  const kemKeyPair = mlKem768.keygen(kemSeed);
+
+  const p521SecretKey = deriveP521SecretKey(
+    sha512(serializeToBuffer([masterTaggingSecretKey, DOM_SEP__P521_KEY_PAIR_SEED])),
+  );
+
+  return {
+    publicKey: {
+      kemPublicKey: KemPublicKey.fromBuffer(Buffer.from(kemKeyPair.publicKey)),
+      p521PublicKey: P521PublicKey.fromBuffer(computeP521PublicKey(p521SecretKey)),
+    },
+    kemSecretKey: Buffer.from(kemKeyPair.secretKey),
+    p521SecretKey,
+  };
 }
 
 export function computePreaddress(publicKeysHash: Fr, partialAddress: Fr) {

@@ -8,6 +8,8 @@ import type { AztecAddress } from '../aztec-address/index.js';
 import type { CompleteAddress } from '../contract/complete_address.js';
 import { computeAddressSecret, computePreaddress } from '../keys/derivation.js';
 import type { KemSharedSecret } from '../keys/kem_shared_secret.js';
+import type { P521PublicKey } from '../keys/p521_public_key.js';
+import type { P521SharedSecret } from '../keys/p521_shared_secret.js';
 import type { PublicKey } from '../keys/public_key.js';
 
 /** Domain separator for hybrid shared secrets. Mirrors the separator of the same name in aztec-nr. */
@@ -96,32 +98,29 @@ export async function computeAddressDerivedSharedSecretPoint(
 export const computeSharedTaggingSecret = computeAddressDerivedSharedSecretPoint;
 
 /**
- * Combines a KEM shared secret with an ECDH shared secret.
+ * Combines a KEM shared secret with a P-521 shared secret.
  *
  * The resulting hybrid shared secret is secret for as long as either of the two is. It is
- * `h(DOM_SEP__HYBRID_SHARED_SECRET, kemSharedSecret, S.x, S.y, ephPk.x, ephPk.y, recipientPoint.x, recipientPoint.y)`,
- * with the KEM shared secret hashed as 31-byte chunks.
+ * `h(DOM_SEP__HYBRID_SHARED_SECRET, kemSharedSecret, p521SharedSecret, ephPk, recipientPublicKey)`, with each of them
+ * hashed as 31-byte chunks.
  *
  * Mirrors `compute_hybrid_shared_secret` in aztec-nr.
  *
- * `ephPk` and `recipientPoint` are the sender's ephemeral public key and the recipient's address point, the two public
- * keys of the ECDH exchange that yields `S`.
+ * `ephPk` and `recipientPublicKey` are the sender's ephemeral public key and the recipient's P-521 public key, the two
+ * public keys of the exchange that yields `p521SharedSecret`.
  */
 export function computeHybridSharedSecret(
   kemSharedSecret: KemSharedSecret,
-  ecdhSharedSecret: Point,
-  ephPk: Point,
-  recipientPoint: Point,
+  p521SharedSecret: P521SharedSecret,
+  ephPk: P521PublicKey,
+  recipientPublicKey: P521PublicKey,
 ): Promise<Fr> {
   return poseidon2HashWithSeparator(
     [
       ...kemSharedSecret.toFields(),
-      ecdhSharedSecret.x,
-      ecdhSharedSecret.y,
-      ephPk.x,
-      ephPk.y,
-      recipientPoint.x,
-      recipientPoint.y,
+      ...p521SharedSecret.toFields(),
+      ...ephPk.toFields(),
+      ...recipientPublicKey.toFields(),
     ],
     DOM_SEP__HYBRID_SHARED_SECRET,
   );

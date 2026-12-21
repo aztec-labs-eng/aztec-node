@@ -2,7 +2,7 @@ use crate::{
     context::inputs::PrivateContextInputs,
     ephemeral::EphemeralArray,
     event::EventSelector,
-    keys::post_quantum::mlkem768::PostQuantumPublicKey,
+    keys::post_quantum::PostQuantumPublicKey,
     messages::offchain_messages::OFFCHAIN_MESSAGE_PAYLOAD_LEN,
     test::helpers::{messaging_secret_strategy::MessagingSecretStrategy, utils::TestAccount},
 };
@@ -23,7 +23,7 @@ use crate::protocol::{
 /// [`oracle::version`](crate::oracle::version), which covers oracles used during contract execution by PXE.
 ///
 /// The TypeScript counterparts are in `yarn-project/txe/src/oracle/txe_oracle_version.ts`.
-pub global TXE_ORACLE_VERSION_MAJOR: Field = 15;
+pub global TXE_ORACLE_VERSION_MAJOR: Field = 16;
 pub global TXE_ORACLE_VERSION_MINOR: Field = 0;
 
 /// Asserts that the TXE oracle interface version is compatible.

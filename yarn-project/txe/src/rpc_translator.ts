@@ -971,6 +971,15 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
+  aztec_utl_p521Ecdh(...inputs: ForeignCallArgs) {
+    return callTxeHandler({
+      oracle: 'aztec_utl_p521Ecdh',
+      inputs,
+      handler: ([publicKey, seed]) => this.handlerAsUtility().p521Ecdh(publicKey, seed),
+    });
+  }
+
+  // eslint-disable-next-line camelcase
   aztec_utl_getHybridSharedSecret(...inputs: ForeignCallArgs) {
     return callTxeHandler({
       oracle: 'aztec_utl_getHybridSharedSecret',

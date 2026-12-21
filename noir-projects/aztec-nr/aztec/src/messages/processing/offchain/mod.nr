@@ -148,8 +148,7 @@ impl OffchainMessage {
 
             maybe_masking_secret.map(|masking_secret| {
                 let (key_share, message) = parts.unmask(masking_secret);
-                let messaging_secret = key_share
-                    .and_then(|key_share| get_hybrid_shared_secret(self.recipient, key_share, contract_address))
+                let messaging_secret = get_hybrid_shared_secret(self.recipient, key_share, contract_address)
                     .map_or_else(
                         || compute_messaging_secret(MessagingSecretKind::ecdh(), masking_secret),
                         |hybrid_shared_secret| {
@@ -331,7 +330,7 @@ mod test {
         }
     }
 
-    #[test(should_fail_with = "offchain message payload has 15 fields, but should have 53")]
+    #[test(should_fail_with = "offchain message payload has 15 fields, but should have 55")]
     unconstrained fn rejects_a_payload_of_the_length_that_earlier_versions_emit() {
         let (env, scope) = setup();
         let msg = make_msg_with_payload_len::<PRIVATE_LOG_CIPHERTEXT_LEN>(scope);
@@ -339,7 +338,7 @@ mod test {
         env.utility_context(|context| { receive(context.this_address(), EphemeralArray::from_array([msg])); });
     }
 
-    #[test(should_fail_with = "offchain message payload has 52 fields, but should have 53")]
+    #[test(should_fail_with = "offchain message payload has 54 fields, but should have 55")]
     unconstrained fn rejects_a_truncated_payload() {
         let (env, scope) = setup();
         let msg = make_msg_with_payload_len::<OFFCHAIN_MESSAGE_PAYLOAD_LEN - 1>(scope);

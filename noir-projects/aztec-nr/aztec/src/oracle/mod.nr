@@ -123,6 +123,8 @@ pub mod nullifiers;
 #[generate_oracle_tests]
 pub mod offchain_effect;
 #[generate_oracle_tests]
+pub(crate) mod p521_ecdh;
+#[generate_oracle_tests]
 pub mod version;
 #[generate_oracle_tests]
 pub mod random;

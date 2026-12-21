@@ -1,8 +1,5 @@
 use crate::{
-    keys::{
-        ecdh_shared_secret::AppSiloedEcdhSharedSecret,
-        hybrid_shared_secret::{HYBRID_KEY_SHARE_SIZE_IN_FIELDS, HybridKeyShare},
-    },
+    keys::{ecdh_shared_secret::AppSiloedEcdhSharedSecret, hybrid_shared_secret::{EMPTY_KEY_SHARE, HybridKeyShare}},
     messages::{
         encoding::{MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS, SALT_SIZE_IN_FIELDS},
         encryption::EncryptedMessage,
@@ -11,7 +8,7 @@ use crate::{
     oracle::offchain_effect::emit_offchain_effect,
     utils::array,
 };
-use crate::protocol::{address::AztecAddress, hash::poseidon2_hash_bytes, traits::ToField};
+use crate::protocol::{address::AztecAddress, hash::poseidon2_hash_bytes, traits::{Packable, ToField}};
 
 // The following identifier was copied over to `yarn-project/stdlib/src/tx/offchain_effect.ts`. If you modify it don't
 // forget to update it there as well.
@@ -28,9 +25,8 @@ pub(crate) unconstrained fn deliver_offchain_message(
     key_share: Option<HybridKeyShare>,
     recipient: AztecAddress,
 ) {
-    let key_share_fields = key_share.map_or(EMPTY_KEY_SHARE, |key_share| key_share.encode());
     let masked_fields = mask_fields(
-        key_share_fields.concat([message.salt]),
+        key_share.unwrap_or(EMPTY_KEY_SHARE).pack().concat([message.salt]),
         masking_secret.secret,
     );
 
@@ -40,16 +36,11 @@ pub(crate) unconstrained fn deliver_offchain_message(
         .concat(message.ciphertext));
 }
 
-/// What the payload of an offchain message carries in place of a key share if it carries none, before masking.
-///
-/// [`HybridKeyShare::decode`] rejects it, since 0 is not the x-coordinate of a point.
-global EMPTY_KEY_SHARE: [Field; HYBRID_KEY_SHARE_SIZE_IN_FIELDS] = [0; HYBRID_KEY_SHARE_SIZE_IN_FIELDS];
-
 /// Offset of the masked key share in an offchain message's payload.
 global MASKED_KEY_SHARE_OFFSET: u32 = SALT_SIZE_IN_FIELDS;
 
 /// Offset of the masked salt in an offchain message's payload.
-global MASKED_SALT_OFFSET: u32 = MASKED_KEY_SHARE_OFFSET + HYBRID_KEY_SHARE_SIZE_IN_FIELDS;
+global MASKED_SALT_OFFSET: u32 = MASKED_KEY_SHARE_OFFSET + <HybridKeyShare as Packable>::N;
 
 /// Offset of the message's ciphertext in an offchain message's payload.
 global CIPHERTEXT_OFFSET: u32 = MASKED_SALT_OFFSET + SALT_SIZE_IN_FIELDS;
@@ -61,7 +52,7 @@ pub global OFFCHAIN_MESSAGE_PAYLOAD_LEN: u32 = CIPHERTEXT_OFFSET + MESSAGE_CIPHE
 pub(crate) struct OffchainMessagePayloadParts {
     /// The x-coordinate of the masking key, whose y-coordinate is positive.
     pub(crate) masking_key_x: Field,
-    pub(crate) masked_key_share: [Field; HYBRID_KEY_SHARE_SIZE_IN_FIELDS],
+    pub(crate) masked_key_share: [Field; <HybridKeyShare as Packable>::N],
     pub(crate) masked_salt: Field,
     pub(crate) ciphertext: [Field; MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS],
 }
@@ -69,14 +60,14 @@ pub(crate) struct OffchainMessagePayloadParts {
 impl OffchainMessagePayloadParts {
     /// Unmasks the key share and the message that [`deliver_offchain_message`] delivered with `masking_secret`.
     ///
-    /// The key share is `None` if the payload carries none, or carries fields that do not decode as one.
-    pub(crate) fn unmask(self, masking_secret: Field) -> (Option<HybridKeyShare>, EncryptedMessage) {
+    /// The key share is [`EMPTY_KEY_SHARE`] if the payload carries none.
+    pub(crate) fn unmask(self, masking_secret: Field) -> (HybridKeyShare, EncryptedMessage) {
         let unmasked = unmask_fields(
             self.masked_key_share.concat([self.masked_salt]),
             masking_secret,
         );
-        let message = EncryptedMessage { salt: unmasked[HYBRID_KEY_SHARE_SIZE_IN_FIELDS], ciphertext: self.ciphertext };
-        (HybridKeyShare::decode(array::subarray(unmasked, 0)), message)
+        let message = EncryptedMessage { salt: unmasked[<HybridKeyShare as Packable>::N], ciphertext: self.ciphertext };
+        (HybridKeyShare::unpack(array::subarray(unmasked, 0)), message)
     }
 }
 
@@ -104,14 +95,14 @@ pub(crate) mod test {
     use crate::keys::{
         ecdh_shared_secret::{AppSiloedEcdhSharedSecret, create_app_siloed_ecdh_shared_secret},
         hybrid_shared_secret::{
-            AppSiloedHybridSharedSecret, create_app_siloed_hybrid_shared_secret, HYBRID_KEY_SHARE_SIZE_IN_FIELDS,
+            AppSiloedHybridSharedSecret, create_app_siloed_hybrid_shared_secret, EMPTY_KEY_SHARE, HybridKeyShare,
         },
     };
     use crate::messages::{
         encoding::MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS, encryption::EncryptedMessage,
         masking::test::assert_look_uniformly_random, processing::offchain::OffchainMessage,
     };
-    use crate::protocol::{address::AztecAddress, constants::PRIVATE_LOG_CIPHERTEXT_LEN};
+    use crate::protocol::{address::AztecAddress, constants::PRIVATE_LOG_CIPHERTEXT_LEN, traits::Packable};
     use crate::test::helpers::{test_environment::TestEnvironment, txe_oracles::derive_post_quantum_public_key};
     use super::{
         deliver_offchain_message, OFFCHAIN_MESSAGE_PAYLOAD_LEN, OffchainMessagePayloadParts,
@@ -183,7 +174,7 @@ pub(crate) mod test {
         let parts = delivered_parts(env, recipient);
         assert_eq(parts.masking_key_x, masking_secret.eph_pk.x);
         let (key_share, message) = parts.unmask(masking_secret.secret);
-        assert_eq(key_share.unwrap().encode(), hybrid_shared_secret.key_share.encode());
+        assert_eq(key_share, hybrid_shared_secret.key_share);
         assert_eq(message, make_encrypted_message());
     }
 
@@ -195,7 +186,7 @@ pub(crate) mod test {
         let parts = delivered_parts(env, recipient);
         assert_eq(parts.masking_key_x, masking_secret.eph_pk.x);
         let (key_share, message) = parts.unmask(masking_secret.secret);
-        assert(key_share.is_none());
+        assert_eq(key_share, EMPTY_KEY_SHARE);
         assert_eq(message, make_encrypted_message());
     }
 
@@ -222,11 +213,11 @@ pub(crate) mod test {
         let parts = split_offchain_message_payload(BoundedVec::from_array(payload)).unwrap();
 
         assert_eq(parts.masking_key_x, 0);
-        assert_eq(parts.masked_key_share, [0; HYBRID_KEY_SHARE_SIZE_IN_FIELDS].mapi(|i, _| 1 + i as Field));
-        assert_eq(parts.masked_salt, 1 + HYBRID_KEY_SHARE_SIZE_IN_FIELDS as Field);
+        assert_eq(parts.masked_key_share, [0; <HybridKeyShare as Packable>::N].mapi(|i, _| 1 + i as Field));
+        assert_eq(parts.masked_salt, 1 + <HybridKeyShare as Packable>::N as Field);
         assert_eq(
             parts.ciphertext,
-            [0; MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS].mapi(|i, _| (2 + HYBRID_KEY_SHARE_SIZE_IN_FIELDS + i) as Field),
+            [0; MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS].mapi(|i, _| (2 + <HybridKeyShare as Packable>::N + i) as Field),
         );
     }
 

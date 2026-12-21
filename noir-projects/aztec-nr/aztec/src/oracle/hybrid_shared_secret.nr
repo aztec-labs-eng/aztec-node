@@ -1,10 +1,10 @@
-use crate::keys::{hybrid_shared_secret::HybridKeyShare, post_quantum::mlkem768::KemCiphertext};
-use crate::protocol::{address::AztecAddress, point::EmbeddedCurvePoint};
+use crate::keys::{hybrid_shared_secret::HybridKeyShare, post_quantum::{mlkem768::KemCiphertext, p521::P521PublicKey}};
+use crate::protocol::address::AztecAddress;
 
 #[oracle(aztec_utl_getHybridSharedSecret)]
 unconstrained fn get_hybrid_shared_secret_oracle(
     address: AztecAddress,
-    eph_pk: EmbeddedCurvePoint,
+    eph_pk: P521PublicKey,
     kem_ciphertext: KemCiphertext,
     contract_address: AztecAddress,
 ) -> Option<Field> {}
@@ -13,21 +13,21 @@ unconstrained fn get_hybrid_shared_secret_oracle(
 ///
 /// This is the `secret` of the
 /// [`AppSiloedHybridSharedSecret`](crate::keys::hybrid_shared_secret::AppSiloedHybridSharedSecret) whose key share is
-/// `key_share`, if it was created with `address`, their post-quantum public key and `contract_address`. Recipients
-/// recover the key share from a message with
-/// [`HybridKeyShare::decode`](crate::keys::hybrid_shared_secret::HybridKeyShare::decode).
+/// `key_share`, if it was created with `address`, their post-quantum public key and `contract_address`.
 ///
 /// The returned Field is computed from the key share's `eph_pk` and `kem_ciphertext` as:
 ///
 /// ```text
-/// S      = address_secret * eph_pk                                (raw ECDH point)
-/// K      = decapsulate(post_quantum_secret_key, kem_ciphertext)   (KEM shared secret)
-/// P      = address_secret * G                                     (address point)
-/// hybrid = h(DOM_SEP, K, S.x, S.y, eph_pk.x, eph_pk.y, P.x, P.y)  (hybrid shared secret)
-/// secret = h(DOM_SEP, hybrid, contract)                           (app-siloed hybrid shared secret)
+/// K      = decapsulate(kem_secret_key, kem_ciphertext)  (KEM shared secret)
+/// S      = (p521_secret_key * eph_pk).x                 (P-521 shared secret)
+/// P      = p521_secret_key * G                          (P-521 public key)
+/// hybrid = h(DOM_SEP, K, S, eph_pk, P)                  (hybrid shared secret)
+/// secret = h(DOM_SEP, hybrid, contract)                 (app-siloed hybrid shared secret)
 /// ```
 ///
-/// where `contract` is `contract_address`, which must be the address of the calling contract.
+/// where `kem_secret_key` and `p521_secret_key` are the secret keys of `address`'s post-quantum public key, `S`,
+/// `eph_pk` and `P` are hashed as their 31-byte chunks, and `contract` is `contract_address`, which must be the address
+/// of the calling contract.
 ///
 /// Returns `Option::none()` when the PXE does not hold `address`'s keys in scope, or when `key_share` is malformed, and
 /// therefore cannot derive the secret.
