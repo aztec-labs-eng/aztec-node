@@ -234,7 +234,7 @@ contract StorageProofTest {
 
         pub fn offchain_receive(self, messages: aztec::ephemeral::EphemeralArray<aztec::messages::processing::offchain::OffchainMessage>) -> aztec::context::calls::UtilityCall<16, 1, ()> {
             let serialized_params: [Field; 1] = messages.serialize();
-            let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(1982606706_Field);
+            let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2187051233_Field);
             aztec::context::calls::UtilityCall::<16, 1, ()>::new(self.target_contract, selector, "offchain_receive", serialized_params)
         }
     }
