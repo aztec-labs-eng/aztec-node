@@ -142,8 +142,13 @@ export function formatHelpLine(
   return `${chalk.cyan(paddedOption)}${chalk.yellow(paddedDefault)}${chalk.green(envVar)}`;
 }
 
-const getDefaultOrEnvValue = (opt: AztecStartOption) =>
-  getValueFromEnvWithFallback(opt.env, opt.parseVal, opt.defaultValue, opt.fallback, opt.deprecatedFallback);
+const getDefaultOrEnvValue = (opt: AztecStartOption) => {
+  try {
+    return getValueFromEnvWithFallback(opt.env, opt.parseVal, opt.defaultValue, opt.fallback, opt.deprecatedFallback);
+  } catch (e: any) {
+    throw new Error(`Failed to parse option '${opt.flag}' (env: ${opt.env ?? 'none'}): ${e.message}`);
+  }
+};
 
 // Function to add options dynamically
 export const addOptions = (cmd: Command, options: AztecStartOption[]) => {
