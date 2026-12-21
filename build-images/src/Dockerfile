@@ -61,7 +61,7 @@ RUN curl -L https://foundry.paradigm.xyz | bash \
 # We use this image for test isolation.
 FROM base-build AS build
 
-# APT repo for node (26.12.0)
+# APT repo for node (26.15.1)
 RUN curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
 ENV NODE_MAJOR=26
 RUN echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_$NODE_MAJOR.x nodistro main" | tee /etc/apt/sources.list.d/nodesource.list
@@ -102,7 +102,7 @@ RUN apt update && \
         pkg-config \
         libssl-dev \
         # Node
-        nodejs=26.12.0-1nodesource1 \
+        nodejs=26.15.1-1nodesource1 \
         # Python (clang bindings for wasm bindgen.)
         python3 \
         python3-clang \
@@ -216,7 +216,7 @@ RUN apt update && \
         zsh \
         inotify-tools \
         # Annoyingly unminimize upgrades nodejs.
-        nodejs=26.12.0-1nodesource1 \
+        nodejs=26.15.1-1nodesource1 \
         # smt_verification dependencies
         python3-venv \
         python3-pip \
