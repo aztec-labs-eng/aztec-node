@@ -32,6 +32,9 @@ import { type EpochCacheConfig, getEpochCacheConfigEnvVars } from './config.js';
 /** The proposer pipelines by building one slot ahead. */
 export const PROPOSER_PIPELINING_SLOT_OFFSET = 1;
 
+// Mainnet needs (34 lifetime rounds + 2 offset rounds) × 4 epochs, plus the current round and lookahead.
+const DEFAULT_CACHE_SIZE = 160;
+
 /** Flat return type for compound epoch/slot getters. */
 export type EpochAndSlot = {
   slot: SlotNumber;
@@ -125,7 +128,7 @@ export class EpochCache implements EpochCacheInterface {
       lagInEpochsForRandao: number;
     },
     private readonly dateProvider: DateProvider = new DateProvider(),
-    protected readonly config = { cacheSize: 12, validatorRefreshIntervalSeconds: 60 },
+    protected readonly config = { cacheSize: DEFAULT_CACHE_SIZE, validatorRefreshIntervalSeconds: 60 },
   ) {
     this.log.debug(`Initialized EpochCache`, {
       l1constants,
@@ -168,10 +171,7 @@ export class EpochCache implements EpochCacheInterface {
       targetCommitteeSize: Number(targetCommitteeSize),
     };
 
-    return new EpochCache(rollup, l1RollupConstants, deps.dateProvider, {
-      cacheSize: 12,
-      validatorRefreshIntervalSeconds: 60,
-    });
+    return new EpochCache(rollup, l1RollupConstants, deps.dateProvider);
   }
 
   public getL1Constants(): L1RollupConstants {
@@ -349,6 +349,18 @@ export class EpochCache implements EpochCacheInterface {
       return undefined;
     }
     return entry.finalized;
+  }
+
+  /**
+   * Returns an epoch's committee, in L1 order, if the cache holds it as finalized with members, without reading L1.
+   * Undefined otherwise, including for epochs that are not cached, in-flight, unstable or without members.
+   */
+  public getFinalizedCommittee(epoch: EpochNumber): EthAddress[] | undefined {
+    const entry = this.cache.get(epoch);
+    if (!entry || entry instanceof Promise || entry.kind !== 'committee' || !entry.finalized) {
+      return undefined;
+    }
+    return entry.data.state === 'members' ? entry.data.committee : undefined;
   }
 
   /** Returns the latest L1 timestamp stored in the cached entry. Undefined if not cached, in-flight or unstable. */

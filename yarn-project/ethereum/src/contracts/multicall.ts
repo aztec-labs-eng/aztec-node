@@ -1,3 +1,4 @@
+import { chunk } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import {
@@ -73,6 +74,34 @@ export const aggregate3ValueAbi = [
     type: 'function',
   },
 ] as const;
+
+/**
+ * Parameters for a viem `multicall` that sends all its reads to L1 as a single Multicall3 `eth_call`, pinned to the
+ * block `blockHash`. The call fails as a whole when that block is no longer canonical or, unless the caller overrides
+ * `allowFailure`, when any of the reads fails.
+ */
+export function pinnedMulticallParams(blockHash: Hex) {
+  return {
+    allowFailure: false,
+    // One request whatever the calldata size: splitting the batch would cost a request per chunk.
+    batchSize: 0,
+    multicallAddress: MULTI_CALL_3_ADDRESS,
+    blockHash,
+    requireCanonical: true,
+  } as const;
+}
+
+/**
+ * Splits `items` into chunks of up to `chunkSize`, runs `read` on all of them in parallel, and returns the results in the
+ * order of `items`. Keeps each batched `eth_call` within the gas cap that L1 RPC providers set on it.
+ */
+export async function readInChunks<T, R>(
+  items: T[],
+  chunkSize: number,
+  read: (chunk: T[]) => Promise<R[]>,
+): Promise<R[]> {
+  return (await Promise.all(chunk(items, chunkSize).map(read))).flat();
+}
 
 /** A single call to embed inside an aggregate3 simulation. The abi is used to decode revert reasons. */
 export type SimulateAggregate3Request = {

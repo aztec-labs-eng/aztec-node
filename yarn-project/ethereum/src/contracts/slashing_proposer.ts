@@ -20,7 +20,20 @@ import {
   getContract,
 } from 'viem';
 
+import { pinnedMulticallParams, readInChunks } from './multicall.js';
 import { type WatchContractEventOptions, watchContractEvent } from './watch_event.js';
+
+/**
+ * Rounds read per L1 request, which keep each request under 25M gas, half the usual cap of RPC providers. On mainnet,
+ * with four epochs of 48 validators and 128 votes per round, sampling the committees of a round takes around 2.3M gas,
+ * tallying its votes from 1.1M up to 6M, and deriving its payload address up to 0.3M.
+ */
+const ROUND_COMMITTEES_PER_CALL = 8;
+const ROUND_TALLIES_PER_CALL = 4;
+const PAYLOAD_ADDRESSES_PER_CALL = 64;
+
+/** The slashes that a round resolves to, and the address of their payload. Zero if there are no slashes. */
+export type SlashPayload = { actions: { slashAmount: bigint; validator: EthAddress }[]; address: EthAddress };
 
 /**
  * Wrapper around the SlashingProposer contract that provides
@@ -51,6 +64,10 @@ export class SlashingProposerContract {
 
   public get address() {
     return EthAddress.fromString(this.contract.address);
+  }
+
+  private get contractParams() {
+    return { address: this.contract.address, abi: SlashingProposerAbi } as const;
   }
 
   public getQuorumSize(): Promise<bigint> {
@@ -108,6 +125,22 @@ export class SlashingProposerContract {
     return { isExecuted, voteCount };
   }
 
+  /** Gets the round information of several rounds at the L1 block `blockHash`, in a single L1 request. */
+  public async getRounds(rounds: bigint[], blockHash: Hex): Promise<{ isExecuted: boolean; voteCount: bigint }[]> {
+    if (rounds.length === 0) {
+      return [];
+    }
+    const results = await this.client.multicall({
+      contracts: rounds.map(round => ({
+        ...this.contractParams,
+        functionName: 'getRound' as const,
+        args: [round] as const,
+      })),
+      ...pinnedMulticallParams(blockHash),
+    });
+    return results.map(([isExecuted, voteCount]) => ({ isExecuted, voteCount }));
+  }
+
   /**
    * Check if a round is ready to execute at a given slot
    * @param round - The round number to check
@@ -119,14 +152,86 @@ export class SlashingProposerContract {
   }
 
   /** Returns the slash actions and payload address for a given round (zero if no slash actions) */
-  public async getPayload(
-    round: bigint,
-  ): Promise<{ actions: { slashAmount: bigint; validator: EthAddress }[]; address: EthAddress }> {
+  public async getPayload(round: bigint): Promise<SlashPayload> {
     const { result: committees } = await this.contract.simulate.getSlashTargetCommittees([round]);
     const tally = await this.contract.read.getTally([round, committees]);
     const address = await this.contract.read.getPayloadAddress([round, tally]);
     const actions = this.mapSlashActions(tally);
     return { actions, address: EthAddress.fromString(address) };
+  }
+
+  /**
+   * Returns the payloads of the given rounds that slash any of `validators`, at the L1 block `blockHash`. Each comes
+   * with all of its slashes, including those of other validators. Rounds that do not target any of `validators` are not
+   * tallied, as that is expensive, and the reads of the rest are batched into few L1 requests.
+   * @param opts.committees - The target committees of some of the rounds, as `getSlashTargetCommittees` returns them,
+   * which are not read again. Only pass committees that can no longer change on L1.
+   * @param opts.signal - Once aborted, no further L1 requests are sent. Requests already sent are not cancelled.
+   */
+  public async getPayloadsTargeting(
+    validators: EthAddress[],
+    rounds: bigint[],
+    blockHash: Hex,
+    opts: { committees?: Map<bigint, EthAddress[][]>; signal?: AbortSignal } = {},
+  ): Promise<SlashPayload[]> {
+    const { committees: knownCommittees = new Map<bigint, EthAddress[][]>(), signal } = opts;
+    const params = pinnedMulticallParams(blockHash);
+    const targets = new Set<string>(validators.map(validator => validator.toString()));
+    const isTarget = (address: Hex) => targets.has(address.toLowerCase());
+
+    signal?.throwIfAborted();
+    const unknownRounds = rounds.filter(round => !knownCommittees.has(round));
+    const readCommittees = await readInChunks(unknownRounds, ROUND_COMMITTEES_PER_CALL, chunk =>
+      this.client.multicall({
+        contracts: chunk.map(round => ({
+          ...this.contractParams,
+          functionName: 'getSlashTargetCommittees' as const,
+          args: [round] as const,
+        })),
+        ...params,
+      }),
+    );
+    const readCommitteesByRound = new Map(unknownRounds.map((round, i) => [round, readCommittees[i]]));
+    const targetingRounds = rounds
+      .map(round => ({
+        round,
+        committees:
+          knownCommittees.get(round)?.map(committee => committee.map(address => address.toString())) ??
+          readCommitteesByRound.get(round)!,
+      }))
+      .filter(({ committees }) => committees.some(committee => committee.some(isTarget)));
+
+    signal?.throwIfAborted();
+    const tallies = await readInChunks(targetingRounds, ROUND_TALLIES_PER_CALL, chunk =>
+      this.client.multicall({
+        contracts: chunk.map(({ round, committees }) => ({
+          ...this.contractParams,
+          functionName: 'getTally' as const,
+          args: [round, committees] as const,
+        })),
+        ...params,
+      }),
+    );
+    const slashes = targetingRounds
+      .map(({ round }, i) => ({ round, tally: tallies[i] }))
+      .filter(({ tally }) => tally.some(({ validator }) => isTarget(validator)));
+
+    // The address commits to every slash of the round, so it has to be derived from the whole tally
+    signal?.throwIfAborted();
+    const addresses = await readInChunks(slashes, PAYLOAD_ADDRESSES_PER_CALL, chunk =>
+      this.client.multicall({
+        contracts: chunk.map(({ round, tally }) => ({
+          ...this.contractParams,
+          functionName: 'getPayloadAddress' as const,
+          args: [round, tally] as const,
+        })),
+        ...params,
+      }),
+    );
+    return slashes.map(({ tally }, i) => ({
+      actions: this.mapSlashActions(tally),
+      address: EthAddress.fromString(addresses[i]),
+    }));
   }
 
   /** Returns the slash actions to be executed for a given round based on votes */
