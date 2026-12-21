@@ -14,6 +14,7 @@ import { promiseWithResolvers } from '../../promise/utils.js';
 import {
   type ApiSchema,
   type ApiSchemaFor,
+  formatZodIssues,
   getSchemaParameters,
   parseWithOptionals,
   schemaHasMethod,
@@ -304,8 +305,7 @@ export class SafeJsonRpcServer {
         return { jsonrpc, id, result: result ?? null };
       } catch (err: any) {
         if (err && err instanceof ZodError) {
-          const message = err.issues.map(e => `${e.message} (${e.path.join('.')})`).join('. ') || 'Validation error';
-          return { jsonrpc: '2.0', id, error: { code: -32701, message } };
+          return { jsonrpc: '2.0', id, error: { code: -32701, message: formatZodIssues(err) } };
         } else if (err) {
           return {
             jsonrpc,

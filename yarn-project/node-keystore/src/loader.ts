@@ -5,10 +5,12 @@
  */
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
+import { formatZodIssues } from '@aztec-labs/foundation/schemas';
 import type { Hex } from '@aztec-labs/foundation/string';
 import { readFileSync, readdirSync, statSync } from 'fs';
 import { extname, join } from 'path';
 import { privateKeyToAddress } from 'viem/accounts';
+import { ZodError } from 'zod';
 
 import { keystoreSchema } from './schemas.js';
 import type { EthAccounts, KeyStore } from './types.js';
@@ -46,16 +48,8 @@ export function loadKeystoreFile(filePath: string): KeyStore {
     if (error instanceof SyntaxError) {
       throw new KeyStoreLoadError('Invalid JSON format', filePath, error);
     }
-    if (error && typeof error === 'object' && 'issues' in error) {
-      const issues = (error as any).issues ?? [];
-      const message =
-        issues
-          .map((e: any) => {
-            const path = e.path?.length ? e.path.join('.') : 'root';
-            return `${e.message} (${path})`;
-          })
-          .join('. ') || 'Schema validation error';
-      throw new KeyStoreLoadError(`Schema validation failed: ${message}`, filePath, error as unknown as Error);
+    if (error instanceof ZodError) {
+      throw new KeyStoreLoadError(`Schema validation failed: ${formatZodIssues(error)}`, filePath, error);
     }
     throw new KeyStoreLoadError(`Unexpected error: ${String(error)}`, filePath, error as Error);
   }

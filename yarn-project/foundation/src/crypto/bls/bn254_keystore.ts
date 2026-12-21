@@ -3,7 +3,9 @@ import { Buffer } from 'buffer';
 import { createCipheriv, createDecipheriv, createHash, pbkdf2, pbkdf2Sync, randomUUID } from 'crypto';
 import { readFileSync } from 'fs';
 import { promisify } from 'util';
-import { z } from 'zod';
+import { ZodError, z } from 'zod';
+
+import { formatZodIssues } from '../../schemas/parse.js';
 
 /**
  * BN254 Keystore Format
@@ -195,12 +197,8 @@ export function loadBn254Keystore(filePath: string): Bn254Keystore {
     if (error instanceof SyntaxError) {
       throw new Bn254KeystoreError(`Invalid JSON in keystore file: ${filePath}`, error);
     }
-    if (error && typeof error === 'object' && 'issues' in error) {
-      const issues = (error as any).issues ?? [];
-      const message = issues
-        .map((e: any) => `${e.message} at ${e.path?.length ? e.path.join('.') : 'root'}`)
-        .join('; ');
-      throw new Bn254KeystoreError(`Invalid BN254 keystore format: ${message}`);
+    if (error instanceof ZodError) {
+      throw new Bn254KeystoreError(`Invalid BN254 keystore format: ${formatZodIssues(error)}`);
     }
     throw new Bn254KeystoreError(`Failed to load keystore from ${filePath}: ${String(error)}`, error as Error);
   }

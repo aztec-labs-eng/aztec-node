@@ -32,6 +32,12 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### Keystore and node RPC validation errors name the failing field the same way
+
+When a keystore file, a BN254 keystore file or a node RPC request fails validation, each problem is now reported as `<message> (<field path>)`, with problems separated by `. `. A problem with the value as a whole, such as a keystore file that holds a JSON array, now reads `(root)` instead of an empty `()`. BN254 keystore errors used to read `<message> at <field path>`, separated by `; `, and now follow the same format.
+
+**Migration**: none, unless you match these error messages in scripts or log alerts: update them to the new format.
+
 ### `BB_PROVER_THREADS` sets the thread count for proving bb processes
 
 Set `BB_PROVER_THREADS` on a prover agent or prover node to control how many threads each `bb` proving process uses (for both `BB_BINARY_PATH` and `BB_BOOSTED_BINARY_PATH`). Non-integer values or values below 1 are rejected when the configuration is read.

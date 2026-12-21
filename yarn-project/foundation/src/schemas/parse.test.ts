@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { jsonStringify } from '../json-rpc/convert.js';
-import { parseWithOptionals } from './parse.js';
+import { formatZodIssues, parseWithOptionals } from './parse.js';
 import { optional } from './utils.js';
 
 describe('parse', () => {
@@ -65,5 +65,18 @@ describe('parse', () => {
     const schema = z.tuple([z.number(), optional(z.number())]);
     const parsed = JSON.parse(jsonStringify([3, undefined]));
     await expect(parseWithOptionals(parsed, schema)).resolves.toEqual([3, undefined]);
+  });
+});
+
+describe('formatZodIssues', () => {
+  it('names each issue by its dotted path', () => {
+    const schema = z.object({ a: z.object({ b: z.number() }), c: z.array(z.string()) });
+    const { error } = schema.safeParse({ a: { b: 'x' }, c: [1] });
+    expect(formatZodIssues(error!)).toMatch(/^.+ \(a\.b\)\. .+ \(c\.0\)$/);
+  });
+
+  it('names an issue on the value as a whole as the root', () => {
+    const { error } = z.object({}).safeParse([]);
+    expect(formatZodIssues(error!)).toMatch(/^.+ \(root\)$/);
   });
 });

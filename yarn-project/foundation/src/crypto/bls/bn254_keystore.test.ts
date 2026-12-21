@@ -188,7 +188,7 @@ describe('BN254 Keystore', () => {
       const filePath = join(tempDir, 'top-level-array.json');
       writeFileSync(filePath, JSON.stringify([]));
 
-      expect(() => loadBn254Keystore(filePath)).toThrow(/^Invalid BN254 keystore format: .+ at root$/);
+      expect(() => loadBn254Keystore(filePath)).toThrow(/^Invalid BN254 keystore format: .+ \(root\)$/);
     });
 
     it('throws on missing file', () => {

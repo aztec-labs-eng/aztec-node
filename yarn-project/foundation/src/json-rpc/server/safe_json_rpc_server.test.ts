@@ -200,6 +200,11 @@ describe('SafeJsonRpcServer', () => {
       expectError(response, 400, expect.stringContaining('Invalid input: expected number, received object'));
     });
 
+    it('names the root as the location of a validation error on the params as a whole', async () => {
+      const response = await send({ method: 'getNote', params: [1, 2] });
+      expectError(response, 400, expect.stringMatching(/^Too big: .+ \(root\)$/));
+    });
+
     it('calls an RPC function with a primitive return type', async () => {
       const response = await send({ method: 'count', params: [] });
       expect(response.text).toEqual(JSON.stringify({ jsonrpc, result: 2 }));
