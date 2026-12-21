@@ -4,7 +4,6 @@ import { defaultValidatorHASignerConfig } from '@aztec-labs/stdlib/ha-signing';
 import type { LocalSignerConfig } from '@aztec-labs/stdlib/ha-signing';
 import { PGlite } from '@electric-sql/pglite';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
-import type { Pool as PgPool } from 'pg';
 
 import { setupTestSchema } from './db/test_helper.js';
 import { createHASigner, createLocalSignerWithProtection } from './factory.js';
@@ -32,7 +31,7 @@ describe('createHASigner', () => {
         rollupAddress: EthAddress.random(),
         databaseUrl: new SecretValue('postgresql://ignored'),
       },
-      { pool: pool as unknown as PgPool },
+      { pool },
     );
 
     try {

@@ -164,7 +164,7 @@ function getNestedErrorData(error: unknown): string | undefined {
   // If it's an object with a `data` property, return it
   // (Remember to check TS type-safely or cast as needed)
   if (typeof error === 'object' && error !== null && 'data' in error) {
-    const possibleData = (error as any).data;
+    const possibleData = error.data;
     if (typeof possibleData === 'string' && possibleData.startsWith('0x')) {
       return possibleData;
     }
@@ -172,7 +172,7 @@ function getNestedErrorData(error: unknown): string | undefined {
 
   // If it has a `cause`, recurse
   if (typeof error === 'object' && error !== null && 'cause' in error) {
-    return getNestedErrorData((error as any).cause);
+    return getNestedErrorData(error.cause);
   }
 
   // Not found
@@ -260,9 +260,8 @@ export function formatViemError(error: any, abi: Abi = ErrorsAbi): FormattedViem
 
   // If it's a regular Error instance, return it with its message
   if (error instanceof Error) {
-    return new FormattedViemError(truncateErrorMessage(error.message), (error as any)?.metaMessages, {
-      cause: originalError,
-    });
+    const { message, metaMessages }: Error & { metaMessages?: string[] } = error;
+    return new FormattedViemError(truncateErrorMessage(message), metaMessages, { cause: originalError });
   }
 
   return new FormattedViemError(truncateErrorMessage(String(error)), undefined, { cause: originalError });

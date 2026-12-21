@@ -131,6 +131,16 @@ type CheckpointProposalResult = {
   bucketHint: bigint;
 };
 
+/** The part of a checkpoint builder that a proposal job drives. */
+type ProposalCheckpointBuilder = Pick<CheckpointBuilder, 'buildBlock' | 'completeCheckpoint' | 'getConstantData'>;
+
+/** The part of a {@link FullNodeCheckpointsBuilder} that a proposal job needs: opening the checkpoint it builds. */
+export type ProposalCheckpointsBuilder = {
+  startCheckpoint(
+    ...args: Parameters<FullNodeCheckpointsBuilder['startCheckpoint']>
+  ): Promise<ProposalCheckpointBuilder>;
+};
+
 /** Outcome of building a single block: built, skipped for lack of (valid) txs, or failed with an error. */
 type BlockBuildAttempt =
   | { kind: 'built'; block: L2Block; usedTxs: Tx[] }
@@ -217,7 +227,7 @@ export class CheckpointProposalJob implements Traceable {
     private readonly l1ToL2MessageSource: L1ToL2MessageSource,
     private readonly inbox: InboxEndpointResolver,
     private readonly l2BlockSource: L2BlockSource,
-    private readonly checkpointsBuilder: FullNodeCheckpointsBuilder,
+    private readonly checkpointsBuilder: ProposalCheckpointsBuilder,
     private readonly blockSink: L2BlockSink & ProposedCheckpointSink,
     private readonly l1Constants: SequencerRollupConstants,
     private readonly feeConfigProvider: RollupFeeConfigProvider,
@@ -1393,7 +1403,7 @@ export class CheckpointProposalJob implements Traceable {
    */
   @trackSpan('CheckpointProposalJob.buildBlocksForCheckpoint')
   private async buildBlocksForCheckpoint(
-    checkpointBuilder: CheckpointBuilder,
+    checkpointBuilder: ProposalCheckpointBuilder,
     timestamp: bigint,
     blockProposalOptions: BlockProposalOptions,
     consumption: CheckpointInboxConsumption,
@@ -1646,7 +1656,7 @@ export class CheckpointProposalJob implements Traceable {
    * the endpoint only once the block has built.
    */
   private async buildForcedEndpointBlock(
-    checkpointBuilder: CheckpointBuilder,
+    checkpointBuilder: ProposalCheckpointBuilder,
     consumption: CheckpointInboxConsumption,
     opts: {
       blockTimestamp: bigint;
@@ -1829,7 +1839,7 @@ export class CheckpointProposalJob implements Traceable {
   /** Builds a single block. Called from the main block building loop. */
   @trackSpan('CheckpointProposalJob.buildSingleBlock')
   protected async buildSingleBlock(
-    checkpointBuilder: CheckpointBuilder,
+    checkpointBuilder: ProposalCheckpointBuilder,
     opts: {
       forceCreate?: boolean;
       /** Build over the messages alone, without offering the builder any transaction to execute. */
@@ -2017,7 +2027,7 @@ export class CheckpointProposalJob implements Traceable {
 
   /** Uses the checkpoint builder to build a block, catching InsufficientValidTxsError. */
   private async buildSingleBlockWithCheckpointBuilder(
-    checkpointBuilder: CheckpointBuilder,
+    checkpointBuilder: ProposalCheckpointBuilder,
     pendingTxs: AsyncIterable<Tx>,
     blockNumber: BlockNumber,
     blockTimestamp: bigint,

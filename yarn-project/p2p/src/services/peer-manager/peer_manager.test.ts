@@ -52,6 +52,10 @@ class TestPeerManager extends PeerManager {
     return super.handleDisconnectedPeerEvent(e);
   }
 
+  public override discover() {
+    return super.discover();
+  }
+
   public override isTrustedPeer(peerId: PeerId) {
     return super.isTrustedPeer(peerId);
   }
@@ -216,8 +220,6 @@ describe('PeerManager', () => {
   });
 
   describe('peer timeout functionality', () => {
-    const discoverOnce = () => (peerManager as unknown as { discover(): Promise<void> }).discover();
-    const timedOutPeersOf = () => (peerManager as unknown as { timedOutPeers: Map<string, unknown> }).timedOutPeers;
     it('should attempt to dial a discovered peer', async () => {
       const enr = await createMockENR();
       await discoveredPeerCallback(enr);
@@ -231,7 +233,7 @@ describe('PeerManager', () => {
 
       mockLibP2PNode.getConnections.mockReturnValue(connectionsTo(peerId));
 
-      await discoverOnce();
+      peerManager.discover();
 
       await retryFastUntil(() => recordPeerCountSpy.mock.calls.length > 0, 'peer count metric to be recorded');
 
@@ -250,12 +252,12 @@ describe('PeerManager', () => {
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 1, 'first dial to complete');
 
       // Second attempt
-      await discoverOnce();
+      peerManager.discover();
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 2, 'second dial to complete');
       expect(mockLibP2PNode.dial).toHaveBeenCalledTimes(2);
 
       // Third attempt
-      await discoverOnce();
+      peerManager.discover();
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 3, 'third dial to complete');
       expect(mockLibP2PNode.dial).toHaveBeenCalledTimes(3);
 
@@ -276,9 +278,9 @@ describe('PeerManager', () => {
       expect(mockLibP2PNode.peerStore.delete).not.toHaveBeenCalled();
 
       // Exhaust the remaining retries.
-      await discoverOnce();
+      peerManager.discover();
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 2, 'second dial to complete');
-      await discoverOnce();
+      peerManager.discover();
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 3, 'third dial to complete');
 
       // Once retries are exhausted the address-book record is removed, so a stream of
@@ -299,13 +301,13 @@ describe('PeerManager', () => {
 
       await discoveredPeerCallback(enr);
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 1, 'first dial to complete');
-      await discoverOnce();
+      peerManager.discover();
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 2, 'second dial to complete');
-      await discoverOnce();
+      peerManager.discover();
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 3, 'third dial to complete');
       // The peer is moved to the timeout set just before the delete decision, so waiting for it makes
       // the no-deletion assertion fire after exhaustion handling rather than before it could delete.
-      await retryFastUntil(() => timedOutPeersOf().has(peerId.toString()), 'exhaustion handling to complete');
+      await retryFastUntil(() => peerManager.timedOutPeers.has(peerId.toString()), 'exhaustion handling to complete');
 
       // A configured preferred peer must survive dial failure so the operator's peer stays durable.
       expect(mockLibP2PNode.peerStore.delete).not.toHaveBeenCalled();
@@ -323,11 +325,11 @@ describe('PeerManager', () => {
 
       await discoveredPeerCallback(enr);
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 1, 'first dial to complete');
-      await discoverOnce();
+      peerManager.discover();
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 2, 'second dial to complete');
-      await discoverOnce();
+      peerManager.discover();
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 3, 'third dial to complete');
-      await retryFastUntil(() => timedOutPeersOf().has(peerId.toString()), 'exhaustion handling to complete');
+      await retryFastUntil(() => peerManager.timedOutPeers.has(peerId.toString()), 'exhaustion handling to complete');
 
       // We hold a live connection, so the record (identity, gossipsub tags, redial addresses) must stay.
       expect(mockLibP2PNode.peerStore.delete).not.toHaveBeenCalled();
@@ -338,10 +340,10 @@ describe('PeerManager', () => {
       await discoveredPeerCallback(enr);
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 1, 'first dial to complete');
       // Second attempt - on heartbeat
-      await discoverOnce();
+      peerManager.discover();
       await retryFastUntil(() => mockLibP2PNode.dial.mock.calls.length >= 2, 'second dial to complete');
       // Third attempt - on heartbeat
-      await discoverOnce();
+      peerManager.discover();
     };
 
     it('should timeout a peer after max dial attempts and ignore it for the timeout period', async () => {

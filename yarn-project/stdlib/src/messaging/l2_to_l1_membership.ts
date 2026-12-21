@@ -132,13 +132,13 @@ export type L2ToL1MembershipWitness = {
  * the per-epoch tree, so we use the unsized `SiblingPath.schema` here rather than a fixed-height
  * `schemaFor`.
  */
-export const L2ToL1MembershipWitnessSchema = z.object({
+export const L2ToL1MembershipWitnessSchema: z.ZodType<L2ToL1MembershipWitness> = z.object({
   epochNumber: EpochNumberSchema,
   numCheckpointsInEpoch: schemas.Integer,
   root: schemas.Fr,
   leafIndex: schemas.BigInt,
   siblingPath: SiblingPath.schema,
-}) as unknown as z.ZodType<L2ToL1MembershipWitness>;
+});
 
 /**
  * Computes the L2 to L1 membership witness for a given message in a transaction.

@@ -289,11 +289,11 @@ function wrapL1RpcTransport(transport: FallbackTransport<HttpTransport[]>): Fall
  * transport shape is not recognized (e.g. mock clients in tests, or non-fallback transports).
  */
 export function getRpcUrlsFromClient(client: ViemPublicClient): string[] {
-  const transport = client.transport as unknown as {
+  const transport: {
     transports?: { value?: { url?: string } }[];
     value?: { url?: string };
     url?: string;
-  };
+  } = client.transport;
   if (Array.isArray(transport?.transports)) {
     return transport.transports.map(t => t?.value?.url).filter((url): url is string => typeof url === 'string');
   }

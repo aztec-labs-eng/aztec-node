@@ -58,12 +58,13 @@ export class L1Deployer {
     opts: { gasLimit?: bigint; noSimulation?: boolean } = {},
   ): Promise<{ address: EthAddress; existed: boolean }> {
     this.logger.debug(`Deploying ${params.name} contract`, { args });
+    const constructorArgs = (args ?? []) as readonly unknown[];
     try {
       const { txHash, address, deployedLibraries, existed } = await deployL1Contract(
         this.client,
         params.contractAbi,
         params.contractBytecode,
-        (args ?? []) as readonly unknown[],
+        constructorArgs,
         {
           salt: this.salt,
           libraries: params.libraries,
@@ -83,10 +84,10 @@ export class L1Deployer {
         // Encode constructor args for verification
         let constructorArgsHex: Hex = '0x';
         try {
-          const abiItem: any = (params.contractAbi as any[]).find((x: any) => x && x.type === 'constructor');
-          const inputDefs: any[] = abiItem && Array.isArray(abiItem.inputs) ? abiItem.inputs : [];
-          constructorArgsHex =
-            inputDefs.length > 0 ? (encodeAbiParameters(inputDefs as any, (args ?? []) as any) as Hex) : ('0x' as Hex);
+          const abi: Abi = params.contractAbi;
+          const abiItem = abi.find(x => x && x.type === 'constructor');
+          const inputDefs = abiItem && Array.isArray(abiItem.inputs) ? abiItem.inputs : [];
+          constructorArgsHex = inputDefs.length > 0 ? encodeAbiParameters(inputDefs, constructorArgs) : '0x';
         } catch {
           constructorArgsHex = '0x' as Hex;
         }

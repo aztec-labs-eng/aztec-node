@@ -32,6 +32,7 @@ import {
   multicall3Abi,
   toFunctionSelector,
 } from 'viem';
+import { mainnet } from 'viem/chains';
 
 import { CheckpointCalldataUnavailableError } from '../errors.js';
 import type { ArchiverInstrumentation } from '../modules/instrumentation.js';
@@ -108,7 +109,7 @@ describe('CalldataRetriever', () => {
     txHash = '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef';
     publicClient = mock<ViemPublicClient>();
     // CalldataRetriever reads `publicClient.chain.id` to build the EIP-712 signing context.
-    (publicClient as unknown as { chain: { id: number } }).chain = { id: 1 };
+    publicClient.chain = mainnet;
     debugClient = mock<ViemPublicDebugClient>();
     logger = createLogger('test:calldata_retriever');
     instrumentation = mock<ArchiverInstrumentation>();

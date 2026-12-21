@@ -10,18 +10,31 @@ import {
   generateTestingIVCStack,
 } from './witgen.js';
 
+declare global {
+  /** APIs the test page calls from its own scripts, which run outside this bundle. */
+  interface Window {
+    Barretenberg: typeof Barretenberg;
+    AztecClientBackend: typeof AztecClientBackend;
+    generateTestingIVCStack: typeof generateTestingIVCStack;
+    MockAppCreatorCircuit: typeof MockAppCreatorCircuit;
+    MockPrivateKernelInitCircuit: typeof MockPrivateKernelInitCircuit;
+    MockPrivateKernelTailCircuit: typeof MockPrivateKernelTailCircuit;
+    MockHidingCircuit: typeof MockHidingCircuit;
+  }
+}
+
 const logger = createLogger('aztec:ivc-test');
 
 /* eslint-disable no-console */
 
 // Expose APIs on window for browser testing
-(window as any).Barretenberg = Barretenberg;
-(window as any).AztecClientBackend = AztecClientBackend;
-(window as any).generateTestingIVCStack = generateTestingIVCStack;
-(window as any).MockAppCreatorCircuit = MockAppCreatorCircuit;
-(window as any).MockPrivateKernelInitCircuit = MockPrivateKernelInitCircuit;
-(window as any).MockPrivateKernelTailCircuit = MockPrivateKernelTailCircuit;
-(window as any).MockHidingCircuit = MockHidingCircuit;
+window.Barretenberg = Barretenberg;
+window.AztecClientBackend = AztecClientBackend;
+window.generateTestingIVCStack = generateTestingIVCStack;
+window.MockAppCreatorCircuit = MockAppCreatorCircuit;
+window.MockPrivateKernelInitCircuit = MockPrivateKernelInitCircuit;
+window.MockPrivateKernelTailCircuit = MockPrivateKernelTailCircuit;
+window.MockHidingCircuit = MockHidingCircuit;
 
 // Function to set up the output element and redirect all console output
 function setupConsoleOutput() {

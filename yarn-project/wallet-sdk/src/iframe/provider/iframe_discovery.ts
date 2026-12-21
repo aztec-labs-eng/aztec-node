@@ -63,7 +63,7 @@ export function discoverWebWallets(walletUrls: string[], chainInfo: ChainInfo): 
     state = { status: 'done' };
     resolveDone();
     if (pendingResolve) {
-      pendingResolve({ value: undefined as unknown as WalletProvider, done: true });
+      pendingResolve({ value: undefined, done: true });
     }
   }
 
@@ -93,7 +93,7 @@ export function discoverWebWallets(walletUrls: string[], chainInfo: ChainInfo): 
             return Promise.resolve({ value: pendingProviders.shift()!, done: false });
           }
           if (state.status === 'done') {
-            return Promise.resolve({ value: undefined as unknown as WalletProvider, done: true });
+            return Promise.resolve({ value: undefined, done: true });
           }
           return new Promise(resolve => {
             if (state.status === 'discovering') {
@@ -104,7 +104,7 @@ export function discoverWebWallets(walletUrls: string[], chainInfo: ChainInfo): 
         // eslint-disable-next-line jsdoc/require-jsdoc
         return(): Promise<IteratorResult<WalletProvider>> {
           markComplete();
-          return Promise.resolve({ value: undefined as unknown as WalletProvider, done: true });
+          return Promise.resolve({ value: undefined, done: true });
         },
       };
     },

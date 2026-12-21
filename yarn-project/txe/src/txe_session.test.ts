@@ -23,7 +23,6 @@ import { mock } from 'jest-mock-extended';
 import type { ITxeExecutionOracle } from './oracle/interfaces.js';
 import { TXE_ORACLE_REGISTRY } from './oracle/txe_oracle_registry.js';
 import type { TXEStateMachine } from './state_machine/index.js';
-import type { TXEOracleFunctionName } from './txe_session.js';
 import { TXESession } from './txe_session.js';
 import type { TXEAccountStore } from './utils/txe_account_store.js';
 import type { TXEArtifactResolver } from './utils/txe_artifact_resolver.js';
@@ -66,9 +65,8 @@ describe('TXESession.processFunction', () => {
   });
 
   it('rejects calling a function that does not exist on RPCTranslator with the expected error message', () => {
-    const invalidName = 'notARealFunction' as unknown as TXEOracleFunctionName;
-
-    expect(() => session.processFunction(invalidName, [])).toThrow(`Unknown oracle 'notARealFunction'.`);
+    // @ts-expect-error the name is not a TXE oracle
+    expect(() => session.processFunction('notARealFunction', [])).toThrow(`Unknown oracle 'notARealFunction'.`);
   });
 
   it('rejects calling internal translator helpers (handlerAs*) with the expected error message', () => {
@@ -88,9 +86,8 @@ describe('TXESession.processFunction', () => {
   });
 
   it("rejects calling the translator's constructor with the expected error message", () => {
-    const invalidName = 'constructor' as unknown as TXEOracleFunctionName;
-
-    expect(() => session.processFunction(invalidName, [])).toThrow(`Unknown oracle 'constructor'.`);
+    // @ts-expect-error the name is not a TXE oracle
+    expect(() => session.processFunction('constructor', [])).toThrow(`Unknown oracle 'constructor'.`);
   });
 
   it('serves the retired aztec_txe_setTaggingSecretStrategies name with the messaging secret strategies handler', async () => {

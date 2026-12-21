@@ -31,7 +31,15 @@ import { mockCheckpointAndMessages } from '@aztec-labs/stdlib/testing';
 import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
 import { Buffer } from 'buffer';
 import { type MockProxy, mock } from 'jest-mock-extended';
-import { type FormattedBlock, type Transaction, encodeFunctionData, multicall3Abi, toHex } from 'viem';
+import {
+  type FormattedBlock,
+  type Transaction,
+  TransactionNotFoundError,
+  encodeFunctionData,
+  multicall3Abi,
+  toHex,
+} from 'viem';
+import { mainnet } from 'viem/chains';
 
 /** Configuration for the fake L1 state. */
 export type FakeL1StateConfig = {
@@ -727,13 +735,13 @@ export class FakeL1State {
   createMockPublicClient(): MockProxy<ViemPublicClient> {
     const publicClient = mock<ViemPublicClient>();
 
-    publicClient.getChainId.mockResolvedValue(1);
+    publicClient.getChainId.mockResolvedValue(mainnet.id);
     // Several consumers (CalldataRetriever, ArchiverL1Synchronizer) derive the EIP-712 signing
     // context from `publicClient.chain.id`. Pin it so it matches `getSignatureContext()` below.
-    (publicClient as unknown as { chain: { id: number } }).chain = { id: 1 };
+    publicClient.chain = mainnet;
     publicClient.getBlockNumber.mockImplementation(() => Promise.resolve(this.l1BlockNumber));
 
-    publicClient.getBlock.mockImplementation((async (args: { blockNumber?: bigint; blockTag?: string } = {}) => {
+    const getBlock = async (args: { blockNumber?: bigint; blockTag?: string } = {}) => {
       let blockNum: bigint;
       if (args.blockTag === 'finalized') {
         if (this.finalizedL1BlockNumber === undefined) {
@@ -750,14 +758,15 @@ export class FakeL1State {
         timestamp: BigInt(blockNum) * BigInt(this.config.ethereumSlotDuration) + this.config.l1GenesisTime,
         hash: this.getL1BlockHash(blockNum).toString(),
       } as FormattedBlock;
-    }) as any);
+    };
+    // These casts are needed because viem types what `getBlock` and `getTransaction` return by their type parameters.
+    publicClient.getBlock.mockImplementation(getBlock as typeof publicClient.getBlock);
 
-    // Use the same pattern as existing test for getTransaction
-    publicClient.getTransaction.mockImplementation((args: { hash?: `0x${string}` }) =>
-      Promise.resolve(
-        args.hash ? (this.checkpoints.find(cpData => cpData.tx.hash === args.hash)?.tx as any) : undefined,
-      ),
-    );
+    const getTransaction = (args: { hash?: `0x${string}` }) => {
+      const tx = args.hash && this.checkpoints.find(cpData => cpData.tx.hash === args.hash)?.tx;
+      return tx ? Promise.resolve(tx) : Promise.reject(new TransactionNotFoundError({ hash: args.hash }));
+    };
+    publicClient.getTransaction.mockImplementation(getTransaction as typeof publicClient.getTransaction);
 
     return publicClient;
   }

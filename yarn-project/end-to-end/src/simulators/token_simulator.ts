@@ -3,6 +3,7 @@ import { BatchCall } from '@aztec-labs/aztec.js/contracts';
 import type { Logger } from '@aztec-labs/aztec.js/log';
 import type { Wallet } from '@aztec-labs/aztec.js/wallet';
 import type { TokenContract } from '@aztec-labs/noir-contracts.js/Token';
+import type { TokenBlacklistContract } from '@aztec-labs/noir-contracts.js/TokenBlacklist';
 import chunk from 'lodash.chunk';
 
 export class TokenSimulator {
@@ -13,7 +14,7 @@ export class TokenSimulator {
   private lookupProvider: Map<string, Wallet> = new Map();
 
   constructor(
-    protected token: TokenContract,
+    protected token: TokenContract | TokenBlacklistContract,
     protected defaultWallet: Wallet,
     protected defaultAddress: AztecAddress,
     protected logger: Logger,

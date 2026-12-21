@@ -195,7 +195,8 @@ describe('ArchiverApiSchema', () => {
     await expect(
       context.client.getPrivateLogsByTags({
         tags: [SiloedTag.random()],
-        referenceBlock: { number: BlockNumber(1), hash: BlockHash.random() } as unknown as BlockHash,
+        // @ts-expect-error the archiver takes a hash, not an anchored block
+        referenceBlock: { number: BlockNumber(1), hash: BlockHash.random() },
       }),
     ).rejects.toThrow();
   });

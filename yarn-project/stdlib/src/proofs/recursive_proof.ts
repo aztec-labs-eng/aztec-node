@@ -51,12 +51,7 @@ export class RecursiveProof<N extends number> {
     if (typeof expectedSize === 'number' && expectedSize !== size) {
       throw new Error(`Expected proof length ${expectedSize}, got ${size}`);
     }
-    return new RecursiveProof(
-      reader.readArray(size, Fr) as any,
-      Proof.fromBuffer(reader),
-      reader.readBoolean(),
-      size as N,
-    );
+    return new RecursiveProof(reader.readArray(size, Fr), Proof.fromBuffer(reader), reader.readBoolean(), size as N);
   }
 
   /**

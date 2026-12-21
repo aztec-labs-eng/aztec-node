@@ -4,7 +4,6 @@ import type { BlobClientInterface } from '@aztec-labs/blob-client/client';
 import { getBlobsPerL1Block, getPrefixedEthBlobCommitments } from '@aztec-labs/blob-lib';
 import type { EpochCache } from '@aztec-labs/epoch-cache';
 import { makeCommitteeLookup } from '@aztec-labs/epoch-cache/test';
-import type { L1ContractsConfig } from '@aztec-labs/ethereum/config';
 import {
   type GovernanceProposerContract,
   Multicall3,
@@ -17,7 +16,6 @@ import {
   type L1TxState,
   L1TxTimeoutError,
   type L1TxUtils,
-  type L1TxUtilsConfig,
   MAX_L1_TX_LIMIT,
   type SendCostRequirement,
   defaultL1TxUtilsConfig,
@@ -63,7 +61,6 @@ import {
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 
-import type { PublisherConfig, SequencerPublisherConfig, TxSenderConfig } from './config.js';
 import { PROPOSE_WITH_SETUP_EPOCH_GAS } from './gas_constants.js';
 import { type FailedL1Tx, FailedL1TxSchema } from './l1_tx_failed_store/index.js';
 import type { SequencerPublisherMetrics } from './sequencer-publisher-metrics.js';
@@ -152,12 +149,12 @@ describe('SequencerPublisher', () => {
 
     proposeTxHash = bufferToHex(Buffer.from('txHashPropose')); // random tx hash
 
-    proposeTxReceipt = {
+    proposeTxReceipt = mock<GetTransactionReceiptReturnType>({
       blockNumber: 1n,
       transactionHash: proposeTxHash,
       status: 'success',
       logs: [],
-    } as unknown as GetTransactionReceiptReturnType;
+    });
 
     testHarnessAttesterAccount = privateKeyToAccount(
       '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80',
@@ -174,11 +171,7 @@ describe('SequencerPublisher', () => {
       sequencerPublisherPreviousL1BlockWaitTimeoutMs: 8_000,
       sequencerPublisherPreviousL1BlockWaitPollIntervalMs: 500,
       ...defaultL1TxUtilsConfig,
-    } as unknown as TxSenderConfig &
-      PublisherConfig &
-      SequencerPublisherConfig &
-      Pick<L1ContractsConfig, 'ethereumSlotDuration' | 'aztecSlotDuration'> &
-      L1TxUtilsConfig;
+    };
 
     rollup = mock<RollupContract>({ address: mockRollupAddress });
     slasherListeners = new Set();

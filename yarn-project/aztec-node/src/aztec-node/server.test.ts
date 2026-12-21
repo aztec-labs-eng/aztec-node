@@ -1566,7 +1566,7 @@ describe('aztec node', () => {
           packageVersion: getPackageVersion(),
           peerProofVerifier: new TestCircuitVerifier(),
           rpcProofVerifier: new TestCircuitVerifier(),
-          validatorClient: validatorClient as unknown as ValidatorClient,
+          validatorClient,
           keyStoreManager: new KeystoreManager(keyStore),
         });
       });
@@ -1756,7 +1756,7 @@ describe('aztec node', () => {
           packageVersion: getPackageVersion(),
           peerProofVerifier: new TestCircuitVerifier(),
           rpcProofVerifier: new TestCircuitVerifier(),
-          validatorClient: validatorClient as unknown as ValidatorClient,
+          validatorClient,
           keyStoreManager: new KeystoreManager(initialKeyStore),
         });
 

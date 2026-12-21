@@ -239,7 +239,7 @@ export class NativeACVMSimulator implements CircuitSimulator {
    * the same circuit. Keyed on the fields that distinguish a circuit's compiled output, since
    * simulated and real variants of a circuit share a name.
    */
-  private getArtifactPath(artifact: NoirCompiledCircuitWithName): Promise<string> {
+  protected getArtifactPath(artifact: NoirCompiledCircuitWithName): Promise<string> {
     const key = `${artifact.name}-${artifact.hash ?? 'nohash'}-${artifact.bytecode.length}`;
     let written = this.artifactPaths.get(key);
     if (!written) {

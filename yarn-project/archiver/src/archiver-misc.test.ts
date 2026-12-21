@@ -9,11 +9,12 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
-import { GENESIS_BLOCK_HEADER_HASH, type L2Tips } from '@aztec-labs/stdlib/block';
-import type { CheckpointData } from '@aztec-labs/stdlib/checkpoint';
+import { CommitteeAttestationsAndSigners, GENESIS_BLOCK_HEADER_HASH, type L2Tips } from '@aztec-labs/stdlib/block';
+import { type CheckpointData, L1PublishedData } from '@aztec-labs/stdlib/checkpoint';
 import type { L1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import { TestRollupFeeConfigProvider } from '@aztec-labs/stdlib/gas';
 import { CheckpointHeader } from '@aztec-labs/stdlib/rollup';
+import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
 import { BlockHeader } from '@aztec-labs/stdlib/tx';
 import { getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { jest } from '@jest/globals';
@@ -224,12 +225,20 @@ describe('Archiver misc', () => {
       };
     }
 
-    /** Builds a fake CheckpointData with only the fields these methods read. */
+    /** Builds a CheckpointData for an empty checkpoint at the given slot. */
     function makeCheckpointData(checkpointNumber: CheckpointNumber, slotNumber: SlotNumber): CheckpointData {
       return {
         checkpointNumber,
         header: CheckpointHeader.empty({ slotNumber }),
-      } as unknown as CheckpointData;
+        archive: AppendOnlyTreeSnapshot.empty(),
+        startBlock: BlockNumber(1),
+        blockCount: 1,
+        checkpointOutHash: Fr.ZERO,
+        feeAssetPriceModifier: 0n,
+        attestations: [],
+        verbatimAttestations: CommitteeAttestationsAndSigners.packAttestations([]),
+        l1: L1PublishedData.random(),
+      };
     }
 
     /**

@@ -137,10 +137,7 @@ export const uniswapL1L2TestSuite = (
 
       const registryAddress = (await aztecNode.getNodeInfo()).l1ContractAddresses.registryAddress;
 
-      await uniswapPortal.write.initialize(
-        [registryAddress.toString(), uniswapL2Contract.address.toString()],
-        {} as any,
-      );
+      await uniswapPortal.write.initialize([registryAddress.toString(), uniswapL2Contract.address.toString()]);
 
       // Give me some WETH so I can deposit to L2 and do the swap...
       logger.info('Getting some weth');
@@ -915,7 +912,7 @@ export const uniswapL1L2TestSuite = (
       await expect(
         uniswapPortal.simulate.swapPublic(swapArgs, {
           account: ownerEthAddress.toString(),
-        } as any),
+        }),
       ).rejects.toThrow('The contract function "swapPublic" reverted');
     });
 
@@ -1061,7 +1058,7 @@ export const uniswapL1L2TestSuite = (
       await expect(
         uniswapPortal.simulate.swapPrivate(swapArgs, {
           account: ownerEthAddress.toString(),
-        } as any),
+        }),
       ).rejects.toThrow('The contract function "swapPrivate" reverted.');
     });
   });

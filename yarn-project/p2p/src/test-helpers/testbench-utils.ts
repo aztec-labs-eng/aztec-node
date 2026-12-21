@@ -13,6 +13,7 @@ import type { TryAddResult } from '../mem_pools/attestation_pool/attestation_poo
 import type { AddTxsResult, TxPoolV2, TxPoolV2Config } from '../mem_pools/tx_pool_v2/interfaces.js';
 import type { TxState } from '../mem_pools/tx_pool_v2/tx_metadata.js';
 import { RateLimitStatus } from '../services/reqresp/rate-limiter/rate_limiter.js';
+import type { ReqResp } from '../services/reqresp/reqresp.js';
 
 /**
  * In-memory TxPool implementation for testing.
@@ -385,12 +386,9 @@ export const UNLIMITED_RATE_LIMIT_QUOTA = {
 /**
  * Installs unlimited rate limits on a ReqResp instance.
  * Used in benchmarks to avoid rate limiting affecting results.
- *
- * Note: Uses `as any` because rateLimiter is private. This is acceptable
- * in test code where we need to override internal behavior.
  */
-export function installUnlimitedRateLimitsOnReqResp(reqResp: any): void {
-  const rateLimiter = reqResp.rateLimiter;
+export function installUnlimitedRateLimitsOnReqResp(reqResp: ReqResp): void {
+  const rateLimiter = reqResp['rateLimiter'];
   rateLimiter.getRateLimits = () => UNLIMITED_RATE_LIMIT_QUOTA;
   rateLimiter.allow = () => RateLimitStatus.Allowed;
 }

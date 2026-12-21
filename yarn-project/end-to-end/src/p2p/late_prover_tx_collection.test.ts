@@ -2,8 +2,8 @@ import type { AztecNodeService } from '@aztec-labs/aztec-node';
 import { waitForTx } from '@aztec-labs/aztec.js/node';
 import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { retryUntil } from '@aztec-labs/foundation/retry';
+import { getP2PClient } from '@aztec-labs/p2p/test-helpers';
 import { tryStop } from '@aztec-labs/stdlib/interfaces/server';
-import type { Tx } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 
 import { shouldCollectMetrics } from '../fixtures/fixtures.js';
@@ -148,8 +148,7 @@ describe('e2e_p2p_late_prover_tx_collection', () => {
     //    Deadline must be computed against the same DateProvider the prover uses (advanced by the
     //    harness's cheatCodes). Using Date.now() would land in the past from the prover's view of time,
     //    and collectFastFor would short-circuit with timeout <= 0.
-    const txCollection = (proverNode as unknown as { p2pClient: { txCollection: TxCollectionLike } }).p2pClient
-      .txCollection;
+    const txCollection = getP2PClient(proverNode.getP2P())['txCollection'];
     const collected = await txCollection.collectFastForBlock(minedBlock, blockTxHashes, {
       deadline: new Date(t.ctx.dateProvider.now() + AZTEC_SLOT_DURATION * 1000 * 4),
     });
@@ -159,8 +158,3 @@ describe('e2e_p2p_late_prover_tx_collection', () => {
     expect(collectedHashes).toEqual(expectedHashes);
   });
 });
-
-/** Minimal shape of the (otherwise private) TxCollection we reach into for this test. */
-interface TxCollectionLike {
-  collectFastForBlock(block: unknown, txHashes: unknown[], opts: { deadline: Date }): Promise<Tx[]>;
-}

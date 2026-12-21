@@ -83,8 +83,7 @@ export async function startNode(
   const genesisConfig = getGenesisStateConfigEnvVars();
   const { genesisArchiveRoot, genesis } = await computeExpectedGenesisRoot(genesisConfig, userLog);
 
-  const followsCanonicalRollup =
-    typeof nodeConfig.rollupVersion !== 'number' || (nodeConfig.rollupVersion as unknown as string) === 'canonical';
+  const followsCanonicalRollup = typeof nodeConfig.rollupVersion !== 'number';
 
   if (!nodeConfig.registryAddress || nodeConfig.registryAddress.isZero()) {
     throw new Error('L1 registry address is required to start Aztec Node');

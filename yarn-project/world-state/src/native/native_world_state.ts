@@ -31,8 +31,6 @@ import {
   type WorldStateStatusFull,
   type WorldStateStatusSummary,
   blockStateReference,
-  sanitizeFullStatus,
-  sanitizeSummary,
   treeStateReferenceToSnapshot,
 } from './message.js';
 import type { NativeWorldStateInstance } from './native_world_state_instance.js';
@@ -300,7 +298,7 @@ export class NativeWorldStateService implements MerkleTreeDatabase {
         publicDataWrites: publicDataWrites.map(serializeLeaf),
         blockStateRef: blockStateReference(l2Block.header.state),
       });
-      return this.sanitizeAndCacheSummaryFromFull(status);
+      return this.cacheSummaryFromFull(status);
     } catch (err) {
       this.deleteCachedSummary();
       this.worldStateInstrumentation.incCriticalErrors('synch_pending_block');
@@ -328,16 +326,14 @@ export class NativeWorldStateService implements MerkleTreeDatabase {
     });
   }
 
-  private sanitizeAndCacheSummaryFromFull(response: WorldStateStatusFull) {
-    const sanitized = sanitizeFullStatus(response);
-    this.cachedStatusSummary = { ...sanitized.summary };
-    return sanitized;
+  private cacheSummaryFromFull(status: WorldStateStatusFull) {
+    this.cachedStatusSummary = { ...status.summary };
+    return status;
   }
 
-  private sanitizeAndCacheSummary(response: WorldStateStatusSummary) {
-    const sanitized = sanitizeSummary(response);
-    this.cachedStatusSummary = { ...sanitized };
-    return sanitized;
+  private cacheSummary(summary: WorldStateStatusSummary) {
+    this.cachedStatusSummary = { ...summary };
+    return summary;
   }
 
   private deleteCachedSummary() {
@@ -351,7 +347,7 @@ export class NativeWorldStateService implements MerkleTreeDatabase {
    */
   public async setFinalized(toBlockNumber: BlockNumber) {
     try {
-      this.sanitizeAndCacheSummary(await this.instance.finalizeBlocks(toBlockNumber));
+      this.cacheSummary(await this.instance.finalizeBlocks(toBlockNumber));
     } catch (err) {
       this.deleteCachedSummary();
       this.worldStateInstrumentation.incCriticalErrors('finalize_block');
@@ -367,7 +363,7 @@ export class NativeWorldStateService implements MerkleTreeDatabase {
    */
   public async removeHistoricalBlocks(toBlockNumber: BlockNumber) {
     try {
-      return this.sanitizeAndCacheSummaryFromFull(await this.instance.removeHistoricalBlocks(toBlockNumber));
+      return this.cacheSummaryFromFull(await this.instance.removeHistoricalBlocks(toBlockNumber));
     } catch (err) {
       this.deleteCachedSummary();
       this.worldStateInstrumentation.incCriticalErrors('prune_historical_block');
@@ -382,7 +378,7 @@ export class NativeWorldStateService implements MerkleTreeDatabase {
    */
   public async unwindBlocks(toBlockNumber: BlockNumber) {
     try {
-      return this.sanitizeAndCacheSummaryFromFull(await this.instance.unwindBlocks(toBlockNumber));
+      return this.cacheSummaryFromFull(await this.instance.unwindBlocks(toBlockNumber));
     } catch (err) {
       this.deleteCachedSummary();
       this.worldStateInstrumentation.incCriticalErrors('prune_pending_block');
@@ -394,7 +390,7 @@ export class NativeWorldStateService implements MerkleTreeDatabase {
     if (this.cachedStatusSummary !== undefined) {
       return { ...this.cachedStatusSummary };
     }
-    return this.sanitizeAndCacheSummary(await this.instance.getStatus());
+    return this.cacheSummary(await this.instance.getStatus());
   }
 
   updateLeaf<ID extends IndexedTreeId>(

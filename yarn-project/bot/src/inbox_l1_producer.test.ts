@@ -2,6 +2,7 @@ import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { mock } from 'jest-mock-extended';
 import { TransactionReceiptNotFoundError } from 'viem';
 
 import { ViemInboxL1Producer } from './inbox_l1_producer.js';
@@ -10,9 +11,9 @@ describe('ViemInboxL1Producer', () => {
   const txHash = '0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd';
 
   /** Looking up a batch outcome only reads a receipt, so a stub of that one action is enough. */
-  const producerWhose = async (getTransactionReceipt: () => Promise<unknown>) =>
+  const producerWhose = async (getTransactionReceipt: () => Promise<never>) =>
     new ViemInboxL1Producer(
-      { getTransactionReceipt } as unknown as ExtendedViemWalletClient,
+      mock<ExtendedViemWalletClient>({ getTransactionReceipt }),
       EthAddress.random(),
       await AztecAddress.random(),
       1n,

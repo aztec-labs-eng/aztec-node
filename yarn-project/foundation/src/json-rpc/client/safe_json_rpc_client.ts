@@ -198,7 +198,7 @@ export function createSafeJsonRpcClient<T extends object>(
           error: {
             code: -32000,
             data: err,
-            message: (err as any).message ?? 'Failed request',
+            message: (err as { message?: string }).message ?? 'Failed request',
           },
         });
       }
