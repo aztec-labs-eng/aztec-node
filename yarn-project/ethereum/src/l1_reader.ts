@@ -27,15 +27,30 @@ export type L1ReaderConfig = {
  * answer. It only runs in the node, and only for a list of two or more URLs.
  */
 export type L1RpcGraderConfig = {
-  /** Interval in ms between rounds in which the grader asks every L1 RPC URL for its latest block number. */
+  /**
+   * Interval in ms between the grader's rounds, which ask the L1 RPC URL requests go to first, and any URL ahead of it
+   * waiting to recover, for its latest block number.
+   */
   l1RpcGraderIntervalMS: number;
+  /**
+   * Interval in ms between rounds that also probe the backup L1 RPC URLs after the one requests go to first, while that
+   * one looks healthy. At or below `l1RpcGraderIntervalMS`, every round probes every URL.
+   */
+  l1RpcGraderFallbackIntervalMS: number;
   /** Timeout in ms of each probe the grader sends. */
   l1RpcGraderProbeTimeoutMS: number;
   /** Blocks an L1 RPC URL may trail the highest block reported by any URL before its sample counts as lagging. */
   l1RpcGraderMaxBlocksBehind: number;
-  /** Bad samples within the window that demote an L1 RPC URL, and consecutive good samples that restore it. */
+  /**
+   * Bad samples within the window that demote an L1 RPC URL, and consecutive good samples that restore it. Also the
+   * good rounds in a row the URL requests go to first needs, once suspect, before the backups go back to the fallback
+   * interval.
+   */
   l1RpcGraderThreshold: number;
-  /** Number of recent samples per L1 RPC URL the grader considers when demoting it. */
+  /**
+   * Number of recent samples per L1 RPC URL the grader considers when demoting it. Also the most rounds that probe
+   * every URL to confirm that a backup went bad or recovered.
+   */
   l1RpcGraderWindow: number;
   /** Keep demoted L1 RPC URLs as a last resort after the healthy ones, instead of not using them at all. */
   l1RpcGraderKeepDemoted: boolean;
@@ -45,9 +60,19 @@ export const l1RpcGraderConfigMappings: ConfigMappingsType<L1RpcGraderConfig> = 
   l1RpcGraderIntervalMS: {
     env: 'ETHEREUM_HOSTS_GRADER_INTERVAL_MS',
     description:
-      'Interval in ms between rounds in which the node asks every L1 RPC URL for its latest block number, to stop ' +
-      'using the ones that lag behind or do not answer. Only used when two or more ETHEREUM_HOSTS are set.',
+      'Interval in ms between rounds in which the node asks the L1 RPC URL it sends requests to, and any URL ' +
+      'ahead of it waiting to recover, for its latest block number, to stop using the ones that lag behind or do ' +
+      'not answer. Only used when two or more ETHEREUM_HOSTS are set.',
     ...numberConfigHelper(4_000),
+  },
+  l1RpcGraderFallbackIntervalMS: {
+    env: 'ETHEREUM_HOSTS_GRADER_FALLBACK_INTERVAL_MS',
+    description:
+      'Interval in ms between the L1 RPC grader rounds that also probe the backup URLs after the one requests go to ' +
+      'first, while that one looks healthy. Rounds in between probe only that URL and any URL ahead of it waiting to ' +
+      'recover. Every URL is probed on each round when the first one fails, lags, goes back or stops advancing, and ' +
+      'when every URL is demoted. A value at or below ETHEREUM_HOSTS_GRADER_INTERVAL_MS probes every URL on each round.',
+    ...numberConfigHelper(120_000),
   },
   l1RpcGraderProbeTimeoutMS: {
     env: 'ETHEREUM_HOSTS_GRADER_PROBE_TIMEOUT_MS',
@@ -65,7 +90,9 @@ export const l1RpcGraderConfigMappings: ConfigMappingsType<L1RpcGraderConfig> = 
     env: 'ETHEREUM_HOSTS_GRADER_THRESHOLD',
     description:
       'Number of bad samples (lagging or unreachable) within the window that demote an L1 RPC URL, and of ' +
-      'consecutive good samples that restore it.',
+      'consecutive good samples that restore it. Also the number of good rounds in a row after which the node stops ' +
+      'probing every URL on each round once the one requests go to first failed, lagged, went back or stopped ' +
+      'advancing.',
     ...numberConfigHelper(3),
   },
   l1RpcGraderWindow: {
@@ -73,7 +100,8 @@ export const l1RpcGraderConfigMappings: ConfigMappingsType<L1RpcGraderConfig> = 
     description:
       'Number of recent samples per L1 RPC URL the grader looks at when deciding whether to demote it. A window ' +
       'larger than ETHEREUM_HOSTS_GRADER_THRESHOLD also demotes a URL that alternates between good and bad answers, ' +
-      'such as a load balancer in front of one healthy and one stale node.',
+      'such as a load balancer in front of one healthy and one stale node. Also the most rounds that probe every URL ' +
+      'to confirm that a backup went bad or recovered.',
     ...numberConfigHelper(5),
   },
   l1RpcGraderKeepDemoted: {

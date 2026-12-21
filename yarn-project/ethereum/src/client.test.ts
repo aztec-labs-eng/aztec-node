@@ -1,5 +1,6 @@
 import { startHttpRpcServer } from '@aztec-labs/foundation/json-rpc/server';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { getErrorCause } from '@aztec-labs/foundation/types';
 import { type Server, createServer } from 'node:http';
@@ -280,6 +281,7 @@ describe('makeL1HttpTransport with a node that already knows a sent tx', () => {
 describe('makeL1HttpTransport with a grader', () => {
   const graderConfig: L1RpcGraderConfig = {
     l1RpcGraderIntervalMS: 60_000,
+    l1RpcGraderFallbackIntervalMS: 60_000,
     l1RpcGraderProbeTimeoutMS: 1_000,
     l1RpcGraderMaxBlocksBehind: 2,
     l1RpcGraderThreshold: 1,
@@ -335,7 +337,7 @@ describe('makeL1HttpTransport with a grader', () => {
 
   const makeClient = async (urls: string[], config: Partial<L1RpcGraderConfig> = {}) => {
     const transport = makeL1HttpTransport(urls, {
-      grader: { config: { ...graderConfig, ...config }, chainId: foundry.id },
+      grader: { config: { ...graderConfig, ...config }, chainId: foundry.id, ethereumSlotDuration: 12 },
     });
     const client = createPublicClient({ chain: foundry, transport });
     if (transport.grader) {
@@ -372,7 +374,7 @@ describe('makeL1HttpTransport with a grader', () => {
     const first = await startServer({ height: 10n, balance: 1n });
     const second = await startServer({ height: 100n, balance: 2n, onBlockNumber: () => probeHeld.promise });
     const transport = makeL1HttpTransport([first.url, second.url], {
-      grader: { config: graderConfig, chainId: foundry.id },
+      grader: { config: graderConfig, chainId: foundry.id, ethereumSlotDuration: 12 },
     });
     if (transport.grader) {
       graders.push(transport.grader);
@@ -427,7 +429,7 @@ describe('makeL1HttpTransport with a grader', () => {
     const first = await startServer({ height: 100n, balance: 1n });
     const second = await startServer({ height: 100n, balance: 2n });
     const transport = makeL1HttpTransport([first.url, second.url], {
-      grader: { config: graderConfig, chainId: foundry.id + 1 },
+      grader: { config: graderConfig, chainId: foundry.id + 1, ethereumSlotDuration: 12 },
     });
     const client = createPublicClient({ chain: foundry, transport });
     graders.push(transport.grader!);
@@ -452,6 +454,43 @@ describe('makeL1HttpTransport with a grader', () => {
     expect(isAlreadyKnownTxError(error)).toBe(true);
     expect(knows.methods).toContain('eth_sendRawTransaction');
     expect([...lagging.methods, ...other.methods]).not.toContain('eth_sendRawTransaction');
+  });
+
+  it('fails a request over between probes without changing which URL the grader checks', async () => {
+    const first = await startServer({ height: 100n });
+    const second = await startServer({ height: 100n, balance: 2n });
+    const transport = makeL1HttpTransport([first.url, second.url], {
+      grader: {
+        config: { ...graderConfig, l1RpcGraderIntervalMS: 20, l1RpcGraderThreshold: 3, l1RpcGraderWindow: 5 },
+        chainId: foundry.id,
+        ethereumSlotDuration: 3600,
+      },
+    });
+    graders.push(transport.grader!);
+    const client = createPublicClient({ chain: foundry, transport });
+    const blockNumberRequests = (server: RecordingRpcServer) =>
+      server.methods.filter(m => m === 'eth_blockNumber').length;
+    await retryFastUntil(() => blockNumberRequests(first) >= 2, 'routine probes');
+
+    await expect(client.getBalance({ address })).resolves.toBe(2n);
+    await retryFastUntil(() => blockNumberRequests(first) >= 6, 'more routine probes');
+
+    expect(transport.grader!.getOrder()).toEqual([0, 1]);
+    expect(blockNumberRequests(second)).toBe(1);
+  });
+
+  it('tries every URL in the configured order when every one is demoted', async () => {
+    const down = () => Promise.reject(new Error('down'));
+    const first = await startServer({ height: 100n, onBlockNumber: down });
+    const second = await startServer({ height: 100n, balance: 2n, onBlockNumber: down });
+    const third = await startServer({ height: 100n, balance: 3n, onBlockNumber: down });
+    const { client, grader } = await makeClient([first.url, second.url, third.url]);
+    await grader!.probeAll();
+
+    await expect(client.getBalance({ address })).resolves.toBe(2n);
+    expect(balanceRequests(first)).toBe(1);
+    expect(balanceRequests(second)).toBe(1);
+    expect(balanceRequests(third)).toBe(0);
   });
 
   it('keeps the order a request started with when the order changes mid-request', async () => {
