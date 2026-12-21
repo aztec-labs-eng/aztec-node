@@ -76,7 +76,8 @@ type PasswordSource = {
   passwordFileOption: string;
 };
 
-function validatePassword(password: string, source: string): string {
+/** Throws if a password given on the command line or in a file is empty; returns it otherwise. */
+export function validatePassword(password: string, source: string): string {
   if (password.length === 0) {
     throw new Error(`${source} cannot be empty`);
   }

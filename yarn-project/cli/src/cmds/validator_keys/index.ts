@@ -133,10 +133,7 @@ export function injectCommands(program: Command, log: LogFn) {
     .addOption(blsKeyDerivationMaxGasOption())
     .addOption(skipBlsKeyGasCheckOption())
     .option('--empty', 'Generate an empty skeleton without keys')
-    .option(
-      '--password <str>',
-      'Password for writing keystore files (ETH JSON V3 and BLS EIP-2335). Empty string allowed',
-    )
+    .option('--password <str>', 'Password for writing keystore files (ETH JSON V3 and BLS EIP-2335)')
     .option('--encrypted-keystore-dir <dir>', 'Output directory for encrypted keystore file(s)')
     .option('--json', 'Echo resulting JSON to stdout')
     .requiredOption('--fee-recipient <address>', 'Aztec address that will receive fees', parseAztecAddress)

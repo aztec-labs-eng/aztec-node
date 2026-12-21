@@ -1180,6 +1180,20 @@ describe('validator keys utilities', () => {
       rmSync(dir, { recursive: true, force: true });
     });
 
+    it('rejects an empty password and leaves the keystore unchanged', async () => {
+      const existing = join(tmp, 'empty-password.json');
+      const original = JSON.stringify({
+        schemaVersion: 1,
+        validators: [{ attester: '0x' + '0a'.repeat(32), feeRecipient: '0x' + '06'.repeat(32) }],
+      });
+      writeFileSync(existing, original, 'utf-8');
+
+      await expect(
+        addValidatorKeys(existing, { count: 1, mnemonic: TEST_MNEMONIC, password: '', feeRecipient }, () => {}),
+      ).rejects.toThrow(/--password cannot be empty/);
+      expect(readFileSync(existing, 'utf-8')).toEqual(original);
+    });
+
     it('throws if keystore schema validation fails', async () => {
       const missing = join(tmp, 'missing-fee.json');
       const badKeystore = { schemaVersion: 1, validators: [{}] } as any;

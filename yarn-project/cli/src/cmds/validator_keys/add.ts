@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join } from 'path';
 import { generateMnemonic } from 'viem/accounts';
 
 import { resolveBlsKeyDerivationPolicy } from './bls_key_derivation.js';
-import type { NewValidatorKeystoreOptions } from './new.js';
+import { type NewValidatorKeystoreOptions, validatePassword } from './new.js';
 import {
   buildValidatorEntries,
   getBlsDerivationPaths,
@@ -49,6 +49,10 @@ export async function addValidatorKeys(existing: string, options: AddValidatorKe
     password,
     encryptedKeystoreDir,
   } = options;
+
+  if (password !== undefined) {
+    validatePassword(password, '--password');
+  }
 
   const validatorCount = typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 1;
   const baseAddressIndex = addressIndex ?? 0;
