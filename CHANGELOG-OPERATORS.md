@@ -32,11 +32,11 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
-### `aztec validator-keys add --password` encrypts every key in the validators it rewrites
+### `aztec validator-keys add --password` encrypts every private key in the validators it rewrites
 
-With a password, `aztec validator-keys add` replaces the plaintext private keys of every validator in the keystore, the existing ones included, with references to encrypted keystore files. It used to skip two kinds of keys and write them back in plaintext, without a warning: the ETH and BLS keys of an `attester` given as a list, and a validator's own `fundingAccount`. It now encrypts them too. `aztec validator-keys new` never wrote either kind and was not affected.
+With a password, `aztec validator-keys add` replaces the plaintext private keys of every validator in the keystore, the existing ones included, with references to encrypted keystore files. It used to skip two kinds of keys and write them back in plaintext, without a warning: the ETH and BLS keys of an `attester` given as a list, and a validator's own `fundingAccount`. It now encrypts them too. `aztec validator-keys new` never wrote either kind and was not affected. An `attester` or `publisher` given as a mnemonic config is still written back as it is, in plaintext.
 
-**Migration**: if you ran `aztec validator-keys add` with `--password` on a keystore whose validators have a list of attesters or a `fundingAccount`, check the file it wrote. Under each such validator, every entry of `attester`, its `eth` and `bls` fields, and `fundingAccount` should be a `{ "path": ..., "password": ... }` reference or a remote signer, not a `0x`-prefixed string of 64 hex characters. Any such string is a private key in plaintext: move it into an encrypted keystore file, or treat the file as a secret.
+**Migration**: if you ran `aztec validator-keys add` with `--password` on a keystore whose validators have a list of attesters or a `fundingAccount`, check the file it wrote. Under each such validator, every entry of `attester`, its `eth` and `bls` fields, and `fundingAccount` should be a `{ "path": ..., "password": ... }` reference or a remote signer, not a `0x`-prefixed string of 64 hex characters. Any such string is a private key in plaintext, and so is any `{ "mnemonic": ... }` under `attester` or `publisher`: move it into an encrypted keystore file, or treat the file as a secret.
 
 ### `BB_PROVER_THREADS` sets the thread count for proving bb processes
 
