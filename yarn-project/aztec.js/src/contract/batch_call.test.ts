@@ -141,15 +141,15 @@ describe('BatchCall', () => {
       const publicReturnValues = [Fr.random()];
 
       const txSimResult = mockTxSimResult();
-      txSimResult.getPrivateReturnValuesOfAppCall.mockReturnValue({ values: privateReturnValues } as any);
-      txSimResult.getPublicReturnValues.mockReturnValue([{ values: publicReturnValues }] as any);
+      txSimResult.getPrivateReturnValuesOfAppCall.mockReturnValue(new NestedProcessReturnValues(privateReturnValues));
+      txSimResult.getPublicReturnValues.mockReturnValue([new NestedProcessReturnValues(publicReturnValues)]);
 
       // Mock wallet.batch to return both utility results and simulateTx result
       wallet.batch.mockResolvedValue([
         { name: 'executeUtility', result: utilityResult1 },
         { name: 'executeUtility', result: utilityResult2 },
         { name: 'simulateTx', result: txSimResult },
-      ] as any);
+      ]);
 
       const { result: results } = await batchCall.simulate({ from: await AztecAddress.random() });
 
@@ -215,7 +215,7 @@ describe('BatchCall', () => {
       wallet.batch.mockResolvedValue([
         { name: 'executeUtility', result: utilityResult1 },
         { name: 'executeUtility', result: utilityResult2 },
-      ] as any);
+      ]);
 
       const { result: results } = await batchCall.simulate({ from: await AztecAddress.random() });
 
@@ -250,7 +250,7 @@ describe('BatchCall', () => {
       batchCall = new BatchCall(wallet, [utilityPayload]);
 
       const utilityResult = UtilityExecutionResult.random();
-      wallet.batch.mockResolvedValue([{ name: 'executeUtility', result: utilityResult }] as any);
+      wallet.batch.mockResolvedValue([{ name: 'executeUtility', result: utilityResult }]);
 
       const { result: results } = await batchCall.simulate({ from: await AztecAddress.random() });
 
@@ -310,7 +310,7 @@ describe('BatchCall', () => {
       wallet.batch.mockResolvedValue([
         { name: 'executeUtility', result: utilityResult },
         { name: 'simulateTx', result: txSimResult },
-      ] as any);
+      ]);
 
       const { result: results } = await batchCall.simulate({ from: await AztecAddress.random() });
       expect(results).toHaveLength(3);
@@ -347,10 +347,10 @@ describe('BatchCall', () => {
       const publicReturnValues = [Fr.random()];
 
       const txSimResult = mockTxSimResult();
-      txSimResult.getPrivateReturnValuesOfAppCall.mockReturnValue({ values: privateReturnValues } as any);
-      txSimResult.getPublicReturnValues.mockReturnValue([{ values: publicReturnValues }] as any);
+      txSimResult.getPrivateReturnValuesOfAppCall.mockReturnValue(new NestedProcessReturnValues(privateReturnValues));
+      txSimResult.getPublicReturnValues.mockReturnValue([new NestedProcessReturnValues(publicReturnValues)]);
 
-      wallet.batch.mockResolvedValue([{ name: 'simulateTx', result: txSimResult }] as any);
+      wallet.batch.mockResolvedValue([{ name: 'simulateTx', result: txSimResult }]);
 
       const { result: results } = await batchCall.simulate({ from: await AztecAddress.random() });
 
@@ -411,15 +411,15 @@ describe('BatchCall', () => {
       // Private nested index 0 is the fee call, index 1 is the app call. Returning distinct values lets us detect
       // an off-by-one that would decode the fee call's return values as the app call's.
       txSimResult.getPrivateReturnValuesOfAppCall.mockImplementation(
-        (idx?: number) => (idx === 1 ? { values: appPrivateReturnValues } : { values: [Fr.random()] }) as any,
+        idx => new NestedProcessReturnValues(idx === 1 ? appPrivateReturnValues : [Fr.random()]),
       );
       // Public index 0 is the fee call, index 1 is the app call.
       txSimResult.getPublicReturnValues.mockReturnValue([
-        { values: [Fr.random()] },
-        { values: appPublicReturnValues },
-      ] as any);
+        new NestedProcessReturnValues([Fr.random()]),
+        new NestedProcessReturnValues(appPublicReturnValues),
+      ]);
 
-      wallet.batch.mockResolvedValue([{ name: 'simulateTx', result: txSimResult }] as any);
+      wallet.batch.mockResolvedValue([{ name: 'simulateTx', result: txSimResult }]);
 
       const { result: results } = await batchCall.simulate({
         from: await AztecAddress.random(),
@@ -447,12 +447,12 @@ describe('BatchCall', () => {
       paymentMethod.getExecutionPayload.mockResolvedValue(feePayload);
 
       const txSimResult = mockTxSimResult();
-      txSimResult.getPrivateReturnValuesOfAppCall.mockReturnValue({ values: [Fr.random()] } as any);
-      wallet.batch.mockResolvedValue([{ name: 'simulateTx', result: txSimResult }] as any);
+      txSimResult.getPrivateReturnValuesOfAppCall.mockReturnValue(new NestedProcessReturnValues([Fr.random()]));
+      wallet.batch.mockResolvedValue([{ name: 'simulateTx', result: txSimResult }]);
 
       await batchCall.simulate({ from: await AztecAddress.random(), fee: { paymentMethod } });
 
-      const methods = wallet.batch.mock.calls[0][0] as any[];
+      const methods = wallet.batch.mock.calls[0][0];
       const { args } = methods.find(m => m.name === 'simulateTx')!;
       const [executionPayload] = args;
       expect(executionPayload.calls).toHaveLength(2);
@@ -470,12 +470,12 @@ describe('BatchCall', () => {
       batchCall = new BatchCall(wallet, [payloadWithFeePayer]);
 
       const txSimResult = mockTxSimResult();
-      txSimResult.getPrivateReturnValuesOfAppCall.mockReturnValue({ values: [Fr.random()] } as any);
-      wallet.batch.mockResolvedValue([{ name: 'simulateTx', result: txSimResult }] as any);
+      txSimResult.getPrivateReturnValuesOfAppCall.mockReturnValue(new NestedProcessReturnValues([Fr.random()]));
+      wallet.batch.mockResolvedValue([{ name: 'simulateTx', result: txSimResult }]);
 
       await batchCall.simulate({ from: await AztecAddress.random() });
 
-      const methods = wallet.batch.mock.calls[0][0] as any[];
+      const methods = wallet.batch.mock.calls[0][0];
       const { args } = methods.find(m => m.name === 'simulateTx')!;
       expect(args[0].feePayer).toEqual(feePayer);
     });
@@ -490,11 +490,11 @@ describe('BatchCall', () => {
 
       const feePayload = createPrivateExecutionPayload('payFee', [Fr.random()], await AztecAddress.random());
 
-      const mockPaymentMethod = mock<{ getExecutionPayload: () => Promise<ExecutionPayload> }>();
+      const mockPaymentMethod = mock<FeePaymentMethod>();
       mockPaymentMethod.getExecutionPayload.mockResolvedValue(feePayload);
 
       const result = await batchCall.request({
-        fee: { paymentMethod: mockPaymentMethod as any },
+        fee: { paymentMethod: mockPaymentMethod },
       });
 
       // Should have fee payment call first, then the actual call
@@ -514,8 +514,8 @@ describe('BatchCall', () => {
 
       batchCall = new BatchCall(wallet, [payload], extraHashedArgs);
       // Inject authWitnesses and capsules into the interaction (as BaseContractInteraction exposes these)
-      (batchCall as any).authWitnesses = [authWitness];
-      (batchCall as any).capsules = [capsule];
+      batchCall['authWitnesses'] = [authWitness];
+      batchCall['capsules'] = [capsule];
 
       const result = await batchCall.request();
 

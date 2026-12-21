@@ -40,7 +40,7 @@ describe('transaction benchmarks', () => {
   let recipient: AztecAddress;
   let provenWallet: TestWallet;
 
-  const results: any[] = [];
+  const results: { name: string; value: number; unit: string }[] = [];
 
   let publicProvenTx: Tx;
   let privateProvenTx: Tx;

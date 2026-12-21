@@ -30,7 +30,7 @@ const MESSAGE_HASH = Buffer32.random().toString();
 const MESSAGE_HASH_2 = Buffer32.random().toString();
 const NODE_ID = 'node-1';
 const NODE_ID_2 = 'node-2';
-const SIGNATURE = '0xsignature';
+const SIGNATURE = Signature.random();
 
 describe('SlashingProtectionService', () => {
   let pglite: PGlite;
@@ -112,7 +112,7 @@ describe('SlashingProtectionService', () => {
         slot: SLOT,
         blockIndexWithinCheckpoint: BLOCK_INDEX_WITHIN_CHECKPOINT,
         dutyType: DUTY_TYPE,
-        signature: { toString: () => SIGNATURE } as any,
+        signature: SIGNATURE,
         nodeId: NODE_ID,
         lockToken,
       });
@@ -143,7 +143,7 @@ describe('SlashingProtectionService', () => {
         slot: SLOT,
         blockIndexWithinCheckpoint: BLOCK_INDEX_WITHIN_CHECKPOINT,
         dutyType: DUTY_TYPE,
-        signature: { toString: () => SIGNATURE } as any,
+        signature: SIGNATURE,
         nodeId: NODE_ID,
         lockToken,
       });
@@ -215,7 +215,7 @@ describe('SlashingProtectionService', () => {
         slot: SLOT,
         blockIndexWithinCheckpoint: BLOCK_INDEX_WITHIN_CHECKPOINT,
         dutyType: DUTY_TYPE,
-        signature: { toString: () => SIGNATURE } as any,
+        signature: SIGNATURE,
         nodeId: NODE_ID,
         lockToken,
       });
@@ -252,7 +252,7 @@ describe('SlashingProtectionService', () => {
         slot: SLOT,
         blockIndexWithinCheckpoint: BLOCK_INDEX_WITHIN_CHECKPOINT,
         dutyType: DUTY_TYPE,
-        signature: { toString: () => SIGNATURE } as any,
+        signature: SIGNATURE,
         nodeId: NODE_ID,
         lockToken,
       });
@@ -351,7 +351,7 @@ describe('SlashingProtectionService', () => {
         slot: SLOT,
         blockIndexWithinCheckpoint: BLOCK_INDEX_WITHIN_CHECKPOINT,
         dutyType: DUTY_TYPE,
-        signature: { toString: () => SIGNATURE } as any,
+        signature: SIGNATURE,
         nodeId: NODE_ID,
         lockToken,
       });
@@ -360,7 +360,7 @@ describe('SlashingProtectionService', () => {
       const result = await db.tryInsertOrGetExisting(params);
       expect(result.isNew).toBe(false);
       expect(result.record.status).toBe(DutyStatus.SIGNED);
-      expect(result.record.signature).toBe(SIGNATURE);
+      expect(result.record.signature).toBe(SIGNATURE.toString());
       expect(result.record.completedAt).toBeDefined();
     });
 
@@ -384,7 +384,7 @@ describe('SlashingProtectionService', () => {
         slot: SLOT,
         blockIndexWithinCheckpoint: BLOCK_INDEX_WITHIN_CHECKPOINT,
         dutyType: DUTY_TYPE,
-        signature: { toString: () => SIGNATURE } as any,
+        signature: SIGNATURE,
         nodeId: NODE_ID,
         lockToken: 'wrong-token',
       });
@@ -485,7 +485,7 @@ describe('SlashingProtectionService', () => {
         slot: SLOT,
         blockIndexWithinCheckpoint: BLOCK_INDEX_WITHIN_CHECKPOINT,
         dutyType: DUTY_TYPE,
-        signature: { toString: () => SIGNATURE } as any,
+        signature: SIGNATURE,
         nodeId: winner.nodeId,
         lockToken: winner.lockToken,
       });
@@ -649,7 +649,7 @@ describe('SlashingProtectionService', () => {
           slot: SlotNumber(slotNum),
           blockIndexWithinCheckpoint: BLOCK_INDEX_WITHIN_CHECKPOINT,
           dutyType: DUTY_TYPE,
-          signature: { toString: () => SIGNATURE } as any,
+          signature: SIGNATURE,
           nodeId: NODE_ID,
           lockToken: lockToken1,
         });
@@ -662,7 +662,7 @@ describe('SlashingProtectionService', () => {
           slot: SlotNumber(slotNum),
           blockIndexWithinCheckpoint: BLOCK_INDEX_WITHIN_CHECKPOINT,
           dutyType: DUTY_TYPE,
-          signature: { toString: () => SIGNATURE } as any,
+          signature: SIGNATURE,
           nodeId: NODE_ID,
           lockToken: lockToken2,
         });
@@ -738,7 +738,7 @@ describe('SlashingProtectionService', () => {
           slot: SLOT,
           blockIndexWithinCheckpoint: BLOCK_INDEX_WITHIN_CHECKPOINT,
           dutyType: DUTY_TYPE,
-          signature: { toString: () => SIGNATURE } as any,
+          signature: SIGNATURE,
           nodeId: NODE_ID,
           lockToken,
         });
@@ -765,7 +765,7 @@ describe('SlashingProtectionService', () => {
           slot: SLOT,
           blockIndexWithinCheckpoint: BLOCK_INDEX_WITHIN_CHECKPOINT,
           dutyType: DUTY_TYPE,
-          signature: { toString: () => SIGNATURE } as any,
+          signature: SIGNATURE,
           nodeId: NODE_ID,
           lockToken,
         });
@@ -933,7 +933,7 @@ describe('SlashingProtectionService', () => {
               BLOCK_INDEX_WITHIN_CHECKPOINT,
               DUTY_TYPE,
               MESSAGE_HASH,
-              SIGNATURE,
+              SIGNATURE.toString(),
               NODE_ID,
               `lock-${i}`,
               oldStartedAt,
@@ -961,7 +961,7 @@ describe('SlashingProtectionService', () => {
           slot: SlotNumber(1000),
           blockIndexWithinCheckpoint: BLOCK_INDEX_WITHIN_CHECKPOINT,
           dutyType: DUTY_TYPE,
-          signature: { toString: () => SIGNATURE } as any,
+          signature: SIGNATURE,
           nodeId: NODE_ID,
           lockToken: recentLockToken,
         });
@@ -1040,7 +1040,7 @@ describe('SlashingProtectionService', () => {
           slot: SLOT,
           blockIndexWithinCheckpoint: BLOCK_INDEX_WITHIN_CHECKPOINT,
           dutyType: DUTY_TYPE,
-          signature: { toString: () => SIGNATURE } as any,
+          signature: SIGNATURE,
           nodeId: NODE_ID,
           lockToken,
         });
@@ -1159,7 +1159,7 @@ describe('SlashingProtectionService', () => {
           slot: SlotNumber(100),
           blockIndexWithinCheckpoint: BLOCK_INDEX_WITHIN_CHECKPOINT,
           dutyType: DUTY_TYPE,
-          signature: { toString: () => SIGNATURE } as any,
+          signature: SIGNATURE,
           nodeId: NODE_ID,
           lockToken,
         });

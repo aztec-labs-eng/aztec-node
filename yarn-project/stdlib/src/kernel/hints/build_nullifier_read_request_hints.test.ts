@@ -1,12 +1,18 @@
-import { MAX_NULLIFIERS_PER_TX, MAX_NULLIFIER_READ_REQUESTS_PER_TX } from '@aztec-labs/constants';
+import {
+  MAX_NULLIFIERS_PER_TX,
+  MAX_NULLIFIER_READ_REQUESTS_PER_TX,
+  NULLIFIER_TREE_HEIGHT,
+} from '@aztec-labs/constants';
 import { makeTuple } from '@aztec-labs/foundation/array';
 import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { Tuple } from '@aztec-labs/foundation/serialize';
+import { MembershipWitness } from '@aztec-labs/foundation/trees';
 
 import { AztecAddress } from '../../aztec-address/index.js';
 import { siloNullifier } from '../../hash/hash.js';
+import { NullifierLeafPreimage } from '../../trees/nullifier_leaf.js';
 import { ClaimedLengthArray } from '../claimed_length_array.js';
 import { Nullifier, type ScopedNullifier } from '../nullifier.js';
 import { buildNullifierReadRequestHints } from './build_nullifier_read_request_hints.js';
@@ -32,8 +38,10 @@ describe('buildNullifierReadRequestHints', () => {
     new Nullifier(new Fr(value), Fr.ZERO, counter).scope(contractAddress);
 
   const settledNullifierInnerValue = 99999;
+  const membershipWitness = MembershipWitness.random(NULLIFIER_TREE_HEIGHT);
+  const leafPreimage = NullifierLeafPreimage.random();
   const oracle = {
-    getNullifierMembershipWitness: () => ({ membershipWitness: {}, leafPreimage: {} }) as any,
+    getNullifierMembershipWitness: () => Promise.resolve({ membershipWitness, leafPreimage }),
   };
   const nullifiers: Tuple<ScopedNullifier, typeof MAX_NULLIFIERS_PER_TX> = makeTuple(MAX_NULLIFIERS_PER_TX, i =>
     makeNullifier(innerNullifier(i)),
@@ -80,7 +88,7 @@ describe('buildNullifierReadRequestHints', () => {
   } = {}) => {
     nullifierReadRequests[readRequestIndex] = await makeSettledReadRequest(settledNullifierInnerValue);
     expectedHints.readRequestActions[readRequestIndex] = ReadRequestAction.readAsSettled(hintIndex);
-    expectedHints.settledReadHints[hintIndex] = new SettledReadHint(readRequestIndex, {} as any, {} as any);
+    expectedHints.settledReadHints[hintIndex] = new SettledReadHint(readRequestIndex, membershipWitness, leafPreimage);
     numReadRequests++;
     numSettledReads++;
   };

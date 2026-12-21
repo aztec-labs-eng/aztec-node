@@ -1,11 +1,24 @@
-import { BlockNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
+import {
+  BlockNumber,
+  CheckpointNumber,
+  EpochNumber,
+  IndexWithinCheckpoint,
+  SlotNumber,
+  TreeLeafIndex,
+} from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
-import type { L2BlockSource } from '@aztec-labs/stdlib/block';
+import { BlockHash, CommitteeAttestationsAndSigners, type L2Block, type L2BlockSource } from '@aztec-labs/stdlib/block';
+import { Checkpoint, L1PublishedData, PublishedCheckpoint } from '@aztec-labs/stdlib/checkpoint';
 import { EmptyL1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import type { EpochProvingJobState } from '@aztec-labs/stdlib/interfaces/server';
+import { CheckpointHeader } from '@aztec-labs/stdlib/rollup';
+import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
+import { BlockHeader, GlobalVariables } from '@aztec-labs/stdlib/tx';
+import { getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { mock } from 'jest-mock-extended';
 
 import type { CheckpointStore } from './checkpoint-store.js';
@@ -60,16 +73,8 @@ describe('SessionManager', () => {
     rollupContract = mock<EpochProofStatusDeps['rollupContract']>();
     dateProvider = new ManualDateProvider(testClockStartMs);
     proofStatus = new EpochProofStatus({ l2BlockSource, rollupContract, proverId: EthAddress.ZERO, dateProvider });
-    metrics = new ProverNodeJobMetrics(
-      // Minimal Meter stub: every meter.create* returns an object with a no-op record.
-      {
-        createHistogram: noopMetric,
-        createGauge: noopMetric,
-        createCounter: noopMetric,
-        createUpDownCounter: noopMetric,
-      } as any,
-      { startActiveSpan: (_n: string, fn: any) => fn({ end: () => {} }) } as any,
-    );
+    const telemetry = getTelemetryClient();
+    metrics = new ProverNodeJobMetrics(telemetry.getMeter('test'), telemetry.getTracer('test'));
     l2BlockSource.getL1Constants.mockResolvedValue(l1Constants);
     l2BlockSource.isEpochComplete.mockResolvedValue(false);
     l2BlockSource.getCheckpoints.mockResolvedValue([]);
@@ -85,7 +90,7 @@ describe('SessionManager', () => {
       {
         checkpointStore: store,
         l2BlockSource,
-        proverFactory: {} as any,
+        proverFactory: mock<SessionManagerDeps['proverFactory']>(),
         proverId: EthAddress.ZERO,
         proofStatus,
         publishingService,
@@ -178,7 +183,7 @@ describe('SessionManager', () => {
       {
         checkpointStore: store,
         l2BlockSource,
-        proverFactory: {} as any,
+        proverFactory: mock<SessionManagerDeps['proverFactory']>(),
         proverId: EthAddress.ZERO,
         proofStatus,
         publishingService,
@@ -201,8 +206,8 @@ describe('SessionManager', () => {
     l2BlockSource.isEpochComplete.mockResolvedValue(true);
     l2BlockSource.getCheckpoints.mockImplementation(({ epoch }: { epoch: EpochNumber }) =>
       Promise.resolve(
-        (Number(epoch) === 3 ? epoch3Provers : Number(epoch) === 4 ? epoch4Provers : []).map(
-          p => ({ checkpoint: p.checkpoint }) as any,
+        (Number(epoch) === 3 ? epoch3Provers : Number(epoch) === 4 ? epoch4Provers : []).map(p =>
+          makePublishedCheckpoint(p.checkpoint),
         ),
       ),
     );
@@ -1403,8 +1408,8 @@ describe('SessionManager', () => {
     l2BlockSource.isEpochComplete.mockResolvedValue(true);
     l2BlockSource.getCheckpoints.mockImplementation(({ epoch }: { epoch: EpochNumber }) =>
       Promise.resolve(
-        (Number(epoch) === 3 ? epoch3Provers : Number(epoch) === 4 ? epoch4Provers : []).map(
-          p => ({ checkpoint: p.checkpoint }) as any,
+        (Number(epoch) === 3 ? epoch3Provers : Number(epoch) === 4 ? epoch4Provers : []).map(p =>
+          makePublishedCheckpoint(p.checkpoint),
         ),
       ),
     );
@@ -1472,7 +1477,7 @@ describe('SessionManager', () => {
 
   async function openCanonicalFullSession(epoch: EpochNumber, provers: CheckpointProver[]): Promise<void> {
     l2BlockSource.isEpochComplete.mockResolvedValueOnce(true);
-    l2BlockSource.getCheckpoints.mockResolvedValueOnce(provers.map(p => ({ checkpoint: p.checkpoint }) as any));
+    l2BlockSource.getCheckpoints.mockResolvedValueOnce(provers.map(p => makePublishedCheckpoint(p.checkpoint)));
     store.listInSlotRange.mockReturnValueOnce(provers);
     await manager.onCheckpointAdded(epoch);
   }
@@ -1512,11 +1517,18 @@ describe('SessionManager', () => {
    */
   function mockNextUnprovenSlot(provenBlock: number, firstUnprovenSlot: number | undefined) {
     l2BlockSource.getBlockNumber.mockResolvedValue(BlockNumber(provenBlock));
-    l2BlockSource.getBlockData.mockImplementation((query: any) => {
+    l2BlockSource.getBlockData.mockImplementation(query => {
       if (!('number' in query) || Number(query.number) !== provenBlock + 1 || firstUnprovenSlot === undefined) {
         return Promise.resolve(undefined);
       }
-      return Promise.resolve({ header: { getSlot: () => SlotNumber(firstUnprovenSlot) } } as any);
+      const globalVariables = GlobalVariables.empty({ slotNumber: SlotNumber(firstUnprovenSlot) });
+      return Promise.resolve({
+        header: BlockHeader.empty({ globalVariables }),
+        archive: AppendOnlyTreeSnapshot.empty(),
+        blockHash: BlockHash.random(),
+        checkpointNumber: CheckpointNumber(1),
+        indexWithinCheckpoint: IndexWithinCheckpoint(0),
+      });
     });
   }
 });
@@ -1646,13 +1658,19 @@ function makeStubSession(spec: SessionSpec, provers: readonly CheckpointProver[]
  * archive root). The archive root is derived from (number, slot) so identical (number, slot) pairs
  * produce identical content-addressed ids — letting archiver-side and store-side stubs match.
  */
-function makeCheckpointContent(number: number, slot: number) {
-  return {
-    number,
-    header: { slotNumber: SlotNumber(slot) },
-    archive: { root: { toString: () => `root-${number}-${slot}` } },
-    blocks: [{ number }],
-  } as any;
+function makeCheckpointContent(number: number, slot: number): Checkpoint {
+  return new Checkpoint(
+    new AppendOnlyTreeSnapshot(new Fr(number * 1_000_000 + slot), TreeLeafIndex(number)),
+    CheckpointHeader.empty({ slotNumber: SlotNumber(slot) }),
+    [mock<L2Block>({ number: BlockNumber(number) })],
+    CheckpointNumber(number),
+  );
+}
+
+/** Wraps `checkpoint` as the archiver serves it once published on L1. */
+function makePublishedCheckpoint(checkpoint: Checkpoint): PublishedCheckpoint {
+  const verbatimAttestations = CommitteeAttestationsAndSigners.packAttestations([]);
+  return new PublishedCheckpoint(checkpoint, L1PublishedData.random(), [], verbatimAttestations);
 }
 
 function proverForCheckpoint(number: number, slot: number, failed = false, confirmed = true): CheckpointProver {
@@ -1675,15 +1693,10 @@ function failedProverForCheckpoint(number: number, slot: number): CheckpointProv
 }
 
 /** Archiver-side PublishedCheckpoint stub whose content matches `proverForCheckpoint(number, slot)`. */
-function archiverCp(number: number, slot: number) {
-  return { checkpoint: makeCheckpointContent(number, slot) } as any;
+function archiverCp(number: number, slot: number): PublishedCheckpoint {
+  return makePublishedCheckpoint(makeCheckpointContent(number, slot));
 }
 
 function proverWithSlot(slot: number): CheckpointProver {
   return proverForCheckpoint(1, slot);
-}
-
-/** Minimal Histogram/Gauge/Counter stub: only the methods ProverNodeJobMetrics records into. */
-function noopMetric() {
-  return { record: () => {}, add: () => {} };
 }

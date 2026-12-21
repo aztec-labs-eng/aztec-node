@@ -174,12 +174,8 @@ describeAcrossL1Forks('SlashingProposer', () => {
       const request = slashingProposer.buildVoteRequestWithSignature(votes, mockSignature);
 
       // Send transaction and expect it to revert (since vote data is invalid)
-      try {
-        await writeClient.sendTransaction(request);
-      } catch (error: any) {
-        // Verify it's a revert error from the contract, not a formatting error
-        expect(error.message || error.toString()).toMatch(/custom error/i);
-      }
+      // Verify it's a revert error from the contract, not a formatting error
+      await expect(writeClient.sendTransaction(request)).rejects.toThrow(/custom error/i);
     });
 
     it('builds correct typed data to sign', async () => {
@@ -231,12 +227,8 @@ describeAcrossL1Forks('SlashingProposer', () => {
       const request = slashingProposer.buildExecuteRoundRequest(round, committees);
 
       // Send transaction and expect it to revert (since round is likely not ready to execute)
-      try {
-        await writeClient.sendTransaction(request);
-      } catch (error: any) {
-        // Verify it's a revert error from the contract, not a formatting error
-        expect(error.message || error.toString()).toMatch(/custom error/i);
-      }
+      // Verify it's a revert error from the contract, not a formatting error
+      await expect(writeClient.sendTransaction(request)).rejects.toThrow(/custom error/i);
     });
 
     it('encodes executeRound function correctly', () => {

@@ -6,7 +6,6 @@ import { sleep } from '@aztec-labs/foundation/sleep';
 import { emptyChainConfig } from '@aztec-labs/stdlib/config';
 import type { WorldStateSynchronizer } from '@aztec-labs/stdlib/interfaces/server';
 import { describe, expect, it, jest } from '@jest/globals';
-import type { PeerId } from '@libp2p/interface';
 import { Buffer } from 'buffer';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
@@ -16,6 +15,7 @@ import type { AttestationPool } from '../../mem_pools/attestation_pool/attestati
 import type { TxPoolV2 } from '../../mem_pools/tx_pool_v2/interfaces.js';
 import { ReqRespSubProtocol } from '../../services/reqresp/interface.js';
 import { ReqRespStatus } from '../../services/reqresp/status.js';
+import { getLibP2PService, getPeerManager } from '../../test-helpers/client-internals.js';
 import { makeTestP2PClients, startTestP2PClients } from '../../test-helpers/make-test-p2p-clients.js';
 
 const TEST_TIMEOUT = 120000;
@@ -91,6 +91,22 @@ describe('p2p client integration status handshake', () => {
     await sleep(1000);
   };
 
+  /** Records the peers a client's peer manager marks for disconnection, still marking them. */
+  const spyOnMarkPeerForDisconnect = (client: P2PClient) => {
+    const peerManager = getPeerManager(client);
+    const spy = jest.fn(peerManager['markPeerForDisconnect'].bind(peerManager));
+    peerManager['markPeerForDisconnect'] = spy;
+    return spy;
+  };
+
+  /** Records the status handshakes a client's peer manager performs, still performing them. */
+  const spyOnExchangeStatusHandshake = (client: P2PClient) => {
+    const peerManager = getPeerManager(client);
+    const spy = jest.fn(peerManager['exchangeStatusHandshake'].bind(peerManager));
+    peerManager['exchangeStatusHandshake'] = spy;
+    return spy;
+  };
+
   it('should not disconnect clients when it returns correct status', async () => {
     clients = (
       await makeTestP2PClients(NUMBER_OF_PEERS, {
@@ -103,10 +119,8 @@ describe('p2p client integration status handshake', () => {
     ).map(x => x.client);
 
     const [client1] = clients;
-    const disconnectSpies = clients.map(c => jest.spyOn((c as any).p2pService.peerManager, 'markPeerForDisconnect'));
-    const statusHandshakeSpies = clients.map(c =>
-      jest.spyOn((c as any).p2pService.peerManager, 'exchangeStatusHandshake'),
-    );
+    const disconnectSpies = clients.map(spyOnMarkPeerForDisconnect);
+    const statusHandshakeSpies = clients.map(spyOnExchangeStatusHandshake);
 
     await startTestP2PClients(clients);
     await retryUntil(async () => (await client1.getPeers()).length == 1, 'peers discovered', 10, 0.5);
@@ -132,12 +146,10 @@ describe('p2p client integration status handshake', () => {
       })
     ).map(x => x.client);
     const [client1] = clients;
-    (client1 as any).p2pService.peerManager.protocolVersion = 'WRONG_VERSION';
+    Object.assign(getPeerManager(client1), { protocolVersion: 'WRONG_VERSION' });
 
-    const disconnectSpy = jest.spyOn((client1 as any).p2pService.peerManager, 'markPeerForDisconnect');
-    const statusHandshakeSpies = clients.map(c =>
-      jest.spyOn((c as any).p2pService.peerManager, 'exchangeStatusHandshake'),
-    );
+    const disconnectSpy = spyOnMarkPeerForDisconnect(client1);
+    const statusHandshakeSpies = clients.map(spyOnExchangeStatusHandshake);
 
     await startTestP2PClients(clients);
     await retryUntil(async () => (await client1.getPeers()).length == 1, 'peers discovered', 10, 0.5);
@@ -164,22 +176,19 @@ describe('p2p client integration status handshake', () => {
     const [_c0, c1, _c2] = clients;
     logger.info(`Created p2p clients`);
 
-    const statusHandshakeSpies = clients.map(c =>
-      jest.spyOn((c as any).p2pService.peerManager, 'exchangeStatusHandshake'),
-    );
-    const disconnectSpies = clients.map(c => jest.spyOn((c as any).p2pService.peerManager, 'markPeerForDisconnect'));
+    const statusHandshakeSpies = clients.map(spyOnExchangeStatusHandshake);
+    const disconnectSpies = clients.map(spyOnMarkPeerForDisconnect);
 
-    const badPeerId = (clients[0] as any).p2pService.node.peerId;
-    const c1PeerManager = (c1 as any).p2pService.peerManager;
-    const realSend = c1PeerManager.reqresp.sendRequestToPeer;
+    const badPeerId = getLibP2PService(clients[0])['node'].peerId;
+    const c1ReqResp = getPeerManager(c1)['reqresp'];
+    const realSend = c1ReqResp.sendRequestToPeer.bind(c1ReqResp);
 
-    jest.spyOn(c1PeerManager.reqresp, 'sendRequestToPeer').mockImplementation(async function (...args: unknown[]) {
-      const [peerId, protocol, ...rest] = args as [PeerId, ReqRespSubProtocol, ...unknown[]];
+    jest.spyOn(c1ReqResp, 'sendRequestToPeer').mockImplementation((peerId, protocol, ...rest) => {
       if (peerId.toString() === badPeerId.toString() && protocol === ReqRespSubProtocol.STATUS) {
         return Promise.resolve({ status: ReqRespStatus.SUCCESS, data: Buffer.from('invalid status') });
       }
 
-      return await realSend.apply(c1PeerManager.reqresp, [peerId, protocol, ...rest]);
+      return realSend(peerId, protocol, ...rest);
     });
 
     await startTestP2PClients(clients);

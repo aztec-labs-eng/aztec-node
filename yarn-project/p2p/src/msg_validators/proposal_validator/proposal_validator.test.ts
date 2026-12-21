@@ -5,6 +5,7 @@ import { times } from '@aztec-labs/foundation/collection';
 import { Secp256k1Signer } from '@aztec-labs/foundation/crypto/secp256k1-signer';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { MAX_ATTESTABLE_BLOCKS_PER_CHECKPOINT, MAX_TXS_PER_CHECKPOINT } from '@aztec-labs/stdlib/deserialization';
+import { EmptyL1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import { PeerErrorSeverity } from '@aztec-labs/stdlib/p2p';
 import {
   TEST_COORDINATION_SIGNATURE_CONTEXT,
@@ -62,10 +63,11 @@ describe('ProposalValidator', () => {
   beforeEach(() => {
     epochCache = mock<EpochCacheInterface>();
     epochCache.getL1Constants.mockReturnValue({
+      ...EmptyL1RollupConstants,
       l1GenesisTime: 0n,
       slotDuration: 72,
       ethereumSlotDuration: 12,
-    } as any);
+    });
     validator = new ProposalValidator(
       epochCache,
       makeTimetable(),
@@ -170,7 +172,7 @@ describe('ProposalValidator', () => {
       const signer = Secp256k1Signer.random();
       const proposal = await factory(currentSlot, signer);
 
-      jest.spyOn(proposal as any, 'getSender').mockReturnValue(undefined);
+      jest.spyOn(proposal, 'getSender').mockReturnValue(undefined);
 
       mockGetProposer(signer.address, EthAddress.random());
       const result = await validator.validate(proposal);

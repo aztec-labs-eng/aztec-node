@@ -62,7 +62,7 @@ describe('Inbox Parity Benchmark Inputs', () => {
 
     // Execute the circuit with Noir to generate witness
     logger.info('Executing circuit with Noir to generate witness...');
-    const program = new Noir(artifact as any);
+    const program = new Noir(artifact);
     const { witness } = await program.execute({ inputs: noirInputs });
     logger.info('Witness generated');
 

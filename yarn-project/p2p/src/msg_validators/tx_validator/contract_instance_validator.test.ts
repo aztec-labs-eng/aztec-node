@@ -81,7 +81,7 @@ describe('ContractInstanceTxValidator', () => {
     const emittedLength = emittedFields.length;
 
     const fields = padArrayEnd(emittedFields, Fr.ZERO, PRIVATE_LOG_SIZE_IN_FIELDS);
-    return new PrivateLog(fields as any, emittedLength);
+    return new PrivateLog(fields, emittedLength);
   }
 
   function injectPrivateLog(tx: Tx, log: PrivateLog) {
@@ -119,7 +119,7 @@ describe('ContractInstanceTxValidator', () => {
     const tx = await mockTxForRollup(4);
     // Create a log that has the right tag but garbage data
     const fields = padArrayEnd([CONTRACT_INSTANCE_PUBLISHED_EVENT_TAG], Fr.ZERO, PRIVATE_LOG_SIZE_IN_FIELDS);
-    const malformedLog = new PrivateLog(fields as any, 1);
+    const malformedLog = new PrivateLog(fields, 1);
     injectPrivateLog(tx, malformedLog);
     await expectInvalid(tx, TX_ERROR_MALFORMED_CONTRACT_INSTANCE_LOG);
   });

@@ -132,7 +132,7 @@ function mkMainConfig() {
 
 describe('NodeKeystoreAdapter', () => {
   let adapter: NodeKeystoreAdapter;
-  let cfg: any;
+  let cfg: ReturnType<typeof mkMainConfig>;
 
   beforeEach(() => {
     cfg = mkMainConfig();
@@ -203,10 +203,7 @@ describe('NodeKeystoreAdapter', () => {
     it('validator-level and attester-level override shape', () => {
       const v1 = cfg.validators[0];
       expect(v1.remoteSigner).toBe(RS.URL_1);
-      expect(v1.attester).toHaveLength(3);
-      expect(v1.attester[0]).toBe(K.ATTESTER_1);
-      expect(v1.attester[1]).toBe(A.ATTESTER_4);
-      expect(v1.attester[2]).toEqual({ address: A.ATTESTER_5, remoteSignerUrl: RS.URL_2 });
+      expect(v1.attester).toEqual([K.ATTESTER_1, A.ATTESTER_4, { address: A.ATTESTER_5, remoteSignerUrl: RS.URL_2 }]);
 
       const v2 = cfg.validators[1];
       expect(v2.remoteSigner).toEqual({

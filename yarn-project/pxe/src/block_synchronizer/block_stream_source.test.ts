@@ -27,7 +27,7 @@ describe('blockStreamSourceFromAztecNode', () => {
   describe('getBlockData', () => {
     it('forwards a number query as a {number} parameter', async () => {
       const block = await L2Block.random(BlockNumber(7));
-      node.getBlock.mockResolvedValue((await buildResponse(block)) as any);
+      node.getBlock.mockResolvedValue(await buildResponse(block));
 
       const result = await source.getBlockData({ number: BlockNumber(7) });
 
@@ -38,7 +38,7 @@ describe('blockStreamSourceFromAztecNode', () => {
     it('forwards a hash query as a {hash} parameter', async () => {
       const block = await L2Block.random(BlockNumber(2));
       const hash = await block.hash();
-      node.getBlock.mockResolvedValue((await buildResponse(block)) as any);
+      node.getBlock.mockResolvedValue(await buildResponse(block));
 
       const result = await source.getBlockData({ hash });
 
@@ -49,7 +49,7 @@ describe('blockStreamSourceFromAztecNode', () => {
     it('forwards an archive query as an {archive} parameter', async () => {
       const block = await L2Block.random(BlockNumber(3));
       const archive = Fr.random();
-      node.getBlock.mockResolvedValue((await buildResponse(block)) as any);
+      node.getBlock.mockResolvedValue(await buildResponse(block));
 
       const result = await source.getBlockData({ archive });
 
@@ -59,7 +59,7 @@ describe('blockStreamSourceFromAztecNode', () => {
 
     it('forwards a tag query as a {tag} parameter', async () => {
       const block = await L2Block.random(BlockNumber(9));
-      node.getBlock.mockResolvedValue((await buildResponse(block)) as any);
+      node.getBlock.mockResolvedValue(await buildResponse(block));
 
       const result = await source.getBlockData({ tag: 'proven' });
 

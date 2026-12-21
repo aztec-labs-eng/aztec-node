@@ -15,6 +15,18 @@ import type { ProvingBrokerDatabase } from './proving_broker_database.js';
 import { InMemoryBrokerDatabase } from './proving_broker_database/memory.js';
 import { KVBrokerDatabase } from './proving_broker_database/persisted.js';
 
+class TestProvingBroker extends ProvingBroker {
+  declare public jobsCache: ProvingBroker['jobsCache'];
+  declare public resultsCache: ProvingBroker['resultsCache'];
+  declare public pendingResults: ProvingBroker['pendingResults'];
+  declare public enqueuedAt: ProvingBroker['enqueuedAt'];
+  declare public promises: ProvingBroker['promises'];
+
+  public override cleanupPass() {
+    return super.cleanupPass();
+  }
+}
+
 describe.each([
   () => Promise.resolve({ database: new InMemoryBrokerDatabase(), cleanup: undefined }),
   async () => {
@@ -37,7 +49,7 @@ describe.each([
     return { database, cleanup };
   },
 ])('ProvingBroker', createDb => {
-  let broker: ProvingBroker;
+  let broker: TestProvingBroker;
   let brokerIntervalMs: number;
   let jobTimeoutMs: number;
   let maxRetries: number;
@@ -52,7 +64,7 @@ describe.each([
     brokerIntervalMs = jobTimeoutMs / 4;
     ({ database, cleanup } = await createDb());
 
-    broker = new ProvingBroker(database, {
+    broker = new TestProvingBroker(database, {
       proverBrokerJobTimeoutMs: jobTimeoutMs,
       proverBrokerPollIntervalMs: brokerIntervalMs,
       proverBrokerJobMaxRetries: maxRetries,
@@ -265,7 +277,7 @@ describe.each([
       // A deploy restarts both the prover node and the broker. The aborted state is persisted, so it
       // survives the restart rather than being lost or restored as a permanent rejection.
       await broker.stop();
-      broker = new ProvingBroker(database, {
+      broker = new TestProvingBroker(database, {
         proverBrokerJobTimeoutMs: jobTimeoutMs,
         proverBrokerPollIntervalMs: brokerIntervalMs,
         proverBrokerJobMaxRetries: maxRetries,
@@ -304,7 +316,7 @@ describe.each([
       await assertJobStatus(provingJob.id, 'in-queue');
 
       await broker.stop();
-      broker = new ProvingBroker(database, {
+      broker = new TestProvingBroker(database, {
         proverBrokerJobTimeoutMs: jobTimeoutMs,
         proverBrokerPollIntervalMs: brokerIntervalMs,
         proverBrokerJobMaxRetries: maxRetries,
@@ -575,7 +587,7 @@ describe.each([
       };
       const restartBroker = async () => {
         await broker.stop();
-        broker = new ProvingBroker(database);
+        broker = new TestProvingBroker(database);
         await broker.start();
       };
       const nextJobId = async (...allowList: ProvingRequestType[]) =>
@@ -894,7 +906,7 @@ describe.each([
       // time passes while the broker restarts
       await sleep(10 * jobTimeoutMs);
 
-      broker = new ProvingBroker(database);
+      broker = new TestProvingBroker(database);
       await broker.start();
 
       await assertJobStatus(job1.id, 'in-queue');
@@ -956,7 +968,7 @@ describe.each([
       // time passes while the broker restarts
       await sleep(10 * jobTimeoutMs);
 
-      broker = new ProvingBroker(database);
+      broker = new TestProvingBroker(database);
       await broker.start();
 
       await assertJobStatus(job1.id, 'in-queue');
@@ -1008,7 +1020,7 @@ describe.each([
       // time passes while the broker restarts
       await sleep(10 * jobTimeoutMs);
 
-      broker = new ProvingBroker(database);
+      broker = new TestProvingBroker(database);
       await broker.start();
       await assertJobStatus(job1.id, 'in-queue');
 
@@ -1108,7 +1120,7 @@ describe.each([
       };
 
       // Access the private enqueuedAt map
-      const getEnqueuedAtSize = () => (broker as any).enqueuedAt.size;
+      const getEnqueuedAtSize = () => broker.enqueuedAt.size;
 
       expect(getEnqueuedAtSize()).toBe(0);
 
@@ -1205,7 +1217,7 @@ describe.each([
       });
 
       // the epoch-1 database is old enough to delete, so the broker closes any remaining epoch-1 jobs
-      await (broker as any).cleanupPass();
+      await broker.cleanupPass();
       await assertJobStatus(id, 'not-found');
     });
 
@@ -1242,7 +1254,7 @@ describe.each([
         inputsUri: makeInputsUri(),
       });
 
-      const jobPromise: Promise<void> | undefined = (broker as any).promises.get(id)?.promise;
+      const jobPromise = broker.promises.get(id)?.promise;
       expect(jobPromise).toBeDefined();
 
       // Advance the epoch height so epoch 1 becomes stale (oldestEpochToKeep = 3 - 1 = 2)
@@ -1387,7 +1399,7 @@ describe.each([
         inputsUri: makeInputsUri(),
       });
 
-      await (broker as any).cleanupPass();
+      await broker.cleanupPass();
       await assertJobStatus(id, 'not-found');
 
       // the epoch-1 database has been deleted, so late worker reports are ignored
@@ -1411,7 +1423,7 @@ describe.each([
       await broker.enqueueProvingJob(provingJob);
 
       // The in-memory job cache holds metadata only — no inputsUri.
-      expect((broker as any).jobsCache.get(provingJob.id)).toEqual({
+      expect(broker.jobsCache.get(provingJob.id)).toEqual({
         id: provingJob.id,
         type: provingJob.type,
         epochNumber: provingJob.epochNumber,
@@ -1426,8 +1438,8 @@ describe.each([
 
       // The fulfilled proof value is not retained in memory: resultsCache holds status only, and the
       // transient pendingResults hold was evicted once the database write committed.
-      expect((broker as any).resultsCache.get(provingJob.id)).toEqual({ status: 'fulfilled' });
-      expect((broker as any).pendingResults.has(provingJob.id)).toBe(false);
+      expect(broker.resultsCache.get(provingJob.id)).toEqual({ status: 'fulfilled' });
+      expect(broker.pendingResults.has(provingJob.id)).toBe(false);
 
       // ...yet the status endpoint still returns the full result, read back from the database.
       await expect(broker.getProvingJobStatus(provingJob.id)).resolves.toEqual({ status: 'fulfilled', value });

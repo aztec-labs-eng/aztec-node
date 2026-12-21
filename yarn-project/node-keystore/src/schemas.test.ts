@@ -67,10 +67,10 @@ describe('Keystore Schema Validation', () => {
 
     // BLS attester check
     expect(parsed.validators).toBeDefined();
-    const v0: any = parsed.validators![4];
-    expect(typeof v0.attester).toBe('object');
-    expect(v0.attester.eth).toBe('0x0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a');
-    expect(v0.attester.bls).toBe('0x0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b');
+    expect(parsed.validators![4].attester).toEqual({
+      eth: '0x0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a',
+      bls: '0x0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b',
+    });
   });
 
   it('should validate prover with publishers example', () => {
@@ -83,7 +83,7 @@ describe('Keystore Schema Validation', () => {
     const prover = parsed.prover as ProverKeyStoreWithId;
     expect(prover.id.equals(EthAddress.fromString('0x1234567890123456789012345678901234567890'))).toBeTruthy();
     expect(Array.isArray(prover.publisher)).toBe(true);
-    expect(prover.publisher as any[]).toHaveLength(2);
+    expect(prover.publisher).toHaveLength(2);
     expect(parsed.fundingAccount).toBe('0x0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d');
   });
 

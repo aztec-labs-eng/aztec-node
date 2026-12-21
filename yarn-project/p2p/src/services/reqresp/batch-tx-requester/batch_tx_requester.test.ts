@@ -247,10 +247,7 @@ describe('BatchTxRequester', () => {
         // Fail on odd-numbered requests
         await sleep(10);
         if (isOddRequest) {
-          return {
-            status: ReqRespStatus.FAILURE,
-            data: Buffer.alloc(0),
-          } as any;
+          return { status: ReqRespStatus.FAILURE };
         }
 
         // Succeed on even-numbered requests - return actual transactions
@@ -686,7 +683,7 @@ describe('BatchTxRequester', () => {
       const peerRequestCounts = new Map<string, number>();
 
       // eslint-disable-next-line require-await
-      reqResp.sendRequestToPeer.mockImplementation(async (peerId: any, _sub: any, data: any) => {
+      reqResp.sendRequestToPeer.mockImplementation(async (peerId, _sub, data) => {
         const peerStr = peerId.toString();
         const currentCount = peerRequestCounts.get(peerStr) || 0;
         peerRequestCounts.set(peerStr, currentCount + 1);
@@ -853,7 +850,7 @@ describe('BatchTxRequester', () => {
 
       let requestCount = 0;
       // eslint-disable-next-line require-await
-      reqResp.sendRequestToPeer.mockImplementation(async (peerId: any) => {
+      reqResp.sendRequestToPeer.mockImplementation(async peerId => {
         const peerStr = peerId.toString();
         // First 2 request to peer0 will be rate limited
         if (peerStr === peers[0].toString() && requestCount < 1) {
@@ -1047,7 +1044,7 @@ describe('BatchTxRequester', () => {
       const tracker = RequestTracker.create(missing, new Date(Date.now() + deadline));
       let requestCount = 0;
 
-      reqResp.sendRequestToPeer.mockImplementation(async (peerId: any) => {
+      reqResp.sendRequestToPeer.mockImplementation(async peerId => {
         if (requestCount === 1) {
           tracker.cancel();
         }
@@ -1552,7 +1549,7 @@ describe('BatchTxRequester', () => {
 
       let pinnedPeerRequestCount = 0;
       // eslint-disable-next-line require-await
-      reqResp.sendRequestToPeer.mockImplementation(async (peerId: any, _sub: any, data: any) => {
+      reqResp.sendRequestToPeer.mockImplementation(async (peerId, _sub, data) => {
         const peerStr = peerId.toString();
 
         // First request to pinned peer returns rate limit
@@ -1741,7 +1738,7 @@ describe('BatchTxRequester', () => {
       const allIndices = times(txCount, i => i);
 
       let peer0RequestCount = 0;
-      reqResp.sendRequestToPeer.mockImplementation(async (peerId: any, _sub: any, data: any) => {
+      reqResp.sendRequestToPeer.mockImplementation(async (peerId, _sub, data) => {
         const peerStr = peerId.toString();
 
         if (peerStr === peers[0].toString()) {
@@ -1837,7 +1834,7 @@ describe('BatchTxRequester', () => {
 
       // Both peers return well-formed responses with the requested txs;
       // the consistency mock is what decides whether the response is accepted.
-      reqResp.sendRequestToPeer.mockImplementation((_peerId: any, _sub: any, data: any) => {
+      reqResp.sendRequestToPeer.mockImplementation((_peerId, _sub, data) => {
         const request = BlockTxsRequest.fromBuffer(data);
         const requestedIndices = request.txIndices.getTrueIndices();
         const availableTxs = requestedIndices.map(idx => makeTx(blockProposal.txHashes[idx]));
@@ -1910,7 +1907,7 @@ describe('BatchTxRequester', () => {
       mockP2PService.validateRequestedBlockTxsConsistency.mockResolvedValue(true);
 
       // The peer ships the requested txs but with an EMPTY bitvector -> peerHasBlock() === false.
-      reqResp.sendRequestToPeer.mockImplementation((_peerId: any, _sub: any, data: any) => {
+      reqResp.sendRequestToPeer.mockImplementation((_peerId, _sub, data) => {
         const request = BlockTxsRequest.fromBuffer(data);
         const requestedIndices = request.txIndices.getTrueIndices();
         const availableTxs = requestedIndices.map(idx => makeTx(blockProposal.txHashes[idx]));
@@ -2215,7 +2212,7 @@ const createRequestLogger = (
   const requestLog: Map<string, Array<{ indices: number[]; txs: string[] }>> = new Map();
   let requestCount = 0;
 
-  const mockImplementation = async (peerId: any, _sub: any, data: any) => {
+  const mockImplementation: ReqRespInterface['sendRequestToPeer'] = async (peerId, _sub, data) => {
     const request = BlockTxsRequest.fromBuffer(data);
     const requestedIndices = request.txIndices.getTrueIndices();
     const txHashes = requestedIndices.map(idx => blockProposal.txHashes[idx].toString());
@@ -2294,12 +2291,12 @@ export class TestPeerCollection implements IPeerCollection {
 
   constructor(private readonly inner: PeerCollection) {}
 
-  markPeerSmart(peerId: any): void {
+  markPeerSmart(peerId: PeerId): void {
     this.smartPeersMarked.push(peerId.toString());
     return this.inner.markPeerSmart(peerId);
   }
 
-  markPeerDumb(peerId: any): void {
+  markPeerDumb(peerId: PeerId): void {
     this.peersMarkedDumb.push(peerId.toString());
     return this.inner.markPeerDumb(peerId);
   }
@@ -2316,12 +2313,12 @@ export class TestPeerCollection implements IPeerCollection {
     return this.inner.thereAreSomeDumbRatelimitExceededPeers();
   }
 
-  penalisePeer(peerId: any, severity: PeerErrorSeverity): void {
+  penalisePeer(peerId: PeerId, severity: PeerErrorSeverity): void {
     this.peersPenalised.push({ peerId: peerId.toString(), severity });
     return this.inner.penalisePeer(peerId, severity);
   }
 
-  unMarkPeerAsBad(peerId: any): void {
+  unMarkPeerAsBad(peerId: PeerId): void {
     this.peersUnmarkedBad.push(peerId.toString());
     return this.inner.unMarkPeerAsBad(peerId);
   }
@@ -2330,17 +2327,17 @@ export class TestPeerCollection implements IPeerCollection {
     return this.inner.getBadPeers();
   }
 
-  markPeerInFlight(peerId: any): void {
+  markPeerInFlight(peerId: PeerId): void {
     this.peersMarkedInFlight.push(peerId.toString());
     return this.inner.markPeerInFlight(peerId);
   }
 
-  unMarkPeerInFlight(peerId: any): void {
+  unMarkPeerInFlight(peerId: PeerId): void {
     this.peersUnmarkedInFlight.push(peerId.toString());
     return this.inner.unMarkPeerInFlight(peerId);
   }
 
-  markPeerRateLimitExceeded(peerId: any): void {
+  markPeerRateLimitExceeded(peerId: PeerId): void {
     this.peersMarkedRateLimitExceeded.push(peerId.toString());
     return this.inner.markPeerRateLimitExceeded(peerId);
   }
@@ -2349,7 +2346,7 @@ export class TestPeerCollection implements IPeerCollection {
     return this.inner.getRateLimitExceededPeers();
   }
 
-  getPeerRateLimitDelayMs(peerId: any): number | undefined {
+  getPeerRateLimitDelayMs(peerId: PeerId): number | undefined {
     return this.inner.getPeerRateLimitDelayMs(peerId);
   }
 

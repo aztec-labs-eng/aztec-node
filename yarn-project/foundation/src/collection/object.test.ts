@@ -21,7 +21,7 @@ describe('mapValues', () => {
 
   it('should handle different value types', () => {
     const obj = { a: 'hello', b: true, c: [1, 2, 3] };
-    const fn = (value: any) => typeof value;
+    const fn = (value: string | boolean | number[]) => typeof value;
 
     const result = mapValues(obj, fn);
 

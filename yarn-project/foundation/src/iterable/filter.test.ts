@@ -55,8 +55,8 @@ describe('filter iterable', () => {
 
   it('should filter values with indexes', () => {
     const vals = [4, 3, 2, 1, 0];
-    const callbackArgs: any[] = [];
-    const gen = filter(values(vals), (...args: any[]) => {
+    const callbackArgs: [value: number, index: number][] = [];
+    const gen = filter(values(vals), (...args) => {
       callbackArgs.push(args);
       return true;
     });
@@ -74,8 +74,8 @@ describe('filter iterable', () => {
 
   it('should filter async values with indexes', async () => {
     const vals = [4, 3, 2, 1, 0];
-    const callbackArgs: any[] = [];
-    const gen = filter(asyncValues(vals), (...args: any[]) => {
+    const callbackArgs: [value: number, index: number][] = [];
+    const gen = filter(asyncValues(vals), (...args) => {
       callbackArgs.push(args);
       return true;
     });

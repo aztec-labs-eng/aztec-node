@@ -22,6 +22,7 @@ import {
   type SendCostRequirement,
   defaultL1TxUtilsConfig,
 } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { BlockNumber, CheckpointNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { TimeoutError } from '@aztec-labs/foundation/error';
@@ -48,6 +49,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import {
+  type GetBlockReturnType,
   type GetCodeReturnType,
   type GetTransactionReceiptReturnType,
   type Hex,
@@ -79,6 +81,9 @@ async function waitForFailedTxRecord(dir: string): Promise<FailedL1Tx> {
   }
   throw new Error(`No failed-tx record was written to ${dir}`);
 }
+
+/** Stubs a pre-Amsterdam L1 block mined at `timestamp`. */
+const makeL1Block = (timestamp: bigint) => mock<GetBlockReturnType>({ timestamp });
 
 // Ensures proposal actions are sorted before slashing votes/signals
 
@@ -158,7 +163,7 @@ describe('SequencerPublisher', () => {
       '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80',
     );
     l1TxUtils = mock<L1TxUtils>();
-    l1TxUtils.getBlock.mockResolvedValue({ timestamp: 12n } as any);
+    l1TxUtils.getBlock.mockResolvedValue(makeL1Block(12n));
     l1TxUtils.getBlockNumber.mockResolvedValue(1n);
     l1TxUtils.getSenderAddress.mockReturnValue(EthAddress.fromString(testHarnessAttesterAccount.address));
     l1TxUtils.getCode.mockReturnValue(Promise.resolve(`0x1` as GetCodeReturnType));
@@ -175,7 +180,7 @@ describe('SequencerPublisher', () => {
       Pick<L1ContractsConfig, 'ethereumSlotDuration' | 'aztecSlotDuration'> &
       L1TxUtilsConfig;
 
-    rollup = mock<RollupContract>();
+    rollup = mock<RollupContract>({ address: mockRollupAddress });
     slasherListeners = new Set();
     let nextListenerId = 0;
     rollup.listenToSlasherChanged.mockImplementation(() => {
@@ -187,7 +192,6 @@ describe('SequencerPublisher', () => {
     });
     rollup.validateHeader.mockReturnValue(Promise.resolve());
     rollup.getL1StartBlock.mockResolvedValue(1n);
-    (rollup as any).address = mockRollupAddress;
     forwardSpy = jest.spyOn(Multicall3, 'forward');
 
     slashingProposerContract = mock<SlashingProposerContract>();
@@ -232,20 +236,19 @@ describe('SequencerPublisher', () => {
 
     l1TxUtils.sendAndMonitorTransaction.mockResolvedValue({
       receipt: proposeTxReceipt,
-      state: { feesPerGas: { maxFeePerGas: 1n, maxPriorityFeePerGas: 1n } } as any,
+      state: mock<L1TxState>({ feesPerGas: { maxFeePerGas: 1n, maxPriorityFeePerGas: 1n } }),
     });
-    (l1TxUtils as any).estimateGas.mockResolvedValue(GAS_GUESS);
-    (l1TxUtils as any).simulate.mockResolvedValue({ gasUsed: 1_000_000n, result: '0x' });
-    (l1TxUtils as any).bumpGasLimit.mockImplementation((val: bigint) => val + (val * 20n) / 100n);
+    l1TxUtils.estimateGas.mockResolvedValue(GAS_GUESS);
+    l1TxUtils.simulate.mockResolvedValue({ gasUsed: 1_000_000n, result: '0x' });
+    l1TxUtils.bumpGasLimit.mockImplementation(val => val + (val * 20n) / 100n);
     l1TxUtils.getSenderBalance.mockResolvedValue(10_000_000_000_000_000_000n); // 10 ETH, sufficient for all tests
     l1TxUtils.getFeesPerGas.mockResolvedValue({ maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 1n });
-    (l1TxUtils as any).client = {
-      account: {
-        address: '0x1234567890123456789012345678901234567890',
-      },
-      getGasPrice: () => Promise.resolve(1n),
-      getBlock: () => Promise.resolve({ timestamp: 0n }),
-    };
+    const client = mock<ExtendedViemWalletClient>({
+      account: { address: '0x1234567890123456789012345678901234567890' },
+    });
+    client.getGasPrice.mockResolvedValue(1n);
+    client.getBlock.mockResolvedValue(mock<GetBlockReturnType>({ timestamp: 0n }));
+    l1TxUtils.client = client;
 
     const currentL2Slot = publisher.getCurrentL2Slot();
 
@@ -433,7 +436,7 @@ describe('SequencerPublisher', () => {
       receipt: proposeTxReceipt,
       stats: undefined,
       multicallData: '0x',
-      state: {} as any,
+      state: mock<L1TxState>(),
     });
 
     await publisher.sendRequests();
@@ -497,7 +500,7 @@ describe('SequencerPublisher', () => {
       receipt: proposeTxReceipt,
       stats: undefined,
       multicallData: '0x',
-      state: {} as any,
+      state: mock<L1TxState>(),
     });
 
     await publisher.enqueueProposeCheckpoint(
@@ -522,13 +525,11 @@ describe('SequencerPublisher', () => {
       secondL1TxUtils.getBlockNumber.mockResolvedValue(1n);
       secondL1TxUtils.getSenderAddress.mockReturnValue(EthAddress.random());
       secondL1TxUtils.getSenderBalance.mockResolvedValue(10_000_000_000_000_000_000n); // 10 ETH
-      (secondL1TxUtils as any).client = {
-        account: { address: EthAddress.random().toString() },
-        getGasPrice: () => Promise.resolve(1n),
-      };
-      (secondL1TxUtils as any).bumpGasLimit = (val: bigint) => val + (val * 20n) / 100n;
-      (secondL1TxUtils as any).simulate = () => Promise.resolve({ gasUsed: 1_000_000n, result: '0x' });
-      (secondL1TxUtils as any).getBlockNumber = () => Promise.resolve(1n);
+      const secondClient = mock<ExtendedViemWalletClient>({ account: { address: EthAddress.random().toString() } });
+      secondClient.getGasPrice.mockResolvedValue(1n);
+      secondL1TxUtils.client = secondClient;
+      secondL1TxUtils.bumpGasLimit.mockImplementation(val => val + (val * 20n) / 100n);
+      secondL1TxUtils.simulate.mockResolvedValue({ gasUsed: 1_000_000n, result: '0x' });
 
       getNextPublisher = jest.fn();
 
@@ -557,7 +558,7 @@ describe('SequencerPublisher', () => {
           l1ChainId: 1,
           sequencerPublisherPreviousL1BlockWaitTimeoutMs: 8_000,
           sequencerPublisherPreviousL1BlockWaitPollIntervalMs: 500,
-        } as any,
+        },
         {
           blobClient,
           rollupContract: rollup,
@@ -574,9 +575,12 @@ describe('SequencerPublisher', () => {
     });
 
     it('rotates to next publisher when forward throws and retries successfully', async () => {
-      forwardSpy
-        .mockRejectedValueOnce(new Error('RPC error'))
-        .mockResolvedValueOnce({ receipt: proposeTxReceipt, stats: undefined, multicallData: '0x', state: {} as any });
+      forwardSpy.mockRejectedValueOnce(new Error('RPC error')).mockResolvedValueOnce({
+        receipt: proposeTxReceipt,
+        stats: undefined,
+        multicallData: '0x',
+        state: mock<L1TxState>(),
+      });
       getNextPublisher.mockResolvedValueOnce(secondL1TxUtils);
 
       await rotatingPublisher.enqueueProposeCheckpoint(
@@ -622,7 +626,7 @@ describe('SequencerPublisher', () => {
         receipt: proposeTxReceipt,
         stats: undefined,
         multicallData: '0x',
-        state: {} as any,
+        state: mock<L1TxState>(),
       });
       // Enough for the proposal gas constant at 1 gwei, but not for the MAX_L1_TX_LIMIT the fallback send uses
       const balance = ((PROPOSE_WITH_SETUP_EPOCH_GAS + MAX_L1_TX_LIMIT) / 2n) * 1_000_000_000n;
@@ -786,7 +790,7 @@ describe('SequencerPublisher', () => {
       functionName: 'aggregate3',
       result: [{ success: false, returnData: '0x' }],
     });
-    (l1TxUtils as any).simulate.mockResolvedValueOnce({ gasUsed: 0n, result: failedResult });
+    l1TxUtils.simulate.mockResolvedValueOnce({ gasUsed: 0n, result: failedResult });
 
     const result = await publisher.sendRequests();
     expect(result).toEqual(undefined);
@@ -841,7 +845,7 @@ describe('SequencerPublisher', () => {
       receipt: proposeTxReceipt,
       stats: undefined,
       multicallData: '0x',
-      state: {} as any,
+      state: mock<L1TxState>(),
     });
 
     await publisher.sendRequests(SlotNumber(5));
@@ -877,12 +881,12 @@ describe('SequencerPublisher', () => {
         receipt: proposeTxReceipt,
         stats: undefined,
         multicallData: '0x',
-        state: {} as any,
+        state: mock<L1TxState>(),
       });
     });
 
     it('drops a bundle that needs more than MAX_L1_TX_LIMIT gas before Amsterdam', async () => {
-      l1TxUtils.getBlock.mockResolvedValue({ timestamp: 12n } as any);
+      l1TxUtils.getBlock.mockResolvedValue(makeL1Block(12n));
 
       const result = await publisher.sendRequests();
 
@@ -891,7 +895,8 @@ describe('SequencerPublisher', () => {
     });
 
     it('sends a bundle above MAX_L1_TX_LIMIT gas once the latest L1 block is post-Amsterdam', async () => {
-      l1TxUtils.getBlock.mockResolvedValue({ timestamp: 12n, blockAccessListHash: toHex(1, { size: 32 }) } as any);
+      const amsterdamBlock = { ...makeL1Block(12n), blockAccessListHash: toHex(1, { size: 32 }) };
+      l1TxUtils.getBlock.mockResolvedValue(amsterdamBlock);
 
       const result = await publisher.sendRequests();
 
@@ -939,7 +944,7 @@ describe('SequencerPublisher', () => {
         receipt: proposeTxReceipt,
         stats: undefined,
         multicallData: '0x',
-        state: {} as any,
+        state: mock<L1TxState>(),
       });
       simulateAllSucceed(1_000_000n);
     });
@@ -1044,7 +1049,7 @@ describe('SequencerPublisher', () => {
         result: [{ success: false, returnData: '0x' }],
       });
 
-      (l1TxUtils as any).simulate
+      l1TxUtils.simulate
         .mockResolvedValueOnce({ gasUsed: 500_000n, result: firstResult })
         .mockResolvedValueOnce({ gasUsed: 0n, result: secondResult });
 
@@ -1077,7 +1082,7 @@ describe('SequencerPublisher', () => {
         result: [{ success: true, returnData: '0x' }],
       });
 
-      (l1TxUtils as any).simulate
+      l1TxUtils.simulate
         .mockResolvedValueOnce({ gasUsed: 500_000n, result: firstResult })
         .mockResolvedValueOnce({ gasUsed: 300_000n, result: secondResult });
 
@@ -1085,7 +1090,7 @@ describe('SequencerPublisher', () => {
         receipt: proposeTxReceipt,
         stats: undefined,
         multicallData: '0x',
-        state: {} as any,
+        state: mock<L1TxState>(),
       });
 
       const result = await publisher.sendRequests();
@@ -1110,7 +1115,7 @@ describe('SequencerPublisher', () => {
         ],
       });
       // Second simulate: fallback (eth_simulateV1 not supported on the reduced bundle).
-      (l1TxUtils as any).simulate
+      l1TxUtils.simulate
         .mockResolvedValueOnce({ gasUsed: 500_000n, result: firstResult })
         .mockResolvedValueOnce({ gasUsed: 1_000_000n, result: '0x' });
 
@@ -1118,7 +1123,7 @@ describe('SequencerPublisher', () => {
         receipt: proposeTxReceipt,
         stats: undefined,
         multicallData: '0x',
-        state: {} as any,
+        state: mock<L1TxState>(),
       });
 
       const result = await publisher.sendRequests();
@@ -1162,7 +1167,7 @@ describe('SequencerPublisher', () => {
 
     expect(result).toEqual(undefined);
     expect(forwardSpy).not.toHaveBeenCalled();
-    expect((publisher as any).requests.length).toEqual(0);
+    expect(publisher['requests'].length).toEqual(0);
   });
 
   it('does not sleep in sendRequestsAt if interrupted beforehand', async () => {
@@ -1195,9 +1200,7 @@ describe('SequencerPublisher', () => {
       jest.setSystemTime(new Date(100_000));
       const targetSlot = SlotNumber(112);
       const sendSpy = jest.spyOn(publisher, 'sendRequests').mockResolvedValue(undefined);
-      l1TxUtils.getBlock
-        .mockResolvedValueOnce({ timestamp: 99n } as any)
-        .mockResolvedValueOnce({ timestamp: 100n } as any);
+      l1TxUtils.getBlock.mockResolvedValueOnce(makeL1Block(99n)).mockResolvedValueOnce(makeL1Block(100n));
 
       const resultPromise = publisher.sendRequestsAt(targetSlot);
       await jest.advanceTimersByTimeAsync(499);
@@ -1221,7 +1224,7 @@ describe('SequencerPublisher', () => {
       jest.setSystemTime(new Date(100_000));
       const targetSlot = SlotNumber(112);
       const sendSpy = jest.spyOn(publisher, 'sendRequests').mockResolvedValue(undefined);
-      l1TxUtils.getBlock.mockResolvedValue({ timestamp: 99n } as any);
+      l1TxUtils.getBlock.mockResolvedValue(makeL1Block(99n));
 
       const resultPromise = publisher.sendRequestsAt(targetSlot);
       await jest.advanceTimersByTimeAsync(8_000);
@@ -1246,7 +1249,7 @@ describe('SequencerPublisher', () => {
           l1ChainId: 1,
           sequencerPublisherPreviousL1BlockWaitTimeoutMs: 1_000,
           sequencerPublisherPreviousL1BlockWaitPollIntervalMs: 250,
-        } as any,
+        },
         {
           blobClient,
           rollupContract: rollup,
@@ -1261,7 +1264,7 @@ describe('SequencerPublisher', () => {
       );
       const targetSlot = SlotNumber(112);
       const sendSpy = jest.spyOn(configuredPublisher, 'sendRequests').mockResolvedValue(undefined);
-      l1TxUtils.getBlock.mockResolvedValue({ timestamp: 99n } as any);
+      l1TxUtils.getBlock.mockResolvedValue(makeL1Block(99n));
 
       const resultPromise = configuredPublisher.sendRequestsAt(targetSlot);
       await jest.advanceTimersByTimeAsync(999);
@@ -1299,7 +1302,7 @@ describe('SequencerPublisher', () => {
 
     expect(result).toEqual(undefined);
     expect(forwardSpy).not.toHaveBeenCalled();
-    expect((publisher as any).requests.length).toEqual(0);
+    expect(publisher['requests'].length).toEqual(0);
   });
 
   it('does not include gas config from expired requests', async () => {
@@ -1341,7 +1344,7 @@ describe('SequencerPublisher', () => {
       receipt: proposeTxReceipt,
       stats: undefined,
       multicallData: '0x',
-      state: {} as any,
+      state: mock<L1TxState>(),
     });
 
     await publisher.sendRequests();
@@ -1437,7 +1440,7 @@ describe('SequencerPublisher', () => {
     // For payloads deliberately designed to be re-executed, operators can opt back into signalling.
     const { govPayload } = mockGovernancePayload();
     governanceProposerContract.getPayloadProposalStatus.mockResolvedValue('executed');
-    (publisher as any).config.governanceProposerForcePayloadVote = true;
+    publisher['config'].governanceProposerForcePayloadVote = true;
 
     expect(
       await publisher.enqueueGovernanceCastSignal(
@@ -1453,7 +1456,7 @@ describe('SequencerPublisher', () => {
     // The force flag only overrides the executed verdict; a live proposal must still suppress the signal.
     const { govPayload } = mockGovernancePayload();
     governanceProposerContract.getPayloadProposalStatus.mockResolvedValue('live');
-    (publisher as any).config.governanceProposerForcePayloadVote = true;
+    publisher['config'].governanceProposerForcePayloadVote = true;
 
     expect(
       await publisher.enqueueGovernanceCastSignal(
@@ -1565,7 +1568,9 @@ describe('SequencerPublisher', () => {
         ethereumSlotDuration: 12,
         aztecSlotDuration: 36,
         l1TxFailedStore: `file://${storeDir}`,
-      } as any;
+        sequencerPublisherPreviousL1BlockWaitTimeoutMs: 8_000,
+        sequencerPublisherPreviousL1BlockWaitPollIntervalMs: 500,
+      };
 
       storedPublisher = new SequencerPublisher(config, {
         blobClient,
@@ -1696,7 +1701,7 @@ describe('SequencerPublisher', () => {
           to: mockRollupAddress,
           data: '0x',
           abi: [],
-        } as any);
+        });
       });
 
       it('passes the raw packed attestations tuple verbatim to invalidateBadAttestation', async () => {

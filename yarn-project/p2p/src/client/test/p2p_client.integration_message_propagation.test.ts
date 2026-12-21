@@ -21,7 +21,7 @@ import { type P2PConfig, getP2PDefaultConfig } from '../../config.js';
 import type { AttestationPool } from '../../mem_pools/attestation_pool/attestation_pool.js';
 import { mockCheckpointAttestation } from '../../mem_pools/attestation_pool/mocks.js';
 import type { TxPoolV2 } from '../../mem_pools/tx_pool_v2/interfaces.js';
-import type { LibP2PService } from '../../services/libp2p/libp2p_service.js';
+import { getLibP2PService } from '../../test-helpers/client-internals.js';
 import {
   type MakeTestP2PClientOptions,
   makeAndStartTestP2PClients,
@@ -125,7 +125,7 @@ describe('p2p client integration message propagation', () => {
 
   // Replace the tx handler on a client
   const replaceTxHandler = (client: P2PClient, promise: PromiseWithResolvers<Tx>) => {
-    const p2pService = (client as any).p2pService as LibP2PService;
+    const p2pService = getLibP2PService(client);
     // @ts-expect-error - we want to spy on received tx handler
     const oldTxHandler = p2pService.handleGossipedTx.bind(p2pService);
 
@@ -142,7 +142,7 @@ describe('p2p client integration message propagation', () => {
 
   // Replace the block proposal handler on a client
   const replaceBlockProposalHandler = (client: P2PClient, promise: PromiseWithResolvers<BlockProposal>) => {
-    const p2pService = (client as any).p2pService as LibP2PService;
+    const p2pService = getLibP2PService(client);
     // @ts-expect-error - we want to spy on received proposal handler
     const oldProposalHandler = p2pService.processBlockFromPeer.bind(p2pService);
 
@@ -162,7 +162,7 @@ describe('p2p client integration message propagation', () => {
     client: P2PClient,
     promise: PromiseWithResolvers<CheckpointAttestation>,
   ) => {
-    const p2pService = (client as any).p2pService as LibP2PService;
+    const p2pService = getLibP2PService(client);
     // @ts-expect-error - we want to spy on received attestation handler
     const oldAttestationHandler = p2pService.processCheckpointAttestationFromPeer.bind(p2pService);
 
@@ -227,7 +227,7 @@ describe('p2p client integration message propagation', () => {
       client3ProposalPromise.promise,
       client2AttestationPromise.promise,
       client3AttestationPromise.promise,
-    ];
+    ] as const;
 
     const messages = await retryUntil(() => collectIfReady(messagesPromise), 'all gossiped messages received', 12, 0.5);
 
@@ -251,12 +251,9 @@ describe('p2p client integration message propagation', () => {
     }
   };
 
-  const collectIfReady = async (promises: Promise<any>[]) => {
+  const collectIfReady = async <T extends readonly Promise<unknown>[]>(promises: readonly [...T]) => {
     const settled = await Promise.allSettled(promises);
-    if (settled.every(s => s.status === 'fulfilled')) {
-      return settled.map(s => (s as PromiseFulfilledResult<any>).value);
-    }
-    return undefined;
+    return settled.every(s => s.status === 'fulfilled') ? await Promise.all(promises) : undefined;
   };
 
   // Test creates 3 nodes. Node 1 sends all message types to others.

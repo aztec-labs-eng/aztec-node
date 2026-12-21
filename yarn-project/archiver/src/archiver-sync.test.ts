@@ -52,7 +52,8 @@ import { jest } from '@jest/globals';
 import assert from 'assert';
 import { EventEmitter } from 'events';
 import { type MockProxy, mock } from 'jest-mock-extended';
-import type { GetBlockReturnType } from 'viem';
+import { type Chain, type GetBlockReturnType, createPublicClient, custom } from 'viem';
+import { foundry } from 'viem/chains';
 
 import { Archiver, type ArchiverEmitter } from './archiver.js';
 import { BlockOrCheckpointSlotExpiredError } from './errors.js';
@@ -3641,18 +3642,26 @@ describe('Archiver Sync', () => {
         return { msgs, blockNumbers: blocks.map(b => b.number) };
       };
 
-      /** Makes reads of one L1 block fail the way a provider that has not reached it does; returns the undo. */
-      const breakReadsOf = (l1BlockNumber: bigint, how: 'throws' | 'no block') => {
+      /** What a provider that cannot vouch for a block may answer to `eth_getBlockByNumber`. */
+      const unusableAnswers = {
+        'a connection error': () => Promise.reject(new Error('connection reset by peer')),
+        'no block': () => Promise.resolve(null),
+        'a block without a hash': () => Promise.resolve({ hash: null }),
+      };
+
+      /**
+       * Makes reads of one L1 block get an unusable answer; returns the undo. The answer goes through a real viem
+       * client, so the archiver sees whatever viem makes of it.
+       */
+      const breakReadsOf = (l1BlockNumber: bigint, answer: keyof typeof unusableAnswers) => {
         const readBlock = publicClient.getBlock.getMockImplementation()!;
-        publicClient.getBlock.mockImplementation((async (args: { blockNumber?: bigint } = {}) => {
-          if (args.blockNumber === l1BlockNumber) {
-            if (how === 'throws') {
-              throw new Error('connection reset by peer');
-            }
-            return undefined;
-          }
-          return await readBlock(args);
-        }) as any);
+        const chain: Chain = foundry;
+        const transport = custom({ request: unusableAnswers[answer] }, { retryCount: 0 });
+        const brokenClient = createPublicClient({ chain, transport });
+        publicClient.getBlock.mockImplementation(args => {
+          const read = args?.blockNumber === l1BlockNumber ? brokenClient.getBlock : readBlock;
+          return read(args);
+        });
         return () => publicClient.getBlock.mockImplementation(readBlock);
       };
 
@@ -3662,11 +3671,11 @@ describe('Archiver Sync', () => {
         fake.setL1BlockNumber(105n);
       };
 
-      it.each(['throws', 'no block'] as const)(
-        'keeps the certified messages and their blocks when the syncpoint read %s',
-        async how => {
+      it.each(['a connection error', 'no block', 'a block without a hash'] as const)(
+        'keeps the certified messages and their blocks when the syncpoint read gets %s',
+        async answer => {
           const { msgs, blockNumbers } = await certifyThroughBlock110();
-          breakReadsOf(110n, how);
+          breakReadsOf(110n, answer);
           showLaggedHead();
 
           await archiver.syncImmediate();
@@ -3695,7 +3704,7 @@ describe('Archiver Sync', () => {
 
       it('resumes without deleting or refetching anything once the provider catches up', async () => {
         const { msgs, blockNumbers } = await certifyThroughBlock110();
-        const restoreReads = breakReadsOf(110n, 'throws');
+        const restoreReads = breakReadsOf(110n, 'a connection error');
         showLaggedHead();
         await archiver.syncImmediate();
 
@@ -4384,10 +4393,11 @@ describe('Archiver Sync', () => {
       const unreadable = new Set<bigint>();
       const withUnreadableL1Blocks = () => {
         const readBlock = publicClient.getBlock.getMockImplementation()!;
-        publicClient.getBlock.mockImplementation(((args: { blockNumber?: bigint } = {}) =>
+        publicClient.getBlock.mockImplementation(args =>
           args?.blockNumber !== undefined && unreadable.has(args.blockNumber)
             ? Promise.reject(new Error('provider unavailable'))
-            : readBlock(args)) as any);
+            : readBlock(args),
+        );
       };
 
       beforeEach(() => {
@@ -4639,7 +4649,7 @@ describe('Archiver Sync', () => {
       // While recovery reads block 1 to rewind the cursor to it, L1 replaces the chain again with D in place of C and
       // shortens to block 5: the anchor evidence belongs to the chain with C, the cursor hash to the chain with D.
       const readBlock = publicClient.getBlock.getMockImplementation()!;
-      publicClient.getBlock.mockImplementation(((args: { blockNumber?: bigint }) => {
+      publicClient.getBlock.mockImplementation(args => {
         if (args?.blockNumber === 1n) {
           publicClient.getBlock.mockImplementation(readBlock);
           fake.removeMessagesAfter(1);
@@ -4648,7 +4658,7 @@ describe('Archiver Sync', () => {
           fake.setL1BlockNumber(5n);
         }
         return readBlock(args);
-      }) as any);
+      });
       await archiver.syncImmediate();
 
       // Nothing was deleted or certified under the replacement chain.

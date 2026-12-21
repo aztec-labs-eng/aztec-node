@@ -26,7 +26,7 @@ describe('map iterable', () => {
 
   it('should map an async generator with indexes', async () => {
     const vals = [4, 3, 2, 1, 0];
-    const gen = map(asyncGenerator(vals), (...args: any[]) => args);
+    const gen = map(asyncGenerator(vals), (...args) => args);
     expect(gen[Symbol.asyncIterator]).toBeTruthy();
 
     const results = await all(gen);
@@ -58,7 +58,7 @@ describe('map iterable', () => {
 
   it('should map an iterator with indexes', () => {
     const vals = [4, 3, 2, 1, 0];
-    const gen = map(generator(vals), (...args: any[]) => args);
+    const gen = map(generator(vals), (...args) => args);
     expect(gen[Symbol.iterator]).toBeTruthy();
 
     const results = all(gen);
@@ -91,7 +91,7 @@ describe('map iterable', () => {
 
   it('should map a source with indexes', async () => {
     const vals = [4, 3, 2, 1, 0];
-    const gen = map(source(vals), (...args: any[]) => args);
+    const gen = map(source(vals), (...args) => args);
     expect(gen[Symbol.asyncIterator]).toBeTruthy();
 
     const results = await all(gen);

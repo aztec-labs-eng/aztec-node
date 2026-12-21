@@ -137,6 +137,9 @@ describeOrSkip('prover/regenerate-rollup-sample-inputs', () => {
   ];
 
   /** The message shape of a captured input, or undefined for circuits that take no message bundle. */
+  const isTomlTable = (value: unknown): value is Parameters<typeof TOML.stringify>[0] =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+
   const messageShapeOf = (captured: unknown): MessageShape | undefined => {
     const { inputs } = (captured ?? {}) as {
       inputs?: { message_bundle?: { num_msgs?: string }; start_msg_sponge?: { num_absorbed?: string } };
@@ -269,7 +272,10 @@ describeOrSkip('prover/regenerate-rollup-sample-inputs', () => {
 
         for (const circuitName of dump) {
           const sample = selectSample(circuitName, sampleFrom?.[circuitName]);
-          updateProtocolCircuitSampleInputs(circuitName, TOML.stringify(sample as any));
+          if (!isTomlTable(sample)) {
+            throw new Error(`Captured data for ${circuitName} is not an object`);
+          }
+          updateProtocolCircuitSampleInputs(circuitName, TOML.stringify(sample));
           log.info(`Regenerated sample inputs for ${circuitName}`, messageShapeOf(sample));
         }
       } finally {

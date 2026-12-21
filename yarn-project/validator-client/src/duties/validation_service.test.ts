@@ -12,6 +12,7 @@ import {
 } from '@aztec-labs/stdlib/testing';
 import { Tx } from '@aztec-labs/stdlib/tx';
 import { DutyType } from '@aztec-labs/validator-ha-signer/types';
+import { jest } from '@jest/globals';
 import { generatePrivateKey } from 'viem/accounts';
 
 import { LocalKeyStore } from '../key_store/local_key_store.js';
@@ -100,24 +101,11 @@ describe('ValidationService', () => {
       new InboxMessagePrefixRef(checkpointHeader.inboxRollingHash),
     );
 
-    // Create a spy keystore to capture signing contexts
-    const capturedContexts: Array<{ dutyType: DutyType; blockIndexWithinCheckpoint?: number }> = [];
-    const spyStore = {
-      ...store,
-      signTypedDataWithAddress: (address: EthAddress, typedData: any, context: any) => {
-        capturedContexts.push({
-          dutyType: context.dutyType,
-          blockIndexWithinCheckpoint: context.blockIndexWithinCheckpoint,
-        });
-        return store.signTypedDataWithAddress(address, typedData, context);
-      },
-      getAddress: (index: number) => store.getAddress(index),
-      getAddresses: () => store.getAddresses(),
-    };
-    const spyService = new ValidationService(spyStore as any, TEST_COORDINATION_SIGNATURE_CONTEXT);
+    // Spy on the keystore to capture signing contexts
+    const signSpy = jest.spyOn(store, 'signTypedDataWithAddress');
 
     // Create checkpoint proposal with the already-signed block proposal
-    const proposal = await spyService.createCheckpointProposal(
+    const proposal = await service.createCheckpointProposal(
       checkpointHeader,
       archive,
       CheckpointNumber(1),
@@ -133,6 +121,7 @@ describe('ValidationService', () => {
     expect(proposal.lastBlock!.signature).toEqual(blockProposal.signature);
 
     // Only the checkpoint signing should happen — the block was already signed
+    const capturedContexts = signSpy.mock.calls.map(([_address, _typedData, context]) => context);
     expect(capturedContexts.length).toBe(1);
     expect(capturedContexts[0].dutyType).toBe(DutyType.CHECKPOINT_PROPOSAL);
   });

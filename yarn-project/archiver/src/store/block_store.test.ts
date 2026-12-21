@@ -2471,14 +2471,11 @@ describe('BlockStore', () => {
       previousArchive?: AppendOnlyTreeSnapshot,
     ): Promise<void> {
       for (let i = 0; i < blockCount; i++) {
-        const opts: Parameters<typeof L2Block.random>[1] = {
+        const block = await L2Block.random(BlockNumber(startBlock + i), {
           checkpointNumber: CheckpointNumber(checkpointNumber),
           indexWithinCheckpoint: IndexWithinCheckpoint(i),
-        };
-        if (i === 0 && previousArchive) {
-          (opts as any).lastArchive = previousArchive;
-        }
-        const block = await L2Block.random(BlockNumber(startBlock + i), opts);
+          ...(i === 0 && previousArchive ? { lastArchive: previousArchive } : {}),
+        });
         await blockStore.addProposedBlock(block, { force: true });
       }
     }
@@ -3121,14 +3118,11 @@ describe('BlockStore', () => {
       previousArchive?: AppendOnlyTreeSnapshot,
     ): Promise<void> {
       for (let i = 0; i < blockCount; i++) {
-        const opts: Parameters<typeof L2Block.random>[1] = {
+        const block = await L2Block.random(BlockNumber(startBlock + i), {
           checkpointNumber: CheckpointNumber(checkpointNumber),
           indexWithinCheckpoint: IndexWithinCheckpoint(i),
-        };
-        if (i === 0 && previousArchive) {
-          (opts as any).lastArchive = previousArchive;
-        }
-        const block = await L2Block.random(BlockNumber(startBlock + i), opts);
+          ...(i === 0 && previousArchive ? { lastArchive: previousArchive } : {}),
+        });
         await blockStore.addProposedBlock(block, { force: true });
       }
     }

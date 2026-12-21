@@ -1,3 +1,4 @@
+export * from './client-internals.js';
 export * from './generate-peer-id-private-keys.js';
 export * from './get-ports.js';
 export * from './make-enrs.js';

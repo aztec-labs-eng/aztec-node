@@ -51,7 +51,7 @@ describe('automine/contracts/contract_updates', () => {
   let cheatCodes: CheatCodes;
   let aztecNode: AztecNode & AztecNodeDebug;
 
-  const setupScheduledDelay = async (constructorArgs: any[], salt: Fr, deployer: AztecAddress) => {
+  const setupScheduledDelay = async (constructorArgs: bigint[], salt: Fr, deployer: AztecAddress) => {
     const predictedInstance = await getContractInstanceFromInstantiationParams(UpdatableContract.artifact, {
       constructorArgs,
       salt,

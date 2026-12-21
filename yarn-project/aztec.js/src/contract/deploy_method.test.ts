@@ -2,12 +2,12 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { getContractInstanceFromInstantiationParams } from '@aztec-labs/stdlib/contract';
 import { Gas } from '@aztec-labs/stdlib/gas';
-import { OFFCHAIN_MESSAGE_IDENTIFIER, type OffchainEffect } from '@aztec-labs/stdlib/tx';
+import { OFFCHAIN_MESSAGE_IDENTIFIER, type OffchainEffect, TxHash, type TxReceipt } from '@aztec-labs/stdlib/tx';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
 import { testContractArtifact } from '../test/fixtures.js';
 import type { TxSimulationResultWithAppOffset } from '../wallet/tx_simulation_result_with_app_offset.js';
-import type { Wallet } from '../wallet/wallet.js';
+import { ContractInitializationStatus, type Wallet } from '../wallet/wallet.js';
 import { Contract } from './contract.js';
 import { NO_FROM } from './interaction_options.js';
 
@@ -16,8 +16,15 @@ describe('DeployMethod', () => {
   beforeEach(() => {
     wallet = mock<Wallet>();
     wallet.registerContract.mockResolvedValue(undefined);
-    wallet.getContractClassMetadata.mockResolvedValue({ isContractClassPubliclyRegistered: true } as any);
-    wallet.getContractMetadata.mockResolvedValue({ isContractPubliclyDeployed: true } as any);
+    wallet.getContractClassMetadata.mockResolvedValue({
+      isArtifactRegistered: true,
+      isContractClassPubliclyRegistered: true,
+    });
+    wallet.getContractMetadata.mockResolvedValue({
+      initializationStatus: ContractInitializationStatus.INITIALIZED,
+      isContractPublished: true,
+      isContractUpdated: false,
+    });
   });
 
   /** Builds a `TxSimulationResultWithAppOffset` mock that satisfies what `DeployMethod.simulate` reads. */
@@ -63,10 +70,10 @@ describe('DeployMethod', () => {
       bob = await AztecAddress.random();
       wallet.simulateTx.mockResolvedValue(makeSimulateResult());
       wallet.sendTx.mockResolvedValue({
-        txHash: { hash: 'tx-hash' },
+        receipt: mock<TxReceipt>({ txHash: TxHash.random() }),
         offchainEffects: [],
-        receipt: { txHash: { hash: 'tx-hash' } },
-      } as any);
+        offchainMessages: [],
+      });
     });
 
     /**
