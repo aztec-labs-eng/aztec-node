@@ -244,51 +244,13 @@ export function formatViemError(error: any, abi: Abi = ErrorsAbi): FormattedViem
     // If decoding fails, we fall back to the original formatting
   }
 
-  // Strip ABI from the error object before formatting
-  if (error && typeof error === 'object') {
-    // Create a clone to avoid modifying the original
-    const errorClone = structuredClone(error);
-
-    // Helper function to recursively remove ABI properties
-
-    // Strip ABIs from the clone
-    stripAbis(errorClone);
-
-    // Use the cleaned clone for further processing
-    error = errorClone;
-  }
-
   // If it's a regular Error instance, return it with its message
   if (error instanceof Error) {
-    return new FormattedViemError(truncateErrorMessage(error.message), (error as any)?.metaMessages, {
-      cause: originalError,
-    });
+    const { message, metaMessages }: Error & { metaMessages?: string[] } = error;
+    return new FormattedViemError(truncateErrorMessage(message), metaMessages, { cause: originalError });
   }
 
   return new FormattedViemError(truncateErrorMessage(String(error)), undefined, { cause: originalError });
-}
-
-function stripAbis(obj: any) {
-  if (!obj || typeof obj !== 'object') {
-    return;
-  }
-
-  // Delete ABI property at current level
-  if ('abi' in obj) {
-    delete obj.abi;
-  }
-
-  // Process cause property
-  if (obj.cause) {
-    stripAbis(obj.cause);
-  }
-
-  // Process arrays and objects
-  Object.values(obj).forEach(value => {
-    if (value && typeof value === 'object') {
-      stripAbis(value);
-    }
-  });
 }
 
 /**

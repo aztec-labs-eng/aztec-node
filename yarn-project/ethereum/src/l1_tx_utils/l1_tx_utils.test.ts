@@ -1269,14 +1269,13 @@ describeAcrossL1Forks('L1TxUtils', () => {
 
         fail('Should have thrown an error');
       } catch (err: any) {
-        // Verify the original error has the ABI
-        const originalError = jsonStringify(err);
-        expect(originalError).toContain('uniqueTestFunction');
+        const serializedAbi = jsonStringify(testAbi);
+        expect(jsonStringify(err)).toContain(serializedAbi);
 
-        // Check that the formatted error doesn't have the ABI
         const formatted = formatViemError(err);
         const serialized = jsonStringify(formatted);
-        expect(serialized).not.toContain('uniqueTestFunction');
+        expect(serialized).not.toContain(serializedAbi);
+        expect(serialized).toContain('uniqueTestFunction(uint256 param1)');
         expect(formatted.message).toContain('failed');
       }
     }, 10_000);

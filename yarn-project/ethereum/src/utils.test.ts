@@ -1,5 +1,5 @@
 import { getErrorCause } from '@aztec-labs/foundation/types';
-import { type Abi, InvalidRequestRpcError, RpcRequestError } from 'viem';
+import { type Abi, BaseError, InvalidRequestRpcError, RpcRequestError } from 'viem';
 
 import { formatViemError, mergeAbis } from './utils.js';
 
@@ -62,6 +62,16 @@ describe('mergeAbis', () => {
 });
 
 describe('formatViemError', () => {
+  it('keeps the metaMessages of an error it cannot decode', () => {
+    const metaMessages = ['URL: https://rpc.example.com', 'Request body: {"method":"eth_call"}'];
+    const err = new BaseError('RPC request failed', { metaMessages });
+
+    const formatted = formatViemError(err);
+
+    expect(formatted.metaMessages).toEqual(metaMessages);
+    expect(formatted.toJSON()).toEqual({ metaMessages });
+  });
+
   it('truncates huge raw tx payloads in serialized logs while preserving the original cause', () => {
     const hugeRawTxHex = `0x${'ab'.repeat(250_000)}`;
     const rpcErr = new RpcRequestError({

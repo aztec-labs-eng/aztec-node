@@ -32,6 +32,12 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### L1 error logs include viem's `metaMessages` again
+
+L1 errors that the node cannot decode into a contract error, such as RPC failures and reverts without revert data, are logged with viem's `metaMessages` field again. It holds the details viem attaches to the error, such as the RPC URL, the request body, or the contract call's arguments, each cut to 2000 characters. The field was meant to be logged all along, but it was always empty, so for example `Failed to validate blobs` logged `metaMessages` as undefined.
+
+**Migration**: none.
+
 ### `BB_PROVER_THREADS` sets the thread count for proving bb processes
 
 Set `BB_PROVER_THREADS` on a prover agent or prover node to control how many threads each `bb` proving process uses (for both `BB_BINARY_PATH` and `BB_BOOSTED_BINARY_PATH`). Non-integer values or values below 1 are rejected when the configuration is read.
