@@ -29,5 +29,4 @@ and that nothing else changed: stop and report if anything did. Then run it agai
 ## Step 3: Report
 
 List each version that the release makes stable. The other branches need it too, so say that the PR has to be ported to
-them, as "Versions" in `noir-projects/noir-contracts/README.md` describes, without its changelog changes and deleted
-`changelog/` files.
+them, as "Versions" in `noir-projects/noir-contracts/README.md` describes.

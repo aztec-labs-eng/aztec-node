@@ -4,13 +4,11 @@ Changes node operators have to act on, or will notice: CLI flags and environment
 
 Each release line keeps its own copy of this file on its own branch. This one is `main`, which ships as v7; the 6.x line's copy is on the `v6` branch. An entry belongs on every branch whose releases carry the change, which for a backport means both.
 
-Create a [pending entry](./changelog/README.md) with `scripts/changelog new operators <slug>`. Run `scripts/changelog preview operators` to see the pending files. The stable release PR inserts them at the top of `## Unreleased`.
-
 The published [operator changelog](https://github.com/AztecProtocol/aztec-packages/tree/next/docs/docs-operate/operators/reference/changelog) in aztec-packages is written from these entries at release time, so an entry here is the record, not a draft of one — write it for the operator who will read it, not for the reviewer of the PR.
 
 ## Format
 
-One `###` heading per change, newest first. Name the flag or variable in the heading when there is one, and end it with a link to the PR. An entry written in the PR it describes can leave the link out, since it is added at release time. An entry written in another PR, such as a later docs PR, links the PR it describes.
+Write one [pending entry](./changelog/README.md) per change. Start with a `###` heading naming any affected flag or variable. End it with the original PR link unless this is that PR, in which case release preparation adds the link.
 
 Give the before and after for anything an operator has configured. Include a **Migration** line explaining what to do, or write `**Migration**: none.` when no action is required.
 

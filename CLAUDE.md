@@ -32,19 +32,14 @@ Port PRs (branches named `port-<PR>-to-<target>`) target the port's target branc
 Use the base in `git diff origin/<base>...HEAD` and `git log origin/<base>..HEAD`. Always `git fetch` before creating branches so the base is not stale.
 </base_branch>
 
-<operator_changelog>
-`CHANGELOG-OPERATORS.md` records the changes node operators have to act on or will notice: CLI flags, environment variables, changed defaults, keystore and Helm values, node RPC methods, artifact locations, and behaviour visible in their logs, metrics or sync. A PR that changes one of those adds an entry; a PR that does not, adds nothing. The entry is a file of its own, created with `scripts/changelog new operators <slug>` and then edited (see `changelog/README.md`), never a direct edit of `CHANGELOG-OPERATORS.md`, which only the stable release PR writes. That file is the only place the entry goes — do not also edit the published changelog in aztec-packages, which is written from these entries at release time.
+<changelogs>
+For changes users will notice, create one file per entry with `scripts/changelog new` (see `changelog/README.md`). Only the stable release PR updates the root changelogs.
 
-Every release line carries its own copy of `changelog/` on its own branch (`main` ships as v7, `v6` ships the 6.x line), and a PR adds entries only to the branch it targets — the base established in `<base_branch>`. Never open a second PR against another branch to mirror an entry there. Several worktrees of this repo sit side by side and the paths are the same in all of them, so confirm the branch of the worktree you are editing, not just the path.
+- Operators (`new operators <slug>`): CLI flags, environment variables, defaults, keystores, Helm values, node RPC, artifacts, logs, metrics and sync. Leave the published changelog in aztec-packages to release preparation.
+- Developers (`new developers <component> <section> <slug>`): public APIs, types, PXE behavior and hooks, Aztec.nr, Aztec.js and CLI commands. See `CHANGELOG-DEVELOPERS.md` for categories.
 
-A port PR (`port-<PR>-to-<target>`) carries the original entry file unchanged in its cherry-pick, even if the source branch has released it since, so the port needs no separate changelog edit. If the cherry-pick instead brings an entry added straight to the source's root changelog (from before `changelog/` existed), move that entry into a new file on the target rather than dropping it — a change that ships on two release lines is news to the operators of both. A port of a stable release PR leaves out its changelog edits and deleted entry files: those consume the source branch's entries, not the target's.
-</operator_changelog>
-
-<developer_changelog>
-`CHANGELOG-DEVELOPERS.md` records the changes contract, app and wallet developers have to act on or will notice in Aztec.nr, the PXE, Aztec.js and the CLI: public APIs and types, the behaviour of the PXE and its hooks, and the `aztec` and `aztec-wallet` commands. A PR that changes one of those adds an entry with `scripts/changelog new developers <component> <section> <slug>`, choosing the component and section the file's Format section describes; a PR that does not, adds nothing.
-
-It follows the same rules as `<operator_changelog>`: a PR adds entry files only on the branch it targets, never edits the root file directly, and a port carries its entry files in the cherry-pick.
-</developer_changelog>
+Check the worktree's branch. Add entries only on the PR's target line. Ports carry the same files, so never open a separate PR to mirror them. When porting a release PR, leave the target's changelogs and pending entries intact.
+</changelogs>
 
 <worktrees>
 `ci3/` is a git submodule, and `git worktree add` leaves it empty. Run `git submodule update --init ci3` in every new worktree before using any `bootstrap.sh` (including `yarn format` and `yarn lint`). Without it they fail with a misleading `syntax error near unexpected token '('`, because the extglob setup in `ci3` never loads.

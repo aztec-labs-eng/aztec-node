@@ -34,7 +34,7 @@ Versions change in two ways:
 
 A deprecated version can be deleted once PXE no longer runs the contracts compiled with the releases that used it, which is when the major version of the oracle interface changes.
 
-When the PR that prepares a release is ported to another branch, leave out its changelog changes and deleted `changelog/` files, which consume the released branch's entries, not the target's. What the rest does there depends on the version that branch pins:
+When the PR that prepares a release is ported to another branch, what it does there depends on the version that branch pins:
 
 - If it pins the version that was released, give it the same name there.
 - If it has already re-pinned the contract, leave that one `unstable`, and add the released version as deprecated, with its debug information removed:
