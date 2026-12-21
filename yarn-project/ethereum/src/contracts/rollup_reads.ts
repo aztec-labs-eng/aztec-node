@@ -3,9 +3,10 @@ import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
 import { CheckpointNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { ContractFunctionArgs, ContractFunctionName, ContractFunctionReturnType } from 'viem';
 
-import type { CheckpointLog, L1FeeData } from './rollup.js';
+import type { AttesterStatus, AttesterView, CheckpointLog, L1FeeData } from './rollup.js';
 
 type RollupViewName = ContractFunctionName<typeof RollupAbi, 'pure' | 'view'>;
 type RollupViewArgs<F extends RollupViewName> = ContractFunctionArgs<typeof RollupAbi, 'pure' | 'view', F>;
@@ -61,6 +62,29 @@ export function toCheckpointLog(result: RollupViewResult<'getCheckpoint'>): Chec
   };
 }
 
+/** Converts the rollup's `getAttesterView` result into an {@link AttesterView}. */
+export function toAttesterView(result: RollupViewResult<'getAttesterView'>): AttesterView {
+  return {
+    status: result.status as AttesterStatus,
+    effectiveBalance: result.effectiveBalance,
+    exit: {
+      withdrawalId: result.exit.withdrawalId,
+      amount: result.exit.amount,
+      exitableAt: result.exit.exitableAt,
+      recipientOrWithdrawer: EthAddress.fromString(result.exit.recipientOrWithdrawer),
+      isRecipient: result.exit.isRecipient,
+      exists: result.exit.exists,
+    },
+    config: {
+      publicKey: {
+        x: result.config.publicKey.x,
+        y: result.config.publicKey.y,
+      },
+      withdrawer: EthAddress.fromString(result.config.withdrawer),
+    },
+  };
+}
+
 /** Rollup reads that can be batched with {@link RollupContract.readBatch}. */
 export const rollupReads = {
   tips: () =>
@@ -75,6 +99,7 @@ export const rollupReads = {
   protocolFeeMargin: () => makeRead('getProtocolFeeMargin', [], margin => BigInt(margin)),
   checkpoint: (checkpointNumber: CheckpointNumber) =>
     makeRead('getCheckpoint', [BigInt(checkpointNumber)], toCheckpointLog),
+  attesterView: (attester: EthAddress) => makeRead('getAttesterView', [attester.toString()], toAttesterView),
   canPruneAtTime: (timestamp: bigint) => makeRead('canPruneAtTime', [timestamp], canPrune => canPrune),
   /** The mana min fee at `timestamp`, in fee asset. */
   manaMinFeeAt: (timestamp: bigint) => makeRead('getManaMinFeeAt', [timestamp, true], fee => fee),

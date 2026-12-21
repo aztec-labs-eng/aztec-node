@@ -1,4 +1,4 @@
-import type { EpochNumber } from '@aztec-labs/foundation/branded-types';
+import { CheckpointNumber, type EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { unique } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
@@ -10,6 +10,7 @@ import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import type { PublishedCheckpoint } from '@aztec-labs/stdlib/checkpoint';
 import {
   type L1RollupConstants,
+  getEpochAtSlot,
   getProofSubmissionDeadlineTimestamp,
   getSlotRangeForEpoch,
 } from '@aztec-labs/stdlib/epoch-helpers';
@@ -199,11 +200,30 @@ export class SessionManager {
    * for the outcome. Every session — full or partial — begins at the epoch's first slot; the
    * partial's spec stops at the last canonical slot, while the full's stops at the epoch's last
    * slot. Dedupes against any existing session covering the same range, returning its id.
+   *
+   * When `minCheckpoint` is provided, rejects with `CheckpointNotRegisteredError` until the node
+   * has registered at least that checkpoint in `epoch`, or with `CheckpointOutOfEpochError` if
+   * `minCheckpoint` cannot belong to `epoch`.
    */
-  public async startProof(epoch: EpochNumber): Promise<string> {
+  public async startProof(epoch: EpochNumber, minCheckpoint?: number): Promise<string> {
+    if (minCheckpoint !== undefined && (!Number.isSafeInteger(minCheckpoint) || minCheckpoint < 0)) {
+      throw new InvalidMinCheckpointError(minCheckpoint);
+    }
+
     const canonical = await this.deps.checkpointStore.listForEpoch(epoch);
     if (canonical.length === 0) {
+      if (minCheckpoint !== undefined && minCheckpoint > 0) {
+        await this.assertMinCheckpointReachableInEpoch(epoch, minCheckpoint, canonical);
+        throw new CheckpointNotRegisteredError(minCheckpoint, undefined, epoch);
+      }
       throw new EmptyEpochError(epoch);
+    }
+    if (minCheckpoint !== undefined) {
+      const lastRegistered = canonical[canonical.length - 1].checkpoint.number;
+      if (lastRegistered < minCheckpoint) {
+        await this.assertMinCheckpointReachableInEpoch(epoch, minCheckpoint, canonical);
+        throw new CheckpointNotRegisteredError(minCheckpoint, lastRegistered, epoch);
+      }
     }
     // Don't re-prove an epoch the L1 proven chain already encompasses — it was already proven
     // (possibly by another prover node), so a fresh proof would be wasted work.
@@ -636,11 +656,79 @@ export class SessionManager {
     return this.deps.proofStatus.isBlockProven(lastBlock);
   }
 
+  private async assertMinCheckpointReachableInEpoch(
+    epoch: EpochNumber,
+    minCheckpoint: number,
+    canonical: readonly CheckpointProver[],
+  ): Promise<void> {
+    const l1Constants = await this.getL1Constants();
+    const [, toSlot] = getSlotRangeForEpoch(epoch, l1Constants);
+
+    // At most one canonical checkpoint exists per slot (and slot 0 is genesis), so no checkpoint in `epoch`
+    // can exceed `toSlot`. Once the epoch has a checkpoint, at most `epochDuration` checkpoints can land in it.
+    const maxPossibleInEpoch =
+      canonical.length > 0 ? Math.min(toSlot, canonical[0].checkpoint.number + l1Constants.epochDuration - 1) : toSlot;
+    if (minCheckpoint > maxPossibleInEpoch) {
+      throw new CheckpointOutOfEpochError(epoch, minCheckpoint, maxPossibleInEpoch);
+    }
+
+    if (await this.deps.l2BlockSource.isEpochComplete(epoch)) {
+      const archiverCps = await this.deps.l2BlockSource.getCheckpoints({ epoch });
+      const lastInArchiver = archiverCps.at(-1)?.checkpoint.number;
+      if (lastInArchiver === undefined || lastInArchiver < minCheckpoint) {
+        throw new CheckpointOutOfEpochError(epoch, minCheckpoint, lastInArchiver);
+      }
+      return;
+    }
+
+    if (minCheckpoint > 0) {
+      const known = await this.deps.l2BlockSource.getCheckpoint({ number: CheckpointNumber(minCheckpoint) });
+      if (known && getEpochAtSlot(known.checkpoint.header.slotNumber, l1Constants) > epoch) {
+        throw new CheckpointOutOfEpochError(epoch, minCheckpoint);
+      }
+    }
+  }
+
   private async getL1Constants(): Promise<L1RollupConstants> {
     if (!this.cachedL1Constants) {
       this.cachedL1Constants = await this.deps.l2BlockSource.getL1Constants();
     }
     return this.cachedL1Constants;
+  }
+}
+
+/** Thrown by `startProof` when `minCheckpoint` is not a non-negative safe integer. */
+export class InvalidMinCheckpointError extends Error {
+  constructor(public readonly minCheckpoint: number) {
+    super(`Invalid minCheckpoint ${minCheckpoint}: must be a non-negative integer`);
+    this.name = 'InvalidMinCheckpointError';
+  }
+}
+
+/** Thrown by `startProof` when `minCheckpoint` cannot belong to the requested epoch. */
+export class CheckpointOutOfEpochError extends Error {
+  constructor(
+    public readonly epochNumber: EpochNumber,
+    public readonly minCheckpoint: number,
+    public readonly maxCheckpointInEpoch?: number,
+  ) {
+    const detail = maxCheckpointInEpoch !== undefined ? ` (max possible: ${maxCheckpointInEpoch})` : '';
+    super(`Checkpoint ${minCheckpoint} cannot belong to epoch ${epochNumber}${detail}`);
+    this.name = 'CheckpointOutOfEpochError';
+  }
+}
+
+/** Thrown by `startProof` when the prover node has not yet registered `minCheckpoint` for the epoch. */
+export class CheckpointNotRegisteredError extends Error {
+  constructor(
+    public readonly minCheckpoint: number,
+    public readonly lastRegistered: number | undefined,
+    public readonly epochNumber?: EpochNumber,
+  ) {
+    const registered = lastRegistered === undefined ? 'none' : String(lastRegistered);
+    const epochSuffix = epochNumber !== undefined ? ` for epoch ${epochNumber}` : '';
+    super(`Checkpoint ${minCheckpoint} is not registered yet${epochSuffix} (last registered: ${registered}); retry`);
+    this.name = 'CheckpointNotRegisteredError';
   }
 }
 

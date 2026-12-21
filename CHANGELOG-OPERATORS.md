@@ -32,6 +32,32 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `BB_PROVER_THREADS` sets the thread count for proving bb processes
+
+Set `BB_PROVER_THREADS` on a prover agent or prover node to control how many threads each `bb` proving process uses (for both `BB_BINARY_PATH` and `BB_BOOSTED_BINARY_PATH`). Non-integer values or values below 1 are rejected when the configuration is read.
+
+**Migration**: none. Leave `BB_PROVER_THREADS` unset to keep the default of `min(16, CPUs)`.
+
+### `PROVER_FACADE_POLL_INTERVAL_MS` configures how often the prover node polls the broker for finished jobs
+
+Set `PROVER_FACADE_POLL_INTERVAL_MS` (milliseconds, default `1000`) to tune how frequently the prover client polls the proving broker for completed jobs. Lower values reduce the wait between dependent proving jobs on the critical path. Non-integer values or values below 1 are rejected when the configuration is read. Already-settled jobs are now fetched immediately on enqueue instead of waiting for the next poll.
+
+**Migration**: none. The default of `1000` matches the previous hardcoded interval.
+
+### `prover_startProof` accepts an optional `minCheckpoint` parameter
+
+The `prover_startProof` admin JSON-RPC method now accepts an optional non-negative integer `minCheckpoint` as a second parameter. When provided, the call rejects until the prover node has registered at least that checkpoint for the requested epoch, and fails immediately if `minCheckpoint` cannot belong to that epoch.
+
+**Migration**: none. The second parameter is optional, so existing callers continue to work unchanged.
+
+### Proposers no longer vote to slash exiting validators for inactivity
+
+Proposers skip `INACTIVITY` votes for validators who have started a voluntary exit, have been ejected, have no stake left, or would fall below the local ejection threshold after pending slashes. Other offenses, `SLASH_VALIDATORS_ALWAYS`, and execution of existing slashes are unchanged.
+
+A penalty counts once its round closes with quorum, until it executes, expires or is vetoed. A temporary pause still counts pending penalties. If a penalty later expires or is vetoed, the node cannot recover skipped votes from closed rounds.
+
+The node checks L1 in batches when preparing a vote that includes inactivity. It logs the affected validators, their stake and any pending penalties used in the decision. If the check fails or takes longer than 10 seconds, the node logs a warning and votes as before. No operator action is required.
+
 ### `PROVER_NODE_EARLY_BLOCK_PROVING` also proves proposed checkpoints before L1 confirmation ([#859](https://github.com/aztec-labs-eng/aztec-node/pull/859))
 
 When `PROVER_NODE_EARLY_BLOCK_PROVING=true`, the prover node now also registers the archiver's leading proposed (P2P, not-yet-L1-confirmed) checkpoint in its checkpoint store as soon as it is validated, rather than waiting for L1 inclusion. A partial epoch proof requested through `prover_startProof` includes that proposed checkpoint immediately and starts top-tree proving ahead of L1; L1 submission waits until the matching checkpoint lands on L1 so its verbatim attestations are available. If the checkpoint misses L1 or diverges, the unconfirmed prover is cancelled and dropped. Full-epoch sessions continue to prove only L1-confirmed checkpoints.

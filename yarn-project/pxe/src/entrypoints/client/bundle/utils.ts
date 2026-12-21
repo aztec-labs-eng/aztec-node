@@ -55,12 +55,11 @@ export async function createPXE(
   const simulator = options.simulator ?? new WASMSimulator();
   const proverLogger = loggers.prover ?? createLogger('pxe:bb:wasm:bundle', { actor });
 
-  let prover;
-  if (isPrivateKernelProver(options.proverOrOptions)) {
-    prover = options.proverOrOptions;
-  } else {
-    prover = new BBBundlePrivateKernelProver(simulator, { ...options.proverOrOptions, logger: proverLogger });
-  }
+  const proverOrOptions = options.proverOrOptions;
+  const suppliedProver = isPrivateKernelProver(proverOrOptions);
+  const prover = suppliedProver
+    ? proverOrOptions
+    : new BBBundlePrivateKernelProver(simulator, { ...proverOrOptions, logger: proverLogger });
   const protocolContractsProvider = new BundledProtocolContractsProvider();
   const preloadedContractsProvider = options.preloadedContractsProvider ?? {
     getPreloadedContracts: () => getStandardContracts(),
@@ -72,6 +71,7 @@ export async function createPXE(
     nodeDebug: options.nodeDebug,
     store,
     proofCreator: prover,
+    ownsProofCreator: !suppliedProver,
     simulator,
     protocolContractsProvider,
     preloadedContractsProvider,

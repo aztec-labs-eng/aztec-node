@@ -233,11 +233,6 @@ export class WalletDB {
     return result;
   }
 
-  async storeAccountMetadata(aliasOrAddress: AztecAddress | string, metadataKey: string, metadata: Buffer) {
-    const { address } = await this.retrieveAccount(aliasOrAddress);
-    await this.#accounts.set(`${address.toString()}:${metadataKey}`, metadata);
-  }
-
   async retrieveAccountMetadata(aliasOrAddress: AztecAddress | string, metadataKey: string) {
     const { address } = await this.retrieveAccount(aliasOrAddress);
     const result = await this.#accounts.getAsync(`${address.toString()}:${metadataKey}`);

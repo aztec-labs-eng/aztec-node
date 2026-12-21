@@ -83,8 +83,8 @@ export type MessagingSecretStrategy =
        * the recipient's address key, for example with a quantum computer, as the tagging key is independent of it.
        *
        * Only usable when {@link MessagingSecretStrategyRequest.recipientTskAvailable} is set, typically for a local
-       * account such as the sender itself. Contracts built against an Aztec.nr version that cannot constrain it get a
-       * non-interactive handshake for constrained delivery instead.
+       * account such as the sender itself. Contracts compiled against Aztec.nr prior to 6.3 cannot use it: they get an
+       * address-derived secret for an unconstrained self-send, and a non-interactive handshake for any other message.
        */
       type: 'recipient-tsk';
     }

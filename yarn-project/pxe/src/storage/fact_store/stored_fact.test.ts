@@ -31,16 +31,12 @@ describe('StoredFact', () => {
       blockNumber: 12,
       blockHash: new Fr(0xabcn),
     });
-    const back = StoredFact.fromBuffer(fact.toBuffer());
-    expect(back).toEqual(fact);
-    expect(back.isRetractable).toBe(true);
+    expect(StoredFact.fromBuffer(fact.toBuffer())).toEqual(fact);
   });
 
   it('round-trips a non-retractable fact (no origin block)', () => {
     const fact = new StoredFact(key, factType, [new Fr(9n)], undefined);
-    const back = StoredFact.fromBuffer(fact.toBuffer());
-    expect(back).toEqual(fact);
-    expect(back.isRetractable).toBe(false);
+    expect(StoredFact.fromBuffer(fact.toBuffer())).toEqual(fact);
   });
 
   it('round-trips a public fact through buffer serialization', () => {
