@@ -13,7 +13,7 @@ import type { ViemPublicClient, ViemPublicDebugClient } from '@aztec-labs/ethere
 import { compactArray } from '@aztec-labs/foundation/collection';
 import { getEnv } from '@aztec-labs/foundation/config/env';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
-import { DateProvider } from '@aztec-labs/foundation/timer';
+import { DateProvider, TestDateProvider } from '@aztec-labs/foundation/timer';
 import { type KeyStore, KeystoreManager, loadKeystores, mergeKeystores } from '@aztec-labs/node-keystore';
 import { trySnapshotSync } from '@aztec-labs/node-lib/actions';
 import { createForwarderL1TxUtilsFromSigners, createL1TxUtilsFromSigners } from '@aztec-labs/node-lib/factories';
@@ -126,7 +126,7 @@ export async function createAztecNodeService(
 
   const packageVersion = getPackageVersion();
   const telemetry = deps.telemetry ?? getTelemetryClient();
-  const dateProvider = deps.dateProvider ?? new DateProvider();
+  const dateProvider = deps.dateProvider ?? (config.useAutomineSequencer ? new TestDateProvider() : new DateProvider());
   const ethereumChain = createEthereumChain(config.l1RpcUrls, config.l1ChainId);
 
   // Build a key store from file if given or from environment otherwise.
