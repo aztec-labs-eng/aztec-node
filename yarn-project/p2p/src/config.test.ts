@@ -24,10 +24,19 @@ describe('config', () => {
       expect(getP2PConfigFromEnv().p2pBroadcastPort).toBe(40400);
     });
 
-    it('rejects a value that is not a port number', () => {
-      process.env.P2P_BROADCAST_PORT = 'abc';
+    it.each(['abc', '70000', '-1', '0', '40400abc', '404.5'])('rejects %s, which is not a valid port', value => {
+      process.env.P2P_BROADCAST_PORT = value;
 
       expect(() => getP2PConfigFromEnv()).toThrow(/P2P_BROADCAST_PORT/);
+    });
+
+    it.each([
+      ['1', 1],
+      ['65535', 65535],
+    ])('accepts the boundary port %s', (value, expected) => {
+      process.env.P2P_BROADCAST_PORT = value;
+
+      expect(getP2PConfigFromEnv().p2pBroadcastPort).toBe(expected);
     });
   });
 

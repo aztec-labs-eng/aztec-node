@@ -274,6 +274,15 @@ export interface P2PConfig
 
 export const DEFAULT_P2P_PORT = 40400;
 
+/** Parses a TCP/UDP port, rejecting anything that is not a whole number from 1 to 65535, including trailing text. */
+function parsePort(val: string): number {
+  const port = Number(val);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid port '${val}' (must be a whole number from 1 to 65535)`);
+  }
+  return port;
+}
+
 /** Default endpoints used to discover this machine's public IPv4 when `queryForIp` is enabled. */
 export const DEFAULT_PUBLIC_IP_SERVICES: string[] = [
   'https://api.ipify.org/',
@@ -343,7 +352,7 @@ export const p2pConfigMappings: ConfigMappingsType<P2PConfig> = {
   p2pBroadcastPort: {
     env: 'P2P_BROADCAST_PORT',
     description: `The port to broadcast the P2P service on (included in the node's ENR). Defaults to P2P_PORT.`,
-    ...optionalNumberConfigHelper(),
+    parseEnv: parsePort,
   },
   p2pIp: {
     env: 'P2P_IP',
