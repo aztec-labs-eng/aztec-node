@@ -266,7 +266,7 @@ export function enumConfigHelper<T extends string>(values: T[], defaultValue?: N
       }
       return match;
     },
-    defaultValue,
+    ...(defaultValue !== undefined && { defaultValue }),
   };
 }
 
