@@ -169,10 +169,7 @@ pub fn unconstrained_log_tag_from_raw_tag(raw_tag: Field) -> Field {
 
 mod test {
     use crate::context::PrivateContext;
-    use crate::keys::post_quantum::{
-        mlkem768::{POST_QUANTUM_PUBLIC_KEY_SIZE_IN_FIELDS, PostQuantumPublicKey},
-        registry::GET_POST_QUANTUM_PUBLIC_KEY_SELECTOR,
-    };
+    use crate::keys::post_quantum::{PostQuantumPublicKey, registry::GET_POST_QUANTUM_PUBLIC_KEY_SELECTOR};
     use crate::messages::delivery::constrained_delivery::compute_recipient_tsk_sequence_nullifier;
     use crate::messages::delivery::handshake::{
         AppSiloedHandshakeSecrets, ExistingHandshake, HandshakeDetails, OutgoingHandshake,
@@ -187,7 +184,7 @@ mod test {
         address::AztecAddress,
         constants::{DOM_SEP__CONSTRAINED_MSG_LOG_TAG, DOM_SEP__UNCONSTRAINED_MSG_LOG_TAG},
         hash::{compute_log_tag, poseidon2_hash},
-        traits::{FromField, Serialize, ToField},
+        traits::{Deserialize, FromField, Serialize, ToField},
     };
     use crate::standard_addresses::STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS;
     use crate::test::helpers::test_environment::TestEnvironment;
@@ -411,7 +408,7 @@ mod test {
 
         env.private_context(|context| {
             mock_existing_handshake(Option::none());
-            let public_key = PostQuantumPublicKey { fields: [0; POST_QUANTUM_PUBLIC_KEY_SIZE_IN_FIELDS] };
+            let public_key = PostQuantumPublicKey::deserialize(std::mem::zeroed());
             let _ = OracleMock::mock("aztec_utl_callUtilityFunction")
                 .with_params((
                     STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS, GET_POST_QUANTUM_PUBLIC_KEY_SELECTOR,

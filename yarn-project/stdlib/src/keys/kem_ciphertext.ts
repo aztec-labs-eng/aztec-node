@@ -1,8 +1,10 @@
-import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { ml_kem768 as mlKem768 } from '@noble/post-quantum/ml-kem.js';
-import { Buffer } from 'buffer';
+import type { Buffer } from 'buffer';
 
-import { bufferFromExactFieldChunks, bufferToFieldChunks } from '../abi/buffer.js';
+import { FieldChunkedBuffer, bufferFromExactFieldChunks, fieldChunkCount } from '../abi/buffer.js';
+
+const NAME = 'KEM ciphertext';
 
 /**
  * The ciphertext of an ML-KEM-768 encapsulation.
@@ -10,13 +12,17 @@ import { bufferFromExactFieldChunks, bufferToFieldChunks } from '../abi/buffer.j
  * TypeScript counterpart of aztec-nr's `KemCiphertext`, whose fields are this ciphertext's
  * {@link KemCiphertext.toFields} encoding.
  */
-export class KemCiphertext {
+export class KemCiphertext extends FieldChunkedBuffer {
+  declare private readonly _branding: 'KemCiphertext';
+
   /** Byte length of an ML-KEM-768 ciphertext. */
   static readonly SIZE_IN_BYTES = mlKem768.lengths.cipherText!;
   /** Length of the {@link KemCiphertext.toFields} encoding: one field per 31-byte chunk of the ciphertext. */
-  static readonly SIZE_IN_FIELDS = Math.ceil(KemCiphertext.SIZE_IN_BYTES / (Fr.SIZE_IN_BYTES - 1));
+  static readonly SIZE_IN_FIELDS = fieldChunkCount(KemCiphertext.SIZE_IN_BYTES);
 
-  private constructor(private readonly ciphertext: Buffer) {}
+  private constructor(buffer: Buffer) {
+    super(buffer, KemCiphertext.SIZE_IN_BYTES, NAME);
+  }
 
   /**
    * Wraps the raw bytes of an ML-KEM-768 ciphertext.
@@ -24,10 +30,7 @@ export class KemCiphertext {
    * @throws If `buffer` is not {@link KemCiphertext.SIZE_IN_BYTES} bytes long.
    */
   static fromBuffer(buffer: Buffer): KemCiphertext {
-    if (buffer.length !== KemCiphertext.SIZE_IN_BYTES) {
-      throw new Error(`A KEM ciphertext is ${KemCiphertext.SIZE_IN_BYTES} bytes long, got ${buffer.length} bytes`);
-    }
-    return new KemCiphertext(Buffer.from(buffer));
+    return new KemCiphertext(buffer);
   }
 
   /**
@@ -36,18 +39,6 @@ export class KemCiphertext {
    * @throws If `fields` is not the {@link KemCiphertext.toFields} encoding of a ciphertext.
    */
   static fromFields(fields: Fr[]): KemCiphertext {
-    return KemCiphertext.fromBuffer(bufferFromExactFieldChunks(fields, KemCiphertext.SIZE_IN_BYTES, 'KEM ciphertext'));
-  }
-
-  toBuffer(): Buffer {
-    return Buffer.from(this.ciphertext);
-  }
-
-  /**
-   * Encodes the ciphertext as {@link KemCiphertext.SIZE_IN_FIELDS} fields, the layout aztec-nr's `KemCiphertext`
-   * holds.
-   */
-  toFields(): Fr[] {
-    return bufferToFieldChunks(this.ciphertext);
+    return new KemCiphertext(bufferFromExactFieldChunks(fields, KemCiphertext.SIZE_IN_BYTES, NAME));
   }
 }

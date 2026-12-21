@@ -7,7 +7,7 @@ use aztec::{
             AppSiloedEcdhSharedSecret, create_app_siloed_ecdh_shared_secret, get_app_siloed_ecdh_shared_secret,
         },
         ephemeral::generate_positive_ephemeral_key_pair,
-        hybrid_shared_secret::{create_app_siloed_hybrid_shared_secret, HYBRID_KEY_SHARE_SIZE_IN_FIELDS, HybridKeyShare},
+        hybrid_shared_secret::{create_app_siloed_hybrid_shared_secret, HybridKeyShare},
         post_quantum::registry::get_post_quantum_public_key,
     },
     messages::{
@@ -21,7 +21,7 @@ use aztec::{
         constants::PRIVATE_LOG_CIPHERTEXT_LEN,
         hash::{compute_log_tag, poseidon2_hash},
         logging::warn_log_format,
-        traits::ToField,
+        traits::{Packable, ToField},
     },
     utils::math::div_ceil,
 };
@@ -35,7 +35,7 @@ global KEY_SHARE_FIELDS_PER_LOG: u32 = PRIVATE_LOG_CIPHERTEXT_LEN - 1;
 
 /// Number of logs a [`PostQuantumNonInteractiveHandshakeMessage`] is emitted in.
 pub(crate) global POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT: u32 =
-    div_ceil(HYBRID_KEY_SHARE_SIZE_IN_FIELDS, KEY_SHARE_FIELDS_PER_LOG);
+    div_ceil(<HybridKeyShare as Packable>::N, KEY_SHARE_FIELDS_PER_LOG);
 
 /// The message from which a recipient discovers a post-quantum non-interactive handshake.
 ///
@@ -54,9 +54,8 @@ pub(crate) global POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT: u32 
 ///
 /// The first log starts with the x-coordinate of a masking key: an ephemeral public key whose ECDH shared secret with
 /// the recipient masks the key share. The others start with a random x-coordinate, so that every log starts like those
-/// of other messages. The rest of the logs hold the masked [encoded key share](HybridKeyShare::encode), followed by
-/// random fields that fill the last log, so that they look uniformly random to anyone other than the sender and the
-/// recipient.
+/// of other messages. The rest of the logs hold the masked, packed [key share](HybridKeyShare), followed by random
+/// fields that fill the last log, so that they look uniformly random to anyone other than the sender and the recipient.
 ///
 /// Someone able to break the recipient's address key, for example with a quantum computer, can unmask the key share,
 /// but cannot derive the KEM shared secret from it. They learn only that the logs are a post-quantum non-interactive
@@ -73,7 +72,7 @@ impl PostQuantumNonInteractiveHandshakeMessage {
         masking_secret: AppSiloedEcdhSharedSecret,
         key_share: HybridKeyShare,
     ) -> Self {
-        let masked_key_share = mask_fields(key_share.encode(), masking_secret.secret);
+        let masked_key_share = mask_fields(key_share.pack(), masking_secret.secret);
 
         let mut payloads = [[0; PRIVATE_LOG_CIPHERTEXT_LEN]; POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT];
         for i in 0..payloads.len() {
@@ -84,7 +83,7 @@ impl PostQuantumNonInteractiveHandshakeMessage {
             };
             for j in 0..KEY_SHARE_FIELDS_PER_LOG {
                 let index = i * KEY_SHARE_FIELDS_PER_LOG + j;
-                payloads[i][1 + j] = if index < HYBRID_KEY_SHARE_SIZE_IN_FIELDS {
+                payloads[i][1 + j] = if index < (<HybridKeyShare as Packable>::N) {
                     masked_key_share[index]
                 } else {
                     random()
@@ -207,18 +206,18 @@ unconstrained fn get_post_quantum_non_interactive_handshake_secret(
     // Because the contnt of the logs is unconstrained, we must accept invalid input and not panic, as that would allow
     // a malicious sender to cause for the recipient's sync process to fail.
 
-    let mut masked_key_share = [0; HYBRID_KEY_SHARE_SIZE_IN_FIELDS];
+    let mut masked_key_share = [0; <HybridKeyShare as Packable>::N];
     for i in 0..logs.len() {
         for j in 0..KEY_SHARE_FIELDS_PER_LOG {
             let index = i * KEY_SHARE_FIELDS_PER_LOG + j;
-            if index < HYBRID_KEY_SHARE_SIZE_IN_FIELDS {
+            if index < (<HybridKeyShare as Packable>::N) {
                 masked_key_share[index] = logs[i].log_payload.get(1 + j);
             }
         }
     }
 
     let handshake_secret = get_app_siloed_ecdh_shared_secret(recipient, logs[0].log_payload.get(0), contract_address)
-        .and_then(|masking_secret| HybridKeyShare::decode(unmask_fields(masked_key_share, masking_secret)))
+        .map(|masking_secret| HybridKeyShare::unpack(unmask_fields(masked_key_share, masking_secret)))
         .and_then(|key_share| get_hybrid_shared_secret(recipient, key_share, contract_address));
     if handshake_secret.is_none() {
         warn_log_format(
@@ -243,12 +242,16 @@ mod test {
     };
     use aztec::{
         ephemeral::EphemeralArray,
-        keys::hybrid_shared_secret::HYBRID_KEY_SHARE_SIZE_IN_FIELDS,
+        keys::{
+            ecdh_shared_secret::create_app_siloed_ecdh_shared_secret,
+            hybrid_shared_secret::{create_app_siloed_hybrid_shared_secret, HybridKeyShare},
+        },
         messages::{delivery::handshake::HandshakeDetails, processing::log_retrieval_response::LogRetrievalResponse},
         oracle::block_reference::BlockReference,
-        protocol::{address::AztecAddress, constants::PRIVATE_LOG_CIPHERTEXT_LEN},
+        protocol::{address::AztecAddress, constants::PRIVATE_LOG_CIPHERTEXT_LEN, traits::Packable},
         test::helpers::{
-            post_quantum::register_post_quantum_public_key, test_environment::TestEnvironment,
+            post_quantum::{make_invalid_p521_public_key, register_post_quantum_public_key},
+            test_environment::TestEnvironment,
             txe_oracles::derive_post_quantum_public_key,
         },
         utils::{math::TWO_POW_248, point::point_from_x_coord_and_sign},
@@ -372,7 +375,7 @@ mod test {
         let (other_message, _) = create_handshake(env, registry_address, recipient);
 
         let last_log = POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT - 1;
-        let first_padding_field = 1 + HYBRID_KEY_SHARE_SIZE_IN_FIELDS - last_log * KEY_SHARE_FIELDS_PER_LOG;
+        let first_padding_field = 1 + <HybridKeyShare as Packable>::N - last_log * KEY_SHARE_FIELDS_PER_LOG;
         for j in first_padding_field..PRIVATE_LOG_CIPHERTEXT_LEN {
             assert(other_message.payloads[last_log][j] != message.payloads[last_log][j]);
         }
@@ -413,10 +416,58 @@ mod test {
     }
 
     #[test]
+    unconstrained fn a_message_whose_p521_ephemeral_public_key_does_not_unmask_to_31_byte_fields_is_not_decoded() {
+        let (env, registry_address, recipient) = setup();
+        let (mut message, _) = create_handshake(env, registry_address, recipient);
+        // The first masked field is the first field of the P-521 ephemeral public key. It unmasked to a value below
+        // 2^248, so it now unmasks to one of at least p - 2^248.
+        message.payloads[0][1] -= TWO_POW_248;
+
+        assert_eq(
+            discover(
+                env,
+                registry_address,
+                recipient,
+                every_log_of(message, TX_HASH),
+            )
+                .len(),
+            0,
+        );
+    }
+
+    #[test]
+    unconstrained fn a_message_whose_p521_ephemeral_public_key_is_not_a_point_is_not_decoded() {
+        let (env, registry_address, recipient) = setup();
+        let post_quantum_public_key = derive_post_quantum_public_key(recipient);
+        let message = env.utility_context_at(registry_address, |_| {
+            let mut key_share =
+                create_app_siloed_hybrid_shared_secret(recipient, post_quantum_public_key, registry_address).key_share;
+            key_share.eph_pk = make_invalid_p521_public_key();
+            PostQuantumNonInteractiveHandshakeMessage::new(
+                recipient,
+                create_app_siloed_ecdh_shared_secret(recipient, registry_address),
+                key_share,
+            )
+        });
+
+        assert_eq(
+            discover(
+                env,
+                registry_address,
+                recipient,
+                every_log_of(message, TX_HASH),
+            )
+                .len(),
+            0,
+        );
+    }
+
+    #[test]
     unconstrained fn a_message_whose_kem_ciphertext_does_not_unmask_to_31_byte_fields_is_not_decoded() {
         let (env, registry_address, recipient) = setup();
         let (mut message, _) = create_handshake(env, registry_address, recipient);
-        // The field unmasked to a value below 2^248, so it now unmasks to one of at least p - 2^248.
+        // This masked field is a field of the KEM ciphertext. It unmasked to a value below 2^248, so it now unmasks to
+        // one of at least p - 2^248.
         message.payloads[1][1] -= TWO_POW_248;
 
         assert_eq(

@@ -1,7 +1,7 @@
 import { randomBytes } from '@aztec-labs/foundation/crypto/random';
 import { LatestStandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { PostQuantumPublicKey } from '@aztec-labs/stdlib/keys';
+import { KemPublicKey, P521PublicKey, type PostQuantumPublicKey } from '@aztec-labs/stdlib/keys';
 import { mock } from 'jest-mock-extended';
 
 import type { Wallet } from '../wallet/wallet.js';
@@ -13,7 +13,10 @@ describe('RegisterPostQuantumPublicKeyInteraction', () => {
 
   beforeEach(async () => {
     account = await AztecAddress.random();
-    publicKey = PostQuantumPublicKey.fromBuffer(randomBytes(PostQuantumPublicKey.SIZE_IN_BYTES));
+    publicKey = {
+      kemPublicKey: KemPublicKey.fromBuffer(randomBytes(KemPublicKey.SIZE_IN_BYTES)),
+      p521PublicKey: P521PublicKey.fromBuffer(randomBytes(P521PublicKey.SIZE_IN_BYTES)),
+    };
   });
 
   it('registers the key in the registry that contracts compiled with this release read', async () => {

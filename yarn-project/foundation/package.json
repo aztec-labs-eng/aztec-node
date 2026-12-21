@@ -44,6 +44,7 @@
     "./crypto/grumpkin": "./dest/crypto/grumpkin/index.js",
     "./crypto/keccak": "./dest/crypto/keccak/index.js",
     "./crypto/keys": "./dest/crypto/keys/index.js",
+    "./crypto/p521": "./dest/crypto/p521/index.js",
     "./crypto/pedersen": "./dest/crypto/pedersen/index.js",
     "./crypto/poseidon": "./dest/crypto/poseidon/index.js",
     "./crypto/random": "./dest/crypto/random/index.js",

@@ -73,6 +73,11 @@ export function bufferToFieldChunks(input: Buffer): Fr[] {
   });
 }
 
+/** Number of fields {@link bufferToFieldChunks} stores `byteLength` bytes in. */
+export function fieldChunkCount(byteLength: number): number {
+  return Math.ceil(byteLength / (Fr.SIZE_IN_BYTES - 1));
+}
+
 /**
  * Concatenates the 31-byte chunks {@link bufferToFieldChunks} stores in fields, ignoring each field's first byte. The
  * result is 31 bytes per field, so it ends with the zeros that pad the last chunk.
@@ -91,7 +96,7 @@ export function bufferFromFieldChunks(fields: Fr[]): Buffer {
  * @throws If `fields` is not the {@link bufferToFieldChunks} encoding of `byteLength` bytes.
  */
 export function bufferFromExactFieldChunks(fields: Fr[], byteLength: number, name: string): Buffer {
-  const fieldCount = Math.ceil(byteLength / (Fr.SIZE_IN_BYTES - 1));
+  const fieldCount = fieldChunkCount(byteLength);
   if (fields.length !== fieldCount) {
     throw new Error(`A ${name} is encoded in ${fieldCount} fields, got ${fields.length}`);
   }
@@ -103,4 +108,34 @@ export function bufferFromExactFieldChunks(fields: Fr[], byteLength: number, nam
     throw new Error(`Field ${index} of a ${name} encoding holds bits outside the ${name}: ${fields[index]}`);
   }
   return buffer;
+}
+
+/**
+ * Bytes of a fixed length, such as a key or a ciphertext, encoded in fields as their 31-byte chunks
+ * ({@link bufferToFieldChunks}).
+ *
+ * Each subclass is one kind of value, with its own length, and wraps only bytes of that length.
+ */
+export abstract class FieldChunkedBuffer {
+  private readonly bytes: Buffer;
+
+  /**
+   * @param name - What the bytes are, for error messages: a noun phrase with no article, e.g. `'KEM ciphertext'`.
+   * @throws If `bytes` is not `byteLength` bytes long.
+   */
+  protected constructor(bytes: Buffer, byteLength: number, name: string) {
+    if (bytes.length !== byteLength) {
+      throw new Error(`A ${name} is ${byteLength} bytes long, got ${bytes.length} bytes`);
+    }
+    this.bytes = Buffer.from(bytes);
+  }
+
+  toBuffer(): Buffer {
+    return Buffer.from(this.bytes);
+  }
+
+  /** Encodes the bytes as one field per 31-byte chunk ({@link bufferToFieldChunks}). */
+  toFields(): Fr[] {
+    return bufferToFieldChunks(this.bytes);
+  }
 }
