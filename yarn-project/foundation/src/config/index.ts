@@ -254,9 +254,9 @@ export function optionalNumberConfigHelper(
  * Generates parseEnv for an enum-like config value. Matching ignores case and surrounding whitespace; any other value
  * throws, listing the accepted ones.
  */
-export function enumConfigHelper<T extends string>(values: T[], defaultValue: NoInfer<T>): ConfigParser<T>;
-export function enumConfigHelper<T extends string>(values: T[]): Pick<ConfigParser<T>, 'parseEnv'>;
-export function enumConfigHelper<T extends string>(values: T[], defaultValue?: NoInfer<T>): ConfigParser<T> {
+export function enumConfigHelper<T extends string>(values: readonly T[], defaultValue: NoInfer<T>): ConfigParser<T>;
+export function enumConfigHelper<T extends string>(values: readonly T[]): Pick<ConfigParser<T>, 'parseEnv'>;
+export function enumConfigHelper<T extends string>(values: readonly T[], defaultValue?: NoInfer<T>): ConfigParser<T> {
   return {
     parseEnv: (val: string) => {
       const sanitizedVal = val.trim().toLowerCase();
