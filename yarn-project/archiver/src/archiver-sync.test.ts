@@ -221,6 +221,14 @@ describe('Archiver Sync', () => {
     (await toArray(archiverStore.messages.iterateL1ToL2Messages())).map(m => m.leaf.toString());
   const asHex = (leaves: Fr[]) => leaves.map(l => l.toString());
 
+  const collectInvalidDescendants = () => {
+    const flagged: CheckpointNumber[] = [];
+    archiver.events.on(L2BlockSourceEvents.DescendentOfInvalidAttestationsCheckpointDetected, event => {
+      flagged.push(event.checkpoint.checkpointNumber);
+    });
+    return flagged;
+  };
+
   describe('committee attestations', () => {
     it('stores the attestations tuple posted on L1 byte for byte, spare bitmap bits included', async () => {
       // A committee of three occupies bits 7..5 of the single bitmap byte, so bit 0 maps to no committee
@@ -2351,6 +2359,7 @@ describe('Archiver Sync', () => {
       // sync point already moved to, so no forward scan reads it. Only the replaced L1 block hash tells the rejected
       // record is stale.
       const { badCp2, signers } = await rejectCp2ThenRepublishValid({ messages: 50n, cp1: 70n, cp2: 80n });
+      const flagged = collectInvalidDescendants();
 
       for (const head of [83n, 84n, 85n]) {
         fake.setL1BlockNumber(head);
@@ -2374,6 +2383,7 @@ describe('Archiver Sync', () => {
       fake.setL1BlockNumber(92n);
       await archiver.syncImmediate();
       expect(await archiver.getCheckpointNumber()).toEqual(CheckpointNumber(3));
+      expect(flagged).toEqual([]);
     }, 15_000);
 
     it('accepts a republished first checkpoint once the stale rejected record is noticed long after the reorg', async () => {
@@ -2446,22 +2456,58 @@ describe('Archiver Sync', () => {
       // The descendant's own record carries a canonical L1 block hash, so only the replaced block of its rejected
       // ancestor tells the pending tip's verdict is stale.
       const { badCp2, signers } = await rejectCp2ThenRepublishValid({ messages: 50n, cp1: 70n, cp2: 80n });
+      const flagged = collectInvalidDescendants();
       const { checkpoint: cp3 } = await fake.addCheckpoint(CheckpointNumber(3), {
-        l1BlockNumber: 81n,
+        l1BlockNumber: 82n,
         numL1ToL2Messages: 0,
         previousArchive: badCp2.blocks.at(-1)!.archive,
         signers,
       });
 
-      for (const head of [83n, 84n, 85n, 86n]) {
+      expect(cp3.header.slotNumber).toBeGreaterThan(badCp2.header.slotNumber);
+      const { checkpoint: cp4 } = await fake.addCheckpoint(CheckpointNumber(4), {
+        l1BlockNumber: 84n,
+        numL1ToL2Messages: 0,
+        previousArchive: cp3.blocks.at(-1)!.archive,
+        signers,
+      });
+
+      for (const head of [85n, 86n, 87n, 88n]) {
         fake.setL1BlockNumber(head);
         await archiver.syncImmediate();
       }
 
-      expect(await archiver.getCheckpointNumber()).toEqual(CheckpointNumber(3));
+      expect(await archiver.getCheckpointNumber()).toEqual(CheckpointNumber(4));
       expect(await archiverStore.blocks.getRejectedCheckpoint(badCp2.number, badCp2.archive.root)).toBeUndefined();
       expect(await archiverStore.blocks.getRejectedCheckpoint(cp3.number, cp3.archive.root)).toBeUndefined();
+      expect(await archiverStore.blocks.getRejectedCheckpoint(cp4.number, cp4.archive.root)).toBeUndefined();
       expect(await archiver.getPendingChainValidationStatus()).toEqual(expect.objectContaining({ valid: true }));
+      expect(flagged).toEqual([]);
+    }, 15_000);
+
+    it('reports a descendant of a newly invalid checkpoint while replaying a replaced parent', async () => {
+      const { badCp2, signers } = await rejectCp2ThenRepublishValid({ messages: 50n, cp1: 70n, cp2: 80n });
+      const flagged = collectInvalidDescendants();
+      fake.setL1BlockNumber(83n);
+      await archiver.syncImmediate();
+
+      const { checkpoint: cp3 } = await fake.addCheckpoint(CheckpointNumber(3), {
+        l1BlockNumber: 84n,
+        numL1ToL2Messages: 0,
+        previousArchive: badCp2.blocks.at(-1)!.archive,
+        signers: times(3, Secp256k1Signer.random),
+      });
+      const { checkpoint: cp4 } = await fake.addCheckpoint(CheckpointNumber(4), {
+        l1BlockNumber: 86n,
+        numL1ToL2Messages: 0,
+        previousArchive: cp3.blocks.at(-1)!.archive,
+        signers,
+      });
+      fake.setL1BlockNumber(87n);
+      await archiver.syncImmediate();
+
+      expect(await archiver.getCheckpointNumber()).toEqual(CheckpointNumber(2));
+      expect(flagged).toEqual([cp4.number]);
     }, 15_000);
 
     it('refetches a valid checkpoint whose blob fetch failed after a later checkpoint in its batch was rejected', async () => {
@@ -3080,6 +3126,7 @@ describe('Archiver Sync', () => {
     it('keeps the first invalid checkpoint as the status when its descendant arrives in a later batch', async () => {
       // One slot of L1 blocks per batch: each checkpoint below lands in its own batch.
       await useArchiver({ batchSize: 1 });
+      const flagged = collectInvalidDescendants();
       const { checkpoint: cp1 } = await addValidCheckpoint(1, 70n);
       const { checkpoint: badCp2 } = await addInvalidCheckpoint(2, 75n, cp1);
       const { checkpoint: cp3 } = await addValidCheckpoint(3, 80n, badCp2);
@@ -3092,6 +3139,7 @@ describe('Archiver Sync', () => {
       assert(!status.valid);
       expect(status.checkpoint.checkpointNumber).toEqual(CheckpointNumber(2));
       expect(status.checkpoint.archive).toEqual(badCp2.archive.root);
+      expect(flagged).toEqual([cp3.number]);
       expect(await archiverStore.blocks.getRejectedCheckpoint(cp3.number, cp3.archive.root)).toEqual(
         expect.objectContaining({ reason: 'descends-from-invalid-attestations' }),
       );

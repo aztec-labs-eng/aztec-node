@@ -76,6 +76,7 @@ export type CheckpointIngestorDeps = {
   epochCache: EpochCache;
   stores: ArchiverDataStores;
   updater: ArchiverDataStoreUpdater;
+  rejectedChainStillOnL1: (tip: RejectedCheckpoint, l1BlockNumber: bigint) => Promise<boolean>;
   events: ArchiverEmitter;
   instrumentation: ArchiverInstrumentation;
   l1Constants: L1RollupConstants;
@@ -351,6 +352,8 @@ export class CheckpointIngestor {
     // record when the batch is persisted, so without this map the children later in the batch would see their parent
     // as rejected.
     const acceptedArchiveRoots = new Map<CheckpointNumber, string>();
+    // Each descendant read in this batch inherits its parent's result, so a run of descendants needs one L1 walk.
+    const rejectedChainsOnL1 = new Map<CheckpointNumber, boolean>();
 
     for (const [index, resolved] of resolvedCheckpoints.entries()) {
       const { checkpoint: calldataCheckpoint, validationResult: resolvedValidationResult } = resolved;
@@ -391,6 +394,8 @@ export class CheckpointIngestor {
         // is detected and skipped (rather than tripping the addCheckpoints consecutive-number
         // check and causing the sync point to roll back in a loop).
         await this.recordRejected(calldataCheckpoint, 'invalid-attestations');
+        // Its own attestations justify reporting descendants even if replay hasn't cleared older rejections yet.
+        rejectedChainsOnL1.set(calldataCheckpoint.checkpointNumber, true);
 
         continue;
       }
@@ -416,12 +421,19 @@ export class CheckpointIngestor {
           },
         );
 
-        this.deps.events.emit(L2BlockSourceEvents.DescendentOfInvalidAttestationsCheckpointDetected, {
-          type: L2BlockSourceEvents.DescendentOfInvalidAttestationsCheckpointDetected,
-          checkpoint: descendantInfo,
-          ancestorArchiveRoot: rejectedAncestor.archiveRoot,
-          ancestorCheckpointNumber: rejectedAncestor.checkpointNumber,
-        });
+        // Sync can replay a stale rejection after an L1 reorg, but it cannot retract an event already sent.
+        const stillOnL1 =
+          rejectedChainsOnL1.get(parentNumber) ??
+          (await this.deps.rejectedChainStillOnL1(rejectedAncestor, calldataCheckpoint.l1.blockNumber));
+        rejectedChainsOnL1.set(calldataCheckpoint.checkpointNumber, stillOnL1);
+        if (stillOnL1) {
+          this.deps.events.emit(L2BlockSourceEvents.DescendentOfInvalidAttestationsCheckpointDetected, {
+            type: L2BlockSourceEvents.DescendentOfInvalidAttestationsCheckpointDetected,
+            checkpoint: descendantInfo,
+            ancestorArchiveRoot: rejectedAncestor.archiveRoot,
+            ancestorCheckpointNumber: rejectedAncestor.checkpointNumber,
+          });
+        }
 
         // Persist this chainpoint as rejected as well, so we can construct a chain of
         // skipped checkpoints starting from the first one with invalid attestations.

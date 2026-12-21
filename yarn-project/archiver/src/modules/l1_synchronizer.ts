@@ -115,6 +115,7 @@ export class ArchiverL1Synchronizer implements Traceable {
         epochCache,
         stores,
         updater: this.updater,
+        rejectedChainStillOnL1: (tip, blockNumber) => this.rejectedChainStillOnL1(tip, blockNumber),
         events,
         instrumentation,
         l1Constants,
