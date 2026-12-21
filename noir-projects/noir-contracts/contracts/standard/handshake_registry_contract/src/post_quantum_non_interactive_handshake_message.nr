@@ -4,28 +4,27 @@ use aztec::{
     ephemeral::EphemeralArray,
     keys::{
         ephemeral::generate_positive_ephemeral_key_pair,
-        hybrid_shared_secret::{AppSiloedHybridSharedSecret, create_app_siloed_hybrid_shared_secret},
-        post_quantum::{mlkem768::{KEM_CIPHERTEXT_SIZE_IN_FIELDS, KemCiphertext}, registry::get_post_quantum_public_key},
+        hybrid_shared_secret::{
+            AppSiloedHybridSharedSecret, create_app_siloed_hybrid_shared_secret, unmask_hybrid_key_share,
+        },
+        post_quantum::{mlkem768::KEM_CIPHERTEXT_SIZE_IN_FIELDS, registry::get_post_quantum_public_key},
     },
     messages::{
         delivery::handshake::HandshakeDetails, encoding::MESSAGE_CIPHERTEXT_LEN,
         processing::log_retrieval_response::LogRetrievalResponse,
     },
-    oracle::{hybrid_shared_secret::get_hybrid_shared_secret, shared_secret::get_shared_secret},
+    oracle::{hybrid_shared_secret::get_hybrid_shared_secret, random::random},
     protocol::{
         address::AztecAddress,
-        hash::{compute_log_tag, poseidon2_hash, poseidon2_hash_with_separator},
+        hash::{compute_log_tag, poseidon2_hash},
         logging::warn_log_format,
         traits::ToField,
     },
-    utils::{math::div_ceil, point::point_from_x_coord_and_sign},
+    utils::math::div_ceil,
 };
 
 /// Domain separator for the tags of the logs of [`PostQuantumNonInteractiveHandshakeMessage`]s.
 global DOM_SEP__POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_LOG_TAG: u32 = 3574278114;
-
-/// Domain separator for the masks of the fields of [`PostQuantumNonInteractiveHandshakeMessage`]s.
-global DOM_SEP__POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_FIELD_MASK: u32 = 1858496100;
 
 /// Number of KEM ciphertext fields in each log of a [`PostQuantumNonInteractiveHandshakeMessage`], whose first field
 /// holds an x-coordinate.
@@ -41,26 +40,24 @@ pub(crate) global POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT: u32 
 /// [`PostQuantumNonInteractiveHandshakeMessage::emit`] when they establish the handshake. It is the post-quantum
 /// counterpart of
 /// [`NonInteractiveHandshakeMessage`](crate::non_interactive_handshake_message::NonInteractiveHandshakeMessage), and
-/// carries the ephemeral public key and KEM ciphertext of the handshake's hybrid shared secret.
+/// carries the [key share](aztec::keys::hybrid_shared_secret::HybridKeyShare) of the handshake's hybrid shared secret.
 ///
-/// The KEM ciphertext does not fit in a single log, so the message is emitted in
+/// The key share does not fit in a single log, so the message is emitted in
 /// [`POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT`] logs. Their tags derive from the recipient's address
 /// and each log's index in the message (see [`compute_post_quantum_non_interactive_handshake_log_tag`]), as the
 /// recipient shares no secret with the sender yet from which to derive them.
 ///
 /// ## Implementation Details
 ///
-/// The first log starts with the x-coordinate of the ephemeral public key, and the others with a random x-coordinate,
-/// so that every log starts like those of other messages. The rest of the logs hold the KEM ciphertext, padded with
-/// zeros, with each field masked with a mask derived from the ECDH shared secret of the hybrid shared secret, so that
-/// they look uniformly random to anyone who cannot derive that secret.
+/// The first log starts with the x-coordinate of the key share's ephemeral public key, and the others with a random
+/// x-coordinate, so that every log starts like those of other messages. The rest of the logs hold the key share's
+/// [masked KEM ciphertext](AppSiloedHybridSharedSecret::masked_kem_ciphertext), followed by random fields that fill
+/// the last log, so that they look uniformly random to anyone other than the sender and the recipient.
 ///
-/// The mask derives from the ECDH shared secret because the recipient derives it from the ephemeral public key alone,
-/// which the first log carries unmasked, while deriving the KEM shared secret takes the KEM ciphertext that the mask
-/// hides. Someone able to break the recipient's address key, for example with a quantum computer, can therefore unmask
-/// the KEM ciphertext. That does not reveal the handshake secret, as the KEM ciphertext alone does not reveal the KEM
-/// shared secret: it only reveals that the logs are a post-quantum non-interactive handshake with the recipient, which
-/// their tags already reveal to anyone who knows the recipient's address.
+/// Someone able to break the recipient's address key, for example with a quantum computer, can unmask the KEM
+/// ciphertext, but cannot derive the KEM shared secret from it. They learn only that the logs are a post-quantum
+/// non-interactive handshake with the recipient, which their tags already reveal to anyone who knows the recipient's
+/// address.
 pub struct PostQuantumNonInteractiveHandshakeMessage {
     recipient: AztecAddress,
     payloads: [[Field; MESSAGE_CIPHERTEXT_LEN]; POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT],
@@ -69,23 +66,22 @@ pub struct PostQuantumNonInteractiveHandshakeMessage {
 impl PostQuantumNonInteractiveHandshakeMessage {
     /// Creates the message for the handshake with `recipient` whose hybrid shared secret is `hybrid_shared_secret`.
     unconstrained fn new(recipient: AztecAddress, hybrid_shared_secret: AppSiloedHybridSharedSecret) -> Self {
-        let mask_key = hybrid_shared_secret.ecdh_shared_secret;
+        let masked_kem_ciphertext = hybrid_shared_secret.masked_kem_ciphertext();
 
         let mut payloads = [[0; MESSAGE_CIPHERTEXT_LEN]; POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT];
         for i in 0..payloads.len() {
             payloads[i][0] = if i == 0 {
-                hybrid_shared_secret.eph_pk.x
+                hybrid_shared_secret.key_share.eph_pk.x
             } else {
                 generate_positive_ephemeral_key_pair().1.x
             };
             for j in 0..KEM_CIPHERTEXT_FIELDS_PER_LOG {
                 let index = i * KEM_CIPHERTEXT_FIELDS_PER_LOG + j;
-                let field = if index < KEM_CIPHERTEXT_SIZE_IN_FIELDS {
-                    hybrid_shared_secret.kem_ciphertext.fields[index]
+                payloads[i][1 + j] = if index < KEM_CIPHERTEXT_SIZE_IN_FIELDS {
+                    masked_kem_ciphertext[index]
                 } else {
-                    0
+                    random()
                 };
-                payloads[i][1 + j] = field + compute_field_mask(mask_key, index);
             }
         }
 
@@ -200,67 +196,51 @@ unconstrained fn get_post_quantum_non_interactive_handshake_secret(
     // Because the contnt of the logs is unconstrained, we must accept invalid input and not panic, as that would allow
     // a malicious sender to cause for the recipient's sync process to fail.
 
-    let tx_hash = logs[0].tx_hash;
-    let first_log_unsiloed_tag = compute_post_quantum_non_interactive_handshake_log_tag(recipient, 0);
-    let eph_pk = point_from_x_coord_and_sign(logs[0].log_payload.get(0), true);
-    let mask_key = eph_pk.and_then(|eph_pk| get_shared_secret(recipient, eph_pk, contract_address));
-    if eph_pk.is_none() {
-        warn_log_format(
-            "Ignoring post-quantum non-interactive handshake message of tx {0} whose first log has unsiloed tag {1}: its ephemeral public key is invalid",
-            [tx_hash, first_log_unsiloed_tag],
-        );
-    } else if mask_key.is_none() {
-        warn_log_format(
-            "Ignoring post-quantum non-interactive handshake message of tx {0} whose first log has unsiloed tag {1}: cannot derive the shared secret of its ephemeral public key for {2}",
-            [tx_hash, first_log_unsiloed_tag, recipient.to_field()],
-        );
-    }
-
-    if mask_key.is_some() {
-        let mut kem_ciphertext = KemCiphertext { fields: [0; KEM_CIPHERTEXT_SIZE_IN_FIELDS] };
-        for i in 0..logs.len() {
-            for j in 0..KEM_CIPHERTEXT_FIELDS_PER_LOG {
-                let index = i * KEM_CIPHERTEXT_FIELDS_PER_LOG + j;
-                if index < KEM_CIPHERTEXT_SIZE_IN_FIELDS {
-                    kem_ciphertext.fields[index] =
-                        logs[i].log_payload.get(1 + j) - compute_field_mask(mask_key.unwrap(), index);
-                }
+    let mut masked_kem_ciphertext = [0; KEM_CIPHERTEXT_SIZE_IN_FIELDS];
+    for i in 0..logs.len() {
+        for j in 0..KEM_CIPHERTEXT_FIELDS_PER_LOG {
+            let index = i * KEM_CIPHERTEXT_FIELDS_PER_LOG + j;
+            if index < KEM_CIPHERTEXT_SIZE_IN_FIELDS {
+                masked_kem_ciphertext[index] = logs[i].log_payload.get(1 + j);
             }
         }
-
-        let handshake_secret = get_hybrid_shared_secret(recipient, eph_pk.unwrap(), kem_ciphertext, contract_address);
-        if handshake_secret.is_none() {
-            warn_log_format(
-                "Ignoring post-quantum non-interactive handshake message of tx {0} whose first log has unsiloed tag {1}: its KEM ciphertext is malformed or not masked for {2}",
-                [tx_hash, first_log_unsiloed_tag, recipient.to_field()],
-            );
-        }
-        handshake_secret
-    } else {
-        Option::none()
     }
-}
 
-/// Computes the mask of the field at `index` of the KEM ciphertext of a message whose mask key is `mask_key`.
-fn compute_field_mask(mask_key: Field, index: u32) -> Field {
-    poseidon2_hash_with_separator(
-        [mask_key, index as Field],
-        DOM_SEP__POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_FIELD_MASK,
+    let handshake_secret = unmask_hybrid_key_share(
+        recipient,
+        logs[0].log_payload.get(0),
+        masked_kem_ciphertext,
+        contract_address,
     )
+        .and_then(|key_share| get_hybrid_shared_secret(recipient, key_share, contract_address));
+    if handshake_secret.is_none() {
+        warn_log_format(
+            "Ignoring post-quantum non-interactive handshake message of tx {0} whose first log has unsiloed tag {1}: cannot derive a hybrid shared secret for {2} from its key share",
+            [
+                logs[0].tx_hash,
+                compute_post_quantum_non_interactive_handshake_log_tag(recipient, 0),
+                recipient.to_field(),
+            ],
+        );
+    }
+    handshake_secret
 }
 
 mod test {
     use crate::handshake_secret::test::derived;
     use crate::sync::discovered_handshakes::{DiscoveredHandshake, get_all_discovered_handshakes, origin_block_numbers};
     use super::{
-        create_post_quantum_non_interactive_handshake, DOM_SEP__POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_FIELD_MASK,
-        DOM_SEP__POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_LOG_TAG,
-        POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT, PostQuantumNonInteractiveHandshakeMessage,
-        process_post_quantum_non_interactive_handshake_messages,
+        create_post_quantum_non_interactive_handshake, DOM_SEP__POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_LOG_TAG,
+        KEM_CIPHERTEXT_FIELDS_PER_LOG, POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT,
+        PostQuantumNonInteractiveHandshakeMessage, process_post_quantum_non_interactive_handshake_messages,
     };
     use aztec::{
         ephemeral::EphemeralArray,
-        messages::{delivery::handshake::HandshakeDetails, processing::log_retrieval_response::LogRetrievalResponse},
+        keys::post_quantum::mlkem768::KEM_CIPHERTEXT_SIZE_IN_FIELDS,
+        messages::{
+            delivery::handshake::HandshakeDetails, encoding::MESSAGE_CIPHERTEXT_LEN,
+            processing::log_retrieval_response::LogRetrievalResponse,
+        },
         oracle::block_reference::BlockReference,
         protocol::address::AztecAddress,
         test::helpers::{
@@ -386,9 +366,9 @@ mod test {
     /// The most masked fields of a message that may fit in 31 bytes without failing
     /// `masked_fields_do_not_reveal_a_kem_ciphertext`.
     ///
-    /// A message's logs hold 42 fields after their x-coordinates. Unmasked, all of them fit in 31 bytes. Masked, each
-    /// looks uniformly random, and fits with a probability of about 1 in 48, so more than 7 of them fit with a
-    /// probability of only about 2e-6.
+    /// A message's logs hold 42 fields after their x-coordinates, 36 of which would hold a KEM ciphertext unmasked, and
+    /// fit in 31 bytes. Masked or random, each looks uniformly random, and fits with a probability of about 1 in 48, so
+    /// more than 7 of them fit with a probability of only about 2e-6.
     global MAX_MASKED_FIELDS_THAT_FIT: u32 = 7;
 
     /// Unmasked, every field of a KEM ciphertext fits in 31 bytes, which would set these logs apart from those of other
@@ -407,6 +387,20 @@ mod test {
             }
         }
         assert(fields_that_fit <= MAX_MASKED_FIELDS_THAT_FIT);
+    }
+
+    /// Padding that repeated across messages would set their last logs apart from those of other messages.
+    #[test]
+    unconstrained fn the_last_log_is_padded_with_fields_that_differ_between_messages() {
+        let (env, registry_address, recipient) = setup();
+        let (message, _) = create_handshake(env, registry_address, recipient);
+        let (other_message, _) = create_handshake(env, registry_address, recipient);
+
+        let last_log = POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT - 1;
+        let first_padding_field = 1 + KEM_CIPHERTEXT_SIZE_IN_FIELDS - last_log * KEM_CIPHERTEXT_FIELDS_PER_LOG;
+        for j in first_padding_field..MESSAGE_CIPHERTEXT_LEN {
+            assert(other_message.payloads[last_log][j] != message.payloads[last_log][j]);
+        }
     }
 
     #[test]
@@ -562,10 +556,6 @@ mod test {
         assert_eq(
             DOM_SEP__POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_LOG_TAG,
             derived("post_quantum_non_interactive_handshake_log_tag"),
-        );
-        assert_eq(
-            DOM_SEP__POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_FIELD_MASK,
-            derived("post_quantum_non_interactive_handshake_field_mask"),
         );
     }
 }

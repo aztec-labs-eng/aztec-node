@@ -71,10 +71,9 @@ unconstrained fn decrypt_message_ciphertext(
     contract_address: AztecAddress,
 ) -> Option<BoundedVec<Field, MESSAGE_PLAINTEXT_LEN>> {
     messaging_secret.and_then(|secret| aes128::decrypt_with_messaging_secret(message_ciphertext, secret)).or_else(|| {
-        // Having a messaging secret does not mean that the message is encrypted with it. Offchain messages don't reveal
-        // whether they are encrypted with their hybrid messaging secret or with the address keys, so those encrypted
-        // with the address keys come with a messaging secret too. Contracts that are upgraded from a version that did
-        // not encrypt onchain messages with messaging secrets to one that does also need to process older messages.
+        // Having a messaging secret does not mean that the message is encrypted with it: contracts that are upgraded
+        // from a version that did not encrypt onchain messages with messaging secrets to one that does also need to
+        // process older messages.
         //
         // However, this opens the door for an annoying situation: a message encrypted with no messaging secret might
         // still be successfully decrypted into garbage data which nonetheless has the right shape for a message. Its
