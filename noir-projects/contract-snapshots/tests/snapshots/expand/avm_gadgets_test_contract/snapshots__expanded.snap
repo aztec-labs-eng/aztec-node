@@ -307,7 +307,7 @@ contract AvmGadgetsTest {
 
         pub fn offchain_receive(self, messages: aztec::ephemeral::EphemeralArray<aztec::messages::processing::offchain::OffchainMessage>) -> aztec::context::calls::UtilityCall<16, 1, ()> {
             let serialized_params: [Field; 1] = <aztec::unconstrained_array::UnconstrainedArray<aztec::messages::processing::offchain::OffchainMessage, aztec::ephemeral::EphemeralOracles> as aztec::protocol::traits::Serialize>::serialize(messages);
-            let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(314929696_Field);
+            let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(1982606706_Field);
             aztec::context::calls::UtilityCall::<16, 1, ()>::new(self.target_contract, selector, "offchain_receive", serialized_params)
         }
     }

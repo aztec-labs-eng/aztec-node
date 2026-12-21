@@ -10,8 +10,8 @@ use aztec::{
             handshake::HandshakeDetails, messaging_secret_derivation::get_recipient_tsk_messaging_secret,
             raw_tag_from_secret_and_index, unconstrained_log_tag_from_raw_tag,
         },
-        encoding::{encode_message, MAX_MESSAGE_CONTENT_LEN, MESSAGE_CIPHERTEXT_LEN},
-        encryption::aes128,
+        encoding::{encode_message, MAX_MESSAGE_CONTENT_LEN},
+        encryption::{aes128, EncryptedMessage},
         msg_type::custom_msg_type_id,
         processing::ResolvedTx,
     },
@@ -37,7 +37,7 @@ pub struct InteractiveHandshakeMessage {
     expiration_timestamp: u64,
     /// The tag of the log that emits the message, before domain separation.
     pub(crate) raw_tag: Field,
-    ciphertext: [Field; MESSAGE_CIPHERTEXT_LEN],
+    encrypted_message: EncryptedMessage,
 }
 
 impl InteractiveHandshakeMessage {
@@ -48,8 +48,8 @@ impl InteractiveHandshakeMessage {
     ///
     /// ## Privacy
     ///
-    /// The message is safe to hand to the sender for them to publicly distribute: its ciphertext is encrypted with, and
-    /// its raw tag derived from, a messaging secret that only `recipient` can compute, so neither reveals anything to
+    /// The message is safe to hand to the sender for them to publicly distribute: it is encrypted with, and its
+    /// raw tag derived from, a messaging secret that only `recipient` can compute, so neither reveals anything to
     /// anyone else (including an attacker with a quantum computer). Each index must be used for a single message,
     /// however: messages that share one have the same tag, so anyone could tell that they share a recipient.
     ///
@@ -63,14 +63,11 @@ impl InteractiveHandshakeMessage {
         expiration_timestamp: u64,
     ) -> Self {
         let secret = get_recipient_tsk_messaging_secret(recipient);
-        Self {
-            expiration_timestamp,
-            raw_tag: raw_tag_from_secret_and_index(secret, index),
-            ciphertext: aes128::encrypt_with_messaging_secret(
-                encode_message(INTERACTIVE_HANDSHAKE_MSG_TYPE_ID, 0, [shared_secret]),
-                secret,
-            ),
-        }
+        let encrypted_message = aes128::encrypt_with_messaging_secret(
+            encode_message(INTERACTIVE_HANDSHAKE_MSG_TYPE_ID, 0, [shared_secret]),
+            secret,
+        );
+        Self { expiration_timestamp, raw_tag: raw_tag_from_secret_and_index(secret, index), encrypted_message }
     }
 
     /// Emits the message in a private log, in a transaction that expires by the message's expiration timestamp.
@@ -81,7 +78,9 @@ impl InteractiveHandshakeMessage {
         // a constrained message, which could interfere with a constrained sequence.
         context.emit_private_log_unsafe(
             unconstrained_log_tag_from_raw_tag(self.raw_tag),
-            BoundedVec::from_array(self.ciphertext),
+            BoundedVec::from_array(
+                [self.encrypted_message.salt].concat(self.encrypted_message.ciphertext),
+            ),
         );
     }
 }
@@ -153,12 +152,14 @@ mod test {
                 messaging_secret_derivation::get_recipient_tsk_messaging_secret,
             },
             discovery::process_message::process_message_ciphertext,
-            encoding::{MAX_MESSAGE_CONTENT_LEN, MESSAGE_CIPHERTEXT_LEN},
+            encoding::MAX_MESSAGE_CONTENT_LEN,
+            encryption::EncryptedMessage,
             logs::note::MAX_NOTE_PACKED_LEN,
             processing::ResolvedTx,
         },
         protocol::{address::AztecAddress, traits::Hash},
         test::helpers::test_environment::TestEnvironment,
+        utils::array,
     };
     use std::test::OracleMock;
 
@@ -271,16 +272,14 @@ mod test {
 
         // TXE does not publish the private logs of a private context, so the recipient processes the emitted log as
         // their sync does once it finds it.
-        let (ciphertext, messaging_secret) = env.private_context_at(registry_address, |context| {
+        let (message, messaging_secret) = env.private_context_at(registry_address, |context| {
             emit_message(context, recipient);
             emit_handshake_secret_nullifier(context, recipient, SHARED_SECRET);
 
+            // The log holds the tag, the salt and the ciphertext.
             let log = (*context).finish().private_logs.array[0].inner.log;
-            let mut ciphertext: BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN> = BoundedVec::new();
-            for i in 1..log.length {
-                ciphertext.push(log.fields[i]);
-            }
-            (ciphertext, get_recipient_tsk_messaging_secret(recipient))
+            let message = EncryptedMessage { salt: log.fields[1], ciphertext: array::subarray(log.fields, 2) };
+            (message, get_recipient_tsk_messaging_secret(recipient))
         });
 
         env.utility_context_at(registry_address, |_| {
@@ -289,8 +288,8 @@ mod test {
                 no_note_hash,
                 no_note_nullifier,
                 Option::some(process_interactive_handshake_message),
-                ciphertext,
-                Option::some(messaging_secret),
+                message,
+                messaging_secret,
                 resolved_tx(),
                 recipient,
             );

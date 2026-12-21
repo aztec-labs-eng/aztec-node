@@ -1,5 +1,8 @@
 //! Math utilities.
 
+/// 2^248: the values below it fit in 31 bytes.
+pub global TWO_POW_248: Field = 2.pow_32(248);
+
 /// Returns `numerator / denominator` rounded up.
 pub comptime fn div_ceil(numerator: u32, denominator: u32) -> u32 {
     let quotient = numerator / denominator;

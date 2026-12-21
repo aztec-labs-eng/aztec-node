@@ -108,6 +108,7 @@ import { type FactCollection, toNoirFactCollection } from '../noir-structs/fact_
 import type { FieldChunks } from '../noir-structs/field_chunks.js';
 import type { LogRetrievalRequest } from '../noir-structs/log_retrieval_request.js';
 import type { LogRetrievalResponse } from '../noir-structs/log_retrieval_response.js';
+import { LEGACY_STREAM_KINDS } from '../noir-structs/messaging_secret_kind.js';
 import type { MlKemEncapsulationResultData } from '../noir-structs/ml_kem_encapsulation_result_data.js';
 import type { NoteData } from '../noir-structs/note_data.js';
 import type { NoteOrigin } from '../noir-structs/note_origin.js';
@@ -843,10 +844,26 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   }
 
   /** Fetches pending tagged logs into a freshly allocated ephemeral array and returns it. */
-  public async getPendingTaggedLogsV5(
+  public getPendingTaggedLogsV6(
     scope: AztecAddress,
     secretKinds: BoundedVec<MessagingSecretKind>,
-    legacySecretKinds: BoundedVec<MessagingSecretKind>,
+    providedSecrets: EphemeralArray<ProvidedSecret>,
+  ): Promise<EphemeralArray<PendingTaggedLog>> {
+    return this.#getPendingTaggedLogs(scope, secretKinds.data, [], providedSecrets);
+  }
+
+  /** Fetches the pending tagged logs of legacy streams into a freshly allocated ephemeral array and returns it. */
+  public getPendingTaggedLogsFromLegacyStreams(
+    scope: AztecAddress,
+    providedSecrets: EphemeralArray<ProvidedSecret>,
+  ): Promise<EphemeralArray<PendingTaggedLog>> {
+    return this.#getPendingTaggedLogs(scope, [], LEGACY_STREAM_KINDS, providedSecrets);
+  }
+
+  async #getPendingTaggedLogs(
+    scope: AztecAddress,
+    secretKinds: MessagingSecretKind[],
+    legacySecretKinds: MessagingSecretKind[],
     providedSecrets: EphemeralArray<ProvidedSecret>,
   ): Promise<EphemeralArray<PendingTaggedLog>> {
     const secrets = providedSecrets
@@ -857,8 +874,8 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     const retrievedLogs = await logService.fetchTaggedLogs(
       this.contractAddress,
       scope,
-      secretKinds.data,
-      legacySecretKinds.data,
+      secretKinds,
+      legacySecretKinds,
       secrets,
     );
 
