@@ -11,6 +11,7 @@ import type { AttesterAccount, BLSAccount, EthAccount } from '@aztec-labs/node-k
 import { jest } from '@jest/globals';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { Buffer } from 'buffer';
+import { getAddress } from 'viem';
 import { generateMnemonic, mnemonicToAccount, privateKeyToAddress } from 'viem/accounts';
 
 import { assertWithinProofOfPossessionGasLimit, processAttesterAccounts } from './staker.js';
@@ -265,6 +266,36 @@ describe('staker command', () => {
       expect(results.map(r => r.attester.toLowerCase())).toEqual([address]);
       const expectedG1 = await computeBn254G1PublicKey(blsPrivateKey as string);
       expect(results[0].publicKeyG1.x).toBe('0x' + expectedG1.x.toString(16).padStart(64, '0'));
+    });
+
+    it('should print every attester address checksummed, however its ETH account is given', async () => {
+      const { ethPrivateKey, blsPrivateKey } = deriveKeysFromMnemonic(generateRandomMnemonic());
+      const bareAddress = '0xd8da6bf26964af9d7eed9e03e53415d37aa96045';
+      const remoteSignerAddress = '0xab5801a7d398351b8be11c439e05c5b3259aec9b';
+      const remoteSigner = { address: remoteSignerAddress, remoteSignerUrl: 'http://test' };
+
+      const loaded = await processAttesterAccounts(
+        attesterFromKeystore([
+          { eth: bareAddress, bls: blsPrivateKey },
+          { eth: remoteSigner, bls: blsPrivateKey },
+        ]),
+        mockGse,
+      );
+      const inMemory = await processAttesterAccounts(
+        [
+          { eth: remoteSigner as unknown as EthAccount, bls: blsPrivateKey },
+          { eth: ethPrivateKey, bls: blsPrivateKey },
+        ],
+        mockGse,
+      );
+      const results = [...loaded, ...inMemory];
+
+      expect(results.map(r => r.attester)).toEqual([
+        getAddress(bareAddress),
+        getAddress(remoteSignerAddress),
+        getAddress(remoteSignerAddress),
+        privateKeyToAddress(ethPrivateKey as `0x${string}`),
+      ]);
     });
 
     it('should warn about each attester it skips and say why', async () => {

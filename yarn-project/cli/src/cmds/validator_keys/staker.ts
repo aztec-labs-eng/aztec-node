@@ -145,7 +145,7 @@ async function decryptEthKey(eth: EthAccount, password?: string): Promise<string
 async function getEthAddress(eth: EthAccount | string, password?: string): Promise<EthAddress | undefined> {
   // Case 1: It's a private key string - derive the address
   if (isEthPrivateKey(eth)) {
-    return privateKeyToAddress(eth as `0x${string}`) as unknown as EthAddress;
+    return EthAddress.fromString(privateKeyToAddress(eth as `0x${string}`));
   }
 
   // Case 2: It's just an address directly (EthRemoteSignerAccount can be just EthAddress). The keystore loader parses
@@ -154,19 +154,21 @@ async function getEthAddress(eth: EthAccount | string, password?: string): Promi
     return eth;
   }
   if (isEthAddress(eth)) {
-    return eth as unknown as EthAddress;
+    return EthAddress.fromString(eth);
   }
 
-  // Case 3: It's an object with an address property (remote signer config)
+  // Case 3: It's an object with an address property (remote signer config). The loader parses the address into an
+  // EthAddress, while `validator-keys new` passes the string.
   if (typeof eth === 'object' && eth !== null && 'address' in eth) {
-    return (eth as any).address as EthAddress;
+    const address: unknown = eth.address;
+    return address instanceof EthAddress ? address : EthAddress.fromString(String(address));
   }
 
   // Case 4: It's an encrypted keystore file - decrypt and derive address
   if (isEncryptedKeyFileConfig(eth)) {
     const privateKey = await decryptEthKey(eth, password);
     if (privateKey) {
-      return privateKeyToAddress(privateKey as `0x${string}`) as unknown as EthAddress;
+      return EthAddress.fromString(privateKeyToAddress(privateKey as `0x${string}`));
     }
     return undefined;
   }
@@ -211,7 +213,7 @@ async function processAttester(
 
   if (!hasBlsAccount) {
     log?.(
-      `Skipping attester ${ethAddress ?? ethKeystorePath}: it has no BLS key, which registering it as a validator needs`,
+      `Skipping attester ${ethAddress?.toChecksumString() ?? ethKeystorePath}: it has no BLS key, which registering it as a validator needs`,
     );
     return undefined;
   }
@@ -220,7 +222,9 @@ async function processAttester(
     return undefined;
   }
   if (!blsPrivateKey) {
-    log?.(`Skipping attester ${ethAddress}: its BLS key is in an encrypted keystore and no password was given`);
+    log?.(
+      `Skipping attester ${ethAddress.toChecksumString()}: its BLS key is in an encrypted keystore and no password was given`,
+    );
     return undefined;
   }
 
@@ -233,7 +237,7 @@ async function processAttester(
   const registrationTuple = await gse.makeRegistrationTuple(bn254SecretKeyFieldElement.toBigInt());
 
   return {
-    attester: String(ethAddress),
+    attester: ethAddress.toChecksumString(),
     publicKeyG1: {
       x: '0x' + g1PublicKey.x.toString(16).padStart(64, '0'),
       y: '0x' + g1PublicKey.y.toString(16).padStart(64, '0'),
