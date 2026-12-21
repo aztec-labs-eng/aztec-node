@@ -2,12 +2,14 @@ import { type L1ReaderConfig, l1ReaderConfigMappings } from '@aztec-labs/ethereu
 import {
   type ConfigMappingsType,
   booleanConfigHelper,
+  enumConfigHelper,
   getDefaultConfig,
   numberConfigHelper,
   optionalNumberConfigHelper,
 } from '@aztec-labs/foundation/config';
 import { pickConfigMappings } from '@aztec-labs/foundation/config';
 import { type ChainConfig, chainConfigMappings } from '@aztec-labs/stdlib/config';
+import { PROVER_TEST_DELAY_TYPES } from '@aztec-labs/stdlib/interfaces/server';
 import { type DataStoreConfig, dataConfigMappings } from '@aztec-labs/stdlib/kv-store';
 import { ProvingRequestType } from '@aztec-labs/stdlib/proofs';
 import { z } from 'zod';
@@ -108,7 +110,7 @@ export const ProverAgentConfig = z.object({
   /** Whether to construct real proofs */
   realProofs: z.boolean(),
   /** The type of artificial delay to introduce */
-  proverTestDelayType: z.enum(['fixed', 'realistic']),
+  proverTestDelayType: z.enum(PROVER_TEST_DELAY_TYPES),
   /** If using fixed delay, the time each operation takes. */
   proverTestDelayMs: z.number(),
   /** If using realistic delays, what percentage of realistic times to apply. */
@@ -173,7 +175,7 @@ export const proverAgentConfigMappings: ConfigMappingsType<ProverAgentConfig> = 
   proverTestDelayType: {
     env: 'PROVER_TEST_DELAY_TYPE',
     description: 'The type of artificial delay to introduce',
-    defaultValue: 'fixed',
+    ...enumConfigHelper(PROVER_TEST_DELAY_TYPES, 'fixed'),
   },
   proverTestDelayMs: {
     env: 'PROVER_TEST_DELAY_MS',

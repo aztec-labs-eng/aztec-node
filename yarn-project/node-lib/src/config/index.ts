@@ -1,4 +1,7 @@
-import { type ConfigMappingsType, booleanConfigHelper } from '@aztec-labs/foundation/config';
+import { type ConfigMappingsType, booleanConfigHelper, enumConfigHelper } from '@aztec-labs/foundation/config';
+
+/** Ways a node can obtain its initial state. */
+export const SYNC_MODES = ['full', 'snapshot', 'force-snapshot'] as const;
 
 export type SharedNodeConfig = {
   /** Whether to populate the genesis state with initial fee juice for the test accounts */
@@ -8,7 +11,7 @@ export type SharedNodeConfig = {
   /** Additional addresses to prefund with fee juice at genesis */
   prefundAddresses: string[];
   /** Sync mode: full to always sync via L1, snapshot to download a snapshot if there is no local data, force-snapshot to download even if there is local data. */
-  syncMode: 'full' | 'snapshot' | 'force-snapshot';
+  syncMode: (typeof SYNC_MODES)[number];
   /** Base URLs for snapshots index. Index file will be searched at `SNAPSHOTS_BASE_URL/aztec-L1_CHAIN_ID-VERSION-ROLLUP_ADDRESS/index.json` */
   snapshotsUrls?: string[];
   /** URL of the Web3Signer instance */
@@ -48,7 +51,7 @@ export const sharedNodeConfigMappings: ConfigMappingsType<SharedNodeConfig> = {
     env: 'SYNC_MODE',
     description:
       'Set sync mode to `full` to always sync via L1, `snapshot` to download a snapshot if there is no local data, `force-snapshot` to download even if there is local data.',
-    defaultValue: 'snapshot',
+    ...enumConfigHelper(SYNC_MODES, 'snapshot'),
   },
   snapshotsUrls: {
     env: 'SYNC_SNAPSHOTS_URLS',

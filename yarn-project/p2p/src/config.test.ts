@@ -3,9 +3,43 @@ import { FunctionSelector } from '@aztec-labs/stdlib/abi';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { Gas } from '@aztec-labs/stdlib/gas';
 
-import { getP2PDefaultConfig, parseAllowList } from './config.js';
+import { getP2PConfigFromEnv, getP2PDefaultConfig, parseAllowList } from './config.js';
 
 describe('config', () => {
+  describe('P2P_BROADCAST_PORT', () => {
+    let env: NodeJS.ProcessEnv;
+
+    beforeEach(() => {
+      env = process.env;
+      process.env = {};
+    });
+
+    afterEach(() => {
+      process.env = env;
+    });
+
+    it('reads the port as a number', () => {
+      process.env.P2P_BROADCAST_PORT = '40400';
+
+      expect(getP2PConfigFromEnv().p2pBroadcastPort).toBe(40400);
+    });
+
+    it.each(['abc', '70000', '-1', '0', '40400abc', '404.5'])('rejects %s, which is not a valid port', value => {
+      process.env.P2P_BROADCAST_PORT = value;
+
+      expect(() => getP2PConfigFromEnv()).toThrow(/P2P_BROADCAST_PORT/);
+    });
+
+    it.each([
+      ['1', 1],
+      ['65535', 65535],
+    ])('accepts the boundary port %s', (value, expected) => {
+      process.env.P2P_BROADCAST_PORT = value;
+
+      expect(getP2PConfigFromEnv().p2pBroadcastPort).toBe(expected);
+    });
+  });
+
   it('parses allow list with required selectors', async () => {
     const instanceFunction = { address: await AztecAddress.random(), selector: FunctionSelector.random() };
     const classFunction = { classId: Fr.random(), selector: FunctionSelector.random() };

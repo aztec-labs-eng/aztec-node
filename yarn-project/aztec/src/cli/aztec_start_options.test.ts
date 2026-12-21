@@ -43,6 +43,11 @@ describe('aztec_start_options commander integration', () => {
     expect(opts.port).toBe(1234);
   });
 
+  it('names the env var when its value fails to parse', () => {
+    process.env.SYNC_MODE = 'snapshots';
+    expect(() => buildCommandWith(['MISC'])).toThrow(/SYNC_MODE.*Invalid config value 'snapshots'/);
+  });
+
   it('maps namespaced flags to dotted keys', () => {
     const cmd = buildCommandWith(['P2P SUBSYSTEM']);
     cmd.parse(['node', 'cli', '--p2p.listenAddress', '1.2.3.4']);

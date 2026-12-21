@@ -1,4 +1,9 @@
-import { type ConfigMappingsType, booleanConfigHelper, numberConfigHelper } from '@aztec-labs/foundation/config';
+import {
+  type ConfigMappingsType,
+  booleanConfigHelper,
+  enumConfigHelper,
+  numberConfigHelper,
+} from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { z } from 'zod';
 
@@ -6,11 +11,14 @@ import { schemas, zodFor } from '../schemas/index.js';
 import type { TxHash } from '../tx/tx_hash.js';
 import type { ProvingJobConsumer } from './prover-broker.js';
 
+/** Artificial delay types the test prover can apply. */
+export const PROVER_TEST_DELAY_TYPES = ['fixed', 'realistic'] as const;
+
 export type ActualProverConfig = {
   /** Whether to construct real proofs */
   realProofs: boolean;
   /** The type of artificial delay to introduce */
-  proverTestDelayType: 'fixed' | 'realistic';
+  proverTestDelayType: (typeof PROVER_TEST_DELAY_TYPES)[number];
   /** If using fixed delay, the time each operation takes. */
   proverTestDelayMs: number;
   /** If using realistic delays, what percentage of realistic times to apply. */
@@ -46,7 +54,7 @@ export const ProverConfigSchema = zodFor<ProverConfig>()(
     nodeUrl: z.string().optional(),
     realProofs: z.boolean(),
     proverId: schemas.EthAddress.optional(),
-    proverTestDelayType: z.enum(['fixed', 'realistic']),
+    proverTestDelayType: z.enum(PROVER_TEST_DELAY_TYPES),
     proverTestDelayMs: z.number(),
     proverTestDelayFactor: z.number(),
     proverAgentCount: z.number(),
@@ -75,6 +83,7 @@ export const proverConfigMappings: ConfigMappingsType<ProverConfig> = {
   proverTestDelayType: {
     env: 'PROVER_TEST_DELAY_TYPE',
     description: 'The type of artificial delay to introduce',
+    ...enumConfigHelper(PROVER_TEST_DELAY_TYPES),
   },
   proverTestDelayMs: {
     env: 'PROVER_TEST_DELAY_MS',

@@ -32,12 +32,26 @@ export interface ConfigMapping<T> {
   }[];
 }
 
+/** The part of a mapping that a config helper supplies: a parser for the env value, and optionally a default. */
+type ConfigParser<T> = { parseEnv: (val: string) => T } & Pick<ConfigMapping<T>, 'defaultValue'>;
+
 export function isBooleanConfigValue<T>(obj: T, key: keyof T): boolean {
   return typeof obj[key] === 'boolean';
 }
 
+type IsPlainString<V> = [NonNullable<V>] extends [string] ? (string extends NonNullable<V> ? true : false) : false;
+
+/**
+ * Without `parseEnv` the raw env string becomes the value, so a mapping that reads an env var must declare `parseEnv`
+ * unless its field is a plain `string`.
+ */
+type ParsedFromEnv<V> =
+  IsPlainString<V> extends true
+    ? unknown
+    : { parseEnv: (val: string) => V } | { env?: undefined; fallback?: undefined };
+
 export type ConfigMappingsType<T> = {
-  [K in keyof T]-?: ConfigMapping<Required<T>[K]>;
+  [K in keyof T]-?: ConfigMapping<Required<T>[K]> & ParsedFromEnv<Required<T>[K]>;
 };
 
 /**
@@ -135,10 +149,7 @@ export function omitConfigMappings<T, K extends keyof T>(
  * @param validationFn - Optional extra validation applied to the parsed value; should throw on invalid input
  * @returns Object with parseEnv and default values for an integer config value
  */
-export function numberConfigHelper(
-  defaultVal: number,
-  validationFn?: (val: number) => void,
-): Pick<ConfigMapping<number>, 'parseEnv' | 'defaultValue'> {
+export function numberConfigHelper(defaultVal: number, validationFn?: (val: number) => void): ConfigParser<number> {
   return {
     parseEnv: (val: string): number => {
       const parsed = parseSafeInteger(val);
@@ -158,10 +169,7 @@ export function numberConfigHelper(
  * @param validationFn - Optional extra validation applied to the parsed value; should throw on invalid input
  * @returns Object with parseEnv and default values for a floating-point config value
  */
-export function floatConfigHelper(
-  defaultVal: number,
-  validationFn?: (val: number) => void,
-): Pick<ConfigMapping<number>, 'parseEnv' | 'defaultValue'> {
+export function floatConfigHelper(defaultVal: number, validationFn?: (val: number) => void): ConfigParser<number> {
   return {
     parseEnv: (val: string): number => {
       const parsed = parseFiniteNumber(val);
@@ -180,7 +188,7 @@ export function floatConfigHelper(
  * to the default.
  * @param defaultVal - The default value to use when the environment variable is unset
  */
-export function percentageConfigHelper(defaultVal: number): Pick<ConfigMapping<number>, 'parseEnv' | 'defaultValue'> {
+export function percentageConfigHelper(defaultVal: number): ConfigParser<number> {
   return {
     parseEnv: (val: string): number => {
       const parsed = parseFiniteNumber(val);
@@ -196,14 +204,12 @@ export function percentageConfigHelper(defaultVal: number): Pick<ConfigMapping<n
 
 /**
  * Generates parseEnv and default values for a numerical config value.
- * @param defaultVal - The default numerical value to use if the environment variable is not set or is invalid
+ * @param defaultVal - The default numerical value to use if the environment variable is not set
  * @returns Object with parseEnv and default values for a numerical config value
  */
-export function bigintConfigHelper(defaultVal: bigint): Pick<ConfigMapping<bigint>, 'parseEnv' | 'defaultValue'>;
-export function bigintConfigHelper(): Pick<ConfigMapping<bigint | undefined>, 'parseEnv' | 'defaultValue'>;
-export function bigintConfigHelper(
-  defaultVal?: bigint,
-): Pick<ConfigMapping<bigint | undefined>, 'parseEnv' | 'defaultValue'> {
+export function bigintConfigHelper(defaultVal: bigint): ConfigParser<bigint>;
+export function bigintConfigHelper(): ConfigParser<bigint>;
+export function bigintConfigHelper(defaultVal?: bigint): ConfigParser<bigint> {
   return {
     parseEnv: (val: string) => {
       // Handle scientific notation (e.g. "1e+23", "2E23") which BigInt() doesn't accept directly.
@@ -234,7 +240,7 @@ export function bigintConfigHelper(
  */
 export function optionalNumberConfigHelper(
   validationFn?: (val: number) => void,
-): Pick<ConfigMapping<number>, 'parseEnv'> {
+): Pick<ConfigParser<number>, 'parseEnv'> {
   return {
     parseEnv: (val: string) => {
       const parsed = parseSafeInteger(val);
@@ -244,27 +250,23 @@ export function optionalNumberConfigHelper(
   };
 }
 
-/** Generates parseEnv for an enum-like config value. */
-export function enumConfigHelper<T extends string>(
-  values: T[],
-  defaultValue: NoInfer<T>,
-): Pick<ConfigMapping<T>, 'parseEnv' | 'defaultValue'>;
-export function enumConfigHelper<T extends string>(
-  values: T[],
-): Pick<ConfigMapping<T | undefined>, 'parseEnv' | 'defaultValue'>;
-export function enumConfigHelper<T extends string>(
-  values: T[],
-  defaultValue?: NoInfer<T>,
-): Pick<ConfigMapping<T | undefined>, 'parseEnv' | 'defaultValue'> {
+/**
+ * Generates parseEnv for an enum-like config value. Matching ignores case and surrounding whitespace; any other value
+ * throws, listing the accepted ones.
+ */
+export function enumConfigHelper<T extends string>(values: readonly T[], defaultValue: NoInfer<T>): ConfigParser<T>;
+export function enumConfigHelper<T extends string>(values: readonly T[]): Pick<ConfigParser<T>, 'parseEnv'>;
+export function enumConfigHelper<T extends string>(values: readonly T[], defaultValue?: NoInfer<T>): ConfigParser<T> {
   return {
     parseEnv: (val: string) => {
       const sanitizedVal = val.trim().toLowerCase();
-      if (values.some(v => v.toLowerCase() === sanitizedVal)) {
-        return values.find(v => v.toLowerCase() === sanitizedVal)!;
+      const match = values.find(v => v.toLowerCase() === sanitizedVal);
+      if (match === undefined) {
+        throw new Error(`Invalid config value '${val}' (must be one of ${values.join(', ')})`);
       }
-      throw new Error(`Invalid config value '${val}' (must be one of ${values.join(', ')})`);
+      return match;
     },
-    defaultValue,
+    ...(defaultValue !== undefined && { defaultValue }),
   };
 }
 
@@ -287,10 +289,7 @@ export function booleanConfigHelper(
   };
 }
 
-export function secretValueConfigHelper<T>(parse: (val: string | undefined) => T): Pick<
-  ConfigMapping<SecretValue<T>>,
-  'parseEnv' | 'defaultValue'
-> & {
+export function secretValueConfigHelper<T>(parse: (val: string | undefined) => T): ConfigParser<SecretValue<T>> & {
   parseVal: (val: string) => SecretValue<T>;
 } {
   const wrap = (val: string) => new SecretValue(parse(val));

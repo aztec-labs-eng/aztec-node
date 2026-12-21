@@ -49,7 +49,10 @@ export type L1ContractAddresses = {
 export const L1ContractsNames = REQUIRED_L1_CONTRACT_ADDRESS_KEYS;
 
 const parseEnv = (val: string) => EthAddress.fromString(val);
-const addrEnv = (description: string, env?: ConfigMapping<EthAddress>['env']): ConfigMapping<EthAddress> => ({
+const addrEnv = (
+  description: string,
+  env?: ConfigMapping<EthAddress>['env'],
+): ConfigMapping<EthAddress> & { parseEnv: typeof parseEnv } => ({
   description,
   parseEnv,
   ...(env && { env }),
