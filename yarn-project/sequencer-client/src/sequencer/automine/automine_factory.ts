@@ -7,7 +7,7 @@ import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import { EthCheatCodes } from '@aztec-labs/ethereum/test';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import type { Logger } from '@aztec-labs/foundation/log';
-import { type DateProvider, TestDateProvider } from '@aztec-labs/foundation/timer';
+import type { TestDateProvider } from '@aztec-labs/foundation/timer';
 import type { KeystoreManager } from '@aztec-labs/node-keystore';
 import type { P2PClient as ConcreteP2PClient, P2P } from '@aztec-labs/p2p';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
@@ -38,7 +38,7 @@ export type CreateAutomineSequencerArgs = {
   epochCache: EpochCache;
   blobClient: BlobClientInterface | undefined;
   telemetry: TelemetryClient;
-  dateProvider: DateProvider;
+  dateProvider: TestDateProvider;
   keyStoreManager: KeystoreManager;
   validatorClient: ValidatorClient;
   checkpointsBuilder: FullNodeCheckpointsBuilder;
@@ -92,11 +92,6 @@ export async function createAutomineSequencer({
   autoSettle,
   log,
 }: CreateAutomineSequencerArgs): Promise<AutomineSequencer> {
-  if (!(dateProvider instanceof TestDateProvider)) {
-    throw new Error(
-      `AutomineSequencer requires a TestDateProvider, since it warps the node clock to each slot it builds (got ${dateProvider.constructor.name})`,
-    );
-  }
   const publisherManager = new PublisherManager(l1TxUtils, getPublisherConfigFromSequencerConfig(config), {
     bindings: log.getBindings(),
     funder: funderL1TxUtils,

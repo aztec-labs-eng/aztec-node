@@ -3,6 +3,7 @@ import { type GenesisStateConfig, genesisStateConfigMappings } from '@aztec-labs
 import { type L1RpcGraderConfig, l1RpcGraderConfigMappings } from '@aztec-labs/ethereum/l1-reader';
 import { type ConfigMappingsType, booleanConfigHelper, getConfigFromMappings } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { DateProvider, TestDateProvider } from '@aztec-labs/foundation/timer';
 import {
   type KeyStore,
   type ValidatorKeyStore,
@@ -101,6 +102,27 @@ export function resolveNodeWorldStateHistoryRetention(
     checkpoints: (proofSubmissionEpochs + 1) * epochDuration,
     purpose: "a prover node's proof submission window",
   });
+}
+
+/**
+ * Returns the node's clock. A node that runs the automine sequencer gets a {@link TestDateProvider} by default, since
+ * that sequencer moves the node clock to each slot it builds, and is refused one it cannot move. The same clock comes
+ * back as `automineDateProvider`, typed for the automine sequencer, exactly when this node runs one.
+ */
+export function resolveNodeDateProvider(
+  config: Pick<AztecNodeConfig, 'useAutomineSequencer' | 'disableValidator'>,
+  injected: DateProvider | undefined,
+): { dateProvider: DateProvider; automineDateProvider: TestDateProvider | undefined } {
+  if (!config.useAutomineSequencer || config.disableValidator) {
+    return { dateProvider: injected ?? new DateProvider(), automineDateProvider: undefined };
+  }
+  const dateProvider = injected ?? new TestDateProvider();
+  if (!(dateProvider instanceof TestDateProvider)) {
+    throw new Error(
+      `The automine sequencer requires a TestDateProvider, since it moves the node clock to each slot it builds (got ${dateProvider.constructor.name})`,
+    );
+  }
+  return { dateProvider, automineDateProvider: dateProvider };
 }
 
 export const aztecNodeConfigMappings: ConfigMappingsType<AztecNodeConfig> = {

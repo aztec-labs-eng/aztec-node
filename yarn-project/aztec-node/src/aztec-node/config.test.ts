@@ -1,6 +1,7 @@
 import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { getDefaultConfig } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { DateProvider, TestDateProvider } from '@aztec-labs/foundation/timer';
 import type { EthPrivateKey } from '@aztec-labs/node-keystore';
 import type { SharedNodeConfig } from '@aztec-labs/node-lib/config';
 import type { SequencerClientConfig, SequencerTxSenderConfig } from '@aztec-labs/sequencer-client/config';
@@ -13,8 +14,33 @@ import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 import {
   aztecNodeConfigMappings,
   createKeyStoreForValidator,
+  resolveNodeDateProvider,
   resolveNodeWorldStateHistoryRetention,
 } from './config.js';
+
+describe('resolveNodeDateProvider', () => {
+  const automineSequencer = { useAutomineSequencer: true, disableValidator: false };
+
+  it('gives a node running the automine sequencer a clock that sequencer can move', () => {
+    const { dateProvider, automineDateProvider } = resolveNodeDateProvider(automineSequencer, undefined);
+    expect(dateProvider).toBeInstanceOf(TestDateProvider);
+    expect(automineDateProvider).toBe(dateProvider);
+  });
+
+  it('refuses an injected clock the automine sequencer cannot move', () => {
+    expect(() => resolveNodeDateProvider(automineSequencer, new DateProvider())).toThrow(/requires a TestDateProvider/);
+  });
+
+  it('accepts a plain injected clock when automine is on but the sequencer is off', () => {
+    const injected = new DateProvider();
+    const { dateProvider, automineDateProvider } = resolveNodeDateProvider(
+      { useAutomineSequencer: true, disableValidator: true },
+      injected,
+    );
+    expect(dateProvider).toBe(injected);
+    expect(automineDateProvider).toBeUndefined();
+  });
+});
 
 describe('resolveNodeWorldStateHistoryRetention', () => {
   // Proof submission window of (2 + 1) * 32 = 96 checkpoints, as in the bench-10tps environment.
