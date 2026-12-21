@@ -32,7 +32,7 @@ export function createEthereumChain(rpcUrls: string[], _chainId: number | string
   }
   if (chainId) {
     return {
-      chainInfo: {
+      chainInfo: disableReplacementDetectionOnAnvil({
         id: chainId,
         name: 'Ethereum',
         rpcUrls: {
@@ -45,15 +45,28 @@ export function createEthereumChain(rpcUrls: string[], _chainId: number | string
           name: 'Ether',
           symbol: 'ETH',
         },
-      },
+      }),
       rpcUrls,
     };
   } else {
     return {
-      chainInfo: foundry,
+      chainInfo: disableReplacementDetectionOnAnvil(foundry),
       rpcUrls,
     };
   }
+}
+
+/**
+ * Disables viem's transaction replacement detection on Anvil test chains unless explicitly configured. viem's
+ * `waitForTransactionReceipt` sets an internal `retrying` flag while fetching the block for replacement checks and
+ * drops any `watchBlockNumber` tick that arrives meanwhile, while `watchBlockNumber` still advances `prevBlockNumber`.
+ * On an automine Anvil chain where no further blocks arrive on their own, dropping the block that mined the tx hangs
+ * until the receipt timeout expires.
+ */
+export function disableReplacementDetectionOnAnvil(chain: Chain): Chain {
+  return isAnvilTestChain(chain.id) && chain.supportsTransactionReplacementDetection === undefined
+    ? { ...chain, supportsTransactionReplacementDetection: false }
+    : chain;
 }
 
 /**
