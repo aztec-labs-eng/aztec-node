@@ -518,6 +518,7 @@ locals {
           "node.node.env.P2P_MIN_TX_POOL_AGE_MS"                = var.P2P_MIN_TX_POOL_AGE_MS
           "node.node.env.WS_HISTORY_RETENTION"                  = var.WS_HISTORY_RETENTION
           "node.node.env.TX_COLLECTION_FILE_STORE_URLS"         = var.TX_COLLECTION_FILE_STORE_URLS
+          "node.node.env.NODE_HOSTS"                            = join(" ", [for r in values(local.validator_releases) : "${r.name}-headless.${var.NAMESPACE}.svc.cluster.local"])
           "node.service.p2p.nodePortEnabled"                    = var.P2P_NODEPORT_ENABLED
           "node.service.p2p.hostPortEnabled"                    = var.P2P_HOSTPORT_ENABLED
           "node.service.p2p.announcePort"                       = local.p2p_port_prover
@@ -871,6 +872,9 @@ resource "helm_release" "releases" {
       # Add boot node if needed
       each.value.boot_node_host_path != "" && local.internal_boot_node_url != "" ? {
         (each.value.boot_node_host_path) = local.internal_boot_node_url
+        # Nodes behind the internal bootnode advertise their pod IP, which changes on restart. Drop saved peer
+        # addresses on start so a mid-day redeploy does not re-seed discovery with dead ENRs.
+        (replace(each.value.boot_node_host_path, "BOOT_NODE_HOST", "P2P_CLEAR_PEER_STORE_ON_START")) = "true"
       } : {},
       each.value.bootstrap_nodes_path != "" && length(var.EXTERNAL_BOOTNODES) > 0 ? {
         (each.value.bootstrap_nodes_path) = join(",", var.EXTERNAL_BOOTNODES)
