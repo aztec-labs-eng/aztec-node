@@ -103,6 +103,10 @@ spec:
 
           if [ -n "${DATA_DIRECTORY:-}" ]; then
             mkdir -p "$DATA_DIRECTORY"
+            # The p2p-peers store holds saved peer ENRs and libp2p addresses (the peer ID key lives in the p2p store).
+            if [ "${P2P_CLEAR_PEER_STORE_ON_START:-}" = "true" ]; then
+              rm -rf "$DATA_DIRECTORY/p2p-peers"
+            fi
           fi
 
           if [ -n "${CRS_PATH:-}" ]; then

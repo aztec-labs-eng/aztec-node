@@ -1,20 +1,11 @@
 #!/usr/bin/env bash
 set -eu
 
-# resolves headless service to the backing pods. Useful for the prover nodes to collect txs
-node -e '
-const dns = require("dns").promises;
-const net = require("net");
-(async () => {
-  const ips = [];
-  for (const arg of process.argv.slice(1)) {
-    try {
-      if (net.isIP(arg) !== 0) {
-        ips.push(arg);
-      } else {
-        ips.push(...await dns.resolve4(arg));
-      }
-    } catch (err) {}
-  }
-  console.log(ips.map(ip => `http://${ip}:8080`).join(","))
-})()' $@
+# Turns a list of hosts into node RPC URLs for prover tx collection.
+# Hostnames are kept as-is, not resolved to pod IPs: pods get a new IP on every restart, so IPs resolved once at
+# startup go stale after a mid-day redeploy. A headless service name re-resolves to the current ready pods instead.
+urls=()
+for host in "$@"; do
+  urls+=("http://${host}:8080")
+done
+(IFS=,; echo "${urls[*]:-}")
