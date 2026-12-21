@@ -17,7 +17,7 @@ export const HANDSHAKE_REGISTRY_ADDRESS: AztecAddress = COMPILED_WITH_6_3_OR_LAT
 
 /** The payload of an offchain message, as the field of `offchain_receive`'s argument that the contracts under test read. */
 export function offchainMessagePayload({ payload }: Pick<OffchainMessage, 'payload'>): { payload: Fr[] } {
-  // The contracts of earlier releases have the field under another name, which the types of their current artifacts lack.
+  // eslint-disable-next-line aztec-custom/no-unsafe-cast -- the contracts of earlier releases name the field `ciphertext`, which the types of the current artifacts lack
   return COMPILED_WITH_6_3_OR_LATER ? { payload } : ({ ciphertext: payload } as unknown as { payload: Fr[] });
 }
 

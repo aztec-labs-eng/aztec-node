@@ -1,18 +1,23 @@
+import type { ContractArtifact } from '@aztec-labs/stdlib/abi';
+
 import { abiChecker } from './checker.js';
 
+/** Runs the checker on fixtures that are malformed on purpose, so they cannot have the artifact's type. */
+const check = (abi: unknown) => abiChecker(abi as ContractArtifact);
+
 describe('abiChecker', () => {
-  let abi: any;
+  let abi: unknown;
 
   it('should throw an error if it has no functions', () => {
     abi = {
       name: 'TEST_ABI',
     };
-    expect(() => abiChecker(abi)).toThrow('artifact has no functions');
+    expect(() => check(abi)).toThrow('artifact has no functions');
     abi = {
       name: 'TEST_ABI',
       functions: [],
     };
-    expect(() => abiChecker(abi)).toThrow('artifact has no functions');
+    expect(() => check(abi)).toThrow('artifact has no functions');
   });
 
   it('should error if ABI has no names', () => {
@@ -20,7 +25,7 @@ describe('abiChecker', () => {
       name: 'TEST_ABI',
       functions: [{ bytecode: '0af', parameters: [{ type: { kind: 'test' } }] }],
     };
-    expect(() => abiChecker(abi)).toThrow('ABI function has no name');
+    expect(() => check(abi)).toThrow('ABI function has no name');
   });
 
   it('should error if ABI function has unrecognized type', () => {
@@ -34,7 +39,7 @@ describe('abiChecker', () => {
         },
       ],
     };
-    expect(() => abiChecker(abi)).toThrow('ABI function parameter has an unrecognized type');
+    expect(() => check(abi)).toThrow('ABI function parameter has an unrecognized type');
   });
 
   it('should error if integer is incorrectly formed', () => {
@@ -48,7 +53,7 @@ describe('abiChecker', () => {
         },
       ],
     };
-    expect(() => abiChecker(abi)).toThrow('Unrecognized attribute on type integer');
+    expect(() => check(abi)).toThrow('Unrecognized attribute on type integer');
   });
 
   it('should error if string is incorrectly formed', () => {
@@ -62,7 +67,7 @@ describe('abiChecker', () => {
         },
       ],
     };
-    expect(() => abiChecker(abi)).toThrow('Unrecognized attribute on type string');
+    expect(() => check(abi)).toThrow('Unrecognized attribute on type string');
   });
 
   it('should error if struct is incorrectly formed', () => {
@@ -82,7 +87,7 @@ describe('abiChecker', () => {
         },
       ],
     };
-    expect(() => abiChecker(abi)).toThrow('Unrecognized attribute on type struct');
+    expect(() => check(abi)).toThrow('Unrecognized attribute on type struct');
   });
 
   it('should error if array is incorrectly formed', () => {
@@ -112,7 +117,7 @@ describe('abiChecker', () => {
         },
       ],
     };
-    expect(() => abiChecker(abi)).toThrow('ABI function parameter has an incorrectly formed array');
+    expect(() => check(abi)).toThrow('ABI function parameter has an incorrectly formed array');
   });
 
   it('valid matrix should pass checker', () => {
@@ -143,7 +148,7 @@ describe('abiChecker', () => {
         },
       ],
     };
-    expect(abiChecker(abi)).toBe(true);
+    expect(check(abi)).toBe(true);
   });
 
   it('valid struct should pass checker', () => {
@@ -175,6 +180,6 @@ describe('abiChecker', () => {
         },
       ],
     };
-    expect(abiChecker(abi)).toBe(true);
+    expect(check(abi)).toBe(true);
   });
 });

@@ -10,7 +10,7 @@ import {
  * Represents a type derived from input type T with the 'kind' property removed.
  * Useful when checking attributes of a specific kind and validating their types.
  */
-type TypeWithoutKind<T> = Omit<{ [key in keyof T]: any }, 'kind'>;
+type TypeWithoutKind<T> = Omit<{ [key in keyof T]: string }, 'kind'>;
 
 /**
  * Validates the given ContractArtifact object by checking its functions and their parameters.
@@ -106,14 +106,14 @@ function checkStruct(type: StructType) {
  */
 function checkAttributes<T extends BasicType<string>>(type: T, incompleteAttributes: TypeWithoutKind<T>) {
   const typeKeys = Object.keys(type);
-  const attributes = { ...incompleteAttributes, kind: 'string' };
+  const attributes: Record<string, string> = { ...incompleteAttributes, kind: 'string' };
 
   if (typeKeys.length !== Object.keys(attributes).length) {
     throw new Error(`Unrecognized attribute on type ${type.kind}`);
   }
 
-  typeKeys.forEach(element => {
-    if (!(element in type && typeof (type as any)[element] === (attributes as any)[element])) {
+  Object.entries(type).forEach(([element, value]) => {
+    if (typeof value !== attributes[element]) {
       throw new Error(`ABI function parameter has an incorrectly formed ${type.kind}`);
     }
   });
