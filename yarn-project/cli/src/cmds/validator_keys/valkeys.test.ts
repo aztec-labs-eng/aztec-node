@@ -1139,25 +1139,25 @@ describe('validator keys utilities', () => {
       const plaintextKeys = ['0a', '0b', '0c', '0d', '0e', '0f', '1a'].map(byte => '0x' + byte.repeat(32));
       const [attesterEth, arrayAttesterEth, arrayAttesterBls, arrayAttesterEth2, publisherA, publisherB, funding] =
         plaintextKeys;
-      const feeRecipient = '0x' + '06'.repeat(32);
+      const existingFeeRecipient = '0x' + '06'.repeat(32);
       writeFileSync(
         existing,
         JSON.stringify({
           schemaVersion: 1,
           validators: [
-            { attester: attesterEth, feeRecipient },
+            { attester: attesterEth, feeRecipient: existingFeeRecipient },
             {
               attester: [{ eth: arrayAttesterEth, bls: arrayAttesterBls }, arrayAttesterEth2],
               publisher: [publisherA, publisherB],
               fundingAccount: funding,
-              feeRecipient,
+              feeRecipient: existingFeeRecipient,
             },
           ],
         }),
         'utf-8',
       );
 
-      await addValidatorKeys(existing, { count: 1, mnemonic: TEST_MNEMONIC, password: 'pw' }, () => {});
+      await addValidatorKeys(existing, { count: 1, mnemonic: TEST_MNEMONIC, password: 'pw', feeRecipient }, () => {});
 
       const written = readFileSync(existing, 'utf-8');
       expect(plaintextKeys.filter(key => written.includes(key.slice(2)))).toEqual([]);
