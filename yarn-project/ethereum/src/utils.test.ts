@@ -93,4 +93,19 @@ describe('formatViemError', () => {
     expect(serialized.length).toBeLessThan(10_000);
     expect(serialized).not.toContain(hugeRawTxHex);
   });
+
+  it('truncates huge metaMessages read directly from the formatted error', () => {
+    const hugeBlobHex = `0x${'ab'.repeat(250_000)}`;
+    const err = new RpcRequestError({
+      body: { method: 'eth_estimateGas', params: [{ blobs: [hugeBlobHex] }] },
+      error: { code: -32000, message: 'execution reverted' },
+      url: 'https://rpc.example.com',
+    });
+
+    const formatted = formatViemError(err);
+
+    expect(formatted.metaMessages).toContain('URL: https://rpc.example.com');
+    expect(JSON.stringify(formatted.metaMessages).length).toBeLessThan(10_000);
+    expect(JSON.stringify(formatted.metaMessages)).not.toContain(hugeBlobHex);
+  });
 });

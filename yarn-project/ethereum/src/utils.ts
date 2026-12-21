@@ -30,15 +30,14 @@ export class FormattedViemError extends Error {
   constructor(message: string, metaMessages?: any[], options?: ErrorOptions) {
     super(message, options);
     this.name = 'FormattedViemError';
-    this.metaMessages = metaMessages;
+    // viem's request errors put the full request body here, which for blob txs is megabytes of hex.
+    this.metaMessages = metaMessages?.map(msg => (typeof msg === 'string' ? truncateErrorMessage(msg) : msg));
   }
 
   /** Omits raw viem `cause` payloads (e.g. full blob tx hex / ABIs) when serialized by loggers. */
   public toJSON() {
     return {
-      ...(this.metaMessages !== undefined && {
-        metaMessages: this.metaMessages.map(msg => (typeof msg === 'string' ? truncateErrorMessage(msg) : msg)),
-      }),
+      ...(this.metaMessages !== undefined && { metaMessages: this.metaMessages }),
     };
   }
 }
