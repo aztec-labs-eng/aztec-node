@@ -18,7 +18,10 @@ export type UtilityCallAuthorizationRequest = {
   functionSelector: FunctionSelector;
   /** The name of the function being called, from the contract artifact. */
   functionName: string;
-  /** The serialized arguments passed to the function. */
+  /**
+   * The serialized arguments passed to the function, with each ephemeral array replaced by its contents, its length
+   * followed by its elements, as the target function's parameter types describe them for decoding.
+   */
   args: Fr[];
   /** The execution context from which the call originates. */
   callerContext: 'private' | 'private view' | 'utility';

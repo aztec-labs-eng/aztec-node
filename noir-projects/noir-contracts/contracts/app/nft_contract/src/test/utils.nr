@@ -64,16 +64,9 @@ pub unconstrained fn assert_owns_private_nft(
     owner: AztecAddress,
     token_id: Field,
 ) {
-    let (private_nfts, _) = env.execute_utility([owner], NFT::at(nft_contract_address).get_private_nfts(owner, 0));
+    let private_nfts = env.execute_utility([owner], NFT::at(nft_contract_address).get_private_nfts(owner));
 
-    let mut nft_found = false;
-    for obtained_token_id in private_nfts {
-        if obtained_token_id == token_id {
-            nft_found = true;
-        }
-    }
-
-    assert(nft_found, "NFT not found in private nfts");
+    assert(private_nfts.any(|obtained_token_id| obtained_token_id == token_id), "NFT not found in private nfts");
 }
 
 // While authwits authorize a contract to perform an action, spending private notes still requires

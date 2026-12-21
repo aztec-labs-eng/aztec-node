@@ -2,6 +2,7 @@ import { PRIVATE_CONTEXT_INPUTS_LENGTH } from '@aztec-labs/constants';
 import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { KeyStore } from '@aztec-labs/key-store';
+import { NestedUtilityContractArtifact } from '@aztec-labs/noir-test-contracts.js/NestedUtility';
 import { OracleVersionCheckContractArtifact } from '@aztec-labs/noir-test-contracts.js/OracleVersionCheck';
 import { type ACIRCallback, WASMSimulator, toACVMWitness } from '@aztec-labs/simulator/client';
 import { FunctionSelector, FunctionType, countArgumentsSize } from '@aztec-labs/stdlib/abi';
@@ -28,6 +29,7 @@ import type { MessagingSecretSourcesStore } from '../../storage/tagging_store/me
 import type { RecipientTaggingStore } from '../../storage/tagging_store/recipient_tagging_store.js';
 import { AnchoredContractData } from '../anchored_contract_data.js';
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
+import { containsEphemeralArray, getParameterTypes, getReturnTypes } from '../ephemeral_array_values.js';
 import { TransientArrayService } from '../transient_array_service.js';
 import { buildACIRCallback } from './acir_callback.js';
 import { UtilityExecutionOracle } from './utility_execution_oracle.js';
@@ -110,6 +112,52 @@ describe('Oracle Version Check test suite', () => {
     });
   });
 
+  describe('utility functions that take or return ephemeral arrays', () => {
+    const functions = NestedUtilityContractArtifact.functions.filter(
+      fn =>
+        fn.functionType === FunctionType.UTILITY &&
+        [...getParameterTypes(fn), ...getReturnTypes(fn)].some(containsEphemeralArray),
+    );
+
+    // A PXE older than the copying of ephemeral arrays doesn't serve this oracle, so it rejects such a function before
+    // the function reads an array it was not handed.
+    it.each(functions)(
+      '$name checks the oracle version that copies ephemeral arrays right after the version check',
+      async fn => {
+        const oracleCalls: string[] = [];
+        const callback = new Proxy<ACIRCallback>(
+          {},
+          {
+            get: (_target, oracleName: string) => () => {
+              oracleCalls.push(oracleName);
+              return oracleName === 'aztec_misc_assertCompatibleOracleVersion'
+                ? Promise.resolve([])
+                : Promise.reject(new Error(`Halted at oracle ${oracleName}`));
+            },
+          },
+        );
+
+        const initialWitness = toACVMWitness(
+          0,
+          times(countArgumentsSize(fn), () => Fr.ZERO),
+        );
+
+        await expect(
+          simulator.executeUserCircuit(
+            initialWitness,
+            { ...fn, contractName: NestedUtilityContractArtifact.name },
+            callback,
+          ),
+        ).rejects.toThrow();
+
+        expect(oracleCalls).toEqual([
+          'aztec_misc_assertCompatibleOracleVersion',
+          'aztec_misc_assertOracleVersionAtLeast',
+        ]);
+      },
+    );
+  });
+
   describe('oracle version mismatch error messages', () => {
     let oracle: UtilityExecutionOracle;
 
@@ -166,6 +214,19 @@ describe('Oracle Version Check test suite', () => {
       // dependency without actually using any of the new oracles then there is no reason to throw.
       const higherMinor = ORACLE_VERSION_MINOR + 5;
       expect(() => oracle.assertCompatibleOracleVersion(ORACLE_VERSION_MAJOR, higherMinor)).not.toThrow();
+    });
+
+    it('does not throw when the contract requires this PXE oracle version or an older one', () => {
+      expect(() => oracle.assertOracleVersionAtLeast(ORACLE_VERSION_MAJOR, ORACLE_VERSION_MINOR)).not.toThrow();
+      expect(() => oracle.assertOracleVersionAtLeast(ORACLE_VERSION_MAJOR, 0)).not.toThrow();
+      expect(() => oracle.assertOracleVersionAtLeast(ORACLE_VERSION_MAJOR - 1, ORACLE_VERSION_MINOR + 1)).not.toThrow();
+    });
+
+    it('suggests upgrading PXE when the contract requires a newer oracle version', () => {
+      const upgrade =
+        /Incompatible private environment version:.*Upgrade your private environment to a compatible version.*See https:\/\/docs\.aztec\.network\/errors\/8/;
+      expect(() => oracle.assertOracleVersionAtLeast(ORACLE_VERSION_MAJOR, ORACLE_VERSION_MINOR + 1)).toThrow(upgrade);
+      expect(() => oracle.assertOracleVersionAtLeast(ORACLE_VERSION_MAJOR + 1, 0)).toThrow(upgrade);
     });
 
     it('stores the contract oracle version for later diagnostics', () => {

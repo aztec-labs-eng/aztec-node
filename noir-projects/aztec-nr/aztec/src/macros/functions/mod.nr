@@ -5,7 +5,10 @@ pub(crate) mod auth_registry;
 
 use crate::macros::{
     internals_functions_generation::{external_functions_registry, internal_functions_registry},
-    utils::{assert_params_serializable, assert_return_type_serializable, is_fn_external, module_has_initializer},
+    utils::{
+        assert_params_serializable, assert_return_type_serializable, fn_takes_or_returns_ephemeral_array,
+        is_fn_external, module_has_initializer,
+    },
 };
 use super::utils::{fn_has_allow_phase_change, fn_has_noinitcheck, is_fn_initializer, is_fn_only_self, is_fn_view};
 use auth_registry::AUTHORIZE_ONCE_REGISTRY;
@@ -347,9 +350,11 @@ pub comptime fn external(f: FunctionDefinition, f_type: CtString) {
 
     if f_type.eq("private") {
         assert_valid_private(f);
+        assert_no_ephemeral_arrays(f, f_type);
         external_functions_registry::add_private(f);
     } else if f_type.eq("public") {
         assert_valid_public(f);
+        assert_no_ephemeral_arrays(f, f_type);
         external_functions_registry::add_public(f);
     } else if f_type.eq("utility") {
         assert_valid_utility(f);
@@ -387,6 +392,19 @@ pub comptime fn internal(f: FunctionDefinition, f_type: CtString) {
         let function_name = f.name();
         panic(
             f"Function '{function_name}' is marked as #[internal(\"{f_type}\")], but '{f_type}' is not a valid internal function type. Internal functions must be one of 'private', 'public'",
+        );
+    }
+}
+
+/// Fails to compile if `f` takes or returns ephemeral arrays.
+///
+/// `f` is an external function of type `f_type`. Only utility functions copy the ephemeral arrays they take and return
+/// between their caller's frame and their own.
+comptime fn assert_no_ephemeral_arrays(f: FunctionDefinition, f_type: CtString) {
+    if fn_takes_or_returns_ephemeral_array(f) {
+        let name = f.name();
+        panic(
+            f"Function '{name}' is marked as #[external(\"{f_type}\")] and takes or returns an ephemeral array. Only #[external(\"utility\")] functions can take and return ephemeral arrays.",
         );
     }
 }

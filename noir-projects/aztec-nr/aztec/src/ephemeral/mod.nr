@@ -24,7 +24,34 @@ use crate::unconstrained_array::{ArrayOracles, UnconstrainedArray};
 /// For data that must be shared across all frames of the same contract (private and utility) within one top-level PXE
 /// call (transaction simulation or utility call) but not persisted, use
 /// [`TransientArray`](crate::transient::TransientArray).
+///
+/// ## Contract Utility Function Parameters and Return Values
+///
+/// A contract utility function can take and return ephemeral arrays: it receives a copy of each array its caller
+/// passes, and the caller receives a copy of each array it returns. A TypeScript caller passes and receives plain
+/// arrays instead.
+///
+/// An ephemeral array can appear anywhere in a utility function's signature, such as in a struct's field, a tuple or an
+/// `Option`, but nested ephemeral arrays are not allowed.
+///
+/// An array at slot zero is not copied: don't pass or return one created with `EphemeralArray::empty_at(0)`.
+// TODO(F-1028): make the ephemeral array oracles fail at slot zero, then remove this comment.
+///
+/// Private and public external functions cannot take or return ephemeral arrays. In the signature a function's
+/// selector is computed from, an `EphemeralArray<T>` is written as `[T]`: `foo(values: EphemeralArray<Field>)` signs
+/// as `foo([Field])`.
 pub type EphemeralArray<T> = UnconstrainedArray<T, EphemeralOracles>;
+
+/// An [`EphemeralArray`] as a contract's artifact describes it.
+///
+/// The artifact describes an `EphemeralArray<T>` in a function's signature by its slot alone, without `T`, so the
+/// `#[aztec]` macro also exports this type for each ephemeral array in a utility function's signature. `element` holds
+/// no values: it only records `T`. Contracts never use this type. It is public only because the structs the macro
+/// exports these types in are part of the contract's crate, and so must be able to name it.
+pub struct EphemeralArrayAbi<T> {
+    slot: Field,
+    element: [T; 0],
+}
 
 pub struct EphemeralOracles {}
 

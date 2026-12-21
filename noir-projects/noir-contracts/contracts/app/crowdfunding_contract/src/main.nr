@@ -20,20 +20,17 @@ use aztec::macros::aztec;
 pub contract Crowdfunding {
     use crate::config::Config;
     use aztec::{
+        ephemeral::EphemeralArray,
         macros::{events::event, functions::{external, initializer, only_self}, storage::storage},
         messages::delivery::MessageDelivery,
         protocol::address::AztecAddress,
-        state_vars::{Owned, PrivateSet, PublicImmutable, StateVariable},
-        utils::{array, comparison::Comparator},
+        state_vars::{Owned, PrivateSet, PublicImmutable},
+        utils::comparison::Comparator,
     };
-    use aztec::note::{HintedNote, note_getter_options::NoteStatus};
+    use aztec::note::{HintedNote, note_viewer_options::NoteViewerOptions};
     use aztec::public_checks::privately_check_timestamp;
     use token::Token;
     use uint_note::UintNote;
-
-    /// The most donation notes `get_donation_notes` returns at once. A utility function's return value has a fixed
-    /// size, so the notes are returned in pages of this many.
-    global DONATION_NOTES_PER_PAGE: u32 = 10;
 
     #[event]
     struct WithdrawalProcessed {
@@ -100,34 +97,9 @@ pub contract Crowdfunding {
         self.emit(WithdrawalProcessed { amount, who: to });
     }
 
+    /// Returns `donor`'s donation receipts, with the information the Claim contract needs to prove that each exists.
     #[external("utility")]
-    unconstrained fn get_donation_notes(
-        donor: AztecAddress,
-        page_index: u32,
-    ) -> BoundedVec<HintedNote<UintNote>, DONATION_NOTES_PER_PAGE> {
-        let storage_slot = self.storage.donation_receipts.get_storage_slot();
-
-        // We bypass Aztec.nr's higher-level abstractions here to access the metadata available only in HintedNote
-        // type that is not returned by view_notes function. We on the other hand need this metadata because we will
-        // be proving the note existence in the Claim contract.
-        let opt_notes = aztec::oracle::notes::get_notes(
-            Option::some(donor),
-            storage_slot,
-            0,
-            [],
-            [],
-            [],
-            [],
-            [],
-            [],
-            [],
-            [],
-            [],
-            DONATION_NOTES_PER_PAGE,
-            page_index * DONATION_NOTES_PER_PAGE,
-            NoteStatus.ACTIVE,
-        );
-
-        array::collapse(opt_notes)
+    unconstrained fn get_donation_notes(donor: AztecAddress) -> EphemeralArray<HintedNote<UintNote>> {
+        self.storage.donation_receipts.at(donor).view_hinted_notes(NoteViewerOptions::new())
     }
 }

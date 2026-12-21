@@ -18,9 +18,6 @@ use crate::{
 mod reception;
 use reception::{MAX_ANCHOR_FUTURE_SKEW, OffchainReception};
 
-/// Maximum number of offchain messages accepted by `offchain_receive` in a single call.
-pub global MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL: u32 = 16;
-
 /// A function that manages offchain-delivered messages for processing during sync.
 ///
 /// Offchain messages are messages that are not broadcasted via onchain logs. They are instead delivered to the
@@ -55,10 +52,7 @@ pub type OffchainInboxSync = unconstrained fn(
 /// MAX_MSG_TTL`) elapses, and a processed message once the block its transaction was found in finalizes.
 ///
 /// Processing order is not guaranteed.
-pub unconstrained fn receive(
-    contract_address: AztecAddress,
-    messages: BoundedVec<OffchainMessage, MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL>,
-) {
+pub unconstrained fn receive(contract_address: AztecAddress, messages: EphemeralArray<OffchainMessage>) {
     // Offchain reception facts are scoped to the recipient. Note that because offchain messages have no integrity or
     // authenticity checks it is not possible to verify that this is indeed the intended recipient. In this case we're
     // assuming a cooperative environment, which is on par with other offchain delivery expectations.
@@ -68,7 +62,7 @@ pub unconstrained fn receive(
     // the TTL-based inbox eviction. We reject such a batch by panicking instead of silently dropping the message, so
     // the calling wallet can react to it (e.g. surface the error or distrust the sender).
     let now = UtilityContext::new().timestamp();
-    messages.for_each(|msg| {
+    messages.for_each(|_, msg| {
         assert(
             msg.anchor_block_timestamp <= now + MAX_ANCHOR_FUTURE_SKEW,
             "offchain message anchor timestamp is implausibly far in the future",
@@ -83,10 +77,13 @@ pub unconstrained fn receive(
         );
     });
 
-    messages.for_each(|msg| OffchainReception::init(contract_address, msg));
+    messages.for_each(|_, msg| OffchainReception::init(contract_address, msg));
 
     // Clear cache for message recipients so the next sync runs.
-    set_contract_sync_cache_invalid(contract_address, messages.map(|msg| msg.recipient));
+    messages.for_each(|_, msg| {
+        let recipients: BoundedVec<_, 1> = BoundedVec::from_array([msg.recipient]);
+        set_contract_sync_cache_invalid(contract_address, recipients);
+    });
 }
 
 /// Returns offchain-delivered messages to process during sync.
@@ -165,6 +162,7 @@ pub unconstrained fn derive_hybrid_messaging_secret(
 
 mod test {
     use crate::{
+        ephemeral::EphemeralArray,
         messages::{
             encoding::MESSAGE_CIPHERTEXT_LEN,
             offchain_messages::{deliver_offchain_message_with_ecdh_secret, OFFCHAIN_MESSAGE_PAYLOAD_LEN},
@@ -173,9 +171,7 @@ mod test {
         protocol::{address::AztecAddress, constants::MAX_TX_LIFETIME},
         test::helpers::test_environment::TestEnvironment,
     };
-    use super::{
-        derive_hybrid_messaging_secret, MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL, OffchainMessage, receive, sync_inbox,
-    };
+    use super::{derive_hybrid_messaging_secret, OffchainMessage, receive, sync_inbox};
     use super::reception::{MAX_ANCHOR_FUTURE_SKEW, MAX_MSG_TTL, OffchainReception};
 
     /// The hash of a transaction that TXE resolves, which makes the messages that have it processable.
@@ -230,7 +226,7 @@ mod test {
 
         env.utility_context(|context| {
             let address = context.this_address();
-            let mut msgs: BoundedVec<OffchainMessage, MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL> = BoundedVec::new();
+            let msgs = EphemeralArray::empty();
             // Message 0: tx-bound, anchor=0 so it expires quickly.
             msgs.push(expired_a);
             // Message 1: tx-bound, anchor_ts is recent so it survives.
@@ -273,7 +269,7 @@ mod test {
 
         env.utility_context(|context| {
             let address = context.this_address();
-            receive(address, BoundedVec::from_array([present, lagged]));
+            receive(address, EphemeralArray::from_array([present, lagged]));
 
             assert(OffchainReception::is_active(address, scope, present));
             assert(OffchainReception::is_active(address, scope, lagged));
@@ -294,7 +290,12 @@ mod test {
             now + MAX_ANCHOR_FUTURE_SKEW + 7200,
         );
 
-        env.utility_context(|context| { receive(context.this_address(), BoundedVec::from_array([too_future])); });
+        env.utility_context(|context| {
+            receive(
+                context.this_address(),
+                EphemeralArray::from_array([too_future]),
+            );
+        });
     }
 
     /// Creates an `OffchainMessage` with a payload of `LEN` fields and the given scope as recipient.
@@ -317,7 +318,7 @@ mod test {
             let address = context.this_address();
             receive(
                 address,
-                BoundedVec::from_array([with_kem_ciphertext, without_kem_ciphertext]),
+                EphemeralArray::from_array([with_kem_ciphertext, without_kem_ciphertext]),
             );
 
             assert(OffchainReception::is_active(address, scope, with_kem_ciphertext));
@@ -330,7 +331,7 @@ mod test {
         let (env, scope) = setup();
         let msg = make_msg_with_payload_len::<MESSAGE_CIPHERTEXT_LEN - 1>(scope);
 
-        env.utility_context(|context| { receive(context.this_address(), BoundedVec::from_array([msg])); });
+        env.utility_context(|context| { receive(context.this_address(), EphemeralArray::from_array([msg])); });
     }
 
     #[test(should_fail_with = "offchain message payload has 16 fields, but should have 52, or 15")]
@@ -338,7 +339,7 @@ mod test {
         let (env, scope) = setup();
         let msg = make_msg_with_payload_len::<MESSAGE_CIPHERTEXT_LEN + 1>(scope);
 
-        env.utility_context(|context| { receive(context.this_address(), BoundedVec::from_array([msg])); });
+        env.utility_context(|context| { receive(context.this_address(), EphemeralArray::from_array([msg])); });
     }
 
     #[test(should_fail_with = "offchain message payload has 51 fields, but should have 52, or 15")]
@@ -346,7 +347,7 @@ mod test {
         let (env, scope) = setup();
         let msg = make_msg_with_payload_len::<OFFCHAIN_MESSAGE_PAYLOAD_LEN - 1>(scope);
 
-        env.utility_context(|context| { receive(context.this_address(), BoundedVec::from_array([msg])); });
+        env.utility_context(|context| { receive(context.this_address(), EphemeralArray::from_array([msg])); });
     }
 
     #[test]
@@ -360,7 +361,7 @@ mod test {
 
         env.utility_context(|context| {
             let address = context.this_address();
-            receive(address, BoundedVec::from_array([msg]));
+            receive(address, EphemeralArray::from_array([msg]));
             let result = sync_inbox(address, scope);
 
             assert_eq(result.len(), 1);
@@ -383,7 +384,7 @@ mod test {
 
         env.utility_context(|context| {
             let address = context.this_address();
-            receive(address, BoundedVec::from_array([msg]));
+            receive(address, EphemeralArray::from_array([msg]));
             let result = sync_inbox(address, scope);
 
             assert_eq(result.len(), 1);
@@ -398,7 +399,7 @@ mod test {
 
         env.utility_context(|context| {
             let address = context.this_address();
-            receive(address, BoundedVec::from_array([msg]));
+            receive(address, EphemeralArray::from_array([msg]));
             let result = sync_inbox(address, scope);
 
             assert_eq(result.len(), 1);
@@ -416,12 +417,12 @@ mod test {
         let msg = make_msg(scope, Option::some(random()), anchor_ts);
 
         // First delivery, committed as its own job.
-        env.utility_context(|context| { receive(context.this_address(), BoundedVec::from_array([msg])); });
+        env.utility_context(|context| { receive(context.this_address(), EphemeralArray::from_array([msg])); });
 
         // Re-delivering the same content-addressed message must not panic and must not create a second reception.
         env.utility_context(|context| {
             let address = context.this_address();
-            receive(address, BoundedVec::from_array([msg]));
+            receive(address, EphemeralArray::from_array([msg]));
 
             assert(OffchainReception::is_active(address, scope, msg), "reception should be active");
             assert_eq(OffchainReception::load_all(address, scope).len(), 1);
@@ -434,7 +435,7 @@ mod test {
         let anchor_ts = advance_by(env, 10);
         let msg = make_msg(scope, Option::some(KNOWN_TX_HASH), anchor_ts);
 
-        env.utility_context(|context| { receive(context.this_address(), BoundedVec::from_array([msg])); });
+        env.utility_context(|context| { receive(context.this_address(), EphemeralArray::from_array([msg])); });
 
         let _now = advance_by(env, 100);
 
@@ -448,7 +449,7 @@ mod test {
         // Re-deliver the same message. The next sync recognizes it as already processed and does not re-push it.
         env.utility_context(|context| {
             let address = context.this_address();
-            receive(address, BoundedVec::from_array([msg]));
+            receive(address, EphemeralArray::from_array([msg]));
 
             assert(
                 OffchainReception::is_processed(address, scope, msg),

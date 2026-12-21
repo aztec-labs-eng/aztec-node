@@ -1335,15 +1335,11 @@ impl TestEnvironment {
     /// - `anchor_block_timestamp`: the timestamp of the block the top-level call was
     ///   anchored against, matching the value the production flow would produce.
     ///
-    /// The caller is responsible for splitting the result into batches that fit
-    /// `MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL` before forwarding each batch to `offchain_receive`.
-    ///
     /// # Example
     ///
     /// ```noir
     /// env.call_private(sender, Token::at(token).transfer_in_private_with_offchain_delivery(...));
-    /// let batch: BoundedVec<_, MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL> = env.offchain_messages().to_bounded_vec();
-    /// env.execute_utility([sender, recipient], Token::at(token).offchain_receive(batch));
+    /// env.execute_utility([sender, recipient], Token::at(token).offchain_receive(env.offchain_messages()));
     /// ```
     pub unconstrained fn offchain_messages(_self: Self) -> EphemeralArray<OffchainMessage> {
         let raw_effects = txe_oracles::get_last_call_offchain_effects();
