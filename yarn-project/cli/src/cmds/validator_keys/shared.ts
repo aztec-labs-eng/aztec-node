@@ -367,6 +367,29 @@ export async function writeBn254BlsKeystore(
 }
 
 /**
+ * Lists every attester entry of the validators: a single attester or each entry of an attester array, which may be an
+ * ETH key, an object with `eth` and optional `bls`, a remote signer or a mnemonic config. Each comes with its validator
+ * index, a file label and a setter that replaces the entry in place.
+ */
+function listAttesters(validators: ValidatorKeyStore[]) {
+  return validators.flatMap((v, i) => {
+    if (!v || typeof v !== 'object' || !('attester' in v)) {
+      return [];
+    }
+    const att = v.attester;
+    if (Array.isArray(att)) {
+      return att.map((a, j) => ({
+        att: a,
+        i,
+        label: `attester_${i + 1}_${j + 1}`,
+        set: (account: EncryptedKeyFileConfig) => (att[j] = account),
+      }));
+    }
+    return [{ att, i, label: `attester_${i + 1}`, set: (account: EncryptedKeyFileConfig) => (v.attester = account) }];
+  });
+}
+
+/**
  * Replace plaintext BLS keys in validators with { path, password } pointing to BN254 keystore files. Each file records
  * the key's derivation path from `derivationPaths` (keyed by compressed public key), or an empty path for keys missing
  * from it, such as keys that were already in a keystore file, whose origin is unknown.
@@ -375,15 +398,8 @@ export async function writeBlsBn254ToFile(
   validators: ValidatorKeyStore[],
   options: { outDir: string; password: string; derivationPaths?: Map<string, string> },
 ): Promise<void> {
-  const attesters = validators.flatMap((v, i) => {
-    if (!v || typeof v !== 'object' || !('attester' in v)) {
-      return [];
-    }
-    return (Array.isArray(v.attester) ? v.attester : [v.attester]).map(att => ({ att, i }));
-  });
-
   await Promise.all(
-    attesters.map(async ({ att, i }) => {
+    listAttesters(validators).map(async ({ att, i }) => {
       // Shapes: { eth: <ethAccount>, bls?: <hex> }, plain EthAccount, or mnemonic config
       if (typeof att !== 'object' || !('bls' in att)) {
         return;
@@ -468,20 +484,14 @@ export async function writeEthJsonV3ToFile(
     }
   };
 
+  for (const { att, label, set } of listAttesters(validators)) {
+    maybeQueueEncryptAttester(att, label, set);
+  }
+
   for (let i = 0; i < validators.length; i++) {
     const v = validators[i];
     if (!v || typeof v !== 'object') {
       continue;
-    }
-
-    // attester may be string (eth), object with eth, or remote signer, or an array of those
-    const att = v.attester;
-    if (Array.isArray(att)) {
-      for (let j = 0; j < att.length; j++) {
-        maybeQueueEncryptAttester(att[j], `attester_${i + 1}_${j + 1}`, account => (att[j] = account));
-      }
-    } else {
-      maybeQueueEncryptAttester(att, `attester_${i + 1}`, account => (v.attester = account));
     }
 
     maybeQueueEncryptEth(v.fundingAccount, `funding_${i + 1}`, account => (v.fundingAccount = account));
