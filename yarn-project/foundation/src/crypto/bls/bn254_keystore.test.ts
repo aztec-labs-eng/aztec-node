@@ -184,6 +184,13 @@ describe('BN254 Keystore', () => {
       expect(() => loadBn254Keystore(filePath)).toThrow(/Invalid BN254 keystore format/);
     });
 
+    it('names the root as the location of a top-level validation error', () => {
+      const filePath = join(tempDir, 'top-level-array.json');
+      writeFileSync(filePath, JSON.stringify([]));
+
+      expect(() => loadBn254Keystore(filePath)).toThrow(/^Invalid BN254 keystore format: .+ \(root\)$/);
+    });
+
     it('throws on missing file', () => {
       const nonExistentPath = join(tempDir, 'does-not-exist.json');
 

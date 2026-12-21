@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { type ZodError, z } from 'zod';
 
 import { times } from '../collection/array.js';
 
@@ -29,4 +29,14 @@ function isOptional(schema: z.ZodTypeAny) {
     // See https://github.com/colinhacks/zod/issues/1911
     return schema.def.type === 'optional';
   }
+}
+
+/**
+ * Formats the issues of a Zod error as `message (path)` entries joined by `. `, naming an issue on the value as a
+ * whole as `(root)`.
+ */
+export function formatZodIssues(error: ZodError): string {
+  return (
+    error.issues.map(issue => `${issue.message} (${issue.path.join('.') || 'root'})`).join('. ') || 'Validation error'
+  );
 }
