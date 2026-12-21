@@ -133,7 +133,7 @@ describe('Native World State: benchmarks', () => {
     numRetrievals: number,
     treeId: MerkleTreeId,
     worldState: NativeWorldStateService,
-    op: (treeId: MerkleTreeId, index: bigint, fork: MerkleTreeReadOperations) => Promise<any>,
+    op: (treeId: MerkleTreeId, index: bigint, fork: MerkleTreeReadOperations) => Promise<unknown>,
   ) => {
     const fork = await worldState.fork();
     const treeInfo = await fork.getTreeInfo(treeId);
@@ -157,7 +157,7 @@ describe('Native World State: benchmarks', () => {
     treeId: MerkleTreeId,
     worldState: NativeWorldStateService,
     values: (Buffer | Fr)[],
-    op: (treeId: MerkleTreeId, value: Buffer | Fr, fork: MerkleTreeReadOperations) => Promise<any>,
+    op: (treeId: MerkleTreeId, value: Buffer | Fr, fork: MerkleTreeReadOperations) => Promise<unknown>,
   ) => {
     const fork = await worldState.fork();
     const treeInfo = await fork.getTreeInfo(treeId);

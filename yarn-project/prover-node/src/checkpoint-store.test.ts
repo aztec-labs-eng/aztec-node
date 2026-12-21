@@ -7,10 +7,11 @@ import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { CommitteeAttestationsAndSigners, type L2BlockSource } from '@aztec-labs/stdlib/block';
 import { Checkpoint } from '@aztec-labs/stdlib/checkpoint';
 import { EmptyL1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
+import { BlockHeader } from '@aztec-labs/stdlib/tx';
 import { mock } from 'jest-mock-extended';
 
 import { CheckpointStore } from './checkpoint-store.js';
-import type { CheckpointProver } from './job/checkpoint-prover.js';
+import type { CheckpointProver, CheckpointProverArgs, CheckpointProverDeps } from './job/checkpoint-prover.js';
 
 describe('CheckpointStore', () => {
   let store: CheckpointStore;
@@ -29,7 +30,7 @@ describe('CheckpointStore', () => {
     store = new CheckpointStore(
       blockSource,
       // The deps are not exercised — the factory below ignores them.
-      {} as any,
+      mock<Omit<CheckpointProverDeps, 'log'>>(),
       undefined,
       (args, _deps) => {
         const stub = makeStubProver(args.checkpoint, args.epochNumber, args.prioritySlot, args.confirmedOnL1);
@@ -308,14 +309,16 @@ function makeStubProver(
   };
 }
 
-function makeRegisterData(overrides: { verbatimAttestations?: any; confirmedOnL1?: boolean } = {}) {
+function makeRegisterData(
+  overrides: { verbatimAttestations?: CheckpointProverArgs['verbatimAttestations']; confirmedOnL1?: boolean } = {},
+) {
   return {
     verbatimAttestations:
       'verbatimAttestations' in overrides
         ? overrides.verbatimAttestations
         : CommitteeAttestationsAndSigners.packAttestations([]),
     confirmedOnL1: overrides.confirmedOnL1 ?? true,
-    previousBlockHeader: {} as any,
+    previousBlockHeader: BlockHeader.empty(),
     l1ToL2Messages: [],
     previousInboxRollingHash: Fr.ZERO,
     previousArchiveSiblingPath: makeTuple(ARCHIVE_HEIGHT, () => Fr.ZERO),

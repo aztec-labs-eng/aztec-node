@@ -484,12 +484,12 @@ export class CalldataRetriever {
   }
 
   /** Computes the keccak256 hash of ABI-encoded CommitteeAttestations. */
-  private computeAttestationsHash(verbatimAttestations: ViemCommitteeAttestations): Hex {
+  protected computeAttestationsHash(verbatimAttestations: ViemCommitteeAttestations): Hex {
     return computeAttestationsHash(verbatimAttestations);
   }
 
   /** Computes the keccak256 payload digest from the checkpoint header, archive root, and fee asset price modifier. */
-  private computePayloadDigest(header: CheckpointHeader, archiveRoot: Fr, feeAssetPriceModifier: bigint): Hex {
+  protected computePayloadDigest(header: CheckpointHeader, archiveRoot: Fr, feeAssetPriceModifier: bigint): Hex {
     return computeCheckpointPayloadDigest({
       header,
       archiveRoot,

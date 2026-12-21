@@ -709,6 +709,10 @@ class TestHttpBlobClient extends HttpBlobClient {
   public getFileStoreClients() {
     return this.fileStoreClients;
   }
+
+  public override fetchBlobSidecars(...args: Parameters<HttpBlobClient['fetchBlobSidecars']>) {
+    return super.fetchBlobSidecars(...args);
+  }
 }
 
 class MockFileStoreBlobClient {
@@ -1092,7 +1096,7 @@ describe('HttpBlobClient FileStore Integration', () => {
       const mockFileStore = new MockFileStoreBlobClient();
       testBlobs.forEach(b => mockFileStore.addBlob(b));
 
-      const client = new HttpBlobClient(
+      const client = new TestHttpBlobClient(
         {
           l1ChainId: 11155111,
           l1ConsensusHostUrls: [`http://localhost:${consensusHostPort}`],
@@ -1101,7 +1105,7 @@ describe('HttpBlobClient FileStore Integration', () => {
         { fileStoreClients: [mockFileStore as unknown as FileStoreBlobClient] },
       );
 
-      const fetchBlobSpy = jest.spyOn(client as any, 'fetchBlobSidecars');
+      const fetchBlobSpy = jest.spyOn(client, 'fetchBlobSidecars');
 
       const retrievedBlobs = await client.getBlobSidecar('0x1234', testBlobsHashes, blobOptions);
 

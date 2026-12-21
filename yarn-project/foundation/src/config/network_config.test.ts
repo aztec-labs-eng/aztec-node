@@ -66,9 +66,9 @@ describe('NetworkConfig', () => {
         expect(result.data.registryAddress.toString()).toBe(configWithExtraFields.registryAddress);
         expect(result.data.l1ChainId).toBe(configWithExtraFields.l1ChainId);
         // Verify that unknown fields are preserved
-        expect((result.data as any).newFeature).toBe('enabled');
-        expect((result.data as any).futureConfig).toEqual(configWithExtraFields.futureConfig);
-        expect((result.data as any).arrayOfNewStuff).toEqual(configWithExtraFields.arrayOfNewStuff);
+        expect(result.data.newFeature).toBe('enabled');
+        expect(result.data.futureConfig).toEqual(configWithExtraFields.futureConfig);
+        expect(result.data.arrayOfNewStuff).toEqual(configWithExtraFields.arrayOfNewStuff);
       }
     });
   });
@@ -138,12 +138,12 @@ describe('NetworkConfig', () => {
         expect(result.data['testnet'].registryAddress.toString()).toBe('0x2345678901234567890123456789012345678901');
 
         // Verify future fields are preserved
-        expect((result.data['staging-public'] as any).newBootnodeFormat).toEqual(['multiaddr:/ip4/...']);
-        expect((result.data['staging-public'] as any).advancedP2PConfig).toEqual({
+        expect(result.data['staging-public'].newBootnodeFormat).toEqual(['multiaddr:/ip4/...']);
+        expect(result.data['staging-public'].advancedP2PConfig).toEqual({
           maxPeers: 50,
           timeout: 30000,
         });
-        expect((result.data['testnet'] as any).experimentalFeatures).toEqual(['feature1', 'feature2']);
+        expect(result.data['testnet'].experimentalFeatures).toEqual(['feature1', 'feature2']);
       }
     });
   });

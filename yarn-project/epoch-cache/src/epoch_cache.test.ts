@@ -8,7 +8,7 @@ import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import type { L1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { type MockProxy, mock } from 'jest-mock-extended';
-import { type GetBlockReturnType, RpcRequestError, encodeErrorResult } from 'viem';
+import { type GetBlockParameters, type GetBlockReturnType, type Hex, RpcRequestError, encodeErrorResult } from 'viem';
 
 import type { CommitteeLookup, KnownCommitteeLookup, ProposerLookup } from './committee_lookup.js';
 import { EpochCache, PROPOSER_PIPELINING_SLOT_OFFSET } from './epoch_cache.js';
@@ -56,6 +56,11 @@ function proposerOf(lookup: ProposerLookup): EthAddress {
   return lookup.proposer;
 }
 
+/** Stubs an L1 block with the only fields the cache reads. */
+function makeL1Block(fields: Pick<GetBlockReturnType, 'timestamp' | 'number' | 'hash'>): GetBlockReturnType {
+  return mock<GetBlockReturnType>(fields);
+}
+
 describe('EpochCache', () => {
   let rollupContract: MockProxy<RollupContract>;
   let epochCache: TestEpochCache;
@@ -74,8 +79,13 @@ describe('EpochCache', () => {
 
   const extraTestValidator = EthAddress.fromString('0x0000000000000000000000000000000000000004');
 
+  // The cast is needed because viem types the block returned by `getBlock` by its type parameters.
+  const mockGetBlock = (impl: (args?: GetBlockParameters) => Promise<GetBlockReturnType>) =>
+    client.getBlock.mockImplementation(impl as typeof client.getBlock);
+
   beforeEach(() => {
-    rollupContract = mock<RollupContract>();
+    client = mock<ViemPublicClient>();
+    rollupContract = mock<RollupContract>({ client });
 
     // Mock the getCommitteeAt method
     rollupContract.getCommitteeAt.mockResolvedValue(testCommittee);
@@ -89,14 +99,12 @@ describe('EpochCache', () => {
     // Return a timestamp far enough in the future to accommodate test queries.
     // lagInEpochsForRandao * epochDuration * slotDuration = 2 * 32 * 12 = 768 seconds
     // Add extra buffer for random slots in tests (e.g., 1000 slots = 12000 seconds)
-    client = mock<ViemPublicClient>();
     const futureTimestamp = l1GenesisTime + BigInt(768 + 12000);
     client.getBlock.mockResolvedValue({
       timestamp: futureTimestamp,
       number: 100n,
       hash: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef',
     } as unknown as GetBlockReturnType);
-    (rollupContract as any).client = client;
 
     // Setup fake timers
     jest.useFakeTimers();
@@ -364,19 +372,19 @@ describe('EpochCache', () => {
 
       const mockBlock = () => {
         const nowSec = BigInt(Math.floor(Date.now() / 1000));
-        return (args: any) => {
+        return (args?: GetBlockParameters) => {
           if (args?.blockTag === 'finalized') {
-            return Promise.resolve({ timestamp: samplingTs - 1n, number: 50n, hash: '0xaaa' } as any);
+            return Promise.resolve(makeL1Block({ timestamp: samplingTs - 1n, number: 50n, hash: '0xaaa' }));
           }
           // Return the SAME hash for blockNumber queries (no reorg)
           if (args?.blockNumber !== undefined) {
-            return Promise.resolve({ timestamp: nowSec, number: args.blockNumber, hash: '0xbbb' } as any);
+            return Promise.resolve(makeL1Block({ timestamp: nowSec, number: args.blockNumber, hash: '0xbbb' }));
           }
-          return Promise.resolve({ timestamp: nowSec, number: 100n, hash: '0xbbb' } as any);
+          return Promise.resolve(makeL1Block({ timestamp: nowSec, number: 100n, hash: '0xbbb' }));
         };
       };
 
-      client.getBlock.mockImplementation(mockBlock());
+      mockGetBlock(mockBlock());
       rollupContract.getCommitteeAt.mockResolvedValue(testCommittee);
       rollupContract.getSampleSeedAt.mockResolvedValue(Buffer32.fromBigInt(42n));
 
@@ -388,7 +396,7 @@ describe('EpochCache', () => {
 
       // Advance past TTL
       jest.setSystemTime(Date.now() + SLOT_DURATION * 1000);
-      client.getBlock.mockImplementation(mockBlock());
+      mockGetBlock(mockBlock());
 
       // After TTL: lightweight refresh — block hash matches, so NO call to getCommitteeAt
       const result2 = await epochCache.getCommittee(epoch1Slot);
@@ -402,20 +410,20 @@ describe('EpochCache', () => {
       const samplingTs =
         l1GenesisTime + BigInt(EPOCH_DURATION * SLOT_DURATION) - BigInt(2 * EPOCH_DURATION * SLOT_DURATION);
 
-      const mockBlock = (hash: string) => {
+      const mockBlock = (hash: Hex) => {
         const nowSec = BigInt(Math.floor(Date.now() / 1000));
-        return (args: any) => {
+        return (args?: GetBlockParameters) => {
           if (args?.blockTag === 'finalized') {
-            return Promise.resolve({ timestamp: samplingTs - 1n, number: 50n, hash: '0xfin' } as any);
+            return Promise.resolve(makeL1Block({ timestamp: samplingTs - 1n, number: 50n, hash: '0xfin' }));
           }
           if (args?.blockNumber !== undefined) {
-            return Promise.resolve({ timestamp: nowSec, number: args.blockNumber, hash } as any);
+            return Promise.resolve(makeL1Block({ timestamp: nowSec, number: args.blockNumber, hash }));
           }
-          return Promise.resolve({ timestamp: nowSec, number: 100n, hash } as any);
+          return Promise.resolve(makeL1Block({ timestamp: nowSec, number: 100n, hash }));
         };
       };
 
-      client.getBlock.mockImplementation(mockBlock('0xoriginal'));
+      mockGetBlock(mockBlock('0xoriginal'));
       rollupContract.getCommitteeAt.mockResolvedValue(testCommittee);
       rollupContract.getSampleSeedAt.mockResolvedValue(Buffer32.fromBigInt(42n));
 
@@ -428,7 +436,7 @@ describe('EpochCache', () => {
 
       // Simulate reorg: block at the same number now has a different hash
       const updatedCommittee = [...testCommittee, extraTestValidator];
-      client.getBlock.mockImplementation(mockBlock('0xreorged'));
+      mockGetBlock(mockBlock('0xreorged'));
       rollupContract.getCommitteeAt.mockResolvedValue(updatedCommittee);
       rollupContract.getSampleSeedAt.mockResolvedValue(Buffer32.fromBigInt(99n));
 
@@ -445,11 +453,11 @@ describe('EpochCache', () => {
       // The finalized block is the block the entry is read at
       const finalizedTs = epoch1Ts + 10000n;
 
-      client.getBlock.mockImplementation((args: any) => {
+      mockGetBlock(args => {
         if (args?.blockTag === 'finalized') {
-          return Promise.resolve({ timestamp: finalizedTs, number: 100n, hash: '0xccc' } as any);
+          return Promise.resolve(makeL1Block({ timestamp: finalizedTs, number: 100n, hash: '0xccc' }));
         }
-        return Promise.resolve({ timestamp: latestTs, number: 100n, hash: '0xddd' } as any);
+        return Promise.resolve(makeL1Block({ timestamp: latestTs, number: 100n, hash: '0xddd' }));
       });
 
       rollupContract.getCommitteeAt.mockResolvedValue(testCommittee);
@@ -505,11 +513,11 @@ describe('EpochCache', () => {
       const nowSec = BigInt(Math.floor(Date.now() / 1000));
 
       // First call: not finalized (finalized block behind the block the entry is read at)
-      client.getBlock.mockImplementation((args: any) => {
+      mockGetBlock(args => {
         if (args?.blockTag === 'finalized') {
-          return Promise.resolve({ timestamp: samplingTs - 1n, number: 50n, hash: '0xf1' } as any);
+          return Promise.resolve(makeL1Block({ timestamp: samplingTs - 1n, number: 50n, hash: '0xf1' }));
         }
-        return Promise.resolve({ timestamp: nowSec, number: 100n, hash: '0xf2' } as any);
+        return Promise.resolve(makeL1Block({ timestamp: nowSec, number: 100n, hash: '0xf2' }));
       });
 
       rollupContract.getCommitteeAt.mockResolvedValue(testCommittee);
@@ -523,15 +531,15 @@ describe('EpochCache', () => {
       const newNowSec = BigInt(Math.floor(Date.now() / 1000));
 
       // Second call: now finalized (finalized block caught up with the block the entry was read at)
-      client.getBlock.mockImplementation((args: any) => {
+      mockGetBlock(args => {
         if (args?.blockTag === 'finalized') {
-          return Promise.resolve({ timestamp: samplingTs + 1n, number: 100n, hash: '0xf3' } as any);
+          return Promise.resolve(makeL1Block({ timestamp: samplingTs + 1n, number: 100n, hash: '0xf3' }));
         }
         // The block the entry was read at was not reorged
         if (args?.blockNumber === 100n) {
-          return Promise.resolve({ timestamp: nowSec, number: 100n, hash: '0xf2' } as any);
+          return Promise.resolve(makeL1Block({ timestamp: nowSec, number: 100n, hash: '0xf2' }));
         }
-        return Promise.resolve({ timestamp: newNowSec, number: 110n, hash: '0xf4' } as any);
+        return Promise.resolve(makeL1Block({ timestamp: newNowSec, number: 110n, hash: '0xf4' }));
       });
 
       await epochCache.getCommittee(epoch1Slot);
@@ -543,11 +551,11 @@ describe('EpochCache', () => {
       const epoch1Ts = l1GenesisTime + BigInt(EPOCH_DURATION * SLOT_DURATION);
       const latestTs = epoch1Ts + 10000n;
 
-      client.getBlock.mockImplementation((args: any) => {
+      mockGetBlock(args => {
         if (args?.blockTag === 'finalized') {
           return Promise.reject(new Error('finalized block not found'));
         }
-        return Promise.resolve({ timestamp: latestTs, number: 100n, hash: '0xddd' } as any);
+        return Promise.resolve(makeL1Block({ timestamp: latestTs, number: 100n, hash: '0xddd' }));
       });
 
       rollupContract.getCommitteeAt.mockResolvedValue(testCommittee);

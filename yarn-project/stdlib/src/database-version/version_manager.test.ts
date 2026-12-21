@@ -2,6 +2,8 @@ import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
+import type { FileHandle } from 'fs/promises';
+import { type MockProxy, mock } from 'jest-mock-extended';
 import { join } from 'path';
 
 import { DatabaseVersion } from './database_version.js';
@@ -15,8 +17,8 @@ describe('VersionManager', () => {
   let tempDir: string;
   let openSpy: jest.MockedFunction<(dataDir: string) => Promise<object>>;
   let upgradeSpy: jest.MockedFunction<(dataDir: string, ver1: number, ver2: number) => Promise<void>>;
-  let fs: { [K in keyof DatabaseVersionManagerFs]: jest.MockedFunction<DatabaseVersionManagerFs[K]> };
-  let fileHandle: { writeFile: jest.Mock; sync: jest.Mock; close: jest.Mock };
+  let fs: MockProxy<DatabaseVersionManagerFs>;
+  let fileHandle: MockProxy<FileHandle>;
   let versionManager: DatabaseVersionManager<object>;
   let currentVersion: number;
   let rollupAddress: EthAddress;
@@ -34,19 +36,11 @@ describe('VersionManager', () => {
     });
 
   beforeEach(() => {
-    fileHandle = {
-      writeFile: jest.fn<any>(),
-      sync: jest.fn<any>(),
-      close: jest.fn<any>(),
-    };
+    fileHandle = mock<FileHandle>();
 
-    fs = {
-      readFile: jest.fn<any>().mockRejectedValue(Object.assign(new Error('test error'), { code: 'ENOENT' })),
-      mkdir: jest.fn<any>(),
-      rm: jest.fn<any>(),
-      rename: jest.fn<any>(),
-      open: jest.fn<any>().mockResolvedValue(fileHandle),
-    };
+    fs = mock<DatabaseVersionManagerFs>();
+    fs.readFile.mockRejectedValue(Object.assign(new Error('test error'), { code: 'ENOENT' }));
+    fs.open.mockResolvedValue(fileHandle);
 
     tempDir = `/tmp/aztec-version-test`;
 

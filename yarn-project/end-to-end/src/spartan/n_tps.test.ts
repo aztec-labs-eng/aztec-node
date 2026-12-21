@@ -665,7 +665,7 @@ describe('sustained N TPS test', () => {
       highValueSent: sentTxHashes.length,
     });
 
-    const results: { success: boolean; txHash: string; error?: any }[] = [];
+    const results: { success: boolean; txHash: string; error?: unknown }[] = [];
     const highValueInclusionWaitTimeoutSeconds = 300;
     const waitForHighValueTx = async (txHash: string, txName: string) => {
       try {
@@ -884,7 +884,7 @@ async function cloneTx(tx: ProvenTx, feeQuote: FeeQuote, logger: Logger): Promis
   }
   const t2 = performance.now();
 
-  const clonedTx = new ProvenTx((tx as any).node, clonedTxData, tx.offchainEffects, tx.stats);
+  const clonedTx = new ProvenTx(tx['node'], clonedTxData, tx.offchainEffects, tx.stats);
   await clonedTx.recomputeHash();
   const t3 = performance.now();
 

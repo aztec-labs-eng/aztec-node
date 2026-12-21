@@ -17,7 +17,7 @@ import { retryUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { DateProvider, Timer } from '@aztec-labs/foundation/timer';
 import { AvmGadgetsTestContract } from '@aztec-labs/noir-test-contracts.js/AvmGadgetsTest';
-import { GasFees } from '@aztec-labs/stdlib/gas';
+import { GasFees, GasSettings } from '@aztec-labs/stdlib/gas';
 import { Tx, TxHash } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 import type { ChildProcess } from 'child_process';
@@ -667,7 +667,8 @@ async function cloneTx(tx: Tx, aztecNode: AztecNode): Promise<Tx> {
   const paddedFees = await getPaddedMaxFeesPerGas(aztecNode, LARGE_MIN_FEE_PADDING);
 
   // Update gas settings with current fees
-  (clonedTx.data.constants.txContext.gasSettings as any).maxFeesPerGas = paddedFees;
+  const { txContext } = clonedTx.data.constants;
+  txContext.gasSettings = GasSettings.from({ ...txContext.gasSettings, maxFeesPerGas: paddedFees });
 
   // Randomize nullifiers to avoid conflicts
   if (clonedTx.data.forRollup) {

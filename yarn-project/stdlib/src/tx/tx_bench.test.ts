@@ -41,7 +41,7 @@ describe('Tx', () => {
 
   afterAll(async () => {
     if (process.env.BENCH_OUTPUT) {
-      const data: any[] = [];
+      const data: { name: string; value: number; unit: string }[] = [];
       const recordHistogram = (name: string, histogram: RecordableHistogram) => {
         data.push({ name: `${name}/avg`, value: histogram.mean, unit: 'ms' });
         data.push({ name: `${name}/p50`, value: histogram.percentile(50), unit: 'ms' });

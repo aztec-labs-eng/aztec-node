@@ -1,6 +1,6 @@
 import { EpochCache } from '@aztec-labs/epoch-cache';
 import { makeCommitteeLookup } from '@aztec-labs/epoch-cache/test';
-import { type InboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
+import { type CheckpointLog, type FeeHeader, type InboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import type { L1FeeAnalyzer } from '@aztec-labs/ethereum/l1-fee-analysis';
 import {
   BlockNumber,
@@ -10,6 +10,7 @@ import {
   SlotNumber,
   TreeLeafIndex,
 } from '@aztec-labs/foundation/branded-types';
+import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { times, timesAsync } from '@aztec-labs/foundation/collection';
 import { Secp256k1Signer } from '@aztec-labs/foundation/crypto/secp256k1-signer';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
@@ -145,7 +146,7 @@ describe('CheckpointProposalJob', () => {
 
   const getSignatures = () => [mockedAttestation];
 
-  const getAttestations = (block: any) => {
+  const getAttestations = (block: L2Block) => {
     const attestation = createCheckpointAttestation(block, mockedSig, committee[0]);
     return [attestation];
   };
@@ -209,9 +210,11 @@ describe('CheckpointProposalJob', () => {
 
     // Default rollup contract reads used by pipelined fee-header derivation. Tests that exercise
     // the failure modes override these via jest.spyOn.
-    jest.spyOn(publisher.rollupContract, 'getCheckpoint').mockResolvedValue({
-      feeHeader: { manaUsed: 0n, excessMana: 0n, ethPerFeeAsset: 1n, protocolFee: 0n, proverCost: 0n },
-    } as any);
+    jest
+      .spyOn(publisher.rollupContract, 'getCheckpoint')
+      .mockResolvedValue(
+        makeCheckpointLog({ manaUsed: 0n, excessMana: 0n, ethPerFeeAsset: 1n, protocolFee: 0n, proverCost: 0n }),
+      );
     jest.spyOn(publisher.rollupContract, 'getManaTarget').mockResolvedValue(10_000n);
     publisher.sendRequestsAt.mockResolvedValue({
       result: { receipt: { status: 'success' } as TransactionReceipt },
@@ -983,7 +986,7 @@ describe('CheckpointProposalJob', () => {
         .spyOn(publisher.rollupContract, 'getCheckpoint')
         .mockImplementation((_checkpoint, opts) =>
           opts?.blockNumber === syncPointBlock
-            ? Promise.resolve({ feeHeader: grandparentFeeHeader } as any)
+            ? Promise.resolve(makeCheckpointLog(grandparentFeeHeader))
             : Promise.reject(new Error(`Unexpected read at L1 block ${opts?.blockNumber}`)),
         );
       // L1's head has moved past the sync point; the job must not price against it.
@@ -3591,6 +3594,19 @@ class TestCheckpointProposalJob extends CheckpointProposalJob {
   ): ReturnType<CheckpointProposalJob['buildSingleBlock']> {
     return super.buildSingleBlock(checkpointBuilder, opts);
   }
+}
+
+/** Creates the rollup contract's log of a checkpoint with the given fee header and otherwise random contents. */
+function makeCheckpointLog(feeHeader: FeeHeader): CheckpointLog {
+  return {
+    archive: Fr.random(),
+    headerHash: Buffer32.random(),
+    blobCommitmentsHash: Buffer32.random(),
+    attestationsHash: Buffer32.random(),
+    payloadDigest: Buffer32.random(),
+    slotNumber: SlotNumber(1),
+    feeHeader,
+  };
 }
 
 /** Creates a CheckpointData from a Checkpoint for testing. */

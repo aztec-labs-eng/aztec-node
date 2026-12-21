@@ -242,15 +242,13 @@ describe('Archiver misc', () => {
       checkpoints: Array<{ number: CheckpointNumber; slot: SlotNumber }>;
     }): void {
       jest.spyOn(archiver, 'getL2Tips').mockResolvedValue(makeTips(args.pending, args.proven));
-      jest
-        .spyOn(archiver, 'getCheckpointData')
-        .mockImplementation((query: any): Promise<CheckpointData | undefined> => {
-          if ('number' in query) {
-            const entry = args.checkpoints.find(c => c.number === query.number);
-            return Promise.resolve(entry ? makeCheckpointData(entry.number, entry.slot) : undefined);
-          }
-          return Promise.resolve(undefined);
-        });
+      jest.spyOn(archiver, 'getCheckpointData').mockImplementation((query): Promise<CheckpointData | undefined> => {
+        if ('number' in query) {
+          const entry = args.checkpoints.find(c => c.number === query.number);
+          return Promise.resolve(entry ? makeCheckpointData(entry.number, entry.slot) : undefined);
+        }
+        return Promise.resolve(undefined);
+      });
     }
 
     // proofSubmissionEpochs = 1 (from beforeEach). With epochDuration = 4:

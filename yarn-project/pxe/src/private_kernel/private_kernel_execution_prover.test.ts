@@ -9,6 +9,7 @@ import {
   VK_TREE_HEIGHT,
 } from '@aztec-labs/constants';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { GrumpkinScalar } from '@aztec-labs/foundation/curves/grumpkin';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { MembershipWitness } from '@aztec-labs/foundation/trees';
 import { FunctionSelector } from '@aztec-labs/stdlib/abi';
@@ -132,7 +133,7 @@ describe('Private Kernel Sequencer', () => {
 
     inputsProvider = mock<PrivateKernelInputsProvider>();
     inputsProvider.getVkMembershipWitness.mockResolvedValue(MembershipWitness.random(VK_TREE_HEIGHT));
-    inputsProvider.getMasterSecretKey.mockResolvedValue(Fr.random() as any);
+    inputsProvider.getMasterSecretKey.mockResolvedValue(GrumpkinScalar.random());
 
     inputsProvider.getContractAddressPreimage.mockResolvedValue({
       version: 2 as const,

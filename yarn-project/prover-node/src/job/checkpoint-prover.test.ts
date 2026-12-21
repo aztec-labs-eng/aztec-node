@@ -13,8 +13,13 @@ import type { CheckpointSubTreeOrchestrator, ChonkCache, SubTreeResult } from '@
 import type { PublicProcessor, PublicProcessorFactory } from '@aztec-labs/simulator/server';
 import { CommitteeAttestationsAndSigners, type L2Block } from '@aztec-labs/stdlib/block';
 import { Checkpoint } from '@aztec-labs/stdlib/checkpoint';
-import type { ForkMerkleTreeOperations, ITxProvider } from '@aztec-labs/stdlib/interfaces/server';
+import type {
+  ForkMerkleTreeOperations,
+  ITxProvider,
+  MerkleTreeWriteOperations,
+} from '@aztec-labs/stdlib/interfaces/server';
 import { BlockHeader, type Tx } from '@aztec-labs/stdlib/tx';
+import { getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { jest } from '@jest/globals';
 import { mock } from 'jest-mock-extended';
 
@@ -50,6 +55,7 @@ describe('CheckpointProver', () => {
     // when a specific failure mode is under test.
     txProvider.getTxsForBlock.mockRejectedValue(new Error('test default: gather not configured'));
 
+    const telemetry = getTelemetryClient();
     deps = {
       proverFactory,
       chonkCache,
@@ -58,15 +64,7 @@ describe('CheckpointProver', () => {
       txProvider,
       dateProvider: new DateProvider(),
       proverId: EthAddress.ZERO,
-      metrics: new ProverNodeJobMetrics(
-        {
-          createHistogram: noopMetric,
-          createGauge: noopMetric,
-          createCounter: noopMetric,
-          createUpDownCounter: noopMetric,
-        } as any,
-        { startActiveSpan: (_n: string, fn: any) => fn({ end: () => {} }) } as any,
-      ),
+      metrics: new ProverNodeJobMetrics(telemetry.getMeter('test'), telemetry.getTracer('test')),
       txGatheringTimeoutMs: 30_000,
       deadline: undefined,
       onFailed,
@@ -208,32 +206,21 @@ describe('CheckpointProver', () => {
       txProvider.getTxsForBlock.mockReset();
       txProvider.getTxsForBlock.mockResolvedValue({ txs: [], missingTxs: [] });
 
-      const subTree = {
-        getSubTreeResult: () => new Promise<never>(() => {}),
-        startNewBlock: () => Promise.resolve(),
-        startChonkVerifierCircuits: () => Promise.resolve(),
-        addTxs: () => Promise.resolve(),
-        setBlockCompleted: () => Promise.resolve(),
-        cancel: () => {},
-        stop: () => Promise.resolve(),
-      };
-      proverFactory.createCheckpointSubTreeOrchestrator.mockResolvedValue(subTree as any);
-      dbProvider.fork.mockResolvedValue({
-        appendLeaves: () => Promise.resolve(),
-        close: () => Promise.resolve(),
-      } as any);
+      const subTree = mock<CheckpointSubTreeOrchestrator>();
+      subTree.getSubTreeResult.mockReturnValue(new Promise<never>(() => {}));
+      proverFactory.createCheckpointSubTreeOrchestrator.mockResolvedValue(subTree);
+      stubForkAndPublicProcessor();
 
       const processReached = promiseWithResolvers<AbortSignal>();
-      const publicProcessor = {
-        process: (_txs: unknown, limits: { signal?: AbortSignal }) => {
-          processReached.resolve(limits.signal!);
-          // Park until the signal aborts, mirroring PublicProcessor's per-tx abort check.
-          return new Promise(resolve => {
-            limits.signal?.addEventListener('abort', () => resolve([[], [], [], [], []]));
-          });
-        },
-      };
-      publicProcessorFactory.create.mockReturnValue(publicProcessor as any);
+      const publicProcessor = mock<PublicProcessor>();
+      publicProcessor.process.mockImplementation((_txs, limits) => {
+        processReached.resolve(limits!.signal!);
+        // Park until the signal aborts, mirroring PublicProcessor's per-tx abort check.
+        return new Promise(resolve => {
+          limits!.signal!.addEventListener('abort', () => resolve([[], [], [], [], []]));
+        });
+      });
+      publicProcessorFactory.create.mockReturnValue(publicProcessor);
 
       const prover = makeProver();
       const signal = await processReached.promise;
@@ -432,31 +419,21 @@ describe('CheckpointProver', () => {
       const lastBlockNumber = checkpoint.blocks[checkpoint.blocks.length - 1].number;
       const stop = jest.fn(() => Promise.resolve());
 
-      const subTree = {
-        getSubTreeResult: () => resultGate.promise,
-        startNewBlock: () => Promise.resolve(),
-        startChonkVerifierCircuits: () => Promise.resolve(),
-        addTxs: () => Promise.resolve(),
-        // Exercise proofs arriving after the final block finishes enqueueing.
-        setBlockCompleted: (blockNumber: number) => {
-          if (blockNumber === lastBlockNumber) {
-            resultGate.resolve({
-              blockProofOutputs,
-              inboxParityProof,
-              previousArchiveSiblingPath: makeTuple(ARCHIVE_HEIGHT, () => Fr.ZERO),
-            });
-          }
-          return Promise.resolve();
-        },
-        cancel: () => {},
-        stop,
-      };
-      proverFactory.createCheckpointSubTreeOrchestrator.mockResolvedValue(subTree as any);
-      dbProvider.fork.mockResolvedValue({
-        appendLeaves: () => Promise.resolve(),
-        close: () => Promise.resolve(),
-      } as any);
-      publicProcessorFactory.create.mockReturnValue({ process: () => Promise.resolve([[], []]) } as any);
+      const subTree = mock<CheckpointSubTreeOrchestrator>({ stop });
+      subTree.getSubTreeResult.mockReturnValue(resultGate.promise);
+      // Exercise proofs arriving after the final block finishes enqueueing.
+      subTree.setBlockCompleted.mockImplementation(blockNumber => {
+        if (blockNumber === lastBlockNumber) {
+          resultGate.resolve({
+            blockProofOutputs,
+            inboxParityProof,
+            previousArchiveSiblingPath: makeTuple(ARCHIVE_HEIGHT, () => Fr.ZERO),
+          });
+        }
+        return Promise.resolve(BlockHeader.empty());
+      });
+      proverFactory.createCheckpointSubTreeOrchestrator.mockResolvedValue(subTree);
+      stubForkAndPublicProcessor();
 
       const prover = makeProver();
 
@@ -493,28 +470,18 @@ describe('CheckpointProver', () => {
       const lastBlockCompleted = promiseWithResolvers<void>();
       const stop = jest.fn(() => Promise.resolve());
 
-      const subTree = {
-        getSubTreeResult: () => resultGate.promise,
-        startNewBlock: () => Promise.resolve(),
-        startChonkVerifierCircuits: () => Promise.resolve(),
-        addTxs: () => Promise.resolve(),
-        // Signal when the final block finishes enqueueing, but leave the sub-tree result pending so
-        // proofs (and teardown) stay outstanding until the test resolves the gate explicitly.
-        setBlockCompleted: (blockNumber: number) => {
-          if (blockNumber === lastBlockNumber) {
-            lastBlockCompleted.resolve();
-          }
-          return Promise.resolve();
-        },
-        cancel: () => {},
-        stop,
-      };
-      proverFactory.createCheckpointSubTreeOrchestrator.mockResolvedValue(subTree as any);
-      dbProvider.fork.mockResolvedValue({
-        appendLeaves: () => Promise.resolve(),
-        close: () => Promise.resolve(),
-      } as any);
-      publicProcessorFactory.create.mockReturnValue({ process: () => Promise.resolve([[], []]) } as any);
+      const subTree = mock<CheckpointSubTreeOrchestrator>({ stop });
+      subTree.getSubTreeResult.mockReturnValue(resultGate.promise);
+      // Signal when the final block finishes enqueueing, but leave the sub-tree result pending so
+      // proofs (and teardown) stay outstanding until the test resolves the gate explicitly.
+      subTree.setBlockCompleted.mockImplementation(blockNumber => {
+        if (blockNumber === lastBlockNumber) {
+          lastBlockCompleted.resolve();
+        }
+        return Promise.resolve(BlockHeader.empty());
+      });
+      proverFactory.createCheckpointSubTreeOrchestrator.mockResolvedValue(subTree);
+      stubForkAndPublicProcessor();
 
       const prover = makeProver();
 
@@ -554,37 +521,17 @@ describe('CheckpointProver', () => {
     function stubExecution() {
       txProvider.getTxsForBlock.mockReset();
       txProvider.getTxsForBlock.mockResolvedValue({ txs: [], missingTxs: [] });
-      const startNewBlock = jest.fn((..._args: unknown[]) => Promise.resolve());
-      const appendLeaves = jest.fn((..._args: unknown[]) => Promise.resolve());
-      const subTree = {
-        getSubTreeResult: () => new Promise<never>(() => {}),
-        startNewBlock,
-        startChonkVerifierCircuits: () => Promise.resolve(),
-        addTxs: () => Promise.resolve(),
-        setBlockCompleted: () => Promise.resolve(),
-        cancel: () => {},
-        stop: () => Promise.resolve(),
-      };
-      proverFactory.createCheckpointSubTreeOrchestrator.mockResolvedValue(subTree as any);
-      dbProvider.fork.mockResolvedValue({ appendLeaves, close: () => Promise.resolve() } as any);
-      publicProcessorFactory.create.mockReturnValue({ process: () => Promise.resolve([[], []]) } as any);
-      return { startNewBlock, appendLeaves };
+      const subTree = mock<CheckpointSubTreeOrchestrator>();
+      subTree.getSubTreeResult.mockReturnValue(new Promise<never>(() => {}));
+      proverFactory.createCheckpointSubTreeOrchestrator.mockResolvedValue(subTree);
+      const { appendLeaves } = stubForkAndPublicProcessor();
+      const { startNewBlock, startChonkVerifierCircuits } = subTree;
+      return { startNewBlock, startChonkVerifierCircuits, appendLeaves };
     }
 
     /** As {@link stubExecution}, but serving each block's txs as public ones so they reach the verifier circuits. */
     function stubExecutionWithPublicTxs() {
       const stubs = stubExecution();
-      const startChonkVerifierCircuits = jest.fn((..._args: unknown[]) => Promise.resolve());
-      const subTree = {
-        getSubTreeResult: () => new Promise<never>(() => {}),
-        startNewBlock: stubs.startNewBlock,
-        startChonkVerifierCircuits,
-        addTxs: () => Promise.resolve(),
-        setBlockCompleted: () => Promise.resolve(),
-        cancel: () => {},
-        stop: () => Promise.resolve(),
-      };
-      proverFactory.createCheckpointSubTreeOrchestrator.mockResolvedValue(subTree as any);
       txProvider.getTxsForBlock.mockReset();
       txProvider.getTxsForBlock.mockImplementation((block: L2Block) =>
         Promise.resolve({
@@ -594,7 +541,7 @@ describe('CheckpointProver', () => {
           missingTxs: [],
         }),
       );
-      return { ...stubs, startChonkVerifierCircuits };
+      return stubs;
     }
 
     it('slices the checkpoint messages per block by the headers leaf counts', async () => {
@@ -605,7 +552,7 @@ describe('CheckpointProver', () => {
       const { startNewBlock, appendLeaves } = stubExecution();
 
       const prover = makeProver({ previousBlockHeader: makePreviousBlockHeader(10), l1ToL2Messages: messages });
-      await (prover as any).runPromise;
+      await prover['runPromise'];
 
       expect(startNewBlock.mock.calls.map(call => call[3])).toEqual([messages.slice(0, 2), [], messages.slice(2)]);
       expect(appendLeaves.mock.calls.map(call => call[1])).toEqual([messages.slice(0, 2), [], messages.slice(2)]);
@@ -708,16 +655,9 @@ describe('CheckpointProver', () => {
       txProvider.getTxsForBlock.mockReset();
       txProvider.getTxsForBlock.mockResolvedValue({ txs: [], missingTxs: [] });
 
-      const subTree = {
-        getSubTreeResult: () => new Promise<never>(() => {}),
-        startNewBlock: () => Promise.resolve(),
-        startChonkVerifierCircuits: () => Promise.resolve(),
-        addTxs: () => Promise.resolve(),
-        setBlockCompleted: () => Promise.resolve(),
-        cancel: () => {},
-        stop: () => Promise.resolve(),
-      };
-      proverFactory.createCheckpointSubTreeOrchestrator.mockResolvedValue(subTree as any);
+      const subTree = mock<CheckpointSubTreeOrchestrator>();
+      subTree.getSubTreeResult.mockReturnValue(new Promise<never>(() => {}));
+      proverFactory.createCheckpointSubTreeOrchestrator.mockResolvedValue(subTree);
 
       // The prune-induced fault: the base block was unwound, so forking it rejects. This is the
       // production signal — `Unable to get meta data for block N` out of world-state.
@@ -829,6 +769,16 @@ describe('CheckpointProver', () => {
     return () => causes;
   }
 
+  /** Stubs the world-state forks and a public processor that processes no txs. Returns the fork. */
+  function stubForkAndPublicProcessor() {
+    const fork = mock<MerkleTreeWriteOperations>();
+    dbProvider.fork.mockResolvedValue(fork);
+    const publicProcessor = mock<PublicProcessor>();
+    publicProcessor.process.mockResolvedValue([[], [], [], [], []]);
+    publicProcessorFactory.create.mockReturnValue(publicProcessor);
+    return fork;
+  }
+
   /** A previous block header whose L1-to-L2 leaf count is `consumedMessageCount`. */
   function makePreviousBlockHeader(consumedMessageCount = 0): BlockHeader {
     const header = BlockHeader.empty();
@@ -861,8 +811,3 @@ describe('CheckpointProver', () => {
     await prover.whenDone();
   }
 });
-
-/** Minimal Histogram/Gauge/Counter stub: only the methods ProverNodeJobMetrics records into. */
-function noopMetric() {
-  return { record: () => {}, add: () => {} };
-}

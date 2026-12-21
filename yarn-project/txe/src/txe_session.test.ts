@@ -1,41 +1,62 @@
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { Point } from '@aztec-labs/foundation/curves/grumpkin';
-import type { MessagingSecretStrategy } from '@aztec-labs/pxe/server';
+import type { Logger } from '@aztec-labs/foundation/log';
+import type { KeyStore } from '@aztec-labs/key-store';
+import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
+import type {
+  AddressStore,
+  CapsuleStore,
+  ContractStore,
+  FactStore,
+  MessagingSecretSourcesStore,
+  MessagingSecretStrategy,
+  NoteStore,
+  PrivateEventStore,
+  PxeCaches,
+  RecipientTaggingStore,
+  SenderTaggingStore,
+  StagedWriteCoordinator,
+} from '@aztec-labs/pxe/server';
 import { EphemeralArrayService, Option } from '@aztec-labs/pxe/simulator';
+import { mock } from 'jest-mock-extended';
 
+import type { ITxeExecutionOracle } from './oracle/interfaces.js';
 import { TXE_ORACLE_REGISTRY } from './oracle/txe_oracle_registry.js';
+import type { TXEStateMachine } from './state_machine/index.js';
 import type { TXEOracleFunctionName } from './txe_session.js';
 import { TXESession } from './txe_session.js';
+import type { TXEAccountStore } from './utils/txe_account_store.js';
+import type { TXEArtifactResolver } from './utils/txe_artifact_resolver.js';
 
 describe('TXESession.processFunction', () => {
   let session: TXESession;
 
-  const makeSession = (oracleHandler: object) =>
+  const makeSession = (oracleHandler: Partial<ITxeExecutionOracle>) =>
     new TXESession({
-      logger: {} as any,
-      sessionStore: {} as any,
-      stateMachine: {} as any,
-      oracleHandler: oracleHandler as any,
-      contractStore: {} as any,
-      noteStore: {} as any,
-      keyStore: {} as any,
-      addressStore: {} as any,
-      accountStore: {} as any,
-      senderTaggingStore: {} as any,
-      recipientTaggingStore: {} as any,
-      messagingSecretSourcesStore: {} as any,
-      caches: {} as any,
-      capsuleStore: {} as any,
-      factStore: {} as any,
-      privateEventStore: {} as any,
-      stagedWriteCoordinator: {} as any,
+      logger: mock<Logger>(),
+      sessionStore: mock<AztecAsyncKVStore>(),
+      stateMachine: mock<TXEStateMachine>(),
+      oracleHandler: mock<ITxeExecutionOracle>(oracleHandler),
+      contractStore: mock<ContractStore>(),
+      noteStore: mock<NoteStore>(),
+      keyStore: mock<KeyStore>(),
+      addressStore: mock<AddressStore>(),
+      accountStore: mock<TXEAccountStore>(),
+      senderTaggingStore: mock<SenderTaggingStore>(),
+      recipientTaggingStore: mock<RecipientTaggingStore>(),
+      messagingSecretSourcesStore: mock<MessagingSecretSourcesStore>(),
+      caches: mock<PxeCaches>(),
+      capsuleStore: mock<CapsuleStore>(),
+      factStore: mock<FactStore>(),
+      privateEventStore: mock<PrivateEventStore>(),
+      stagedWriteCoordinator: mock<StagedWriteCoordinator>(),
       operationContributors: [],
-      currentChangeSetId: {} as any,
+      currentChangeSetId: 'test-change-set',
       chainId: new Fr(1),
       version: new Fr(1),
       nextBlockTimestamp: 0n,
       topLevelEphemeralArrayService: new EphemeralArrayService(),
-      artifactResolver: {} as any,
+      artifactResolver: mock<TXEArtifactResolver>(),
       rootPath: '',
       packageName: '',
     });
@@ -61,7 +82,8 @@ describe('TXESession.processFunction', () => {
     ];
 
     for (const name of illegalNames) {
-      expect(() => session.processFunction(name as any, [])).toThrow(`Unknown oracle '${name}'.`);
+      // @ts-expect-error the name is not a TXE oracle
+      expect(() => session.processFunction(name, [])).toThrow(`Unknown oracle '${name}'.`);
     }
   });
 

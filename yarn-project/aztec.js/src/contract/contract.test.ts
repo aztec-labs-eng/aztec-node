@@ -2,7 +2,7 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { CompleteAddress } from '@aztec-labs/stdlib/contract';
 import type { TxExecutionRequest, TxReceipt, UtilityExecutionResult } from '@aztec-labs/stdlib/tx';
-import { OFFCHAIN_MESSAGE_IDENTIFIER } from '@aztec-labs/stdlib/tx';
+import { NestedProcessReturnValues, OFFCHAIN_MESSAGE_IDENTIFIER } from '@aztec-labs/stdlib/tx';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
 import type { Account } from '../account/account.js';
@@ -17,17 +17,14 @@ describe('Contract Class', () => {
   let account: MockProxy<Account>;
   let accountAddress: CompleteAddress;
 
-  const mockTxRequest = { type: 'TxRequest' } as any as TxExecutionRequest;
-  const mockTxReceipt = { type: 'TxReceipt' } as any as TxReceipt;
-  const mockTxSimulationResultWithAppOffset = {
-    type: 'TxSimulationResultWithAppOffset',
-    result: 1n,
-  } as any as TxSimulationResultWithAppOffset;
-  const mockUtilityResultValue = {
+  const mockTxRequest = mock<TxExecutionRequest>();
+  const mockTxReceipt = mock<TxReceipt>();
+  const mockTxSimulationResultWithAppOffset = mock<TxSimulationResultWithAppOffset>();
+  const mockUtilityResultValue: UtilityExecutionResult = {
     result: [new Fr(42)],
     offchainEffects: [],
     anchorBlockTimestamp: 0n,
-  } as any as UtilityExecutionResult;
+  };
 
   beforeEach(async () => {
     contractAddress = await AztecAddress.random();
@@ -81,7 +78,7 @@ describe('Contract Class', () => {
     const anchorBlockTimestamp = 9999n;
 
     const txSimResult = mock<TxSimulationResultWithAppOffset>();
-    txSimResult.getPrivateReturnValuesOfAppCall.mockReturnValue({ values: [] } as any);
+    txSimResult.getPrivateReturnValuesOfAppCall.mockReturnValue(new NestedProcessReturnValues([]));
     Object.defineProperty(txSimResult, 'offchainEffects', {
       value: [
         {
@@ -130,7 +127,7 @@ describe('Contract Class', () => {
         },
       ],
       anchorBlockTimestamp,
-    } as any);
+    });
 
     const fooContract = Contract.at(contractAddress, testContractArtifact, wallet);
     const result = await fooContract.methods.qux(123n).simulate({ from: account.getAddress() });

@@ -12,12 +12,16 @@ import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 import { KeystoreError, KeystoreManager } from '../src/keystore_manager.js';
 import { KeyStoreLoadError, loadKeystoreFile, mergeKeystores } from '../src/loader.js';
 import type { KeyStore, ProverKeyStoreWithId } from '../src/types.js';
-import { keystoreSchema } from './schemas.js';
+import { blsPrivateKeySchema, ethPrivateKeySchema, keystoreSchema } from './schemas.js';
 
 // Enable logger output in tests by setting LOG_LEVEL
 const logger = createLogger('node-keystore:validation-test');
 
 describe('Keystore Duplication Validation', () => {
+  const feeRecipient = AztecAddress.fromStringUnsafe(
+    '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef',
+  );
+
   it('should reject duplicate attester addresses across keystores', () => {
     logger.info('Testing duplicate attester validation');
 
@@ -55,12 +59,12 @@ describe('Keystore Duplication Validation', () => {
 
     const keystore1: KeyStore = {
       schemaVersion: 1,
-      prover: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef' as any,
+      prover: ethPrivateKeySchema.parse('0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef'),
     };
 
     const keystore2: KeyStore = {
       schemaVersion: 1,
-      prover: '0x9999999999999999999999999999999999999999999999999999999999999999' as any,
+      prover: ethPrivateKeySchema.parse('0x9999999999999999999999999999999999999999999999999999999999999999'),
     };
 
     expect(() => mergeKeystores([keystore1, keystore2])).toThrow(KeyStoreLoadError);
@@ -70,16 +74,16 @@ describe('Keystore Duplication Validation', () => {
   });
 
   it('should reject duplicate ETH attester across keystores even if BLS differs', () => {
-    const eth = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' as any;
-    const bls1 = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' as any;
-    const bls2 = '0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc' as any;
+    const eth = ethPrivateKeySchema.parse('0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+    const bls1 = blsPrivateKeySchema.parse('0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+    const bls2 = blsPrivateKeySchema.parse('0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc');
 
     const keystore1: KeyStore = {
       schemaVersion: 1,
       validators: [
         {
-          attester: { eth, bls: bls1 } as any,
-          feeRecipient: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef' as any,
+          attester: { eth, bls: bls1 },
+          feeRecipient,
         },
       ],
     };
@@ -88,8 +92,8 @@ describe('Keystore Duplication Validation', () => {
       schemaVersion: 1,
       validators: [
         {
-          attester: { eth, bls: bls2 } as any, // same eth, different bls
-          feeRecipient: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef' as any,
+          attester: { eth, bls: bls2 }, // same eth, different bls
+          feeRecipient,
         },
       ],
     };
@@ -108,8 +112,8 @@ describe('Keystore Duplication Validation', () => {
       schemaVersion: 1,
       validators: [
         {
-          attester: '0x1111111111111111111111111111111111111111' as any,
-          feeRecipient: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef' as any,
+          attester: EthAddress.fromString('0x1111111111111111111111111111111111111111'),
+          feeRecipient,
         },
       ],
     };
@@ -118,8 +122,8 @@ describe('Keystore Duplication Validation', () => {
       schemaVersion: 1,
       validators: [
         {
-          attester: '0x2222222222222222222222222222222222222222' as any, // Different!
-          feeRecipient: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef' as any,
+          attester: EthAddress.fromString('0x2222222222222222222222222222222222222222'), // Different!
+          feeRecipient,
         },
       ],
     };
@@ -134,15 +138,15 @@ describe('Keystore Duplication Validation', () => {
   it('should merge multiple slasher configurations', () => {
     const keystore1: KeyStore = {
       schemaVersion: 1,
-      slasher: '0x1111111111111111111111111111111111111111111111111111111111111111' as any,
+      slasher: ethPrivateKeySchema.parse('0x1111111111111111111111111111111111111111111111111111111111111111'),
     };
 
     const keystore2: KeyStore = {
       schemaVersion: 1,
       slasher: [
-        '0x2222222222222222222222222222222222222222222222222222222222222222',
-        '0x3333333333333333333333333333333333333333333333333333333333333333',
-      ] as any,
+        ethPrivateKeySchema.parse('0x2222222222222222222222222222222222222222222222222222222222222222'),
+        ethPrivateKeySchema.parse('0x3333333333333333333333333333333333333333333333333333333333333333'),
+      ],
     };
 
     const merged = mergeKeystores([keystore1, keystore2]);
@@ -164,31 +168,30 @@ describe('Keystore Duplication Validation', () => {
   });
 
   it('should merge multiple top-level publisher configurations', () => {
-    const pub1 = '0x1111111111111111111111111111111111111111111111111111111111111111';
-    const pub2 = '0x2222222222222222222222222222222222222222222222222222222222222222';
-    const pub3 = '0x3333333333333333333333333333333333333333333333333333333333333333';
-    const feeRecipient = '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef';
-    const attester1 = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
-    const attester2 = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const pub1 = ethPrivateKeySchema.parse('0x1111111111111111111111111111111111111111111111111111111111111111');
+    const pub2 = ethPrivateKeySchema.parse('0x2222222222222222222222222222222222222222222222222222222222222222');
+    const pub3 = ethPrivateKeySchema.parse('0x3333333333333333333333333333333333333333333333333333333333333333');
+    const attester1 = ethPrivateKeySchema.parse('0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+    const attester2 = ethPrivateKeySchema.parse('0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
 
     const keystore1: KeyStore = {
       schemaVersion: 2,
-      publisher: pub1 as any,
-      feeRecipient: feeRecipient as any,
+      publisher: pub1,
+      feeRecipient,
       validators: [
         {
-          attester: attester1 as any,
+          attester: attester1,
         },
       ],
     };
 
     const keystore2: KeyStore = {
       schemaVersion: 2,
-      publisher: [pub2, pub3] as any,
-      feeRecipient: feeRecipient as any,
+      publisher: [pub2, pub3],
+      feeRecipient,
       validators: [
         {
-          attester: attester2 as any,
+          attester: attester2,
         },
       ],
     };
@@ -207,19 +210,19 @@ describe('Keystore Duplication Validation', () => {
       schemaVersion: 1,
       validators: [
         {
-          attester: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' as any,
-          feeRecipient: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef' as any,
+          attester: ethPrivateKeySchema.parse('0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
+          feeRecipient,
         },
       ],
     };
 
     const v2Keystore: KeyStore = {
       schemaVersion: 2,
-      feeRecipient: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef' as any,
-      publisher: '0x1111111111111111111111111111111111111111111111111111111111111111' as any,
+      feeRecipient,
+      publisher: ethPrivateKeySchema.parse('0x1111111111111111111111111111111111111111111111111111111111111111'),
       validators: [
         {
-          attester: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' as any,
+          attester: ethPrivateKeySchema.parse('0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'),
         },
       ],
     };
@@ -232,28 +235,30 @@ describe('Keystore Duplication Validation', () => {
   });
 
   it('should use last-one-wins for top-level publisher when mnemonics are involved', () => {
-    const publisherKey = '0x2222222222222222222222222222222222222222222222222222222222222222';
+    const publisherKey = ethPrivateKeySchema.parse(
+      '0x2222222222222222222222222222222222222222222222222222222222222222',
+    );
     const keystore1: KeyStore = {
       schemaVersion: 2,
       publisher: {
         mnemonic: 'test test test test test test test test test test test junk',
         addressCount: 2,
-      } as any,
-      feeRecipient: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef' as any,
+      },
+      feeRecipient,
       validators: [
         {
-          attester: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' as any,
+          attester: ethPrivateKeySchema.parse('0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
         },
       ],
     };
 
     const keystore2: KeyStore = {
       schemaVersion: 2,
-      publisher: publisherKey as any,
-      feeRecipient: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef' as any,
+      publisher: publisherKey,
+      feeRecipient,
       validators: [
         {
-          attester: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' as any,
+          attester: ethPrivateKeySchema.parse('0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'),
         },
       ],
     };
@@ -272,7 +277,7 @@ describe('Keystore Duplication Validation', () => {
     const { join } = await import('path');
 
     const password = 'dup-pass';
-    const privateKey = '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef';
+    const privateKey = ethPrivateKeySchema.parse('0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef');
     const wallet = new Wallet(privateKey);
     const keystoreJson = await wallet.encrypt(password);
 
@@ -284,12 +289,12 @@ describe('Keystore Duplication Validation', () => {
       schemaVersion: 1,
       validators: [
         {
-          attester: privateKey as any,
-          feeRecipient: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef' as any,
+          attester: privateKey,
+          feeRecipient,
         },
         {
-          attester: { path: dir, password } as any,
-          feeRecipient: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef' as any,
+          attester: { path: dir, password },
+          feeRecipient,
         },
       ],
     };
@@ -356,31 +361,30 @@ describe('Keystore Duplication Validation', () => {
     // Slasher: array with mixed account types (private key, address, remote signer account, mnemonic)
     expect(ks.slasher).toBeDefined();
     expect(Array.isArray(ks.slasher)).toBe(true);
-    const slasher = ks.slasher as any[];
-    expect(slasher.length).toBeGreaterThanOrEqual(4);
+    expect(Array.isArray(ks.slasher) && ks.slasher.length).toBeGreaterThanOrEqual(4);
 
     // Validators present
     expect(ks.validators).toBeDefined();
     expect(ks.validators!.length).toBeGreaterThanOrEqual(2);
 
     // Validator[0] checks
-    const v0 = ks.validators![0] as any;
+    const v0 = ks.validators![0];
     expect(v0.attester).toBeDefined(); // mnemonic config
     expect(v0.coinbase).toBeDefined();
     expect(v0.publisher).toBeDefined(); // array including private key, address, remote signer account, json v3 dir
     expect(
-      (v0.feeRecipient as AztecAddress).equals(
+      v0.feeRecipient!.equals(
         AztecAddress.fromStringUnsafe('0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef'),
       ),
     ).toBeTruthy();
     expect(typeof v0.remoteSigner === 'string').toBe(true);
 
     // Validator[1] checks
-    const v1 = ks.validators![1] as any;
+    const v1 = ks.validators![1];
     expect(Array.isArray(v1.attester)).toBe(true);
     expect(v1.publisher).toBeDefined(); // mnemonic config
     expect(
-      (v1.feeRecipient as AztecAddress).equals(
+      v1.feeRecipient!.equals(
         AztecAddress.fromStringUnsafe('0x0bcdef0bcdef0bcdef0bcdef0bcdef0bcdef0bcdef0bcdef0bcdef0bcdef0bcd'),
       ),
     ).toBeTruthy();

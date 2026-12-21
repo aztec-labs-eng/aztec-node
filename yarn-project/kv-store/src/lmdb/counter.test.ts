@@ -14,7 +14,7 @@ describe('LmdbAztecCounter', () => {
   beforeEach(async () => {
     dir = path.join(tmpdir(), randomBytes(8).toString('hex'));
     await fs.mkdir(dir, { recursive: true });
-    db = open({ path: dir } as any);
+    db = open({ path: dir });
   });
 
   afterEach(async () => {

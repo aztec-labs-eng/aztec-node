@@ -13,7 +13,6 @@ import {
 
 describe('blobscan_archive_client', () => {
   let client: BlobscanArchiveClient;
-  let data: any;
   let response: Response;
   let spy: jest.SpiedFunction<typeof fetch>;
 
@@ -21,13 +20,14 @@ describe('blobscan_archive_client', () => {
   const blockId = '0x7d81980a40426c40544f0f729ada953be406730b877b5865d6cdc35cc8f9c84e';
   const headers = { accept: 'application/json' };
 
-  const setResponse = (responseData: any, status = 200) => {
-    data = responseData;
-    response = { status, json: () => Promise.resolve(data) } as Response;
+  const setResponse = (responseData: unknown, status = 200) => {
+    response = { status, json: () => Promise.resolve(responseData) } as Response;
   };
 
   const loadResponse = async (fixture: string) => {
-    setResponse(JSON.parse(await readFile(join(fileURLToPath(import.meta.url), '..', 'fixtures', fixture), 'utf-8')));
+    const data = JSON.parse(await readFile(join(fileURLToPath(import.meta.url), '..', 'fixtures', fixture), 'utf-8'));
+    setResponse(data);
+    return data;
   };
 
   beforeAll(() => {
@@ -46,7 +46,7 @@ describe('blobscan_archive_client', () => {
     const expectedUrl = new URL(`https://api.blobscan.dev/blobs/${blobId}/data`);
 
     it('fetches blob data', async () => {
-      await loadResponse('blobscan_get_blob_data.json');
+      const data: string = await loadResponse('blobscan_get_blob_data.json');
       const blobData = await client.getBlobData(blobId);
 
       expect(blobData).toHaveLength(128 * 1024);

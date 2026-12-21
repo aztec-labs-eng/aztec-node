@@ -153,8 +153,8 @@ describe('BatchTxRequester Benchmarks', () => {
         });
 
         logger.info(`fetched ${result.fetchedCount}/${missingTxCount} in ${result.durationMs.toFixed(0)}ms`);
-      } catch (err: any) {
-        logger.error(`Benchmark failed: ${err?.message ?? String(err)}`);
+      } catch (err) {
+        logger.error(`Benchmark failed`, err);
 
         results.push({
           missingTxCount,

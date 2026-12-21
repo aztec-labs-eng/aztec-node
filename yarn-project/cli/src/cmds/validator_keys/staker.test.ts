@@ -8,6 +8,7 @@ import { bufferToHex } from '@aztec-labs/foundation/string';
 import type { AttesterAccount, BLSAccount, EthAccount } from '@aztec-labs/node-keystore/types';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { Buffer } from 'buffer';
+import { mock } from 'jest-mock-extended';
 import { generateMnemonic, mnemonicToAccount, privateKeyToAddress } from 'viem/accounts';
 
 import { assertWithinProofOfPossessionGasLimit, processAttesterAccounts } from './staker.js';
@@ -25,9 +26,7 @@ function deriveKeysFromMnemonic(mnemonic: string, accountIndex = 0, addressIndex
   ) as BLSAccount;
 
   return {
-    ethPrivateKey: account.getHdKey().privateKey
-      ? (bufferToHex(Buffer.from(account.getHdKey().privateKey!)) as EthAccount)
-      : (account.address as any),
+    ethPrivateKey: bufferToHex(Buffer.from(account.getHdKey().privateKey!)) as EthAccount,
     blsPrivateKey,
   };
 }
@@ -42,7 +41,7 @@ describe('staker command', () => {
     makeRegistrationTupleCalls = [];
 
     // Mock GSEContract with makeRegistrationTuple
-    mockGse = {
+    mockGse = mock<GSEContract>({
       makeRegistrationTuple: (secretKey: bigint) => {
         makeRegistrationTupleCallCount++;
         makeRegistrationTupleCalls.push(secretKey);
@@ -51,12 +50,13 @@ describe('staker command', () => {
         // In reality, this would call the contract
         const x = BigInt('0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef');
         const y = BigInt('0xfedcba0987654321fedcba0987654321fedcba0987654321fedcba0987654321');
-        return {
+        return Promise.resolve({
           proofOfPossession: { x, y },
-          publicKey: { x, y },
-        };
+          publicKeyInG1: { x, y },
+          publicKeyInG2: { x0: x, x1: x, y0: y, y1: y },
+        });
       },
-    } as any;
+    });
   });
 
   describe('processAttesterAccounts', () => {
@@ -195,7 +195,7 @@ describe('staker command', () => {
       const mnemonic = generateRandomMnemonic();
       const { ethPrivateKey } = deriveKeysFromMnemonic(mnemonic);
 
-      const attester: AttesterAccount = ethPrivateKey as any;
+      const attester: AttesterAccount = ethPrivateKey;
 
       const results = await processAttesterAccounts(attester, mockGse);
 
@@ -242,7 +242,7 @@ describe('staker command', () => {
       const mnemonicConfig = {
         mnemonic,
         addressIndex: 0,
-      } as any;
+      };
 
       const results = await processAttesterAccounts(mnemonicConfig, mockGse);
 

@@ -44,7 +44,15 @@ import {
   PublicDataTreeLeaf,
   PublicDataTreeLeafPreimage,
 } from '@aztec-labs/stdlib/trees';
-import { BlockHeader, GlobalVariables, Tx, TxEffect, TxHash, type TxValidator } from '@aztec-labs/stdlib/tx';
+import {
+  BlockHeader,
+  GlobalVariables,
+  type IndexedTxEffect,
+  Tx,
+  TxEffect,
+  TxHash,
+  type TxValidator,
+} from '@aztec-labs/stdlib/tx';
 import { getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
@@ -252,6 +260,15 @@ describe('TxPoolV2', () => {
   };
 
   /** Creates an empty L2Block with no transactions */
+  /** What the block source returns for a tx mined in the block with the given header. */
+  const makeMinedTxEffect = async (header: BlockHeader): Promise<IndexedTxEffect> => ({
+    data: TxEffect.empty(),
+    l2BlockNumber: header.globalVariables.blockNumber,
+    l2BlockHash: await header.hash(),
+    txIndexInBlock: 0,
+    slotNumber: header.globalVariables.slotNumber,
+  });
+
   const makeEmptyBlock = (header: BlockHeader): L2Block => {
     const body = new Body([]);
     const archive = new AppendOnlyTreeSnapshot(Fr.random(), TreeLeafIndex(header.globalVariables.blockNumber + 1));
@@ -2691,11 +2708,7 @@ describe('TxPoolV2', () => {
         nextBlockMinFeesProvider: { getNextBlockMinFees: () => Promise.resolve(GasFees.empty()) },
       });
       // Mock getTxEffect to return the mined tx so it stays mined on reload
-      mockL2BlockSource.getTxEffect.mockResolvedValue({
-        txEffect: TxEffect.empty(),
-        l2BlockNumber: 1,
-        l2BlockHash: '0x1',
-      } as any);
+      mockL2BlockSource.getTxEffect.mockResolvedValue(await makeMinedTxEffect(slot1Header));
       await pool2.start();
       expect(await pool2.getTxStatus(tx.getTxHash())).toBe('mined');
 
@@ -5917,10 +5930,7 @@ describe('TxPoolV2', () => {
       // 3. Mock the block source to return mined status for this tx
       mockL2BlockSource.getTxEffect.mockImplementation(async (hash: TxHash) => {
         if (hash.equals(txHash)) {
-          return {
-            l2BlockNumber: 1,
-            l2BlockHash: (await slot1Header.hash()).toString(),
-          } as any;
+          return await makeMinedTxEffect(slot1Header);
         }
         return undefined;
       });
@@ -5947,10 +5957,7 @@ describe('TxPoolV2', () => {
       // Mock the block source to return mined status ONLY for txMined
       mockL2BlockSource.getTxEffect.mockImplementation(async (hash: TxHash) => {
         if (hash.equals(txMinedHash)) {
-          return {
-            l2BlockNumber: 1,
-            l2BlockHash: (await slot1Header.hash()).toString(),
-          } as any;
+          return await makeMinedTxEffect(slot1Header);
         }
         return undefined;
       });
@@ -5983,10 +5990,7 @@ describe('TxPoolV2', () => {
       // Mock the block source to return mined status for this tx
       mockL2BlockSource.getTxEffect.mockImplementation(async (hash: TxHash) => {
         if (hash.equals(txHash)) {
-          return {
-            l2BlockNumber: 1,
-            l2BlockHash: (await slot1Header.hash()).toString(),
-          } as any;
+          return await makeMinedTxEffect(slot1Header);
         }
         return undefined;
       });
@@ -6013,10 +6017,7 @@ describe('TxPoolV2', () => {
       // Now mock the block source to return mined status
       mockL2BlockSource.getTxEffect.mockImplementation(async (hash: TxHash) => {
         if (hash.equals(txHash)) {
-          return {
-            l2BlockNumber: 1,
-            l2BlockHash: (await slot1Header.hash()).toString(),
-          } as any;
+          return await makeMinedTxEffect(slot1Header);
         }
         return undefined;
       });
