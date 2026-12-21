@@ -2,65 +2,54 @@
 //!
 //! A partial note arrives in two parts: a private part (delivered first, carrying the owner, randomness, completion-log
 //! tag, note type, and packed private content) and a public *completion log* (storage slot + packed public content).
-//! The note can only be discovered and stored once both are combined. The state chart below summarizes how a single
-//! partial note's process unfolds, including how reorgs cause it to rewind.
+//! The note can only be discovered and stored once both are combined.
+//!
+//! Each partial note is followed with its own [fact collection](crate::facts::FactCollection) of type
+//! `PARTIAL_NOTE_RECEPTION_TYPE_ID`, identified by a hash of its `DeliveredPendingPartialNote` content, so that
+//! delivering the same partial note again does not start another process. The state chart below summarizes how a
+//! single partial note's process unfolds, including how reorgs cause it to rewind.
 //!
 //! ```text
-//!                   init() (partial note delivery message, including tx and block data)
-//!                         |
-//!                         v
-//!                     +-----------+    completion log found         +-----------+
-//!                ---- |           | ------------------------------> |           |
-//!  log not found |    |           |                                 |           |     discover note(s),
-//!                |--> |  PENDING  |                                 | COMPLETED | ~~> enqueue for storage, etc
-//!                     |           | <------------------------------ |           |
-//!                     |           |  completion log block re-orged  |           |
-//!                     +-----------+                                 +-----------+
-//!                         |                                               |
-//!                         |  delivery message block re-orged              |  completion log block finalized
-//!                         v                                               v
-//!                   +---------------------------------------------------------+
-//!                   |               TERMINATED (process ends)                 |
-//!                   +---------------------------------------------------------+
+//!              message found
+//!                    |
+//!                    v
+//!              +-----------+    completion log found   +-----------+
+//!         ---- |           | ------------------------> |           |
+//! log not |    |  PENDING  |                           | COMPLETED | ~~> store the note
+//! found   ---> |           | <------------------------ |           |
+//!              +-----------+     log's block pruned    +-----------+
+//!                    |                                       |
+//!                    | message's                             | log's
+//!                    | block pruned                          | block finalized
+//!                    v                                       v
+//!              +---------------------------------------------------+
+//!              |                     TERMINATED                    |
+//!              +---------------------------------------------------+
 //! ```
+//!
+//! ## Facts
+//!
+//! - `PARTIAL_NOTE_DELIVERED`: the private part was delivered.
+//! - `PARTIAL_NOTE_COMPLETED`: the completion log was found.
 //!
 //! ## States
 //!
-//! - **Pending**: the private part has been received but the completion log has not been found yet. While in this
-//!   state, message discovery keeps searching for that log on each sync.
-//! - **Completed**: the completion log was found, so the note was completed and enqueued for storage. Because the
-//!   block containing the completion log can be dropped by a reorg, this state is not terminal until the block
-//!   finalizes: a reorg dropping it rewinds the FSM back to `Pending` state.
-//! - **Terminated**: nothing else can be done with the partial note, either because its delivery block was re-orged
-//!   away (so the delivery itself was reverted) or because its completion block has finalized (so the discovered note
-//!   is permanent and reorg-proof). This is the terminal state of this FSM.
+//! `PartialNoteFsm::step` advances a partial note by one step each time the contract syncs.
 //!
-//! ## Transitions (each evaluated by [`step`](PartialNoteFsm::step))
+//! - **Pending**: the collection only has a `PARTIAL_NOTE_DELIVERED` fact. Each sync searches for the completion log,
+//!   and once it is found (`PartialNoteFsm::complete_with_log`) its public content is combined with the delivered
+//!   private content, the resulting note(s) are discovered and enqueued for storage, and the partial note moves to
+//!   **Completed**.
+//! - **Completed**: the collection also has a `PARTIAL_NOTE_COMPLETED` fact.
 //!
-//! - **Pending -> Completed** ([`complete_with_log`](PartialNoteFsm::complete_with_log)): the completion log is
-//!   found. Its public content is combined with the delivered private content, the resulting note(s) are discovered
-//!   and enqueued for storage.
-//! - **Completed -> Pending**: the completion log block is re-orged out. The completion log is searched for again.
-//! - **Pending -> Terminated**: the delivery block is re-orged out, retracting the `delivered` birth fact. The
-//!   delivery was reverted, so there is nothing left to do.
-//! - **Completed -> Terminated**: the completion log block finalizes, making the discovered note reorg-proof, so the
-//!   reception is complete and its collection is deleted.
+//! ## Termination
 //!
-//! ## Implementation
+//! - **Pending**: the collection is not deleted, since the completion log can come at any time.
+//! - **Completed**: the collection is deleted once the block with the completion log is finalized.
 //!
-//! Each pending partial note is tracked as a [fact collection](crate::facts::FactCollection) of type
-//! `PARTIAL_NOTE_RECEPTION_TYPE_ID`, identified by a hash of its [`DeliveredPendingPartialNote`] content (so
-//! re-delivery of the same partial note is idempotent). The collection holds:
+//! ## Scope
 //!
-//! - a retractable `PARTIAL_NOTE_DELIVERED` birth fact tied to a delivery block (so a reorg of that block auto-prunes
-//!   the pending note), whose payload is the serialized [`DeliveredPendingPartialNote`];
-//! - once the completion log is found, a retractable `PARTIAL_NOTE_COMPLETED` fact tied to the completion log block.
-//!
-//! Status folds from the canonical fact set:
-//!     - `delivered` only ⇒ Pending
-//!     - `delivered` + `completed` ⇒ Completed
-//!
-//! A reorg retracting either fact folds the reception back accordingly.
+//! Collections are in the scope of the account the private part was delivered to.
 use crate::ephemeral::EphemeralArray;
 use crate::facts::{
     delete_fact_collection, Fact, FactCollection, FactScope, get_fact_collections_by_type, record_retractable_fact,
@@ -77,13 +66,15 @@ use crate::protocol::{address::AztecAddress, hash::{poseidon2_hash, sha256_to_fi
 use crate::utils::array;
 use super::DeliveredPendingPartialNote;
 
-/// Fact-collection type id shared by every partial-note reception in the [fact store](crate::facts).
+/// Type of the collections that follow partial notes. See the module docs.
 global PARTIAL_NOTE_RECEPTION_TYPE_ID: Field = sha256_to_field("AZTEC_NR::PARTIAL_NOTE_RECEPTION_TYPE_ID".as_bytes());
 
-/// Fact type id of the birth fact carrying the delivered private partial note.
+/// The private part of a partial note was delivered. Its payload is the `DeliveredPendingPartialNote`, and its origin
+/// block is that of the transaction that delivered it.
 global PARTIAL_NOTE_DELIVERED: Field = sha256_to_field("AZTEC_NR::PARTIAL_NOTE_DELIVERED".as_bytes());
 
-/// Fact type id marking a partial note as completed (its note has been discovered and enqueued).
+/// The completion log was found, and the note was discovered and enqueued for storage. It has no payload, and its
+/// origin block is the block with the completion log.
 global PARTIAL_NOTE_COMPLETED: Field = sha256_to_field("AZTEC_NR::PARTIAL_NOTE_COMPLETED".as_bytes());
 
 /// A single partial note's finite state machine, backed by a [`FactCollection`](crate::facts::FactCollection).
@@ -251,9 +242,6 @@ impl PartialNoteFsm {
     /// A completion log that cannot yield a note (an empty payload, content too large to pack into a note, or one
     /// matching no real note) is skipped without failing and the FSM still advances, so one bad message cannot break
     /// sync.
-    ///
-    /// Because the completion fact is retractable, a reorg of the completion log's block rewinds the FSM back to
-    /// `pending` state (which signals that completion log search should restart).
     unconstrained fn complete_with_log(
         self,
         log: LogRetrievalResponse,

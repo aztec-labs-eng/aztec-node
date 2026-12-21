@@ -1,26 +1,82 @@
 // Demonstrates nested utility calls by implementing pow_utility(x, n) = x^n recursively,
 // and calling it from a private function via pow_private.
 //
-// A custom sync_state hook additionally makes a cross-contract utility call to the instance stored in the
-// sync-target capsule (when one is set), so tests can cover authorization of utility calls made during
-// contract sync.
+// A custom sync_state hook additionally makes a cross-contract utility call to the sync target (when one is set), so
+// tests can cover authorization of utility calls made during contract sync.
 
 use aztec::{
     ephemeral::EphemeralArray,
+    facts::{
+        custom_type_id, deserialize_payload, FactScope, get_fact_collection, record_non_retractable_fact,
+        serialize_payload,
+    },
     macros::{aztec, AztecConfig},
     messages::{
         discovery::{ComputeNoteHash, ComputeNoteNullifier, CustomMessageHandler, do_sync_state},
         processing::offchain::OffchainInboxSync,
     },
-    oracle::{call_utility_function::call_utility_function, capsules},
-    protocol::{address::AztecAddress, hash::sha256_to_field},
+    oracle::call_utility_function::call_utility_function,
+    protocol::address::AztecAddress,
 };
 
 mod pow_note;
 mod test;
 
-global SYNC_UTILITY_TARGET_SLOT: Field = sha256_to_field("SYNC_UTILITY_TARGET".as_bytes());
-global SYNC_CALL_RESULT_SLOT: Field = sha256_to_field("SYNC_CALL_RESULT".as_bytes());
+/// Type of the collection with the instance that the custom sync calls.
+///
+/// Each account has a single collection of this type.
+///
+/// ## Facts
+///
+/// - `SYNC_TARGET_SET`: a test set the target.
+///
+/// ## States
+///
+/// - **Set**: the collection has a single `SYNC_TARGET_SET` fact.
+///
+/// ## Termination
+///
+/// The collection is never deleted, as the target of a test does not change.
+///
+/// ## Scope
+///
+/// The collection is in the scope of the account whose sync calls the target.
+global SYNC_TARGET_TYPE_ID: Field = custom_type_id("SYNC_TARGET");
+
+/// Collection ID of the single collection of type `SYNC_TARGET_TYPE_ID`.
+global SYNC_TARGET_COLLECTION_ID: Field = 0;
+
+/// A test set the target. Its payload is the target's address, and it is not retractable, since it does not come from
+/// the chain.
+global SYNC_TARGET_SET: Field = custom_type_id("SYNC_TARGET_SET");
+
+/// Type of the collection with the results of the custom sync's calls.
+///
+/// Each account has a single collection of this type.
+///
+/// ## Facts
+///
+/// - `SYNC_CALL_RETURNED`: a call returned.
+///
+/// ## States
+///
+/// - **Returned**: the collection has a single `SYNC_CALL_RETURNED` fact, as all calls return the same value.
+///
+/// ## Termination
+///
+/// The collection is never deleted, as tests read it.
+///
+/// ## Scope
+///
+/// The collection is in the scope of the account whose sync made the calls.
+global SYNC_CALL_RESULTS_TYPE_ID: Field = custom_type_id("SYNC_CALL_RESULTS");
+
+/// Collection ID of the single collection of type `SYNC_CALL_RESULTS_TYPE_ID`.
+global SYNC_CALL_RESULTS_COLLECTION_ID: Field = 0;
+
+/// A call returned. Its payload is the returned value, and it is not retractable, since it does not come from the
+/// chain.
+global SYNC_CALL_RETURNED: Field = custom_type_id("SYNC_CALL_RETURNED");
 
 unconstrained fn doubled(values: EphemeralArray<Field>) -> EphemeralArray<Field> {
     values.map(|value| value * 2)
@@ -325,8 +381,33 @@ pub contract NestedUtility {
     }
 }
 
-/// Calls `pow_utility` on the instance stored in the sync-target capsule (when one is set), recording the result in
-/// the sync-call-result capsule, then forwards to [`do_sync_state`] so that normal note discovery still happens.
+/// Makes the custom sync of `contract_address` for `scope` call `target`.
+unconstrained fn set_sync_target(contract_address: AztecAddress, scope: AztecAddress, target: AztecAddress) {
+    record_non_retractable_fact(
+        contract_address,
+        FactScope::account(scope),
+        SYNC_TARGET_TYPE_ID,
+        SYNC_TARGET_COLLECTION_ID,
+        SYNC_TARGET_SET,
+        serialize_payload(target),
+    );
+}
+
+/// Returns the result of the custom sync's call for `scope`.
+///
+/// Returns `None` if the custom sync made no call.
+unconstrained fn get_sync_call_result(contract_address: AztecAddress, scope: AztecAddress) -> Option<Field> {
+    get_fact_collection(
+        contract_address,
+        FactScope::account(scope),
+        SYNC_CALL_RESULTS_TYPE_ID,
+        SYNC_CALL_RESULTS_COLLECTION_ID,
+    )
+        .map(|collection| deserialize_payload(collection.facts.get(0).payload))
+}
+
+/// Calls `pow_utility` on the sync target (when one is set) and records the result, then forwards to [`do_sync_state`]
+/// so that normal note discovery still happens.
 unconstrained fn sync_with_cross_contract_utility_call(
     contract_address: AztecAddress,
     compute_note_hash: ComputeNoteHash,
@@ -335,15 +416,23 @@ unconstrained fn sync_with_cross_contract_utility_call(
     offchain_inbox_sync: Option<OffchainInboxSync>,
     scope: AztecAddress,
 ) {
-    let maybe_target: Option<AztecAddress> = capsules::load(contract_address, SYNC_UTILITY_TARGET_SLOT, scope);
+    let maybe_target: Option<AztecAddress> = get_fact_collection(
+        contract_address,
+        FactScope::account(scope),
+        SYNC_TARGET_TYPE_ID,
+        SYNC_TARGET_COLLECTION_ID,
+    )
+        .map(|collection| deserialize_payload(collection.facts.get(0).payload));
     if maybe_target.is_some() {
         let call = NestedUtility::at(maybe_target.unwrap()).pow_utility(2, 3);
         let return_values: [Field; 1] = call_utility_function(call.target_contract, call.selector, call.args);
-        capsules::store(
+        record_non_retractable_fact(
             contract_address,
-            SYNC_CALL_RESULT_SLOT,
-            return_values[0],
-            scope,
+            FactScope::account(scope),
+            SYNC_CALL_RESULTS_TYPE_ID,
+            SYNC_CALL_RESULTS_COLLECTION_ID,
+            SYNC_CALL_RETURNED,
+            serialize_payload(return_values[0]),
         );
     }
     do_sync_state(

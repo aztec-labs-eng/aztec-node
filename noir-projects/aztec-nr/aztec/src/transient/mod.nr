@@ -11,7 +11,7 @@ use crate::unconstrained_array::{ArrayOracles, UnconstrainedArray};
 /// `EphemeralArray` is confined to a single call frame.
 ///
 /// In order of increasing lifetime: an [`EphemeralArray`](crate::ephemeral::EphemeralArray) lives for one call frame, a
-/// `TransientArray` for one top-level PXE call, and a [`CapsuleArray`](crate::capsules::CapsuleArray) is persistent.
+/// `TransientArray` for one top-level PXE call, and [facts](crate::facts) are persistent.
 ///
 /// ## Privacy / Isolation
 ///
@@ -28,7 +28,7 @@ use crate::unconstrained_array::{ArrayOracles, UnconstrainedArray};
 ///
 /// Use this to pass not-to-be-persisted data between a contract's own frames (private or utility) within one top-level
 /// PXE call. For data confined to a single call frame, prefer [`EphemeralArray`](crate::ephemeral::EphemeralArray).
-/// For data that must persist indefinitely, use [`CapsuleArray`](crate::capsules::CapsuleArray).
+/// For data that must persist beyond the top-level PXE call, use [facts](crate::facts).
 pub type TransientArray<T> = UnconstrainedArray<T, TransientOracles>;
 
 /// A single value that lives for the duration of a single top-level PXE call.

@@ -1,15 +1,34 @@
 use crate::sync::rewindable_register::RewindableRegister;
 use aztec::{
-    facts::{delete_fact_collection, FactScope},
+    facts::{custom_type_id, delete_fact_collection, FactScope},
     oracle::block_reference::BlockReference,
-    protocol::{abis::block_header::BlockHeader, address::AztecAddress, hash::sha256_to_field, traits::Hash},
+    protocol::{abis::block_header::BlockHeader, address::AztecAddress, traits::Hash},
 };
 
-/// Fact-collection type id of the per-recipient sync cursor: a [`RewindableRegister`] holding the anchor block of
-/// the last completed scan.
-global SYNC_CURSOR_TYPE_ID: Field = sha256_to_field("HANDSHAKE_REGISTRY::SYNC_CURSOR".as_bytes());
+/// Type of the collection with the anchor block of the last completed scan of a recipient's handshake sync.
+///
+/// Each recipient has a single collection of this type, which a [`RewindableRegister`] manages.
+///
+/// ## Facts
+///
+/// - `REWINDABLE_REGISTER_VALUE`: a scan was completed. Its payload is the scan's anchor block number, and its origin
+///   block is that block.
+///
+/// ## States
+///
+/// - **Scanned**: the collection has a `REWINDABLE_REGISTER_VALUE` fact for each completed scan, and the cursor is the
+///   newest of them. Each completed scan records another fact, and discards those older than the newest finalized one.
+///
+/// ## Termination
+///
+/// The collection is never deleted, since the next scan needs the cursor.
+///
+/// ## Scope
+///
+/// The collection is in the scope of the recipient, which is the only one that searches for its handshakes.
+global SYNC_CURSOR_TYPE_ID: Field = custom_type_id("SYNC_CURSOR");
 
-/// Collection id of the singleton cursor register.
+/// Collection id of the single collection of type `SYNC_CURSOR_TYPE_ID`.
 global SYNC_CURSOR_COLLECTION_ID: Field = 0;
 
 /// Reorg-aware cursor tracking the last scanned anchor block of a recipient's handshake sync.

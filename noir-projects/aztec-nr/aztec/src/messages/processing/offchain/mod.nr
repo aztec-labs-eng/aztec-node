@@ -16,7 +16,7 @@ use crate::{
     utils::array,
 };
 
-mod reception;
+pub mod reception;
 use reception::{MAX_ANCHOR_FUTURE_SKEW, OffchainReception};
 
 /// A function that manages offchain-delivered messages for processing during sync.
