@@ -681,43 +681,43 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@aztec-foundation/bb-avm-sim-darwin-arm64@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/bb-avm-sim-darwin-arm64@npm:6.2.0"
+"@aztec-foundation/bb-avm-sim-darwin-arm64@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/bb-avm-sim-darwin-arm64@npm:6.3.0-rc.1"
   conditions: os=darwin & cpu=arm64
   languageName: node
   linkType: hard
 
-"@aztec-foundation/bb-avm-sim-darwin-x64@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/bb-avm-sim-darwin-x64@npm:6.2.0"
+"@aztec-foundation/bb-avm-sim-darwin-x64@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/bb-avm-sim-darwin-x64@npm:6.3.0-rc.1"
   conditions: os=darwin & cpu=x64
   languageName: node
   linkType: hard
 
-"@aztec-foundation/bb-avm-sim-linux-arm64@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/bb-avm-sim-linux-arm64@npm:6.2.0"
+"@aztec-foundation/bb-avm-sim-linux-arm64@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/bb-avm-sim-linux-arm64@npm:6.3.0-rc.1"
   conditions: os=linux & cpu=arm64
   languageName: node
   linkType: hard
 
-"@aztec-foundation/bb-avm-sim-linux-x64@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/bb-avm-sim-linux-x64@npm:6.2.0"
+"@aztec-foundation/bb-avm-sim-linux-x64@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/bb-avm-sim-linux-x64@npm:6.3.0-rc.1"
   conditions: os=linux & cpu=x64
   languageName: node
   linkType: hard
 
-"@aztec-foundation/bb-avm-sim@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/bb-avm-sim@npm:6.2.0"
+"@aztec-foundation/bb-avm-sim@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/bb-avm-sim@npm:6.3.0-rc.1"
   dependencies:
-    "@aztec-foundation/bb-avm-sim-darwin-arm64": "npm:6.2.0"
-    "@aztec-foundation/bb-avm-sim-darwin-x64": "npm:6.2.0"
-    "@aztec-foundation/bb-avm-sim-linux-arm64": "npm:6.2.0"
-    "@aztec-foundation/bb-avm-sim-linux-x64": "npm:6.2.0"
-    "@aztec-foundation/ipc-runtime": "npm:6.2.0"
+    "@aztec-foundation/bb-avm-sim-darwin-arm64": "npm:6.3.0-rc.1"
+    "@aztec-foundation/bb-avm-sim-darwin-x64": "npm:6.3.0-rc.1"
+    "@aztec-foundation/bb-avm-sim-linux-arm64": "npm:6.3.0-rc.1"
+    "@aztec-foundation/bb-avm-sim-linux-x64": "npm:6.3.0-rc.1"
+    "@aztec-foundation/ipc-runtime": "npm:6.3.0-rc.1"
     msgpackr: "npm:^1.11.2"
     tslib: "npm:^2.4.0"
   dependenciesMeta:
@@ -731,13 +731,13 @@ __metadata:
       optional: true
   bin:
     bb-avm-sim: dest/bin.js
-  checksum: 10/ce0ec2697e2e4ecba6eef90551ddf7cf6c61969c7d23de59295be14a64d7154aa8bb7d37767c0a0927d6b89dcb03656fda668cb5319a2c0793352915c215e912
+  checksum: 10/22902e780b21a3c2b16777e445e630252d4b571c9e14966ff5fb57fdc47b4b901cd28010a1c3b830c81dff41ff024574296a97f0b89820b7852be8fb888c65d8
   languageName: node
   linkType: hard
 
-"@aztec-foundation/bb.js@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/bb.js@npm:6.2.0"
+"@aztec-foundation/bb.js@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/bb.js@npm:6.3.0-rc.1"
   dependencies:
     comlink: "npm:^4.4.1"
     commander: "npm:^12.1.0"
@@ -748,151 +748,151 @@ __metadata:
     tslib: "npm:^2.4.0"
   bin:
     bb: dest/node/bin/index.js
-  checksum: 10/99e6a27aeb00deecd20c713bdf9f62cee88ee6f956f15ba13ff5173622d8f65db283e19f92d06f3dc22a78f7b63e53301fc65deee8e7dab5d88b8ba539489121
+  checksum: 10/ac92d9b0fb860d4929c81269337cfda8184fe7357fb3b8195f608f90a8427c39c71bab1f996c898dfa4a525ae089c9c2d88341cce650789d48403a63d39de620
   languageName: node
   linkType: hard
 
-"@aztec-foundation/cdb@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/cdb@npm:6.2.0"
+"@aztec-foundation/cdb@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/cdb@npm:6.3.0-rc.1"
   dependencies:
     msgpackr: "npm:^1.11.2"
     tslib: "npm:^2.4.0"
-  checksum: 10/c90cf4b2d491475254c912dfdf894fcc519fb6f0bbaa696d18369c49f3ac1cde8101edb9d2b3b540ab80ff29db8e63be2f5b9df2bc2d9184effdd8e2d3b1ad02
+  checksum: 10/511f60fc458544e06a7c01a9a0b566ab01107d391e3cbb11c50f6f3e430dfb0ecf6bbcbbd67ba15541bde978521e2116df4c82bc444dc4b83311d33d799c0975
   languageName: node
   linkType: hard
 
-"@aztec-foundation/constants-codegen@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/constants-codegen@npm:6.2.0"
+"@aztec-foundation/constants-codegen@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/constants-codegen@npm:6.3.0-rc.1"
   bin:
     constants-codegen: dest/cli.js
-  checksum: 10/64ba3ce2b634a5a313420abe5008f053809d9242fb0a8c185e9be67a69e81b61f52bb37a86fd5f60fdf59e39053605d57bccfad9464f4566137cbc673c0df941
+  checksum: 10/27e4b082f1917bb74a84b16d7e07d41179091cb2acf889db25a51a961e0bff3d6bbc22658fdd86137e0349312ba01176d010433d1cf05a83610835066adc9825
   languageName: node
   linkType: hard
 
-"@aztec-foundation/ipc-runtime@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/ipc-runtime@npm:6.2.0"
-  checksum: 10/86f4073c5a328415927e7ff6a61824e4fc1980bfceaea164785d0cdc17b2e3ee662f9cd9f84487fa14820870bd67ea66e60569b446ddedcb72088aa62063a8d9
+"@aztec-foundation/ipc-runtime@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/ipc-runtime@npm:6.3.0-rc.1"
+  checksum: 10/8717ce40f68bc31339115ba0bc75cee352b3a2c8157e53eb3e67573da76501e03ba5429b6b55fda409b6e389b4ae1b6b0164a9a80cd46dfc588ae46c0d2dacf4
   languageName: node
   linkType: hard
 
-"@aztec-foundation/l1-artifacts@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/l1-artifacts@npm:6.2.0"
+"@aztec-foundation/l1-artifacts@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/l1-artifacts@npm:6.3.0-rc.1"
   dependencies:
     tslib: "npm:^2.4.0"
-  checksum: 10/bad018d07195a11ccdd3c8746d02110f98794fa303ebf526e813da3c92ff8d1a89240e66d8b31cd482087d43a11fb5308aadfc730a3740c7bcaaf46ae3d32658
+  checksum: 10/566ca9de6fd478d999b48ab86ee3f50cf99e3f8653ed530503af9d1a2db28c0bb120b1fdf7fc4161d20d5dccaff6c7a79c2753d5f58dac855049ca3a663f0b66
   languageName: node
   linkType: hard
 
-"@aztec-foundation/mock-protocol-circuits-artifacts@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/mock-protocol-circuits-artifacts@npm:6.2.0"
-  checksum: 10/29fc8717928fc72b7b0c106773ad1eb2aef95409def156c1315f9ecb32e4c6856879411de58b76385ee000d1a21a3c494129d22af78919689f8482163d41a5f1
+"@aztec-foundation/mock-protocol-circuits-artifacts@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/mock-protocol-circuits-artifacts@npm:6.3.0-rc.1"
+  checksum: 10/6e7b9bdfe82390736d08e043b4ba9c5f5a5655900c1f78c4dc3af2e069308f243e784f3403209763d6a9d1c9fc1103eebe80a9e6053840bc9c5162ff734ed08a
   languageName: node
   linkType: hard
 
-"@aztec-foundation/noir-acvm_js@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/noir-acvm_js@npm:6.2.0"
-  checksum: 10/e6eedfb395d54c6a7061da8d0102d863b988b219a2fa06569ce01404a455451f0ac1a5f9968a9594b8ad4a30289d54204a6e8d0d9ce78949d274f9da2158276f
+"@aztec-foundation/noir-acvm_js@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/noir-acvm_js@npm:6.3.0-rc.1"
+  checksum: 10/c576f52535991e8d508d96a59ce0a097825c34319543c106eb3850a62f93d43de8f4c667e591bfd8a44ca3cd44eb30714e1dda4ab09902c9cc02170cec11cf52
   languageName: node
   linkType: hard
 
-"@aztec-foundation/noir-noir_codegen@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/noir-noir_codegen@npm:6.2.0"
+"@aztec-foundation/noir-noir_codegen@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/noir-noir_codegen@npm:6.3.0-rc.1"
   dependencies:
-    "@aztec-foundation/noir-types": "npm:6.2.0"
-    glob: "npm:^13.0.6"
+    "@aztec-foundation/noir-types": "npm:6.3.0-rc.1"
+    glob: "npm:^14.0.6"
     ts-command-line-args: "npm:^2.5.1"
   bin:
     noir-codegen: lib/main.js
-  checksum: 10/49605064a7efbe365a1e6d55a5b2ea7387f6f1845184a91013ade20931860aae855d1609cc1af338d3daf4f3a10c3b43a98d2c2f58ba09dd6c7dcd8a14436a79
+  checksum: 10/7cee1ea00bfa3bf8e12618b0aa73042ae732ea0fc90dd9c3ae51f4cdc51d4d53eb9659baff3223e6fe6faec3fe1ff9ebaa82602cde303d546ee5ac8a9e580d6a
   languageName: node
   linkType: hard
 
-"@aztec-foundation/noir-noir_js@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/noir-noir_js@npm:6.2.0"
+"@aztec-foundation/noir-noir_js@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/noir-noir_js@npm:6.3.0-rc.1"
   dependencies:
-    "@aztec-foundation/noir-acvm_js": "npm:6.2.0"
-    "@aztec-foundation/noir-noirc_abi": "npm:6.2.0"
-    "@aztec-foundation/noir-types": "npm:6.2.0"
-    pako: "npm:^3.0.2"
-  checksum: 10/ae4c1f9f03d48125975e06d7f470355bb251929a02b5ab969f69027c1e693e3afbe9cccb1787927305badb1621330a3cf3726a8f1d1008c83b3742ef37bd1251
+    "@aztec-foundation/noir-acvm_js": "npm:6.3.0-rc.1"
+    "@aztec-foundation/noir-noirc_abi": "npm:6.3.0-rc.1"
+    "@aztec-foundation/noir-types": "npm:6.3.0-rc.1"
+    pako: "npm:^3.0.3"
+  checksum: 10/76acae044b6b989b409e3126453a0b9e99a5f25bb860aa153adb44b88bdb5d83659ef21303a82136dd69752885a9ea5a0a67c0355d6fe0feb43953e1a0f69391
   languageName: node
   linkType: hard
 
-"@aztec-foundation/noir-noirc_abi@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/noir-noirc_abi@npm:6.2.0"
+"@aztec-foundation/noir-noirc_abi@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/noir-noirc_abi@npm:6.3.0-rc.1"
   dependencies:
-    "@aztec-foundation/noir-types": "npm:6.2.0"
-  checksum: 10/106ae4efd60f9b14307249be9c95e83f896581349ff93ad245ba03cd28839971947ba1bf278ffc82b66eedb29d1cf092b95ca9ecde4fe27a3d0f18225550af3e
+    "@aztec-foundation/noir-types": "npm:6.3.0-rc.1"
+  checksum: 10/c2cb51d1dbc38c543984e253f2541c647ef02a40f668d4c5cd8e76c133e77b37f85374e6e328d63a51279c88b4dd88a35d6e39a38b597bf7f0d1a53abe9bb96e
   languageName: node
   linkType: hard
 
-"@aztec-foundation/noir-types@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/noir-types@npm:6.2.0"
-  checksum: 10/5081804c18ddbcf82c875bf257a54cc1fa32f8d56a2c43fc89b503bd21ad945902d179f2dd876b7ffc43dc1bcf5f215ff313bae2cd636bc0df15d1538e8f2681
+"@aztec-foundation/noir-types@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/noir-types@npm:6.3.0-rc.1"
+  checksum: 10/38ecbc555a0913e6fa58cf75b93d01e12430a6ce20eac911ac80027115dcc8065ff023c364fbfd7541712420489bc9120128e32e3710fad4b61cdfd3c3b211fb
   languageName: node
   linkType: hard
 
-"@aztec-foundation/protocol-circuits-artifacts@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/protocol-circuits-artifacts@npm:6.2.0"
-  checksum: 10/9b9b3b9ffcaf75287392c0289b60f94c6667854827e59bb8da3c2543175f6a997832c99eca58b70b7a7488dda5b6b37d027f4893dc7393f2344d82302b7f4e54
+"@aztec-foundation/protocol-circuits-artifacts@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/protocol-circuits-artifacts@npm:6.3.0-rc.1"
+  checksum: 10/41f798c022d1ff2aaa60bb7f4b9a5d10db05b7bb997757505ef1956bc49b9051aae1d45e0dcff0271e3773fc1fdfc9b5dbdadc4edbeba2d845e4ad056d9770f4
   languageName: node
   linkType: hard
 
-"@aztec-foundation/protocol-contracts-artifacts@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/protocol-contracts-artifacts@npm:6.2.0"
-  checksum: 10/31fc8a74a8682738ddd7d23f202b7a8123bd680d3bbeefe98fddcb09c4fac2593a6cc9de02799b1a9be5cc1b7c47c0b66aba5be40c41cfae04c477135d7ee8c2
+"@aztec-foundation/protocol-contracts-artifacts@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/protocol-contracts-artifacts@npm:6.3.0-rc.1"
+  checksum: 10/398855bf4dff7eb264613154ff348330184079424d030d0b6584c08eda51efb10eac9d7d0cd1fa9b3ec1960aaacadb7651a028029305da355638d51c3d4d95b9
   languageName: node
   linkType: hard
 
-"@aztec-foundation/wsdb-darwin-arm64@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/wsdb-darwin-arm64@npm:6.2.0"
+"@aztec-foundation/wsdb-darwin-arm64@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/wsdb-darwin-arm64@npm:6.3.0-rc.1"
   conditions: os=darwin & cpu=arm64
   languageName: node
   linkType: hard
 
-"@aztec-foundation/wsdb-darwin-x64@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/wsdb-darwin-x64@npm:6.2.0"
+"@aztec-foundation/wsdb-darwin-x64@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/wsdb-darwin-x64@npm:6.3.0-rc.1"
   conditions: os=darwin & cpu=x64
   languageName: node
   linkType: hard
 
-"@aztec-foundation/wsdb-linux-arm64@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/wsdb-linux-arm64@npm:6.2.0"
+"@aztec-foundation/wsdb-linux-arm64@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/wsdb-linux-arm64@npm:6.3.0-rc.1"
   conditions: os=linux & cpu=arm64
   languageName: node
   linkType: hard
 
-"@aztec-foundation/wsdb-linux-x64@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/wsdb-linux-x64@npm:6.2.0"
+"@aztec-foundation/wsdb-linux-x64@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/wsdb-linux-x64@npm:6.3.0-rc.1"
   conditions: os=linux & cpu=x64
   languageName: node
   linkType: hard
 
-"@aztec-foundation/wsdb@npm:6.2.0":
-  version: 6.2.0
-  resolution: "@aztec-foundation/wsdb@npm:6.2.0"
+"@aztec-foundation/wsdb@npm:6.3.0-rc.1":
+  version: 6.3.0-rc.1
+  resolution: "@aztec-foundation/wsdb@npm:6.3.0-rc.1"
   dependencies:
-    "@aztec-foundation/ipc-runtime": "npm:6.2.0"
-    "@aztec-foundation/wsdb-darwin-arm64": "npm:6.2.0"
-    "@aztec-foundation/wsdb-darwin-x64": "npm:6.2.0"
-    "@aztec-foundation/wsdb-linux-arm64": "npm:6.2.0"
-    "@aztec-foundation/wsdb-linux-x64": "npm:6.2.0"
+    "@aztec-foundation/ipc-runtime": "npm:6.3.0-rc.1"
+    "@aztec-foundation/wsdb-darwin-arm64": "npm:6.3.0-rc.1"
+    "@aztec-foundation/wsdb-darwin-x64": "npm:6.3.0-rc.1"
+    "@aztec-foundation/wsdb-linux-arm64": "npm:6.3.0-rc.1"
+    "@aztec-foundation/wsdb-linux-x64": "npm:6.3.0-rc.1"
     msgpackr: "npm:^1.11.2"
     tslib: "npm:^2.4.0"
   dependenciesMeta:
@@ -906,7 +906,7 @@ __metadata:
       optional: true
   bin:
     aztec-wsdb: dest/bin.js
-  checksum: 10/13befc32f4feb095424756f110cd09861ce2b3564c37a731e2d79739ff954da8dd6809e5e5734785e5a872c0d2476c6243d1ba88ff02ea1fb55f9bf1349287ef
+  checksum: 10/8900bb20c437d637ec4e5c05ecde0643f1364b95e01a2fb0c6e42c655d90d0c37a1664a29423e72e90c3525d3acf9a1eb72d76e552a8a5f0db7a0b3c1c8fac0b
   languageName: node
   linkType: hard
 
@@ -4237,6 +4237,13 @@ __metadata:
   dependencies:
     minipass: "npm:^7.0.4"
   checksum: 10/4412e9e6713c89c1e66d80bb0bb5a2a93192f10477623a27d08f228ba0316bb880affabc5bfe7f838f58a34d26c2c190da726e576cdfc18c49a72e89adabdcf5
+  languageName: node
+  linkType: hard
+
+"@isaacs/nonrecursive-glob-match@npm:^1.1.0":
+  version: 1.1.0
+  resolution: "@isaacs/nonrecursive-glob-match@npm:1.1.0"
+  checksum: 10/ef0e63803b1621f67242e0947bbc316998fc67aabe902be2b7139a818f5350ebfd3a878d535615862acbf6fb0d7de30fdc258c64b910d58c97c7a486dad40dfd
   languageName: node
   linkType: hard
 
@@ -10652,6 +10659,15 @@ __metadata:
   languageName: node
   linkType: hard
 
+"brace-expansion@npm:^5.0.12":
+  version: 5.1.4
+  resolution: "brace-expansion@npm:5.1.4"
+  dependencies:
+    balanced-match: "npm:^4.0.2"
+  checksum: 10/798bab75e7fa25ca995e00cdc950a764e30f6343e42fd6c635442735a66220c34d5f7876f1fd0c574b34f159817c4d7d0aace03f80cf586bcbe29bacfe92f3c7
+  languageName: node
+  linkType: hard
+
 "brace-expansion@npm:^5.0.2":
   version: 5.0.12
   resolution: "brace-expansion@npm:5.0.12"
@@ -14326,7 +14342,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"glob@npm:^13.0.0, glob@npm:^13.0.6":
+"glob@npm:^13.0.0":
   version: 13.0.6
   resolution: "glob@npm:13.0.6"
   dependencies:
@@ -14334,6 +14350,17 @@ __metadata:
     minipass: "npm:^7.1.3"
     path-scurry: "npm:^2.0.2"
   checksum: 10/201ad69e5f0aa74e1d8c00a481581f8b8c804b6a4fbfabeeb8541f5d756932800331daeba99b58fb9e4cd67e12ba5a7eba5b82fb476691588418060b84353214
+  languageName: node
+  linkType: hard
+
+"glob@npm:^14.0.6":
+  version: 14.0.9
+  resolution: "glob@npm:14.0.9"
+  dependencies:
+    minimatch: "npm:^11.0.8"
+    minipass: "npm:^7.1.3"
+    path-scurry: "npm:^3.0.0"
+  checksum: 10/4901bf7141a9ffc80d67f0700e74ae2c590aefb0742ff32ef1bd141da09d715be341d9d7d604befe3d2e8cdd83aeb56860b6efc26d79dc9a800c5b8d07025614
   languageName: node
   linkType: hard
 
@@ -17583,6 +17610,16 @@ __metadata:
   languageName: node
   linkType: hard
 
+"minimatch@npm:^11.0.8":
+  version: 11.0.13
+  resolution: "minimatch@npm:11.0.13"
+  dependencies:
+    "@isaacs/nonrecursive-glob-match": "npm:^1.1.0"
+    brace-expansion: "npm:^5.0.12"
+  checksum: 10/346d13e4cfe73ea23a0f4a83923ed43e1c9e7cf2e64fa5c1d39fc95626a8cbf95735bc95fab6d40c19f047701224b7070317518ef972edd0e617ad2439618bd4
+  languageName: node
+  linkType: hard
+
 "minimatch@npm:^5.0.1":
   version: 5.1.9
   resolution: "minimatch@npm:5.1.9"
@@ -18598,7 +18635,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"pako@npm:^3.0.2":
+"pako@npm:^3.0.3":
   version: 3.0.3
   resolution: "pako@npm:3.0.3"
   checksum: 10/7d9182f7cfb9dc66d24a7d8492ddb6c4cc3fb5cb5da2e9c0d7f5ba6cd68c941230f93d4f2cc93dfe289d72525b3f9a9814bb7119861707ad2bd07019faf4f4f0
@@ -18782,6 +18819,16 @@ __metadata:
     lru-cache: "npm:^11.0.0"
     minipass: "npm:^7.1.2"
   checksum: 10/2b4257422bcb870a4c2d205b3acdbb213a72f5e2250f61c80f79c9d014d010f82bdf8584441612c8e1fa4eb098678f5704a66fa8377d72646bad4be38e57a2c3
+  languageName: node
+  linkType: hard
+
+"path-scurry@npm:^3.0.0":
+  version: 3.0.3
+  resolution: "path-scurry@npm:3.0.3"
+  dependencies:
+    lru-cache: "npm:^11.0.0"
+    minipass: "npm:^7.1.2"
+  checksum: 10/abbed2962f9e3e666c644d8b23d8250bd6a29140e55236f126f95c1d193bab5f949b1bb910712c4cec57ae4d438af7e66daacb119af297f00e44b9e5d77bb6b2
   languageName: node
   linkType: hard
 
