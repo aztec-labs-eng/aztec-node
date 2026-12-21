@@ -3,6 +3,7 @@ import { decryptBn254Keystore } from '@aztec-labs/foundation/crypto/bls/bn254_ke
 import { loadKeystoreFile } from '@aztec-labs/node-keystore/loader';
 import type { KeyStore } from '@aztec-labs/node-keystore/types';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { Wallet } from '@ethersproject/wallet';
 import { Command, Option } from 'commander';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -1166,6 +1167,16 @@ describe('validator keys utilities', () => {
       const referencedPaths = JSON.stringify(updated.validators).match(/"path":"[^"]+"/g) ?? [];
       // 7 keys from the existing file, plus the new validator's ETH and BLS keys.
       expect(referencedPaths).toHaveLength(plaintextKeys.length + 2);
+
+      const decryptEth = (ref: any) =>
+        Wallet.fromEncryptedJsonSync(readFileSync(ref.path, 'utf-8'), ref.password).privateKey;
+      const [v1, v2] = updated.validators as any[];
+      expect(decryptEth(v1.attester)).toEqual(attesterEth);
+      expect(decryptEth(v2.attester[0].eth)).toEqual(arrayAttesterEth);
+      expect(decryptBn254Keystore(v2.attester[0].bls.path, v2.attester[0].bls.password)).toEqual(arrayAttesterBls);
+      expect(decryptEth(v2.attester[1])).toEqual(arrayAttesterEth2);
+      expect(v2.publisher.map(decryptEth)).toEqual([publisherA, publisherB]);
+      expect(decryptEth(v2.fundingAccount)).toEqual(funding);
       rmSync(dir, { recursive: true, force: true });
     });
 
