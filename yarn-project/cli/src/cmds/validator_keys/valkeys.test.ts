@@ -1133,6 +1133,42 @@ describe('validator keys utilities', () => {
       expect(logs.some(l => l.includes('acc1:'))).toBe(true);
     });
 
+    it('leaves no plaintext key in an existing keystore when a password is provided', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'aztec-add-encrypt-'));
+      const existing = join(dir, 'existing.json');
+      const plaintextKeys = ['0a', '0b', '0c', '0d', '0e', '0f', '1a'].map(byte => '0x' + byte.repeat(32));
+      const [attesterEth, arrayAttesterEth, arrayAttesterBls, arrayAttesterEth2, publisherA, publisherB, funding] =
+        plaintextKeys;
+      const feeRecipient = '0x' + '06'.repeat(32);
+      writeFileSync(
+        existing,
+        JSON.stringify({
+          schemaVersion: 1,
+          validators: [
+            { attester: attesterEth, feeRecipient },
+            {
+              attester: [{ eth: arrayAttesterEth, bls: arrayAttesterBls }, arrayAttesterEth2],
+              publisher: [publisherA, publisherB],
+              fundingAccount: funding,
+              feeRecipient,
+            },
+          ],
+        }),
+        'utf-8',
+      );
+
+      await addValidatorKeys(existing, { count: 1, mnemonic: TEST_MNEMONIC, password: 'pw' }, () => {});
+
+      const written = readFileSync(existing, 'utf-8');
+      expect(plaintextKeys.filter(key => written.includes(key.slice(2)))).toEqual([]);
+
+      const updated: KeyStore = loadKeystoreFile(existing);
+      const referencedPaths = JSON.stringify(updated.validators).match(/"path":"[^"]+"/g) ?? [];
+      // 7 keys from the existing file, plus the new validator's ETH and BLS keys.
+      expect(referencedPaths).toHaveLength(plaintextKeys.length + 2);
+      rmSync(dir, { recursive: true, force: true });
+    });
+
     it('throws if keystore schema validation fails', async () => {
       const missing = join(tmp, 'missing-fee.json');
       const badKeystore = { schemaVersion: 1, validators: [{}] } as any;

@@ -6,7 +6,14 @@ import { createBn254Keystore } from '@aztec-labs/foundation/crypto/bls/bn254_key
 import { computeBn254G1PublicKeyCompressed } from '@aztec-labs/foundation/crypto/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { LogFn } from '@aztec-labs/foundation/log';
-import type { EthAccount, EthPrivateKey, ValidatorKeyStore } from '@aztec-labs/node-keystore/types';
+import type {
+  AttesterAccount,
+  EncryptedKeyFileConfig,
+  EthAccount,
+  EthPrivateKey,
+  MnemonicConfig,
+  ValidatorKeyStore,
+} from '@aztec-labs/node-keystore/types';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { Wallet } from '@ethersproject/wallet';
 import { Buffer } from 'buffer';
@@ -368,15 +375,20 @@ export async function writeBlsBn254ToFile(
   validators: ValidatorKeyStore[],
   options: { outDir: string; password: string; derivationPaths?: Map<string, string> },
 ): Promise<void> {
+  const attesters = validators.flatMap((v, i) => {
+    if (!v || typeof v !== 'object' || !('attester' in v)) {
+      return [];
+    }
+    return (Array.isArray(v.attester) ? v.attester : [v.attester]).map(att => ({ att, i }));
+  });
+
   await Promise.all(
-    validators.map(async (v, i) => {
-      if (!v || typeof v !== 'object' || !('attester' in v)) {
+    attesters.map(async ({ att, i }) => {
+      // Shapes: { eth: <ethAccount>, bls?: <hex> }, plain EthAccount, or mnemonic config
+      if (typeof att !== 'object' || !('bls' in att)) {
         return;
       }
-      const att = (v as any).attester;
-
-      // Shapes: { bls: <hex> } or { eth: <ethAccount>, bls?: <hex> } or plain EthAccount
-      const blsKey: string | undefined = typeof att === 'object' && 'bls' in att ? (att as any).bls : undefined;
+      const blsKey = att.bls;
       if (!blsKey || typeof blsKey !== 'string') {
         return;
       }
@@ -386,9 +398,7 @@ export async function writeBlsBn254ToFile(
       const fileBase = `${String(i + 1)}_${pub.slice(2, 18)}`;
       const keystorePath = await writeBn254BlsKeystore(options.outDir, fileBase, options.password, blsKey, pub, path);
 
-      if (typeof att === 'object') {
-        (att as any).bls = { path: keystorePath, password: options.password };
-      }
+      att.bls = { path: keystorePath, password: options.password };
     }),
   );
 }
@@ -446,19 +456,35 @@ export async function writeEthJsonV3ToFile(
     }
   };
 
+  const maybeQueueEncryptAttester = (
+    att: AttesterAccount | MnemonicConfig,
+    label: string,
+    setEncryptedAttester: (account: EncryptedKeyFileConfig) => void,
+  ) => {
+    if (typeof att === 'string') {
+      maybeQueueEncryptEth(att, label, setEncryptedAttester);
+    } else if (att && typeof att === 'object' && 'eth' in att) {
+      maybeQueueEncryptEth(att.eth, label, account => (att.eth = account));
+    }
+  };
+
   for (let i = 0; i < validators.length; i++) {
     const v = validators[i];
     if (!v || typeof v !== 'object') {
       continue;
     }
 
-    // attester may be string (eth), object with eth, or remote signer
-    const att = (v as any).attester;
-    if (typeof att === 'string') {
-      maybeQueueEncryptEth(att, `attester_${i + 1}`, account => ((v as any).attester = account));
-    } else if (att && typeof att === 'object' && 'eth' in att) {
-      maybeQueueEncryptEth((att as any).eth, `attester_${i + 1}`, account => ((att as any).eth = account));
+    // attester may be string (eth), object with eth, or remote signer, or an array of those
+    const att = v.attester;
+    if (Array.isArray(att)) {
+      for (let j = 0; j < att.length; j++) {
+        maybeQueueEncryptAttester(att[j], `attester_${i + 1}_${j + 1}`, account => (att[j] = account));
+      }
+    } else {
+      maybeQueueEncryptAttester(att, `attester_${i + 1}`, account => (v.attester = account));
     }
+
+    maybeQueueEncryptEth(v.fundingAccount, `funding_${i + 1}`, account => (v.fundingAccount = account));
 
     // publisher can be single or array
     if ('publisher' in v) {
