@@ -204,7 +204,7 @@ export function percentageConfigHelper(defaultVal: number): ConfigParser<number>
 
 /**
  * Generates parseEnv and default values for a numerical config value.
- * @param defaultVal - The default numerical value to use if the environment variable is not set or is invalid
+ * @param defaultVal - The default numerical value to use if the environment variable is not set
  * @returns Object with parseEnv and default values for a numerical config value
  */
 export function bigintConfigHelper(defaultVal: bigint): ConfigParser<bigint>;
