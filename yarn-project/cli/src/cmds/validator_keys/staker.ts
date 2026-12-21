@@ -11,7 +11,7 @@ import { GSEContract } from '@aztec-labs/ethereum/contracts';
 import { decryptBn254Keystore } from '@aztec-labs/foundation/crypto/bls/bn254_keystore';
 import { computeBn254G1PublicKey, computeBn254G2PublicKey } from '@aztec-labs/foundation/crypto/bn254';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
-import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { LogFn } from '@aztec-labs/foundation/log';
 import { loadKeystoreFile } from '@aztec-labs/node-keystore/loader';
 import type {
@@ -92,6 +92,13 @@ function isEthAddress(value: unknown): value is string {
   return typeof value === 'string' && /^0x[0-9a-fA-F]{40}$/.test(value);
 }
 
+/** Describes an account by its type or field names only, since its values may hold keys or passwords. */
+function describeAccountShape(account: unknown): string {
+  return typeof account === 'object' && account !== null
+    ? `an object with fields ${Object.keys(account).join(', ') || '(none)'}`
+    : `a ${typeof account}`;
+}
+
 /**
  * Decrypt a BLS private key from an encrypted keystore file
  */
@@ -108,7 +115,7 @@ function decryptBlsKey(bls: BLSAccount, password?: string): string | undefined {
     return decryptBn254Keystore(bls.path, pwd);
   }
 
-  return undefined;
+  throw new Error(`Unrecognised BLS account in the keystore: ${describeAccountShape(bls)}`);
 }
 
 /**
@@ -138,29 +145,35 @@ async function decryptEthKey(eth: EthAccount, password?: string): Promise<string
 async function getEthAddress(eth: EthAccount | string, password?: string): Promise<EthAddress | undefined> {
   // Case 1: It's a private key string - derive the address
   if (isEthPrivateKey(eth)) {
-    return privateKeyToAddress(eth as `0x${string}`) as unknown as EthAddress;
+    return EthAddress.fromString(privateKeyToAddress(eth as `0x${string}`));
   }
 
-  // Case 2: It's just an address string directly (EthRemoteSignerAccount can be just EthAddress)
+  // Case 2: It's just an address directly (EthRemoteSignerAccount can be just EthAddress). The keystore loader parses
+  // these into EthAddress instances, while keystores built in memory may hold the address string.
+  if (eth instanceof EthAddress) {
+    return eth;
+  }
   if (isEthAddress(eth)) {
-    return eth as unknown as EthAddress;
+    return EthAddress.fromString(eth);
   }
 
-  // Case 3: It's an object with an address property (remote signer config)
+  // Case 3: It's an object with an address property (remote signer config). The loader parses the address into an
+  // EthAddress, while `validator-keys new` passes the string.
   if (typeof eth === 'object' && eth !== null && 'address' in eth) {
-    return (eth as any).address as EthAddress;
+    const address: unknown = eth.address;
+    return address instanceof EthAddress ? address : EthAddress.fromString(String(address));
   }
 
   // Case 4: It's an encrypted keystore file - decrypt and derive address
   if (isEncryptedKeyFileConfig(eth)) {
     const privateKey = await decryptEthKey(eth, password);
     if (privateKey) {
-      return privateKeyToAddress(privateKey as `0x${string}`) as unknown as EthAddress;
+      return EthAddress.fromString(privateKeyToAddress(privateKey as `0x${string}`));
     }
     return undefined;
   }
 
-  return undefined;
+  throw new Error(`Unrecognised ETH account in the keystore: ${describeAccountShape(eth)}`);
 }
 
 /**
@@ -169,18 +182,21 @@ async function getEthAddress(eth: EthAccount | string, password?: string): Promi
 async function extractAttesterInfo(
   attester: AttesterAccount,
   password?: string,
-): Promise<{ blsPrivateKey?: string; ethAddress?: EthAddress }> {
+): Promise<{ blsPrivateKey?: string; ethAddress?: EthAddress; ethKeystorePath?: string; hasBlsAccount: boolean }> {
   // Case 1: attester is { eth: EthAccount, bls?: BLSAccount }
   if (typeof attester === 'object' && attester !== null && 'eth' in attester) {
     const ethAddress = await getEthAddress(attester.eth, password);
+    const ethKeystorePath = isEncryptedKeyFileConfig(attester.eth) ? attester.eth.path : undefined;
     const blsPrivateKey = attester.bls ? decryptBlsKey(attester.bls, password) : undefined;
-    return { blsPrivateKey, ethAddress };
+    return { blsPrivateKey, ethAddress, ethKeystorePath, hasBlsAccount: attester.bls !== undefined };
   }
 
   // Case 2: attester is just an EthAccount directly (no BLS key)
   return {
     blsPrivateKey: undefined,
     ethAddress: await getEthAddress(attester as EthAccount, password),
+    ethKeystorePath: isEncryptedKeyFileConfig(attester) ? attester.path : undefined,
+    hasBlsAccount: false,
   };
 }
 
@@ -191,11 +207,24 @@ async function processAttester(
   attester: AttesterAccount,
   gse: GSEContract,
   password?: string,
+  log?: LogFn,
 ): Promise<StakerOutput | undefined> {
-  const { blsPrivateKey, ethAddress } = await extractAttesterInfo(attester, password);
+  const { blsPrivateKey, ethAddress, ethKeystorePath, hasBlsAccount } = await extractAttesterInfo(attester, password);
 
-  // Skip if no BLS private key or no Ethereum address
-  if (!blsPrivateKey || !ethAddress) {
+  if (!hasBlsAccount) {
+    log?.(
+      `Skipping attester ${ethAddress?.toChecksumString() ?? ethKeystorePath}: it has no BLS key, which registering it as a validator needs`,
+    );
+    return undefined;
+  }
+  if (!ethAddress) {
+    log?.(`Skipping attester ${ethKeystorePath}: its ETH key is in an encrypted keystore and no password was given`);
+    return undefined;
+  }
+  if (!blsPrivateKey) {
+    log?.(
+      `Skipping attester ${ethAddress.toChecksumString()}: its BLS key is in an encrypted keystore and no password was given`,
+    );
     return undefined;
   }
 
@@ -208,7 +237,7 @@ async function processAttester(
   const registrationTuple = await gse.makeRegistrationTuple(bn254SecretKeyFieldElement.toBigInt());
 
   return {
-    attester: String(ethAddress),
+    attester: ethAddress.toChecksumString(),
     publicKeyG1: {
       x: '0x' + g1PublicKey.x.toString(16).padStart(64, '0'),
       y: '0x' + g1PublicKey.y.toString(16).padStart(64, '0'),
@@ -228,14 +257,16 @@ async function processAttester(
 
 /**
  * Process AttesterAccounts (which can be a single attester, array, or mnemonic)
+ * @param log - Told about each attester that gets no staker output, and why.
  */
 export async function processAttesterAccounts(
   attesterAccounts: AttesterAccounts,
   gse: GSEContract,
   password?: string,
+  log?: LogFn,
 ): Promise<StakerOutput[]> {
-  // Skip mnemonic configs
   if (isMnemonicConfig(attesterAccounts)) {
+    log?.('Skipping attesters given as a mnemonic: staker output needs their keys listed one by one');
     return [];
   }
 
@@ -243,7 +274,7 @@ export async function processAttesterAccounts(
   if (Array.isArray(attesterAccounts)) {
     const results: StakerOutput[] = [];
     for (const attester of attesterAccounts) {
-      const result = await processAttester(attester, gse, password);
+      const result = await processAttester(attester, gse, password, log);
       if (result) {
         results.push(result);
       }
@@ -252,7 +283,7 @@ export async function processAttesterAccounts(
   }
 
   // Handle single attester
-  const result = await processAttester(attesterAccounts, gse, password);
+  const result = await processAttester(attesterAccounts, gse, password, log);
   return result ? [result] : [];
 }
 
@@ -335,7 +366,7 @@ export async function generateStakerJson(options: StakerOptions, log: LogFn): Pr
 
   for (let i = 0; i < keystore.validators.length; i++) {
     const validator = keystore.validators[i];
-    const outputs = await processAttesterAccounts(validator.attester, gse, password);
+    const outputs = await processAttesterAccounts(validator.attester, gse, password, log);
 
     for (let j = 0; j < outputs.length; j++) {
       allOutputs.push(outputs[j]);
