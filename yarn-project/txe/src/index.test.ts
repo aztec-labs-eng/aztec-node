@@ -2,26 +2,18 @@ import { createLogger } from '@aztec-labs/foundation/log';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { jest } from '@jest/globals';
+import { mock } from 'jest-mock-extended';
 
 import { buildSharedContractStore } from './dispatcher_pool.js';
 import { TXEDispatcher, type TXEForeignCallInput, activeSessionCount, disposeAllSessions } from './index.js';
 import { TXESession } from './txe_session.js';
 
-/** Stands in for a session, recording whether it was disposed of. */
-class FakeSession {
-  public disposed = false;
-
-  processFunction() {
-    return Promise.resolve([]);
-  }
-
-  dispose() {
-    this.disposed = true;
-    return Promise.resolve();
-  }
-}
-
-const asSession = (session: FakeSession) => session as unknown as TXESession;
+const makeSession = () => {
+  const session = mock<TXESession>();
+  session.processFunction.mockResolvedValue({ values: [] });
+  session.dispose.mockResolvedValue();
+  return session;
+};
 
 describe('TXEDispatcher', () => {
   let sharedStore: Awaited<ReturnType<typeof buildSharedContractStore>>;
@@ -45,9 +37,7 @@ describe('TXEDispatcher', () => {
     });
     sessionIds = [];
     // A real session spawns a world state and an AVM simulator, which contract stores don't depend on.
-    initSession = jest
-      .spyOn(TXESession, 'init')
-      .mockImplementation(() => Promise.resolve(asSession(new FakeSession())));
+    initSession = jest.spyOn(TXESession, 'init').mockImplementation(() => Promise.resolve(makeSession()));
   });
 
   afterEach(async () => {
@@ -94,11 +84,11 @@ describe('TXEDispatcher', () => {
     const call = callFrom(sessionId);
 
     const disposal = dispatcher.disposeSession(sessionId);
-    const session = new FakeSession();
-    creation.resolve(asSession(session));
+    const session = makeSession();
+    creation.resolve(session);
 
     await Promise.all([call, disposal]);
-    expect(session.disposed).toBe(true);
+    expect(session.dispose).toHaveBeenCalled();
     expect(activeSessionCount()).toBe(0);
   });
 
@@ -113,8 +103,8 @@ describe('TXEDispatcher', () => {
 
   // Shutting down cannot be undone, so this runs after every other test.
   it('on shutdown, disposes of every session, aborts creations and refuses new sessions', async () => {
-    const created = new FakeSession();
-    initSession.mockResolvedValueOnce(asSession(created));
+    const created = makeSession();
+    initSession.mockResolvedValueOnce(created);
     await callFrom(newSessionId());
 
     const creation = promiseWithResolvers<TXESession>();
@@ -132,11 +122,12 @@ describe('TXEDispatcher', () => {
     await expect(callFrom(newSessionId())).rejects.toThrow('the TXE is shutting down');
     await expect(callNeverCreated).rejects.toThrow('creation aborted');
 
-    const beingCreated = new FakeSession();
-    creation.resolve(asSession(beingCreated));
+    const beingCreated = makeSession();
+    creation.resolve(beingCreated);
     await Promise.all([shutdown, callBeingCreated]);
 
-    expect([created.disposed, beingCreated.disposed]).toEqual([true, true]);
+    expect(created.dispose).toHaveBeenCalled();
+    expect(beingCreated.dispose).toHaveBeenCalled();
     expect(activeSessionCount()).toBe(0);
   });
 });

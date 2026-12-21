@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 import { bufferToHex } from '../string/index.js';
 import type { Branded } from './types.js';
 
@@ -19,6 +21,12 @@ export function CheckpointProposalHash(s: `0x${string}`): CheckpointProposalHash
 CheckpointProposalHash.fromBuffer = function (buf: Buffer): CheckpointProposalHash {
   return bufferToHex(buf) as CheckpointProposalHash;
 };
+
+/** Zod schema that accepts a `0x`-prefixed hex string of any length and brands it as a CheckpointProposalHash. */
+export const CheckpointProposalHashSchema = z
+  .string()
+  .regex(/^0x[0-9a-fA-F]+$/)
+  .transform(hash => hash as CheckpointProposalHash);
 
 /**
  * A branded `0x`-prefixed hex string representing a block proposal payload hash.

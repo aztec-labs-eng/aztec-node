@@ -31,7 +31,11 @@ afterEach(() => {
 // so any handles still alive at this point were not properly cleaned up during teardown.
 // This diagnostic helps identify the source of exit hangs without masking them.
 afterAll(() => {
-  const handles = (process as any)._getActiveHandles();
+  // Undocumented Node API, absent from its types: the sockets, timers and child processes keeping the event loop alive.
+  const handles: object[] =
+    '_getActiveHandles' in process && typeof process._getActiveHandles === 'function'
+      ? process._getActiveHandles()
+      : [];
   if (handles.length > 0) {
     const details = handles.map((h: any) => {
       const type = h?.constructor?.name ?? typeof h;

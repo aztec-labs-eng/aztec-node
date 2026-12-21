@@ -88,6 +88,9 @@ export const proverBrokerConfigMappings: ConfigMappingsType<ProverBrokerConfig> 
 
 export const defaultProverBrokerConfig: ProverBrokerConfig = getDefaultConfig(proverBrokerConfigMappings);
 
+// A numeric enum also maps each value back to its name, so a lookup by arbitrary string can yield a name or nothing.
+const provingRequestTypeEntries: Record<string, string | ProvingRequestType | undefined> = ProvingRequestType;
+
 export const provingRequestTypeCount = Object.values(ProvingRequestType).filter(v => typeof v === 'number').length;
 
 export const ProverAgentConfig = z.object({
@@ -140,7 +143,7 @@ export const proverAgentConfigMappings: ConfigMappingsType<ProverAgentConfig> = 
     parseEnv: (val: string) =>
       val
         .split(',')
-        .map(v => ProvingRequestType[v as any])
+        .map(v => provingRequestTypeEntries[v])
         .filter(v => typeof v === 'number'),
   },
   proverBrokerUrl: {

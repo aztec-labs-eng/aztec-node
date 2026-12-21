@@ -3,13 +3,23 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 
 import { ExitCode, softShutdown } from './util.js';
 
+/** Thrown in place of exiting the process, which never returns. */
+class ProcessExit extends Error {
+  constructor(code: Parameters<typeof process.exit>[0]) {
+    super(`process.exit(${code})`);
+    this.name = 'ProcessExit';
+  }
+}
+
 describe('softShutdown', () => {
   let exitSpy: jest.SpiedFunction<typeof process.exit>;
   let originalSigterm: NodeJS.SignalsListener[];
   let originalSigint: NodeJS.SignalsListener[];
 
   beforeEach(() => {
-    exitSpy = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as unknown as typeof process.exit);
+    exitSpy = jest.spyOn(process, 'exit').mockImplementation(code => {
+      throw new ProcessExit(code);
+    });
     originalSigterm = process.listeners('SIGTERM');
     originalSigint = process.listeners('SIGINT');
   });
@@ -53,7 +63,7 @@ describe('softShutdown', () => {
   it('re-arms SIGTERM so a later signal exits cleanly with ROLLUP_UPGRADE', async () => {
     await softShutdown(() => {}, []);
 
-    process.emit('SIGTERM');
+    expect(() => process.emit('SIGTERM')).toThrow(ProcessExit);
 
     expect(exitSpy).toHaveBeenCalledWith(ExitCode.ROLLUP_UPGRADE);
   });
@@ -61,7 +71,7 @@ describe('softShutdown', () => {
   it('re-arms SIGINT so a later signal exits cleanly with ROLLUP_UPGRADE', async () => {
     await softShutdown(() => {}, []);
 
-    process.emit('SIGINT');
+    expect(() => process.emit('SIGINT')).toThrow(ProcessExit);
 
     expect(exitSpy).toHaveBeenCalledWith(ExitCode.ROLLUP_UPGRADE);
   });

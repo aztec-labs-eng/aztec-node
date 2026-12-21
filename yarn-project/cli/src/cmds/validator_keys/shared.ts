@@ -6,7 +6,14 @@ import { createBn254Keystore } from '@aztec-labs/foundation/crypto/bls/bn254_key
 import { computeBn254G1PublicKeyCompressed } from '@aztec-labs/foundation/crypto/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { LogFn } from '@aztec-labs/foundation/log';
-import type { EthAccount, EthPrivateKey, ValidatorKeyStore } from '@aztec-labs/node-keystore/types';
+import type {
+  BLSAccount,
+  EncryptedKeyFileConfig,
+  EthAccount,
+  EthPrivateKey,
+  MnemonicConfig,
+  ValidatorKeyStore,
+} from '@aztec-labs/node-keystore/types';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { Wallet } from '@ethersproject/wallet';
 import { Buffer } from 'buffer';
@@ -72,6 +79,22 @@ async function encryptEthJsonV3(privateKeyHex: string, password: string): Promis
   }
   return await encryptEthJsonV3InWorker(privateKeyHex, password);
 }
+
+/**
+ * An `EthAccount` to be written to a keystore file. Remote signer addresses derived from a mnemonic are kept as the
+ * checksummed string viem returns, which is how they end up in the file.
+ */
+export type EthAccountEntry = EthAccount | { address: `0x${string}`; remoteSignerUrl: string };
+
+/** An `AttesterAccount` to be written to a keystore file. */
+export type AttesterEntry = EthAccountEntry | { eth: EthAccountEntry; bls?: BLSAccount };
+
+/** A `ValidatorKeyStore` to be written to a keystore file. */
+export type ValidatorEntry = Omit<ValidatorKeyStore, 'attester' | 'publisher' | 'coinbase'> & {
+  attester: AttesterEntry | AttesterEntry[] | MnemonicConfig;
+  publisher?: EthAccountEntry | EthAccountEntry[] | MnemonicConfig;
+  coinbase?: EthAddress | `0x${string}`;
+};
 
 export type ValidatorSummary = {
   attesterEth?: string;
@@ -140,10 +163,10 @@ export function deriveEthAttester(
   baseAccountIndex: number,
   addressIndex: number,
   remoteSigner?: string,
-): EthAccount | EthPrivateKey {
+): EthAccountEntry {
   const acct = mnemonicToAccount(mnemonic, { accountIndex: baseAccountIndex, addressIndex });
   return remoteSigner
-    ? ({ address: acct.address as unknown as EthAddress, remoteSignerUrl: remoteSigner } as EthAccount)
+    ? { address: acct.address, remoteSignerUrl: remoteSigner }
     : (('0x' + Buffer.from(acct.getHdKey().privateKey!).toString('hex')) as EthPrivateKey);
 }
 
@@ -182,7 +205,7 @@ export async function buildValidatorEntries(input: BuildValidatorsInput) {
   const summaries: ValidatorSummary[] = [];
 
   const validators = await Promise.all(
-    times(validatorCount, async i => {
+    times(validatorCount, async (i): Promise<ValidatorEntry> => {
       const addressIndex = baseAddressIndex + i;
       const basePath = blsPath ?? defaultBlsPath;
       const perValidatorPath = withValidatorIndex(basePath, accountIndex, addressIndex);
@@ -197,7 +220,7 @@ export async function buildValidatorEntries(input: BuildValidatorsInput) {
       const ethAttester = deriveEthAttester(mnemonic, accountIndex, addressIndex, remoteSigner);
       const attester = blsPrivKey ? { eth: ethAttester, bls: blsPrivKey } : ethAttester;
 
-      let publisherField: EthAccount | EthPrivateKey | (EthAccount | EthPrivateKey)[] | undefined;
+      let publisherField: EthAccountEntry | EthAccountEntry[] | undefined;
       const publisherAddresses: string[] = [];
       if (publishers && publishers.length > 0) {
         publisherAddresses.push(...publishers);
@@ -210,9 +233,9 @@ export async function buildValidatorEntries(input: BuildValidatorsInput) {
             accountIndex,
             addressIndex: publisherAddressIndex,
           });
-          publisherAddresses.push(pubAcct.address as unknown as string);
+          publisherAddresses.push(pubAcct.address);
           return remoteSigner
-            ? ({ address: pubAcct.address as unknown as EthAddress, remoteSignerUrl: remoteSigner } as EthAccount)
+            ? { address: pubAcct.address, remoteSignerUrl: remoteSigner }
             : (('0x' + Buffer.from(pubAcct.getHdKey().privateKey!).toString('hex')) as EthPrivateKey);
         });
         publisherField = publisherCount === 1 ? publisherAccounts[0] : publisherAccounts;
@@ -222,7 +245,7 @@ export async function buildValidatorEntries(input: BuildValidatorsInput) {
         accountIndex,
         addressIndex,
       });
-      const attesterEthAddress = acct.address as unknown as string;
+      const attesterEthAddress = acct.address;
       summaries.push({
         attesterEth: attesterEthAddress,
         attesterBls: blsPubCompressed,
@@ -237,7 +260,7 @@ export async function buildValidatorEntries(input: BuildValidatorsInput) {
         ...(publisherField !== undefined ? { publisher: publisherField } : {}),
         feeRecipient,
         coinbase: coinbase ?? attesterEthAddress,
-      } as ValidatorKeyStore;
+      };
     }),
   );
 
@@ -365,7 +388,7 @@ export async function writeBn254BlsKeystore(
  * from it, such as keys that were already in a keystore file, whose origin is unknown.
  */
 export async function writeBlsBn254ToFile(
-  validators: ValidatorKeyStore[],
+  validators: ValidatorEntry[],
   options: { outDir: string; password: string; derivationPaths?: Map<string, string> },
 ): Promise<void> {
   await Promise.all(
@@ -373,10 +396,13 @@ export async function writeBlsBn254ToFile(
       if (!v || typeof v !== 'object' || !('attester' in v)) {
         return;
       }
-      const att = (v as any).attester;
+      const att = v.attester;
 
       // Shapes: { bls: <hex> } or { eth: <ethAccount>, bls?: <hex> } or plain EthAccount
-      const blsKey: string | undefined = typeof att === 'object' && 'bls' in att ? (att as any).bls : undefined;
+      if (typeof att !== 'object' || !('bls' in att)) {
+        return;
+      }
+      const blsKey = att.bls;
       if (!blsKey || typeof blsKey !== 'string') {
         return;
       }
@@ -386,9 +412,7 @@ export async function writeBlsBn254ToFile(
       const fileBase = `${String(i + 1)}_${pub.slice(2, 18)}`;
       const keystorePath = await writeBn254BlsKeystore(options.outDir, fileBase, options.password, blsKey, pub, path);
 
-      if (typeof att === 'object') {
-        (att as any).bls = { path: keystorePath, password: options.password };
-      }
+      att.bls = { path: keystorePath, password: options.password };
     }),
   );
 }
@@ -431,12 +455,16 @@ export async function encryptFundingAccountToFile(
 
 /** Replace plaintext ETH keys in validators with { path, password } pointing to JSON V3 files. */
 export async function writeEthJsonV3ToFile(
-  validators: ValidatorKeyStore[],
+  validators: ValidatorEntry[],
   options: { outDir: string; password: string },
 ): Promise<void> {
   const tasks: (() => Promise<void>)[] = [];
 
-  const maybeQueueEncryptEth = (account: any, label: string, setEncryptedAccount: (account: any) => void) => {
+  const maybeQueueEncryptEth = (
+    account: EthAccountEntry | MnemonicConfig,
+    label: string,
+    setEncryptedAccount: (account: EncryptedKeyFileConfig) => void,
+  ) => {
     if (typeof account === 'string' && account.startsWith('0x') && account.length === 66) {
       tasks.push(async () => {
         const fileBase = `${label}_${account.slice(2, 10)}`;
@@ -453,22 +481,22 @@ export async function writeEthJsonV3ToFile(
     }
 
     // attester may be string (eth), object with eth, or remote signer
-    const att = (v as any).attester;
+    const att = v.attester;
     if (typeof att === 'string') {
-      maybeQueueEncryptEth(att, `attester_${i + 1}`, account => ((v as any).attester = account));
+      maybeQueueEncryptEth(att, `attester_${i + 1}`, account => (v.attester = account));
     } else if (att && typeof att === 'object' && 'eth' in att) {
-      maybeQueueEncryptEth((att as any).eth, `attester_${i + 1}`, account => ((att as any).eth = account));
+      maybeQueueEncryptEth(att.eth, `attester_${i + 1}`, account => (att.eth = account));
     }
 
     // publisher can be single or array
     if ('publisher' in v) {
-      const pub = (v as any).publisher;
+      const pub = v.publisher;
       if (Array.isArray(pub)) {
         for (let j = 0; j < pub.length; j++) {
           maybeQueueEncryptEth(pub[j], `publisher_${i + 1}_${j + 1}`, account => (pub[j] = account));
         }
       } else if (pub !== undefined) {
-        maybeQueueEncryptEth(pub, `publisher_${i + 1}`, account => ((v as any).publisher = account));
+        maybeQueueEncryptEth(pub, `publisher_${i + 1}`, account => (v.publisher = account));
       }
     }
   }

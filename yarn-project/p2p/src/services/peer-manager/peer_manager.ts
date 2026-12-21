@@ -638,7 +638,7 @@ export class PeerManager implements PeerManagerInterface {
   /**
    * Discovers peers.
    */
-  private discover() {
+  protected discover() {
     const connections = this.libP2PNode.getConnections();
 
     const healthyConnections = this.prioritizePeers(this.pruneUnhealthyPeers(this.getNonProtectedPeers(connections)));

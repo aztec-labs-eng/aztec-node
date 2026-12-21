@@ -402,7 +402,7 @@ export abstract class DeployMethod<TContract extends ContractBase = ContractBase
   protected convertDeployOptionsToSendOptions<W extends InteractionWaitOptions>(
     options: DeployOptions<W>,
   ): SendOptions<W> {
-    return toSendOptions({ ...options, wait: options.wait as any }) as any;
+    return toSendOptions({ ...options, wait: options.wait });
   }
 
   /**

@@ -20,9 +20,9 @@ import { TestDateProvider, Timer } from '@aztec-labs/foundation/timer';
 import { type FieldsOf, unfreeze } from '@aztec-labs/foundation/types';
 import type { P2P, P2PCheckpointReceivedCallback, PeerId } from '@aztec-labs/p2p';
 import { BlockHash } from '@aztec-labs/stdlib/block';
-import { type BlockData, L2Block, type L2BlockSink, type L2BlockSource } from '@aztec-labs/stdlib/block';
+import { type BlockData, Body, L2Block, type L2BlockSink, type L2BlockSource } from '@aztec-labs/stdlib/block';
 import {
-  type Checkpoint,
+  Checkpoint,
   type CheckpointData,
   CheckpointReexecutionTracker,
   type ProposedCheckpointData,
@@ -48,7 +48,7 @@ import {
 } from '@aztec-labs/stdlib/testing';
 import { ConsensusTimetable } from '@aztec-labs/stdlib/timetable';
 import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
-import { GlobalVariables, TX_ERROR_INVALID_PROOF, TxHash } from '@aztec-labs/stdlib/tx';
+import { type BlockHeader, type GlobalVariables, TX_ERROR_INVALID_PROOF, TxHash } from '@aztec-labs/stdlib/tx';
 import {
   InvalidBlockProposalTxsError,
   ReExFailedTxsError,
@@ -105,37 +105,73 @@ function mockEmptyInboxView(source: MockProxy<L1ToL2MessageSource>) {
   );
 }
 
+/** A block of checkpoint 1 with no txs, and the given header and resulting archive root. */
+function makeBlock(header: BlockHeader, archiveRoot: Fr, indexWithinCheckpoint = 0): L2Block {
+  return new L2Block(
+    new AppendOnlyTreeSnapshot(archiveRoot, TreeLeafIndex(header.getBlockNumber() + 1)),
+    header,
+    Body.empty(),
+    CheckpointNumber(1),
+    IndexWithinCheckpoint(indexWithinCheckpoint),
+  );
+}
+
+/** A block of slot 1 and checkpoint 1 with no txs, whose Inbox consumption ends at `leafCount` messages. */
+function makeSlotBlock({
+  blockNumber,
+  archiveRoot = Fr.random(),
+  lastArchiveRoot = Fr.ZERO,
+  indexWithinCheckpoint = 0,
+  leafCount = 0,
+}: {
+  blockNumber: number;
+  archiveRoot?: Fr;
+  lastArchiveRoot?: Fr;
+  indexWithinCheckpoint?: number;
+  leafCount?: number;
+}): L2Block {
+  const header = makeBlockHeader(0, {
+    lastArchive: new AppendOnlyTreeSnapshot(lastArchiveRoot, TreeLeafIndex(blockNumber)),
+    slotNumber: SlotNumber(1),
+    blockNumber: BlockNumber(blockNumber),
+  });
+  header.state.l1ToL2MessageTree.nextAvailableLeafIndex = TreeLeafIndex(leafCount);
+  return makeBlock(header, archiveRoot, indexWithinCheckpoint);
+}
+
 /**
  * The blocks of slot 1 for checkpoint 1, one per archive root, numbered from 1 and each chaining onto the previous
  * one's archive, consuming no Inbox messages.
  */
 function makeSlotBlocks(archiveRoots: Fr[]): L2Block[] {
-  return archiveRoots.map(
-    (root, i) =>
-      ({
-        archive: new AppendOnlyTreeSnapshot(root, TreeLeafIndex(i + 1)),
-        number: BlockNumber(i + 1),
-        checkpointNumber: CheckpointNumber(1),
-        indexWithinCheckpoint: IndexWithinCheckpoint(i),
-        header: makeBlockHeader(0, {
-          lastArchive: new AppendOnlyTreeSnapshot(i === 0 ? Fr.ZERO : archiveRoots[i - 1], TreeLeafIndex(i)),
-          slotNumber: SlotNumber(1),
-          blockNumber: BlockNumber(i + 1),
-        }),
-      }) as unknown as L2Block,
+  return archiveRoots.map((archiveRoot, i) =>
+    makeSlotBlock({
+      blockNumber: i + 1,
+      archiveRoot,
+      lastArchiveRoot: i === 0 ? Fr.ZERO : archiveRoots[i - 1],
+      indexWithinCheckpoint: i,
+    }),
   );
+}
+
+/** The data the archiver serves for the given block. */
+async function toBlockData(block: L2Block): Promise<BlockData> {
+  return {
+    header: block.header,
+    archive: block.archive,
+    blockHash: await block.hash(),
+    checkpointNumber: block.checkpointNumber,
+    indexWithinCheckpoint: block.indexWithinCheckpoint,
+  };
 }
 
 /** Serves `blocks` as the slot's local blocks, each also found by its archive as the archiver would serve it. */
 function mockLocalSlotBlocks(source: MockProxy<L2BlockSource & L2BlockSink>, blocks: L2Block[]) {
   source.getBlocksForSlot.mockResolvedValue(blocks);
-  source.getBlockData.mockImplementation(query =>
-    Promise.resolve(
-      'archive' in query
-        ? (blocks.find(block => block.archive.root.equals(query.archive)) as unknown as BlockData | undefined)
-        : undefined,
-    ),
-  );
+  source.getBlockData.mockImplementation(query => {
+    const block = 'archive' in query ? blocks.find(b => b.archive.root.equals(query.archive)) : undefined;
+    return block ? toBlockData(block) : Promise.resolve(undefined);
+  });
 }
 
 /** Creates a checkpoint proposal core with the given overrides. */
@@ -342,7 +378,7 @@ describe('ProposalHandler checkpoint validation', () => {
         // A prune and a rebuild interleaved with the slot read: the blocks do not chain onto each other.
         const archiveRoot = Fr.random();
         const blocks = makeSlotBlocks([Fr.random(), archiveRoot]);
-        blocks[1] = { ...blocks[1], header: makeBlockHeader(1, { slotNumber: SlotNumber(1) }) } as L2Block;
+        blocks[1].header = makeBlockHeader(1, { slotNumber: SlotNumber(1), blockNumber: BlockNumber(2) });
         blockSource.getBlocksForSlot.mockResolvedValue(blocks);
 
         expectNonPunitive(await handler.handleCheckpointProposal(await makeProposal({ archiveRoot }), proposalInfo));
@@ -715,24 +751,18 @@ describe('ProposalHandler checkpoint validation', () => {
      * the forked world state reports, which must match the first block's to pass the fork archive check.
      */
     function setupDeepValidationMocks(
-      computedCheckpoint: Partial<Checkpoint>,
+      {
+        header,
+        archive = AppendOnlyTreeSnapshot.empty(),
+        blocks = [],
+      }: { header: CheckpointHeader; archive?: AppendOnlyTreeSnapshot; blocks?: L2Block[] },
       {
         forkArchiveRoot = Fr.ZERO,
         firstBlockLastArchiveRoot = forkArchiveRoot,
       }: { forkArchiveRoot?: Fr; firstBlockLastArchiveRoot?: Fr } = {},
     ) {
       // Block with matching archive so the early archive check passes
-      const block = {
-        archive: new AppendOnlyTreeSnapshot(archiveRoot, TreeLeafIndex(1)),
-        number: 1,
-        checkpointNumber: CheckpointNumber(1),
-        indexWithinCheckpoint: IndexWithinCheckpoint(0),
-        header: {
-          globalVariables: GlobalVariables.empty({ slotNumber: SlotNumber(1) }),
-          state: { l1ToL2MessageTree: { nextAvailableLeafIndex: 0 } },
-          lastArchive: new AppendOnlyTreeSnapshot(firstBlockLastArchiveRoot, TreeLeafIndex(1)),
-        },
-      } as unknown as L2Block;
+      const block = makeSlotBlock({ blockNumber: 1, archiveRoot, lastArchiveRoot: firstBlockLastArchiveRoot });
 
       blockSource.getBlockData.mockResolvedValue({ header: makeBlockHeader() } as BlockData);
       blockSource.getBlocksForSlot.mockResolvedValue([block]);
@@ -746,15 +776,9 @@ describe('ProposalHandler checkpoint validation', () => {
       checkpointsBuilder.getFork.mockResolvedValue(mockFork);
 
       mockCheckpointBuilder = mock<CheckpointBuilder>();
-      mockCheckpointBuilder.completeCheckpoint.mockResolvedValue({
-        header: CheckpointHeader.empty(),
-        archive: new AppendOnlyTreeSnapshot(Fr.ZERO, TreeLeafIndex(0)),
-        getCheckpointOutHash: () => checkpointOutHash,
-        blocks: [],
-        number: CheckpointNumber(1),
-        slot: SlotNumber(1),
-        ...computedCheckpoint,
-      } as unknown as Checkpoint);
+      const computedCheckpoint = new Checkpoint(archive, header, blocks, CheckpointNumber(1));
+      jest.spyOn(computedCheckpoint, 'getCheckpointOutHash').mockReturnValue(checkpointOutHash);
+      mockCheckpointBuilder.completeCheckpoint.mockResolvedValue(computedCheckpoint);
       checkpointsBuilder.openCheckpoint.mockResolvedValue(mockCheckpointBuilder);
     }
 
@@ -777,29 +801,21 @@ describe('ProposalHandler checkpoint validation', () => {
       lastArchiveRoot?: Fr;
     }) {
       const { firstBlockNumber, parentLeafCount, lastLeafCount, lastArchiveRoot = Fr.ZERO } = opts;
-      const block = {
-        archive: new AppendOnlyTreeSnapshot(archiveRoot, TreeLeafIndex(1)),
-        number: firstBlockNumber,
-        checkpointNumber: CheckpointNumber(1),
-        indexWithinCheckpoint: IndexWithinCheckpoint(0),
-        header: {
-          globalVariables: GlobalVariables.empty({ slotNumber: SlotNumber(1) }),
-          state: { l1ToL2MessageTree: { nextAvailableLeafIndex: lastLeafCount } },
-          lastArchive: new AppendOnlyTreeSnapshot(lastArchiveRoot, TreeLeafIndex(firstBlockNumber - 1)),
-        },
-      } as unknown as L2Block;
+      const block = makeSlotBlock({
+        blockNumber: firstBlockNumber,
+        archiveRoot,
+        lastArchiveRoot,
+        leafCount: lastLeafCount,
+      });
       blockSource.getBlocksForSlot.mockResolvedValue([block]);
-      blockSource.getBlockData.mockImplementation(query =>
-        Promise.resolve(
-          'number' in query && query.number === firstBlockNumber - 1
-            ? parentLeafCount === undefined
-              ? undefined
-              : ({
-                  header: { state: { l1ToL2MessageTree: { nextAvailableLeafIndex: parentLeafCount } } },
-                } as unknown as BlockData)
-            : ({ header: makeBlockHeader() } as BlockData),
-        ),
-      );
+      blockSource.getBlockData.mockImplementation(query => {
+        if (!('number' in query) || query.number !== firstBlockNumber - 1) {
+          return Promise.resolve({ header: makeBlockHeader() } as BlockData);
+        }
+        return parentLeafCount === undefined
+          ? Promise.resolve(undefined)
+          : toBlockData(makeSlotBlock({ blockNumber: firstBlockNumber - 1, leafCount: parentLeafCount }));
+      });
       return block;
     }
 
@@ -977,7 +993,7 @@ describe('ProposalHandler checkpoint validation', () => {
         // Serve the slot's last block by archive too, so the endpoint gate checks where the checkpoint really ends.
         const getBlockDataByNumber = blockSource.getBlockData.getMockImplementation()!;
         blockSource.getBlockData.mockImplementation(query =>
-          'archive' in query ? Promise.resolve(block as unknown as BlockData) : getBlockDataByNumber(query),
+          'archive' in query ? toBlockData(block) : getBlockDataByNumber(query),
         );
         inbox.setBuckets([{ seq: 4n, total: 7n, rollingHash: inboxRollingHash }]);
         const consumedMessages = [new Fr(1000), new Fr(1001), new Fr(1002), new Fr(1003)];
@@ -1160,6 +1176,7 @@ describe('ProposalHandler checkpoint validation', () => {
 
       // Block global variables must match the checkpoint header fields
       const blockHeader = makeBlockHeader(1, {
+        blockNumber: BlockNumber(1),
         slotNumber: SlotNumber(1),
         coinbase: header.coinbase,
         feeRecipient: header.feeRecipient,
@@ -1171,26 +1188,11 @@ describe('ProposalHandler checkpoint validation', () => {
         unfreeze(blockHeader).totalManaUsed = new Fr(totalManaUsed);
       }
 
-      const minimalBlock = {
-        archive: new AppendOnlyTreeSnapshot(archiveRoot, TreeLeafIndex(1)),
-        number: 1,
-        checkpointNumber: CheckpointNumber(1),
-        indexWithinCheckpoint: 0,
-        slot: SlotNumber(1),
-        header: blockHeader,
-        body: { txEffects: [] },
-        computeDAGasUsed: () => 0,
-        toBlobFields: () => [],
-      } as unknown as L2Block;
-
       setupDeepValidationMocks(
         {
           header,
           archive: new AppendOnlyTreeSnapshot(archiveRoot, TreeLeafIndex(1)),
-          blocks: [minimalBlock],
-          number: CheckpointNumber(1),
-          slot: SlotNumber(1),
-          toBlobFields: () => [],
+          blocks: [makeBlock(blockHeader, archiveRoot)],
         },
         { forkArchiveRoot: lastArchiveRoot },
       );
@@ -1572,17 +1574,12 @@ describe('ProposalHandler checkpoint validation', () => {
           { header: makeHeader({ lastArchiveRoot: chainArchiveRoot }) },
           { forkArchiveRoot: chainArchiveRoot },
         );
-        const secondBlock = {
-          archive: new AppendOnlyTreeSnapshot(archiveRoot, TreeLeafIndex(2)),
-          number: 2,
-          checkpointNumber: CheckpointNumber(1),
-          indexWithinCheckpoint: IndexWithinCheckpoint(1),
-          header: {
-            globalVariables: GlobalVariables.empty({ slotNumber: SlotNumber(1) }),
-            state: { l1ToL2MessageTree: { nextAvailableLeafIndex: 0 } },
-            lastArchive: new AppendOnlyTreeSnapshot(Fr.random(), TreeLeafIndex(1)),
-          },
-        } as unknown as L2Block;
+        const secondBlock = makeSlotBlock({
+          blockNumber: 2,
+          archiveRoot,
+          lastArchiveRoot: Fr.random(),
+          indexWithinCheckpoint: 1,
+        });
         blockSource.getBlocksForSlot.mockResolvedValue([secondBlock]);
 
         const failures = await runAllNodesCheckpointHandler(await makeProposalClaiming(chainArchiveRoot));
@@ -1605,17 +1602,12 @@ describe('ProposalHandler checkpoint validation', () => {
       async function storeLaterBlockOfSlot(leafCount = 0) {
         const covered = await blockSource.getBlocksForSlot(SlotNumber(1));
         const last = covered[covered.length - 1];
-        const later = {
-          ...last,
-          archive: new AppendOnlyTreeSnapshot(Fr.random(), TreeLeafIndex(covered.length + 1)),
-          number: last.number + 1,
-          indexWithinCheckpoint: IndexWithinCheckpoint(last.indexWithinCheckpoint + 1),
-          header: {
-            ...last.header,
-            state: { l1ToL2MessageTree: { nextAvailableLeafIndex: leafCount } },
-            lastArchive: last.archive,
-          },
-        } as unknown as L2Block;
+        const later = makeSlotBlock({
+          blockNumber: last.number + 1,
+          lastArchiveRoot: last.archive.root,
+          indexWithinCheckpoint: last.indexWithinCheckpoint + 1,
+          leafCount,
+        });
         blockSource.getBlocksForSlot.mockResolvedValue([...covered, later]);
         return covered;
       }
@@ -1783,6 +1775,7 @@ describe('ProposalHandler checkpoint validation', () => {
         const inboxRollingHash = Fr.random();
         const header = makeMatchingHeader({ inboxRollingHash });
         const blockHeader = makeBlockHeader(1, {
+          blockNumber: BlockNumber(5),
           slotNumber: SlotNumber(1),
           coinbase: header.coinbase,
           feeRecipient: header.feeRecipient,
@@ -1792,59 +1785,26 @@ describe('ProposalHandler checkpoint validation', () => {
         unfreeze(blockHeader).lastArchive = new AppendOnlyTreeSnapshot(Fr.ZERO, TreeLeafIndex(0));
         // The rebuilt checkpoint is mocked wholesale, so its block only has to satisfy the final structural
         // validation; the blocks the archiver serves below are what the counts and the endpoint derive from.
-        const computedBlock = {
-          archive: new AppendOnlyTreeSnapshot(archiveRoot, TreeLeafIndex(1)),
-          number: 5,
-          checkpointNumber: CheckpointNumber(1),
-          indexWithinCheckpoint: 0,
-          slot: SlotNumber(1),
-          header: blockHeader,
-          body: { txEffects: [] },
-          computeDAGasUsed: () => 0,
-          toBlobFields: () => [],
-        } as unknown as L2Block;
         setupDeepValidationMocks({
           header,
           archive: new AppendOnlyTreeSnapshot(archiveRoot, TreeLeafIndex(1)),
-          blocks: [computedBlock],
-          number: CheckpointNumber(1),
-          slot: SlotNumber(1),
-          toBlobFields: () => [],
+          blocks: [makeBlock(blockHeader, archiveRoot)],
         });
 
         // The checkpoint is blocks 5 and 6 of slot 1; block 4, before it, consumed through message total 3.
         const midArchive = Fr.random();
-        const midBlock = {
-          archive: new AppendOnlyTreeSnapshot(midArchive, TreeLeafIndex(1)),
-          number: 5,
-          checkpointNumber: CheckpointNumber(1),
-          indexWithinCheckpoint: 0,
-          header: {
-            globalVariables: GlobalVariables.empty({ slotNumber: SlotNumber(1) }),
-            state: { l1ToL2MessageTree: { nextAvailableLeafIndex: midLeafCount } },
-            lastArchive: new AppendOnlyTreeSnapshot(Fr.ZERO, TreeLeafIndex(0)),
-            getBlockNumber: () => 5,
-          },
-        } as unknown as L2Block;
-        const lastBlock = {
-          archive: new AppendOnlyTreeSnapshot(archiveRoot, TreeLeafIndex(2)),
-          number: 6,
-          checkpointNumber: CheckpointNumber(1),
+        const midBlock = makeSlotBlock({ blockNumber: 5, archiveRoot: midArchive, leafCount: midLeafCount });
+        const lastBlock = makeSlotBlock({
+          blockNumber: 6,
+          archiveRoot,
+          lastArchiveRoot: midArchive,
           indexWithinCheckpoint: 1,
-          header: {
-            globalVariables: GlobalVariables.empty({ slotNumber: SlotNumber(1) }),
-            state: { l1ToL2MessageTree: { nextAvailableLeafIndex: lastLeafCount } },
-            lastArchive: new AppendOnlyTreeSnapshot(midArchive, TreeLeafIndex(1)),
-            getBlockNumber: () => 6,
-          },
-        } as unknown as L2Block;
+          leafCount: lastLeafCount,
+        });
+        const parentBlock = makeSlotBlock({ blockNumber: 4, leafCount: 3 });
         blockSource.getBlocksForSlot.mockResolvedValue([midBlock, lastBlock]);
         blockSource.getBlockData.mockImplementation(query =>
-          Promise.resolve(
-            'number' in query && query.number === 4
-              ? ({ header: { state: { l1ToL2MessageTree: { nextAvailableLeafIndex: 3 } } } } as unknown as BlockData)
-              : (lastBlock as unknown as BlockData),
-          ),
+          toBlockData('number' in query && query.number === 4 ? parentBlock : lastBlock),
         );
         mockConsumedRange(3n, BigInt(lastLeafCount), [new Fr(1), new Fr(2), new Fr(3), new Fr(4)], inboxRollingHash);
         return { header, inboxRollingHash };
@@ -2533,12 +2493,13 @@ describe('ProposalHandler checkpoint validation', () => {
   describe('handleBlockProposal non-first block global variables', () => {
     const parentArchive = Fr.random();
     const parentHeader = makeBlockHeader(0, { slotNumber: SlotNumber(1), blockNumber: BlockNumber(1) });
-    const parent = {
+    const parent: BlockData = {
       header: parentHeader,
       archive: new AppendOnlyTreeSnapshot(parentArchive, TreeLeafIndex(1)),
+      blockHash: BlockHash.random(),
       checkpointNumber: CheckpointNumber(1),
-      indexWithinCheckpoint: 0,
-    } as unknown as BlockData;
+      indexWithinCheckpoint: IndexWithinCheckpoint(0),
+    };
     // Another header's globals, every field of which differs from the parent's.
     const otherGlobals = makeBlockHeader(0x55).globalVariables;
 
@@ -2717,7 +2678,7 @@ describe('ProposalHandler checkpoint validation', () => {
         dateProvider,
       );
       // A block with no txs re-executes to the proposed header whatever fees it was built with.
-      const builtBlock = { number: BlockNumber(INITIAL_L2_BLOCK_NUM) } as unknown as L2Block;
+      const builtBlock = makeSlotBlock({ blockNumber: INITIAL_L2_BLOCK_NUM });
       jest.spyOn(blockHandler, 'reexecuteTransactions').mockResolvedValue(makeReexecutionResult(builtBlock));
       return { proposal, blockHandler, builtBlock };
     }
@@ -3113,7 +3074,7 @@ describe('ProposalHandler checkpoint validation', () => {
     it('re-executes with the bundle read by count when the checks pass, and inserts it with the signed reference', async () => {
       const { proposal, blockHandler, txProvider } = await setupStreamingProposal(signedRef);
       mockLocalView(prefixHash);
-      const builtBlock = { number: BlockNumber(INITIAL_L2_BLOCK_NUM) } as unknown as L2Block;
+      const builtBlock = makeSlotBlock({ blockNumber: INITIAL_L2_BLOCK_NUM });
       const reexecuteSpy = jest
         .spyOn(blockHandler, 'reexecuteTransactions')
         .mockResolvedValue(makeReexecutionResult(builtBlock));

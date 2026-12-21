@@ -301,9 +301,9 @@ export async function newValidatorKeystore(options: NewValidatorKeystoreOptions,
         keystore: outputData,
         staker: allStakerOutputs,
       };
-      maybePrintJson(log, json, combinedOutput as unknown as Record<string, any>);
+      maybePrintJson(log, json, combinedOutput);
     } else {
-      maybePrintJson(log, json, outputData as unknown as Record<string, any>);
+      maybePrintJson(log, json, outputData);
     }
   } else {
     log(`Wrote validator keystore to ${outputPath}`);

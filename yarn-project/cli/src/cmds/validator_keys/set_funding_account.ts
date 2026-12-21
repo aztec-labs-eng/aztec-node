@@ -50,5 +50,5 @@ export async function setFundingAccount(
     const funderAddress = value.length === 66 ? privateKeyToAccount(value as `0x${string}`).address : value;
     log(`Set funding account ${funderAddress} in ${existing}`);
   }
-  maybePrintJson(log, !!json, keystore as unknown as Record<string, any>);
+  maybePrintJson(log, !!json, keystore);
 }

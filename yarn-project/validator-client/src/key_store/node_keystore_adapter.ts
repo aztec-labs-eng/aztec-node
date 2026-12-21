@@ -3,7 +3,7 @@ import type { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Signature } from '@aztec-labs/foundation/eth-signature';
 import { KeystoreManager, loadKeystoreFile } from '@aztec-labs/node-keystore';
-import type { EthRemoteSignerConfig } from '@aztec-labs/node-keystore';
+import type { EthRemoteSignerConfig, KeyStore } from '@aztec-labs/node-keystore';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { InvalidValidatorPrivateKeyError } from '@aztec-labs/stdlib/validators';
 import type { SigningContext } from '@aztec-labs/validator-ha-signer/types';
@@ -54,7 +54,8 @@ export class NodeKeystoreAdapter implements ExtendedValidatorKeyStore {
    * @throws Error when resolved duplicate attester addresses are detected
    */
   static fromKeystoreConfig(keystoreConfig: unknown): NodeKeystoreAdapter {
-    const keystoreManager = new KeystoreManager(keystoreConfig as any);
+    // The config is not validated here: some callers pass hex strings where `KeyStore` has address instances.
+    const keystoreManager = new KeystoreManager(keystoreConfig as KeyStore);
     // Validate resolved attester addresses (covers JSON V3 and mnemonic duplicates across validators)
     keystoreManager.validateResolvedUniqueAttesterAddresses();
     return new NodeKeystoreAdapter(keystoreManager);

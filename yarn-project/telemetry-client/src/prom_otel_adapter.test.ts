@@ -1,9 +1,12 @@
-import type { Logger } from '@aztec-labs/foundation/log';
+import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { Timer } from '@aztec-labs/foundation/timer';
 import { jest } from '@jest/globals';
 
+import { NoopTelemetryClient } from './noop.js';
 import { OtelAvgMinMax, OtelGauge, OtelHistogram } from './prom_otel_adapter.js';
 import type { Histogram, Meter, ObservableGauge } from './telemetry.js';
+
+const makeObservableGauge = (): ObservableGauge => ({ addCallback: jest.fn(), removeCallback: jest.fn() });
 
 describe('OtelGauge', () => {
   let mockLogger: Logger;
@@ -12,10 +15,11 @@ describe('OtelGauge', () => {
   let otelGauge: OtelGauge<Record<string, never>>;
 
   beforeEach(() => {
-    // Mocking Logger, Meter, and ObservableGauge
-    mockLogger = { error: jest.fn(), warn: jest.fn() } as unknown as Logger;
-    mockMeter = { createObservableGauge: jest.fn(() => mockObservableGauge) } as unknown as Meter;
-    mockObservableGauge = { addCallback: jest.fn() } as unknown as ObservableGauge;
+    mockLogger = createLogger('telemetry:test');
+    jest.spyOn(mockLogger, 'error');
+    mockObservableGauge = makeObservableGauge();
+    mockMeter = new NoopTelemetryClient().getMeter();
+    jest.spyOn(mockMeter, 'createObservableGauge').mockReturnValue(mockObservableGauge);
 
     otelGauge = new OtelGauge(mockLogger, mockMeter, 'test_gauge', 'Test gauge');
   });
@@ -123,9 +127,10 @@ describe('OtelHistogram', () => {
   let otelHistogram: OtelHistogram<Record<string, never>>;
 
   beforeEach(() => {
-    mockLogger = { info: jest.fn(), error: jest.fn(), warn: jest.fn(), silent: jest.fn() } as unknown as Logger;
-    mockHistogram = { record: jest.fn() } as unknown as Histogram;
-    mockMeter = { createHistogram: jest.fn(() => mockHistogram) } as unknown as Meter;
+    mockLogger = createLogger('telemetry:test');
+    mockHistogram = { record: jest.fn() };
+    mockMeter = new NoopTelemetryClient().getMeter();
+    jest.spyOn(mockMeter, 'createHistogram').mockReturnValue(mockHistogram);
 
     otelHistogram = new OtelHistogram(mockLogger, mockMeter, 'test_histogram', 'Test histogram');
 
@@ -207,17 +212,16 @@ describe('OtelAvgMinMax', () => {
   let otelAvgMinMax: OtelAvgMinMax<Record<string, never>>;
 
   beforeEach(() => {
-    mockLogger = { info: jest.fn(), error: jest.fn(), warn: jest.fn() } as unknown as Logger;
-    mockAvgGauge = { addCallback: jest.fn() } as unknown as ObservableGauge;
-    mockMinGauge = { addCallback: jest.fn() } as unknown as ObservableGauge;
-    mockMaxGauge = { addCallback: jest.fn() } as unknown as ObservableGauge;
-    mockMeter = {
-      createObservableGauge: jest
-        .fn()
-        .mockReturnValueOnce(mockAvgGauge)
-        .mockReturnValueOnce(mockMinGauge)
-        .mockReturnValueOnce(mockMaxGauge),
-    } as unknown as Meter;
+    mockLogger = createLogger('telemetry:test');
+    mockAvgGauge = makeObservableGauge();
+    mockMinGauge = makeObservableGauge();
+    mockMaxGauge = makeObservableGauge();
+    mockMeter = new NoopTelemetryClient().getMeter();
+    jest
+      .spyOn(mockMeter, 'createObservableGauge')
+      .mockReturnValueOnce(mockAvgGauge)
+      .mockReturnValueOnce(mockMinGauge)
+      .mockReturnValueOnce(mockMaxGauge);
   });
 
   test('creates three gauges with correct names and descriptions', () => {

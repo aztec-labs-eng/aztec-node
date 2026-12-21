@@ -153,7 +153,7 @@ export class ExtensionWallet {
     return new Proxy(wallet, {
       get: (target, prop, receiver) => {
         if (prop === 'asWallet') {
-          return () => receiver as unknown as Wallet;
+          return () => receiver;
         } else if (schemaHasMethod(WalletSchema, prop.toString())) {
           return async (...args: unknown[]) => {
             const result = await target.postMessage({
@@ -172,6 +172,7 @@ export class ExtensionWallet {
   asWallet(): Wallet {
     // Overridden by the proxy in create() to return the proxy itself.
     // This body is never reached when accessed through create().
+    // eslint-disable-next-line aztec-custom/no-unsafe-cast -- the proxy made in create() adds the Wallet methods, this class does not declare them
     return this as unknown as Wallet;
   }
 

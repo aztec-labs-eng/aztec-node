@@ -285,18 +285,7 @@ describe('spartan_upgrade_rollup_version', () => {
     const tallyVotes = async () => {
       try {
         const logs = await l1Client.getLogs({ address: governance.address, fromBlock, toBlock: 'latest' });
-        const parsed = parseEventLogs({ abi: GovernanceAbi, logs }) as unknown as Array<{
-          eventName: string;
-          args: { proposalId?: bigint; voter?: `0x${string}`; support?: boolean; amount?: bigint };
-        }>;
-        const votes = parsed.filter(
-          (
-            l,
-          ): l is {
-            eventName: 'VoteCast';
-            args: { proposalId: bigint; voter: `0x${string}`; support: boolean; amount: bigint };
-          } => l.eventName === 'VoteCast' && typeof l.args === 'object' && l.args.proposalId !== undefined,
-        );
+        const votes = parseEventLogs({ abi: GovernanceAbi, logs, eventName: 'VoteCast' });
         const votesForThis = votes.filter(v => v.args.proposalId === proposalId);
         const yes = votesForThis.filter(v => v.args.support === true).reduce((acc, v) => acc + v.args.amount, 0n);
         const no = votesForThis.filter(v => v.args.support === false).reduce((acc, v) => acc + v.args.amount, 0n);

@@ -7,6 +7,7 @@ import { createLogger } from '@aztec-labs/foundation/log';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { SerialQueue } from '@aztec-labs/foundation/queue';
 import { sleep } from '@aztec-labs/foundation/sleep';
+import type { ServerCircuitProver } from '@aztec-labs/stdlib/interfaces/server';
 import { L1ToL2MessageSponge, ScopedL2ToL1Message, computeBlockOutHash } from '@aztec-labs/stdlib/messaging';
 import type { CheckpointConstantData } from '@aztec-labs/stdlib/rollup';
 import { makeScopedL2ToL1Message } from '@aztec-labs/stdlib/testing';
@@ -181,24 +182,27 @@ describe('prover/orchestrator/checkpoint-sub-tree', () => {
     /**
      * Records every proof the agents compute, as its method name and a hash of its inputs. The sub-trees below
      * request proofs through the broker, as a prover node does, so a request the broker has already served does
-     * not reach an agent and is not recorded again.
+     * not reach an agent and is not recorded again. Returns a function that lists the proofs computed so far, in order.
      */
-    function recordComputedProofs(): string[] {
-      const computed: string[] = [];
-      type ProofMethod = (inputs: { toBuffer(): Buffer }, ...rest: unknown[]) => unknown;
-      const prover = context.prover as unknown as Record<string, ProofMethod>;
+    function recordComputedProofs(): () => string[] {
+      const { prover } = context;
       const proofMethods = Object.getOwnPropertyNames(Object.getPrototypeOf(prover)).filter(
-        name => name.startsWith('get') && name.endsWith('Proof'),
+        (name): name is keyof ServerCircuitProver => name in prover && name.startsWith('get') && name.endsWith('Proof'),
       );
-      for (const method of proofMethods) {
-        const original = prover[method].bind(prover);
-        jest.spyOn(prover, method).mockImplementation((inputs, ...rest) => {
-          const inputsHash = createHash('sha256').update(inputs.toBuffer()).digest('hex');
-          computed.push(`${method}:${inputsHash}`);
-          return original(inputs, ...rest);
-        });
-      }
-      return computed;
+      const spies = proofMethods.map(method => ({ method, spy: jest.spyOn(prover, method) }));
+      return () =>
+        spies
+          .flatMap(({ method, spy }) =>
+            spy.mock.calls.map(([inputs], i) => {
+              if (!inputs) {
+                throw new Error(`${method} was called without inputs`);
+              }
+              const inputsHash = createHash('sha256').update(inputs.toBuffer()).digest('hex');
+              return { order: spy.mock.invocationCallOrder[i], proof: `${method}:${inputsHash}` };
+            }),
+          )
+          .sort((a, b) => a.order - b.order)
+          .map(({ proof }) => proof);
     }
 
     const methodsOf = (proofs: string[]) => proofs.map(proof => proof.split(':')[0]);
@@ -209,7 +213,7 @@ describe('prover/orchestrator/checkpoint-sub-tree', () => {
         numTxsPerBlock: 2,
       });
       const messagesOf = (blockIndex: number) => (blockIndex === 0 ? l1ToL2Messages : []);
-      const computed = recordComputedProofs();
+      const getComputedProofs = recordComputedProofs();
 
       // The first two blocks are proven as they are proposed, before the checkpoint's block count is known.
       const early = await CheckpointSubTreeOrchestrator.startBlocksOnly(
@@ -231,7 +235,7 @@ describe('prover/orchestrator/checkpoint-sub-tree', () => {
       }
       await Promise.all(proposed.map(block => early.whenBlockRootProven(block.header.globalVariables.blockNumber)));
       await early.stop();
-      const computedEarly = [...computed];
+      const computedEarly = getComputedProofs();
 
       // The early run stops at the block roots: merges and parity need the final checkpoint.
       expect(methodsOf(computedEarly).filter(method => method.startsWith('getBlockRoot'))).toHaveLength(2);
@@ -265,6 +269,7 @@ describe('prover/orchestrator/checkpoint-sub-tree', () => {
       } finally {
         await subTree.stop();
       }
+      const computed = getComputedProofs();
       const computedAfterLanding = computed.slice(computedEarly.length);
 
       // Every job of the two early blocks was requested again with the same id, so no agent proved it twice. Only

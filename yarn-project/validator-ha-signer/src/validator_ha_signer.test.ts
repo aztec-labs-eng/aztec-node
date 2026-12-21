@@ -2,7 +2,7 @@ import { BlockNumber, CheckpointNumber, IndexWithinCheckpoint, SlotNumber } from
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import type { Signature } from '@aztec-labs/foundation/eth-signature';
+import { Signature } from '@aztec-labs/foundation/eth-signature';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { TestDateProvider, Timer } from '@aztec-labs/foundation/timer';
 import { type BaseSignerConfig, defaultValidatorHASignerConfig } from '@aztec-labs/stdlib/ha-signing';
@@ -23,12 +23,8 @@ const VALIDATOR_ADDRESS = EthAddress.random();
 const MESSAGE_HASH = Buffer32.random();
 const MESSAGE_HASH_2 = Buffer32.random();
 const NODE_ID = 'test-node-1';
-const SIGNATURE_STRING = '0xsignature123';
 
-// Mock signature
-const mockSignature = {
-  toString: () => SIGNATURE_STRING,
-} as unknown as Signature;
+const mockSignature = Signature.random();
 
 describe('ValidatorHASigner', () => {
   let pglite: PGlite;
@@ -136,7 +132,7 @@ describe('ValidatorHASigner', () => {
       });
       expect(dutyResult.isNew).toBe(false);
       expect(dutyResult.record.status).toBe(DutyStatus.SIGNED);
-      expect(dutyResult.record.signature).toBe(SIGNATURE_STRING);
+      expect(dutyResult.record.signature).toBe(mockSignature.toString());
     });
 
     it('should delete duty when signing function throws', async () => {

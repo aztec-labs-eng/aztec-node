@@ -292,8 +292,9 @@ function serializeOneToSink(sink: BufferSink, obj: Sinkable): void {
   if (typeof obj === 'object' && obj !== null) {
     // Hot path: migrated nodes (anything implementing toBuffer, including Fr/Fq via BaseField). This branch
     // is taken for the vast majority of recursive serialization, so it is checked before the typeof primitives.
-    if ((obj as any).toBuffer !== undefined) {
-      const ret = (obj as { toBuffer(sink: BufferSink): Buffer | void }).toBuffer(sink);
+    const bufferable: object & { toBuffer?(sink: BufferSink): Buffer | void } = obj;
+    if (bufferable.toBuffer !== undefined) {
+      const ret = bufferable.toBuffer(sink);
       if (ret !== undefined) {
         sink.writeBytes(ret);
       }
@@ -307,7 +308,7 @@ function serializeOneToSink(sink: BufferSink, obj: Sinkable): void {
       sink.writeBytes(obj);
       return;
     }
-    throw new Error(`Cannot serialize input to sink: ${typeof obj} ${(obj as any).constructor?.name}`);
+    throw new Error(`Cannot serialize input to sink: ${typeof obj} ${obj.constructor?.name}`);
   }
   if (typeof obj === 'boolean') {
     sink.writeBool(obj);

@@ -525,10 +525,9 @@ if (getEnv().NODE_ENV === 'test') {
   };
 
   if (typeof expect !== 'undefined') {
-    // `addEqualityTesters` doesn't seem to be in the types yet.
-    (expect as any).addEqualityTesters([areFieldsEqual]);
+    expect.addEqualityTesters([areFieldsEqual]);
   } else {
-    (globalThis as any).__extraEqualityTesters ??= [];
-    (globalThis as any).__extraEqualityTesters.push(areFieldsEqual);
+    globalThis.__extraEqualityTesters ??= [];
+    globalThis.__extraEqualityTesters.push(areFieldsEqual);
   }
 }

@@ -917,17 +917,14 @@ export type StructField<TName extends string = string, T = any> = { name: TName;
  * `shape`. `T` is the struct's TS value type and must match the field layout — serialization reads each field by name
  * off the value, deserialization returns the decoded bag as `T`; convert in the handler, not here, when `T` differs.
  */
-export function STRUCT<T>(fields: readonly StructField[]): StructMapping<T> {
+export function STRUCT<T>(fields: readonly StructField<keyof T & string>[]): StructMapping<T> {
   return {
     kind: 'struct',
     label: `{${structFieldLabels(fields)}}`,
     fields,
     serialization: fields.every(f => f.type.serialization)
       ? {
-          fn: (value: T) => {
-            const props = value as any;
-            return fields.flatMap(f => f.type.serialization!.fn(props[f.name]));
-          },
+          fn: (value: T) => fields.flatMap(f => f.type.serialization!.fn(value[f.name])),
         }
       : undefined,
     deserialization: fields.every(f => f.type.deserialization)

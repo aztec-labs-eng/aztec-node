@@ -213,9 +213,9 @@ describe('Spire Proposer', () => {
       it('should return undefined when to is undefined', async () => {
         const tx = {
           input: '0x12345678' as Hex,
-          to: undefined,
           hash: txHash,
-        } as unknown as Transaction;
+        } as Transaction;
+        expect(tx.to).toBeUndefined();
 
         const result = await getCallsFromSpireProposer(tx, publicClient, logger);
 

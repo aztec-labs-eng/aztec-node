@@ -1,7 +1,12 @@
 import { Fr } from '@aztec-labs/aztec.js/fields';
 import { createLogger } from '@aztec-labs/aztec.js/log';
-import { BlockNumber } from '@aztec-labs/foundation/branded-types';
+import { L1_TO_L2_MSG_TREE_HEIGHT } from '@aztec-labs/constants';
+import { BlockNumber, CheckpointNumber, IndexWithinCheckpoint } from '@aztec-labs/foundation/branded-types';
+import { times } from '@aztec-labs/foundation/collection';
 import { Timer } from '@aztec-labs/foundation/timer';
+import { SiblingPath } from '@aztec-labs/foundation/trees';
+import { BlockHash, type BlockParameter } from '@aztec-labs/stdlib/block';
+import { makeAppendOnlyTreeSnapshot, makeBlockHeader } from '@aztec-labs/stdlib/testing';
 
 import { type InsertingBlockNodeView, findInsertingBlock } from './find_inserting_block.js';
 
@@ -12,6 +17,7 @@ describe('findInsertingBlock', () => {
   const leafIndex = 2n;
   const insertingBlockNumber = 3;
   const tip = 5;
+  const blockHashes = times(tip + 1, () => BlockHash.random());
 
   /** Leaf counts per block number: the message's index is first covered at {@link insertingBlockNumber}. */
   const leafCountAt = (blockNumber: number) => (blockNumber < insertingBlockNumber ? 2 : 3);
@@ -28,28 +34,40 @@ describe('findInsertingBlock', () => {
         throw new Error('World state does not have block 3');
       }
     };
-    const view = {
+    const asBlockNumber = (block: BlockParameter) => {
+      if (typeof block !== 'number') {
+        throw new Error('The search is expected to ask for blocks by number');
+      }
+      return block;
+    };
+    const view: InsertingBlockNodeView & { historicalReads: number } = {
       historicalReads: 0,
       getL1ToL2MessageIndex: () => Promise.resolve(leafIndex),
       getBlockNumber: () => Promise.resolve(BlockNumber(tip)),
-      getBlockData: (query: { number?: number } | number) => {
+      getBlockData: block => {
         view.historicalReads++;
-        const number = typeof query === 'number' ? query : query.number!;
+        const blockNumber = asBlockNumber(block);
         consumeFailure();
+        const header = makeBlockHeader(blockNumber, { blockNumber });
+        header.state.l1ToL2MessageTree = makeAppendOnlyTreeSnapshot(leafCountAt(blockNumber));
         return Promise.resolve({
-          blockHash: `0xblock${number}`,
-          checkpointNumber: 1,
-          indexWithinCheckpoint: number - 1,
-          header: { state: { l1ToL2MessageTree: { nextAvailableLeafIndex: leafCountAt(number) } } },
+          blockHash: blockHashes[blockNumber],
+          checkpointNumber: CheckpointNumber(1),
+          indexWithinCheckpoint: IndexWithinCheckpoint(Number(blockNumber) - 1),
+          archive: makeAppendOnlyTreeSnapshot(blockNumber),
+          header,
         });
       },
-      getL1ToL2MessageMembershipWitness: (blockNumber: number) => {
+      getL1ToL2MessageMembershipWitness: block => {
         view.historicalReads++;
+        const blockNumber = asBlockNumber(block);
         consumeFailure();
-        return Promise.resolve(blockNumber >= insertingBlockNumber ? [leafIndex] : undefined);
+        return Promise.resolve(
+          blockNumber >= insertingBlockNumber ? [leafIndex, SiblingPath.random(L1_TO_L2_MSG_TREE_HEIGHT)] : undefined,
+        );
       },
     };
-    return view as unknown as InsertingBlockNodeView & { historicalReads: number };
+    return view;
   };
 
   it('locates the block whose leaf count first covers the message index', async () => {
@@ -57,7 +75,7 @@ describe('findInsertingBlock', () => {
 
     await expect(findInsertingBlock(node, msgHash, log)).resolves.toMatchObject({
       blockNumber: insertingBlockNumber,
-      blockHash: `0xblock${insertingBlockNumber}`,
+      blockHash: blockHashes[insertingBlockNumber],
     });
   });
 

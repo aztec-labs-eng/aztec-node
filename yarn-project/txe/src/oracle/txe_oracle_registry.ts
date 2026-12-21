@@ -494,7 +494,9 @@ export async function callTxeHandler<K extends keyof typeof TXE_ORACLE_REGISTRY>
   const entry = TXE_ORACLE_REGISTRY[oracle] as OracleRegistryEntry;
   const named = entry.deserializeParams(toInputSlots(inputs));
   const positional = named.map((p: { value: unknown }) => p.value);
-  const result = await handler(positional as any);
+  const result = await handler(
+    positional as ParamTypes<ReturnType<(typeof TXE_ORACLE_REGISTRY)[K]['deserializeParams']>>,
+  );
   return outputSlotsToForeignCallResult(entry.serializeReturn(result));
 }
 

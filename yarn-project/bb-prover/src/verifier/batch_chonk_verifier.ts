@@ -70,7 +70,7 @@ interface PendingRequest {
  * - Bisects batch failures to isolate individual bad proofs
  */
 export class BatchChonkVerifier implements ClientProtocolCircuitVerifier {
-  private bb!: Barretenberg;
+  protected bb!: Barretenberg;
   private fifoDir: string | undefined;
   private fifoPath = '';
   private nextRequestId = 0;
@@ -92,7 +92,7 @@ export class BatchChonkVerifier implements ClientProtocolCircuitVerifier {
    */
   private readonly inFlightSlots = new Semaphore(MAX_PROOFS_IN_FLIGHT);
 
-  private constructor(
+  protected constructor(
     private config: Pick<BBConfig, 'bbChonkVerifyConcurrency'> & Partial<Pick<BBConfig, 'bbBinaryPath'>>,
     private vkBuffers: Uint8Array[],
     private batchSize: number,
@@ -324,7 +324,7 @@ export class BatchChonkVerifier implements ClientProtocolCircuitVerifier {
     this.fifoReader.start(this.fifoPath);
   }
 
-  private handleResult(result: FifoVerifyResult): void {
+  protected handleResult(result: FifoVerifyResult): void {
     const pending = this.pendingRequests.get(result.request_id);
     if (!pending) {
       this.logger.warn(`Received result for unknown request_id=${result.request_id}`);
@@ -376,7 +376,7 @@ export class BatchChonkVerifier implements ClientProtocolCircuitVerifier {
     }
   }
 
-  private rejectPendingRequests(error: Error): void {
+  protected rejectPendingRequests(error: Error): void {
     for (const [id, pending] of Array.from(this.pendingRequests)) {
       pending.reject(error);
       this.pendingRequests.delete(id);
@@ -385,7 +385,7 @@ export class BatchChonkVerifier implements ClientProtocolCircuitVerifier {
     this.notifyPendingDrained();
   }
 
-  private failVerifier(error: Error): void {
+  protected failVerifier(error: Error): void {
     if (!this.fatalError) {
       this.fatalError = error;
     }

@@ -8,6 +8,7 @@ import {
   CheckpointNumberPositiveSchema,
   CheckpointNumberSchema,
   type CheckpointProposalHash,
+  CheckpointProposalHashSchema,
   type EpochNumber,
   EpochNumberSchema,
   type SlotNumber,
@@ -857,10 +858,7 @@ export const AztecNodeApiSchema: ApiSchemaFor<AztecNode> = {
   getPeers: z.function({ input: z.tuple([optional(z.boolean())]), output: z.array(PeerInfoSchema) }),
 
   getCheckpointAttestationsForSlot: z.function({
-    input: z.tuple([
-      schemas.SlotNumber,
-      optional(z.string().regex(/^0x[0-9a-fA-F]+$/) as unknown as z.ZodType<CheckpointProposalHash>),
-    ]),
+    input: z.tuple([schemas.SlotNumber, optional(CheckpointProposalHashSchema)]),
     output: z.array(CheckpointAttestation.schema),
   }),
 

@@ -1,5 +1,5 @@
 import type { BlobClientInterface } from '@aztec-labs/blob-client/client';
-import { type EpochCache, requireStableCommittee } from '@aztec-labs/epoch-cache';
+import { type EpochCacheInterface, requireStableCommittee } from '@aztec-labs/epoch-cache';
 import { CheckpointNumber, EpochNumber, IndexWithinCheckpoint, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
@@ -120,7 +120,7 @@ export class ValidatorClient extends (EventEmitter as new () => WatcherEmitter) 
 
   protected constructor(
     private keyStore: ExtendedValidatorKeyStore,
-    private epochCache: EpochCache,
+    private epochCache: EpochCacheInterface,
     private p2pClient: P2P,
     private proposalHandler: ProposalHandler,
     private blockSource: L2BlockSource,
@@ -223,7 +223,7 @@ export class ValidatorClient extends (EventEmitter as new () => WatcherEmitter) 
     config: ValidatorClientFullConfig,
     checkpointsBuilder: FullNodeCheckpointsBuilder,
     worldState: WorldStateSynchronizer,
-    epochCache: EpochCache,
+    epochCache: EpochCacheInterface,
     p2pClient: P2P,
     blockSource: L2BlockSource & L2BlockSink,
     l1ToL2MessageSource: L1ToL2MessageSource,

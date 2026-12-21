@@ -24,7 +24,7 @@ import { mock } from 'jest-mock-extended';
 import type { CheckpointStore } from './checkpoint-store.js';
 import { EpochProofStatus, type EpochProofStatusDeps } from './epoch-proof-status.js';
 import { CheckpointProver } from './job/checkpoint-prover.js';
-import { EpochSession, type SessionSpec } from './job/epoch-session.js';
+import { EpochSession, type EpochSessionDeps, type SessionSpec } from './job/epoch-session.js';
 import { ProverNodeJobMetrics } from './metrics.js';
 import type { ProofPublishingService } from './proof-publishing-service.js';
 import {
@@ -34,6 +34,7 @@ import {
   SessionManager,
   type SessionManagerDeps,
 } from './session-manager.js';
+import { StubCheckpointProver } from './test/stub-checkpoint-prover.js';
 
 describe('SessionManager', () => {
   // Two-slot epochs let a single epoch hold canonical checkpoints at distinct slots.
@@ -109,10 +110,10 @@ describe('SessionManager', () => {
         },
       },
       (spec, provers) => {
-        const stub = makeStubSession(spec, provers);
+        const stub = new StubSession(spec, provers);
         stubs.push(stub);
         onConstruct?.(stub);
-        return stub as unknown as EpochSession;
+        return stub;
       },
     );
   });
@@ -171,9 +172,14 @@ describe('SessionManager', () => {
     await manager.onCheckpointAdded(epoch);
 
     expect(stubs.length).toBe(1);
-    expect(stubs[0].spec).toEqual({ kind: 'full', epochNumber: epoch, fromSlot: SlotNumber(6), toSlot: SlotNumber(7) });
-    expect(stubs[0].provers).toEqual(provers);
-    expect(manager.getFullSession(epoch)).toBe(stubs[0] as unknown as EpochSession);
+    expect(stubs[0].getSpec()).toEqual({
+      kind: 'full',
+      epochNumber: epoch,
+      fromSlot: SlotNumber(6),
+      toSlot: SlotNumber(7),
+    });
+    expect(stubs[0].getCheckpoints()).toEqual(provers);
+    expect(manager.getFullSession(epoch)).toBe(stubs[0]);
   });
 
   it('does not open a duplicate full session if one already exists', async () => {
@@ -198,9 +204,9 @@ describe('SessionManager', () => {
         config: { maxPendingJobs: 1, tickIntervalMs: 60_000, finalizationDelayMs: undefined },
       },
       (spec, provers) => {
-        const stub = makeStubSession(spec, provers);
+        const stub = new StubSession(spec, provers);
         stubs.push(stub);
-        return stub as unknown as EpochSession;
+        return stub;
       },
     );
 
@@ -256,10 +262,10 @@ describe('SessionManager', () => {
           },
         },
         (spec, provers) => {
-          const stub = makeStubSession(spec, provers);
+          const stub = new StubSession(spec, provers);
           stubs.push(stub);
           onConstruct?.(stub);
-          return stub as unknown as EpochSession;
+          return stub;
         },
       );
     });
@@ -298,8 +304,8 @@ describe('SessionManager', () => {
       const jobId = await manager.startProof(epoch);
 
       expect(stubs.length).toBe(1);
-      expect(stubs[0].spec.kind).toBe('partial');
-      expect(manager.getPartialSession(stubs[0].spec)?.getId()).toBe(jobId);
+      expect(stubs[0].getSpec().kind).toBe('partial');
+      expect(manager.getPartialSession(stubs[0].getSpec())?.getId()).toBe(jobId);
       expect(manager.getFullSession(epoch)).toBeUndefined();
     });
   });
@@ -383,13 +389,13 @@ describe('SessionManager', () => {
 
     // Uploaded exactly once, for this session.
     expect(sessionFailures).toHaveLength(1);
-    expect(sessionFailures[0]).toBe(failed as unknown as EpochSession);
+    expect(sessionFailures[0]).toBe(failed);
 
     // Retained (not deleted) and never re-proved by the tick.
     await manager.onTick();
     await manager.onTick();
     expect(stubs.length).toBe(1);
-    expect(manager.getFullSession(EpochNumber(3))).toBe(failed as unknown as EpochSession);
+    expect(manager.getFullSession(EpochNumber(3))).toBe(failed);
     expect(sessionFailures).toHaveLength(1); // still just the one upload
   });
 
@@ -410,11 +416,11 @@ describe('SessionManager', () => {
       setStore([proverForCheckpoint(2, 7)]);
       await manager.onTick();
 
-      const replacement = manager.getFullSession(EpochNumber(3)) as unknown as StubSession | undefined;
+      const replacement = manager.getFullSession(EpochNumber(3));
       expect(replacement).toBeDefined();
       expect(replacement).not.toBe(stubs[0]);
       expect(replacement!.isTerminal()).toBe(false);
-      expect(replacement!.provers.map(p => p.id)).toEqual([proverForCheckpoint(2, 7).id]);
+      expect(replacement!.getCheckpoints().map(p => p.id)).toEqual([proverForCheckpoint(2, 7).id]);
       expect(stubs.length).toBe(2);
     },
   );
@@ -476,8 +482,13 @@ describe('SessionManager', () => {
 
     await manager.onTick();
     const original = stubs[0];
-    expect(original.spec).toEqual({ kind: 'full', epochNumber: epoch, fromSlot: SlotNumber(6), toSlot: SlotNumber(7) });
-    expect(original.provers).toEqual(provers);
+    expect(original.getSpec()).toEqual({
+      kind: 'full',
+      epochNumber: epoch,
+      fromSlot: SlotNumber(6),
+      toSlot: SlotNumber(7),
+    });
+    expect(original.getCheckpoints()).toEqual(provers);
     original.terminate('completed');
     await flushSessionCompletion();
 
@@ -486,8 +497,8 @@ describe('SessionManager', () => {
     await manager.onTick();
 
     expect(manager.getJobs().filter(job => job.status !== 'completed')).toEqual([]);
-    expect(stubs.map(session => ({ spec: session.spec, state: session.state }))).toEqual([
-      { spec: original.spec, state: 'completed' },
+    expect(stubs.map(session => ({ spec: session.getSpec(), state: session.getState() }))).toEqual([
+      { spec: original.getSpec(), state: 'completed' },
     ]);
   });
 
@@ -513,7 +524,7 @@ describe('SessionManager', () => {
     await manager.onTick();
 
     expect(stubs.length).toBe(1);
-    expect(manager.getFullSession(EpochNumber(3))).toBe(stubs[0] as unknown as EpochSession);
+    expect(manager.getFullSession(EpochNumber(3))).toBe(stubs[0]);
     expect(rollupContract.getHasSubmittedFullEpochProof).not.toHaveBeenCalled();
   });
 
@@ -539,7 +550,7 @@ describe('SessionManager', () => {
     mockNextUnprovenSlot(1, 8);
     await manager.onTick();
 
-    expect(stubs.map(s => s.spec)).toEqual([
+    expect(stubs.map(s => s.getSpec())).toEqual([
       { kind: 'full', epochNumber: epoch, fromSlot: SlotNumber(6), toSlot: SlotNumber(7) },
     ]);
   });
@@ -574,7 +585,7 @@ describe('SessionManager', () => {
     rollupContract.getHasSubmittedFullEpochProof.mockRejectedValue(new Error('L1 unavailable'));
 
     await manager.onTick();
-    expect(stubs.map(s => s.spec.epochNumber)).toEqual([EpochNumber(4)]);
+    expect(stubs.map(s => s.getSpec().epochNumber)).toEqual([EpochNumber(4)]);
 
     // While L1 is unavailable, the covered epoch is read at most once per slot rather than on every tick.
     rollupContract.getHasSubmittedFullEpochProof.mockResolvedValue(false);
@@ -583,7 +594,7 @@ describe('SessionManager', () => {
 
     dateProvider.advanceTime(l1Constants.slotDuration);
     await manager.onTick();
-    expect(stubs.map(s => s.spec.epochNumber)).toEqual([EpochNumber(4), EpochNumber(3)]);
+    expect(stubs.map(s => s.getSpec().epochNumber)).toEqual([EpochNumber(4), EpochNumber(3)]);
   });
 
   it('onTick gives the last session slot to the next unproven epoch ahead of a covered one', async () => {
@@ -600,9 +611,9 @@ describe('SessionManager', () => {
         config: { maxPendingJobs: 1, tickIntervalMs: 60_000, finalizationDelayMs: undefined },
       },
       (spec, provers) => {
-        const stub = makeStubSession(spec, provers);
+        const stub = new StubSession(spec, provers);
         stubs.push(stub);
-        return stub as unknown as EpochSession;
+        return stub;
       },
     );
     // Epoch 3 (block 1) is covered by the proven tip; epoch 4 (block 2) is the next unproven epoch.
@@ -617,7 +628,7 @@ describe('SessionManager', () => {
 
     await manager.onTick();
 
-    expect(stubs.map(s => s.spec.epochNumber)).toEqual([EpochNumber(4)]);
+    expect(stubs.map(s => s.getSpec().epochNumber)).toEqual([EpochNumber(4)]);
   });
 
   it('a checkpoint event leaves a covered epoch to the tick, so it cannot take the slot of the next one', async () => {
@@ -636,9 +647,9 @@ describe('SessionManager', () => {
         config: { maxPendingJobs: 1, tickIntervalMs: 60_000, finalizationDelayMs: undefined },
       },
       (spec, provers) => {
-        const stub = makeStubSession(spec, provers);
+        const stub = new StubSession(spec, provers);
         stubs.push(stub);
-        return stub as unknown as EpochSession;
+        return stub;
       },
     );
     setStore([proverForCheckpoint(1, 6), proverForCheckpoint(2, 8)]);
@@ -652,7 +663,7 @@ describe('SessionManager', () => {
     await manager.onCheckpointAdded(EpochNumber(4));
     await manager.onTick();
 
-    expect(stubs.map(s => s.spec.epochNumber)).toEqual([EpochNumber(4)]);
+    expect(stubs.map(s => s.getSpec().epochNumber)).toEqual([EpochNumber(4)]);
   });
 
   it('onTick keeps the last session slot free while the next unproven epoch is still being registered', async () => {
@@ -671,9 +682,9 @@ describe('SessionManager', () => {
         config: { maxPendingJobs: 1, tickIntervalMs: 60_000, finalizationDelayMs: undefined },
       },
       (spec, provers) => {
-        const stub = makeStubSession(spec, provers);
+        const stub = new StubSession(spec, provers);
         stubs.push(stub);
-        return stub as unknown as EpochSession;
+        return stub;
       },
     );
     const epoch3Prover = proverForCheckpoint(1, 6);
@@ -693,7 +704,7 @@ describe('SessionManager', () => {
     await manager.onCheckpointAdded(EpochNumber(4));
     await manager.onTick();
 
-    expect(stubs.map(s => s.spec.epochNumber)).toEqual([EpochNumber(4)]);
+    expect(stubs.map(s => s.getSpec().epochNumber)).toEqual([EpochNumber(4)]);
   });
 
   it('onTick keeps the last session slot free while the complete next epoch has no indexed checkpoint yet', async () => {
@@ -712,9 +723,9 @@ describe('SessionManager', () => {
         config: { maxPendingJobs: 1, tickIntervalMs: 60_000, finalizationDelayMs: undefined },
       },
       (spec, provers) => {
-        const stub = makeStubSession(spec, provers);
+        const stub = new StubSession(spec, provers);
         stubs.push(stub);
-        return stub as unknown as EpochSession;
+        return stub;
       },
     );
     setStore([proverForCheckpoint(1, 6)]);
@@ -771,9 +782,9 @@ describe('SessionManager', () => {
         config: { maxPendingJobs: 1, tickIntervalMs: 60_000, finalizationDelayMs: undefined },
       },
       (spec, provers) => {
-        const stub = makeStubSession(spec, provers);
+        const stub = new StubSession(spec, provers);
         stubs.push(stub);
-        return stub as unknown as EpochSession;
+        return stub;
       },
     );
     setStore([proverForCheckpoint(1, 6), failedProverForCheckpoint(2, 8)]);
@@ -785,7 +796,7 @@ describe('SessionManager', () => {
 
     await manager.onTick();
 
-    expect(stubs.map(s => s.spec.epochNumber)).toEqual([EpochNumber(3)]);
+    expect(stubs.map(s => s.getSpec().epochNumber)).toEqual([EpochNumber(3)]);
   });
 
   it('onTick reads L1 again within the slot when the stored checkpoint count changes', async () => {
@@ -805,7 +816,7 @@ describe('SessionManager', () => {
     setStore([first, second]);
     await manager.onTick();
 
-    expect(stubs.map(s => s.spec.epochNumber)).toEqual([EpochNumber(3)]);
+    expect(stubs.map(s => s.getSpec().epochNumber)).toEqual([EpochNumber(3)]);
   });
 
   it('onTick reuses a failed registration read within the slot while the store fills up', async () => {
@@ -849,7 +860,7 @@ describe('SessionManager', () => {
     rollupContract.getHasSubmittedFullEpochProof.mockResolvedValue(false);
     dateProvider.advanceTime(l1Constants.slotDuration);
     await manager.onTick();
-    expect(stubs.map(s => s.spec.epochNumber)).toEqual([EpochNumber(3)]);
+    expect(stubs.map(s => s.getSpec().epochNumber)).toEqual([EpochNumber(3)]);
   });
 
   it('onTick reads each covered epoch once per L2 slot however many epochs the proof window holds', async () => {
@@ -887,7 +898,7 @@ describe('SessionManager', () => {
 
     mockNextUnprovenSlot(1, 6);
     await manager.onTick();
-    expect(stubs.map(s => s.spec.epochNumber)).toEqual([EpochNumber(3)]);
+    expect(stubs.map(s => s.getSpec().epochNumber)).toEqual([EpochNumber(3)]);
   });
 
   it('onTick keeps retrying the same epoch while a transient blocker prevents opening', async () => {
@@ -908,7 +919,7 @@ describe('SessionManager', () => {
     setStore([proverForCheckpoint(1, 6)]);
     await manager.onTick();
     expect(stubs.length).toBe(1);
-    expect(manager.getFullSession(EpochNumber(3))).toBe(stubs[0] as unknown as EpochSession);
+    expect(manager.getFullSession(EpochNumber(3))).toBe(stubs[0]);
   });
 
   // ---------------- session invalidation on prune ----------------
@@ -925,17 +936,17 @@ describe('SessionManager', () => {
     await manager.onPrune([epoch]);
 
     expect(original.cancelled).toBe(true);
-    expect(original.state).toBe('cancelled');
+    expect(original.getState()).toBe('cancelled');
     expect(original.isTerminal()).toBe(true);
     expect(original.cancelReasons).toEqual(['canonical content changed']);
     expect(stubs.length).toBe(2);
     const recreated = stubs[1];
-    expect(recreated.provers).toEqual([initial[0]]);
-    expect(recreated.spec).toEqual(original.spec); // same slot range, fresh prover set
-    expect(recreated.state).toBe('awaiting-checkpoints');
+    expect(recreated.getCheckpoints()).toEqual([initial[0]]);
+    expect(recreated.getSpec()).toEqual(original.getSpec()); // same slot range, fresh prover set
+    expect(recreated.getState()).toBe('awaiting-checkpoints');
     expect(recreated.isTerminal()).toBe(false);
-    expect(recreated.uuid).not.toBe(original.uuid);
-    expect(manager.getFullSession(epoch)).toBe(recreated as unknown as EpochSession);
+    expect(recreated.getId()).not.toBe(original.getId());
+    expect(manager.getFullSession(epoch)).toBe(recreated);
   });
 
   it('replaces a session when one of its provers is pruned and re-added with the same id', async () => {
@@ -953,8 +964,8 @@ describe('SessionManager', () => {
 
     expect(original.cancelReasons).toEqual(['canonical content changed']);
     expect(stubs).toHaveLength(2);
-    expect(stubs[1].provers[0]).toBe(readded);
-    expect(manager.getFullSession(epoch)).toBe(stubs[1] as unknown as EpochSession);
+    expect(stubs[1].getCheckpoints()[0]).toBe(readded);
+    expect(manager.getFullSession(epoch)).toBe(stubs[1]);
   });
 
   it('drops a session and does not recreate when canonical content goes empty', async () => {
@@ -966,7 +977,7 @@ describe('SessionManager', () => {
     await manager.onPrune([epoch]);
 
     expect(original.cancelled).toBe(true);
-    expect(original.state).toBe('cancelled');
+    expect(original.getState()).toBe('cancelled');
     expect(original.cancelReasons).toEqual(['canonical content changed']);
     expect(manager.getFullSession(epoch)).toBeUndefined();
     expect(stubs.length).toBe(1);
@@ -985,17 +996,17 @@ describe('SessionManager', () => {
     store.listInSlotRange.mockReturnValue([]);
     await manager.onPrune([epoch]);
     expect(original.cancelled).toBe(true);
-    expect(original.state).toBe('cancelled');
+    expect(original.getState()).toBe('cancelled');
     expect(manager.getFullSession(epoch)).toBeUndefined();
 
     // A new checkpoint for the same epoch arrives → a fresh session opens.
     await openCanonicalFullSession(epoch, [prover]);
-    const recreated = manager.getFullSession(epoch) as unknown as StubSession | undefined;
+    const recreated = manager.getFullSession(epoch);
     expect(recreated).toBeDefined();
     expect(recreated).not.toBe(original);
-    expect(recreated!.uuid).not.toBe(original.uuid);
+    expect(recreated!.getId()).not.toBe(original.getId());
     expect(recreated!.getCheckpoints()).toEqual([prover]);
-    expect(recreated!.state).toBe('awaiting-checkpoints');
+    expect(recreated!.getState()).toBe('awaiting-checkpoints');
     expect(recreated!.isTerminal()).toBe(false);
     expect(stubs.length).toBe(2);
   });
@@ -1021,15 +1032,15 @@ describe('SessionManager', () => {
     store.listInSlotRange.mockReturnValue([fresh]);
     await manager.onCheckpointAdded(epoch);
 
-    const session = manager.getFullSession(epoch) as unknown as StubSession | undefined;
-    expect(session).toBeDefined();
-    expect(session!.provers.map(p => p.id)).toEqual([fresh.id]);
-    expect(session!.isTerminal()).toBe(false);
     expect(stubs.length).toBe(1);
+    const session = stubs[0];
+    expect(manager.getFullSession(epoch)).toBe(session);
+    expect(session.getCheckpoints().map(p => p.id)).toEqual([fresh.id]);
+    expect(session.isTerminal()).toBe(false);
 
-    session!.terminate('completed');
+    session.terminate('completed');
     await flushSessionCompletion();
-    expect(session!.state).toBe('completed');
+    expect(session.getState()).toBe('completed');
   });
 
   it('data-plane fault then different-content re-add: opens over the new prover and completes', async () => {
@@ -1051,15 +1062,15 @@ describe('SessionManager', () => {
     store.listInSlotRange.mockReturnValue([fresh]);
     await manager.onCheckpointAdded(epoch);
 
-    const session = manager.getFullSession(epoch) as unknown as StubSession | undefined;
-    expect(session).toBeDefined();
-    expect(session!.provers.map(p => p.id)).toEqual([fresh.id]);
-    expect(session!.isTerminal()).toBe(false);
     expect(stubs.length).toBe(1);
+    const session = stubs[0];
+    expect(manager.getFullSession(epoch)).toBe(session);
+    expect(session.getCheckpoints().map(p => p.id)).toEqual([fresh.id]);
+    expect(session.isTerminal()).toBe(false);
 
-    session!.terminate('completed');
+    session.terminate('completed');
     await flushSessionCompletion();
-    expect(session!.state).toBe('completed');
+    expect(session.getState()).toBe('completed');
   });
 
   it('drops a retained completed session once its canonical checkpoints are removed', async () => {
@@ -1079,7 +1090,7 @@ describe('SessionManager', () => {
     // session, because the cancel is redundant.
     expect(original.cancelReasons).toEqual([]);
     expect(original.cancelled).toBe(false); // cancel() was never invoked; state is 'completed'
-    expect(original.state).toBe('completed');
+    expect(original.getState()).toBe('completed');
   });
 
   // ---------------- partial-session cleanup ----------------
@@ -1093,8 +1104,8 @@ describe('SessionManager', () => {
     const stubPromise = awaitNextStub();
     const startPromise = manager.startProof(epoch);
     const original = await stubPromise;
-    expect(original.spec.kind).toBe('partial');
-    expect(original.provers).toEqual(initial);
+    expect(original.getSpec().kind).toBe('partial');
+    expect(original.getCheckpoints()).toEqual(initial);
 
     // The store now reports a different prover at the same slot.
     const swapped = [proverForCheckpoint(2, 14)];
@@ -1105,13 +1116,13 @@ describe('SessionManager', () => {
     const recreated = await recreatePromise;
 
     expect(original.cancelled).toBe(true);
-    expect(original.state).toBe('cancelled');
+    expect(original.getState()).toBe('cancelled');
     expect(original.cancelReasons).toEqual(['canonical content changed']);
-    expect(recreated.spec).toEqual(original.spec);
-    expect(recreated.provers).toEqual(swapped);
-    expect(recreated.state).toBe('awaiting-checkpoints');
-    expect(recreated.uuid).not.toBe(original.uuid);
-    expect(manager.getPartialSession(original.spec)).toBe(recreated as unknown as EpochSession);
+    expect(recreated.getSpec()).toEqual(original.getSpec());
+    expect(recreated.getCheckpoints()).toEqual(swapped);
+    expect(recreated.getState()).toBe('awaiting-checkpoints');
+    expect(recreated.getId()).not.toBe(original.getId());
+    expect(manager.getPartialSession(original.getSpec())).toBe(recreated);
     expect(stubs).toHaveLength(2);
 
     // startProof resolves with the scheduled job id as soon as the session is constructed.
@@ -1132,9 +1143,9 @@ describe('SessionManager', () => {
     await manager.onTick();
 
     expect(original.cancelled).toBe(true);
-    expect(original.state).toBe('cancelled');
+    expect(original.getState()).toBe('cancelled');
     expect(original.cancelReasons).toEqual(['canonical content changed']);
-    expect(manager.getPartialSession(original.spec)).toBeUndefined();
+    expect(manager.getPartialSession(original.getSpec())).toBeUndefined();
     expect(stubs).toHaveLength(1); // no replacement constructed
     await startPromise;
   });
@@ -1151,13 +1162,13 @@ describe('SessionManager', () => {
 
     partial.terminate('completed');
     await startPromise;
-    expect(manager.getPartialSession(partial.spec)).toBe(partial as unknown as EpochSession); // still in map
+    expect(manager.getPartialSession(partial.getSpec())).toBe(partial); // still in map
 
     // Any subsequent reconcile drops the terminal entry without cancelling it.
     await manager.onTick();
-    expect(manager.getPartialSession(partial.spec)).toBeUndefined();
+    expect(manager.getPartialSession(partial.getSpec())).toBeUndefined();
     expect(partial.cancelReasons).toEqual([]);
-    expect(partial.state).toBe('completed');
+    expect(partial.getState()).toBe('completed');
   });
 
   // ---------------- startProof ignores terminal sessions ----------------
@@ -1179,10 +1190,10 @@ describe('SessionManager', () => {
     const startPromise = manager.startProof(epoch);
     const partial = await stubPromise;
 
-    expect(partial.spec.kind).toBe('partial');
-    expect(partial.spec.epochNumber).toEqual(epoch);
+    expect(partial.getSpec().kind).toBe('partial');
+    expect(partial.getSpec().epochNumber).toEqual(epoch);
     expect(partial).not.toBe(terminalFull);
-    expect(manager.getPartialSession(partial.spec)).toBe(partial as unknown as EpochSession);
+    expect(manager.getPartialSession(partial.getSpec())).toBe(partial);
 
     partial.terminate('completed');
     await startPromise;
@@ -1208,9 +1219,9 @@ describe('SessionManager', () => {
     const secondPartial = await secondPromise;
 
     expect(secondPartial).not.toBe(firstPartial);
-    expect(secondPartial.uuid).not.toBe(firstPartial.uuid);
-    expect(secondPartial.spec).toEqual(firstPartial.spec);
-    expect(secondPartial.state).toBe('awaiting-checkpoints');
+    expect(secondPartial.getId()).not.toBe(firstPartial.getId());
+    expect(secondPartial.getSpec()).toEqual(firstPartial.getSpec());
+    expect(secondPartial.getState()).toBe('awaiting-checkpoints');
     expect(stubs).toHaveLength(2);
 
     secondPartial.terminate('completed');
@@ -1233,16 +1244,16 @@ describe('SessionManager', () => {
     const partial = await stubPromise;
 
     expect(stubs.length).toBe(1);
-    expect(partial.spec).toEqual({
+    expect(partial.getSpec()).toEqual({
       kind: 'partial',
       epochNumber: epoch,
       fromSlot: SlotNumber(14),
       toSlot: SlotNumber(14),
     });
-    expect(partial.provers).toEqual(canonical);
-    expect(partial.state).toBe('awaiting-checkpoints');
+    expect(partial.getCheckpoints()).toEqual(canonical);
+    expect(partial.getState()).toBe('awaiting-checkpoints');
     expect(partial.isTerminal()).toBe(false);
-    expect(manager.getPartialSession(partial.spec)).toBe(partial as unknown as EpochSession);
+    expect(manager.getPartialSession(partial.getSpec())).toBe(partial);
 
     // startProof returns the job id without awaiting completion; await the resolved id.
     await done;
@@ -1295,10 +1306,10 @@ describe('SessionManager', () => {
     await manager.onPrune([epoch]);
     expect(stubs).toHaveLength(2);
     const running = stubs[1];
-    expect(running.provers).toEqual([first]);
+    expect(running.getCheckpoints()).toEqual([first]);
 
     // The same request now computes a shorter slot range, but asks for the checkpoints already being proven.
-    await expect(manager.startProof(epoch)).resolves.toBe(running.uuid);
+    await expect(manager.startProof(epoch)).resolves.toBe(running.getId());
     expect(stubs).toHaveLength(2);
   });
 
@@ -1316,9 +1327,9 @@ describe('SessionManager', () => {
         config: { maxPendingJobs: 1, tickIntervalMs: 60_000, finalizationDelayMs: undefined },
       },
       (spec, provers) => {
-        const stub = makeStubSession(spec, provers);
+        const stub = new StubSession(spec, provers);
         stubs.push(stub);
-        return stub as unknown as EpochSession;
+        return stub;
       },
     );
     // Epoch 3 holds the only session slot; epoch 7 is then requested.
@@ -1349,7 +1360,7 @@ describe('SessionManager', () => {
     fullSession.terminate('completed');
 
     // No new session opened; startProof returned the existing full session's id.
-    expect(doneId).toBe(fullSession.uuid);
+    expect(doneId).toBe(fullSession.getId());
     expect(stubs.length).toBe(1);
   });
 
@@ -1362,12 +1373,12 @@ describe('SessionManager', () => {
     const firstId = await manager.startProof(epoch);
     expect(stubs).toHaveLength(1);
     const partial = stubs[0];
-    expect(firstId).toBe(partial.uuid);
+    expect(firstId).toBe(partial.getId());
 
     // A second startProof for the same spec returns the existing partial's id without
     // constructing a new session or cancelling the existing one.
     const secondId = await manager.startProof(epoch);
-    expect(secondId).toBe(partial.uuid);
+    expect(secondId).toBe(partial.getId());
     expect(stubs).toHaveLength(1); // no second stub ever constructed
     expect(partial.cancelReasons).toEqual([]); // dedup path never cancels the existing partial
 
@@ -1462,13 +1473,13 @@ describe('SessionManager', () => {
     // Partial proof via startProof includes the unconfirmed early checkpoint.
     await manager.startProof(epoch);
     expect(stubs).toHaveLength(1);
-    expect(stubs[0].spec).toEqual({
+    expect(stubs[0].getSpec()).toEqual({
       kind: 'partial',
       epochNumber: epoch,
       fromSlot: SlotNumber(14),
       toSlot: SlotNumber(15),
     });
-    expect(stubs[0].provers).toEqual([confirmedCp, earlyCp]);
+    expect(stubs[0].getCheckpoints()).toEqual([confirmedCp, earlyCp]);
     stubs[0].terminate('completed');
 
     // Full session only sees the L1-confirmed checkpoint (not the unconfirmed one).
@@ -1476,8 +1487,8 @@ describe('SessionManager', () => {
     l2BlockSource.getCheckpoints.mockResolvedValue([archiverCp(1, 14)]);
     await manager.onCheckpointAdded(epoch);
     expect(stubs).toHaveLength(2);
-    expect(stubs[1].spec.kind).toBe('full');
-    expect(stubs[1].provers).toEqual([confirmedCp]);
+    expect(stubs[1].getSpec().kind).toBe('full');
+    expect(stubs[1].getCheckpoints()).toEqual([confirmedCp]);
     stubs[1].terminate('completed');
   });
 
@@ -1514,7 +1525,7 @@ describe('SessionManager', () => {
     await manager.stop();
 
     expect(stubs.every(s => s.cancelled)).toBe(true);
-    expect(stubs.every(s => s.state === 'cancelled')).toBe(true);
+    expect(stubs.every(s => s.getState() === 'cancelled')).toBe(true);
     expect(stubs.every(s => s.isTerminal())).toBe(true);
     // stop() passes 'prover-node stopping' as the cancel reason — verify every session
     // saw it, so a future caller can grep logs for that string.
@@ -1537,13 +1548,13 @@ describe('SessionManager', () => {
     await session.cancelStarted.promise;
     // Confirm stop is still pending and the cancel hasn't reached completion.
     expect(session.cancelled).toBe(false);
-    expect(session.state).toBe('awaiting-checkpoints');
+    expect(session.getState()).toBe('awaiting-checkpoints');
 
     // Release the gate; stop now returns.
     cancelGate.resolve();
     await stopPromise;
     expect(session.cancelled).toBe(true);
-    expect(session.state).toBe('cancelled');
+    expect(session.getState()).toBe('cancelled');
     expect(session.cancelReasons).toEqual(['prover-node stopping']);
   });
 
@@ -1634,107 +1645,57 @@ class TestSessionManager extends SessionManager {
   }
 }
 
-/** Minimal EpochSession-shaped stub for SessionManager-level tests. */
-type StubSession = {
-  spec: SessionSpec;
-  provers: readonly CheckpointProver[];
-  uuid: string;
-  state: EpochProvingJobState;
-  cancelled: boolean;
+/** An `EpochSession` that proves nothing: it stays live until the test terminates it or it is cancelled. */
+class StubSession extends EpochSession {
+  public cancelled = false;
   /** Reasons captured for every cancel(reason) call. Lets assertions verify "why" the cancel fired. */
-  cancelReasons: string[];
+  public readonly cancelReasons: string[] = [];
   /** abortJobs captured for every cancel() call. Lets assertions verify a clean shutdown preserves jobs. */
-  cancelAbortJobs: boolean[];
+  public readonly cancelAbortJobs: boolean[] = [];
   /** Optional gate held by tests that want to drive a cancel mid-flight. */
-  cancelBlocker?: Promise<void>;
+  public cancelBlocker?: Promise<void>;
   /** Resolves the first time cancel() is invoked — tests use it to know when stop's cancel call lands. */
-  cancelStarted: ReturnType<typeof promiseWithResolvers<void>>;
-  donePromise: Promise<EpochProvingJobState>;
-  resolveDone: (s: EpochProvingJobState) => void;
-  terminate(state: EpochProvingJobState): void;
-  // EpochSession interface methods used by SessionManager:
-  getSpec(): SessionSpec;
-  getId(): string;
-  getState(): EpochProvingJobState;
-  getEpochNumber(): EpochNumber;
-  getKind(): SessionSpec['kind'];
-  getCheckpoints(): readonly CheckpointProver[];
-  isTerminal(): boolean;
-  hasFailed(): boolean;
-  cancel(reason?: string, opts?: { abortJobs?: boolean }): Promise<void>;
-  start(): Promise<EpochProvingJobState>;
-  whenDone(): Promise<EpochProvingJobState>;
-};
+  public readonly cancelStarted = promiseWithResolvers<void>();
 
-let stubCounter = 0;
+  private readonly done = promiseWithResolvers<EpochProvingJobState>();
 
-function makeStubSession(spec: SessionSpec, provers: readonly CheckpointProver[]): StubSession {
-  const { promise, resolve } = promiseWithResolvers<EpochProvingJobState>();
-  const stub: StubSession = {
-    spec,
-    provers,
-    uuid: `stub-${stubCounter++}`,
-    state: 'awaiting-checkpoints',
-    cancelled: false,
-    cancelReasons: [],
-    cancelAbortJobs: [],
-    cancelStarted: promiseWithResolvers<void>(),
-    donePromise: promise,
-    resolveDone: resolve,
-    terminate(state) {
-      this.state = state;
-      this.resolveDone(state);
-    },
-    getSpec() {
-      return this.spec;
-    },
-    getId() {
-      return this.uuid;
-    },
-    getState() {
-      return this.state;
-    },
-    getEpochNumber() {
-      return this.spec.epochNumber;
-    },
-    getKind() {
-      return this.spec.kind;
-    },
-    getCheckpoints() {
-      return this.provers;
-    },
-    isTerminal() {
-      const terminal: EpochProvingJobState[] = [
-        'completed',
-        'superseded',
-        'failed',
-        'stopped',
-        'cancelled',
-        'timed-out',
-      ];
-      return terminal.includes(this.state);
-    },
-    hasFailed() {
-      return this.state === 'failed';
-    },
-    async cancel(reason?: string, opts?: { abortJobs?: boolean }) {
-      this.cancelReasons.push(reason ?? 'cancelled');
-      this.cancelAbortJobs.push(opts?.abortJobs ?? true);
-      this.cancelStarted.resolve();
-      if (this.cancelBlocker) {
-        await this.cancelBlocker;
-      }
-      this.cancelled = true;
-      this.terminate('cancelled');
-    },
-    start() {
-      return this.donePromise;
-    },
-    whenDone() {
-      return this.donePromise;
-    },
-  };
-  return stub;
+  constructor(spec: SessionSpec, provers: readonly CheckpointProver[]) {
+    super(spec, provers, {
+      proverFactory: mock<EpochSessionDeps['proverFactory']>(),
+      proverId: EthAddress.ZERO,
+      publishingService: mock<EpochSessionDeps['publishingService']>(),
+      l2BlockSource: mock<EpochSessionDeps['l2BlockSource']>(),
+      metrics: mock<EpochSessionDeps['metrics']>(),
+      dateProvider: new ManualDateProvider(),
+      deadline: undefined,
+      config: {},
+    });
+    this.state = 'awaiting-checkpoints';
+  }
+
+  public terminate(state: EpochProvingJobState): void {
+    this.state = state;
+    this.done.resolve(state);
+  }
+
+  public override async cancel(reason = 'cancelled', { abortJobs = true }: { abortJobs?: boolean } = {}) {
+    this.cancelReasons.push(reason);
+    this.cancelAbortJobs.push(abortJobs);
+    this.cancelStarted.resolve();
+    if (this.cancelBlocker) {
+      await this.cancelBlocker;
+    }
+    this.cancelled = true;
+    this.terminate('cancelled');
+  }
+
+  public override start(): Promise<EpochProvingJobState> {
+    return this.done.promise;
+  }
+
+  public override whenDone(): Promise<EpochProvingJobState> {
+    return this.done.promise;
+  }
 }
 
 /**
@@ -1759,16 +1720,15 @@ function makePublishedCheckpoint(checkpoint: Checkpoint): PublishedCheckpoint {
 
 function proverForCheckpoint(number: number, slot: number, failed = false, confirmed = true): CheckpointProver {
   const checkpoint = makeCheckpointContent(number, slot);
-  return {
-    id: CheckpointProver.idFor(checkpoint),
-    checkpoint,
-    slotNumber: SlotNumber(slot),
-    // The suite runs with epochDuration=2.
-    epochNumber: EpochNumber(Math.floor(slot / 2)),
-    isCancelled: () => false,
-    isFailed: () => failed,
-    isConfirmed: () => confirmed,
-  } as unknown as CheckpointProver;
+  return new StubCheckpointProver(
+    {
+      checkpoint,
+      // The suite runs with epochDuration=2.
+      epochNumber: EpochNumber(Math.floor(slot / 2)),
+      confirmedOnL1: confirmed,
+    },
+    { isFailed: failed },
+  );
 }
 
 /** A checkpoint prover whose block proofs have failed (a sub-tree/fork fault). Same content id as the healthy one. */

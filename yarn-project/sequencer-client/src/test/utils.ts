@@ -188,6 +188,26 @@ export function createCheckpointProposal(
   );
 }
 
+/** A checkpoint attestation with a given sender, since none can be recovered from a random signature. */
+class AttestationFromSender extends CheckpointAttestation {
+  constructor(
+    payload: ConsensusPayload,
+    signature: Signature,
+    proposerSignature: Signature,
+    private readonly sender: EthAddress,
+  ) {
+    super(payload, signature, proposerSignature);
+  }
+
+  public override getSender() {
+    return this.sender;
+  }
+
+  public override getProposer() {
+    return this.sender;
+  }
+}
+
 /**
  * Creates a checkpoint attestation from a block and signature.
  * Note: We manually set the sender since we use random signatures in tests.
@@ -206,11 +226,7 @@ export function createCheckpointAttestation(
     feeAssetPriceModifier,
     TEST_COORDINATION_SIGNATURE_CONTEXT,
   );
-  const attestation = new CheckpointAttestation(payload, signature, signature);
-  // Bypass signature recovery for testing since we use random signatures
-  (attestation as any).getSender = () => sender;
-  (attestation as any).getProposer = () => sender;
-  return attestation;
+  return new AttestationFromSender(payload, signature, signature, sender);
 }
 
 /**

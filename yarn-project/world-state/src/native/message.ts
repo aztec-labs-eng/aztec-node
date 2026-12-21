@@ -24,11 +24,11 @@ export interface TreeMeta {
   /** The committed size of the tree */
   committedSize: bigint;
   /** The current root of the tree */
-  root: Fr;
+  root: Uint8Array;
   /** The tree's initial size */
   initialSize: bigint;
   /** The tree's initial root value  */
-  initialRoot: Fr;
+  initialRoot: Uint8Array;
   /** The current oldest historical block number of the tree */
   oldestHistoricBlock: BlockNumber;
   /** The current unfinalized block number of the tree */
@@ -125,8 +125,8 @@ export function buildEmptyTreeMeta() {
     unfinalizedBlockHeight: BlockNumber.ZERO,
     finalizedBlockHeight: BlockNumber.ZERO,
     oldestHistoricBlock: BlockNumber.ZERO,
-    root: Fr.ZERO,
-    initialRoot: Fr.ZERO,
+    root: Fr.ZERO.toBuffer(),
+    initialRoot: Fr.ZERO.toBuffer(),
     initialSize: 0n,
   } as TreeMeta;
 }
@@ -166,65 +166,6 @@ export function buildEmptyWorldStateStatusFull() {
     dbStats: buildEmptyWorldStateDBStats(),
     summary: buildEmptyWorldStateSummary(),
   } as WorldStateStatusFull;
-}
-
-export function sanitizeSummary(summary: WorldStateStatusSummary) {
-  summary.finalizedBlockNumber = BlockNumber.fromBigInt(BigInt(summary.finalizedBlockNumber));
-  summary.unfinalizedBlockNumber = BlockNumber.fromBigInt(BigInt(summary.unfinalizedBlockNumber));
-  summary.oldestHistoricalBlock = BlockNumber.fromBigInt(BigInt(summary.oldestHistoricalBlock));
-  return summary;
-}
-
-export function sanitizeDBStats(stats: DBStats) {
-  stats.numDataItems = BigInt(stats.numDataItems);
-  stats.totalUsedSize = BigInt(stats.totalUsedSize);
-  return stats;
-}
-
-export function sanitizeMeta(meta: TreeMeta) {
-  meta.committedSize = BigInt(meta.committedSize);
-  meta.finalizedBlockHeight = BlockNumber.fromBigInt(BigInt(meta.finalizedBlockHeight));
-  meta.initialSize = BigInt(meta.initialSize);
-  meta.oldestHistoricBlock = BlockNumber.fromBigInt(BigInt(meta.oldestHistoricBlock));
-  meta.size = BigInt(meta.size);
-  meta.unfinalizedBlockHeight = BlockNumber.fromBigInt(BigInt(meta.unfinalizedBlockHeight));
-  return meta;
-}
-
-export function sanitizeTreeDBStats(stats: TreeDBStats) {
-  stats.blocksDBStats = sanitizeDBStats(stats.blocksDBStats);
-  stats.leafIndicesDBStats = sanitizeDBStats(stats.leafIndicesDBStats);
-  stats.leafPreimagesDBStats = sanitizeDBStats(stats.leafPreimagesDBStats);
-  stats.blockIndicesDBStats = sanitizeDBStats(stats.blockIndicesDBStats);
-  stats.nodesDBStats = sanitizeDBStats(stats.nodesDBStats);
-  stats.mapSize = BigInt(stats.mapSize);
-  stats.physicalFileSize = BigInt(stats.physicalFileSize);
-  return stats;
-}
-
-export function sanitizeWorldStateDBStats(stats: WorldStateDBStats) {
-  stats.archiveTreeStats = sanitizeTreeDBStats(stats.archiveTreeStats);
-  stats.messageTreeStats = sanitizeTreeDBStats(stats.messageTreeStats);
-  stats.noteHashTreeStats = sanitizeTreeDBStats(stats.noteHashTreeStats);
-  stats.nullifierTreeStats = sanitizeTreeDBStats(stats.nullifierTreeStats);
-  stats.publicDataTreeStats = sanitizeTreeDBStats(stats.publicDataTreeStats);
-  return stats;
-}
-
-export function sanitizeWorldStateTreeMeta(meta: WorldStateMeta) {
-  meta.archiveTreeMeta = sanitizeMeta(meta.archiveTreeMeta);
-  meta.messageTreeMeta = sanitizeMeta(meta.messageTreeMeta);
-  meta.noteHashTreeMeta = sanitizeMeta(meta.noteHashTreeMeta);
-  meta.nullifierTreeMeta = sanitizeMeta(meta.nullifierTreeMeta);
-  meta.publicDataTreeMeta = sanitizeMeta(meta.publicDataTreeMeta);
-  return meta;
-}
-
-export function sanitizeFullStatus(status: WorldStateStatusFull) {
-  status.dbStats = sanitizeWorldStateDBStats(status.dbStats);
-  status.summary = sanitizeSummary(status.summary);
-  status.meta = sanitizeWorldStateTreeMeta(status.meta);
-  return status;
 }
 
 export type SerializedLeafValue =
