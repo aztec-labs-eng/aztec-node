@@ -16,6 +16,7 @@ import type { AvmSimulator } from '@aztec-labs/simulator/server';
 import {
   type BlockData,
   BlockHash,
+  type BlockQuery,
   CommitteeAttestationsAndSigners,
   L2Block,
   type L2BlockSource,
@@ -836,9 +837,11 @@ describe('ProverNode', () => {
     expect(cp1Prover?.isConfirmed()).toBe(true);
 
     const cp2 = makeCheckpoint(2, 2, 2);
-    (cp2.blocks[0] as any).archive = cp2.archive;
-    l2BlockSource.getBlockNumber.mockImplementation(((query?: any) =>
-      Promise.resolve(query && 'tag' in query && query.tag === 'checkpointed' ? BlockNumber(1) : undefined)) as any);
+    Object.assign(cp2.blocks[0], { archive: cp2.archive });
+    l2BlockSource.getBlockNumber.mockImplementation(((query?: BlockQuery) =>
+      Promise.resolve(
+        query && 'tag' in query && query.tag === 'checkpointed' ? BlockNumber(1) : undefined,
+      )) as L2BlockSource['getBlockNumber']);
     l2BlockSource.getBlockData.mockImplementation(query => {
       if ('number' in query && query.number === BlockNumber(1)) {
         return Promise.resolve({
@@ -879,7 +882,7 @@ describe('ProverNode', () => {
         checkpoint: { number: cp2.number, hash: '0x02' },
         block: { number: BlockNumber(2), hash: '0x02' },
       },
-    } as any);
+    } as L2Tips);
     await follower.syncProposedCheckpoint();
 
     expect(earlyProver!.isCancelled()).toBe(false);
@@ -907,8 +910,10 @@ describe('ProverNode', () => {
     await follower.handleBlockStreamEvent(mineCheckpoint(cp1));
 
     const configureSlotMocks = (proposedCp: Checkpoint | undefined) => {
-      l2BlockSource.getBlockNumber.mockImplementation(((query?: any) =>
-        Promise.resolve(query && 'tag' in query && query.tag === 'checkpointed' ? BlockNumber(1) : undefined)) as any);
+      l2BlockSource.getBlockNumber.mockImplementation(((query?: BlockQuery) =>
+        Promise.resolve(
+          query && 'tag' in query && query.tag === 'checkpointed' ? BlockNumber(1) : undefined,
+        )) as L2BlockSource['getBlockNumber']);
       l2BlockSource.getBlockData.mockImplementation(query => {
         if ('number' in query && query.number === BlockNumber(1)) {
           return Promise.resolve({
@@ -945,7 +950,7 @@ describe('ProverNode', () => {
 
     // Proposed checkpoint 2 arrives at slot 2 and is registered early.
     const missedCp2 = makeCheckpoint(2, 2, 2);
-    (missedCp2.blocks[0] as any).archive = missedCp2.archive;
+    Object.assign(missedCp2.blocks[0], { archive: missedCp2.archive });
     configureSlotMocks(missedCp2);
     await follower.syncProposedCheckpoint();
     const missedProver = proverNode.getCheckpointStore().getByCheckpoint(missedCp2);
@@ -964,7 +969,7 @@ describe('ProverNode', () => {
 
     // A replacement checkpoint 2 is proposed at slot 3 and must be registered early without waiting for L1.
     const replacementCp2 = makeCheckpoint(2, 3, 2);
-    (replacementCp2.blocks[0] as any).archive = replacementCp2.archive;
+    Object.assign(replacementCp2.blocks[0], { archive: replacementCp2.archive });
     configureSlotMocks(replacementCp2);
     await follower.syncProposedCheckpoint();
 

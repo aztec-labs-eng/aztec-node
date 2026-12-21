@@ -11,7 +11,7 @@ import { BlockHeader } from '@aztec-labs/stdlib/tx';
 import { mock } from 'jest-mock-extended';
 
 import { CheckpointStore } from './checkpoint-store.js';
-import type { CheckpointProver, CheckpointProverDeps } from './job/checkpoint-prover.js';
+import type { CheckpointProver, CheckpointProverArgs, CheckpointProverDeps } from './job/checkpoint-prover.js';
 
 describe('CheckpointStore', () => {
   let store: CheckpointStore;
@@ -309,7 +309,9 @@ function makeStubProver(
   };
 }
 
-function makeRegisterData(overrides: { verbatimAttestations?: any; confirmedOnL1?: boolean } = {}) {
+function makeRegisterData(
+  overrides: { verbatimAttestations?: CheckpointProverArgs['verbatimAttestations']; confirmedOnL1?: boolean } = {},
+) {
   return {
     verbatimAttestations:
       'verbatimAttestations' in overrides

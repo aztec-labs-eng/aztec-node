@@ -17,6 +17,7 @@ import { Proof } from '@aztec-labs/stdlib/proofs';
 import { RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 import { BlockHeader } from '@aztec-labs/stdlib/tx';
 import { getTelemetryClient } from '@aztec-labs/telemetry-client';
+import { jest } from '@jest/globals';
 import { mock } from 'jest-mock-extended';
 
 import { ProverNodeJobMetrics } from '../metrics.js';
@@ -30,6 +31,8 @@ import {
   type SessionSpec,
 } from './epoch-session.js';
 import type { TopTreeProof } from './top-tree-job.js';
+
+type ConfirmedAttestations = Awaited<ReturnType<CheckpointProver['whenConfirmed']>>;
 
 describe('EpochSession', () => {
   let proverFactory: ReturnType<typeof mock<EpochProverFactory>>;
@@ -533,8 +536,8 @@ describe('EpochSession', () => {
 
   describe('early (unconfirmed) checkpoint confirmation gate', () => {
     it('waits for L1 confirmation before submitting and submits once confirmed', async () => {
-      const confirmed = promiseWithResolvers<any>();
-      const attestations = { head: '0x1234', tail: '0x5678' };
+      const confirmed = promiseWithResolvers<ConfirmedAttestations>();
+      const attestations = CommitteeAttestationsAndSigners.packAttestations(times(3, CommitteeAttestation.random));
       const earlyProver = makeStubProver(cp, { confirmed: false, confirmedPromise: confirmed.promise });
       let submitted = false;
       publishingService.submit.mockImplementation(() => {
@@ -551,10 +554,9 @@ describe('EpochSession', () => {
       expect(session.isTerminal()).toBe(false);
 
       // L1 confirms the checkpoint with matching archive root.
-      l2BlockSource.getCheckpoint.mockResolvedValue({
-        checkpoint: cp,
-        verbatimAttestations: attestations,
-      } as any);
+      l2BlockSource.getCheckpoint.mockResolvedValue(
+        new PublishedCheckpoint(cp, L1PublishedData.random(), [], attestations),
+      );
       confirmed.resolve(attestations);
 
       const state = await done;
@@ -563,7 +565,7 @@ describe('EpochSession', () => {
     });
 
     it('exits cancelled without submitting if cancelled while waiting for L1 confirmation', async () => {
-      const confirmed = promiseWithResolvers<any>();
+      const confirmed = promiseWithResolvers<ConfirmedAttestations>();
       const earlyProver = makeStubProver(cp, { confirmed: false, confirmedPromise: confirmed.promise });
 
       const session = new TestEpochSession({ ...makeSpec(), kind: 'partial' }, [earlyProver], makeDeps());
@@ -577,10 +579,10 @@ describe('EpochSession', () => {
     });
 
     it('exits stopped without submitting if the unconfirmed prover is cancelled before L1 confirmation', async () => {
-      const confirmed = promiseWithResolvers<any>();
+      const confirmed = promiseWithResolvers<ConfirmedAttestations>();
       let proverCancelled = false;
       const earlyProver = makeStubProver(cp, { confirmed: false, confirmedPromise: confirmed.promise });
-      (earlyProver as any).isCancelled = () => proverCancelled;
+      jest.spyOn(earlyProver, 'isCancelled').mockImplementation(() => proverCancelled);
 
       const session = new TestEpochSession({ ...makeSpec(), kind: 'partial' }, [earlyProver], makeDeps());
       const done = session.start();
@@ -663,7 +665,7 @@ function makeStubProver(
     isCancelled?: boolean;
     prioritySlot?: SlotNumber;
     confirmed?: boolean;
-    confirmedPromise?: Promise<any>;
+    confirmedPromise?: Promise<ConfirmedAttestations>;
   } = {},
 ): CheckpointProver {
   const id = CheckpointProver.idFor(checkpoint);
