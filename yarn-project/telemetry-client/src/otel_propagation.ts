@@ -8,6 +8,7 @@ import { RPC_CLIENT_ID } from './attributes.js';
 import { getJsonRpcServerMetrics, splitJsonRpcMethod } from './json_rpc_server_metrics.js';
 import { withLogContext } from './log_context.js';
 import { getTelemetryClient } from './start.js';
+import type { TelemetryClient } from './telemetry.js';
 import {
   ATTR_JSONRPC_ERROR_CODE,
   ATTR_JSONRPC_ERROR_MSG,
@@ -18,9 +19,10 @@ import {
 
 export function getOtelJsonRpcPropagationMiddleware(
   scope = 'JsonRpcServer',
+  telemetryProvider: () => Pick<TelemetryClient, 'getTracer'> = getTelemetryClient,
 ): (ctx: Koa.Context, next: () => Promise<void>) => Promise<void> {
   return function otelJsonRpcPropagation(ctx: Koa.Context, next: () => Promise<void>) {
-    const tracer = getTelemetryClient().getTracer(scope);
+    const tracer = telemetryProvider().getTracer(scope);
     const context = propagation.extract(ROOT_CONTEXT, ctx.request.headers);
     return tracer.startActiveSpan(
       `JsonRpcServer`,
@@ -52,12 +54,13 @@ export function getOtelJsonRpcPropagationMiddleware(
           } else if (Array.isArray(requestBody)) {
             span.updateName(`JsonRpcServer.batch`);
           }
-          const err = (ctx.body as any).error?.message;
-          const code = (ctx.body as any).error?.code;
-          if (err) {
-            span.setStatus({ code: SpanStatusCode.ERROR, message: err });
-            span.setAttribute(ATTR_JSONRPC_ERROR_CODE, code);
-            span.setAttribute(ATTR_JSONRPC_ERROR_MSG, err);
+          const error = getJsonRpcError(ctx.body);
+          if (error) {
+            span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
+            if (error.code !== undefined) {
+              span.setAttribute(ATTR_JSONRPC_ERROR_CODE, error.code);
+            }
+            span.setAttribute(ATTR_JSONRPC_ERROR_MSG, error.message);
           } else {
             span.setStatus({ code: SpanStatusCode.OK });
           }
@@ -69,6 +72,18 @@ export function getOtelJsonRpcPropagationMiddleware(
       },
     );
   };
+}
+
+function getJsonRpcError(body: unknown): { message: string; code: number | undefined } | undefined {
+  if (!body || typeof body !== 'object' || !('error' in body)) {
+    return undefined;
+  }
+  const error = body.error;
+  if (!error || typeof error !== 'object' || !('message' in error) || typeof error.message !== 'string') {
+    return undefined;
+  }
+  const code = 'code' in error && typeof error.code === 'number' ? error.code : undefined;
+  return { message: error.message, code };
 }
 
 export function getOtelJsonRpcDiagnosticsMiddleware(
