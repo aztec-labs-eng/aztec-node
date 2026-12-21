@@ -384,7 +384,7 @@ export class SessionManager {
       return { blocker: 'deadline-passed' };
     }
     const [fromSlot, toSlot] = getSlotRangeForEpoch(epoch, l1Constants);
-    const checkpoints = this.deps.checkpointStore.listInSlotRange(fromSlot, toSlot);
+    const checkpoints = this.deps.checkpointStore.listInSlotRange(fromSlot, toSlot).filter(p => p.isConfirmed());
     if (this.hasFailedProver(checkpoints)) {
       // A session over a failed prover would fail at once. The epoch recovers when a prune and re-registration
       // replace the prover.
@@ -579,11 +579,12 @@ export class SessionManager {
 
   private checkpointsInEpoch(epoch: EpochNumber, l1Constants: L1RollupConstants): CheckpointProver[] {
     const [fromSlot, toSlot] = getSlotRangeForEpoch(epoch, l1Constants);
-    return this.deps.checkpointStore.listInSlotRange(fromSlot, toSlot);
+    return this.deps.checkpointStore.listInSlotRange(fromSlot, toSlot).filter(p => p.isConfirmed());
   }
 
   private checkpointsForSpec(spec: SessionSpec): CheckpointProver[] {
-    return this.deps.checkpointStore.listInSlotRange(spec.fromSlot, spec.toSlot);
+    const provers = this.deps.checkpointStore.listInSlotRange(spec.fromSlot, spec.toSlot);
+    return spec.kind === 'full' ? provers.filter(p => p.isConfirmed()) : provers;
   }
 
   /**

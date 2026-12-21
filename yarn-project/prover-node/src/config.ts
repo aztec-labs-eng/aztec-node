@@ -115,8 +115,8 @@ export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProver
   proverNodeEarlyBlockProving: {
     env: 'PROVER_NODE_EARLY_BLOCK_PROVING',
     description:
-      'Whether the prover node starts block-level proving for a block as soon as it is proposed, without waiting ' +
-      'for its checkpoint to land on L1. Shortens the wait for partial epoch proofs.',
+      'Whether the prover node starts block-level and checkpoint-level proving ahead of L1 inclusion (for proposed ' +
+      'blocks and proposed checkpoints). Shortens the wait for partial epoch proofs.',
     ...booleanConfigHelper(false),
   },
   proofSubmissionTargetAddress: {
