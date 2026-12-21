@@ -271,13 +271,16 @@ describe('staker command', () => {
       const { blsPrivateKey } = deriveKeysFromMnemonic(generateRandomMnemonic());
       const bareAddress = '0x1111111111111111111111111111111111111111';
       const noPasswordAddress = '0x2222222222222222222222222222222222222222';
+      const ethKeystore = '/tmp/nonexistent-eth-keystore.json';
+      const ethOnlyKeystore = '/tmp/nonexistent-eth-only-keystore.json';
       const log = jest.fn<LogFn>();
 
       const results = await processAttesterAccounts(
         attesterFromKeystore([
           bareAddress,
           { eth: noPasswordAddress, bls: { path: '/tmp/nonexistent-bls-keystore.json' } },
-          { eth: { path: '/tmp/nonexistent-eth-keystore.json' }, bls: blsPrivateKey },
+          { eth: { path: ethKeystore }, bls: blsPrivateKey },
+          { path: ethOnlyKeystore },
         ]),
         mockGse,
         undefined,
@@ -289,7 +292,8 @@ describe('staker command', () => {
       expect(warnings).toEqual([
         expect.stringMatching(new RegExp(`${bareAddress}.*no bls key`)),
         expect.stringMatching(new RegExp(`${noPasswordAddress}.*bls key.*password`)),
-        expect.stringMatching(/eth key.*password/),
+        expect.stringMatching(new RegExp(`${ethKeystore}.*eth key.*password`)),
+        expect.stringMatching(new RegExp(`${ethOnlyKeystore}.*no bls key`)),
       ]);
     });
 

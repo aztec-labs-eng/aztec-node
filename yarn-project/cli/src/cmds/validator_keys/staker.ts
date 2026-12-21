@@ -173,18 +173,20 @@ async function getEthAddress(eth: EthAccount | string, password?: string): Promi
 async function extractAttesterInfo(
   attester: AttesterAccount,
   password?: string,
-): Promise<{ blsPrivateKey?: string; ethAddress?: EthAddress; hasBlsAccount: boolean }> {
+): Promise<{ blsPrivateKey?: string; ethAddress?: EthAddress; ethKeystorePath?: string; hasBlsAccount: boolean }> {
   // Case 1: attester is { eth: EthAccount, bls?: BLSAccount }
   if (typeof attester === 'object' && attester !== null && 'eth' in attester) {
     const ethAddress = await getEthAddress(attester.eth, password);
+    const ethKeystorePath = isEncryptedKeyFileConfig(attester.eth) ? attester.eth.path : undefined;
     const blsPrivateKey = attester.bls ? decryptBlsKey(attester.bls, password) : undefined;
-    return { blsPrivateKey, ethAddress, hasBlsAccount: attester.bls !== undefined };
+    return { blsPrivateKey, ethAddress, ethKeystorePath, hasBlsAccount: attester.bls !== undefined };
   }
 
   // Case 2: attester is just an EthAccount directly (no BLS key)
   return {
     blsPrivateKey: undefined,
     ethAddress: await getEthAddress(attester as EthAccount, password),
+    ethKeystorePath: isEncryptedKeyFileConfig(attester) ? attester.path : undefined,
     hasBlsAccount: false,
   };
 }
@@ -198,18 +200,20 @@ async function processAttester(
   password?: string,
   log?: LogFn,
 ): Promise<StakerOutput | undefined> {
-  const { blsPrivateKey, ethAddress, hasBlsAccount } = await extractAttesterInfo(attester, password);
+  const { blsPrivateKey, ethAddress, ethKeystorePath, hasBlsAccount } = await extractAttesterInfo(attester, password);
 
+  if (!hasBlsAccount) {
+    log?.(
+      `Skipping attester ${ethAddress ?? ethKeystorePath}: it has no BLS key, which registering it as a validator needs`,
+    );
+    return undefined;
+  }
   if (!ethAddress) {
-    log?.('Skipping an attester: its ETH key is in an encrypted keystore and no password was given');
+    log?.(`Skipping attester ${ethKeystorePath}: its ETH key is in an encrypted keystore and no password was given`);
     return undefined;
   }
   if (!blsPrivateKey) {
-    log?.(
-      hasBlsAccount
-        ? `Skipping attester ${ethAddress}: its BLS key is in an encrypted keystore and no password was given`
-        : `Skipping attester ${ethAddress}: it has no BLS key, which registering it as a validator needs`,
-    );
+    log?.(`Skipping attester ${ethAddress}: its BLS key is in an encrypted keystore and no password was given`);
     return undefined;
   }
 
