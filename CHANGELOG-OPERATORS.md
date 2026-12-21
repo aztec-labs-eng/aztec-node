@@ -32,16 +32,6 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
-### `aztec validator-keys staker` covers attesters whose ETH account is a bare address, and says which attesters it skips
-
-An attester whose ETH account is given as a bare address, such as `{ "eth": "0x…", "bls": "0x…" }` for a validator that signs through a remote signer, used to get no staker output and no message, although its BLS key was in the keystore. The command now writes staker output for it like for any other attester with a BLS key.
-
-The command also prints a line for each attester it cannot produce staker output for, with the reason: no BLS key in the keystore, an ETH or BLS key in an encrypted keystore with no password given, or attesters given as a mnemonic. Before, it skipped them without a word, unless it skipped every attester.
-
-Every `attester` address in the staker output is now checksummed. Attesters given as a bare address or as `{ "address": "0x…", "remoteSignerUrl": "…" }` used to come out in lowercase, while those given by private key or ETH keystore came out checksummed.
-
-**Migration**: none. If you ran `validator-keys staker` on such a keystore before, run it again to get the missing staker output.
-
 ### `BB_PROVER_THREADS` sets the thread count for proving bb processes
 
 Set `BB_PROVER_THREADS` on a prover agent or prover node to control how many threads each `bb` proving process uses (for both `BB_BINARY_PATH` and `BB_BOOSTED_BINARY_PATH`). Non-integer values or values below 1 are rejected when the configuration is read.
