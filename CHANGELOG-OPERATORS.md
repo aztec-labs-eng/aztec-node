@@ -8,9 +8,9 @@ The published [operator changelog](https://github.com/AztecProtocol/aztec-packag
 
 ## Format
 
-One `###` heading per change, under the `## Unreleased` section, newest first. Name the flag or variable in the heading when there is one, and end it with a link to the PR. An entry written in the PR it describes can leave the link out, since it is added at release time. An entry written in another PR, such as a later docs PR, links the PR it describes.
+Write one [pending entry](./changelog/README.md) per change. Start with a `###` heading naming any affected flag or variable. End it with the original PR link unless this is that PR, in which case release preparation adds the link.
 
-Give the before and after for anything an operator has configured, and a **Migration** line whenever the change needs action. A change that needs none says so.
+Give the before and after for anything an operator has configured. Include a **Migration** line explaining what to do, or write `**Migration**: none.` when no action is required.
 
 A change to any of the following is breaking, and its entry says how to migrate:
 

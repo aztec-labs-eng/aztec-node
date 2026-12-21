@@ -49,6 +49,10 @@ The script validates the PR is merged, skips quietly if the change is already
 present or a port PR already exists, cherry-picks the merge commit onto a fresh
 `port-<PR_NUMBER>-to-<TARGET_BRANCH>` branch, pushes, and opens the PR.
 
+Even on a clean port, check that entries use the target's format (pending files or
+`## Unreleased`). For release PRs, preserve the target's root changelogs and pending files.
+Push any corrections in a follow-up commit.
+
 - **Clean port (normal PR created):** skip to Step 6.
 - **Conflicts (draft PR created, markers committed):** continue to Step 4.
 

@@ -1,0 +1,34 @@
+# Checks the pending changelog entries in changelog/ (see changelog/README.md) on every PR.
+#
+# Runs on the PR's prospective merge commit, so that a stable release PR, which renders and deletes
+# every pending entry, fails while its base has gained entries it has not picked up yet. That result
+# is only as fresh as the last push or base change: the release tag workflow checks the tagged tree
+# again, and refuses to tag a stable release that still has pending entries.
+#
+# pull_request, not pull_request_target: the job runs the PR's own copy of scripts/changelog, with a
+# read-only token and no secrets.
+
+name: Changelog
+
+on:
+  pull_request:
+    # edited covers a change of base branch.
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Do NOT bump to checkout v6 (see the pinning rationale in ci3.yml).
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          # The merge commit and its first parent, the base it was merged onto.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check pending changelog entries
+        run: scripts/changelog check --base HEAD^1

@@ -4,7 +4,7 @@ Changes that contract, app and wallet developers have to act on, or will notice,
 
 Each release line keeps its own copy of this file on its own branch. This one is `main`, which ships as v7; the 6.x line's copy is on the `v6` branch. An entry belongs on every branch whose releases carry the change, which for a backport means both.
 
-At a stable release, the `## Unreleased` section becomes that version's section, and the developer part of the GitHub release notes is written from it. Write each entry for the developer who will read those notes, not for the reviewer of the PR.
+Create a [pending entry](./changelog/README.md) for each change. The stable release PR combines these files and any entries under `## Unreleased` into the version section used for GitHub release notes.
 
 ## Format
 

@@ -7,7 +7,8 @@ against the entry.
 
 ## Step 1: List the entries
 
-Only entries under `## Unreleased` count, not the example in the Format section and not released sections.
+Run `scripts/changelog check`. Review each file under `changelog/` except `README.md`, plus the entries
+still under `## Unreleased` in the root files.
 
 - `CHANGELOG-DEVELOPERS.md`: each top-level bullet that starts with `- **`.
 - `CHANGELOG-OPERATORS.md`: each `###` heading.
@@ -22,7 +23,7 @@ The PR to link is the one that made the change the entry describes. Squash-merge
 `(AztecProtocol/aztec-packages#N)`: they come from the history this repository was forked from, and never made a change
 listed under `## Unreleased`.
 
-1. Find the commit that wrote the entry:
+1. For a pending file, run `git log --diff-filter=A --oneline -- <file>`. For a root entry, search by text.
 
    ```bash
    git log -S '<bold sentence or heading>' --reverse --format='%h %s' -- <changelog> | head -1
@@ -63,17 +64,17 @@ and add the PRs an entry describes but does not link. List each change in the re
 ## Step 4: Write the links
 
 A link is `[#N](https://github.com/aztec-labs-eng/aztec-node/pull/N)`. Several are separated by `, `, oldest first, and
-the list is wrapped in parentheses. Change nothing else in the entry.
+the list is wrapped in parentheses. Edit each entry in place, changing only the links.
 
 - `CHANGELOG-DEVELOPERS.md`: the list goes after the bold sentence's closing `**`. A period that ended the bold sentence
   moves after the list: `**`foo` is renamed `bar`** ([#123](…)). The old name …`.
 - `CHANGELOG-OPERATORS.md`: the list goes at the end of the heading: `### … ([#123](…))`.
 
-## Step 5: Turn `## Unreleased` into the version's section
+## Step 5: Generate the changelogs
 
-Only in `CHANGELOG-DEVELOPERS.md`: rename `## Unreleased` to `## <version>`, drop its `###` and `####` subsections that
-have no entries, and add a new `## Unreleased` above it with the same `###` and `####` headings the old one had, all
-empty.
+Have the maintainer resolve ambiguous links and commit any corrections first. Run `scripts/changelog release <version>`
+from the repo root. Leave the changelog edits and file deletions for the PR's final commit.
+If more entries land, revert that commit, merge the updated base and repeat for the new entries.
 
 ## Step 6: Report
 
