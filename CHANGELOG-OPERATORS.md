@@ -32,12 +32,6 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
-### `USE_AUTOMINE_SEQUENCER` no longer crashes `aztec start --node`
-
-A node started with `USE_AUTOMINE_SEQUENCER=true` and the sequencer enabled used to crash the first time the automine sequencer moved the node clock. It now starts with a clock the automine sequencer can move. A caller that builds the automine sequencer with a clock it cannot move now gets a clear error at startup instead of that crash.
-
-**Migration**: none.
-
 ### `BB_PROVER_THREADS` sets the thread count for proving bb processes
 
 Set `BB_PROVER_THREADS` on a prover agent or prover node to control how many threads each `bb` proving process uses (for both `BB_BINARY_PATH` and `BB_BOOSTED_BINARY_PATH`). Non-integer values or values below 1 are rejected when the configuration is read.
