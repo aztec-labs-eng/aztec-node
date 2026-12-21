@@ -68,8 +68,13 @@ export type CheckpointProverArgs = {
    * slot of the checkpoint.
    */
   prioritySlot?: SlotNumber;
-  /** The packed attestations tuple exactly as posted to L1; what an epoch proof submission has to reproduce. */
-  verbatimAttestations: ViemCommitteeAttestations;
+  /**
+   * The packed attestations tuple exactly as posted to L1; what an epoch proof submission has to reproduce.
+   * Undefined for an early (proposed, not yet L1-confirmed) checkpoint until L1 confirms it via `markConfirmed`.
+   */
+  verbatimAttestations?: ViemCommitteeAttestations;
+  /** False for an early (proposed, not yet L1-confirmed) checkpoint. Defaults to true. */
+  confirmedOnL1?: boolean;
   previousBlockHeader: BlockHeader;
   l1ToL2Messages: Fr[];
   /** Inbox rolling hash of the previous checkpoint (this checkpoint's chain start); genesis is zero. */
@@ -105,11 +110,16 @@ export class CheckpointProver {
   readonly slotNumber: SlotNumber;
   /** The slot the broker orders this checkpoint's block-level jobs by. */
   readonly prioritySlot: SlotNumber;
-  readonly verbatimAttestations: ViemCommitteeAttestations;
   readonly previousBlockHeader: BlockHeader;
   readonly l1ToL2Messages: Fr[];
   readonly previousInboxRollingHash: Fr;
   readonly previousArchiveSiblingPath: Tuple<Fr, typeof ARCHIVE_HEIGHT>;
+
+  /** Set at construction for L1-confirmed checkpoints, or via `markConfirmed` when a proposed checkpoint lands on L1. */
+  private verbatimAttestations: ViemCommitteeAttestations | undefined;
+  private confirmedOnL1: boolean;
+  /** Resolved with the L1 attestations once confirmed on L1, or rejected on cancel. */
+  private readonly confirmed: PromiseWithResolvers<ViemCommitteeAttestations | undefined> = promiseWithResolvers();
 
   /** Resolved by the sub-tree on success, rejected on cancel/failure. Carries the block proofs plus the checkpoint's
    * InboxParity proof (which feeds the checkpoint root in the top tree). */
@@ -145,14 +155,19 @@ export class CheckpointProver {
     this.slotNumber = args.checkpoint.header.slotNumber;
     this.prioritySlot = args.prioritySlot ?? this.slotNumber;
     this.verbatimAttestations = args.verbatimAttestations;
+    this.confirmedOnL1 = args.confirmedOnL1 ?? true;
     this.previousBlockHeader = args.previousBlockHeader;
     this.l1ToL2Messages = args.l1ToL2Messages;
     this.previousInboxRollingHash = args.previousInboxRollingHash;
     this.previousArchiveSiblingPath = args.previousArchiveSiblingPath;
     this.id = CheckpointProver.idFor(args.checkpoint);
-    // Mark subTreeProofs as observed so a cancel that lands before any consumer awaits
+    // Mark subTreeProofs and confirmed as observed so a cancel that lands before any consumer awaits
     // does not surface as an unhandled rejection.
     this.subTreeProofs.promise.catch(() => {});
+    this.confirmed.promise.catch(() => {});
+    if (this.confirmedOnL1) {
+      this.confirmed.resolve(args.verbatimAttestations);
+    }
     deps.log.info(`Created CheckpointProver ${this.id}`, {
       checkpointNumber: this.checkpoint.number,
       epochNumber: this.epochNumber,
@@ -161,6 +176,7 @@ export class CheckpointProver {
       blockCount: this.checkpoint.blocks.length,
       l1ToL2MessageCount: this.l1ToL2Messages.length,
       archiveRoot: this.checkpoint.archive.root.toString(),
+      confirmedOnL1: this.isConfirmed(),
     });
     // Kick off the eager gather + sub-tree pipeline.
     this.runPromise = this.gatherAndExecute();
@@ -173,6 +189,39 @@ export class CheckpointProver {
    */
   public static idFor(checkpoint: Checkpoint): string {
     return `${checkpoint.number}:${checkpoint.header.slotNumber}:${checkpoint.archive.root.toString()}`;
+  }
+
+  /** Returns the L1 verbatim attestations once confirmed on L1, or undefined for an unconfirmed early checkpoint. */
+  public getVerbatimAttestations(): ViemCommitteeAttestations | undefined {
+    return this.verbatimAttestations;
+  }
+
+  /** True once this checkpoint has been confirmed on L1. */
+  public isConfirmed(): boolean {
+    return this.confirmedOnL1;
+  }
+
+  /** Promotes an early (proposed) checkpoint prover once its matching checkpoint lands on L1. */
+  public markConfirmed(attestations: ViemCommitteeAttestations | undefined): void {
+    if (this.cancelled) {
+      return;
+    }
+    const wasConfirmed = this.confirmedOnL1;
+    this.verbatimAttestations = attestations;
+    this.confirmedOnL1 = true;
+    if (!wasConfirmed) {
+      this.deps.log.info(`Confirmed early CheckpointProver ${this.id} on L1`, {
+        checkpointNumber: this.checkpoint.number,
+        epochNumber: this.epochNumber,
+        slotNumber: this.slotNumber,
+      });
+      this.confirmed.resolve(attestations);
+    }
+  }
+
+  /** Resolves with the L1 attestations once confirmed on L1, or rejects if cancelled before confirmation. */
+  public whenConfirmed(): Promise<ViemCommitteeAttestations | undefined> {
+    return this.confirmed.promise;
   }
 
   public isCancelled(): boolean {
@@ -504,6 +553,7 @@ export class CheckpointProver {
     }
     this.abortController.abort();
     this.subTreeProofs.reject(new Error(`Checkpoint ${this.id} cancelled`));
+    this.confirmed.reject(new Error(`Checkpoint ${this.id} cancelled`));
     this.cancelPromise = this.runCancel().catch(() => {});
   }
 

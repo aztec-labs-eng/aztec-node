@@ -798,6 +798,158 @@ describe('ProverNode', () => {
     expect(proverNode.getEarlyBlockProver()).toBeUndefined();
   });
 
+  it('registers an early proposed checkpoint when early proving is enabled and promotes it on L1 confirmation', async () => {
+    proverNode = createProverNode({ proverNodeEarlyBlockProving: true });
+    setupNotFullyProven();
+    l2BlockSource.getL1Constants.mockResolvedValue({
+      ...EmptyL1RollupConstants,
+      epochDuration: 4,
+      proofSubmissionEpochs: 1,
+    });
+
+    const cp1 = makeCheckpoint(1, 1, 1);
+    await follower.handleBlockStreamEvent(mineCheckpoint(cp1));
+    const cp1Prover = proverNode.getCheckpointStore().getByCheckpoint(cp1);
+    expect(cp1Prover?.isConfirmed()).toBe(true);
+
+    const cp2 = makeCheckpoint(2, 2, 2);
+    (cp2.blocks[0] as any).archive = cp2.archive;
+    l2BlockSource.getBlockNumber.mockImplementation(((query?: any) =>
+      Promise.resolve(query && 'tag' in query && query.tag === 'checkpointed' ? BlockNumber(1) : undefined)) as any);
+    l2BlockSource.getBlockData.mockImplementation(query => {
+      if ('number' in query && query.number === BlockNumber(1)) {
+        return Promise.resolve({
+          header: BlockHeader.empty({ globalVariables: GlobalVariables.empty({ slotNumber: SlotNumber(1) }) }),
+        } as BlockData);
+      }
+      return Promise.resolve({ header: BlockHeader.empty() } as BlockData);
+    });
+    l2BlockSource.getProposedCheckpointData.mockResolvedValue({
+      checkpointNumber: cp2.number,
+      header: cp2.header,
+      archive: cp2.archive,
+      checkpointOutHash: Fr.ZERO,
+      startBlock: cp2.blocks[0].number,
+      blockCount: cp2.blocks.length,
+      totalManaUsed: 0n,
+      feeAssetPriceModifier: 0n,
+      inboxMsgTotal: 0n,
+    });
+    l2BlockSource.getBlocks.mockResolvedValue(cp2.blocks);
+    l1ToL2MessageSource.getL1ToL2MessageRange.mockResolvedValue({
+      messages: [],
+      start: { rollingHash: Fr.ZERO, totalMessageCount: 0n },
+      end: { rollingHash: cp2.header.inboxRollingHash, totalMessageCount: 0n },
+    });
+
+    await follower.syncProposedCheckpoint();
+
+    const earlyProver = proverNode.getCheckpointStore().getByCheckpoint(cp2);
+    expect(earlyProver).toBeDefined();
+    expect(earlyProver!.isConfirmed()).toBe(false);
+
+    // Simulate the race where the archiver promotes cp2 to L1 (clearing proposedCheckpointData and advancing the
+    // checkpointed tip) and syncProposedCheckpoint runs before the block stream delivers chain-checkpointed.
+    l2BlockSource.getProposedCheckpointData.mockResolvedValue(undefined);
+    l2BlockSource.getL2Tips.mockResolvedValue({
+      checkpointed: {
+        checkpoint: { number: cp2.number, hash: '0x02' },
+        block: { number: BlockNumber(2), hash: '0x02' },
+      },
+    } as any);
+    await follower.syncProposedCheckpoint();
+
+    expect(earlyProver!.isCancelled()).toBe(false);
+    expect(proverNode.getCheckpointStore().getByCheckpoint(cp2)).toBe(earlyProver);
+
+    // When the matching checkpoint lands on L1, the same prover is promoted in place.
+    await follower.handleBlockStreamEvent(mineCheckpoint(cp2));
+
+    const confirmedProver = proverNode.getCheckpointStore().getByCheckpoint(cp2);
+    expect(confirmedProver).toBe(earlyProver);
+    expect(confirmedProver!.isConfirmed()).toBe(true);
+  });
+
+  it('registers a replacement proposed checkpoint early after a missed checkpoint prunes back to the confirmed tip', async () => {
+    proverNode = createProverNode({ proverNodeEarlyBlockProving: true });
+    setupNotFullyProven();
+    l2BlockSource.getL1Constants.mockResolvedValue({
+      ...EmptyL1RollupConstants,
+      epochDuration: 4,
+      proofSubmissionEpochs: 1,
+    });
+
+    // Checkpoint 1 (block 1) is confirmed on L1.
+    const cp1 = makeCheckpoint(1, 1, 1);
+    await follower.handleBlockStreamEvent(mineCheckpoint(cp1));
+
+    const configureSlotMocks = (proposedCp: Checkpoint | undefined) => {
+      l2BlockSource.getBlockNumber.mockImplementation(((query?: any) =>
+        Promise.resolve(query && 'tag' in query && query.tag === 'checkpointed' ? BlockNumber(1) : undefined)) as any);
+      l2BlockSource.getBlockData.mockImplementation(query => {
+        if ('number' in query && query.number === BlockNumber(1)) {
+          return Promise.resolve({
+            checkpointNumber: cp1.number,
+            header: BlockHeader.empty({ globalVariables: GlobalVariables.empty({ slotNumber: SlotNumber(1) }) }),
+          } as BlockData);
+        }
+        return Promise.resolve({ header: BlockHeader.empty() } as BlockData);
+      });
+      l2BlockSource.getProposedCheckpointData.mockResolvedValue(
+        proposedCp
+          ? {
+              checkpointNumber: proposedCp.number,
+              header: proposedCp.header,
+              archive: proposedCp.archive,
+              checkpointOutHash: Fr.ZERO,
+              startBlock: proposedCp.blocks[0].number,
+              blockCount: proposedCp.blocks.length,
+              totalManaUsed: 0n,
+              feeAssetPriceModifier: 0n,
+              inboxMsgTotal: 0n,
+            }
+          : undefined,
+      );
+      if (proposedCp) {
+        l2BlockSource.getBlocks.mockResolvedValue(proposedCp.blocks);
+        l1ToL2MessageSource.getL1ToL2MessageRange.mockResolvedValue({
+          messages: [],
+          start: { rollingHash: Fr.ZERO, totalMessageCount: 0n },
+          end: { rollingHash: proposedCp.header.inboxRollingHash, totalMessageCount: 0n },
+        });
+      }
+    };
+
+    // Proposed checkpoint 2 arrives at slot 2 and is registered early.
+    const missedCp2 = makeCheckpoint(2, 2, 2);
+    (missedCp2.blocks[0] as any).archive = missedCp2.archive;
+    configureSlotMocks(missedCp2);
+    await follower.syncProposedCheckpoint();
+    const missedProver = proverNode.getCheckpointStore().getByCheckpoint(missedCp2);
+    expect(missedProver).toBeDefined();
+
+    // Checkpoint 2 misses L1: the archiver prunes back to block 1 (the last block of confirmed checkpoint 1).
+    configureSlotMocks(undefined);
+    await follower.handleBlockStreamEvent({
+      type: 'chain-pruned',
+      block: { number: BlockNumber(1), hash: '0x01' },
+      checkpointed: makeTipId(1),
+      proven: makeTipId(0),
+    });
+    expect(missedProver!.isCancelled()).toBe(true);
+    expect(follower.getLastProcessedCheckpoint()).toEqual(CheckpointNumber(1));
+
+    // A replacement checkpoint 2 is proposed at slot 3 and must be registered early without waiting for L1.
+    const replacementCp2 = makeCheckpoint(2, 3, 2);
+    (replacementCp2.blocks[0] as any).archive = replacementCp2.archive;
+    configureSlotMocks(replacementCp2);
+    await follower.syncProposedCheckpoint();
+
+    const replacementProver = proverNode.getCheckpointStore().getByCheckpoint(replacementCp2);
+    expect(replacementProver).toBeDefined();
+    expect(replacementProver!.isConfirmed()).toBe(false);
+  });
+
   // ---------------- checkEpochExpiry: latestEpoch < offset is a no-op ----------------
 
   it('the expiry sweep does nothing before the first proof-submission window has closed', async () => {
@@ -1138,7 +1290,12 @@ describe('ProverNode', () => {
       for (let n = Number(query.from); n < Number(query.from) + query.limit; n++) {
         const cp = mined.get(n);
         if (cp) {
-          data.push({ checkpointNumber: cp.number, header: cp.header } as any);
+          data.push({
+            checkpointNumber: cp.number,
+            header: cp.header,
+            startBlock: BlockNumber(cp.blocks[0].number),
+            blockCount: cp.blocks.length,
+          } as any);
         }
       }
       return Promise.resolve(data);

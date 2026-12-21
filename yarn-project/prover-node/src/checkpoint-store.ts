@@ -23,9 +23,13 @@ export type CheckpointProverFactory = (args: CheckpointProverArgs, deps: Checkpo
  *
  * The store survives every epoch / session boundary. A prover lives from its first
  * `addOrUpdate` call until either:
- *  - its checkpoint is pruned by an L1 reorg (`cancelAndRemoveAboveBlock`), or
+ *  - its checkpoint is pruned by an L1 reorg (`cancelAndRemoveAboveBlock`),
+ *  - it is an unconfirmed (proposed-only) prover cleared, replaced, or contradicted by L1 (`cancelAndRemoveUnconfirmed`), or
  *  - its epoch's proof-submission window has closed (`reapExpired`), so the proof could no
  *    longer be accepted on L1 even if produced.
+ *
+ * The list methods (`list`, `listAll`, `listForEpoch`, `listInSlotRange`) return both L1-confirmed and unconfirmed
+ * provers; callers that need only L1-confirmed checkpoints filter on `prover.isConfirmed()`.
  *
  * A prover's sub-tree work forks world-state per block and does not survive a prune of a base
  * block, so there is nothing to preserve across a reorg: a pruned prover is cancelled and
@@ -115,10 +119,9 @@ export class CheckpointStore {
       return existing;
     }
 
-    // At most one canonical checkpoint per slot. A different checkpoint at the same slot means the
-    // caller forgot to prune the old chain before adding the replacement — surface it rather than
-    // silently creating a parallel canonical chain. A pruned checkpoint has already been removed,
-    // so every prover still in the store is canonical.
+    // At most one prover per slot (confirmed or unconfirmed). A different checkpoint at the same slot means the
+    // caller forgot to prune or remove the previous prover before adding the replacement — surface it rather than
+    // silently holding two competing checkpoints for one slot.
     for (const prover of this.provers.values()) {
       if (prover.slotNumber === checkpoint.header.slotNumber) {
         throw new Error(
@@ -161,6 +164,23 @@ export class CheckpointStore {
     for (const [id, prover] of Array.from(this.provers.entries())) {
       const lastBlockNumber = prover.checkpoint.blocks.at(-1)!.number;
       if (lastBlockNumber > targetBlockNumber) {
+        prover.cancel();
+        this.trackTeardown(prover);
+        this.provers.delete(id);
+        affected.push(prover);
+      }
+    }
+    return affected;
+  }
+
+  /**
+   * Cancels and removes unconfirmed (proposed-only) provers matching `predicate` (or all unconfirmed provers if
+   * omitted). Used when a proposed checkpoint is cleared, replaced, or contradicted by L1.
+   */
+  public cancelAndRemoveUnconfirmed(predicate?: (prover: CheckpointProver) => boolean): CheckpointProver[] {
+    const affected: CheckpointProver[] = [];
+    for (const [id, prover] of Array.from(this.provers.entries())) {
+      if (!prover.isConfirmed() && (!predicate || predicate(prover))) {
         prover.cancel();
         this.trackTeardown(prover);
         this.provers.delete(id);

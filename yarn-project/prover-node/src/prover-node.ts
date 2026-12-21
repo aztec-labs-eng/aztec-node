@@ -212,6 +212,7 @@ export class ProverNode implements ProverNodeApi, Traceable {
       config: {
         pollIntervalMs: this.config.proverNodePollingIntervalMs,
         disableFullEpochProving: !!this.config.proverNodeDisableFullEpochProving,
+        earlyCheckpointProving: !!this.config.proverNodeEarlyBlockProving,
       },
       bindings,
     });
@@ -272,6 +273,9 @@ export class ProverNode implements ProverNodeApi, Traceable {
   public async startProof(epochNumber: EpochNumber, minCheckpoint?: number): Promise<string> {
     if (!this.sessionManager) {
       throw new Error('ProverNode not started');
+    }
+    if (this.config.proverNodeEarlyBlockProving) {
+      await this.checkpointFollower.syncProposedCheckpoint();
     }
     return await this.sessionManager.startProof(epochNumber, minCheckpoint);
   }

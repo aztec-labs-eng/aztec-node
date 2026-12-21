@@ -1447,6 +1447,35 @@ describe('SessionManager', () => {
     stubs[0].terminate('completed');
   });
 
+  it('startProof includes an unconfirmed early checkpoint while full sessions only use confirmed checkpoints', async () => {
+    const epoch = EpochNumber(7);
+    const confirmedCp = proverForCheckpoint(1, 14, false, true);
+    const earlyCp = proverForCheckpoint(2, 15, false, false);
+    store.listForEpoch.mockResolvedValue([confirmedCp, earlyCp]);
+    store.listInSlotRange.mockReturnValue([confirmedCp, earlyCp]);
+
+    // Partial proof via startProof includes the unconfirmed early checkpoint.
+    await manager.startProof(epoch);
+    expect(stubs).toHaveLength(1);
+    expect(stubs[0].spec).toEqual({
+      kind: 'partial',
+      epochNumber: epoch,
+      fromSlot: SlotNumber(14),
+      toSlot: SlotNumber(15),
+    });
+    expect(stubs[0].provers).toEqual([confirmedCp, earlyCp]);
+    stubs[0].terminate('completed');
+
+    // Full session only sees the L1-confirmed checkpoint (not the unconfirmed one).
+    l2BlockSource.isEpochComplete.mockResolvedValue(true);
+    l2BlockSource.getCheckpoints.mockResolvedValue([archiverCp(1, 14)]);
+    await manager.onCheckpointAdded(epoch);
+    expect(stubs).toHaveLength(2);
+    expect(stubs[1].spec.kind).toBe('full');
+    expect(stubs[1].provers).toEqual([confirmedCp]);
+    stubs[1].terminate('completed');
+  });
+
   // ---------------- stop ----------------
 
   it('stop cancels every live session', async () => {
@@ -1710,7 +1739,7 @@ function makeCheckpointContent(number: number, slot: number) {
   } as any;
 }
 
-function proverForCheckpoint(number: number, slot: number, failed = false): CheckpointProver {
+function proverForCheckpoint(number: number, slot: number, failed = false, confirmed = true): CheckpointProver {
   const checkpoint = makeCheckpointContent(number, slot);
   return {
     id: CheckpointProver.idFor(checkpoint),
@@ -1720,6 +1749,7 @@ function proverForCheckpoint(number: number, slot: number, failed = false): Chec
     epochNumber: EpochNumber(Math.floor(slot / 2)),
     isCancelled: () => false,
     isFailed: () => failed,
+    isConfirmed: () => confirmed,
   } as unknown as CheckpointProver;
 }
 
