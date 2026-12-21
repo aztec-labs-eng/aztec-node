@@ -183,6 +183,23 @@ jobs:
                 echo "::error::standard_contracts.json at $COMMIT does not give a stable version for every standard contract. Run the prepare-release skill on the release line and tag a commit that has its changes."
                 exit 1
               fi
+              # The release PR renders every pending changelog entry into the root changelogs and deletes
+              # its file, so a file left under changelog/ is a change the release notes would miss. Read
+              # from the commit's tree, never by running a script from the checkout, which this job holds
+              # the App token beside. Paths are printed %q-quoted, after a prefix, so that no file name
+              # can start a workflow command.
+              tree="$RUNNER_TEMP/changelog-tree"
+              git ls-tree -r -z --name-only "$COMMIT" -- changelog > "$tree"
+              pending=0
+              while IFS= read -r -d '' path; do
+                [ "$path" = changelog/README.md ] && continue
+                printf 'pending changelog entry: %q\n' "$path"
+                pending=$((pending + 1))
+              done < "$tree"
+              if [ "$pending" -gt 0 ]; then
+                echo "::error::$COMMIT still has $pending pending changelog entries, listed above. Run the prepare-release skill on the release line again, and tag a commit that has its changes."
+                exit 1
+              fi
               tag="v${version}"
               ;;
             rc)

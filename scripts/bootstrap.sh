@@ -5,9 +5,11 @@
 source $(git rev-parse --show-toplevel)/ci3/source_bootstrap
 
 hash=$(cache_content_hash "^bootstrap.sh" "^scripts/tests/init_test")
+changelog_hash=$(cache_content_hash "^scripts/changelog" "^scripts/tests/changelog_test")
 
 function test_cmds {
   echo "$hash ./scripts/tests/init_test"
+  echo "$changelog_hash ./scripts/tests/changelog_test"
   # Reads every script in the repository, so a content hash narrower than the whole tree would let a
   # new script that skips the prep pass on a cached result.
   echo "disabled-cache ./scripts/tests/ci3_entrypoints_test"

@@ -16,17 +16,20 @@ Makes the changes that a branch needs before a stable release is cut from it. It
 
 ## Step 1: Check the branch
 
-Work on a checkout of the branch being released (`main`, or a release line such as `v6`), up to date with origin. The
-version argument is required, and must equal the version in `.version-manifest.json`: stop and ask if it is missing or
-does not.
+Work on a new branch for the PR, started from the branch being released (`main`, or a release line such as `v6`),
+up to date with origin. The version argument is required, and must equal the version in `.version-manifest.json`: stop
+and ask if it is missing or does not.
 
 ## Step 2: Prepare each part
 
-The parts are independent of each other. Follow each file in full:
+Follow each file in full, the standard contracts first:
 
-- [changelogs.md](changelogs.md): link every entry to its PR, and give the version its section.
 - [standard-contracts.md](standard-contracts.md): make the standard contract versions that the release ships stable.
+- [changelogs.md](changelogs.md): link every entry to its PR, and render the pending entries into the changelogs. It
+  pauses for the maintainer to commit the link corrections, which can share a commit with the standard contract
+  changes, because the render has to be the last commit.
 
 ## Step 3: Report
 
-Leave the changes in the working tree, and give the report that each part asks for.
+Leave the changes in the working tree, and give the report that each part asks for. Commit nothing unless the
+maintainer asks you to.

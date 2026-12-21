@@ -44,7 +44,7 @@ If you are unsure which bucket a change is in, it is not trivial.
 - New behavior comes with unit tests. If it crosses component boundaries (sequencer ↔ p2p ↔ archiver, L1 interaction, reorgs, pruning), add or extend an e2e test.
 - If a test is flaky, file an issue for it.
 
-**Keep docs in sync.** Update the `README.md` of any component whose design, invariants, or flow you changed. Update the [operator docs](https://github.com/AztecProtocol/aztec-packages/tree/next/docs/docs-operate/) in aztec-packages when you change anything an operator configures or observes, and add an entry to [`CHANGELOG-OPERATORS.md`](./CHANGELOG-OPERATORS.md) in the same PR. Likewise, add an entry to [`CHANGELOG-DEVELOPERS.md`](./CHANGELOG-DEVELOPERS.md) when you change anything a contract, app or wallet developer uses or observes in Aztec.nr, the PXE, Aztec.js or the CLI. Each release line keeps its own copy of these files on its own branch, so the entry goes in the copy on the branch your PR targets; a backport carries its entry with it. New config options need a description and a sensible default in the config mappings.
+**Keep docs in sync.** Update the `README.md` of any component whose design, invariants, or flow you changed. Update the [operator docs](https://github.com/AztecProtocol/aztec-packages/tree/next/docs/docs-operate/) in aztec-packages when you change anything an operator configures or observes, and add an entry for the [operator changelog](./CHANGELOG-OPERATORS.md) in the same PR. Likewise, add an entry for the [developer changelog](./CHANGELOG-DEVELOPERS.md) when you change anything a contract, app or wallet developer uses or observes in Aztec.nr, the PXE, Aztec.js or the CLI. Each entry is a file of its own, which `scripts/changelog new` creates for you to edit, as [`changelog/README.md`](./changelog/README.md) describes; the stable release PR moves the entries into the changelogs. The entry goes on the branch your PR targets; a backport carries its entry file with it. New config options need a description and a sensible default in the config mappings.
 
 **Keep it observable.** New code paths log at the right level (routine events at `debug`/`verbose`, not `info`), and new failure modes emit a metric or a `warn`/`error` log someone can alert on.
 
@@ -63,7 +63,7 @@ The description must include:
 
 ## Breaking changes
 
-Call breaking changes out explicitly in the description, say what breaks and what the migration path is, and add an entry to [`CHANGELOG-OPERATORS.md`](./CHANGELOG-OPERATORS.md) when operators are affected, or to [`CHANGELOG-DEVELOPERS.md`](./CHANGELOG-DEVELOPERS.md) when contract, app or wallet developers are. The Format section of each changelog lists what counts as breaking for its readers.
+Call breaking changes out explicitly in the description, say what breaks and what the migration path is, and add a [changelog entry](./changelog/README.md) for the [operator changelog](./CHANGELOG-OPERATORS.md) when operators are affected, or for the [developer changelog](./CHANGELOG-DEVELOPERS.md) when contract, app or wallet developers are. The Format section of each changelog lists what counts as breaking for its readers.
 
 ## Review
 

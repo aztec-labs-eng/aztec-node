@@ -1,0 +1,636 @@
+#!/usr/bin/env node
+// Pending changelog entries, one Markdown file per change under changelog/, which the stable release PR
+// renders into CHANGELOG-DEVELOPERS.md and CHANGELOG-OPERATORS.md. See changelog/README.md.
+//
+// Dependency-free and offline on purpose: it runs on a contributor's checkout, in the PR check and in
+// release preparation, none of which should need an install step or credentials.
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+const DEV_FILE = 'CHANGELOG-DEVELOPERS.md';
+const OPS_FILE = 'CHANGELOG-OPERATORS.md';
+const DIR = 'changelog';
+const README = `${DIR}/README.md`;
+const COMPONENTS = [
+  ['aztec-nr', 'Aztec.nr'],
+  ['pxe', 'PXE'],
+  ['aztec-js', 'Aztec.js'],
+  ['cli', 'CLI'],
+];
+const SECTIONS = [
+  ['features', 'New features'],
+  ['breaking', 'Breaking changes'],
+  ['deprecations', 'Deprecations'],
+  ['fixes', 'Fixes'],
+];
+const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const NAME_RE = /^(\d{8}T\d{6}Z)-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
+const VERSION_RE = /^\d+\.\d+\.\d+$/;
+const CONFLICT_RE = /^(?:<{7}|>{7}|\|{7})(?: |$)|^={7}$/;
+const PLACEHOLDER = 'FIXME';
+
+const USAGE = `Usage, from the repository root:
+
+  scripts/changelog new operators <slug>
+  scripts/changelog new developers <component> <section> <slug>
+      Create a pending entry and print its path. Then edit the file.
+      component: ${COMPONENTS.map(c => c[0]).join(', ')}
+      section:   ${SECTIONS.map(s => s[0]).join(', ')}
+      slug:      a few lowercase words joined by hyphens, e.g. store-readers
+
+  scripts/changelog preview [operators|developers]
+      Print what the next stable release adds to the changelogs. Changes no file.
+
+  scripts/changelog release <version>
+      Render the pending entries into ${DEV_FILE} and ${OPS_FILE}, and delete their files.
+      Leaves the diff in the working tree; it never commits.
+
+  scripts/changelog check [--base <rev>]
+      Validate the pending entries. With --base, also warn about entries added straight to the
+      root files and reject pending entries left in a PR that adds a version section.`;
+
+class UserError extends Error {}
+
+function main(argv) {
+  const [cmd, ...args] = argv;
+  switch (cmd) {
+    case 'new':
+      return cmdNew(args);
+    case 'preview':
+      return cmdPreview(args);
+    case 'release':
+      return cmdRelease(args);
+    case 'check':
+      return cmdCheck(args);
+    case 'help':
+    case '--help':
+    case '-h':
+      console.log(USAGE);
+      return 0;
+    default:
+      console.error(cmd ? `Unknown command '${cmd}'.\n\n${USAGE}` : USAGE);
+      return 2;
+  }
+}
+
+function findRoot() {
+  let root = process.cwd();
+  try {
+    root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    // Not a git checkout: use the working directory as it is.
+  }
+  if (!fs.existsSync(path.join(root, DEV_FILE)) || !fs.existsSync(path.join(root, OPS_FILE))) {
+    throw new UserError(`Run this from the repository root: ${DEV_FILE} and ${OPS_FILE} are not in ${root}.`);
+  }
+  for (const name of [DEV_FILE, OPS_FILE, DIR]) {
+    if (fs.lstatSync(path.join(root, name), { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new UserError(`Refusing to follow a symbolic link at ${name}.`);
+    }
+  }
+  return root;
+}
+
+function readText(file) {
+  return fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+}
+
+/** For each line, whether it opens, closes or sits inside a fenced code block. */
+function fences(lines) {
+  const inFence = [];
+  let open = null;
+  for (const line of lines) {
+    const m = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (open) {
+      inFence.push(true);
+      if (m && m[1][0] === open[0] && m[1].length >= open.length && line.trim() === m[1]) open = null;
+    } else {
+      inFence.push(Boolean(m));
+      if (m) open = m[1];
+    }
+  }
+  return { inFence, unclosed: open !== null };
+}
+
+function trimBlankLines(lines) {
+  let start = 0;
+  let end = lines.length;
+  while (start < end && lines[start].trim() === '') start++;
+  while (end > start && lines[end - 1].trim() === '') end--;
+  return lines.slice(start, end);
+}
+
+function conflictLines(lines) {
+  return lines.flatMap((l, i) => (CONFLICT_RE.test(l) ? [i + 1] : []));
+}
+
+function validateEntry(text, audience) {
+  const lines = trimBlankLines(text.split('\n'));
+  if (lines.length === 0) return ['is empty'];
+  const errors = [];
+  const conflicts = conflictLines(lines);
+  if (conflicts.length) errors.push(`has merge conflict markers (line ${conflicts.join(', ')})`);
+  if (lines.some(l => l.includes(PLACEHOLDER))) errors.push(`still has the template's ${PLACEHOLDER} placeholders`);
+  const { inFence, unclosed } = fences(lines);
+  if (unclosed) errors.push('has a code fence that is never closed');
+  const headings = lines.flatMap((l, i) => (!inFence[i] && /^\s{0,3}#{1,6}(\s|$)/.test(l) ? [i] : []));
+
+  if (audience === 'operators') {
+    if (!/^### \S/.test(lines[0])) errors.push('must start with a "### " heading');
+    const others = headings.filter(i => i !== 0 && /^\s{0,3}#{1,3}(\s|$)/.test(lines[i]));
+    if (others.length) errors.push(`holds more than one entry: a second heading on line ${others.map(i => i + 1).join(', ')}`);
+    if (lines.length === 1) errors.push('has a heading but nothing under it');
+    if (!lines.some((line, i) => !inFence[i] && /^\*\*Migration\*\*:\s+\S/.test(line))) {
+      errors.push('include a **Migration**: line with instructions or "none".');
+    }
+  } else {
+    if (!/^- \*\*\S/.test(lines[0])) errors.push('must start with a "- **" bullet');
+    else if (!/^- \*\*.+?\*\*/.test(lines[0])) errors.push('close the bold summary with **');
+    const loose = lines.flatMap((l, i) => (i > 0 && l.trim() !== '' && !/^(  |\t)/.test(l) ? [i + 1] : []));
+    if (loose.length) {
+      errors.push(
+        `holds more than one bullet, or text outside it: line ${loose.join(', ')} is not indented. ` +
+          'Indent the paragraphs and code blocks of the bullet by two spaces.',
+      );
+    }
+    if (headings.length) errors.push(`has a heading on line ${headings.map(i => i + 1).join(', ')}`);
+  }
+  return errors;
+}
+
+/** Reads every file under changelog/. Returns the valid entries and the problems of the others. */
+function loadEntries(root) {
+  const entries = [];
+  const errors = [];
+  const walk = rel => {
+    const abs = path.join(root, rel);
+    if (!fs.existsSync(abs)) return;
+    for (const name of fs.readdirSync(abs).sort()) {
+      const child = `${rel}/${name}`;
+      const stat = fs.lstatSync(path.join(root, child));
+      if (stat.isDirectory()) {
+        walk(child);
+        continue;
+      }
+      if (child === README) continue;
+      if (!stat.isFile()) {
+        errors.push(`${child}: is not a regular file`);
+        continue;
+      }
+      const entry = classify(child);
+      if (!entry) {
+        errors.push(
+          `${child}: unknown path. Pending entries are ${DIR}/operators/<time>-<slug>.md and ` +
+            `${DIR}/developers/<component>/<section>/<time>-<slug>.md; create them with scripts/changelog new.`,
+        );
+        continue;
+      }
+      const text = readText(path.join(root, child));
+      const problems = validateEntry(text, entry.audience);
+      if (problems.length) errors.push(...problems.map(p => `${child}: ${p}`));
+      else entries.push({ ...entry, text: trimBlankLines(text.split('\n')).join('\n') });
+    }
+  };
+  walk(DIR);
+  return { entries, errors };
+}
+
+function classify(rel) {
+  const parts = rel.split('/');
+  const m = NAME_RE.exec(parts[parts.length - 1]);
+  if (!m) return null;
+  const base = { path: rel, name: parts[parts.length - 1], time: m[1] };
+  if (parts.length === 3 && parts[1] === 'operators') return { ...base, audience: 'operators' };
+  if (
+    parts.length === 5 &&
+    parts[1] === 'developers' &&
+    COMPONENTS.some(c => c[0] === parts[2]) &&
+    SECTIONS.some(s => s[0] === parts[3])
+  ) {
+    return { ...base, audience: 'developers', component: parts[2], section: parts[3] };
+  }
+  return null;
+}
+
+/** Newest first; files created in the same second by name. Never filtered by time, so a late port keeps its place. */
+function sortEntries(entries) {
+  return [...entries].sort((a, b) => cmp(b.time, a.time) || cmp(a.name, b.name));
+}
+
+function cmp(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function loadValidEntries(root) {
+  const { entries, errors } = loadEntries(root);
+  if (errors.length) throw new UserError(`Invalid pending changelog entries:\n${errors.map(e => `  ${e}`).join('\n')}`);
+  return entries;
+}
+
+/** Locates `## Unreleased` and the `##` heading that ends it, ignoring code blocks such as the Format example. */
+function unreleasedBounds(lines, file) {
+  const { inFence } = fences(lines);
+  const start = lines.findIndex((l, i) => !inFence[i] && l === '## Unreleased');
+  if (start < 0) throw new UserError(`${file} has no "## Unreleased" section.`);
+  let end = lines.findIndex((l, i) => i > start && !inFence[i] && /^## /.test(l));
+  if (end < 0) end = lines.length;
+  return { start, end, inFence };
+}
+
+function groupKey(component, section) {
+  return `${component}/${section}`;
+}
+
+/** The developer changelog, with the entries under `## Unreleased` grouped by component and section. */
+function parseDev(text) {
+  const lines = text.split('\n');
+  const { start, end, inFence } = unreleasedBounds(lines, DEV_FILE);
+  const groups = new Map();
+  let component = null;
+  let section = null;
+  let current = null;
+  for (let i = start + 1; i < end; i++) {
+    const line = lines[i];
+    const h3 = !inFence[i] && /^### (.+)$/.exec(line);
+    const h4 = !inFence[i] && /^#### (.+)$/.exec(line);
+    if (h3) {
+      component = COMPONENTS.find(c => c[1] === h3[1].trim());
+      if (!component) throw new UserError(`${DEV_FILE}:${i + 1}: unknown component "${h3[1]}" under ## Unreleased.`);
+      section = null;
+      current = null;
+    } else if (h4) {
+      section = SECTIONS.find(s => s[1] === h4[1].trim());
+      if (!section || !component) throw new UserError(`${DEV_FILE}:${i + 1}: unexpected heading "${line}" under ## Unreleased.`);
+      current = null;
+    } else if (!inFence[i] && /^- /.test(line)) {
+      if (!section) throw new UserError(`${DEV_FILE}:${i + 1}: entry outside a component's section under ## Unreleased.`);
+      const key = groupKey(component[0], section[0]);
+      if (!groups.has(key)) groups.set(key, []);
+      current = [line];
+      groups.get(key).push(current);
+    } else if (current) {
+      current.push(line);
+    } else if (line.trim() !== '') {
+      throw new UserError(`${DEV_FILE}:${i + 1}: text that is not part of an entry under ## Unreleased.`);
+    }
+  }
+  for (const [key, list] of groups) groups.set(key, list.map(e => trimBlankLines(e).join('\n')));
+  const versions = lines.filter((l, i) => !inFence[i] && /^## \d+\.\d+\.\d+\s*$/.test(l)).map(l => l.slice(3).trim());
+  return { lines, start, end, groups, versions };
+}
+
+/** The `###` entries under `## Unreleased` of the operator changelog. */
+function parseOps(text) {
+  const lines = text.split('\n');
+  const { start, end, inFence } = unreleasedBounds(lines, OPS_FILE);
+  let count = 0;
+  for (let i = start + 1; i < end; i++) if (!inFence[i] && /^### /.test(lines[i])) count++;
+  return { lines, start, end, count };
+}
+
+/** A multi-paragraph bullet is followed by a blank line, as in the existing file; one-line bullets are not. */
+function joinDevEntries(entries) {
+  let out = '';
+  entries.forEach((e, i) => {
+    if (i > 0) out += /\n\s*\n/.test(entries[i - 1]) ? '\n\n' : '\n';
+    out += e;
+  });
+  return out;
+}
+
+function devGroups(entries, legacy) {
+  const groups = new Map();
+  for (const [component] of COMPONENTS) {
+    for (const [section] of SECTIONS) {
+      const key = groupKey(component, section);
+      const fresh = sortEntries(entries.filter(e => e.component === component && e.section === section)).map(e => e.text);
+      groups.set(key, [...fresh, ...(legacy.get(key) || [])]);
+    }
+  }
+  return groups;
+}
+
+/** A version's section: only the components and sections that have entries. */
+function renderDevSection(heading, groups) {
+  const parts = [heading];
+  for (const [component, componentTitle] of COMPONENTS) {
+    const sections = SECTIONS.filter(([s]) => groups.get(groupKey(component, s)).length);
+    if (!sections.length) continue;
+    parts.push(`### ${componentTitle}`);
+    for (const [section, sectionTitle] of sections) {
+      parts.push(`#### ${sectionTitle}`, joinDevEntries(groups.get(groupKey(component, section))));
+    }
+  }
+  if (parts.length === 1) parts.push('No changes for developers.');
+  return parts.join('\n\n');
+}
+
+function devSkeleton() {
+  const parts = ['## Unreleased'];
+  for (const [, componentTitle] of COMPONENTS) {
+    parts.push(`### ${componentTitle}`, ...SECTIONS.map(([, t]) => `#### ${t}`));
+  }
+  return parts.join('\n\n');
+}
+
+function renderOpsEntries(entries) {
+  return sortEntries(entries.filter(e => e.audience === 'operators'))
+    .map(e => e.text)
+    .join('\n\n');
+}
+
+function countLegacy(groups) {
+  let n = 0;
+  for (const list of groups.values()) n += list.length;
+  return n;
+}
+
+function cmdNew(args) {
+  const [audience, ...rest] = args;
+  let dir;
+  let slug;
+  let template;
+  if (audience === 'operators' && rest.length === 1) {
+    [slug] = rest;
+    dir = `${DIR}/operators`;
+    template = [
+      `### ${PLACEHOLDER}: what changed, naming the flag or variable if there is one`,
+      '',
+      `${PLACEHOLDER}: what operators see, with the before and after for anything they configured.`,
+      '',
+      `**Migration**: ${PLACEHOLDER}: what to do, or none.`,
+      '',
+    ].join('\n');
+  } else if (audience === 'developers' && rest.length === 3) {
+    const [component, section] = rest;
+    slug = rest[2];
+    if (!COMPONENTS.some(c => c[0] === component)) {
+      throw new UserError(`Unknown component '${component}'. Use one of: ${COMPONENTS.map(c => c[0]).join(', ')}.`);
+    }
+    if (!SECTIONS.some(s => s[0] === section)) {
+      throw new UserError(`Unknown section '${section}'. Use one of: ${SECTIONS.map(s => s[0]).join(', ')}.`);
+    }
+    dir = `${DIR}/developers/${component}/${section}`;
+    template = `- **${PLACEHOLDER}: a bold sentence saying what changed.** ${PLACEHOLDER}: what a developer sees and has to do.\n`;
+  } else {
+    console.error(USAGE);
+    return 2;
+  }
+  if (!SLUG_RE.test(slug) || slug.length > 60) {
+    throw new UserError(`Invalid slug '${slug}': use lowercase letters, digits and single hyphens, at most 60 characters.`);
+  }
+  const root = findRoot();
+  const time = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  const rel = `${dir}/${time}-${slug}.md`;
+  let parent = root;
+  for (const part of dir.split('/')) {
+    parent = path.join(parent, part);
+    if (!fs.existsSync(parent)) fs.mkdirSync(parent);
+    if (!fs.lstatSync(parent).isDirectory()) throw new UserError(`Expected a directory at ${parent}.`);
+  }
+  try {
+    fs.writeFileSync(path.join(root, rel), template, { flag: 'wx' });
+  } catch (err) {
+    if (err.code === 'EEXIST') throw new UserError(`${rel} already exists. Choose another slug.`);
+    throw err;
+  }
+  console.log(rel);
+  return 0;
+}
+
+function cmdPreview(args) {
+  if (args.length > 1 || (args.length === 1 && !['operators', 'developers'].includes(args[0]))) {
+    console.error(USAGE);
+    return 2;
+  }
+  const root = findRoot();
+  const entries = loadValidEntries(root);
+  const out = [];
+  if (args[0] !== 'operators') {
+    const dev = parseDev(readText(path.join(root, DEV_FILE)));
+    const devEntries = entries.filter(e => e.audience === 'developers');
+    out.push(
+      `# ${DEV_FILE}: the next stable release's section (${devEntries.length} from files, ${countLegacy(dev.groups)} already under ## Unreleased)`,
+      renderDevSection('## Unreleased', devGroups(devEntries, dev.groups)),
+    );
+  }
+  if (args[0] !== 'developers') {
+    parseOps(readText(path.join(root, OPS_FILE)));
+    const opsEntries = entries.filter(e => e.audience === 'operators');
+    out.push(
+      `# ${OPS_FILE}: what the next stable release prepends under ## Unreleased (${opsEntries.length} from files)`,
+      renderOpsEntries(opsEntries) || 'No pending entries.',
+    );
+  }
+  console.log(out.join('\n\n'));
+  return 0;
+}
+
+function cmdRelease(args) {
+  if (args.length !== 1) {
+    console.error(USAGE);
+    return 2;
+  }
+  const [version] = args;
+  if (!VERSION_RE.test(version)) throw new UserError(`Invalid version '${version}': expected X.Y.Z.`);
+  const root = findRoot();
+  const manifest = JSON.parse(readText(path.join(root, '.version-manifest.json')))['.'];
+  if (manifest !== version) {
+    throw new UserError(`Version ${version} does not match .version-manifest.json, which says ${manifest}.`);
+  }
+  requireCommitted(root);
+
+  const devText = readText(path.join(root, DEV_FILE));
+  const opsText = readText(path.join(root, OPS_FILE));
+  const dev = parseDev(devText);
+  if (dev.versions.includes(version)) {
+    throw new UserError(
+      `${DEV_FILE} already has a "## ${version}" section. To render it again, undo the commit that rendered it ` +
+        '(git revert), update the branch and run this again.',
+    );
+  }
+  const ops = parseOps(opsText);
+  const entries = loadValidEntries(root);
+  const devEntries = entries.filter(e => e.audience === 'developers');
+  const opsEntries = entries.filter(e => e.audience === 'operators');
+
+  const devOut = [
+    trimBlankLines(dev.lines.slice(0, dev.start)).join('\n'),
+    devSkeleton(),
+    renderDevSection(`## ${version}`, devGroups(devEntries, dev.groups)),
+    trimBlankLines(dev.lines.slice(dev.end)).join('\n'),
+  ];
+  const opsOut = [
+    trimBlankLines(ops.lines.slice(0, ops.start + 1)).join('\n'),
+    renderOpsEntries(opsEntries),
+    trimBlankLines(ops.lines.slice(ops.start + 1)).join('\n'),
+  ];
+  fs.writeFileSync(path.join(root, DEV_FILE), devOut.filter(Boolean).join('\n\n') + '\n');
+  if (opsEntries.length) fs.writeFileSync(path.join(root, OPS_FILE), opsOut.filter(Boolean).join('\n\n') + '\n');
+
+  for (const e of entries) removeWithEmptyParents(root, e.path);
+
+  const list = es => sortEntries(es).map(e => `  ${e.path}`);
+  console.log(
+    [
+      `${DEV_FILE}: "## ${version}" with ${devEntries.length} entries from files and ${countLegacy(dev.groups)} that were already under ## Unreleased.`,
+      ...list(devEntries),
+      `${OPS_FILE}: ${opsEntries.length} entries prepended under ## Unreleased.`,
+      ...list(opsEntries),
+      `Deleted the ${entries.length} files above. Nothing is committed: review the diff and commit it as the last commit of the release PR.`,
+    ].join('\n'),
+  );
+  return 0;
+}
+
+/**
+ * Release refuses uncommitted changes to the changelogs, so that link corrections are their own commit
+ * and survive regenerating the render, and so that it never deletes a file git does not have.
+ */
+function requireCommitted(root) {
+  let status;
+  try {
+    status = execFileSync(
+      'git',
+      ['status', '--porcelain', '--untracked-files=all', '--ignored=matching', '--', DIR, DEV_FILE, OPS_FILE],
+      { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+  } catch {
+    throw new UserError('Release needs a git checkout, so that the files it deletes can be recovered.');
+  }
+  if (status.trim()) {
+    throw new UserError(
+      `Commit these changes first or move local drafts out of changelog/ before rendering:\n${status.trimEnd()}`,
+    );
+  }
+}
+
+function removeWithEmptyParents(root, rel) {
+  fs.unlinkSync(path.join(root, rel));
+  for (let dir = path.posix.dirname(rel); dir !== DIR && dir.startsWith(`${DIR}/`); dir = path.posix.dirname(dir)) {
+    const abs = path.join(root, dir);
+    if (fs.readdirSync(abs).length) break;
+    fs.rmdirSync(abs);
+  }
+}
+
+function cmdCheck(args) {
+  let base = null;
+  if (args.length === 2 && args[0] === '--base') base = args[1];
+  else if (args.length !== 0) {
+    console.error(USAGE);
+    return 2;
+  }
+  const root = findRoot();
+  const { entries, errors } = loadEntries(root);
+  const devText = readText(path.join(root, DEV_FILE));
+  const opsText = readText(path.join(root, OPS_FILE));
+  for (const [file, text] of [
+    [DEV_FILE, devText],
+    [OPS_FILE, opsText],
+  ]) {
+    const conflicts = conflictLines(text.split('\n'));
+    if (conflicts.length) errors.push(`${file}: has merge conflict markers (line ${conflicts.join(', ')})`);
+  }
+  let dev = null;
+  let ops = null;
+  try {
+    dev = parseDev(devText);
+    ops = parseOps(opsText);
+  } catch (err) {
+    if (!(err instanceof UserError)) throw err;
+    errors.push(err.message);
+  }
+
+  if (base && dev && ops) {
+    if (!gitRevExists(root, base)) throw new UserError(`Base revision '${base}' is not in this checkout.`);
+    const baseDev = parseOrNull(parseDev, gitShow(root, base, DEV_FILE));
+    const baseOps = parseOrNull(parseOps, gitShow(root, base, OPS_FILE));
+    const added = dev.versions.filter(v => !(baseDev ? baseDev.versions : []).includes(v));
+    if (added.length) {
+      const version = JSON.parse(readText(path.join(root, '.version-manifest.json')))['.'];
+      if (added.length !== 1 || added[0] !== version) {
+        errors.push(
+          `Added changelog versions (${added.join(', ')}) must match the release line's manifest (${version}). ` +
+            'When porting a release PR, leave the target changelogs and its pending entries intact.',
+        );
+      }
+      if (entries.length) {
+        errors.push(
+          `This PR adds "## ${added.join('", "## ')}" to ${DEV_FILE}, but the merge result still has pending entries. ` +
+            `Undo the render commit (git revert), merge the updated base and run scripts/changelog release ${added[0]} again to pick up:\n` +
+            sortEntries(entries)
+              .map(e => `    ${e.path}`)
+              .join('\n'),
+        );
+      }
+      if (countLegacy(dev.groups)) {
+        errors.push(`This PR adds "## ${added[0]}" to ${DEV_FILE}, but its ## Unreleased section still has entries.`);
+      }
+    } else {
+      for (const [component, componentTitle] of COMPONENTS) {
+        for (const [section, sectionTitle] of SECTIONS) {
+          const key = groupKey(component, section);
+          const now = (dev.groups.get(key) || []).length;
+          const before = baseDev ? (baseDev.groups.get(key) || []).length : 0;
+          if (now > before) {
+            console.warn(
+              `::warning file=${DEV_FILE}::${DEV_FILE}: ${now - before} entries added under ## Unreleased › ${componentTitle} › ${sectionTitle}. ` +
+                `Put each in its own file instead: scripts/changelog new developers ${component} ${section} <slug>`,
+            );
+          }
+        }
+      }
+      if (ops.count > (baseOps ? baseOps.count : 0)) {
+        console.warn(
+          `::warning file=${OPS_FILE}::${OPS_FILE}: ${ops.count - (baseOps ? baseOps.count : 0)} entries added under ## Unreleased. ` +
+            'Put each in its own file instead: scripts/changelog new operators <slug>',
+        );
+      }
+    }
+  }
+
+  if (errors.length) {
+    console.error(errors.map(e => `error: ${e}`).join('\n'));
+    return 1;
+  }
+  console.log(`${entries.length} pending changelog entries, all valid.`);
+  return 0;
+}
+
+function gitRevExists(root, rev) {
+  try {
+    execFileSync('git', ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`], { cwd: root, stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function gitShow(root, rev, file) {
+  try {
+    return execFileSync('git', ['show', `${rev}:${file}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n');
+  } catch {
+    return null;
+  }
+}
+
+function parseOrNull(parse, text) {
+  if (text === null) return null;
+  try {
+    return parse(text);
+  } catch {
+    return null;
+  }
+}
+
+try {
+  process.exitCode = main(process.argv.slice(2));
+} catch (err) {
+  if (!(err instanceof UserError)) throw err;
+  console.error(err.message);
+  process.exitCode = 1;
+}

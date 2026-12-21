@@ -1,0 +1,539 @@
+#!/usr/bin/env node
+// Tests scripts/changelog through its command line, against throwaway repositories with small root
+// changelogs in the shape of the real ones.
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync, execFileSync } = require('child_process');
+
+const SCRIPT = path.resolve(__dirname, '..', 'changelog');
+
+const DEV = `# Developer changelog
+
+Intro.
+
+## Format
+
+\`\`\`\`markdown
+- **\`foo\` is renamed \`bar\`**. The old name is
+  removed.
+
+  \`\`\`diff
+  - foo(x);
+  + bar(x);
+  \`\`\`
+\`\`\`\`
+
+## Unreleased
+
+### Aztec.nr
+
+#### New features
+
+- **Legacy nr feature.**
+
+#### Breaking changes
+
+#### Deprecations
+
+#### Fixes
+
+### PXE
+
+#### New features
+
+#### Breaking changes
+
+- **Legacy pxe break.** Migrate like this:
+
+  \`\`\`diff
+  - old();
+  + new();
+  \`\`\`
+
+#### Deprecations
+
+#### Fixes
+
+### Aztec.js
+
+#### New features
+
+#### Breaking changes
+
+#### Deprecations
+
+#### Fixes
+
+### CLI
+
+#### New features
+
+#### Breaking changes
+
+#### Deprecations
+
+#### Fixes
+`;
+
+const OPS = `# Operator changelog
+
+Intro.
+
+## Format
+
+\`\`\`markdown
+### \`FOO_TIMEOUT_MS\` replaces \`FOO_TIMEOUT\`
+
+**Migration**: rename it.
+\`\`\`
+
+## Unreleased
+
+### Legacy operator note
+
+Something changed.
+
+**Migration**: none.
+`;
+
+const EMPTY_DEV = DEV.replace(/- \*\*Legacy nr feature\.\*\*\n\n/, '').replace(/- \*\*Legacy pxe break[\s\S]*?```\n\n/, '');
+
+const dirs = [];
+process.on('exit', () => dirs.forEach(dir => fs.rmSync(dir, { recursive: true, force: true })));
+
+function git(cwd, ...args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+function commitAll(cwd, msg) {
+  git(cwd, 'add', '-A');
+  git(cwd, 'commit', '-qm', msg);
+}
+
+function repo({ dev = DEV, ops = OPS, version = '1.2.0' } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'changelog-test-'));
+  dirs.push(dir);
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'user.email', 't@t');
+  git(dir, 'config', 'user.name', 't');
+  git(dir, 'config', 'commit.gpgsign', 'false');
+  fs.writeFileSync(path.join(dir, 'CHANGELOG-DEVELOPERS.md'), dev);
+  fs.writeFileSync(path.join(dir, 'CHANGELOG-OPERATORS.md'), ops);
+  fs.writeFileSync(path.join(dir, '.version-manifest.json'), JSON.stringify({ '.': version }));
+  write(dir, 'changelog/README.md', 'How to write entries.\n');
+  commitAll(dir, 'init');
+  return dir;
+}
+
+function write(dir, rel, text) {
+  fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+  fs.writeFileSync(path.join(dir, rel), text);
+}
+
+function read(dir, rel) {
+  return fs.readFileSync(path.join(dir, rel), 'utf8');
+}
+
+function run(dir, ...args) {
+  const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: dir, encoding: 'utf8' });
+  return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+function ok(dir, ...args) {
+  const r = run(dir, ...args);
+  assert.equal(r.code, 0, `${args.join(' ')} failed:\n${r.err}${r.out}`);
+  return r.out;
+}
+
+function snapshot(dir) {
+  const files = {};
+  const walk = rel => {
+    for (const name of fs.readdirSync(path.join(dir, rel))) {
+      if (name === '.git') continue;
+      const child = rel ? `${rel}/${name}` : name;
+      if (fs.statSync(path.join(dir, child)).isDirectory()) walk(child);
+      else files[child] = read(dir, child);
+    }
+  };
+  walk('');
+  return files;
+}
+
+/** The section of a root file that starts at the given heading line, up to the next `## `. */
+function section(text, heading) {
+  const lines = text.split('\n');
+  const start = lines.indexOf(heading);
+  assert.notEqual(start, -1, `no ${heading}`);
+  let end = lines.findIndex((l, i) => i > start && /^## /.test(l));
+  if (end < 0) end = lines.length;
+  return lines.slice(start, end).join('\n');
+}
+
+const op = (title, body = 'Body.') => `### ${title}\n\n${body}\n\n**Migration**: none.\n`;
+const bullet = title => `- **${title}.** Details.\n`;
+
+test('new creates an entry from a template that fails validation until edited', () => {
+  const dir = repo();
+  const opsPath = ok(dir, 'new', 'operators', 'store-readers').trim();
+  assert.match(opsPath, /^changelog\/operators\/\d{8}T\d{6}Z-store-readers\.md$/);
+  const devPath = ok(dir, 'new', 'developers', 'pxe', 'breaking', 'wallet-hooks').trim();
+  assert.match(devPath, /^changelog\/developers\/pxe\/breaking\/\d{8}T\d{6}Z-wallet-hooks\.md$/);
+
+  const check = run(dir, 'check');
+  assert.equal(check.code, 1);
+  assert.match(check.err, /store-readers\.md: still has the template's FIXME/);
+  assert.match(check.err, /wallet-hooks\.md: still has the template's FIXME/);
+
+  write(dir, opsPath, op('`DATA_STORE_MAX_READERS` sets how many reads a store serves'));
+  write(dir, devPath, bullet('Wallet hooks changed'));
+  assert.match(ok(dir, 'check'), /2 pending changelog entries, all valid/);
+});
+
+test('new rejects unknown components, sections and slugs, and works from a subdirectory', () => {
+  const dir = repo();
+  assert.match(run(dir, 'new', 'developers', 'node', 'fixes', 'x').err, /Unknown component 'node'.*aztec-nr, pxe, aztec-js, cli/);
+  assert.match(run(dir, 'new', 'developers', 'pxe', 'misc', 'x').err, /Unknown section 'misc'.*features, breaking, deprecations, fixes/);
+  assert.match(run(dir, 'new', 'operators', 'Bad_Slug').err, /Invalid slug/);
+  assert.equal(run(dir, 'new', 'operators').code, 2);
+
+  fs.mkdirSync(path.join(dir, 'sub'));
+  const rel = ok(path.join(dir, 'sub'), 'new', 'operators', 'from-sub').trim();
+  assert.ok(fs.existsSync(path.join(dir, rel)));
+});
+
+test('new never overwrites an existing file', () => {
+  const dir = repo();
+  // Occupy the names for the next few seconds, so the command collides whenever it runs.
+  const now = Date.now();
+  const occupied = [0, 1, 2, 3].map(s => {
+    const time = new Date(now + s * 1000).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+    const rel = `changelog/operators/${time}-taken.md`;
+    write(dir, rel, 'mine');
+    return rel;
+  });
+  const r = run(dir, 'new', 'operators', 'taken');
+  assert.equal(r.code, 1);
+  assert.match(r.err, /already exists\. Choose another slug/);
+  for (const rel of occupied) assert.equal(read(dir, rel), 'mine');
+});
+
+test('preview orders entries newest first, then by name, above the legacy ones, and changes nothing', () => {
+  const dir = repo();
+  write(dir, 'changelog/developers/aztec-nr/features/20261201T000000Z-older.md', bullet('Older'));
+  write(dir, 'changelog/developers/aztec-nr/features/20261210T120000Z-zeta.md', bullet('Zeta'));
+  write(dir, 'changelog/developers/aztec-nr/features/20261210T120000Z-alpha.md', bullet('Alpha'));
+  write(dir, 'changelog/operators/20261205T000000Z-b.md', op('Op B'));
+  write(dir, 'changelog/operators/20261209T000000Z-a.md', op('Op A'));
+  const before = snapshot(dir);
+
+  const out = ok(dir, 'preview');
+  assert.deepEqual(snapshot(dir), before);
+  const order = ['**Alpha', '**Zeta', '**Older', '**Legacy nr feature', '**Legacy pxe break', '### Op A', '### Op B'];
+  const positions = order.map(s => out.indexOf(s));
+  assert.ok(positions.every(p => p >= 0), out);
+  assert.deepEqual([...positions].sort((a, b) => a - b), positions, out);
+  // Empty groups are left out, and the operators' legacy entries stay where they are.
+  assert.doesNotMatch(out, /### CLI/);
+  assert.doesNotMatch(out, /Legacy operator note/);
+
+  assert.doesNotMatch(ok(dir, 'preview', 'operators'), /Alpha/);
+  assert.doesNotMatch(ok(dir, 'preview', 'developers'), /Op A/);
+});
+
+test('release renders both changelogs, keeps diffs intact and deletes only the files it rendered', () => {
+  const dir = repo();
+  const diff = [
+    '- **`view_notes` returns every note.** Read them with `len()`:',
+    '',
+    '  ```diff',
+    '  - let notes = set.view_notes(options);',
+    '  + let notes = set.view_notes(NoteViewerOptions::new());',
+    '  ## not a heading, inside the fence',
+    '  ```',
+    '',
+  ].join('\n');
+  write(dir, 'changelog/developers/aztec-nr/breaking/20261202T000000Z-view-notes.md', diff);
+  write(dir, 'changelog/developers/aztec-nr/breaking/20261203T000000Z-renamed.md', bullet('Renamed'));
+  write(dir, 'changelog/developers/cli/fixes/20261201T000000Z-cli-fix.md', bullet('CLI fix'));
+  write(dir, 'changelog/operators/20261214T170458Z-store-readers.md', op('`DATA_STORE_MAX_READERS`'));
+  commitAll(dir, 'entries');
+
+  const out = ok(dir, 'release', '1.2.0');
+  assert.match(out, /3 entries from files and 2 that were already under ## Unreleased/);
+  assert.match(out, /1 entries prepended/);
+
+  const dev = read(dir, 'CHANGELOG-DEVELOPERS.md');
+  const released = section(dev, '## 1.2.0');
+  assert.equal(
+    released,
+    [
+      '## 1.2.0',
+      '',
+      '### Aztec.nr',
+      '',
+      '#### New features',
+      '',
+      '- **Legacy nr feature.**',
+      '',
+      '#### Breaking changes',
+      '',
+      '- **Renamed.** Details.',
+      diff.trimEnd(),
+      '',
+      '### PXE',
+      '',
+      '#### Breaking changes',
+      '',
+      '- **Legacy pxe break.** Migrate like this:',
+      '',
+      '  ```diff',
+      '  - old();',
+      '  + new();',
+      '  ```',
+      '',
+      '### CLI',
+      '',
+      '#### Fixes',
+      '',
+      '- **CLI fix.** Details.',
+      '',
+    ].join('\n'),
+  );
+  // A fresh, empty ## Unreleased above the new version, and the Format section untouched.
+  assert.equal(section(dev, '## Unreleased'), section(EMPTY_DEV, '## Unreleased'));
+  assert.ok(dev.indexOf('## Unreleased') < dev.indexOf('## 1.2.0'));
+  assert.equal(section(dev, '## Format'), section(DEV, '## Format'));
+
+  const ops = read(dir, 'CHANGELOG-OPERATORS.md');
+  assert.equal(
+    section(ops, '## Unreleased'),
+    '## Unreleased\n\n' + op('`DATA_STORE_MAX_READERS`') + '\n' + section(OPS, '## Unreleased').replace('## Unreleased\n\n', ''),
+  );
+
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'changelog')), ['README.md']);
+  // Nothing is committed: the render is left for the maintainer to review.
+  assert.match(git(dir, 'status', '--porcelain'), /CHANGELOG-DEVELOPERS\.md/);
+  assert.match(ok(dir, 'check'), /0 pending/);
+});
+
+test('a later version goes above the earlier ones', () => {
+  const dir = repo();
+  write(dir, 'changelog/developers/pxe/fixes/20261201T000000Z-first.md', bullet('First'));
+  commitAll(dir, 'first');
+  ok(dir, 'release', '1.2.0');
+  fs.writeFileSync(path.join(dir, '.version-manifest.json'), JSON.stringify({ '.': '1.3.0' }));
+  write(dir, 'changelog/developers/pxe/fixes/20261205T000000Z-second.md', bullet('Second'));
+  commitAll(dir, 'second');
+  ok(dir, 'release', '1.3.0');
+  const dev = read(dir, 'CHANGELOG-DEVELOPERS.md');
+  assert.ok(dev.indexOf('## Unreleased') < dev.indexOf('## 1.3.0'));
+  assert.ok(dev.indexOf('## 1.3.0') < dev.indexOf('## 1.2.0'));
+  assert.match(section(dev, '## 1.3.0'), /Second/);
+  assert.doesNotMatch(section(dev, '## 1.3.0'), /First|Legacy/);
+});
+
+test('a release with only operator entries leaves a developer section that says so', () => {
+  const dir = repo({ dev: EMPTY_DEV });
+  write(dir, 'changelog/operators/20261201T000000Z-only-ops.md', op('Only ops'));
+  commitAll(dir, 'ops');
+  ok(dir, 'release', '1.2.0');
+  assert.equal(section(read(dir, 'CHANGELOG-DEVELOPERS.md'), '## 1.2.0'), '## 1.2.0\n\nNo changes for developers.\n');
+  assert.match(read(dir, 'CHANGELOG-OPERATORS.md'), /## Unreleased\n\n### Only ops/);
+});
+
+test('a release with only developer entries leaves the operator changelog alone', () => {
+  const dir = repo();
+  write(dir, 'changelog/developers/aztec-js/features/20261201T000000Z-only-dev.md', bullet('Only dev'));
+  commitAll(dir, 'dev');
+  ok(dir, 'release', '1.2.0');
+  assert.equal(read(dir, 'CHANGELOG-OPERATORS.md'), OPS);
+});
+
+test('release checks everything before writing anything', () => {
+  const cases = [
+    [['release', '1.3.0'], /does not match \.version-manifest\.json, which says 1\.2\.0/, {}],
+    [['release', 'v1.2.0'], /Invalid version/, {}],
+    [['release', '1.2.0'], /already has a "## 1\.2\.0" section/, { dev: DEV.replace('## Unreleased', '## Unreleased\n\n## 1.2.0') }],
+    [['release', '1.2.0'], /holds more than one entry/, { bad: ['changelog/operators/20261201T000000Z-two.md', op('One') + '\n' + op('Two')] }],
+  ];
+  for (const [args, error, opts] of cases) {
+    const dir = repo(opts);
+    write(dir, 'changelog/operators/20261202T000000Z-fine.md', op('Fine'));
+    if (opts.bad) write(dir, ...opts.bad);
+    commitAll(dir, 'entries');
+    const before = snapshot(dir);
+    const r = run(dir, ...args);
+    assert.equal(r.code, 1, args.join(' '));
+    assert.match(r.err, error);
+    assert.deepEqual(snapshot(dir), before);
+  }
+});
+
+test('release refuses uncommitted changes to the changelogs, so link corrections are a commit of their own', () => {
+  const dir = repo();
+  write(dir, 'changelog/operators/20261202T000000Z-untracked.md', op('Untracked'));
+  const before = snapshot(dir);
+  const r = run(dir, 'release', '1.2.0');
+  assert.equal(r.code, 1);
+  assert.match(r.err, /Commit these changes first[\s\S]*20261202T000000Z-untracked\.md/);
+  assert.deepEqual(snapshot(dir), before);
+});
+
+test('release leaves ignored drafts alone even when git status is clean', () => {
+  const dir = repo();
+  write(dir, '.git/info/exclude', 'changelog/operators/*-draft.md\n');
+  write(dir, 'changelog/operators/20261202T000000Z-draft.md', op('Draft'));
+  const before = snapshot(dir);
+  assert.equal(run(dir, 'release', '1.2.0').code, 1);
+  assert.deepEqual(snapshot(dir), before);
+});
+
+test('release never consumes entries through a symlink to another checkout', () => {
+  const dir = repo();
+  const other = repo();
+  write(other, 'changelog/operators/20261202T000000Z-elsewhere.md', op('Elsewhere'));
+  fs.renameSync(path.join(dir, 'changelog'), path.join(dir, 'original'));
+  fs.symlinkSync(path.join(other, 'changelog'), path.join(dir, 'changelog'));
+  commitAll(dir, 'linked directory');
+  const before = snapshot(other);
+  const result = run(dir, 'release', '1.2.0');
+  assert.equal(result.code, 1);
+  assert.deepEqual(snapshot(other), before);
+});
+
+test('a rerun after a late backport picks it up in its original place', () => {
+  const dir = repo();
+  write(dir, 'changelog/operators/20261210T000000Z-newer.md', op('Newer'));
+  commitAll(dir, 'newer');
+  git(dir, 'checkout', '-q', '-b', 'prepare');
+  write(dir, 'changelog/operators/20261210T000000Z-newer.md', op('Newer ([#12](https://github.com/aztec-labs-eng/aztec-node/pull/12))'));
+  commitAll(dir, 'link corrections');
+  ok(dir, 'release', '1.2.0');
+  commitAll(dir, 'render');
+  const rerun = run(dir, 'release', '1.2.0');
+  assert.equal(rerun.code, 1);
+  assert.match(rerun.err, /already has a "## 1\.2\.0" section/);
+
+  // A port of an older change lands on the release line during review: undo the render, merge, render again.
+  git(dir, 'checkout', '-q', 'main');
+  write(dir, 'changelog/operators/20261101T000000Z-ported.md', op('Ported'));
+  commitAll(dir, 'late port');
+  git(dir, 'checkout', '-q', 'prepare');
+  git(dir, 'revert', '--no-edit', 'HEAD');
+  git(dir, 'merge', '-q', '--no-edit', 'main');
+  ok(dir, 'release', '1.2.0');
+  const ops = read(dir, 'CHANGELOG-OPERATORS.md');
+  const order = ['### Newer ([#12]', '### Ported', '### Legacy operator note'].map(s => ops.indexOf(s));
+  assert.ok(order.every(p => p >= 0), ops);
+  assert.deepEqual([...order].sort((a, b) => a - b), order);
+});
+
+test('a release on one line leaves the other line\'s pending entries alone', () => {
+  const dir = repo();
+  write(dir, 'changelog/operators/20261201T000000Z-shared.md', op('Shared'));
+  commitAll(dir, 'shared');
+  git(dir, 'branch', 'v1');
+  write(dir, 'changelog/operators/20261202T000000Z-main-only.md', op('Main only'));
+  commitAll(dir, 'main only');
+
+  git(dir, 'checkout', '-q', 'v1');
+  ok(dir, 'release', '1.2.0');
+  commitAll(dir, 'release v1');
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'changelog')), ['README.md']);
+
+  git(dir, 'checkout', '-q', 'main');
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'changelog/operators')).sort(), [
+    '20261201T000000Z-shared.md',
+    '20261202T000000Z-main-only.md',
+  ]);
+  assert.match(ok(dir, 'preview', 'operators'), /### Main only[\s\S]*### Shared/);
+});
+
+test('check rejects unknown paths, malformed entries and conflict markers', () => {
+  const dir = repo();
+  write(dir, 'changelog/operators/notes.md', op('No timestamp'));
+  write(dir, 'changelog/developers/pxe/20261201T000000Z-no-section.md', bullet('No section'));
+  write(dir, 'changelog/operators/20261201T000000Z-empty.md', '\n\n');
+  write(dir, 'changelog/operators/20261201T000000Z-bullet.md', bullet('Wrong format'));
+  write(dir, 'changelog/operators/20261201T000000Z-bare.md', '### Only a heading\n');
+  write(dir, 'changelog/developers/pxe/fixes/20261201T000000Z-two.md', bullet('One') + bullet('Two'));
+  write(dir, 'changelog/developers/pxe/fixes/20261201T000000Z-fence.md', '- **Open fence.**\n\n  ```diff\n  - a\n');
+  write(dir, 'changelog/developers/pxe/fixes/20261201T000000Z-conflict.md', '- **A.**\n<<<<<<< HEAD\n  x\n=======\n  y\n>>>>>>> other\n');
+  const r = run(dir, 'check');
+  assert.equal(r.code, 1);
+  for (const expected of [
+    /notes\.md: unknown path/,
+    /no-section\.md: unknown path/,
+    /empty\.md: is empty/,
+    /bullet\.md: must start with a "### " heading/,
+    /bare\.md: has a heading but nothing under it/,
+    /two\.md: holds more than one bullet.*line 2/,
+    /fence\.md: has a code fence that is never closed/,
+    /conflict\.md: has merge conflict markers \(line 2, 4, 6\)/,
+  ]) {
+    assert.match(r.err, expected);
+  }
+});
+
+test('check requires migration guidance outside code blocks and a complete bold summary', () => {
+  const dir = repo();
+  write(dir, 'changelog/operators/20261201T000000Z-example.md', '### Changed\n\n```md\n**Migration**: none.\n```\n');
+  write(dir, 'changelog/developers/pxe/fixes/20261201T000000Z-unclosed.md', '- **Open summary.\n');
+  const result = run(dir, 'check');
+  assert.equal(result.code, 1);
+  assert.match(result.err, /example.md: .*Migration/);
+  assert.match(result.err, /unclosed.md: .*bold/);
+});
+
+test('check --base catches a release port that would consume another branch’s pending entries', () => {
+  const dir = repo();
+  write(dir, 'changelog/operators/20261201T000000Z-shared.md', op('Shared'));
+  commitAll(dir, 'entry');
+  ok(dir, 'release', '1.2.0');
+  write(dir, '.version-manifest.json', JSON.stringify({ '.': '2.0.0' }));
+  const result = run(dir, 'check', '--base', 'HEAD');
+  assert.equal(result.code, 1);
+  assert.match(result.err, /1\.2\.0.*2\.0\.0/);
+});
+
+test('check --base warns about direct additions during rollout, but not link corrections', () => {
+  const dir = repo();
+  const base = git(dir, 'rev-parse', 'HEAD').trim();
+  fs.writeFileSync(path.join(dir, 'CHANGELOG-DEVELOPERS.md'), DEV.replace('- **Legacy nr feature.**', '- **Legacy nr feature** ([#5](https://github.com/aztec-labs-eng/aztec-node/pull/5)).'));
+  fs.writeFileSync(path.join(dir, 'CHANGELOG-OPERATORS.md'), OPS.replace('### Legacy operator note', '### Legacy operator note ([#6](https://github.com/aztec-labs-eng/aztec-node/pull/6))'));
+  commitAll(dir, 'link corrections');
+  assert.equal(run(dir, 'check', '--base', base).err, '');
+
+  fs.writeFileSync(path.join(dir, 'CHANGELOG-DEVELOPERS.md'), DEV.replace('#### Fixes\n\n### PXE', '#### Fixes\n\n- **Direct.**\n\n### PXE'));
+  fs.writeFileSync(path.join(dir, 'CHANGELOG-OPERATORS.md'), OPS.replace('## Unreleased\n', '## Unreleased\n\n' + op('Direct')));
+  commitAll(dir, 'direct entries');
+  const r = run(dir, 'check', '--base', base);
+  assert.equal(r.code, 0);
+  assert.match(r.err, /Aztec\.nr › Fixes.*scripts\/changelog new developers aztec-nr fixes <slug>/);
+  assert.match(r.err, /CHANGELOG-OPERATORS\.md: 1 entries added.*scripts\/changelog new operators <slug>/);
+
+  assert.match(run(dir, 'check', '--base', 'no-such-rev').err, /not in this checkout/);
+});
+
+test('check --base fails a release PR whose merge result still has pending entries', () => {
+  const dir = repo();
+  write(dir, 'changelog/operators/20261201T000000Z-reviewed.md', op('Reviewed'));
+  commitAll(dir, 'entry');
+  const base = git(dir, 'rev-parse', 'HEAD').trim();
+  ok(dir, 'release', '1.2.0');
+  commitAll(dir, 'render');
+  // The render adds entries to the root files, which is what a release PR is for.
+  ok(dir, 'check', '--base', base);
+
+  // Another entry merges into the release line while the release PR is in review.
+  write(dir, 'changelog/developers/pxe/fixes/20261120T000000Z-late.md', bullet('Late'));
+  commitAll(dir, 'late entry in the merge result');
+  const r = run(dir, 'check', '--base', base);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /adds "## 1\.2\.0".*still has pending entries[\s\S]*changelog\/developers\/pxe\/fixes\/20261120T000000Z-late\.md/);
+});

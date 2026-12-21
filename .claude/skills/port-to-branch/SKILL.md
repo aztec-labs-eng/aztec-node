@@ -49,7 +49,18 @@ The script validates the PR is merged, skips quietly if the change is already
 present or a port PR already exists, cherry-picks the merge commit onto a fresh
 `port-<PR_NUMBER>-to-<TARGET_BRANCH>` branch, pushes, and opens the PR.
 
-- **Clean port (normal PR created):** skip to Step 6.
+Check the changelog diff even when Git reports a clean cherry-pick. An ordinary port
+carries each pending file unchanged. For a stable release PR, leave the target's
+`CHANGELOG-DEVELOPERS.md`, `CHANGELOG-OPERATORS.md` and `changelog/` exactly as
+they were before the cherry-pick. The release only consumes the source line's entries.
+
+During rollout, adapt entries to the target's format. If only the source has
+`scripts/changelog`, put the entry under the target's `## Unreleased` and exclude
+the new pending file. If only the target has the helper, use it to move any new
+root entries into pending files and keep the target's root changelogs intact.
+
+- **Clean port (normal PR created):** push any necessary changelog corrections
+  in a follow-up commit, then skip to Step 6.
 - **Conflicts (draft PR created, markers committed):** continue to Step 4.
 
 ### Step 4: Resolve Conflicts
