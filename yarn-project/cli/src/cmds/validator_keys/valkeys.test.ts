@@ -1133,7 +1133,7 @@ describe('validator keys utilities', () => {
       expect(logs.some(l => l.includes('acc1:'))).toBe(true);
     });
 
-    it('leaves no plaintext key in an existing keystore when a password is provided', async () => {
+    it('leaves no plaintext key in the validators of an existing keystore when a password is provided', async () => {
       const dir = mkdtempSync(join(tmpdir(), 'aztec-add-encrypt-'));
       const existing = join(dir, 'existing.json');
       const plaintextKeys = ['0a', '0b', '0c', '0d', '0e', '0f', '1a'].map(byte => '0x' + byte.repeat(32));
