@@ -169,17 +169,6 @@ export class ExecutionNoteCache {
   }
 
   /**
-   * Check if a note exists in the newNotes array.
-   * @param contractAddress - Contract address of the note.
-   * @param storageSlot - Storage slot of the note.
-   * @param noteHash - A hash of the note.
-   **/
-  public checkNoteExists(contractAddress: AztecAddress, noteHash: Fr) {
-    const notes = this.noteMap.get(contractAddress.toBigInt()) ?? [];
-    return notes.some(n => n.note.noteHash.equals(noteHash));
-  }
-
-  /**
    * Return all nullifiers emitted from a contract.
    * @param contractAddress - Address of the contract.
    */

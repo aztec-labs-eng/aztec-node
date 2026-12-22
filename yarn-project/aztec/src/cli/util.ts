@@ -1,7 +1,6 @@
 import type { AztecNodeConfig } from '@aztec-labs/aztec-node';
 import type { AccountManager } from '@aztec-labs/aztec.js/wallet';
 import { type ConfigMappingsType, getValueFromEnvWithFallback } from '@aztec-labs/foundation/config';
-import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import type { LogFn } from '@aztec-labs/foundation/log';
 import type { ProverConfig } from '@aztec-labs/stdlib/interfaces/server';
 import type { EmbeddedWallet } from '@aztec-labs/wallets/embedded';
@@ -274,10 +273,4 @@ export async function preloadCrsDataForServerSideProving(
     const { Crs, GrumpkinCrs } = await import('@aztec-foundation/bb.js');
     await Promise.all([Crs.new(2 ** 25, undefined, log), GrumpkinCrs.new(2 ** 18, undefined, log)]);
   }
-}
-
-export function stringifyConfig(config: object): string {
-  return Object.entries(config)
-    .map(([key, value]) => `${key}=${jsonStringify(value)}`)
-    .join(' ');
 }

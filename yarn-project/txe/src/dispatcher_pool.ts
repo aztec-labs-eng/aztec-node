@@ -145,11 +145,6 @@ export class TXEDispatcherPool {
     this.readyPromise = this.init();
   }
 
-  /** Resolves once the shared protocol-contracts store is built. Workers spawn lazily on demand. */
-  public ready(): Promise<void> {
-    return this.readyPromise;
-  }
-
   private async init(): Promise<void> {
     const timer = new Timer();
     const { kvStore, schnorrClassId } = await buildSharedContractStore();

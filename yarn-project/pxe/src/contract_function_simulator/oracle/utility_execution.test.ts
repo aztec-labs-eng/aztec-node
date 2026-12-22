@@ -88,6 +88,7 @@ import type { PrivateEventStore } from '../../storage/private_event_store/privat
 import type { MessagingSecretSourcesStore } from '../../storage/tagging_store/messaging_secret_sources_store.js';
 import type { RecipientTaggingStore } from '../../storage/tagging_store/recipient_tagging_store.js';
 import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
+import { STREAM_KINDS } from '../../test_utils.js';
 import { AnchoredContractData } from '../anchored_contract_data.js';
 import { ContractFunctionSimulator } from '../contract_function_simulator.js';
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
@@ -96,7 +97,7 @@ import { BoundedVec } from '../noir-structs/bounded_vec.js';
 import type { EmbeddedCurvePoint } from '../noir-structs/embedded_curve_point.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import { EventValidationRequest } from '../noir-structs/event_validation_request.js';
-import { LEGACY_STREAM_KINDS, STREAM_KINDS } from '../noir-structs/messaging_secret_kind.js';
+import { LEGACY_STREAM_KINDS } from '../noir-structs/messaging_secret_kind.js';
 import type { NoteData } from '../noir-structs/note_data.js';
 import { NoteValidationRequest } from '../noir-structs/note_validation_request.js';
 import { Option } from '../noir-structs/option.js';
@@ -155,7 +156,6 @@ describe('Utility Execution test suite', () => {
     contractSyncService = mock<ContractSyncService>();
     l2TipsStore = mock<L2TipsProvider>();
     txResolver = new TxResolverService(aztecNode);
-    const capsuleArrays = new Map<string, Fr[][]>();
     anchorBlockHeader = BlockHeader.random();
     senderTaggingStore.getLastFinalizedIndex.mockResolvedValue(undefined);
     senderTaggingStore.getLastUsedIndex.mockResolvedValue(undefined);
@@ -167,13 +167,6 @@ describe('Utility Execution test suite', () => {
     l2TipsStore.getL2Tips.mockResolvedValue(makeL2Tips(anchorBlockHeader.globalVariables.blockNumber));
     aztecNode.getPrivateLogsByTags.mockImplementation(query => Promise.resolve(query.tags.map(() => [])));
 
-    capsuleStore.setCapsuleArray.mockImplementation((address, slot, content) => {
-      capsuleArrays.set(`${address.toString()}:${slot.toString()}`, content);
-      return Promise.resolve();
-    });
-    capsuleStore.readCapsuleArray.mockImplementation((address, slot) => {
-      return Promise.resolve(capsuleArrays.get(`${address.toString()}:${slot.toString()}`) ?? []);
-    });
     acirSimulator = new ContractFunctionSimulator({
       contractStore,
       contractClassService,

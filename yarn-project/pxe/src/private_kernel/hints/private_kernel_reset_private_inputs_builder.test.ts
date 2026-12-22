@@ -73,7 +73,7 @@ describe('PrivateKernelResetPrivateInputsBuilder', () => {
       actualDimensions: PrivateKernelResetDimensions,
       expectedDimensions: Partial<{ [K in DimensionName]: number }>,
     ) => {
-      const requested = builder.getRequestedDimensions();
+      const requested = builder['requestedDimensions'];
       for (const [name, value] of Object.entries(expectedDimensions)) {
         if (value === 0) {
           throw new Error(
@@ -596,7 +596,7 @@ describe('PrivateKernelResetPrivateInputsBuilder', () => {
       dimensionName: DimensionName,
       expectedValue: number,
     ) => {
-      const requested = builder.getRequestedDimensions();
+      const requested = builder['requestedDimensions'];
       // Requested dimension must match exactly.
       expect(requested[dimensionName]).toBe(expectedValue);
       // Actual dimensions (from config) must be at least as large.

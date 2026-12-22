@@ -117,11 +117,6 @@ export class PrivateKernelInputsProvider {
     return this.node.getNullifierMembershipWitness(await this.blockHeader.toBlockParameter(), nullifier);
   }
 
-  /** Returns the root of our note hash merkle tree. */
-  getNoteHashTreeRoot(): Fr {
-    return this.blockHeader.state.partial.noteHashTree.root;
-  }
-
   /**
    * Retrieves the sk_m corresponding to the pk_m hash.
    * @throws If the provided hash is not associated with any of the registered accounts.

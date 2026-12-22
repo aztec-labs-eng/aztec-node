@@ -1,5 +1,4 @@
 import { range } from '@aztec-labs/foundation/array';
-import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { AztecLMDBStoreV2, openTmpStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -239,261 +238,31 @@ describe('capsule data provider', () => {
     });
   });
 
-  describe('arrays', () => {
-    describe('appendToCapsuleArray', () => {
-      it('creates a new array', async () => {
-        const baseSlot = new Fr(3);
-        const array = range(4).map(x => [new Fr(x)]);
-
-        await capsuleStore.appendToCapsuleArray(contract, baseSlot, array, 'test', scope);
-
-        expect(await capsuleStore.getCapsule(contract, baseSlot, 'test', scope)).toEqual([new Fr(array.length)]);
-        for (const i of range(array.length)) {
-          expect(await capsuleStore.getCapsule(contract, baseSlot.add(new Fr(1 + i)), 'test', scope)).toEqual(array[i]);
-        }
-      });
-
-      it('appends to an existing array', async () => {
-        const baseSlot = new Fr(3);
-        const originalArray = range(4).map(x => [new Fr(x)]);
-
-        await capsuleStore.appendToCapsuleArray(contract, baseSlot, originalArray, 'test', scope);
-
-        const newElements = [[new Fr(13)], [new Fr(42)]];
-        await capsuleStore.appendToCapsuleArray(contract, baseSlot, newElements, 'test', scope);
-
-        const expectedLength = originalArray.length + newElements.length;
-
-        expect(await capsuleStore.getCapsule(contract, baseSlot, 'test', scope)).toEqual([new Fr(expectedLength)]);
-        for (const i of range(expectedLength)) {
-          expect(await capsuleStore.getCapsule(contract, baseSlot.add(new Fr(1 + i)), 'test', scope)).toEqual(
-            [...originalArray, ...newElements][i],
-          );
-        }
-      });
-    });
-
-    describe('readCapsuleArray', () => {
-      it('reads an empty array', async () => {
-        const baseSlot = new Fr(3);
-        const retrievedArray = await capsuleStore.readCapsuleArray(contract, baseSlot, 'test', scope);
-        expect(retrievedArray).toEqual([]);
-      });
-
-      it('reads an existing array', async () => {
-        const baseSlot = new Fr(3);
-        const storedArray = range(4).map(x => [new Fr(x)]);
-
-        await capsuleStore.appendToCapsuleArray(contract, baseSlot, storedArray, 'test', scope);
-
-        const retrievedArray = await capsuleStore.readCapsuleArray(contract, baseSlot, 'test', scope);
-        expect(retrievedArray).toEqual(storedArray);
-      });
-
-      it('throws on a corrupted array', async () => {
-        const baseSlot = new Fr(3);
-
-        // Store in the base slot a non-zero value, indicating a non-zero array length
-        await capsuleStore.setCapsule(contract, baseSlot, [new Fr(1)], 'test', scope);
-
-        // Reading should now fail as some of the capsules in the array are empty
-        await expect(capsuleStore.readCapsuleArray(contract, baseSlot, 'test', scope)).rejects.toThrow(
-          'Expected non-empty value',
-        );
-      });
-    });
-
-    describe('setCapsuleArray', () => {
-      it('sets an empty array', async () => {
-        const baseSlot = new Fr(3);
-        const newArray = range(4).map(x => [new Fr(x)]);
-
-        await capsuleStore.setCapsuleArray(contract, baseSlot, newArray, 'test', scope);
-
-        const retrievedArray = await capsuleStore.readCapsuleArray(contract, baseSlot, 'test', scope);
-        expect(retrievedArray).toEqual(newArray);
-      });
-
-      it('sets an existing shorter array', async () => {
-        const baseSlot = new Fr(3);
-
-        const originalArray = range(4, 0).map(x => [new Fr(x)]);
-        await capsuleStore.setCapsuleArray(contract, baseSlot, originalArray, 'test', scope);
-
-        const newArray = range(10, 10).map(x => [new Fr(x)]);
-        await capsuleStore.setCapsuleArray(contract, baseSlot, newArray, 'test', scope);
-
-        const retrievedArray = await capsuleStore.readCapsuleArray(contract, baseSlot, 'test', scope);
-        expect(retrievedArray).toEqual(newArray);
-      });
-
-      it('sets an existing longer array', async () => {
-        const baseSlot = new Fr(3);
-
-        const originalArray = range(10, 0).map(x => [new Fr(x)]);
-        await capsuleStore.setCapsuleArray(contract, baseSlot, originalArray, 'test', scope);
-
-        const newArray = range(4, 10).map(x => [new Fr(x)]);
-        await capsuleStore.setCapsuleArray(contract, baseSlot, newArray, 'test', scope);
-
-        const retrievedArray = await capsuleStore.readCapsuleArray(contract, baseSlot, 'test', scope);
-        expect(retrievedArray).toEqual(newArray);
-
-        // Not only do we read the expected array, but also all capsules past the new array length have been cleared
-        for (const i of range(originalArray.length - newArray.length)) {
-          expect(
-            await capsuleStore.getCapsule(contract, baseSlot.add(new Fr(1 + newArray.length + i)), 'test', scope),
-          ).toBeNull();
-        }
-      });
-
-      it('clears an existing array', async () => {
-        const baseSlot = new Fr(3);
-
-        const originalArray = range(10, 0).map(x => [new Fr(x)]);
-        await capsuleStore.setCapsuleArray(contract, baseSlot, originalArray, 'test', scope);
-
-        await capsuleStore.setCapsuleArray(contract, baseSlot, [], 'test', scope);
-
-        const retrievedArray = await capsuleStore.readCapsuleArray(contract, baseSlot, 'test', scope);
-        expect(retrievedArray).toEqual([]);
-
-        // All capsules from the original array have been cleared
-        for (const i of range(originalArray.length)) {
-          expect(await capsuleStore.getCapsule(contract, baseSlot.add(new Fr(1 + i)), 'test', scope)).toBeNull();
-        }
-      });
-    });
-  });
-
   describe('performance tests', () => {
     // These tests serve as a very simple (and perhaps fragile) of preventing performance regressions. Since we
     // currently lack infrastructure to track metrics and see their evolution, we instead run these tests with a fixed
     // timeout, causing failures if performance degrades too much.
     const TEST_TIMEOUT_MS = 10000;
 
-    // Capsules are being used to store arrays of private logs and of pending partial notes, both of which could reach
-    // the low thousands in high-usage scenarios. The operations which we expect to be reasonably fast when dealing with
-    // such arrays are creation (when syncing logs and sending them to the contract), appending (when discovering new
-    // partial notes), and copying (when deleting entries not at the end).
+    // Contracts can store arrays in capsules, one entry per slot, which could reach the low thousands of entries in
+    // high-usage scenarios. Deleting an entry that is not at the end copies all of those after it, so we expect copies
+    // of that size to be reasonably fast.
     // Each entry has a length of ARRAY_LENGTH, which is representative of these workloads.
     const NUMBER_OF_ITEMS = 5000;
     const ARRAY_LENGTH = 50;
 
     it(
-      'create large array by appending',
-      async () => {
-        await capsuleStore.appendToCapsuleArray(
-          contract,
-          new Fr(0),
-          times(NUMBER_OF_ITEMS, () => range(ARRAY_LENGTH).map(x => new Fr(x))),
-          'test',
-          scope,
-        );
-
-        await commit();
-      },
-      TEST_TIMEOUT_MS,
-    );
-
-    it(
-      'create large array by resetting',
-      async () => {
-        await capsuleStore.setCapsuleArray(
-          contract,
-          new Fr(0),
-          times(NUMBER_OF_ITEMS, () => range(ARRAY_LENGTH).map(x => new Fr(x))),
-          'test',
-          scope,
-        );
-
-        await commit();
-      },
-      TEST_TIMEOUT_MS,
-    );
-
-    it(
-      'append to large array',
-      async () => {
-        await capsuleStore.appendToCapsuleArray(
-          contract,
-          new Fr(0),
-          times(NUMBER_OF_ITEMS, () => range(ARRAY_LENGTH).map(x => new Fr(x))),
-          'test',
-          scope,
-        );
-
-        await commit();
-
-        // Append a single element
-        await capsuleStore.appendToCapsuleArray(
-          contract,
-          new Fr(0),
-          [range(ARRAY_LENGTH).map(x => new Fr(x))],
-          'test',
-          scope,
-        );
-
-        await commit();
-      },
-      TEST_TIMEOUT_MS,
-    );
-
-    it(
       'copy large number of elements',
       async () => {
-        await capsuleStore.appendToCapsuleArray(
-          contract,
-          new Fr(0),
-          times(NUMBER_OF_ITEMS, () => range(ARRAY_LENGTH).map(x => new Fr(x))),
-          'test',
-          scope,
-        );
+        const entry = range(ARRAY_LENGTH).map(x => new Fr(x));
+        for (const i of range(NUMBER_OF_ITEMS)) {
+          await capsuleStore.setCapsule(contract, new Fr(i), entry, 'test', scope);
+        }
 
         await commit();
 
         // We just move the entire thing one slot.
         await capsuleStore.copyCapsule(contract, new Fr(0), new Fr(1), NUMBER_OF_ITEMS, 'test', scope);
-
-        await commit();
-      },
-      TEST_TIMEOUT_MS,
-    );
-
-    it(
-      'read a large array',
-      async () => {
-        await capsuleStore.appendToCapsuleArray(
-          contract,
-          new Fr(0),
-          times(NUMBER_OF_ITEMS, () => range(ARRAY_LENGTH).map(x => new Fr(x))),
-          'test',
-          scope,
-        );
-
-        await commit();
-
-        await capsuleStore.readCapsuleArray(contract, new Fr(0), 'test', scope);
-
-        await commit();
-      },
-      TEST_TIMEOUT_MS,
-    );
-
-    it(
-      'clear a large array',
-      async () => {
-        await capsuleStore.appendToCapsuleArray(
-          contract,
-          new Fr(0),
-          times(NUMBER_OF_ITEMS, () => range(ARRAY_LENGTH).map(x => new Fr(x))),
-          'test',
-          scope,
-        );
-
-        await commit();
-
-        await capsuleStore.setCapsuleArray(contract, new Fr(0), [], 'test', scope);
 
         await commit();
       },
