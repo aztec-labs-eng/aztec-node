@@ -814,17 +814,10 @@ pub contract AMM {
             aztec::context::calls::UtilityCall::<27, 3, u128>::new(self.target_contract, selector, "get_amount_in_for_exact_out", serialized_params)
         }
 
-<<<<<<< HEAD
-        pub fn offchain_receive(self, messages: BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 16>) -> aztec::context::calls::UtilityCall<16, 913, ()> {
-            let serialized_params: [Field; 913] = <BoundedVec<aztec::messages::processing::offchain::OffchainMessage, 16> as aztec::protocol::traits::Serialize<N = 913>>::serialize(messages);
-            let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(248652898_Field);
-            aztec::context::calls::UtilityCall::<16, 913, ()>::new(self.target_contract, selector, "offchain_receive", serialized_params)
-=======
         pub fn offchain_receive(self, messages: aztec::ephemeral::EphemeralArray<aztec::messages::processing::offchain::OffchainMessage>) -> aztec::context::calls::UtilityCall<16, 1, ()> {
             let serialized_params: [Field; 1] = <aztec::unconstrained_array::UnconstrainedArray<aztec::messages::processing::offchain::OffchainMessage, aztec::ephemeral::EphemeralOracles> as aztec::protocol::traits::Serialize>::serialize(messages);
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(314929696_Field);
             aztec::context::calls::UtilityCall::<16, 1, ()>::new(self.target_contract, selector, "offchain_receive", serialized_params)
->>>>>>> 799679cdc2 (feat!: let utility functions take and return ephemeral arrays (#873))
         }
     }
 
