@@ -281,6 +281,36 @@ describe('SenderTaggingStore', () => {
           ),
         ).rejects.toThrow(/configured too low/);
       });
+
+      it.each(['storePendingIndexes', 'mergePendingIndexes'] as const)(
+        "%s allows a constrained secret's pending txs to run past the window",
+        async method => {
+          const constrainedSecret = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
+
+          for (let i = 0; i < UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN; i++) {
+            await taggingStore[method]([range(constrainedSecret, i)], TxHash.random(), 'test');
+          }
+
+          const firstIndexPastWindow = UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN;
+          await taggingStore[method]([range(constrainedSecret, firstIndexPastWindow)], TxHash.random(), 'test');
+
+          expect(await taggingStore.getLastUsedIndex(constrainedSecret, 'test')).toBe(firstIndexPastWindow);
+        },
+      );
+
+      it("allows storing a constrained secret's index beyond window length from finalized index", async () => {
+        const constrainedSecret = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
+        const finalizedTxHash = TxHash.random();
+        const finalizedIndex = 10;
+        const indexBeyondWindow = finalizedIndex + UNFINALIZED_TAGGING_INDEXES_WINDOW_LEN + 1;
+
+        await taggingStore.storePendingIndexes([range(constrainedSecret, finalizedIndex)], finalizedTxHash, 'test');
+        await taggingStore.finalizePendingIndexes([finalizedTxHash], 'test');
+
+        await taggingStore.storePendingIndexes([range(constrainedSecret, indexBeyondWindow)], TxHash.random(), 'test');
+
+        expect(await taggingStore.getLastUsedIndex(constrainedSecret, 'test')).toBe(indexBeyondWindow);
+      });
     });
   });
 
@@ -469,6 +499,15 @@ describe('SenderTaggingStore', () => {
       await expect(taggingStore.reserveIndex(secret1, 2, expirationTimestamp, 'test')).rejects.toThrow(
         /lower than or equal to the last used index 2/,
       );
+    });
+
+    it('throws when reserving an index of a constrained secret', async () => {
+      const constrainedSecret = await randomMessagingSecret(OnchainDeliveryMode.CONSTRAINED);
+
+      await expect(taggingStore.reserveIndex(constrainedSecret, 0, expirationTimestamp, 'test')).rejects.toThrow(
+        /only unconstrained secrets have reserved indexes/,
+      );
+      expect(await taggingStore.getLastUsedIndex(constrainedSecret, 'test')).toBeUndefined();
     });
 
     it('permits reserving the last index of the window', async () => {
