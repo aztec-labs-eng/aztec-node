@@ -1,7 +1,7 @@
 import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { GrumpkinScalar } from '@aztec-labs/foundation/curves/grumpkin';
-import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
+import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { allToCompletion } from '@aztec-labs/foundation/promise';
 import type { KeyStore } from '@aztec-labs/key-store';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -75,9 +75,8 @@ export class LogService {
     private readonly addressStore: AddressStore,
     private readonly scopes: AztecAddress[],
     private readonly changeSetId: ChangeSetId,
-    bindings?: LoggerBindings,
   ) {
-    this.log = createLogger('pxe:log_service', bindings);
+    this.log = createLogger('pxe:log_service');
   }
 
   /** Fetches all logs matching each request's tag, returning an array of log arrays (one per request). */

@@ -26,6 +26,7 @@ import { jest } from '@jest/globals';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
 import type { ContractSyncService } from '../../contract/contract_sync_service.js';
+import type { EventService } from '../../events/event_service.js';
 import type {
   AuthorizeClassicalOffchainDelivery,
   ClassicalOffchainDeliveryAuthorizationRequest,
@@ -37,17 +38,13 @@ import {
   type ResolveMessagingSecretStrategy,
   defaultMessagingSecretStrategy,
 } from '../../hooks/resolve_messaging_secret_strategy.js';
+import type { LogService } from '../../logs/log_service.js';
 import type { TxResolverService } from '../../messages/tx_resolver_service.js';
 import type { NoteService } from '../../notes/note_service.js';
 import { createPxeCaches } from '../../pxe_caches.js';
 import type { AddressStore } from '../../storage/address_store/address_store.js';
-import { CapsuleService } from '../../storage/capsule_store/capsule_service.js';
-import type { CapsuleStore } from '../../storage/capsule_store/capsule_store.js';
-import { FactService } from '../../storage/fact_store/index.js';
-import type { FactStore } from '../../storage/fact_store/index.js';
-import type { PrivateEventStore } from '../../storage/private_event_store/private_event_store.js';
-import type { MessagingSecretSourcesStore } from '../../storage/tagging_store/messaging_secret_sources_store.js';
-import type { RecipientTaggingStore } from '../../storage/tagging_store/recipient_tagging_store.js';
+import type { CapsuleService } from '../../storage/capsule_store/capsule_service.js';
+import type { FactService } from '../../storage/fact_store/index.js';
 import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
 import type { AnchoredContractData } from '../anchored_contract_data.js';
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
@@ -781,13 +778,12 @@ describe('PrivateExecutionOracle', () => {
       addressStore: mock<AddressStore>(),
       aztecNode: mock<AztecNode>(),
       senderTaggingStore: mock<SenderTaggingStore>(),
-      recipientTaggingStore: mock<RecipientTaggingStore>(),
-      messagingSecretSourcesStore: mock<MessagingSecretSourcesStore>(),
       caches: createPxeCaches(),
       noteService: mock<NoteService>(),
-      capsuleService: new CapsuleService(mock<CapsuleStore>(), []),
-      factService: new FactService(mock<FactStore>(), []),
-      privateEventStore: mock<PrivateEventStore>(),
+      capsuleService: mock<CapsuleService>(),
+      factService: mock<FactService>(),
+      logService: mock<LogService>(),
+      eventService: mock<EventService>(),
       txResolver: mock<TxResolverService>(),
       contractSyncService: mock<ContractSyncService>(),
       l2TipsStore: mock<L2TipsProvider>(),

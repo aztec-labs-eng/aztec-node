@@ -81,7 +81,9 @@ import type { _MockProxy } from 'jest-mock-extended/lib/Mock.js';
 
 import type { ContractClassService } from '../../contract/contract_class_service.js';
 import type { ContractSyncService } from '../../contract/contract_sync_service.js';
+import { EventService } from '../../events/event_service.js';
 import type { UtilityCallAuthorizationRequest } from '../../hooks/authorize_utility_call.js';
+import { LogService } from '../../logs/log_service.js';
 import { TxResolverService } from '../../messages/tx_resolver_service.js';
 import { NoteService } from '../../notes/note_service.js';
 import { createPxeCaches } from '../../pxe_caches.js';
@@ -1808,6 +1810,7 @@ describe('Utility Execution test suite', () => {
     const makeOracle = (overrides?: Partial<UtilityExecutionOracleArgs> & { contractAddress?: AztecAddress }) => {
       const { contractAddress: contractAddressOverride, ...rest } = overrides ?? {};
       const scopes = rest.scopes ?? [];
+      const changeSetId = 'test-change-set-id';
       return new UtilityExecutionOracle({
         callContext: CallContext.from({
           msgSender: AztecAddress.NULL_MSG_SENDER,
@@ -1822,19 +1825,27 @@ describe('Utility Execution test suite', () => {
         keyStore,
         addressStore,
         aztecNode,
-        recipientTaggingStore,
-        messagingSecretSourcesStore,
-        caches: createPxeCaches(),
-        noteService: new NoteService(noteStore, aztecNode, anchorBlockHeader, scopes, 'test-change-set-id'),
-        capsuleService: new CapsuleService(capsuleStore, scopes),
-        factService: new FactService(factStore, scopes),
-        privateEventStore,
+        noteService: new NoteService(noteStore, aztecNode, anchorBlockHeader, scopes, changeSetId),
+        capsuleService: new CapsuleService(capsuleStore, scopes, changeSetId),
+        factService: new FactService(factStore, l2TipsStore, scopes, changeSetId),
+        logService: new LogService(
+          aztecNode,
+          anchorBlockHeader,
+          l2TipsStore,
+          keyStore,
+          recipientTaggingStore,
+          createPxeCaches().siloedTags,
+          messagingSecretSourcesStore,
+          addressStore,
+          scopes,
+          changeSetId,
+        ),
+        eventService: new EventService(anchorBlockHeader, privateEventStore, changeSetId),
         txResolver,
         contractSyncService,
-        changeSetId: 'test-change-set-id',
+        changeSetId,
         noteCache: undefined,
         scopes,
-        l2TipsStore,
         simulator,
         utilityExecutor: () => Promise.resolve(),
         transientArrayService: new TransientArrayService(),

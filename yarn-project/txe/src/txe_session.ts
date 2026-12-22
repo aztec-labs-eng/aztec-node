@@ -12,8 +12,10 @@ import {
   CapsuleService,
   CapsuleStore,
   ContractStore,
+  EventService,
   FactService,
   FactStore,
+  LogService,
   MessagingSecretSourcesStore,
   NoteService,
   NoteStore,
@@ -811,14 +813,9 @@ export class TXESession implements TXESessionStateHandler {
     // a single transaction with the effects of what was done in the test.
     const anchorBlock = await this.stateMachine.node.getBlock(anchorBlockNumber ?? 'latest').then(b => b?.header);
 
-    const noteService = new NoteService(
-      this.noteStore,
-      this.stateMachine.node,
-      anchorBlock!,
-      await this.keyStore.getAccounts(),
-      this.currentChangeSetId,
-    );
-    await noteService.syncNoteNullifiers(contractAddress);
+    const scopes = await this.keyStore.getAccounts();
+    const services = this.buildServices(anchorBlock!, scopes);
+    await services.noteService.syncNoteNullifiers(contractAddress);
     const latestBlock = await this.stateMachine.node.getBlock('latest').then(b => b?.header);
 
     const nextBlockGlobalVariables = makeGlobalVariables(undefined, {
@@ -857,17 +854,12 @@ export class TXESession implements TXESessionStateHandler {
       addressStore: this.addressStore,
       aztecNode: this.stateMachine.node,
       senderTaggingStore: this.senderTaggingStore,
-      recipientTaggingStore: this.recipientTaggingStore,
-      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
       caches: this.caches,
-      noteService,
-      capsuleService: new CapsuleService(this.capsuleStore, await this.keyStore.getAccounts()),
-      factService: new FactService(this.factStore, await this.keyStore.getAccounts()),
-      privateEventStore: this.privateEventStore,
+      ...services,
       contractSyncService: this.stateMachine.contractSyncService,
       l2TipsStore: this.stateMachine.l2TipsProvider,
       changeSetId: this.currentChangeSetId,
-      scopes: await this.keyStore.getAccounts(),
+      scopes,
       txResolver: this.stateMachine.txResolver,
       simulator: new WASMSimulator(),
       hooks: this.buildExecutionHooks(anchorBlock!, taggingIndexCache),
@@ -933,14 +925,9 @@ export class TXESession implements TXESessionStateHandler {
     // we perform this. We therefore search for known nullifiers now, as otherwise notes that were nullified would not
     // be removed from the database.
     // TODO(#12553): make the synchronizer sync here instead and remove this
-    const noteService = new NoteService(
-      this.noteStore,
-      this.stateMachine.node,
-      anchorBlockHeader,
-      await this.keyStore.getAccounts(),
-      this.currentChangeSetId,
-    );
-    await noteService.syncNoteNullifiers(contractAddress);
+    const scopes = await this.keyStore.getAccounts();
+    const services = this.buildServices(anchorBlockHeader, scopes);
+    await services.noteService.syncNoteNullifiers(contractAddress);
 
     this.oracleHandler = new UtilityExecutionOracle({
       callContext: CallContext.from({
@@ -961,19 +948,12 @@ export class TXESession implements TXESessionStateHandler {
       keyStore: this.keyStore,
       addressStore: this.addressStore,
       aztecNode: this.stateMachine.node,
-      recipientTaggingStore: this.recipientTaggingStore,
-      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
-      caches: this.caches,
-      noteService,
-      capsuleService: new CapsuleService(this.capsuleStore, await this.keyStore.getAccounts()),
-      factService: new FactService(this.factStore, await this.keyStore.getAccounts()),
-      privateEventStore: this.privateEventStore,
+      ...services,
       txResolver: this.stateMachine.txResolver,
       contractSyncService: this.stateMachine.contractSyncService,
-      l2TipsStore: this.stateMachine.l2TipsProvider,
       changeSetId: this.currentChangeSetId,
       noteCache: undefined,
-      scopes: await this.keyStore.getAccounts(),
+      scopes,
       simulator: new WASMSimulator(),
       utilityExecutor: this.utilityExecutorForContractSync(anchorBlockHeader),
       hooks: this.buildExecutionHooks(anchorBlockHeader),
@@ -1103,22 +1083,9 @@ export class TXESession implements TXESessionStateHandler {
         keyStore: this.keyStore,
         addressStore: this.addressStore,
         aztecNode: this.stateMachine.node,
-        recipientTaggingStore: this.recipientTaggingStore,
-        messagingSecretSourcesStore: this.messagingSecretSourcesStore,
-        caches: this.caches,
-        noteService: new NoteService(
-          this.noteStore,
-          this.stateMachine.node,
-          anchorBlock,
-          scopes,
-          this.currentChangeSetId,
-        ),
-        capsuleService: new CapsuleService(this.capsuleStore, scopes),
-        factService: new FactService(this.factStore, scopes),
-        privateEventStore: this.privateEventStore,
+        ...this.buildServices(anchorBlock!, scopes),
         txResolver: this.stateMachine.txResolver,
         contractSyncService: this.stateMachine.contractSyncService,
-        l2TipsStore: this.stateMachine.l2TipsProvider,
         changeSetId: this.currentChangeSetId,
         noteCache: undefined,
         scopes,
@@ -1149,6 +1116,37 @@ export class TXESession implements TXESessionStateHandler {
     } catch (err) {
       throw createSimulationError(err instanceof Error ? err : new Error('Unknown error during utility execution'));
     }
+  }
+
+  /**
+   * The services that an oracle accesses the stores through during a single run. They are limited to `scopes`, anchored
+   * at `anchorBlockHeader`, and stage their writes in the current change set, so each run needs its own.
+   */
+  private buildServices(anchorBlockHeader: BlockHeader, scopes: AztecAddress[]) {
+    return {
+      noteService: new NoteService(
+        this.noteStore,
+        this.stateMachine.node,
+        anchorBlockHeader,
+        scopes,
+        this.currentChangeSetId,
+      ),
+      capsuleService: new CapsuleService(this.capsuleStore, scopes, this.currentChangeSetId),
+      factService: new FactService(this.factStore, this.stateMachine.l2TipsProvider, scopes, this.currentChangeSetId),
+      logService: new LogService(
+        this.stateMachine.node,
+        anchorBlockHeader,
+        this.stateMachine.l2TipsProvider,
+        this.keyStore,
+        this.recipientTaggingStore,
+        this.caches.siloedTags,
+        this.messagingSecretSourcesStore,
+        this.addressStore,
+        scopes,
+        this.currentChangeSetId,
+      ),
+      eventService: new EventService(anchorBlockHeader, this.privateEventStore, this.currentChangeSetId),
+    };
   }
 
   /**

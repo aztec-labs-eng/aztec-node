@@ -19,7 +19,7 @@ describe('CapsuleService', () => {
     allowedScope = await AztecAddress.random();
     disallowedScope = await AztecAddress.random();
     capsuleStore = new CapsuleStore(await openTmpStore('capsule_service_test'));
-    capsuleService = new CapsuleService(capsuleStore, [allowedScope]);
+    capsuleService = new CapsuleService(capsuleStore, [allowedScope], changeSetId);
     capsuleStore.beginChangeSet(changeSetId);
   });
 
@@ -28,25 +28,25 @@ describe('CapsuleService', () => {
     const capsule = [new Fr(42)];
 
     it('setCapsule rejects a disallowed scope', () => {
-      expect(() => capsuleService.setCapsule(contract, slot, capsule, changeSetId, disallowedScope)).toThrow(
+      expect(() => capsuleService.setCapsule(contract, slot, capsule, disallowedScope)).toThrow(
         'is not in the allowed scopes list',
       );
     });
 
     it('getCapsule rejects a disallowed scope', async () => {
-      await expect(capsuleService.getCapsule(contract, slot, changeSetId, disallowedScope)).rejects.toThrow(
+      await expect(capsuleService.getCapsule(contract, slot, disallowedScope)).rejects.toThrow(
         'is not in the allowed scopes list',
       );
     });
 
     it('deleteCapsule rejects a disallowed scope', () => {
-      expect(() => capsuleService.deleteCapsule(contract, slot, changeSetId, disallowedScope)).toThrow(
+      expect(() => capsuleService.deleteCapsule(contract, slot, disallowedScope)).toThrow(
         'is not in the allowed scopes list',
       );
     });
 
     it('copyCapsule rejects a disallowed scope', () => {
-      expect(() => capsuleService.copyCapsule(contract, slot, new Fr(5), 1, changeSetId, disallowedScope)).toThrow(
+      expect(() => capsuleService.copyCapsule(contract, slot, new Fr(5), 1, disallowedScope)).toThrow(
         'is not in the allowed scopes list',
       );
     });
@@ -55,45 +55,45 @@ describe('CapsuleService', () => {
       const scope = allowedScope;
 
       // setCapsule + getCapsule
-      await capsuleService.setCapsule(contract, slot, capsule, changeSetId, scope);
-      expect(await capsuleService.getCapsule(contract, slot, changeSetId, scope)).toEqual(capsule);
+      await capsuleService.setCapsule(contract, slot, capsule, scope);
+      expect(await capsuleService.getCapsule(contract, slot, scope)).toEqual(capsule);
 
       // deleteCapsule
-      await capsuleService.deleteCapsule(contract, slot, changeSetId, scope);
-      expect(await capsuleService.getCapsule(contract, slot, changeSetId, scope)).toBeNull();
+      await capsuleService.deleteCapsule(contract, slot, scope);
+      expect(await capsuleService.getCapsule(contract, slot, scope)).toBeNull();
 
       // copyCapsule
-      await capsuleService.setCapsule(contract, slot, capsule, changeSetId, scope);
-      await capsuleService.copyCapsule(contract, slot, new Fr(5), 1, changeSetId, scope);
-      expect(await capsuleService.getCapsule(contract, new Fr(5), changeSetId, scope)).toEqual(capsule);
+      await capsuleService.setCapsule(contract, slot, capsule, scope);
+      await capsuleService.copyCapsule(contract, slot, new Fr(5), 1, scope);
+      expect(await capsuleService.getCapsule(contract, new Fr(5), scope)).toEqual(capsule);
     });
 
     it('address zero is always allowed even if not in the scopes list', async () => {
       const scope = AztecAddress.ZERO;
 
       // setCapsule + getCapsule
-      await capsuleService.setCapsule(contract, slot, capsule, changeSetId, scope);
-      expect(await capsuleService.getCapsule(contract, slot, changeSetId, scope)).toEqual(capsule);
+      await capsuleService.setCapsule(contract, slot, capsule, scope);
+      expect(await capsuleService.getCapsule(contract, slot, scope)).toEqual(capsule);
 
       // deleteCapsule
-      await capsuleService.deleteCapsule(contract, slot, changeSetId, scope);
-      expect(await capsuleService.getCapsule(contract, slot, changeSetId, scope)).toBeNull();
+      await capsuleService.deleteCapsule(contract, slot, scope);
+      expect(await capsuleService.getCapsule(contract, slot, scope)).toBeNull();
 
       // copyCapsule
-      await capsuleService.setCapsule(contract, slot, capsule, changeSetId, scope);
-      await capsuleService.copyCapsule(contract, slot, new Fr(5), 1, changeSetId, scope);
-      expect(await capsuleService.getCapsule(contract, new Fr(5), changeSetId, scope)).toEqual(capsule);
+      await capsuleService.setCapsule(contract, slot, capsule, scope);
+      await capsuleService.copyCapsule(contract, slot, new Fr(5), 1, scope);
+      expect(await capsuleService.getCapsule(contract, new Fr(5), scope)).toEqual(capsule);
     });
 
     it('empty allowed scopes rejects requests', async () => {
-      const noScopesService = new CapsuleService(capsuleStore, []);
+      const noScopesService = new CapsuleService(capsuleStore, [], changeSetId);
       const scope = allowedScope;
       const err = 'is not in the allowed scopes list';
 
-      expect(() => noScopesService.setCapsule(contract, slot, capsule, changeSetId, scope)).toThrow(err);
-      await expect(noScopesService.getCapsule(contract, slot, changeSetId, scope)).rejects.toThrow(err);
-      expect(() => noScopesService.deleteCapsule(contract, slot, changeSetId, scope)).toThrow(err);
-      expect(() => noScopesService.copyCapsule(contract, slot, new Fr(5), 1, changeSetId, scope)).toThrow(err);
+      expect(() => noScopesService.setCapsule(contract, slot, capsule, scope)).toThrow(err);
+      await expect(noScopesService.getCapsule(contract, slot, scope)).rejects.toThrow(err);
+      expect(() => noScopesService.deleteCapsule(contract, slot, scope)).toThrow(err);
+      expect(() => noScopesService.copyCapsule(contract, slot, new Fr(5), 1, scope)).toThrow(err);
     });
   });
 });

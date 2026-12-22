@@ -1,17 +1,14 @@
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { allToCompletion } from '@aztec-labs/foundation/promise';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import type { L2Tips, L2TipsProvider } from '@aztec-labs/stdlib/block';
 
 import { assertAllowedScope } from '../allowed_scopes.js';
 import type { ChangeSetId } from '../staged_write_coordinator.js';
 import type { FactScope } from './fact_scope.js';
 import type { FactStore } from './fact_store.js';
 import type { BlockReference, FactCollectionKey, FactCollectionTypeKey } from './fact_store_keys.js';
-import {
-  type FactCollectionWithOriginState,
-  type FactWithOriginState,
-  type TipBlockNumbers,
-  toFactWithOriginState,
-} from './origin_state.js';
+import { type FactCollectionWithOriginState, type FactWithOriginState, toFactWithOriginState } from './origin_state.js';
 import type { Fact } from './stored_fact.js';
 
 /**
@@ -19,11 +16,15 @@ import type { Fact } from './stored_fact.js';
  *
  * Each method asserts scope validity before delegating to FactStore, gating which accounts a contract may record facts
  * under or read facts from. The public scope belongs to no account, so it is always allowed.
+ *
+ * The facts it returns carry the current chain state of their origin block.
  */
 export class FactService {
   constructor(
     private readonly factStore: FactStore,
+    private readonly l2TipsStore: L2TipsProvider,
     private readonly allowedScopes: AztecAddress[],
+    private readonly changeSetId: ChangeSetId,
   ) {}
 
   recordFact(
@@ -31,24 +32,22 @@ export class FactService {
     factTypeId: Fr,
     payload: Fr[],
     originBlock: BlockReference | undefined,
-    changeSetId: ChangeSetId,
   ): Promise<void> {
     this.#assertAllowedFactScope(factCollectionKey.scope);
-    return this.factStore.recordFact(factCollectionKey, factTypeId, payload, originBlock, changeSetId);
+    return this.factStore.recordFact(factCollectionKey, factTypeId, payload, originBlock, this.changeSetId);
   }
 
-  deleteFactCollection(factCollectionKey: FactCollectionKey, changeSetId: ChangeSetId): Promise<void> {
+  deleteFactCollection(factCollectionKey: FactCollectionKey): Promise<void> {
     this.#assertAllowedFactScope(factCollectionKey.scope);
-    return this.factStore.deleteFactCollection(factCollectionKey, changeSetId);
+    return this.factStore.deleteFactCollection(factCollectionKey, this.changeSetId);
   }
 
-  async getFactCollection(
-    factCollectionKey: FactCollectionKey,
-    tips: TipBlockNumbers,
-    changeSetId: ChangeSetId,
-  ): Promise<FactCollectionWithOriginState | undefined> {
+  async getFactCollection(factCollectionKey: FactCollectionKey): Promise<FactCollectionWithOriginState | undefined> {
     this.#assertAllowedFactScope(factCollectionKey.scope);
-    const collection = await this.factStore.getFactCollection(factCollectionKey, changeSetId);
+    const [tips, collection] = await allToCompletion([
+      this.l2TipsStore.getL2Tips(),
+      this.factStore.getFactCollection(factCollectionKey, this.changeSetId),
+    ]);
     if (!collection) {
       return undefined;
     }
@@ -57,11 +56,12 @@ export class FactService {
 
   async getFactCollectionsByType(
     factCollectionTypeKey: FactCollectionTypeKey,
-    tips: TipBlockNumbers,
-    changeSetId: ChangeSetId,
   ): Promise<FactCollectionWithOriginState[]> {
     this.#assertAllowedFactScope(factCollectionTypeKey.scope);
-    const collections = await this.factStore.getFactCollectionsByType(factCollectionTypeKey, changeSetId);
+    const [tips, collections] = await allToCompletion([
+      this.l2TipsStore.getL2Tips(),
+      this.factStore.getFactCollectionsByType(factCollectionTypeKey, this.changeSetId),
+    ]);
     return collections.map(collection => ({ key: collection.key, facts: this.#annotate(collection.facts, tips) }));
   }
 
@@ -79,7 +79,7 @@ export class FactService {
     }
   }
 
-  #annotate(facts: Fact[], tips: TipBlockNumbers): FactWithOriginState[] {
+  #annotate(facts: Fact[], tips: L2Tips): FactWithOriginState[] {
     return facts.map(fact => toFactWithOriginState(fact, tips));
   }
 }

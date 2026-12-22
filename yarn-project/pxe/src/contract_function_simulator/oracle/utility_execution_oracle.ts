@@ -25,7 +25,7 @@ import { StandardContractAddress } from '@aztec-labs/standard-contracts/data';
 import { type FunctionCall, FunctionSelector } from '@aztec-labs/stdlib/abi';
 import type { AuthWitness } from '@aztec-labs/stdlib/auth-witness';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { BlockHash, type BlockParameter, type L2TipsProvider } from '@aztec-labs/stdlib/block';
+import { BlockHash, type BlockParameter } from '@aztec-labs/stdlib/block';
 import type { CompleteAddress, ContractInstancePreimageWithAddress, PartialAddress } from '@aztec-labs/stdlib/contract';
 import { siloNullifier } from '@aztec-labs/stdlib/hash';
 import { type AztecNode, MAX_RPC_LEN } from '@aztec-labs/stdlib/interfaces/client';
@@ -71,27 +71,19 @@ import { Buffer } from 'buffer';
 
 import type { ContractSyncService } from '../../contract/contract_sync_service.js';
 import { createContractLogger, logContractMessage, stripAztecnrLogPrefix } from '../../contract_logging.js';
-import { EventService, type EventValidationTxData } from '../../events/event_service.js';
+import type { EventService, EventValidationTxData } from '../../events/event_service.js';
 import type { UtilityCallAuthorizationRequest } from '../../hooks/authorize_utility_call.js';
 import type { ExecutionHooks } from '../../hooks/index.js';
-import {
-  LogService,
-  type RetrievedTaggedLog,
-  type RetrievedTaggedLogWithMessagingSecret,
-} from '../../logs/log_service.js';
+import type { LogService, RetrievedTaggedLog, RetrievedTaggedLogWithMessagingSecret } from '../../logs/log_service.js';
 import { type TxOnchainContext, TxResolverService } from '../../messages/tx_resolver_service.js';
 import type { NoteService, NoteValidationTxData } from '../../notes/note_service.js';
 import { ORACLE_VERSION_MAJOR, ORACLE_VERSION_MINOR, isOracleVersionAtLeast } from '../../oracle_version.js';
-import type { PxeCaches } from '../../pxe_caches.js';
 import type { AddressStore } from '../../storage/address_store/address_store.js';
 import { assertAllowedScope } from '../../storage/allowed_scopes.js';
 import type { CapsuleService } from '../../storage/capsule_store/capsule_service.js';
-import { FactCollectionKey, FactCollectionTypeKey, anchoredTipBlockNumbers } from '../../storage/fact_store/index.js';
+import { FactCollectionKey, FactCollectionTypeKey } from '../../storage/fact_store/index.js';
 import type { BlockReference, FactScope, FactService } from '../../storage/fact_store/index.js';
-import type { PrivateEventStore } from '../../storage/private_event_store/private_event_store.js';
 import type { ChangeSetId } from '../../storage/staged_write_coordinator.js';
-import type { MessagingSecretSourcesStore } from '../../storage/tagging_store/messaging_secret_sources_store.js';
-import type { RecipientTaggingStore } from '../../storage/tagging_store/recipient_tagging_store.js';
 import type { AnchoredContractData } from '../anchored_contract_data.js';
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
 import {
@@ -144,16 +136,13 @@ export type UtilityExecutionOracleArgs = {
   keyStore: KeyStore;
   addressStore: AddressStore;
   aztecNode: AztecNode;
-  recipientTaggingStore: RecipientTaggingStore;
-  messagingSecretSourcesStore: MessagingSecretSourcesStore;
-  caches: PxeCaches;
   noteService: NoteService;
   capsuleService: CapsuleService;
   factService: FactService;
-  privateEventStore: PrivateEventStore;
+  logService: LogService;
+  eventService: EventService;
   txResolver: TxResolverService;
   contractSyncService: ContractSyncService;
-  l2TipsStore: L2TipsProvider;
   changeSetId: ChangeSetId;
   /**
    * The pending notes and nullifiers of the transaction this function runs in, or `undefined` when it runs outside of
@@ -204,16 +193,13 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   protected readonly keyStore: KeyStore;
   protected readonly addressStore: AddressStore;
   protected readonly aztecNode: AztecNode;
-  protected readonly recipientTaggingStore: RecipientTaggingStore;
-  protected readonly messagingSecretSourcesStore: MessagingSecretSourcesStore;
-  protected readonly caches: PxeCaches;
   protected readonly noteService: NoteService;
   protected readonly capsuleService: CapsuleService;
   protected readonly factService: FactService;
-  protected readonly privateEventStore: PrivateEventStore;
+  protected readonly logService: LogService;
+  protected readonly eventService: EventService;
   protected readonly txResolver: TxResolverService;
   protected readonly contractSyncService: ContractSyncService;
-  protected readonly l2TipsStore: L2TipsProvider;
   protected readonly changeSetId: ChangeSetId;
   protected readonly noteCache: ExecutionNoteCache | undefined;
   protected logger: ReturnType<typeof createLogger>;
@@ -231,16 +217,13 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     this.keyStore = args.keyStore;
     this.addressStore = args.addressStore;
     this.aztecNode = args.aztecNode;
-    this.recipientTaggingStore = args.recipientTaggingStore;
-    this.messagingSecretSourcesStore = args.messagingSecretSourcesStore;
-    this.caches = args.caches;
     this.noteService = args.noteService;
     this.capsuleService = args.capsuleService;
     this.factService = args.factService;
-    this.privateEventStore = args.privateEventStore;
+    this.logService = args.logService;
+    this.eventService = args.eventService;
     this.txResolver = args.txResolver;
     this.contractSyncService = args.contractSyncService;
-    this.l2TipsStore = args.l2TipsStore;
     this.changeSetId = args.changeSetId;
     this.noteCache = args.noteCache;
     this.logger = args.log ?? createLogger('simulator:client_view_context');
@@ -859,8 +842,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       .readAll(this.ephemeralArrayService)
       .map(ps => new MessagingSecret(ps.secret, this.contractAddress, ps.mode));
 
-    const logService = this.#createLogService();
-    const retrievedLogs = await logService.fetchTaggedLogs(
+    const retrievedLogs = await this.logService.fetchTaggedLogs(
       this.contractAddress,
       scope,
       secretKinds,
@@ -871,22 +853,6 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     this.#cacheValidationTxData(retrievedLogs);
 
     return EphemeralArray.fromValues(this.ephemeralArrayService, retrievedLogs.map(toPendingTaggedLog));
-  }
-
-  #createLogService(): LogService {
-    return new LogService(
-      this.aztecNode,
-      this.anchorBlockHeader,
-      this.l2TipsStore,
-      this.keyStore,
-      this.recipientTaggingStore,
-      this.caches.siloedTags,
-      this.messagingSecretSourcesStore,
-      this.addressStore,
-      this.scopes,
-      this.changeSetId,
-      this.logger.getBindings(),
-    );
   }
 
   public async validateAndStoreEnqueuedNotesAndEvents(
@@ -919,11 +885,9 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       ...eventValidationRequests.map(r => r.txHash),
     ]);
 
-    const eventService = new EventService(this.anchorBlockHeader, this.privateEventStore, this.changeSetId);
-
     await allToCompletion([
       this.noteService.validateAndStoreNotes(noteValidationRequests, scope, validationTxData),
-      eventService.validateAndStoreEvents(eventValidationRequests, scope, validationTxData),
+      this.eventService.validateAndStoreEvents(eventValidationRequests, scope, validationTxData),
     ]);
   }
 
@@ -931,9 +895,8 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     requests: EphemeralArray<LogRetrievalRequest>,
   ): Promise<EphemeralArray<EphemeralArray<LogRetrievalResponse>>> {
     const logRetrievalRequests = requests.readAll(this.ephemeralArrayService);
-    const logService = this.#createLogService();
 
-    const retrievedLogsPerRequest = await logService.fetchLogsByTag(this.contractAddress, logRetrievalRequests);
+    const retrievedLogsPerRequest = await this.logService.fetchLogsByTag(this.contractAddress, logRetrievalRequests);
 
     this.#cacheValidationTxData(retrievedLogsPerRequest.flat());
 
@@ -985,7 +948,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
 
   public setCapsule(contractAddress: AztecAddress, slot: Fr, capsule: Fr[], scope: AztecAddress): Promise<void> {
     this.#assertOwnContract(contractAddress);
-    return this.capsuleService.setCapsule(contractAddress, slot, capsule, this.changeSetId, scope);
+    return this.capsuleService.setCapsule(contractAddress, slot, capsule, scope);
   }
 
   public async getCapsule(
@@ -995,13 +958,13 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     scope: AztecAddress,
   ): Promise<Option<Fr[]>> {
     this.#assertOwnContract(contractAddress);
-    const values = await this.capsuleService.getCapsule(contractAddress, slot, this.changeSetId, scope, this.capsules);
+    const values = await this.capsuleService.getCapsule(contractAddress, slot, scope, this.capsules);
     return values ? Option.some(values) : Option.none({ length: tSize });
   }
 
   public deleteCapsule(contractAddress: AztecAddress, slot: Fr, scope: AztecAddress): Promise<void> {
     this.#assertOwnContract(contractAddress);
-    return this.capsuleService.deleteCapsule(contractAddress, slot, this.changeSetId, scope);
+    return this.capsuleService.deleteCapsule(contractAddress, slot, scope);
   }
 
   public copyCapsule(
@@ -1012,7 +975,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     scope: AztecAddress,
   ): Promise<void> {
     this.#assertOwnContract(contractAddress);
-    return this.capsuleService.copyCapsule(contractAddress, srcSlot, dstSlot, numEntries, this.changeSetId, scope);
+    return this.capsuleService.copyCapsule(contractAddress, srcSlot, dstSlot, numEntries, scope);
   }
 
   /**
@@ -1043,7 +1006,6 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       factTypeId,
       payload.readAll(this.ephemeralArrayService),
       originBlock.isSome() ? originBlock.value : undefined,
-      this.changeSetId,
     );
   }
 
@@ -1059,7 +1021,6 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     this.#assertOwnContract(contractAddress);
     return this.factService.deleteFactCollection(
       new FactCollectionKey(contractAddress, scope, factCollectionTypeId, factCollectionId),
-      this.changeSetId,
     );
   }
 
@@ -1073,11 +1034,8 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     factCollectionId: Fr,
   ): Promise<Option<FactCollection>> {
     this.#assertOwnContract(contractAddress);
-    const tips = anchoredTipBlockNumbers(await this.l2TipsStore.getL2Tips(), this.anchorBlockHeader.getBlockNumber());
     const collection = await this.factService.getFactCollection(
       new FactCollectionKey(contractAddress, scope, factCollectionTypeId, factCollectionId),
-      tips,
-      this.changeSetId,
     );
     return collection
       ? Option.some(
@@ -1100,11 +1058,8 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     factCollectionTypeId: Fr,
   ): Promise<EphemeralArray<FactCollection>> {
     this.#assertOwnContract(contractAddress);
-    const tips = anchoredTipBlockNumbers(await this.l2TipsStore.getL2Tips(), this.anchorBlockHeader.getBlockNumber());
     const collections = await this.factService.getFactCollectionsByType(
       new FactCollectionTypeKey(contractAddress, scope, factCollectionTypeId),
-      tips,
-      this.changeSetId,
     );
     return EphemeralArray.fromValues(
       this.ephemeralArrayService,
@@ -1455,16 +1410,13 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       keyStore: this.keyStore,
       addressStore: this.addressStore,
       aztecNode: this.aztecNode,
-      recipientTaggingStore: this.recipientTaggingStore,
-      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
-      caches: this.caches,
       noteService: this.noteService,
       capsuleService: this.capsuleService,
       factService: this.factService,
-      privateEventStore: this.privateEventStore,
+      logService: this.logService,
+      eventService: this.eventService,
       txResolver: this.txResolver,
       contractSyncService: this.contractSyncService,
-      l2TipsStore: this.l2TipsStore,
       changeSetId: this.changeSetId,
       noteCache: this.noteCache,
       scopes: this.scopes,

@@ -98,7 +98,9 @@ import {
 
 import type { ContractClassService } from '../contract/contract_class_service.js';
 import type { ContractSyncService } from '../contract/contract_sync_service.js';
+import { EventService } from '../events/event_service.js';
 import type { ExecutionHooks, ResolveExpirationAndPadding, TxSideEffectCounts } from '../hooks/index.js';
+import { LogService } from '../logs/log_service.js';
 import type { TxResolverService } from '../messages/tx_resolver_service.js';
 import { NoteService } from '../notes/note_service.js';
 import { applyExpirationAndPaddingHook, makePadding } from '../private_kernel/hints/expiration_and_padding.js';
@@ -308,13 +310,8 @@ export class ContractFunctionSimulator {
       addressStore: this.addressStore,
       aztecNode: this.aztecNode,
       senderTaggingStore: this.senderTaggingStore,
-      recipientTaggingStore: this.recipientTaggingStore,
-      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
       caches: this.caches,
-      noteService: new NoteService(this.noteStore, this.aztecNode, anchorBlockHeader, scopes, changeSetId),
-      capsuleService: new CapsuleService(this.capsuleStore, scopes),
-      factService: new FactService(this.factStore, scopes),
-      privateEventStore: this.privateEventStore,
+      ...this.#buildServices(anchorBlockHeader, scopes, changeSetId),
       txResolver: this.txResolver,
       contractSyncService: this.contractSyncService,
       changeSetId,
@@ -426,16 +423,9 @@ export class ContractFunctionSimulator {
       keyStore: this.keyStore,
       addressStore: this.addressStore,
       aztecNode: this.aztecNode,
-      recipientTaggingStore: this.recipientTaggingStore,
-      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
-      caches: this.caches,
-      noteService: new NoteService(this.noteStore, this.aztecNode, anchorBlockHeader, scopes, changeSetId),
-      capsuleService: new CapsuleService(this.capsuleStore, scopes),
-      factService: new FactService(this.factStore, scopes),
-      privateEventStore: this.privateEventStore,
+      ...this.#buildServices(anchorBlockHeader, scopes, changeSetId),
       txResolver: this.txResolver,
       contractSyncService: this.contractSyncService,
-      l2TipsStore: this.l2TipsStore,
       changeSetId,
       noteCache: undefined,
       scopes,
@@ -482,6 +472,31 @@ export class ContractFunctionSimulator {
     } catch (err) {
       throw createSimulationError(err instanceof Error ? err : new Error('Unknown error during private execution'));
     }
+  }
+
+  /**
+   * The services that an oracle accesses the stores through during a single run. They are limited to `scopes`, anchored
+   * at `anchorBlockHeader`, and stage their writes in `changeSetId`, so each run needs its own.
+   */
+  #buildServices(anchorBlockHeader: BlockHeader, scopes: AztecAddress[], changeSetId: ChangeSetId) {
+    return {
+      noteService: new NoteService(this.noteStore, this.aztecNode, anchorBlockHeader, scopes, changeSetId),
+      capsuleService: new CapsuleService(this.capsuleStore, scopes, changeSetId),
+      factService: new FactService(this.factStore, this.l2TipsStore, scopes, changeSetId),
+      logService: new LogService(
+        this.aztecNode,
+        anchorBlockHeader,
+        this.l2TipsStore,
+        this.keyStore,
+        this.recipientTaggingStore,
+        this.caches.siloedTags,
+        this.messagingSecretSourcesStore,
+        this.addressStore,
+        scopes,
+        changeSetId,
+      ),
+      eventService: new EventService(anchorBlockHeader, this.privateEventStore, changeSetId),
+    };
   }
 }
 
