@@ -1,3 +1,4 @@
+import type { ContractBase } from '@aztec-labs/aztec.js/contracts';
 import { Fr } from '@aztec-labs/aztec.js/fields';
 import { PublicKeys, deriveKeys } from '@aztec-labs/aztec.js/keys';
 import type { Logger } from '@aztec-labs/aztec.js/log';
@@ -9,12 +10,15 @@ import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import type { AztecNode, AztecNodeDebug } from '@aztec-labs/stdlib/interfaces/client';
 import { jest } from '@jest/globals';
 
+import { COMPILED_WITH_6_3_OR_LATER, boundedVecToArray } from '../../fixtures/contract_artifacts.js';
 import { mintTokensToPrivate } from '../../fixtures/token_utils.js';
 import { ensurePublicChecksPublished } from '../../fixtures/utils.js';
 import type { TestWallet } from '../../test-wallet/test_wallet.js';
 import { AutomineTestContext } from '../automine_test_context.js';
 
 jest.setTimeout(400_000);
+
+type DonationNote = Parameters<ClaimContract['methods']['claim']>[0];
 
 // Tests crowdfunding via the Crowdfunding contract and claiming the reward token via the Claim contract.
 // Uses setup(3, AUTOMINE_E2E_OPTS) with one node, automine sequencer, three accounts (operator, 2 donors).
@@ -52,7 +56,19 @@ describe('automine/token/crowdfunding_and_claim', () => {
   let _aztecNode: AztecNode & AztecNodeDebug;
   let deadline: number; // end of crowdfunding period
 
-  let uintNote!: Parameters<ClaimContract['methods']['claim']>[0];
+  let uintNote!: DonationNote;
+
+  const getDonationNotes = async (crowdfunding: CrowdfundingContract, donor: AztecAddress): Promise<DonationNote[]> => {
+    if (COMPILED_WITH_6_3_OR_LATER) {
+      const { result: notes } = await crowdfunding.methods.get_donation_notes(donor).simulate({ from: donor });
+      return notes;
+    }
+
+    // The contracts of earlier releases return the notes in pages, and require the index of the page to return.
+    const { methods }: ContractBase = crowdfunding;
+    const { result: page } = await methods.get_donation_notes(donor, 0).simulate({ from: donor });
+    return boundedVecToArray(page);
+  };
 
   beforeAll(async () => {
     ({
@@ -147,9 +163,7 @@ describe('automine/token/crowdfunding_and_claim', () => {
       await crowdfundingContract.methods.donate(donationAmount).send({ from: donor1Address, authWitnesses: [witness] });
 
       // The donor should have exactly one note
-      const { result: notes } = await crowdfundingContract.methods
-        .get_donation_notes(donor1Address)
-        .simulate({ from: donor1Address });
+      const notes = await getDonationNotes(crowdfundingContract, donor1Address);
       expect(notes).toHaveLength(1);
       uintNote = notes[0];
     }
@@ -208,9 +222,7 @@ describe('automine/token/crowdfunding_and_claim', () => {
     await crowdfundingContract.methods.donate(donationAmount).send({ from: donorAddress, authWitnesses: [witness] });
 
     // The donor should have exactly one note
-    const { result: notes } = await crowdfundingContract.methods
-      .get_donation_notes(donorAddress)
-      .simulate({ from: donorAddress });
+    const notes = await getDonationNotes(crowdfundingContract, donorAddress);
     expect(notes).toHaveLength(1);
     const anotherDonationNote = notes[0];
 
@@ -273,9 +285,7 @@ describe('automine/token/crowdfunding_and_claim', () => {
       .send({ from: donor1Address, authWitnesses: [witness] });
 
     // 3) Get the donation note
-    const { result: notes2 } = await otherCrowdfundingContract.methods
-      .get_donation_notes(donor1Address)
-      .simulate({ from: donor1Address });
+    const notes2 = await getDonationNotes(otherCrowdfundingContract, donor1Address);
     expect(notes2).toHaveLength(1);
     const otherContractNote = notes2[0];
 

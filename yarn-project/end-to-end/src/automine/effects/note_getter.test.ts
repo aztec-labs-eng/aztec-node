@@ -1,11 +1,12 @@
 import type { AztecAddress } from '@aztec-labs/aztec.js/addresses';
+import type { ContractFunctionInteraction } from '@aztec-labs/aztec.js/contracts';
 import { Comparator } from '@aztec-labs/aztec.js/note';
 import type { Wallet } from '@aztec-labs/aztec.js/wallet';
 import { times } from '@aztec-labs/foundation/collection';
 import { NoteGetterContract } from '@aztec-labs/noir-test-contracts.js/NoteGetter';
 import { TestContract } from '@aztec-labs/noir-test-contracts.js/Test';
 
-import { COMPILED_WITH_6_3_OR_LATER } from '../../fixtures/contract_artifacts.js';
+import { COMPILED_WITH_6_3_OR_LATER, boundedVecToArray } from '../../fixtures/contract_artifacts.js';
 import { AutomineTestContext } from '../automine_test_context.js';
 
 // Covers the NoteGetter contract's filtering capabilities (EQ, NEQ, LT, GT, LTE, GTE comparators
@@ -26,6 +27,12 @@ describe('automine/effects/note_getter', () => {
 
   afterAll(() => teardown());
 
+  const viewNotes = async <T>(interaction: ContractFunctionInteraction): Promise<T[]> => {
+    const { result } = await interaction.simulate({ from: defaultAddress });
+    // The contracts of earlier releases return the notes in a BoundedVec.
+    return COMPILED_WITH_6_3_OR_LATER ? result : boundedVecToArray(result);
+  };
+
   // Verifies all six Comparator variants (EQ, NEQ, LT, GT, LTE, GTE) against a set of notes with
   // values 0-9 plus a duplicate 5.
   describe('comparators', () => {
@@ -43,20 +50,13 @@ describe('automine/effects/note_getter', () => {
       // We insert a note with value 5 twice to better test the comparators
       await contract.methods.insert_note(5).send({ from: defaultAddress });
 
-      const [
-        { result: returnEq },
-        { result: returnNeq },
-        { result: returnLt },
-        { result: returnGt },
-        { result: returnLte },
-        { result: returnGte },
-      ] = await Promise.all([
-        contract.methods.read_note_values(defaultAddress, Comparator.EQ, 5).simulate({ from: defaultAddress }),
-        contract.methods.read_note_values(defaultAddress, Comparator.NEQ, 5).simulate({ from: defaultAddress }),
-        contract.methods.read_note_values(defaultAddress, Comparator.LT, 5).simulate({ from: defaultAddress }),
-        contract.methods.read_note_values(defaultAddress, Comparator.GT, 5).simulate({ from: defaultAddress }),
-        contract.methods.read_note_values(defaultAddress, Comparator.LTE, 5).simulate({ from: defaultAddress }),
-        contract.methods.read_note_values(defaultAddress, Comparator.GTE, 5).simulate({ from: defaultAddress }),
+      const [returnEq, returnNeq, returnLt, returnGt, returnLte, returnGte] = await Promise.all([
+        viewNotes<bigint>(contract.methods.read_note_values(defaultAddress, Comparator.EQ, 5)),
+        viewNotes<bigint>(contract.methods.read_note_values(defaultAddress, Comparator.NEQ, 5)),
+        viewNotes<bigint>(contract.methods.read_note_values(defaultAddress, Comparator.LT, 5)),
+        viewNotes<bigint>(contract.methods.read_note_values(defaultAddress, Comparator.GT, 5)),
+        viewNotes<bigint>(contract.methods.read_note_values(defaultAddress, Comparator.LTE, 5)),
+        viewNotes<bigint>(contract.methods.read_note_values(defaultAddress, Comparator.GTE, 5)),
       ]);
 
       expect(returnEq.sort()).toStrictEqual([5n, 5n].sort());
@@ -95,11 +95,9 @@ describe('automine/effects/note_getter', () => {
     // Queries notes where high==1 (offset=1, length=1) and expects [(1,10),(1,20)].
     it('filters by high sub-field', async () => {
       // high occupies offset=1, length=1 in the packed Field (second LSB)
-      const { result } = await contract.methods
-        .select_packed_notes_by_high(defaultAddress, Comparator.EQ, 1)
-        .simulate({ from: defaultAddress });
-
-      const notes = result as bigint[][];
+      const notes = await viewNotes<bigint[]>(
+        contract.methods.select_packed_notes_by_high(defaultAddress, Comparator.EQ, 1),
+      );
       expect(notes).toHaveLength(2);
       expect(notes.map(([h, l]) => [Number(h), Number(l)]).sort()).toEqual(
         [
@@ -112,11 +110,9 @@ describe('automine/effects/note_getter', () => {
     // Queries notes where low==10 (offset=0, length=1) and expects [(1,10),(2,10)].
     it('filters by low sub-field', async () => {
       // low occupies offset=0, length=1 in the packed Field (LSB)
-      const { result } = await contract.methods
-        .select_packed_notes_by_low(defaultAddress, Comparator.EQ, 10)
-        .simulate({ from: defaultAddress });
-
-      const notes = result as bigint[][];
+      const notes = await viewNotes<bigint[]>(
+        contract.methods.select_packed_notes_by_low(defaultAddress, Comparator.EQ, 10),
+      );
       expect(notes).toHaveLength(2);
       expect(notes.map(([h, l]) => [Number(h), Number(l)]).sort()).toEqual(
         [
@@ -129,11 +125,9 @@ describe('automine/effects/note_getter', () => {
     // Queries notes where low>10 and expects [(1,20),(3,30)].
     it('filters with GT comparator on sub-field', async () => {
       // low > 10 should match (1,20) and (3,30)
-      const { result } = await contract.methods
-        .select_packed_notes_by_low(defaultAddress, Comparator.GT, 10)
-        .simulate({ from: defaultAddress });
-
-      const notes = result as bigint[][];
+      const notes = await viewNotes<bigint[]>(
+        contract.methods.select_packed_notes_by_low(defaultAddress, Comparator.GT, 10),
+      );
       expect(notes).toHaveLength(2);
       expect(notes.map(([h, l]) => [Number(h), Number(l)]).sort()).toEqual(
         [

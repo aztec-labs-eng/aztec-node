@@ -1,5 +1,6 @@
 import { generateSchnorrAccounts } from '@aztec-labs/accounts/testing';
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
+import type { ContractBase } from '@aztec-labs/aztec.js/contracts';
 import type { GrumpkinScalar } from '@aztec-labs/aztec.js/fields';
 import { computeAppNullifierHidingKey, deriveMasterNullifierHidingSecretKey } from '@aztec-labs/aztec.js/keys';
 import type { Logger } from '@aztec-labs/aztec.js/log';
@@ -9,6 +10,7 @@ import { sha256 } from '@aztec-labs/foundation/crypto/sha256';
 import { CardGameContract } from '@aztec-labs/noir-contracts.js/CardGame';
 import { jest } from '@jest/globals';
 
+import { COMPILED_WITH_6_3_OR_LATER, boundedVecToArray } from '../fixtures/contract_artifacts.js';
 import type { TestWallet } from '../test-wallet/test_wallet.js';
 import { AutomineTestContext } from './automine_test_context.js';
 
@@ -83,6 +85,18 @@ describe('automine/card_game', () => {
     return cards;
   };
 
+  const viewCollectionCards = async (owner: AztecAddress): Promise<Card[]> => {
+    if (COMPILED_WITH_6_3_OR_LATER) {
+      const { result: cards } = await contract.methods.view_collection_cards(owner).simulate({ from: owner });
+      return cards;
+    }
+
+    // The contracts of earlier releases return the cards in pages, and require the offset of the page to return.
+    const { methods }: ContractBase = contract;
+    const { result: page } = await methods.view_collection_cards(owner, 0).simulate({ from: owner });
+    return boundedVecToArray(page);
+  };
+
   beforeAll(async () => {
     // This test derives nullifier-hiding keys from the players' secrets, so we provide and create the
     // accounts ourselves.
@@ -118,9 +132,7 @@ describe('automine/card_game', () => {
     // docs:start:send_tx
     await contract.methods.buy_pack(seed).send({ from: firstPlayer });
     // docs:end:send_tx
-    const { result: collection } = await contract.methods
-      .view_collection_cards(firstPlayer)
-      .simulate({ from: firstPlayer });
+    const collection = await viewCollectionCards(firstPlayer);
     const expected = await getPackedCards(0, seed);
     expect(collection).toMatchObject(expected);
   });
@@ -135,9 +147,7 @@ describe('automine/card_game', () => {
         contract.methods.buy_pack(seed).send({ from: firstPlayer }),
         contract.methods.buy_pack(seed).send({ from: secondPlayer }),
       ]);
-      firstPlayerCollection = (
-        await contract.methods.view_collection_cards(firstPlayer).simulate({ from: firstPlayer })
-      ).result;
+      firstPlayerCollection = await viewCollectionCards(firstPlayer);
     });
 
     // First player joins with two specific cards; second player tries to join with an already-played
@@ -153,9 +163,7 @@ describe('automine/card_game', () => {
           .send({ from: secondPlayer }),
       ).rejects.toThrow(`Not all cards were removed`);
 
-      const { result: collection } = await contract.methods
-        .view_collection_cards(firstPlayer)
-        .simulate({ from: firstPlayer });
+      const collection = await viewCollectionCards(firstPlayer);
       expect(collection).toHaveLength(1);
       expect(collection).toMatchObject([firstPlayerCollection[1]]);
 
@@ -181,9 +189,7 @@ describe('automine/card_game', () => {
 
     // Both players join, first player calls start_game, verifies game state has both players and started=true.
     it('should start games', async () => {
-      const secondPlayerCollection: Card[] = (
-        await contract.methods.view_collection_cards(secondPlayer).simulate({ from: secondPlayer })
-      ).result;
+      const secondPlayerCollection = await viewCollectionCards(secondPlayer);
 
       await Promise.all([
         contract.methods
@@ -232,17 +238,11 @@ describe('automine/card_game', () => {
         contract.methods.buy_pack(seed).send({ from: thirdPlayer }),
       ]);
 
-      firstPlayerCollection = (
-        await contract.methods.view_collection_cards(firstPlayer).simulate({ from: firstPlayer })
-      ).result;
+      firstPlayerCollection = await viewCollectionCards(firstPlayer);
 
-      secondPlayerCollection = (
-        await contract.methods.view_collection_cards(secondPlayer).simulate({ from: secondPlayer })
-      ).result;
+      secondPlayerCollection = await viewCollectionCards(secondPlayer);
 
-      thirdPlayerCOllection = (
-        await contract.methods.view_collection_cards(thirdPlayer).simulate({ from: thirdPlayer })
-      ).result;
+      thirdPlayerCOllection = await viewCollectionCards(thirdPlayer);
     });
 
     async function joinGame(playerWallet: Wallet, playerAddress: AztecAddress, cards: Card[], id = GAME_ID) {
@@ -299,8 +299,7 @@ describe('automine/card_game', () => {
 
       await contract.methods.claim_cards(GAME_ID, game.rounds_cards.map(cardToField)).send({ from: winner });
 
-      const winnerCollection: Card[] = (await contract.methods.view_collection_cards(winner).simulate({ from: winner }))
-        .result;
+      const winnerCollection = await viewCollectionCards(winner);
 
       const winnerGameDeck = [winnerCollection[0], winnerCollection[3]];
       const thirdPlayerGameDeck = [thirdPlayerCOllection[0], thirdPlayerCOllection[2]];
