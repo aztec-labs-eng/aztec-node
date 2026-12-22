@@ -81,6 +81,8 @@ export type { IMiscOracle, IUtilityExecutionOracle, IPrivateExecutionOracle } fr
 export type { FactCollection } from './noir-structs/fact_collection.js';
 export type { FieldChunks } from './noir-structs/field_chunks.js';
 export type { MlKemEncapsulationResultData } from './noir-structs/ml_kem_encapsulation_result_data.js';
+export type { P521EcdhResultData } from './noir-structs/p521_ecdh_result_data.js';
+export type { PostQuantumPublicKeyData } from './noir-structs/post_quantum_public_key_data.js';
 export type { NoteData } from './noir-structs/note_data.js';
 export type { NullifierStatus } from './noir-structs/nullifier_status.js';
 export type { NoteOrigin } from './noir-structs/note_origin.js';

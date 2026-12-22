@@ -3,11 +3,14 @@ import { GrumpkinScalar } from '@aztec-labs/foundation/curves/grumpkin';
 import { Buffer } from 'buffer';
 
 import { derivePostQuantumKeyPair } from './derivation.js';
+import { KemPublicKey } from './kem_public_key.js';
 import { KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES, mlKemDecapsulate, mlKemEncapsulate } from './ml_kem.js';
-import { PostQuantumPublicKey } from './post_quantum_public_key.js';
 
 describe('ML-KEM', () => {
-  const randomKeyPair = () => derivePostQuantumKeyPair(GrumpkinScalar.random());
+  const randomKeyPair = () => {
+    const { publicKey, kemSecretKey } = derivePostQuantumKeyPair(GrumpkinScalar.random());
+    return { publicKey: publicKey.kemPublicKey, secretKey: kemSecretKey };
+  };
   const randomSeed = () => randomBytes(KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES);
 
   it('decapsulates the shared secret of an encapsulation', () => {
@@ -47,7 +50,7 @@ describe('ML-KEM', () => {
 
   it('does not encapsulate to a key with out of range coefficients', () => {
     // Every coefficient of this key is 4095, and ML-KEM-768 allows none above 3328.
-    const publicKey = PostQuantumPublicKey.fromBuffer(Buffer.alloc(PostQuantumPublicKey.SIZE_IN_BYTES, 0xff));
+    const publicKey = KemPublicKey.fromBuffer(Buffer.alloc(KemPublicKey.SIZE_IN_BYTES, 0xff));
 
     expect(mlKemEncapsulate(publicKey, randomSeed())).toBeUndefined();
   });

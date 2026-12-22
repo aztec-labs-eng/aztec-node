@@ -1,4 +1,11 @@
-export { PostQuantumPublicKey, type MasterSecretKeys, type PublicKey, PublicKeys } from '@aztec-labs/stdlib/keys';
+export {
+  KemPublicKey,
+  P521PublicKey,
+  type PostQuantumPublicKey,
+  type MasterSecretKeys,
+  type PublicKey,
+  PublicKeys,
+} from '@aztec-labs/stdlib/keys';
 export {
   computeAppNullifierHidingKey,
   derivePostQuantumKeyPair,

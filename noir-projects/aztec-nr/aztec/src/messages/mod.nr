@@ -19,15 +19,14 @@
 //! [`OFFCHAIN_MESSAGE_PAYLOAD_LEN`](crate::messages::offchain_messages::OFFCHAIN_MESSAGE_PAYLOAD_LEN) fields:
 //!
 //! ```text
-//! [ masking_key_x (1) | masked key_share (37) | masked salt (1) | ciphertext (14) ]
+//! [ masking_key_x (1) | masked key_share (39) | masked salt (1) | ciphertext (14) ]
 //! ```
 //!
 //! The masking key is the ephemeral public key of the masking secret, an
 //! [app-siloed ECDH shared secret](crate::keys::ecdh_shared_secret::AppSiloedEcdhSharedSecret) with the recipient. The
-//! key share is that of the hybrid shared secret that the messaging secret derives from, as
-//! [`HybridKeyShare::encode`](crate::keys::hybrid_shared_secret::HybridKeyShare::encode) encodes it, or zeros if the
-//! messaging secret derives from the masking secret instead (e.g. because the recipient has not registered a
-//! post-quantum public key).
+//! key share is the [`HybridKeyShare`](crate::keys::hybrid_shared_secret::HybridKeyShare) of the hybrid shared secret
+//! that the messaging secret derives from, or zeros if the messaging secret derives from the masking secret instead
+//! (e.g. because the recipient has not registered a post-quantum public key).
 //!
 //! ## Privacy
 //!
@@ -39,9 +38,9 @@
 //!   messaging secret and the salt (see
 //!   [`encrypt_with_messaging_secret`](crate::messages::encryption::aes128::encrypt_with_messaging_secret)).
 //! - The key share and the salt of a message delivered offchain are masked with the masking secret. Otherwise they
-//!   would stand out: the fields of the key share's KEM ciphertext all fit in 31 bytes, and the salt is the
-//!   x-coordinate of a point, which only about half of all fields are. Masked, they look uniformly random, so later
-//!   kinds of offchain messages can carry anything in their place.
+//!   would stand out: the fields of the key share all fit in 31 bytes, and the salt is the x-coordinate of a point,
+//!   which only about half of all fields are. Masked, they look uniformly random, so later kinds of offchain messages
+//!   can carry anything in their place.
 //!
 //! A message therefore does not reveal the length of its contents, nor whether it carries a key share.
 

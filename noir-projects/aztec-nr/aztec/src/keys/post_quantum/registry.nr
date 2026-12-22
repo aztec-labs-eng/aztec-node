@@ -1,5 +1,5 @@
 use crate::{
-    keys::post_quantum::mlkem768::PostQuantumPublicKey,
+    keys::post_quantum::PostQuantumPublicKey,
     oracle::call_utility_function::call_utility_function,
     protocol::{abis::function_selector::FunctionSelector, address::AztecAddress, traits::{Deserialize, ToField}},
     standard_addresses::STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS,
@@ -16,8 +16,8 @@ pub global GET_POST_QUANTUM_PUBLIC_KEY_SELECTOR: FunctionSelector =
 
 /// Returns `account`'s [`PostQuantumPublicKey`], or `None` if it had not registered one by the anchor block.
 ///
-/// Unlike their elliptic curve key, which is their address point, accounts have no native post-quantum public key, so
-/// they register theirs once in the standard post-quantum public key registry for senders to learn it.
+/// Unlike their address key, which is their address point, accounts have no native post-quantum public key, so they
+/// register theirs once in the standard post-quantum public key registry for senders to learn it.
 pub unconstrained fn get_post_quantum_public_key(account: AztecAddress) -> Option<PostQuantumPublicKey> {
     let returns = call_utility_function(
         STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS,

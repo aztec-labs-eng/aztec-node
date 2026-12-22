@@ -41,13 +41,18 @@ import type { AztecNode } from '@aztec-labs/stdlib/interfaces/server';
 import {
   KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES,
   KemCiphertext,
-  PostQuantumPublicKey,
+  KemPublicKey,
+  P521PublicKey,
+  P521_ECDH_SEED_SIZE_IN_BYTES,
+  type PostQuantumPublicKey,
   PublicKeys,
   deriveKeys,
+  deriveP521SharedSecret,
   derivePostQuantumKeyPair,
   hashPublicKey,
   mlKemDecapsulate,
   mlKemEncapsulate,
+  p521Ecdh,
 } from '@aztec-labs/stdlib/keys';
 import {
   MessagingSecret,
@@ -55,7 +60,6 @@ import {
   SiloedTag,
   computeAppSiloedHybridSharedSecret,
   computeHybridSharedSecret,
-  deriveEcdhSharedSecretPoint,
 } from '@aztec-labs/stdlib/logs';
 import { Comparator, Note, NoteDao, NoteStatus } from '@aztec-labs/stdlib/note';
 import { makeL2Tips, randomContractInstanceWithAddress } from '@aztec-labs/stdlib/testing';
@@ -796,24 +800,32 @@ describe('Utility Execution test suite', () => {
       });
     });
 
+    /** A P-521 public key in compressed form whose x-coordinate, 3, is not that of any point on the curve. */
+    const makeOffCurveP521PublicKey = () => {
+      const key = Buffer.alloc(P521PublicKey.SIZE_IN_BYTES);
+      key[0] = 0x02;
+      key[P521PublicKey.SIZE_IN_BYTES - 1] = 3;
+      return P521PublicKey.fromBuffer(key);
+    };
+
     describe('mlKemEncapsulate', () => {
       const randomSeed = () => [...randomBytes(KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES)];
 
       it('encapsulates a shared secret that the secret key decapsulates', () => {
-        const { publicKey, secretKey } = derivePostQuantumKeyPair(GrumpkinScalar.random());
+        const { publicKey, kemSecretKey } = derivePostQuantumKeyPair(GrumpkinScalar.random());
 
         const { sharedSecret, ciphertext } = utilityExecutionOracle.mlKemEncapsulate(
-          { fields: publicKey.toFields() },
+          { fields: publicKey.kemPublicKey.toFields() },
           randomSeed(),
         ).value!;
 
-        const decapsulated = mlKemDecapsulate(KemCiphertext.fromFields(ciphertext.fields), secretKey);
+        const decapsulated = mlKemDecapsulate(KemCiphertext.fromFields(ciphertext.fields), kemSecretKey);
         expect(sharedSecret.fields).toEqual(decapsulated.toFields());
       });
 
       it('returns none for a key with out of range coefficients', () => {
         // Every coefficient of this key is 4095, and ML-KEM-768 allows none above 3328.
-        const publicKey = PostQuantumPublicKey.fromBuffer(Buffer.alloc(PostQuantumPublicKey.SIZE_IN_BYTES, 0xff));
+        const publicKey = KemPublicKey.fromBuffer(Buffer.alloc(KemPublicKey.SIZE_IN_BYTES, 0xff));
 
         const encapsulation = utilityExecutionOracle.mlKemEncapsulate({ fields: publicKey.toFields() }, randomSeed());
 
@@ -821,10 +833,42 @@ describe('Utility Execution test suite', () => {
       });
 
       it('returns none for fields that do not encode a key', () => {
-        const fields = derivePostQuantumKeyPair(GrumpkinScalar.random()).publicKey.toFields();
+        const fields = derivePostQuantumKeyPair(GrumpkinScalar.random()).publicKey.kemPublicKey.toFields();
         fields[0] = fields[0].add(new Fr(1n << 248n));
 
         expect(utilityExecutionOracle.mlKemEncapsulate({ fields }, randomSeed()).isNone()).toBe(true);
+      });
+    });
+
+    describe('p521Ecdh', () => {
+      const randomSeed = () => [...randomBytes(P521_ECDH_SEED_SIZE_IN_BYTES)];
+
+      it('exchanges a shared secret that the secret key derives from the ephemeral public key', () => {
+        const { publicKey, p521SecretKey } = derivePostQuantumKeyPair(GrumpkinScalar.random());
+
+        const { sharedSecret, ephPk } = utilityExecutionOracle.p521Ecdh(
+          { fields: publicKey.p521PublicKey.toFields() },
+          randomSeed(),
+        ).value!;
+
+        const derived = deriveP521SharedSecret(p521SecretKey, P521PublicKey.fromFields(ephPk.fields))!;
+        expect(sharedSecret.fields).toEqual(derived.toFields());
+      });
+
+      it('returns none for a key that is not on the curve', () => {
+        const exchange = utilityExecutionOracle.p521Ecdh(
+          { fields: makeOffCurveP521PublicKey().toFields() },
+          randomSeed(),
+        );
+
+        expect(exchange.isNone()).toBe(true);
+      });
+
+      it('returns none for fields that do not encode a key', () => {
+        const fields = derivePostQuantumKeyPair(GrumpkinScalar.random()).publicKey.p521PublicKey.toFields();
+        fields[0] = fields[0].add(new Fr(1n << 248n));
+
+        expect(utilityExecutionOracle.p521Ecdh({ fields }, randomSeed()).isNone()).toBe(true);
       });
     });
 
@@ -834,32 +878,28 @@ describe('Utility Execution test suite', () => {
 
       /** Creates a hybrid shared secret with the owner, the way a sender does. */
       const createHybridSharedSecret = async () => {
-        const ephSk = GrumpkinScalar.random();
-        const ephPk = await Grumpkin.mul(Grumpkin.generator, ephSk);
-        const { sharedSecret, ciphertext } = mlKemEncapsulate(
-          ownerPublicKey,
+        const encapsulation = mlKemEncapsulate(
+          ownerPublicKey.kemPublicKey,
           randomBytes(KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES),
         )!;
-        const ownerPoint = await owner.toAddressPoint();
+        const exchange = p521Ecdh(ownerPublicKey.p521PublicKey, randomBytes(P521_ECDH_SEED_SIZE_IN_BYTES))!;
         const secret = await computeHybridSharedSecret(
-          sharedSecret,
-          await deriveEcdhSharedSecretPoint(ephSk, ownerPoint),
-          ephPk,
-          ownerPoint,
+          encapsulation.sharedSecret,
+          exchange.sharedSecret,
+          exchange.ephPk,
+          ownerPublicKey.p521PublicKey,
         );
 
-        return { secret, ephPk, kemCiphertext: { fields: ciphertext.toFields() } };
+        return {
+          secret,
+          ephPk: { fields: exchange.ephPk.toFields() },
+          kemCiphertext: { fields: encapsulation.ciphertext.toFields() },
+        };
       };
 
       beforeEach(async () => {
-        const { masterIncomingViewingSecretKey, masterTaggingSecretKey } = await deriveKeys(ownerSecretKey);
-        const ownerIvpkMHash = await hashPublicKey(ownerCompleteAddress.publicKeys.ivpkM);
-        keyStore.getMasterSecretKey.mockImplementation((pkMHash: Fr) => {
-          if (pkMHash.equals(ownerIvpkMHash)) {
-            return Promise.resolve(masterIncomingViewingSecretKey);
-          }
-          throw new Error(`Unknown pk_m_hash ${pkMHash}`);
-        });
+        const { masterTaggingSecretKey } = await deriveKeys(ownerSecretKey);
+        keyStore.hasAccount.mockImplementation((account: AztecAddress) => Promise.resolve(account.equals(owner)));
         keyStore.getMasterTaggingSecretKey.mockImplementation((account: AztecAddress) => {
           if (account.equals(owner)) {
             return Promise.resolve(masterTaggingSecretKey);
@@ -928,23 +968,24 @@ describe('Utility Execution test suite', () => {
       });
 
       it('returns none for an ephemeral public key that is not on the curve', async () => {
-        const { ephPk, kemCiphertext } = await createHybridSharedSecret();
-        const offCurve = { x: ephPk.x, y: ephPk.y.add(Fr.ONE) };
-
-        const appSiloedSecret = await oracle.getHybridSharedSecret(owner, offCurve, kemCiphertext, contractAddress);
-
-        expect(appSiloedSecret.isNone()).toBe(true);
-      });
-
-      it('returns none for an ephemeral public key at infinity', async () => {
         const { kemCiphertext } = await createHybridSharedSecret();
 
         const appSiloedSecret = await oracle.getHybridSharedSecret(
           owner,
-          Point.INFINITY,
+          { fields: makeOffCurveP521PublicKey().toFields() },
           kemCiphertext,
           contractAddress,
         );
+
+        expect(appSiloedSecret.isNone()).toBe(true);
+      });
+
+      it('returns none for fields that do not encode an ephemeral public key', async () => {
+        const { ephPk, kemCiphertext } = await createHybridSharedSecret();
+        const fields = [...ephPk.fields];
+        fields[0] = fields[0].add(new Fr(1n << 248n));
+
+        const appSiloedSecret = await oracle.getHybridSharedSecret(owner, { fields }, kemCiphertext, contractAddress);
 
         expect(appSiloedSecret.isNone()).toBe(true);
       });
