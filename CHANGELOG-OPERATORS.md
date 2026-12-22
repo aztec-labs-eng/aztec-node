@@ -32,7 +32,12 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
-<<<<<<< HEAD
+### `prover_startProof` accepts an optional `minCheckpoint` parameter
+
+The `prover_startProof` admin JSON-RPC method now accepts an optional non-negative integer `minCheckpoint` as a second parameter. When provided, the call rejects until the prover node has registered at least that checkpoint for the requested epoch, and fails immediately if `minCheckpoint` cannot belong to that epoch.
+
+**Migration**: none. The second parameter is optional, so existing callers continue to work unchanged.
+
 ### `PROVER_NODE_EARLY_BLOCK_PROVING` also proves proposed checkpoints before L1 confirmation ([#859](https://github.com/aztec-labs-eng/aztec-node/pull/859))
 
 When `PROVER_NODE_EARLY_BLOCK_PROVING=true`, the prover node now also registers the archiver's leading proposed (P2P, not-yet-L1-confirmed) checkpoint in its checkpoint store as soon as it is validated, rather than waiting for L1 inclusion. A partial epoch proof requested through `prover_startProof` includes that proposed checkpoint immediately and starts top-tree proving ahead of L1; L1 submission waits until the matching checkpoint lands on L1 so its verbatim attestations are available. If the checkpoint misses L1 or diverges, the unconfirmed prover is cancelled and dropped. Full-epoch sessions continue to prove only L1-confirmed checkpoints.
@@ -40,15 +45,6 @@ When `PROVER_NODE_EARLY_BLOCK_PROVING=true`, the prover node now also registers 
 **Migration**: none. Existing nodes with `PROVER_NODE_EARLY_BLOCK_PROVING=true` get this behaviour automatically.
 
 ### `DATA_STORE_MAX_READERS` sets how many reads a data store serves at once ([#442](https://github.com/aztec-labs-eng/aztec-node/pull/442), [#498](https://github.com/aztec-labs-eng/aztec-node/pull/498))
-=======
-### `prover_startProof` accepts an optional `minCheckpoint` parameter
-
-The `prover_startProof` admin JSON-RPC method now accepts an optional non-negative integer `minCheckpoint` as a second parameter. When provided, the call rejects until the prover node has registered at least that checkpoint for the requested epoch, and fails immediately if `minCheckpoint` cannot belong to that epoch.
-
-**Migration**: none. The second parameter is optional, so existing callers continue to work unchanged.
-
-### `DATA_STORE_MAX_READERS` sets how many reads a data store serves at once
->>>>>>> 6b71657424 (perf(prover): cache bytecode and KZG results, add startProof minCheckpoint guard, and enforce exhaustive prover-node config forwarding (#877))
 
 The archiver, p2p, slasher, sentinel and L1 transaction stores, the validator's local signing-protection store and the prover broker's epoch databases each open their LMDB environment with a reader table of `DATA_STORE_MAX_READERS` slots, 16 by default. One slot is kept back for point reads. Each of the others is held by a read-only snapshot, such as a `getPrivateLogsByTags` query together with all of its per-tag scans, or by a range scan that runs outside a snapshot. The setting therefore bounds how many such reads a store runs in parallel, and further ones wait for a free slot. A value below 2, or one that is not a whole number, is rejected when the configuration is read, so neither the node nor a standalone prover broker starts with it.
 
