@@ -102,6 +102,30 @@ export function isOptionStruct(abiType: AbiType) {
 }
 
 /**
+ * Returns whether the ABI type describes an Aztec.nr `EphemeralArray` in a utility function's signature, and gives the
+ * type of its elements.
+ *
+ * Inside a contract an ephemeral array is a single field: its slot. Values passed to and from TypeScript write it out
+ * instead, as its length followed by each element.
+ * @param abiType - Type to check.
+ * @returns The element type, or undefined if the ABI type is not an ephemeral array.
+ */
+export function getEphemeralArrayElementType(abiType: AbiType): AbiType | undefined {
+  if (
+    abiType.kind === 'struct' &&
+    abiType.path === 'aztec::ephemeral::EphemeralArrayAbi' &&
+    abiType.fields.length === 2 &&
+    abiType.fields[0].name === 'slot' &&
+    abiType.fields[1].name === 'element' &&
+    abiType.fields[1].type.kind === 'array' &&
+    abiType.fields[1].type.length === 0
+  ) {
+    return abiType.fields[1].type.type;
+  }
+  return undefined;
+}
+
+/**
  * Returns whether `null` or `undefined` can be mapped to a valid ABI value for this type.
  *
  * @param abiType - Type to check.

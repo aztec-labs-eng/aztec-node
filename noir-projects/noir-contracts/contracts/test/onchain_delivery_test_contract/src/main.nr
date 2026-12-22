@@ -6,6 +6,7 @@ mod test;
 #[aztec]
 pub contract OnchainDeliveryTest {
     use aztec::{
+        ephemeral::EphemeralArray,
         macros::{events::event, functions::external, storage::storage},
         messages::delivery::{
             handshake::get_preferred_outgoing_handshake_for_constrained_delivery, MessageDelivery, OnchainDeliveryMode,
@@ -118,8 +119,8 @@ pub contract OnchainDeliveryTest {
     /// Returns the values of all `FieldNote`s discovered for `owner`. The e2e test derives both the count and the
     /// sum from this, confirming each delivered note was discovered and decrypted.
     #[external("utility")]
-    unconstrained fn get_note_values(owner: AztecAddress) -> BoundedVec<Field, 10> {
-        self.storage.notes.at(owner).view_notes(NoteViewerOptions::new()).map(|note| note.value).to_bounded_vec()
+    unconstrained fn get_note_values(owner: AztecAddress) -> EphemeralArray<Field> {
+        self.storage.notes.at(owner).view_notes(NoteViewerOptions::new()).map(|note| note.value)
     }
 
     /// Test-only: emits a log under the constrained tag for `(secret, index)` WITHOUT the sequence nullifier. A landed

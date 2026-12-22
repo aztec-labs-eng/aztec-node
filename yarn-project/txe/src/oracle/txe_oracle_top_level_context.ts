@@ -20,12 +20,14 @@ import {
   type MessagingSecretStrategy,
   NoteStore,
   ORACLE_VERSION_MAJOR,
+  ORACLE_VERSION_MINOR,
   PrivateEventStore,
   type PxeCaches,
   RecipientTaggingStore,
   SenderTaggingStore,
   composeHooks,
   enrichPublicSimulationError,
+  isOracleVersionAtLeast,
   reserveTaggingIndex,
 } from '@aztec-labs/pxe/server';
 import {
@@ -41,8 +43,11 @@ import {
   UtilityExecutionOracle,
   buildACIRCallback,
   computeSimulatedMaxExpirationTimestamp,
+  copyEphemeralArrays,
   executePrivateFunction,
   generateSimulatedProvingResult,
+  getParameterTypes,
+  getReturnTypes,
 } from '@aztec-labs/pxe/simulator';
 import {
   ExecutionError,
@@ -187,6 +192,14 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
       );
     }
     this.contractOracleVersion = { major, minor };
+  }
+
+  assertOracleVersionAtLeast(major: number, minor: number): void {
+    if (!isOracleVersionAtLeast(major, minor)) {
+      throw new Error(
+        `Incompatible aztec cli version: the contract requires oracle version ${major}.${minor}, but this aztec cli version only supports up to ${ORACLE_VERSION_MAJOR}.${ORACLE_VERSION_MINOR}. Upgrade your aztec cli version to a compatible version. See https://docs.aztec.network/errors/8`,
+      );
+    }
   }
 
   // Prefixed with "nonOracleFunction" as it is not used as an oracle handler.
@@ -1036,6 +1049,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
       const utilityExecutor = async (syncCall: FunctionCall, execScopes: AztecAddress[]) => {
         await this.executeUtilityCall(syncCall, { scopes: execScopes, changeSetId });
       };
+      const calleeEphemeralArrayService = new EphemeralArrayService();
       const oracle = new UtilityExecutionOracle({
         callContext: CallContext.from({
           msgSender: from,
@@ -1070,12 +1084,19 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
         utilityExecutor,
         // Execution-tree root (top-level utility run or contract sync): own store; nested frames inherit it.
         transientArrayService: new TransientArrayService(),
-        ephemeralArrayService: new EphemeralArrayService(),
+        ephemeralArrayService: calleeEphemeralArrayService,
       });
+      // The test's top level passes and receives ephemeral arrays in its own store.
+      const args = copyEphemeralArrays(
+        getParameterTypes(entryPointArtifact),
+        call.args,
+        this.ephemeralArrayService,
+        calleeEphemeralArrayService,
+      );
       // Running utility functions of protocol contracts is not currently supported: the callback is built without a
       // contract address, so it does not serve the protocol oracles.
       const acirExecutionResult = await simulator
-        .executeUserCircuit(toACVMWitness(0, call.args), entryPointArtifact, buildACIRCallback(oracle))
+        .executeUserCircuit(toACVMWitness(0, args), entryPointArtifact, buildACIRCallback(oracle))
         .catch((err: Error) => {
           err.message = resolveAssertionMessageFromError(err, entryPointArtifact);
           throw new ExecutionError(
@@ -1090,7 +1111,12 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
         });
 
       this.logger.verbose(`Utility execution for ${call.to}.${call.selector} completed`);
-      return witnessMapToFields(acirExecutionResult.returnWitness);
+      return copyEphemeralArrays(
+        getReturnTypes(entryPointArtifact),
+        witnessMapToFields(acirExecutionResult.returnWitness),
+        calleeEphemeralArrayService,
+        this.ephemeralArrayService,
+      );
     } catch (err) {
       throw createSimulationError(err instanceof Error ? err : new Error('Unknown error during utility execution'));
     }

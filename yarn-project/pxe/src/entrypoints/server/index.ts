@@ -8,7 +8,7 @@ export * from '../../storage/index.js';
 export * from './utils.js';
 export * from './store.js';
 export { NoteService } from '../../notes/note_service.js';
-export { ORACLE_VERSION_MAJOR, ORACLE_VERSION_MINOR } from '../../oracle_version.js';
+export { ORACLE_VERSION_MAJOR, ORACLE_VERSION_MINOR, isOracleVersionAtLeast } from '../../oracle_version.js';
 export { type PXECreationOptions } from '../pxe_creation_options.js';
 export { type ChangeSetId, StagedWriteCoordinator } from '../../storage/staged_write_coordinator.js';
 export { runOperation, type OperationContributor } from '../../operation_lifecycle.js';

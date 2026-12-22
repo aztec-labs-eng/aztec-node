@@ -329,7 +329,8 @@ where
 /// Unconstrained variant of [`get_notes`] which returns every note that matches `options`.
 ///
 /// Meant to be used in unconstrained execution contexts. Notably only the note content is returned, and not any of the
-/// information used when proving its existence (e.g. note nonce, note hash, etc.).
+/// information used when proving its existence (e.g. note nonce, note hash, etc.). Use [`view_hinted_notes`] to get
+/// that information as well.
 pub unconstrained fn view_notes<Note, let M: u32>(
     storage_slot: Field,
     options: NoteViewerOptions<Note, M>,
@@ -337,10 +338,35 @@ pub unconstrained fn view_notes<Note, let M: u32>(
 where
     Note: NoteType + Packable<N = M> + Serialize,
 {
+    get_all_packed_hinted_notes(storage_slot, options).map(|packed_hinted_note| {
+        HintedNote::<Note>::unpack(packed_hinted_note).note
+    })
+}
+
+/// Variant of [`view_notes`] that returns each note as a [`HintedNote`].
+pub unconstrained fn view_hinted_notes<Note, let M: u32>(
+    storage_slot: Field,
+    options: NoteViewerOptions<Note, M>,
+) -> EphemeralArray<HintedNote<Note>>
+where
+    Note: NoteType + Packable<N = M> + Serialize,
+{
+    get_all_packed_hinted_notes(storage_slot, options).map(|packed_hinted_note| {
+        HintedNote::<Note>::unpack(packed_hinted_note)
+    })
+}
+
+unconstrained fn get_all_packed_hinted_notes<Note, let M: u32>(
+    storage_slot: Field,
+    options: NoteViewerOptions<Note, M>,
+) -> EphemeralArray<[Field; <HintedNote<Note> as Packable>::N]>
+where
+    Note: NoteType + Packable<N = M>,
+{
     let (num_selects, select_by_indexes, select_by_offsets, select_by_lengths, select_values, select_comparators, sort_by_indexes, sort_by_offsets, sort_by_lengths, sort_order) =
         flatten_options(options.selects, options.sorts);
 
-    let packed_hinted_notes = oracle::notes::get_all_notes_oracle::<Note, M>(
+    oracle::notes::get_all_notes_oracle::<Note, M>(
         options.owner,
         storage_slot,
         num_selects,
@@ -354,10 +380,7 @@ where
         sort_by_lengths,
         sort_order,
         options.status,
-    );
-
-    // view_notes just returns the actual note, so we drop the metadata
-    packed_hinted_notes.map(|packed_hinted_note| HintedNote::<Note>::unpack(packed_hinted_note).note)
+    )
 }
 
 unconstrained fn flatten_options<let N: u32>(

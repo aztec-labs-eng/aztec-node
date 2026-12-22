@@ -8,15 +8,6 @@ import { TestContract } from '@aztec-labs/noir-test-contracts.js/Test';
 import { COMPILED_WITH_6_3_OR_LATER } from '../../fixtures/contract_artifacts.js';
 import { AutomineTestContext } from '../automine_test_context.js';
 
-interface NoirBoundedVec<T> {
-  storage: T[];
-  len: bigint;
-}
-
-function boundedVecToArray<T>(boundedVec: NoirBoundedVec<T>): T[] {
-  return boundedVec.storage.slice(0, Number(boundedVec.len));
-}
-
 // Covers the NoteGetter contract's filtering capabilities (EQ, NEQ, LT, GT, LTE, GTE comparators
 // and sub-field property selectors) and the TestContract's note status filter (active vs nullified).
 // Single automine node, one funded account, contracts deployed per describe block.
@@ -68,17 +59,17 @@ describe('automine/effects/note_getter', () => {
         contract.methods.read_note_values(defaultAddress, Comparator.GTE, 5).simulate({ from: defaultAddress }),
       ]);
 
-      expect(boundedVecToArray(returnEq).sort()).toStrictEqual([5n, 5n].sort());
+      expect(returnEq.sort()).toStrictEqual([5n, 5n].sort());
 
-      expect(boundedVecToArray(returnNeq).sort()).toStrictEqual([0n, 1n, 2n, 3n, 4n, 6n, 7n, 8n, 9n].sort());
+      expect(returnNeq.sort()).toStrictEqual([0n, 1n, 2n, 3n, 4n, 6n, 7n, 8n, 9n].sort());
 
-      expect(boundedVecToArray(returnLt).sort()).toStrictEqual([0n, 1n, 2n, 3n, 4n].sort());
+      expect(returnLt.sort()).toStrictEqual([0n, 1n, 2n, 3n, 4n].sort());
 
-      expect(boundedVecToArray(returnGt).sort()).toStrictEqual([6n, 7n, 8n, 9n].sort());
+      expect(returnGt.sort()).toStrictEqual([6n, 7n, 8n, 9n].sort());
 
-      expect(boundedVecToArray(returnLte).sort()).toStrictEqual([0n, 1n, 2n, 3n, 4n, 5n, 5n].sort());
+      expect(returnLte.sort()).toStrictEqual([0n, 1n, 2n, 3n, 4n, 5n, 5n].sort());
 
-      expect(boundedVecToArray(returnGte).sort()).toStrictEqual([5n, 5n, 6n, 7n, 8n, 9n].sort());
+      expect(returnGte.sort()).toStrictEqual([5n, 5n, 6n, 7n, 8n, 9n].sort());
     });
   });
 
@@ -108,7 +99,7 @@ describe('automine/effects/note_getter', () => {
         .select_packed_notes_by_high(defaultAddress, Comparator.EQ, 1)
         .simulate({ from: defaultAddress });
 
-      const notes = boundedVecToArray(result) as bigint[][];
+      const notes = result as bigint[][];
       expect(notes).toHaveLength(2);
       expect(notes.map(([h, l]) => [Number(h), Number(l)]).sort()).toEqual(
         [
@@ -125,7 +116,7 @@ describe('automine/effects/note_getter', () => {
         .select_packed_notes_by_low(defaultAddress, Comparator.EQ, 10)
         .simulate({ from: defaultAddress });
 
-      const notes = boundedVecToArray(result) as bigint[][];
+      const notes = result as bigint[][];
       expect(notes).toHaveLength(2);
       expect(notes.map(([h, l]) => [Number(h), Number(l)]).sort()).toEqual(
         [
@@ -142,7 +133,7 @@ describe('automine/effects/note_getter', () => {
         .select_packed_notes_by_low(defaultAddress, Comparator.GT, 10)
         .simulate({ from: defaultAddress });
 
-      const notes = boundedVecToArray(result) as bigint[][];
+      const notes = result as bigint[][];
       expect(notes).toHaveLength(2);
       expect(notes.map(([h, l]) => [Number(h), Number(l)]).sort()).toEqual(
         [

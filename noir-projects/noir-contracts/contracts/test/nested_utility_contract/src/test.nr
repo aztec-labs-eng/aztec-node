@@ -1,7 +1,8 @@
-use crate::{NestedUtility, SYNC_CALL_RESULT_SLOT, SYNC_UTILITY_TARGET_SLOT};
+use crate::{NestedUtility::{self, Matrix, Page, Point}, SYNC_CALL_RESULT_SLOT, SYNC_UTILITY_TARGET_SLOT};
 use aztec::{
+    ephemeral::EphemeralArray,
     oracle::{call_utility_function::call_utility_function, capsules},
-    protocol::{address::AztecAddress, traits::FromField},
+    protocol::{abis::function_selector::FunctionSelector, address::AztecAddress, traits::{Deserialize, FromField}},
     test::helpers::test_environment::{
         CallPrivateOptions, ExecuteUtilityOptions, TestEnvironment, TestEnvironmentOptions, ViewPrivateOptions,
     },
@@ -52,6 +53,16 @@ unconstrained fn read_sync_call_result(
     scope: AztecAddress,
 ) -> Option<Field> {
     env.utility_context_at(sync_caller, |_context| capsules::load(sync_caller, SYNC_CALL_RESULT_SLOT, scope))
+}
+
+unconstrained fn assert_holds<T, let N: u32>(values: EphemeralArray<T>, expected: [T; N])
+where
+    T: Deserialize + Eq,
+{
+    assert_eq(values.len(), N);
+    for i in 0..N {
+        assert_eq(values.get(i), expected[i]);
+    }
 }
 
 #[test]
@@ -206,4 +217,212 @@ unconstrained fn cross_contract_utility_call_observes_calling_contract_as_msg_se
         NestedUtility::at(addr_a).delegate_get_msg_sender(addr_b),
     );
     assert_eq(result, Option::some(addr_a));
+}
+
+#[test]
+unconstrained fn utility_function_returns_ephemeral_array() {
+    let (env, _, addr_a, _) = setup();
+
+    let values = env.execute_utility([], NestedUtility::at(addr_a).range(3));
+    assert_holds(values, [0, 1, 2]);
+}
+
+#[test]
+unconstrained fn utility_call_from_private_returns_ephemeral_array() {
+    let (env, account, addr_a, _) = setup();
+
+    let len = env.call_private(account, NestedUtility::at(addr_a).range_len_private(3));
+    assert_eq(len, 3);
+}
+
+#[test]
+unconstrained fn cross_contract_utility_call_returns_ephemeral_array() {
+    let (env, _, addr_a, addr_b) = setup();
+
+    let values = env.execute_utility_opts(
+        [],
+        ExecuteUtilityOptions::new().with_authorized_utility_call_targets([addr_b]),
+        NestedUtility::at(addr_a).delegate_range(addr_b, 3),
+    );
+    assert_holds(values, [0, 1, 2]);
+}
+
+#[test]
+unconstrained fn cross_contract_utility_call_returns_empty_ephemeral_array() {
+    let (env, _, addr_a, addr_b) = setup();
+
+    let values = env.execute_utility_opts(
+        [],
+        ExecuteUtilityOptions::new().with_authorized_utility_call_targets([addr_b]),
+        NestedUtility::at(addr_a).delegate_range(addr_b, 0),
+    );
+    assert_eq(values.len(), 0);
+}
+
+#[test]
+unconstrained fn cross_contract_utility_call_passes_copy_of_ephemeral_array() {
+    let (env, _, addr_a, addr_b) = setup();
+    let values = EphemeralArray::from_array([1, 2, 3]);
+
+    let (sum, len_seen_by_caller) = env.execute_utility_opts(
+        [],
+        ExecuteUtilityOptions::new().with_authorized_utility_call_targets([addr_b]),
+        NestedUtility::at(addr_a).delegate_push_100_and_sum(addr_b, values),
+    );
+    assert_eq(sum, 1 + 2 + 3 + 100);
+    assert_eq(len_seen_by_caller, 3);
+    assert_eq(values.len(), 3);
+}
+
+#[test]
+unconstrained fn cross_contract_utility_call_returns_ephemeral_array_in_option() {
+    let (env, _, addr_a, addr_b) = setup();
+    let options = ExecuteUtilityOptions::new().with_authorized_utility_call_targets([addr_b]);
+
+    let none = env.execute_utility_opts(
+        [],
+        options,
+        NestedUtility::at(addr_a).delegate_non_empty(addr_b, EphemeralArray::empty()),
+    );
+    assert(none.is_none());
+
+    let some = env.execute_utility_opts(
+        [],
+        options,
+        NestedUtility::at(addr_a).delegate_non_empty(addr_b, EphemeralArray::from_array([7, 8])),
+    );
+    let values = some.unwrap();
+    assert_eq(values.len(), 2);
+    assert_eq(values.get(0), 7);
+    assert_eq(values.get(1), 8);
+}
+
+#[test]
+unconstrained fn cross_contract_utility_call_passes_and_returns_ephemeral_array_in_tuple() {
+    let (env, _, addr_a, addr_b) = setup();
+
+    let (values, count) = env.execute_utility_opts(
+        [],
+        ExecuteUtilityOptions::new().with_authorized_utility_call_targets([addr_b]),
+        NestedUtility::at(addr_a).delegate_double_in_tuple(addr_b, (EphemeralArray::from_array([1, 2]), 3)),
+    );
+    assert_holds(values, [2, 4]);
+    assert_eq(count, 6);
+}
+
+#[test]
+unconstrained fn cross_contract_utility_call_passes_and_returns_ephemeral_arrays_in_fixed_size_array() {
+    let (env, _, addr_a, addr_b) = setup();
+
+    let arrays = env.execute_utility_opts(
+        [],
+        ExecuteUtilityOptions::new().with_authorized_utility_call_targets([addr_b]),
+        NestedUtility::at(addr_a).delegate_double_in_fixed_array(
+            addr_b,
+            [EphemeralArray::from_array([1, 2]), EphemeralArray::from_array([3])],
+        ),
+    );
+    assert_holds(arrays[0], [2, 4]);
+    assert_holds(arrays[1], [6]);
+}
+
+#[test]
+unconstrained fn cross_contract_utility_call_passes_and_returns_ephemeral_arrays_in_bounded_vec() {
+    let (env, _, addr_a, addr_b) = setup();
+
+    let arrays = env.execute_utility_opts(
+        [],
+        ExecuteUtilityOptions::new().with_authorized_utility_call_targets([addr_b]),
+        NestedUtility::at(addr_a).delegate_double_in_bounded_vec(
+            addr_b,
+            BoundedVec::from_array(
+                [EphemeralArray::from_array([1, 2]), EphemeralArray::empty()],
+            ),
+        ),
+    );
+    assert_eq(arrays.len(), 2);
+    assert_holds(arrays.get(0), [2, 4]);
+    assert_eq(arrays.get(1).len(), 0);
+}
+
+#[test]
+unconstrained fn cross_contract_utility_call_passes_and_returns_ephemeral_arrays_in_struct_fields() {
+    let (env, _, addr_a, addr_b) = setup();
+
+    let page = env.execute_utility_opts(
+        [],
+        ExecuteUtilityOptions::new().with_authorized_utility_call_targets([addr_b]),
+        NestedUtility::at(addr_a).delegate_double_page(
+            addr_b,
+            Page {
+                items: EphemeralArray::from_array([1, 2]),
+                total: 3,
+                points: EphemeralArray::from_array([Point { x: 4, y: 5 }]),
+            },
+        ),
+    );
+    assert_holds(page.items, [2, 4]);
+    assert_eq(page.total, 6);
+    assert_holds(page.points, [Point { x: 8, y: 10 }]);
+}
+
+#[test]
+unconstrained fn cross_contract_utility_call_passes_and_returns_ephemeral_array_of_structs() {
+    let (env, _, addr_a, addr_b) = setup();
+
+    let points = env.execute_utility_opts(
+        [],
+        ExecuteUtilityOptions::new().with_authorized_utility_call_targets([addr_b]),
+        NestedUtility::at(addr_a).delegate_double_points(
+            addr_b,
+            EphemeralArray::from_array([Point { x: 1, y: 2 }, Point { x: 3, y: 4 }]),
+        ),
+    );
+    assert_holds(points, [Point { x: 2, y: 4 }, Point { x: 6, y: 8 }]);
+}
+
+#[test]
+unconstrained fn cross_contract_utility_call_passes_and_returns_ephemeral_array_of_tuples() {
+    let (env, _, addr_a, addr_b) = setup();
+
+    let pairs = env.execute_utility_opts(
+        [],
+        ExecuteUtilityOptions::new().with_authorized_utility_call_targets([addr_b]),
+        NestedUtility::at(addr_a).delegate_double_pairs(addr_b, EphemeralArray::from_array([(1, 2), (3, 4)])),
+    );
+    assert_holds(pairs, [(2, 4), (6, 8)]);
+}
+
+#[test]
+unconstrained fn cross_contract_utility_call_passes_and_returns_ephemeral_array_of_fixed_size_arrays() {
+    let (env, _, addr_a, addr_b) = setup();
+
+    let rows = env.execute_utility_opts(
+        [],
+        ExecuteUtilityOptions::new().with_authorized_utility_call_targets([addr_b]),
+        NestedUtility::at(addr_a).delegate_double_rows(addr_b, EphemeralArray::from_array([[1, 2], [3, 4]])),
+    );
+    assert_holds(rows, [[2, 4], [6, 8]]);
+}
+
+#[test]
+unconstrained fn signature_declares_ephemeral_array_parameter_as_array_of_its_elements() {
+    let nested_utility = NestedUtility::at(AztecAddress::zero());
+
+    assert_eq(
+        nested_utility.push_100_and_sum(EphemeralArray::empty()).selector,
+        comptime { FunctionSelector::from_signature("push_100_and_sum([Field])") },
+    );
+    assert_eq(
+        nested_utility.double_points(EphemeralArray::empty()).selector,
+        comptime { FunctionSelector::from_signature("double_points([(Field,u32)])") },
+    );
+}
+
+#[test]
+unconstrained fn utility_function_takes_struct_with_numeric_generics() {
+    let (env, _, addr_a, _) = setup();
+
+    let sum = env.execute_utility([], NestedUtility::at(addr_a).matrix_sum(Matrix { cells: [[1, 2, 3], [4, 5, 6]] }));
+    assert_eq(sum, 1 + 2 + 3 + 4 + 5 + 6);
 }

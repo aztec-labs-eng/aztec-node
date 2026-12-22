@@ -8,6 +8,7 @@ mod packed_note;
 pub contract NoteGetter {
     use aztec::{
         // Core functionality
+        ephemeral::EphemeralArray,
         messages::delivery::MessageDelivery,
         note::note_interface::NoteProperties,
         // Macros
@@ -38,13 +39,13 @@ pub contract NoteGetter {
     }
 
     #[external("utility")]
-    unconstrained fn read_note_values(owner: AztecAddress, comparator: u8, value: Field) -> BoundedVec<Field, 10> {
+    unconstrained fn read_note_values(owner: AztecAddress, comparator: u8, value: Field) -> EphemeralArray<Field> {
         let notes = self.storage.set.at(owner).view_notes(NoteViewerOptions::new().select(
             FieldNote::properties().value,
             comparator,
             value,
         ));
-        notes.map(|note| note.value).to_bounded_vec()
+        notes.map(|note| note.value)
     }
 
     #[external("private")]
@@ -60,11 +61,11 @@ pub contract NoteGetter {
         owner: AztecAddress,
         comparator: u8,
         value: u8,
-    ) -> BoundedVec<[u8; 2], 10> {
+    ) -> EphemeralArray<[u8; 2]> {
         let selector = PackedNote::high_selector();
         let notes =
             self.storage.packed_set.at(owner).view_notes(NoteViewerOptions::new().select(selector, comparator, value));
-        notes.map(|note: PackedNote| [note.high, note.low]).to_bounded_vec()
+        notes.map(|note: PackedNote| [note.high, note.low])
     }
 
     #[external("utility")]
@@ -72,10 +73,10 @@ pub contract NoteGetter {
         owner: AztecAddress,
         comparator: u8,
         value: u8,
-    ) -> BoundedVec<[u8; 2], 10> {
+    ) -> EphemeralArray<[u8; 2]> {
         let selector = PackedNote::low_selector();
         let notes =
             self.storage.packed_set.at(owner).view_notes(NoteViewerOptions::new().select(selector, comparator, value));
-        notes.map(|note: PackedNote| [note.high, note.low]).to_bounded_vec()
+        notes.map(|note: PackedNote| [note.high, note.low])
     }
 }

@@ -1,0 +1,27 @@
+---
+source: tests/snapshots.rs
+expression: stderr
+---
+error: Function 'foo' is marked as #[external("public")] and takes or returns an ephemeral array. Only #[external("utility")] functions can take and return ephemeral arrays.
+  ┌─ std/panic.nr:8:12
+  │
+8 │     assert(false, message);
+  │            ----- Assertion failed
+  │
+  = Call stack:
+    1: ?
+            at src/main.nr:8:5
+    2: external
+            at <repo>/noir-projects/aztec-nr/aztec/src/macros/functions/mod.nr:<line>:<col>
+    3: assert_no_ephemeral_arrays
+            at <repo>/noir-projects/aztec-nr/aztec/src/macros/functions/mod.nr:<line>:<col>
+
+error: missing pub keyword on return type of function foo
+  ┌─ src/main.nr:9:17
+  │
+9 │     fn foo() -> EphemeralArray<Field> {
+  │                 --------------------- missing pub on return type
+  │
+  = The `pub` keyword is mandatory for the entry-point function return type because the verifier cannot retrieve private witness and thus the function will not be able to return a 'priv' value
+
+Aborting due to 2 previous errors

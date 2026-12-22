@@ -10,8 +10,8 @@ use crate::{
         emit_public_init_nullifier::generate_emit_public_init_nullifier,
         internals_functions_generation::{create_fn_abi_exports, process_functions},
         offchain_receive::{
-            OFFCHAIN_RECEIVE_FN_NAME, OFFCHAIN_RECEIVE_PARAM_NAME, offchain_receive_param_type,
-            OFFCHAIN_RECEIVE_RETURN_TYPE,
+            OFFCHAIN_RECEIVE_FN_NAME, offchain_receive_message_type, OFFCHAIN_RECEIVE_PARAM_NAME,
+            offchain_receive_param_type, OFFCHAIN_RECEIVE_RETURN_TYPE,
         },
         storage::STORAGE_LAYOUT_NAME,
         utils::{is_fn_contract_library_method, is_fn_external, is_fn_internal, is_fn_test, module_has_storage},
@@ -306,6 +306,7 @@ comptime fn generate_sync_state(
 /// For more details, see `aztec::messages::processing::offchain::receive`.
 comptime fn generate_offchain_receive() -> Quoted {
     let param_type = offchain_receive_param_type(quote { aztec });
+    let message_type = offchain_receive_message_type(quote { aztec });
     let parameters_struct_name = f"{OFFCHAIN_RECEIVE_FN_NAME}_parameters".quoted_contents();
     let abi_struct_name = f"{OFFCHAIN_RECEIVE_FN_NAME}_abi".quoted_contents();
 
@@ -317,6 +318,7 @@ comptime fn generate_offchain_receive() -> Quoted {
         #[abi(functions)]
         pub struct $abi_struct_name {
             parameters: $parameters_struct_name,
+            ephemeral_arrays: (aztec::ephemeral::EphemeralArrayAbi<$message_type>,),
         }
 
         /// Receives offchain messages into this contract's offchain inbox for subsequent processing.
@@ -329,6 +331,7 @@ comptime fn generate_offchain_receive() -> Quoted {
         #[aztec::macros::internals_functions_generation::abi_attributes::abi_utility]
         unconstrained fn $OFFCHAIN_RECEIVE_FN_NAME($OFFCHAIN_RECEIVE_PARAM_NAME: $param_type) -> $OFFCHAIN_RECEIVE_RETURN_TYPE {
             aztec::oracle::version::assert_compatible_oracle_version();
+            aztec::oracle::call_utility_function::assert_copies_ephemeral_arrays();
             let address = aztec::context::UtilityContext::new().this_address();
             aztec::messages::processing::offchain::receive(address, $OFFCHAIN_RECEIVE_PARAM_NAME);
         }

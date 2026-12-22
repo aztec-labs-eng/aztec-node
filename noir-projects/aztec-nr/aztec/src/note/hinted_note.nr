@@ -6,9 +6,9 @@ use crate::protocol::{address::AztecAddress, traits::{Deserialize, Packable, Ser
 /// This contains the actual note content and all metadata that is required in order to prove note's existence,
 /// regardless of whether the note is pending or settled (see [`crate::note::note_metadata::NoteMetadata`]).
 ///
-/// This value typically unconstrained (originating from oracles or as a contract function parameter), and can be
-/// converted into a [`crate::note::confirmed_note::ConfirmedNote`] via
-/// [`crate::history::note::assert_note_existed_by`].
+/// This value is typically unconstrained (originating from oracles or as a contract function parameter, for example
+/// one that a utility function returned for a private function to prove the existence of), and can be converted into a
+/// [`crate::note::confirmed_note::ConfirmedNote`] via [`crate::history::note::assert_note_existed_by`].
 #[derive(Deserialize, Eq, Serialize, Packable)]
 pub struct HintedNote<Note> {
     pub note: Note,

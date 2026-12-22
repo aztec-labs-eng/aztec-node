@@ -169,22 +169,25 @@ function generateFunctionAbi(fn: NoirCompiledContractFunction, contract: NoirCom
     parameters = parameters.slice(1);
   }
 
+  const pathToFind = `${contract.name}::${fn.name}_abi`;
+  const abiStructs: AbiType[] | undefined = contract.outputs.structs['functions'];
+  const exportedSignature = abiStructs?.find(a => a.kind === 'struct' && a.path === pathToFind);
+  if (exportedSignature && exportedSignature.kind !== 'struct') {
+    throw new Error('Could not generate contract function artifact');
+  }
+  const exportedReturnType = exportedSignature?.fields.find(field => field.name === 'return_type')?.type;
+
   let returnType: AbiType | undefined;
   if (functionType === FunctionType.UTILITY) {
-    returnType = fn.abi.return_type?.abi_type;
+    const exportedEphemeralArrays = exportedSignature?.fields.find(field => field.name === 'ephemeral_arrays')?.type;
+    ({ parameters, returnType } = describeEphemeralArrays(
+      fn.name,
+      parameters,
+      fn.abi.return_type?.abi_type,
+      exportedEphemeralArrays?.kind === 'tuple' ? exportedEphemeralArrays.fields : [],
+    ));
   } else {
-    const pathToFind = `${contract.name}::${fn.name}_abi`;
-    const abiStructs: AbiType[] = contract.outputs.structs['functions'];
-
-    const returnStruct = abiStructs.find(a => a.kind === 'struct' && a.path === pathToFind);
-
-    if (returnStruct) {
-      if (returnStruct.kind !== 'struct') {
-        throw new Error('Could not generate contract function artifact');
-      }
-
-      returnType = returnStruct.fields.find(field => field.name === 'return_type')?.type;
-    }
+    returnType = exportedReturnType;
   }
 
   return {
@@ -201,6 +204,57 @@ function generateFunctionAbi(fn: NoirCompiledContractFunction, contract: NoirCom
     errorTypes: fn.abi.error_types,
     ...(fn.assert_messages ? { assertMessages: fn.assert_messages } : undefined),
   };
+}
+
+/**
+ * Returns a utility function's parameters and return type with each ephemeral array in them replaced by its
+ * description, which, unlike the compiled type, records the type of the array's elements.
+ *
+ * The contract exports a description for each ephemeral array in the function's signature, in the order they appear:
+ * those in each parameter in turn and then those in the return type, those in a struct in the order of its fields,
+ * those in a tuple in the order of its members, and those in a fixed-size array once, for the type of its elements.
+ */
+function describeEphemeralArrays(
+  fnName: string,
+  parameters: ABIParameter[],
+  returnType: AbiType | undefined,
+  descriptions: AbiType[],
+): { parameters: ABIParameter[]; returnType: AbiType | undefined } {
+  let found = 0;
+  const describe = (type: AbiType): AbiType => {
+    switch (type.kind) {
+      case 'struct': {
+        if (type.path === 'aztec::unconstrained_array::UnconstrainedArray') {
+          return descriptions[found++] ?? type;
+        }
+        return { ...type, fields: type.fields.map(field => ({ ...field, type: describe(field.type) })) };
+      }
+      case 'array':
+        return { ...type, type: describe(type.type) };
+      case 'tuple':
+        return { ...type, fields: type.fields.map(describe) };
+      case 'field':
+      case 'boolean':
+      case 'integer':
+      case 'string':
+        return type;
+      default: {
+        const exhaustiveCheck: never = type;
+        throw new Error(`Unhandled abi type: ${exhaustiveCheck}`);
+      }
+    }
+  };
+
+  const described = {
+    parameters: parameters.map(param => ({ ...param, type: describe(param.type) })),
+    returnType: returnType && describe(returnType),
+  };
+  if (found !== descriptions.length) {
+    throw new Error(
+      `Utility function ${fnName} has ${found} ephemeral arrays in its signature, but its contract describes ${descriptions.length}`,
+    );
+  }
+  return described;
 }
 
 /**

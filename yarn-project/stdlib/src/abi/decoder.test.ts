@@ -3,6 +3,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { Buffer } from 'buffer';
 
 import { AztecAddress } from '../aztec-address/index.js';
+import { ephemeralArrayOf } from '../tests/mocks.js';
 import type { ABIParameterVisibility, AbiType, FunctionArtifact } from './abi.js';
 import { decodeEachFromAbi, decodeFromAbi } from './decoder.js';
 import { decodeFunctionSignature, decodeFunctionSignatureWithParameterNames } from './function_signature_decoder.js';
@@ -73,6 +74,33 @@ describe('abi/decoder', () => {
     expect(decodeFunctionSignature(abi.name, abi.parameters)).toMatchInlineSnapshot(
       `"testCodeGen(Field,bool,u32,[Field;2],(Field,Field),(Field,bool,(Field,Field),[(Field,Field);3]))"`,
     );
+  });
+
+  it('decodes an ephemeral array in a function signature as an array of its elements, unlike a one-field struct', () => {
+    const address: AbiType = {
+      kind: 'struct',
+      path: 'aztec::protocol_types::address::aztec_address::AztecAddress',
+      fields: [{ name: 'inner', type: { kind: 'field' } }],
+    };
+    const signatureOf = (type: AbiType) =>
+      decodeFunctionSignature('foo', [{ name: 'values', type, visibility: 'private' }]);
+
+    expect(signatureOf(address)).toEqual('foo((Field))');
+    expect(signatureOf(ephemeralArrayOf({ kind: 'field' }))).toEqual('foo([Field])');
+    expect(signatureOf(ephemeralArrayOf(address))).toEqual('foo([(Field)])');
+  });
+
+  it('decodes a tuple in a function signature as its members', () => {
+    const parameters = [
+      {
+        name: 'pair',
+        type: { kind: 'tuple', fields: [{ kind: 'field' }, { kind: 'integer', sign: 'unsigned', width: 32 }] },
+        visibility: 'private',
+      },
+    ] satisfies FunctionArtifact['parameters'];
+
+    expect(decodeFunctionSignature('foo', parameters)).toEqual('foo((Field,u32))');
+    expect(decodeFunctionSignatureWithParameterNames('foo', parameters)).toEqual('foo(pair: (Field, u32))');
   });
 
   it('decodes function signature with parameter names', () => {
@@ -349,6 +377,52 @@ describe('decoder', () => {
       amount: 100n,
     });
   });
+  describe('ephemeral arrays', () => {
+    it('decodes an array written as its length followed by its elements', () => {
+      expect(decodeFromAbi(ephemeralArrayOf({ kind: 'field' }), [new Fr(2), new Fr(7), new Fr(8)])).toEqual([7n, 8n]);
+    });
+
+    it('decodes an empty array', () => {
+      expect(decodeFromAbi(ephemeralArrayOf({ kind: 'field' }), [new Fr(0)])).toEqual([]);
+    });
+
+    it('decodes elements that span several fields', () => {
+      const type = ephemeralArrayOf({
+        kind: 'struct',
+        path: 'Test::Pair',
+        fields: [
+          { name: 'a', type: { kind: 'field' } },
+          { name: 'b', type: { kind: 'boolean' } },
+        ],
+      });
+
+      expect(decodeFromAbi(type, [new Fr(2), new Fr(1), new Fr(1), new Fr(2), new Fr(0)])).toEqual([
+        { a: 1n, b: true },
+        { a: 2n, b: false },
+      ]);
+    });
+
+    it('decodes the values that follow an array', () => {
+      const type: AbiType = { kind: 'tuple', fields: [ephemeralArrayOf({ kind: 'field' }), { kind: 'boolean' }] };
+
+      expect(decodeFromAbi(type, [new Fr(1), new Fr(7), new Fr(1)])).toEqual([[7n], true]);
+    });
+
+    it('decodes an array inside an option', () => {
+      const type: AbiType = {
+        kind: 'struct',
+        path: 'std::option::Option',
+        fields: [
+          { name: '_is_some', type: { kind: 'boolean' } },
+          { name: '_value', type: ephemeralArrayOf({ kind: 'field' }) },
+        ],
+      };
+
+      expect(decodeFromAbi(type, [new Fr(1), new Fr(1), new Fr(9)])).toEqual([9n]);
+      expect(decodeFromAbi(type, [new Fr(0), new Fr(0)])).toBeUndefined();
+    });
+  });
+
   describe('decodeFromAbi', () => {
     it('decodes nothing when the function returns nothing', () => {
       expect(decodeFromAbi(undefined, [new Fr(1n)])).toBeUndefined();
