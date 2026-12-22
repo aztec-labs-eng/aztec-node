@@ -96,6 +96,8 @@ class InvalidProofError extends ProvingError {}
 export interface BBProverConfig extends BBConfig, ACVMConfig {
   /** Optional boosted bb for proof generation only. Verification always uses bbBinaryPath. */
   bbBoostedBinaryPath?: string;
+  /** Threads for each bb process that generates a proof. Defaults to bb.js's min(16, CPUs). */
+  bbProverThreads?: number;
   // list of circuits supported by this prover. defaults to all circuits if empty
   circuitFilter?: ServerProtocolArtifact[];
 }
@@ -112,8 +114,14 @@ export class BBNativeRollupProver implements ServerCircuitProver {
     private config: BBProverConfig,
     telemetry: TelemetryClient,
   ) {
+    if (
+      config.bbProverThreads !== undefined &&
+      (!Number.isSafeInteger(config.bbProverThreads) || config.bbProverThreads < 1)
+    ) {
+      throw new Error(`bbProverThreads must be a positive integer, got ${config.bbProverThreads}`);
+    }
     this.instrumentation = new ProverInstrumentation(telemetry, 'BBNativeRollupProver');
-    const options = { logger, debugDir: config.bbDebugOutputDir };
+    const options = { logger, debugDir: config.bbDebugOutputDir, threads: config.bbProverThreads };
     this.stableFactory = new BBJsFactory(config.bbBinaryPath, options);
     if (config.bbBoostedBinaryPath) {
       this.boostedFactory = new BBJsFactory(config.bbBoostedBinaryPath, options);
@@ -122,6 +130,11 @@ export class BBNativeRollupProver implements ServerCircuitProver {
 
   get tracer() {
     return this.instrumentation.tracer;
+  }
+
+  /** Destroys the underlying bb.js factories and any pooled bb processes. */
+  public async stop(): Promise<void> {
+    await Promise.all([this.stableFactory.destroy(), this.boostedFactory?.destroy()]);
   }
 
   static async new(config: BBProverConfig, telemetry: TelemetryClient = getTelemetryClient()) {

@@ -82,6 +82,7 @@ export interface EpochProverFactory {
 export class ProverClient implements EpochProverManager, EpochProverFactory {
   private running = false;
   private agents: ProvingAgent[] = [];
+  private agentProver?: ServerCircuitProver;
   /**
    * The single broker facade shared by every orchestrator created from this client.
    * Constructed lazily on `start()` and torn down on `stop()` — see the comment on
@@ -124,7 +125,7 @@ export class ProverClient implements EpochProverManager, EpochProverFactory {
         this.orchestratorClient,
         this.proofStore,
         this.failedProofStore,
-        undefined,
+        this.config.proverFacadePollIntervalMs,
         this.log.getBindings(),
       );
       this.facade.start();
@@ -291,6 +292,7 @@ export class ProverClient implements EpochProverManager, EpochProverFactory {
 
     const proofStore = new InlineProofStore();
     const prover = await buildServerCircuitProver(this.config, this.telemetry);
+    this.agentProver = prover;
     const bindings = this.log.getBindings();
     this.agents = times(
       this.config.proverAgentCount,
@@ -303,6 +305,8 @@ export class ProverClient implements EpochProverManager, EpochProverFactory {
 
   private async stopAgents() {
     await Promise.all(this.agents.map(agent => agent.stop()));
+    await this.agentProver?.stop?.();
+    this.agentProver = undefined;
   }
 }
 

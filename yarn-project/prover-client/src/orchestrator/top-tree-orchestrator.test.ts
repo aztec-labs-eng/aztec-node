@@ -142,6 +142,76 @@ describe('prover/orchestrator/top-tree', () => {
     }
   });
 
+  it('proves single-checkpoint epoch padding up front before the checkpoint sub-tree resolves', async () => {
+    const { topTreeData } = await driveSubTree(1, 1);
+    const challenges = await context.getFinalBlobChallenges();
+
+    const subTreeDeferred =
+      promiseWithResolvers<typeof topTreeData.subTreeProofs extends Promise<infer T> ? T : never>();
+    const deferredTopTreeData: CheckpointTopTreeData = { ...topTreeData, subTreeProofs: subTreeDeferred.promise };
+
+    let paddingDone = false;
+    const origPadding = context.prover.getCheckpointPaddingRollupProof.bind(context.prover);
+    jest.spyOn(context.prover, 'getCheckpointPaddingRollupProof').mockImplementation(async (...args) => {
+      const res = await origPadding(...args);
+      paddingDone = true;
+      return res;
+    });
+
+    const topTree = new TopTreeOrchestrator(context.prover, EthAddress.ZERO, makeTestDeferredJobQueue());
+    try {
+      const provePromise = topTree.prove(EpochNumber(1), 1, challenges, [deferredTopTreeData], undefined);
+
+      // Padding has constant inputs and must complete even while the checkpoint sub-tree is still pending.
+      await retryUntil(() => paddingDone, 'checkpoint padding proof to finish up front', 5, 0.01);
+
+      subTreeDeferred.resolve(await topTreeData.subTreeProofs);
+      const result = await provePromise;
+      expect(result.proof).toBeDefined();
+      expect(result.publicInputs).toBeDefined();
+    } finally {
+      await topTree.stop();
+    }
+  });
+
+  it('completes a single-checkpoint epoch when the checkpoint root finishes before padding', async () => {
+    const { topTreeData } = await driveSubTree(1, 1);
+    const challenges = await context.getFinalBlobChallenges();
+
+    const releasePadding = promiseWithResolvers<void>();
+    const origPadding = context.prover.getCheckpointPaddingRollupProof.bind(context.prover);
+    jest.spyOn(context.prover, 'getCheckpointPaddingRollupProof').mockImplementation(async (...args) => {
+      await releasePadding.promise;
+      return origPadding(...args);
+    });
+
+    let checkpointRootDone = false;
+    const origCheckpointRoot = context.prover.getCheckpointRootSingleBlockRollupProof.bind(context.prover);
+    jest.spyOn(context.prover, 'getCheckpointRootSingleBlockRollupProof').mockImplementation(async (...args) => {
+      const res = await origCheckpointRoot(...args);
+      checkpointRootDone = true;
+      return res;
+    });
+
+    const rootRollupSpy = jest.spyOn(context.prover, 'getRootRollupProof');
+
+    const topTree = new TopTreeOrchestrator(context.prover, EthAddress.ZERO, makeTestDeferredJobQueue());
+    try {
+      const provePromise = topTree.prove(EpochNumber(1), 1, challenges, [topTreeData], undefined);
+
+      await retryUntil(() => checkpointRootDone, 'checkpoint root proof to finish first', 5, 0.01);
+      expect(rootRollupSpy).not.toHaveBeenCalled();
+
+      releasePadding.resolve();
+      const result = await provePromise;
+      expect(result.proof).toBeDefined();
+      expect(rootRollupSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      releasePadding.resolve();
+      await topTree.stop();
+    }
+  });
+
   it('produces an epoch proof for a multi-checkpoint epoch', async () => {
     const a = await driveSubTree(1, 1);
     const b = await driveSubTree(1, 1);
