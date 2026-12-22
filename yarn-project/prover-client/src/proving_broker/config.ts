@@ -106,6 +106,8 @@ export const ProverAgentConfig = z.object({
   bbUseBoosted: z.boolean().optional(),
   /** Path to the boosted bb for native proof generation. */
   bbBoostedBinaryPath: z.string().optional(),
+  /** Threads for each bb process that generates a proof. Defaults to bb.js's min(16, CPUs). */
+  bbProverThreads: z.number().int().min(1).optional(),
   /** Whether to construct real proofs */
   realProofs: z.boolean(),
   /** The type of artificial delay to introduce */
@@ -156,6 +158,15 @@ export const proverAgentConfigMappings: ConfigMappingsType<ProverAgentConfig> = 
   bbBoostedBinaryPath: {
     env: 'BB_BOOSTED_BINARY_PATH',
     description: 'Path to the boosted bb enabled by BB_USE_BOOSTED. Verification always uses BB_BINARY_PATH.',
+  },
+  bbProverThreads: {
+    env: 'BB_PROVER_THREADS',
+    description: 'Threads for each bb process that generates a proof. Defaults to min(16, CPUs).',
+    ...optionalNumberConfigHelper(val => {
+      if (val < 1) {
+        throw new Error(`BB_PROVER_THREADS must be >= 1, got ${val}`);
+      }
+    }),
   },
   realProofs: {
     env: 'PROVER_REAL_PROOFS',

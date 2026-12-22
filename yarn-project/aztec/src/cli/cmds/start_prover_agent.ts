@@ -72,6 +72,7 @@ export async function startProverAgent(
 
   signalHandlers.push(async () => {
     await Promise.all(agents.map(agent => agent.drain()));
+    await prover.stop?.();
     await telemetry.stop();
   });
 }

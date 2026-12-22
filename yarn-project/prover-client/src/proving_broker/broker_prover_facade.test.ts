@@ -2,6 +2,7 @@ import { RECURSIVE_PROOF_LENGTH } from '@aztec-labs/constants';
 import { EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { withTimeout } from '@aztec-labs/foundation/timer';
 import { ProvingError } from '@aztec-labs/stdlib/errors';
 import { type ProvingJobStatus, makePublicInputsAndRecursiveProof } from '@aztec-labs/stdlib/interfaces/server';
 import { makeRecursiveProof } from '@aztec-labs/stdlib/proofs';
@@ -275,5 +276,32 @@ describe('BrokerCircuitProverFacade', () => {
     // and expect we don't blow up the entire node process
     enqueueJobPromise.resolve({ status: 'in-queue' });
     await expect(promise).rejects.toThrow('Broker facade stopped');
+  });
+
+  it('retrieves an already-settled job immediately without waiting for the next poll', async () => {
+    const inputs = makeInboxParityPrivateInputs();
+    const firstResult = await facade.getInboxParityProof(inputs, undefined, EpochNumber(42));
+
+    // A facade with a very long poll interval must still return an already-fulfilled job immediately.
+    const getCompletedJobsSpy = jest.spyOn(broker, 'getCompletedJobs');
+    const callsBefore = getCompletedJobsSpy.mock.calls.length;
+    const slowPollFacade = new BrokerCircuitProverFacade(broker, proofStore, undefined, 30_000);
+    slowPollFacade.start();
+    try {
+      // Wait for the initial poll on start() to finish so the loop is sleeping on the 30s interval.
+      await retryFastUntil(
+        () => getCompletedJobsSpy.mock.calls.length > callsBefore,
+        'initial facade poll to complete',
+      );
+
+      const secondResult = await withTimeout(
+        slowPollFacade.getInboxParityProof(inputs, undefined, EpochNumber(42)),
+        1_000,
+        'already-settled job should be retrieved immediately',
+      );
+      expect(secondResult).toEqual(firstResult);
+    } finally {
+      await slowPollFacade.stop();
+    }
   });
 });

@@ -234,10 +234,17 @@ export function bigintConfigHelper(
 /**
  * Generates parseEnv for an optional numerical config value.
  * Empty strings are already handled by getValueFromEnvWithFallback.
+ * @param validationFn - Optional extra validation applied to the parsed value; should throw on invalid input
  */
-export function optionalNumberConfigHelper(): Pick<ConfigMapping<number>, 'parseEnv'> {
+export function optionalNumberConfigHelper(
+  validationFn?: (val: number) => void,
+): Pick<ConfigMapping<number>, 'parseEnv'> {
   return {
-    parseEnv: (val: string) => parseSafeInteger(val),
+    parseEnv: (val: string) => {
+      const parsed = parseSafeInteger(val);
+      validationFn?.(parsed);
+      return parsed;
+    },
   };
 }
 
