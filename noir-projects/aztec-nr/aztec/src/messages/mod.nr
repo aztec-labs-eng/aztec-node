@@ -36,7 +36,7 @@
 //!
 //! - The ciphertext is masked as part of its encryption, both onchain and offchain, with a secret that derives from the
 //!   messaging secret and the salt (see
-//!   [`encrypt_with_messaging_secret`](crate::messages::encryption::aes128::encrypt_with_messaging_secret)).
+//!   [`encrypt_with_messaging_secret`](crate::messages::encryption::aes256::encrypt_with_messaging_secret)).
 //! - The key share and the salt of a message delivered offchain are masked with the masking secret. Otherwise they
 //!   would stand out: the fields of the key share all fit in 31 bytes, and the salt is the x-coordinate of a point,
 //!   which only about half of all fields are. Masked, they look uniformly random, so later kinds of offchain messages

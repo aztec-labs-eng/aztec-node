@@ -373,6 +373,15 @@ export const ORACLE_REGISTRY = {
     returnType: OPTION(BOUNDED_VEC(U8)),
   }),
 
+  aztec_utl_decryptAes256: makeEntry({
+    params: [
+      { name: 'ciphertext', type: BOUNDED_VEC(U8) },
+      { name: 'iv', type: FIXED_ARRAY(U8, 16) },
+      { name: 'symKey', type: FIXED_ARRAY(U8, 32) },
+    ],
+    returnType: OPTION(BOUNDED_VEC(U8)),
+  }),
+
   aztec_utl_getSharedSecrets: makeEntry({
     params: [
       { name: 'address', type: AZTEC_ADDRESS },
