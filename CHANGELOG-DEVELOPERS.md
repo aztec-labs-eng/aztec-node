@@ -382,12 +382,8 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Deprecations
 
-<<<<<<< HEAD
-=======
 - **`generatePublicKey` and `EventSelectorLike` are deprecated.** They still work. Use `derivePublicKeyFromSecretKey`, from `@aztec-labs/stdlib/keys`, and `FieldLike | EventSelector` instead.
-- **`getPublicEvents` is deprecated in favour of `getAllPublicEvents`** ([#624](https://github.com/aztec-labs-eng/aztec-node/pull/624)). It returns a single page of events, so a caller that reads only `events` misses the rest. `GetPublicEventsResult`, `PublicEventFilter`, `PublicEventFilterSchema` and `EventCursor` are deprecated with it. All of them keep working.
 
->>>>>>> 97d4ce163b (chore: delete dead code (#887))
 #### Fixes
 
 ### CLI
