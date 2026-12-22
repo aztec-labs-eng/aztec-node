@@ -1,7 +1,7 @@
 import { createSafeJsonRpcClient, defaultFetch } from '@aztec-labs/foundation/json-rpc/client';
 import { z } from 'zod';
 
-import { type ApiSchemaFor, schemas } from '../schemas/index.js';
+import { type ApiSchemaFor, optional, schemas } from '../schemas/index.js';
 import { type ComponentsVersions, getVersioningResponseHandler } from '../versioning/index.js';
 
 const EpochProvingJobState = [
@@ -38,9 +38,10 @@ export interface ProverNodeApi {
   /**
    * Schedules proving for the given epoch and returns the job id immediately, without waiting for
    * the proof to complete (proving can take far longer than an HTTP request). Poll `getJobs()` to
-   * track the returned job's progress.
+   * track the returned job's progress. When `minCheckpoint` is provided, rejects until the node
+   * has registered at least that checkpoint.
    */
-  startProof(epochNumber: number): Promise<string>;
+  startProof(epochNumber: number, minCheckpoint?: number): Promise<string>;
 }
 
 /** Schemas for prover node API functions. */
@@ -50,7 +51,13 @@ export const ProverNodeApiSchema: ApiSchemaFor<ProverNodeApi> = {
     output: z.array(z.object({ uuid: z.string(), status: z.enum(EpochProvingJobState), epochNumber: z.number() })),
   }),
 
-  startProof: z.function({ input: z.tuple([schemas.Integer]), output: z.string() }),
+  startProof: z.function({
+    input: z.tuple([
+      schemas.Integer,
+      optional(schemas.Integer.refine(n => n >= 0, 'minCheckpoint must be a non-negative integer')),
+    ]),
+    output: z.string(),
+  }),
 };
 
 export function createProverNodeAdminClient(

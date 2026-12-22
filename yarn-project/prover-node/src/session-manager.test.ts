@@ -27,8 +27,18 @@ import { CheckpointProver } from './job/checkpoint-prover.js';
 import { EpochSession, type EpochSessionDeps, type SessionSpec } from './job/epoch-session.js';
 import { ProverNodeJobMetrics } from './metrics.js';
 import type { ProofPublishingService } from './proof-publishing-service.js';
+<<<<<<< HEAD
 import { SessionManager, type SessionManagerDeps } from './session-manager.js';
 import { StubCheckpointProver } from './test/stub-checkpoint-prover.js';
+=======
+import {
+  CheckpointNotRegisteredError,
+  CheckpointOutOfEpochError,
+  InvalidMinCheckpointError,
+  SessionManager,
+  type SessionManagerDeps,
+} from './session-manager.js';
+>>>>>>> 6b71657424 (perf(prover): cache bytecode and KZG results, add startProof minCheckpoint guard, and enforce exhaustive prover-node config forwarding (#877))
 
 describe('SessionManager', () => {
   // Two-slot epochs let a single epoch hold canonical checkpoints at distinct slots.
@@ -1379,6 +1389,7 @@ describe('SessionManager', () => {
     partial.terminate('completed');
   });
 
+<<<<<<< HEAD
   it('startProof includes an unconfirmed early checkpoint while full sessions only use confirmed checkpoints', async () => {
     const epoch = EpochNumber(7);
     const confirmedCp = proverForCheckpoint(1, 14, false, true);
@@ -1406,6 +1417,84 @@ describe('SessionManager', () => {
     expect(stubs[1].getSpec().kind).toBe('full');
     expect(stubs[1].getCheckpoints()).toEqual([confirmedCp]);
     stubs[1].terminate('completed');
+=======
+  it('startProof rejects non-integer or negative minCheckpoint values', async () => {
+    const epoch = EpochNumber(7);
+    await expect(manager.startProof(epoch, -1)).rejects.toThrow(InvalidMinCheckpointError);
+    await expect(manager.startProof(epoch, 1.5)).rejects.toThrow(InvalidMinCheckpointError);
+    await expect(manager.startProof(epoch, Number.NaN)).rejects.toThrow(InvalidMinCheckpointError);
+    await expect(manager.startProof(epoch, Number.POSITIVE_INFINITY)).rejects.toThrow(InvalidMinCheckpointError);
+    expect(stubs).toHaveLength(0);
+  });
+
+  it('startProof rejects with CheckpointNotRegisteredError until minCheckpoint is registered', async () => {
+    const epoch = EpochNumber(7);
+    // Epoch 7 covers slots [14, 15]. Only checkpoint 10 is registered so far; checkpoint 11 is still possible.
+    const first = proverForCheckpoint(10, 14);
+    store.listForEpoch.mockResolvedValue([first]);
+    store.listInSlotRange.mockReturnValue([first]);
+
+    await expect(manager.startProof(epoch, 11)).rejects.toThrow(CheckpointNotRegisteredError);
+    expect(stubs).toHaveLength(0);
+
+    // Once checkpoint 11 is registered, startProof succeeds.
+    const second = proverForCheckpoint(11, 15);
+    store.listForEpoch.mockResolvedValue([first, second]);
+    store.listInSlotRange.mockReturnValue([first, second]);
+
+    const id = await manager.startProof(epoch, 11);
+    expect(stubs).toHaveLength(1);
+    expect(id).toBe(stubs[0].uuid);
+    stubs[0].terminate('completed');
+  });
+
+  it('startProof rejects with CheckpointNotRegisteredError on an empty epoch when minCheckpoint is reachable', async () => {
+    const epoch = EpochNumber(7);
+    // Epoch 7 ends at slot 15, so checkpoint 14 is reachable even before any checkpoint is stored.
+    store.listForEpoch.mockResolvedValue([]);
+
+    await expect(manager.startProof(epoch, 14)).rejects.toThrow(CheckpointNotRegisteredError);
+    expect(stubs).toHaveLength(0);
+  });
+
+  it('startProof rejects impossible out-of-epoch minCheckpoint values instead of asking callers to retry', async () => {
+    const epoch = EpochNumber(7);
+    // Epoch 7 covers slots [14, 15] (epochDuration=2).
+    // 1. Beyond epoch's last slot when store is empty.
+    store.listForEpoch.mockResolvedValue([]);
+    await expect(manager.startProof(epoch, 16)).rejects.toThrow(CheckpointOutOfEpochError);
+
+    // 2. Beyond the maximum checkpoints that can fit in the epoch once a checkpoint is registered.
+    const first = proverForCheckpoint(10, 14);
+    store.listForEpoch.mockResolvedValue([first]);
+    await expect(manager.startProof(epoch, 12)).rejects.toThrow(CheckpointOutOfEpochError);
+
+    // 3. Epoch is complete in archiver without reaching minCheckpoint.
+    l2BlockSource.isEpochComplete.mockResolvedValue(true);
+    l2BlockSource.getCheckpoints.mockResolvedValue([archiverCp(10, 14)]);
+    await expect(manager.startProof(epoch, 11)).rejects.toThrow(CheckpointOutOfEpochError);
+
+    // 4. Epoch is complete and archiver HAS minCheckpoint, but checkpointStore has not caught up yet -> retryable.
+    l2BlockSource.getCheckpoints.mockResolvedValue([archiverCp(10, 14), archiverCp(11, 15)]);
+    await expect(manager.startProof(epoch, 11)).rejects.toThrow(CheckpointNotRegisteredError);
+
+    // 5. Checkpoint is already known to belong to a later epoch (slot 16 is in epoch 8).
+    l2BlockSource.isEpochComplete.mockResolvedValue(false);
+    l2BlockSource.getCheckpoint.mockResolvedValue(archiverCp(11, 16));
+    await expect(manager.startProof(epoch, 11)).rejects.toThrow(CheckpointOutOfEpochError);
+    expect(stubs).toHaveLength(0);
+  });
+
+  it('startProof accepts minCheckpoint <= lastRegistered', async () => {
+    const epoch = EpochNumber(7);
+    const canonical = [proverForCheckpoint(10, 14), proverForCheckpoint(11, 15)];
+    store.listForEpoch.mockResolvedValue(canonical);
+    store.listInSlotRange.mockReturnValue(canonical);
+
+    const id = await manager.startProof(epoch, 10);
+    expect(id).toBe(stubs[0].uuid);
+    stubs[0].terminate('completed');
+>>>>>>> 6b71657424 (perf(prover): cache bytecode and KZG results, add startProof minCheckpoint guard, and enforce exhaustive prover-node config forwarding (#877))
   });
 
   // ---------------- stop ----------------
