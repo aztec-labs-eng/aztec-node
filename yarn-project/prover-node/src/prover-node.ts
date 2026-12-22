@@ -266,15 +266,22 @@ export class ProverNode implements ProverNodeApi, Traceable {
     return Promise.resolve(this.sessionManager?.getJobs() ?? []);
   }
 
-  /** Schedules proving for the given epoch and returns the job id without waiting for completion. */
-  public async startProof(epochNumber: EpochNumber): Promise<string> {
+  /**
+   * Schedules proving for the given epoch and returns the job id without waiting for completion.
+   * When `minCheckpoint` is provided, rejects until the node has registered at least that checkpoint.
+   */
+  public async startProof(epochNumber: EpochNumber, minCheckpoint?: number): Promise<string> {
     if (!this.sessionManager) {
       throw new Error('ProverNode not started');
     }
+<<<<<<< HEAD
     if (this.config.proverNodeEarlyBlockProving) {
       await this.checkpointFollower.syncProposedCheckpoint();
     }
     return await this.sessionManager.startProof(epochNumber);
+=======
+    return await this.sessionManager.startProof(epochNumber, minCheckpoint);
+>>>>>>> 6b71657424 (perf(prover): cache bytecode and KZG results, add startProof minCheckpoint guard, and enforce exhaustive prover-node config forwarding (#877))
   }
 
   // ---------------- Service lifecycle ----------------
