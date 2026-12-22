@@ -1,10 +1,14 @@
 use crate::{
     keys::{
-        ephemeral::generate_positive_ephemeral_key_pair, hybrid_shared_secret::AppSiloedHybridSharedSecret,
-        post_quantum::mlkem768::KEM_CIPHERTEXT_SIZE_IN_FIELDS,
+        ecdh_shared_secret::AppSiloedEcdhSharedSecret,
+        hybrid_shared_secret::{HYBRID_KEY_SHARE_SIZE_IN_FIELDS, HybridKeyShare},
     },
-    messages::encoding::{MESSAGE_CIPHERTEXT_LEN, SALT_OR_EPH_PK_X_SIZE_IN_FIELDS},
-    oracle::{offchain_effect::emit_offchain_effect, random::random},
+    messages::{
+        encoding::{MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS, SALT_SIZE_IN_FIELDS},
+        encryption::EncryptedMessage,
+        masking::{mask_fields, unmask_fields},
+    },
+    oracle::offchain_effect::emit_offchain_effect,
     utils::array,
 };
 use crate::protocol::{address::AztecAddress, hash::poseidon2_hash_bytes, traits::ToField};
@@ -14,109 +18,66 @@ use crate::protocol::{address::AztecAddress, hash::poseidon2_hash_bytes, traits:
 pub global OFFCHAIN_MESSAGE_IDENTIFIER: Field =
     comptime { poseidon2_hash_bytes("aztecnr_offchain_message".as_bytes()) };
 
-/// Emits a message that will be delivered offchain rather than through the data availability layer.
+/// Emits an offchain message to `recipient`, in the offchain [message layout](crate::messages#message-layout).
 ///
-/// Sends data through an alternative app-specific channel without incurring data availability (DA) costs. After
-/// receiving the message, the recipient is expected to call the `offchain_receive` utility function (injected by the
-/// `#[aztec]` macro) on the contract that originally emitted the message.
-///
-/// # Example use case
-///
-/// A typical use case would be a payment app where the notes and events do not need to be delivered via DA because the
-/// payment is considered successful by the recipient once he receives the notes and events offchain. Hence having the
-/// guaranteed delivery via DA is not necessary.
-///
-/// # When not to use
-///
-/// This function should not be used when an onchain guarantee of successful delivery is required. This is the case
-/// when a smart contract (rather than a person) needs to make decisions based on the message. For example, consider a
-/// contract that escrows a privately-stored NFT (i.e. an NFT represented by a note) and releases it to a buyer only
-/// after receiving a payment in a specific token. Without onchain delivery, the buyer could potentially obtain the NFT
-/// without sending the payment token message (the note hash preimage) to the seller, rugging the seller.
-///
-/// To clarify the above, while the malicious buyer's payment token would still be deducted from their balance, they
-/// would obtain the NFT while the seller would be unable to spend the payment token, keeping the payment token note in
-/// limbo.
-///
-/// # Privacy
-///
-/// All offchain messages have the same length and format, so they don't reveal how `ciphertext` was encrypted (see
-/// [`MessageDelivery::offchain`](crate::messages::delivery::MessageDelivery::offchain)).
-///
-/// # Arguments
-///
-/// * `ciphertext` - The message to emit, encrypted for `recipient` with
-/// [`encrypt_with_ecdh_secret`](crate::messages::encryption::aes128::encrypt_with_ecdh_secret).
-/// * `recipient` - The address of the recipient.
-pub unconstrained fn deliver_offchain_message_with_ecdh_secret(
-    ciphertext: [Field; MESSAGE_CIPHERTEXT_LEN],
+/// `masking_secret` masks `key_share` and the salt of `message`. If `key_share` is `None`, the payload carries
+/// [`EMPTY_KEY_SHARE`] in its place, masked, so that it does not reveal whether it carries one.
+pub(crate) unconstrained fn deliver_offchain_message(
+    message: EncryptedMessage,
+    masking_secret: AppSiloedEcdhSharedSecret,
+    key_share: Option<HybridKeyShare>,
     recipient: AztecAddress,
 ) {
-    // The recipient decrypts the ciphertext with their address keys alone, so the message would not need to carry a key
-    // share. It carries a random x-coordinate and random fields in place of one, which look like the x-coordinate and
-    // masked KEM ciphertext of a key share, so that it cannot be told apart from messages encrypted with a hybrid
-    // messaging secret.
-    // TODO(F-1029): put the ephemeral public key of the ECDH secret first, in place of a random x-coordinate, and
-    // encrypt the ciphertext with a messaging secret derived from that ECDH secret.
-    let (_, eph_pk) = generate_positive_ephemeral_key_pair();
-    let masked_kem_ciphertext = [0; KEM_CIPHERTEXT_SIZE_IN_FIELDS].map(|_| random());
-    emit_offchain_message(eph_pk.x, masked_kem_ciphertext, ciphertext, recipient);
-}
-
-/// Variant of [`deliver_offchain_message_with_ecdh_secret`] for a hybrid messaging secret.
-///
-/// `ciphertext` is encrypted with the messaging secret that derives from `hybrid_shared_secret`.
-pub(crate) unconstrained fn deliver_offchain_message_with_hybrid_secret(
-    ciphertext: [Field; MESSAGE_CIPHERTEXT_LEN],
-    hybrid_shared_secret: AppSiloedHybridSharedSecret,
-    recipient: AztecAddress,
-) {
-    emit_offchain_message(
-        hybrid_shared_secret.key_share.eph_pk.x,
-        hybrid_shared_secret.masked_kem_ciphertext(),
-        ciphertext,
-        recipient,
+    let key_share_fields = key_share.map_or(EMPTY_KEY_SHARE, |key_share| key_share.encode());
+    let masked_fields = mask_fields(
+        key_share_fields.concat([message.salt]),
+        masking_secret.secret,
     );
-}
 
-unconstrained fn emit_offchain_message(
-    eph_pk_x: Field,
-    masked_kem_ciphertext: [Field; KEM_CIPHERTEXT_SIZE_IN_FIELDS],
-    ciphertext: [Field; MESSAGE_CIPHERTEXT_LEN],
-    recipient: AztecAddress,
-) {
     emit_offchain_effect([OFFCHAIN_MESSAGE_IDENTIFIER, recipient.to_field()]
-        .concat([eph_pk_x])
-        .concat(masked_kem_ciphertext)
-        .concat(ciphertext));
+        .concat([masking_secret.eph_pk.x])
+        .concat(masked_fields)
+        .concat(message.ciphertext));
 }
 
-/// Offset of the masked KEM ciphertext in an offchain message's payload.
-global MASKED_KEM_CIPHERTEXT_OFFSET: u32 = SALT_OR_EPH_PK_X_SIZE_IN_FIELDS;
+/// What the payload of an offchain message carries in place of a key share if it carries none, before masking.
+///
+/// [`HybridKeyShare::decode`] rejects it, since 0 is not the x-coordinate of a point.
+global EMPTY_KEY_SHARE: [Field; HYBRID_KEY_SHARE_SIZE_IN_FIELDS] = [0; HYBRID_KEY_SHARE_SIZE_IN_FIELDS];
+
+/// Offset of the masked key share in an offchain message's payload.
+global MASKED_KEY_SHARE_OFFSET: u32 = SALT_SIZE_IN_FIELDS;
+
+/// Offset of the masked salt in an offchain message's payload.
+global MASKED_SALT_OFFSET: u32 = MASKED_KEY_SHARE_OFFSET + HYBRID_KEY_SHARE_SIZE_IN_FIELDS;
 
 /// Offset of the message's ciphertext in an offchain message's payload.
-global CIPHERTEXT_OFFSET: u32 = MASKED_KEM_CIPHERTEXT_OFFSET + KEM_CIPHERTEXT_SIZE_IN_FIELDS;
+global CIPHERTEXT_OFFSET: u32 = MASKED_SALT_OFFSET + SALT_SIZE_IN_FIELDS;
 
-/// Length of an offchain message's payload in fields.
-///
-/// It holds the key share of a hybrid shared secret, as the x-coordinate of its ephemeral public key and its
-/// [masked KEM ciphertext](crate::keys::hybrid_shared_secret::AppSiloedHybridSharedSecret::masked_kem_ciphertext),
-/// followed by the message's ciphertext:
-///
-/// ```text
-/// [ eph_pk_x (1) | masked_kem_ciphertext (36) | ciphertext (15) ]
-/// ```
-///
-/// The recipient derives a hybrid messaging secret from the key share only if the ciphertext is encrypted with one: any
-/// other message carries random fields in place of a key share, from which no secret derives.
-pub global OFFCHAIN_MESSAGE_PAYLOAD_LEN: u32 = CIPHERTEXT_OFFSET + MESSAGE_CIPHERTEXT_LEN;
+/// Length of an offchain message's payload in fields (see the [message layout](crate::messages#message-layout)).
+pub global OFFCHAIN_MESSAGE_PAYLOAD_LEN: u32 = CIPHERTEXT_OFFSET + MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS;
 
-/// The parts of an offchain message's payload (see [`OFFCHAIN_MESSAGE_PAYLOAD_LEN`]).
+/// The parts of an offchain message's payload (see the [message layout](crate::messages#message-layout)).
 pub(crate) struct OffchainMessagePayloadParts {
-    /// The x-coordinate of an ephemeral public key whose y-coordinate is positive.
-    pub(crate) eph_pk_x: Field,
-    pub(crate) masked_kem_ciphertext: [Field; KEM_CIPHERTEXT_SIZE_IN_FIELDS],
-    pub(crate) ciphertext: [Field; MESSAGE_CIPHERTEXT_LEN],
+    /// The x-coordinate of the masking key, whose y-coordinate is positive.
+    pub(crate) masking_key_x: Field,
+    pub(crate) masked_key_share: [Field; HYBRID_KEY_SHARE_SIZE_IN_FIELDS],
+    pub(crate) masked_salt: Field,
+    pub(crate) ciphertext: [Field; MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS],
+}
+
+impl OffchainMessagePayloadParts {
+    /// Unmasks the key share and the message that [`deliver_offchain_message`] delivered with `masking_secret`.
+    ///
+    /// The key share is `None` if the payload carries none, or carries fields that do not decode as one.
+    pub(crate) fn unmask(self, masking_secret: Field) -> (Option<HybridKeyShare>, EncryptedMessage) {
+        let unmasked = unmask_fields(
+            self.masked_key_share.concat([self.masked_salt]),
+            masking_secret,
+        );
+        let message = EncryptedMessage { salt: unmasked[HYBRID_KEY_SHARE_SIZE_IN_FIELDS], ciphertext: self.ciphertext };
+        (HybridKeyShare::decode(array::subarray(unmasked, 0)), message)
+    }
 }
 
 /// Splits an offchain message's payload into its parts.
@@ -128,8 +89,9 @@ pub(crate) unconstrained fn split_offchain_message_payload(
     if payload.len() == OFFCHAIN_MESSAGE_PAYLOAD_LEN {
         Option::some(
             OffchainMessagePayloadParts {
-                eph_pk_x: payload.get(0),
-                masked_kem_ciphertext: array::subarray(payload.storage(), MASKED_KEM_CIPHERTEXT_OFFSET),
+                masking_key_x: payload.get(0),
+                masked_key_share: array::subarray(payload.storage(), MASKED_KEY_SHARE_OFFSET),
+                masked_salt: payload.get(MASKED_SALT_OFFSET),
                 ciphertext: array::subarray(payload.storage(), CIPHERTEXT_OFFSET),
             },
         )
@@ -138,99 +100,119 @@ pub(crate) unconstrained fn split_offchain_message_payload(
     }
 }
 
-mod test {
+pub(crate) mod test {
     use crate::keys::{
-        hybrid_shared_secret::{create_app_siloed_hybrid_shared_secret, test::assert_reveals_no_kem_ciphertext},
-        post_quantum::mlkem768::KEM_CIPHERTEXT_SIZE_IN_FIELDS,
+        ecdh_shared_secret::{AppSiloedEcdhSharedSecret, create_app_siloed_ecdh_shared_secret},
+        hybrid_shared_secret::{
+            AppSiloedHybridSharedSecret, create_app_siloed_hybrid_shared_secret, HYBRID_KEY_SHARE_SIZE_IN_FIELDS,
+        },
     };
-    use crate::messages::encoding::MESSAGE_CIPHERTEXT_LEN;
-    use crate::protocol::{address::AztecAddress, traits::FromField};
+    use crate::messages::{
+        encoding::MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS, encryption::EncryptedMessage,
+        masking::test::assert_look_uniformly_random, processing::offchain::OffchainMessage,
+    };
+    use crate::protocol::{address::AztecAddress, constants::PRIVATE_LOG_CIPHERTEXT_LEN};
     use crate::test::helpers::{test_environment::TestEnvironment, txe_oracles::derive_post_quantum_public_key};
-    use crate::utils::point::point_from_x_coord_and_sign;
     use super::{
-        deliver_offchain_message_with_ecdh_secret, deliver_offchain_message_with_hybrid_secret,
-        OFFCHAIN_MESSAGE_PAYLOAD_LEN, split_offchain_message_payload,
+        deliver_offchain_message, OFFCHAIN_MESSAGE_PAYLOAD_LEN, OffchainMessagePayloadParts,
+        split_offchain_message_payload,
     };
 
-    global RECIPIENT: AztecAddress = AztecAddress::from_field(8);
-
-    unconstrained fn make_ciphertext() -> [Field; MESSAGE_CIPHERTEXT_LEN] {
-        [0; MESSAGE_CIPHERTEXT_LEN].mapi(|i, _| 100 + i as Field)
+    /// An encrypted message with a different value in each field, which decrypts to nothing.
+    pub(crate) unconstrained fn make_encrypted_message() -> EncryptedMessage {
+        EncryptedMessage { salt: 7, ciphertext: [0; MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS].mapi(|i, _| 100 + i as Field) }
     }
 
-    #[test]
-    unconstrained fn delivers_a_ciphertext() {
-        let env = TestEnvironment::new();
-
-        env.private_context(|_| deliver_offchain_message_with_ecdh_secret(make_ciphertext(), RECIPIENT));
-
-        let messages = env.offchain_messages();
-        assert_eq(messages.len(), 1);
-        assert_eq(messages.get(0).recipient, RECIPIENT);
-        assert_eq(split_offchain_message_payload(messages.get(0).payload).unwrap().ciphertext, make_ciphertext());
-    }
-
-    #[test]
-    unconstrained fn delivers_a_ciphertext_with_a_valid_x_coordinate() {
-        let env = TestEnvironment::new();
-
-        env.private_context(|_| deliver_offchain_message_with_ecdh_secret(make_ciphertext(), RECIPIENT));
-
-        let parts = split_offchain_message_payload(env.offchain_messages().get(0).payload).unwrap();
-        assert(point_from_x_coord_and_sign(parts.eph_pk_x, true).is_some());
-    }
-
-    // A value that repeated across messages would give away that it is not from a hybrid shared secret.
-    #[test]
-    unconstrained fn delivers_random_fields_in_place_of_a_key_share_that_differ_with_each_ciphertext() {
-        let env = TestEnvironment::new();
-
-        env.private_context(|_| {
-            deliver_offchain_message_with_ecdh_secret(make_ciphertext(), RECIPIENT);
-            deliver_offchain_message_with_ecdh_secret(make_ciphertext(), RECIPIENT);
-        });
-
-        let messages = env.offchain_messages();
-        let parts = split_offchain_message_payload(messages.get(0).payload).unwrap();
-        let other_parts = split_offchain_message_payload(messages.get(1).payload).unwrap();
-        assert(other_parts.eph_pk_x != parts.eph_pk_x);
-        for i in 0..KEM_CIPHERTEXT_SIZE_IN_FIELDS {
-            assert(other_parts.masked_kem_ciphertext[i] != parts.masked_kem_ciphertext[i]);
-        }
-    }
-
-    #[test]
-    unconstrained fn a_message_with_an_ecdh_secret_reveals_no_kem_ciphertext() {
-        let env = TestEnvironment::new();
-
-        env.private_context(|_| deliver_offchain_message_with_ecdh_secret(make_ciphertext(), RECIPIENT));
-
-        assert_reveals_no_kem_ciphertext(
-            split_offchain_message_payload(env.offchain_messages().get(0).payload).unwrap().masked_kem_ciphertext,
-        );
-    }
-
-    #[test]
-    unconstrained fn delivers_a_ciphertext_with_a_hybrid_shared_secret() {
+    unconstrained fn setup() -> (TestEnvironment, AztecAddress) {
         let mut env = TestEnvironment::new();
         let recipient = env.create_light_account();
-        let public_key = derive_post_quantum_public_key(recipient);
+        (env, recipient)
+    }
 
-        let hybrid_shared_secret = env.private_context(|context| {
+    /// Delivers a message to `recipient` with a key share, and returns its masking secret and hybrid shared secret.
+    unconstrained fn deliver_with_key_share(
+        env: TestEnvironment,
+        recipient: AztecAddress,
+    ) -> (AppSiloedEcdhSharedSecret, AppSiloedHybridSharedSecret) {
+        let public_key = derive_post_quantum_public_key(recipient);
+        env.private_context(|context| {
+            let masking_secret = create_app_siloed_ecdh_shared_secret(recipient, context.this_address());
             let hybrid_shared_secret =
                 create_app_siloed_hybrid_shared_secret(recipient, public_key, context.this_address());
-            deliver_offchain_message_with_hybrid_secret(make_ciphertext(), hybrid_shared_secret, recipient);
-            hybrid_shared_secret
-        });
+            deliver_offchain_message(
+                make_encrypted_message(),
+                masking_secret,
+                Option::some(hybrid_shared_secret.key_share),
+                recipient,
+            );
+            (masking_secret, hybrid_shared_secret)
+        })
+    }
 
+    /// Delivers a message to `recipient` without a key share, and returns its masking secret.
+    unconstrained fn deliver_without_key_share(
+        env: TestEnvironment,
+        recipient: AztecAddress,
+    ) -> AppSiloedEcdhSharedSecret {
+        env.private_context(|context| {
+            let masking_secret = create_app_siloed_ecdh_shared_secret(recipient, context.this_address());
+            deliver_offchain_message(
+                make_encrypted_message(),
+                masking_secret,
+                Option::none(),
+                recipient,
+            );
+            masking_secret
+        })
+    }
+
+    /// Returns the parts of the only message delivered in `env`, after checking it is to `recipient`.
+    unconstrained fn delivered_parts(env: TestEnvironment, recipient: AztecAddress) -> OffchainMessagePayloadParts {
         let messages = env.offchain_messages();
         assert_eq(messages.len(), 1);
-        assert_eq(messages.get(0).recipient, recipient);
+        let message: OffchainMessage = messages.get(0);
+        assert_eq(message.recipient, recipient);
+        split_offchain_message_payload(message.payload).unwrap()
+    }
 
-        let parts = split_offchain_message_payload(messages.get(0).payload).unwrap();
-        assert_eq(parts.eph_pk_x, hybrid_shared_secret.key_share.eph_pk.x);
-        assert_eq(parts.masked_kem_ciphertext, hybrid_shared_secret.masked_kem_ciphertext());
-        assert_eq(parts.ciphertext, make_ciphertext());
+    #[test]
+    unconstrained fn delivers_a_message_with_a_key_share() {
+        let (env, recipient) = setup();
+        let (masking_secret, hybrid_shared_secret) = deliver_with_key_share(env, recipient);
+
+        let parts = delivered_parts(env, recipient);
+        assert_eq(parts.masking_key_x, masking_secret.eph_pk.x);
+        let (key_share, message) = parts.unmask(masking_secret.secret);
+        assert_eq(key_share.unwrap().encode(), hybrid_shared_secret.key_share.encode());
+        assert_eq(message, make_encrypted_message());
+    }
+
+    #[test]
+    unconstrained fn delivers_a_message_without_a_key_share() {
+        let (env, recipient) = setup();
+        let masking_secret = deliver_without_key_share(env, recipient);
+
+        let parts = delivered_parts(env, recipient);
+        assert_eq(parts.masking_key_x, masking_secret.eph_pk.x);
+        let (key_share, message) = parts.unmask(masking_secret.secret);
+        assert(key_share.is_none());
+        assert_eq(message, make_encrypted_message());
+    }
+
+    #[test]
+    unconstrained fn a_message_with_a_key_share_reveals_no_kem_ciphertext() {
+        let (env, recipient) = setup();
+        let _ = deliver_with_key_share(env, recipient);
+
+        assert_look_uniformly_random(delivered_parts(env, recipient).masked_key_share);
+    }
+
+    #[test]
+    unconstrained fn a_message_without_a_key_share_carries_fields_that_look_uniformly_random_in_its_place() {
+        let (env, recipient) = setup();
+        let _ = deliver_without_key_share(env, recipient);
+
+        assert_look_uniformly_random(delivered_parts(env, recipient).masked_key_share);
     }
 
     #[test]
@@ -239,18 +221,19 @@ mod test {
 
         let parts = split_offchain_message_payload(BoundedVec::from_array(payload)).unwrap();
 
-        assert_eq(parts.eph_pk_x, 0);
-        assert_eq(parts.masked_kem_ciphertext, [0; KEM_CIPHERTEXT_SIZE_IN_FIELDS].mapi(|i, _| 1 + i as Field));
+        assert_eq(parts.masking_key_x, 0);
+        assert_eq(parts.masked_key_share, [0; HYBRID_KEY_SHARE_SIZE_IN_FIELDS].mapi(|i, _| 1 + i as Field));
+        assert_eq(parts.masked_salt, 1 + HYBRID_KEY_SHARE_SIZE_IN_FIELDS as Field);
         assert_eq(
             parts.ciphertext,
-            [0; MESSAGE_CIPHERTEXT_LEN].mapi(|i, _| (1 + KEM_CIPHERTEXT_SIZE_IN_FIELDS + i) as Field),
+            [0; MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS].mapi(|i, _| (2 + HYBRID_KEY_SHARE_SIZE_IN_FIELDS + i) as Field),
         );
     }
 
     #[test]
     unconstrained fn does_not_split_a_payload_of_any_other_length() {
         assert(split_offchain_message_payload(BoundedVec::new()).is_none());
-        assert(split_offchain_message_payload(BoundedVec::from_array([1; MESSAGE_CIPHERTEXT_LEN])).is_none());
+        assert(split_offchain_message_payload(BoundedVec::from_array([1; PRIVATE_LOG_CIPHERTEXT_LEN])).is_none());
         assert(
             split_offchain_message_payload(
                 BoundedVec::from_array([1; OFFCHAIN_MESSAGE_PAYLOAD_LEN - 1]),

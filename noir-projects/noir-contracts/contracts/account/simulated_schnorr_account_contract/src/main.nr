@@ -13,8 +13,8 @@ pub contract SimulatedSchnorrAccount {
         authwit::{account::AccountActions, auth::IS_VALID_SELECTOR, entrypoint::app::AppPayload},
         context::PrivateContext,
         macros::{functions::{allow_phase_change, external, view}, storage::storage},
-        messages::encoding::MESSAGE_CIPHERTEXT_LEN,
         oracle::random::random,
+        protocol::constants::PRIVATE_LOG_CIPHERTEXT_LEN,
         state_vars::SinglePrivateImmutable,
     };
 
@@ -49,10 +49,10 @@ pub contract SimulatedSchnorrAccount {
         self.context.push_note_hash(seed + 2);
 
         // Emit a private log tied to the note hash, matching the length of a real note delivery
-        // log (MESSAGE_CIPHERTEXT_LEN fields). The signing key note is a SinglePrivateImmutable
+        // log (PRIVATE_LOG_CIPHERTEXT_LEN fields). The signing key note is a SinglePrivateImmutable
         // and is therefore never nullified, so in practice the log will never be squashed. We
         // pass the note hash counter anyway for correctness.
-        let dummy_log: [Field; MESSAGE_CIPHERTEXT_LEN] = [seed + 2; MESSAGE_CIPHERTEXT_LEN];
+        let dummy_log: [Field; PRIVATE_LOG_CIPHERTEXT_LEN] = [seed + 2; PRIVATE_LOG_CIPHERTEXT_LEN];
         self.context.emit_raw_note_log_unsafe(
             seed + 3,
             BoundedVec::from_array(dummy_log),

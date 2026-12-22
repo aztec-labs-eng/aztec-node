@@ -983,10 +983,10 @@ impl PrivateContext {
     ///
     /// // A message that the caller created: the contract domain-separates its raw tag instead of emitting it as is.
     /// #[external("private")]
-    /// fn relay_message(raw_tag: Field, ciphertext: [Field; MESSAGE_CIPHERTEXT_LEN]) {
+    /// fn relay_message(raw_tag: Field, message: [Field; PRIVATE_LOG_CIPHERTEXT_LEN]) {
     ///     self.context.emit_private_log_unsafe(
     ///         unconstrained_log_tag_from_raw_tag(raw_tag),
-    ///         BoundedVec::from_array(ciphertext),
+    ///         BoundedVec::from_array(message),
     ///     );
     /// }
     /// ```

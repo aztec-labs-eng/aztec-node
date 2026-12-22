@@ -1,3 +1,5 @@
+use crate::{keys::ephemeral::generate_positive_ephemeral_key_pair, logging::aztecnr_warn_log_format};
+use crate::oracle::shared_secret::get_shared_secret;
 use crate::protocol::{
     address::aztec_address::AztecAddress,
     constants::DOM_SEP__APP_SILOED_ECDH_SHARED_SECRET,
@@ -6,9 +8,76 @@ use crate::protocol::{
     scalar::Scalar,
     traits::{FromField, ToField},
 };
+use crate::utils::point::{point_from_x_coord_and_sign, random_address_point};
 use std::{embedded_curve_ops::multi_scalar_mul, ops::Neg};
 
-// TODO(F-1021): mirror the hybrid shared secret API.
+/// An ECDH shared secret a sender created with a recipient, siloed to a contract.
+///
+/// The sender sends the x-coordinate of `eph_pk` to the recipient, and the recipient gets `secret` for it from
+/// [`get_app_siloed_ecdh_shared_secret`].
+pub struct AppSiloedEcdhSharedSecret {
+    /// The ECDH shared secret siloed to the contract, which only the sender and the recipient know.
+    pub secret: Field,
+    /// The sender's ephemeral public key.
+    pub eph_pk: EmbeddedCurvePoint,
+}
+
+/// Creates an ECDH shared secret with `recipient`, siloed to `contract_address`.
+///
+/// Every call to this function yields a different secret, whose ephemeral public key has a positive y-coordinate.
+///
+/// If `recipient` is not a valid address, a random secret is instead returned which `recipient` cannot derive.
+pub fn create_app_siloed_ecdh_shared_secret(
+    recipient: AztecAddress,
+    contract_address: AztecAddress,
+) -> AppSiloedEcdhSharedSecret {
+    // By making the eph_pk positive, we can let the recipient reconstruct it from just the x-coordinate, reducing how
+    // much data needs to be sent to them.
+    let (eph_sk, eph_pk) = generate_positive_ephemeral_key_pair();
+
+    let recipient_point = recipient.to_address_point().unwrap_or_else(|| {
+        // Failing would let whoever picks the recipient make the transaction impossible to create, while a random
+        // secret looks no different from others.
+        aztecnr_warn_log_format!(
+            "Using a random ECDH shared secret with {0}, whose address is invalid",
+        )(
+            [recipient.to_field()],
+        );
+
+        // Safety: the point is not constrained, so the sender is free to choose it, and with it the shared secret. This
+        // has no security implications: no recipient can derive the secret either way, and the sender knows it anyway,
+        // as they know the ephemeral secret key.
+        unsafe {
+            random_address_point()
+        }
+    });
+
+    AppSiloedEcdhSharedSecret {
+        secret: compute_app_siloed_shared_secret_from_point(
+            derive_ecdh_shared_secret(eph_sk, recipient_point.inner),
+            contract_address,
+        ),
+        eph_pk,
+    }
+}
+
+/// Returns `recipient`'s app-siloed ECDH shared secret with the sender of the ephemeral public key whose x-coordinate
+/// is `eph_pk_x`.
+///
+/// This is the recipient's counterpart of [`create_app_siloed_ecdh_shared_secret`], whose secret it returns.
+/// `contract_address` must be the address of the calling contract, which the secret is siloed to.
+///
+/// Returns `None` if `eph_pk_x` is not the x-coordinate of a point, or if PXE does not hold `recipient`'s keys.
+pub unconstrained fn get_app_siloed_ecdh_shared_secret(
+    recipient: AztecAddress,
+    eph_pk_x: Field,
+    contract_address: AztecAddress,
+) -> Option<Field> {
+    // Ephemeral public keys are created with a positive y-coordinate, so their x-coordinate determines them.
+    point_from_x_coord_and_sign(eph_pk_x, true).and_then(|eph_pk| {
+        get_shared_secret(recipient, eph_pk, contract_address)
+    })
+}
 
 /// Computes a standard ECDH shared secret: secret * public_key = shared_secret.
 ///
@@ -121,4 +190,95 @@ unconstrained fn test_app_siloed_shared_secret_differs_per_contract() {
         compute_app_siloed_shared_secret_from_point(shared_secret, AztecAddress::from_field(0xAAAA))
             != compute_app_siloed_shared_secret_from_point(shared_secret, AztecAddress::from_field(0xBBBB)),
     );
+}
+
+mod test {
+    use crate::protocol::address::AztecAddress;
+    use crate::test::helpers::test_environment::TestEnvironment;
+    use crate::utils::point::get_sign_of_point;
+    use super::{create_app_siloed_ecdh_shared_secret, get_app_siloed_ecdh_shared_secret};
+
+    #[test]
+    unconstrained fn recipient_gets_a_created_app_siloed_ecdh_shared_secret() {
+        let mut env = TestEnvironment::new();
+        let recipient = env.create_light_account();
+
+        env.utility_context(|context| {
+            let contract_address = context.this_address();
+            let created = create_app_siloed_ecdh_shared_secret(recipient, contract_address);
+
+            assert_eq(
+                get_app_siloed_ecdh_shared_secret(recipient, created.eph_pk.x, contract_address),
+                Option::some(created.secret),
+            );
+        });
+    }
+
+    #[test]
+    unconstrained fn another_recipient_does_not_get_a_created_app_siloed_ecdh_shared_secret() {
+        let mut env = TestEnvironment::new();
+        let recipient = env.create_light_account();
+        let other_recipient = env.create_light_account();
+
+        env.utility_context(|context| {
+            let contract_address = context.this_address();
+            let created = create_app_siloed_ecdh_shared_secret(recipient, contract_address);
+
+            assert(
+                get_app_siloed_ecdh_shared_secret(other_recipient, created.eph_pk.x, contract_address).unwrap()
+                    != created.secret,
+            );
+        });
+    }
+
+    #[test]
+    unconstrained fn no_app_siloed_ecdh_shared_secret_is_got_for_an_x_coordinate_off_the_curve() {
+        let mut env = TestEnvironment::new();
+        let recipient = env.create_light_account();
+
+        env.utility_context(|context| {
+            // x = 3 is a non-residue for this curve
+            assert(get_app_siloed_ecdh_shared_secret(recipient, 3, context.this_address()).is_none());
+        });
+    }
+
+    #[test]
+    unconstrained fn creating_an_app_siloed_ecdh_shared_secret_twice_yields_different_secrets() {
+        let mut env = TestEnvironment::new();
+        let recipient = env.create_light_account();
+
+        env.utility_context(|context| {
+            let created = create_app_siloed_ecdh_shared_secret(recipient, context.this_address());
+            let other_created = create_app_siloed_ecdh_shared_secret(recipient, context.this_address());
+
+            assert(other_created.secret != created.secret);
+            assert(other_created.eph_pk != created.eph_pk);
+        });
+    }
+
+    #[test]
+    unconstrained fn created_ephemeral_public_key_has_a_positive_y_coordinate() {
+        let mut env = TestEnvironment::new();
+        let recipient = env.create_light_account();
+
+        env.utility_context(|context| {
+            // About half of all points are negative, so a few creations give high confidence that none is.
+            for _ in 0..10 {
+                assert(get_sign_of_point(
+                    create_app_siloed_ecdh_shared_secret(recipient, context.this_address()).eph_pk,
+                ));
+            }
+        });
+    }
+
+    #[test]
+    unconstrained fn creating_an_app_siloed_ecdh_shared_secret_with_an_invalid_recipient_does_not_fail() {
+        let env = TestEnvironment::new();
+        // x = 3 is a non-residue for this curve, resulting in an invalid address
+        let invalid_recipient = AztecAddress { inner: 3 };
+
+        env.utility_context(|context| {
+            let _ = create_app_siloed_ecdh_shared_secret(invalid_recipient, context.this_address());
+        });
+    }
 }

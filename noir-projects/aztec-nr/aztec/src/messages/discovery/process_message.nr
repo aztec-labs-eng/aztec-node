@@ -3,8 +3,8 @@ use crate::messages::{
         ComputeNoteHash, ComputeNoteNullifier, CustomMessageHandler, private_events::process_private_event_msg,
         private_notes::process_private_note_msg,
     },
-    encoding::{decode_message, MESSAGE_CIPHERTEXT_LEN, MESSAGE_PLAINTEXT_LEN},
-    encryption::aes128,
+    encoding::{decode_message, MESSAGE_PLAINTEXT_LEN},
+    encryption::{aes128, EncryptedMessage},
     msg_type::{
         MIN_CUSTOM_MSG_TYPE_ID, PARTIAL_NOTE_PRIVATE_MSG_TYPE_ID, PRIVATE_EVENT_MSG_TYPE_ID, PRIVATE_NOTE_MSG_TYPE_ID,
     },
@@ -28,25 +28,22 @@ use crate::protocol::address::AztecAddress;
 /// Events are processed by computing an event commitment from the serialized event data and its randomness field, then
 /// enqueueing the event data and commitment for validation.
 ///
-/// For messages delivered onchain `messaging_secret` is the secret whose tag found the message. For messages delivered
-/// offchain it is the `messaging_secret` of their
-/// [`OffchainMessageWithTx`](crate::messages::processing::OffchainMessageWithTx).
+/// For a message delivered onchain, `message` is in the fields of its log that follow the tag (see the
+/// [message layout](crate::messages#message-layout)), and `messaging_secret` is the secret whose tag found it. For one
+/// delivered offchain, both come from its payload, as
+/// [`OffchainMessage::unmask_payload`](crate::messages::processing::offchain::OffchainMessage::unmask_payload) returns
+/// them.
 pub unconstrained fn process_message_ciphertext(
     contract_address: AztecAddress,
     compute_note_hash: ComputeNoteHash,
     compute_note_nullifier: ComputeNoteNullifier,
     process_custom_message: Option<CustomMessageHandler>,
-    message_ciphertext: BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN>,
-    messaging_secret: Option<Field>,
+    message: EncryptedMessage,
+    messaging_secret: Field,
     resolved_tx: ResolvedTx,
     recipient: AztecAddress,
 ) {
-    let message_plaintext_option = decrypt_message_ciphertext(
-        message_ciphertext,
-        messaging_secret,
-        recipient,
-        contract_address,
-    );
+    let message_plaintext_option = aes128::decrypt_with_messaging_secret(message, messaging_secret);
 
     if message_plaintext_option.is_some() {
         process_message_plaintext(
@@ -61,29 +58,6 @@ pub unconstrained fn process_message_ciphertext(
     } else {
         aztecnr_warn_log_format!("Could not decrypt message ciphertext from tx {0}, ignoring")([resolved_tx.tx_hash]);
     }
-}
-
-/// Decrypts a message with its messaging secret or address keys.
-unconstrained fn decrypt_message_ciphertext(
-    message_ciphertext: BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN>,
-    messaging_secret: Option<Field>,
-    recipient: AztecAddress,
-    contract_address: AztecAddress,
-) -> Option<BoundedVec<Field, MESSAGE_PLAINTEXT_LEN>> {
-    messaging_secret.and_then(|secret| aes128::decrypt_with_messaging_secret(message_ciphertext, secret)).or_else(|| {
-        // Having a messaging secret does not mean that the message is encrypted with it: contracts that are upgraded
-        // from a version that did not encrypt onchain messages with messaging secrets to one that does also need to
-        // process older messages.
-        //
-        // However, this opens the door for an annoying situation: a message encrypted with no messaging secret might
-        // still be successfully decrypted into garbage data which nonetheless has the right shape for a message. Its
-        // processing would later fail (e.g. because it references a note that doesn't actually exist), but we'd be
-        // skipping decryption with the address keys, which is the one path that would've yielded the correct result.
-        //
-        // We consider this risk to be acceptable because decrypting with the wrong messaging secret fails except with
-        // probability around 2^-112, which is how often a wrongly decrypted header has the exact length of a valid one.
-        aes128::decrypt_with_ecdh_secret(message_ciphertext, recipient, contract_address)
-    })
 }
 
 pub(crate) unconstrained fn process_message_plaintext(
@@ -165,97 +139,5 @@ pub(crate) unconstrained fn process_message_plaintext(
         }
     } else {
         aztecnr_warn_log_format!("Could not decode message plaintext from tx {0}, ignoring")([resolved_tx.tx_hash]);
-    }
-}
-
-mod test {
-    use crate::messages::encryption::aes128;
-    use crate::test::helpers::test_environment::TestEnvironment;
-    use super::decrypt_message_ciphertext;
-
-    global PLAINTEXT: [Field; 3] = [1, 2, 3];
-    global MESSAGING_SECRET: Field = 42;
-
-    #[test]
-    unconstrained fn decrypts_with_the_messaging_secret() {
-        let mut env = TestEnvironment::new();
-        let recipient = env.create_light_account();
-
-        env.private_context(|context| {
-            let ciphertext = aes128::encrypt_with_messaging_secret(PLAINTEXT, MESSAGING_SECRET);
-
-            assert_eq(
-                decrypt_message_ciphertext(
-                    BoundedVec::from_array(ciphertext),
-                    Option::some(MESSAGING_SECRET),
-                    recipient,
-                    context.this_address(),
-                )
-                    .unwrap(),
-                BoundedVec::from_array(PLAINTEXT),
-            );
-        });
-    }
-
-    #[test]
-    unconstrained fn falls_back_to_the_address_keys_when_the_messaging_secret_fails() {
-        let mut env = TestEnvironment::new();
-        let recipient = env.create_light_account();
-
-        env.private_context(|context| {
-            let contract_address = context.this_address();
-            let ciphertext = aes128::encrypt_with_ecdh_secret(PLAINTEXT, recipient, contract_address);
-
-            assert_eq(
-                decrypt_message_ciphertext(
-                    BoundedVec::from_array(ciphertext),
-                    Option::some(MESSAGING_SECRET),
-                    recipient,
-                    contract_address,
-                )
-                    .unwrap(),
-                BoundedVec::from_array(PLAINTEXT),
-            );
-        });
-    }
-
-    #[test]
-    unconstrained fn decrypts_with_the_address_keys_without_a_messaging_secret() {
-        let mut env = TestEnvironment::new();
-        let recipient = env.create_light_account();
-
-        env.private_context(|context| {
-            let contract_address = context.this_address();
-            let ciphertext = aes128::encrypt_with_ecdh_secret(PLAINTEXT, recipient, contract_address);
-
-            assert_eq(
-                decrypt_message_ciphertext(
-                    BoundedVec::from_array(ciphertext),
-                    Option::none(),
-                    recipient,
-                    contract_address,
-                )
-                    .unwrap(),
-                BoundedVec::from_array(PLAINTEXT),
-            );
-        });
-    }
-
-    #[test]
-    unconstrained fn fails_when_neither_the_messaging_secret_nor_the_address_keys_decrypt() {
-        let mut env = TestEnvironment::new();
-        let recipient = env.create_light_account();
-
-        env.private_context(|context| {
-            let ciphertext = aes128::encrypt_with_messaging_secret(PLAINTEXT, MESSAGING_SECRET);
-
-            assert(decrypt_message_ciphertext(
-                BoundedVec::from_array(ciphertext),
-                Option::some(MESSAGING_SECRET + 1),
-                recipient,
-                context.this_address(),
-            )
-                .is_none());
-        });
     }
 }

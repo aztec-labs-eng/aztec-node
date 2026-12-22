@@ -202,13 +202,15 @@ pub trait MessageDeliveryBuilder {
 ///
 /// ## Implementation Details
 ///
-/// A hybrid messaging secret is created for each message. The message carries a
-/// [key share](crate::keys::hybrid_shared_secret::HybridKeyShare) from a fresh ephemeral key pair and a fresh
-/// encapsulation to the recipient's post-quantum public key, from which the recipient derives the secret.
+/// Every message carries a fresh masking key and a random salt (see the
+/// [message layout](crate::messages#message-layout)).
 ///
-/// Messages encrypted with a secret derived from the recipient's address key alone carry random fields in place of a
-/// key share. A key share's KEM ciphertext is masked so that it looks random as well, so only the sender, the
-/// recipient, and those able to break the recipient's address key can tell the two kinds of message apart.
+/// If the recipient has registered a post-quantum public key, a hybrid messaging secret is created for the message,
+/// which carries its [key share](crate::keys::hybrid_shared_secret::HybridKeyShare) from a fresh ephemeral key pair and
+/// a fresh encapsulation to the recipient's post-quantum public key, from which the recipient derives the secret. If
+/// the recipient has not, the messaging secret derives from the masking secret, and the message carries an empty key
+/// share. Only the sender, the recipient, and those able to break the recipient's address key can tell the two kinds of
+/// message apart (see [message privacy](crate::messages#privacy)).
 ///
 /// If the recipient's address or post-quantum public key is invalid, the message is encrypted with a random secret. The
 /// delivery does not fail, but no one can decrypt the message.

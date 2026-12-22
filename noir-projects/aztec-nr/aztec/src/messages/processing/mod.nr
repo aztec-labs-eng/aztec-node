@@ -15,7 +15,7 @@ use crate::{
     ephemeral::EphemeralArray,
     event::EventSelector,
     messages::{
-        encoding::MESSAGE_CIPHERTEXT_LEN,
+        encryption::EncryptedMessage,
         logs::{event::MAX_EVENT_SERIALIZED_LEN, note::MAX_NOTE_PACKED_LEN},
         processing::{log_retrieval_request::LogRetrievalRequest, log_retrieval_response::LogRetrievalResponse},
     },
@@ -43,14 +43,15 @@ global LOG_RETRIEVAL_REQUESTS_ARRAY_BASE_SLOT: Field = sha256_to_field(
 );
 
 /// An offchain-delivered message with resolved context, ready for processing during sync.
+///
+/// Its `message` and `messaging_secret` are what
+/// [`OffchainMessage::unmask_payload`](crate::messages::processing::offchain::OffchainMessage::unmask_payload) returns
+/// for an [`OffchainMessage`](crate::messages::processing::offchain::OffchainMessage).
 #[derive(Serialize, Deserialize)]
 pub struct OffchainMessageWithTx {
-    pub message_ciphertext: BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN>,
-    /// The hybrid messaging secret that `message_ciphertext` may be encrypted with.
-    ///
-    /// It is `None` if PXE does not hold the recipient's keys, or if the message does not carry a key share that the
-    /// recipient can derive the secret from.
-    pub messaging_secret: Option<Field>,
+    pub message: EncryptedMessage,
+    /// The messaging secret that `message` is encrypted with.
+    pub messaging_secret: Field,
     pub resolved_tx: ResolvedTx,
 }
 

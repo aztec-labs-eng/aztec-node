@@ -705,12 +705,12 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
-  aztec_utl_getPendingTaggedLogsV5(...inputs: ForeignCallArgs) {
+  aztec_utl_getPendingTaggedLogsV6(...inputs: ForeignCallArgs) {
     return callTxeHandler({
-      oracle: 'aztec_utl_getPendingTaggedLogsV5',
+      oracle: 'aztec_utl_getPendingTaggedLogsV6',
       inputs,
-      handler: ([scope, secretKinds, legacySecretKinds, providedSecrets]) =>
-        this.handlerAsUtility().getPendingTaggedLogsV5(scope, secretKinds, legacySecretKinds, providedSecrets),
+      handler: ([scope, secretKinds, providedSecrets]) =>
+        this.handlerAsUtility().getPendingTaggedLogsV6(scope, secretKinds, providedSecrets),
     });
   }
 

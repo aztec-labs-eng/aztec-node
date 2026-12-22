@@ -39,6 +39,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### New features
 
+- **`create_app_siloed_ecdh_shared_secret`, in `aztec::keys::ecdh_shared_secret`, creates an ECDH shared secret with a recipient, siloed to a contract**, and returns it in an `AppSiloedEcdhSharedSecret` with the ephemeral public key from which the recipient derives it. It replaces generating an ephemeral key pair with `generate_positive_ephemeral_key_pair` and siloing its shared secret by hand. If the recipient's address is invalid, it returns a random secret that the recipient cannot derive, instead of failing. The recipient gets the secret with `get_app_siloed_ecdh_shared_secret`, from the x-coordinate of the ephemeral public key.
 - **Utility functions can take and return `EphemeralArray`s**, so they no longer need to return results in pages. A contract that calls another contract's utility function, with `self.call` or `call_utility_function`, gets a copy of each array the function returns, and the function gets a copy of each array the caller passes: neither sees the changes the other makes to its copy. An array can appear anywhere in the signature, such as in a struct's field, a tuple or an `Option`, but its elements cannot hold ephemeral arrays. An array at slot zero, such as one created with `EphemeralArray::empty_at(0)`, is not copied. Private and public external functions cannot take or return ephemeral arrays. In the signature a function's selector is computed from, an `EphemeralArray<T>` is declared as `[T]`: the signature of `foo(values: EphemeralArray<Field>)` is `foo([Field])`. A utility function with an ephemeral array in its signature needs a PXE on oracle interface 33.15 or later.
 - **`view_hinted_notes` returns every matching note along with the information used to prove its existence**, in an `EphemeralArray<HintedNote<Note>>`, as `PrivateSet::view_hinted_notes` and in `aztec::note::note_getter`. It takes the same `NoteViewerOptions` as `view_notes`, which returns only the note content. A utility function can return them for a private function to prove with `assert_note_existed_by`.
 - **`aztec::facts::custom_type_id` creates the type ids of a contract's own facts and fact collections** from their names, as in `custom_type_id("ORDER_PLACED")`. The ids never clash with those of Aztec.nr's own facts.
@@ -46,8 +47,8 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 - **Unconstrained onchain messages can establish post-quantum non-interactive handshakes**, whose secrets stay private even if the recipient's address key is broken, for example with a quantum computer. `MessageDelivery::onchain_unconstrained().via_post_quantum_non_interactive_handshake()` reuses a post-quantum handshake the sender has established with the recipient, or else establishes one through the handshake registry's new `post_quantum_non_interactive_handshake`. Establishing the handshake fails if the recipient has not registered a post-quantum public key. These handshakes don't support constrained delivery, so a later constrained message to the recipient establishes another handshake. Without a `via_` method, a message follows the PXE's strategy, whose default establishes one for an unconstrained message to a recipient who has registered a post-quantum public key. Their `details` equal `HandshakeDetails::post_quantum_non_interactive()`. In Noir tests, `MessagingSecretStrategy::post_quantum_non_interactive_handshake()` selects the strategy, `txe_oracles::derive_post_quantum_public_key` returns the post-quantum public key of a `TestEnvironment` account, and `register_post_quantum_public_key`, in `aztec::test::helpers::post_quantum`, registers it, or the invalid key `make_invalid_post_quantum_public_key` returns.
 - **Different contracts can make their first constrained deliveries with the same handshake in concurrent transactions.** The handshake registry's `validate_handshake_for_constrained_delivery` emits no notes, nullifiers or logs, so transactions that validate the same handshake no longer conflict.
 - **Noir tests can establish interactive handshakes**, with `TestEnvironmentOptions::with_interactive_handshakes_signed()`. The test environment then signs interactive handshakes for their recipients, as the recipients' wallets would, so a test can call the registry's `interactive_handshake` or deliver messages with `MessagingSecretStrategy::interactive_handshake()`. The recipient must be an account created in the test. Without the option, the registry's requests for a recipient's signature fail, as they do in a wallet that answers none.
-- **A contract can create a message from an account to itself that another account emits**, with the newly public `get_recipient_tsk_messaging_secret` (in `aztec::messages::delivery::messaging_secret_derivation`), `raw_tag_from_secret_and_index` and `unconstrained_log_tag_from_raw_tag` (in `aztec::messages::delivery`), and `aes128::encrypt_with_messaging_secret` (in `aztec::messages::encryption`). A message encrypted with the account's recipient-tsk messaging secret, in a log tagged with `unconstrained_log_tag_from_raw_tag(raw_tag_from_secret_and_index(secret, index))`, is found like the messages delivered with `via_recipient_tsk_secret`. The index must be reserved first, with the PXE's `reserveTaggingIndex`.
-- **Offchain messages can be post-quantum.** If the recipient has registered a post-quantum public key, `MessageDelivery::offchain()` encrypts the message with a hybrid secret, so that it stays private even if the recipient's address key is broken, for example with a quantum computer. If they have not registered, the message is encrypted with a secret derived from their address key, as before. The wallet can refuse the latter, as it is less secure, which makes the delivery fail. `MessageDelivery::offchain().via_hybrid_secret()` forces the message to be post-quantum: the delivery fails if the recipient has not registered a key. All offchain messages have 52 fields, so they don't reveal whether they are post-quantum.
+- **A contract can create a message from an account to itself that another account emits**, with the newly public `get_recipient_tsk_messaging_secret` (in `aztec::messages::delivery::messaging_secret_derivation`), `raw_tag_from_secret_and_index` and `unconstrained_log_tag_from_raw_tag` (in `aztec::messages::delivery`), and `aes128::encrypt_with_messaging_secret` (in `aztec::messages::encryption`). A message encrypted with the account's recipient-tsk messaging secret, in a log tagged with `unconstrained_log_tag_from_raw_tag(raw_tag_from_secret_and_index(secret, index))` that holds the `salt` and then the `ciphertext` of its `EncryptedMessage`, is found like the messages delivered with `via_recipient_tsk_secret`. The index must be reserved first, with the PXE's `reserveTaggingIndex`.
+- **Offchain messages can be post-quantum.** If the recipient has registered a post-quantum public key, `MessageDelivery::offchain()` encrypts the message with a hybrid secret, so that it stays private even if the recipient's address key is broken, for example with a quantum computer. If they have not registered, the message is encrypted with a secret derived from their address key, as before. The wallet can refuse the latter, as it is less secure, which makes the delivery fail. `MessageDelivery::offchain().via_hybrid_secret()` forces the message to be post-quantum: the delivery fails if the recipient has not registered a key. All offchain messages have 53 fields, so they don't reveal whether they are post-quantum.
 - **`do_sync_state_with_secrets` syncs with only the messaging secrets a custom sync handler selects**, in a `SyncSecretsOptions`. A contract that calls it needs a PXE on oracle interface 33.7 or later. `get_incoming_handshake_messaging_secrets`, in `aztec::messages::delivery::handshake`, returns the messaging secrets of the handshakes established with an account, each with the delivery modes it supports, to pass to `with_provided_secrets`.
 - **`MessagingSecretStrategy::recipient_tsk()` selects the `recipient-tsk` strategy in Noir tests** ([#642](https://github.com/aztec-labs-eng/aztec-node/pull/642)), set with `with_default_messaging_secret_strategy`. It is also the default strategy PXE uses if the recipient keys are in scope, so unconstrained sends to any `TestEnvironment` account, self-sends included, also use it.
 
@@ -88,7 +89,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
     pub struct MyNote {
   ```
 
-- **`TestEnvironment::offchain_messages` returns every message the last call emitted, in an `EphemeralArray<OffchainMessage>`**, instead of at most 64 in a `BoundedVec`. Code that reads it with `len()` and `get(i)` needs no change. Tests built with this version need a test environment on TXE oracle version 14.
+- **`TestEnvironment::offchain_messages` returns every message the last call emitted, in an `EphemeralArray<OffchainMessage>`**, instead of at most 64 in a `BoundedVec`. Code that reads it with `len()` and `get(i)` needs no change. Tests built with this version need a test environment on TXE oracle version 15.
 
 - **`do_sync_state_without_handshake_discovery` is removed.** A custom sync handler that called it calls `do_sync_state_with_secrets` with `SyncSecretsOptions::new().with_all_kinds()`, from `aztec::messages::discovery::sync_secrets_options`, which syncs with the same messaging secrets.
 
@@ -134,42 +135,61 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
   + let pre_messaging_secret = handshakes.get(i).pre_messaging_secret;
   ```
 
-- **`deliver_offchain_message` is renamed `deliver_offchain_message_with_ecdh_secret`, and is unconstrained**, so calling it takes an `unsafe` block.
+- **`deliver_offchain_message` is removed.** Notes and events are delivered offchain with `MessageDelivery::offchain()`, which encrypts them for the recipient, and so is any other message, with `do_private_message_delivery`, from `aztec::messages::delivery`, which takes its plaintext.
 
   ```diff
   - deliver_offchain_message(ciphertext, recipient);
-  + // Safety: offchain messages are unconstrained.
-  + unsafe { deliver_offchain_message_with_ecdh_secret(ciphertext, recipient) };
+  + do_private_message_delivery(context, || plaintext, Option::none(), recipient, MessageDelivery::offchain());
   ```
 
-- **`OffchainMessage.ciphertext` is renamed `payload` and has a larger capacity, and `OffchainMessageWithTx` has a new `messaging_secret` field.** The payload has 52 fields, or 15 in messages from contracts built with earlier versions, and `offchain_receive` rejects any other length. Code that spells out its capacity replaces `MESSAGE_CIPHERTEXT_LEN` with `OFFCHAIN_MESSAGE_PAYLOAD_LEN`, from `aztec::messages::offchain_messages`. Custom `OffchainInboxSync` functions get the ciphertext and the messaging secret of a message with `get_message_ciphertext` and `derive_hybrid_messaging_secret`, from `aztec::messages::processing::offchain`.
+- **`OffchainMessage.ciphertext` is renamed `payload` and has a larger capacity, and `OffchainMessageWithTx` has a `message` field instead of `message_ciphertext`, and a new `messaging_secret` field.** The payload has 53 fields, and `offchain_receive` rejects any other length, including the 15 fields of the messages of contracts compiled against earlier versions. Code that spells out its capacity replaces `MESSAGE_CIPHERTEXT_LEN` with `OFFCHAIN_MESSAGE_PAYLOAD_LEN`, from `aztec::messages::offchain_messages`. Custom `OffchainInboxSync` functions create each `OffchainMessageWithTx` they return from what `OffchainMessage::unmask_payload`, from `aztec::messages::processing::offchain`, returns for its message, and skip the messages it returns `None` for, which cannot be processed.
 
   ```diff
   - let ciphertext: BoundedVec<Field, MESSAGE_CIPHERTEXT_LEN> = message.ciphertext;
   + let payload: BoundedVec<Field, OFFCHAIN_MESSAGE_PAYLOAD_LEN> = message.payload;
 
-   OffchainMessageWithTx {
-  -    message_ciphertext: message.ciphertext,
-  +    message_ciphertext: get_message_ciphertext(message),
-  +    messaging_secret: derive_hybrid_messaging_secret(message, contract_address),
-       resolved_tx,
-   }
+  - messages.push(OffchainMessageWithTx { message_ciphertext: message.ciphertext, resolved_tx });
+  + let maybe_unmasked = message.unmask_payload(contract_address);
+  + if maybe_unmasked.is_some() {
+  +     let unmasked = maybe_unmasked.unwrap();
+  +     messages.push(
+  +         OffchainMessageWithTx { message: unmasked.message, messaging_secret: unmasked.messaging_secret, resolved_tx },
+  +     );
+  + }
   ```
 
+<<<<<<< HEAD
 - **The `MessageEncryption` trait and the `AES128` type are removed** ([#662](https://github.com/aztec-labs-eng/aztec-node/pull/662)). Their operations are free functions in `aztec::messages::encryption::aes128`, so code that imports the trait no longer compiles.
+=======
+- **`compute_secret_hash` is renamed `compute_private_content_hash`, and it returns a different hash** ([#689](https://github.com/aztec-labs-eng/aztec-node/pull/689)). The two application fields of an L1-to-L2 message are renamed for what they are: `content` is the message's public content hash, and its secret hash is its private content hash. The preimage a contract reveals to consume the message is its private content, which the application defines: a single claim secret, as in the fee juice and token bridges, or something richer. The hash now uses the `DOM_SEP__PRIVATE_CONTENT_HASH` domain separator, so a contract built with this version cannot consume a message whose hash was computed the old way: claim pending messages before upgrading, or send them again afterwards. `consume_l1_to_l2_message`, `compute_l1_to_l2_message_hash` and `compute_l1_to_l2_message_nullifier` keep their arguments in the same order, under the new names.
+
+  ```diff
+  - use aztec::hash::compute_secret_hash;
+  - let secret_hash = compute_secret_hash([secret]);
+  + use aztec::hash::compute_private_content_hash;
+  + let private_content_hash = compute_private_content_hash([secret]);
+  ```
+
+- **`TestEnvironment::send_l1_to_l2_message` takes the message's private content as an array** ([#689](https://github.com/aztec-labs-eng/aztec-node/pull/689)), the same array the contract passes to `consume_l1_to_l2_message`. `send_l1_to_l2_message_from_secret_hash` is renamed `send_l1_to_l2_message_from_private_content_hash`.
+
+  ```diff
+  - env.send_l1_to_l2_message(content, secret, sender, recipient);
+  + env.send_l1_to_l2_message(public_content_hash, [secret], sender, recipient);
+  ```
+
+- **The `MessageEncryption` trait and the `AES128` type are removed** ([#662](https://github.com/aztec-labs-eng/aztec-node/pull/662)). Their operations are free functions in `aztec::messages::encryption::aes128`, so code that imports the trait no longer compiles. Messages are no longer encrypted with the recipient's address keys: `encrypt_with_messaging_secret` encrypts with a messaging secret, and returns an `EncryptedMessage`, from `aztec::messages::encryption`, which holds the encryption's salt apart from the ciphertext. `AES128::decrypt` has no replacement: `process_message_ciphertext` decrypts a message with its messaging secret.
+>>>>>>> 44a520dea2 (feat!: separate salts and ephemeral keys from message ciphertexts (#893))
 
   ```diff
   - use aztec::messages::encryption::{aes128::AES128, message_encryption::MessageEncryption};
-  + use aztec::messages::encryption::aes128;
+  + use aztec::messages::encryption::{aes128, EncryptedMessage};
 
   - let ciphertext = AES128::encrypt(plaintext, recipient, contract_address);
-  + let ciphertext = aes128::encrypt_with_ecdh_secret(plaintext, recipient, contract_address);
-
-  - let plaintext = AES128::decrypt(ciphertext, recipient, contract_address);
-  + let plaintext = aes128::decrypt_with_ecdh_secret(ciphertext, recipient, contract_address);
+  + let message = aes128::encrypt_with_messaging_secret(plaintext, messaging_secret);
   ```
 
-- **Onchain messages are encrypted with the messaging secret that tags them** ([#651](https://github.com/aztec-labs-eng/aztec-node/pull/651)), instead of with a Diffie-Hellman exchange against the recipient's address keys. Messages sent by earlier versions still decrypt. Contracts compiled with this version need a PXE on oracle interface 33.4 or later. `process_message_ciphertext` takes the message's messaging secret after the ciphertext: for a message found by a tag, pass the secret that produced the tag; for an offchain message, pass `OffchainMessageWithTx.messaging_secret`. `Option::none()` decrypts with the recipient's address keys only, which misses onchain messages sent by this version and offchain messages that are post-quantum. `EPH_PK_X_SIZE_IN_FIELDS` is renamed `SALT_OR_EPH_PK_X_SIZE_IN_FIELDS`.
+- **Contracts compiled with this version do not process the messages of contracts compiled against Aztec.nr 6.2 or earlier, so we do not recommend upgrading a contract from those versions to this one.** By default, the upgraded contract does not find the notes and events of the messages sent before the upgrade, and its sync fails while its offchain inbox holds a message received before the upgrade. Contracts compiled against Aztec.nr 6.2 or earlier keep working with this version's PXE.
+- **Onchain messages are encrypted with the messaging secret that tags them** ([#651](https://github.com/aztec-labs-eng/aztec-node/pull/651)), instead of with a Diffie-Hellman exchange against the recipient's address keys. Contracts compiled with this version need a PXE on oracle interface 33.4 or later. `process_message_ciphertext` takes an `EncryptedMessage`, from `aztec::messages::encryption`, instead of the ciphertext, and the message's messaging secret after it. For a message found by a tag, the log's field after the tag is the `salt` of its `EncryptedMessage`, the fields after that one are its `ciphertext`, and its messaging secret is the one that produced the tag; for an offchain message, pass `OffchainMessageWithTx.message` and `OffchainMessageWithTx.messaging_secret`. `EPH_PK_X_SIZE_IN_FIELDS` is renamed `SALT_SIZE_IN_FIELDS`.
 
   ```diff
    process_message_ciphertext(
@@ -177,8 +197,9 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
        compute_note_hash,
        compute_note_nullifier,
        process_custom_message,
-       message_ciphertext,
-  +    Option::some(messaging_secret),
+  -    message_ciphertext,
+  +    message,
+  +    messaging_secret,
        resolved_tx,
        recipient,
    );
@@ -188,6 +209,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 - **`generate_ephemeral_key_pair`, `EventSelector::from_u32`, `AuthorizationSelector::from_u32` and `FieldCompressedString::is_eq` are deprecated.** They still work. Use `generate_positive_ephemeral_key_pair`, the `from_field` of the `FromField` trait and `==` instead.
 - **Storing data in capsules is deprecated**: `CapsuleArray::at`, and `store`, `delete` and `copy` in `aztec::oracle::capsules`. They still work. For data that only lives during a transaction, use an `EphemeralArray`, or a `TransientArray` if multiple calls to the contract share it. For data that must be persisted, use facts, which the PXE deletes if a reorg prunes the block they originate from. The documentation of `aztec::facts` now explains how to use them, including how to model a process as a state machine and when to terminate it. `load` is not deprecated, as it is how a contract reads the capsules that an app attaches to a transaction with Aztec.js.
+- **`MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS` replaces `MESSAGE_CIPHERTEXT_LEN`** in `aztec::messages::encoding`. Drop `MESSAGE_CIPHERTEXT_LEN`, which is deprecated, although Noir does not warn on it: despite its name, it is not the size of a message's ciphertext, as it also counts the salt that precedes the ciphertext in a log, so it is 15 where the ciphertext has 14 fields. Code that uses it for the length of a log after its tag uses `PRIVATE_LOG_CIPHERTEXT_LEN`, from `aztec::protocol::constants`, instead, and code that uses it for the size of a message's ciphertext, such as that of an `EncryptedMessage`, uses `MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS`.
 - **`MAX_NOTES_PER_PAGE` and `BalanceSet::balance_of_with_offset` are deprecated**, since `view_notes` returns every note. A contract that returns notes in pages defines its own page size, and `balance_of` replaces `balance_of_with_offset`. Noir does not warn on `MAX_NOTES_PER_PAGE`.
 - **`compute_arbitrary_secret_messaging_secret` replaces `compute_directional_app_secret`** in `test::helpers::messaging_secret_strategy`. The old name still works and is deprecated.
 - **`derive_aes_symmetric_key_and_iv_from_encryption_secret` replaces `derive_aes_symmetric_key_and_iv_from_shared_secret`** in `aztec::messages::encryption::aes128` ([#756](https://github.com/aztec-labs-eng/aztec-node/pull/756)). The old name still works and is deprecated.
@@ -295,7 +317,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 - **Contracts compiled against Aztec.nr prior to 6.3 get an address-derived secret or a non-interactive handshake where the `recipient-tsk` messaging secret strategy is resolved**, since they cannot use it, whether the default strategy or a `resolveMessagingSecretStrategy` hook chose it. Their unconstrained self-sends use an address-derived secret. Their other sends to local accounts in scope, constrained self-sends included, establish a handshake with the recipient, and PXE logs a warning to recompile the contract.
 - **`MessagingSecret.computeAddressDerived`, `computeFromArbitrarySecret` and `computeFromRecipientTsk`, in `@aztec-labs/stdlib/logs`, return the messaging secrets of contracts compiled with this version's Aztec.nr**, which derive from the kind of secret they are (`MessagingSecretKind`) with the new `computeMessagingSecret`. The new `computeAddressDerivedPreMessagingSecret` and `computeArbitrarySecretPreMessagingSecret` return the secrets they derive from, which are the messaging secrets of contracts compiled against an earlier Aztec.nr, and `computeRecipientTskPreMessagingSecret` the one `computeFromRecipientTsk` derives from.
 
-- **An interactive handshake is established with a shared secret that the recipient signs, and the response to its request includes a message from which the recipient discovers the handshake**, both of which a wallet that serves these requests must provide. The request no longer carries an ephemeral key: its payload is the recipient's address, the chain id and the version. The wallet returns the handshake's shared secret, a field it agrees on with the sender's wallet however they choose. Whoever knows the shared secret can compute the handshake's messaging secrets, so it must be unpredictable, and the channel that carries the response to the sender's PXE must keep it confidential. A shared secret can be used for a single handshake with each recipient: a transaction that stores one again is rejected. The response's fields are the recipient's public keys, the partial address, the message-signing public key's x-coordinate and the sign of its y-coordinate, the shared secret, the new message (its expiration timestamp, raw tag and ciphertext) and the signature. The signed message's fields are the chain id, the version, the registry's address, the shared secret and the new message. The sender's transaction expires by the message's expiration timestamp. The wallet no longer needs to register the handshake as a messaging secret source, as the recipient's PXE discovers it from that message.
+- **An interactive handshake is established with a shared secret that the recipient signs, and the response to its request includes a message from which the recipient discovers the handshake**, both of which a wallet that serves these requests must provide. The request no longer carries an ephemeral key: its payload is the recipient's address, the chain id and the version. The wallet returns the handshake's shared secret, a field it agrees on with the sender's wallet however they choose. Whoever knows the shared secret can compute the handshake's messaging secrets, so it must be unpredictable, and the channel that carries the response to the sender's PXE must keep it confidential. A shared secret can be used for a single handshake with each recipient: a transaction that stores one again is rejected. The response's fields are the recipient's public keys, the partial address, the message-signing public key's x-coordinate and the sign of its y-coordinate, the shared secret, the new message (its expiration timestamp, raw tag, salt and ciphertext) and the signature. The signed message's fields are the chain id, the version, the registry's address, the shared secret and the new message. The sender's transaction expires by the message's expiration timestamp. The wallet no longer needs to register the handshake as a messaging secret source, as the recipient's PXE discovers it from that message.
 
   ```diff
   - const [recipient, chainId, version, ephPkX] = request.payload;
@@ -308,6 +330,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
   + const interactiveHandshakeMessageFields = [
   +   interactiveHandshakeMessage.expiration_timestamp,
   +   interactiveHandshakeMessage.raw_tag,
+  +   interactiveHandshakeMessage.salt,
   +   ...interactiveHandshakeMessage.ciphertext,
   + ].map(field => new Fr(field));
     const message = await poseidon2HashWithSeparator(
@@ -389,7 +412,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
   ```
 
 - **`AccountManager.getPublicKeysHash` is removed**, since nothing used it. It was protected, so this only affects subclasses, which can call `this.getPublicKeys().hash()` instead.
-- **`offchain_receive` takes a message's `payload` instead of its `ciphertext`** in contracts compiled with this version's Aztec.nr. The payload grows from 15 to 52 fields, so transports need room for about 1.6 kB per message instead of 480 bytes.
+- **`offchain_receive` takes a message's `payload` instead of its `ciphertext`** in contracts compiled with this version's Aztec.nr. The payload grows from 15 to 53 fields, so transports need room for about 1.7 kB per message instead of 480 bytes.
 
   ```diff
    await contract.methods

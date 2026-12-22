@@ -283,11 +283,10 @@ export const ORACLE_REGISTRY = {
     returnType: OPTION(NOTE_ORIGIN),
   }),
 
-  aztec_utl_getPendingTaggedLogsV5: makeEntry({
+  aztec_utl_getPendingTaggedLogsV6: makeEntry({
     params: [
       { name: 'scope', type: AZTEC_ADDRESS },
       { name: 'secretKinds', type: BOUNDED_VEC(MESSAGING_SECRET_KIND) },
-      { name: 'legacySecretKinds', type: BOUNDED_VEC(MESSAGING_SECRET_KIND) },
       { name: 'providedSecrets', type: EPHEMERAL_ARRAY(PROVIDED_SECRET) },
     ],
     returnType: EPHEMERAL_ARRAY(PENDING_TAGGED_LOG),

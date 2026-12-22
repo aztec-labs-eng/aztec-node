@@ -320,6 +320,7 @@ export class LogService {
         return this.#getWalletRegisteredHandshakePreMessagingSecrets(contractAddress, storeReads);
       case MessagingSecretKind.HANDSHAKE:
       case MessagingSecretKind.HYBRID:
+      case MessagingSecretKind.ECDH:
         throw new Error(`PXE does not derive or store messaging secrets of kind ${MessagingSecretKind[kind]}`);
       default: {
         const _exhaustive: never = kind;

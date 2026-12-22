@@ -15,7 +15,7 @@ unconstrained fn get_hybrid_shared_secret_oracle(
 /// [`AppSiloedHybridSharedSecret`](crate::keys::hybrid_shared_secret::AppSiloedHybridSharedSecret) whose key share is
 /// `key_share`, if it was created with `address`, their post-quantum public key and `contract_address`. Recipients
 /// recover the key share from a message with
-/// [`unmask_hybrid_key_share`](crate::keys::hybrid_shared_secret::unmask_hybrid_key_share).
+/// [`HybridKeyShare::decode`](crate::keys::hybrid_shared_secret::HybridKeyShare::decode).
 ///
 /// The returned Field is computed from the key share's `eph_pk` and `kem_ciphertext` as:
 ///
