@@ -158,27 +158,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
   + }
   ```
 
-<<<<<<< HEAD
-- **The `MessageEncryption` trait and the `AES128` type are removed** ([#662](https://github.com/aztec-labs-eng/aztec-node/pull/662)). Their operations are free functions in `aztec::messages::encryption::aes128`, so code that imports the trait no longer compiles.
-=======
-- **`compute_secret_hash` is renamed `compute_private_content_hash`, and it returns a different hash** ([#689](https://github.com/aztec-labs-eng/aztec-node/pull/689)). The two application fields of an L1-to-L2 message are renamed for what they are: `content` is the message's public content hash, and its secret hash is its private content hash. The preimage a contract reveals to consume the message is its private content, which the application defines: a single claim secret, as in the fee juice and token bridges, or something richer. The hash now uses the `DOM_SEP__PRIVATE_CONTENT_HASH` domain separator, so a contract built with this version cannot consume a message whose hash was computed the old way: claim pending messages before upgrading, or send them again afterwards. `consume_l1_to_l2_message`, `compute_l1_to_l2_message_hash` and `compute_l1_to_l2_message_nullifier` keep their arguments in the same order, under the new names.
-
-  ```diff
-  - use aztec::hash::compute_secret_hash;
-  - let secret_hash = compute_secret_hash([secret]);
-  + use aztec::hash::compute_private_content_hash;
-  + let private_content_hash = compute_private_content_hash([secret]);
-  ```
-
-- **`TestEnvironment::send_l1_to_l2_message` takes the message's private content as an array** ([#689](https://github.com/aztec-labs-eng/aztec-node/pull/689)), the same array the contract passes to `consume_l1_to_l2_message`. `send_l1_to_l2_message_from_secret_hash` is renamed `send_l1_to_l2_message_from_private_content_hash`.
-
-  ```diff
-  - env.send_l1_to_l2_message(content, secret, sender, recipient);
-  + env.send_l1_to_l2_message(public_content_hash, [secret], sender, recipient);
-  ```
-
 - **The `MessageEncryption` trait and the `AES128` type are removed** ([#662](https://github.com/aztec-labs-eng/aztec-node/pull/662)). Their operations are free functions in `aztec::messages::encryption::aes128`, so code that imports the trait no longer compiles. Messages are no longer encrypted with the recipient's address keys: `encrypt_with_messaging_secret` encrypts with a messaging secret, and returns an `EncryptedMessage`, from `aztec::messages::encryption`, which holds the encryption's salt apart from the ciphertext. `AES128::decrypt` has no replacement: `process_message_ciphertext` decrypts a message with its messaging secret.
->>>>>>> 44a520dea2 (feat!: separate salts and ephemeral keys from message ciphertexts (#893))
 
   ```diff
   - use aztec::messages::encryption::{aes128::AES128, message_encryption::MessageEncryption};
