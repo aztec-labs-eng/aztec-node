@@ -49,39 +49,6 @@ impl SyncSecretsOptions {
         self
     }
 
-<<<<<<< HEAD
-    /// Adds the legacy streams of the address-derived secrets.
-    ///
-    /// These are the secrets derived from each registered sender's address (see
-    /// [legacy streams](crate::messages::delivery::messaging_secret_derivation#legacy-streams)).
-    #[deprecated("legacy streams only carry messages from contracts compiled against Aztec.nr prior to 6.3")]
-    pub fn with_legacy_address_derived(mut self) -> Self {
-        self.legacy_address_derived = true;
-        self
-    }
-
-    /// Adds the legacy streams of the registered arbitrary secrets.
-    ///
-    /// These are the arbitrary secrets registered for the recipient (see
-    /// [legacy streams](crate::messages::delivery::messaging_secret_derivation#legacy-streams)).
-    #[deprecated("legacy streams only carry messages from contracts compiled against Aztec.nr prior to 6.3")]
-    pub fn with_legacy_registered_arbitrary_secrets(mut self) -> Self {
-        self.legacy_registered_arbitrary_secrets = true;
-        self
-    }
-
-    /// Adds the streams of the wallet registered handshakes.
-    ///
-    /// These are the handshakes registered in the recipient's wallet by hand, which only have legacy streams (see
-    /// [legacy streams](crate::messages::delivery::messaging_secret_derivation#legacy-streams)).
-    #[deprecated("legacy streams only carry messages from contracts compiled against Aztec.nr prior to 6.3")]
-    pub fn with_legacy_wallet_registered_handshakes(mut self) -> Self {
-        self.legacy_wallet_registered_handshakes = true;
-        self
-    }
-
-=======
->>>>>>> 44a520dea2 (feat!: separate salts and ephemeral keys from message ciphertexts (#893))
     /// Adds secrets the contract obtained by its own means.
     ///
     /// The kinds above select secrets the wallet derives or stores. A contract can also know secrets of its own, which
