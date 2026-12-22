@@ -118,32 +118,6 @@ export const LEGACY_ORACLE_REGISTRY: Record<string, LegacyOracleEntry> = {
     // We can map this directly, since the new type is a superset of the old type
     mapping: result => result,
   }),
-<<<<<<< HEAD
-  aztec_utl_getPendingTaggedLogsV3: legacyPendingTaggedLogsOracle(),
-  // Contracts calling this name only tag messages with legacy streams, so it searches the legacy streams of the kinds
-  // they select, and fails for a kind that has none.
-  aztec_utl_getPendingTaggedLogsV4: legacyOracle({
-    modernOracle: 'aztec_utl_getPendingTaggedLogsV5',
-    params: {
-      legacyType: [
-        { name: 'scope', type: AZTEC_ADDRESS },
-        { name: 'secretKinds', type: BOUNDED_VEC(MESSAGING_SECRET_KIND) },
-        { name: 'providedSecrets', type: EPHEMERAL_ARRAY(PROVIDED_SECRET) },
-      ],
-      mapping: ([scope, secretKinds, providedSecrets]) => {
-        const kindWithoutLegacyStream = secretKinds.data.find(kind => !LEGACY_STREAM_KINDS.includes(kind));
-        if (kindWithoutLegacyStream !== undefined) {
-          throw new Error(
-            `Contract selected the ${MessagingSecretKind[kindWithoutLegacyStream]} messaging secret kind, which has no ` +
-              'legacy stream to search. Recompile it against Aztec.nr 6.3 or later to search it.',
-          );
-        }
-        return [scope, BoundedVec.from({ data: [], maxLength: 0 }), secretKinds, providedSecrets];
-      },
-    },
-  }),
-=======
->>>>>>> 44a520dea2 (feat!: separate salts and ephemeral keys from message ciphertexts (#893))
   // The messaging secrets of the contracts calling these names are their pre messaging secrets, which are their legacy
   // streams.
   aztec_prv_getAddressDerivedMessagingSecret: legacyOracle({
