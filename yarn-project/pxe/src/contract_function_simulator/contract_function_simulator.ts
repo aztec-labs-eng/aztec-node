@@ -100,6 +100,7 @@ import type { ContractClassService } from '../contract/contract_class_service.js
 import type { ContractSyncService } from '../contract/contract_sync_service.js';
 import type { ExecutionHooks, ResolveExpirationAndPadding, TxSideEffectCounts } from '../hooks/index.js';
 import type { TxResolverService } from '../messages/tx_resolver_service.js';
+import { NoteService } from '../notes/note_service.js';
 import { applyExpirationAndPaddingHook, makePadding } from '../private_kernel/hints/expiration_and_padding.js';
 import {
   getUpdatedClassIdHints,
@@ -303,7 +304,6 @@ export class ContractFunctionSimulator {
       noteCache,
       taggingIndexCache,
       anchoredContractData,
-      noteStore: this.noteStore,
       keyStore: this.keyStore,
       addressStore: this.addressStore,
       aztecNode: this.aztecNode,
@@ -311,6 +311,7 @@ export class ContractFunctionSimulator {
       recipientTaggingStore: this.recipientTaggingStore,
       messagingSecretSourcesStore: this.messagingSecretSourcesStore,
       caches: this.caches,
+      noteService: new NoteService(this.noteStore, this.aztecNode, anchorBlockHeader, scopes, changeSetId),
       capsuleService: new CapsuleService(this.capsuleStore, scopes),
       factService: new FactService(this.factStore, scopes),
       privateEventStore: this.privateEventStore,
@@ -422,13 +423,13 @@ export class ContractFunctionSimulator {
       capsules: [],
       anchorBlockHeader,
       anchoredContractData,
-      noteStore: this.noteStore,
       keyStore: this.keyStore,
       addressStore: this.addressStore,
       aztecNode: this.aztecNode,
       recipientTaggingStore: this.recipientTaggingStore,
       messagingSecretSourcesStore: this.messagingSecretSourcesStore,
       caches: this.caches,
+      noteService: new NoteService(this.noteStore, this.aztecNode, anchorBlockHeader, scopes, changeSetId),
       capsuleService: new CapsuleService(this.capsuleStore, scopes),
       factService: new FactService(this.factStore, scopes),
       privateEventStore: this.privateEventStore,

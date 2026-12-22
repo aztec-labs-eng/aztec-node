@@ -9,6 +9,7 @@ import { Note, NoteDao, NoteStatus } from '@aztec-labs/stdlib/note';
 import { MerkleTreeId } from '@aztec-labs/stdlib/trees';
 import type { BlockHeader } from '@aztec-labs/stdlib/tx';
 
+import type { NoteOrigin } from '../contract_function_simulator/noir-structs/note_origin.js';
 import type { NoteValidationRequest } from '../contract_function_simulator/noir-structs/note_validation_request.js';
 import type { NoteStore } from '../storage/note_store/note_store.js';
 import type { ChangeSetId } from '../storage/staged_write_coordinator.js';
@@ -18,6 +19,7 @@ export class NoteService {
     private readonly noteStore: NoteStore,
     private readonly aztecNode: AztecNode,
     private readonly anchorBlockHeader: BlockHeader,
+    private readonly scopes: AztecAddress[],
     private readonly changeSetId: ChangeSetId,
   ) {}
 
@@ -26,16 +28,16 @@ export class NoteService {
    * The query result is paginated using 'limit' and 'offset' values.
    * Returns an object containing an array of note data.
    *
+   * Only returns notes stored under the service's scopes. If it has no scopes, it returns no notes.
+   *
    * @param owner - The owner of the notes. If undefined, returns notes for all known owners.
    * @param status - The status of notes to fetch.
-   * @param scopes - The accounts whose notes we can access in this call. An empty list matches no notes.
    */
   public async getNotes(
     contractAddress: AztecAddress,
     owner: AztecAddress | undefined,
     storageSlot: Fr,
     status: NoteStatus,
-    scopes: AztecAddress[],
   ) {
     const noteDaos = await this.noteStore.getNotes(
       {
@@ -43,7 +45,7 @@ export class NoteService {
         owner,
         storageSlot,
         status,
-        scopes,
+        scopes: this.scopes,
       },
       this.changeSetId,
     );
@@ -63,6 +65,31 @@ export class NoteService {
   }
 
   /**
+   * Returns the tx and block in which a settled note was created, or `undefined` if no such note is stored under the
+   * service's scopes. Nullified notes are also returned.
+   */
+  public async getSettledNoteOrigin(
+    contractAddress: AztecAddress,
+    noteHash: Fr,
+    noteNonce: Fr,
+  ): Promise<NoteOrigin | undefined> {
+    // The store is only indexed by contract, so this scans all of the contract's notes. The query is rare enough and
+    // stores are small enough that this is not a concern.
+    const notes = await this.noteStore.getNotes(
+      { contractAddress, status: NoteStatus.ACTIVE_OR_NULLIFIED, scopes: this.scopes },
+      this.changeSetId,
+    );
+    const note = notes.find(note => note.noteHash.equals(noteHash) && note.noteNonce.equals(noteNonce));
+
+    return (
+      note && {
+        txHash: note.txHash.hash,
+        block: { blockNumber: note.l2BlockNumber, blockHash: Fr.fromHexString(note.l2BlockHash) },
+      }
+    );
+  }
+
+  /**
    * Looks for nullifiers of active contract notes and marks them as nullified if a nullifier is found.
    *
    * Fetches notes from the NoteStore and checks which nullifiers are present in the
@@ -72,12 +99,14 @@ export class NoteService {
    * block up to which the PXE has synced.
    * This allows recent nullifications to be processed even if the node is not an archive node.
    *
+   * Only checks notes stored under the service's scopes.
+   *
    * @param contractAddress - The contract whose notes should be checked and nullified.
    */
-  public async syncNoteNullifiers(contractAddress: AztecAddress, scopes: AztecAddress[]): Promise<void> {
+  public async syncNoteNullifiers(contractAddress: AztecAddress): Promise<void> {
     const anchor = await this.anchorBlockHeader.toBlockParameter();
 
-    const contractNotes = await this.noteStore.getNotes({ contractAddress, scopes }, this.changeSetId);
+    const contractNotes = await this.noteStore.getNotes({ contractAddress, scopes: this.scopes }, this.changeSetId);
 
     if (contractNotes.length === 0) {
       return;

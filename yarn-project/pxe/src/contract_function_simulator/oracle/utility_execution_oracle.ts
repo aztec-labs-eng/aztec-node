@@ -56,7 +56,7 @@ import {
   getL1ToL2MessageWitness,
   lookUpL1ToL2MessageWitness,
 } from '@aztec-labs/stdlib/messaging';
-import { NoteStatus } from '@aztec-labs/stdlib/note';
+import type { NoteStatus } from '@aztec-labs/stdlib/note';
 import { MerkleTreeId } from '@aztec-labs/stdlib/trees';
 import {
   type BlockHeader,
@@ -80,7 +80,7 @@ import {
   type RetrievedTaggedLogWithMessagingSecret,
 } from '../../logs/log_service.js';
 import { type TxOnchainContext, TxResolverService } from '../../messages/tx_resolver_service.js';
-import { NoteService, type NoteValidationTxData } from '../../notes/note_service.js';
+import type { NoteService, NoteValidationTxData } from '../../notes/note_service.js';
 import { ORACLE_VERSION_MAJOR, ORACLE_VERSION_MINOR, isOracleVersionAtLeast } from '../../oracle_version.js';
 import type { PxeCaches } from '../../pxe_caches.js';
 import type { AddressStore } from '../../storage/address_store/address_store.js';
@@ -88,7 +88,6 @@ import { assertAllowedScope } from '../../storage/allowed_scopes.js';
 import type { CapsuleService } from '../../storage/capsule_store/capsule_service.js';
 import { FactCollectionKey, FactCollectionTypeKey, anchoredTipBlockNumbers } from '../../storage/fact_store/index.js';
 import type { BlockReference, FactScope, FactService } from '../../storage/fact_store/index.js';
-import type { NoteStore } from '../../storage/note_store/note_store.js';
 import type { PrivateEventStore } from '../../storage/private_event_store/private_event_store.js';
 import type { ChangeSetId } from '../../storage/staged_write_coordinator.js';
 import type { MessagingSecretSourcesStore } from '../../storage/tagging_store/messaging_secret_sources_store.js';
@@ -142,13 +141,13 @@ export type UtilityExecutionOracleArgs = {
   capsules: Capsule[]; // TODO(#12425): Rename to transientCapsules
   anchorBlockHeader: BlockHeader;
   anchoredContractData: AnchoredContractData;
-  noteStore: NoteStore;
   keyStore: KeyStore;
   addressStore: AddressStore;
   aztecNode: AztecNode;
   recipientTaggingStore: RecipientTaggingStore;
   messagingSecretSourcesStore: MessagingSecretSourcesStore;
   caches: PxeCaches;
+  noteService: NoteService;
   capsuleService: CapsuleService;
   factService: FactService;
   privateEventStore: PrivateEventStore;
@@ -202,13 +201,13 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   protected readonly capsules: Capsule[];
   protected readonly anchorBlockHeader: BlockHeader;
   protected readonly anchoredContractData: AnchoredContractData;
-  protected readonly noteStore: NoteStore;
   protected readonly keyStore: KeyStore;
   protected readonly addressStore: AddressStore;
   protected readonly aztecNode: AztecNode;
   protected readonly recipientTaggingStore: RecipientTaggingStore;
   protected readonly messagingSecretSourcesStore: MessagingSecretSourcesStore;
   protected readonly caches: PxeCaches;
+  protected readonly noteService: NoteService;
   protected readonly capsuleService: CapsuleService;
   protected readonly factService: FactService;
   protected readonly privateEventStore: PrivateEventStore;
@@ -229,13 +228,13 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     this.capsules = args.capsules;
     this.anchorBlockHeader = args.anchorBlockHeader;
     this.anchoredContractData = args.anchoredContractData;
-    this.noteStore = args.noteStore;
     this.keyStore = args.keyStore;
     this.addressStore = args.addressStore;
     this.aztecNode = args.aztecNode;
     this.recipientTaggingStore = args.recipientTaggingStore;
     this.messagingSecretSourcesStore = args.messagingSecretSourcesStore;
     this.caches = args.caches;
+    this.noteService = args.noteService;
     this.capsuleService = args.capsuleService;
     this.factService = args.factService;
     this.privateEventStore = args.privateEventStore;
@@ -632,8 +631,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     const pendingNotes = this.noteCache?.getNotes(this.contractAddress, owner.value, storageSlot) ?? [];
     const pendingNullifiers = this.noteCache?.getNullifiers(this.contractAddress) ?? new Set<bigint>();
 
-    const noteService = new NoteService(this.noteStore, this.aztecNode, this.anchorBlockHeader, this.changeSetId);
-    const dbNotes = await noteService.getNotes(this.contractAddress, owner.value, storageSlot, status, this.scopes);
+    const dbNotes = await this.noteService.getNotes(this.contractAddress, owner.value, storageSlot, status);
     const dbNotesFiltered = dbNotes.filter(n => !pendingNullifiers.has((n.siloedNullifier as Fr).value));
 
     const picked = pickNotes<NoteData>([...dbNotesFiltered, ...pendingNotes], {
@@ -670,20 +668,8 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   ): Promise<Option<NoteOrigin>> {
     this.#assertOwnContract(contractAddress);
 
-    // The store is only indexed by contract, so this scans all of the contract's notes. The query is rare enough and
-    // stores are small enough that this is not a concern.
-    const notes = await this.noteStore.getNotes(
-      { contractAddress, status: NoteStatus.ACTIVE_OR_NULLIFIED, scopes: this.scopes },
-      this.changeSetId,
-    );
-    const note = notes.find(note => note.noteHash.equals(noteHash) && note.noteNonce.equals(noteNonce));
-
-    return note
-      ? Option.some({
-          txHash: note.txHash.hash,
-          block: { blockNumber: note.l2BlockNumber, blockHash: Fr.fromHexString(note.l2BlockHash) },
-        })
-      : Option.none();
+    const origin = await this.noteService.getSettledNoteOrigin(contractAddress, noteHash, noteNonce);
+    return origin ? Option.some(origin) : Option.none();
   }
 
   /**
@@ -933,11 +919,10 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       ...eventValidationRequests.map(r => r.txHash),
     ]);
 
-    const noteService = new NoteService(this.noteStore, this.aztecNode, this.anchorBlockHeader, this.changeSetId);
     const eventService = new EventService(this.anchorBlockHeader, this.privateEventStore, this.changeSetId);
 
     await allToCompletion([
-      noteService.validateAndStoreNotes(noteValidationRequests, scope, validationTxData),
+      this.noteService.validateAndStoreNotes(noteValidationRequests, scope, validationTxData),
       eventService.validateAndStoreEvents(eventValidationRequests, scope, validationTxData),
     ]);
   }
@@ -1467,13 +1452,13 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       capsules: this.capsules,
       anchorBlockHeader: this.anchorBlockHeader,
       anchoredContractData: this.anchoredContractData,
-      noteStore: this.noteStore,
       keyStore: this.keyStore,
       addressStore: this.addressStore,
       aztecNode: this.aztecNode,
       recipientTaggingStore: this.recipientTaggingStore,
       messagingSecretSourcesStore: this.messagingSecretSourcesStore,
       caches: this.caches,
+      noteService: this.noteService,
       capsuleService: this.capsuleService,
       factService: this.factService,
       privateEventStore: this.privateEventStore,

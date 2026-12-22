@@ -811,12 +811,14 @@ export class TXESession implements TXESessionStateHandler {
     // a single transaction with the effects of what was done in the test.
     const anchorBlock = await this.stateMachine.node.getBlock(anchorBlockNumber ?? 'latest').then(b => b?.header);
 
-    await new NoteService(
+    const noteService = new NoteService(
       this.noteStore,
       this.stateMachine.node,
       anchorBlock!,
+      await this.keyStore.getAccounts(),
       this.currentChangeSetId,
-    ).syncNoteNullifiers(contractAddress, await this.keyStore.getAccounts());
+    );
+    await noteService.syncNoteNullifiers(contractAddress);
     const latestBlock = await this.stateMachine.node.getBlock('latest').then(b => b?.header);
 
     const nextBlockGlobalVariables = makeGlobalVariables(undefined, {
@@ -851,7 +853,6 @@ export class TXESession implements TXESessionStateHandler {
       noteCache,
       taggingIndexCache,
       anchoredContractData,
-      noteStore: this.noteStore,
       keyStore: this.keyStore,
       addressStore: this.addressStore,
       aztecNode: this.stateMachine.node,
@@ -859,6 +860,7 @@ export class TXESession implements TXESessionStateHandler {
       recipientTaggingStore: this.recipientTaggingStore,
       messagingSecretSourcesStore: this.messagingSecretSourcesStore,
       caches: this.caches,
+      noteService,
       capsuleService: new CapsuleService(this.capsuleStore, await this.keyStore.getAccounts()),
       factService: new FactService(this.factStore, await this.keyStore.getAccounts()),
       privateEventStore: this.privateEventStore,
@@ -931,12 +933,14 @@ export class TXESession implements TXESessionStateHandler {
     // we perform this. We therefore search for known nullifiers now, as otherwise notes that were nullified would not
     // be removed from the database.
     // TODO(#12553): make the synchronizer sync here instead and remove this
-    await new NoteService(
+    const noteService = new NoteService(
       this.noteStore,
       this.stateMachine.node,
       anchorBlockHeader,
+      await this.keyStore.getAccounts(),
       this.currentChangeSetId,
-    ).syncNoteNullifiers(contractAddress, await this.keyStore.getAccounts());
+    );
+    await noteService.syncNoteNullifiers(contractAddress);
 
     this.oracleHandler = new UtilityExecutionOracle({
       callContext: CallContext.from({
@@ -954,13 +958,13 @@ export class TXESession implements TXESessionStateHandler {
         this.stateMachine.contractClassService,
         anchorBlockHeader,
       ),
-      noteStore: this.noteStore,
       keyStore: this.keyStore,
       addressStore: this.addressStore,
       aztecNode: this.stateMachine.node,
       recipientTaggingStore: this.recipientTaggingStore,
       messagingSecretSourcesStore: this.messagingSecretSourcesStore,
       caches: this.caches,
+      noteService,
       capsuleService: new CapsuleService(this.capsuleStore, await this.keyStore.getAccounts()),
       factService: new FactService(this.factStore, await this.keyStore.getAccounts()),
       privateEventStore: this.privateEventStore,
@@ -1096,13 +1100,19 @@ export class TXESession implements TXESessionStateHandler {
         capsules: [],
         anchorBlockHeader: anchorBlock!,
         anchoredContractData,
-        noteStore: this.noteStore,
         keyStore: this.keyStore,
         addressStore: this.addressStore,
         aztecNode: this.stateMachine.node,
         recipientTaggingStore: this.recipientTaggingStore,
         messagingSecretSourcesStore: this.messagingSecretSourcesStore,
         caches: this.caches,
+        noteService: new NoteService(
+          this.noteStore,
+          this.stateMachine.node,
+          anchorBlock,
+          scopes,
+          this.currentChangeSetId,
+        ),
         capsuleService: new CapsuleService(this.capsuleStore, scopes),
         factService: new FactService(this.factStore, scopes),
         privateEventStore: this.privateEventStore,

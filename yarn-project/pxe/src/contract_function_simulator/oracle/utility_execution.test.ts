@@ -83,6 +83,7 @@ import type { ContractClassService } from '../../contract/contract_class_service
 import type { ContractSyncService } from '../../contract/contract_sync_service.js';
 import type { UtilityCallAuthorizationRequest } from '../../hooks/authorize_utility_call.js';
 import { TxResolverService } from '../../messages/tx_resolver_service.js';
+import { NoteService } from '../../notes/note_service.js';
 import { createPxeCaches } from '../../pxe_caches.js';
 import type { AddressStore } from '../../storage/address_store/address_store.js';
 import { CapsuleService } from '../../storage/capsule_store/capsule_service.js';
@@ -1314,15 +1315,6 @@ describe('Utility Execution test suite', () => {
         );
       });
 
-      it('looks up nullified notes too', async () => {
-        await utilityExecutionOracle.getSettledNoteOrigin(noteHash, contractAddress, noteNonce);
-
-        expect(noteStore.getNotes).toHaveBeenCalledWith(
-          { contractAddress, status: NoteStatus.ACTIVE_OR_NULLIFIED, scopes: [scope] },
-          expect.anything(),
-        );
-      });
-
       it('returns none when no note matches', async () => {
         const origin = await utilityExecutionOracle.getSettledNoteOrigin(noteHash, contractAddress, Fr.random());
 
@@ -1827,13 +1819,13 @@ describe('Utility Execution test suite', () => {
         capsules: [],
         anchorBlockHeader,
         anchoredContractData: new AnchoredContractData(contractStore, contractClassService, anchorBlockHeader),
-        noteStore,
         keyStore,
         addressStore,
         aztecNode,
         recipientTaggingStore,
         messagingSecretSourcesStore,
         caches: createPxeCaches(),
+        noteService: new NoteService(noteStore, aztecNode, anchorBlockHeader, scopes, 'test-change-set-id'),
         capsuleService: new CapsuleService(capsuleStore, scopes),
         factService: new FactService(factStore, scopes),
         privateEventStore,
