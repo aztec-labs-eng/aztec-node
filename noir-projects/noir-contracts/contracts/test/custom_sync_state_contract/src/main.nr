@@ -2,17 +2,43 @@
 // sync_state is called and then forwards to do_sync_state.
 mod test;
 
-use ::aztec::macros::aztec;
 use ::aztec::{
+    facts::{custom_type_id, FactScope, get_fact_collection, record_non_retractable_fact, serialize_payload},
     messages::{
         discovery::{ComputeNoteHash, ComputeNoteNullifier, CustomMessageHandler, do_sync_state},
         processing::offchain::OffchainInboxSync,
     },
-    oracle::capsules,
-    protocol::{address::AztecAddress, hash::sha256_to_field},
+    protocol::address::AztecAddress,
 };
+use ::aztec::macros::aztec;
 
-global SYNC_COUNTER_SLOT: Field = sha256_to_field("SYNC_COUNTER".as_bytes());
+/// Type of the collection with the syncs performed for an account.
+///
+/// Each account has a single collection of this type.
+///
+/// ## Facts
+///
+/// - `SYNC_PERFORMED`: a sync was performed.
+///
+/// ## States
+///
+/// - **Synced**: the collection has a `SYNC_PERFORMED` fact for each sync. Each sync records another fact.
+///
+/// ## Termination
+///
+/// The collection is never deleted, as tests count all syncs.
+///
+/// ## Scope
+///
+/// The collection is in the scope of the account the syncs were performed for.
+global SYNCS_TYPE_ID: Field = custom_type_id("SYNCS");
+
+/// Collection ID of the single collection of type `SYNCS_TYPE_ID`.
+global SYNCS_COLLECTION_ID: Field = 0;
+
+/// A sync was performed. Its payload is the number of syncs performed before it, which makes each fact different, and
+/// it is not retractable, since it does not come from the chain.
+global SYNC_PERFORMED: Field = custom_type_id("SYNC_PERFORMED");
 
 #[aztec(::aztec::macros::AztecConfig::new().custom_sync_state(crate::my_custom_sync))]
 contract CustomSyncState {
@@ -40,8 +66,19 @@ contract CustomSyncState {
     }
 }
 
-/// Counts how many times `sync_state` is invoked by incrementing a capsule counter, then forwards
-/// to [`do_sync_state`] so that normal note discovery still happens.
+/// Returns how many times `sync_state` has been invoked for `scope`.
+unconstrained fn get_sync_count(contract_address: AztecAddress, scope: AztecAddress) -> u32 {
+    get_fact_collection(
+        contract_address,
+        FactScope::account(scope),
+        SYNCS_TYPE_ID,
+        SYNCS_COLLECTION_ID,
+    )
+        .map_or(0, |collection| collection.facts.len())
+}
+
+/// Counts how many times `sync_state` is invoked by recording a fact each time, then forwards to [`do_sync_state`] so
+/// that normal note discovery still happens.
 unconstrained fn my_custom_sync(
     contract_address: AztecAddress,
     compute_note_hash: ComputeNoteHash,
@@ -50,9 +87,14 @@ unconstrained fn my_custom_sync(
     offchain_inbox_sync: Option<OffchainInboxSync>,
     scope: AztecAddress,
 ) {
-    let current: Option<Field> = capsules::load(contract_address, crate::SYNC_COUNTER_SLOT, scope);
-    let new_count = current.map(|c| c + 1).unwrap_or(1);
-    capsules::store(contract_address, crate::SYNC_COUNTER_SLOT, new_count, scope);
+    record_non_retractable_fact(
+        contract_address,
+        FactScope::account(scope),
+        SYNCS_TYPE_ID,
+        SYNCS_COLLECTION_ID,
+        SYNC_PERFORMED,
+        serialize_payload(get_sync_count(contract_address, scope)),
+    );
     do_sync_state(
         contract_address,
         compute_note_hash,

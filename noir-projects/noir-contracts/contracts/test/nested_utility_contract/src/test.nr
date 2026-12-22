@@ -1,7 +1,7 @@
-use crate::{NestedUtility::{self, Matrix, Page, Point}, SYNC_CALL_RESULT_SLOT, SYNC_UTILITY_TARGET_SLOT};
+use crate::{get_sync_call_result, NestedUtility::{self, Matrix, Page, Point}, set_sync_target};
 use aztec::{
     ephemeral::EphemeralArray,
-    oracle::{call_utility_function::call_utility_function, capsules},
+    oracle::call_utility_function::call_utility_function,
     protocol::{abis::function_selector::FunctionSelector, address::AztecAddress, traits::{Deserialize, FromField}},
     test::helpers::test_environment::{
         CallPrivateOptions, ExecuteUtilityOptions, TestEnvironment, TestEnvironmentOptions, ViewPrivateOptions,
@@ -22,20 +22,13 @@ unconstrained fn setup_with_opts(
     (env, account, addr_a, addr_b)
 }
 
-/// Seeds `sync_caller`'s sync-target capsule with `sync_call_target`, so that syncing `sync_caller` makes it call
+/// Sets `sync_call_target` as `sync_caller`'s sync target, so that syncing `sync_caller` makes it call
 /// `sync_call_target`'s `pow_utility`.
 unconstrained fn setup_with_sync_call_target(
     options: TestEnvironmentOptions,
 ) -> (TestEnvironment, AztecAddress, AztecAddress, AztecAddress) {
     let (env, account, sync_caller, sync_call_target) = setup_with_opts(options);
-    env.utility_context_at(sync_caller, |_context| {
-        capsules::store(
-            sync_caller,
-            SYNC_UTILITY_TARGET_SLOT,
-            sync_call_target,
-            account,
-        );
-    });
+    env.utility_context_at(sync_caller, |_context| set_sync_target(sync_caller, account, sync_call_target));
     (env, account, sync_caller, sync_call_target)
 }
 
@@ -52,7 +45,7 @@ unconstrained fn read_sync_call_result(
     sync_caller: AztecAddress,
     scope: AztecAddress,
 ) -> Option<Field> {
-    env.utility_context_at(sync_caller, |_context| capsules::load(sync_caller, SYNC_CALL_RESULT_SLOT, scope))
+    env.utility_context_at(sync_caller, |_context| get_sync_call_result(sync_caller, scope))
 }
 
 unconstrained fn assert_holds<T, let N: u32>(values: EphemeralArray<T>, expected: [T; N])

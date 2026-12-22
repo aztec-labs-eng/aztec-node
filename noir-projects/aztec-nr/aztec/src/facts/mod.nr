@@ -1,16 +1,302 @@
-//! Per-contract storage of immutable facts grouped into collections.
+//! Persistent, reorg-aware storage of data recorded by a contract.
 //!
-//! A fact is a contract-defined, typed, immutable datum. Facts are grouped into collections identified by a
-//! `(collection type, collection id)` tuple, within a [`FactScope`].
+//! A fact is a piece of data that a contract records in the user's PXE, such as "this message was received" or "this
+//! log was found". Facts are never modified, and they persist across transactions and utility calls until they are
+//! deleted.
 //!
-//! They are stored in PXE's FactStore, which automatically deals with reorgs by removing any facts
-//! associated with blocks that have been pruned.
+//! A fact can be tied to a block, and PXE then deletes it if a reorg prunes that block.
+//!
+//! ## Use Cases
+//!
+//! Use facts for data that the contract needs again after the current transaction or utility call. They have two main
+//! uses:
+//!
+//! - **Recording a value**, so that it does not have to be provided or fetched again. For example, an account contract
+//!   can record its signing public key, and [`PublicImmutable`](crate::state_vars::PublicImmutable) caches the value
+//!   it reads from public storage.
+//! - **Following a process** that spans multiple transactions, or that a reorg can undo. For example, a message that is
+//!   received offchain cannot be processed until its transaction is included in a block. The contract has to remember
+//!   the message, look for its transaction, and process the message again if a reorg moves the transaction to another
+//!   block.
+//!
+//! For data that is not needed afterwards, use an [`EphemeralArray`], which lives for a single contract call, or a
+//! [`TransientArray`](crate::transient::TransientArray), which is shared by all the calls to the contract in a
+//! transaction.
+//!
+//! Facts are not part of the contract's state, which is stored in [state variables](crate::state_vars). They only exist
+//! in the PXE that recorded them, so a user's other devices do not have them unless they record them as well.
+//!
+//! ## Facts and Collections
+//!
+//! Facts are grouped in collections, each with all the facts about one thing. A collection is identified by:
+//!
+//! - **Its type**: the kind of thing the facts are about. All the collections about things of the same kind have the
+//!   same type.
+//! - **Its id**: which thing of that kind the facts are about.
+//! - **Its scope**: the account the facts belong to, or all accounts. See [`FactScope`].
+//!
+//! Each fact also has a type of its own, which says what happened. Create the type ids of both collections and facts
+//! with [`custom_type_id`].
+//!
+//! As an example, consider the processing of offchain messages, where each message has its own collection. The type of
+//! the collections would be the processing of a message, and the id of each would be a hash of its message, so that
+//! receiving the same message twice does not result in two collections. The scope would be the message's recipient.
+//! There would be a fact type for the message having been received, and another for it having been processed.
+//!
+//! A collection exists for as long as it has facts: recording the first one creates it. The order of the facts in a
+//! collection is not specified.
+//!
+//! Reading facts is unconstrained, so a private function must constrain any data it gets from them.
+//!
+//! ## Retractable Facts
+//!
+//! Whether a reorg should delete a fact determines how to record it:
+//!
+//! - [`record_retractable_fact`] is for what is only true because of a block, such as a log having been found in a
+//!   transaction in that block. The fact is deleted if the block is pruned.
+//! - [`record_non_retractable_fact`] is for what is true regardless of the chain, such as a message having been
+//!   received offchain. The fact remains until its collection is deleted.
+//!
+//! The origin block of a retractable fact must be the one that makes it true, e.g. the block that includes the
+//! transaction that emitted the log, and *NOT* the block at which the contract found it. Otherwise, a reorg could
+//! delete a fact that is still true, or leave one that no longer is.
+//!
+//! A fact recorded while executing a transaction exists regardless of whether that transaction is later mined.
+//!
+//! ## Facts, Not State
+//!
+//! A contract records what happened, not the state that results from it. It works out the state from the facts each
+//! time it reads them, such as which state a process is in or which value is current. When a reorg undoes something
+//! that happened, PXE deletes the facts of the pruned blocks, and the state changes back without the contract
+//! modifying anything. A contract that follows this model never has to detect reorgs or undo their effects itself.
+//!
+//! ## Recording Values
+//!
+//! A value is recorded as a fact that has it as its payload (see [`serialize_payload`] and [`deserialize_payload`]):
+//!
+//! - **A value that never changes** is a collection with a single fact.
+//! - **A list of values**, such as the handshakes established with an account, is a single collection with a fact for
+//!   each of them.
+//! - **A value that changes**, such as the last block that was searched for logs, is a single collection with a
+//!   retractable fact for each value, where the current one is that of the fact with the highest origin block. A reorg
+//!   then restores the previous value. Values older than the latest finalized one can never be restored, so discard
+//!   them when writing a new value, by deleting the collection and recording the remaining facts again.
+//!
+//! These collections are only deleted if their values stop being useful, so make sure that the number of facts they can
+//! have is acceptable.
+//!
+//! ### Examples
+//!
+//! An account contract that records its signing public key, which never changes:
+//!
+//! ```noir
+//! /// Type of the collection with the account's signing public key.
+//! ///
+//! /// There is a single collection of this type.
+//! ///
+//! /// ## Facts
+//! ///
+//! /// - `SIGNING_KEY_PROVIDED`: the key was provided.
+//! ///
+//! /// ## States
+//! ///
+//! /// - **Stored**: the collection has a single `SIGNING_KEY_PROVIDED` fact.
+//! ///
+//! /// ## Termination
+//! ///
+//! /// The collection is never deleted, since the account always needs the key, and the key never changes.
+//! ///
+//! /// ## Scope
+//! ///
+//! /// The collection is in the scope of the account itself, which is the only one that uses the key.
+//! global SIGNING_KEY_TYPE_ID: Field = custom_type_id("SIGNING_KEY");
+//! global SIGNING_KEY_COLLECTION_ID: Field = 0;
+//!
+//! /// The key was provided. Its payload is the key, and it is not retractable, since it does not come from the
+//! /// chain.
+//! global SIGNING_KEY_PROVIDED: Field = custom_type_id("SIGNING_KEY_PROVIDED");
+//!
+//! unconstrained fn store_signing_key(account: AztecAddress, signing_key: EmbeddedCurvePoint) {
+//!     record_non_retractable_fact(
+//!         account,
+//!         FactScope::account(account),
+//!         SIGNING_KEY_TYPE_ID,
+//!         SIGNING_KEY_COLLECTION_ID,
+//!         SIGNING_KEY_PROVIDED,
+//!         serialize_payload(signing_key),
+//!     );
+//! }
+//!
+//! unconstrained fn load_signing_key(account: AztecAddress) -> Option<EmbeddedCurvePoint> {
+//!     get_fact_collection(
+//!         account,
+//!         FactScope::account(account),
+//!         SIGNING_KEY_TYPE_ID,
+//!         SIGNING_KEY_COLLECTION_ID,
+//!     )
+//!         .map(|collection| deserialize_payload(collection.facts.get(0).payload))
+//! }
+//! ```
+//!
+//! ## Processes as State Machines
+//!
+//! A process goes through a number of steps, which can be far apart in time, and which a reorg can undo. An offchain
+//! message, for example, is first received and later processed, and a reorg can undo the processing. Each time it
+//! syncs, the contract needs to know which step each message is at.
+//!
+//! To do this, model the process as a finite state machine in which each process has its own collection, and its state
+//! is determined by which facts the collection has:
+//!
+//! - **Starting the process** records its first fact, with the data that later steps need.
+//! - **Moving to a later state** records another fact.
+//! - **Going back to an earlier state** requires no action from the contract (see Facts, Not State above).
+//! - **Terminating the process** deletes the collection, with [`delete_fact_collection`].
+//!
+//! Processes advance when the contract syncs. Set a custom sync handler with
+//! [`AztecConfig::custom_sync_state`](crate::macros::AztecConfig::custom_sync_state), and have it get all processes
+//! with [`get_fact_collections_by_type`] and advance each of them by one step: determine its state, check if what it is
+//! waiting for has happened, and record a fact or delete the collection accordingly.
+//!
+//! Because reorgs undo transitions, the same one can happen more than once. For example, if the block with an offchain
+//! message's transaction is pruned, and the transaction is then included in another block, the contract processes the
+//! message a second time. Make sure that repeating the work done in a transition causes no problems.
+//!
+//! ### Termination
+//!
+//! A process terminates when its collection is deleted. Every process should have a condition for this in each of its
+//! states. Each sync reads all processes, including those with nothing left to do, so processes that never terminate
+//! use up storage and make all later syncs slower. There are two kinds of condition, and a process often needs both:
+//!
+//! - **Finalization**, for a process that completed. Once the origin block of the fact that completed it is finalized
+//!   (see [`OriginBlockState::is_finalized`]) it can no longer be pruned, and so the process cannot go back to an
+//!   earlier state. Terminating it before that is incorrect: a reorg could undo the completion, and there would be no
+//!   facts left to carry on from.
+//! - **Expiration**, for a process that waits for something that might never happen. For example, a transaction can
+//!   only be included in a block up to [`MAX_TX_LIFETIME`](crate::protocol::constants::MAX_TX_LIFETIME) seconds after
+//!   its anchor block, so there is no point in waiting for it any longer.
+//!
+//! ### Examples
+//!
+//! A contract that tracks orders, which are placed in one transaction and fulfilled in another:
+//!
+//! ```noir
+//! /// Type of the collections that track orders.
+//! ///
+//! /// Each order has its own collection, identified by the order's id.
+//! ///
+//! /// ## Facts
+//! ///
+//! /// - `ORDER_PLACED`: the order was placed.
+//! /// - `ORDER_FULFILLED`: the order was fulfilled.
+//! ///
+//! /// ## States
+//! ///
+//! /// - **Placed**: the collection only has an `ORDER_PLACED` fact. It moves to **Fulfilled** when the order is
+//! ///   fulfilled.
+//! /// - **Fulfilled**: the collection also has an `ORDER_FULFILLED` fact.
+//! ///
+//! /// ## Termination
+//! ///
+//! /// - **Placed**: the collection is deleted once the order expires.
+//! /// - **Fulfilled**: the collection is deleted once the block in which the order was fulfilled is finalized.
+//! ///
+//! /// ## Scope
+//! ///
+//! /// Collections are in the scope of the account that receives the messages about the order.
+//! global ORDER_TYPE_ID: Field = custom_type_id("ORDER");
+//!
+//! /// The order was placed. Its payload is the `Order`, and its origin block is that of the transaction that placed
+//! /// it.
+//! global ORDER_PLACED: Field = custom_type_id("ORDER_PLACED");
+//!
+//! /// The order was fulfilled. It has no payload, and its origin block is that of the transaction that fulfilled it.
+//! global ORDER_FULFILLED: Field = custom_type_id("ORDER_FULFILLED");
+//!
+//! /// Starts tracking an order. Called when processing the message sent by the transaction that placed it.
+//! unconstrained fn on_order_placed(
+//!     contract_address: AztecAddress,
+//!     account: AztecAddress,
+//!     order: Order,
+//!     resolved_tx: ResolvedTx,
+//! ) {
+//!     record_retractable_fact(
+//!         contract_address,
+//!         FactScope::account(account),
+//!         ORDER_TYPE_ID,
+//!         order.id,
+//!         ORDER_PLACED,
+//!         serialize_payload(order),
+//!         resolved_tx.block_reference(),
+//!     );
+//! }
+//!
+//! /// Marks an order as fulfilled. Called when processing the message sent by the transaction that fulfilled it.
+//! unconstrained fn on_order_fulfilled(
+//!     contract_address: AztecAddress,
+//!     account: AztecAddress,
+//!     order_id: Field,
+//!     resolved_tx: ResolvedTx,
+//! ) {
+//!     record_retractable_fact(
+//!         contract_address,
+//!         FactScope::account(account),
+//!         ORDER_TYPE_ID,
+//!         order_id,
+//!         ORDER_FULFILLED,
+//!         EphemeralArray::empty(),
+//!         resolved_tx.block_reference(),
+//!     );
+//! }
+//!
+//! /// Terminates the orders that need no more tracking. Called by the custom sync handler, after `do_sync_state`.
+//! unconstrained fn step_orders(contract_address: AztecAddress, account: AztecAddress) {
+//!     let now = UtilityContext::new().timestamp();
+//!     let orders = get_fact_collections_by_type(contract_address, FactScope::account(account), ORDER_TYPE_ID);
+//!
+//!     orders.for_each(|_index, order: FactCollection| {
+//!         let placed = order.facts.find(|fact: Fact| fact.fact_type_id == ORDER_PLACED);
+//!         let fulfilled = order.facts.find(|fact: Fact| fact.fact_type_id == ORDER_FULFILLED);
+//!
+//!         let is_terminated = if fulfilled.is_some() {
+//!             fulfilled.unwrap().origin_block.unwrap().block_state.is_finalized()
+//!         } else {
+//!             now > deserialize_payload::<Order>(placed.unwrap().payload).expiration_timestamp
+//!         };
+//!
+//!         if is_terminated {
+//!             delete_fact_collection(contract_address, order.scope, ORDER_TYPE_ID, order.fact_collection_id);
+//!         }
+//!     });
+//! }
+//! ```
+//!
+//! Aztec.nr also follows its own processes with facts, and their docs have the states and transitions of each:
+//!
+//! - [Partial notes](crate::partial_notes::fsm)
+//! - [Offchain messages](crate::messages::processing::offchain::reception)
+//!
+//! ## Documenting Collections
+//!
+//! Document the collections of a type, and the facts they can have, in the doc of the collection type's id. Use these
+//! sections, in this order:
+//!
+//! - **The first paragraphs** say what each collection is about, and whether there is a single collection of this type
+//!   or one for each of something, in which case what its id is.
+//! - **Facts**: the types of fact that the collections can have, with a few words on each. The doc of each fact type's
+//!   id says what happened, what its payload is, and which origin block it has or why it is not retractable.
+//! - **States**: the states that a collection can be in, by which facts it has, and what moves it from one to another.
+//!   A collection that records a value often has a single state.
+//! - **Termination**: when the collection is deleted in each state, or why it never is.
+//! - **Scope**: which account the collections belong to, or why all accounts share them.
+//!
+//! The examples above follow this structure, and so do the docs of Aztec.nr's own processes, which are in their
+//! modules.
 use crate::ephemeral::EphemeralArray;
 use crate::oracle::block_reference::BlockReference;
 use crate::oracle::fact_store::{
     delete_fact_collection_oracle, get_fact_collection_oracle, get_fact_collections_by_type_oracle, record_fact_oracle,
 };
-use crate::protocol::{address::AztecAddress, traits::{Deserialize, Serialize}};
+use crate::protocol::{address::AztecAddress, hash::sha256_to_field, traits::{Deserialize, Serialize}};
 
 mod origin_state;
 mod scope;
@@ -31,9 +317,7 @@ pub struct Fact {
     /// A user-defined identifier for fact kinds. Typically used to determine how to deserialize `payload`.
     pub fact_type_id: Field,
     pub payload: EphemeralArray<Field>,
-    /// The block the fact is associated to, if any. A fact with an origin block is said to be a 'retractable' fact,
-    /// and will be automatically deleted if its origin block gets pruned in a reorg. Typically used by facts
-    /// associated with a transaction (e.g. 'processed entry X using data from tx Y in block Z').
+    /// The block the fact is tied to, or `None` if the fact is not [retractable](crate::facts).
     pub origin_block: Option<RetractableFactOrigin>,
 }
 
@@ -95,8 +379,7 @@ pub unconstrained fn record_non_retractable_fact(
 
 /// Deletes a fact collection, removing all its facts from PXE storage.
 ///
-/// Collections must be eventually deleted to reclaim storage and to stop reprocessing past the lifespan of the
-/// workflows they enable.
+/// Collections that track a process must eventually be deleted: see Termination in the [`facts`](crate::facts) docs.
 ///
 /// A no-op if no such collection exists.
 pub unconstrained fn delete_fact_collection(
@@ -137,6 +420,21 @@ pub unconstrained fn get_fact_collections_by_type(
     get_fact_collections_by_type_oracle(contract_address, scope, fact_collection_type_id)
 }
 
+/// Creates the type id of a custom fact or fact collection.
+///
+/// `name` must be different for each type in the contract. The ids never clash with those of Aztec.nr's own types.
+///
+/// ## Examples
+///
+/// ```noir
+/// global ORDER_TYPE_ID: Field = custom_type_id("ORDER");
+/// global ORDER_PLACED: Field = custom_type_id("ORDER_PLACED");
+/// ```
+pub comptime fn custom_type_id<let N: u32>(name: str<N>) -> Field {
+    // Aztec.nr's own ids are hashes of strings with a different prefix.
+    sha256_to_field("CUSTOM::".as_bytes().concat(name.as_bytes()))
+}
+
 /// Serializes `value` into a fact payload, which [`deserialize_payload`] reads back.
 pub unconstrained fn serialize_payload<T>(value: T) -> EphemeralArray<Field>
 where
@@ -169,11 +467,12 @@ where
 mod test {
     use crate::ephemeral::EphemeralArray;
     use crate::facts::{
-        delete_fact_collection, deserialize_payload, FactScope, get_fact_collection, get_fact_collections_by_type,
-        record_non_retractable_fact, record_retractable_fact, serialize_payload,
+        custom_type_id, delete_fact_collection, deserialize_payload, FactScope, get_fact_collection,
+        get_fact_collections_by_type, record_non_retractable_fact, record_retractable_fact, serialize_payload,
     };
     use crate::oracle::block_reference::BlockReference;
     use crate::protocol::address::AztecAddress;
+    use crate::protocol::hash::sha256_to_field;
     use crate::protocol::traits::{FromField, ToField};
     use crate::test::helpers::test_environment::TestEnvironment;
 
@@ -204,6 +503,19 @@ mod test {
             FACT_TYPE_ID,
             EphemeralArray::from_array(PAYLOAD),
         );
+    }
+
+    #[test]
+    fn custom_type_ids_are_different_for_each_name() {
+        let order = comptime { custom_type_id("ORDER") };
+        let order_placed = comptime { custom_type_id("ORDER_PLACED") };
+        assert(order != order_placed);
+    }
+
+    #[test]
+    fn custom_type_id_does_not_clash_with_an_aztec_nr_type_of_the_same_name() {
+        let custom = comptime { custom_type_id("AZTEC_NR::PUBLIC_IMMUTABLE_VALUE_READ") };
+        assert(custom != sha256_to_field("AZTEC_NR::PUBLIC_IMMUTABLE_VALUE_READ".as_bytes()));
     }
 
     #[test]

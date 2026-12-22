@@ -9,8 +9,7 @@ use crate::unconstrained_array::{ArrayOracles, UnconstrainedArray};
 /// call frame gets its own isolated slot space of ephemeral arrays. Child simulations cannot see the parent's
 /// ephemeral arrays, and vice versa.
 ///
-/// Each logical array operation (push, pop, get, etc.) is a single oracle call, making ephemeral arrays significantly
-/// cheaper than capsule arrays.
+/// Each logical array operation (push, pop, get, etc.) is a single oracle call.
 ///
 /// ## Use Cases
 ///
@@ -18,8 +17,7 @@ use crate::unconstrained_array::{ArrayOracles, UnconstrainedArray};
 /// for example, note validation requests or event validation responses. This data type is appropriate for data that
 /// is not supposed to be persisted.
 ///
-/// For data that needs to persist across simulations, contract calls, etc, use
-/// [`CapsuleArray`](crate::capsules::CapsuleArray) instead.
+/// For data that needs to persist across simulations, utility calls, etc, use [facts](crate::facts) instead.
 ///
 /// For data that must be shared across all frames of the same contract (private and utility) within one top-level PXE
 /// call (transaction simulation or utility call) but not persisted, use

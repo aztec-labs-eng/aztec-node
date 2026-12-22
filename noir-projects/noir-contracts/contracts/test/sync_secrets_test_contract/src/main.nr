@@ -1,8 +1,11 @@
 //! Tests that a custom sync finds only the messages of the messaging secret kinds it selects.
 mod test;
 
-use ::aztec::macros::aztec;
 use ::aztec::{
+    facts::{
+        custom_type_id, deserialize_payload, FactScope, get_fact_collection, record_non_retractable_fact,
+        serialize_payload,
+    },
     messages::{
         discovery::{
             ComputeNoteHash, ComputeNoteNullifier, CustomMessageHandler, do_sync_state_with_secrets,
@@ -10,12 +13,37 @@ use ::aztec::{
         },
         processing::offchain::OffchainInboxSync,
     },
-    oracle::capsules,
-    protocol::{address::AztecAddress, hash::sha256_to_field, traits::{Deserialize, Serialize}},
+    protocol::{address::AztecAddress, traits::{Deserialize, Serialize}},
 };
+use ::aztec::macros::aztec;
 
-/// Capsule slot of the [`SelectedSecretKinds`] the sync searches with.
-global SELECTED_SECRET_KINDS_SLOT: Field = sha256_to_field("SELECTED_SECRET_KINDS".as_bytes());
+/// Type of the collection with the [`SelectedSecretKinds`] the sync searches with.
+///
+/// Each account has a single collection of this type.
+///
+/// ## Facts
+///
+/// - `SECRET_KINDS_SELECTED`: a test selected kinds of secret.
+///
+/// ## States
+///
+/// - **Selected**: the collection has a single `SECRET_KINDS_SELECTED` fact.
+///
+/// ## Termination
+///
+/// The collection is never deleted, as a test does not change its selection.
+///
+/// ## Scope
+///
+/// The collection is in the scope of the account whose sync uses the selection.
+global SELECTED_SECRET_KINDS_TYPE_ID: Field = custom_type_id("SELECTED_SECRET_KINDS");
+
+/// Collection ID of the single collection of type `SELECTED_SECRET_KINDS_TYPE_ID`.
+global SELECTED_SECRET_KINDS_COLLECTION_ID: Field = 0;
+
+/// A test selected kinds of secret. Its payload is the [`SelectedSecretKinds`], and it is not retractable, since it
+/// does not come from the chain.
+global SECRET_KINDS_SELECTED: Field = custom_type_id("SECRET_KINDS_SELECTED");
 
 /// The kinds of messaging secret a test makes the sync search with.
 #[derive(Deserialize, Serialize)]
@@ -57,7 +85,23 @@ contract SyncSecretsTest {
     }
 }
 
-/// Searches with the kinds of messaging secret the test stored in a capsule, or with none if it stored nothing.
+/// Makes the sync of `contract_address` for `scope` search with `selected_kinds`.
+unconstrained fn select_secret_kinds(
+    contract_address: AztecAddress,
+    scope: AztecAddress,
+    selected_kinds: SelectedSecretKinds,
+) {
+    record_non_retractable_fact(
+        contract_address,
+        FactScope::account(scope),
+        SELECTED_SECRET_KINDS_TYPE_ID,
+        SELECTED_SECRET_KINDS_COLLECTION_ID,
+        SECRET_KINDS_SELECTED,
+        serialize_payload(selected_kinds),
+    );
+}
+
+/// Searches with the kinds of messaging secret the test selected, or with none if it selected nothing.
 unconstrained fn sync_with_selected_secret_kinds(
     contract_address: AztecAddress,
     compute_note_hash: ComputeNoteHash,
@@ -66,9 +110,15 @@ unconstrained fn sync_with_selected_secret_kinds(
     offchain_inbox_sync: Option<OffchainInboxSync>,
     scope: AztecAddress,
 ) {
-    let selected_kinds = capsules::load(contract_address, crate::SELECTED_SECRET_KINDS_SLOT, scope).unwrap_or(
-        SelectedSecretKinds { recipient_tsk: false, address_derived: false },
-    );
+    let selected_kinds = get_fact_collection(
+        contract_address,
+        FactScope::account(scope),
+        SELECTED_SECRET_KINDS_TYPE_ID,
+        SELECTED_SECRET_KINDS_COLLECTION_ID,
+    )
+        .map_or(SelectedSecretKinds { recipient_tsk: false, address_derived: false }, |collection| {
+            deserialize_payload(collection.facts.get(0).payload)
+        });
 
     let mut sync_secrets = SyncSecretsOptions::new();
     if selected_kinds.recipient_tsk {
