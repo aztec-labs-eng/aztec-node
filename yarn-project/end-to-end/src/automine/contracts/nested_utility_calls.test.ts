@@ -8,6 +8,7 @@ import type { UtilityCallAuthorizationRequest } from '@aztec-labs/pxe/server';
 import { getContractClassFromArtifact } from '@aztec-labs/stdlib/contract';
 import { jest } from '@jest/globals';
 
+import { COMPILED_WITH_6_3_OR_LATER } from '../../fixtures/contract_artifacts.js';
 import { AutomineTestContext } from '../automine_test_context.js';
 
 const TIMEOUT = 300_000;
@@ -72,6 +73,11 @@ describe('automine/contracts/nested_utility_calls', () => {
   });
 
   it('passes and returns ephemeral arrays as plain arrays', async () => {
+    // The contracts of earlier releases do not have the functions this calls.
+    if (!COMPILED_WITH_6_3_OR_LATER) {
+      return;
+    }
+
     const { result: range } = await contractA.methods.range(3).simulate({ from: defaultAccountAddress });
     expect(range).toEqual([0n, 1n, 2n]);
 
@@ -88,6 +94,11 @@ describe('automine/contracts/nested_utility_calls', () => {
   });
 
   it('passes and returns ephemeral arrays in every supported shape', async () => {
+    // The contracts of earlier releases do not have the functions this calls.
+    if (!COMPILED_WITH_6_3_OR_LATER) {
+      return;
+    }
+
     const from = defaultAccountAddress;
 
     const { result: inTuple } = await contractA.methods.double_in_tuple([[1n, 2n], 3]).simulate({ from });
@@ -139,6 +150,11 @@ describe('automine/contracts/nested_utility_calls', () => {
   });
 
   it('passes a struct with numeric generics', async () => {
+    // The contracts of earlier releases do not have the function this calls.
+    if (!COMPILED_WITH_6_3_OR_LATER) {
+      return;
+    }
+
     const { result } = await contractA.methods
       .matrix_sum({
         cells: [
@@ -262,6 +278,11 @@ describe('authorizeUtilityCall hook', () => {
 
   // The callee gets a copy of the caller's array, and the caller a copy of the one the callee returns.
   it('passes ephemeral arrays across a cross-contract utility call', async () => {
+    // The contracts of earlier releases do not have the functions this calls.
+    if (!COMPILED_WITH_6_3_OR_LATER) {
+      return;
+    }
+
     hookAllows = true;
 
     const { result: range } = await contractA.methods

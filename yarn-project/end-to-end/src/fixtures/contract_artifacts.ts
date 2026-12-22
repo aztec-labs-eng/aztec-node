@@ -21,6 +21,11 @@ export function offchainMessagePayload({ payload }: Pick<OffchainMessage, 'paylo
   return COMPILED_WITH_6_3_OR_LATER ? { payload } : ({ ciphertext: payload } as unknown as { payload: Fr[] });
 }
 
+/** The elements of a Noir `BoundedVec` that Aztec.js decoded. */
+export function boundedVecToArray<T>({ storage, len }: { storage: T[]; len: bigint }): T[] {
+  return storage.slice(0, Number(len));
+}
+
 function isAtLeast(version: string, minMajor: number, minMinor: number): boolean {
   const [major, minor] = version.split('.').map(Number);
   return major > minMajor || (major === minMajor && minor >= minMinor);

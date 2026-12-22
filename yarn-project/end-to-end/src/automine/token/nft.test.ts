@@ -1,9 +1,11 @@
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
+import type { ContractBase } from '@aztec-labs/aztec.js/contracts';
 import { Fr } from '@aztec-labs/aztec.js/fields';
 import type { Wallet } from '@aztec-labs/aztec.js/wallet';
 import { NFTContract } from '@aztec-labs/noir-contracts.js/NFT';
 import { jest } from '@jest/globals';
 
+import { COMPILED_WITH_6_3_OR_LATER } from '../../fixtures/contract_artifacts.js';
 import { AutomineTestContext } from '../automine_test_context.js';
 
 const TIMEOUT = 300_000;
@@ -100,7 +102,20 @@ describe('automine/token/nft', () => {
   });
 
   const getPrivateNfts = async (owner: AztecAddress): Promise<bigint[]> => {
-    const { result: nfts } = await nftContract.methods.get_private_nfts(owner).simulate({ from: owner });
-    return nfts;
+    if (COMPILED_WITH_6_3_OR_LATER) {
+      const { result: nfts } = await nftContract.methods.get_private_nfts(owner).simulate({ from: owner });
+      return nfts;
+    }
+
+    // The contracts of earlier releases return the token ids in pages padded with zeros, and require the index of the
+    // page to return.
+    const { methods }: ContractBase = nftContract;
+    const {
+      result: [page, pageLimitReached],
+    } = await methods.get_private_nfts(owner, 0).simulate({ from: owner });
+    if (pageLimitReached) {
+      throw new Error('Page limit reached and pagination not implemented in test');
+    }
+    return page.filter((tokenId: bigint) => tokenId !== 0n);
   };
 });
