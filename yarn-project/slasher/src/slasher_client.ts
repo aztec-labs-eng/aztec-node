@@ -1,12 +1,17 @@
 import { type EpochCache, requireStableCommittee } from '@aztec-labs/epoch-cache';
-import { RollupContract, SlasherContract, SlashingProposerContract } from '@aztec-labs/ethereum/contracts';
+import {
+  AttesterStatus,
+  RollupContract,
+  SlasherContract,
+  SlashingProposerContract,
+} from '@aztec-labs/ethereum/contracts';
 import { AMSTERDAM_MAX_SLASHED_VALIDATORS_PER_ROUND, AmsterdamForkDetector } from '@aztec-labs/ethereum/l1-tx-utils';
 import { maxBigint } from '@aztec-labs/foundation/bigint';
 import { type EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
-import { compactArray, partition, times } from '@aztec-labs/foundation/collection';
+import { compactArray, partition, times, uniqueBy } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
-import type { DateProvider } from '@aztec-labs/foundation/timer';
+import { type DateProvider, executeTimeout } from '@aztec-labs/foundation/timer';
 import type { Prettify } from '@aztec-labs/foundation/types';
 import type { SlasherConfig } from '@aztec-labs/stdlib/interfaces/server';
 import {
@@ -21,6 +26,7 @@ import {
 import { getTelemetryClient } from '@aztec-labs/telemetry-client';
 import type { Hex } from 'viem';
 
+import { type ExitingValidatorsSettings, getExitingValidators } from './exiting_validators.js';
 import { SlasherMetrics } from './metrics.js';
 import { OwnValidatorSlashMonitor } from './own_validator_slash_monitor.js';
 import {
@@ -28,20 +34,17 @@ import {
   type SlashOffensesCollectorConfig,
   type SlashOffensesCollectorSettings,
 } from './slash_offenses_collector.js';
-import { SlashRoundMonitor, type SlashRoundMonitorSettings } from './slash_round_monitor.js';
+import { SlashRoundMonitor } from './slash_round_monitor.js';
 import type { SlasherClientInterface } from './slasher_client_interface.js';
 import type { SlasherOffensesStore } from './stores/offenses_store.js';
 import type { Watcher } from './watcher.js';
 
 /** Settings used in the slasher client, loaded from the L1 contracts during initialization */
 export type SlasherSettings = Prettify<
-  SlashRoundMonitorSettings &
-    SlashOffensesCollectorSettings & {
-      slashingLifetimeInRounds: number;
+  SlashOffensesCollectorSettings &
+    ExitingValidatorsSettings & {
       slashingExecutionDelayInRounds: number;
       slashingRoundSizeInEpochs: number;
-      slashingOffsetInRounds: number;
-      slashingQuorumSize: number;
       slashingAmounts: [bigint, bigint, bigint];
       /** Committee size for block proposal */
       targetCommitteeSize: number;
@@ -63,13 +66,19 @@ type AlwaysSlashOffense = {
 type SlashVoteOffense = Offense | AlwaysSlashOffense;
 
 /**
+ * How long a vote waits for L1 to tell which validators are exiting. The proposer collects the votes of a slot before it
+ * submits its checkpoint, so a slow L1 RPC must not hold them back.
+ */
+const EXITING_VALIDATORS_TIMEOUT_MS = 10_000;
+
+/**
  * The Slasher client is responsible for managing slashable offenses using
  * the consensus-based slashing model where proposers vote on individual validator offenses.
  *
  * The client subscribes to several slash watchers that emit offenses and tracks them. When the slasher is the
  * proposer, it votes for which validators from past epochs should be slashed based on collected offenses.
- * Voting is handled by the sequencer publisher, the slasher client does not interact with L1 directly.
- * The client also monitors rounds and executes slashing when rounds become executable after reaching quorum.
+ * The slasher client reads L1 state. The sequencer publisher submits votes and executes rounds.
+ * The client monitors rounds and identifies those ready for execution.
  *
  * Voting and offense collection
  * - Time is divided into rounds (ROUND_SIZE slots each). During each round, block proposers can submit votes
@@ -352,8 +361,9 @@ export class SlasherClient implements ProposerSlashActionProvider, SlasherClient
       amount: this.settings.slashingAmounts[2],
       offenseType: OffenseType.UNKNOWN,
     }));
-    const [offensesToForgive, offensesToSlash] = partition([...offensesForRound, ...offensesFromAlwaysSlash], offense =>
-      this.config.slashValidatorsNever?.some(v => v.equals(offense.validator)),
+    const [offensesToForgive, offensesNotForgiven] = partition(
+      [...offensesForRound, ...offensesFromAlwaysSlash],
+      offense => this.config.slashValidatorsNever?.some(v => v.equals(offense.validator)),
     );
 
     if (offensesFromAlwaysSlash.length > 0) {
@@ -376,6 +386,7 @@ export class SlasherClient implements ProposerSlashActionProvider, SlasherClient
       });
     }
 
+    const offensesToSlash = await this.skipInactivityOfExitingValidators(offensesNotForgiven, currentRound);
     if (offensesToSlash.length === 0) {
       this.log.debug(`No offenses to slash for round ${slashedRound}`, { currentRound, slotNumber, slashedRound });
       return undefined;
@@ -431,6 +442,61 @@ export class SlasherClient implements ProposerSlashActionProvider, SlasherClient
       votes,
       committees,
     };
+  }
+
+  /**
+   * Skips inactivity votes for validators that have exited or face ejection. Falls back to the original vote if the
+   * L1 check fails.
+   */
+  private async skipInactivityOfExitingValidators(
+    offenses: SlashVoteOffense[],
+    currentRound: bigint,
+  ): Promise<SlashVoteOffense[]> {
+    const inactiveValidators = uniqueBy(
+      offenses.filter(o => o.offenseType === OffenseType.INACTIVITY && o.amount > 0n).map(o => o.validator),
+      validator => validator.toString(),
+    );
+    if (inactiveValidators.length === 0) {
+      return offenses;
+    }
+
+    try {
+      const { rollup, slashingProposer, slasher, epochCache, settings } = this;
+      const { exitingValidators, l1BlockNumber, l1BlockHash } = await executeTimeout(
+        signal =>
+          getExitingValidators(
+            inactiveValidators,
+            currentRound,
+            { rollup, slashingProposer, slasher, epochCache },
+            settings,
+            signal,
+          ),
+        EXITING_VALIDATORS_TIMEOUT_MS,
+        'getExitingValidators',
+      );
+      if (exitingValidators.length > 0) {
+        this.log.info(`Not voting to slash ${exitingValidators.length} exiting validators for inactivity`, {
+          currentRound,
+          l1BlockNumber,
+          l1BlockHash,
+          exitingValidators: exitingValidators.map(v => ({
+            ...v,
+            validator: v.validator.toString(),
+            status: AttesterStatus[v.status],
+          })),
+        });
+      }
+      return offenses.filter(
+        o => o.offenseType !== OffenseType.INACTIVITY || !exitingValidators.some(v => v.validator.equals(o.validator)),
+      );
+    } catch (err) {
+      this.log.warn(`Failed to check for exiting validators, so voting to slash all inactive validators`, {
+        currentRound,
+        inactiveValidators: inactiveValidators.map(v => v.toString()),
+        err,
+      });
+      return offenses;
+    }
   }
 
   /**

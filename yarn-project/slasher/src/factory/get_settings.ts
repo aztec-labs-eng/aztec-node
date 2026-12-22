@@ -26,6 +26,7 @@ export async function getSlasherSettings(
     l1GenesisTime,
     slotDuration,
     targetCommitteeSize,
+    localEjectionThreshold,
   ] = await Promise.all([
     slashingProposer.getExecutionDelayInRounds(),
     slashingProposer.getRoundSize(),
@@ -38,6 +39,7 @@ export async function getSlasherSettings(
     rollup.getL1GenesisTime(),
     rollup.getSlotDuration(),
     rollup.getTargetCommitteeSize(),
+    rollup.getLocalEjectionThreshold(),
   ]);
 
   const settings: Omit<SlasherSettings, 'rollupRegisteredAtL2Slot'> = {
@@ -52,6 +54,7 @@ export async function getSlasherSettings(
     slashingOffsetInRounds: Number(slashingOffsetInRounds),
     slashingAmounts,
     targetCommitteeSize: Number(targetCommitteeSize),
+    localEjectionThreshold,
   };
 
   return settings;

@@ -1,9 +1,10 @@
+import { SlasherAbi } from '@aztec-foundation/l1-artifacts/SlasherAbi';
 import { SlashingProposerAbi } from '@aztec-foundation/l1-artifacts/SlashingProposerAbi';
 
 import { EthCheatCodes, RollupCheatCodes, startAnvil } from '@aztec-labs/ethereum/test';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
-import { times } from '@aztec-labs/foundation/collection';
+import { times, unique } from '@aztec-labs/foundation/collection';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -22,7 +23,7 @@ import { DefaultL1ContractsConfig } from '../config.js';
 import { type DeployAztecL1ContractsArgs, deployAztecL1Contracts } from '../deploy_aztec_l1_contracts.js';
 import { describeAcrossL1Forks } from '../test/l1_hardfork.js';
 import type { Anvil } from '../test/start_anvil.js';
-import { RollupContract, decodeSlashConsensusVotes } from './index.js';
+import { AttesterStatus, RollupContract, decodeSlashConsensusVotes } from './index.js';
 import { SlashingProposerContract } from './slashing_proposer.js';
 
 describeAcrossL1Forks('SlashingProposer', () => {
@@ -74,6 +75,7 @@ describeAcrossL1Forks('SlashingProposer', () => {
       genesisArchiveRoot: Fr.random(),
       realVerifier: false,
       slasherEnabled: true,
+      slashingVetoer: EthAddress.fromString(deployerPrivateKey.address),
       slashingQuorum: testSlashingRoundSize / 2 + 1,
       slashingRoundSizeInEpochs: testSlashingRoundSize / DefaultL1ContractsConfig.aztecEpochDuration,
       aztecTargetCommitteeSize: 4,
@@ -102,6 +104,19 @@ describeAcrossL1Forks('SlashingProposer', () => {
     await cheatCodes.setIntervalMining(0);
     await anvil?.stop().catch(err => createLogger('cleanup').error(err));
   });
+
+  /** Casts a vote as the proposer of the current slot. */
+  const castVote = async (votes: Hex) => {
+    const slot = await rollup.getSlotNumber();
+    const proposer = await rollup.getCurrentProposer();
+    const proposerKey = validatorsPrivateKeys[validatorsAddresses.findIndex(addr => addr.equals(proposer))];
+    const request = await slashingProposer.buildVoteRequestFromSigner(votes, slot, typedData =>
+      proposerKey.signTypedData(typedData),
+    );
+    const hash = await writeClient.sendTransaction(request);
+    const receipt = await writeClient.waitForTransactionReceipt({ hash });
+    return { receipt, slot, proposer };
+  };
 
   describe('contract constants getters', () => {
     it('returns correct quorum size from deployed contract', async () => {
@@ -299,14 +314,7 @@ describeAcrossL1Forks('SlashingProposer', () => {
       // Every byte of the vote holds four validators, so a byte of 0x01 votes one small slash unit against the
       // first validator of a committee and nothing against the other three
       const votes = bufferToHex(Buffer.alloc(testConfig.slashingRoundSizeInEpochs, 1));
-      const slot = await rollup.getSlotNumber();
-      const proposer = await rollup.getCurrentProposer();
-      const proposerKey = validatorsPrivateKeys[validatorsAddresses.findIndex(addr => addr.equals(proposer))];
-      const request = await slashingProposer.buildVoteRequestFromSigner(votes, slot, typedData =>
-        proposerKey.signTypedData(typedData),
-      );
-      const hash = await writeClient.sendTransaction(request);
-      const receipt = await writeClient.waitForTransactionReceipt({ hash });
+      const { receipt, slot, proposer } = await castVote(votes);
 
       // The event identifies the vote it recorded, so consumers can read it back without deriving its index
       expect(slashingProposer.tryExtractVoteCastEvent(receipt.logs)?.args).toEqual({
@@ -367,6 +375,177 @@ describeAcrossL1Forks('SlashingProposer', () => {
       } finally {
         simulate.mockRestore();
       }
+    });
+  });
+
+  describe('batched reads', () => {
+    let round: bigint;
+    let blockBeforeQuorum: Hex;
+    let blockAfterQuorum: Hex;
+
+    const getLatestBlockHash = async () => (await writeClient.getBlock()).hash;
+
+    beforeAll(async () => {
+      await rollupCheatCodes.advanceToEpoch(EpochNumber(48));
+      round = await slashingProposer.getCurrentRound();
+
+      // Votes one small slash unit against the first two validators of every committee. With more committees than
+      // validators, some are slashed more than once.
+      const votes = bufferToHex(Buffer.alloc(testConfig.slashingRoundSizeInEpochs, 0b0101));
+      const quorum = Number(await slashingProposer.getQuorumSize());
+      for (let i = 0; i < quorum - 1; i++) {
+        await castVote(votes);
+        await rollupCheatCodes.advanceToNextSlot();
+      }
+      blockBeforeQuorum = await getLatestBlockHash();
+      await castVote(votes);
+      blockAfterQuorum = await getLatestBlockHash();
+    });
+
+    it('reads rounds at the given block', async () => {
+      const quorum = await slashingProposer.getQuorumSize();
+
+      expect(await slashingProposer.getRounds([round - 1n, round], blockBeforeQuorum)).toEqual([
+        { isExecuted: false, voteCount: 0n },
+        { isExecuted: false, voteCount: quorum - 1n },
+      ]);
+      expect(await slashingProposer.getRounds([round], blockAfterQuorum)).toEqual([
+        { isExecuted: false, voteCount: quorum },
+      ]);
+      expect(await slashingProposer.getRounds([], blockAfterQuorum)).toEqual([]);
+    });
+
+    /** Runs `fn`, and returns its result plus the functions it read in each multicall. */
+    const recordReads = async <T>(fn: () => Promise<T>) => {
+      const multicall = jest.spyOn(writeClient, 'multicall');
+      try {
+        const result = await fn();
+        const reads = multicall.mock.calls.map(([{ contracts }]) =>
+          contracts.map(call => (call as { functionName: string }).functionName),
+        );
+        return { result, reads };
+      } finally {
+        multicall.mockRestore();
+      }
+    };
+
+    it('reads the whole payload of the rounds that slash a validator', async () => {
+      const payload = await slashingProposer.getPayload(round);
+      const target = payload.actions[0].validator;
+      const slashed = payload.actions.map(({ validator }) => validator.toString());
+      expect(slashed).toHaveLength(testConfig.slashingRoundSizeInEpochs * 2);
+      expect(unique(slashed).length).toBeGreaterThan(1);
+      expect(unique(slashed).length).toBeLessThan(slashed.length);
+
+      // More rounds than fit in a request, of which only the first and last have slashes
+      const rounds = [round, ...times(9, i => round - BigInt(i % 5) - 1n), round];
+      expect(await slashingProposer.getPayloadsTargeting([target], rounds, blockAfterQuorum)).toEqual([
+        payload,
+        payload,
+      ]);
+    });
+
+    it('skips rounds whose committees do not include the validators without tallying them', async () => {
+      const { result, reads } = await recordReads(() =>
+        slashingProposer.getPayloadsTargeting([EthAddress.random()], [round - 1n, round], blockAfterQuorum),
+      );
+      expect(result).toEqual([]);
+      expect(reads).toEqual([['getSlashTargetCommittees', 'getSlashTargetCommittees']]);
+    });
+
+    it('skips rounds that do not slash the validators without deriving their payload address', async () => {
+      const { result, reads } = await recordReads(() =>
+        slashingProposer.getPayloadsTargeting(validatorsAddresses, [round], blockBeforeQuorum),
+      );
+      expect(result).toEqual([]);
+      expect(reads).toEqual([['getSlashTargetCommittees'], ['getTally']]);
+    });
+
+    it('reuses the committees it is given and reads the committees of the other rounds', async () => {
+      const payload = await slashingProposer.getPayload(round);
+      const target = payload.actions[0].validator;
+      const { committees } = await slashingProposer.getTally(round);
+
+      const { result, reads } = await recordReads(() =>
+        slashingProposer.getPayloadsTargeting([target], [round - 2n, round, round - 1n, round], blockAfterQuorum, {
+          committees: new Map([[round, committees]]),
+        }),
+      );
+      expect(result).toEqual([payload, payload]);
+      expect(reads.flat().filter(read => read === 'getSlashTargetCommittees')).toHaveLength(2);
+    });
+
+    it('reads no committees when it is given all of them', async () => {
+      const payload = await slashingProposer.getPayload(round);
+      const { committees } = await slashingProposer.getTally(round);
+
+      const { result, reads } = await recordReads(() =>
+        slashingProposer.getPayloadsTargeting([payload.actions[0].validator], [round], blockAfterQuorum, {
+          committees: new Map([[round, committees]]),
+        }),
+      );
+      expect(result).toEqual([payload]);
+      expect(reads).toEqual([['getTally'], ['getPayloadAddress']]);
+    });
+
+    it('starts no further reads once aborted, even if a read answers late', async () => {
+      const [target] = (await slashingProposer.getPayload(round)).actions;
+      const controller = new AbortController();
+      const read = writeClient.multicall.bind(writeClient);
+      const multicall = jest.spyOn(writeClient, 'multicall').mockImplementation(((args: Parameters<typeof read>[0]) => {
+        controller.abort();
+        return read(args);
+      }) as typeof read);
+
+      try {
+        await expect(
+          slashingProposer.getPayloadsTargeting([target.validator], [round], blockAfterQuorum, {
+            signal: controller.signal,
+          }),
+        ).rejects.toThrow();
+        expect(multicall).toHaveBeenCalledTimes(1);
+      } finally {
+        multicall.mockRestore();
+      }
+    });
+
+    it('fails if any of the reads fails', async () => {
+      // Voting was not open yet in round 0, so it has no target committees
+      await expect(
+        slashingProposer.getPayloadsTargeting(validatorsAddresses, [round, 0n], blockAfterQuorum),
+      ).rejects.toThrow();
+    });
+
+    it('reads which payloads are vetoed', async () => {
+      const { address: vetoed } = await slashingProposer.getPayload(round);
+      const slasher = (await rollup.getSlasherContract())!;
+      const hash = await writeClient.writeContract({
+        address: (await rollup.getSlasherAddress()).toString(),
+        abi: SlasherAbi,
+        functionName: 'vetoPayload',
+        args: [vetoed.toString()],
+      });
+      await writeClient.waitForTransactionReceipt({ hash });
+
+      // The address read while looking for a single validator is the one that was vetoed
+      const latest = await getLatestBlockHash();
+      const [target] = (await slashingProposer.getPayload(round)).actions;
+      const [payload] = await slashingProposer.getPayloadsTargeting([target.validator], [round], latest);
+      const addresses = [EthAddress.random(), payload.address];
+      expect(await slasher.arePayloadsVetoed(addresses, latest)).toEqual([false, true]);
+      expect(await slasher.arePayloadsVetoed(addresses, blockAfterQuorum)).toEqual([false, false]);
+      expect(await slasher.arePayloadsVetoed([], blockAfterQuorum)).toEqual([]);
+    });
+
+    it('reads attester views', async () => {
+      const attesters = [...validatorsAddresses, EthAddress.random()];
+      const views = await rollup.getAttesterViews(attesters, await getLatestBlockHash());
+
+      expect(views).toEqual(await Promise.all(attesters.map(attester => rollup.getAttesterView(attester))));
+      expect(views.map(view => view.status)).toEqual([
+        ...validatorsAddresses.map(() => AttesterStatus.VALIDATING),
+        AttesterStatus.NONE,
+      ]);
     });
   });
 });
