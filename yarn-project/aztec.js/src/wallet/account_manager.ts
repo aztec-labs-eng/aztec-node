@@ -72,10 +72,6 @@ export class AccountManager {
     return this.instance.publicKeys;
   }
 
-  protected getPublicKeysHash(): Promise<Fr> {
-    return this.getPublicKeys().hash();
-  }
-
   /**
    * Gets the calculated complete address associated with this account.
    * Does not require the account to have been published for public execution.

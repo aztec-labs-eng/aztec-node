@@ -1035,9 +1035,6 @@ export function isFixedArrayMapping(type: TypeMapping<any>): type is FixedArrayM
 export function isFixedBoundedVecMapping(type: TypeMapping<any>): type is FixedBoundedVecMapping {
   return type.kind === 'fixed-bounded-vec';
 }
-export function isEphemeralArrayMapping(type: TypeMapping<any>): type is EphemeralArrayMapping {
-  return type.kind === 'ephemeral-array';
-}
 
 /**
  * The comma-joined labels of a struct's fields, with nested struct labels spliced into the parent: nesting affects

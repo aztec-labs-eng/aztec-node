@@ -21,11 +21,6 @@ export class StoredFact {
     public readonly originBlock: BlockReference | undefined,
   ) {}
 
-  /** Whether this fact is deleted on block pruning (true) or survives reorgs (false). */
-  get isRetractable(): boolean {
-    return this.originBlock !== undefined;
-  }
-
   /** Stable digest of the payload, used for fact idempotency. */
   payloadHash(): Fr {
     return sha256ToField([this.payload.length, ...this.payload]);

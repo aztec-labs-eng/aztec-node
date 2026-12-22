@@ -1,12 +1,5 @@
 import { MessagingSecretKind } from '@aztec-labs/stdlib/logs';
 
-/** The kinds whose streams a log search can select: those of the secrets PXE derives or stores itself. */
-export const STREAM_KINDS: MessagingSecretKind[] = [
-  MessagingSecretKind.RECIPIENT_TSK,
-  MessagingSecretKind.ADDRESS_DERIVED,
-  MessagingSecretKind.ARBITRARY_SECRET,
-];
-
 /**
  * The kinds whose legacy streams a log search can select.
  */

@@ -15,7 +15,10 @@ export type AztecAddressLike = { /** Wrapped address */ address: FieldLike } | A
 /** Any type that can be converted into a FunctionSelector Aztec.nr struct. */
 export type FunctionSelectorLike = FieldLike | FunctionSelector;
 
-/** Any type that can be converted into an EventSelector Aztec.nr struct. */
+/**
+ * Any type that can be converted into an EventSelector Aztec.nr struct.
+ * @deprecated Use `FieldLike | EventSelector`.
+ */
 export type EventSelectorLike = FieldLike | EventSelector;
 
 /** Any type that can be converted into a U128. */

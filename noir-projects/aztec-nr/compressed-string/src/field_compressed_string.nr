@@ -8,6 +8,7 @@ pub struct FieldCompressedString {
 }
 
 impl FieldCompressedString {
+    #[deprecated("use ==")]
     pub fn is_eq(self, other: FieldCompressedString) -> bool {
         self.value == other.value
     }

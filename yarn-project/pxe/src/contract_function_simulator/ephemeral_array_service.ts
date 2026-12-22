@@ -94,17 +94,4 @@ export class EphemeralArrayService {
     this.#setArray(slot, elements);
     return slot;
   }
-
-  /** Copies `count` elements from the source array to the destination array (overwrites destination). */
-  copy(srcSlot: Fr, dstSlot: Fr, count: number): void {
-    const srcArray = this.readArrayAt(srcSlot);
-    if (count > srcArray.length) {
-      throw new Error(
-        `Cannot copy ${count} elements from ephemeral array of length ${srcArray.length} at slot ${srcSlot}`,
-      );
-    }
-    // Deep copy the elements to avoid aliasing
-    const copied = srcArray.slice(0, count).map(el => [...el]);
-    this.#setArray(dstSlot, copied);
-  }
 }

@@ -117,34 +117,6 @@ describe('EphemeralArrayService', () => {
     });
   });
 
-  describe('copy', () => {
-    it('copies elements to a different slot', () => {
-      service.push(slot, [new Fr(1)]);
-      service.push(slot, [new Fr(2)]);
-      service.push(slot, [new Fr(3)]);
-      service.copy(slot, otherSlot, 3);
-      expect(service.len(otherSlot)).toBe(3);
-      expect(service.get(otherSlot, 0)).toEqual([new Fr(1)]);
-      expect(service.get(otherSlot, 1)).toEqual([new Fr(2)]);
-      expect(service.get(otherSlot, 2)).toEqual([new Fr(3)]);
-    });
-
-    it('copies partial elements', () => {
-      service.push(slot, [new Fr(1)]);
-      service.push(slot, [new Fr(2)]);
-      service.push(slot, [new Fr(3)]);
-      service.copy(slot, otherSlot, 2);
-      expect(service.len(otherSlot)).toBe(2);
-      expect(service.get(otherSlot, 0)).toEqual([new Fr(1)]);
-      expect(service.get(otherSlot, 1)).toEqual([new Fr(2)]);
-    });
-
-    it('throws when count exceeds source length', () => {
-      service.push(slot, [new Fr(1)]);
-      expect(() => service.copy(slot, otherSlot, 2)).toThrow();
-    });
-  });
-
   describe('slot isolation', () => {
     it('different slots are independent', () => {
       service.push(slot, [new Fr(10)]);

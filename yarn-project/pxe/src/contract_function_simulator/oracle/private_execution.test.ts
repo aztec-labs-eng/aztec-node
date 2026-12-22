@@ -331,7 +331,6 @@ describe('Private Execution test suite', () => {
       (await getStandardContracts()).map(({ address, artifact }) => [address.toString(), artifact]),
     );
     anchorBlockHeader = makeBlockHeader();
-    capsuleStore.readCapsuleArray.mockResolvedValue([]);
 
     // Mock sender tagging data provider methods
     senderTaggingStore.getLastFinalizedIndex.mockResolvedValue(undefined);
