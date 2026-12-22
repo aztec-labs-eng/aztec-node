@@ -238,8 +238,13 @@ export type MessagingSecretSource =
    *
    * @deprecated Recipients discover the handshakes of the standard handshake registry on their own, including the
    * interactive ones they sign. This is only needed for the interactive handshakes of an older registry that emits no
+<<<<<<< HEAD
    * log for them. These handshakes only have legacy streams, so contracts compiled against Aztec.nr 6.3 or later only
    * search them if their sync handler calls `with_legacy_wallet_registered_handshakes` of `SyncSecretsOptions`.
+=======
+   * log for them. These handshakes only have legacy streams, which only contracts compiled against Aztec.nr 6.2 or
+   * earlier search.
+>>>>>>> 44a520dea2 (feat!: separate salts and ephemeral keys from message ciphertexts (#893))
    */
   | { kind: 'handshake'; recipient: AztecAddress; ephPk: Fr };
 

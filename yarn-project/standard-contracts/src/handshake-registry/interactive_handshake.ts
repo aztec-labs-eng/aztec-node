@@ -23,7 +23,7 @@ export type InteractiveHandshakeRequest = {
 };
 
 /** TypeScript counterpart of the registry contract's `InteractiveHandshakeMessage`. */
-export type InteractiveHandshakeMessage = { expirationTimestamp: bigint; rawTag: Fr; ciphertext: Fr[] };
+export type InteractiveHandshakeMessage = { expirationTimestamp: bigint; rawTag: Fr; salt: Fr; ciphertext: Fr[] };
 
 /**
  * The recipient's signed authorization for an interactive handshake. Mirrors the registry contract's
@@ -75,8 +75,8 @@ export function parseInteractiveHandshakeRequest(request: {
  * `create_interactive_handshake_message` utility function returns.
  */
 export function interactiveHandshakeMessageFromFields(fields: Fr[]): InteractiveHandshakeMessage {
-  const [expirationTimestamp, rawTag, ...ciphertext] = fields;
-  return { expirationTimestamp: expirationTimestamp.toBigInt(), rawTag, ciphertext };
+  const [expirationTimestamp, rawTag, salt, ...ciphertext] = fields;
+  return { expirationTimestamp: expirationTimestamp.toBigInt(), rawTag, salt, ciphertext };
 }
 
 /**
@@ -158,7 +158,8 @@ function computeInteractiveHandshakeSignatureMessage(args: {
 function interactiveHandshakeMessageToFields({
   expirationTimestamp,
   rawTag,
+  salt,
   ciphertext,
 }: InteractiveHandshakeMessage): Fr[] {
-  return [new Fr(expirationTimestamp), rawTag, ...ciphertext];
+  return [new Fr(expirationTimestamp), rawTag, salt, ...ciphertext];
 }

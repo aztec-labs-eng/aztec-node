@@ -42,7 +42,7 @@ export const StandardContractAddress = {
   },
   HandshakeRegistry: {
     '6.0.0': AztecAddress.fromStringUnsafe('0x20dfae8b5be70f13680b37dd346752517db43ebfc02bd5686fc11b3c5cba32b9'),
-    unstable: AztecAddress.fromStringUnsafe('0x030886119b921db6d15ad12da6d299fcdb7ec9e2e7cc3d83943f6d71ab193ea7'),
+    unstable: AztecAddress.fromStringUnsafe('0x10a1a3d320d76c14dc4d9b688ed1de7d99286177060815c978bcb2ab6de7db7c'),
   },
   PostQuantumPublicKeyRegistry: {
     unstable: AztecAddress.fromStringUnsafe('0x22c88c1829ecc00bccbfb8de8c7de0eec8fc4f2d802330be1fc160f3ee723152'),
@@ -67,7 +67,7 @@ export const StandardContractClassId = {
   PublicChecks: { '6.0.0': Fr.fromString('0x0bcfd8eb97de32bf835c2202ce8dbbb61db9820c267f4d43200341840590e8b9') },
   HandshakeRegistry: {
     '6.0.0': Fr.fromString('0x2169bdbbeb4bebbf99687e0683f6661028a16a1308bdf58ce0df0cb5c4bed15e'),
-    unstable: Fr.fromString('0x173373c48e2671b73d11a5aaa2dfcb28df7f6b293816167e89d6e9fc53cf1148'),
+    unstable: Fr.fromString('0x2e17397ad03cc3c6c4b6b6899bbb8d217fb0e1c43eec2a9a6722b810aa285c52'),
   },
   PostQuantumPublicKeyRegistry: {
     unstable: Fr.fromString('0x2ce0fc6ba55793bdf21db0e2621a1d63cc959f39094eac74bdc718e86041858f'),
@@ -103,8 +103,8 @@ export const StandardContractClassIdPreimage = {
       publicBytecodeCommitment: Fr.fromString('0x0ce4c618c3ed7f3a20410e618c06bb701e150af7fe28a3e92f68e7733809f33e'),
     },
     unstable: {
-      artifactHash: Fr.fromString('0x08d5ae22f3aceb3f6e9076adb1bf6001eef6521d3982211da1ec9c2288caf326'),
-      privateFunctionsRoot: Fr.fromString('0x15898706de5cf66295e59739d4a0b0850d6ace7b1d4ac403d62a6b45f4151d03'),
+      artifactHash: Fr.fromString('0x082127a6762f4cc40a6800c239ea43239ee9d0de6c098c273e95295219a39402'),
+      privateFunctionsRoot: Fr.fromString('0x0fcf2ecd81b71716ab17aa52b49e455a8a9eae4a395c11566d7b8e8d53e8beb1'),
       publicBytecodeCommitment: Fr.fromString('0x0ce4c618c3ed7f3a20410e618c06bb701e150af7fe28a3e92f68e7733809f33e'),
     },
   },
@@ -196,7 +196,7 @@ export const StandardContractPrivateFunctions = {
         selector: FunctionSelector.fromField(
           Fr.fromString('0x00000000000000000000000000000000000000000000000000000000db548fcf'),
         ),
-        vkHash: Fr.fromString('0x0b49304d3ff99d239a0ca67881d08ed8d53eca8d25ae2e61587dc63e99ca9d36'),
+        vkHash: Fr.fromString('0x0e66430a3059cd5420e97eca9da6e8097298a5e15707f7c43364f19a50d5653b'),
       },
     ],
   },

@@ -323,8 +323,8 @@ unconstrained fn post_quantum_handshake_with_an_invalid_post_quantum_public_key_
 }
 
 // The DH-direct flow lifts `recipient` to a curve point and fails loud if the address has no
-// corresponding point. We deliberately do not replicate `aes128::encrypt_with_ecdh_secret`'s "king of the hill"
-// fallback here: a fallback would insert a permanent note recording a handshake with an invalid recipient,
+// corresponding point. We deliberately do not replicate `create_app_siloed_ecdh_shared_secret`'s fallback to a random
+// secret here: a fallback would insert a permanent note recording a handshake with an invalid recipient,
 // polluting registry state.
 #[test(should_fail_with = "recipient address is not on the curve")]
 unconstrained fn handshake_to_invalid_recipient_panics() {
@@ -380,14 +380,14 @@ unconstrained fn two_senders_to_same_recipient_share_tag() {
     );
     let expected_siloed_tag = compute_siloed_private_log_first_field(registry_address, raw_tag);
 
-    // The handshake log (index 0) is encrypted and uniformly sized.
+    // The handshake log (index 0) is uniformly sized.
     assert_eq(logs_first.get(0).len(), PRIVATE_LOG_SIZE_IN_FIELDS);
     assert_eq(logs_second.get(0).len(), PRIVATE_LOG_SIZE_IN_FIELDS);
     assert_eq(logs_first.get(0).get(0), expected_siloed_tag);
     assert_eq(logs_second.get(0).get(0), expected_siloed_tag);
 
-    // Different ephemeral keys produce different ciphertexts even under the same tag.
-    assert(logs_first.get(0).get(1) != logs_second.get(0).get(1), "ciphertexts should differ across senders");
+    // Different handshakes start their logs with different ephemeral public keys even under the same tag.
+    assert(logs_first.get(0).get(1) != logs_second.get(0).get(1), "ephemeral public keys should differ across senders");
 }
 
 // Re-handshaking for the same `(sender, recipient)` keeps the prior handshake and produces
@@ -411,14 +411,17 @@ unconstrained fn rehandshake_keeps_previous_handshake_and_returns_latest_first()
     );
     let expected_siloed_tag = compute_siloed_private_log_first_field(registry_address, raw_tag);
 
-    // Both handshake logs are encrypted, uniformly sized, and share the same tag.
+    // Both handshake logs are uniformly sized, and share the same tag.
     assert_eq(logs_first.get(0).len(), PRIVATE_LOG_SIZE_IN_FIELDS);
     assert_eq(logs_second.get(0).len(), PRIVATE_LOG_SIZE_IN_FIELDS);
     assert_eq(logs_first.get(0).get(0), expected_siloed_tag);
     assert_eq(logs_second.get(0).get(0), expected_siloed_tag);
 
-    // Different ephemeral keys produce different ciphertexts even under the same tag.
-    assert(logs_first.get(0).get(1) != logs_second.get(0).get(1), "ciphertexts should differ across handshakes");
+    // Different handshakes start their logs with different ephemeral public keys even under the same tag.
+    assert(
+        logs_first.get(0).get(1) != logs_second.get(0).get(1),
+        "ephemeral public keys should differ across handshakes",
+    );
 
     // Same caller and same `(sender, recipient)`, but two distinct raw `S` produce two distinct silos
     assert(

@@ -1,4 +1,7 @@
-use crate::protocol::{point::EmbeddedCurvePoint, utils::field::sqrt};
+use crate::{
+    oracle::random::random,
+    protocol::{point::EmbeddedCurvePoint, public_keys::AddressPoint, utils::field::sqrt},
+};
 
 // I am storing the modulus minus 1 divided by 2 here because full modulus would throw "String literal too large" error
 // Full modulus is 21888242871839275222246405745257275088548364400416034343698204186575808495617
@@ -44,10 +47,31 @@ pub fn point_from_x_coord_and_sign(x: Field, sign: bool) -> Option<EmbeddedCurve
     })
 }
 
+/// Produces a random valid address point, i.e. one that is on the curve. This is equivalent to calling
+/// [`AztecAddress::to_address_point`](crate::protocol::address::AztecAddress::to_address_point) on a random valid
+/// address.
+pub(crate) unconstrained fn random_address_point() -> AddressPoint {
+    let mut result = std::mem::zeroed();
+
+    loop {
+        // We simply produce random x coordinates until we find one that is on the curve. About half of the x
+        // coordinates fulfill this condition, so this should only take a few iterations at most.
+        let x_coord = random();
+        let point = point_from_x_coord_and_sign(x_coord, true);
+        if point.is_some() {
+            result = AddressPoint { inner: point.unwrap() };
+            break;
+        }
+    }
+
+    result
+}
+
 mod test {
-    use crate::protocol::point::EmbeddedCurvePoint;
+    use crate::protocol::{address::AztecAddress, point::EmbeddedCurvePoint};
     use crate::utils::point::{
         BN254_FR_MODULUS_DIV_2, get_sign_of_point, point_from_x_coord, point_from_x_coord_and_sign,
+        random_address_point,
     };
 
     #[test]
@@ -157,4 +181,13 @@ mod test {
         assert_eq(2 * BN254_FR_MODULUS_DIV_2 + 1, 0);
     }
 
+    #[test]
+    unconstrained fn random_address_point_produces_valid_points() {
+        // About half of random addresses are invalid, so testing just a couple gives us high confidence that
+        // `random_address_point` is indeed producing valid addresses.
+        for _ in 0..10 {
+            let random_address = AztecAddress { inner: random_address_point().inner.x };
+            assert(random_address.to_address_point().is_some());
+        }
+    }
 }
