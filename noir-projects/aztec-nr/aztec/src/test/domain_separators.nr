@@ -10,7 +10,9 @@
 
 use crate::authwit::account::DOM_SEP__TX_NULLIFIER;
 use crate::authwit::auth::DOM_SEP__AUTHWIT_NULLIFIER;
-use crate::keys::hybrid_shared_secret::{DOM_SEP__APP_SILOED_HYBRID_SHARED_SECRET, DOM_SEP__HYBRID_SHARED_SECRET};
+use crate::keys::hybrid_shared_secret::{
+    DOM_SEP__APP_SILOED_HYBRID_SHARED_SECRET, DOM_SEP__HYBRID_KEY_SHARE_FIELD_MASK, DOM_SEP__HYBRID_SHARED_SECRET,
+};
 use crate::keys::post_quantum::registry::DOM_SEP__POST_QUANTUM_PUBLIC_KEY_REGISTRY_LOG_TAG;
 use crate::macros::functions::initialization_utils::DOM_SEP__INITIALIZATION_NULLIFIER;
 use crate::messages::delivery::constrained_delivery::{
@@ -178,6 +180,13 @@ unconstrained fn domain_separators_are_valid() {
             ),
         );
     all = all.push_back(derived(DOM_SEP__MESSAGING_SECRET, "messaging_secret"));
+    all = all
+        .push_back(
+            derived(
+                DOM_SEP__HYBRID_KEY_SHARE_FIELD_MASK,
+                "hybrid_key_share_field_mask",
+            ),
+        );
 
     assert_all_unique(all);
 }
