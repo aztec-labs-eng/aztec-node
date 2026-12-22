@@ -19,7 +19,9 @@ use crate::messages::delivery::constrained_delivery::{
 use crate::messages::delivery::messaging_secret_derivation::{
     DOM_SEP__MESSAGING_SECRET, DOM_SEP__RECIPIENT_TSK_PRE_MESSAGING_SECRET,
 };
-use crate::messages::encryption::aes256::{DOM_SEP__ENCRYPTION_SECRET_SUBKEY, DOM_SEP__SALTED_MESSAGING_SECRET};
+use crate::messages::encryption::aes256::{
+    DOM_SEP__ENCRYPTION_SECRET_SUBKEY, DOM_SEP__MESSAGE_SALT, DOM_SEP__SALTED_MESSAGING_SECRET,
+};
 use crate::messages::masking::DOM_SEP__MASKING_SECRET_FIELD_MASK;
 use crate::note::lifecycle::DOM_SEP__NOTE_RANDOMNESS;
 use crate::note::partial_note::{DOM_SEP__NOTE_COMPLETION_LOG_TAG, DOM_SEP__PARTIAL_NOTE_COMMITMENT};
@@ -169,6 +171,7 @@ unconstrained fn domain_separators_are_valid() {
             ),
         );
     all = all.push_back(derived(DOM_SEP__SALTED_MESSAGING_SECRET, "salted_messaging_secret"));
+    all = all.push_back(derived(DOM_SEP__MESSAGE_SALT, "message_salt"));
     all = all.push_back(derived(
         DOM_SEP__POST_QUANTUM_PUBLIC_KEY_REGISTRY_LOG_TAG,
         "post_quantum_public_key_registry_log_tag",

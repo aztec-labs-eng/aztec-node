@@ -126,7 +126,7 @@ impl MessageDelivery {
     ///
     /// Because the encrypted message is emitted on-chain as transaction private logs, this delivery option results in
     /// transaction fees associated with DA gas. The length of the original message is irrelevant to this cost, since
-    /// all private logs are padded to the same length with random data to enhance privacy.
+    /// all private logs are padded to the same length with random-looking data to enhance privacy.
     ///
     /// However, no circuit gates are introduced when the message is encrypted. Therefore, on-chain unconstrained
     /// messages do not affect proving time at all.
@@ -174,7 +174,7 @@ impl MessageDelivery {
     ///
     /// Because the encrypted message is emitted on-chain as transaction private logs, this delivery option results in
     /// transaction fees associated with DA gas. The length of the original message is irrelevant to this cost, since
-    /// all private logs are padded to the same length with random data to enhance privacy.
+    /// all private logs are padded to the same length with random-looking data to enhance privacy.
     ///
     /// Additionally, the constraining of the log's tag results in additional DA usage and hence transaction fees due
     /// to the emission of nullifiers.
@@ -202,7 +202,7 @@ pub trait MessageDeliveryBuilder {
 ///
 /// ## Implementation Details
 ///
-/// Every message carries a fresh masking key and a random salt (see the
+/// Every message carries a fresh masking key and a fresh salt (see the
 /// [message layout](crate::messages#message-layout)).
 ///
 /// If the recipient has registered a post-quantum public key, a hybrid messaging secret is created for the message,
