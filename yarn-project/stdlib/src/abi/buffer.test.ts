@@ -1,7 +1,13 @@
 import { times } from '@aztec-labs/foundation/collection';
+import { randomBytes } from '@aztec-labs/foundation/crypto/random';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { Buffer } from 'buffer';
 
+import { KemCiphertext } from '../keys/kem_ciphertext.js';
+import { KemPublicKey } from '../keys/kem_public_key.js';
+import { KemSharedSecret } from '../keys/kem_shared_secret.js';
+import { P521PublicKey } from '../keys/p521_public_key.js';
+import { P521SharedSecret } from '../keys/p521_shared_secret.js';
 import {
   bufferAsFields,
   bufferFromExactFieldChunks,
@@ -107,5 +113,33 @@ describe('buffer', () => {
     fields[1] = fields[1].add(Fr.ONE);
 
     expect(() => bufferFromExactFieldChunks(fields, 32, 'test value')).toThrow('Field 1 of a test value');
+  });
+});
+
+describe('FieldChunkedBuffer', () => {
+  const decodable = [KemCiphertext, KemPublicKey, P521PublicKey].map(type => ({ name: type.name, type }));
+  const all = [...decodable, ...[KemSharedSecret, P521SharedSecret].map(type => ({ name: type.name, type }))];
+
+  describe.each(all)('$name', ({ type }) => {
+    it('wraps SIZE_IN_BYTES bytes, encoded in SIZE_IN_FIELDS fields', () => {
+      const buffer = randomBytes(type.SIZE_IN_BYTES);
+      const value = type.fromBuffer(buffer);
+
+      expect(value.toBuffer()).toEqual(buffer);
+      expect(value.toFields()).toEqual(bufferToFieldChunks(buffer));
+      expect(value.toFields()).toHaveLength(type.SIZE_IN_FIELDS);
+    });
+
+    it.each([type.SIZE_IN_BYTES - 1, type.SIZE_IN_BYTES + 1, 0])('rejects a %i-byte buffer', length => {
+      expect(() => type.fromBuffer(randomBytes(length))).toThrow(`got ${length} bytes`);
+    });
+  });
+
+  describe.each(decodable)('$name', ({ type }) => {
+    it('round-trips through its field encoding', () => {
+      const buffer = randomBytes(type.SIZE_IN_BYTES);
+
+      expect(type.fromFields(type.fromBuffer(buffer).toFields()).toBuffer()).toEqual(buffer);
+    });
   });
 });

@@ -3,7 +3,7 @@ use aztec::{
         custom_type_id, deserialize_payload, Fact, FactScope, get_fact_collection, record_retractable_fact,
         serialize_payload,
     },
-    keys::post_quantum::mlkem768::PostQuantumPublicKey,
+    keys::post_quantum::PostQuantumPublicKey,
     oracle::block_reference::BlockReference,
     protocol::{address::AztecAddress, traits::ToField},
 };

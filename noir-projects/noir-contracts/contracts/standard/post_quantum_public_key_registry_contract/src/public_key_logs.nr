@@ -1,18 +1,17 @@
 use aztec::{
     context::PrivateContext,
     ephemeral::EphemeralArray,
-    keys::post_quantum::{
-        mlkem768::{POST_QUANTUM_PUBLIC_KEY_SIZE_IN_FIELDS, PostQuantumPublicKey},
-        registry::DOM_SEP__POST_QUANTUM_PUBLIC_KEY_REGISTRY_LOG_TAG,
-    },
+    keys::post_quantum::{PostQuantumPublicKey, registry::DOM_SEP__POST_QUANTUM_PUBLIC_KEY_REGISTRY_LOG_TAG},
     messages::processing::{
         log_retrieval_request::{LogRetrievalRequest, LogSource},
         log_retrieval_response::LogRetrievalResponse,
     },
     oracle::{block_reference::BlockReference, message_processing::get_logs_by_tag},
     protocol::{
-        address::AztecAddress, constants::PRIVATE_LOG_CIPHERTEXT_LEN, hash::poseidon2_hash_with_separator,
-        traits::ToField,
+        address::AztecAddress,
+        constants::PRIVATE_LOG_CIPHERTEXT_LEN,
+        hash::poseidon2_hash_with_separator,
+        traits::{Deserialize, Serialize, ToField},
     },
     utils::math::div_ceil,
 };
@@ -20,15 +19,16 @@ use aztec::{
 /// Number of chunks a key is split into, each published in its own private log, since a log carries at most
 /// `PRIVATE_LOG_CIPHERTEXT_LEN` fields besides its tag.
 pub(crate) global PUBLIC_KEY_CHUNK_COUNT: u32 = div_ceil(
-    POST_QUANTUM_PUBLIC_KEY_SIZE_IN_FIELDS,
+    <PostQuantumPublicKey as Serialize>::N,
     PRIVATE_LOG_CIPHERTEXT_LEN,
 );
 
 /// Publishes `account`'s key in [`PUBLIC_KEY_CHUNK_COUNT`] private logs, the `i`-th holding chunk `i` of the key under
 /// [`public_key_log_tag`]`(account, i)`.
 ///
-/// Chunk `i` is the `PRIVATE_LOG_CIPHERTEXT_LEN` fields of the key from field `i * PRIVATE_LOG_CIPHERTEXT_LEN` on,
-/// except for the last chunk, which only holds the fields that remain and has no padding.
+/// Chunk `i` is the `PRIVATE_LOG_CIPHERTEXT_LEN` fields of the serialized key from field
+/// `i * PRIVATE_LOG_CIPHERTEXT_LEN` on, except for the last chunk, which only holds the fields that remain and has no
+/// padding.
 pub(crate) fn emit_public_key_logs(
     context: &mut PrivateContext,
     account: AztecAddress,
@@ -37,11 +37,12 @@ pub(crate) fn emit_public_key_logs(
     // The key is published in private logs because account contracts typically run in private, so registering needs
     // no public execution, which makes it cheaper. This makes neither the registration nor the key private: anyone who
     // knows the account's address can find the logs, and they hold the key in the clear.
+    let fields = public_key.serialize();
     for chunk_index in 0..PUBLIC_KEY_CHUNK_COUNT {
         let offset = chunk_index * PRIVATE_LOG_CIPHERTEXT_LEN;
         let mut chunk = BoundedVec::new();
         for i in 0..chunk_len(chunk_index) {
-            chunk.push(public_key.fields[offset + i]);
+            chunk.push(fields[offset + i]);
         }
 
         // Each chunk has its own tag, so that a reader that knows the account can fetch all the chunks in one go, and
@@ -77,7 +78,7 @@ pub(crate) unconstrained fn find_public_key(
     } else {
         let first_log = single_log(logs_per_chunk, account, 0);
 
-        let mut fields = [0; POST_QUANTUM_PUBLIC_KEY_SIZE_IN_FIELDS];
+        let mut fields = [0; <PostQuantumPublicKey as Deserialize>::N];
         for chunk_index in 0..PUBLIC_KEY_CHUNK_COUNT {
             let log = single_log(logs_per_chunk, account, chunk_index);
             let tx_hash = log.tx_hash;
@@ -100,7 +101,7 @@ pub(crate) unconstrained fn find_public_key(
         }
 
         Option::some(
-            (PostQuantumPublicKey { fields }, first_log.block_reference()),
+            (PostQuantumPublicKey::deserialize(fields), first_log.block_reference()),
         )
     }
 }
@@ -124,7 +125,7 @@ unconstrained fn single_log(
 fn chunk_len(chunk_index: u32) -> u32 {
     std::cmp::min(
         PRIVATE_LOG_CIPHERTEXT_LEN,
-        POST_QUANTUM_PUBLIC_KEY_SIZE_IN_FIELDS - chunk_index * PRIVATE_LOG_CIPHERTEXT_LEN,
+        <PostQuantumPublicKey as Serialize>::N - chunk_index * PRIVATE_LOG_CIPHERTEXT_LEN,
     )
 }
 

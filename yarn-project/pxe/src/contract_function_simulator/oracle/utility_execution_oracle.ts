@@ -32,13 +32,16 @@ import { type AztecNode, MAX_RPC_LEN } from '@aztec-labs/stdlib/interfaces/clien
 import type { KeyValidationRequest } from '@aztec-labs/stdlib/kernel';
 import {
   KemCiphertext,
-  PostQuantumPublicKey,
+  KemPublicKey,
+  P521PublicKey,
   PublicKeys,
   computeAddressSecret,
+  deriveP521SharedSecret,
   derivePostQuantumKeyPair,
   hashPublicKey,
   mlKemDecapsulate,
   mlKemEncapsulate,
+  p521Ecdh,
 } from '@aztec-labs/stdlib/keys';
 import {
   FlatPublicLogs,
@@ -47,7 +50,6 @@ import {
   appSiloEcdhSharedSecret,
   computeAppSiloedHybridSharedSecret,
   computeHybridSharedSecret,
-  deriveEcdhSharedSecretPoint,
 } from '@aztec-labs/stdlib/logs';
 import {
   type UnsiloedMessageNullifier,
@@ -119,6 +121,7 @@ import {
 } from '../noir-structs/nullifier_membership_witness_data.js';
 import type { NullifierStatus } from '../noir-structs/nullifier_status.js';
 import { Option } from '../noir-structs/option.js';
+import type { P521EcdhResultData } from '../noir-structs/p521_ecdh_result_data.js';
 import type { PendingTaggedLog } from '../noir-structs/pending_tagged_log.js';
 import type { ProvidedSecret } from '../noir-structs/provided_secret.js';
 import type { PublicDataWitnessData } from '../noir-structs/public_data_witness_data.js';
@@ -1201,15 +1204,15 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   }
 
   /**
-   * Encapsulates a KEM shared secret to a post-quantum public key, with `seed` for randomness.
+   * Encapsulates a KEM shared secret to a KEM public key, with `seed` for randomness.
    * @returns The KEM shared secret and its ciphertext, or none if `publicKey` is not a valid ML-KEM-768 public key.
    */
   public mlKemEncapsulate(publicKey: FieldChunks, seed: number[]): Option<MlKemEncapsulationResultData> {
-    let key: PostQuantumPublicKey;
+    let key: KemPublicKey;
     try {
-      key = PostQuantumPublicKey.fromFields(publicKey.fields);
+      key = KemPublicKey.fromFields(publicKey.fields);
     } catch {
-      // The fields are not a valid post-quantum public key.
+      // The fields are not a valid KEM public key.
       return Option.none();
     }
 
@@ -1225,19 +1228,44 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   }
 
   /**
+   * Performs a P-521 ECDH exchange with `publicKey`, with `seed` for randomness.
+   * @returns The shared secret and the ephemeral public key, or none if `publicKey` is not the encoding of a point on
+   * the curve.
+   */
+  public p521Ecdh(publicKey: FieldChunks, seed: number[]): Option<P521EcdhResultData> {
+    let key: P521PublicKey;
+    try {
+      key = P521PublicKey.fromFields(publicKey.fields);
+    } catch {
+      // The fields are not the encoding of a P-521 public key.
+      return Option.none();
+    }
+
+    const exchange = p521Ecdh(key, Buffer.from(seed));
+    if (!exchange) {
+      return Option.none();
+    }
+
+    return Option.some({
+      sharedSecret: { fields: exchange.sharedSecret.toFields() },
+      ephPk: { fields: exchange.ephPk.toFields() },
+    });
+  }
+
+  /**
    * Computes `address`'s app-siloed hybrid shared secret for `ephPk` and `kemCiphertext`.
    * @throws If `address` is not in the execution's allowed scopes.
    */
   public async getHybridSharedSecret(
     address: AztecAddress,
-    ephPk: EmbeddedCurvePoint,
+    ephPk: FieldChunks,
     kemCiphertext: FieldChunks,
     contractAddress: AztecAddress,
   ): Promise<Option<Fr>> {
     this.#assertOwnContract(contractAddress);
+    assertAllowedScope(address, this.scopes);
 
-    const addressSecret = await this.#getAddressSecret(address);
-    if (!addressSecret) {
+    if (!(await this.keyStore.hasAccount(address))) {
       this.logger.warn(
         `Computing a hybrid shared secret for address ${address} whose keys are not held - returning no secret`,
         {
@@ -1248,28 +1276,28 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       return Option.none();
     }
 
-    const ephPkPoint = new Point(ephPk.x, ephPk.y);
-    if (ephPkPoint.isInfinite || !ephPkPoint.isOnCurve()) {
-      return Option.none();
-    }
+    let ephPublicKey: P521PublicKey;
     let ciphertext: KemCiphertext;
     try {
+      ephPublicKey = P521PublicKey.fromFields(ephPk.fields);
       ciphertext = KemCiphertext.fromFields(kemCiphertext.fields);
     } catch {
       return Option.none();
     }
 
-    const [masterTaggingSecretKey, ecdhSharedSecret, recipientPoint] = await Promise.all([
-      this.keyStore.getMasterTaggingSecretKey(address),
-      deriveEcdhSharedSecretPoint(addressSecret, ephPkPoint),
-      address.toAddressPoint(),
-    ]);
-    const { secretKey } = derivePostQuantumKeyPair(masterTaggingSecretKey);
+    const { publicKey, kemSecretKey, p521SecretKey } = derivePostQuantumKeyPair(
+      await this.keyStore.getMasterTaggingSecretKey(address),
+    );
+    const p521SharedSecret = deriveP521SharedSecret(p521SecretKey, ephPublicKey);
+    if (!p521SharedSecret) {
+      return Option.none();
+    }
+
     const hybridSharedSecret = await computeHybridSharedSecret(
-      mlKemDecapsulate(ciphertext, secretKey),
-      ecdhSharedSecret,
-      ephPkPoint,
-      recipientPoint,
+      mlKemDecapsulate(ciphertext, kemSecretKey),
+      p521SharedSecret,
+      ephPublicKey,
+      publicKey.p521PublicKey,
     );
 
     return Option.some(await computeAppSiloedHybridSharedSecret(hybridSharedSecret, this.contractAddress));

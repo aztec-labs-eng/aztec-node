@@ -1,28 +1,27 @@
-use aztec::macros::aztec;
+use aztec::{macros::{aztec, AztecConfig}, messages::discovery::do_sync_state_no_op};
 mod public_key_cache;
 mod public_key_logs;
 mod test;
 
 /// Registry of accounts' post-quantum public keys.
 ///
-/// An account registers its
-/// [`PostQuantumPublicKey`](aztec::keys::post_quantum::mlkem768::PostQuantumPublicKey) once, with
+/// An account registers its [`PostQuantumPublicKey`](aztec::keys::post_quantum::PostQuantumPublicKey) once, with
 /// [`PostQuantumPublicKeyRegistry::register`], and senders read it with
-/// [`PostQuantumPublicKeyRegistry::get_post_quantum_public_key`] to encapsulate to it. A registered key cannot be
-/// replaced.
+/// [`PostQuantumPublicKeyRegistry::get_post_quantum_public_key`] to create hybrid shared secrets with the account. A
+/// registered key cannot be replaced.
 ///
 /// ## Privacy
 ///
 /// Registering is public by design: anyone who knows an account's address can find whether and when it registered a
 /// key, the key itself, and the transaction that registered it.
-#[aztec]
+#[aztec(AztecConfig::new().custom_sync_state(do_sync_state_no_op))]
 pub contract PostQuantumPublicKeyRegistry {
     use crate::{
         public_key_cache::{get_cached_public_key, record_cached_public_key},
         public_key_logs::{emit_public_key_logs, find_public_key},
     };
     use aztec::{
-        keys::post_quantum::mlkem768::PostQuantumPublicKey,
+        keys::post_quantum::PostQuantumPublicKey,
         macros::{functions::external, storage::storage},
         protocol::address::AztecAddress,
         state_vars::{Owned, SingleUseClaim},
@@ -44,7 +43,7 @@ pub contract PostQuantumPublicKeyRegistry {
         self.storage.registrations.at(account).claim();
 
         // The key is published in logs rather than stored because only unconstrained code reads it, since we don't
-        // currently prove encapsulation.
+        // currently prove encapsulation or the P-521 key exchange.
         // If we wanted to be able to prove it, which we'd need to in order to have post-quantum constrained delivery
         // via non-interactive handshakes, then we'd need to prove we're using the correct recipient key in a circuit,
         // which cannot be done with logs. The key would then have to be stored in a `PublicImmutable` instead, at a

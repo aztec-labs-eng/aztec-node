@@ -2,10 +2,10 @@ use crate::{PostQuantumPublicKeyRegistry, public_key_cache::get_cached_public_ke
 
 use aztec::{
     keys::post_quantum::{
-        mlkem768::{POST_QUANTUM_PUBLIC_KEY_SIZE_IN_FIELDS, PostQuantumPublicKey},
+        PostQuantumPublicKey,
         registry::{get_post_quantum_public_key, GET_POST_QUANTUM_PUBLIC_KEY_SELECTOR},
     },
-    protocol::{address::AztecAddress, traits::FromField},
+    protocol::{address::AztecAddress, traits::{Deserialize, FromField}},
     standard_addresses::STANDARD_POST_QUANTUM_PUBLIC_KEY_REGISTRY_ADDRESS,
     test::helpers::test_environment::{DeployOptions, TestEnvironment},
 };
@@ -27,7 +27,9 @@ unconstrained fn setup() -> (TestEnvironment, AztecAddress, AztecAddress, AztecA
 /// A key with no repeated fields, and no fields in common with keys made from other seeds. A registry that read back a
 /// chunk in the wrong place, or one from another account's key, would therefore return a different key.
 unconstrained fn make_public_key(seed: Field) -> PostQuantumPublicKey {
-    PostQuantumPublicKey { fields: [0; POST_QUANTUM_PUBLIC_KEY_SIZE_IN_FIELDS].mapi(|i, _| seed * 1000 + i as Field) }
+    PostQuantumPublicKey::deserialize([0; <PostQuantumPublicKey as Deserialize>::N].mapi(|i, _| {
+        seed * 1000 + i as Field
+    }))
 }
 
 // aztec-nr's registry helpers cannot import this contract because the contract depends on aztec-nr. Assert their

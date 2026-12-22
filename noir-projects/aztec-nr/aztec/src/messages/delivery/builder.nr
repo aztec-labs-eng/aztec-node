@@ -225,10 +225,10 @@ impl OffchainDelivery {
 
     /// Requires the message to be post-quantum.
     ///
-    /// The message is encrypted with a hybrid messaging secret, which combines a Diffie-Hellman exchange with the
-    /// recipient's address key and an encapsulation to the post-quantum public key they registered (see
+    /// The message is encrypted with a hybrid messaging secret, established with the post-quantum public key the
+    /// recipient registered (see
     /// [`get_post_quantum_public_key`](crate::keys::post_quantum::registry::get_post_quantum_public_key)). It therefore
-    /// stays private even if the address key is broken, for example with a quantum computer.
+    /// stays private even if the recipient's address key is broken, for example with a quantum computer.
     ///
     /// The delivery fails if the recipient has not registered a post-quantum public key.
     pub fn via_hybrid_secret(&mut self) -> Self {

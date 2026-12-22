@@ -1,5 +1,5 @@
 use crate::keys::post_quantum::mlkem768::{
-    KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES, KemCiphertext, KemSharedSecret, PostQuantumPublicKey,
+    KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES, KemCiphertext, KemPublicKey, KemSharedSecret,
 };
 use crate::oracle::random::random_bytes;
 
@@ -14,7 +14,7 @@ pub(crate) struct MlKemEncapsulationResult {
 
 #[oracle(aztec_utl_mlKemEncapsulate)]
 unconstrained fn mlkem_encapsulate_oracle(
-    public_key: PostQuantumPublicKey,
+    public_key: KemPublicKey,
     seed: [u8; KEM_ENCAPSULATION_SEED_SIZE_IN_BYTES],
 ) -> Option<MlKemEncapsulationResult> {}
 
@@ -24,7 +24,7 @@ unconstrained fn mlkem_encapsulate_oracle(
 /// yields a different secret and ciphertext.
 ///
 /// Returns `None` if `public_key` is not a valid ML-KEM-768 public key.
-pub(crate) unconstrained fn mlkem_encapsulate(public_key: PostQuantumPublicKey) -> Option<MlKemEncapsulationResult> {
+pub(crate) unconstrained fn mlkem_encapsulate(public_key: KemPublicKey) -> Option<MlKemEncapsulationResult> {
     // The oracle draws no randomness of its own: the seed fully determines the encapsulation.
     mlkem_encapsulate_oracle(public_key, random_bytes())
 }

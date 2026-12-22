@@ -427,7 +427,10 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
 
   async derivePostQuantumPublicKey(account: AztecAddress) {
     const { publicKey } = derivePostQuantumKeyPair(await this.keyStore.getMasterTaggingSecretKey(account));
-    return { fields: publicKey.toFields() };
+    return {
+      kemPublicKey: { fields: publicKey.kemPublicKey.toFields() },
+      p521PublicKey: { fields: publicKey.p521PublicKey.toFields() },
+    };
   }
 
   async addAuthWitness(address: AztecAddress, messageHash: Fr) {
