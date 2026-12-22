@@ -163,26 +163,18 @@ the L1 block number, hash, and timestamp at query time, plus a **finalized** fla
 
 ### Finalization Check
 
-When fetching committee data, the epoch cache queries both the latest and finalized
-L1 blocks in parallel. It computes the **sampling timestamp** for the epoch:
-
-```
-samplingTs = epochStart(N) - lagInEpochsForRandao * epochDuration * slotDuration
-```
-
-Using `lagInEpochsForRandao` as the binding constraint (it is always
-<= `lagInEpochsForValidatorSet`). If `samplingTs <= l1FinalizedTimestamp`, the
-entry is marked as **finalized**.
+The cache marks a non-empty committee as finalized once the L1 block it
+was read at has finalized. A fixed sample seed alone does not establish
+finality.
 
 ### Cache Behaviour
 
-- **Finalized entries** are cached permanently (within LRU limits). An L1 reorg
-  cannot change data that has been finalized, so there is no risk of stale data.
-- **Non-finalized entries** are cached with a TTL of one Ethereum slot duration
-  (typically 12 seconds). After this TTL, the next request triggers a re-fetch
-  from L1. On re-fetch, if the data is now finalized, the entry gets promoted
-  to permanent.
-- **Unstable epochs** throw `CommitteeNotStableError`. Epoch E's seed comes from
+- **Finalized entries** remain available without further L1 reads until eviction.
+- **Non-finalized entries** stay fresh for one Ethereum slot (typically 12
+  seconds). The next lookup checks the original block hash and L1 finality.
+  If a reorg changed that hash, the cache fetches the committee again.
+- **Unstable epochs** return an `unstable` result. Callers that require a
+  stable committee use `requireStableCommittee`, which throws `CommitteeNotStableError`. Epoch E's seed comes from
   the randao that L1 checkpoints in epoch S = E - `lagInEpochsForRandao`, and the
   v6 rollup views return a provisional seed until that randao is written. The
   cache serves E's committee only once `setupEpoch` has stored S's commitment, or
@@ -213,9 +205,18 @@ any) so the next caller retries cleanly.
 ## Caching Strategy
 
 The epoch cache stores committee info (committee members, seed, escape hatch
-status) per epoch in an LRU-style map with a configurable size (default 12
-epochs). Cache entries are only created for epochs with non-empty committees;
-empty results are not cached to allow retries.
+status) per epoch in a map with a configurable size (default 160 epochs). The cache
+evicts the oldest epochs first. Empty results stay eligible for refresh after
+one Ethereum slot.
+
+On mainnet the oldest live slashing round is 34 rounds back and targets
+committees from two rounds earlier. At four epochs per round, the cache
+needs 144 epochs of history plus room for the current round and lookahead.
+
+`getFinalizedCommittee(epoch)` returns an epoch's committee, in L1 order, only if
+the cache holds it as finalized with members. It never reads L1, so it returns
+`undefined` for epochs that are not cached, still being fetched, unstable, not
+finalized, or without members, and callers read those from L1 themselves.
 
 The cache also maintains a separate set of all registered validators, refreshed
 on a configurable interval (`validatorRefreshIntervalSeconds`, default 60s),
@@ -225,7 +226,7 @@ used to check validator registration status independently of committee membershi
 
 | Parameter | Default | Purpose |
 |-----------|---------|---------|
-| `cacheSize` | 12 | Max number of epoch committee entries to keep |
+| `cacheSize` | 160 | Max number of epoch committee entries to keep |
 | `validatorRefreshIntervalSeconds` | 60 | How often to refresh the full validator list |
 | `lagInEpochsForValidatorSet` | (from L1) | How far back to snapshot the validator set |
 | `lagInEpochsForRandao` | (from L1) | How far back to sample the RANDAO seed |

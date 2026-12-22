@@ -1,11 +1,18 @@
 import type { EpochCache } from '@aztec-labs/epoch-cache';
 import { makeCommitteeLookup } from '@aztec-labs/epoch-cache/test';
-import { RollupContract, SlasherContract, SlashingProposerContract } from '@aztec-labs/ethereum/contracts';
+import {
+  AttesterStatus,
+  type AttesterView,
+  RollupContract,
+  SlasherContract,
+  SlashingProposerContract,
+} from '@aztec-labs/ethereum/contracts';
 import { AMSTERDAM_MAX_SLASHED_VALIDATORS_PER_ROUND, AmsterdamForkDetector } from '@aztec-labs/ethereum/l1-tx-utils';
 import { EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { openTmpStore } from '@aztec-labs/kv-store/lmdb';
@@ -57,6 +64,7 @@ describe('SlasherClient', () => {
     l1GenesisTime: BigInt(Math.floor(Date.now() / 1000) - 10000),
     slotDuration: 4,
     slashingQuorumSize: 110,
+    localEjectionThreshold: slashingUnit * 95n,
     rollupRegisteredAtL2Slot: SlotNumber(0),
   };
 
@@ -348,6 +356,391 @@ describe('SlasherClient', () => {
 
         const actions = await slasherClient.getProposerActions(SlotNumber.fromBigInt(currentSlot));
         expect(actions).toHaveLength(0);
+      });
+    });
+
+    describe('inactivity of exiting validators', () => {
+      const currentRound = 20n;
+      const currentSlot = SlotNumber.fromBigInt(currentRound * BigInt(roundSize) + 10n);
+      const blockHash: Hex = '0xabcd';
+      // Round 20 votes on round 18, which starts at epoch 72
+      const targetEpoch = 72n;
+      const oldestLiveRound = currentRound - BigInt(settings.slashingLifetimeInRounds);
+
+      type L1Block = { hash: Hex; number: bigint; timestamp: bigint };
+
+      type RoundState = {
+        penalties: [validator: EthAddress, amount: bigint][];
+        isExecuted?: boolean;
+        isVetoed?: boolean;
+        voteCount?: bigint;
+      };
+
+      let getBlock: jest.SpiedFunction<() => Promise<L1Block>>;
+      let exitedValidator: EthAddress;
+      let rounds: Map<bigint, RoundState>;
+      let attesters: Map<string, { status: AttesterStatus; effectiveBalance: bigint }>;
+
+      const payloadAddress = (round: bigint) => EthAddress.fromNumber(1_000_000 + Number(round));
+
+      const setAttester = (validator: EthAddress, status: AttesterStatus, effectiveBalance: bigint) =>
+        attesters.set(validator.toString(), { status, effectiveBalance });
+
+      const addInactivity = (validator: EthAddress, epoch = targetEpoch) =>
+        addOffense({ validator, offenseType: OffenseType.INACTIVITY, epochOrSlot: epoch });
+
+      const getVotes = async (slot = currentSlot) => {
+        const action = await slasherClient.getVoteOffensesAction(slot);
+        return action?.type === 'vote-offenses' ? action.votes : undefined;
+      };
+
+      /** Sets the latest L1 block to one mined during the given L2 slot. */
+      const setL1Slot = (slot: number) =>
+        getBlock.mockResolvedValue({
+          hash: blockHash,
+          number: 1234n,
+          timestamp: settings.l1GenesisTime + BigInt(slot * settings.slotDuration),
+        });
+
+      /** Answers a read only at the latest L1 block. Any other read fails, as if the block was not available. */
+      const answerAt = <T>(pin: Hex, answer: T) =>
+        pin === blockHash ? Promise.resolve(answer) : Promise.reject(new Error(`Unknown block ${pin}`));
+
+      beforeEach(async () => {
+        rounds = new Map();
+        attesters = new Map();
+
+        // Votes are cast one slot ahead of L1
+        getBlock = jest.spyOn(rollup.client as { getBlock(): Promise<L1Block> }, 'getBlock');
+        setL1Slot(currentSlot - 1);
+
+        // Never voted for, unless the check of exiting validators fails and all offenses are voted on
+        exitedValidator = committee[2];
+        setAttester(exitedValidator, AttesterStatus.EXITING, 0n);
+        await addInactivity(exitedValidator);
+
+        rollup.getAttesterViews.mockImplementation((validators, pin) =>
+          answerAt(
+            pin,
+            validators.map(
+              v =>
+                (attesters.get(v.toString()) ?? {
+                  status: AttesterStatus.VALIDATING,
+                  effectiveBalance: slashingUnit * 100n,
+                }) as AttesterView,
+            ),
+          ),
+        );
+        slashingProposer.getRounds.mockImplementation((requested, pin) =>
+          answerAt(
+            pin,
+            requested.map(r => ({
+              isExecuted: rounds.get(r)?.isExecuted ?? false,
+              voteCount: rounds.get(r)?.voteCount ?? (rounds.has(r) ? 110n : 0n),
+            })),
+          ),
+        );
+        slashingProposer.getPayloadsTargeting.mockImplementation((validators, requested, pin) =>
+          answerAt(
+            pin,
+            requested
+              .map(r => ({
+                actions: (rounds.get(r)?.penalties ?? []).map(([validator, slashAmount]) => ({
+                  validator: EthAddress.fromString(validator.toString()),
+                  slashAmount,
+                })),
+                address: payloadAddress(r),
+              }))
+              .filter(({ actions }) => actions.some(a => validators.some(v => v.equals(a.validator)))),
+          ),
+        );
+        slasherContract.arePayloadsVetoed.mockImplementation((payloads, pin) =>
+          answerAt(
+            pin,
+            payloads.map(p => [...rounds].some(([r, state]) => state.isVetoed && payloadAddress(r).equals(p))),
+          ),
+        );
+      });
+
+      it.each([
+        ['that initiated an exit', AttesterStatus.EXITING, 0n],
+        ['already ejected by a slash', AttesterStatus.ZOMBIE, 0n],
+        ['with no stake left', AttesterStatus.NONE, 0n],
+      ])('does not vote for the inactivity of a validator %s, with no pending rounds', async (_, status, balance) => {
+        setAttester(committee[0], status, balance);
+        await addInactivity(committee[0]);
+        await addInactivity(committee[1]);
+
+        expect((await getVotes())?.slice(0, 3)).toEqual([0, 1, 0]);
+      });
+
+      it('returns no vote when every offense is the inactivity of an exiting validator', async () => {
+        setAttester(committee[0], AttesterStatus.EXITING, 0n);
+        await addInactivity(committee[0]);
+
+        expect(await getVotes()).toBeUndefined();
+      });
+
+      it.each([
+        ['votes when pending penalties leave exactly the ejection threshold', 5n, 1],
+        ['does not vote when pending penalties leave less than the ejection threshold', 6n, 0],
+      ])('%s', async (_, units, expectedVote) => {
+        rounds.set(15n, { penalties: [[committee[0], slashingUnit * units]] });
+        await addInactivity(committee[0]);
+        await addInactivity(committee[1]);
+
+        expect((await getVotes())?.slice(0, 3)).toEqual([expectedVote, 1, 0]);
+      });
+
+      it('adds up the penalties of a validator within a round and across rounds', async () => {
+        rounds.set(15n, {
+          penalties: [
+            [committee[0], slashingUnit * 2n],
+            [committee[1], slashingUnit * 2n],
+            [committee[0], slashingUnit * 2n],
+          ],
+        });
+        rounds.set(16n, { penalties: [[committee[0], slashingUnit * 2n]] });
+        await addInactivity(committee[0]);
+        await addInactivity(committee[1]);
+
+        expect((await getVotes())?.slice(0, 3)).toEqual([0, 1, 0]);
+      });
+
+      it.each([
+        ['the oldest round within its lifetime', oldestLiveRound, {}, 0],
+        ['the round before the current one', currentRound - 1n, {}, 0],
+        ['an expired round', oldestLiveRound - 1n, {}, 1],
+        ['the current round', currentRound, {}, 1],
+        ['an executed round', 15n, { isExecuted: true }, 1],
+        ['a vetoed round', 15n, { isVetoed: true }, 1],
+        ['a round short of quorum', 15n, { voteCount: 109n }, 1],
+      ])('decides whether to count the penalties of %s', async (_, round, state, expectedVote) => {
+        rounds.set(round, { penalties: [[committee[0], slashingUnit * 10n]], ...state });
+        await addInactivity(committee[0]);
+        await addInactivity(committee[1]);
+
+        expect((await getVotes())?.slice(0, 3)).toEqual([expectedVote, 1, 0]);
+      });
+
+      it('does not count the penalties of a round that is still open at the latest L1 block', async () => {
+        // The vote is for the first slot of round 20, and L1 is still at the last slot of round 19
+        const slot = SlotNumber(Number(currentRound) * roundSize);
+        setL1Slot(slot - 1);
+        rounds.set(currentRound - 1n, { penalties: [[committee[0], slashingUnit * 10n]] });
+        rounds.set(currentRound - 2n, { penalties: [[committee[1], slashingUnit * 10n]] });
+        await addInactivity(committee[0]);
+        await addInactivity(committee[1]);
+
+        expect((await getVotes(slot))?.slice(0, 3)).toEqual([1, 0, 0]);
+
+        // Round 19 counts as soon as L1 moves past it
+        setL1Slot(slot);
+        expect(await getVotes(slot)).toBeUndefined();
+      });
+
+      it('expires rounds relative to the round being voted on when L1 is a round behind', async () => {
+        const slot = SlotNumber(Number(currentRound) * roundSize);
+        setL1Slot(slot - 1);
+        rounds.set(oldestLiveRound - 1n, { penalties: [[committee[0], slashingUnit * 10n]] });
+        rounds.set(oldestLiveRound, { penalties: [[committee[1], slashingUnit * 10n]] });
+        await addInactivity(committee[0]);
+        await addInactivity(committee[1]);
+
+        expect((await getVotes(slot))?.slice(0, 3)).toEqual([1, 0, 0]);
+      });
+
+      it.each([
+        ['has one past round', 3, 3 * roundSize + 10],
+        ['has no past rounds', 2, 2 * roundSize + 10],
+        ['opens at the next slot', 2, 2 * roundSize],
+      ])('checks for exiting validators when voting %s', async (_, round, slot) => {
+        // Voting opens at round 2. L1 rejects reads of rounds that have not started.
+        setL1Slot(slot - 1);
+        const getRounds = slashingProposer.getRounds.getMockImplementation()!;
+        slashingProposer.getRounds.mockImplementation((requested, pin) =>
+          requested.some(r => r < 2n || r >= BigInt(round))
+            ? Promise.reject(new Error('Round out of range'))
+            : getRounds(requested, pin),
+        );
+        rounds.set(2n, { penalties: [[committee[0], slashingUnit * 10n]] });
+        const epoch = BigInt((round - settings.slashingOffsetInRounds) * roundSizeInEpochs);
+        await addInactivity(committee[0], epoch);
+        await addInactivity(committee[1], epoch);
+        await addInactivity(exitedValidator, epoch);
+
+        expect((await getVotes(SlotNumber(slot)))?.slice(0, 3)).toEqual([round === 3 ? 0 : 1, 1, 0]);
+      });
+
+      it('keeps voting for other offenses of an exiting validator in the same epoch', async () => {
+        setAttester(committee[0], AttesterStatus.EXITING, 0n);
+        await addInactivity(committee[0]);
+        await addOffense({
+          validator: committee[0],
+          amount: slashingUnit * 2n,
+          offenseType: OffenseType.DUPLICATE_PROPOSAL,
+          epochOrSlot: targetEpoch * BigInt(epochDuration),
+        });
+
+        // With the inactivity penalty the vote would be for three units
+        expect((await getVotes())?.[0]).toEqual(2);
+      });
+
+      it('keeps voting for a validator that is configured to always be slashed', async () => {
+        setAttester(committee[0], AttesterStatus.EXITING, 0n);
+        slasherClient.updateConfig({ slashValidatorsAlways: [committee[0]] });
+        await addInactivity(committee[0]);
+
+        expect((await getVotes())?.[0]).toEqual(3);
+      });
+
+      it('gives the slots of a capped vote to validators that are not exiting', async () => {
+        slasherClient.updateConfig({ slashMaxPayloadSize: 1 });
+        setAttester(committee[0], AttesterStatus.EXITING, 0n);
+        await addInactivity(committee[0]);
+        await addInactivity(committee[1]);
+
+        expect((await getVotes())?.slice(0, 3)).toEqual([0, 1, 0]);
+      });
+
+      it('keeps the skipped offenses in the store', async () => {
+        expect(await getVotes()).toBeUndefined();
+        expect(await slasherClient.gatherOffensesForRound(currentRound)).toEqual([
+          expect.objectContaining({ validator: exitedValidator, offenseType: OffenseType.INACTIVITY }),
+        ]);
+      });
+
+      it('still counts pending slashes while slashing is paused', async () => {
+        slasherContract.isSlashingEnabled.mockResolvedValue(false);
+        rounds.set(15n, { penalties: [[committee[0], slashingUnit * 10n]] });
+        await addInactivity(committee[0]);
+        await addInactivity(committee[1]);
+
+        expect((await getVotes())?.slice(0, 3)).toEqual([0, 1, 0]);
+      });
+
+      it('does not read from L1 when there are no inactivity offenses', async () => {
+        // Round 19 votes on round 17, which starts at epoch 68 and has no inactivity offenses
+        await addOffense({ offenseType: OffenseType.DUPLICATE_PROPOSAL, epochOrSlot: 68n * BigInt(epochDuration) });
+
+        expect((await getVotes(SlotNumber(19 * roundSize)))?.[0]).toEqual(1);
+        expect(getBlock).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['the L1 block', (err: Error) => getBlock.mockRejectedValue(err)],
+        ['attester views', (err: Error) => rollup.getAttesterViews.mockRejectedValue(err)],
+        ['rounds', (err: Error) => slashingProposer.getRounds.mockRejectedValue(err)],
+        ['payloads', (err: Error) => slashingProposer.getPayloadsTargeting.mockRejectedValue(err)],
+        ['vetoes', (err: Error) => slasherContract.arePayloadsVetoed.mockRejectedValue(err)],
+      ])('votes for every offense and still executes rounds if reading %s fails', async (_, failRead) => {
+        rounds.set(15n, { penalties: [[committee[0], slashingUnit * 10n]] });
+        slashingProposer.getRound.mockResolvedValue({ ...executableRoundData });
+        failRead(new Error('L1 is down'));
+        await addInactivity(committee[0]);
+        await addOffense({
+          validator: committee[1],
+          offenseType: OffenseType.DUPLICATE_PROPOSAL,
+          epochOrSlot: targetEpoch * BigInt(epochDuration),
+        });
+
+        const actions = await slasherClient.getProposerActions(currentSlot);
+        expect(actions).toHaveLength(2);
+        expectActionExecuteSlash(actions[0], 17n);
+        expectActionVoteOffenses(actions[1], currentRound, [1, 1, 1]);
+      });
+
+      it('falls back on timeout and starts no further L1 reads when a late response arrives', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+        try {
+          const gate = promiseWithResolvers<void>();
+          const answerViews = rollup.getAttesterViews.getMockImplementation()!;
+          rollup.getAttesterViews.mockImplementation(async (validators, pin) => {
+            await gate.promise;
+            return answerViews(validators, pin);
+          });
+          rounds.set(15n, { penalties: [[committee[0], slashingUnit * 10n]] });
+          await addInactivity(committee[0]);
+
+          const votes = getVotes();
+          await jest.advanceTimersByTimeAsync(60_000);
+          expect((await votes)?.slice(0, 3)).toEqual([1, 0, 1]);
+
+          gate.resolve();
+          await new Promise(resolve => setImmediate(resolve));
+          expect(slashingProposer.getPayloadsTargeting).not.toHaveBeenCalled();
+          expect(slasherContract.arePayloadsVetoed).not.toHaveBeenCalled();
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      describe('inactivity offenses with no amount', () => {
+        // Round 19 votes on round 17, which starts at epoch 68 and has none of the offenses set up above
+        const slot = SlotNumber(19 * roundSize + 10);
+        const epoch = 68n;
+
+        it('does not read from L1 for them', async () => {
+          await addOffense({ validator: committee[0], amount: 0n, epochOrSlot: epoch });
+          await addOffense({
+            validator: committee[1],
+            offenseType: OffenseType.DUPLICATE_PROPOSAL,
+            epochOrSlot: epoch * BigInt(epochDuration),
+          });
+
+          expect((await getVotes(slot))?.slice(0, 3)).toEqual([0, 1, 0]);
+          expect(getBlock).not.toHaveBeenCalled();
+        });
+
+        it('only looks up the validators with a positive inactivity amount', async () => {
+          setAttester(committee[1], AttesterStatus.EXITING, 0n);
+          await addOffense({ validator: committee[0], amount: 0n, epochOrSlot: epoch });
+          await addOffense({ validator: committee[1], epochOrSlot: epoch });
+          await addOffense({ validator: committee[3], epochOrSlot: epoch });
+
+          expect((await getVotes(slot))?.slice(0, 4)).toEqual([0, 0, 0, 1]);
+          expect(rollup.getAttesterViews).toHaveBeenCalledWith([committee[1], committee[3]], blockHash);
+          expect(await slasherClient.gatherOffensesForRound(19n)).toHaveLength(3);
+        });
+      });
+
+      describe('committees of pending rounds', () => {
+        let finalized: Map<number, EthAddress[]>;
+
+        const epochCommittee = (epoch: number) => times(3, i => EthAddress.fromNumber(epoch * 10 + i));
+        const finalize = (...epochs: number[]) => epochs.forEach(e => finalized.set(e, epochCommittee(e)));
+        const knownCommittees = () => slashingProposer.getPayloadsTargeting.mock.calls.map(([, , , opts]) => opts);
+
+        beforeEach(async () => {
+          finalized = new Map();
+          mockEpochCache.getFinalizedCommittee.mockImplementation(epoch => finalized.get(epoch));
+          rounds.set(15n, { penalties: [[committee[0], slashingUnit * 2n]] });
+          rounds.set(16n, { penalties: [[committee[0], slashingUnit * 2n]] });
+          rounds.set(17n, { penalties: [[committee[0], slashingUnit * 2n]] });
+          await addInactivity(committee[0]);
+          await addInactivity(committee[1]);
+        });
+
+        it('reuses the finalized committees of the epochs each round votes on and reads the rest from L1', async () => {
+          // Round 15 votes on round 13 (epochs 52-55), whose own epochs 60-63 are also cached. Round 16 votes on epochs
+          // 56-59, of which one is not finalized, and round 17 on epochs 60-63.
+          finalize(52, 53, 54, 55, 56, 57, 58, 60, 61, 62, 63);
+
+          expect((await getVotes())?.slice(0, 3)).toEqual([0, 1, 0]);
+          expect(knownCommittees()).toEqual([
+            expect.objectContaining({
+              committees: new Map([
+                [15n, [52, 53, 54, 55].map(epochCommittee)],
+                [17n, [60, 61, 62, 63].map(epochCommittee)],
+              ]),
+            }),
+          ]);
+        });
+
+        it('reads every committee from L1 when none of them is finalized', async () => {
+          expect((await getVotes())?.slice(0, 3)).toEqual([0, 1, 0]);
+          expect(knownCommittees()).toEqual([expect.objectContaining({ committees: new Map() })]);
+        });
       });
     });
 

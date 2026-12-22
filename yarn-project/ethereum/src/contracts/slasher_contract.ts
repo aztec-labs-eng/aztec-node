@@ -2,9 +2,10 @@ import { SlasherAbi } from '@aztec-foundation/l1-artifacts/SlasherAbi';
 
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
-import { type GetContractReturnType, getContract } from 'viem';
+import { type GetContractReturnType, type Hex, getContract } from 'viem';
 
 import type { ViemClient } from '../types.js';
+import { pinnedMulticallParams } from './multicall.js';
 
 /**
  * Typescript wrapper around the Slasher contract.
@@ -36,6 +37,22 @@ export class SlasherContract {
       this.log.error(`Error checking if payload ${payloadAddress} is vetoed`, error);
       throw error;
     }
+  }
+
+  /** Checks which of the given slash payloads are vetoed at the L1 block `blockHash`, in a single L1 request. */
+  public async arePayloadsVetoed(payloadAddresses: EthAddress[], blockHash: Hex): Promise<boolean[]> {
+    if (payloadAddresses.length === 0) {
+      return [];
+    }
+    return await this.client.multicall({
+      contracts: payloadAddresses.map(payloadAddress => ({
+        address: this.address.toString(),
+        abi: SlasherAbi,
+        functionName: 'vetoedPayloads' as const,
+        args: [payloadAddress.toString()] as const,
+      })),
+      ...pinnedMulticallParams(blockHash),
+    });
   }
 
   /**

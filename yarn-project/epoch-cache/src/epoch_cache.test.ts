@@ -280,11 +280,44 @@ describe('EpochCache', () => {
     expect(rollupContract.getCommitteeAt).toHaveBeenCalledTimes(1);
     rollupContract.getCommitteeAt.mockClear();
 
+    expect(epochCache.getFinalizedCommittee(EpochNumber(0))).toBeUndefined();
+
     // So when going back to the first epoch, it should be re-requested from the contract
     rollupContract.getCommitteeAt.mockResolvedValue(committees[0]);
     const first = membersOf(await epochCache.getCommittee(SlotNumber(0 * EPOCH_DURATION)));
     expect(first).toEqual(committees[0]);
     expect(rollupContract.getCommitteeAt).toHaveBeenCalledTimes(1);
+  });
+
+  describe('finalized committees', () => {
+    it('serves a committee cached as finalized without reading L1', () => {
+      expect(epochCache.getFinalizedCommittee(EpochNumber(0))).toEqual(testCommittee);
+      expect(client.getBlock).not.toHaveBeenCalled();
+      expect(rollupContract.getCommitteeAt).not.toHaveBeenCalled();
+    });
+
+    it('serves nothing for an epoch that is not cached, without reading L1', () => {
+      expect(epochCache.getFinalizedCommittee(EpochNumber(1))).toBeUndefined();
+      expect(client.getBlock).not.toHaveBeenCalled();
+      expect(rollupContract.getCommitteeAt).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['an unstable epoch', (epoch: EpochNumber) => epochCache.seedUnstable(epoch, 100n)],
+      [
+        'a missing committee',
+        (epoch: EpochNumber) =>
+          epochCache.seedCache(epoch, { state: 'none', epoch, seed: 0n, isEscapeHatchOpen: false }),
+      ],
+      [
+        'an open committee',
+        (epoch: EpochNumber) =>
+          epochCache.seedCache(epoch, { state: 'open', epoch, seed: 0n, isEscapeHatchOpen: false }),
+      ],
+    ])('serves nothing for %s', (_, seed) => {
+      seed(EpochNumber(1));
+      expect(epochCache.getFinalizedCommittee(EpochNumber(1))).toBeUndefined();
+    });
   });
 
   it('should return all validators', async () => {
@@ -464,6 +497,8 @@ describe('EpochCache', () => {
       // Fire two concurrent requests
       const p1 = epochCache.getCommittee(epoch1Slot);
       const p2 = epochCache.getCommittee(epoch1Slot);
+
+      expect(epochCache.getFinalizedCommittee(EpochNumber(1))).toBeUndefined();
 
       // Only one fetch should be in-flight
       expect(client.getBlock).toHaveBeenCalledTimes(1);
@@ -736,6 +771,21 @@ describe('EpochCache', () => {
       expect(await epochCache.getCommittee(targetSlot)).toMatchObject({ state: 'unstable' });
     });
 
+    it('retains the oldest slash target through the final voting epoch and lookahead', async () => {
+      const epochsPerRound = 4;
+      const oldestTarget = EpochNumber(epochsPerRound);
+      const votingRoundStart = oldestTarget + (34 + 2) * epochsPerRound;
+      const nextEpoch = votingRoundStart + epochsPerRound;
+      mineL1Block(startOfEpoch(nextEpoch), { committee: finalCommittee, seed: 2n, setUp: true });
+      finalizedNumber = latestNumber;
+
+      for (let epoch = Number(oldestTarget); epoch <= nextEpoch; epoch++) {
+        await epochCache.getCommitteeForEpoch(EpochNumber(epoch));
+      }
+
+      expect(epochCache.getFinalizedCommittee(oldestTarget)).toEqual(finalCommittee);
+    });
+
     it('marks an entry finalized once the L1 block it was read at is finalized', async () => {
       const state: L1State = { committee: finalCommittee, seed: 2n, setUp: true };
       mineL1Block(startOfEpoch(4) + 48n, state);
@@ -745,11 +795,13 @@ describe('EpochCache', () => {
 
       await epochCache.getCommittee(targetSlot);
       expect(epochCache.isFinalized(targetEpoch)).toBe(false);
+      expect(epochCache.getFinalizedCommittee(targetEpoch)).toBeUndefined();
 
       mineL1Block(startOfEpoch(4) + 72n, state);
       finalizedNumber = blockBeforeQuery + 1n;
       await epochCache.getCommittee(targetSlot);
       expect(epochCache.isFinalized(targetEpoch)).toBe(true);
+      expect(epochCache.getFinalizedCommittee(targetEpoch)).toEqual(finalCommittee);
     });
 
     it('stores an unstable marker in place of a committee whose L1 block was reorged out', async () => {
