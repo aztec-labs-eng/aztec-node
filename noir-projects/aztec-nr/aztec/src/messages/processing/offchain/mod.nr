@@ -1,6 +1,7 @@
 use crate::{
     context::UtilityContext,
     ephemeral::EphemeralArray,
+    keys::hybrid_shared_secret::unmask_hybrid_key_share,
     messages::{
         delivery::messaging_secret_derivation::{compute_messaging_secret, MessagingSecretKind},
         encoding::MESSAGE_CIPHERTEXT_LEN,
@@ -12,7 +13,7 @@ use crate::{
         tx_resolution::get_resolved_txs,
     },
     protocol::{address::AztecAddress, traits::{Deserialize, Serialize}},
-    utils::{array, point::point_from_x_coord_and_sign},
+    utils::array,
 };
 
 mod reception;
@@ -145,33 +146,37 @@ pub unconstrained fn derive_hybrid_messaging_secret(
     message: OffchainMessage,
     contract_address: AztecAddress,
 ) -> Option<Field> {
+    // TODO(F-1029): also derive a messaging secret for messages encrypted with an ECDH secret, so that recipients do
+    // not need to fall back to decrypting offchain messages with their address keys.
     split_offchain_message_payload(message.payload).and_then(|parts| {
-        point_from_x_coord_and_sign(parts.eph_pk_x, true).and_then(|eph_pk| {
-            get_hybrid_shared_secret(
-                message.recipient,
-                eph_pk,
-                parts.kem_ciphertext,
-                contract_address,
-            )
-                .map(|pre_messaging_secret| {
-                    compute_messaging_secret(MessagingSecretKind::hybrid(), pre_messaging_secret)
-                })
-        })
+        unmask_hybrid_key_share(
+            message.recipient,
+            parts.eph_pk_x,
+            parts.masked_kem_ciphertext,
+            contract_address,
+        )
+            .and_then(|key_share| get_hybrid_shared_secret(message.recipient, key_share, contract_address))
+            .map(|pre_messaging_secret| compute_messaging_secret(MessagingSecretKind::hybrid(), pre_messaging_secret))
     })
 }
 
 mod test {
     use crate::{
         ephemeral::EphemeralArray,
+        keys::hybrid_shared_secret::create_app_siloed_hybrid_shared_secret,
         messages::{
+            delivery::messaging_secret_derivation::{compute_messaging_secret, MessagingSecretKind},
             encoding::MESSAGE_CIPHERTEXT_LEN,
-            offchain_messages::{deliver_offchain_message_with_ecdh_secret, OFFCHAIN_MESSAGE_PAYLOAD_LEN},
+            offchain_messages::{
+                deliver_offchain_message_with_ecdh_secret, deliver_offchain_message_with_hybrid_secret,
+                OFFCHAIN_MESSAGE_PAYLOAD_LEN,
+            },
         },
         oracle::random::random,
         protocol::{address::AztecAddress, constants::MAX_TX_LIFETIME},
-        test::helpers::test_environment::TestEnvironment,
+        test::helpers::{test_environment::TestEnvironment, txe_oracles::derive_post_quantum_public_key},
     };
-    use super::{derive_hybrid_messaging_secret, OffchainMessage, receive, sync_inbox};
+    use super::{OffchainMessage, receive, sync_inbox};
     use super::reception::{MAX_ANCHOR_FUTURE_SKEW, MAX_MSG_TTL, OffchainReception};
 
     /// The hash of a transaction that TXE resolves, which makes the messages that have it processable.
@@ -354,6 +359,37 @@ mod test {
     unconstrained fn syncs_a_message_with_its_ciphertext_and_messaging_secret() {
         let (env, scope) = setup();
         let ciphertext = [0; MESSAGE_CIPHERTEXT_LEN].mapi(|i, _| 100 + i as Field);
+        let public_key = derive_post_quantum_public_key(scope);
+
+        let hybrid_shared_secret = env.private_context(|context| {
+            let hybrid_shared_secret =
+                create_app_siloed_hybrid_shared_secret(scope, public_key, context.this_address());
+            deliver_offchain_message_with_hybrid_secret(ciphertext, hybrid_shared_secret, scope);
+            hybrid_shared_secret
+        });
+        let mut msg = env.offchain_messages().get(0);
+        msg.tx_hash = Option::some(KNOWN_TX_HASH);
+
+        env.utility_context(|context| {
+            let address = context.this_address();
+            receive(address, EphemeralArray::from_array([msg]));
+            let result = sync_inbox(address, scope);
+
+            assert_eq(result.len(), 1);
+            assert_eq(result.get(0).message_ciphertext, BoundedVec::from_array(ciphertext));
+            assert_eq(
+                result.get(0).messaging_secret,
+                Option::some(
+                    compute_messaging_secret(MessagingSecretKind::hybrid(), hybrid_shared_secret.secret),
+                ),
+            );
+        });
+    }
+
+    #[test]
+    unconstrained fn syncs_a_message_with_an_ecdh_secret_with_its_ciphertext_without_a_messaging_secret() {
+        let (env, scope) = setup();
+        let ciphertext = [0; MESSAGE_CIPHERTEXT_LEN].mapi(|i, _| 100 + i as Field);
 
         env.private_context(|_| deliver_offchain_message_with_ecdh_secret(ciphertext, scope));
         let mut msg = env.offchain_messages().get(0);
@@ -366,13 +402,12 @@ mod test {
 
             assert_eq(result.len(), 1);
             assert_eq(result.get(0).message_ciphertext, BoundedVec::from_array(ciphertext));
-            assert(result.get(0).messaging_secret.is_some());
-            assert_eq(result.get(0).messaging_secret, derive_hybrid_messaging_secret(msg, address));
+            assert(result.get(0).messaging_secret.is_none());
         });
     }
 
     #[test]
-    unconstrained fn syncs_a_message_with_an_invalid_ephemeral_public_key_without_a_messaging_secret() {
+    unconstrained fn syncs_a_message_whose_key_share_has_an_invalid_x_coordinate_without_a_messaging_secret() {
         let (env, scope) = setup();
         // x = 3 is a non-residue for this curve
         let msg = OffchainMessage {
