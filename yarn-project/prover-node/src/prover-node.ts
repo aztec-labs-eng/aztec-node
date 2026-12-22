@@ -274,14 +274,10 @@ export class ProverNode implements ProverNodeApi, Traceable {
     if (!this.sessionManager) {
       throw new Error('ProverNode not started');
     }
-<<<<<<< HEAD
     if (this.config.proverNodeEarlyBlockProving) {
       await this.checkpointFollower.syncProposedCheckpoint();
     }
-    return await this.sessionManager.startProof(epochNumber);
-=======
     return await this.sessionManager.startProof(epochNumber, minCheckpoint);
->>>>>>> 6b71657424 (perf(prover): cache bytecode and KZG results, add startProof minCheckpoint guard, and enforce exhaustive prover-node config forwarding (#877))
   }
 
   // ---------------- Service lifecycle ----------------

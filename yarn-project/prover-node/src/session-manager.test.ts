@@ -27,10 +27,6 @@ import { CheckpointProver } from './job/checkpoint-prover.js';
 import { EpochSession, type EpochSessionDeps, type SessionSpec } from './job/epoch-session.js';
 import { ProverNodeJobMetrics } from './metrics.js';
 import type { ProofPublishingService } from './proof-publishing-service.js';
-<<<<<<< HEAD
-import { SessionManager, type SessionManagerDeps } from './session-manager.js';
-import { StubCheckpointProver } from './test/stub-checkpoint-prover.js';
-=======
 import {
   CheckpointNotRegisteredError,
   CheckpointOutOfEpochError,
@@ -38,7 +34,7 @@ import {
   SessionManager,
   type SessionManagerDeps,
 } from './session-manager.js';
->>>>>>> 6b71657424 (perf(prover): cache bytecode and KZG results, add startProof minCheckpoint guard, and enforce exhaustive prover-node config forwarding (#877))
+import { StubCheckpointProver } from './test/stub-checkpoint-prover.js';
 
 describe('SessionManager', () => {
   // Two-slot epochs let a single epoch hold canonical checkpoints at distinct slots.
@@ -1389,35 +1385,6 @@ describe('SessionManager', () => {
     partial.terminate('completed');
   });
 
-<<<<<<< HEAD
-  it('startProof includes an unconfirmed early checkpoint while full sessions only use confirmed checkpoints', async () => {
-    const epoch = EpochNumber(7);
-    const confirmedCp = proverForCheckpoint(1, 14, false, true);
-    const earlyCp = proverForCheckpoint(2, 15, false, false);
-    store.listForEpoch.mockResolvedValue([confirmedCp, earlyCp]);
-    store.listInSlotRange.mockReturnValue([confirmedCp, earlyCp]);
-
-    // Partial proof via startProof includes the unconfirmed early checkpoint.
-    await manager.startProof(epoch);
-    expect(stubs).toHaveLength(1);
-    expect(stubs[0].getSpec()).toEqual({
-      kind: 'partial',
-      epochNumber: epoch,
-      fromSlot: SlotNumber(14),
-      toSlot: SlotNumber(15),
-    });
-    expect(stubs[0].getCheckpoints()).toEqual([confirmedCp, earlyCp]);
-    stubs[0].terminate('completed');
-
-    // Full session only sees the L1-confirmed checkpoint (not the unconfirmed one).
-    l2BlockSource.isEpochComplete.mockResolvedValue(true);
-    l2BlockSource.getCheckpoints.mockResolvedValue([archiverCp(1, 14)]);
-    await manager.onCheckpointAdded(epoch);
-    expect(stubs).toHaveLength(2);
-    expect(stubs[1].getSpec().kind).toBe('full');
-    expect(stubs[1].getCheckpoints()).toEqual([confirmedCp]);
-    stubs[1].terminate('completed');
-=======
   it('startProof rejects non-integer or negative minCheckpoint values', async () => {
     const epoch = EpochNumber(7);
     await expect(manager.startProof(epoch, -1)).rejects.toThrow(InvalidMinCheckpointError);
@@ -1444,7 +1411,7 @@ describe('SessionManager', () => {
 
     const id = await manager.startProof(epoch, 11);
     expect(stubs).toHaveLength(1);
-    expect(id).toBe(stubs[0].uuid);
+    expect(id).toBe(stubs[0].getId());
     stubs[0].terminate('completed');
   });
 
@@ -1492,9 +1459,37 @@ describe('SessionManager', () => {
     store.listInSlotRange.mockReturnValue(canonical);
 
     const id = await manager.startProof(epoch, 10);
-    expect(id).toBe(stubs[0].uuid);
+    expect(id).toBe(stubs[0].getId());
     stubs[0].terminate('completed');
->>>>>>> 6b71657424 (perf(prover): cache bytecode and KZG results, add startProof minCheckpoint guard, and enforce exhaustive prover-node config forwarding (#877))
+  });
+
+  it('startProof includes an unconfirmed early checkpoint while full sessions only use confirmed checkpoints', async () => {
+    const epoch = EpochNumber(7);
+    const confirmedCp = proverForCheckpoint(1, 14, false, true);
+    const earlyCp = proverForCheckpoint(2, 15, false, false);
+    store.listForEpoch.mockResolvedValue([confirmedCp, earlyCp]);
+    store.listInSlotRange.mockReturnValue([confirmedCp, earlyCp]);
+
+    // Partial proof via startProof includes the unconfirmed early checkpoint.
+    await manager.startProof(epoch);
+    expect(stubs).toHaveLength(1);
+    expect(stubs[0].getSpec()).toEqual({
+      kind: 'partial',
+      epochNumber: epoch,
+      fromSlot: SlotNumber(14),
+      toSlot: SlotNumber(15),
+    });
+    expect(stubs[0].getCheckpoints()).toEqual([confirmedCp, earlyCp]);
+    stubs[0].terminate('completed');
+
+    // Full session only sees the L1-confirmed checkpoint (not the unconfirmed one).
+    l2BlockSource.isEpochComplete.mockResolvedValue(true);
+    l2BlockSource.getCheckpoints.mockResolvedValue([archiverCp(1, 14)]);
+    await manager.onCheckpointAdded(epoch);
+    expect(stubs).toHaveLength(2);
+    expect(stubs[1].getSpec().kind).toBe('full');
+    expect(stubs[1].getCheckpoints()).toEqual([confirmedCp]);
+    stubs[1].terminate('completed');
   });
 
   // ---------------- stop ----------------
