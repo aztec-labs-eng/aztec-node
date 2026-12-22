@@ -20,29 +20,31 @@ const HIDING_KERNEL_KIND = 2;
  * Stands in for a bb process proving Chonk. Like bb, it holds a single session that `chonkStart` resets, so proofs that
  * interleave on it come out wrong. A proof's only public input is the first byte of the last bytecode loaded.
  */
-class FakeChonkBb {
+class FakeChonkBb extends Barretenberg {
   public destroyed = false;
   public readonly proveRequested = promiseWithResolvers<void>();
   private loaded: number | undefined;
 
   /** @param proving - Settles when bb is done proving; a rejection fails the proof. */
-  constructor(private readonly proving: Promise<void> = Promise.resolve()) {}
+  constructor(private readonly proving: Promise<void> = Promise.resolve()) {
+    super(mock(), {});
+  }
 
-  public chonkStart() {
+  public override chonkStart() {
     this.loaded = undefined;
     return this.respond({});
   }
 
-  public chonkLoad({ circuit }: { circuit: { bytecode: Uint8Array } }) {
+  public override chonkLoad({ circuit }: { circuit: { bytecode: Uint8Array } }) {
     this.loaded = circuit.bytecode[0];
     return this.respond({});
   }
 
-  public chonkAccumulate() {
+  public override chonkAccumulate() {
     return this.respond({});
   }
 
-  public async chonkProve() {
+  public override async chonkProve() {
     this.proveRequested.resolve();
     await this.proving;
     const fields = [new Fr(this.loaded!), ...times(CHONK_PROOF_LENGTH, () => Fr.ZERO)].map(f => f.toBuffer());
@@ -51,15 +53,15 @@ class FakeChonkBb {
     });
   }
 
-  public chonkVerify() {
+  public override chonkVerify() {
     return this.respond({ valid: true });
   }
 
-  public chonkCompressProof() {
+  public override chonkCompressProof() {
     return this.respond({ compressedProof: new Uint8Array(32) });
   }
 
-  public destroy() {
+  public override destroy() {
     this.destroyed = true;
     return Promise.resolve();
   }
@@ -93,7 +95,7 @@ describe('BBPrivateKernelProver', () => {
     available = [];
     jest.spyOn(Barretenberg, 'new').mockImplementation(() => {
       const bb = available.shift();
-      return bb ? Promise.resolve(bb as unknown as Barretenberg) : Promise.reject(new Error('No bb available'));
+      return bb ? Promise.resolve(bb) : Promise.reject(new Error('No bb available'));
     });
     prover = new BBBundlePrivateKernelProver(mock<CircuitSimulator>());
   });
