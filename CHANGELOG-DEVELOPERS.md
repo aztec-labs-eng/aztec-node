@@ -370,11 +370,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### New features
 
-<<<<<<< ours
-=======
 - **Utility functions take and return plain arrays in place of ephemeral arrays.** `contract.methods.f([1n, 2n])` passes an array to a utility function that takes an `EphemeralArray`, and `simulate` returns each `EphemeralArray` the function returns as an array, the way it returns an `Option` as a value or `undefined`. Generated contract interfaces type these parameters as arrays. Functions can also take tuples, which are passed as arrays of their members.
-- **Preview deployments with `planDeployment` from `@aztec-labs/aztec/deploy`**. It resolves accounts, inventories existing on-chain state and returns the same `DeployPlan` reported by `runDeployment`, without funding, sending transactions, writing deployment state or calling `output`. Plan steps now include `address` for resolved contracts and `classId` for publish-mode contracts; deferred addresses remain unavailable until their prerequisites exist. Inventory callbacks and `onPlan` still run.
->>>>>>> theirs
 - **`SetPublicAuthwitContractInteraction.create`, `lookupValidity` and `RegisterPostQuantumPublicKeyInteraction` accept the address of the registry to use**, as an optional last argument. A contract checks public authwits, and reads post-quantum public keys, in the version of the standard contract that its release of Aztec.nr uses, such as `StandardContractAddress.AuthRegistry['6.0.0']`, so an app acting for a contract compiled with an earlier release passes that version. They use the version that contracts compiled with the same release use if none is passed.
 
 #### Breaking changes
