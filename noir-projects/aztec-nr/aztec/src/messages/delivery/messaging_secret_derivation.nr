@@ -39,20 +39,8 @@
 //! - **Arbitrary secret**: a secret registered for the recipient, siloed to the contract and hashed with the
 //!   recipient's address. Supports unconstrained delivery only.
 //! - **Hybrid**: a hybrid shared secret siloed to the contract. Supports offchain delivery.
-<<<<<<< HEAD
-//!
-//! ## Legacy Streams
-//!
-//! Contracts compiled using versions of aztec.nr prior to 6.3 do not use [`compute_messaging_secret`]: their messaging
-//! secrets are the address-derived and arbitrary-secret pre messaging secrets themselves, and those of
-//! the handshakes registered in a wallet by hand are the handshakes' points siloed to the contract. PXE does not search
-//! for these legacy streams on contracts using 6.3 or later: to do so they need to opt into them with the deprecated
-//! `with_legacy_*` methods of
-//! [`SyncSecretsOptions`](crate::messages::discovery::sync_secrets_options::SyncSecretsOptions).
-=======
 //! - **ECDH**: the ECDH shared secret between an ephemeral key and the recipient's address key, siloed to the contract.
 //!   Supports offchain delivery.
->>>>>>> 44a520dea2 (feat!: separate salts and ephemeral keys from message ciphertexts (#893))
 
 use crate::context::PrivateContext;
 use crate::keys::getters::{KeyType, try_get_sk_app};
