@@ -23,11 +23,7 @@ use crate::protocol::{
 /// [`oracle::version`](crate::oracle::version), which covers oracles used during contract execution by PXE.
 ///
 /// The TypeScript counterparts are in `yarn-project/txe/src/oracle/txe_oracle_version.ts`.
-<<<<<<< HEAD
-pub global TXE_ORACLE_VERSION_MAJOR: Field = 14;
-=======
-pub global TXE_ORACLE_VERSION_MAJOR: Field = 16;
->>>>>>> f66de1c313 (feat!: use P-521 instead of Grumpkin in the hybrid shared secret (#908))
+pub global TXE_ORACLE_VERSION_MAJOR: Field = 15;
 pub global TXE_ORACLE_VERSION_MINOR: Field = 0;
 
 /// Asserts that the TXE oracle interface version is compatible.
