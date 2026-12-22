@@ -7,6 +7,7 @@ import {
   decodeFunctionSignature,
   getAllFunctionAbis,
   getDefaultInitializer,
+  getEphemeralArrayElementType,
   isAztecAddressStruct,
   isBoundedVecStruct,
   isEthAddressStruct,
@@ -33,7 +34,7 @@ function abiTypeToTypescript(type: ABIParameter['type']): string {
       return 'string';
     case 'array':
       return `${abiTypeToTypescript(type.type)}[]`;
-    case 'struct':
+    case 'struct': {
       if (isEthAddressStruct(type)) {
         return 'EthAddressLike';
       }
@@ -59,9 +60,18 @@ function abiTypeToTypescript(type: ABIParameter['type']): string {
       if (isOptionStruct(type)) {
         return `OptionLike<${abiTypeToTypescript(type.fields[1].type)}>`;
       }
+      const ephemeralArrayElementType = getEphemeralArrayElementType(type);
+      if (ephemeralArrayElementType) {
+        return `${abiTypeToTypescript(ephemeralArrayElementType)}[]`;
+      }
       return `{ ${type.fields.map(f => `${f.name}: ${abiTypeToTypescript(f.type)}`).join(', ')} }`;
-    default:
-      throw new Error(`Unknown type ${type.kind}`);
+    }
+    case 'tuple':
+      return `[${type.fields.map(abiTypeToTypescript).join(', ')}]`;
+    default: {
+      const exhaustiveCheck: never = type;
+      throw new Error(`Unknown type ${exhaustiveCheck}`);
+    }
   }
 }
 

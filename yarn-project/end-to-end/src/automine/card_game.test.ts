@@ -39,15 +39,6 @@ interface Game {
   current_round: bigint;
 }
 
-interface NoirBoundedVec<T> {
-  storage: T[];
-  len: bigint;
-}
-
-function boundedVecToArray<T>(boundedVec: NoirBoundedVec<T>): T[] {
-  return boundedVec.storage.slice(0, Number(boundedVec.len));
-}
-
 // Game settings.
 const PACK_CARDS = 3;
 const GAME_ID = 42;
@@ -128,10 +119,10 @@ describe('automine/card_game', () => {
     await contract.methods.buy_pack(seed).send({ from: firstPlayer });
     // docs:end:send_tx
     const { result: collection } = await contract.methods
-      .view_collection_cards(firstPlayer, 0)
+      .view_collection_cards(firstPlayer)
       .simulate({ from: firstPlayer });
     const expected = await getPackedCards(0, seed);
-    expect(boundedVecToArray(collection)).toMatchObject(expected);
+    expect(collection).toMatchObject(expected);
   });
 
   // Tests joining a game: buying packs for two players and verifying game state after joining.
@@ -144,9 +135,9 @@ describe('automine/card_game', () => {
         contract.methods.buy_pack(seed).send({ from: firstPlayer }),
         contract.methods.buy_pack(seed).send({ from: secondPlayer }),
       ]);
-      firstPlayerCollection = boundedVecToArray(
-        (await contract.methods.view_collection_cards(firstPlayer, 0).simulate({ from: firstPlayer })).result,
-      );
+      firstPlayerCollection = (
+        await contract.methods.view_collection_cards(firstPlayer).simulate({ from: firstPlayer })
+      ).result;
     });
 
     // First player joins with two specific cards; second player tries to join with an already-played
@@ -163,10 +154,10 @@ describe('automine/card_game', () => {
       ).rejects.toThrow(`Not all cards were removed`);
 
       const { result: collection } = await contract.methods
-        .view_collection_cards(firstPlayer, 0)
+        .view_collection_cards(firstPlayer)
         .simulate({ from: firstPlayer });
-      expect(boundedVecToArray(collection)).toHaveLength(1);
-      expect(boundedVecToArray(collection)).toMatchObject([firstPlayerCollection[1]]);
+      expect(collection).toHaveLength(1);
+      expect(collection).toMatchObject([firstPlayerCollection[1]]);
 
       expect((await contract.methods.view_game(GAME_ID).simulate({ from: firstPlayer })).result as Game).toMatchObject({
         players: [
@@ -190,10 +181,9 @@ describe('automine/card_game', () => {
 
     // Both players join, first player calls start_game, verifies game state has both players and started=true.
     it('should start games', async () => {
-      const secondPlayerCollection = boundedVecToArray(
-        (await contract.methods.view_collection_cards(secondPlayer, 0).simulate({ from: secondPlayer }))
-          .result as NoirBoundedVec<Card>,
-      );
+      const secondPlayerCollection: Card[] = (
+        await contract.methods.view_collection_cards(secondPlayer).simulate({ from: secondPlayer })
+      ).result;
 
       await Promise.all([
         contract.methods
@@ -242,17 +232,17 @@ describe('automine/card_game', () => {
         contract.methods.buy_pack(seed).send({ from: thirdPlayer }),
       ]);
 
-      firstPlayerCollection = boundedVecToArray(
-        (await contract.methods.view_collection_cards(firstPlayer, 0).simulate({ from: firstPlayer })).result,
-      );
+      firstPlayerCollection = (
+        await contract.methods.view_collection_cards(firstPlayer).simulate({ from: firstPlayer })
+      ).result;
 
-      secondPlayerCollection = boundedVecToArray(
-        (await contract.methods.view_collection_cards(secondPlayer, 0).simulate({ from: secondPlayer })).result,
-      );
+      secondPlayerCollection = (
+        await contract.methods.view_collection_cards(secondPlayer).simulate({ from: secondPlayer })
+      ).result;
 
-      thirdPlayerCOllection = boundedVecToArray(
-        (await contract.methods.view_collection_cards(thirdPlayer, 0).simulate({ from: thirdPlayer })).result,
-      );
+      thirdPlayerCOllection = (
+        await contract.methods.view_collection_cards(thirdPlayer).simulate({ from: thirdPlayer })
+      ).result;
     });
 
     async function joinGame(playerWallet: Wallet, playerAddress: AztecAddress, cards: Card[], id = GAME_ID) {
@@ -309,10 +299,8 @@ describe('automine/card_game', () => {
 
       await contract.methods.claim_cards(GAME_ID, game.rounds_cards.map(cardToField)).send({ from: winner });
 
-      const winnerCollection = boundedVecToArray(
-        (await contract.methods.view_collection_cards(winner, 0).simulate({ from: winner }))
-          .result as NoirBoundedVec<Card>,
-      );
+      const winnerCollection: Card[] = (await contract.methods.view_collection_cards(winner).simulate({ from: winner }))
+        .result;
 
       const winnerGameDeck = [winnerCollection[0], winnerCollection[3]];
       const thirdPlayerGameDeck = [thirdPlayerCOllection[0], thirdPlayerCOllection[2]];

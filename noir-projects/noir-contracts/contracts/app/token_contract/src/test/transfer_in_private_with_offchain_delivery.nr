@@ -21,11 +21,7 @@ unconstrained fn transfer_in_private_with_offchain_delivery_updates_both_balance
     // Transfer event) end up in TXE's offchain effect buffer.
     env.call_private(owner, transfer_call);
 
-    // `offchain_receive` takes at most `MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL` messages. This test only produces
-    // a handful of messages, so a single batch suffices.
-    let batch: BoundedVec<_, aztec::messages::processing::offchain::MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL> =
-        env.offchain_messages().to_bounded_vec();
-    env.execute_utility([owner, recipient], Token::at(token_contract_address).offchain_receive(batch));
+    env.execute_utility([owner, recipient], Token::at(token_contract_address).offchain_receive(env.offchain_messages()));
 
     utils::check_private_balance(
         env,

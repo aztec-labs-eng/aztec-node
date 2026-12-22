@@ -99,14 +99,8 @@ describe('automine/token/nft', () => {
     expect(publicOwnerAfter).toEqual(user1Address);
   });
 
-  const getPrivateNfts = async (owner: AztecAddress) => {
-    const {
-      result: [nfts, pageLimitReached],
-    } = await nftContract.methods.get_private_nfts(owner, 0).simulate({ from: owner });
-    if (pageLimitReached) {
-      throw new Error('Page limit reached and pagination not implemented in test');
-    }
-    // We prune placeholder values
-    return nfts.filter((tokenId: bigint) => tokenId !== 0n);
+  const getPrivateNfts = async (owner: AztecAddress): Promise<bigint[]> => {
+    const { result: nfts } = await nftContract.methods.get_private_nfts(owner).simulate({ from: owner });
+    return nfts;
   };
 });
