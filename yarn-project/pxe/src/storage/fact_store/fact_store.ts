@@ -30,23 +30,16 @@ type StagedOp = { kind: 'recordFact'; fact: StoredFact } | { kind: 'deleteFactCo
  * collection type, and id). A fact is a contract-defined immutable, typed datum in a collection. Collections are
  * implicit: one comes into being when its first fact is recorded and ceases to exist once it has no facts left.
  *
- * What makes this store different to, for example, the `CapsuleStore`, is that it is designed to support use cases
- * where resilience to reorgs is needed, via what we call _retractability_.
- *
  * Facts can be retractable or non-retractable. They are retractable if they are associated to an origin block.
  * Retractable facts are removed from the store when their origin block is pruned (typically due to a reorg).
  * Non-retractable facts survive reorgs: they must then be explicitly deleted, so as not to keep consuming resources
  * (storage and compute) indefinitely.
  *
- * Fact collections are isolated by scope.
+ * Fact collections are isolated by scope, which is either an account or public: a collection is only found by queries
+ * for the scope it was recorded in. This store does not check whether the caller is allowed to access that scope.
  *
- * This store is designed to enable Aztec.nr to implement complex workflows such as offchain reception or partial note
- * processing by storing structured data that is guaranteed to exist conditionally to specific blocks being included in
- * the chain, while leaving the complexity of ensuring said guarantees to PXE.
- *
- * A key design driver is that PXE knows nothing about the actual fact contents: it just manages enough metadata to
- * provide the guarantees mentioned above. That way, concepts such as offchain delivery or partial notes are completely
- * defined by Aztec.nr, opening the door to further extension without the need for ad-hoc PXE support.
+ * PXE knows nothing about the actual fact contents: it just manages enough metadata to provide the guarantees mentioned
+ * above.
  *
  * As with most other PXE stores, writes are staged per change set ID and flushed atomically on commit.
  */

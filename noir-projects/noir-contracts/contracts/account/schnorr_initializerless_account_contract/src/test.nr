@@ -27,6 +27,18 @@ unconstrained fn constructor_rejects_key_not_matching_immutables_hash() {
     );
 }
 
+#[test(should_fail_with = "Public key was not stored in the Private eXecution Environment")]
+unconstrained fn lookup_validity_fails_if_the_constructor_was_not_called() {
+    let (env, account) = deploy_with_immutables_hash(poseidon2_hash([SIGNING_PUB_KEY_X, SIGNING_PUB_KEY_Y]));
+    let consumer = account;
+    let inner_hash = 3;
+
+    let _ = env.execute_utility(
+        [account],
+        SchnorrInitializerlessAccount::at(account).lookup_validity(consumer, inner_hash),
+    );
+}
+
 unconstrained fn deploy_with_immutables_hash(immutables_hash: Field) -> (TestEnvironment, AztecAddress) {
     let mut env = TestEnvironment::new();
     let account = env

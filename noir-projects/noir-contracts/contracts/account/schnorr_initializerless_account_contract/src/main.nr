@@ -11,22 +11,46 @@ pub contract SchnorrInitializerlessAccount {
             entrypoint::app::AppPayload,
         },
         context::PrivateContext,
+        facts::{
+            custom_type_id, deserialize_payload, FactScope, get_fact_collection, record_non_retractable_fact,
+            serialize_payload,
+        },
         macros::functions::{allow_phase_change, external, view},
         oracle::{
-            auth_witness::get_auth_witness,
-            capsules::{load, store},
-            get_contract_instance::get_contract_instance,
+            auth_witness::get_auth_witness, get_contract_instance::get_contract_instance,
             get_nullifier_membership_witness::get_low_nullifier_membership_witness,
         },
-        protocol::{
-            address::AztecAddress,
-            hash::{compute_siloed_nullifier, poseidon2_hash, poseidon2_hash_bytes},
-            traits::{Deserialize, Serialize},
-        },
+        protocol::{address::AztecAddress, hash::{compute_siloed_nullifier, poseidon2_hash}, traits::Serialize},
     };
     use std::embedded_curve_ops::EmbeddedCurvePoint;
 
-    global PUB_KEY_SLOT: Field = comptime { poseidon2_hash_bytes("INITIALIZERLESS_ACCOUNT_PUB_KEY".as_bytes()) };
+    /// Type of the collection with the account's signing public key.
+    ///
+    /// There is a single collection of this type.
+    ///
+    /// ## Facts
+    ///
+    /// - `PUB_KEY_STORED`: the key was stored.
+    ///
+    /// ## States
+    ///
+    /// - **Stored**: the collection has a single `PUB_KEY_STORED` fact, which `constructor` records.
+    ///
+    /// ## Termination
+    ///
+    /// The collection is never deleted, since the account always needs the key, and the key never changes.
+    ///
+    /// ## Scope
+    ///
+    /// The collection is in the scope of the account itself, which is the only one that uses the key.
+    global PUB_KEY_TYPE_ID: Field = custom_type_id("PUB_KEY");
+
+    /// Collection ID of the single collection of type `PUB_KEY_TYPE_ID`.
+    global PUB_KEY_COLLECTION_ID: Field = 0;
+
+    /// The key was stored. Its payload is the key's coordinates, and it is not retractable, since the key is checked
+    /// against the instance's immutables hash, which no reorg can change.
+    global PUB_KEY_STORED: Field = custom_type_id("PUB_KEY_STORED");
 
     #[external("utility")]
     unconstrained fn constructor(signing_pub_key_x: Field, signing_pub_key_y: Field) {
@@ -38,12 +62,29 @@ pub contract SchnorrInitializerlessAccount {
             "Public key hash does not match the immutables hash, refusing to store",
         );
 
-        store(
+        record_non_retractable_fact(
             self.address,
-            PUB_KEY_SLOT,
-            [signing_pub_key_x, signing_pub_key_y],
-            self.address,
+            FactScope::account(self.address),
+            PUB_KEY_TYPE_ID,
+            PUB_KEY_COLLECTION_ID,
+            PUB_KEY_STORED,
+            serialize_payload([signing_pub_key_x, signing_pub_key_y]),
         );
+    }
+
+    /// Returns the signing public key that `constructor` stored.
+    ///
+    /// Fails if `constructor` has not been called.
+    #[contract_library_method]
+    unconstrained fn load_public_key(account: AztecAddress) -> EmbeddedCurvePoint {
+        get_fact_collection(
+            account,
+            FactScope::account(account),
+            PUB_KEY_TYPE_ID,
+            PUB_KEY_COLLECTION_ID,
+        )
+            .map(|collection| deserialize_payload(collection.facts.get(0).payload))
+            .expect(f"Public key was not stored in the Private eXecution Environment. Please call `constructor` first")
     }
 
     #[external("private")]
@@ -62,12 +103,8 @@ pub contract SchnorrInitializerlessAccount {
 
     #[contract_library_method]
     fn is_valid_impl(context: &mut PrivateContext, outer_hash: Field) -> bool {
-        // Safety: The public key inside the capsule is checked to match the immutables_hash of this instance
-        let public_key = unsafe { load(context.this_address(), PUB_KEY_SLOT, context.this_address()) }
-            .map(|data| EmbeddedCurvePoint::deserialize(data))
-            .unwrap_or_else(|| panic(
-                "Public key was not stored in the Private eXecution Environment. Please call `constructor` first",
-            ));
+        // Safety: The stored public key is checked to match the immutables_hash of this instance
+        let public_key = unsafe { load_public_key(context.this_address()) };
 
         let expected = poseidon2_hash(public_key.serialize());
         let instance = get_contract_instance(context.this_address());
@@ -91,12 +128,7 @@ pub contract SchnorrInitializerlessAccount {
     /// @return True if the message_hash can be consumed, false otherwise
     #[external("utility")]
     unconstrained fn lookup_validity(consumer: AztecAddress, inner_hash: Field) -> bool {
-        // Safety: The public key inside the capsule is checked to match the immutables_hash of this instance
-        let public_key = load(self.address, PUB_KEY_SLOT, self.address)
-            .map(|data| EmbeddedCurvePoint::deserialize(data))
-            .unwrap_or_else(|| panic(
-                "Public key was not stored in the Private eXecution Environment. Please call `constructor` first",
-            ));
+        let public_key = load_public_key(self.address);
 
         let message_hash = compute_authwit_message_hash(
             consumer,
