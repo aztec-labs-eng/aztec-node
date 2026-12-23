@@ -35,16 +35,6 @@ unconstrained fn static_call_offchain_message_has_no_tx_hash() {
     assert(view_messages.get(0).tx_hash.is_none());
 }
 
-#[test(should_fail_with = "has not registered a post-quantum public key")]
-unconstrained fn offchain_message_via_hybrid_secret_fails_without_a_post_quantum_public_key() {
-    let (env, contract_address, caller) = setup();
-
-    env.call_private(
-        caller,
-        OffchainEffect::at(contract_address).emit_event_as_offchain_message_via_hybrid_secret(1, 2, 3, caller),
-    );
-}
-
 /// TXE regression test: when a private context is entered with a user-supplied `anchor_block_number`,
 /// offchain messages emitted during that context must carry the timestamp of the *anchor* block,
 /// not the latest block.
