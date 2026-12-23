@@ -127,6 +127,31 @@ describe('BBNativeRollupProver', () => {
       });
       expect((await telemetry.collect())[Metrics.CIRCUIT_PROVING_FALLBACK_COUNT.name]).toBeUndefined();
     });
+
+    it('reuses a single pooled boosted bb process across concurrent proofs when GPU mode is enabled', async () => {
+      const create = BBJsInstance.create.bind(BBJsInstance);
+      let boostedCreations = 0;
+      jest.spyOn(BBJsInstance, 'create').mockImplementation((binaryPath, ...options) => {
+        if (binaryPath === config.bbBoostedBinaryPath) {
+          boostedCreations++;
+        }
+        return create(binaryPath, ...options);
+      });
+
+      const prover = await BBNativeRollupProver.new({ ...config, bbUseGpu: true }, telemetry);
+      try {
+        const [first, second] = await Promise.all([
+          prover.getInboxParityProof(inputs),
+          prover.getInboxParityProof(inputs),
+        ]);
+        await expect(prover.verifyProof('InboxParity4Artifact', first.proof.binaryProof)).resolves.toBeUndefined();
+        await expect(prover.verifyProof('InboxParity4Artifact', second.proof.binaryProof)).resolves.toBeUndefined();
+        expect(boostedCreations).toBe(1);
+        expect((await telemetry.collect())[Metrics.CIRCUIT_PROVING_FALLBACK_COUNT.name]).toBeUndefined();
+      } finally {
+        await prover.stop();
+      }
+    });
   });
 
   const parityReturn = {

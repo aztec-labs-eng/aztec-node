@@ -311,7 +311,9 @@ export class ProverClient implements EpochProverManager, EpochProverFactory {
 }
 
 export function buildServerCircuitProver(
-  config: Omit<ActualProverConfig, 'enqueueConcurrency'> & BBProverConfig & Pick<ProverAgentConfig, 'bbUseBoosted'>,
+  config: Omit<ActualProverConfig, 'enqueueConcurrency'> &
+    BBProverConfig &
+    Pick<ProverAgentConfig, 'bbUseBoosted' | 'bbUseGpu' | 'bbBoostedPoolSize'>,
   telemetry: TelemetryClient,
 ): Promise<ServerCircuitProver> {
   if (config.realProofs) {
@@ -319,7 +321,11 @@ export function buildServerCircuitProver(
     if (config.bbUseBoosted && !bbBoostedBinaryPath) {
       throw new Error('BB_BOOSTED_BINARY_PATH is required when BB_USE_BOOSTED is enabled');
     }
-    return BBNativeRollupProver.new({ ...config, bbBoostedBinaryPath }, telemetry);
+    if (config.bbUseGpu && !bbBoostedBinaryPath) {
+      throw new Error('BB_USE_BOOSTED and BB_BOOSTED_BINARY_PATH are required when BB_USE_GPU is enabled');
+    }
+    const bbBoostedPoolSize = config.bbBoostedPoolSize ?? (config.bbUseGpu ? 1 : undefined);
+    return BBNativeRollupProver.new({ ...config, bbBoostedBinaryPath, bbBoostedPoolSize }, telemetry);
   }
 
   const logger = createLogger('prover-client:acvm-native');

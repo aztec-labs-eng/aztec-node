@@ -140,6 +140,35 @@ function build_fnd {
   echo "Done."
 }
 
+# If BB_BOOSTED_URL points to a local file (file:// URI or plain filesystem path), print the
+# resolved path; otherwise print nothing. Relative paths are rebased onto $OLDPWD because
+# source_base cd'd into this script's directory.
+function boosted_local_path {
+  [ -n "$BB_BOOSTED_URL" ] || return 0
+  local path=""
+  if [[ "$BB_BOOSTED_URL" == file://* ]]; then
+    path=${BB_BOOSTED_URL#file://}
+  elif [[ ! "$BB_BOOSTED_URL" =~ ^[a-zA-Z][a-zA-Z0-9+.-]*:// ]]; then
+    path=$BB_BOOSTED_URL
+    [[ "$path" == /* ]] || path=$OLDPWD/$path
+  else
+    return 0
+  fi
+  echo "$path"
+}
+
+# Pin key for BB_BOOSTED_URL. Local files include their content hash so rebuilding a local
+# binary at the same path triggers a re-copy into bin/bb-boosted.
+function boosted_pin_value {
+  local local_path
+  local_path=$(boosted_local_path)
+  if [ -n "$local_path" ] && [ -f "$local_path" ]; then
+    echo "file:$(realpath "$local_path"):$(git hash-object "$local_path")"
+  else
+    echo "$BB_BOOSTED_URL"
+  fi
+}
+
 # The pin record ties the provisioned binaries to the pinned versions AND their
 # content hashes: matching versions alone would not detect corrupted or swapped
 # binaries in TARGET_DIR. Hashes are recorded per binary and only for those
@@ -149,7 +178,7 @@ function labs_pin_record {
   echo "noir=$NOIR_VERSION"
   local name
   if [ -n "$BB_BOOSTED_URL" ]; then
-    echo "boosted_url=$BB_BOOSTED_URL"
+    echo "boosted_url=$(boosted_pin_value)"
   fi
   for name in "$BB_BINARY" "$BB_AVM_BINARY" "$BB_BOOSTED_BINARY" "$NARGO_BINARY" "$NOIR_PROFILER_BINARY" "$NOIR_EXECUTE_BINARY"; do
     if [ -f "$TARGET_DIR/$name" ]; then
@@ -267,10 +296,21 @@ function install_boosted_bb (
   local tmp
   tmp=$(mktemp -d "$TARGET_DIR/.bb-boosted.XXXXXX")
   trap 'rm -rf "$tmp"' EXIT
-  echo "Installing $BB_BOOSTED_BINARY from $BB_BOOSTED_URL..."
-  if ! curl -fsSL "$BB_BOOSTED_URL" -o "$tmp/download"; then
-    echo_stderr "Could not download $BB_BOOSTED_URL."
-    exit 1
+  local local_path
+  local_path=$(boosted_local_path)
+  if [ -n "$local_path" ]; then
+    echo "Installing $BB_BOOSTED_BINARY from local path $local_path..."
+    if [ ! -f "$local_path" ]; then
+      echo_stderr "Boosted bb not found at $local_path."
+      exit 1
+    fi
+    cp -f "$local_path" "$tmp/download"
+  else
+    echo "Installing $BB_BOOSTED_BINARY from $BB_BOOSTED_URL..."
+    if ! curl -fsSL "$BB_BOOSTED_URL" -o "$tmp/download"; then
+      echo_stderr "Could not download $BB_BOOSTED_URL."
+      exit 1
+    fi
   fi
   local binary=$tmp/download
   if [[ "$BB_BOOSTED_URL" == *.tar.gz ]]; then
@@ -353,7 +393,7 @@ function build_pinned {
 
   local fetch_boosted=false
   if [ -n "$BB_BOOSTED_URL" ]; then
-    is_current "$BB_BOOSTED_BINARY" boosted_url "$BB_BOOSTED_URL" || fetch_boosted=true
+    is_current "$BB_BOOSTED_BINARY" boosted_url "$(boosted_pin_value)" || fetch_boosted=true
   else
     drop_unprovisionable "$BB_BOOSTED_BINARY"
   fi
@@ -479,6 +519,10 @@ function hash {
     fi
   fi
   if [ -n "$BB_BOOSTED_URL" ]; then
+    if [ -n "$(boosted_local_path)" ]; then
+      echo disabled-cache
+      return
+    fi
     expected+=" $BB_BOOSTED_URL"
   fi
   hash_str "$content_hash" "$expected"

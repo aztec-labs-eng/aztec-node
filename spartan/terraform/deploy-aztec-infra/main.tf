@@ -105,6 +105,28 @@ locals {
 
   prover_agent_replica_capacity = var.PROVER_ENABLED ? (var.PROVER_AGENT_KEDA_ENABLED ? var.PROVER_AGENT_KEDA_MAX_REPLICAS : tonumber(var.PROVER_REPLICAS)) : 0
 
+  prover_agent_gpu_profiles = {
+    "nvidia-l4" = {
+      cpu_request          = "5.5"
+      cpu_limit            = "7.5"
+      memory_request       = "22Gi"
+      memory_limit         = "26Gi"
+      hardware_concurrency = "8"
+    }
+    "nvidia-rtx-pro-6000" = {
+      cpu_request          = "32"
+      cpu_limit            = "44"
+      memory_request       = "96Gi"
+      memory_limit         = "144Gi"
+      hardware_concurrency = "16"
+    }
+  }
+  prover_agent_gpu_profile = lookup(
+    local.prover_agent_gpu_profiles,
+    var.PROVER_AGENT_GPU_TYPE,
+    local.prover_agent_gpu_profiles["nvidia-l4"]
+  )
+
   # Max node count: max of primary (VALIDATOR_REPLICAS) and HA pod counts
   # Determines how many attester keystores and publisher key ranges to generate
   effective_ha_count  = var.VALIDATOR_HA_REPLICAS > 0 ? coalesce(var.VALIDATOR_HA_REPLICA_COUNT, tonumber(var.VALIDATOR_REPLICAS)) : 0
@@ -463,7 +485,58 @@ locals {
             }
           }
         }
-        })], local.is_kind ? [yamlencode({
+        })], var.PROVER_AGENT_GPU_ENABLED && !local.is_kind ? [yamlencode({
+        agent = {
+          node = {
+            env = {
+              HARDWARE_CONCURRENCY = coalesce(var.PROVER_AGENT_GPU_HARDWARE_CONCURRENCY, local.prover_agent_gpu_profile.hardware_concurrency)
+            }
+            resources = {
+              requests = {
+                cpu              = coalesce(var.PROVER_AGENT_GPU_CPU_REQUEST, local.prover_agent_gpu_profile.cpu_request)
+                memory           = coalesce(var.PROVER_AGENT_GPU_MEMORY_REQUEST, local.prover_agent_gpu_profile.memory_request)
+                "nvidia.com/gpu" = var.PROVER_AGENT_GPU_COUNT
+              }
+              limits = {
+                cpu              = coalesce(var.PROVER_AGENT_GPU_CPU_LIMIT, local.prover_agent_gpu_profile.cpu_limit)
+                memory           = coalesce(var.PROVER_AGENT_GPU_MEMORY_LIMIT, local.prover_agent_gpu_profile.memory_limit)
+                "nvidia.com/gpu" = var.PROVER_AGENT_GPU_COUNT
+              }
+            }
+          }
+          nodeSelector = {
+            pool        = var.PROVER_AGENT_GPU_SPOT ? "gpu-spot" : "gpu"
+            "node-type" = "prover-gpu"
+            gpu         = var.PROVER_AGENT_GPU_TYPE
+          }
+          affinity = var.PROVER_AGENT_GPU_SPOT ? {
+            nodeAffinity = {
+              requiredDuringSchedulingIgnoredDuringExecution = {
+                nodeSelectorTerms = [{
+                  matchExpressions = [{
+                    key      = "cloud.google.com/gke-spot"
+                    operator = "Exists"
+                  }]
+                }]
+              }
+            }
+          } : null
+          tolerations = concat(
+            var.PROVER_AGENT_GPU_SPOT ? [{
+              key      = "cloud.google.com/gke-spot"
+              operator = "Equal"
+              value    = "true"
+              effect   = "NoSchedule"
+            }] : [],
+            [{
+              key      = "nvidia.com/gpu"
+              operator = "Equal"
+              value    = "present"
+              effect   = "NoSchedule"
+            }]
+          )
+        }
+        })] : [], local.is_kind ? [yamlencode({
         agent = {
           nodeSelector = null
           affinity     = null
@@ -524,6 +597,22 @@ locals {
           "node.service.p2p.announcePort"                       = local.p2p_port_prover
           "node.service.p2p.port"                               = local.p2p_port_prover
         },
+        var.PROVER_AGENT_GPU_ENABLED ? merge(
+          {
+            "agent.node.env.BB_USE_GPU"           = true
+            "agent.node.env.BB_GPU_MSM_DISABLE"   = "0"
+            "agent.node.env.BB_GPU_LOCK_FILE"     = "/tmp/bbgpu.lock"
+            "agent.node.env.LD_LIBRARY_PATH"      = "/usr/local/nvidia/lib64"
+            "agent.node.env.BB_BOOSTED_POOL_SIZE" = var.PROVER_AGENT_BB_BOOSTED_POOL_SIZE
+          },
+          var.PROVER_AGENT_GPU_ALL_KERNELS ? {
+            "agent.node.env.BBREF_GPU_SUMCHECK" = "1"
+            "agent.node.env.BBREF_GPU_GP"       = "1"
+            "agent.node.env.BBREF_GPU_LOGDERIV" = "1"
+            "agent.node.env.BBREF_GPU_GEMINI"   = "1"
+            "agent.node.env.BBREF_GPU_SHPLONK"  = "1"
+          } : {}
+        ) : {},
         var.PROVER_OXIDE_SIDECAR.enabled ? {} : {
           "node.node.env.PROVER_NODE_DISABLE_PROOF_PUBLISH" = var.PROVER_NODE_DISABLE_PROOF_PUBLISH
         },

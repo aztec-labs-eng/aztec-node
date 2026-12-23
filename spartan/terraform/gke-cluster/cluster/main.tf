@@ -521,6 +521,120 @@ resource "google_container_node_pool" "infra_nodes_16core_highmem" {
   }
 }
 
+# Create on-demand GPU workhorse node pool (1x NVIDIA L4, 8 vCPU, 32 GB RAM)
+resource "google_container_node_pool" "nodes_gpu_l4" {
+  name           = "${var.cluster_name}-gpu-l4"
+  location       = var.zone
+  cluster        = var.cluster_name
+  version        = var.gpu_node_version
+  node_locations = [var.zone]
+
+  autoscaling {
+    min_node_count = var.gpu_l4_pool_size.min
+    max_node_count = var.gpu_l4_pool_size.max
+  }
+
+  node_config {
+    machine_type = "g2-standard-8"
+    image_type   = "COS_CONTAINERD"
+    spot         = false
+
+    guest_accelerator {
+      type  = "nvidia-l4"
+      count = 1
+      gpu_driver_installation_config {
+        gpu_driver_version = "LATEST"
+      }
+    }
+
+    service_account = var.service_account
+    oauth_scopes = [
+      "https://www.googleapis.com/auth/cloud-platform"
+    ]
+
+    labels = {
+      env       = "production"
+      pool      = "gpu"
+      local-ssd = "false"
+      node-type = "prover-gpu"
+      gpu       = "nvidia-l4"
+      cores     = "8"
+    }
+    tags = ["aztec-gke-node", "gpu"]
+
+    taint {
+      key    = "nvidia.com/gpu"
+      value  = "present"
+      effect = "NO_SCHEDULE"
+    }
+  }
+
+  management {
+    auto_repair  = true
+    auto_upgrade = false
+  }
+}
+
+# Create spot GPU benchmark node pool (1x NVIDIA RTX PRO 6000 Blackwell 96 GB, 48 vCPU, 180 GB RAM)
+resource "google_container_node_pool" "spot_nodes_gpu_rtx6000" {
+  name           = "${var.cluster_name}-gpu-rtx6000-spot"
+  location       = var.zone
+  cluster        = var.cluster_name
+  version        = var.gpu_node_version
+  node_locations = [var.zone]
+
+  autoscaling {
+    min_node_count = var.gpu_rtx6000_pool_size.min
+    max_node_count = var.gpu_rtx6000_pool_size.max
+  }
+
+  node_config {
+    machine_type = "g4-standard-48"
+    image_type   = "COS_CONTAINERD"
+    spot         = true
+
+    guest_accelerator {
+      type  = "nvidia-rtx-pro-6000"
+      count = 1
+      gpu_driver_installation_config {
+        gpu_driver_version = "LATEST"
+      }
+    }
+
+    service_account = var.service_account
+    oauth_scopes = [
+      "https://www.googleapis.com/auth/cloud-platform"
+    ]
+
+    labels = {
+      env       = "production"
+      pool      = "gpu-spot"
+      local-ssd = "false"
+      node-type = "prover-gpu"
+      gpu       = "nvidia-rtx-pro-6000"
+      cores     = "48"
+    }
+    tags = ["aztec-gke-node", "spot", "gpu"]
+
+    taint {
+      key    = "cloud.google.com/gke-spot"
+      value  = "true"
+      effect = "NO_SCHEDULE"
+    }
+
+    taint {
+      key    = "nvidia.com/gpu"
+      value  = "present"
+      effect = "NO_SCHEDULE"
+    }
+  }
+
+  management {
+    auto_repair  = true
+    auto_upgrade = false
+  }
+}
+
 # Create 2 core node pool no ssd
 # resource "google_container_node_pool" "aztec_arm_nodes-2core" {
 #   name     = "${var.cluster_name}-arm-2core"
