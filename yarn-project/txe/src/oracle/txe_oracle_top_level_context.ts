@@ -9,18 +9,13 @@ import type { KeyStore } from '@aztec-labs/key-store';
 import {
   AddressStore,
   AnchoredContractData,
-  CapsuleService,
   CapsuleStore,
   type ChangeSetId,
   type ContractStore,
-  EventService,
   type ExecutionHooks,
-  FactService,
   FactStore,
-  LogService,
   MessagingSecretSourcesStore,
   type MessagingSecretStrategy,
-  NoteService,
   NoteStore,
   ORACLE_VERSION_MAJOR,
   ORACLE_VERSION_MINOR,
@@ -28,6 +23,7 @@ import {
   type PxeCaches,
   RecipientTaggingStore,
   SenderTaggingStore,
+  buildServices,
   composeHooks,
   enrichPublicSimulationError,
   isOracleVersionAtLeast,
@@ -1139,29 +1135,23 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
     return block ? block.header.globalVariables.blockNumber : BlockNumber.ZERO;
   }
 
-  /**
-   * The services that an oracle accesses the stores through during a single run. They are limited to `scopes`, anchored
-   * at `anchorBlockHeader`, and stage their writes in `changeSetId`, so each run needs its own.
-   */
   private buildServices(anchorBlockHeader: BlockHeader, scopes: AztecAddress[], changeSetId: ChangeSetId) {
-    return {
-      noteService: new NoteService(this.noteStore, this.stateMachine.node, anchorBlockHeader, scopes, changeSetId),
-      capsuleService: new CapsuleService(this.capsuleStore, scopes, changeSetId),
-      factService: new FactService(this.factStore, this.stateMachine.l2TipsProvider, scopes, changeSetId),
-      logService: new LogService(
-        this.stateMachine.node,
-        anchorBlockHeader,
-        this.stateMachine.l2TipsProvider,
-        this.keyStore,
-        this.recipientTaggingStore,
-        this.caches.siloedTags,
-        this.messagingSecretSourcesStore,
-        this.addressStore,
-        scopes,
-        changeSetId,
-      ),
-      eventService: new EventService(anchorBlockHeader, this.privateEventStore, changeSetId),
-    };
+    return buildServices({
+      noteStore: this.noteStore,
+      capsuleStore: this.capsuleStore,
+      factStore: this.factStore,
+      privateEventStore: this.privateEventStore,
+      recipientTaggingStore: this.recipientTaggingStore,
+      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+      addressStore: this.addressStore,
+      keyStore: this.keyStore,
+      l2TipsStore: this.stateMachine.l2TipsProvider,
+      caches: this.caches,
+      aztecNode: this.stateMachine.node,
+      anchorBlockHeader,
+      scopes,
+      changeSetId,
+    });
   }
 
   private buildAuthorizeUtilityCallHook(

@@ -1480,6 +1480,9 @@ impl TestEnvironment {
     /// would regularly take place in a contract, this function simply takes the [`NoteMessage`] and processes it as
     /// needed to discover the underlying note.
     ///
+    /// The note's owner must be an account of this environment, e.g. one created with
+    /// [`TestEnvironment::create_light_account`].
+    ///
     /// See [`TestEnvironment::discover_note_at`] for a variant that allows specifying the contract address the note
     /// belongs to.
     ///
@@ -1567,7 +1570,7 @@ impl TestEnvironment {
         self.discover_data_in_message_plaintext(
             message_plaintext,
             opts.contract_address,
-            Option::some(note_message.new_note.owner),
+            note_message.new_note.owner,
             compute_note_hash,
             compute_note_nullifier,
             process_custom_message,
@@ -1682,7 +1685,7 @@ impl TestEnvironment {
         self.discover_data_in_message_plaintext(
             message_plaintext,
             opts.contract_address,
-            Option::some(recipient),
+            recipient,
             compute_note_hash,
             compute_note_nullifier,
             process_custom_message,
@@ -1693,7 +1696,7 @@ impl TestEnvironment {
         self,
         message_plaintext: BoundedVec<Field, MESSAGE_PLAINTEXT_LEN>,
         contract_address: Option<AztecAddress>,
-        recipient: Option<AztecAddress>,
+        scope: AztecAddress,
         compute_note_hash: ComputeNoteHash,
         compute_note_nullifier: ComputeNoteNullifier,
         process_custom_message: Option<CustomMessageHandler>,
@@ -1707,10 +1710,6 @@ impl TestEnvironment {
         // along with the message from a tagged log.
         let effects = txe_oracles::get_last_tx_effects();
 
-        // Real messages would also have a recipient, a concept which is currently half-supported in `TestEnvironment`
-        // as events are properly scoped by recipient, but notes use a global scope instead. We therefore simply set
-        // the zero address as the recipient if one is not supplied, which PXE accepts as a scope despite this not
-        // being a registered account.
         let resolved_tx = ResolvedTx {
             tx_hash: effects.tx_hash,
             unique_note_hashes_in_tx: effects.note_hashes,
@@ -1720,17 +1719,11 @@ impl TestEnvironment {
             block_hash: 0,
         };
 
-        // The scope controls which PXE account can see discovered notes/events. We use the zero address as the
-        // default scope if no recipient is supplied, which PXE accepts despite this not being a registered account.
-        //
-        // TODO(F-489, @mverzilli): we should revisit how we treat scope in test env, it seems we're treating it too
-        // implicitly.
-        let scope = recipient.unwrap_or(AztecAddress::zero());
-
         // Both private and utility functions perform message processing. We do it in an utility context here as that
         // one is more lightweight and does not create new blocks, which also allows for `discover_note` and
         // `discover_event` to be called repeatedly with multiple messages from the same transaction.
         self.utility_context_opts(UtilityContextOptions { contract_address }, |context| {
+            // The scope controls which PXE account can see discovered notes/events.
             process_message_plaintext(
                 context.this_address(),
                 compute_note_hash,

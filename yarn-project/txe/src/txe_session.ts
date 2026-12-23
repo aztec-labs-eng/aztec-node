@@ -9,20 +9,16 @@ import {
   AddressStore,
   AnchorBlockStore,
   AnchoredContractData,
-  CapsuleService,
   CapsuleStore,
   ContractStore,
-  EventService,
-  FactService,
   FactStore,
-  LogService,
   MessagingSecretSourcesStore,
-  NoteService,
   NoteStore,
   PrivateEventStore,
   RecipientTaggingStore,
   SenderTaggingStore,
   StagedWriteCoordinator,
+  buildServices,
   composeHooks,
   createPxeCaches,
   reserveTaggingIndex,
@@ -1118,35 +1114,23 @@ export class TXESession implements TXESessionStateHandler {
     }
   }
 
-  /**
-   * The services that an oracle accesses the stores through during a single run. They are limited to `scopes`, anchored
-   * at `anchorBlockHeader`, and stage their writes in the current change set, so each run needs its own.
-   */
   private buildServices(anchorBlockHeader: BlockHeader, scopes: AztecAddress[]) {
-    return {
-      noteService: new NoteService(
-        this.noteStore,
-        this.stateMachine.node,
-        anchorBlockHeader,
-        scopes,
-        this.currentChangeSetId,
-      ),
-      capsuleService: new CapsuleService(this.capsuleStore, scopes, this.currentChangeSetId),
-      factService: new FactService(this.factStore, this.stateMachine.l2TipsProvider, scopes, this.currentChangeSetId),
-      logService: new LogService(
-        this.stateMachine.node,
-        anchorBlockHeader,
-        this.stateMachine.l2TipsProvider,
-        this.keyStore,
-        this.recipientTaggingStore,
-        this.caches.siloedTags,
-        this.messagingSecretSourcesStore,
-        this.addressStore,
-        scopes,
-        this.currentChangeSetId,
-      ),
-      eventService: new EventService(anchorBlockHeader, this.privateEventStore, this.currentChangeSetId),
-    };
+    return buildServices({
+      noteStore: this.noteStore,
+      capsuleStore: this.capsuleStore,
+      factStore: this.factStore,
+      privateEventStore: this.privateEventStore,
+      recipientTaggingStore: this.recipientTaggingStore,
+      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+      addressStore: this.addressStore,
+      keyStore: this.keyStore,
+      l2TipsStore: this.stateMachine.l2TipsProvider,
+      caches: this.caches,
+      aztecNode: this.stateMachine.node,
+      anchorBlockHeader,
+      scopes,
+      changeSetId: this.currentChangeSetId,
+    });
   }
 
   /**

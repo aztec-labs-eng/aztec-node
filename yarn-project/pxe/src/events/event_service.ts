@@ -7,6 +7,7 @@ import { computePrivateEventCommitment, siloNullifier } from '@aztec-labs/stdlib
 import type { BlockHeader } from '@aztec-labs/stdlib/tx';
 
 import type { EventValidationRequest } from '../contract_function_simulator/noir-structs/event_validation_request.js';
+import { assertAllowedScope } from '../storage/allowed_scopes.js';
 import { PrivateEventStore } from '../storage/private_event_store/private_event_store.js';
 import type { ChangeSetId } from '../storage/staged_write_coordinator.js';
 
@@ -14,6 +15,7 @@ export class EventService {
   constructor(
     private readonly anchorBlockHeader: BlockHeader,
     private readonly privateEventStore: PrivateEventStore,
+    private readonly scopes: AztecAddress[],
     private readonly changeSetId: ChangeSetId,
     private readonly log = createLogger('pxe:event_service'),
   ) {}
@@ -22,7 +24,7 @@ export class EventService {
    * Validates and stores a batch of private events against the pre-fetched onchain context of their txs.
    *
    * @param requests - The events to validate and store.
-   * @param scope - The scope under which the events are being stored.
+   * @param scope - The scope under which the events are being stored. Must be one of the service's scopes.
    * @param validationTxData - The onchain context of each request's tx, keyed by `TxHash.toString()`. Must contain
    * entries for every request's txHash; missing entries are treated as a node bug and cause an error.
    */
@@ -31,6 +33,11 @@ export class EventService {
     scope: AztecAddress,
     validationTxData: ReadonlyMap<string, EventValidationTxData>,
   ): Promise<void> {
+    // Storing an event for an account that is not in scope is not unsafe, as we only store events whose content we've
+    // validated. We currently have no use case for it however, and so we forbid this to err on the side of safety: only
+    // the stores of accounts in scope can be accessed during a run.
+    assertAllowedScope(scope, this.scopes);
+
     if (requests.length === 0) {
       return;
     }
@@ -61,8 +68,6 @@ export class EventService {
     // event's content in a format the PXE knows. We therefore check the content ourselves instead of trusting the
     // request, which could otherwise bind arbitrary content to a legitimate tx nullifier and have the PXE show
     // arbitrary events.
-    // Because all content is validated to be correct, it doesn't matter which contract submitted the event data - a
-    // second contract could inform PXE of another contract's events.
     const recomputedCommitment = await computePrivateEventCommitment(randomness, selector.toField(), content);
     if (!recomputedCommitment.equals(eventCommitment)) {
       this.log.warn(

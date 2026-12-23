@@ -1600,23 +1600,10 @@ describe('Utility Execution test suite', () => {
         expect(noteStore.addNotes).not.toHaveBeenCalled();
       });
 
-      it('stores an event of another contract', async () => {
+      it('stores an event of the executing contract', async () => {
         const oracle = makeOracle({ contractAddress, scopes: [owner] });
-        const otherContract = await AztecAddress.random();
         const txHash = TxHash.random();
-        const eventTypeId = EventSelector.random();
-        const randomness = Fr.random();
-        const serializedEvent = [Fr.random()];
-        const eventCommitment = await computePrivateEventCommitment(randomness, eventTypeId.toField(), serializedEvent);
-        const siloedEventCommitment = await siloNullifier(otherContract, eventCommitment);
-        const request = new EventValidationRequest(
-          otherContract,
-          eventTypeId,
-          randomness,
-          serializedEvent,
-          eventCommitment,
-          txHash,
-        );
+        const { request, siloedEventCommitment } = await makeEventRequest(txHash);
         aztecNode.getTxReceipt.mockResolvedValue(
           makeMinedReceipt(txHash, TxEffect.from({ ...TxEffect.empty(), txHash, nullifiers: [siloedEventCommitment] })),
         );
@@ -1628,11 +1615,39 @@ describe('Utility Execution test suite', () => {
         );
 
         const [, , storedContent, storedCommitment, metadata] = privateEventStore.storePrivateEventLog.mock.calls[0];
-        expect([metadata.contractAddress, storedContent, storedCommitment]).toEqual([
-          otherContract,
-          serializedEvent,
+        expect([metadata.contractAddress, metadata.scope, storedContent, storedCommitment]).toEqual([
+          contractAddress,
+          owner,
+          request.serializedEvent,
           siloedEventCommitment,
         ]);
+      });
+
+      it('rejects an event of another contract, storing none of its batch', async () => {
+        const oracle = makeOracle({ contractAddress, scopes: [owner] });
+        const otherContract = await AztecAddress.random();
+        const txHash = TxHash.random();
+        const own = await makeEventRequest(txHash);
+        const foreign = await makeEventRequest(txHash, otherContract);
+        aztecNode.getTxReceipt.mockResolvedValue(
+          makeMinedReceipt(
+            txHash,
+            TxEffect.from({
+              ...TxEffect.empty(),
+              txHash,
+              nullifiers: [own.siloedEventCommitment, foreign.siloedEventCommitment],
+            }),
+          ),
+        );
+
+        await expect(
+          oracle.validateAndStoreEnqueuedNotesAndEvents(
+            EphemeralArray.fromValues<NoteValidationRequest>(service, []),
+            EphemeralArray.fromValues(service, [own.request, foreign.request]),
+            owner,
+          ),
+        ).rejects.toThrow(`Contract ${contractAddress} is not allowed to act as ${otherContract}`);
+        expect(privateEventStore.storePrivateEventLog).not.toHaveBeenCalled();
       });
 
       async function makeNoteRequest(txHash: TxHash, noteContractAddress: AztecAddress = contractAddress) {
@@ -1654,6 +1669,22 @@ describe('Utility Execution test suite', () => {
           await siloNoteHash(noteContractAddress, noteHash),
         );
         return { request, uniqueNoteHash };
+      }
+
+      async function makeEventRequest(txHash: TxHash, eventContractAddress: AztecAddress = contractAddress) {
+        const eventTypeId = EventSelector.random();
+        const randomness = Fr.random();
+        const serializedEvent = [Fr.random()];
+        const eventCommitment = await computePrivateEventCommitment(randomness, eventTypeId.toField(), serializedEvent);
+        const request = new EventValidationRequest(
+          eventContractAddress,
+          eventTypeId,
+          randomness,
+          serializedEvent,
+          eventCommitment,
+          txHash,
+        );
+        return { request, siloedEventCommitment: await siloNullifier(eventContractAddress, eventCommitment) };
       }
     });
 
@@ -1738,10 +1769,7 @@ describe('Utility Execution test suite', () => {
       });
 
       it('stores a retractable fact when given an origin block', async () => {
-        // Pin the anchor above the origin block so it classifies deterministically as finalized.
-        anchorBlockHeader = BlockHeader.empty({
-          globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(100) }),
-        });
+        // Pin the finalized tip above the origin block so it classifies deterministically as finalized.
         l2TipsStore.getL2Tips.mockResolvedValue(makeL2Tips(100));
         const oracle = makeOracle({ scopes: [scope] });
         const originBlock = Option.some<BlockReference>({ blockNumber: 5, blockHash: new Fr(0xabc) });
@@ -1840,7 +1868,7 @@ describe('Utility Execution test suite', () => {
           scopes,
           changeSetId,
         ),
-        eventService: new EventService(anchorBlockHeader, privateEventStore, changeSetId),
+        eventService: new EventService(anchorBlockHeader, privateEventStore, scopes, changeSetId),
         txResolver,
         contractSyncService,
         changeSetId,

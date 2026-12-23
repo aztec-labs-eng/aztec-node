@@ -98,11 +98,8 @@ import {
 
 import type { ContractClassService } from '../contract/contract_class_service.js';
 import type { ContractSyncService } from '../contract/contract_sync_service.js';
-import { EventService } from '../events/event_service.js';
 import type { ExecutionHooks, ResolveExpirationAndPadding, TxSideEffectCounts } from '../hooks/index.js';
-import { LogService } from '../logs/log_service.js';
 import type { TxResolverService } from '../messages/tx_resolver_service.js';
-import { NoteService } from '../notes/note_service.js';
 import { applyExpirationAndPaddingHook, makePadding } from '../private_kernel/hints/expiration_and_padding.js';
 import {
   getUpdatedClassIdHints,
@@ -110,10 +107,8 @@ import {
 } from '../private_kernel/private_kernel_inputs_provider.js';
 import type { PxeCaches } from '../pxe_caches.js';
 import type { AddressStore } from '../storage/address_store/address_store.js';
-import { CapsuleService } from '../storage/capsule_store/capsule_service.js';
 import type { CapsuleStore } from '../storage/capsule_store/capsule_store.js';
 import type { ContractStore } from '../storage/contract_store/contract_store.js';
-import { FactService } from '../storage/fact_store/index.js';
 import type { FactStore } from '../storage/fact_store/index.js';
 import type { NoteStore } from '../storage/note_store/note_store.js';
 import type { PrivateEventStore } from '../storage/private_event_store/private_event_store.js';
@@ -122,6 +117,7 @@ import type { MessagingSecretSourcesStore } from '../storage/tagging_store/messa
 import type { RecipientTaggingStore } from '../storage/tagging_store/recipient_tagging_store.js';
 import type { SenderTaggingStore } from '../storage/tagging_store/sender_tagging_store.js';
 import { AnchoredContractData } from './anchored_contract_data.js';
+import { buildServices } from './build_services.js';
 import { EphemeralArrayService } from './ephemeral_array_service.js';
 import {
   extractEphemeralArrayContents,
@@ -474,29 +470,23 @@ export class ContractFunctionSimulator {
     }
   }
 
-  /**
-   * The services that an oracle accesses the stores through during a single run. They are limited to `scopes`, anchored
-   * at `anchorBlockHeader`, and stage their writes in `changeSetId`, so each run needs its own.
-   */
   #buildServices(anchorBlockHeader: BlockHeader, scopes: AztecAddress[], changeSetId: ChangeSetId) {
-    return {
-      noteService: new NoteService(this.noteStore, this.aztecNode, anchorBlockHeader, scopes, changeSetId),
-      capsuleService: new CapsuleService(this.capsuleStore, scopes, changeSetId),
-      factService: new FactService(this.factStore, this.l2TipsStore, scopes, changeSetId),
-      logService: new LogService(
-        this.aztecNode,
-        anchorBlockHeader,
-        this.l2TipsStore,
-        this.keyStore,
-        this.recipientTaggingStore,
-        this.caches.siloedTags,
-        this.messagingSecretSourcesStore,
-        this.addressStore,
-        scopes,
-        changeSetId,
-      ),
-      eventService: new EventService(anchorBlockHeader, this.privateEventStore, changeSetId),
-    };
+    return buildServices({
+      noteStore: this.noteStore,
+      capsuleStore: this.capsuleStore,
+      factStore: this.factStore,
+      privateEventStore: this.privateEventStore,
+      recipientTaggingStore: this.recipientTaggingStore,
+      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+      addressStore: this.addressStore,
+      keyStore: this.keyStore,
+      l2TipsStore: this.l2TipsStore,
+      caches: this.caches,
+      aztecNode: this.aztecNode,
+      anchorBlockHeader,
+      scopes,
+      changeSetId,
+    });
   }
 }
 

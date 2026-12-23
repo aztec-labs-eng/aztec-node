@@ -874,9 +874,12 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   ) {
     // The PXE cannot check a note's owner, content and nullifier against its note hash, since only the note's contract
     // knows how these derive from one another. It trusts each contract to describe its own notes instead, so a
-    // contract must not be able to describe those of another. Events need no such restriction, as their commitment
-    // binds their whole content in a format the PXE knows.
-    for (const { contractAddress } of noteValidationRequests) {
+    // contract must not be able to describe those of another.
+    //
+    // This is not technically needed for the safety of events, as an event's commitment binds its whole content in a
+    // format the PXE knows, so any contract could submit it. We don't currently have a use case for submitting the
+    // events of another contract though, so we forbid it for consistency: no contract can store data for another one.
+    for (const { contractAddress } of [...noteValidationRequests, ...eventValidationRequests]) {
       this.#assertOwnContract(contractAddress);
     }
 

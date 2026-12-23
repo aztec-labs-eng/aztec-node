@@ -120,6 +120,8 @@ pub(crate) unconstrained fn get_enqueued_note_validation_requests() -> Ephemeral
 /// [`crate::macros::AztecConfig::custom_message_handler`]) to deliver reassembled events back to PXE after processing
 /// application-specific message formats.
 ///
+/// `contract_address` must be the executing contract.
+///
 /// In order for the event validation and insertion to occur, `validate_and_store_enqueued_notes_and_events` must be
 /// later called. For optimal performance, accumulate as many event validation requests as possible and then validate
 /// them all at the end (which results in PXE minimizing the number of network round-trips).
@@ -149,6 +151,8 @@ pub unconstrained fn enqueue_event_for_validation(
 /// Processes all requests enqueued via [`enqueue_note_for_validation`] and [`enqueue_event_for_validation`], inserting
 /// them into the note database and event store respectively, making them queryable via `get_notes` oracle and our TS
 /// API (PXE::getPrivateEvents).
+///
+/// `scope` is the account they are stored for, which must be one of the execution's scopes.
 pub unconstrained fn validate_and_store_enqueued_notes_and_events(scope: AztecAddress) {
     message_processing::validate_and_store_enqueued_notes_and_events(
         EphemeralArray::at(NOTE_VALIDATION_REQUESTS_ARRAY_BASE_SLOT),

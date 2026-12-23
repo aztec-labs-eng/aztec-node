@@ -420,6 +420,13 @@ describe('NoteService', () => {
       }
     });
 
+    it('should throw if the scope is not allowed', async () => {
+      const scope = await AztecAddress.random();
+      await expect(
+        noteService.validateAndStoreNotes([buildRequest()], scope, defaultValidationTxDataMap()),
+      ).rejects.toThrow(`Scope ${scope} is not in the allowed scopes list`);
+    });
+
     it('should throw if tx hash does not exist', async () => {
       await expect(
         noteService.validateAndStoreNotes(
