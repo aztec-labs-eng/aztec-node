@@ -1,5 +1,5 @@
 use crate::event::{event_emission::emit_event_in_private, event_interface::EventInterface};
-use crate::protocol::traits::Serialize;
+use crate::protocol::{address::AztecAddress, traits::{FromField, Serialize}};
 use crate::test::{helpers::test_environment::TestEnvironment, mocks::mock_event::MockEvent};
 
 global VALUE: Field = 7;
@@ -120,4 +120,16 @@ unconstrained fn emit_and_discover_event_multiple_recipients() {
 
     assert_eq(events.len(), 1);
     assert_eq(events.get(0), BoundedVec::from_array(event.serialize()));
+}
+
+#[test(should_fail_with = "not in the allowed scopes list")]
+unconstrained fn emit_and_discover_event_as_a_recipient_that_is_not_an_account_fails() {
+    let env = TestEnvironment::new();
+    let recipient = AztecAddress::from_field(17);
+
+    let event = MockEvent::new(VALUE).build_event();
+
+    let event_message = env.private_context(|context| emit_event_in_private(context, event));
+
+    env.discover_event(event_message, recipient);
 }

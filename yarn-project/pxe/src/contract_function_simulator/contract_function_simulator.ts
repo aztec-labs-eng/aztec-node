@@ -100,7 +100,6 @@ import type { ContractClassService } from '../contract/contract_class_service.js
 import type { ContractSyncService } from '../contract/contract_sync_service.js';
 import type { ExecutionHooks, ResolveExpirationAndPadding, TxSideEffectCounts } from '../hooks/index.js';
 import type { TxResolverService } from '../messages/tx_resolver_service.js';
-import { NoteService } from '../notes/note_service.js';
 import { applyExpirationAndPaddingHook, makePadding } from '../private_kernel/hints/expiration_and_padding.js';
 import {
   getUpdatedClassIdHints,
@@ -108,10 +107,8 @@ import {
 } from '../private_kernel/private_kernel_inputs_provider.js';
 import type { PxeCaches } from '../pxe_caches.js';
 import type { AddressStore } from '../storage/address_store/address_store.js';
-import { CapsuleService } from '../storage/capsule_store/capsule_service.js';
 import type { CapsuleStore } from '../storage/capsule_store/capsule_store.js';
 import type { ContractStore } from '../storage/contract_store/contract_store.js';
-import { FactService } from '../storage/fact_store/index.js';
 import type { FactStore } from '../storage/fact_store/index.js';
 import type { NoteStore } from '../storage/note_store/note_store.js';
 import type { PrivateEventStore } from '../storage/private_event_store/private_event_store.js';
@@ -120,6 +117,7 @@ import type { MessagingSecretSourcesStore } from '../storage/tagging_store/messa
 import type { RecipientTaggingStore } from '../storage/tagging_store/recipient_tagging_store.js';
 import type { SenderTaggingStore } from '../storage/tagging_store/sender_tagging_store.js';
 import { AnchoredContractData } from './anchored_contract_data.js';
+import { buildServices } from './build_services.js';
 import { EphemeralArrayService } from './ephemeral_array_service.js';
 import {
   extractEphemeralArrayContents,
@@ -308,13 +306,8 @@ export class ContractFunctionSimulator {
       addressStore: this.addressStore,
       aztecNode: this.aztecNode,
       senderTaggingStore: this.senderTaggingStore,
-      recipientTaggingStore: this.recipientTaggingStore,
-      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
       caches: this.caches,
-      noteService: new NoteService(this.noteStore, this.aztecNode, anchorBlockHeader, scopes, changeSetId),
-      capsuleService: new CapsuleService(this.capsuleStore, scopes),
-      factService: new FactService(this.factStore, scopes),
-      privateEventStore: this.privateEventStore,
+      ...this.#buildServices(anchorBlockHeader, scopes, changeSetId),
       txResolver: this.txResolver,
       contractSyncService: this.contractSyncService,
       changeSetId,
@@ -426,16 +419,9 @@ export class ContractFunctionSimulator {
       keyStore: this.keyStore,
       addressStore: this.addressStore,
       aztecNode: this.aztecNode,
-      recipientTaggingStore: this.recipientTaggingStore,
-      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
-      caches: this.caches,
-      noteService: new NoteService(this.noteStore, this.aztecNode, anchorBlockHeader, scopes, changeSetId),
-      capsuleService: new CapsuleService(this.capsuleStore, scopes),
-      factService: new FactService(this.factStore, scopes),
-      privateEventStore: this.privateEventStore,
+      ...this.#buildServices(anchorBlockHeader, scopes, changeSetId),
       txResolver: this.txResolver,
       contractSyncService: this.contractSyncService,
-      l2TipsStore: this.l2TipsStore,
       changeSetId,
       noteCache: undefined,
       scopes,
@@ -482,6 +468,25 @@ export class ContractFunctionSimulator {
     } catch (err) {
       throw createSimulationError(err instanceof Error ? err : new Error('Unknown error during private execution'));
     }
+  }
+
+  #buildServices(anchorBlockHeader: BlockHeader, scopes: AztecAddress[], changeSetId: ChangeSetId) {
+    return buildServices({
+      noteStore: this.noteStore,
+      capsuleStore: this.capsuleStore,
+      factStore: this.factStore,
+      privateEventStore: this.privateEventStore,
+      recipientTaggingStore: this.recipientTaggingStore,
+      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+      addressStore: this.addressStore,
+      keyStore: this.keyStore,
+      l2TipsStore: this.l2TipsStore,
+      caches: this.caches,
+      aztecNode: this.aztecNode,
+      anchorBlockHeader,
+      scopes,
+      changeSetId,
+    });
   }
 }
 

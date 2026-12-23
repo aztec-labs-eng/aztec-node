@@ -100,6 +100,18 @@ unconstrained fn view_discovered_settled_note() {
     });
 }
 
+#[test(should_fail_with = "not in the allowed scopes list")]
+unconstrained fn discover_note_of_an_owner_that_is_not_an_account_fails() {
+    let (env, _) = setup();
+    let owner = AztecAddress::from_field(17);
+
+    let note = MockNote::new(VALUE).build_note();
+
+    let note_message = env.private_context(|context| create_note(context, owner, STORAGE_SLOT, note));
+
+    env.discover_note(note_message);
+}
+
 #[test]
 unconstrained fn get_multiple_discovered_settled_notes() {
     let (env, owner) = setup();

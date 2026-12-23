@@ -2,16 +2,20 @@ import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-ty
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { L2TipId, L2Tips } from '@aztec-labs/stdlib/block';
 
-import {
-  OriginBlockState,
-  anchoredTipBlockNumbers,
-  classifyOriginBlockState,
-  toFactWithOriginState,
-} from './origin_state.js';
+import { OriginBlockState, classifyOriginBlockState, toFactWithOriginState } from './origin_state.js';
+
+const tipId = (blockNumber: number): L2TipId => ({
+  block: { number: BlockNumber(blockNumber), hash: '' },
+  checkpoint: { number: CheckpointNumber(0), hash: '' },
+});
+const tips: L2Tips = {
+  proposed: { number: BlockNumber(12), hash: '' },
+  checkpointed: tipId(12),
+  proven: tipId(10),
+  finalized: tipId(5),
+};
 
 describe('classifyOriginBlockState', () => {
-  const tips = { provenBlockNumber: 10, finalizedBlockNumber: 5 };
-
   it('classifies a block at or below the finalized tip as Finalized', () => {
     expect(classifyOriginBlockState(5, tips)).toBe(OriginBlockState.Finalized);
     expect(classifyOriginBlockState(3, tips)).toBe(OriginBlockState.Finalized);
@@ -29,7 +33,6 @@ describe('classifyOriginBlockState', () => {
 });
 
 describe('toFactWithOriginState', () => {
-  const tips = { provenBlockNumber: 10, finalizedBlockNumber: 5 };
   const factTypeId = new Fr(7);
   const payload = [new Fr(1), new Fr(2)];
 
@@ -46,36 +49,5 @@ describe('toFactWithOriginState', () => {
   it('leaves a non-retractable fact without an origin block', () => {
     const annotated = toFactWithOriginState({ factTypeId, payload, originBlock: undefined }, tips);
     expect(annotated).toEqual({ factTypeId, payload, originBlock: undefined });
-  });
-});
-
-describe('anchoredTipBlockNumbers', () => {
-  const tipId = (n: number): L2TipId => ({
-    block: { number: BlockNumber(n), hash: '' },
-    checkpoint: { number: CheckpointNumber(0), hash: '' },
-  });
-  const makeL2Tips = (finalized: number, proven: number): L2Tips => ({
-    proposed: { number: BlockNumber(proven), hash: '' },
-    checkpointed: tipId(proven),
-    proven: tipId(proven),
-    finalized: tipId(finalized),
-  });
-
-  it('passes the tips through unchanged when the anchor is at or above the proven tip', () => {
-    expect(anchoredTipBlockNumbers(makeL2Tips(5, 10), 20)).toEqual({ provenBlockNumber: 10, finalizedBlockNumber: 5 });
-    expect(anchoredTipBlockNumbers(makeL2Tips(5, 10), 10)).toEqual({ provenBlockNumber: 10, finalizedBlockNumber: 5 });
-  });
-
-  it('caps the proven tip at the anchor while leaving an already-lower finalized tip alone', () => {
-    expect(anchoredTipBlockNumbers(makeL2Tips(5, 10), 7)).toEqual({ provenBlockNumber: 7, finalizedBlockNumber: 5 });
-  });
-
-  it('caps both tips at the anchor when the anchor is below the finalized tip', () => {
-    expect(anchoredTipBlockNumbers(makeL2Tips(5, 10), 3)).toEqual({ provenBlockNumber: 3, finalizedBlockNumber: 3 });
-  });
-
-  it('reports an origin block above the anchor as Pending', () => {
-    const tips = anchoredTipBlockNumbers(makeL2Tips(5, 10), 6);
-    expect(classifyOriginBlockState(7, tips)).toBe(OriginBlockState.Pending);
   });
 });

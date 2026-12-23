@@ -9,16 +9,13 @@ import type { KeyStore } from '@aztec-labs/key-store';
 import {
   AddressStore,
   AnchoredContractData,
-  CapsuleService,
   CapsuleStore,
   type ChangeSetId,
   type ContractStore,
   type ExecutionHooks,
-  FactService,
   FactStore,
   MessagingSecretSourcesStore,
   type MessagingSecretStrategy,
-  NoteService,
   NoteStore,
   ORACLE_VERSION_MAJOR,
   ORACLE_VERSION_MINOR,
@@ -26,6 +23,7 @@ import {
   type PxeCaches,
   RecipientTaggingStore,
   SenderTaggingStore,
+  buildServices,
   composeHooks,
   enrichPublicSimulationError,
   isOracleVersionAtLeast,
@@ -91,6 +89,7 @@ import { ChonkProof } from '@aztec-labs/stdlib/proofs';
 import { makeGlobalVariables } from '@aztec-labs/stdlib/testing';
 import { MerkleTreeId } from '@aztec-labs/stdlib/trees';
 import {
+  type BlockHeader,
   CallContext,
   HashedValues,
   PrivateCallExecutionResult,
@@ -599,13 +598,8 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
       addressStore: this.addressStore,
       aztecNode: this.stateMachine.node,
       senderTaggingStore: this.senderTaggingStore,
-      recipientTaggingStore: this.recipientTaggingStore,
-      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
       caches: this.caches,
-      noteService: new NoteService(this.noteStore, this.stateMachine.node, blockHeader, scopes, changeSetId),
-      capsuleService: new CapsuleService(this.capsuleStore, scopes),
-      factService: new FactService(this.factStore, scopes),
-      privateEventStore: this.privateEventStore,
+      ...this.buildServices(blockHeader, scopes, changeSetId),
       contractSyncService: this.stateMachine.contractSyncService,
       changeSetId,
       totalPublicCalldataCount: 0,
@@ -1068,16 +1062,9 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
         keyStore: this.keyStore,
         addressStore: this.addressStore,
         aztecNode: this.stateMachine.node,
-        recipientTaggingStore: this.recipientTaggingStore,
-        messagingSecretSourcesStore: this.messagingSecretSourcesStore,
-        caches: this.caches,
-        noteService: new NoteService(this.noteStore, this.stateMachine.node, anchorBlockHeader, scopes, changeSetId),
-        capsuleService: new CapsuleService(this.capsuleStore, scopes),
-        factService: new FactService(this.factStore, scopes),
-        privateEventStore: this.privateEventStore,
+        ...this.buildServices(anchorBlockHeader, scopes, changeSetId),
         txResolver: this.stateMachine.txResolver,
         contractSyncService: this.stateMachine.contractSyncService,
-        l2TipsStore: this.stateMachine.l2TipsProvider,
         changeSetId,
         noteCache: undefined,
         scopes,
@@ -1146,6 +1133,25 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
   private async getLastBlockNumber(): Promise<BlockNumber> {
     const block = await this.stateMachine.node.getBlock('latest');
     return block ? block.header.globalVariables.blockNumber : BlockNumber.ZERO;
+  }
+
+  private buildServices(anchorBlockHeader: BlockHeader, scopes: AztecAddress[], changeSetId: ChangeSetId) {
+    return buildServices({
+      noteStore: this.noteStore,
+      capsuleStore: this.capsuleStore,
+      factStore: this.factStore,
+      privateEventStore: this.privateEventStore,
+      recipientTaggingStore: this.recipientTaggingStore,
+      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
+      addressStore: this.addressStore,
+      keyStore: this.keyStore,
+      l2TipsStore: this.stateMachine.l2TipsProvider,
+      caches: this.caches,
+      aztecNode: this.stateMachine.node,
+      anchorBlockHeader,
+      scopes,
+      changeSetId,
+    });
   }
 
   private buildAuthorizeUtilityCallHook(

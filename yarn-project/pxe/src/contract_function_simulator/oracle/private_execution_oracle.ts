@@ -11,6 +11,7 @@ import {
   countArgumentsSize,
 } from '@aztec-labs/stdlib/abi';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import type { L2TipsProvider } from '@aztec-labs/stdlib/block';
 import { siloNullifier } from '@aztec-labs/stdlib/hash';
 import { PrivateContextInputs } from '@aztec-labs/stdlib/kernel';
 import {
@@ -41,6 +42,7 @@ import {
   defaultMessagingSecretStrategy,
   isMessagingSecretStrategyAvailable,
 } from '../../hooks/resolve_messaging_secret_strategy.js';
+import type { PxeCaches } from '../../pxe_caches.js';
 import { assertAllowedScope, isAllowedScope } from '../../storage/allowed_scopes.js';
 import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
 import { getNextTaggingIndex } from '../../tagging/index.js';
@@ -64,6 +66,8 @@ export type PrivateExecutionOracleArgs = UtilityExecutionOracleArgs & {
   noteCache: ExecutionNoteCache;
   taggingIndexCache: ExecutionTaggingIndexCache;
   senderTaggingStore: SenderTaggingStore;
+  caches: PxeCaches;
+  l2TipsStore: L2TipsProvider;
   totalPublicCalldataCount?: number;
   sideEffectCounter?: number;
   senderForTags?: AztecAddress;
@@ -95,6 +99,8 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
   declare protected readonly noteCache: ExecutionNoteCache;
   private readonly taggingIndexCache: ExecutionTaggingIndexCache;
   private readonly senderTaggingStore: SenderTaggingStore;
+  private readonly caches: PxeCaches;
+  private readonly l2TipsStore: L2TipsProvider;
   private totalPublicCalldataCount: number;
   private readonly initialSideEffectCounter: number;
   /** Sender for tags passed in at oracle construction time. Returned by `getSenderForTags`. */
@@ -111,6 +117,8 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
     this.executionCache = args.executionCache;
     this.taggingIndexCache = args.taggingIndexCache;
     this.senderTaggingStore = args.senderTaggingStore;
+    this.caches = args.caches;
+    this.l2TipsStore = args.l2TipsStore;
     this.totalPublicCalldataCount = args.totalPublicCalldataCount ?? 0;
     this.initialSideEffectCounter = args.sideEffectCounter ?? 0;
     this.defaultSenderForTags = args.senderForTags;
@@ -660,13 +668,12 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
       addressStore: this.addressStore,
       aztecNode: this.aztecNode,
       senderTaggingStore: this.senderTaggingStore,
-      recipientTaggingStore: this.recipientTaggingStore,
-      messagingSecretSourcesStore: this.messagingSecretSourcesStore,
       caches: this.caches,
       noteService: this.noteService,
       capsuleService: this.capsuleService,
       factService: this.factService,
-      privateEventStore: this.privateEventStore,
+      logService: this.logService,
+      eventService: this.eventService,
       txResolver: this.txResolver,
       contractSyncService: this.contractSyncService,
       changeSetId: this.changeSetId,

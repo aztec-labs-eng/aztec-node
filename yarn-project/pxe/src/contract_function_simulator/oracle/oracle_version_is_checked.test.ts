@@ -7,27 +7,22 @@ import { OracleVersionCheckContractArtifact } from '@aztec-labs/noir-test-contra
 import { type ACIRCallback, WASMSimulator, toACVMWitness } from '@aztec-labs/simulator/client';
 import { FunctionSelector, FunctionType, countArgumentsSize } from '@aztec-labs/stdlib/abi';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import type { L2TipsProvider } from '@aztec-labs/stdlib/block';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/server';
 import { BlockHeader, CallContext } from '@aztec-labs/stdlib/tx';
 import { mock } from 'jest-mock-extended';
 
 import type { ContractClassService } from '../../contract/contract_class_service.js';
 import type { ContractSyncService } from '../../contract/contract_sync_service.js';
+import type { EventService } from '../../events/event_service.js';
+import type { LogService } from '../../logs/log_service.js';
 import type { TxResolverService } from '../../messages/tx_resolver_service.js';
 import { NoteService } from '../../notes/note_service.js';
 import { ORACLE_VERSION_MAJOR, ORACLE_VERSION_MINOR } from '../../oracle_version.js';
-import { createPxeCaches } from '../../pxe_caches.js';
 import type { AddressStore } from '../../storage/address_store/address_store.js';
-import { CapsuleService } from '../../storage/capsule_store/capsule_service.js';
-import type { CapsuleStore } from '../../storage/capsule_store/capsule_store.js';
+import type { CapsuleService } from '../../storage/capsule_store/capsule_service.js';
 import type { ContractStore } from '../../storage/contract_store/contract_store.js';
-import { FactService } from '../../storage/fact_store/index.js';
-import type { FactStore } from '../../storage/fact_store/index.js';
+import type { FactService } from '../../storage/fact_store/index.js';
 import type { NoteStore } from '../../storage/note_store/note_store.js';
-import type { PrivateEventStore } from '../../storage/private_event_store/private_event_store.js';
-import type { MessagingSecretSourcesStore } from '../../storage/tagging_store/messaging_secret_sources_store.js';
-import type { RecipientTaggingStore } from '../../storage/tagging_store/recipient_tagging_store.js';
 import { AnchoredContractData } from '../anchored_contract_data.js';
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
 import { containsEphemeralArray, getParameterTypes, getReturnTypes } from '../ephemeral_array_values.js';
@@ -44,14 +39,8 @@ describe('Oracle Version Check test suite', () => {
   let keyStore: ReturnType<typeof mock<KeyStore>>;
   let addressStore: ReturnType<typeof mock<AddressStore>>;
   let aztecNode: ReturnType<typeof mock<AztecNode>>;
-  let recipientTaggingStore: ReturnType<typeof mock<RecipientTaggingStore>>;
-  let messagingSecretSourcesStore: ReturnType<typeof mock<MessagingSecretSourcesStore>>;
-  let capsuleStore: ReturnType<typeof mock<CapsuleStore>>;
-  let factStore: ReturnType<typeof mock<FactStore>>;
-  let privateEventStore: ReturnType<typeof mock<PrivateEventStore>>;
   let contractSyncService: ReturnType<typeof mock<ContractSyncService>>;
   let txResolver: ReturnType<typeof mock<TxResolverService>>;
-  let l2TipsStore: ReturnType<typeof mock<L2TipsProvider>>;
   let contractAddress: AztecAddress;
   let anchorBlockHeader: BlockHeader;
 
@@ -61,14 +50,8 @@ describe('Oracle Version Check test suite', () => {
     keyStore = mock<KeyStore>();
     addressStore = mock<AddressStore>();
     aztecNode = mock<AztecNode>();
-    recipientTaggingStore = mock<RecipientTaggingStore>();
-    messagingSecretSourcesStore = mock<MessagingSecretSourcesStore>();
-    capsuleStore = mock<CapsuleStore>();
-    factStore = mock<FactStore>();
-    privateEventStore = mock<PrivateEventStore>();
     contractSyncService = mock<ContractSyncService>();
     txResolver = mock<TxResolverService>();
-    l2TipsStore = mock<L2TipsProvider>();
 
     anchorBlockHeader = BlockHeader.random();
     contractAddress = await AztecAddress.random();
@@ -172,19 +155,16 @@ describe('Oracle Version Check test suite', () => {
         keyStore,
         addressStore,
         aztecNode,
-        recipientTaggingStore,
-        messagingSecretSourcesStore,
-        caches: createPxeCaches(),
         noteService: new NoteService(noteStore, aztecNode, anchorBlockHeader, [], 'test'),
-        capsuleService: new CapsuleService(capsuleStore, []),
-        factService: new FactService(factStore, []),
-        privateEventStore,
+        capsuleService: mock<CapsuleService>(),
+        factService: mock<FactService>(),
+        logService: mock<LogService>(),
+        eventService: mock<EventService>(),
         txResolver,
         contractSyncService,
         changeSetId: 'test',
         noteCache: undefined,
         scopes: [],
-        l2TipsStore,
         simulator,
         utilityExecutor: () => Promise.resolve(),
         transientArrayService: new TransientArrayService(),

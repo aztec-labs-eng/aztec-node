@@ -16,4 +16,5 @@ export { ContractSyncService } from '../../contract/contract_sync_service.js';
 export { ContractClassService } from '../../contract/contract_class_service.js';
 export { type PxeCaches, createPxeCaches } from '../../pxe_caches.js';
 export { AnchoredContractData } from '../../contract_function_simulator/anchored_contract_data.js';
+export { buildServices } from '../../contract_function_simulator/build_services.js';
 export { reserveTaggingIndex } from '../../tagging/index.js';

@@ -70,13 +70,14 @@ describe('validateAndStoreEvents', () => {
     const anchorBlockHeader = makeBlockHeader(0, { blockNumber });
 
     logger = mock<Logger>();
-    eventService = new EventService(anchorBlockHeader, privateEventStore, 'test', logger);
+    eventService = new EventService(anchorBlockHeader, privateEventStore, [recipient], 'test', logger);
   });
 
   async function runStoreEvent(
     overrides: {
       eventContent?: Fr[];
       eventCommitment?: Fr;
+      scope?: AztecAddress;
       validationTxDataMap?: Map<string, EventValidationTxData>;
     } = {},
   ) {
@@ -90,7 +91,7 @@ describe('validateAndStoreEvents', () => {
     };
 
     const map = overrides.validationTxDataMap ?? defaultValidationTxDataMap();
-    await eventService.validateAndStoreEvents([request], recipient, map);
+    await eventService.validateAndStoreEvents([request], overrides.scope ?? recipient, map);
 
     await privateEventStore.commitChangeSet('test');
     privateEventStore.beginChangeSet('test');
@@ -130,6 +131,11 @@ describe('validateAndStoreEvents', () => {
 
     expect(result.length).toEqual(0);
     expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/content does not hash to the provided commitment/));
+  });
+
+  it('should throw when the scope is not allowed', async () => {
+    const scope = await AztecAddress.random();
+    await expect(runStoreEvent({ scope })).rejects.toThrow(`Scope ${scope} is not in the allowed scopes list`);
   });
 
   it('should store event for later retrieval', async () => {

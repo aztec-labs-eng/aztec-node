@@ -11,6 +11,7 @@ import type { BlockHeader } from '@aztec-labs/stdlib/tx';
 
 import type { NoteOrigin } from '../contract_function_simulator/noir-structs/note_origin.js';
 import type { NoteValidationRequest } from '../contract_function_simulator/noir-structs/note_validation_request.js';
+import { assertAllowedScope } from '../storage/allowed_scopes.js';
 import type { NoteStore } from '../storage/note_store/note_store.js';
 import type { ChangeSetId } from '../storage/staged_write_coordinator.js';
 
@@ -142,7 +143,7 @@ export class NoteService {
    * so we must store both the note hash and nullifier block information.
    *
    * @param requests - The notes to validate and store.
-   * @param scope - The scope under which the notes are being stored.
+   * @param scope - The scope under which the notes are being stored. Must be one of the service's scopes.
    * @param validationTxData - The onchain context of each request's tx, keyed by `TxHash.toString()`. Must contain
    * entries for every request's txHash; missing entries are treated as a node bug and cause an error.
    */
@@ -151,6 +152,11 @@ export class NoteService {
     scope: AztecAddress,
     validationTxData: ReadonlyMap<string, NoteValidationTxData>,
   ): Promise<void> {
+    // Storing a note for an account that is not in scope is not unsafe, as we only store notes that the contract
+    // validated and that exist onchain. We currently have no use case for it however, and so we forbid this to err on
+    // the side of safety: only the stores of accounts in scope can be accessed during a run.
+    assertAllowedScope(scope, this.scopes);
+
     if (requests.length === 0) {
       return;
     }

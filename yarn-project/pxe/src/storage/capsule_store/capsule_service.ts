@@ -16,26 +16,20 @@ export class CapsuleService {
   constructor(
     private readonly capsuleStore: CapsuleStore,
     allowedScopes: AztecAddress[],
+    private readonly changeSetId: ChangeSetId,
   ) {
     // The zero address denotes the global capsule scope, which is always permitted.
     this.allowedScopes = [...allowedScopes, AztecAddress.ZERO];
   }
 
-  setCapsule(
-    contractAddress: AztecAddress,
-    slot: Fr,
-    capsule: Fr[],
-    changeSetId: ChangeSetId,
-    scope: AztecAddress,
-  ): Promise<void> {
+  setCapsule(contractAddress: AztecAddress, slot: Fr, capsule: Fr[], scope: AztecAddress): Promise<void> {
     assertAllowedScope(scope, this.allowedScopes);
-    return this.capsuleStore.setCapsule(contractAddress, slot, capsule, changeSetId, scope);
+    return this.capsuleStore.setCapsule(contractAddress, slot, capsule, this.changeSetId, scope);
   }
 
   async getCapsule(
     contractAddress: AztecAddress,
     slot: Fr,
-    changeSetId: ChangeSetId,
     scope: AztecAddress,
     transientCapsules?: Capsule[],
   ): Promise<Fr[] | null> {
@@ -49,12 +43,14 @@ export class CapsuleService {
         (c.scope ?? AztecAddress.ZERO).equals(scope),
     )?.data;
 
-    return maybeTransientCapsule ?? (await this.capsuleStore.getCapsule(contractAddress, slot, changeSetId, scope));
+    return (
+      maybeTransientCapsule ?? (await this.capsuleStore.getCapsule(contractAddress, slot, this.changeSetId, scope))
+    );
   }
 
-  deleteCapsule(contractAddress: AztecAddress, slot: Fr, changeSetId: ChangeSetId, scope: AztecAddress): Promise<void> {
+  deleteCapsule(contractAddress: AztecAddress, slot: Fr, scope: AztecAddress): Promise<void> {
     assertAllowedScope(scope, this.allowedScopes);
-    return this.capsuleStore.deleteCapsule(contractAddress, slot, changeSetId, scope);
+    return this.capsuleStore.deleteCapsule(contractAddress, slot, this.changeSetId, scope);
   }
 
   copyCapsule(
@@ -62,10 +58,9 @@ export class CapsuleService {
     srcSlot: Fr,
     dstSlot: Fr,
     numEntries: number,
-    changeSetId: ChangeSetId,
     scope: AztecAddress,
   ): Promise<void> {
     assertAllowedScope(scope, this.allowedScopes);
-    return this.capsuleStore.copyCapsule(contractAddress, srcSlot, dstSlot, numEntries, changeSetId, scope);
+    return this.capsuleStore.copyCapsule(contractAddress, srcSlot, dstSlot, numEntries, this.changeSetId, scope);
   }
 }
