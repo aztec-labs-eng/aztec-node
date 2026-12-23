@@ -76,6 +76,7 @@ import {
   TxStatus,
 } from '@aztec-labs/stdlib/tx';
 import { Buffer } from 'buffer';
+import { createCipheriv } from 'crypto';
 import { mock } from 'jest-mock-extended';
 import type { _MockProxy } from 'jest-mock-extended/lib/Mock.js';
 
@@ -104,6 +105,7 @@ import { ContractFunctionSimulator } from '../contract_function_simulator.js';
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
 import { ExecutionNoteCache } from '../execution_note_cache.js';
 import { BoundedVec } from '../noir-structs/bounded_vec.js';
+import { encodeBytesAsFields } from '../noir-structs/bytes_as_fields.js';
 import type { EmbeddedCurvePoint } from '../noir-structs/embedded_curve_point.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import { EventValidationRequest } from '../noir-structs/event_validation_request.js';
@@ -799,6 +801,61 @@ describe('Utility Execution test suite', () => {
         const ephPksArray = EphemeralArray.fromValues<EmbeddedCurvePoint>(service, [ephPk]);
         await expect(utilityExecutionOracle.getSharedSecrets(owner, ephPksArray, contractAddress)).rejects.toThrow(
           /not in the allowed scopes/,
+        );
+      });
+    });
+
+    describe('decryptAes256', () => {
+      const iv = times(16, i => i);
+      const symKey = times(32, i => 16 + i);
+      const plaintext = Buffer.from(times(40, i => 100 + i));
+      const encrypt = () => {
+        const cipher = createCipheriv('aes-256-cbc', Buffer.from(symKey), Buffer.from(iv));
+        return Buffer.concat([cipher.update(plaintext), cipher.final()]);
+      };
+
+      it('decrypts the whole ciphertext from offset zero', async () => {
+        const ciphertext = encodeBytesAsFields(encrypt(), 2);
+
+        const result = await utilityExecutionOracle.decryptAes256(ciphertext, 0, iv, symKey);
+
+        expect(result).toEqual(Option.some(encodeBytesAsFields(plaintext, 2)));
+      });
+
+      it('ignores the bytes before the offset', async () => {
+        const ciphertext = encodeBytesAsFields(Buffer.concat([Buffer.from([7, 7, 7]), encrypt()]), 2);
+
+        const result = await utilityExecutionOracle.decryptAes256(ciphertext, 3, iv, symKey);
+
+        expect(result).toEqual(Option.some(encodeBytesAsFields(plaintext, 2)));
+      });
+
+      it('returns none for the wrong key', async () => {
+        const ciphertext = encodeBytesAsFields(encrypt(), 2);
+
+        const result = await utilityExecutionOracle.decryptAes256(
+          ciphertext,
+          0,
+          iv,
+          times(32, () => 0),
+        );
+
+        expect(result.isNone()).toBe(true);
+      });
+
+      it('returns none for an empty range', async () => {
+        const ciphertext = encodeBytesAsFields(encrypt(), 2);
+
+        const result = await utilityExecutionOracle.decryptAes256(ciphertext, ciphertext.numBytes, iv, symKey);
+
+        expect(result.isNone()).toBe(true);
+      });
+
+      it('rejects an offset past the end of the ciphertext', async () => {
+        const ciphertext = encodeBytesAsFields(Buffer.alloc(16), 2);
+
+        await expect(utilityExecutionOracle.decryptAes256(ciphertext, 17, iv, symKey)).rejects.toThrow(
+          'Cannot decrypt from byte 17 of a ciphertext of 16 byte(s)',
         );
       });
     });

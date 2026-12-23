@@ -28,17 +28,18 @@ function adaptBufferSize(originalBuf: Buffer) {
 export function toACVMField(
   value: AztecAddress | EthAddress | Fr | Buffer | boolean | number | bigint | ACVMField,
 ): ACVMField {
-  let buffer;
-  if (Buffer.isBuffer(value)) {
-    buffer = value;
-  } else if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'bigint') {
-    buffer = new Fr(value).toBuffer();
-  } else if (typeof value === 'string') {
-    buffer = Fr.fromHexString(value).toBuffer();
-  } else {
-    buffer = value.toBuffer();
+  // Formatting a field directly is several times faster than going through a Buffer, which adds up over the thousands
+  // of fields converted while executing a transaction.
+  if (value instanceof Fr) {
+    return value.toString();
   }
-  return bufferToHex(adaptBufferSize(buffer));
+  if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'bigint') {
+    return new Fr(value).toString();
+  }
+  if (typeof value === 'string') {
+    return Fr.fromHexString(value).toString();
+  }
+  return bufferToHex(adaptBufferSize(Buffer.isBuffer(value) ? value : value.toBuffer()));
 }
 
 /**
