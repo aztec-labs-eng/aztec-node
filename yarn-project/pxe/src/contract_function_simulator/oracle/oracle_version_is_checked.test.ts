@@ -15,6 +15,7 @@ import { mock } from 'jest-mock-extended';
 import type { ContractClassService } from '../../contract/contract_class_service.js';
 import type { ContractSyncService } from '../../contract/contract_sync_service.js';
 import type { TxResolverService } from '../../messages/tx_resolver_service.js';
+import { NoteService } from '../../notes/note_service.js';
 import { ORACLE_VERSION_MAJOR, ORACLE_VERSION_MINOR } from '../../oracle_version.js';
 import { createPxeCaches } from '../../pxe_caches.js';
 import type { AddressStore } from '../../storage/address_store/address_store.js';
@@ -168,13 +169,13 @@ describe('Oracle Version Check test suite', () => {
         capsules: [],
         anchorBlockHeader,
         anchoredContractData: new AnchoredContractData(contractStore, contractClassService, anchorBlockHeader),
-        noteStore,
         keyStore,
         addressStore,
         aztecNode,
         recipientTaggingStore,
         messagingSecretSourcesStore,
         caches: createPxeCaches(),
+        noteService: new NoteService(noteStore, aztecNode, anchorBlockHeader, [], 'test'),
         capsuleService: new CapsuleService(capsuleStore, []),
         factService: new FactService(factStore, []),
         privateEventStore,
