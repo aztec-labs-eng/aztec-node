@@ -52,6 +52,7 @@ EXCLUDED_VARS_ARRAY=(
 
     # System environment variables
     "PATH"
+    "LD_LIBRARY_PATH"
     "HOME"
     "USER"
     "SHELL"

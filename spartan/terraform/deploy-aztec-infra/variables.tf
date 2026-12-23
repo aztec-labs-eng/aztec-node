@@ -1025,6 +1025,83 @@ variable "BB_USE_BOOSTED" {
   default     = false
 }
 
+variable "PROVER_AGENT_GPU_ENABLED" {
+  description = "Whether prover agents schedule on GPU nodes and enable GPU proving in boosted bb."
+  type        = bool
+  default     = false
+}
+
+variable "PROVER_AGENT_GPU_SPOT" {
+  description = "Whether GPU prover agents target spot GPU nodes (pool=gpu-spot) rather than on-demand GPU nodes (pool=gpu)."
+  type        = bool
+  default     = false
+}
+
+variable "PROVER_AGENT_GPU_TYPE" {
+  description = "GKE GPU accelerator label for prover agent GPU nodes (e.g. nvidia-l4, nvidia-rtx-pro-6000)."
+  type        = string
+  default     = "nvidia-l4"
+
+  validation {
+    condition     = contains(["nvidia-l4", "nvidia-rtx-pro-6000"], var.PROVER_AGENT_GPU_TYPE)
+    error_message = "PROVER_AGENT_GPU_TYPE must be one of: nvidia-l4, nvidia-rtx-pro-6000."
+  }
+}
+
+variable "PROVER_AGENT_GPU_COUNT" {
+  description = "Number of GPUs requested per prover agent pod when PROVER_AGENT_GPU_ENABLED is true."
+  type        = number
+  default     = 1
+}
+
+variable "PROVER_AGENT_GPU_ALL_KERNELS" {
+  description = "Enable full GPU UltraFlavor prover kernels (BBREF_GPU_*) in addition to GPU BN254 MSMs."
+  type        = bool
+  default     = true
+}
+
+variable "PROVER_AGENT_GPU_CPU_REQUEST" {
+  description = "Optional CPU request override for GPU prover agent pods."
+  type        = string
+  nullable    = true
+  default     = null
+}
+
+variable "PROVER_AGENT_GPU_CPU_LIMIT" {
+  description = "Optional CPU limit override for GPU prover agent pods."
+  type        = string
+  nullable    = true
+  default     = null
+}
+
+variable "PROVER_AGENT_GPU_MEMORY_REQUEST" {
+  description = "Optional memory request override for GPU prover agent pods."
+  type        = string
+  nullable    = true
+  default     = null
+}
+
+variable "PROVER_AGENT_GPU_MEMORY_LIMIT" {
+  description = "Optional memory request override for GPU prover agent pods."
+  type        = string
+  nullable    = true
+  default     = null
+}
+
+variable "PROVER_AGENT_GPU_HARDWARE_CONCURRENCY" {
+  description = "Optional HARDWARE_CONCURRENCY override for GPU prover agent pods."
+  type        = string
+  nullable    = true
+  default     = null
+}
+
+variable "PROVER_AGENT_BB_BOOSTED_POOL_SIZE" {
+  description = "Optional override for BB_BOOSTED_POOL_SIZE (number of pooled boosted bb processes per GPU pod; defaults to 1 when BB_USE_GPU=true)."
+  type        = number
+  nullable    = true
+  default     = null
+}
+
 variable "L1_TX_FAILED_STORE" {
   description = "Optional GCS/URI to store failed L1 transaction inputs (e.g. gs://bucket/path)"
   type        = string

@@ -96,6 +96,10 @@ class InvalidProofError extends ProvingError {}
 export interface BBProverConfig extends BBConfig, ACVMConfig {
   /** Optional boosted bb for proof generation only. Verification always uses bbBinaryPath. */
   bbBoostedBinaryPath?: string;
+  /** Enable GPU proving mode (pools long-lived boosted bb processes to keep CUDA context and SRS resident). */
+  bbUseGpu?: boolean;
+  /** Optional pool size for long-lived boosted bb processes. Defaults to 1 when bbUseGpu is enabled. */
+  bbBoostedPoolSize?: number;
   /** Threads for each bb process that generates a proof. Defaults to bb.js's min(16, CPUs). */
   bbProverThreads?: number;
   // list of circuits supported by this prover. defaults to all circuits if empty
@@ -120,11 +124,19 @@ export class BBNativeRollupProver implements ServerCircuitProver {
     ) {
       throw new Error(`bbProverThreads must be a positive integer, got ${config.bbProverThreads}`);
     }
+    if (
+      config.bbBoostedPoolSize !== undefined &&
+      (!Number.isSafeInteger(config.bbBoostedPoolSize) || config.bbBoostedPoolSize < 1)
+    ) {
+      throw new Error(`bbBoostedPoolSize must be a positive integer, got ${config.bbBoostedPoolSize}`);
+    }
     this.instrumentation = new ProverInstrumentation(telemetry, 'BBNativeRollupProver');
     const options = { logger, debugDir: config.bbDebugOutputDir, threads: config.bbProverThreads };
     this.stableFactory = new BBJsFactory(config.bbBinaryPath, options);
     if (config.bbBoostedBinaryPath) {
-      this.boostedFactory = new BBJsFactory(config.bbBoostedBinaryPath, options);
+      const poolSize = config.bbBoostedPoolSize ?? (config.bbUseGpu ? 1 : undefined);
+      const boostedOptions = poolSize !== undefined ? { ...options, poolSize, respawn: true } : options;
+      this.boostedFactory = new BBJsFactory(config.bbBoostedBinaryPath, boostedOptions);
     }
   }
 
@@ -145,8 +157,11 @@ export class BBNativeRollupProver implements ServerCircuitProver {
     logger.info(`Using bb.js API with binary at ${config.bbBinaryPath}`);
     if (config.bbBoostedBinaryPath) {
       await fs.access(config.bbBoostedBinaryPath, fs.constants.X_OK);
+      const poolSize = config.bbBoostedPoolSize ?? (config.bbUseGpu ? 1 : undefined);
       logger.info(`Using boosted bb at ${config.bbBoostedBinaryPath} for proof generation only`, {
         bbBoostedBinaryPath: config.bbBoostedBinaryPath,
+        bbUseGpu: Boolean(config.bbUseGpu),
+        bbBoostedPoolSize: poolSize,
       });
     }
     logger.info(`Using noir-execute at ${config.noirExecuteBinaryPath}`, {

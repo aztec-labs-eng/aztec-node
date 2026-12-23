@@ -32,6 +32,12 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `BB_USE_GPU` and `BB_BOOSTED_POOL_SIZE` enable pooled GPU proving on prover agents
+
+Set `BB_USE_GPU=true` alongside `BB_USE_BOOSTED=true` and `BB_BOOSTED_BINARY_PATH` to pool long-lived boosted `bb` processes across proofs so the CUDA context, GPU SRS, and caches stay resident. By default `BB_USE_GPU=true` pools a single boosted process (`BB_BOOSTED_POOL_SIZE=1`) so multiple `PROVER_AGENT_COUNT` workers can overlap CPU witness generation and stable verification onto one GPU without duplicating VRAM; set `BB_BOOSTED_POOL_SIZE` to a positive integer to override the pool size.
+
+**Migration**: none. Both variables are optional and disabled by default.
+
 ### `BB_PROVER_THREADS` sets the thread count for proving bb processes
 
 Set `BB_PROVER_THREADS` on a prover agent or prover node to control how many threads each `bb` proving process uses (for both `BB_BINARY_PATH` and `BB_BOOSTED_BINARY_PATH`). Non-integer values or values below 1 are rejected when the configuration is read.
