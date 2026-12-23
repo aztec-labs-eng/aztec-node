@@ -376,9 +376,8 @@ export class PXE {
       readCachedNode,
       store,
       anchorBlockStore,
-      stagedStores,
+      [...stagedStores, contractSyncService],
       l2TipsStore,
-      contractSyncService,
       config,
       bindings,
     );
