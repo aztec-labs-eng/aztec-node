@@ -7,7 +7,6 @@ export const RELAY_ERROR_REASONS = [
   'wrong_field_count',
   'payload_hash_out_of_range',
   'unused_bits_set',
-  'max_args_len_out_of_range',
   'missing_deadline',
   'latency_terms_mismatch',
   'invalid_proof_only_terms',
@@ -35,6 +34,7 @@ export const RELAY_ERROR_REASONS = [
   'message_flag_mismatch',
   'invalid_handler_flags',
   'invalid_handler_data',
+  'max_args_len_out_of_range',
   'args_too_long',
   // Message lookup
   'source_transaction_not_found',

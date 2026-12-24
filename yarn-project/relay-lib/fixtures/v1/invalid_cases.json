@@ -108,21 +108,6 @@
       "reason": "unused_bits_set"
     },
     {
-      "name": "max_args_len_above_limit",
-      "description": "Maximum arguments length of 65,537 bytes",
-      "operation": "decodeCore",
-      "input": {
-        "words": [
-          "0x0000000000000000000000000000000000000000000000000000000000000004",
-          "0x0000000000000000000000000000000000000000000000000000000000000005",
-          "0x006196ba7d3f27dbcbe58be349dc9f9d36f82d3f5bb06a94ba442dea0f42e346",
-          "0x00000000000000000000000000002ee000000000000186a000010001000493e0",
-          "0x000000713fc1100000000000000000012c0071410480000000000000000000c8"
-        ]
-      },
-      "reason": "max_args_len_out_of_range"
-    },
-    {
       "name": "execution_without_deadline",
       "description": "Payload hash with no execution deadline",
       "operation": "decodeCore",
@@ -1332,6 +1317,24 @@
       "reason": "invalid_handler_data"
     },
     {
+      "name": "max_args_len_above_limit",
+      "description": "Limit one byte above the protocol limit, for a call that fits in both",
+      "operation": "validateDispatch",
+      "input": {
+        "payload": {
+          "payloadType": "0x00000001",
+          "target": "0x0000000000000000000000000000000000000008",
+          "selector": "0x11223344",
+          "flags": "0x00",
+          "fixedArgs": "0x0000000000000000000000000000000000000000000000000000000000000007",
+          "messages": [],
+          "handlerData": "0x"
+        },
+        "maxArgsLen": "65537"
+      },
+      "reason": "max_args_len_out_of_range"
+    },
+    {
       "name": "fixed_args_above_limit",
       "description": "Fixed arguments one byte above the limit",
       "operation": "validateDispatch",
@@ -1982,6 +1985,33 @@
       "reason": "unexpected_request_witness"
     },
     {
+      "name": "execute_max_args_len_above_limit",
+      "description": "Request whose limit is one byte above the protocol limit",
+      "operation": "buildRelayCall",
+      "input": {
+        "core": [
+          "0x0000000000000000000000000000000000000000000000000000000000000004",
+          "0x0000000000000000000000000000000000000000000000000000000000000005",
+          "0x006196ba7d3f27dbcbe58be349dc9f9d36f82d3f5bb06a94ba442dea0f42e346",
+          "0x00000000000000000000000000002ee000000000000186a000010001000493e0",
+          "0x000000713fc1100000000000000000012c0071410480000000000000000000c8"
+        ],
+        "payload": {
+          "payloadType": "0x00000001",
+          "target": "0x0000000000000000000000000000000000000008",
+          "selector": "0x11223344",
+          "flags": "0x00",
+          "fixedArgs": "0x0000000000000000000000000000000000000000000000000000000000000007",
+          "messages": [],
+          "handlerData": "0x"
+        },
+        "relayerInputs": {
+          "witnesses": []
+        }
+      },
+      "reason": "max_args_len_out_of_range"
+    },
+    {
       "name": "resolved_args_above_limit",
       "description": "Resolved arguments that exceed the limit only once padded",
       "operation": "buildRelayCall",
@@ -2008,6 +2038,49 @@
         }
       },
       "reason": "args_too_long"
+    },
+    {
+      "name": "relay_domain_rollup_version_33_bits",
+      "description": "Relay domain for rollup version 2^32",
+      "operation": "computeRelayDomain",
+      "input": {
+        "deployment": {
+          "l1ChainId": "1",
+          "rollupVersion": "4294967296",
+          "ledger": "0x0000000000000000000000000000000000000000000000000000000000000002",
+          "vault": "0x0000000000000000000000000000000000000003"
+        }
+      },
+      "reason": "value_out_of_range"
+    },
+    {
+      "name": "withdrawal_domain_rollup_version_33_bits",
+      "description": "Withdrawal domain for rollup version 2^32",
+      "operation": "computeWithdrawalDomain",
+      "input": {
+        "deployment": {
+          "l1ChainId": "1",
+          "rollupVersion": "4294967296",
+          "ledger": "0x0000000000000000000000000000000000000000000000000000000000000002",
+          "vault": "0x0000000000000000000000000000000000000003"
+        }
+      },
+      "reason": "value_out_of_range"
+    },
+    {
+      "name": "leaf_rollup_version_33_bits",
+      "description": "Message leaf for rollup version 2^32",
+      "operation": "computeLedgerMessageLeaf",
+      "input": {
+        "content": "0x0000000000000000000000000000000000000000000000000000000000000009",
+        "deployment": {
+          "l1ChainId": "1",
+          "rollupVersion": "4294967296",
+          "ledger": "0x0000000000000000000000000000000000000000000000000000000000000002",
+          "vault": "0x0000000000000000000000000000000000000003"
+        }
+      },
+      "reason": "value_out_of_range"
     },
     {
       "name": "credit_zero_app",

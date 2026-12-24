@@ -16,7 +16,7 @@ export const MAX_TARGET_ARGS_LENGTH = 65_536;
 export type RelayTerms = {
   /** Gas units covering the target call and the executor's maximum overhead (uint32). */
   maxTotalGasLimit: number;
-  /** Limit on the encoded arguments of the target call, in bytes (uint32, at most 65,536). */
+  /** Limit on the encoded arguments of the target call, in bytes (uint32). Above 65,536, execution is rejected. */
   maxArgsLen: number;
   /** Cap on the total reimbursement per gas, in AZTEC base units (uint64). */
   maxAztecPerGas: bigint;
@@ -177,7 +177,10 @@ export function assertRelayCoreRanges(core: RelayCore): void {
   assertUnusedBits(core.a, core.b);
 }
 
-/** Returns whether the core is for an execution or just for a proof reward, rejecting terms that fit neither. */
+/**
+ * Returns whether the core is for an execution or just for a proof reward, rejecting terms that fit neither. It accepts
+ * an arguments limit above the one of the protocol, which prevents the execution of a request but not its settlement.
+ */
 export function getRelayMode(core: RelayCore): RelayMode {
   assertRelayCoreRanges(core);
   const terms = unpackRelayTerms(core);
@@ -198,12 +201,6 @@ export function getRelayMode(core: RelayCore): RelayMode {
   }
   if (terms.deadline === 0n) {
     throw new RelayCodecError('missing_deadline', 'A request with a payload hash must have an execution deadline');
-  }
-  if (terms.maxArgsLen > MAX_TARGET_ARGS_LENGTH) {
-    throw new RelayCodecError(
-      'max_args_len_out_of_range',
-      `Maximum arguments length ${terms.maxArgsLen} exceeds ${MAX_TARGET_ARGS_LENGTH}`,
-    );
   }
   return 'execution';
 }

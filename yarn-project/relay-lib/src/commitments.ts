@@ -15,6 +15,7 @@ const WITHDRAWAL_DOMAIN_TAG = 'AZTEC_RELAY_WITHDRAWAL_V1';
 /** The ledger and vault pair that a request or withdrawal belongs to. Take it from trusted configuration. */
 export type RelayDeployment = {
   l1ChainId: number;
+  /** Must fit in 32 bits. */
   rollupVersion: number;
   /** The L2 contract that holds the balances of the apps. */
   ledger: AztecAddress;
@@ -63,8 +64,8 @@ export function computeLedgerMessageLeaf(content: Fr, deployment: RelayDeploymen
     l2Sender: deployment.ledger,
     l1Recipient: deployment.vault,
     content,
-    rollupVersion: uintField(deployment.rollupVersion, 'rollupVersion'),
-    chainId: uintField(deployment.l1ChainId, 'l1ChainId'),
+    rollupVersion: uintField(deployment.rollupVersion, 32, 'rollupVersion'),
+    chainId: uintField(deployment.l1ChainId, 64, 'l1ChainId'),
   });
 }
 
@@ -85,14 +86,14 @@ function computeDomain(tag: string, { l1ChainId, rollupVersion, ledger, vault }:
   paddedTag.write(tag, 'ascii');
   return sha256ToField([
     paddedTag,
-    uintField(l1ChainId, 'l1ChainId'),
-    uintField(rollupVersion, 'rollupVersion'),
+    uintField(l1ChainId, 64, 'l1ChainId'),
+    uintField(rollupVersion, 32, 'rollupVersion'),
     ledger,
     vault.toField(),
   ]);
 }
 
-function uintField(value: number, name: string): Fr {
-  assertUint(value, 64, name);
+function uintField(value: number, bits: number, name: string): Fr {
+  assertUint(value, bits, name);
   return new Fr(value);
 }

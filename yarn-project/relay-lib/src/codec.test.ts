@@ -7,10 +7,12 @@ import { FunctionSelector } from '@aztec-labs/stdlib/abi';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 import { Buffer } from 'buffer';
+import type { Hex } from 'viem';
 
 import {
   type RelayTerms,
   computeReservation,
+  getRelayMode,
   packRelayTerms,
   relayCoreFromAbi,
   relayCoreFromFields,
@@ -20,7 +22,7 @@ import {
 } from './core.js';
 import { decodeDebitArgs, decodeDebitCalldata, encodeDebitArgs, encodeDebitCalldata } from './debit_call.js';
 import { RelayCodecError, type RelayErrorReason } from './errors.js';
-import { type ExecutionPayload, RelayPayloadType, computePayloadHash } from './payload.js';
+import { type ExecutionPayload, RelayPayloadType, computePayloadHash, validateDispatch } from './payload.js';
 import { decodeExecutionPayload, decodeRequestPayload, encodeExecutionPayload } from './payload_stream.js';
 import { type MessageReference, resolveMessageReferences } from './references.js';
 import { assembleTargetArgs, splitTargetCalldata } from './target_args.js';
@@ -77,6 +79,27 @@ describe('relay codec', () => {
     expect(relayCoreFromFields(relayCoreToFields(core))).toEqual(core);
     expect(relayCoreFromAbi(relayCoreToAbi(core))).toEqual(core);
     expectReason(() => relayCoreFromFields(relayCoreToFields(core).slice(1)), 'wrong_field_count');
+  });
+
+  it.each<[string, Hex]>([
+    ['odd-length', `0x${'1'.repeat(63)}`],
+    ['short', `0x${'11'.repeat(31)}`],
+    ['non-hex', `0x${'zz'.repeat(32)}`],
+  ])('rejects %s words in the L1 struct', (_, word) => {
+    const request = relayCoreToAbi(makeCore(makePayload()));
+    expectReason(() => relayCoreFromAbi({ ...request, app: word }), 'non_canonical_field');
+    expectReason(() => relayCoreFromAbi({ ...request, salt: word }), 'non_canonical_field');
+    expectReason(() => relayCoreFromAbi({ ...request, payloadHash: word }), 'payload_hash_out_of_range');
+  });
+
+  it('decodes a request whose arguments limit only prevents its execution', () => {
+    const payload = makePayload();
+    const core = { ...makeCore(payload), ...packRelayTerms({ ...terms, maxArgsLen: 65_537 }) };
+    const decoded = decodeDebitArgs(encodeDebitArgs(core, payload));
+    expect(decoded.core).toEqual(core);
+    expect(getRelayMode(decoded.core)).toBe('execution');
+    expect(decodeRequestPayload(decoded.core, decoded.payloadFields)).toEqual(payload);
+    expectReason(() => validateDispatch(payload, 65_537), 'max_args_len_out_of_range');
   });
 
   it('keeps the hints for finding messages out of the payload hash', () => {

@@ -399,6 +399,12 @@ describe('shared fixtures', () => {
           parsePayload(input.payload),
           parseRelayerInputs(input.relayerInputs),
         ),
+      computeRelayDomain: ({ deployment }: { deployment: DeploymentJson }) =>
+        computeRelayDomain(parseDeployment(deployment)),
+      computeWithdrawalDomain: ({ deployment }: { deployment: DeploymentJson }) =>
+        computeWithdrawalDomain(parseDeployment(deployment)),
+      computeLedgerMessageLeaf: ({ content, deployment }: { content: Hex; deployment: DeploymentJson }) =>
+        computeLedgerMessageLeaf(parseField(content), parseDeployment(deployment)),
       computeCredit,
     };
 

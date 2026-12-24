@@ -127,8 +127,9 @@ export function computePayloadHash(payload: ExecutionPayload): Fr {
 }
 
 /**
- * Rejects a payload that no v1 handler accepts, or whose call cannot fit in the length limit whatever the relayer
- * appends to it. Rejection only means that the request cannot be executed: it can still be settled.
+ * Rejects a payload that no v1 handler accepts, a limit above the one of the protocol, or a call that cannot fit in the
+ * limit whatever the relayer appends to it. Rejection only means that the request cannot be executed: it can still be
+ * settled.
  * @param maxArgsLen - Limit on the arguments of the target call, from the terms of the request.
  */
 export function validateDispatch(payload: ExecutionPayload, maxArgsLen: number): void {

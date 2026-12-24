@@ -50,11 +50,16 @@ export function computeTargetArgsLength(params: {
   return takesResolvedArgs ? fixedArgsLength + WORD + resolvedLength : fixedArgsLength;
 }
 
-/** Rejects target arguments above the limit of the request or the protocol. */
+/** Rejects target arguments above the limit of the request, and a limit above the one of the protocol. */
 export function assertTargetArgsLength(length: number, maxArgsLen: number): void {
-  const limit = Math.min(maxArgsLen, MAX_TARGET_ARGS_LENGTH);
-  if (length > limit) {
-    throw new RelayCodecError('args_too_long', `Target arguments need ${length} bytes but the limit is ${limit}`);
+  if (maxArgsLen > MAX_TARGET_ARGS_LENGTH) {
+    throw new RelayCodecError(
+      'max_args_len_out_of_range',
+      `Maximum arguments length ${maxArgsLen} exceeds ${MAX_TARGET_ARGS_LENGTH}`,
+    );
+  }
+  if (length > maxArgsLen) {
+    throw new RelayCodecError('args_too_long', `Target arguments need ${length} bytes but the limit is ${maxArgsLen}`);
   }
 }
 

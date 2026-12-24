@@ -59,8 +59,8 @@ export function encodeDebitCalldata(
 }
 
 /**
- * Reads the arguments of a debit call, without the selector, and checks its payment terms. It does not look at the payload,
- * so that a request can still be settled if its payload is unknown or malformed.
+ * Reads the arguments of a debit call, without the selector, and checks its payment terms. It does not look at the
+ * payload, so that a request can still be settled if its payload is unknown or malformed.
  */
 export function decodeDebitArgs(args: Fr[]): DebitCall {
   const coreEnd = DEBIT_PREFIX_FIELDS - 1;

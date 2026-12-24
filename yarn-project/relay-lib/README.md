@@ -21,9 +21,11 @@ Decoding has three steps, so that a request can still be settled if its payload 
 const { core, payloadFields } = decodeDebitCalldata(selector, calldata); // Enough to identify and settle the request
 const payload = decodeRequestPayload(core, payloadFields); // Checks the encoding and the payload hash
 if (payload) {
-  validateDispatch(payload, unpackRelayTerms(core).maxArgsLen); // Checks that a v1 handler accepts it
+  validateDispatch(payload, unpackRelayTerms(core).maxArgsLen); // Checks that a v1 relayer can execute it
 }
 ```
+
+Rules that only affect execution belong to the last step. For example, a request with a `maxArgsLen` above 65,536 decodes and can be settled, but `validateDispatch` rejects it.
 
 The caller still has to check that the call comes from the trusted ledger, and that the transaction sent the payment message, whose hash is `computeLedgerMessageLeaf(computeRelayRequestId(core, deployment), deployment)`.
 
