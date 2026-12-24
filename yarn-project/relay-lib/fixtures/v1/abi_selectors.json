@@ -1,0 +1,204 @@
+{
+  "schemaVersion": 1,
+  "description": "Function selectors and event topics of the L1 contracts",
+  "entries": [
+    {
+      "contract": "executor",
+      "type": "function",
+      "signature": "execute(((bytes32,bytes32,bytes32,uint256,uint256),bytes32,bytes32,bytes32,bytes,bytes,bytes,bytes),address)",
+      "selector": "0xae000f9b"
+    },
+    {
+      "contract": "executor",
+      "type": "function",
+      "signature": "getReceipt(bytes32)",
+      "selector": "0xfcecbb61"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "AZTEC()",
+      "selector": "0xc6faa466"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "GOVERNANCE()",
+      "selector": "0x14627834"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "INBOX()",
+      "selector": "0xb7010697"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "LEDGER()",
+      "selector": "0x4b660419"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "OUTBOX()",
+      "selector": "0x1b142ea7"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "ROLLUP()",
+      "selector": "0x9611c5c2"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "VERSION()",
+      "selector": "0xffa1ad74"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "claimable(address)",
+      "selector": "0x402914f5"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "collect(address)",
+      "selector": "0x06ec16f8"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "deposit(bytes32,uint256)",
+      "selector": "0x1de26e16"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "finalizeWithdrawal(bytes32,bytes32,uint128,address,(uint256,uint256,uint256,bytes32[])[])",
+      "selector": "0x809151b0"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "getExecutionAuthority(uint16)",
+      "selector": "0x180cb3f6"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "getFeePolicy(uint40)",
+      "selector": "0x09821b0d"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "getProofObservation(uint256,uint256)",
+      "selector": "0x3bd995d9"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "pendingCredits(bytes32)",
+      "selector": "0x38d2ac04"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "pushCredits(bytes32)",
+      "selector": "0xcab3b612"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "recordProvenCheckpoint()",
+      "selector": "0x2ec23187"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "recordProvenCheckpoint(uint8)",
+      "selector": "0xd7e6d778"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "registerExecutionAuthority(uint16,address)",
+      "selector": "0x7f9a1d10"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "scheduleFeePolicy(uint40,uint16,address)",
+      "selector": "0x16fc4cca"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
+      "signature": "settle(((bytes32,bytes32,bytes32,uint256,uint256),(uint256,uint256,uint256,bytes32[]))[])",
+      "selector": "0x81170fe3"
+    },
+    {
+      "contract": "vault",
+      "type": "event",
+      "signature": "Collected(address,uint256)",
+      "selector": "0x8c22f554c81b54107cd95e734e4ef45767214974a540f34ea4a4f8c3fc7b13c3"
+    },
+    {
+      "contract": "vault",
+      "type": "event",
+      "signature": "CreditSent(bytes32,address,bytes32,uint128,uint256)",
+      "selector": "0xb9ea9c0059204ecf5a6a8902de72e3fb0eb63cad7e2296aaa391a38f5fa74249"
+    },
+    {
+      "contract": "vault",
+      "type": "event",
+      "signature": "ExecutionAuthorityRegistered(uint16,address)",
+      "selector": "0x743acf4ddb7c9cbd5be6703878789037b79d61736c5b353ced3bf3c1a6daa3ac"
+    },
+    {
+      "contract": "vault",
+      "type": "event",
+      "signature": "FeePolicyScheduled(uint40,uint16,address)",
+      "selector": "0xccc9f30840c3c9fc035f369e3a705cd44f7283f99abdd5f6ec3fc1706171e005"
+    },
+    {
+      "contract": "vault",
+      "type": "event",
+      "signature": "LatencyTipAccrued(bytes32,address,uint80)",
+      "selector": "0xf66cc0da530e38894b1d010e09b0a5f2a72c3063efd1e87fe9f55addd808c0ed"
+    },
+    {
+      "contract": "vault",
+      "type": "event",
+      "signature": "ProofObserved(uint256,uint256,uint256,uint40)",
+      "selector": "0x2ebe2b2dce83492bde390c593150c932ee247036fbb53e31b473a3b1025777c0"
+    },
+    {
+      "contract": "vault",
+      "type": "event",
+      "signature": "ProtocolFeeAccrued(bytes32,uint8,address,uint80)",
+      "selector": "0xb2369e05b92246a5f53ff99fd63eec810d1b092a3d67c26a9784d105d12a0630"
+    },
+    {
+      "contract": "vault",
+      "type": "event",
+      "signature": "RequestSettled(bytes32,bytes32,address,uint96,uint80,uint128)",
+      "selector": "0xfa6763d970bb1a87d35fc940f0022ac906322958b4a444286eae8f87a06deb08"
+    },
+    {
+      "contract": "vault",
+      "type": "event",
+      "signature": "WithdrawalFinalized(bytes32,bytes32,address,uint128)",
+      "selector": "0xf0b39d1fbf59ea72f5f9debda65882348cfea285cae953dbba22b6cd460e43ce"
+    },
+    {
+      "contract": "resolver",
+      "type": "function",
+      "signature": "resolveRelayRequestExtraArgs((uint32,address,uint32,uint8,bytes,bytes32[],bytes),(bytes32,bytes32,bytes32,uint40,uint32,uint256,address,uint32,address,(bytes32,uint32,bytes32,uint32,uint32,uint64,uint64)),((bytes32,uint32,bytes32,uint32,uint32,uint64,uint64),uint8,(uint256,uint256,uint256,bytes32[]))[])",
+      "selector": "0x56a6691e"
+    }
+  ]
+}

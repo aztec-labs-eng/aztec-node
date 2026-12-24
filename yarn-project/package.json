@@ -51,6 +51,7 @@
     "prover-client",
     "prover-node",
     "pxe",
+    "relay-lib",
     "scripts",
     "sequencer-client",
     "simulator",
