@@ -28,7 +28,7 @@ if (payload) {
 
 Rules that only affect execution belong to the last step. For example, a request with a `maxArgsLen` above 65,536 decodes and can be settled, but `validateDispatch` rejects it.
 
-The caller still has to check that the call comes from the trusted ledger, and that the transaction sent the payment message, whose hash is `computeLedgerMessageLeaf(computeRelayRequestId(core, deployment), deployment)`.
+The caller still has to check that both the contract that the call is for and its sender are the trusted ledger, and that the transaction sent the payment message. The check of the sender matters because any contract can enqueue a call to the debit function of the ledger. That call reverts, but it is still part of the transaction, and it can have the core of a real request next to another payload. The payment message is the one whose hash is `computeLedgerMessageLeaf(computeRelayRequestId(core, deployment), deployment)`.
 
 ## Fixtures
 

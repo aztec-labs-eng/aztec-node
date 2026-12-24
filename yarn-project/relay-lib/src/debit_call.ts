@@ -48,7 +48,7 @@ export function encodeDebitArgs(core: RelayCore, payload: ExecutionPayload | und
 
 /**
  * Serializes the calldata of a debit call.
- * @param selector - Selector of the ledger's debit function for the size of the payload.
+ * @param selector - Selector of the ledger's debit function, such as `RELAY_DEBIT_SELECTOR_V1`.
  */
 export function encodeDebitCalldata(
   selector: FunctionSelector,

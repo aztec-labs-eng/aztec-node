@@ -1,3 +1,4 @@
+import { DomainSeparator } from '@aztec-labs/constants';
 import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -5,7 +6,7 @@ import { readTestData } from '@aztec-labs/foundation/testing/files';
 import { RelayLedgerContract, RelayLedgerContractArtifact } from '@aztec-labs/noir-contracts.js/RelayLedger';
 import type { PublicTxResult } from '@aztec-labs/stdlib/avm';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { computePublicDataTreeLeafSlot, deriveStorageSlotInMap } from '@aztec-labs/stdlib/hash';
+import { computeLogTag, computePublicDataTreeLeafSlot, deriveStorageSlotInMap } from '@aztec-labs/stdlib/hash';
 import { L2ToL1Message, ScopedL2ToL1Message } from '@aztec-labs/stdlib/messaging';
 import { NativeWorldStateService } from '@aztec-labs/world-state/native';
 
@@ -63,16 +64,25 @@ describe('Public TX simulator apps tests: RelayLedger contract', () => {
     return publicTxEffect.publicDataWrites.findLast(write => write.leafSlot.equals(leafSlot))?.value.toBigInt();
   };
 
-  const simulate = (requests: Request[]) =>
+  // Without a function name, the arguments are the raw calldata.
+  const getDebitCall = ({ debitArgs }: Request) => ({
+    sender: ledger,
+    address: ledger,
+    args: [debitSelector, ...debitArgs],
+  });
+
+  const simulate = (requests: Request[], setupRequests: Request[] = []) =>
     tester.simulateTx(
       sender,
-      /*setupCalls=*/ [],
-      // Without a function name, the arguments are the raw calldata.
-      requests.map(({ debitArgs }) => ({ sender: ledger, address: ledger, args: [debitSelector, ...debitArgs] })),
+      setupRequests.map(getDebitCall),
+      requests.map(getDebitCall),
       /*teardownCall=*/ undefined,
       /*feePayer=*/ sender,
       {
-        nonRevertible: { nullifiers: [TX_NULLIFIER] },
+        nonRevertible: {
+          nullifiers: [TX_NULLIFIER, ...setupRequests.map(r => r.nullifier)],
+          l2ToL1Msgs: setupRequests.map(r => r.message),
+        },
         revertible: { nullifiers: requests.map(r => r.nullifier), l2ToL1Msgs: requests.map(r => r.message) },
       },
     );
@@ -89,8 +99,9 @@ describe('Public TX simulator apps tests: RelayLedger contract', () => {
     expect(l2ToL1Msgs).toEqual([request.message]);
     expect(publicLogs).toHaveLength(1);
     expect(publicLogs[0].contractAddress).toEqual(ledger);
-    // The first field is the tag of the event.
-    expect(publicLogs[0].getEmittedFields().slice(1)).toEqual([app, ...rest]);
+    const { eventSelector } = RelayLedgerContract.events.RelayRequested;
+    const tag = await computeLogTag(eventSelector.toField(), DomainSeparator.EVENT_LOG_TAG);
+    expect(publicLogs[0].getEmittedFields()).toEqual([tag, app, ...rest]);
     expect(await getWrittenBalance(app, result)).toEqual(7n);
   };
 
@@ -133,5 +144,30 @@ describe('Public TX simulator apps tests: RelayLedger contract', () => {
     // The other app has no balance.
     const requests = [makeRequest(debitArgs), makeRequest([otherApp, ...debitArgs.slice(1)], 2)];
     await expectNothingRequested([app, otherApp], await simulate(requests));
+  });
+
+  it('rejects a transaction whose setup makes a request that the balance does not cover', async () => {
+    const debitArgs = getDebitArgs('vanilla');
+    await setBalance(debitArgs[0], debitArgs[1].toBigInt() - 1n);
+
+    await expect(simulate([], [makeRequest(debitArgs)])).rejects.toThrow(
+      `[SETUP] UNRECOVERABLE ERROR! Enqueued call to ${ledger}`,
+    );
+  });
+
+  it('keeps a request made in setup, and its payment, if a later public call reverts', async () => {
+    const debitArgs = getDebitArgs('vanilla');
+    const [app, reservation] = debitArgs;
+    await setBalance(app, reservation.toBigInt() + 7n);
+    const request = makeRequest(debitArgs);
+
+    const result = await simulate([makeRequest([new Fr(77), ...debitArgs.slice(1)], 2)], [request]);
+
+    expect(result.revertCode.isOK()).toBe(false);
+    const { nullifiers, l2ToL1Msgs, publicLogs } = result.publicTxEffect;
+    expect(nullifiers).toEqual([TX_NULLIFIER, request.nullifier]);
+    expect(l2ToL1Msgs).toEqual([request.message]);
+    expect(publicLogs).toHaveLength(1);
+    expect(await getWrittenBalance(app, result)).toEqual(7n);
   });
 });
