@@ -48,6 +48,11 @@ export function resolveRelayerSettings(
   if (payee.isZero()) {
     throw new RelayerConfigError(`${payeeSetting} is the zero address.`);
   }
+  if (payee.equals(vault)) {
+    throw new RelayerConfigError(
+      `${payeeSetting} is the same address as RELAYER_VAULT_ADDRESS. The vault cannot be paid, so set another payee.`,
+    );
+  }
   if (config.relayerPayeeAddress && !config.relayerPayeeAddress.equals(payee)) {
     throw new RelayerConfigError(
       `RELAYER_PAYEE_ADDRESS is ${config.relayerPayeeAddress} but 'relayer.payee' in the keystore is ${payee}. ` +

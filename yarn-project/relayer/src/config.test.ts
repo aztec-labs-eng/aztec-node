@@ -104,6 +104,7 @@ describe('relayer configuration', () => {
       ['a zero vault', { relayerVaultAddress: EthAddress.ZERO }, /RELAYER_VAULT_ADDRESS/],
       ['no payee', { relayerPayeeAddress: undefined }, /RELAYER_PAYEE_ADDRESS/],
       ['a zero payee', { relayerPayeeAddress: EthAddress.ZERO }, /RELAYER_PAYEE_ADDRESS/],
+      ['the vault as payee', { relayerPayeeAddress: vault }, /RELAYER_PAYEE_ADDRESS.*RELAYER_VAULT_ADDRESS/],
       ['no accounts', { relayerPublisherPrivateKeys: [] }, /RELAYER_PUBLISHER_PRIVATE_KEYS/],
       ['keys and addresses', { relayerPublisherAddresses: [EthAddress.random()], web3SignerUrl }, /not both/],
       [
@@ -134,6 +135,12 @@ describe('relayer configuration', () => {
       expect(() => resolveFromFiles({ relayerPayeeAddress: EthAddress.random() }, keyStore)).toThrow(
         /RELAYER_PAYEE_ADDRESS.*'relayer.payee'/,
       );
+    });
+
+    it('rejects the vault as payee', () => {
+      const keyStore: KeyStore = { schemaVersion: 1, relayer: { payee: vault, publisher: randomKey() } };
+      expect(() => resolveFromFiles({}, keyStore)).toThrow(RelayerConfigError);
+      expect(() => resolveFromFiles({}, keyStore)).toThrow(/'relayer.payee'.*RELAYER_VAULT_ADDRESS/);
     });
 
     it('rejects a keystore without a relayer, and does not use the accounts of another role', () => {
