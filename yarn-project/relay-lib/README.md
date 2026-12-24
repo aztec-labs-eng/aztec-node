@@ -37,7 +37,7 @@ The caller still has to check that the call comes from the trusted ledger, and t
 |---|---|
 | `spec_vectors.json` | Agreed vectors, with every intermediate hash. Never regenerate them. |
 | `requests.json` | More requests in the same layout: other deployments, handlers and terms |
-| `credits.json` | Public content hash of the messages that credit an app |
+| `credits.json` | Content of the messages that credit an app, and the hash of their secret. The secret is public, and its hash is the protocol's hash of `[0]`, not zero. |
 | `debit_calls.json` | Arguments of the debit call without the function selector, and the bucket for payloads of boundary sizes |
 | `execute_calls.json` | Calldata of the executor, and the arguments that the target receives without its selector |
 | `invalid_cases.json` | Inputs to reject. `operation` says how to read `input`, and `reason` is the one in `RelayCodecError`. |

@@ -5,14 +5,16 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { bufferToHex, hexToBuffer } from '@aztec-labs/foundation/string';
 import { readTestData, writeTestData } from '@aztec-labs/foundation/testing/files';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { computeSecretHash } from '@aztec-labs/stdlib/hash';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 import { Buffer } from 'buffer';
 import { type AbiEvent, type AbiFunction, type Hex, hexToNumber, toEventSelector, toFunctionSelector } from 'viem';
 
 import { RELAY_EXECUTOR_ABI, RELAY_RESOLVER_ABI, RELAY_VAULT_ABI } from './abi.js';
 import {
+  CREDIT_SECRET,
   type RelayDeployment,
-  computeCreditPublicContentHash,
+  computeCreditContent,
   computeLedgerMessageLeaf,
   computeRelayDomain,
   computeRelayRequestId,
@@ -73,7 +75,7 @@ type WithdrawalCase = Case & {
   withdrawal: { app: Hex; salt: Hex; amount: string; recipient: Hex };
   expected: Record<string, string>;
 };
-type CreditCase = Case & { app: Hex; amount: string; expected: { publicContentHash: Hex } };
+type CreditCase = Case & { app: Hex; amount: string; expected: { content: Hex } };
 type DebitCase = Case & { request: RequestJson; expected: { args: Hex[] } & Record<string, unknown> };
 type BoundaryCase = {
   name: string;
@@ -99,7 +101,7 @@ const readFixtures = (name: string) => JSON.parse(readTestData(`${FIXTURES_DIR}/
 
 const specVectors: { requests: RequestCase[]; withdrawals: WithdrawalCase[] } = readFixtures('spec_vectors');
 const requests: { requests: RequestCase[] } = readFixtures('requests');
-const credits: { credits: CreditCase[] } = readFixtures('credits');
+const credits: { secret: Hex; secretHash: Hex; credits: CreditCase[] } = readFixtures('credits');
 const debitCalls: { calls: DebitCase[]; bucketBoundaries: BoundaryCase[] } = readFixtures('debit_calls');
 const executeCalls: { calls: ExecuteCase[] } = readFixtures('execute_calls');
 const invalidCases: { cases: InvalidCase[] } = readFixtures('invalid_cases');
@@ -293,7 +295,7 @@ function computeExecute(testCase: ExecuteCase) {
 }
 
 const computeCredit = ({ app, amount }: Pick<CreditCase, 'app' | 'amount'>) => ({
-  publicContentHash: computeCreditPublicContentHash(parseApp(app), BigInt(amount)).toString(),
+  content: computeCreditContent(parseApp(app), BigInt(amount)).toString(),
 });
 
 /** Runs with AZTEC_GENERATE_TEST_DATA=1 to update the expected values of a file from the inputs in it. */
@@ -331,6 +333,11 @@ describe('shared fixtures', () => {
 
   it.each(specVectors.withdrawals)('commits to $name', testCase => {
     expect(computeWithdrawal(testCase)).toEqual(testCase.expected);
+  });
+
+  it('hashes the secret of credits', async () => {
+    expect(CREDIT_SECRET).toEqual(parseField(credits.secret));
+    expect((await computeSecretHash(CREDIT_SECRET)).toString()).toEqual(credits.secretHash);
   });
 
   it.each(credits.credits)('commits to $name', testCase => {

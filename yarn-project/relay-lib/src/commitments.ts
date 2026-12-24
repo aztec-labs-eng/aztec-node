@@ -12,6 +12,12 @@ import { assertUint } from './integers.js';
 const RELAY_DOMAIN_TAG = 'AZTEC_RELAY_V1';
 const WITHDRAWAL_DOMAIN_TAG = 'AZTEC_RELAY_WITHDRAWAL_V1';
 
+/**
+ * Secret of the vault-to-ledger messages that credit an app. It is public, so that anyone can deliver a credit. The
+ * messages carry the protocol's hash of it, `computeSecretHash(CREDIT_SECRET)`, and not a zero.
+ */
+export const CREDIT_SECRET = Fr.ZERO;
+
 /** The ledger and vault pair that a request or withdrawal belongs to. Take it from trusted configuration. */
 export type RelayDeployment = {
   l1ChainId: number;
@@ -70,10 +76,11 @@ export function computeLedgerMessageLeaf(content: Fr, deployment: RelayDeploymen
 }
 
 /**
- * Computes the public content hash of the vault-to-ledger message that credits an app.
+ * Computes the content of the vault-to-ledger message that credits an app. The secret of the message is
+ * {@link CREDIT_SECRET}.
  * @param amount - In AZTEC base units. Must be positive and fit in 128 bits.
  */
-export function computeCreditPublicContentHash(app: AztecAddress, amount: bigint): Fr {
+export function computeCreditContent(app: AztecAddress, amount: bigint): Fr {
   assertUint(amount, 128, 'amount');
   if (app.isZero() || amount === 0n) {
     throw new RelayCodecError('value_out_of_range', `Cannot credit ${amount} to app ${app}`);
