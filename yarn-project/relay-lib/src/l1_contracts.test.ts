@@ -73,7 +73,7 @@ const describeFunctions = (abi: Abi) =>
       .filter(item => item.type === 'function')
       .map(item => [
         toFunctionSignature(item),
-        { outputs: item.outputs.map(({ type }) => type), stateMutability: item.stateMutability },
+        { outputs: toFunctionSignature({ ...item, inputs: item.outputs }), stateMutability: item.stateMutability },
       ]),
   );
 
