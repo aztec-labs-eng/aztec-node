@@ -20,8 +20,14 @@ use aztec::macros::aztec;
 /// - A transaction can send 8 messages to L1, so it can make up to 8 requests, less the other messages that it sends.
 /// - A request takes 7 fields of public calldata plus the size of its payload. The protocol limits the calldata of all
 ///   the public calls of a transaction to 16,000 fields, which is enough for 7 of the largest requests.
-/// - Nodes reject transactions over 512 KB, which is a lower limit: 6 of the largest requests, which leave less than
+/// - Nodes reject transactions over 512 KiB, which is a lower limit: 6 of the largest requests, which leave less than
 ///   250 fields for all other public calls.
+///
+/// ## Deadlines
+///
+/// The ledger compares the deadlines with the anchor block of the transaction, which can be included up to 24 hours
+/// later. An app then pays for a request whose deadline has already passed. To rule it out, it can call
+/// `set_expiration_timestamp` with the deadline.
 #[aztec]
 pub contract RelayLedger {
     use crate::issue::{issue_proof, issue_relay};
@@ -116,7 +122,8 @@ pub contract RelayLedger {
     /// The calldata of this call continues after these arguments with the payload of the request, if it has one. This
     /// function does not read it: it is there for relayers to find it in the transaction. They recognize the call by
     /// its selector, so any change to these arguments or to the format of the request needs a new version of this
-    /// function.
+    /// function. They also have to check that its sender is the ledger, since any contract can enqueue a call to this
+    /// function, and a call that reverts is still part of the transaction.
     #[external("public")]
     #[only_self]
     fn _debit_v1(app: AztecAddress, reservation: u128, salt: Field, payload_hash: Field, a: Field, b: Field) {

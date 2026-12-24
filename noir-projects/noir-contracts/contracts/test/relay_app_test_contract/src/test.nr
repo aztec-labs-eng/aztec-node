@@ -142,6 +142,15 @@ unconstrained fn a_transaction_makes_two_requests() {
     assert_eq(setup.balance(), BALANCE - RESERVATION - 300);
 }
 
+#[test(should_fail_with = "Duplicate siloed nullifier")]
+unconstrained fn the_same_request_twice_in_a_transaction_fails() {
+    let setup = setup();
+    let _ = setup.env.call_private(
+        setup.user,
+        RelayAppTest::at(setup.app).request_proof_twice(setup.deployment.ledger, 5, setup.terms.deadline),
+    );
+}
+
 #[test(should_fail_with = "Insufficient balance for the request")]
 unconstrained fn requests_that_only_fit_the_balance_one_by_one_fail_together() {
     let setup = setup();

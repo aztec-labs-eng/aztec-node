@@ -674,10 +674,10 @@ unconstrained fn proof_deadline_over_the_limit_fails() {
 #[test]
 unconstrained fn takes_deadlines_at_the_edges() {
     let (env, ledger, app) = setup();
-    let anchor = env.last_block_timestamp();
     // Each deadline is at one edge while the other is far from both.
     let deadlines = [(1, 3600), (7 * DAY, 3600), (DAY, 1), (DAY, DAY)];
     for i in 0..deadlines.len() {
+        let anchor = env.last_block_timestamp();
         let mut terms = valid_terms(env);
         terms.deadline = anchor + deadlines[i].0;
         terms.latency_deadline = anchor + deadlines[i].1;
@@ -686,8 +686,8 @@ unconstrained fn takes_deadlines_at_the_edges() {
             RelayLedger::at(ledger).request_relay_4_fields(terms, i as Field, PAYLOAD_HASH, [0; 4]),
         );
     }
-    let _ = env.call_private(app, RelayLedger::at(ledger).request_proof(SALT, 300, anchor + 1));
-    let _ = env.call_private(app, RelayLedger::at(ledger).request_proof(SALT, 300, anchor + DAY));
+    let _ = env.call_private(app, RelayLedger::at(ledger).request_proof(1, 300, env.last_block_timestamp() + 1));
+    let _ = env.call_private(app, RelayLedger::at(ledger).request_proof(2, 300, env.last_block_timestamp() + DAY));
     assert_eq(
         env.view_public(RelayLedger::at(ledger).balance_of(app)),
         1_000_000_000_000 - 4 * 30_000_000_500 - 2 * 300,

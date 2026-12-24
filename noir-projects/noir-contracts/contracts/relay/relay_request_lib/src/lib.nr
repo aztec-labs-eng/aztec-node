@@ -22,8 +22,8 @@
 //!         messages: [MessageReference::new(message_hash)],
 //!         handler_data: [],
 //!     };
-//!     // Terms supplied by the user would let them spend the balance of the app.
-//!     let terms = RelayTerms { deadline, ..WITHDRAWAL_TERMS };
+//!     // The contract sets the prices and tips: a user who chose them could spend its whole balance.
+//!     let terms = withdrawal_terms(deadline);
 //!     let request_id = request_relay(self.context, ledger, terms, salt, payload);
 //! }
 //! ```

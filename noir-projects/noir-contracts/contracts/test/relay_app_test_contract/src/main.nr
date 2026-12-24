@@ -64,6 +64,13 @@ pub contract RelayAppTest {
         ]
     }
 
+    /// Makes the same request twice.
+    #[external("private")]
+    fn request_proof_twice(ledger: AztecAddress, salt: Field, latency_deadline: u64) {
+        let _ = request_proof(self.context, ledger, salt, 300, latency_deadline);
+        let _ = request_proof(self.context, ledger, salt, 300, latency_deadline);
+    }
+
     /// Makes `count` requests with payloads of the largest size, each in its own private call.
     #[external("private")]
     fn request_largest(ledger: AztecAddress, terms: RelayTerms, count: u32) {

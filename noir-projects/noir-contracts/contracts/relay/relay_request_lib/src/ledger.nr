@@ -77,6 +77,7 @@ pub fn request_encoded_relay<let Bucket: u32>(
 /// request ID.
 ///
 /// ## Arguments
+/// * `ledger` - The ledger to call. Take it from trusted configuration.
 /// * `salt` - Tells apart the requests of this contract. The ledger rejects a repeated request.
 /// * `latency_tip` - Paid to the first prover that covers the request in time. Must be positive, and at most 80 bits.
 /// * `latency_deadline` - Last second at which a proof earns the tip, at most 24 hours after the anchor block.

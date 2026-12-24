@@ -63,8 +63,9 @@ pub(crate) fn issue_proof(
 /// Emits the effects of a request: its ID as a nullifier and as a message to the vault, and the call that pays for
 /// it.
 ///
-/// If the call reverts, the protocol discards the nullifier and the message, but only if all three are in the same
-/// phase of the transaction. The callers ensure it by not using `#[allow_phase_change]`.
+/// If the call reverts, the protocol discards the nullifier and the message, or the whole transaction if they are in
+/// its setup phase. This needs all three to be in the same phase, which the callers ensure by not using
+/// `#[allow_phase_change]`.
 pub(crate) fn issue<let N: u32>(
     context: &mut PrivateContext,
     deployment: RelayDeployment,
