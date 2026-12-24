@@ -267,6 +267,45 @@ export function formatViemError(error: any, abi: Abi = ErrorsAbi): FormattedViem
   return new FormattedViemError(truncateErrorMessage(String(error)), undefined, { cause: originalError });
 }
 
+/**
+ * Removes hex data from every text in an error, its causes and the objects that they hold. Changes them in place, so that
+ * they keep their types. Errors of viem include the body of the request that failed, which can have a transaction that
+ * was signed but not meant to be seen.
+ */
+export function redactFromError(error: unknown, secret: Hex): void {
+  // A server can repeat the data in another case or without the prefix.
+  const pattern = new RegExp(`(0x)?${secret.slice(2)}`, 'gi');
+  const pending = [error];
+  const seen = new Set<object>();
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value !== 'object' || value === null || seen.has(value)) {
+      continue;
+    }
+    seen.add(value);
+    for (const key of Reflect.ownKeys(value)) {
+      const property = tryGet(value, key);
+      if (typeof property !== 'string') {
+        pending.push(property);
+        continue;
+      }
+      const redacted = property.replace(pattern, '[redacted]');
+      if (redacted !== property) {
+        Reflect.set(value, key, redacted);
+      }
+    }
+  }
+}
+
+/** Reads a property, unless it is a getter that throws, which must not hide the error that holds it. */
+function tryGet(object: object, key: PropertyKey): unknown {
+  try {
+    return Reflect.get(object, key);
+  } catch {
+    return undefined;
+  }
+}
+
 function stripAbis(obj: any) {
   if (!obj || typeof obj !== 'object') {
     return;

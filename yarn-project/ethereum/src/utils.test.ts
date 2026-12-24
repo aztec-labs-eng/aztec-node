@@ -1,7 +1,7 @@
 import { getErrorCause } from '@aztec-labs/foundation/types';
 import { type Abi, InvalidRequestRpcError, RpcRequestError } from 'viem';
 
-import { formatViemError, mergeAbis } from './utils.js';
+import { formatViemError, mergeAbis, redactFromError } from './utils.js';
 
 describe('mergeAbis', () => {
   it('dedupes identical function items', () => {
@@ -82,5 +82,30 @@ describe('formatViemError', () => {
     const serialized = JSON.stringify({ message: formatted.message, ...(toJson!.call(formatted) as object) });
     expect(serialized.length).toBeLessThan(10_000);
     expect(serialized).not.toContain(hugeRawTxHex);
+  });
+});
+
+describe('redactFromError', () => {
+  it('removes the data from an error and everything it holds, and keeps the rest', () => {
+    const secret = '0x02abcdef01' as const;
+    const body = { method: 'eth_sendRawTransaction', params: [secret] };
+    const rpcErr = new RpcRequestError({ body, error: { code: -32000, message: `bad 02ABCDEF01` }, url: 'http://l1' });
+    const error = Object.assign(new InvalidRequestRpcError(rpcErr), { self: undefined as unknown, request: body });
+    error.self = error;
+    Object.defineProperty(error, 'broken', {
+      enumerable: true,
+      get: () => {
+        throw new Error('cannot be read');
+      },
+    });
+
+    redactFromError(error, secret);
+
+    expect(getErrorCause(error, RpcRequestError)).toBe(rpcErr);
+    expect(rpcErr.details).toBe('bad [redacted]');
+    expect(error.request).toEqual({ method: 'eth_sendRawTransaction', params: ['[redacted]'] });
+    const texts = [error, rpcErr].flatMap(err => [err.message, err.stack, err.details, ...(err.metaMessages ?? [])]);
+    expect(texts.join('\n')).toContain('eth_sendRawTransaction');
+    expect(texts.join('\n')).not.toMatch(/02abcdef01/i);
   });
 });

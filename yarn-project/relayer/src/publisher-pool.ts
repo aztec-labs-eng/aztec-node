@@ -1,0 +1,217 @@
+import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
+import { type IL1AttemptStore, L1AttemptJournal } from '@aztec-labs/ethereum/l1-attempts';
+import type { IL1TxMetrics, IL1TxStore, L1TxUtilsConfig, SendCostRequirement } from '@aztec-labs/ethereum/l1-tx-utils';
+import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
+import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
+import { compactArray } from '@aztec-labs/foundation/collection';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import type { Logger } from '@aztec-labs/foundation/log';
+import { retryUntil } from '@aztec-labs/foundation/retry';
+import { RunningPromise } from '@aztec-labs/foundation/running-promise';
+import type { DateProvider } from '@aztec-labs/foundation/timer';
+import type { RelayDeployment } from '@aztec-labs/relay-lib';
+
+import { AttemptTracker } from './attempt-tracker.js';
+import { RelayPublisherLease } from './publisher-lease.js';
+import { RelayPublisher } from './publisher.js';
+import type { RelayerComponent } from './relayer-service.js';
+
+/** Time that a transaction being sent has to end when the pool stops, since its RPC or its sender could hang. */
+const STOP_SENDS_TIMEOUT_S = 5;
+
+export type RelayPublisherPoolDeps = {
+  client: ViemPublicClient;
+  signers: EthSigner[];
+  payee: EthAddress;
+  config: Partial<L1TxUtilsConfig> & { ethereumSlotDuration: number };
+  /** Opens the store of the journal. Has to throw if there is one that cannot be read. */
+  openAttemptStore: () => Promise<IL1AttemptStore>;
+  openTxStore: () => Promise<IL1TxStore>;
+  metrics?: IL1TxMetrics;
+  dateProvider: DateProvider;
+  log: Logger;
+};
+
+/** The parts of the journal for the components that decide what to send. */
+export type RelayAttempts = Pick<
+  L1AttemptJournal,
+  'getAttempts' | 'getWorkHold' | 'getUnresolvedSpend' | 'retireWork' | 'forget'
+>;
+
+/** What exists while the pool runs. */
+type OpenPool = { manager: PublisherManager; publishers: RelayPublisher[]; tracker: AttemptTracker };
+
+/**
+ * The L1 accounts of the relayer. Records every transaction signed with them before it is sent, and finds out what became
+ * of each after a timeout, a restart or an L1 reorg. The only way to use an account is to lease it.
+ *
+ * Its users have to do two things:
+ * - Remember what work is done. The pool only keeps work from being attempted twice until the outcome is irreversible.
+ *   After that, it accepts the same work again.
+ * - Call `attempts.forget` for the attempts with an irreversible outcome once they no longer need them. The pool cannot
+ *   tell when that is, so it keeps them until then.
+ */
+export class RelayPublisherPool implements RelayerComponent {
+  public readonly name = 'publisher-pool';
+  private pool: OpenPool | undefined;
+  /** Closes what `start` opened, in reverse. */
+  private resources = new AsyncDisposableStack();
+  private starting: Promise<void> | undefined;
+  private isStopping = false;
+  /** Whether the last head could not be applied, to log it only once. */
+  private isFailing = false;
+
+  constructor(private readonly deps: RelayPublisherPoolDeps) {}
+
+  /** Finds out what became of the recorded transactions, and only then allows to send others. */
+  public async start(deployment: RelayDeployment): Promise<void> {
+    this.isStopping = false;
+    this.resources = new AsyncDisposableStack();
+    this.starting = this.open(deployment);
+    await this.starting;
+  }
+
+  public async stop(): Promise<void> {
+    this.isStopping = true;
+    this.pool = undefined;
+    // Closing the stores while it still opens them would leave some open.
+    await this.starting?.catch(() => {});
+    this.pool = undefined;
+    await this.resources.disposeAsync();
+  }
+
+  /** The attempts made with the accounts. Throws if the pool is not running. */
+  public get attempts(): RelayAttempts {
+    if (!this.pool) {
+      throw new Error('The L1 accounts of the relayer are not ready');
+    }
+    return this.pool.tracker.journal;
+  }
+
+  /**
+   * Leases an account that can sign a transaction now and can afford the requirement. Returns undefined if there is none,
+   * without waiting for one.
+   * @param opts.expiresInMs - Time to use the lease before it expires.
+   * @param opts.filter - Accounts to choose from. Work that is tied to an account can only be attempted with that one.
+   */
+  public async tryAcquireLease(opts: {
+    requirement: SendCostRequirement;
+    expiresInMs: number;
+    filter?: (address: EthAddress) => boolean;
+  }): Promise<RelayPublisherLease | undefined> {
+    const { requirement, expiresInMs, filter = () => true } = opts;
+    const { pool } = this;
+    if (!pool) {
+      return undefined;
+    }
+    const { manager, publishers } = pool;
+    const find = (address: EthAddress) => publishers.find(publisher => publisher.address.equals(address))!;
+    const lease = await manager.tryAcquireLease({
+      requirement,
+      expiresInMs,
+      // Also fails if the pool stops before the lease is taken, since the filter runs again then.
+      filter: l1TxUtils => {
+        const address = l1TxUtils.getSenderAddress();
+        return this.pool === pool && find(address).isAvailable && filter(address);
+      },
+    });
+    return lease && new RelayPublisherLease(lease, find(lease.address));
+  }
+
+  private async open(deployment: RelayDeployment): Promise<void> {
+    const { client, signers, payee, config, metrics, dateProvider, log } = this.deps;
+    const { resources } = this;
+
+    const attemptStore = await this.deps.openAttemptStore();
+    resources.defer(() => attemptStore.close());
+    const journal = await L1AttemptJournal.open({
+      client,
+      store: attemptStore,
+      l1ChainId: deployment.l1ChainId,
+      senders: signers.map(signer => signer.address),
+      log: log.createChild('attempts'),
+    });
+    resources.defer(() => journal.stop());
+    const tracker = new AttemptTracker(journal, client);
+    resources.defer(() => tracker.stop());
+
+    const store = await this.deps.openTxStore();
+    resources.defer(() => store.close());
+    const logger = log.createChild('l1-tx-utils');
+    const { ethereumSlotDuration } = config;
+    const publishers = signers.map(
+      signer =>
+        new RelayPublisher(
+          tracker,
+          { ...deployment, ledger: deployment.ledger.toString() },
+          payee,
+          ethereumSlotDuration,
+          signer,
+          client,
+          config,
+          { store, metrics, dateProvider, logger },
+        ),
+    );
+
+    // Starting the manager resumes the monitoring of earlier transactions, which can send replacements.
+    if (!(await tracker.sync())) {
+      throw new Error('The L1 RPC is behind the last block that the relayer has seen');
+    }
+    if (this.isStopping) {
+      return;
+    }
+    const manager = new PublisherManager(
+      publishers.map(publisher => publisher.l1TxUtils),
+      {},
+      { bindings: log.getBindings(), dateProvider },
+    );
+    // Runs once the manager has interrupted the transactions, and before their store closes.
+    resources.defer(() => this.waitForSends(publishers));
+    resources.defer(() => manager.stop());
+    await manager.start();
+
+    const pool = { manager, publishers, tracker };
+    const polling = new RunningPromise(
+      () => this.sync(pool),
+      log,
+      client.pollingInterval,
+      err => this.onSyncError(err),
+    );
+    resources.defer(() => polling.stop());
+    polling.start();
+    if (!this.isStopping) {
+      this.pool = pool;
+    }
+  }
+
+  /**
+   * Waits a limited time for the transactions being sent, so that their state is saved. The manager only waits for those
+   * already monitored. If one takes longer, the journal still has it in case it was sent, and nothing can be sent after
+   * the journal stops.
+   */
+  private async waitForSends(publishers: RelayPublisher[]): Promise<void> {
+    const getSending = () => publishers.filter(publisher => publisher.isSending);
+    try {
+      await retryUntil(() => getSending().length === 0, 'L1 transactions being sent', STOP_SENDS_TIMEOUT_S, 0.05);
+    } catch (err) {
+      const accounts = getSending().map(({ address }) => address.toString());
+      this.deps.log.warn('Stopping the L1 accounts of the relayer in the middle of a send', { err, accounts });
+    }
+  }
+
+  /** Moves the journal to the L1 head, and frees the accounts that are done. */
+  private async sync({ publishers, tracker }: OpenPool): Promise<void> {
+    const settlements = compactArray(publishers.map(publisher => publisher.prepareToSettle()));
+    if (await tracker.sync()) {
+      await Promise.all(settlements.map(settle => settle()));
+    }
+    this.isFailing = false;
+  }
+
+  private onSyncError(err: unknown): void {
+    if (!this.isFailing) {
+      this.deps.log.warn('Could not check the L1 transactions of the relayer, will keep trying', { err });
+    }
+    this.isFailing = true;
+  }
+}

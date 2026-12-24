@@ -21,6 +21,9 @@ export type RelayerConfig = {
 /** Settings of the node that say where the accounts of the relayer come from. */
 export type RelayerAccountSourceConfig = { keyStoreDirectory?: string; web3SignerUrl?: string };
 
+/** Setting of the node that says where it stores its data. */
+export type RelayerStorageConfig = { dataDirectory?: string };
+
 /** A setting that the operator has to fix before the node can start with its relayer enabled. */
 export class RelayerConfigError extends Error {
   constructor(message: string, options?: ErrorOptions) {

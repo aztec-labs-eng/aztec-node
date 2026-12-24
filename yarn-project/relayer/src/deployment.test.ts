@@ -5,8 +5,12 @@ import { createLogger } from '@aztec-labs/foundation/log';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { type KeyStore, KeystoreManager } from '@aztec-labs/node-keystore';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { DATABASE_VERSION_FILE_NAME } from '@aztec-labs/stdlib/database-version/manager';
 import type { RelayerState } from '@aztec-labs/stdlib/interfaces/server';
 import { jest } from '@jest/globals';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { createPublicClient, padHex } from 'viem';
 import { foundry } from 'viem/chains';
 
@@ -36,6 +40,7 @@ describe('relayer deployment', () => {
   let signer: FakeRpcServer;
   let l1Client: ViemPublicClient;
   let relayer: RelayerService | undefined;
+  let dataDirectory: string;
 
   beforeEach(async () => {
     ledger = await AztecAddress.random();
@@ -50,6 +55,7 @@ describe('relayer deployment', () => {
     };
     l1 = await FakeRpcServer.start();
     signer = await FakeRpcServer.start();
+    dataDirectory = await mkdtemp(join(tmpdir(), 'relayer-test-'));
     signer.accounts = [publisher.toString()];
     l1Client = createPublicClient({ chain: foundry, transport: makeL1HttpTransport([l1.url]) });
   });
@@ -58,11 +64,18 @@ describe('relayer deployment', () => {
     await relayer?.stop();
     relayer = undefined;
     await Promise.all([l1.stop(), signer.stop()]);
+    await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
   });
 
   const startRelayer = () => {
     const keyStore: KeyStore = { schemaVersion: 1, remoteSigner: signer.url, relayer: { payee, publisher } };
-    const config = { relayerEnabled: true, relayerVaultAddress: vault, keyStoreDirectory: '/keystore' };
+    const config = {
+      relayerEnabled: true,
+      relayerVaultAddress: vault,
+      keyStoreDirectory: '/keystore',
+      dataDirectory,
+      dataStoreMapSizeKb: 1024,
+    };
     relayer = createRelayer(config, { vault, payee, publishers: [publisher] }, node, {
       l1Client,
       keyStoreManager: new KeystoreManager(keyStore),
@@ -87,6 +100,22 @@ describe('relayer deployment', () => {
       publishers: [publisher],
       payee,
     });
+  });
+
+  it('does not run with a journal of L1 attempts that it cannot read, and recovers once it can', async () => {
+    l1.setContract(vault, bindings);
+    await waitForState(startRelayer(), 'running');
+    await relayer!.stop();
+    const journalDirectory = (await readdir(dataDirectory)).find(name => name.includes('attempt'))!;
+    const versionFile = join(dataDirectory, journalDirectory, DATABASE_VERSION_FILE_NAME);
+    const version = await readFile(versionFile);
+
+    await writeFile(versionFile, 'not a version');
+    const status = await waitForState(startRelayer(), 'retrying');
+    expect(status.lastError!.message).toMatch(/publisher-pool.*version file/);
+
+    await writeFile(versionFile, version);
+    await waitForState(relayer!, 'running');
   });
 
   it.each([

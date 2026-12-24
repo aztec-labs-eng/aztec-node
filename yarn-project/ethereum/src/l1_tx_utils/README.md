@@ -182,6 +182,18 @@ A lease is in one of these states:
 
 The state of an `L1TxUtils` only reflects the last tx it sent. An `idle` or `mined` publisher can still have a tx that may land, for instance one sent through a private endpoint. Callers that send such txs must keep track of them, and exclude the publisher with the filter.
 
+## Accounts whose nonces have another owner
+
+An `L1TxUtils` normally chooses its nonces and assumes that nobody else sends from its account. If the account also sends transactions that `L1TxUtils` does not know of, such as those sent through a private endpoint, create it with an `IL1TxGuard`. It then behaves differently:
+
+- It takes the nonce of each tx from the guard, and fails instead of moving to another one.
+- It waits for the guard before each broadcast, including speed-ups and cancellations, and does not send if the guard throws. This lets the guard record the tx first.
+- If none of its txs used the nonce, it asks the guard which one did, and throws `DisplacedTransactionError` with its hash. If the guard does not know either, it throws `UnknownMinedTxError` as usual.
+- After a timeout it stays `not-mined` until the guard calls `settleTimedOutTransaction`.
+- It removes the signed tx from the errors of a failed send.
+
+`signWithoutSending` signs a tx with a given nonce for another channel. `L1TxUtils` does not send, store or monitor it.
+
 ## API
 
 - `sendTransaction`: Sends an L1 tx and returns the tx hash. Returns when the tx has been sent. Consumes a nonce from the nonce manager.

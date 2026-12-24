@@ -6,7 +6,7 @@ import { DateProvider } from '@aztec-labs/foundation/timer';
 import type { EthSigner } from '../eth-signer/eth-signer.js';
 import type { ExtendedViemWalletClient, ViemClient } from '../types.js';
 import type { L1TxUtilsConfig } from './config.js';
-import type { IL1TxMetrics, IL1TxStore } from './interfaces.js';
+import type { IL1TxGuard, IL1TxMetrics, IL1TxStore } from './interfaces.js';
 import { L1TxUtils } from './l1_tx_utils.js';
 import { createViemSigner } from './signer.js';
 import { Delayer } from './tx_delayer.js';
@@ -44,6 +44,7 @@ export function createL1TxUtils(
     metrics?: IL1TxMetrics;
     kzg?: BlobKzgInstance;
     delayer?: Delayer;
+    guard?: IL1TxGuard;
   },
   config?: Partial<L1TxUtilsConfig> & { debugMaxGasLimit?: boolean },
 ): L1TxUtils {
@@ -60,5 +61,6 @@ export function createL1TxUtils(
     deps?.metrics,
     deps?.kzg,
     deps?.delayer,
+    deps?.guard,
   );
 }

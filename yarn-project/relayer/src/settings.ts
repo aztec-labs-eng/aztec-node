@@ -2,7 +2,12 @@ import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { KeystoreManager } from '@aztec-labs/node-keystore';
 
-import { type RelayerAccountSourceConfig, type RelayerConfig, RelayerConfigError } from './config.js';
+import {
+  type RelayerAccountSourceConfig,
+  type RelayerConfig,
+  RelayerConfigError,
+  type RelayerStorageConfig,
+} from './config.js';
 
 /** Settings of an enabled relayer, once checked. */
 export type RelayerSettings = {
@@ -20,7 +25,7 @@ export type RelayerSettings = {
  * @throws RelayerConfigError with the setting to fix.
  */
 export function resolveRelayerSettings(
-  config: RelayerConfig & RelayerAccountSourceConfig,
+  config: RelayerConfig & RelayerAccountSourceConfig & RelayerStorageConfig,
   keyStoreManager: KeystoreManager | undefined,
 ): RelayerSettings | undefined {
   if (!config.relayerEnabled) {
@@ -62,6 +67,12 @@ export function resolveRelayerSettings(
 
   const publishers = accounts.signers.map(signer => signer.address);
   checkPublishersAreDedicated(config, publishers, keyStoreManager!);
+
+  if (!config.dataDirectory) {
+    throw new RelayerConfigError(
+      'set DATA_DIRECTORY. The relayer records its L1 transactions there, so that it does not repeat them after a restart.',
+    );
+  }
   return { vault, payee, publishers };
 }
 

@@ -15,6 +15,7 @@ import {
   type RelayerAccountSourceConfig,
   type RelayerConfig,
   RelayerConfigError,
+  type RelayerStorageConfig,
   createKeyStoreForRelayer,
   relayerConfigMappings,
 } from './config.js';
@@ -27,18 +28,22 @@ const web3SignerUrl = 'http://web3signer:9000';
 const randomKey = () => generatePrivateKey() as EthPrivateKey;
 const addressOf = (key: EthPrivateKey) => EthAddress.fromString(privateKeyToAddress(key));
 
-function makeConfig(overrides: Partial<RelayerConfig & RelayerAccountSourceConfig> = {}) {
+function makeConfig(overrides: Partial<RelayerConfig & RelayerAccountSourceConfig & RelayerStorageConfig> = {}) {
   return {
     ...getDefaultConfig(relayerConfigMappings),
     relayerEnabled: true,
     relayerVaultAddress: vault,
     relayerPayeeAddress: payee,
+    dataDirectory: '/data',
     ...overrides,
   };
 }
 
 /** Resolves settings as the node does, from the accounts in the environment plus those of its other roles. */
-function resolveFromEnv(config: RelayerConfig & RelayerAccountSourceConfig, ...otherRoles: KeyStore[]) {
+function resolveFromEnv(
+  config: RelayerConfig & RelayerAccountSourceConfig & RelayerStorageConfig,
+  ...otherRoles: KeyStore[]
+) {
   const relayer = createKeyStoreForRelayer(config);
   const keyStores = relayer ? [...otherRoles, relayer] : otherRoles;
   return resolveRelayerSettings(
@@ -67,6 +72,16 @@ describe('relayer configuration', () => {
     const key = randomKey();
     const config = makeConfig({ relayerEnabled: false, relayerPublisherPrivateKeys: [new SecretValue(key)] });
     expect(resolveFromEnv(config, { schemaVersion: 1, prover: key })).toBeUndefined();
+  });
+
+  it('needs a data directory', () => {
+    const config = makeConfig({
+      dataDirectory: undefined,
+      relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
+    });
+    expect(() => resolveFromEnv(config)).toThrow(RelayerConfigError);
+    expect(() => resolveFromEnv(config)).toThrow(/DATA_DIRECTORY/);
+    expect(resolveFromEnv({ ...config, relayerEnabled: false })).toBeUndefined();
   });
 
   describe('accounts from the environment', () => {

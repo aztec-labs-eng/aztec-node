@@ -57,6 +57,7 @@
     "@aztec-labs/ethereum": "workspace:^",
     "@aztec-labs/foundation": "workspace:^",
     "@aztec-labs/node-keystore": "workspace:^",
+    "@aztec-labs/node-lib": "workspace:^",
     "@aztec-labs/relay-lib": "workspace:^",
     "@aztec-labs/stdlib": "workspace:^",
     "@aztec-labs/telemetry-client": "workspace:^",

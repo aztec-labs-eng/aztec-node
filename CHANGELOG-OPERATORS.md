@@ -34,7 +34,7 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ### `RELAYER_ENABLED` adds an optional relayer role to the node, which does not relay yet
 
-A node can now run a relayer, which in later releases will execute L1 calls that L2 contracts pay for. **The role is off by default and does not relay anything yet**: when enabled, it only checks its configuration, accounts and vault, and reports the result. It works on any full node, with or without a validator or prover.
+A node can now run a relayer, which in later releases will execute L1 calls that L2 contracts pay for. **The role is off by default and does not relay anything yet**: when enabled, it only checks its configuration, accounts and vault, and keeps track of its L1 accounts. It works on any full node, with or without a validator or prover.
 
 | Environment variable | CLI flag | Value |
 |---|---|---|
@@ -50,7 +50,9 @@ With `KEY_STORE_DIRECTORY`, set the accounts in the new `relayer` field of the k
 { "schemaVersion": 1, "relayer": { "payee": "0x...", "publisher": ["0x..."] } }
 ```
 
-The relayer needs its own L1 accounts. With the relayer enabled, the node does not start if they are missing or repeated, or if a validator (as attester or publisher), the prover, the slasher or the funding account uses one of them. Problems found later, such as a vault for another rollup or an L1 RPC that is down, only affect the relayer and not the health endpoint. To see them, call the new `relayer_getStatus` method of the admin API, or use the new `aztec.relayer.state` metric, which is 1 for the current state and 0 for the others.
+The relayer also needs `DATA_DIRECTORY`: it records there the L1 transactions that it sends, so that it does not repeat them after a restart. The node does not start without it if the relayer is enabled. Keep the `l1-attempt-journal` and `relayer-l1-tx-utils` directories when you move or resync the node. If the relayer cannot read them, it does not run, and the rest of the node does.
+
+The relayer needs its own L1 accounts, which nothing else may use, not even another node. If a transaction that the relayer does not know uses one of them, it logs an error and may stop using that account. Set another one in its place. With the relayer enabled, the node does not start if they are missing or repeated, or if a validator (as attester or publisher), the prover, the slasher or the funding account uses one of them. Problems found later, such as a vault for another rollup or an L1 RPC that is down, only affect the relayer and not the health endpoint. To see them, call the new `relayer_getStatus` method of the admin API, or use the new `aztec.relayer.state` metric, which is 1 for the current state and 0 for the others.
 
 **Migration**: none. Nothing changes unless `RELAYER_ENABLED` is set.
 

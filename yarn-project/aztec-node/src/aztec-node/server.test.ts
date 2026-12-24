@@ -1633,7 +1633,13 @@ describe('aztec node', () => {
 
         const enableRelayer = () => {
           const vault = EthAddress.random();
-          const config = { relayerEnabled: true, relayerVaultAddress: vault, keyStoreDirectory: keyStoreDir };
+          const config = {
+            relayerEnabled: true,
+            relayerVaultAddress: vault,
+            keyStoreDirectory: keyStoreDir,
+            dataDirectory: keyStoreDir,
+            dataStoreMapSizeKb: 1024,
+          };
           const service = createRelayer(
             config,
             { vault, payee: relayer.payee, publishers: [] },

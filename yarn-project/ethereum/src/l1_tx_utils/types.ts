@@ -101,6 +101,18 @@ export class UnknownMinedTxError extends Error {
   }
 }
 
+/** Another transaction of the same account, known to the owner of its nonces, used the nonce of this one. */
+export class DisplacedTransactionError extends Error {
+  constructor(
+    public readonly nonce: number,
+    public readonly account: string,
+    public readonly winner: Hex,
+  ) {
+    super(`Transaction with nonce ${nonce} from account ${account} was displaced by ${winner}`);
+    this.name = 'DisplacedTransactionError';
+  }
+}
+
 /** The configured fee ceiling cannot accommodate the minimum replacement bump. */
 export class L1ReplacementFeeCapError extends Error {
   constructor(

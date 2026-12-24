@@ -270,11 +270,13 @@ export class L1AttemptJournal {
     if (block.number < lastSeenBlockNumber) {
       // A lagging RPC looks the same as a reorg to a shorter chain. Undoing outcomes would be wrong in the first case,
       // and in the second the chain soon grows past this point.
+      if (!this.behind) {
+        this.log.warn(`L1 block ${block.number} is before the last one seen by the attempt journal`, {
+          blockNumber: block.number,
+          lastSeenBlockNumber,
+        });
+      }
       this.behind = true;
-      this.log.warn(`L1 block ${block.number} is before the last one seen by the attempt journal`, {
-        blockNumber: block.number,
-        lastSeenBlockNumber,
-      });
       return { applied: false, changed: [], reorgedSenders: [] };
     }
 
@@ -491,7 +493,8 @@ export class L1AttemptJournal {
     };
     if (status.reason === 'unknown-winner') {
       this.log.error(
-        `An unknown transaction used a nonce of ${sender}, which cannot be used until it is known`,
+        `An unknown transaction used a nonce of ${sender}. The account and the work of its attempts at that nonce stay ` +
+          `blocked unless it turns out to be one of them. Use another L1 account instead, and check who else has its key`,
         context,
       );
     } else if (status.reason === 'nonce-below-expected') {

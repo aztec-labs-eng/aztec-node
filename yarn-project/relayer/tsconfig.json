@@ -16,6 +16,9 @@
       "path": "../node-keystore"
     },
     {
+      "path": "../node-lib"
+    },
+    {
       "path": "../relay-lib"
     },
     {

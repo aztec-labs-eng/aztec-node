@@ -4,7 +4,7 @@ import { RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
 import { Buffer } from 'buffer';
 import { type ServerResponse, createServer } from 'http';
 import type { AddressInfo } from 'net';
-import { type Hex, toFunctionSelector } from 'viem';
+import { type Hex, padHex, toFunctionSelector } from 'viem';
 
 const BINDINGS = ['ROLLUP', 'VERSION', 'LEDGER', 'INBOX', 'OUTBOX', 'AZTEC', 'GOVERNANCE'] as const;
 
@@ -80,6 +80,11 @@ export class FakeRpcServer {
 
   private handle({ method, params }: RpcRequest): RpcResponse {
     const [param] = params;
+    if (method === 'eth_getBlockByNumber') {
+      return { result: { number: '0x1', hash: padHex('0xb1'), timestamp: '0x1', transactions: [] } };
+    } else if (method === 'eth_getTransactionCount' || method === 'eth_getBalance') {
+      return { result: '0x0' };
+    }
     if (method === 'eth_accounts') {
       return { result: this.accounts };
     } else if (method === 'eth_getCode' && typeof param === 'string') {
