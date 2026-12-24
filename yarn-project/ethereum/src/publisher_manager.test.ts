@@ -1,6 +1,8 @@
 import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { sleep } from '@aztec-labs/foundation/sleep';
+import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import { jest } from '@jest/globals';
 import { type Hex, encodeFunctionData } from 'viem';
 
@@ -10,6 +12,7 @@ import {
   type IPublisherManagerMetrics,
   NoAffordablePublisherError,
   type PublisherBalanceSnapshot,
+  PublisherLeaseError,
   PublisherManager,
 } from './publisher_manager.js';
 
@@ -373,6 +376,257 @@ describe('PublisherManager', () => {
 
       expect(err).toBeInstanceOf(NoAffordablePublisherError);
       expect((err as NoAffordablePublisherError).shortfall()).toBeUndefined();
+    });
+  });
+
+  describe('leases', () => {
+    const requirement = { gasLimit: 100n, blobCount: 0 };
+    const required = 100n;
+    const expiresInMs = 5_000;
+    let dateProvider: ManualDateProvider;
+
+    beforeEach(() => {
+      dateProvider = new ManualDateProvider();
+      setPublishers(3);
+    });
+
+    const setPublishers = (count: number, config: { publisherAllowInvalidStates?: boolean } = {}) => {
+      mockPublishers = createMockPublishers(count);
+      publisherManager = new PublisherManager(mockPublishers, config, { dateProvider });
+    };
+
+    const acquire = (filter?: (utils: L1TxUtils) => boolean) =>
+      publisherManager.tryAcquireLease({ requirement, expiresInMs, filter });
+
+    const acquireOrFail = async (filter?: (utils: L1TxUtils) => boolean) => {
+      const lease = await acquire(filter);
+      if (!lease) {
+        throw new Error('Expected a lease');
+      }
+      return lease;
+    };
+
+    /** Holds the next balance read of a publisher until the returned function is called. */
+    const holdBalanceRead = (publisher: TestL1TxUtils) => {
+      const { promise, resolve } = promiseWithResolvers<void>();
+      const readBalance = publisher.getSenderBalance.bind(publisher);
+      publisher.getSenderBalance = () => {
+        publisher.getSenderBalance = readBalance;
+        return promise.then(readBalance);
+      };
+      return resolve;
+    };
+
+    it('gives a different publisher to each concurrent acquisition, and nothing once exhausted', async () => {
+      const leases = await Promise.all(times(5, () => acquire()));
+
+      const addresses = leases.flatMap(lease => (lease ? [lease.address] : []));
+      expect(addresses).toHaveLength(3);
+      expect(new Set(addresses)).toEqual(new Set(mockPublishers.map(p => p.senderAddress)));
+    });
+
+    it('returns undefined without reading L1 when every publisher is leased', async () => {
+      await Promise.all(times(3, () => acquireOrFail()));
+      const readsBefore = mockPublishers.map(p => p.balanceReads);
+
+      await expect(acquire()).resolves.toBeUndefined();
+
+      expect(mockPublishers.map(p => p.balanceReads)).toEqual(readsBefore);
+    });
+
+    it('rotates through publishers by least recent lease, regardless of balance and release order', async () => {
+      mockPublishers[0].balance = 5000n;
+      const first = await acquireOrFail();
+      const second = await acquireOrFail();
+      const third = await acquireOrFail();
+      const expectedOrder = [first.address, second.address, third.address];
+      expect(new Set(expectedOrder)).toEqual(new Set(mockPublishers.map(p => p.senderAddress)));
+
+      third.release();
+      second.release();
+      first.release();
+
+      const order: EthAddress[] = [];
+      for (let i = 0; i < 3; i++) {
+        const lease = await acquireOrFail();
+        order.push(lease.address);
+        lease.release();
+      }
+      expect(order).toEqual(expectedOrder);
+    });
+
+    it('only leases idle publishers, even when invalid states are allowed', async () => {
+      setPublishers(5, { publisherAllowInvalidStates: true });
+      mockPublishers[0].state = TxUtilsState.SENT;
+      mockPublishers[1].state = TxUtilsState.SPEED_UP;
+      mockPublishers[2].state = TxUtilsState.CANCELLED;
+      mockPublishers[3].state = TxUtilsState.NOT_MINED;
+      mockPublishers[4].state = TxUtilsState.MINED;
+
+      expect((await acquireOrFail()).address).toEqual(mockPublishers[4].senderAddress);
+      await expect(acquire()).resolves.toBeUndefined();
+    });
+
+    it('only leases publishers that pass the filter and can afford the send', async () => {
+      mockPublishers[0].balance = required - 1n;
+      mockPublishers[1].balance = required;
+      mockPublishers[2].balance = 10n * required;
+      mockPublishers[2].backoffBalance = 10n * required;
+
+      await expect(acquire(p => p !== mockPublishers[1])).resolves.toBeUndefined();
+      expect((await acquireOrFail()).address).toEqual(mockPublishers[1].senderAddress);
+      await expect(acquire()).resolves.toBeUndefined();
+    });
+
+    it('does not lease a publisher that stopped being eligible while reading balances', async () => {
+      setPublishers(2);
+      const excluded = new Set<L1TxUtils>();
+      const releaseRead = holdBalanceRead(mockPublishers[0]);
+      const acquisition = acquire(p => !excluded.has(p));
+
+      mockPublishers[0].state = TxUtilsState.SENT;
+      excluded.add(mockPublishers[1]);
+      releaseRead();
+
+      await expect(acquisition).resolves.toBeUndefined();
+    });
+
+    it.each([{ requirement }, {}])('does not select a publisher leased while reading balances (%o)', async opts => {
+      mockPublishers[0].balance = 5000n;
+      const releaseRead = holdBalanceRead(mockPublishers[0]);
+      const selection = publisherManager.getAvailablePublisher(undefined, opts);
+      const lease = await acquireOrFail(p => p === mockPublishers[0]);
+      releaseRead();
+
+      expect((await selection).getSenderAddress()).not.toEqual(lease.address);
+    });
+
+    it.each([{ requirement }, {}])('does not lease a publisher selected while reading balances (%o)', async opts => {
+      const releaseRead = holdBalanceRead(mockPublishers[0]);
+      const acquisition = acquireOrFail();
+      const selected = await publisherManager.getAvailablePublisher(undefined, opts);
+      releaseRead();
+
+      expect(selected).toBe(mockPublishers[0]);
+      expect((await acquisition).address).not.toEqual(selected.getSenderAddress());
+    });
+
+    it('falls back to busy publishers if the idle ones are leased while reading balances', async () => {
+      setPublishers(2, { publisherAllowInvalidStates: true });
+      mockPublishers[1].state = TxUtilsState.SENT;
+      const releaseRead = holdBalanceRead(mockPublishers[0]);
+      const selection = publisherManager.getAvailablePublisher();
+      await acquireOrFail();
+      releaseRead();
+
+      await expect(selection).resolves.toBe(mockPublishers[1]);
+    });
+
+    it('does not select leased publishers until they are released', async () => {
+      setPublishers(1, { publisherAllowInvalidStates: true });
+      const lease = await acquireOrFail();
+      await expect(publisherManager.getAvailablePublisher()).rejects.toThrow('Failed to find an available publisher.');
+
+      lease.release();
+      await expect(publisherManager.getAvailablePublisher()).resolves.toBe(mockPublishers[0]);
+    });
+
+    it('gives the publisher of an expired reservation to the next acquisition', async () => {
+      setPublishers(1);
+      const expired = await acquireOrFail();
+      dateProvider.advanceTimeMs(expiresInMs - 1);
+      await expect(acquire()).resolves.toBeUndefined();
+      expect(expired.state).toBe('reserved');
+
+      dateProvider.advanceTimeMs(1);
+      const current = await acquireOrFail();
+      expect(current.address).toEqual(mockPublishers[0].senderAddress);
+      expect(current.generation).toBeGreaterThan(expired.generation);
+
+      expect(expired.state).toBe('released');
+      expect(() => expired.startSigning()).toThrow(PublisherLeaseError);
+      expect(() => expired.publisher).toThrow(PublisherLeaseError);
+
+      expired.release();
+      expect(current.state).toBe('reserved');
+      await expect(acquire()).resolves.toBeUndefined();
+    });
+
+    it('selects the publisher of an expired reservation', async () => {
+      setPublishers(1);
+      const expired = await acquireOrFail();
+      dateProvider.advanceTimeMs(expiresInMs);
+
+      await expect(publisherManager.getAvailablePublisher()).resolves.toBe(mockPublishers[0]);
+      expect(() => expired.startSigning()).toThrow(PublisherLeaseError);
+    });
+
+    it('does not start signing after the expiry even if nobody took the publisher, nor if the clock moves back', async () => {
+      const lease = await acquireOrFail();
+      dateProvider.advanceTimeMs(expiresInMs);
+      expect(() => lease.startSigning()).toThrow(PublisherLeaseError);
+
+      dateProvider.advanceTimeMs(-expiresInMs);
+      expect(() => lease.startSigning()).toThrow(PublisherLeaseError);
+    });
+
+    it('only gives access to the publisher while signing', async () => {
+      const lease = await acquireOrFail();
+      expect(() => lease.publisher).toThrow(PublisherLeaseError);
+
+      lease.startSigning();
+      expect(lease.publisher.getSenderAddress()).toEqual(lease.address);
+
+      lease.release();
+      expect(() => lease.publisher).toThrow(PublisherLeaseError);
+    });
+
+    it('releases a reserved lease at the end of its scope, but not a signing one', async () => {
+      const reserve = async () => {
+        using lease = await acquireOrFail();
+        return lease;
+      };
+      const sign = async () => {
+        using lease = await acquireOrFail();
+        lease.startSigning();
+        return lease;
+      };
+
+      expect((await reserve()).state).toBe('released');
+      expect((await sign()).state).toBe('signing');
+    });
+
+    it.each([NaN, Infinity, 0, -1])('rejects an expiry of %s', async expiresInMs => {
+      await expect(publisherManager.tryAcquireLease({ requirement, expiresInMs })).rejects.toThrow(RangeError);
+    });
+
+    it('keeps a signing lease until it is released', async () => {
+      setPublishers(1);
+      const lease = await acquireOrFail();
+      lease.startSigning();
+      dateProvider.advanceTimeMs(1000 * expiresInMs);
+
+      await expect(acquire()).resolves.toBeUndefined();
+      await expect(publisherManager.getAvailablePublisher()).rejects.toThrow('Failed to find an available publisher.');
+      expect(lease.state).toBe('signing');
+      expect(lease.publisher).toBe(mockPublishers[0]);
+      expect(() => lease.startSigning()).toThrow(PublisherLeaseError);
+
+      lease.release();
+      expect(() => lease.startSigning()).toThrow(PublisherLeaseError);
+      expect((await acquireOrFail()).address).toEqual(mockPublishers[0].senderAddress);
+    });
+
+    it('keeps leases across a restart of the manager', async () => {
+      setPublishers(1);
+      const lease = await acquireOrFail();
+      lease.startSigning();
+
+      await publisherManager.start();
+      await publisherManager.stop();
+      await publisherManager.start();
+
+      await expect(acquire()).resolves.toBeUndefined();
     });
   });
 
