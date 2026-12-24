@@ -1,3 +1,5 @@
+mod credits;
+
 use crate::{issue::issue, RelayLedger};
 use aztec::{
     event::event_interface::EventInterface,

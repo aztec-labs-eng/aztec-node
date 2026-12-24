@@ -566,6 +566,37 @@ pub mod debit_calls {
     }
 }
 
+/// Messages that credit an app. The library does not use them: they are for the tests of the ledger.
+pub mod credits {
+    use crate::test::CreditVector;
+    use aztec::protocol::{address::AztecAddress, traits::FromField};
+
+    pub global SECRET: Field = 0x0000000000000000000000000000000000000000000000000000000000000000;
+    pub global SECRET_HASH: Field = 0x1f8eff65d91ed781c2e7a28a2ff99b7f7506b7293121b5ffcf3cd339c84d2250;
+
+    pub fn credit() -> CreditVector {
+        // noir-fmt:ignore
+        CreditVector {
+            app: AztecAddress::from_field(0x0000000000000000000000000000000000000000000000000000000000000004),
+            amount: 6,
+            content: 0x0058625f54bc9971cc72490295fd4680f8925bef75c6528ebf6fe9d670cb3c76,
+        }
+    }
+
+    pub fn max_credit() -> CreditVector {
+        // noir-fmt:ignore
+        CreditVector {
+            app: AztecAddress::from_field(0x0000000000000000000000000000000000000000000000000000000000000004),
+            amount: 340282366920938463463374607431768211455,
+            content: 0x00ce950a63ba76fc7db1d8916caf61f0642e767fbe6fbd81809055e4ca63a542,
+        }
+    }
+
+    pub fn all() -> [CreditVector; 2] {
+        [credit(), max_credit()]
+    }
+}
+
 /// Payloads at the limits of each bucket.
 mod bucket_boundaries {
     use crate::test::check_boundary;

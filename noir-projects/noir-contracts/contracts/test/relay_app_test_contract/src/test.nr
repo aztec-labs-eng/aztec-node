@@ -15,6 +15,7 @@ use relay_request_lib::{
     payload::{MessageReference, RelayPayload, VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG},
     request::{RelayDeployment, RelayRequest},
     terms::RelayTerms,
+    test::vectors::credits,
 };
 
 global VAULT: Field = 0x1234;
@@ -148,6 +149,22 @@ unconstrained fn the_same_request_twice_in_a_transaction_fails() {
     let _ = setup.env.call_private(
         setup.user,
         RelayAppTest::at(setup.app).request_proof_twice(setup.deployment.ledger, 5, setup.terms.deadline),
+    );
+}
+
+#[test(should_fail_with = "already nullified")]
+unconstrained fn the_same_credit_twice_in_a_transaction_fails() {
+    let Setup { env, user, app, deployment, terms: _ } = setup();
+    let credit = credits::credit();
+    let leaf_index = env.send_l1_to_l2_message_from_secret_hash(
+        credit.content,
+        credits::SECRET_HASH,
+        deployment.vault,
+        deployment.ledger,
+    );
+    env.call_private(
+        user,
+        RelayAppTest::at(app).deliver_credit_twice(deployment.ledger, credit.app, credit.amount, leaf_index),
     );
 }
 

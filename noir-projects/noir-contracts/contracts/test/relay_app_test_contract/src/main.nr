@@ -13,6 +13,7 @@ pub contract RelayAppTest {
             messaging::l2_to_l1_message::L2ToL1Message,
         },
     };
+    use relay_ledger_contract::RelayLedger;
     use relay_request_lib::{
         ledger::{request_encoded_relay, request_proof, request_relay},
         payload::{MAX_PAYLOAD_BUCKET, MessageReference, RelayPayload, VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG},
@@ -69,6 +70,13 @@ pub contract RelayAppTest {
     fn request_proof_twice(ledger: AztecAddress, salt: Field, latency_deadline: u64) {
         let _ = request_proof(self.context, ledger, salt, 300, latency_deadline);
         let _ = request_proof(self.context, ledger, salt, 300, latency_deadline);
+    }
+
+    /// Delivers the same credit in private and in public.
+    #[external("private")]
+    fn deliver_credit_twice(ledger: AztecAddress, app: AztecAddress, amount: u128, leaf_index: Field) {
+        self.call(RelayLedger::at(ledger).credit_private(app, amount, leaf_index));
+        self.enqueue(RelayLedger::at(ledger).credit_public(app, amount, leaf_index));
     }
 
     /// Makes `count` requests with payloads of the largest size, each in its own private call.

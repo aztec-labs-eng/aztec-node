@@ -19,6 +19,11 @@ type RequestCase = {
   expected: Record<string, string>;
 };
 type DebitCase = { name: string; request: RequestJson; expected: { bucket?: string; args: Hex[] } };
+type CreditFixtures = {
+  secret: Hex;
+  secretHash: Hex;
+  credits: { name: string; app: Hex; amount: string; expected: { content: Hex } }[];
+};
 type BoundaryCase = {
   name: string;
   fixedArgsLength: string;
@@ -70,8 +75,8 @@ const renderRequest = ({ app, salt, terms, payload }: RequestJson) => ({
   payload: option(payload && renderPayload(payload)),
 });
 
-/** Renders a function that returns a vector, and the test that checks the vector against the library. */
-const renderVector = (name: string, type: string, fields: Record<string, string>, check: string) =>
+/** Renders a function that returns a vector. */
+const renderVectorFunction = (name: string, type: string, fields: Record<string, string>) =>
   `
     pub fn ${name}() -> ${type} {
         // noir-fmt:ignore
@@ -80,7 +85,11 @@ ${Object.entries(fields)
   .map(([field, value]) => `            ${snakeCase(field)}: ${value},\n`)
   .join('')}        }
     }
+`;
 
+/** Renders a function that returns a vector, and the test that checks the vector against the library. */
+const renderVector = (name: string, type: string, fields: Record<string, string>, check: string) =>
+  `${renderVectorFunction(name, type, fields)}
     #[test]
     unconstrained fn reproduces_${name}() {
         ${check}(${name}());
@@ -139,6 +148,21 @@ function renderBoundary({ name, fixedArgsLength, messageCount, explicitTxHashCou
 `;
 }
 
+function renderCredits({ secret, secretHash, credits }: CreditFixtures) {
+  return `
+    pub global SECRET: Field = ${secret};
+    pub global SECRET_HASH: Field = ${secretHash};
+${credits
+  .map(({ name, app, amount, expected }) =>
+    renderVectorFunction(name, 'CreditVector', { app: address(app), amount, content: expected.content }),
+  )
+  .join('')}
+    pub fn all() -> [CreditVector; ${credits.length}] {
+        [${credits.map(({ name }) => `${name}()`).join(', ')}]
+    }
+`;
+}
+
 function renderNoirVectors() {
   const requests: RequestCase[] = [...readFixtures('spec_vectors').requests, ...readFixtures('requests').requests];
   const { calls, bucketBoundaries }: { calls: DebitCase[]; bucketBoundaries: BoundaryCase[] } =
@@ -161,6 +185,12 @@ pub mod debit_calls {
     use crate::{payload::{MessageReference, RelayPayload}, terms::RelayTerms, test::{check_debit, DebitVector}};
     use aztec::protocol::{address::{AztecAddress, EthAddress}, traits::FromField};
 ${calls.map(renderDebitVector).join('')}}
+
+/// Messages that credit an app. The library does not use them: they are for the tests of the ledger.
+pub mod credits {
+    use crate::test::CreditVector;
+    use aztec::protocol::{address::AztecAddress, traits::FromField};
+${renderCredits(readFixtures('credits'))}}
 
 /// Payloads at the limits of each bucket.
 mod bucket_boundaries {

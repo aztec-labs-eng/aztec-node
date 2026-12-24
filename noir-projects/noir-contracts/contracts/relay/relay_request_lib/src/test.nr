@@ -44,6 +44,13 @@ pub struct DebitVector<let ArgsLen: u32, let MessageCount: u32, let HandlerDataL
     pub payload_fields: [Field; Bucket],
 }
 
+/// A message from the vault that credits an app. All of them have the same secret, in [`vectors::credits`].
+pub struct CreditVector {
+    pub app: AztecAddress,
+    pub amount: u128,
+    pub content: Field,
+}
+
 unconstrained fn check_request<let ArgsLen: u32, let MessageCount: u32, let HandlerDataLen: u32>(
     vector: RequestVector<ArgsLen, MessageCount, HandlerDataLen>,
 ) {
