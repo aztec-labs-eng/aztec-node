@@ -11,9 +11,10 @@ use crate::protocol::{address::AztecAddress, traits::{FromField, Packable, ToFie
 /// The number of fields in a private note message content that are not the note's packed representation.
 pub(crate) global PRIVATE_NOTE_MSG_PLAINTEXT_RESERVED_FIELDS_LEN: u32 = 3;
 
-pub(crate) global PRIVATE_NOTE_MSG_PLAINTEXT_OWNER_INDEX: u32 = 0;
-pub(crate) global PRIVATE_NOTE_MSG_PLAINTEXT_STORAGE_SLOT_INDEX: u32 = 1;
-pub(crate) global PRIVATE_NOTE_MSG_PLAINTEXT_RANDOMNESS_INDEX: u32 = 2;
+/// The randomness comes first, as [`encode_message`] recommends.
+pub(crate) global PRIVATE_NOTE_MSG_PLAINTEXT_RANDOMNESS_INDEX: u32 = 0;
+pub(crate) global PRIVATE_NOTE_MSG_PLAINTEXT_OWNER_INDEX: u32 = 1;
+pub(crate) global PRIVATE_NOTE_MSG_PLAINTEXT_STORAGE_SLOT_INDEX: u32 = 2;
 
 /// The maximum length of the packed representation of a note's contents. This is limited by private log size,
 /// encryption overhead and extra fields in the message (e.g. message type id, storage slot, randomness, etc.).
@@ -43,9 +44,9 @@ where
     );
 
     let mut msg_content = [0; PRIVATE_NOTE_MSG_PLAINTEXT_RESERVED_FIELDS_LEN + <Note as Packable>::N];
+    msg_content[PRIVATE_NOTE_MSG_PLAINTEXT_RANDOMNESS_INDEX] = randomness;
     msg_content[PRIVATE_NOTE_MSG_PLAINTEXT_OWNER_INDEX] = owner.to_field();
     msg_content[PRIVATE_NOTE_MSG_PLAINTEXT_STORAGE_SLOT_INDEX] = storage_slot;
-    msg_content[PRIVATE_NOTE_MSG_PLAINTEXT_RANDOMNESS_INDEX] = randomness;
     for i in 0..packed_note.len() {
         msg_content[PRIVATE_NOTE_MSG_PLAINTEXT_RESERVED_FIELDS_LEN + i] = packed_note[i];
     }
@@ -146,6 +147,16 @@ mod test {
         assert_eq(packed_note, BoundedVec::from_array(note.pack()));
     }
 
+    #[test]
+    unconstrained fn randomness_comes_first_in_the_content() {
+        let note = MockNote::new(VALUE).build_note();
+
+        let message_plaintext = encode_private_note_message(note, OWNER, STORAGE_SLOT, RANDOMNESS);
+        let (_, _, msg_content) = decode_message(BoundedVec::from_array(message_plaintext)).unwrap();
+
+        assert_eq(msg_content.get(0), RANDOMNESS);
+    }
+
     #[derive(Packable)]
     struct MaxSizeNote {
         data: [Field; MAX_NOTE_PACKED_LEN],
@@ -237,7 +248,7 @@ mod test {
 
     #[test]
     unconstrained fn decode_succeeds_with_only_reserved_fields() {
-        let content = BoundedVec::from_array([OWNER.to_field(), STORAGE_SLOT, RANDOMNESS]);
+        let content = BoundedVec::from_array([RANDOMNESS, OWNER.to_field(), STORAGE_SLOT]);
 
         let (_, owner, storage_slot, randomness, packed_note) = decode_private_note_message(0, content).unwrap();
 
