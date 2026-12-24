@@ -155,8 +155,6 @@ export class TXEStateMachine {
       [],
       CommitteeAttestationsAndSigners.packAttestations([]),
     );
-    // Wipe contract sync cache when anchor block changes (mirrors BlockSynchronizer behavior)
-    this.contractSyncService.wipe();
 
     await Promise.all([
       this.synchronizer.handleL2Block(block, l1ToL2Messages),

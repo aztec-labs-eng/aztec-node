@@ -1,3 +1,4 @@
+import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -29,8 +30,15 @@ describe('ContractSyncService', () => {
   const contractAddress = AztecAddress.fromBigIntUnsafe(100n);
   const scopeA = AztecAddress.fromBigIntUnsafe(200n);
   const scopeB = AztecAddress.fromBigIntUnsafe(201n);
+  const scopeC = AztecAddress.fromBigIntUnsafe(202n);
   const changeSetId = 'change-set-1';
   const anchorBlockHeader = makeBlockHeader(0);
+  const earlierAnchorBlockHeader = makeBlockHeader(0, {
+    blockNumber: BlockNumber(anchorBlockHeader.getBlockNumber() - 1),
+  });
+  const laterAnchorBlockHeader = makeBlockHeader(0, {
+    blockNumber: BlockNumber(anchorBlockHeader.getBlockNumber() + 1),
+  });
   const classId = Fr.fromHexString('0xdeadbeef');
 
   beforeEach(() => {
@@ -106,6 +114,90 @@ describe('ContractSyncService', () => {
         triggeredBy: undefined,
       });
       expectSyncedScopes([scopeA], [scopeA]);
+    });
+
+    it('re-syncs at a later anchor block', async () => {
+      await service.ensureContractSynced({
+        contract: contractAddress,
+        functionToInvokeAfterSync: null,
+        utilityExecutor,
+        anchorBlockHeader,
+        changeSetId,
+        scopes: [scopeA],
+        triggeredBy: undefined,
+      });
+      await service.ensureContractSynced({
+        contract: contractAddress,
+        functionToInvokeAfterSync: null,
+        utilityExecutor,
+        anchorBlockHeader: laterAnchorBlockHeader,
+        changeSetId,
+        scopes: [scopeA],
+        triggeredBy: undefined,
+      });
+      expectSyncedScopes([scopeA], [scopeA]);
+    });
+
+    it('does not re-sync at the same or an earlier anchor block', async () => {
+      await service.ensureContractSynced({
+        contract: contractAddress,
+        functionToInvokeAfterSync: null,
+        utilityExecutor,
+        anchorBlockHeader,
+        changeSetId,
+        scopes: [scopeA],
+        triggeredBy: undefined,
+      });
+      await service.ensureContractSynced({
+        contract: contractAddress,
+        functionToInvokeAfterSync: null,
+        utilityExecutor,
+        anchorBlockHeader,
+        changeSetId,
+        scopes: [scopeA],
+        triggeredBy: undefined,
+      });
+      await service.ensureContractSynced({
+        contract: contractAddress,
+        functionToInvokeAfterSync: null,
+        utilityExecutor,
+        anchorBlockHeader: earlierAnchorBlockHeader,
+        changeSetId,
+        scopes: [scopeA],
+        triggeredBy: undefined,
+      });
+      expectSyncedScopes([scopeA]);
+    });
+
+    it('syncs a different scope at the same or an earlier anchor block', async () => {
+      await service.ensureContractSynced({
+        contract: contractAddress,
+        functionToInvokeAfterSync: null,
+        utilityExecutor,
+        anchorBlockHeader,
+        changeSetId,
+        scopes: [scopeA],
+        triggeredBy: undefined,
+      });
+      await service.ensureContractSynced({
+        contract: contractAddress,
+        functionToInvokeAfterSync: null,
+        utilityExecutor,
+        anchorBlockHeader: earlierAnchorBlockHeader,
+        changeSetId,
+        scopes: [scopeB],
+        triggeredBy: undefined,
+      });
+      await service.ensureContractSynced({
+        contract: contractAddress,
+        functionToInvokeAfterSync: null,
+        utilityExecutor,
+        anchorBlockHeader,
+        changeSetId,
+        scopes: [scopeC],
+        triggeredBy: undefined,
+      });
+      expectSyncedScopes([scopeA], [scopeB], [scopeC]);
     });
 
     it('skips scope-specific syncs after syncing with all scopes', async () => {
@@ -452,6 +544,72 @@ describe('ContractSyncService', () => {
       });
       // We check that the sync cache was cleared by checking that the sync was triggered twice.
       expectSyncedScopes([scopeA], [scopeA]);
+    });
+  });
+
+  describe('rollbackToBlock', () => {
+    it('re-syncs a scope synced above the given block', async () => {
+      await service.ensureContractSynced({
+        contract: contractAddress,
+        functionToInvokeAfterSync: null,
+        utilityExecutor,
+        anchorBlockHeader: laterAnchorBlockHeader,
+        changeSetId,
+        scopes: [scopeA],
+        triggeredBy: undefined,
+      });
+      await service.rollbackToBlock(anchorBlockHeader.getBlockNumber());
+      await service.ensureContractSynced({
+        contract: contractAddress,
+        functionToInvokeAfterSync: null,
+        utilityExecutor,
+        anchorBlockHeader: laterAnchorBlockHeader,
+        changeSetId,
+        scopes: [scopeA],
+        triggeredBy: undefined,
+      });
+      expectSyncedScopes([scopeA], [scopeA]);
+    });
+
+    it('does not re-sync scopes synced at or below the given block', async () => {
+      await service.ensureContractSynced({
+        contract: contractAddress,
+        functionToInvokeAfterSync: null,
+        utilityExecutor,
+        anchorBlockHeader: earlierAnchorBlockHeader,
+        changeSetId,
+        scopes: [scopeA],
+        triggeredBy: undefined,
+      });
+      await service.ensureContractSynced({
+        contract: contractAddress,
+        functionToInvokeAfterSync: null,
+        utilityExecutor,
+        anchorBlockHeader,
+        changeSetId,
+        scopes: [scopeB],
+        triggeredBy: undefined,
+      });
+      await service.rollbackToBlock(anchorBlockHeader.getBlockNumber());
+      await service.ensureContractSynced({
+        contract: contractAddress,
+        functionToInvokeAfterSync: null,
+        utilityExecutor,
+        anchorBlockHeader: earlierAnchorBlockHeader,
+        changeSetId,
+        scopes: [scopeA],
+        triggeredBy: undefined,
+      });
+      await service.ensureContractSynced({
+        contract: contractAddress,
+        functionToInvokeAfterSync: null,
+        utilityExecutor,
+        anchorBlockHeader,
+        changeSetId,
+        scopes: [scopeB],
+        triggeredBy: undefined,
+      });
+      expectSyncedScopes([scopeA], [scopeB]);
     });
   });
 
@@ -1043,7 +1201,7 @@ describe('ContractSyncService', () => {
 
   /**
    * Runs `count` committed change sets, each using the first caller as the entry and observing the given direct calls,
-   * then wipes the sync cache (as an anchor block change would) so the next change set's syncs run for real.
+   * then wipes the sync cache so the next change set's syncs run for real.
    */
   const learnDependencies = async ({ count, calls }: { count: number; calls: Call[] }) => {
     const sync = (id: string, { address, selector }: ContractFunction, triggeredBy: ContractFunction | undefined) =>

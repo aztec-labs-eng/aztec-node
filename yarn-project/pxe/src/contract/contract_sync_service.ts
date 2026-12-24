@@ -1,3 +1,4 @@
+import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { compactArray, uniqueBy } from '@aztec-labs/foundation/collection';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { allToCompletion } from '@aztec-labs/foundation/promise';
@@ -13,6 +14,7 @@ import { NoteService } from '../notes/note_service.js';
 import type { OperationContributor } from '../operation_lifecycle.js';
 import type { ContractStore } from '../storage/contract_store/contract_store.js';
 import type { NoteStore } from '../storage/note_store/note_store.js';
+import type { Rollbackable } from '../storage/rollbackable.js';
 import type { ChangeSetId } from '../storage/staged_write_coordinator.js';
 import { type CallKey, ContractCallGraph, type ContractFunction, toCallKey } from './contract_call_graph.js';
 import type { ContractClassService } from './contract_class_service.js';
@@ -31,16 +33,17 @@ export const MAX_CONCURRENT_SCOPE_SYNCS = 5;
 export const SYNC_STATE_SELECTOR = FunctionSelector.fromString('0x418ef5da');
 
 /**
- * Service for syncing the private state of contracts. It uses a cache to avoid redundant sync operations - the cache
- * is wiped when the anchor block changes.
+ * Service for syncing the private state of contracts. It uses a cache to avoid redundant sync operations: a contract is
+ * not synced again for an anchor block at or below the one it was last synced at.
  *
  * Contributes to every synced operation (see {@link OperationContributor}): its syncs write into the operation's change
  * set, so it settles them before the change set is decided and releases its per-change-set state on the outcome.
  */
-export class ContractSyncService implements OperationContributor {
+export class ContractSyncService implements OperationContributor, Rollbackable {
   // Tracks contracts synced since last wipe. The cache is keyed per individual scope address
-  // (`contractAddress:scopeAddress`). The value is a promise that resolves when the contract is synced.
-  private readonly syncedContracts: Map<SyncKey, Promise<void>> = new Map();
+  // (`contractAddress:scopeAddress`). The promise resolves when the contract is synced.
+  private readonly syncedContracts: Map<SyncKey, { anchorBlockNumber: BlockNumber; promise: Promise<void> }> =
+    new Map();
 
   // Per-change-set speculation state, dropped when the change set commits or discards.
   private readonly speculationByChangeSet: Map<ChangeSetId, ChangeSetSpeculation> = new Map();
@@ -61,7 +64,7 @@ export class ContractSyncService implements OperationContributor {
 
   /**
    * Ensures a contract's private state is synchronized.
-   * Uses a cache to avoid redundant sync operations - the cache is wiped when the anchor block changes.
+   * Scopes already synced at the given anchor block or a later one are not synced again.
    */
   async ensureContractSynced({
     contract,
@@ -121,7 +124,23 @@ export class ContractSyncService implements OperationContributor {
     scopes.forEach(scope => this.syncedContracts.delete(toKey(contractAddress, scope)));
   }
 
-  /** Clears sync cache. Called by BlockSynchronizer when anchor block changes. */
+  /**
+   * Clears sync cache entries of the contracts synced above `toBlock`. The rest remain valid: a sync only stores data
+   * from blocks up to the one it ran at.
+   */
+  rollbackToBlock(toBlock: number): Promise<void> {
+    for (const [key, { anchorBlockNumber }] of this.syncedContracts) {
+      if (anchorBlockNumber > toBlock) {
+        this.syncedContracts.delete(key);
+      }
+    }
+    return Promise.resolve();
+  }
+
+  /**
+   * Clears sync cache, so that every contract is synced again when next needed. This is required when past syncs may
+   * have missed data at any block.
+   */
   wipe(): void {
     this.log.debug(`Wiping contract sync cache (${this.syncedContracts.size} entries)`);
     this.syncedContracts.clear();
@@ -163,7 +182,11 @@ export class ContractSyncService implements OperationContributor {
     // the sync's own error.
     // TODO(F-930): deduplicate once in the constructor, when the service binds its scopes per run.
     const distinctScopes = uniqueBy(scopes, scope => scope.toString());
-    const scopesToSync = distinctScopes.filter(scope => !this.syncedContracts.has(toKey(contractAddress, scope)));
+    const anchorBlockNumber = anchorBlockHeader.getBlockNumber();
+    const scopesToSync = distinctScopes.filter(scope => {
+      const lastSync = this.syncedContracts.get(toKey(contractAddress, scope));
+      return lastSync === undefined || lastSync.anchorBlockNumber < anchorBlockNumber;
+    });
     if (scopesToSync.length > 0) {
       this.log.debug(`Syncing contract ${contractAddress} for ${scopesToSync.length} scope(s)`);
 
@@ -195,10 +218,12 @@ export class ContractSyncService implements OperationContributor {
         const promise = allToCompletion([syncNullifiersPromise, syncScopePromise])
           .then(() => {})
           .catch(err => {
+            // The sync failed, so we delete the entry that marks the contract as synced at this anchor block. The next
+            // request will then retry.
             this.syncedContracts.delete(key);
             throw err;
           });
-        this.syncedContracts.set(key, promise);
+        this.syncedContracts.set(key, { anchorBlockNumber, promise });
       }
     }
 
@@ -297,7 +322,9 @@ export class ContractSyncService implements OperationContributor {
 
   /** Collects all relevant scope promises (including in-flight ones from concurrent calls) and awaits them. */
   async #awaitSync(contractAddress: AztecAddress, scopes: AztecAddress[]): Promise<void> {
-    const promises = compactArray(scopes.map(scope => this.syncedContracts.get(toKey(contractAddress, scope))));
+    const promises = compactArray(
+      scopes.map(scope => this.syncedContracts.get(toKey(contractAddress, scope))?.promise),
+    );
     await allToCompletion(promises);
   }
 }
