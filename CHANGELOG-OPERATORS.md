@@ -32,6 +32,28 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `RELAYER_ENABLED` adds an optional relayer role to the node, which does not relay yet
+
+A node can now run a relayer, which in later releases will execute L1 calls that L2 contracts pay for. **The role is off by default and does not relay anything yet**: when enabled, it only checks its configuration, accounts and vault, and reports the result. It works on any full node, with or without a validator or prover.
+
+| Environment variable | CLI flag | Value |
+|---|---|---|
+| `RELAYER_ENABLED` | `--relayer-enabled` | Whether to run the relayer. Defaults to `false`. |
+| `RELAYER_VAULT_ADDRESS` | `--relayer.relayerVaultAddress` | L1 address of the relay vault. Required. |
+| `RELAYER_PAYEE_ADDRESS` | `--relayer.relayerPayeeAddress` | L1 address that receives what the relayer earns. Required unless the keystore sets it. |
+| `RELAYER_PUBLISHER_PRIVATE_KEYS` | `--relayer.relayerPublisherPrivateKeys` | Private keys of its L1 accounts, comma-separated. |
+| `RELAYER_PUBLISHER_ADDRESSES` | `--relayer.relayerPublisherAddresses` | Its L1 accounts if they sign with `WEB3_SIGNER_URL`, comma-separated. |
+
+With `KEY_STORE_DIRECTORY`, set the accounts in the new `relayer` field of the keystore instead, in either schema version. Only one file can have it:
+
+```json
+{ "schemaVersion": 1, "relayer": { "payee": "0x...", "publisher": ["0x..."] } }
+```
+
+The relayer needs its own L1 accounts. With the relayer enabled, the node does not start if they are missing or repeated, or if a validator, the prover, the slasher or the funding account uses one of them. Problems found later, such as a vault for another rollup or an L1 RPC that is down, only affect the relayer and not the health endpoint. To see them, call the new `relayer_getStatus` method of the admin API, or use the new `aztec.relayer.state` metric, which is 1 for the current state and 0 for the others.
+
+**Migration**: none. Nothing changes unless `RELAYER_ENABLED` is set.
+
 ### `BB_PROVER_THREADS` sets the thread count for proving bb processes
 
 Set `BB_PROVER_THREADS` on a prover agent or prover node to control how many threads each `bb` proving process uses (for both `BB_BINARY_PATH` and `BB_BOOSTED_BINARY_PATH`). Non-integer values or values below 1 are rejected when the configuration is read.

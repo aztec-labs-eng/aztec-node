@@ -17,6 +17,7 @@ import { bootnodeConfigMappings, p2pConfigMappings } from '@aztec-labs/p2p/confi
 import { proverAgentConfigMappings, proverBrokerConfigMappings } from '@aztec-labs/prover-client/broker/config';
 import { proverNodeConfigMappings } from '@aztec-labs/prover-node/config';
 import { allPxeConfigMappings } from '@aztec-labs/pxe/config';
+import { relayerConfigMappings } from '@aztec-labs/relayer/config';
 import { sequencerClientConfigMappings } from '@aztec-labs/sequencer-client/config';
 import { chainConfigMappings, nodeRpcConfigMappings } from '@aztec-labs/stdlib/config';
 import { dataConfigMappings } from '@aztec-labs/stdlib/kv-store';
@@ -287,6 +288,10 @@ export const aztecStartOptions: { [key: string]: AztecStartOption[] } = {
       env: undefined,
     },
     ...getOptions('proverAgent', proverAgentConfigMappings),
+  ],
+  RELAYER: [
+    configToFlag('--relayer-enabled [value]', relayerConfigMappings.relayerEnabled),
+    ...getOptions('relayer', omitConfigMappings(relayerConfigMappings, ['relayerEnabled'])),
   ],
   'P2P SUBSYSTEM': [
     {
