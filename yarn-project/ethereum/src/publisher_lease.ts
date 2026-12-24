@@ -26,8 +26,10 @@ export class PublisherLeaseError extends Error {
 /**
  * Exclusive hold on one publisher of a PublisherManager, which does not hand out the publisher again until the lease
  * ends. An ended lease never becomes valid again, and has no effect on later leases on the same publisher.
+ *
+ * Declare it with `using` to release it if preparation is abandoned. That never ends a lease that is signing.
  */
-export class PublisherLease<UtilsType extends L1TxUtils = L1TxUtils> {
+export class PublisherLease<UtilsType extends L1TxUtils = L1TxUtils> implements Disposable {
   private currentState: PublisherLeaseState = 'reserved';
 
   /**
@@ -54,15 +56,21 @@ export class PublisherLease<UtilsType extends L1TxUtils = L1TxUtils> {
     return this.currentState;
   }
 
-  /** The leased publisher. Throws if the lease has ended, so do not keep the returned reference past the lease. */
+  /**
+   * The leased publisher. Throws unless the lease is signing, since a reservation could expire halfway through a send.
+   * Do not keep the returned reference after releasing the lease.
+   */
   public get publisher(): UtilsType {
     this.assertNotEnded();
+    if (this.currentState !== 'signing') {
+      throw new PublisherLeaseError('Publisher lease is not signing yet', this.address, this.generation);
+    }
     return this.leasedPublisher;
   }
 
   /**
-   * Stops the lease from expiring. Must be called right before calling a signer, with no awaits in between, since a
-   * remote signer can still answer after a timeout. Throws if the lease has ended or is already signing.
+   * Stops the lease from expiring and gives access to the publisher. Must be called before any signer is, since a remote
+   * signer can still answer after a timeout. Throws if the lease has ended or is already signing.
    */
   public startSigning(): void {
     this.assertNotEnded();
@@ -78,6 +86,13 @@ export class PublisherLease<UtilsType extends L1TxUtils = L1TxUtils> {
    */
   public release(): void {
     this.currentState = 'released';
+  }
+
+  /** Releases the lease if it is still reserved. */
+  public [Symbol.dispose](): void {
+    if (this.state === 'reserved') {
+      this.release();
+    }
   }
 
   private assertNotEnded(): void {

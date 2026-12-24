@@ -367,7 +367,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
    * which is evaluated again when the lease is taken.
    *
    * @param opts.requirement - Send that the publisher must be able to afford.
-   * @param opts.expiresInMs - Time the holder has to start signing before the lease expires.
+   * @param opts.expiresInMs - Time the holder has to start signing before the lease expires. Must be positive.
    */
   public async tryAcquireLease(opts: {
     requirement: SendCostRequirement;
@@ -375,6 +375,10 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     filter?: PublisherFilter<UtilsType>;
   }): Promise<PublisherLease<UtilsType> | undefined> {
     const { requirement, expiresInMs, filter = () => true } = opts;
+    if (!Number.isFinite(expiresInMs) || expiresInMs <= 0) {
+      throw new RangeError(`Invalid publisher lease expiry of ${expiresInMs}ms`);
+    }
+
     const selectionsAtStart = this.unleasedSelectionCount;
     const isEligible = (publisher: UtilsType) =>
       !busyStates.includes(publisher.state) &&
@@ -392,7 +396,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     const cost = await this.getSendCost(eligible[0], requirement);
 
     // Eligibility may have changed during the reads above. There must be no awaits from here until the lease is taken.
-    const candidates = balances.filter(p => this.canAfford(p, cost.required) && isEligible(p.publisher));
+    const candidates = balances.filter(p => isEligible(p.publisher) && this.canAfford(p, cost.required));
     const selected = maxBy(candidates, p => -this.getLastLeaseGeneration(p.publisher))?.publisher;
     if (selected === undefined) {
       return undefined;

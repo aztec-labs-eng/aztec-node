@@ -176,8 +176,8 @@ Note that selection is not handled by the `L1TxUtils` class but by the `Publishe
 
 A lease is in one of these states:
 
-- `reserved`: The holder is preparing its tx. The lease ends if it does not start signing before its expiry.
-- `signing`: The holder called `startSigning`, right before calling the signer. The lease no longer expires, since a remote signer can answer after a timeout and a signed tx can land at any time. It ends only when the holder calls `release`.
+- `reserved`: The holder is preparing its tx. It knows the address, but cannot get the `L1TxUtils` yet. The lease ends if it does not start signing before its expiry, or at the end of its scope if declared with `using`.
+- `signing`: The holder called `startSigning`, which it must do before calling any signer. The lease no longer expires, since a remote signer can answer after a timeout and a signed tx can land at any time. It ends only when the holder calls `release`.
 - `released`: The lease expired or was released. It can no longer be used, and releasing it again does not affect newer leases on the same publisher.
 
 The state of an `L1TxUtils` only reflects the last tx it sent. An `idle` or `mined` publisher can still have a tx that may land, for instance one sent through a private endpoint. Callers that send such txs must keep track of them, and exclude the publisher with the filter.
