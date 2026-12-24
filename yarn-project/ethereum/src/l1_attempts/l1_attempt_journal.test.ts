@@ -206,11 +206,29 @@ describe('L1AttemptJournal', () => {
       expect(journal.getAttempts()).toHaveLength(1);
     });
 
+    it('does not offer a transaction again if some of its work was retired', async () => {
+      const attempt = makeAttempt({}, 'r1');
+      await journal.record(attempt);
+      await mineAndReconcile();
+      await journal.retireWork(DEPLOYMENT, ['r1']);
+
+      const again = { ...attempt, target: { blockNumber: l1.head.number + 1n }, work: [] };
+      await expectRejection(journal.record(again), 'work-retired');
+    });
+
+    it('drops anything that is not part of an attempt', async () => {
+      const attempt = makeAttempt({}, 'r1');
+      const recorded = await journal.record({ ...attempt, serializedTransaction: '0x02ab' } as NewL1Attempt);
+      expect(recorded).not.toHaveProperty('serializedTransaction');
+      expect(journal.getAttempts()[0]).not.toHaveProperty('serializedTransaction');
+    });
+
     it.each<[L1AttemptRejection, () => Partial<NewL1Attempt>]>([
       ['wrong-nonce', () => ({ nonce: 6 })],
       ['wrong-nonce', () => ({ nonce: 4 })],
       ['target-passed', () => ({ target: { blockNumber: l1.head.number } })],
       ['invalid-hash', () => ({ hash: '0x02f8720182' as Hex })],
+      ['invalid-hash', () => ({ hash: `0x${'AB'.repeat(32)}` as Hex })],
       ['sender-fenced', () => ({ sender: EthAddress.fromNumber(3), nonce: 0 })],
     ])('rejects an attempt with %s', async (reason, getOverrides) => {
       await expectRejection(record(getOverrides()), reason);
@@ -325,6 +343,63 @@ describe('L1AttemptJournal', () => {
 
       await mineAndReconcile(attempt);
       expect(getState(attempt)).toMatchObject({ type: 'mined' });
+    });
+
+    it('reviews a miss if the target block is replaced by another without the attempt', async () => {
+      const attempt = await record({}, 'r1');
+      await mineAndReconcile();
+      l1.reorgTo(l1.head.number - 1n);
+      const { changed } = await mineAndReconcile();
+      expect(changed.map(({ hash }) => hash)).toEqual([attempt.hash]);
+      expect(getState(attempt)).toEqual({ type: 'missed', targetBlockHash: l1.head.hash });
+    });
+
+    it('offers again the lower of two nonces that a reorg left open', async () => {
+      const first = await record({}, 'r1');
+      await mineAndReconcile(first);
+      const second = await record({ target: { blockNumber: l1.head.number + 2n } }, 'r2');
+      l1.reorgTo(l1.head.number - 1n);
+      await mineAndReconcile();
+      expect(getState(first)).toMatchObject({ type: 'missed' });
+      expectFenced(x, 'live-attempt');
+
+      await mineAndReconcile();
+      await mineAndReconcile();
+      expectAvailable(x, 5);
+      const third = await record({}, 'r3');
+      await mineAndReconcile(third, second);
+      expect([first, second, third].map(attempt => getState(attempt)?.type)).toEqual(['displaced', 'mined', 'mined']);
+    });
+
+    it('does not rely on a node that is on another fork', async () => {
+      const attempt = await record({}, 'r1');
+      l1.mine(attempt);
+      const { head } = l1;
+      const otherFork = new FakeL1(0xf0cc0000);
+      otherFork.setTransactionCount(x, 5);
+      times(Number(head.number), () => otherFork.mine());
+
+      // As behind a load balancer whose nodes disagree.
+      l1.transactionCountNode = otherFork;
+      await expect(journal.reconcile(head)).rejects.toThrow('header for hash not found');
+      expect(getState(attempt)).toEqual({ type: 'live' });
+    });
+
+    it('does not trust a finalized block from another fork', async () => {
+      const attempt = await record({}, 'r1');
+      l1.mine(attempt);
+      l1.finalize(numberToHex(0xf0, { size: 32 }));
+      await reconcile();
+      expect(getState(attempt)).toMatchObject({ type: 'mined', irreversible: false });
+    });
+
+    it('does not take a target block that the RPC does not have for a miss', async () => {
+      const attempt = await record({}, 'r1');
+      times(2, () => l1.mine());
+      l1.missingBlocks.add(attempt.target.blockNumber);
+      await expect(reconcile()).rejects.toThrow();
+      expect(getState(attempt)).toEqual({ type: 'live' });
+      expectFenced(x, 'live-attempt');
     });
 
     it('does not take a lagging RPC for a miss or a reorg', async () => {
@@ -543,11 +618,17 @@ class FakeL1 {
   /** Runs once, before the next receipt is read. */
   public onReceiptRead: (() => void) | undefined;
 
+  /** Blocks that are not served by number. */
+  public readonly missingBlocks = new Set<bigint>();
+  /** Answers the reads of transaction counts. */
+  public transactionCountNode: FakeL1 | undefined;
+
   private blocks: FakeBlock[] = [];
+  private finalizedHash: Hex | undefined;
   private blockCount = 0;
   private finalized = 0n;
 
-  constructor() {
+  constructor(private readonly seed = 0xb10c0000) {
     this.mine();
   }
 
@@ -568,7 +649,7 @@ class FakeL1 {
     const counts = new Map(this.blocks.at(-1)?.counts);
     transactions.forEach(({ sender, nonce }) => counts.set(sender.toString(), nonce + 1));
     const number = BigInt(this.blocks.length);
-    this.blocks.push({ number, hash: numberToHex(0xb10c0000 + ++this.blockCount, { size: 32 }), counts, transactions });
+    this.blocks.push({ number, hash: numberToHex(this.seed + ++this.blockCount, { size: 32 }), counts, transactions });
   }
 
   /** Drops the blocks after the given one. */
@@ -576,17 +657,25 @@ class FakeL1 {
     this.blocks = this.blocks.slice(0, Number(blockNumber) + 1);
   }
 
-  public finalize(): void {
+  public finalize(hash = this.head.hash): void {
     this.finalized = this.head.number;
+    this.finalizedHash = hash;
   }
 
   private async respond(method: string, params: unknown[]): Promise<unknown> {
     const [param, blockParam] = params;
     if (method === 'eth_getBlockByNumber') {
-      const block = this.blocks[param === 'finalized' ? Number(this.finalized) : Number(param)];
-      return block ? { number: numberToHex(block.number), hash: block.hash, transactions: [] } : null;
+      if (param === 'finalized') {
+        const hash = this.finalizedHash ?? this.blocks[0].hash;
+        return { number: numberToHex(this.finalized), hash, transactions: [] };
+      }
+      const block = this.blocks[Number(param)];
+      return block && !this.missingBlocks.has(block.number)
+        ? { number: numberToHex(block.number), hash: block.hash, transactions: [] }
+        : null;
     } else if (method === 'eth_getTransactionCount') {
-      return numberToHex(this.getTransactionCountAt(EthAddress.fromString(String(param)), this.findBlock(blockParam)));
+      const node = this.transactionCountNode ?? this;
+      return numberToHex(node.getTransactionCountAt(EthAddress.fromString(String(param)), node.findBlock(blockParam)));
     } else if (method === 'eth_getTransactionReceipt') {
       await this.receiptGate;
       this.onReceiptRead?.();
@@ -601,7 +690,7 @@ class FakeL1 {
       return this.blocks[Number(param)];
     }
     if (!this.supportsBlockHash) {
-      throw new Error('invalid argument 1: hex number > 64 bits');
+      throw Object.assign(new Error('invalid argument 1: cannot unmarshal object'), { code: -32602 });
     }
     const block = this.blocks.find(({ hash }) => jsonStringify(param) === jsonStringify(pinTo(hash)));
     if (!block) {

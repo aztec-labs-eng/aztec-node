@@ -1,6 +1,12 @@
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
-import { type Hex, type TransactionReceipt, TransactionReceiptNotFoundError } from 'viem';
+import {
+  BaseError,
+  type Hex,
+  InvalidParamsRpcError,
+  type TransactionReceipt,
+  TransactionReceiptNotFoundError,
+} from 'viem';
 
 import type { ViemPublicClient } from '../types.js';
 
@@ -56,7 +62,11 @@ export class CanonicalL1View {
         requireCanonical: true,
       });
     } catch (err) {
-      // Not every RPC takes a block hash here. Any other error shows up again in the reads below.
+      // Not every RPC takes a block hash here. With any other error the RPC may not have this block, and reading by number
+      // could then return the nonce in another fork.
+      if (!(err instanceof BaseError && err.walk(cause => cause instanceof InvalidParamsRpcError))) {
+        throw err;
+      }
       this.log.debug(`Could not read a nonce by block hash, trying by number`, { address, ...this.block, err });
     }
     await this.assertCanonical();
@@ -81,11 +91,11 @@ export class CanonicalL1View {
     return isCanonical ? receipt : undefined;
   }
 
-  /** Returns the number of the last finalized block, or undefined if the RPC does not tell. */
+  /** Returns the number of the last finalized block, or undefined if it is not known to be part of this chain. */
   public async getFinalizedBlockNumber(): Promise<bigint | undefined> {
     try {
-      const { number } = await this.client.getBlock({ blockTag: 'finalized', includeTransactions: false });
-      return number;
+      const { number, hash } = await this.client.getBlock({ blockTag: 'finalized', includeTransactions: false });
+      return number <= this.block.number && (await this.getBlockHash(number)) === hash ? number : undefined;
     } catch (err) {
       this.log.debug(`Could not read the finalized L1 block`, { err });
       return undefined;

@@ -1,7 +1,7 @@
 import { maxBigint, sumBigint } from '@aztec-labs/foundation/bigint';
 import { uniqueBy } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
+import { jsonParseWithSchema, jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { SerialQueue } from '@aztec-labs/foundation/queue';
 import { type Hex, type TransactionReceipt, isHash } from 'viem';
@@ -10,6 +10,7 @@ import {
   type L1Attempt,
   type L1AttemptDeployment,
   type L1AttemptOutcome,
+  L1AttemptSchema,
   type L1AttemptState,
   type L1AttemptWork,
   isIrreversibleAttempt,
@@ -377,7 +378,8 @@ export class L1AttemptJournal {
       );
     };
 
-    if (!isHash(hash)) {
+    // Hashes are compared as strings, and L1 returns them in lowercase.
+    if (!isHash(hash) || hash !== hash.toLowerCase()) {
       reject('invalid-hash', 'its hash is not valid');
     }
 
@@ -408,8 +410,12 @@ export class L1AttemptJournal {
     if (previous && previous.state.type !== 'missed') {
       reject('already-recorded', `${hash} is already recorded`);
     }
+    const retired = previous?.work.find(work => work.retired);
+    if (retired) {
+      reject('work-retired', `work ${retired.key} was retired`);
+    }
 
-    return {
+    const recorded: L1Attempt = {
       ...attempt,
       l1ChainId: this.l1ChainId,
       generation: (previous?.generation ?? 0) + 1,
@@ -420,6 +426,8 @@ export class L1AttemptJournal {
       maxSpend: attempt.gasLimit * attempt.maxFeePerGas + value,
       state: { type: 'live' },
     };
+    // Drops anything else that the caller passed, such as signed bytes, which must not be kept or logged.
+    return jsonParseWithSchema(jsonStringify(recorded), L1AttemptSchema);
   }
 
   /**
