@@ -44,6 +44,8 @@ pub struct RelayRequest {
 
 impl RelayRequest {
     /// Computes the ID of the request, which is also the content of the message that the ledger sends to the vault.
+    ///
+    /// It does not check that the values are valid. The ledger does so before it issues a request.
     pub fn id(self, deployment: RelayDeployment) -> Field {
         sha256_words(
             [deployment.domain(), self.app.to_field(), self.salt, self.payload_hash, self.a, self.b],

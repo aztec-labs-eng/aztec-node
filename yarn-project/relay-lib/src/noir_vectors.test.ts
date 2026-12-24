@@ -28,6 +28,7 @@ type BoundaryCase = {
 };
 
 const FIXTURES_DIR = 'yarn-project/relay-lib/fixtures/v1';
+// @dependency ../../../noir-projects/noir-contracts/contracts/relay/relay_request_lib/src/test/vectors.nr
 const NOIR_FILE = 'noir-projects/noir-contracts/contracts/relay/relay_request_lib/src/test/vectors.nr';
 const DEBIT_PREFIX_ARGS = 6;
 

@@ -50,4 +50,4 @@ The caller still has to check that the call comes from the trusted ledger, and t
 
 To add a case, append its inputs and run the tests with `AZTEC_GENERATE_TEST_DATA=1`, which fills in `expected` in all files but the agreed vectors, the invalid cases and the selectors. New cases fail in that run and pass in the next one. Check the new values with another implementation before committing them.
 
-The Noir library `relay_request_lib`, in `noir-projects/noir-contracts/contracts/relay`, is tested with the requests and debit calls. Noir tests cannot read JSON, so `noir_vectors.test.ts` writes them to its `src/test/vectors.nr` in the same run, and fails in any other run if that file is out of date.
+The Noir library `relay_request_lib`, in `noir-projects/noir-contracts/contracts/relay`, is tested with the requests and debit calls. Noir tests cannot read JSON, so `noir_vectors.test.ts` writes them to its `src/test/vectors.nr` when it runs with `AZTEC_GENERATE_TEST_DATA=1`, and fails in any other run if that file is out of date. After changing the fixtures, generate a second time, since the first run may read them before they are updated.

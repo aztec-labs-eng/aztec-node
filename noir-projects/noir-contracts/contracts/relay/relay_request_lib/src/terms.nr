@@ -11,7 +11,8 @@ global TWO_POW_40: u64 = 1 << 40;
 
 /// What an app pays for a relay request, and until when.
 ///
-/// Prices and tips are in AZTEC base units, and deadlines are inclusive Unix timestamps in seconds.
+/// Prices and tips are in AZTEC base units, and deadlines are inclusive Unix timestamps in seconds. The ledger enforces
+/// the limits below when it issues a request, while [`pack`](RelayTerms::pack) only checks that the values fit.
 #[derive(Deserialize, Eq, Serialize)]
 pub struct RelayTerms {
     /// Gas units that cover the target call and the most that the executor can spend around it. Each executor

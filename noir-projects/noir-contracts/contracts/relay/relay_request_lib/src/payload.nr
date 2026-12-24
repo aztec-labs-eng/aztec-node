@@ -70,9 +70,10 @@ impl MessageReference {
 ///
 /// ## Authorization
 ///
-/// The ledger only sees the hash of the payload. An app that lets its users request calls has to build the payload in
-/// its own circuit, or constrain every part of it that matters, since a relayer calls whatever `target` it names with
-/// the funds of the app.
+/// The ledger only checks the payment. An app that lets its users request calls has to build the payload in its own
+/// circuit, or constrain every part of it that matters, since a relayer calls whatever `target` it names with the funds
+/// of the app. A payload hash supplied by a user proves nothing about the call that it authorizes. The app also has to
+/// constrain the [`RelayTerms`](crate::terms::RelayTerms), or a user can spend or lock all of its balance.
 #[derive(Eq)]
 pub struct RelayPayload<let ArgsLen: u32, let MessageCount: u32, let HandlerDataLen: u32> {
     /// The kind of handler that the payload needs, such as [`VANILLA_PAYLOAD_TYPE`].
@@ -114,11 +115,13 @@ impl<let ArgsLen: u32, let MessageCount: u32, let HandlerDataLen: u32> RelayPayl
 
     /// Serializes the payload to the fields that the ledger takes.
     ///
-    /// `Bucket` must be the smallest power of two that holds [`used_fields`](Self::used_fields), and at least
-    /// [`MIN_PAYLOAD_BUCKET`].
+    /// `Bucket` must be the smallest power of two that holds [`used_fields`](Self::used_fields), between
+    /// [`MIN_PAYLOAD_BUCKET`] and [`MAX_PAYLOAD_BUCKET`].
     pub fn encode<let Bucket: u32>(self) -> [Field; Bucket] {
         assert(self.payload_type != 0, "Payload type cannot be zero");
         assert(MessageCount <= MAX_RELAY_MESSAGES, "Too many messages");
+        assert((Bucket >= MIN_PAYLOAD_BUCKET) & (Bucket <= MAX_PAYLOAD_BUCKET), "Invalid bucket size");
+        assert(Bucket & (Bucket - 1) == 0, "Invalid bucket size");
         let used = self.used_fields();
         assert(used <= Bucket, "Payload does not fit in the bucket");
         assert((Bucket == MIN_PAYLOAD_BUCKET) | (used > Bucket / 2), "Payload fits in a smaller bucket");
@@ -153,6 +156,7 @@ impl<let ArgsLen: u32, let MessageCount: u32, let HandlerDataLen: u32> RelayPayl
     /// selector (4), flags (1) and number of messages (1).
     fn descriptor(self) -> Field {
         self.target.validate();
+        (MessageCount as Field).assert_max_bit_size::<8>();
         let type_and_target =
             self.payload_type as Field * 0x10000000000000000000000000000000000000000 + self.target.to_field();
         let with_selector = type_and_target * 0x100000000 + self.selector as Field;

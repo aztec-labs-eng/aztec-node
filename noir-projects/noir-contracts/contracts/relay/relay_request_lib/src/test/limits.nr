@@ -113,3 +113,79 @@ fn hash_rejects_a_target_that_is_not_an_ethereum_address() {
     payload.target = EthAddress::from_field(0x10000000000000000000000000000000000000000);
     let _ = payload.hash();
 }
+
+#[test(should_fail_with = "Invalid bucket size")]
+fn encode_rejects_a_bucket_below_the_smallest() {
+    let _ = payload::<0, 0>([]).encode::<2>();
+}
+
+#[test(should_fail_with = "Invalid bucket size")]
+fn encode_rejects_a_bucket_that_is_not_a_power_of_two() {
+    let _ = payload::<62, 0>([]).encode::<5>();
+}
+
+#[test(should_fail_with = "Invalid bucket size")]
+fn encode_rejects_a_bucket_above_the_largest() {
+    let _ = payload::<63500, 0>([]).encode::<4096>();
+}
+
+#[test(should_fail_with = "call to assert_max_bit_size")]
+fn hash_rejects_a_message_count_over_8_bits() {
+    let _ = payload::<0, 256>([MessageReference::new(1); 256]).hash();
+}
+
+/// Takes inputs that are unknown at compile time, so that it runs the constrained code. The stream takes 5 fields, so
+/// the messages fill the bucket if one of them has a transaction hash.
+#[test]
+fn encode_places_messages_by_whether_the_others_have_a_transaction_hash(
+    hashes: [u64; 2],
+    tx_hash: Field,
+    first_has_tx_hash: bool,
+    second_has_tx_hash: bool,
+) {
+    let first_has_tx_hash = first_has_tx_hash & !second_has_tx_hash;
+    let first = hashes[0] as Field + 1;
+    let second = hashes[1] as Field + 1;
+    let mut messages = [MessageReference::new(first), MessageReference::new(second)];
+    if first_has_tx_hash {
+        messages[0].tx_hash = Option::some(tx_hash);
+    }
+    if second_has_tx_hash {
+        messages[1].tx_hash = Option::some(tx_hash);
+    }
+
+    let fields = payload::<121, 2>(messages).encode::<8>();
+
+    let with_tx_hash = 16 * TWO_POW_248;
+    if first_has_tx_hash {
+        assert_eq([fields[5], fields[6], fields[7]], [first + with_tx_hash, tx_hash, second]);
+    } else if second_has_tx_hash {
+        assert_eq([fields[5], fields[6], fields[7]], [first, second + with_tx_hash, tx_hash]);
+    } else {
+        assert_eq([fields[5], fields[6], fields[7]], [first, second, 0]);
+    }
+}
+
+#[test]
+fn unpack_reverts_pack(
+    words: [u32; 2],
+    prices: [u64; 2],
+    execution_authority_id: u16,
+    tips: [u64; 2],
+    deadlines: [u32; 2],
+) {
+    let terms = RelayTerms {
+        max_total_gas_limit: words[0],
+        max_args_len: words[1],
+        max_aztec_per_gas: prices[0],
+        max_priority_aztec_per_gas: prices[1],
+        execution_authority_id,
+        // Reach the highest bits, which the types of the inputs do not.
+        relay_tip: tips[0] as u128 << 16,
+        deadline: deadlines[0] as u64 << 8,
+        latency_tip: tips[1] as u128 << 16,
+        latency_deadline: deadlines[1] as u64 << 8,
+    };
+    let (a, b) = terms.pack();
+    assert_eq(RelayTerms::unpack(a, b), terms);
+}

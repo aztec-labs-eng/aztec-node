@@ -52,7 +52,7 @@ function get_source_patterns {
     [ -n "${seen[$dir]:-}" ] && continue
     seen[$dir]=1
     echo "^noir-projects/noir-contracts/$(realpath --relative-to=. "$dir")/"
-    for dependency in $(grep -oP '\bpath = "\K[^"]+' "$dir/Nargo.toml"); do
+    for dependency in $(grep -oP '\bpath = "\K[^"]+' "$dir/Nargo.toml" || true); do
       dependency=$(realpath "$dir/$dependency")
       if [[ "$dependency" == "$PWD/"* ]]; then
         pending+=("$dependency")
