@@ -19,7 +19,7 @@ import {
   proverBrokerBackoff,
 } from '@aztec-labs/prover-client/broker';
 import { type CliPXEOptions, type PXEConfig, allPxeConfigMappings } from '@aztec-labs/pxe/config';
-import { ProverNodeApiSchema, type ProvingJobBroker } from '@aztec-labs/stdlib/interfaces/server';
+import { ProverNodeApiSchema, type ProvingJobBroker, RelayerApiSchema } from '@aztec-labs/stdlib/interfaces/server';
 import {
   type TelemetryClientConfig,
   initTelemetryClient,
@@ -166,6 +166,11 @@ export async function startNode(
     if (!nodeConfig.proverBrokerUrl) {
       services.provingJobSource = [proverNode.getProver().getProvingJobSource(), ProvingJobConsumerSchema];
     }
+  }
+
+  const relayer = node.getRelayer();
+  if (relayer) {
+    adminServices.relayer = [relayer, RelayerApiSchema];
   }
 
   // Add node stop function to signal handlers

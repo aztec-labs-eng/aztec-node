@@ -51,6 +51,7 @@
     "@aztec-labs/prover-client": "workspace:^",
     "@aztec-labs/prover-node": "workspace:^",
     "@aztec-labs/pxe": "workspace:^",
+    "@aztec-labs/relayer": "workspace:^",
     "@aztec-labs/sequencer-client": "workspace:^",
     "@aztec-labs/standard-contracts": "workspace:^",
     "@aztec-labs/stdlib": "workspace:^",

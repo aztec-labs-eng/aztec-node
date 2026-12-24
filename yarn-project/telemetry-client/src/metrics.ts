@@ -1978,3 +1978,8 @@ export const BOT_INBOX_SATURATION_NEXT_DUE_TIMESTAMP: MetricDefinition = {
   unit: 's',
   valueType: ValueType.DOUBLE,
 };
+export const RELAYER_STATE: MetricDefinition = {
+  name: 'aztec.relayer.state',
+  description: 'State of the relayer: 1 for its current state and 0 for the others',
+  valueType: ValueType.INT,
+};

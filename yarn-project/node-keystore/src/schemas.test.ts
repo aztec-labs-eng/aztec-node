@@ -167,7 +167,22 @@ describe('Keystore Schema Validation', () => {
     expect(() => keystoreSchema.parse(keystore)).toThrow();
   });
 
-  it('should reject keystore without validators or prover', () => {
+  it.each([1, 2])('should accept a v%i keystore with only a relayer', schemaVersion => {
+    const { relayer } = loadExample('simple-relayer.json');
+    const parsed = keystoreSchema.parse({ schemaVersion, relayer });
+    expect(parsed.relayer).toEqual({
+      payee: EthAddress.fromString(relayer.payee),
+      publisher: [relayer.publisher[0], EthAddress.fromString(relayer.publisher[1])],
+    });
+  });
+
+  it.each(['payee', 'publisher'])('should reject a relayer without %s', field => {
+    const keystore = loadExample('simple-relayer.json');
+    delete keystore.relayer[field];
+    expect(() => keystoreSchema.parse(keystore)).toThrow();
+  });
+
+  it('should reject keystore without validators, prover or relayer', () => {
     const keystore = {
       schemaVersion: 1,
     };

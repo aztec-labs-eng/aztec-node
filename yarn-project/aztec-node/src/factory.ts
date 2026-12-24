@@ -20,6 +20,8 @@ import { createForwarderL1TxUtilsFromSigners, createL1TxUtilsFromSigners } from 
 import { type P2PClientDeps, createP2PClient } from '@aztec-labs/p2p';
 import { type ProverNode, type ProverNodeDeps, createProverNode } from '@aztec-labs/prover-node';
 import { createKeyStoreForProver } from '@aztec-labs/prover-node/config';
+import { type RelayerService, createRelayer, resolveRelayerSettings } from '@aztec-labs/relayer';
+import { createKeyStoreForRelayer } from '@aztec-labs/relayer/config';
 import {
   type CheckpointProposalJobTestHooks,
   FeeProviderImpl,
@@ -148,16 +150,24 @@ export async function createAztecNodeService(
         rawKeyStores.push(proverKeyStore);
       }
     }
+    const relayerKeyStore = createKeyStoreForRelayer(config);
+    if (relayerKeyStore) {
+      rawKeyStores.push(relayerKeyStore);
+    }
     if (rawKeyStores.length > 0) {
       keyStoreManager = new KeystoreManager(rawKeyStores.length === 1 ? rawKeyStores[0] : mergeKeystores(rawKeyStores));
     }
   }
 
+  // Fails on settings that the operator has to fix. Later problems of the relayer do not affect the rest of the node.
+  const relayerSettings = resolveRelayerSettings(config, keyStoreManager);
+
   await keyStoreManager?.validateSigners();
 
   // If we are a validator, verify our configuration before doing too much more.
   if (!config.disableValidator) {
-    if (keyStoreManager === undefined) {
+    const hasOnlyRelayerAccounts = keyStoreManager?.getValidatorCount() === 0 && !keyStoreManager.getProverConfig();
+    if (keyStoreManager === undefined || hasOnlyRelayerAccounts) {
       throw new Error('Failed to create key store, a requirement for running a validator');
     }
     if (!keyStoreProvided && getEnv().NODE_ENV !== 'test') {
@@ -729,6 +739,24 @@ export async function createAztecNodeService(
       }
     }
 
+    let relayer: RelayerService | undefined;
+    if (relayerSettings) {
+      relayer = createRelayer(
+        config,
+        relayerSettings,
+        { ...config, rollupVersion: config.rollupVersion },
+        {
+          l1Client: publicClient,
+          keyStoreManager: keyStoreManager!,
+          telemetry,
+          dateProvider,
+          log: log.createChild('relayer'),
+        },
+      );
+      relayer.start();
+      started.push(relayer);
+    }
+
     const node = new AztecNodeService({
       config,
       p2pClient,
@@ -739,6 +767,7 @@ export async function createAztecNodeService(
       worldStateSynchronizer,
       sequencer,
       proverNode,
+      relayer,
       slasherClient,
       validatorsSentinel,
       stopStartedWatchers,

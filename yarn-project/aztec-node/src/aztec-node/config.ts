@@ -17,6 +17,7 @@ import {
   proverNodeConfigMappings,
   specificProverNodeConfigMappings,
 } from '@aztec-labs/prover-node/config';
+import { type RelayerConfig, relayerConfigMappings } from '@aztec-labs/relayer/config';
 import {
   type SequencerClientConfig,
   type SequencerTxSenderConfig,
@@ -57,6 +58,7 @@ export type AztecNodeConfig = ArchiverConfig &
   NodeRPCConfig &
   SlasherConfig &
   ProverNodeConfig &
+  RelayerConfig &
   L1RpcGraderConfig & {
     /** Whether the validator is disabled for this node */
     disableValidator: boolean;
@@ -119,6 +121,7 @@ export const aztecNodeConfigMappings: ConfigMappingsType<AztecNodeConfig> = {
   ...nodeRpcConfigMappings,
   ...slasherConfigMappings,
   ...specificProverNodeConfigMappings,
+  ...relayerConfigMappings,
   ...l1RpcGraderConfigMappings,
   disableValidator: {
     env: 'VALIDATOR_DISABLED',

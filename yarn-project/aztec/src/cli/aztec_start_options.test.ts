@@ -1,10 +1,12 @@
+import { aztecNodeConfigMappings } from '@aztec-labs/aztec-node/config';
 import { SecretValue } from '@aztec-labs/foundation/config';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { DEFAULT_P2P_PORT } from '@aztec-labs/p2p/config';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { Command } from 'commander';
 
 import { aztecStartOptions } from './aztec_start_options.js';
-import { addOptions } from './util.js';
+import { addOptions, extractRelevantOptions } from './util.js';
 
 function buildCommandWith(categories: (keyof typeof aztecStartOptions)[]): Command {
   const cmd = new Command('start');
@@ -48,6 +50,37 @@ describe('aztec_start_options commander integration', () => {
     cmd.parse(['node', 'cli', '--p2p.listenAddress', '1.2.3.4']);
     const opts = cmd.opts();
     expect(opts['p2p.listenAddress']).toBe('1.2.3.4');
+  });
+
+  it('has the relayer off by default and lets a flag or the environment enable it', () => {
+    const isEnabled = (...args: string[]) => {
+      const cmd = buildCommandWith(['RELAYER']);
+      cmd.parse(['node', 'cli', ...args]);
+      return cmd.opts().relayerEnabled;
+    };
+    expect(isEnabled()).toBe(false);
+    expect(isEnabled('--relayer-enabled')).toBe(true);
+
+    process.env.RELAYER_ENABLED = 'true';
+    expect(isEnabled()).toBe(true);
+    expect(isEnabled('--relayer-enabled', 'false')).toBe(false);
+  });
+
+  it('passes the relayer flags to the config of the node', () => {
+    const [vault, payee, publisher] = [1, 2, 3].map(() => EthAddress.random());
+    process.env.RELAYER_PAYEE_ADDRESS = payee.toString();
+    const cmd = buildCommandWith(['RELAYER']);
+    cmd.parse([
+      ...['node', 'cli', '--relayer-enabled'],
+      ...['--relayer.relayerVaultAddress', vault.toString()],
+      ...['--relayer.relayerPublisherAddresses', publisher.toString()],
+    ]);
+    expect(extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node')).toMatchObject({
+      relayerEnabled: true,
+      relayerVaultAddress: vault,
+      relayerPayeeAddress: payee,
+      relayerPublisherAddresses: [publisher],
+    });
   });
 
   it('parses array values for comma-separated flags', () => {
