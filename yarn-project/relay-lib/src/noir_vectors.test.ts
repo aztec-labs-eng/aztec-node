@@ -1,0 +1,177 @@
+import { readTestData, writeTestData } from '@aztec-labs/foundation/testing/files';
+import type { Hex } from 'viem';
+
+type MessageJson = { hash: Hex; index?: string; txHash?: Hex };
+type PayloadJson = {
+  payloadType: Hex;
+  target: Hex;
+  selector: Hex;
+  flags: Hex;
+  fixedArgs: Hex;
+  messages: MessageJson[];
+  handlerData: Hex;
+};
+type RequestJson = { app: Hex; salt: Hex; terms: Record<string, string>; payload?: PayloadJson };
+type RequestCase = {
+  name: string;
+  deployment: { l1ChainId: string; rollupVersion: string; ledger: Hex; vault: Hex };
+  request: RequestJson;
+  expected: Record<string, string>;
+};
+type DebitCase = { name: string; request: RequestJson; expected: { bucket?: string; args: Hex[] } };
+type BoundaryCase = {
+  name: string;
+  fixedArgsLength: string;
+  messageCount: string;
+  explicitTxHashCount: string;
+  expected: { usedFields: string; bucket: string; payloadSha256: Hex };
+};
+
+const FIXTURES_DIR = 'yarn-project/relay-lib/fixtures/v1';
+const NOIR_FILE = 'noir-projects/noir-contracts/contracts/relay/relay_request_lib/src/test/vectors.nr';
+const DEBIT_PREFIX_ARGS = 6;
+
+const readFixtures = (name: string) => JSON.parse(readTestData(`${FIXTURES_DIR}/${name}.json`).toString());
+
+const byteCount = (hex: Hex) => hex.length / 2 - 1;
+const bytes = (hex: Hex) => `[${(hex.slice(2).match(/../g) ?? []).map(byte => `0x${byte}`).join(', ')}]`;
+const address = (hex: Hex) => `AztecAddress::from_field(${hex})`;
+const ethAddress = (hex: Hex) => `EthAddress::from_field(${hex})`;
+const option = (value: string | undefined) => (value === undefined ? 'Option::none()' : `Option::some(${value})`);
+const snakeCase = (name: string) => name.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`);
+
+const generics = (payload: PayloadJson | undefined) =>
+  payload ? [byteCount(payload.fixedArgs), payload.messages.length, byteCount(payload.handlerData)] : [0, 0, 0];
+
+const struct = (name: string, fields: Record<string, string>) =>
+  `${name} { ${Object.entries(fields)
+    .map(([field, value]) => `${snakeCase(field)}: ${value}`)
+    .join(', ')} }`;
+
+const renderMessage = ({ hash, index, txHash }: MessageJson) =>
+  struct('MessageReference', { hash, index: option(index), txHash: option(txHash) });
+
+const renderPayload = (payload: PayloadJson) =>
+  struct('RelayPayload', {
+    payloadType: payload.payloadType,
+    target: ethAddress(payload.target),
+    selector: payload.selector,
+    flags: payload.flags,
+    fixedArgs: bytes(payload.fixedArgs),
+    messages: `[${payload.messages.map(renderMessage).join(', ')}]`,
+    handlerData: bytes(payload.handlerData),
+  });
+
+const renderRequest = ({ app, salt, terms, payload }: RequestJson) => ({
+  app: address(app),
+  salt,
+  terms: struct('RelayTerms', terms),
+  payload: option(payload && renderPayload(payload)),
+});
+
+/** Renders a function that returns a vector, and the test that checks the vector against the library. */
+const renderVector = (name: string, type: string, fields: Record<string, string>, check: string) =>
+  `
+    pub fn ${name}() -> ${type} {
+        // noir-fmt:ignore
+        ${type.split('<')[0]} {
+${Object.entries(fields)
+  .map(([field, value]) => `            ${snakeCase(field)}: ${value},\n`)
+  .join('')}        }
+    }
+
+    #[test]
+    unconstrained fn reproduces_${name}() {
+        ${check}(${name}());
+    }
+`;
+
+function renderRequestVector({ name, deployment, request, expected }: RequestCase) {
+  return renderVector(
+    name,
+    `RequestVector<${generics(request.payload).join(', ')}>`,
+    {
+      deployment: struct('RelayDeployment', {
+        l1ChainId: deployment.l1ChainId,
+        rollupVersion: deployment.rollupVersion,
+        ledger: address(deployment.ledger),
+        vault: ethAddress(deployment.vault),
+      }),
+      ...renderRequest(request),
+      domain: expected.domain,
+      a: expected.a,
+      b: expected.b,
+      reservation: expected.reservation,
+      payloadHash: expected.payloadHash,
+      requestId: expected.requestId,
+      leaf: expected.leaf,
+    },
+    'check_request',
+  );
+}
+
+function renderDebitVector({ name, request, expected }: DebitCase) {
+  return renderVector(
+    name,
+    `DebitVector<${[...generics(request.payload), expected.bucket ?? 0].join(', ')}>`,
+    {
+      ...renderRequest(request),
+      prefix: `[${expected.args.slice(0, DEBIT_PREFIX_ARGS).join(', ')}]`,
+      payloadFields: `[${expected.args.slice(DEBIT_PREFIX_ARGS).join(', ')}]`,
+    },
+    'check_debit',
+  );
+}
+
+function renderBoundary({ name, fixedArgsLength, messageCount, explicitTxHashCount, expected }: BoundaryCase) {
+  // The library compares hashes truncated to a field, which drops the last byte.
+  const encodingHash = `0x00${expected.payloadSha256.slice(2, -2)}`;
+  return `
+    #[test]
+    unconstrained fn reproduces_${name}() {
+        check_boundary::<${fixedArgsLength}, ${messageCount}, ${expected.bucket}>(
+            ${explicitTxHashCount},
+            ${expected.usedFields},
+            ${encodingHash},
+        );
+    }
+`;
+}
+
+function renderNoirVectors() {
+  const requests: RequestCase[] = [...readFixtures('spec_vectors').requests, ...readFixtures('requests').requests];
+  const { calls, bucketBoundaries }: { calls: DebitCase[]; bucketBoundaries: BoundaryCase[] } =
+    readFixtures('debit_calls');
+  return `// DO NOT EDIT. Generated from yarn-project/relay-lib/fixtures/v1, see the README there.
+
+/// Requests with their commitments.
+pub mod requests {
+    use crate::{
+        payload::{MessageReference, RelayPayload},
+        request::RelayDeployment,
+        terms::RelayTerms,
+        test::{check_request, RequestVector},
+    };
+    use aztec::protocol::{address::{AztecAddress, EthAddress}, traits::FromField};
+${requests.map(renderRequestVector).join('')}}
+
+/// Requests with the arguments of the public call that debits the app.
+pub mod debit_calls {
+    use crate::{payload::{MessageReference, RelayPayload}, terms::RelayTerms, test::{check_debit, DebitVector}};
+    use aztec::protocol::{address::{AztecAddress, EthAddress}, traits::FromField};
+${calls.map(renderDebitVector).join('')}}
+
+/// Payloads at the limits of each bucket.
+mod bucket_boundaries {
+    use crate::test::check_boundary;
+${bucketBoundaries.map(renderBoundary).join('')}}
+`;
+}
+
+describe('Noir vectors', () => {
+  it('match the fixtures', () => {
+    const rendered = renderNoirVectors();
+    writeTestData(NOIR_FILE, rendered);
+    expect(readTestData(NOIR_FILE).toString()).toEqual(rendered);
+  });
+});

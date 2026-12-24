@@ -27,6 +27,7 @@ members = [
     "contracts/app/simple_token_contract",
     "contracts/fees/fpc_contract",
     "contracts/fees/sponsored_fpc_contract",
+    "contracts/relay/relay_request_lib",
     "contracts/standard/auth_registry_contract",
     "contracts/standard/handshake_registry_contract",
     "contracts/standard/post_quantum_public_key_registry_contract",
