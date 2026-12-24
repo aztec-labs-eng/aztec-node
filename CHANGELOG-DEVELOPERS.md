@@ -206,7 +206,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Fixes
 
-- **Noir tests see the L2-to-L1 messages of the transactions they make.** `get_tx_effect` and `get_tx_effects` returned an empty `l2_to_l1_msgs` for the transactions of a `TestEnvironment`. It now has the hash of each message.
+- **Noir tests see the L2-to-L1 messages of the transactions they make.** `get_tx_effect`, `get_tx_effects` and `get_tx_effects_with_block` returned an empty `l2_to_l1_msgs` for the transactions of a `TestEnvironment`. It now has the hash of each message, for the transactions made with `call_private` and `call_public`.
 - **Contracts discover notes faster.** Aztec.nr no longer looks for notes whose nonce doesn't match the position of their hash in the transaction, which the kernels cannot produce. Finding a note's nonce now takes two hashes per note hash in the transaction instead of a fixed 128. Contracts get the improvement once recompiled.
 - **A utility function called from a private function sees the notes and nullifiers the transaction created before the call**, as the private function itself does. These used to only see settled state, so e.g. several sends in one transaction to a recipient with no handshake each established a new handshake. The later sends now reuse the handshake the first one establishes instead of replacing it. The change is in the PXE, so contracts need no recompilation. A utility function's initialization check still fails in the transaction that initializes the contract, as the public part of initialization hasn't run yet, now with `Contract initialization is not yet settled`.
 
