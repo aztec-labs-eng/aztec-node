@@ -1,3 +1,4 @@
 ^l1-contracts/
 !^l1-contracts/.*\.md$
 ^yarn-project/yarn.lock$
+^build-images/src/Dockerfile$

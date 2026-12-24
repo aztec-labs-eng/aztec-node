@@ -70,6 +70,7 @@ library RelayRequestLib {
 
   /**
    * @notice Computes the domain separator of the relay requests of a deployment
+   * @dev Hashes the values as given. It does not check that they are in range.
    * @param _l1ChainId - The chain ID of the L1
    * @param _rollupVersion - The version of the rollup that the ledger is deployed to
    * @param _ledger - The L2 contract that holds the balances of the apps
