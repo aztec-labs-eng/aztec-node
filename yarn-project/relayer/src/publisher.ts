@@ -64,6 +64,11 @@ export class RelayPublisher implements IL1TxGuard {
     return this.journal.getSenderStatus(this.address).type === 'available';
   }
 
+  /** Whether the holder of a lease is still sending ordinary transactions. */
+  public get isSending(): boolean {
+    return this.use?.sending ?? false;
+  }
+
   /** Lets the holder of the lease send ordinary transactions, which are recorded with the given purpose. */
   public startOrdinaryUse(lease: PublisherLease, purpose: RelayPurpose): void {
     this.use = { lease, purpose, sending: true };
@@ -82,7 +87,7 @@ export class RelayPublisher implements IL1TxGuard {
    */
   public prepareToSettle(): (() => Promise<void>) | undefined {
     const { use } = this;
-    if (use?.sending || this.l1TxUtils.isMonitoring) {
+    if (this.isSending || this.l1TxUtils.isMonitoring) {
       return undefined;
     }
     return async () => {

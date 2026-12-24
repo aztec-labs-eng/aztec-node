@@ -6,6 +6,7 @@ import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
+import { retryUntil } from '@aztec-labs/foundation/retry';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import type { RelayDeployment } from '@aztec-labs/relay-lib';
@@ -14,6 +15,9 @@ import { AttemptTracker } from './attempt-tracker.js';
 import { RelayPublisherLease } from './publisher-lease.js';
 import { RelayPublisher } from './publisher.js';
 import type { RelayerComponent } from './relayer-service.js';
+
+/** Time that a transaction being sent has to end when the pool stops, since its RPC or its sender could hang. */
+const STOP_SENDS_TIMEOUT_S = 5;
 
 export type RelayPublisherPoolDeps = {
   client: ViemPublicClient;
@@ -161,6 +165,8 @@ export class RelayPublisherPool implements RelayerComponent {
       {},
       { bindings: log.getBindings(), dateProvider },
     );
+    // Runs once the manager has interrupted the transactions, and before their store closes.
+    resources.defer(() => this.waitForSends(publishers));
     resources.defer(() => manager.stop());
     await manager.start();
 
@@ -175,6 +181,21 @@ export class RelayPublisherPool implements RelayerComponent {
     polling.start();
     if (!this.isStopping) {
       this.pool = pool;
+    }
+  }
+
+  /**
+   * Waits a limited time for the transactions being sent, so that their state is saved. The manager only waits for those
+   * already monitored. If one takes longer, the journal still has it in case it was sent, and nothing can be sent after
+   * the journal stops.
+   */
+  private async waitForSends(publishers: RelayPublisher[]): Promise<void> {
+    const getSending = () => publishers.filter(publisher => publisher.isSending);
+    try {
+      await retryUntil(() => getSending().length === 0, 'L1 transactions being sent', STOP_SENDS_TIMEOUT_S, 0.05);
+    } catch (err) {
+      const accounts = getSending().map(({ address }) => address.toString());
+      this.deps.log.warn('Stopping the L1 accounts of the relayer in the middle of a send', { err, accounts });
     }
   }
 

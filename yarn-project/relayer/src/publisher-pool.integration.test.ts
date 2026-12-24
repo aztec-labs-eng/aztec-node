@@ -30,6 +30,7 @@ import { jest } from '@jest/globals';
 import { mkdtemp, readFile, readdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { setImmediate } from 'timers/promises';
 import { type Hex, bytesToHex, keccak256 } from 'viem';
 import { mnemonicToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
@@ -60,6 +61,8 @@ describeWithAnvil('RelayPublisherPool', () => {
   /** Public endpoint, which the pool uses. */
   let rpc: RecordingRpcServer;
   let isRpcDown: boolean;
+  /** Holds the answers of the public endpoint to transactions, which L1 gets anyway. */
+  let answerGate: Promise<void> | undefined;
   /** Reaches anvil without going through the public endpoint, as a private one would. */
   let privateClient: ViemPublicClient;
   let cheatCodes: EthCheatCodes;
@@ -67,19 +70,27 @@ describeWithAnvil('RelayPublisherPool', () => {
   let pool: RelayPublisherPool;
   /** Runs before the journal writes. */
   let beforeSave: ((attempts: L1Attempt[]) => void) | undefined;
+  /** Ordinary transactions in the store, from which a restarted pool can resume them. */
+  let savedHashes: Set<Hex>;
 
   beforeEach(async () => {
     const started = await startAnvil({ port: 0 });
     anvil = started.anvil;
     isRpcDown = false;
+    answerGate = undefined;
     beforeSave = undefined;
+    savedHashes = new Set();
     rpc = await startRecordingRpcServer({
       forwardTo: started.rpcUrl,
-      answer: (_method, forward) => {
+      answer: async (method, forward) => {
         if (isRpcDown) {
           throw new Error('down');
         }
-        return forward();
+        const answer = await forward();
+        if (method === 'eth_sendRawTransaction') {
+          await answerGate;
+        }
+        return answer;
       },
     });
     privateClient = getPublicClient({ l1RpcUrls: [started.rpcUrl], l1ChainId: foundry.id });
@@ -113,7 +124,7 @@ describeWithAnvil('RelayPublisherPool', () => {
         cancelTxOnTimeout: false,
       },
       openAttemptStore: async () => hookSaves(await createL1AttemptStore(storeConfig)),
-      openTxStore: () => createRelayerL1TxStore(storeConfig, log),
+      openTxStore: () => openHookedTxStore((_state, save) => save()),
       dateProvider: new DateProvider(),
       log,
       ...overrides,
@@ -136,7 +147,12 @@ describeWithAnvil('RelayPublisherPool', () => {
   ) => {
     const store = await createRelayerL1TxStore({ dataDirectory, dataStoreMapSizeKb: 1024 }, log);
     const saveState = store.saveState.bind(store);
-    store.saveState = (account, state) => onSave(state, () => saveState(account, state));
+    store.saveState = (account, state) =>
+      onSave(state, async () => {
+        const saved = await saveState(account, state);
+        saved.txHashes.forEach(hash => savedHashes.add(hash));
+        return saved;
+      });
     return store;
   };
 
@@ -179,7 +195,12 @@ describeWithAnvil('RelayPublisherPool', () => {
       .filter(({ method }) => method === 'eth_sendRawTransaction')
       .map(({ params }) => String(params[0]) as Hex);
 
-  const waitForSends = (count: number) => retryFastUntil(() => getPublicSends().length >= count, `${count} sends`);
+  /** Waits until ordinary transactions are sent and saved, since the endpoint gets them before they are saved. */
+  const waitForSends = (count: number) =>
+    retryFastUntil(() => {
+      const hashes = getPublicSends().map(signed => keccak256(signed));
+      return hashes.length >= count && hashes.every(hash => savedHashes.has(hash));
+    }, `${count} saved sends`);
 
   const getAttempt = (hash: Hex) => pool.attempts.getAttempts().find(attempt => attempt.hash === hash);
 
@@ -360,6 +381,85 @@ describeWithAnvil('RelayPublisherPool', () => {
       work: [{ key: 'batch' }],
     });
     await waitForLease();
+  });
+
+  it('saves an ordinary transaction that it is sending when it stops', async () => {
+    await pool.stop();
+    const saving = promiseWithResolvers<void>();
+    const gate = promiseWithResolvers<void>();
+    pool = makePool({
+      openTxStore: () =>
+        openHookedTxStore(async (_state, save) => {
+          saving.resolve();
+          await gate.promise;
+          return await save();
+        }),
+    });
+    await pool.start(deployment);
+
+    const lease = await waitForLease();
+    const interrupted = promiseWithResolvers<void>();
+    const sending = lease
+      .sendOrdinary(purposeOf('batch'), utils => {
+        const waitMonitoringStopped = utils.waitMonitoringStopped.bind(utils);
+        jest.spyOn(utils, 'waitMonitoringStopped').mockImplementation(async () => {
+          await waitMonitoringStopped();
+          interrupted.resolve();
+        });
+        return utils.sendAndMonitorTransaction(request);
+      })
+      .catch((err: unknown) => err);
+    await saving.promise;
+    const stopping = pool.stop();
+    await interrupted.promise;
+    // By the next turn of the event loop, a pool that does not wait for the transaction has begun to close the store.
+    await setImmediate();
+    gate.resolve();
+    await stopping;
+    expect(await sending).toBeInstanceOf(TimeoutError);
+
+    const store = await createRelayerL1TxStore({ dataDirectory, dataStoreMapSizeKb: 1024 }, log);
+    const states = await store.loadStates(lease.address.toString());
+    await store.close();
+    expect(states).toMatchObject([
+      { txHashes: getPublicSends().map(signed => keccak256(signed)), status: TxUtilsState.NOT_MINED },
+    ]);
+  });
+
+  it('stops without an answer from the RPC, and later keeps the account for the unsaved transaction', async () => {
+    const gate = promiseWithResolvers<void>();
+    answerGate = gate.promise;
+    const lease = await waitForLease();
+    let hasEnded = false;
+    const sending = sendOrdinary(lease, 'batch')
+      .catch((err: unknown) => err)
+      .finally(() => (hasEnded = true));
+    await retryFastUntil(() => getPublicSends().length === 1, 'send');
+    await pool.stop();
+    expect(hasEnded).toBe(false);
+    answerGate = undefined;
+    gate.resolve();
+    expect(await sending).toBeInstanceOf(Error);
+    const hash = keccak256(await dropLastSend());
+    expect(savedHashes).toEqual(new Set());
+    const sends = getPublicSends().length;
+
+    // The same happens after a crash between sending a transaction and saving it.
+    pool = await startPool();
+    await passTime(20);
+    await waitForHeadChecks();
+    expect(getPublicSends()).toHaveLength(sends);
+    const { deployment: attemptDeployment, nonce, sender, state, target } = getAttempt(hash)!;
+    expect(state).toEqual({ type: 'live' });
+    expect(pool.attempts.getWorkHold(attemptDeployment, 'batch')).toEqual({ sender, nonce, retired: false });
+    await expect(tryLease()).resolves.toBeUndefined();
+
+    await cheatCodes.mine(Number(target.blockNumber) - (await cheatCodes.blockNumber()));
+    await waitForState(hash, 'missed');
+    const next = await waitForLease();
+    expect(next.address).toEqual(sender);
+    const { attempt } = await signPrivate(next, 'batch');
+    expect(attempt.nonce).toBe(nonce);
   });
 
   it('does not disturb a lease taken while it settles an earlier timeout', async () => {
