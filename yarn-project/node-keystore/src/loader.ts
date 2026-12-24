@@ -180,7 +180,7 @@ export function loadMultipleKeystores(paths: string | string[]): KeyStore[] {
  * - Concatenates validator arrays and enforces unique attester addresses by simple structural keys
  * - Accumulates all slasher accounts across inputs
  * - Applies last-one-wins semantics for file-level remote signer defaults
- * - Requires at most one prover configuration across inputs
+ * - Requires at most one prover configuration and one relayer configuration across inputs
  *
  * Note: Full duplicate detection (e.g., after resolving JSON V3 or mnemonics) is
  * performed downstream by the validator client.
@@ -188,7 +188,7 @@ export function loadMultipleKeystores(paths: string | string[]): KeyStore[] {
  * @param keystores Array of keystores to merge.
  * @returns A merged keystore object.
  * @throws Error When keystore list is empty.
- * @throws KeyStoreLoadError When duplicate attester keys are found or multiple prover configs exist.
+ * @throws KeyStoreLoadError When duplicate attester keys are found or multiple prover or relayer configs exist.
  */
 export function mergeKeystores(keystores: KeyStore[]): KeyStore {
   if (keystores.length === 0) {
@@ -211,6 +211,7 @@ export function mergeKeystores(keystores: KeyStore[]): KeyStore {
     slasher: undefined,
     remoteSigner: undefined,
     prover: undefined,
+    relayer: undefined,
     publisher: undefined,
     coinbase: undefined,
     feeRecipient: undefined,
@@ -275,6 +276,17 @@ export function mergeKeystores(keystores: KeyStore[]): KeyStore {
         );
       }
       merged.prover = keystore.prover;
+    }
+
+    // Merge relayer (error if multiple)
+    if (keystore.relayer) {
+      if (merged.relayer) {
+        throw new KeyStoreLoadError(
+          'Multiple relayer configurations found across keystore files. Only one relayer configuration is allowed.',
+          `keystores[${i}].relayer`,
+        );
+      }
+      merged.relayer = keystore.relayer;
     }
 
     // Merge top-level publisher (accumulate all, unless conflicting MnemonicConfigs)

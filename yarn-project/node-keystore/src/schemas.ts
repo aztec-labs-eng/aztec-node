@@ -96,6 +96,14 @@ const proverKeyStoreSchema = z.union([
     .strict(),
 ]);
 
+// Relayer keystore schema
+const relayerKeyStoreSchema = z
+  .object({
+    payee: schemas.EthAddress,
+    publisher: ethAccountsSchema,
+  })
+  .strict();
+
 // Validator keystore schema for v1 (feeRecipient required)
 const validatorKeyStoreSchemaV1 = z
   .object({
@@ -128,11 +136,12 @@ const keystoreSchemaV1 = z
     slasher: optional(ethAccountsSchema),
     remoteSigner: optional(remoteSignerConfigSchema),
     prover: optional(proverKeyStoreSchema),
+    relayer: optional(relayerKeyStoreSchema),
     fundingAccount: optional(ethAccountSchema),
   })
   .strict()
-  .refine(data => data.validators || data.prover, {
-    message: 'Keystore must have at least validators or prover configuration',
+  .refine(data => data.validators || data.prover || data.relayer, {
+    message: 'Keystore must have at least validators, prover or relayer configuration',
     path: ['root'],
   });
 
@@ -144,14 +153,15 @@ const keystoreSchemaV2 = z
     slasher: optional(ethAccountsSchema),
     remoteSigner: optional(remoteSignerConfigSchema),
     prover: optional(proverKeyStoreSchema),
+    relayer: optional(relayerKeyStoreSchema),
     fundingAccount: optional(ethAccountSchema),
     publisher: optional(ethAccountsSchema),
     coinbase: optional(schemas.EthAddress),
     feeRecipient: optional(AztecAddress.schema),
   })
   .strict()
-  .refine(data => data.validators || data.prover, {
-    message: 'Keystore must have at least validators or prover configuration',
+  .refine(data => data.validators || data.prover || data.relayer, {
+    message: 'Keystore must have at least validators, prover or relayer configuration',
     path: ['root'],
   })
   .refine(

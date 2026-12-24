@@ -45,6 +45,37 @@ export class KeystoreError extends Error {
   }
 }
 
+/** Addresses that each remote signer has to hold, by the URL of the signer. */
+type RemoteSignersByUrl = Map<string, Set<string>>;
+
+/** Adds to `remoteSignersByUrl` the accounts that sign remotely. Skips those without a remote signer URL. */
+function collectRemoteSigners(
+  remoteSignersByUrl: RemoteSignersByUrl,
+  accounts: SlasherAccounts,
+  defaultRemoteSigner?: EthRemoteSignerConfig,
+): void {
+  if (Array.isArray(accounts)) {
+    accounts.forEach(account => collectRemoteSigners(remoteSignersByUrl, account, defaultRemoteSigner));
+    return;
+  }
+  if (typeof accounts === 'string' || 'path' in accounts || 'mnemonic' in accounts) {
+    return;
+  }
+
+  const address = 'address' in accounts ? accounts.address : accounts;
+  const accountUrl = 'remoteSignerUrl' in accounts ? accounts.remoteSignerUrl : undefined;
+  const defaultUrl =
+    typeof defaultRemoteSigner === 'string' ? defaultRemoteSigner : defaultRemoteSigner?.remoteSignerUrl;
+  const url = accountUrl || defaultUrl;
+  if (!url) {
+    return;
+  }
+
+  const addresses = remoteSignersByUrl.get(url) ?? new Set();
+  addresses.add(address.toString());
+  remoteSignersByUrl.set(url, addresses);
+}
+
 /**
  * Keystore Manager - coordinates signing operations based on keystore configuration
  */
@@ -64,48 +95,12 @@ export class KeystoreManager {
   /**
    * Validates all remote signers in the keystore are accessible and have the required addresses.
    * Retries each web3signer URL with backoff to tolerate transient unavailability at boot time.
+   * Leaves out the signers of the relayer, so that they cannot hold up the other roles: see
+   * {@link validateRelayerSigners}.
    */
   async validateSigners(): Promise<void> {
     // Collect all remote signers with their addresses grouped by URL
-    const remoteSignersByUrl = new Map<string, Set<string>>();
-
-    // Helper to extract remote signer URL from config
-    const getUrl = (config: EthRemoteSignerConfig): string => {
-      return typeof config === 'string' ? config : config.remoteSignerUrl;
-    };
-
-    // Helper to collect remote signers from accounts
-    const collectRemoteSigners = (accounts: SlasherAccounts, defaultRemoteSigner?: EthRemoteSignerConfig): void => {
-      const processAccount = (account: EthAccount): void => {
-        if (typeof account === 'object' && !('path' in account) && !('mnemonic' in account)) {
-          // This is a remote signer account
-          const remoteSigner = account as EthRemoteSignerAccount;
-          const address = 'address' in remoteSigner ? remoteSigner.address : remoteSigner;
-
-          let url: string;
-          if ('remoteSignerUrl' in remoteSigner && remoteSigner.remoteSignerUrl) {
-            url = remoteSigner.remoteSignerUrl;
-          } else if (defaultRemoteSigner) {
-            url = getUrl(defaultRemoteSigner);
-          } else {
-            return; // No remote signer URL available
-          }
-
-          if (!remoteSignersByUrl.has(url)) {
-            remoteSignersByUrl.set(url, new Set());
-          }
-          remoteSignersByUrl.get(url)!.add(address.toString());
-        }
-      };
-
-      if (Array.isArray(accounts)) {
-        accounts.forEach(account => collectRemoteSigners(account, defaultRemoteSigner));
-      } else if (typeof accounts === 'object' && 'mnemonic' in accounts) {
-        // Skip mnemonic configs
-      } else {
-        processAccount(accounts as EthAccount);
-      }
-    };
+    const remoteSignersByUrl: RemoteSignersByUrl = new Map();
 
     // Collect from validators
     const validatorCount = this.getValidatorCount();
@@ -113,33 +108,48 @@ export class KeystoreManager {
       const validator = this.getValidator(i);
       const remoteSigner = validator.remoteSigner || this.keystore.remoteSigner;
 
-      collectRemoteSigners(this.extractEthAccountsFromAttester(validator.attester), remoteSigner);
+      collectRemoteSigners(remoteSignersByUrl, this.extractEthAccountsFromAttester(validator.attester), remoteSigner);
       if (validator.publisher) {
-        collectRemoteSigners(validator.publisher, remoteSigner);
+        collectRemoteSigners(remoteSignersByUrl, validator.publisher, remoteSigner);
       }
     }
 
     // Collect from slasher
     if (this.keystore.slasher) {
-      collectRemoteSigners(this.keystore.slasher, this.keystore.remoteSigner);
+      collectRemoteSigners(remoteSignersByUrl, this.keystore.slasher, this.keystore.remoteSigner);
     }
 
     // Collect from prover
     if (this.keystore.prover && typeof this.keystore.prover === 'object' && 'publisher' in this.keystore.prover) {
-      collectRemoteSigners(this.keystore.prover.publisher, this.keystore.remoteSigner);
+      collectRemoteSigners(remoteSignersByUrl, this.keystore.prover.publisher, this.keystore.remoteSigner);
     }
 
     // Validate each remote signer URL with all its addresses, retrying on transient failures
     await Promise.all(
-      Array.from(remoteSignersByUrl.entries())
-        .filter(([, addresses]) => addresses.size > 0)
-        .map(([url, addresses]) =>
-          retry(
-            () => RemoteSigner.validateAccess(url, Array.from(addresses)),
-            `Validating web3signer at ${url}`,
-            makeBackoff([1, 2, 4, 8, 16]),
-          ),
+      Array.from(remoteSignersByUrl.entries()).map(([url, addresses]) =>
+        retry(
+          () => RemoteSigner.validateAccess(url, Array.from(addresses)),
+          `Validating web3signer at ${url}`,
+          makeBackoff([1, 2, 4, 8, 16]),
         ),
+      ),
+    );
+  }
+
+  /**
+   * Validates that the remote signers of the relayer are accessible and have the required addresses. Makes a single
+   * attempt, so the caller decides when to retry.
+   */
+  async validateRelayerSigners(): Promise<void> {
+    if (!this.keystore.relayer) {
+      return;
+    }
+    const remoteSignersByUrl: RemoteSignersByUrl = new Map();
+    collectRemoteSigners(remoteSignersByUrl, this.keystore.relayer.publisher, this.keystore.remoteSigner);
+    await Promise.all(
+      Array.from(remoteSignersByUrl.entries()).map(([url, addresses]) =>
+        RemoteSigner.validateAccess(url, Array.from(addresses)),
+      ),
     );
   }
 
@@ -325,6 +335,15 @@ export class KeystoreManager {
       id: undefined,
       signers,
     };
+  }
+
+  /** Create the signers of the relayer's publisher accounts and return them with its payee, if it is configured. */
+  createRelayerSigners(): { payee: EthAddress; signers: EthSigner[] } | undefined {
+    if (!this.keystore.relayer) {
+      return undefined;
+    }
+    const { payee, publisher } = this.keystore.relayer;
+    return { payee, signers: this.createSignersFromEthAccounts(publisher, this.keystore.remoteSigner) };
   }
 
   /**

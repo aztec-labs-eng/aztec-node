@@ -1097,6 +1097,38 @@ describe('KeystoreManager', () => {
       expect(signers!.id).toBeUndefined();
     });
 
+    it('should create relayer signers from every kind of account', () => {
+      const payee = EthAddress.random();
+      const remoteAddress = EthAddress.random();
+      const privateKey = ethPrivateKeySchema.parse(
+        '0x1234567890123456789012345678901234567890123456789012345678901234',
+      );
+      const manager = new KeystoreManager({
+        schemaVersion: 1,
+        remoteSigner: 'http://localhost:9000',
+        relayer: { payee, publisher: [privateKey, remoteAddress] },
+      });
+      const relayer = manager.createRelayerSigners()!;
+      expect(relayer.payee).toEqual(payee);
+      expect(relayer.signers).toEqual([
+        expect.any(LocalSigner),
+        new RemoteSigner(remoteAddress, 'http://localhost:9000'),
+      ]);
+
+      const mnemonic = 'test test test test test test test test test test test junk';
+      const fromMnemonic = new KeystoreManager({
+        schemaVersion: 1,
+        relayer: { payee, publisher: { mnemonic, addressCount: 2 } },
+      });
+      expect(fromMnemonic.createRelayerSigners()!.signers).toHaveLength(2);
+    });
+
+    it('should have no relayer signers unless configured', () => {
+      expect(
+        new KeystoreManager({ schemaVersion: 1, prover: EthAddress.random() }).createRelayerSigners(),
+      ).toBeUndefined();
+    });
+
     it('should return raw slasher config via getter', () => {
       const keystore: KeyStore = {
         schemaVersion: 1,
@@ -1450,6 +1482,35 @@ describe('KeystoreManager', () => {
       await expect(manager.validateSigners()).resolves.not.toThrow();
 
       expect(validateAccessSpy).toHaveBeenCalledWith(testUrl, [publisherAddress.toString()]);
+    });
+
+    it('should validate the remote signers of the relayer apart from those of other roles', async () => {
+      const [proverPublisher, defaultPublisher, otherPublisher] = [1, 2, 3].map(() => EthAddress.random());
+      const manager = new KeystoreManager({
+        schemaVersion: 1,
+        remoteSigner: 'http://default:9000',
+        prover: { id: EthAddress.random(), publisher: proverPublisher },
+        relayer: {
+          payee: EthAddress.random(),
+          publisher: [defaultPublisher, { address: otherPublisher, remoteSignerUrl: 'http://relayer:9000' }],
+        },
+      });
+
+      using validateAccessSpy = jest.spyOn(RemoteSigner, 'validateAccess');
+      validateAccessSpy.mockResolvedValue(undefined);
+
+      await manager.validateSigners();
+      expect(validateAccessSpy.mock.calls).toEqual([['http://default:9000', [proverPublisher.toString()]]]);
+
+      validateAccessSpy.mockClear();
+      await manager.validateRelayerSigners();
+      expect(validateAccessSpy.mock.calls).toEqual([
+        ['http://default:9000', [defaultPublisher.toString()]],
+        ['http://relayer:9000', [otherPublisher.toString()]],
+      ]);
+
+      validateAccessSpy.mockRejectedValue(new Error('Connection refused'));
+      await expect(manager.validateRelayerSigners()).rejects.toThrow('Connection refused');
     });
 
     it('should handle validation errors after retries are exhausted', async () => {

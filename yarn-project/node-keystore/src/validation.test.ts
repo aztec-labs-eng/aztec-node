@@ -73,6 +73,25 @@ describe('Keystore Duplication Validation', () => {
     expect(() => mergeKeystores([keystore1, keystore2])).not.toThrow(keystore2.prover!);
   });
 
+  it('should merge the relayer of one keystore with the roles of others', () => {
+    const relayer = { payee: EthAddress.random(), publisher: [EthAddress.random()] };
+    const prover = EthAddress.random();
+    const merged = mergeKeystores([
+      { schemaVersion: 1, prover },
+      { schemaVersion: 1, relayer },
+    ]);
+    expect(merged).toMatchObject({ prover, relayer });
+  });
+
+  it('should reject multiple relayer configurations across keystores', () => {
+    const publisher = ethPrivateKeySchema.parse('0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef');
+    const keystore: KeyStore = { schemaVersion: 1, relayer: { payee: EthAddress.random(), publisher } };
+
+    expect(() => mergeKeystores([keystore, keystore])).toThrow(KeyStoreLoadError);
+    expect(() => mergeKeystores([keystore, keystore])).toThrow(/Multiple relayer configurations found/);
+    expect(() => mergeKeystores([keystore, keystore])).not.toThrow(publisher);
+  });
+
   it('should reject duplicate ETH attester across keystores even if BLS differs', () => {
     const eth = ethPrivateKeySchema.parse('0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
     const bls1 = blsPrivateKeySchema.parse('0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
@@ -320,6 +339,7 @@ describe('Keystore Duplication Validation', () => {
       'validator-null.json',
       'prover-with-publishers-and-funding-account.json',
       'everything.json',
+      'simple-relayer.json',
     ];
 
     const v2ExampleFiles = ['validator-with-top-level-defaults.json'];

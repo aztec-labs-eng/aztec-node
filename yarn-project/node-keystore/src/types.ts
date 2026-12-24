@@ -2,8 +2,8 @@
  * Keys and Addresses Configuration Types
  *
  * TypeScript definitions based on the specification for validator keystore files.
- * These types define the JSON structure for configuring validators, provers, and
- * their associated keys and addresses.
+ * These types define the JSON structure for configuring validators, provers, relayers,
+ * and their associated keys and addresses.
  */
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Hex } from '@aztec-labs/foundation/string';
@@ -80,6 +80,13 @@ export type ProverKeyStoreWithId = {
 
 export type ProverKeyStore = ProverKeyStoreWithId | EthAccount;
 
+export type RelayerKeyStore = {
+  /** L1 address that receives what the relayer earns. It does not have to be one of the publishers. */
+  payee: EthAddress;
+  /** One or more EOAs used only for sending the L1 txs of the relayer. No other role may send from them. */
+  publisher: EthAccounts;
+};
+
 /** A BLS account is either a private key, or an EIP-2335 encrypted keystore file */
 export type BLSAccount = BLSPrivateKey | EncryptedKeyFileConfig;
 
@@ -131,6 +138,8 @@ export type KeyStore = {
   remoteSigner?: EthRemoteSignerConfig;
   /** Prover configuration. Only one prover configuration is allowed. */
   prover?: ProverKeyStore;
+  /** Relayer configuration. Only one relayer configuration is allowed. */
+  relayer?: RelayerKeyStore;
   /** Used for automatically funding publisher accounts if there is none defined in the corresponding  ValidatorKeyStore*/
   fundingAccount?: EthAccount;
   /** Default publisher accounts for all validators in this keystore. Can be overridden by individual validator configs. */
