@@ -2001,6 +2001,7 @@ __metadata:
   resolution: "@aztec-labs/relay-lib@workspace:relay-lib"
   dependencies:
     "@aztec-labs/foundation": "workspace:^"
+    "@aztec-labs/noir-contracts.js": "workspace:^"
     "@aztec-labs/stdlib": "workspace:^"
     "@jest/globals": "npm:^30.0.0"
     "@types/jest": "npm:^30.0.0"

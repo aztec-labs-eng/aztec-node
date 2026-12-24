@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "description": "Selectors of the ledger's debit function, for payloads of all sizes, and of the event that it emits",
+  "entries": [
+    {
+      "contract": "ledger",
+      "type": "function",
+      "signature": "_debit_v1((Field),u128,Field,Field,Field,Field)",
+      "selector": "0x5f8a33cb"
+    },
+    {
+      "contract": "ledger",
+      "type": "event",
+      "signature": "RelayRequested((Field),Field,Field,Field,Field)",
+      "selector": "0xa30b9db8"
+    }
+  ]
+}

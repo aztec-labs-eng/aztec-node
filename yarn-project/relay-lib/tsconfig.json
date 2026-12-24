@@ -11,6 +11,9 @@
     },
     {
       "path": "../stdlib"
+    },
+    {
+      "path": "../noir-contracts.js"
     }
   ],
   "include": ["src"]
