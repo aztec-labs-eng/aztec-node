@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: Apache-2.0
+pragma solidity >=0.8.27;
+
+import {OutboxWitness, RelayRequest} from "@aztec-node/relay/RelayTypes.sol";
+
+enum RelayTipKind {
+  Relay,
+  Latency
+}
+
+/**
+ * @notice A request to settle, with the location of the message by which the ledger authorized its payment
+ */
+struct Settlement {
+  RelayRequest request;
+  OutboxWitness paymentWitness;
+}
+
+/**
+ * @title IRelayVault
+ * @author Aztec Labs
+ * @notice Holds the funds of relay requests, settles them, and returns to L2 what they did not use
+ */
+interface IRelayVault {
+  /**
+   * @notice Emitted for each message that credits an app on L2
+   * @param app - The L2 contract to credit
+   * @param depositor - The account that paid for the credit, or zero for a push of pending credits
+   * @param messageHash - The hash of the Inbox message
+   * @param amount - The amount credited
+   * @param messageIndex - The index of the message in the Inbox
+   */
+  event CreditSent(
+    bytes32 indexed app, address indexed depositor, bytes32 indexed messageHash, uint128 amount, uint256 messageIndex
+  );
+
+  /**
+   * @notice Emitted once per settled request
+   * @param requestId - The ID of the request
+   * @param app - The L2 contract that paid for the request
+   * @param payee - The account paid for the execution, or zero if the request was not executed
+   * @param gasPayment - The gas reimbursement
+   * @param netRelayTip - The relay tip after protocol fees
+   * @param sponsorCredit - The unused funds that this request adds to the pending credits of the app
+   */
+  event RequestSettled(
+    bytes32 indexed requestId,
+    bytes32 indexed app,
+    address indexed payee,
+    uint96 gasPayment,
+    uint80 netRelayTip,
+    uint128 sponsorCredit
+  );
+
+  /**
+   * @notice Emitted for each earned latency tip, even if protocol fees take all of it
+   * @param requestId - The ID of the request
+   * @param prover - The first prover to cover the request
+   * @param netTip - The latency tip after protocol fees
+   */
+  event LatencyTipAccrued(bytes32 indexed requestId, address indexed prover, uint80 netTip);
+
+  /**
+   * @notice Emitted for each protocol fee above zero
+   * @dev The fee and the net tip of the same kind add up to the tip that was earned
+   * @param requestId - The ID of the request
+   * @param kind - The tip that the fee was taken from
+   * @param recipient - The account that can collect the fee
+   * @param amount - The fee
+   */
+  event ProtocolFeeAccrued(
+    bytes32 indexed requestId, RelayTipKind indexed kind, address indexed recipient, uint80 amount
+  );
+
+  event Collected(address indexed beneficiary, uint256 amount);
+  event WithdrawalFinalized(
+    bytes32 indexed withdrawalId, bytes32 indexed app, address indexed recipient, uint128 amount
+  );
+  event ExecutionAuthorityRegistered(uint16 indexed id, address indexed executor);
+  event FeePolicyScheduled(uint40 indexed effectiveAt, uint16 bps, address indexed recipient);
+
+  /**
+   * @notice Emitted when proven checkpoints are observed for the first time
+   * @param epoch - The epoch of the checkpoints
+   * @param firstNewCheckpoint - The number of the first checkpoint that had not been observed
+   * @param lastNewCheckpoint - The number of the last one, inclusive
+   * @param observedAt - The time of the observation
+   */
+  event ProofObserved(uint256 indexed epoch, uint256 firstNewCheckpoint, uint256 lastNewCheckpoint, uint40 observedAt);
+
+  /**
+   * @notice Takes AZTEC from the caller and credits it to an app on L2
+   * @param _app - The L2 contract to credit
+   * @param _amount - The amount to deposit
+   */
+  function deposit(bytes32 _app, uint256 _amount) external;
+
+  /**
+   * @notice Sends the pending credits of an app back to L2
+   * @param _app - The L2 contract to credit
+   */
+  function pushCredits(bytes32 _app) external;
+
+  /**
+   * @notice Pays for the outcome of requests, and keeps what they did not use as pending credits of their apps
+   * @dev Reverts, with no effect, if any of the requests was already settled or its outcome is not known yet
+   * @param _items - The requests to settle, of any app and payee
+   */
+  function settle(Settlement[] calldata _items) external;
+
+  /**
+   * @notice Transfers to a beneficiary all that it has accrued. Does nothing if that is zero.
+   * @param _beneficiary - The account to pay
+   */
+  function collect(address _beneficiary) external;
+
+  /**
+   * @notice Pays a withdrawal that an app requested on L2
+   * @param _app - The L2 contract that requested the withdrawal
+   * @param _salt - The salt of the withdrawal
+   * @param _amount - The amount to withdraw
+   * @param _recipient - The account to pay
+   * @param _witnesses - The location of the message that authorizes the withdrawal
+   */
+  function finalizeWithdrawal(
+    bytes32 _app,
+    bytes32 _salt,
+    uint128 _amount,
+    address _recipient,
+    OutboxWitness[] calldata _witnesses
+  ) external;
+
+  /**
+   * @notice Records the time at which the latest proven checkpoint was observed
+   */
+  function recordProvenCheckpoint() external;
+
+  /**
+   * @notice Records the time at which the latest proven checkpoint was observed
+   * @param _checkpointCount - The number of proven checkpoints in its epoch. A wrong count is ignored, so it only makes
+   * the call cheaper.
+   */
+  function recordProvenCheckpoint(uint8 _checkpointCount) external;
+
+  /**
+   * @notice Binds an executor to an ID for good. Only for governance.
+   * @param _id - An ID that is not in use
+   * @param _executor - The contract to read the receipts of the ID from
+   */
+  function registerExecutionAuthority(uint16 _id, address _executor) external;
+
+  /**
+   * @notice Appends an entry to the schedule of protocol fees. Only for governance.
+   * @param _effectiveAt - The first deadline that the entry applies to
+   * @param _bps - The share of each earned tip, in basis points
+   * @param _recipient - The account that can collect the fees
+   */
+  function scheduleFeePolicy(uint40 _effectiveAt, uint16 _bps, address _recipient) external;
+
+  function pendingCredits(bytes32 _app) external view returns (uint256);
+  function claimable(address _beneficiary) external view returns (uint256);
+
+  /**
+   * @notice Returns the executor bound to an ID
+   * @param _id - The ID to look up
+   * @return The executor, or zero if there is none
+   */
+  function getExecutionAuthority(uint16 _id) external view returns (address);
+
+  /**
+   * @notice Returns the protocol fee of a tip
+   * @param _deadline - The deadline of the tip
+   * @return effectiveAt - The time from which the fee applies, or zero if there is no fee
+   * @return bps - The share of the tip, in basis points
+   * @return recipient - The account that can collect the fee
+   */
+  function getFeePolicy(uint40 _deadline) external view returns (uint40 effectiveAt, uint16 bps, address recipient);
+
+  /**
+   * @notice Returns when a checkpoint was first observed to be proven
+   * @dev Reverts if the index is not below 32
+   * @param _epoch - The epoch of the checkpoint
+   * @param _index - The position of the checkpoint in the epoch, from zero
+   * @return checkpointNumber - The number of the checkpoint, or zero if it was not observed
+   * @return observedAt - The time of the observation, or zero if it was not observed
+   */
+  function getProofObservation(uint256 _epoch, uint256 _index)
+    external
+    view
+    returns (uint256 checkpointNumber, uint40 observedAt);
+
+  // solhint-disable func-name-mixedcase
+  function ROLLUP() external view returns (address);
+  function VERSION() external view returns (uint256);
+  function LEDGER() external view returns (bytes32);
+  function INBOX() external view returns (address);
+  function OUTBOX() external view returns (address);
+  function AZTEC() external view returns (address);
+  function GOVERNANCE() external view returns (address);
+  // solhint-enable func-name-mixedcase
+}
