@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "description": "Public content hash of the vault-to-ledger messages that credit an app",
+  "credits": [
+    {
+      "name": "credit",
+      "description": "Credit of 6 units to app 4",
+      "app": "0x0000000000000000000000000000000000000000000000000000000000000004",
+      "amount": "6",
+      "expected": {
+        "publicContentHash": "0x0058625f54bc9971cc72490295fd4680f8925bef75c6528ebf6fe9d670cb3c76"
+      }
+    },
+    {
+      "name": "max_credit",
+      "description": "Largest credit in a single message",
+      "app": "0x0000000000000000000000000000000000000000000000000000000000000004",
+      "amount": "340282366920938463463374607431768211455",
+      "expected": {
+        "publicContentHash": "0x00ce950a63ba76fc7db1d8916caf61f0642e767fbe6fbd81809055e4ca63a542"
+      }
+    }
+  ]
+}

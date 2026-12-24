@@ -1,0 +1,48 @@
+# Relay Lib
+
+Codec for version 1 of relay requests, by which an L2 contract pays for an L1 call or for a fast proof. It is pure: it does not access the network, quote fees or sign anything.
+
+| Module | What it covers |
+|---|---|
+| `core` | The five values that identify and price a request, and the terms packed in words A and B |
+| `commitments` | Request, withdrawal and message leaf hashes for a deployment, and the content of credits |
+| `payload`, `flags` | The L1 call that a request asks for, its hash, and the rules of each handler |
+| `payload_stream`, `references`, `debit_call` | How the payload and the core travel in the calldata of the ledger's public debit call |
+| `witness`, `target_args`, `executor` | The call to the L1 executor, and the arguments that the executor passes to the target |
+| `abi` | Interfaces of the L1 executor, vault and resolver |
+
+Every rejection is a `RelayCodecError` with a `reason` to branch on.
+
+## Reading a request from L2
+
+Decoding has three steps, so that a request can still be settled if its payload cannot be executed:
+
+```typescript
+const { core, payloadFields } = decodeDebitCalldata(selector, calldata); // Enough to identify and settle the request
+const payload = decodeRequestPayload(core, payloadFields); // Checks the encoding and the payload hash
+if (payload) {
+  validateDispatch(payload, unpackRelayTerms(core).maxArgsLen); // Checks that a v1 handler accepts it
+}
+```
+
+The caller still has to check that the call comes from the trusted ledger, and that the transaction sent the payment message, whose hash is `computeLedgerMessageLeaf(computeRelayRequestId(core, deployment), deployment)`.
+
+## Fixtures
+
+`fixtures/v1` has test vectors for every implementation of the format, in any language. Bytes are `0x`-prefixed hex of their exact width, and integers are decimal strings. An optional value that is absent has no key, which is not the same as an empty one (`0x` or `[]`).
+
+| File | Contents |
+|---|---|
+| `spec_vectors.json` | Agreed vectors, with every intermediate hash. Never regenerate them. |
+| `requests.json` | More requests in the same layout: other deployments, handlers and terms |
+| `credits.json` | Public content hash of the messages that credit an app |
+| `debit_calls.json` | Arguments of the debit call without the function selector, and the bucket for payloads of boundary sizes |
+| `execute_calls.json` | Calldata of the executor, and the arguments that the target receives without its selector |
+| `invalid_cases.json` | Inputs to reject. `operation` says how to read `input`, and `reason` is the one in `RelayCodecError`. |
+| `abi_selectors.json` | Function selectors and event topics of the L1 contracts |
+
+- `dispatch` is `accepted`, or the reason for which no handler accepts the payload.
+- In `execute_calls.json`, `placeholderCalldata` is the target call encoded with an empty value for the argument that the executor appends.
+- The payloads in `bucketBoundaries` are vanilla calls to target `8` with selector `0x11223344`. Byte `i` of the fixed arguments is `(i % 255) + 1`, message `i` has hash `i + 1`, and the first `explicitTxHashCount` messages have transaction hash `100 + i`. The witnesses flag is set if there are messages. `payloadSha256` is the SHA-256 of all the payload fields, padding included, as 32-byte words.
+
+To add a case, append its inputs and run the tests with `AZTEC_GENERATE_TEST_DATA=1`, which fills in `expected` in all files but the agreed vectors, the invalid cases and the selectors. New cases fail in that run and pass in the next one. Check the new values with another implementation before committing them.
