@@ -170,6 +170,18 @@ Available publishers should be filtered by balance, ensuring that the given EOA 
 
 Note that selection is not handled by the `L1TxUtils` class but by the `PublisherManager`.
 
+### Leases
+
+`getAvailablePublisher` does not reserve the publisher it returns, so two callers can get the same one. Callers that need an account for themselves use `tryAcquireLease` instead. It returns a lease on the least recently leased publisher that is idle, not leased, accepted by the filter and able to afford the send, or `undefined` if there is none. It never waits for a publisher to become available. `getAvailablePublisher` does not return leased publishers.
+
+A lease is in one of these states:
+
+- `reserved`: The holder is preparing its tx. The lease ends if it does not start signing before its expiry.
+- `signing`: The holder called `startSigning`, right before calling the signer. The lease no longer expires, since a remote signer can answer after a timeout and a signed tx can land at any time. It ends only when the holder calls `release`.
+- `released`: The lease expired or was released. It can no longer be used, and releasing it again does not affect newer leases on the same publisher.
+
+The state of an `L1TxUtils` only reflects the last tx it sent. An `idle` or `mined` publisher can still have a tx that may land, for instance one sent through a private endpoint. Callers that send such txs must keep track of them, and exclude the publisher with the filter.
+
 ## API
 
 - `sendTransaction`: Sends an L1 tx and returns the tx hash. Returns when the tx has been sent. Consumes a nonce from the nonce manager.
