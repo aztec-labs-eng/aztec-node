@@ -777,6 +777,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
 
     txEffect.noteHashes = processedTx!.txEffect.noteHashes;
     txEffect.nullifiers = processedTx!.txEffect.nullifiers;
+    txEffect.l2ToL1Msgs = processedTx!.txEffect.l2ToL1Msgs;
     txEffect.privateLogs = processedTx!.txEffect.privateLogs;
     txEffect.publicLogs = processedTx!.txEffect.publicLogs;
     txEffect.publicDataWrites = processedTx!.txEffect.publicDataWrites;
@@ -941,6 +942,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
 
     txEffect.noteHashes = processedTx!.txEffect.noteHashes;
     txEffect.nullifiers = processedTx!.txEffect.nullifiers;
+    txEffect.l2ToL1Msgs = processedTx!.txEffect.l2ToL1Msgs;
     txEffect.privateLogs = processedTx!.txEffect.privateLogs;
     txEffect.publicLogs = processedTx!.txEffect.publicLogs;
     txEffect.publicDataWrites = processedTx!.txEffect.publicDataWrites;

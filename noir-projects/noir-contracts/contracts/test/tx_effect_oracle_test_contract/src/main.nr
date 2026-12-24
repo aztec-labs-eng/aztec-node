@@ -12,8 +12,18 @@ pub contract TxEffectOracleTest {
             block_reference::BlockReference,
             message_processing::{get_tx_effect, get_tx_effects, get_tx_effects_with_block},
         },
-        protocol::{hash::poseidon2_hash, traits::Serialize},
+        protocol::{address::EthAddress, hash::poseidon2_hash, traits::Serialize},
     };
+
+    #[external("private")]
+    fn send_message_in_private(recipient: EthAddress, content: Field) {
+        self.context.message_portal(recipient, content);
+    }
+
+    #[external("public")]
+    fn send_message_in_public(recipient: EthAddress, content: Field) {
+        self.context.message_portal(recipient, content);
+    }
 
     /// Poseidon hash of a single tx's effect, fetched via the singular oracle.
     #[external("utility")]

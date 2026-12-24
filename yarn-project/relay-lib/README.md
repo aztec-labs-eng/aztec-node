@@ -8,6 +8,7 @@ Codec for version 1 of relay requests, by which an L2 contract pays for an L1 ca
 | `commitments` | Request, withdrawal and message leaf hashes for a deployment, and the content of credits |
 | `payload`, `flags` | The L1 call that a request asks for, its hash, and the rules of each handler |
 | `payload_stream`, `references`, `debit_call` | How the payload and the core travel in the calldata of the ledger's public debit call |
+| `ledger` | Selectors of the ledger's debit function and event |
 | `witness`, `target_args`, `executor` | The call to the L1 executor, and the arguments that the executor passes to the target |
 | `abi` | Interfaces of the L1 executor, vault and resolver |
 
@@ -27,7 +28,7 @@ if (payload) {
 
 Rules that only affect execution belong to the last step. For example, a request with a `maxArgsLen` above 65,536 decodes and can be settled, but `validateDispatch` rejects it.
 
-The caller still has to check that the call comes from the trusted ledger, and that the transaction sent the payment message, whose hash is `computeLedgerMessageLeaf(computeRelayRequestId(core, deployment), deployment)`.
+The caller still has to check that both the contract that the call is for and its sender are the trusted ledger, and that the transaction sent the payment message. The check of the sender matters because any contract can enqueue a call to the debit function of the ledger. That call reverts, but it is still part of the transaction, and it can have the core of a real request next to another payload. The payment message is the one whose hash is `computeLedgerMessageLeaf(computeRelayRequestId(core, deployment), deployment)`.
 
 ## Fixtures
 
@@ -39,6 +40,7 @@ The caller still has to check that the call comes from the trusted ledger, and t
 | `requests.json` | More requests in the same layout: other deployments, handlers and terms |
 | `credits.json` | Content of the messages that credit an app, and the hash of their secret. The secret is public, and its hash is the protocol's hash of `[0]`, not zero. |
 | `debit_calls.json` | Arguments of the debit call without the function selector, and the bucket for payloads of boundary sizes |
+| `ledger_selectors.json` | Selectors of the ledger's debit function and event. A test compares them with the compiled contract. |
 | `execute_calls.json` | Calldata of the executor, and the arguments that the target receives without its selector |
 | `invalid_cases.json` | Inputs to reject. `operation` says how to read `input`, and `reason` is the one in `RelayCodecError`. |
 | `abi_selectors.json` | Function selectors and event topics of the L1 contracts |

@@ -30,6 +30,7 @@
     "viem": "2.57.1"
   },
   "devDependencies": {
+    "@aztec-labs/noir-contracts.js": "workspace:^",
     "@jest/globals": "^30.0.0",
     "@types/jest": "^30.0.0",
     "@types/node": "^22.15.17",

@@ -1,0 +1,9 @@
+[package]
+name = "relay_ledger_contract"
+authors = [""]
+compiler_version = ">=0.25.0"
+type = "contract"
+
+[dependencies]
+aztec = { path = "../../../../aztec-nr/aztec" }
+relay_request_lib = { path = "../relay_request_lib" }
