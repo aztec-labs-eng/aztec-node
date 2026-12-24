@@ -1,3 +1,4 @@
+import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { KeystoreManager } from '@aztec-labs/node-keystore';
 
@@ -8,7 +9,7 @@ export type RelayerSettings = {
   vault: EthAddress;
   /** L1 address that receives what the relayer earns. */
   payee: EthAddress;
-  /** L1 accounts that send the transactions of the relayer. No other role of the node sends from them. */
+  /** L1 accounts that send the transactions of the relayer. No other role of the node uses them. */
   publishers: EthAddress[];
 };
 
@@ -75,7 +76,7 @@ function checkAccountSource(config: RelayerConfig & RelayerAccountSourceConfig, 
   }
 }
 
-/** Rejects publishers that are repeated, or that another role sends from. */
+/** Rejects publishers that are repeated, or that another role uses. */
 function checkPublishersAreDedicated(
   config: RelayerConfig & RelayerAccountSourceConfig,
   publishers: EthAddress[],
@@ -92,7 +93,13 @@ function checkPublishersAreDedicated(
     throw new RelayerConfigError(`${setting} has the account ${repeated} more than once.`);
   }
 
-  const otherSenders = [
+  const otherRoles = [
+    {
+      role: 'a validator',
+      signers: createSigners('validators', () =>
+        times(keyStoreManager.getValidatorCount(), i => keyStoreManager.createAttesterSigners(i)).flat(),
+      ),
+    },
     {
       role: 'a validator',
       signers: createSigners('validators', () => keyStoreManager.createAllValidatorPublisherSigners()),
@@ -104,7 +111,7 @@ function checkPublishersAreDedicated(
       signers: createSigners('fundingAccount', () => [keyStoreManager.createFundingSigner()]),
     },
   ];
-  for (const { role, signers } of otherSenders) {
+  for (const { role, signers } of otherRoles) {
     const shared = publishers.find(publisher => signers?.some(signer => signer?.address.equals(publisher)));
     if (shared) {
       throw new RelayerConfigError(

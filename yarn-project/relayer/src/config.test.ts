@@ -167,6 +167,14 @@ describe('relayer configuration', () => {
         'a validator',
         { validators: [{ attester: randomKey(), publisher: randomKey() }, { attester: shared }], feeRecipient },
       ],
+      [
+        'a validator',
+        {
+          validators: [{ attester: [randomKey(), shared], publisher: randomKey() }],
+          publisher: randomKey(),
+          feeRecipient,
+        },
+      ],
       ['the prover', { prover: shared }],
       ['the prover', { prover: { id: EthAddress.random(), publisher: [randomKey(), shared] } }],
       ['the prover', { prover: { address: addressOf(shared), remoteSignerUrl: web3SignerUrl } }],

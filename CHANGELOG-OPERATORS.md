@@ -50,7 +50,7 @@ With `KEY_STORE_DIRECTORY`, set the accounts in the new `relayer` field of the k
 { "schemaVersion": 1, "relayer": { "payee": "0x...", "publisher": ["0x..."] } }
 ```
 
-The relayer needs its own L1 accounts. With the relayer enabled, the node does not start if they are missing or repeated, or if a validator, the prover, the slasher or the funding account uses one of them. Problems found later, such as a vault for another rollup or an L1 RPC that is down, only affect the relayer and not the health endpoint. To see them, call the new `relayer_getStatus` method of the admin API, or use the new `aztec.relayer.state` metric, which is 1 for the current state and 0 for the others.
+The relayer needs its own L1 accounts. With the relayer enabled, the node does not start if they are missing or repeated, or if a validator (as attester or publisher), the prover, the slasher or the funding account uses one of them. Problems found later, such as a vault for another rollup or an L1 RPC that is down, only affect the relayer and not the health endpoint. To see them, call the new `relayer_getStatus` method of the admin API, or use the new `aztec.relayer.state` metric, which is 1 for the current state and 0 for the others.
 
 **Migration**: none. Nothing changes unless `RELAYER_ENABLED` is set.
 
