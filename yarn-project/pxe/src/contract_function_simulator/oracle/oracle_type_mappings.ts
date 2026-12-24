@@ -69,6 +69,7 @@ import {
   originBlockStateFromNumber,
 } from '../../storage/fact_store/index.js';
 import { BoundedVec } from '../noir-structs/bounded_vec.js';
+import type { BytesAsFields } from '../noir-structs/bytes_as_fields.js';
 import type { ContractClassLogData } from '../noir-structs/contract_class_log_data.js';
 import type { EmbeddedCurvePoint } from '../noir-structs/embedded_curve_point.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
@@ -301,6 +302,11 @@ export const STR: TypeMapping<string> = LEAF({
   },
   shape: ['variable'],
 });
+
+export const BYTES_AS_FIELDS: TypeMapping<BytesAsFields> = STRUCT<BytesAsFields>([
+  { name: 'fields', type: ARRAY(FIELD) },
+  { name: 'numBytes', type: U32 },
+]);
 
 export const AZTEC_ADDRESS: TypeMapping<AztecAddress> = SCALAR({
   kind: 'aztec-address',

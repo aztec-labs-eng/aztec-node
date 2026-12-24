@@ -6,8 +6,8 @@ use std::static_assert;
 /// [`decode_bytes_from_fields`](crate::utils::conversion::bytes_as_fields::decode_bytes_from_fields) to recover
 /// the original bytes.
 ///
-/// The `bytes` array length must be a multiple of 31. If padding is added, it will need to be manually removed
-/// after decoding.
+/// The `bytes` array length must be a multiple of 31, because each field holds 31 bytes. If padding is added, it will
+/// need to be manually removed after decoding.
 ///
 /// ## Encoding
 ///
@@ -42,6 +42,16 @@ pub fn decode_bytes_from_fields<let N: u32>(fields: BoundedVec<Field, N>) -> Bou
         }
     }
     bytes
+}
+
+/// Bytes encoded with [`encode_bytes_as_fields`], and how many of them there are.
+///
+/// Construct it from the fields that [`encode_bytes_as_fields`] returns, or from fields that already hold bytes encoded
+/// that way, such as those of a message ciphertext. Only the first `num_bytes` bytes that `fields` encodes are part of
+/// the value: the rest are padding.
+pub(crate) struct BytesAsFields<let N: u32> {
+    pub(crate) fields: [Field; N],
+    pub(crate) num_bytes: u32,
 }
 
 mod tests {

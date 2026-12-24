@@ -12,12 +12,12 @@ use crate::{
         },
         masking::{mask_fields, unmask_fields},
     },
-    oracle::{aes256_decrypt::try_aes256_decrypt, random::random},
+    oracle::{aes256_decrypt::try_aes256_decrypt_from_fields, random::random},
     utils::{
         array,
         conversion::{
-            bytes_as_fields::{decode_bytes_from_fields, encode_bytes_as_fields},
-            fields_as_bytes::{encode_fields_as_bytes, try_decode_fields_from_bytes},
+            bytes_as_fields::{BytesAsFields, encode_bytes_as_fields},
+            fields_as_bytes::{encode_fields_as_bytes, try_decode_fields_from_bytes_as_fields},
         },
         math::TWO_POW_248,
     },
@@ -215,7 +215,7 @@ pub fn derive_aes_symmetric_key_and_iv_from_encryption_secret<let N: u32>(
 /// ## Wire Format
 ///
 /// Messages are transmitted as fields, not bytes. A field is ~254 bits and can safely store 31 whole bytes, so
-/// we need to pack our byte data into 31-byte chunks. This packing drives the wire format.
+/// we need to encode our byte data into 31-byte chunks. This encoding drives the wire format.
 ///
 /// **Step 1 -- Assemble bytes.** The ciphertexts are laid out in a byte array, padded with zero bytes to a
 /// multiple of 31 so it divides evenly into fields:
@@ -228,8 +228,8 @@ pub fn derive_aes_symmetric_key_and_iv_from_encryption_secret<let N: u32>(
 /// |<-------- padded to a multiple of 31 B -------->|
 /// ```
 ///
-/// **Step 2 -- Pack and mask.** The byte array is split into 31-byte chunks, each stored in one field. The fields are
-/// [masked](crate::messages::masking) with the encryption secret, hiding the fact that the underlying ciphertext
+/// **Step 2 -- Encode and mask.** The byte array is split into 31-byte chunks, each stored in one field. The fields
+/// are [masked](crate::messages::masking) with the encryption secret, hiding the fact that the underlying ciphertext
 /// consists of 128-bit AES blocks.
 ///
 /// **Step 3 -- Assemble ciphertext.** Random-looking fields that derive from the encryption secret are appended to fill
@@ -238,7 +238,7 @@ pub fn derive_aes_symmetric_key_and_iv_from_encryption_secret<let N: u32>(
 /// ```text
 /// +------------------------------+----------------------------+
 /// |    masked message fields     |   random-looking padding   |
-/// |   (packed 31 B per field)    |       (fills to 14)        |
+/// |   (encoded 31 B per field)   |       (fills to 14)        |
 /// +------------------------------+----------------------------+
 /// |<----- MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS = 14 fields ----->|
 /// ```
@@ -403,7 +403,7 @@ fn encrypt_with_encryption_secret<let PlaintextLen: u32>(
     );
     assert(offset == message_bytes.len(), "unexpected encrypted message length");
 
-    // Pack message bytes into fields (31 bytes per field).
+    // Encode message bytes into fields (31 bytes per field).
     let message_bytes_as_fields = encode_bytes_as_fields(message_bytes);
 
     let masked_fields = mask_fields(message_bytes_as_fields, encryption_secret);
@@ -460,39 +460,42 @@ unconstrained fn decrypt_with_encryption_secret(
             0
         }
     });
-    let ciphertext_bytes = decode_bytes_from_fields(BoundedVec::<Field, MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS>::from_array(
-        unmasked_fields,
-    ));
 
     // Derive symmetric keys:
     let pairs = derive_aes_symmetric_key_and_iv_from_encryption_secret::<2>(encryption_secret);
     let (body_sym_key, body_iv) = pairs[0];
     let (header_sym_key, header_iv) = pairs[1];
 
-    // Extract the header ciphertext
-    let header_start = 0;
-    let header_ciphertext: [u8; HEADER_CIPHERTEXT_SIZE_IN_BYTES] =
-        array::subarray(ciphertext_bytes.storage(), header_start);
-    // We need to convert the array to a BoundedVec because the oracle expects a BoundedVec as it's designed to work
-    // with messages with unknown length at compile time. This would not be necessary here as the header ciphertext
-    // length is fixed. But we do it anyway to not have to have duplicate oracles.
-    let header_ciphertext_bvec = BoundedVec::<u8, HEADER_CIPHERTEXT_SIZE_IN_BYTES>::from_array(header_ciphertext);
-
-    try_aes256_decrypt(header_ciphertext_bvec, header_iv, header_sym_key)
+    let header_ciphertext = BytesAsFields { fields: unmasked_fields, num_bytes: HEADER_CIPHERTEXT_SIZE_IN_BYTES };
+    try_aes256_decrypt_from_fields(header_ciphertext, 0, header_iv, header_sym_key)
     // Extract ciphertext length from header (2 bytes, big-endian)
-    .and_then(|header_plaintext| extract_ciphertext_length(header_plaintext))
-        .filter(|ciphertext_length| ciphertext_length <= MESSAGE_PLAINTEXT_SIZE_IN_BYTES)
-        .map(|ciphertext_length| {
-            // Extract and decrypt main ciphertext
-            let ciphertext_start = header_start + HEADER_CIPHERTEXT_SIZE_IN_BYTES;
-            let ciphertext_with_padding: [u8; MESSAGE_PLAINTEXT_SIZE_IN_BYTES] =
-                array::subarray(ciphertext_bytes.storage(), ciphertext_start);
-            BoundedVec::from_parts(ciphertext_with_padding, ciphertext_length)
+    .and_then(|header_plaintext| {
+            // The plaintext comes back encoded 31 bytes to a field, and the header plaintext is shorter than the header
+            // ciphertext, which fits in one field. So the first field holds the whole header plaintext.
+            let header_plaintext_bytes: [u8; 31] = header_plaintext.fields[0].to_be_bytes();
+            extract_ciphertext_length(
+                BoundedVec::from_parts(header_plaintext_bytes, header_plaintext.num_bytes),
+            )
         })
+        .filter(|ciphertext_length| ciphertext_length <= MESSAGE_PLAINTEXT_SIZE_IN_BYTES)
         // Decrypt main ciphertext and return it
-        .and_then(|body_ciphertext| try_aes256_decrypt(body_ciphertext, body_iv, body_sym_key))
+        .and_then(|ciphertext_length| {
+            let ciphertext = BytesAsFields {
+                fields: unmasked_fields,
+                num_bytes: HEADER_CIPHERTEXT_SIZE_IN_BYTES + ciphertext_length,
+            };
+            try_aes256_decrypt_from_fields(
+                ciphertext,
+                HEADER_CIPHERTEXT_SIZE_IN_BYTES,
+                body_iv,
+                body_sym_key,
+            )
+        })
         // Convert bytes back to fields (32 bytes per field). Returns None if the actual bytes are not valid.
-        .and_then(|plaintext_bytes| try_decode_fields_from_bytes(plaintext_bytes))
+        .and_then(|plaintext| try_decode_fields_from_bytes_as_fields(plaintext))
+        // Shrinks the vec's capacity from the `MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS * 31 / 32` fields that the
+        // ciphertext's bytes could decode to, down to the `MESSAGE_PLAINTEXT_LEN` fields of a plaintext.
+        .map(|plaintext_fields| array::subbvec(plaintext_fields, 0))
 }
 
 /// The length of the header plaintext, which holds the body ciphertext length.
@@ -528,7 +531,12 @@ pub(crate) mod test {
             masking::mask_fields,
         },
         test::helpers::test_environment::TestEnvironment,
-        utils::{array::subarray::subarray, math::TWO_POW_248, point::point_from_x_coord_and_sign},
+        utils::{
+            array::subarray::subarray,
+            conversion::bytes_as_fields::{BytesAsFields, encode_bytes_as_fields},
+            math::TWO_POW_248,
+            point::point_from_x_coord_and_sign,
+        },
     };
     use super::{
         compute_encryption_secret_from_messaging_secret, decrypt_with_messaging_secret,
@@ -538,6 +546,18 @@ pub(crate) mod test {
 
     global MESSAGING_SECRET: Field = 42;
     global RANDOM_VALUE: Field = 8;
+
+    /// Makes the next decryption, the header's, return `header_plaintext`.
+    unconstrained fn mock_header_plaintext(header_plaintext: BoundedVec<u8, HEADER_CIPHERTEXT_SIZE_IN_BYTES>) {
+        // The oracle returns as many fields as the ciphertext has, and the header fits in the first one.
+        let mut fields = [0; MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS];
+        fields[0] = encode_bytes_as_fields(
+            header_plaintext.storage().concat([0; 31 - HEADER_CIPHERTEXT_SIZE_IN_BYTES]),
+        )[0];
+        let _ = OracleMock::mock("aztec_utl_decryptAes256")
+            .returns(Option::some(BytesAsFields { fields, num_bytes: header_plaintext.len() }))
+            .times(1);
+    }
 
     // Documents the PKCS#7 padding behavior that `encrypt_with_encryption_secret` relies on (see its static_assert).
     #[test]
@@ -610,7 +630,7 @@ pub(crate) mod test {
             let message = encrypt_with_messaging_secret([1, 2, 3], MESSAGING_SECRET);
 
             let empty_header = BoundedVec::<u8, HEADER_CIPHERTEXT_SIZE_IN_BYTES>::new();
-            let _ = OracleMock::mock("aztec_utl_decryptAes256").returns(Option::some(empty_header)).times(1);
+            mock_header_plaintext(empty_header);
 
             assert(decrypt_with_messaging_secret(message, MESSAGING_SECRET).is_none());
         });
@@ -628,7 +648,7 @@ pub(crate) mod test {
             let bad_header = BoundedVec::<u8, HEADER_CIPHERTEXT_SIZE_IN_BYTES>::from_array(encode_header(
                 MESSAGE_PLAINTEXT_SIZE_IN_BYTES + 1,
             ));
-            let _ = OracleMock::mock("aztec_utl_decryptAes256").returns(Option::some(bad_header)).times(1);
+            mock_header_plaintext(bad_header);
 
             assert(decrypt_with_messaging_secret(message, MESSAGING_SECRET).is_none());
         });
@@ -648,7 +668,7 @@ pub(crate) mod test {
                 plaintext.len() * 32 + AES256_PKCS7_EXPANSION_IN_BYTES,
             ));
             long_header.push(0);
-            let _ = OracleMock::mock("aztec_utl_decryptAes256").returns(Option::some(long_header)).times(1);
+            mock_header_plaintext(long_header);
 
             assert(decrypt_with_messaging_secret(message, MESSAGING_SECRET).is_none());
         });

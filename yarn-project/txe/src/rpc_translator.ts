@@ -956,7 +956,8 @@ export class RPCTranslator {
     return callTxeHandler({
       oracle: 'aztec_utl_decryptAes256',
       inputs,
-      handler: ([ciphertext, iv, symKey]) => this.handlerAsUtility().decryptAes256(ciphertext, iv, symKey),
+      handler: ([ciphertext, offset, iv, symKey]) =>
+        this.handlerAsUtility().decryptAes256(ciphertext, offset, iv, symKey),
     });
   }
 

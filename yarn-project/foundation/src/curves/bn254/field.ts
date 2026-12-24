@@ -182,16 +182,15 @@ function random<T extends BaseField>(f: DerivedField<T>): T {
  * Constructs a field from a 0x prefixed hex string.
  */
 function fromHexString<T extends BaseField>(buf: string, f: DerivedField<T>) {
-  const withoutPrefix = buf.replace(/^0x/i, '');
-  const checked = withoutPrefix.match(/^[0-9A-F]+$/i)?.[0];
-  if (checked === undefined) {
+  const prefixed = /^0x/i.test(buf) ? buf : `0x${buf}`;
+  if (!/^0x[0-9a-f]+$/i.test(prefixed)) {
     throw new Error(`Invalid hex-encoded string: "${buf}"`);
   }
 
   // Going straight to a bigint rather than through a Buffer is measurably faster, which matters when deserializing
   // thousands of field elements from JSON-RPC responses. The string length is not limited: leading zeros are allowed,
   // and the constructor rejects any value that does not fit in the field.
-  return new f(BigInt(`0x${checked}`));
+  return new f(BigInt(prefixed));
 }
 
 /**
@@ -265,11 +264,11 @@ export class Fr extends BaseFr {
    * as to what is being parsed.
    */
   static fromString(buf: string) {
-    if (buf.match(/^\d+$/) !== null) {
-      return new Fr(toBufferBE(BigInt(buf), 32));
-    }
-    if (buf.match(/^0x/i) !== null) {
+    if (/^0x/i.test(buf)) {
       return fromHexString(buf, Fr);
+    }
+    if (/^\d+$/.test(buf)) {
+      return new Fr(toBufferBE(BigInt(buf), 32));
     }
 
     throw new Error(`Tried to create a Fr from an invalid string: ${buf}`);
@@ -419,11 +418,11 @@ export class Fq extends BaseField {
    * as to what is being parsed.
    */
   static fromString(buf: string) {
-    if (buf.match(/^\d+$/) !== null) {
-      return new Fq(toBufferBE(BigInt(buf), 32));
-    }
-    if (buf.match(/^0x/i) !== null) {
+    if (/^0x/i.test(buf)) {
       return fromHexString(buf, Fq);
+    }
+    if (/^\d+$/.test(buf)) {
+      return new Fq(toBufferBE(BigInt(buf), 32));
     }
 
     throw new Error(`Tried to create a Fq from an invalid string: ${buf}`);
