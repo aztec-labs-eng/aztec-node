@@ -1,6 +1,7 @@
 import type { L1ContractAddresses } from '@aztec-labs/ethereum/l1-contract-addresses';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import type { Logger } from '@aztec-labs/foundation/log';
 import { RELAY_VAULT_ABI, type RelayDeployment } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import {
@@ -31,13 +32,15 @@ export class RelayVaultMismatchError extends Error {
 }
 
 /**
- * Checks that the vault belongs to the deployment of the node, and reads its ledger.
+ * Checks that the vault belongs to the deployment of the node, and reads its ledger. Only warns if the vault has another
+ * governance.
  * @throws RelayVaultMismatchError if it does not. Any other error means that L1 could not be read.
  */
 export async function verifyRelayVault(
   client: ViemPublicClient,
   vaultAddress: EthAddress,
   node: NodeDeployment,
+  log: Logger,
 ): Promise<RelayDeployment> {
   const address = vaultAddress.toString();
   const code = await client.getCode({ address });
@@ -52,7 +55,6 @@ export async function verifyRelayVault(
     { name: 'Inbox', actual: bindings.inbox, expected: node.inboxAddress },
     { name: 'Outbox', actual: bindings.outbox, expected: node.outboxAddress },
     { name: 'fee asset', actual: bindings.feeAsset, expected: node.feeJuiceAddress },
-    { name: 'governance', actual: bindings.governance, expected: node.governanceAddress },
   ].filter(({ actual, expected }) => actual.toString().toLowerCase() !== expected.toString().toLowerCase());
   if (mismatches.length > 0) {
     const details = mismatches.map(({ name, actual, expected }) => `its ${name} is ${actual} and not ${expected}`);
@@ -62,12 +64,18 @@ export async function verifyRelayVault(
     );
   }
 
-  return {
-    l1ChainId: node.l1ChainId,
-    rollupVersion: node.rollupVersion,
-    ledger: parseLedger(bindings.ledger, address),
-    vault: vaultAddress,
-  };
+  const ledger = parseLedger(bindings.ledger, address);
+
+  // The vault keeps its governance forever, while the one of the node changes if governance migrates. The vault still
+  // works then, and can hold payments that are not settled.
+  if (!EthAddress.fromString(bindings.governance).equals(node.governanceAddress)) {
+    log.warn(
+      `The governance of the vault at ${address} is ${bindings.governance}, but the current one is ` +
+        `${node.governanceAddress}. The governance of the vault controls which executors it accepts.`,
+    );
+  }
+
+  return { l1ChainId: node.l1ChainId, rollupVersion: node.rollupVersion, ledger, vault: vaultAddress };
 }
 
 async function readBindings(client: ViemPublicClient, vaultAddress: EthAddress) {

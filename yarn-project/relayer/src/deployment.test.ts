@@ -1,10 +1,12 @@
 import { makeL1HttpTransport } from '@aztec-labs/ethereum/client';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { createLogger } from '@aztec-labs/foundation/log';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { type KeyStore, KeystoreManager } from '@aztec-labs/node-keystore';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import type { RelayerState } from '@aztec-labs/stdlib/interfaces/server';
+import { jest } from '@jest/globals';
 import { createPublicClient, padHex } from 'viem';
 import { foundry } from 'viem/chains';
 
@@ -26,6 +28,7 @@ describe('relayer deployment', () => {
   const vault = EthAddress.random();
   const payee = EthAddress.random();
   const publisher = EthAddress.random();
+  const log = createLogger('relayer:test');
 
   let ledger: AztecAddress;
   let bindings: VaultBindings;
@@ -62,6 +65,7 @@ describe('relayer deployment', () => {
     relayer = createRelayer({ vault, payee, publishers: [publisher] }, node, {
       l1Client,
       keyStoreManager: new KeystoreManager(keyStore),
+      log,
     });
     relayer.start();
     return relayer;
@@ -90,12 +94,36 @@ describe('relayer deployment', () => {
     ['Inbox', 'INBOX'],
     ['Outbox', 'OUTBOX'],
     ['fee asset', 'AZTEC'],
-    ['governance', 'GOVERNANCE'],
   ] as const)('reports a vault with another %s', async (name, binding) => {
     l1.setContract(vault, { ...bindings, [binding]: padHex('0x1234') });
     const status = await waitForState(startRelayer(), 'misconfigured');
     expect(status.lastError!.message).toMatch(new RegExp(`its ${name} is .*RELAYER_VAULT_ADDRESS`));
     expect(status.deployment).toBeUndefined();
+  });
+
+  it('runs with a vault that only differs in its governance, and warns about it', async () => {
+    const governance = EthAddress.random();
+    l1.setContract(vault, { ...bindings, GOVERNANCE: padHex(governance.toString()) });
+    using warn = jest.spyOn(log, 'warn');
+
+    const status = await waitForState(startRelayer(), 'running');
+    expect(status.deployment).toEqual({
+      l1ChainId: node.l1ChainId,
+      rollupVersion: node.rollupVersion,
+      ledger,
+      vault,
+    });
+    expect(status.lastError).toBeUndefined();
+
+    const warnings = warn.mock.calls.map(([message]) => message.toLowerCase());
+    expect(warnings).toEqual([expect.stringContaining(governance.toString())]);
+    expect(warnings[0]).toContain(node.governanceAddress.toString());
+  });
+
+  it('reports a contract without a governance, which is not a vault', async () => {
+    l1.setContract(vault, { ...bindings, GOVERNANCE: undefined });
+    const status = await waitForState(startRelayer(), 'misconfigured');
+    expect(status.lastError!.message).toMatch(/does not answer like a relay vault/);
   });
 
   it('does not check again a vault that belongs to another deployment', async () => {

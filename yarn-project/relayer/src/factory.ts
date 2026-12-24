@@ -1,5 +1,5 @@
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
-import type { Logger } from '@aztec-labs/foundation/log';
+import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import type { KeystoreManager } from '@aztec-labs/node-keystore';
 import type { TelemetryClient } from '@aztec-labs/telemetry-client';
@@ -19,11 +19,11 @@ export type RelayerDeps = {
 
 /** Creates the relayer of a node. Does not read L1 or contact remote signers until the relayer starts. */
 export function createRelayer(settings: RelayerSettings, node: NodeDeployment, deps: RelayerDeps): RelayerService {
-  const { l1Client, keyStoreManager, telemetry, dateProvider, log } = deps;
+  const { l1Client, keyStoreManager, telemetry, dateProvider, log = createLogger('relayer') } = deps;
   const components: RelayerComponent[] = [];
 
   const verifyDeployment = async () => {
-    const deployment = await verifyRelayVault(l1Client, settings.vault, node);
+    const deployment = await verifyRelayVault(l1Client, settings.vault, node, log);
     await keyStoreManager.validateRelayerSigners();
     return deployment;
   };
