@@ -127,7 +127,7 @@ where
     /// choice: they need to decide whether they would like to send the contents of the newly- created note to someone,
     /// or not. If they would like to, they have some further choices:
     /// - What kind of log to use? (Private log, or offchain log).
-    /// - What kind of encryption scheme to use? (Currently only AES128 is supported)
+    /// - What kind of encryption scheme to use? (Currently only AES256 is supported)
     /// - Whether to _constrain_ delivery of the note, or not. At the moment, aztec-nr provides limited options. You
     /// can call `.deliver()` on the returned type to encrypt and log the note. See NoteMessage for more details. >
     /// Note: We're planning a _significant_ refactor of this syntax, to make the syntax of how to encrypt and deliver
@@ -271,7 +271,7 @@ where
     /// choice: they need to decide whether they would like to send the contents of the newly- created note to someone,
     /// or not. If they would like to, they have some further choices:
     /// - What kind of log to use? (Private log, or offchain log).
-    /// - What kind of encryption scheme to use? (Currently only AES128 is supported)
+    /// - What kind of encryption scheme to use? (Currently only AES256 is supported)
     /// - Whether to _constrain_ delivery of the note, or not. At the moment, aztec-nr provides limited options. See
     /// NoteMessage for further details. > Note: We're planning a _significant_ refactor of this syntax, to make the
     /// syntax of how to encrypt and deliver notes much clearer, and to make the default options much clearer to

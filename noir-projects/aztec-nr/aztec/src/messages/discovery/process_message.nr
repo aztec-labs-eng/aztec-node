@@ -4,7 +4,7 @@ use crate::messages::{
         private_notes::process_private_note_msg,
     },
     encoding::{decode_message, MESSAGE_PLAINTEXT_LEN},
-    encryption::{aes128, EncryptedMessage},
+    encryption::{aes256, EncryptedMessage},
     msg_type::{
         MIN_CUSTOM_MSG_TYPE_ID, PARTIAL_NOTE_PRIVATE_MSG_TYPE_ID, PRIVATE_EVENT_MSG_TYPE_ID, PRIVATE_NOTE_MSG_TYPE_ID,
     },
@@ -43,7 +43,7 @@ pub unconstrained fn process_message_ciphertext(
     resolved_tx: ResolvedTx,
     recipient: AztecAddress,
 ) {
-    let message_plaintext_option = aes128::decrypt_with_messaging_secret(message, messaging_secret);
+    let message_plaintext_option = aes256::decrypt_with_messaging_secret(message, messaging_secret);
 
     if message_plaintext_option.is_some() {
         process_message_plaintext(

@@ -952,6 +952,15 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
+  aztec_utl_decryptAes256(...inputs: ForeignCallArgs) {
+    return callTxeHandler({
+      oracle: 'aztec_utl_decryptAes256',
+      inputs,
+      handler: ([ciphertext, iv, symKey]) => this.handlerAsUtility().decryptAes256(ciphertext, iv, symKey),
+    });
+  }
+
+  // eslint-disable-next-line camelcase
   aztec_utl_getSharedSecrets(...inputs: ForeignCallArgs) {
     return callTxeHandler({
       oracle: 'aztec_utl_getSharedSecrets',
