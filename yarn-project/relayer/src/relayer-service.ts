@@ -2,7 +2,7 @@ import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { backoffGenerator } from '@aztec-labs/foundation/retry';
 import { InterruptibleSleep } from '@aztec-labs/foundation/sleep';
 import { DateProvider, Timer, execWithSignal, withTimeout } from '@aztec-labs/foundation/timer';
-import { SignerError } from '@aztec-labs/node-keystore';
+import { type KeystoreManager, SignerError } from '@aztec-labs/node-keystore';
 import type { RelayDeployment } from '@aztec-labs/relay-lib';
 import type { RelayerApi, RelayerState, RelayerStatus } from '@aztec-labs/stdlib/interfaces/server';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
@@ -31,6 +31,8 @@ export interface RelayerComponent {
 
 export type RelayerServiceDeps = {
   settings: RelayerSettings;
+  /** Throws if the node could not start with this relayer and the given accounts. */
+  checkKeyStore: (keyStoreManager: KeystoreManager) => void;
   /** Checks that the relayer can work with its vault and accounts. Runs until it succeeds. */
   verifyDeployment: () => Promise<RelayDeployment>;
   /** Started in order after the deployment is verified, and stopped in reverse. */
@@ -51,6 +53,7 @@ export type RelayerServiceDeps = {
 export class RelayerService implements RelayerApi {
   private readonly settings: RelayerSettings;
   private readonly components: RelayerComponent[];
+  private readonly checkKeyStore: RelayerServiceDeps['checkKeyStore'];
   private readonly verifyDeployment: () => Promise<RelayDeployment>;
   private readonly dateProvider: DateProvider;
   private readonly log: Logger;
@@ -72,6 +75,7 @@ export class RelayerService implements RelayerApi {
   constructor(deps: RelayerServiceDeps) {
     this.settings = deps.settings;
     this.components = deps.components;
+    this.checkKeyStore = deps.checkKeyStore;
     this.verifyDeployment = deps.verifyDeployment;
     this.dateProvider = deps.dateProvider ?? new DateProvider();
     this.log = deps.log ?? createLogger('relayer');
@@ -94,6 +98,15 @@ export class RelayerService implements RelayerApi {
   public stop(): Promise<void> {
     this.stopPromise ??= this.doStop();
     return this.stopPromise;
+  }
+
+  /**
+   * Checks accounts that the node is about to load while it runs. The relayer keeps the ones it has until a restart, but
+   * the node would then not start if they were shared or missing.
+   * @throws RelayerConfigError with the setting to fix.
+   */
+  public validateReloadedKeyStore(keyStoreManager: KeystoreManager): void {
+    this.checkKeyStore(keyStoreManager);
   }
 
   public getStatus(): Promise<RelayerStatus> {

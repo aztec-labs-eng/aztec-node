@@ -742,6 +742,7 @@ export async function createAztecNodeService(
     let relayer: RelayerService | undefined;
     if (relayerSettings) {
       relayer = createRelayer(
+        config,
         relayerSettings,
         { ...config, rollupVersion: config.rollupVersion },
         {

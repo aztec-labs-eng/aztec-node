@@ -3,6 +3,7 @@ import { TestCircuitVerifier } from '@aztec-labs/bb-prover';
 import { ARCHIVE_HEIGHT } from '@aztec-labs/constants';
 import { EpochCache } from '@aztec-labs/epoch-cache';
 import type { RollupContract } from '@aztec-labs/ethereum/contracts';
+import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import {
   BlockNumber,
   CheckpointNumber,
@@ -27,7 +28,7 @@ import type { P2P } from '@aztec-labs/p2p';
 import { protocolContractsHash } from '@aztec-labs/protocol-contracts';
 import { computeFeePayerBalanceLeafSlot } from '@aztec-labs/protocol-contracts/fee-juice';
 import type { ProverNode } from '@aztec-labs/prover-node';
-import { RelayerConfigError, RelayerService } from '@aztec-labs/relayer';
+import { RelayerConfigError, RelayerService, createRelayer } from '@aztec-labs/relayer';
 import type { GlobalVariableBuilder, Sequencer, SequencerClient } from '@aztec-labs/sequencer-client';
 import type { SlasherClientInterface } from '@aztec-labs/slasher';
 import { RevertCode } from '@aztec-labs/stdlib/avm';
@@ -1507,6 +1508,7 @@ describe('aztec node', () => {
       };
       const relayer = new RelayerService({
         settings: { vault: EthAddress.random(), payee: EthAddress.random(), publishers: [] },
+        checkKeyStore: () => {},
         verifyDeployment: () =>
           Promise.resolve({ l1ChainId: 1, rollupVersion: 1, ledger: AztecAddress.ZERO, vault: EthAddress.ZERO }),
         components: [
@@ -1616,22 +1618,57 @@ describe('aztec node', () => {
         expect(validatorClient.reloadKeystore).toHaveBeenCalledTimes(1);
       });
 
-      it('rejects a keystore where a validator sends from an account of the relayer', async () => {
-        Object.assign(nodeWithValidator['config'], { relayerEnabled: true, relayerVaultAddress: EthAddress.random() });
+      describe('with accounts for a relayer', () => {
         const relayerKey = generatePrivateKey() as Hex<32>;
         const relayer = { payee: EthAddress.random(), publisher: relayerKey };
-        const writeKeyStore = (publisher: Hex<32>) =>
+
+        const writeKeyStore = (publisher: Hex<32>, relayerKeyStore?: typeof relayer) =>
           writeFileSync(
             join(keyStoreDir, 'keystore.json'),
-            JSON.stringify({ ...makeKeyStore({ attester: validatorPrivateKey as Hex<32>, publisher }), relayer }),
+            JSON.stringify({
+              ...makeKeyStore({ attester: validatorPrivateKey as Hex<32>, publisher }),
+              relayer: relayerKeyStore,
+            }),
           );
 
-        writeKeyStore(relayerKey);
-        await expect(nodeWithValidator.reloadKeystore()).rejects.toThrow(RelayerConfigError);
+        const enableRelayer = () => {
+          const vault = EthAddress.random();
+          const config = { relayerEnabled: true, relayerVaultAddress: vault, keyStoreDirectory: keyStoreDir };
+          const service = createRelayer(
+            config,
+            { vault, payee: relayer.payee, publishers: [] },
+            { ...nodeConfig, l1ChainId: 1, rollupVersion: 1 },
+            { l1Client: mock<ViemPublicClient>(), keyStoreManager: mock<KeystoreManager>() },
+          );
+          Object.assign(nodeWithValidator, { relayer: service });
+        };
 
-        writeKeyStore(generatePrivateKey() as Hex<32>);
-        await nodeWithValidator.reloadKeystore();
-        expect(validatorClient.reloadKeystore).toHaveBeenCalledTimes(1);
+        it('rejects a keystore where a validator sends from an account of the relayer', async () => {
+          enableRelayer();
+          writeKeyStore(relayerKey, relayer);
+          await expect(nodeWithValidator.reloadKeystore()).rejects.toThrow(RelayerConfigError);
+          expect(validatorClient.reloadKeystore).not.toHaveBeenCalled();
+        });
+
+        it('rejects a keystore without the accounts of the relayer', async () => {
+          enableRelayer();
+          writeKeyStore(generatePrivateKey() as Hex<32>);
+          await expect(nodeWithValidator.reloadKeystore()).rejects.toThrow(RelayerConfigError);
+          expect(validatorClient.reloadKeystore).not.toHaveBeenCalled();
+        });
+
+        it('accepts a keystore where the relayer has its own accounts', async () => {
+          enableRelayer();
+          writeKeyStore(generatePrivateKey() as Hex<32>, relayer);
+          await nodeWithValidator.reloadKeystore();
+          expect(validatorClient.reloadKeystore).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not check them if the relayer is disabled', async () => {
+          writeKeyStore(relayerKey, relayer);
+          await nodeWithValidator.reloadKeystore();
+          expect(validatorClient.reloadKeystore).toHaveBeenCalledTimes(1);
+        });
       });
 
       it('adds new validators to slasher dont-slash-self list on reload', async () => {

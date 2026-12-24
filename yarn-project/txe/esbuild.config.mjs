@@ -32,6 +32,7 @@ const fullyStubbedAztecPackages = [
   '@aztec-labs/validator-client',
   '@aztec-labs/prover-client',
   '@aztec-labs/prover-node',
+  '@aztec-labs/relayer',
   '@aztec-labs/slasher',
   '@aztec-labs/epoch-cache',
   '@aztec-labs/blob-client',

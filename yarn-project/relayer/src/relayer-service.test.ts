@@ -44,6 +44,7 @@ describe('RelayerService', () => {
   const makeService = (overrides: Partial<RelayerServiceDeps> = {}) =>
     (service = new RelayerService({
       settings,
+      checkKeyStore: () => {},
       verifyDeployment: () => Promise.resolve(deployment),
       components: [],
       dateProvider,

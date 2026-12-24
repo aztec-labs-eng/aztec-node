@@ -62,7 +62,8 @@ describe('relayer deployment', () => {
 
   const startRelayer = () => {
     const keyStore: KeyStore = { schemaVersion: 1, remoteSigner: signer.url, relayer: { payee, publisher } };
-    relayer = createRelayer({ vault, payee, publishers: [publisher] }, node, {
+    const config = { relayerEnabled: true, relayerVaultAddress: vault, keyStoreDirectory: '/keystore' };
+    relayer = createRelayer(config, { vault, payee, publishers: [publisher] }, node, {
       l1Client,
       keyStoreManager: new KeystoreManager(keyStore),
       log,

@@ -28,7 +28,7 @@ import { captureSnapshot } from '@aztec-labs/node-lib/actions';
 import { type P2P, createTxValidatorForAcceptingTxsOverRPC, getSetupAllowList } from '@aztec-labs/p2p';
 import { ProtocolContractAddress } from '@aztec-labs/protocol-contracts';
 import type { ProverNode } from '@aztec-labs/prover-node';
-import { type RelayerService, resolveRelayerSettings } from '@aztec-labs/relayer';
+import type { RelayerService } from '@aztec-labs/relayer';
 import { SequencerClient } from '@aztec-labs/sequencer-client';
 import { AutomineSequencer } from '@aztec-labs/sequencer-client/automine';
 import type { AvmSimulator } from '@aztec-labs/simulator/server';
@@ -1166,8 +1166,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     const newManager = new KeystoreManager(mergeKeystores(keyStores));
     await newManager.validateSigners();
     ValidatorClient.validateKeyStoreConfiguration(newManager, this.log);
-    // The relayer keeps its accounts until a restart, but the node would then reject a keystore where they are shared.
-    resolveRelayerSettings(this.config, newManager);
+    this.relayer?.validateReloadedKeyStore(newManager);
 
     // Validate that every validator's publisher keys overlap with the L1 signers
     // that were initialized at startup. Publishers cannot be hot-reloaded, so a
