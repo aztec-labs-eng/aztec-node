@@ -1,0 +1,658 @@
+import { times } from '@aztec-labs/foundation/collection';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { jsonParseWithSchema, jsonStringify } from '@aztec-labs/foundation/json-rpc';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { type Hex, createPublicClient, custom, numberToHex } from 'viem';
+import { foundry } from 'viem/chains';
+
+import { type L1Attempt, L1AttemptSchema } from './attempt.js';
+import type { L1AttemptClient, L1BlockRef } from './canonical_view.js';
+import { L1AttemptJournal, type L1AttemptRejection, type NewL1Attempt } from './l1_attempt_journal.js';
+import type { IL1AttemptStore } from './store.js';
+
+const CHAIN_ID: number = foundry.id;
+const DEPLOYMENT = { rollupVersion: 7, ledger: '0x1234', vault: EthAddress.fromNumber(100) };
+
+describe('L1AttemptJournal', () => {
+  const x = EthAddress.fromNumber(1);
+  const y = EthAddress.fromNumber(2);
+
+  let l1: FakeL1;
+  let store: MemoryStore;
+  let journal: L1AttemptJournal;
+  let hashCount: number;
+
+  beforeEach(async () => {
+    hashCount = 0;
+    l1 = new FakeL1();
+    store = new MemoryStore();
+    l1.setTransactionCount(x, 5);
+    l1.setTransactionCount(y, 8);
+    l1.mine();
+    await restart();
+  });
+
+  afterEach(async () => {
+    await journal.stop();
+  });
+
+  const open = (senders = [x, y], l1ChainId = CHAIN_ID) =>
+    L1AttemptJournal.open({ client: l1.client, store, l1ChainId, senders });
+
+  /** Opens the journal again from what was stored, as after a crash, and reconciles it. */
+  const restart = async (senders?: EthAddress[]) => {
+    await journal?.stop();
+    journal = await open(senders);
+    return await reconcile();
+  };
+
+  const reconcile = () => journal.reconcile(l1.head);
+
+  const mineAndReconcile = (...transactions: FakeTransaction[]) => {
+    l1.mine(...transactions);
+    return reconcile();
+  };
+
+  /** Builds a private attempt for the next block. */
+  const makeAttempt = (overrides: Partial<NewL1Attempt> = {}, ...workKeys: string[]): NewL1Attempt => {
+    const sender = overrides.sender ?? x;
+    return {
+      hash: numberToHex(0xabc000 + ++hashCount, { size: 32 }),
+      deployment: DEPLOYMENT,
+      route: { type: 'private', provider: 'test' },
+      target: { blockNumber: l1.head.number + 1n, parentHash: l1.head.hash },
+      role: 'execute',
+      work: workKeys.map(key => ({ key })),
+      payee: EthAddress.fromNumber(200),
+      sender,
+      nonce: l1.getTransactionCountAt(sender),
+      gasLimit: 100n,
+      maxFeePerGas: 10n,
+      maxPriorityFeePerGas: 1n,
+      ...overrides,
+    };
+  };
+
+  const record = (overrides?: Partial<NewL1Attempt>, ...workKeys: string[]) =>
+    journal.record(makeAttempt(overrides, ...workKeys));
+
+  const getState = ({ hash }: L1Attempt) => journal.getAttempts().find(attempt => attempt.hash === hash)?.state;
+
+  const expectRejection = (promise: Promise<unknown>, reason: L1AttemptRejection) =>
+    expect(promise).rejects.toMatchObject({ name: 'L1AttemptRejectedError', reason });
+
+  const expectFenced = (sender: EthAddress, reason: string) =>
+    expect(journal.getSenderStatus(sender)).toEqual({ type: 'fenced', reason });
+
+  const expectAvailable = (sender: EthAddress, nonce: number) =>
+    expect(journal.getSenderStatus(sender)).toEqual({ type: 'available', nonce });
+
+  describe('one account', () => {
+    it('has no account available until the first reconciliation', async () => {
+      await journal.stop();
+      journal = await open();
+      expectFenced(x, 'not-reconciled');
+      await expectRejection(record(), 'sender-fenced');
+
+      await reconcile();
+      expectAvailable(x, 5);
+      expectAvailable(y, 8);
+    });
+
+    it('keeps the account until the target passes, and then offers the same nonce for other work', async () => {
+      const first = await record({ target: { blockNumber: l1.head.number + 2n } }, 'r1');
+      expectFenced(x, 'live-attempt');
+      await expectRejection(record({}, 'r2'), 'sender-fenced');
+
+      await mineAndReconcile();
+      expectFenced(x, 'live-attempt');
+
+      const { changed } = await mineAndReconcile();
+      expect(changed).toEqual([{ ...first, state: { type: 'missed', targetBlockHash: l1.head.hash } }]);
+      expectAvailable(x, 5);
+      await expect(record({}, 'r2')).resolves.toMatchObject({ nonce: 5, state: { type: 'live' } });
+    });
+
+    it.each(['first', 'second'] as const)('knows the outcome of both if the %s of two attempts wins', async winner => {
+      const first = await record({}, 'r1');
+      await mineAndReconcile();
+      const second = await record({}, 'r2');
+      const [won, lost] = winner === 'first' ? [first, second] : [second, first];
+
+      await mineAndReconcile({ ...won, status: 'success', cost: 70n });
+
+      expect(getState(won)).toEqual({
+        type: 'mined',
+        irreversible: false,
+        blockNumber: l1.head.number,
+        blockHash: l1.head.hash,
+        status: 'success',
+        cost: 70n,
+      });
+      expect(getState(lost)).toEqual({ type: 'displaced', irreversible: false, winner: won.hash });
+      expectAvailable(x, 6);
+    });
+
+    it('records the cost of an attempt that reverts, which uses the nonce', async () => {
+      const attempt = await record({}, 'r1');
+      await mineAndReconcile({ ...attempt, status: 'reverted', cost: 40n });
+
+      expect(getState(attempt)).toMatchObject({ type: 'mined', status: 'reverted', cost: 40n });
+      expectAvailable(x, 6);
+    });
+
+    it('fences the account and its work while an unknown transaction has the nonce', async () => {
+      const attempt = await record({}, 'r1');
+      await mineAndReconcile({ sender: x, nonce: 5, hash: numberToHex(1, { size: 32 }) });
+
+      expectFenced(x, 'unknown-winner');
+      expect(journal.getWorkHold(DEPLOYMENT, 'r1')).toEqual({ sender: x, nonce: 5, retired: false });
+      expect(journal.getUnresolvedSpend()).toBe(attempt.maxSpend);
+
+      l1.finalize();
+      await reconcile();
+      expectFenced(x, 'unknown-winner');
+      await restart();
+      expectFenced(x, 'unknown-winner');
+    });
+
+    it('recovers if the receipt of an attempt shows up after its nonce was used', async () => {
+      const attempt = await record({}, 'r1');
+      l1.hiddenReceipts.add(attempt.hash);
+      await mineAndReconcile(attempt);
+      expectFenced(x, 'unknown-winner');
+
+      l1.hiddenReceipts.clear();
+      await reconcile();
+      expect(getState(attempt)).toMatchObject({ type: 'mined' });
+      expectAvailable(x, 6);
+    });
+
+    it('fences the account while it has fewer transactions than before its attempts', async () => {
+      const attempt = await record({}, 'r1');
+      await mineAndReconcile(attempt);
+      l1.reorgTo(l1.head.number - 1n);
+      l1.setTransactionCount(x, 4);
+
+      await mineAndReconcile();
+      expectFenced(x, 'nonce-below-expected');
+
+      await mineAndReconcile({ sender: x, nonce: 4, hash: numberToHex(1, { size: 32 }) });
+      expectAvailable(x, 5);
+    });
+
+    it('fences the account if it has fewer transactions than those with an irreversible outcome', async () => {
+      const attempt = await record({}, 'r1');
+      await mineAndReconcile(attempt);
+      l1.finalize();
+      await reconcile();
+      l1.setTransactionCount(x, 5);
+
+      await mineAndReconcile();
+      expectFenced(x, 'nonce-below-expected');
+    });
+
+    it('offers the same transaction again under a new generation', async () => {
+      const attempt = makeAttempt({}, 'r1');
+      await journal.record(attempt);
+      await expectRejection(
+        journal.record({ ...attempt, route: { type: 'ordinary', kind: 'speed-up' } }),
+        'sender-fenced',
+      );
+      await mineAndReconcile();
+
+      const again = await journal.record({ ...attempt, target: { blockNumber: l1.head.number + 1n }, work: [] });
+      expect(again).toMatchObject({ generation: 2, state: { type: 'live' }, work: [{ key: 'r1' }] });
+      expect(journal.getAttempts()).toHaveLength(1);
+    });
+
+    it.each<[L1AttemptRejection, () => Partial<NewL1Attempt>]>([
+      ['wrong-nonce', () => ({ nonce: 6 })],
+      ['wrong-nonce', () => ({ nonce: 4 })],
+      ['target-passed', () => ({ target: { blockNumber: l1.head.number } })],
+      ['invalid-hash', () => ({ hash: '0x02f8720182' as Hex })],
+      ['sender-fenced', () => ({ sender: EthAddress.fromNumber(3), nonce: 0 })],
+    ])('rejects an attempt with %s', async (reason, getOverrides) => {
+      await expectRejection(record(getOverrides()), reason);
+      expect(journal.getAttempts()).toEqual([]);
+    });
+  });
+
+  describe('crashes', () => {
+    it('keeps the account until the target if it does not know whether the attempt was sent', async () => {
+      const attempt = await record({}, 'r1');
+      await restart();
+      expect(journal.getAttempts()).toEqual([attempt]);
+      expectFenced(x, 'live-attempt');
+
+      await mineAndReconcile();
+      expectAvailable(x, 5);
+    });
+
+    it('finds an attempt that was mined while it was down, even if its account is no longer in use', async () => {
+      const attempt = await record({}, 'r1');
+      l1.mine(attempt);
+      const { changed } = await restart([y]);
+      expect(changed).toMatchObject([{ hash: attempt.hash, state: { type: 'mined' } }]);
+    });
+
+    it('finds an attempt that lands long after its target', async () => {
+      const attempt = await record({}, 'r1');
+      await mineAndReconcile();
+      await restart();
+      l1.mine();
+      await mineAndReconcile(attempt);
+      expect(getState(attempt)).toMatchObject({ type: 'mined' });
+    });
+
+    it('does not accept an attempt that cannot be written', async () => {
+      store.failing = true;
+      await expect(record({}, 'r1')).rejects.toThrow('disk full');
+      expect(journal.getAttempts()).toEqual([]);
+
+      store.failing = false;
+      await expect(record({}, 'r1')).resolves.toBeDefined();
+    });
+
+    it('changes nothing if a reconciliation cannot be written', async () => {
+      const attempt = await record({}, 'r1');
+      store.failing = true;
+      await expect(mineAndReconcile(attempt)).rejects.toThrow('disk full');
+      expect(getState(attempt)).toEqual({ type: 'live' });
+      expectFenced(x, 'live-attempt');
+    });
+
+    it('has nothing to change after a restart at the same block', async () => {
+      const [first, second] = [await record({}, 'r1'), await record({ sender: y }, 'r2')];
+      await mineAndReconcile(first);
+      expect(getState(second)).toMatchObject({ type: 'missed' });
+      await expect(restart()).resolves.toEqual({ applied: true, changed: [], reorgedSenders: [] });
+    });
+
+    it('ignores attempts on other chains, and keeps them', async () => {
+      await record({}, 'r1');
+      await journal.stop();
+      journal = await open([x, y], CHAIN_ID + 1);
+      await reconcile();
+      expectAvailable(x, 5);
+      expect(journal.getAttempts()).toEqual([]);
+      await expect(store.loadAttempts()).resolves.toHaveLength(1);
+    });
+  });
+
+  describe('L1 reorgs and unreliable reads', () => {
+    it('undoes an outcome whose block is dropped, with its fences and spend', async () => {
+      const first = await record({}, 'r1');
+      await mineAndReconcile();
+      const second = await record({ maxFeePerGas: 20n, target: { blockNumber: l1.head.number + 2n } }, 'r2');
+      await mineAndReconcile(first);
+      expect(journal.getUnresolvedSpend()).toBe(0n);
+
+      l1.reorgTo(l1.head.number - 1n);
+      const { changed, reorgedSenders } = await mineAndReconcile();
+
+      expect(changed.map(({ hash }) => hash)).toEqual([first.hash, second.hash]);
+      expect(reorgedSenders).toEqual([x]);
+      expect(getState(first)).toMatchObject({ type: 'missed' });
+      expect(getState(second)).toEqual({ type: 'live' });
+      expectFenced(x, 'live-attempt');
+      expect(journal.getUnresolvedSpend()).toBe(second.maxSpend);
+
+      await mineAndReconcile(second);
+      expect(getState(first)).toEqual({ type: 'displaced', irreversible: false, winner: second.hash });
+    });
+
+    it('follows an outcome that moves to another block', async () => {
+      const attempt = await record({}, 'r1');
+      await mineAndReconcile({ ...attempt, status: 'success' });
+      l1.reorgTo(l1.head.number - 1n);
+
+      const { reorgedSenders } = await mineAndReconcile({ ...attempt, status: 'reverted' });
+      expect(getState(attempt)).toMatchObject({ type: 'mined', blockHash: l1.head.hash, status: 'reverted' });
+      expect(reorgedSenders).toEqual([x]);
+    });
+
+    it('reviews a miss if the target block is replaced', async () => {
+      const attempt = await record({}, 'r1');
+      await mineAndReconcile();
+      const targetBlock = l1.head;
+      expect(getState(attempt)).toEqual({ type: 'missed', targetBlockHash: targetBlock.hash });
+
+      l1.reorgTo(targetBlock.number - 1n);
+      await reconcile();
+      expectFenced(x, 'behind');
+      await expectRejection(record({}, 'r2'), 'sender-fenced');
+
+      await mineAndReconcile(attempt);
+      expect(getState(attempt)).toMatchObject({ type: 'mined' });
+    });
+
+    it('does not take a lagging RPC for a miss or a reorg', async () => {
+      const attempt = await record({ target: { blockNumber: l1.head.number + 2n } }, 'r1');
+      const early = l1.head;
+      await mineAndReconcile();
+      expect(getState(attempt)).toEqual({ type: 'live' });
+      await mineAndReconcile(attempt);
+
+      await expect(journal.reconcile(early)).resolves.toEqual({ applied: false, changed: [], reorgedSenders: [] });
+      expect(getState(attempt)).toMatchObject({ type: 'mined' });
+      expectFenced(x, 'behind');
+
+      await reconcile();
+      expectAvailable(x, 6);
+    });
+
+    it('recognizes a lagging RPC after a restart', async () => {
+      const early = l1.head;
+      const attempt = await record({}, 'r1');
+      await mineAndReconcile(attempt);
+      await journal.stop();
+      journal = await open();
+
+      await expect(journal.reconcile(early)).resolves.toMatchObject({ applied: false });
+      expectFenced(x, 'not-reconciled');
+    });
+
+    it('changes nothing if L1 has a reorg during the reads', async () => {
+      const attempt = await record({}, 'r1');
+      l1.mine(attempt);
+      const { head } = l1;
+      l1.onReceiptRead = () => {
+        l1.reorgTo(head.number - 1n);
+        l1.mine();
+      };
+      await expect(journal.reconcile(head)).rejects.toThrow();
+      expect(getState(attempt)).toEqual({ type: 'live' });
+    });
+
+    it('works with an RPC that cannot read nonces by block hash', async () => {
+      l1.supportsBlockHash = false;
+      const attempt = await record({}, 'r1');
+      await mineAndReconcile(attempt);
+      expect(getState(attempt)).toMatchObject({ type: 'mined' });
+      expectAvailable(x, 6);
+
+      const { head } = l1;
+      l1.reorgTo(head.number - 1n);
+      l1.mine();
+      await expect(journal.reconcile(head)).rejects.toThrow(/is now/);
+    });
+
+    it('checks a new attempt against the reconciliation in progress', async () => {
+      const attempt = await record({}, 'r1');
+      await mineAndReconcile();
+      const { promise, resolve } = promiseWithResolvers<void>();
+      l1.receiptGate = promise;
+      l1.mine(attempt);
+      const next = makeAttempt({ nonce: 5 }, 'r2');
+      const reconciliation = reconcile();
+      const recording = journal.record(next);
+      resolve();
+
+      await reconciliation;
+      await expectRejection(recording, 'wrong-nonce');
+    });
+  });
+
+  describe('work', () => {
+    it('does not move displaced work to another account or nonce before finality', async () => {
+      const first = await record({}, 'r1');
+      await mineAndReconcile();
+      await expectRejection(record({ sender: y }, 'r1'), 'work-held');
+      await record({}, 'r2');
+      await mineAndReconcile(first);
+
+      expect(journal.getWorkHold(DEPLOYMENT, 'r2')).toEqual({ sender: x, nonce: 5, retired: false });
+      await expectRejection(record({ sender: y }, 'other', 'r2'), 'work-held');
+      await expectRejection(record({ sender: x }, 'r2'), 'work-held');
+      await record({ sender: y }, 'r3');
+
+      l1.finalize();
+      await mineAndReconcile();
+      expect(journal.getWorkHold(DEPLOYMENT, 'r2')).toBeUndefined();
+      await expect(record({ sender: y }, 'r2')).resolves.toMatchObject({ nonce: 8 });
+    });
+
+    it('keeps the work of an attempt that reverted until finality', async () => {
+      const attempt = await record({}, 'r1');
+      await mineAndReconcile({ ...attempt, status: 'reverted' });
+      await expectRejection(record({}, 'r1'), 'work-held');
+
+      l1.finalize();
+      await reconcile();
+      await expect(record({}, 'r1')).resolves.toMatchObject({ nonce: 6 });
+    });
+
+    it('lets the same account and nonce retry the work', async () => {
+      await record({}, 'r1', 'r2');
+      await mineAndReconcile();
+      await expect(record({}, 'r2', 'r3')).resolves.toMatchObject({ nonce: 5 });
+    });
+
+    it('does not mix up the work of different deployments', async () => {
+      await record({}, 'r1');
+      const deployment = { ...DEPLOYMENT, vault: EthAddress.fromNumber(101) };
+      await expect(record({ sender: y, deployment }, 'r1')).resolves.toBeDefined();
+    });
+
+    it('tracks attempts whose work was retired, without allowing new ones', async () => {
+      const attempt = await record({}, 'r1', 'r2');
+      await journal.retireWork(DEPLOYMENT, ['r1']);
+      expectFenced(x, 'live-attempt');
+      await restart();
+      await mineAndReconcile();
+
+      await expectRejection(record({}, 'r1'), 'work-retired');
+      await record({}, 'r2');
+      await mineAndReconcile(attempt);
+      expect(getState(attempt)).toMatchObject({ type: 'mined' });
+    });
+
+    it('forgets only attempts with an irreversible outcome', async () => {
+      const first = await record({}, 'r1');
+      await mineAndReconcile();
+      const second = await record({}, 'r2');
+      await mineAndReconcile(second);
+      await expect(journal.forget([first.hash, second.hash])).rejects.toThrow(/can still change/);
+
+      l1.finalize();
+      await reconcile();
+      expect(getState(first)).toEqual({ type: 'displaced', irreversible: true, winner: second.hash });
+      await journal.forget([first.hash, second.hash]);
+      await expect(store.loadAttempts()).resolves.toEqual([]);
+      await restart();
+      expectAvailable(x, 6);
+    });
+  });
+
+  it('counts the spend of competing attempts once, at the highest', async () => {
+    await record({ gasLimit: 100n, maxFeePerGas: 30n });
+    await record({ sender: y, gasLimit: 100n, maxFeePerGas: 1n, value: 7n });
+    expect(journal.getUnresolvedSpend()).toBe(3000n + 107n);
+
+    await mineAndReconcile();
+    await record({ gasLimit: 100n, maxFeePerGas: 20n });
+    expect(journal.getUnresolvedSpend()).toBe(3000n + 107n);
+  });
+
+  describe('ordinary transactions', () => {
+    const ordinary = (kind: 'initial' | 'speed-up' | 'cancellation', blocks = 10n): Partial<NewL1Attempt> => ({
+      route: { type: 'ordinary', kind },
+      nonce: 5,
+      target: { blockNumber: l1.head.number + blocks },
+    });
+
+    it('accepts replacements of a live transaction, but nothing else until its target passes', async () => {
+      const first = await record(ordinary('initial', 2n), 'batch');
+      const second = await record(ordinary('speed-up', 2n), 'batch');
+      await expectRejection(record(ordinary('initial')), 'sender-fenced');
+      await expectRejection(record(), 'sender-fenced');
+
+      await mineAndReconcile();
+      expectFenced(x, 'live-attempt');
+      await mineAndReconcile();
+      expectAvailable(x, 5);
+
+      const third = await record({}, 'r1');
+      await mineAndReconcile(first);
+      expect(getState(first)).toMatchObject({ type: 'mined' });
+      expect([second, third].map(getState)).toEqual(
+        times(2, () => ({ type: 'displaced', irreversible: false, winner: first.hash })),
+      );
+    });
+
+    it('does not accept a replacement while a private attempt is live', async () => {
+      await record(ordinary('initial', 1n), 'batch');
+      await mineAndReconcile();
+      await record({}, 'r1');
+      await expectRejection(record(ordinary('speed-up'), 'batch'), 'sender-fenced');
+    });
+
+    it.each(['private', 'ordinary'] as const)(
+      'knows the outcome if the %s one of two attempts at a nonce wins',
+      async winner => {
+        const privateAttempt = await record({}, 'r1');
+        await mineAndReconcile();
+        const ordinaryAttempt = await record(ordinary('initial'), 'batch');
+        const [won, lost] =
+          winner === 'private' ? [privateAttempt, ordinaryAttempt] : [ordinaryAttempt, privateAttempt];
+
+        await mineAndReconcile(won);
+        expect(getState(won)).toMatchObject({ type: 'mined' });
+        expect(getState(lost)).toMatchObject({ type: 'displaced', winner: won.hash });
+        expectAvailable(x, 6);
+      },
+    );
+  });
+});
+
+type FakeTransaction = { sender: EthAddress; nonce: number; hash: Hex; status?: 'success' | 'reverted'; cost?: bigint };
+type FakeBlock = L1BlockRef & { counts: Map<string, number>; transactions: FakeTransaction[] };
+
+/** An L1 chain that answers the JSON-RPC requests of the journal. */
+class FakeL1 {
+  public readonly client: L1AttemptClient = createPublicClient({
+    chain: foundry,
+    transport: custom({ request: ({ method, params }) => this.respond(method, params) }, { retryCount: 0 }),
+  });
+  public supportsBlockHash = true;
+  /** Transactions whose receipts are not served. */
+  public readonly hiddenReceipts = new Set<Hex>();
+  /** Receipts are served once this resolves. */
+  public receiptGate: Promise<void> | undefined;
+  /** Runs once, before the next receipt is read. */
+  public onReceiptRead: (() => void) | undefined;
+
+  private blocks: FakeBlock[] = [];
+  private blockCount = 0;
+  private finalized = 0n;
+
+  constructor() {
+    this.mine();
+  }
+
+  public get head(): L1BlockRef {
+    const { number, hash } = this.blocks.at(-1)!;
+    return { number, hash };
+  }
+
+  public setTransactionCount(sender: EthAddress, count: number): void {
+    this.blocks.at(-1)!.counts.set(sender.toString(), count);
+  }
+
+  public getTransactionCountAt(sender: EthAddress, block = this.blocks.at(-1)!): number {
+    return block.counts.get(sender.toString()) ?? 0;
+  }
+
+  public mine(...transactions: FakeTransaction[]): void {
+    const counts = new Map(this.blocks.at(-1)?.counts);
+    transactions.forEach(({ sender, nonce }) => counts.set(sender.toString(), nonce + 1));
+    const number = BigInt(this.blocks.length);
+    this.blocks.push({ number, hash: numberToHex(0xb10c0000 + ++this.blockCount, { size: 32 }), counts, transactions });
+  }
+
+  /** Drops the blocks after the given one. */
+  public reorgTo(blockNumber: bigint): void {
+    this.blocks = this.blocks.slice(0, Number(blockNumber) + 1);
+  }
+
+  public finalize(): void {
+    this.finalized = this.head.number;
+  }
+
+  private async respond(method: string, params: unknown[]): Promise<unknown> {
+    const [param, blockParam] = params;
+    if (method === 'eth_getBlockByNumber') {
+      const block = this.blocks[param === 'finalized' ? Number(this.finalized) : Number(param)];
+      return block ? { number: numberToHex(block.number), hash: block.hash, transactions: [] } : null;
+    } else if (method === 'eth_getTransactionCount') {
+      return numberToHex(this.getTransactionCountAt(EthAddress.fromString(String(param)), this.findBlock(blockParam)));
+    } else if (method === 'eth_getTransactionReceipt') {
+      await this.receiptGate;
+      this.onReceiptRead?.();
+      this.onReceiptRead = undefined;
+      return this.getReceipt(String(param));
+    }
+    throw new Error(`Method ${method} not found`);
+  }
+
+  private findBlock(param: unknown): FakeBlock {
+    if (typeof param === 'string') {
+      return this.blocks[Number(param)];
+    }
+    if (!this.supportsBlockHash) {
+      throw new Error('invalid argument 1: hex number > 64 bits');
+    }
+    const block = this.blocks.find(({ hash }) => jsonStringify(param) === jsonStringify(pinTo(hash)));
+    if (!block) {
+      throw new Error('header for hash not found');
+    }
+    return block;
+  }
+
+  private getReceipt(transactionHash: string) {
+    const block = this.blocks.find(({ transactions }) => transactions.some(({ hash }) => hash === transactionHash));
+    const transaction = block?.transactions.find(({ hash }) => hash === transactionHash);
+    if (!block || !transaction || this.hiddenReceipts.has(transaction.hash)) {
+      return null;
+    }
+    return {
+      transactionHash,
+      blockNumber: numberToHex(block.number),
+      blockHash: block.hash,
+      status: transaction.status === 'reverted' ? '0x0' : '0x1',
+      gasUsed: '0x1',
+      effectiveGasPrice: numberToHex(transaction.cost ?? 1n),
+      logs: [],
+    };
+  }
+}
+
+const pinTo = (blockHash: Hex) => ({ blockHash, requireCanonical: true });
+
+/** Keeps the attempts serialized, as a store on disk does. */
+class MemoryStore implements IL1AttemptStore {
+  public failing = false;
+  private readonly attempts = new Map<Hex, string>();
+
+  public saveAttempts(attempts: L1Attempt[]): Promise<void> {
+    if (this.failing) {
+      return Promise.reject(new Error('disk full'));
+    }
+    attempts.forEach(attempt => this.attempts.set(attempt.hash, jsonStringify(attempt)));
+    return Promise.resolve();
+  }
+
+  public loadAttempts(): Promise<L1Attempt[]> {
+    return Promise.resolve([...this.attempts.values()].map(value => jsonParseWithSchema(value, L1AttemptSchema)));
+  }
+
+  public deleteAttempts(hashes: Hex[]): Promise<void> {
+    hashes.forEach(hash => this.attempts.delete(hash));
+    return Promise.resolve();
+  }
+
+  public close(): Promise<void> {
+    return Promise.resolve();
+  }
+}
