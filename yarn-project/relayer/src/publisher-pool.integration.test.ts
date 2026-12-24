@@ -1,6 +1,11 @@
 import { getPublicClient } from '@aztec-labs/ethereum/client';
 import type { IL1AttemptStore, L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
-import { DisplacedTransactionError, type L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
+import {
+  DisplacedTransactionError,
+  type L1TxState,
+  type L1TxUtils,
+  TxUtilsState,
+} from '@aztec-labs/ethereum/l1-tx-utils';
 import {
   type Anvil,
   EthCheatCodes,
@@ -13,12 +18,15 @@ import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { TimeoutError } from '@aztec-labs/foundation/error';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { sleep } from '@aztec-labs/foundation/sleep';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
 import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
 import type { RelayDeployment } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { jest } from '@jest/globals';
 import { mkdtemp, readFile, readdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -122,6 +130,16 @@ describeWithAnvil('RelayPublisherPool', () => {
     close: () => store.close(),
   });
 
+  /** Opens the store of ordinary transactions, and runs a hook in place of each write. */
+  const openHookedTxStore = async (
+    onSave: (state: L1TxState, save: () => Promise<L1TxState>) => Promise<L1TxState>,
+  ) => {
+    const store = await createRelayerL1TxStore({ dataDirectory, dataStoreMapSizeKb: 1024 }, log);
+    const saveState = store.saveState.bind(store);
+    store.saveState = (account, state) => onSave(state, () => saveState(account, state));
+    return store;
+  };
+
   const startPool = async (accounts?: number) => {
     const pool = makePool({}, accounts);
     await pool.start(deployment);
@@ -167,6 +185,12 @@ describeWithAnvil('RelayPublisherPool', () => {
 
   const waitForState = (hash: Hex, state: L1Attempt['state']['type']) =>
     retryFastUntil(() => getAttempt(hash)?.state.type === state, `attempt ${state}`);
+
+  /** Waits until the pool has checked the head of L1 several times. */
+  const waitForHeadChecks = () => {
+    const { length } = rpc.requests;
+    return retryFastUntil(() => rpc.requests.length > length + 10, 'checks of the L1 head');
+  };
 
   /** Takes the last ordinary transaction out of the pool of the L1 node, so that only a later send can mine it. */
   const dropLastSend = async () => {
@@ -304,6 +328,77 @@ describeWithAnvil('RelayPublisherPool', () => {
     expect(next.attempt.nonce).toBe(1);
   });
 
+  it('resumes an ordinary transaction after a crash, and records its speed-ups with the same purpose', async () => {
+    await pool.stop();
+    let hasCrashed = false;
+    pool = makePool({
+      openTxStore: () =>
+        openHookedTxStore((state, save) => {
+          // Stopping the pool saves the transaction as not mined, which a crash would not do.
+          return hasCrashed ? Promise.resolve(state) : save();
+        }),
+    });
+    await pool.start(deployment);
+    const sending = sendOrdinary(await waitForLease(), 'batch').catch((err: unknown) => err);
+    await waitForSends(1);
+    await retryFastUntil(async () => (await tryLease()) === undefined, 'monitoring');
+    await waitForState(keccak256(getPublicSends()[0]), 'live');
+    hasCrashed = true;
+    await restartPool();
+    await sending;
+    await expect(tryLease()).resolves.toBeUndefined();
+
+    await dropLastSend();
+    await passTime(20);
+    await waitForSends(2);
+    await cheatCodes.mine();
+    const hash = keccak256(getPublicSends()[1]);
+    await waitForState(hash, 'mined');
+    expect(getAttempt(hash)).toMatchObject({
+      route: { type: 'ordinary', kind: 'speed-up' },
+      role: 'settle',
+      work: [{ key: 'batch' }],
+    });
+    await waitForLease();
+  });
+
+  it('does not disturb a lease taken while it settles an earlier timeout', async () => {
+    const sending = sendOrdinary(await waitForLease(), 'first').catch((err: unknown) => err);
+    await waitForSends(1);
+    await dropLastSend();
+    await pool.stop();
+    await sending;
+    await cheatCodes.mine(20);
+
+    const settling = promiseWithResolvers<void>();
+    const gate = promiseWithResolvers<void>();
+    pool = makePool({
+      openTxStore: () =>
+        openHookedTxStore(async (state, save) => {
+          if (state.status === TxUtilsState.IDLE) {
+            settling.resolve();
+            await gate.promise;
+          }
+          return await save();
+        }),
+    });
+    await pool.start(deployment);
+    await settling.promise;
+
+    const lease = await waitForLease();
+    const { receipt } = await lease.sendOrdinary(purposeOf('second'), async utils => {
+      gate.resolve();
+      await waitForHeadChecks();
+      const sending = utils.sendAndMonitorTransaction(request);
+      await waitForSends(2);
+      await cheatCodes.mine();
+      return await sending;
+    });
+    expect(getAttempt(receipt.transactionHash)).toMatchObject({ work: [{ key: 'second' }] });
+    await waitForLease();
+    expect(lease.state).toBe('released');
+  });
+
   it('tells which private transaction displaced an ordinary one', async () => {
     const { attempt, serializedTransaction } = await signPrivate(await waitForLease(), 'r1');
     await cheatCodes.mine();
@@ -361,8 +456,7 @@ describeWithAnvil('RelayPublisherPool', () => {
     const sending = (await waitForLease()).sendOrdinary(purposeOf('batch'), async utils => {
       kept = utils;
       await cheatCodes.mine();
-      const { length } = rpc.requests;
-      await retryFastUntil(() => rpc.requests.length > length + 10, 'checks of the L1 head');
+      await waitForHeadChecks();
       await expect(tryLease()).resolves.toBeUndefined();
     });
     await sending;
@@ -382,6 +476,27 @@ describeWithAnvil('RelayPublisherPool', () => {
 
     isRpcDown = false;
     await waitForState(attempt.hash, 'mined');
+    await waitForLease();
+  });
+
+  it('leases nothing while its RPC lags, and does again at the head that it had seen', async () => {
+    await pool.stop();
+    const client = getPublicClient({ l1RpcUrls: [rpc.url], l1ChainId: foundry.id, viemPollingIntervalMS: 50 });
+    const getBlock = client.getBlock.bind(client);
+    const head = BigInt(await cheatCodes.blockNumber());
+    let isLagging = false;
+    jest
+      .spyOn(client, 'getBlock')
+      .mockImplementation(args =>
+        getBlock(isLagging && args?.blockTag === 'latest' ? { blockNumber: head - 1n } : args),
+      );
+    pool = makePool({ client });
+    await pool.start(deployment);
+    isLagging = true;
+    await waitForHeadChecks();
+    await expect(tryLease()).resolves.toBeUndefined();
+
+    isLagging = false;
     await waitForLease();
   });
 
@@ -409,6 +524,36 @@ describeWithAnvil('RelayPublisherPool', () => {
 
     isRpcDown = false;
     await pool.start(deployment);
+    await waitForLease();
+  });
+
+  it('closes everything if it is stopped while it resumes monitoring', async () => {
+    await pool.stop();
+    const loading = promiseWithResolvers<void>();
+    const gate = promiseWithResolvers<void>();
+    pool = makePool({
+      openTxStore: async () => {
+        const store = await openHookedTxStore((_state, save) => save());
+        const loadStates = store.loadStates.bind(store);
+        store.loadStates = async account => {
+          loading.resolve();
+          await gate.promise;
+          return await loadStates(account);
+        };
+        return store;
+      },
+    });
+    const starting = pool.start(deployment);
+    await loading.promise;
+    const stopping = pool.stop();
+    gate.resolve();
+    await Promise.all([starting, stopping]);
+    await expect(tryLease()).resolves.toBeUndefined();
+
+    const { length } = rpc.requests;
+    await sleep(300);
+    expect(rpc.requests).toHaveLength(length);
+    await restartPool();
     await waitForLease();
   });
 

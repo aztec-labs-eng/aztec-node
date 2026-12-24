@@ -91,8 +91,11 @@ export class RelayPublisher implements IL1TxGuard {
         return;
       }
       await this.l1TxUtils.settleTimedOutTransaction();
-      this.use = undefined;
-      use?.lease.release();
+      // If it was not leased, someone may have leased it during the call above, as soon as it was idle.
+      if (use) {
+        this.use = undefined;
+        use.lease.release();
+      }
     };
   }
 

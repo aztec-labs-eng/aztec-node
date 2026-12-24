@@ -96,15 +96,20 @@ export class RelayPublisherPool implements RelayerComponent {
     filter?: (address: EthAddress) => boolean;
   }): Promise<RelayPublisherLease | undefined> {
     const { requirement, expiresInMs, filter = () => true } = opts;
-    if (!this.pool) {
+    const { pool } = this;
+    if (!pool) {
       return undefined;
     }
-    const { manager, publishers } = this.pool;
+    const { manager, publishers } = pool;
     const find = (address: EthAddress) => publishers.find(publisher => publisher.address.equals(address))!;
     const lease = await manager.tryAcquireLease({
       requirement,
       expiresInMs,
-      filter: l1TxUtils => find(l1TxUtils.getSenderAddress()).isAvailable && filter(l1TxUtils.getSenderAddress()),
+      // Also fails if the pool stops before the lease is taken, since the filter runs again then.
+      filter: l1TxUtils => {
+        const address = l1TxUtils.getSenderAddress();
+        return this.pool === pool && find(address).isAvailable && filter(address);
+      },
     });
     return lease && new RelayPublisherLease(lease, find(lease.address));
   }
