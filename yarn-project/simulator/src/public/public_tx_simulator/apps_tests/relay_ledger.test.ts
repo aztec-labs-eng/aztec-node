@@ -6,19 +6,42 @@ import { readTestData } from '@aztec-labs/foundation/testing/files';
 import { RelayLedgerContract, RelayLedgerContractArtifact } from '@aztec-labs/noir-contracts.js/RelayLedger';
 import type { PublicTxResult } from '@aztec-labs/stdlib/avm';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { computeLogTag, computePublicDataTreeLeafSlot, deriveStorageSlotInMap } from '@aztec-labs/stdlib/hash';
-import { L2ToL1Message, ScopedL2ToL1Message } from '@aztec-labs/stdlib/messaging';
+import {
+  computeLogTag,
+  computePublicDataTreeLeafSlot,
+  deriveStorageSlotInMap,
+  siloNullifier,
+} from '@aztec-labs/stdlib/hash';
+import {
+  L1Actor,
+  L1ToL2Message,
+  L2Actor,
+  L2ToL1Message,
+  ScopedL2ToL1Message,
+  computeFeeJuiceMessageNullifier,
+} from '@aztec-labs/stdlib/messaging';
+import { MerkleTreeId } from '@aztec-labs/stdlib/trees';
 import { NativeWorldStateService } from '@aztec-labs/world-state/native';
 
 import { getFunctionSelector } from '../../avm/testing/utils.js';
-import { PublicTxSimulationTester } from '../../fixtures/public_tx_simulation_tester.js';
+import { PublicTxSimulationTester, defaultGlobals } from '../../fixtures/public_tx_simulation_tester.js';
 
 // @dependency ../../../../../relay-lib/fixtures/v1/debit_calls.json
 const FIXTURES = 'yarn-project/relay-lib/fixtures/v1/debit_calls.json';
+// @dependency ../../../../../relay-lib/fixtures/v1/credits.json
+const CREDIT_FIXTURES = 'yarn-project/relay-lib/fixtures/v1/credits.json';
 
 type DebitCase = { name: string; expected: { args: string[] } };
 const { calls }: { calls: DebitCase[] } = JSON.parse(readTestData(FIXTURES).toString());
 
+type CreditFixtures = {
+  secret: string;
+  secretHash: string;
+  credits: { app: string; amount: string; expected: { content: string } }[];
+};
+const { secret, secretHash, credits }: CreditFixtures = JSON.parse(readTestData(CREDIT_FIXTURES).toString());
+
+const MAX_BALANCE = 2n ** 128n - 1n;
 const TX_NULLIFIER = new Fr(420000);
 const LARGEST_PAYLOAD_FIELDS = 2048;
 
@@ -32,12 +55,15 @@ describe('Public TX simulator apps tests: RelayLedger contract', () => {
   let worldStateService: NativeWorldStateService;
   let tester: PublicTxSimulationTester;
   let ledger: AztecAddress;
+  let ledgerVault: EthAddress;
   let debitSelector: Fr;
 
   beforeEach(async () => {
     worldStateService = await NativeWorldStateService.tmp();
     tester = await PublicTxSimulationTester.create(worldStateService);
-    ({ address: ledger } = await tester.registerAndDeployContract([], sender, RelayLedgerContractArtifact));
+    const instance = await tester.registerAndDeployContract([], sender, RelayLedgerContractArtifact);
+    ledger = instance.address;
+    ledgerVault = EthAddress.fromField(instance.immutablesHash);
     debitSelector = (await getFunctionSelector('_debit_v1', RelayLedgerContractArtifact)).toField();
   });
 
@@ -169,5 +195,75 @@ describe('Public TX simulator apps tests: RelayLedger contract', () => {
     expect(l2ToL1Msgs).toEqual([request.message]);
     expect(publicLogs).toHaveLength(1);
     expect(await getWrittenBalance(app, result)).toEqual(7n);
+  });
+
+  describe('when a credit overflows the balance', () => {
+    const app = Fr.fromHexString(credits[0].app);
+    const amount = Fr.fromString(credits[0].amount);
+
+    /** Adds the message of the credit to the message tree, and returns its index and its nullifier. */
+    const sendCredit = async () => {
+      const { size } = await tester.merkleTrees.getTreeInfo(MerkleTreeId.L1_TO_L2_MESSAGE_TREE);
+      const index = new Fr(size);
+      const messageHash = new L1ToL2Message(
+        new L1Actor(ledgerVault, defaultGlobals().chainId.toNumber()),
+        new L2Actor(ledger, defaultGlobals().version.toNumber()),
+        Fr.fromHexString(credits[0].expected.content),
+        Fr.fromHexString(secretHash),
+        index,
+      ).hash();
+      await tester.merkleTrees.appendLeaves(MerkleTreeId.L1_TO_L2_MESSAGE_TREE, [messageHash]);
+      const nullifier = await computeFeeJuiceMessageNullifier(messageHash, Fr.fromHexString(secret));
+      return { index, nullifier: await siloNullifier(ledger, nullifier) };
+    };
+
+    const creditInPublic = (index: Fr, txNullifier: Fr) =>
+      tester.simulateTx(
+        sender,
+        /*setupCalls=*/ [],
+        [{ address: ledger, fnName: 'credit_public', args: [app, amount, index] }],
+        /*teardownCall=*/ undefined,
+        /*feePayer=*/ sender,
+        { nonRevertible: { nullifiers: [txNullifier] } },
+      );
+
+    /** Runs the public half of a private delivery, next to the nullifier that the private half emits. */
+    const creditInPrivate = (messageNullifier: Fr, txNullifier: Fr) =>
+      tester.simulateTx(
+        sender,
+        /*setupCalls=*/ [],
+        [{ sender: ledger, address: ledger, fnName: '_credit', args: [app, amount] }],
+        /*teardownCall=*/ undefined,
+        /*feePayer=*/ sender,
+        { nonRevertible: { nullifiers: [txNullifier] }, revertible: { nullifiers: [messageNullifier] } },
+      );
+
+    const expectNotCredited = async (result: PublicTxResult) => {
+      expect(result.revertCode.isOK()).toBe(false);
+      expect(result.publicTxEffect.nullifiers).toEqual([TX_NULLIFIER]);
+      expect(await getWrittenBalance(app, result)).toBeUndefined();
+    };
+
+    const expectCredited = async (result: PublicTxResult, txNullifier: Fr, messageNullifier: Fr) => {
+      expect(result.revertCode.isOK()).toBe(true);
+      expect(result.publicTxEffect.nullifiers).toEqual([txNullifier, messageNullifier]);
+      expect(await getWrittenBalance(app, result)).toEqual(MAX_BALANCE);
+    };
+
+    const retryNullifier = new Fr(420001);
+
+    it.each(['public', 'private'])('keeps the message for a retry if it is delivered in %s', async mode => {
+      const { index, nullifier } = await sendCredit();
+      await setBalance(app, MAX_BALANCE - amount.toBigInt() + 1n);
+      const isPublic = mode === 'public';
+      await expectNotCredited(
+        await (isPublic ? creditInPublic(index, TX_NULLIFIER) : creditInPrivate(nullifier, TX_NULLIFIER)),
+      );
+
+      // The app spends just enough for the credit to fit.
+      await setBalance(app, MAX_BALANCE - amount.toBigInt());
+      // The retry in public also checks that the message is still in the tree and not nullified.
+      await expectCredited(await creditInPublic(index, retryNullifier), retryNullifier, nullifier);
+    });
   });
 });
