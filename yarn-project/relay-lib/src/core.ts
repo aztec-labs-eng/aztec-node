@@ -1,10 +1,10 @@
 import { sum } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { type Hex, hexToBigInt, isHex, size } from 'viem';
+import type { Hex } from 'viem';
 
 import { RelayCodecError } from './errors.js';
-import { assertUint } from './integers.js';
+import { assertUint, parseWord } from './integers.js';
 
 /** Number of fields in the payment core. */
 export const RELAY_CORE_FIELDS = 5;
@@ -163,7 +163,7 @@ export function relayCoreFromAbi(request: AbiRelayRequest): RelayCore {
   const core = {
     app: AztecAddress.fromFieldUnsafe(canonicalField(request.app, 'app')),
     salt: canonicalField(request.salt, 'salt'),
-    payloadHash: canonicalField(request.payloadHash, 'payloadHash'),
+    payloadHash: parsePayloadHash(request.payloadHash),
     a: request.a,
     b: request.b,
   };
@@ -173,9 +173,7 @@ export function relayCoreFromAbi(request: AbiRelayRequest): RelayCore {
 
 /** Rejects a payload hash above 248 bits, and words A and B with unused bits set. */
 export function assertRelayCoreRanges(core: RelayCore): void {
-  if (core.payloadHash.toBigInt() >> 248n !== 0n) {
-    throw new RelayCodecError('payload_hash_out_of_range', `Payload hash ${core.payloadHash} exceeds 248 bits`);
-  }
+  parsePayloadHash(core.payloadHash.toString());
   assertUnusedBits(core.a, core.b);
 }
 
@@ -237,9 +235,17 @@ function assertUnusedBits(a: bigint, b: bigint): void {
 }
 
 function canonicalField(word: Hex, name: string): Fr {
-  const value = isHex(word) && size(word) === Fr.SIZE_IN_BYTES ? hexToBigInt(word) : undefined;
+  const value = parseWord(word);
   if (value === undefined || value >= Fr.MODULUS) {
     throw new RelayCodecError('non_canonical_field', `${name} is not a canonical field: ${word}`);
+  }
+  return new Fr(value);
+}
+
+function parsePayloadHash(word: Hex): Fr {
+  const value = parseWord(word);
+  if (value === undefined || value >> 248n !== 0n) {
+    throw new RelayCodecError('payload_hash_out_of_range', `Payload hash is not a word of 248 bits: ${word}`);
   }
   return new Fr(value);
 }

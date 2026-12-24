@@ -31,6 +31,16 @@ export type TxMessages = {
 /** Where a referenced message was found. */
 export type ResolvedMessageReference = Required<MessageReference>;
 
+/** Rejects more messages than a request can reference. */
+export function assertMessageCount(count: number): void {
+  if (count > MAX_RELAY_MESSAGES) {
+    throw new RelayCodecError(
+      'too_many_messages',
+      `Payload has ${count} messages but the limit is ${MAX_RELAY_MESSAGES}`,
+    );
+  }
+}
+
 /** Serializes a reference to one field, or to two if it has an explicit transaction. */
 export function messageReferenceToFields(reference: MessageReference): Fr[] {
   const { hash, index, txHash } = reference;
@@ -58,11 +68,11 @@ export function readMessageReference(fields: Fr[], offset: number): MessageRefer
   const hash = new Fr(BigInt.asUintN(HASH_BITS, packed));
   const indexCode = Number(BigInt.asUintN(INDEX_BITS, packed >> BigInt(HASH_BITS)));
   const hasTxHash = (packed & TX_HASH_FLAG) !== 0n;
-  if (hash.isZero()) {
-    throw new RelayCodecError('missing_message_reference', 'Message reference has a zero hash');
-  }
   if (packed >= TX_HASH_FLAG << 1n || indexCode > MAX_RELAY_MESSAGES) {
     throw new RelayCodecError('invalid_message_reference', `Invalid message reference ${fields[offset]}`);
+  }
+  if (hash.isZero()) {
+    throw new RelayCodecError('missing_message_reference', 'Message reference has a zero hash');
   }
   const reference: MessageReference = { hash };
   if (indexCode > 0) {

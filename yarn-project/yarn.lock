@@ -2004,6 +2004,7 @@ __metadata:
     "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^22.15.17"
     "@typescript/native-preview": "npm:7.0.0-dev.20260113.1"
+    buffer: "npm:^6.0.3"
     jest: "npm:^30.0.0"
     ts-node: "npm:^10.9.1"
     tslib: "npm:^2.4.0"

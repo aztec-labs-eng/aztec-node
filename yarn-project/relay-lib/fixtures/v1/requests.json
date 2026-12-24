@@ -107,6 +107,58 @@
       }
     },
     {
+      "name": "l1_resolver_with_witness",
+      "description": "L1 resolver that also takes a witness, at the lowest limit that fits it",
+      "deployment": {
+        "l1ChainId": "1",
+        "rollupVersion": "6",
+        "ledger": "0x0000000000000000000000000000000000000000000000000000000000000002",
+        "vault": "0x0000000000000000000000000000000000000003"
+      },
+      "request": {
+        "app": "0x0000000000000000000000000000000000000000000000000000000000000004",
+        "salt": "0x0000000000000000000000000000000000000000000000000000000000000005",
+        "terms": {
+          "maxTotalGasLimit": "300000",
+          "maxArgsLen": "512",
+          "maxAztecPerGas": "100000",
+          "maxPriorityAztecPerGas": "12000",
+          "executionAuthorityId": "0",
+          "relayTip": "200",
+          "deadline": "1900086400",
+          "latencyTip": "300",
+          "latencyDeadline": "1900003600"
+        },
+        "payload": {
+          "payloadType": "0x00020001",
+          "target": "0x0000000000000000000000000000000000000008",
+          "selector": "0x11223344",
+          "flags": "0x03",
+          "fixedArgs": "0x0000000000000000000000000000000000000000000000000000000000000020",
+          "messages": [
+            {
+              "hash": "0x0000000000000000000000000000000000000000000000000000000000000009"
+            }
+          ],
+          "handlerData": "0x000000000000000000000000000000000000000a"
+        }
+      },
+      "expected": {
+        "domain": "0x00b31d5ef777455a57f724cc4963ef92417e3eb15640b61412ef3c16b86e2da6",
+        "a": "0x00000000000000000000000000002ee000000000000186a000000200000493e0",
+        "b": "0x000000713fc1100000000000000000012c0071410480000000000000000000c8",
+        "reservation": "30000000500",
+        "descriptor": "0x0000000200010000000000000000000000000000000000000008112233440301",
+        "fixedArgsHash": "0x009633190bf775667487569d0f5e7adfebc899e55ab9d62aaabe9f8754a3fa9c",
+        "messageDigest": "0x00887bf140ce0b6a497ed8db5c7498a45454f0b2bd644b0313f7a82acc084d00",
+        "handlerDataHash": "0x00d616a6a0c91f075f5da0ee72018c57d5c154af3e86d29104466c604229ccc5",
+        "payloadHash": "0x004bf3011fc0965c57b0542524dee027225207ca62dadd1f3df6e48cc8327ca7",
+        "requestId": "0x004352de66ddf2ea693f74f8e20557c8fa2f45f9e0c525f50181c7cef2d4c47b",
+        "leaf": "0x007ff97b465432a43ef0a924054e566daf880cfafa9dbb2133bb93774c33586e",
+        "dispatch": "accepted"
+      }
+    },
+    {
       "name": "other_l1_chain",
       "description": "The vanilla vector on another L1 chain",
       "deployment": {

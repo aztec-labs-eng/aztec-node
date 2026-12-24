@@ -24,7 +24,7 @@ export function hasFlag(flags: number, flag: RelayFlag): boolean {
 
 /** Rejects unknown flags, and a witnesses flag that does not match the number of messages. */
 export function assertRelayFlags(flags: number, messageCount: number): void {
-  if ((flags & ~ALL_FLAGS) !== 0) {
+  if (flags < 0 || flags > ALL_FLAGS) {
     throw new RelayCodecError('unsupported_flags', `Unsupported flags 0x${flags.toString(16)}`);
   }
   if (hasFlag(flags, RelayFlag.WITNESSES) !== messageCount > 0) {

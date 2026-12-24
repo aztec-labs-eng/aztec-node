@@ -7,7 +7,7 @@ import { Buffer } from 'buffer';
 import { RelayCodecError } from './errors.js';
 import { ARGS_FLAGS, assertRelayFlags } from './flags.js';
 import { uintToBuffer } from './integers.js';
-import type { MessageReference } from './references.js';
+import { type MessageReference, assertMessageCount } from './references.js';
 import { assertTargetArgsLength, computeTargetArgsLength } from './target_args.js';
 import { MIN_WITNESS_PATH_LENGTH } from './witness.js';
 
@@ -137,6 +137,7 @@ export function validateDispatch(payload: ExecutionPayload, maxArgsLen: number):
     const reason = payloadType === 0 ? 'zero_payload_type' : 'unsupported_payload_type';
     throw new RelayCodecError(reason, `Unsupported payload type 0x${payloadType.toString(16).padStart(8, '0')}`);
   }
+  assertMessageCount(messages.length);
   assertRelayFlags(flags, messages.length);
 
   const rules = HANDLER_RULES[payloadType];
@@ -173,8 +174,8 @@ function isNonzeroAddress(data: Buffer): boolean {
 function isHttpsUrl(data: Buffer): boolean {
   try {
     const url = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
-    // The URL parser repairs its input: it trims and drops whitespace, reads backslashes as slashes and accepts a missing
-    // authority. The committed bytes have to be a valid URL without repairs, since they are used exactly as they are.
+    // The URL parser accepts more than URLs: it drops whitespace, reads backslashes as slashes and tolerates a missing
+    // host. Any of those would send the relayer to a URL other than the committed one.
     // eslint-disable-next-line no-control-regex
     return /^https:\/\/[^/?#]/i.test(url) && !/[\u0000-\u0020\u007f\\]/.test(url) && URL.canParse(url);
   } catch {

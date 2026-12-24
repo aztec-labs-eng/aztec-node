@@ -41,6 +41,7 @@ The caller still has to check that the call comes from the trusted ledger, and t
 | `invalid_cases.json` | Inputs to reject. `operation` says how to read `input`, and `reason` is the one in `RelayCodecError`. |
 | `abi_selectors.json` | Function selectors and event topics of the L1 contracts |
 
+- In the `decodePayload` cases, an implementation has to decode the payload before it checks the payload hash, or it finds another reason first. The `buildRelayCall` cases are inputs of the relayer: some of them, such as absent resolved arguments, cannot be told apart in the calldata of the executor.
 - `dispatch` is `accepted`, or the reason for which no handler accepts the payload.
 - In `execute_calls.json`, `placeholderCalldata` is the target call encoded with an empty value for the argument that the executor appends.
 - The payloads in `bucketBoundaries` are vanilla calls to target `8` with selector `0x11223344`. Byte `i` of the fixed arguments is `(i % 255) + 1`, message `i` has hash `i + 1`, and the first `explicitTxHashCount` messages have transaction hash `100 + i`. The witnesses flag is set if there are messages. `payloadSha256` is the SHA-256 of all the payload fields, padding included, as 32-byte words.

@@ -25,6 +25,7 @@
   "dependencies": {
     "@aztec-labs/foundation": "workspace:^",
     "@aztec-labs/stdlib": "workspace:^",
+    "buffer": "^6.0.3",
     "tslib": "^2.4.0",
     "viem": "2.57.1"
   },

@@ -14,8 +14,8 @@ import {
   serializeRelayDescriptor,
 } from './payload.js';
 import {
-  MAX_RELAY_MESSAGES,
   type MessageReference,
+  assertMessageCount,
   messageReferenceToFields,
   readMessageReference,
 } from './references.js';
@@ -162,15 +162,6 @@ export function assertPayloadHash(core: RelayCore, payload: ExecutionPayload): v
 
 function countStreamFields(fixedArgsLength: number, handlerDataLength: number): number {
   return Math.ceil((HEADER_LENGTH + fixedArgsLength + handlerDataLength) / BYTES_PER_FIELD);
-}
-
-function assertMessageCount(count: number): void {
-  if (count > MAX_RELAY_MESSAGES) {
-    throw new RelayCodecError(
-      'too_many_messages',
-      `Payload has ${count} messages but the limit is ${MAX_RELAY_MESSAGES}`,
-    );
-  }
 }
 
 /** Joins the 31-byte chunks that hold the first `length` bytes of the stream. */

@@ -1,6 +1,8 @@
+import { EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { SiblingPath } from '@aztec-labs/foundation/trees';
 import { FunctionSelector } from '@aztec-labs/stdlib/abi';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { TxHash } from '@aztec-labs/stdlib/tx';
@@ -21,7 +23,8 @@ import { RelayCodecError, type RelayErrorReason } from './errors.js';
 import { type ExecutionPayload, RelayPayloadType, computePayloadHash } from './payload.js';
 import { decodeExecutionPayload, decodeRequestPayload, encodeExecutionPayload } from './payload_stream.js';
 import { type MessageReference, resolveMessageReferences } from './references.js';
-import { splitTargetCalldata } from './target_args.js';
+import { assembleTargetArgs, splitTargetCalldata } from './target_args.js';
+import { type OutboxWitness, packWitness, toOutboxWitness } from './witness.js';
 
 describe('relay codec', () => {
   const terms: RelayTerms = {
@@ -167,6 +170,38 @@ describe('relay codec', () => {
     expectReason(() => splitTargetCalldata(1, Buffer.concat([selector, Buffer.alloc(32, 1)])), 'invalid_placeholder');
     expectReason(() => splitTargetCalldata(3, Buffer.concat([selector, Buffer.alloc(64)])), 'invalid_placeholder');
     expectReason(() => splitTargetCalldata(1, Buffer.alloc(34)), 'invalid_placeholder');
+  });
+
+  it('converts a membership witness of the node', () => {
+    const path = times(5, i => new Fr(i + 1));
+    const witness = toOutboxWitness({
+      epochNumber: EpochNumber(17),
+      numCheckpointsInEpoch: 8,
+      root: Fr.random(),
+      leafIndex: 3n,
+      siblingPath: new SiblingPath<number>(
+        5,
+        path.map(sibling => sibling.toBuffer()),
+      ),
+    });
+    expect(witness).toEqual({
+      epoch: 17n,
+      numCheckpointsInEpoch: 8n,
+      leafIndex: 3n,
+      path: path.map(sibling => sibling.toString()),
+    });
+  });
+
+  it.each<Partial<OutboxWitness>>([
+    { epoch: 1n << 32n },
+    { path: times(5, () => `0x${'zz'.repeat(32)}` as const) },
+    { path: times(5, () => `0x${'1'.repeat(63)}` as const) },
+  ])('does not encode a malformed witness: %p', overrides => {
+    const path = times(5, i => new Fr(i).toString());
+    const witness = { epoch: 17n, numCheckpointsInEpoch: 8n, leafIndex: 3n, path, ...overrides };
+    const appended = { witnesses: [witness], relayerResolvedArgs: Buffer.alloc(0) };
+    expectReason(() => packWitness(witness), 'value_out_of_range');
+    expectReason(() => assembleTargetArgs(1, Buffer.alloc(32), appended, 4096), 'value_out_of_range');
   });
 
   it('only throws its own errors when any field of a debit call is replaced', () => {

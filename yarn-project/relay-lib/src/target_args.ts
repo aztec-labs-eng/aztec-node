@@ -6,7 +6,7 @@ import { type Hex, encodeAbiParameters, hexToBytes, parseAbiParameters } from 'v
 import { MAX_TARGET_ARGS_LENGTH } from './core.js';
 import { RelayCodecError } from './errors.js';
 import { RelayFlag, hasFlag } from './flags.js';
-import type { OutboxWitness } from './witness.js';
+import { type OutboxWitness, assertWitness } from './witness.js';
 
 const WORD = 32;
 const SELECTOR_LENGTH = 4;
@@ -76,6 +76,7 @@ export function assembleTargetArgs(
     resolvedArgsLength: relayerResolvedArgs.length,
   });
   assertTargetArgsLength(length, maxArgsLen);
+  witnesses.forEach(assertWitness);
   return Buffer.concat([fixedArgs, encodeAppendedTail(flags, appended)]);
 }
 

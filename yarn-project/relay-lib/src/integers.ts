@@ -1,4 +1,5 @@
 import { toBufferBE } from '@aztec-labs/foundation/bigint-buffer';
+import { type Hex, hexToBigInt } from 'viem';
 
 import { RelayCodecError } from './errors.js';
 
@@ -14,4 +15,9 @@ export function assertUint(value: number | bigint, bits: number, name: string): 
   if (!isInteger || value < 0 || BigInt(value) >> BigInt(bits) !== 0n) {
     throw new RelayCodecError('value_out_of_range', `${name} is not a uint${bits}: ${value}`);
   }
+}
+
+/** Reads a 32-byte word, or returns undefined if the string is anything else. */
+export function parseWord(word: Hex): bigint | undefined {
+  return /^0x[0-9a-f]{64}$/i.test(word) ? hexToBigInt(word) : undefined;
 }

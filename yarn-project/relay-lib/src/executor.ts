@@ -6,8 +6,14 @@ import { type Hex, encodeFunctionData } from 'viem';
 import { RELAY_EXECUTOR_ABI } from './abi.js';
 import { type AbiRelayRequest, type RelayCore, getRelayMode, relayCoreToAbi, unpackRelayTerms } from './core.js';
 import { RelayCodecError } from './errors.js';
-import { RelayFlag, assertRelayFlags, hasFlag } from './flags.js';
-import { type ExecutionPayload, computePayloadDigests, getRelayDescriptor, relayDescriptorToField } from './payload.js';
+import { RelayFlag, hasFlag } from './flags.js';
+import {
+  type ExecutionPayload,
+  computePayloadDigests,
+  getRelayDescriptor,
+  relayDescriptorToField,
+  validateDispatch,
+} from './payload.js';
 import { assertPayloadHash } from './payload_stream.js';
 import { assertTargetArgsLength, computeTargetArgsLength } from './target_args.js';
 import { type OutboxWitness, packWitness, packWitnesses } from './witness.js';
@@ -34,13 +40,14 @@ export type RelayerInputs = {
   requestWitness?: OutboxWitness;
 };
 
-/** Builds the struct that the executor takes, checking the inputs against the request. */
+/** Builds the struct that the executor takes, checking the inputs against a request that a v1 handler accepts. */
 export function buildRelayCall(core: RelayCore, payload: ExecutionPayload, inputs: RelayerInputs): AbiRelayCall {
   if (getRelayMode(core) === 'proof-only') {
     throw new RelayCodecError('proof_only_not_executable', 'A proof-only request cannot be executed');
   }
   assertPayloadHash(core, payload);
-  assertRelayFlags(payload.flags, payload.messages.length);
+  const { maxArgsLen } = unpackRelayTerms(core);
+  validateDispatch(payload, maxArgsLen);
   assertRelayerInputs(payload, inputs);
 
   const { witnesses, relayerResolvedArgs = Buffer.alloc(0), requestWitness } = inputs;
@@ -50,7 +57,7 @@ export function buildRelayCall(core: RelayCore, payload: ExecutionPayload, input
     pathLengths: witnesses.map(witness => witness.path.length),
     resolvedArgsLength: relayerResolvedArgs.length,
   });
-  assertTargetArgsLength(length, unpackRelayTerms(core).maxArgsLen);
+  assertTargetArgsLength(length, maxArgsLen);
 
   const { messageDigest, handlerDataHash } = computePayloadDigests(payload);
   return {

@@ -1,10 +1,10 @@
-import { bufferToHex } from '@aztec-labs/foundation/string';
+import { bufferToHex, hexToBuffer } from '@aztec-labs/foundation/string';
 import type { L2ToL1MembershipWitness } from '@aztec-labs/stdlib/messaging';
 import { Buffer } from 'buffer';
-import { type Hex, hexToBytes, size } from 'viem';
+import type { Hex } from 'viem';
 
 import { RelayCodecError } from './errors.js';
-import { uintToBuffer } from './integers.js';
+import { assertUint, parseWord, uintToBuffer } from './integers.js';
 
 /** Bounds of the witnesses that the v1 executor accepts. */
 export const MIN_WITNESS_PATH_LENGTH = 5;
@@ -34,20 +34,26 @@ export function toOutboxWitness(witness: L2ToL1MembershipWitness): OutboxWitness
   };
 }
 
+/** Rejects a witness that the v1 executor does not accept. */
+export function assertWitness(witness: OutboxWitness): void {
+  const { epoch, numCheckpointsInEpoch, leafIndex, path } = witness;
+  assertUint(epoch, 32, 'epoch');
+  assertWitnessBounds(numCheckpointsInEpoch, leafIndex, path.length);
+  const invalidSibling = path.find(sibling => parseWord(sibling) === undefined);
+  if (invalidSibling !== undefined) {
+    throw new RelayCodecError('value_out_of_range', `Sibling is not a 32-byte word: ${invalidSibling}`);
+  }
+}
+
 /** Packs a witness for the executor: epoch (4 bytes), checkpoints (1), leaf index (8), path length (1) and path. */
 export function packWitness(witness: OutboxWitness): Buffer {
-  assertWitnessBounds(witness.numCheckpointsInEpoch, witness.leafIndex, witness.path.length);
+  assertWitness(witness);
   return Buffer.concat([
     uintToBuffer(witness.epoch, 4, 'epoch'),
     uintToBuffer(witness.numCheckpointsInEpoch, 1, 'numCheckpointsInEpoch'),
     uintToBuffer(witness.leafIndex, 8, 'leafIndex'),
     uintToBuffer(witness.path.length, 1, 'pathLength'),
-    ...witness.path.map(sibling => {
-      if (size(sibling) !== SIBLING_LENGTH) {
-        throw new RelayCodecError('value_out_of_range', `Sibling is not 32 bytes: ${sibling}`);
-      }
-      return hexToBytes(sibling);
-    }),
+    ...witness.path.map(hexToBuffer),
   ]);
 }
 
