@@ -267,6 +267,31 @@ export function formatViemError(error: any, abi: Abi = ErrorsAbi): FormattedViem
   return new FormattedViemError(truncateErrorMessage(String(error)), undefined, { cause: originalError });
 }
 
+/**
+ * Removes a secret from every text in an error, its causes and the objects that they hold. Changes them in place, so that
+ * they keep their types. Errors of viem include the body of the request that failed, which can have a transaction that
+ * was signed but not meant to be seen.
+ */
+export function redactFromError(error: unknown, secret: string): void {
+  const pending = [error];
+  const seen = new Set<object>();
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value !== 'object' || value === null || seen.has(value)) {
+      continue;
+    }
+    seen.add(value);
+    for (const key of Reflect.ownKeys(value)) {
+      const property: unknown = Reflect.get(value, key);
+      if (typeof property !== 'string') {
+        pending.push(property);
+      } else if (property.includes(secret)) {
+        Reflect.set(value, key, property.replaceAll(secret, '[redacted]'));
+      }
+    }
+  }
+}
+
 function stripAbis(obj: any) {
   if (!obj || typeof obj !== 'object') {
     return;

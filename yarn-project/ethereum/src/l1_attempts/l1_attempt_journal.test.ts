@@ -1,7 +1,9 @@
 import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { jsonParseWithSchema, jsonStringify } from '@aztec-labs/foundation/json-rpc';
+import { createLogger } from '@aztec-labs/foundation/log';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { jest } from '@jest/globals';
 import { type Hex, createPublicClient, custom, numberToHex } from 'viem';
 import { foundry } from 'viem/chains';
 
@@ -154,6 +156,19 @@ describe('L1AttemptJournal', () => {
       expectFenced(x, 'unknown-winner');
       await restart();
       expectFenced(x, 'unknown-winner');
+    });
+
+    it('tells the operator once which account to replace if an unknown transaction has the nonce', async () => {
+      const log = createLogger('ethereum:test:l1-attempt-journal');
+      const errors: string[] = [];
+      using _error = jest.spyOn(log, 'error').mockImplementation(message => void errors.push(message));
+      await journal.stop();
+      journal = await L1AttemptJournal.open({ client: l1.client, store, l1ChainId: CHAIN_ID, senders: [x, y], log });
+      await reconcile();
+      await record({}, 'r1');
+      await mineAndReconcile({ sender: x, nonce: 5, hash: numberToHex(1, { size: 32 }) });
+      await mineAndReconcile();
+      expect(errors).toEqual([expect.stringMatching(new RegExp(`${x}.*another L1 account`))]);
     });
 
     it('recovers if the receipt of an attempt shows up after its nonce was used', async () => {
