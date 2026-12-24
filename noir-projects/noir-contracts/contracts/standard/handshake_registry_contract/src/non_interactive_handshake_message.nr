@@ -2,7 +2,7 @@ use crate::sync::discovered_handshakes::{DiscoveredHandshake, record_discovered_
 use aztec::{
     context::PrivateContext,
     ephemeral::EphemeralArray,
-    keys::ecdh_shared_secret::get_app_siloed_ecdh_shared_secret,
+    keys::ecdh_shared_secret::{create_app_siloed_ecdh_shared_secret, get_app_siloed_ecdh_shared_secret},
     messages::{
         delivery::handshake::HandshakeDetails, encoding::MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS,
         processing::log_retrieval_response::LogRetrievalResponse,
@@ -51,6 +51,22 @@ impl NonInteractiveHandshakeMessage {
             BoundedVec::from_array([self.eph_pk_x].concat(padding)),
         );
     }
+}
+
+/// Creates a non-interactive handshake with `recipient`.
+///
+/// Returns the message the recipient discovers it from and its handshake secret. `contract_address` is the address of
+/// the contract that emits the message.
+pub(crate) fn create_non_interactive_handshake(
+    recipient: AztecAddress,
+    contract_address: AztecAddress,
+) -> (NonInteractiveHandshakeMessage, Field) {
+    // The recipient's PXE reveals an ECDH shared secret only siloed to the contract that asks for it, so siloing it to
+    // the contract that emits the message is what lets the recipient's side of that contract derive the same handshake
+    // secret.
+    let ecdh_shared_secret = create_app_siloed_ecdh_shared_secret(recipient, contract_address);
+
+    (NonInteractiveHandshakeMessage::new(recipient, ecdh_shared_secret.eph_pk.x), ecdh_shared_secret.secret)
 }
 
 /// Computes the tag of the logs of the [`NonInteractiveHandshakeMessage`]s to `recipient`.

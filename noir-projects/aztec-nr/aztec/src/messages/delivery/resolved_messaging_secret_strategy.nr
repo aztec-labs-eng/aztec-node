@@ -66,6 +66,7 @@ impl ResolvedMessagingSecretStrategy {
     /// from.
     ///
     /// `existing_handshake` holds the secrets of a handshake `sender` has already established with `recipient`, if any.
+    /// `recipient` must be a valid address (see [`OnchainDeliverySecrets::resolve`] for invalid ones).
     pub(crate) fn into_onchain_delivery_secrets(
         self,
         context: &mut PrivateContext,

@@ -7,7 +7,9 @@ use aztec::{
             AppSiloedEcdhSharedSecret, create_app_siloed_ecdh_shared_secret, get_app_siloed_ecdh_shared_secret,
         },
         ephemeral::generate_positive_ephemeral_key_pair,
-        hybrid_shared_secret::{create_app_siloed_hybrid_shared_secret, HybridKeyShare},
+        hybrid_shared_secret::{
+            create_app_siloed_hybrid_shared_secret, HybridKeyShare, random_app_siloed_hybrid_shared_secret,
+        },
         post_quantum::registry::get_post_quantum_public_key,
     },
     messages::{
@@ -110,24 +112,31 @@ impl PostQuantumNonInteractiveHandshakeMessage {
 /// Returns the message the recipient discovers it from and its handshake secret. `contract_address` is the address of
 /// the contract that emits the message.
 ///
-/// If `recipient`'s post-quantum public key is not valid, the handshake secret is random, and the recipient never
-/// discovers the handshake.
+/// If `recipient` is not a valid address, or its post-quantum public key is not valid, the handshake secret is random.
 ///
 /// ## Panics
 ///
-/// If `recipient` is not a valid address, or has not registered a post-quantum public key.
+/// If `recipient` is a valid address that has not registered a post-quantum public key.
 pub(crate) unconstrained fn create_post_quantum_non_interactive_handshake(
     recipient: AztecAddress,
     contract_address: AztecAddress,
 ) -> (PostQuantumNonInteractiveHandshakeMessage, Field) {
-    let _ = recipient.to_address_point().expect(f"recipient address is not on the curve: {recipient}");
-    let post_quantum_public_key = get_post_quantum_public_key(recipient).expect(
-        f"a post-quantum handshake was requested, but {recipient} has not registered a post-quantum public key",
-    );
-
     let masking_secret = create_app_siloed_ecdh_shared_secret(recipient, contract_address);
-    let hybrid_shared_secret =
-        create_app_siloed_hybrid_shared_secret(recipient, post_quantum_public_key, contract_address);
+    let hybrid_shared_secret = if recipient.is_valid() {
+        let post_quantum_public_key = get_post_quantum_public_key(recipient).expect(
+            f"a post-quantum handshake was requested, but {recipient} has not registered a post-quantum public key",
+        );
+        create_app_siloed_hybrid_shared_secret(recipient, post_quantum_public_key, contract_address)
+    } else {
+        // An invalid address cannot have registered a post-quantum public key. Unlike a valid address without one, it
+        // gets a random secret instead of failing, for the same reason that Aztec.nr delivers messages to an invalid
+        // address with a random secret.
+        warn_log_format(
+            "Using a random secret for a post-quantum non-interactive handshake with {0}, as its address is invalid",
+            [recipient.to_field()],
+        );
+        random_app_siloed_hybrid_shared_secret()
+    };
 
     (
         PostQuantumNonInteractiveHandshakeMessage::new(recipient, masking_secret, hybrid_shared_secret.key_share),
@@ -203,7 +212,7 @@ unconstrained fn get_post_quantum_non_interactive_handshake_secret(
     contract_address: AztecAddress,
     logs: [LogRetrievalResponse; POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT],
 ) -> Option<Field> {
-    // Because the contnt of the logs is unconstrained, we must accept invalid input and not panic, as that would allow
+    // Because the content of the logs is unconstrained, we must accept invalid input and not panic, as that would allow
     // a malicious sender to cause for the recipient's sync process to fail.
 
     let mut masked_key_share = [0; <HybridKeyShare as Packable>::N];
@@ -248,7 +257,7 @@ mod test {
         },
         messages::{delivery::handshake::HandshakeDetails, processing::log_retrieval_response::LogRetrievalResponse},
         oracle::block_reference::BlockReference,
-        protocol::{address::AztecAddress, constants::PRIVATE_LOG_CIPHERTEXT_LEN, traits::Packable},
+        protocol::{address::AztecAddress, constants::PRIVATE_LOG_CIPHERTEXT_LEN, traits::{FromField, Packable}},
         test::helpers::{
             post_quantum::{make_invalid_p521_public_key, register_post_quantum_public_key},
             test_environment::TestEnvironment,
@@ -362,6 +371,21 @@ mod test {
         let (env, registry_address, recipient) = setup();
         let (message, _) = create_handshake(env, registry_address, recipient);
 
+        for i in 0..message.payloads.len() {
+            assert(point_from_x_coord_and_sign(message.payloads[i][0], true).is_some());
+        }
+    }
+
+    #[test]
+    unconstrained fn a_handshake_with_an_invalid_address_gets_a_random_secret_and_a_message_like_any_other() {
+        let (env, registry_address, _) = setup();
+        // x = 3 is a non-residue for this curve, resulting in an invalid address
+        let invalid_recipient = AztecAddress::from_field(3);
+
+        let (message, handshake_secret) = create_handshake(env, registry_address, invalid_recipient);
+        let (_, other_handshake_secret) = create_handshake(env, registry_address, invalid_recipient);
+
+        assert(handshake_secret != other_handshake_secret);
         for i in 0..message.payloads.len() {
             assert(point_from_x_coord_and_sign(message.payloads[i][0], true).is_some());
         }

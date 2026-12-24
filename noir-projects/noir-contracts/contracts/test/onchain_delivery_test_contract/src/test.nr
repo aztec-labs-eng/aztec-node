@@ -69,65 +69,35 @@ unconstrained fn external_recipient() -> AztecAddress {
     AztecAddress::from_field(8)
 }
 
-#[test]
-unconstrained fn post_quantum_non_interactive_handshake_establishes_a_post_quantum_handshake() {
-    let (env, registry_address, test_address, sender, recipient) = setup();
-    register_post_quantum_public_key(
-        env,
-        recipient,
-        txe_oracles::derive_post_quantum_public_key(recipient),
-    );
-    let test_contract = OnchainDeliveryTest::at(test_address);
-    let registry = HandshakeRegistry::at(registry_address);
+// x = 3 is a non-residue for the curve, so this address has no corresponding address point.
+global INVALID_RECIPIENT: AztecAddress = AztecAddress::from_field(3);
 
-    env.call_private(sender, test_contract.emit_event_via_post_quantum_non_interactive_handshake(recipient, 1));
-
-    let handshake = only_handshake(env.execute_utility_opts(
-        [sender],
-        ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_outgoing_handshakes(sender, recipient),
-    ));
-    assert_eq(handshake.details, HandshakeDetails::post_quantum_non_interactive());
-    let next_index = env.call_private(
-        sender,
-        test_contract.next_index_for_secret(
-            handshake.secrets.messaging_secret(),
-            MessageDelivery::onchain_unconstrained().into(),
-        ),
-    );
-    assert_eq(next_index, 1);
-}
-
-#[test]
-unconstrained fn post_quantum_non_interactive_handshake_does_not_reuse_a_handshake_that_is_not_post_quantum() {
-    let (env, registry_address, test_address, sender, recipient) = setup();
-    register_post_quantum_public_key(
-        env,
-        recipient,
-        txe_oracles::derive_post_quantum_public_key(recipient),
-    );
-    let test_contract = OnchainDeliveryTest::at(test_address);
-    let registry = HandshakeRegistry::at(registry_address);
-
-    env.call_private_opts(sender, authorizing(registry_address), test_contract.emit_event(recipient, 1));
-    env.call_private(sender, test_contract.emit_event_via_post_quantum_non_interactive_handshake(recipient, 2));
-
+// Nobody can receive messages for an invalid recipient, so delivery to one succeeds without a handshake, whatever the
+// contract asked for.
+unconstrained fn assert_no_handshake_with_the_invalid_recipient(
+    env: TestEnvironment,
+    registry_address: AztecAddress,
+    test_address: AztecAddress,
+    sender: AztecAddress,
+) {
     let handshakes = env.execute_utility_opts(
         [sender],
         ExecuteUtilityOptions::new().with_from(test_address),
-        registry.get_outgoing_handshakes(sender, recipient),
+        HandshakeRegistry::at(registry_address).get_outgoing_handshakes(sender, INVALID_RECIPIENT),
     );
-    assert_eq(handshakes.len(), 2);
-    assert_eq(handshakes.get(0).details, HandshakeDetails::post_quantum_non_interactive());
-    assert_eq(handshakes.get(1).details, HandshakeDetails::non_interactive());
+    assert_eq(handshakes.len(), 0);
 }
 
-#[test(should_fail_with = "has not registered a post-quantum public key")]
-unconstrained fn post_quantum_non_interactive_handshake_requires_the_recipient_post_quantum_public_key() {
-    let (env, _, test_address, sender, recipient) = setup();
+#[test(should_fail_with = "new-post-quantum-non-interactive-handshake] is available for unconstrained delivery")]
+unconstrained fn delivery_fails_if_the_wallet_chooses_a_post_quantum_handshake_for_a_recipient_without_a_key() {
+    let options = TestEnvironmentOptions::new().with_default_messaging_secret_strategy(
+        MessageDelivery::onchain_unconstrained(),
+        MessagingSecretStrategy::post_quantum_non_interactive_handshake(),
+    );
+    let (env, _, test_address, sender, recipient) = setup_opts(options);
     let test_contract = OnchainDeliveryTest::at(test_address);
 
-    env.call_private(sender, test_contract.emit_event_via_post_quantum_non_interactive_handshake(recipient, 1));
+    env.call_private(sender, test_contract.emit_event_unconstrained(recipient, 1));
 }
 
 #[test]
@@ -149,6 +119,14 @@ unconstrained fn unconstrained_delivery_to_a_post_quantum_recipient_defaults_to_
         registry.get_outgoing_handshakes(sender, recipient),
     ));
     assert_eq(handshake.details, HandshakeDetails::post_quantum_non_interactive());
+    let next_index = env.call_private(
+        sender,
+        test_contract.next_index_for_secret(
+            handshake.secrets.messaging_secret(),
+            MessageDelivery::onchain_unconstrained().into(),
+        ),
+    );
+    assert_eq(next_index, 1);
 }
 
 #[test]
@@ -168,6 +146,51 @@ unconstrained fn unconstrained_delivery_to_a_non_post_quantum_recipient_defaults
 }
 
 #[test]
+unconstrained fn unconstrained_delivery_to_an_invalid_recipient_establishes_no_handshake() {
+    let (env, registry_address, test_address, sender, _) = setup();
+    let test_contract = OnchainDeliveryTest::at(test_address);
+
+    env.call_private(sender, test_contract.emit_event_unconstrained(INVALID_RECIPIENT, 1));
+
+    assert_no_handshake_with_the_invalid_recipient(env, registry_address, test_address, sender);
+}
+
+#[test]
+unconstrained fn constrained_delivery_to_an_invalid_recipient_establishes_no_handshake() {
+    let (env, registry_address, test_address, sender, _) = setup();
+    let test_contract = OnchainDeliveryTest::at(test_address);
+
+    env.call_private_opts(sender, authorizing(registry_address), test_contract.emit_event(INVALID_RECIPIENT, 1));
+
+    assert_no_handshake_with_the_invalid_recipient(env, registry_address, test_address, sender);
+}
+
+// TXE configures no `resolveCustomRequest` resolver, so this only succeeds if no signature is asked for.
+#[test]
+unconstrained fn constrained_delivery_to_an_invalid_recipient_via_an_interactive_handshake_needs_no_signature() {
+    let (env, registry_address, test_address, sender, _) = setup();
+    let test_contract = OnchainDeliveryTest::at(test_address);
+
+    env.call_private_opts(
+        sender,
+        authorizing(registry_address),
+        test_contract.emit_event_via_interactive_handshake(INVALID_RECIPIENT, 1),
+    );
+
+    assert_no_handshake_with_the_invalid_recipient(env, registry_address, test_address, sender);
+}
+
+#[test]
+unconstrained fn constrained_delivery_to_an_invalid_recipient_via_its_tagging_key_needs_no_keys() {
+    let (env, registry_address, test_address, sender, _) = setup();
+    let test_contract = OnchainDeliveryTest::at(test_address);
+
+    env.call_private(sender, test_contract.emit_event_via_recipient_tsk_secret(INVALID_RECIPIENT, 1));
+
+    assert_no_handshake_with_the_invalid_recipient(env, registry_address, test_address, sender);
+}
+
+#[test]
 unconstrained fn constrained_delivery_after_a_post_quantum_handshake_establishes_a_non_interactive_one() {
     let (env, registry_address, test_address, sender, recipient) = setup();
     register_post_quantum_public_key(
@@ -178,7 +201,7 @@ unconstrained fn constrained_delivery_after_a_post_quantum_handshake_establishes
     let test_contract = OnchainDeliveryTest::at(test_address);
     let registry = HandshakeRegistry::at(registry_address);
 
-    env.call_private(sender, test_contract.emit_event_via_post_quantum_non_interactive_handshake(recipient, 1));
+    env.call_private(sender, test_contract.emit_event_unconstrained(recipient, 1));
     env.call_private_opts(sender, authorizing(registry_address), test_contract.emit_event(recipient, 2));
 
     let handshakes = env.execute_utility_opts(

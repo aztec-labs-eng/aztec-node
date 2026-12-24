@@ -73,6 +73,13 @@
 //!   besides the messaging secret, its recipient and the index, so every sender to the recipient extends the same
 //!   sequence.
 //!
+//! ### Invalid Recipients
+//!
+//! A delivery to an invalid address has no sequence: once
+//! [`super::onchain_delivery_secrets::OnchainDeliverySecrets::resolve`] has proven the recipient invalid, any messaging
+//! secret will do, so it needs no constraints. It still emits a nullifier, so that it looks like any other constrained
+//! delivery (see [`emit_invalid_recipient_nullifier`]).
+//!
 //! ## Logs Emitted Outside Constrained Delivery
 //!
 //! This enforcement covers only the logs that constrained delivery emits, as it computes their tags itself. A log that
@@ -101,6 +108,9 @@ pub(crate) global DOM_SEP__HANDSHAKE_SEQUENCE_NULLIFIER: u32 = 240285383;
 
 /// Domain separator for the sequence nullifiers of constrained delivery with a recipient-tsk messaging secret.
 pub(crate) global DOM_SEP__RECIPIENT_TSK_SEQUENCE_NULLIFIER: u32 = 3135815231;
+
+/// Domain separator for the nullifiers of constrained delivery to an invalid recipient.
+pub(crate) global DOM_SEP__INVALID_RECIPIENT_NULLIFIER: u32 = 2121519011;
 
 /// Anchors a pre-existing handshake's untrusted `(secrets, index)` to the registry before its constrained tag is
 /// emitted.
@@ -214,6 +224,20 @@ pub(crate) fn compute_recipient_tsk_sequence_nullifier(
         ],
         DOM_SEP__RECIPIENT_TSK_SEQUENCE_NULLIFIER,
     )
+}
+
+/// Emits the nullifier of constrained delivery to an invalid recipient.
+///
+/// The sender chooses `pre_messaging_secret`, so the nullifier is domain-separated from the contract's other
+/// nullifiers: otherwise the sender could emit one that another transaction needs to emit, such as another account's
+/// sequence nullifier.
+pub(crate) fn emit_invalid_recipient_nullifier(context: &mut PrivateContext, pre_messaging_secret: Field) {
+    context.push_nullifier_unsafe(compute_invalid_recipient_nullifier(pre_messaging_secret));
+}
+
+/// Computes the nullifier that [`emit_invalid_recipient_nullifier`] emits.
+pub(crate) fn compute_invalid_recipient_nullifier(pre_messaging_secret: Field) -> Field {
+    poseidon2_hash_with_separator([pre_messaging_secret], DOM_SEP__INVALID_RECIPIENT_NULLIFIER)
 }
 
 mod test {

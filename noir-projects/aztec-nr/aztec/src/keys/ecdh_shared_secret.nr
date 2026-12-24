@@ -39,7 +39,7 @@ pub fn create_app_siloed_ecdh_shared_secret(
         // Failing would let whoever picks the recipient make the transaction impossible to create, while a random
         // secret looks no different from others.
         aztecnr_warn_log_format!(
-            "Using a random ECDH shared secret with {0}, whose address is invalid",
+            "Using a random ECDH shared secret with {0}, as its address is invalid",
         )(
             [recipient.to_field()],
         );
