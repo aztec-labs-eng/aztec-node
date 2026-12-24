@@ -39,6 +39,7 @@
     "ivc-integration",
     "key-store",
     "kv-store",
+    "l1-contracts.js",
     "native",
     "node-keystore",
     "node-lib",

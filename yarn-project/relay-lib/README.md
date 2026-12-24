@@ -43,7 +43,7 @@ The caller still has to check that both the contract that the call is for and it
 | `ledger_selectors.json` | Selectors of the ledger's debit function and event. A test compares them with the compiled contract. |
 | `execute_calls.json` | Calldata of the executor, and the arguments that the target receives without its selector |
 | `invalid_cases.json` | Inputs to reject. `operation` says how to read `input`, and `reason` is the one in `RelayCodecError`. |
-| `abi_selectors.json` | Function selectors and event topics of the L1 contracts |
+| `abi_selectors.json` | Function selectors and event topics of the L1 contracts. A test compares them, and the interfaces in `abi`, with the compiled ones in `l1-contracts`. |
 
 - In the `decodePayload` cases, an implementation has to decode the payload before it checks the payload hash, or it finds another reason first. The `buildRelayCall` cases are inputs of the relayer: some of them, such as absent resolved arguments, cannot be told apart in the calldata of the executor.
 - `dispatch` is `accepted`, or the reason for which no handler accepts the payload.
@@ -52,4 +52,4 @@ The caller still has to check that both the contract that the call is for and it
 
 To add a case, append its inputs and run the tests with `AZTEC_GENERATE_TEST_DATA=1`, which fills in `expected` in all files but the agreed vectors, the invalid cases and the selectors. New cases fail in that run and pass in the next one. Check the new values with another implementation before committing them.
 
-The Noir library `relay_request_lib`, in `noir-projects/noir-contracts/contracts/relay`, is tested with the requests and debit calls, and the ledger with the credits too. Noir tests cannot read JSON, so `noir_vectors.test.ts` writes them to its `src/test/vectors.nr` when it runs with `AZTEC_GENERATE_TEST_DATA=1`, and fails in any other run if that file is out of date. After changing the fixtures, generate a second time, since the first run may read them before they are updated.
+The Solidity library `RelayRequestLib`, in `l1-contracts`, reads the requests from these files in its tests. The Noir library `relay_request_lib`, in `noir-projects/noir-contracts/contracts/relay`, is tested with the requests and debit calls, and the ledger with the credits too. Noir tests cannot read JSON, so `noir_vectors.test.ts` writes them to its `src/test/vectors.nr` when it runs with `AZTEC_GENERATE_TEST_DATA=1`, and fails in any other run if that file is out of date. After changing the fixtures, generate a second time, since the first run may read them before they are updated.

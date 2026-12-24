@@ -1,6 +1,7 @@
 .yarn
 node_modules/
 dest/
+l1-contracts.js/src
 noir-contracts.js/**/*.json
 noir-contracts.js/src
 noir-test-contracts.js/**/*.json

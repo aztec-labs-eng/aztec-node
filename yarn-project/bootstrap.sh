@@ -10,6 +10,7 @@ function hash {
   hash_str \
     $(../labs-aztec-toolchain/bootstrap.sh hash) \
     $(../noir-projects/noir-contracts/bootstrap.sh hash) \
+    $(../l1-contracts/bootstrap.sh hash) \
     $(cache_content_hash ../yarn-project/.rebuild_patterns)
 }
 
@@ -321,6 +322,7 @@ function compile_all {
     slasher \
     stdlib \
     ivc-integration \
+    l1-contracts.js \
     noir-contracts.js \
     noir-test-contracts.js \
     noir-protocol-circuits-types \
@@ -390,15 +392,27 @@ function warm_solc_cache {
 export -f compile_project format lint get_projects compile_all hash warm_solc_cache \
   compute_package_dep_hashes compute_dep_hashes hash_deps_base check_no_patches
 
-function build {
-  echo_header "yarn-project build"
-  denoise "./bootstrap.sh clean-lite"
+# Installs what the L1 contracts and the packages build with. It is apart from build_packages because l1-contracts
+# compiles against a package in node_modules, and its output is an input of build_packages.
+function install_deps {
   # Yarn 4 reads no .npmrc, so it needs its own config to resolve both scopes from NPM_REGISTRY —
   # written only when that is not npmjs, which is only ever a private release.
   source $ci3/source_npm_auth
   npm_install_deps
   denoise "warm_solc_cache"
+}
+
+function build_packages {
+  echo_header "yarn-project build"
+  denoise "./bootstrap.sh clean-lite"
   denoise "compile_all"
+}
+
+# The Makefile runs these steps as separate targets.
+function build {
+  install_deps
+  ../l1-contracts/bootstrap.sh
+  build_packages
 }
 
 function test_cmds {

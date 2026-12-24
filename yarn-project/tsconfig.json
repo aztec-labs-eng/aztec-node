@@ -65,6 +65,7 @@
     { "path": "cli/tsconfig.json" },
     { "path": "cli-wallet/tsconfig.json" },
     { "path": "wallet-sdk/tsconfig.json" },
+    { "path": "l1-contracts.js/tsconfig.json" },
     { "path": "relay-lib/tsconfig.json" },
     { "path": "relayer/tsconfig.json" }
   ],
