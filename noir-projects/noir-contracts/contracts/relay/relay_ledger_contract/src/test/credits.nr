@@ -73,7 +73,7 @@ impl Setup {
 
 unconstrained fn delivers_the_shared_credits(in_public: bool) {
     let setup = Setup::new();
-    let vectors = [credits::credit(), credits::max_credit()];
+    let vectors = credits::all();
     for i in 0..vectors.len() {
         let CreditVector { app, amount, content } = vectors[i];
         set_balance(setup.env, setup.ledger, app, 0);
@@ -102,7 +102,7 @@ unconstrained fn overflows(in_public: bool) {
 
 #[test]
 unconstrained fn shared_credits_match() {
-    let vectors = [credits::credit(), credits::max_credit()];
+    let vectors = credits::all();
     for i in 0..vectors.len() {
         assert_eq(credit_content(vectors[i].app, vectors[i].amount), vectors[i].content);
     }
@@ -261,6 +261,12 @@ unconstrained fn ledger_with_no_vault_fails_in_public() {
 unconstrained fn ledger_with_no_vault_fails_in_private() {
     let (env, ledger, relayer) = setup_with_immutables_hash(0);
     env.call_private(relayer, RelayLedger::at(ledger).credit_private(APP, AMOUNT, 0));
+}
+
+#[test(should_fail_with = "call to assert_max_bit_size")]
+unconstrained fn ledger_with_an_invalid_vault_fails_in_public() {
+    let (env, ledger, relayer) = setup_with_immutables_hash(0x10000000000000000000000000000000000000000);
+    env.call_public(relayer, RelayLedger::at(ledger).credit_public(APP, AMOUNT, 0));
 }
 
 #[test(should_fail_with = "can only be called by the same contract")]

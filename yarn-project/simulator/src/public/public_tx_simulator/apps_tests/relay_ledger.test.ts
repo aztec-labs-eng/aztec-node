@@ -217,11 +217,14 @@ describe('Public TX simulator apps tests: RelayLedger contract', () => {
       return { index, nullifier: await siloNullifier(ledger, nullifier) };
     };
 
+    const getPublicCredit = (index: Fr) => ({ address: ledger, fnName: 'credit_public', args: [app, amount, index] });
+    const privateCredit = () => ({ sender: ledger, address: ledger, fnName: '_credit', args: [app, amount] });
+
     const creditInPublic = (index: Fr, txNullifier: Fr) =>
       tester.simulateTx(
         sender,
         /*setupCalls=*/ [],
-        [{ address: ledger, fnName: 'credit_public', args: [app, amount, index] }],
+        [getPublicCredit(index)],
         /*teardownCall=*/ undefined,
         /*feePayer=*/ sender,
         { nonRevertible: { nullifiers: [txNullifier] } },
@@ -232,7 +235,7 @@ describe('Public TX simulator apps tests: RelayLedger contract', () => {
       tester.simulateTx(
         sender,
         /*setupCalls=*/ [],
-        [{ sender: ledger, address: ledger, fnName: '_credit', args: [app, amount] }],
+        [privateCredit()],
         /*teardownCall=*/ undefined,
         /*feePayer=*/ sender,
         { nonRevertible: { nullifiers: [txNullifier] }, revertible: { nullifiers: [messageNullifier] } },
@@ -265,5 +268,25 @@ describe('Public TX simulator apps tests: RelayLedger contract', () => {
       // The retry in public also checks that the message is still in the tree and not nullified.
       await expectCredited(await creditInPublic(index, retryNullifier), retryNullifier, nullifier);
     });
+
+    it.each(['public', 'private'])(
+      'rejects the transaction if it is delivered in %s in the setup phase',
+      async mode => {
+        const { index, nullifier } = await sendCredit();
+        await setBalance(app, MAX_BALANCE - amount.toBigInt() + 1n);
+        const isPublic = mode === 'public';
+
+        await expect(
+          tester.simulateTx(
+            sender,
+            /*setupCalls=*/ [isPublic ? getPublicCredit(index) : privateCredit()],
+            /*appCalls=*/ [],
+            /*teardownCall=*/ undefined,
+            /*feePayer=*/ sender,
+            { nonRevertible: { nullifiers: isPublic ? [TX_NULLIFIER] : [TX_NULLIFIER, nullifier] } },
+          ),
+        ).rejects.toThrow(`[SETUP] UNRECOVERABLE ERROR! Enqueued call to ${ledger}`);
+      },
+    );
   });
 });

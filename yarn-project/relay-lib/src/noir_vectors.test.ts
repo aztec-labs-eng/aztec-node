@@ -156,7 +156,11 @@ ${credits
   .map(({ name, app, amount, expected }) =>
     renderVectorFunction(name, 'CreditVector', { app: address(app), amount, content: expected.content }),
   )
-  .join('')}`;
+  .join('')}
+    pub fn all() -> [CreditVector; ${credits.length}] {
+        [${credits.map(({ name }) => `${name}()`).join(', ')}]
+    }
+`;
 }
 
 function renderNoirVectors() {

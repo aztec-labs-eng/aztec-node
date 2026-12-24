@@ -153,7 +153,8 @@ pub contract RelayLedger {
     /// Delivers a credit from the vault to an app.
     ///
     /// `leaf_index` is the index of the message in the L1-to-L2 message tree. If the balance overflows, this call
-    /// reverts, which also discards the nullifier of the message.
+    /// reverts, which also discards the nullifier of the message. In the setup phase, that rejects the whole
+    /// transaction.
     #[external("public")]
     fn credit_public(app: AztecAddress, amount: u128, leaf_index: Field) {
         let vault = get_vault_in_public(self.address);

@@ -591,6 +591,10 @@ pub mod credits {
             content: 0x00ce950a63ba76fc7db1d8916caf61f0642e767fbe6fbd81809055e4ca63a542,
         }
     }
+
+    pub fn all() -> [CreditVector; 2] {
+        [credit(), max_credit()]
+    }
 }
 
 /// Payloads at the limits of each bucket.
