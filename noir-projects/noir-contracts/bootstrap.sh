@@ -41,6 +41,27 @@ DEFAULT_TXE_PORT=14730
 # Set common flags for parallel.
 export PARALLEL_FLAGS="-j${PARALLELISM:-16} --halt now,fail=1 --memsuspend $(memsuspend_limit)"
 
+# Prints a cache pattern for the folder of a package, and for each package of this workspace that it depends on.
+function get_source_patterns {
+  local -a pending=("$(realpath "$1")")
+  local -A seen
+  local dir dependency
+  while [ "${#pending[@]}" -gt 0 ]; do
+    dir=${pending[0]}
+    pending=("${pending[@]:1}")
+    [ -n "${seen[$dir]:-}" ] && continue
+    seen[$dir]=1
+    echo "^noir-projects/noir-contracts/$(realpath --relative-to=. "$dir")/"
+    for dependency in $(grep -oP '\bpath = "\K[^"]+' "$dir/Nargo.toml"); do
+      dependency=$(realpath "$dir/$dependency")
+      if [[ "$dependency" == "$PWD/"* ]]; then
+        pending+=("$dependency")
+      fi
+    done
+  done
+}
+export -f get_source_patterns
+
 # Compute hash for a given contract.
 # $1 is the contract name, $2 is the folder name (e.g. "contracts" or "examples")
 function get_contract_hash {
@@ -60,8 +81,7 @@ function get_contract_hash {
     hash_str \
       $AZTEC_TOOLCHAIN_HASH \
       $AZTEC_NR_HASH \
-      $(cache_content_hash \
-        "^noir-projects/noir-contracts/contracts/$contract_path/")
+      $(cache_content_hash $(get_source_patterns "$2/$contract_path"))
   fi
 }
 export -f get_contract_hash
@@ -163,7 +183,13 @@ function build {
   if [ "$#" -eq 0 ]; then
     rm -rf target
     mkdir -p target
-    local contracts=$(grep -oP "(?<=$folder_name/)[^\"]+" Nargo.toml)
+    local member contracts=""
+    for member in $(grep -oP "(?<=$folder_name/)[^\"]+" Nargo.toml); do
+      # The workspace also has libraries, which have no artifact.
+      if grep -q '^type = "contract"' "$folder_name/$member/Nargo.toml"; then
+        contracts+="$member"$'\n'
+      fi
+    done
 
     # If a pinned standard-contracts archive is present, extract it into target/ and skip
     # recompilation of those contracts. The archive pins the canonical standard-contract

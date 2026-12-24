@@ -11,12 +11,13 @@ fi
 
 mkdir -p $OUT_DIR
 
-# Extract contract names from Nargo.toml, excluding test contracts and protocol contracts.
+# Extract contract names from Nargo.toml, excluding libraries, test contracts and protocol contracts.
 # Protocol contracts (FeeJuice, ContractClassRegistry, ContractInstanceRegistry) are distributed
 # via @aztec-labs/protocol-contracts, with typed wrappers exported from @aztec-labs/aztec.js/protocol.
 CONTRACTS=$(grep "contracts/" ../../noir-projects/noir-contracts/Nargo.toml \
   | grep -v "contracts/test/" \
   | grep -v "contracts/protocol/" \
+  | grep '_contract"' \
   | sed 's/.*\/\([^/"]*\)_contract.*/\1/')
 
 # Check for .json files existence
