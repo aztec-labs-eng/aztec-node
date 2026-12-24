@@ -1,0 +1,425 @@
+import { getPublicClient } from '@aztec-labs/ethereum/client';
+import type { IL1AttemptStore, L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
+import { DisplacedTransactionError, type L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
+import {
+  type Anvil,
+  EthCheatCodes,
+  type RecordingRpcServer,
+  describeWithAnvil,
+  startAnvil,
+  startRecordingRpcServer,
+} from '@aztec-labs/ethereum/test';
+import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
+import { TimeoutError } from '@aztec-labs/foundation/error';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { createLogger } from '@aztec-labs/foundation/log';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { DateProvider } from '@aztec-labs/foundation/timer';
+import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
+import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
+import type { RelayDeployment } from '@aztec-labs/relay-lib';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { mkdtemp, readFile, readdir, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { type Hex, bytesToHex, keccak256 } from 'viem';
+import { mnemonicToAccount } from 'viem/accounts';
+import { foundry } from 'viem/chains';
+
+import type { PrivateTransaction, RelayPublisherLease } from './publisher-lease.js';
+import { RelayPublisherPool, type RelayPublisherPoolDeps } from './publisher-pool.js';
+
+const MNEMONIC = 'test test test test test test test test test test test junk';
+const SLOT_DURATION = 12;
+const TIMEOUT_MS = 60_000;
+
+describeWithAnvil('RelayPublisherPool', () => {
+  const log = createLogger('relayer:test:publisher-pool');
+  const vault = EthAddress.random();
+  const payee = EthAddress.random();
+  const deployment: RelayDeployment = {
+    l1ChainId: foundry.id,
+    rollupVersion: 7,
+    ledger: AztecAddress.fromNumberUnsafe(3),
+    vault,
+  };
+  const keys = [0, 1].map(addressIndex =>
+    bytesToHex(mnemonicToAccount(MNEMONIC, { addressIndex }).getHdKey().privateKey!),
+  ) as EthPrivateKey[];
+  const request = { to: EthAddress.fromNumber(0x1234).toString(), value: 1n };
+
+  let anvil: Anvil;
+  /** Public endpoint, which the pool uses. */
+  let rpc: RecordingRpcServer;
+  let isRpcDown: boolean;
+  /** Reaches anvil without going through the public endpoint, as a private one would. */
+  let privateClient: ViemPublicClient;
+  let cheatCodes: EthCheatCodes;
+  let dataDirectory: string;
+  let pool: RelayPublisherPool;
+  /** Runs before the journal writes. */
+  let beforeSave: ((attempts: L1Attempt[]) => void) | undefined;
+
+  beforeEach(async () => {
+    const started = await startAnvil({ port: 0 });
+    anvil = started.anvil;
+    isRpcDown = false;
+    beforeSave = undefined;
+    rpc = await startRecordingRpcServer({
+      forwardTo: started.rpcUrl,
+      answer: (_method, forward) => {
+        if (isRpcDown) {
+          throw new Error('down');
+        }
+        return forward();
+      },
+    });
+    privateClient = getPublicClient({ l1RpcUrls: [started.rpcUrl], l1ChainId: foundry.id });
+    cheatCodes = new EthCheatCodes([started.rpcUrl], new DateProvider());
+    await cheatCodes.setAutomine(false);
+    await cheatCodes.mine(3);
+    dataDirectory = await mkdtemp(join(tmpdir(), 'publisher-pool-test-'));
+    pool = await startPool();
+  });
+
+  afterEach(async () => {
+    isRpcDown = false;
+    await pool.stop();
+    await rpc.close();
+    await anvil.stop();
+    await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  const makePool = (overrides: Partial<RelayPublisherPoolDeps> = {}, accounts = 1) => {
+    const keyStore = new KeystoreManager({ schemaVersion: 1, relayer: { payee, publisher: keys.slice(0, accounts) } });
+    const storeConfig = { dataDirectory, dataStoreMapSizeKb: 1024 };
+    return new RelayPublisherPool({
+      client: getPublicClient({ l1RpcUrls: [rpc.url], l1ChainId: foundry.id, viemPollingIntervalMS: 50 }),
+      signers: keyStore.createRelayerSigners()!.signers,
+      payee,
+      config: {
+        ethereumSlotDuration: SLOT_DURATION,
+        checkIntervalMs: 50,
+        stallTimeMs: 12_000,
+        txTimeoutMs: TIMEOUT_MS,
+        cancelTxOnTimeout: false,
+      },
+      openAttemptStore: async () => hookSaves(await createL1AttemptStore(storeConfig)),
+      openTxStore: () => createRelayerL1TxStore(storeConfig, log),
+      dateProvider: new DateProvider(),
+      log,
+      ...overrides,
+    });
+  };
+
+  const hookSaves = (store: IL1AttemptStore): IL1AttemptStore => ({
+    saveAttempts: async attempts => {
+      beforeSave?.(attempts);
+      await store.saveAttempts(attempts);
+    },
+    loadAttempts: () => store.loadAttempts(),
+    deleteAttempts: hashes => store.deleteAttempts(hashes),
+    close: () => store.close(),
+  });
+
+  const startPool = async (accounts?: number) => {
+    const pool = makePool({}, accounts);
+    await pool.start(deployment);
+    return pool;
+  };
+
+  const restartPool = async () => {
+    await pool.stop();
+    pool = await startPool();
+  };
+
+  const tryLease = (expiresInMs = 60_000) =>
+    pool.tryAcquireLease({ requirement: { gasLimit: 100_000n, blobCount: 0 }, expiresInMs });
+
+  const waitForLease = (): Promise<RelayPublisherLease> => retryFastUntil(() => tryLease(), 'lease');
+
+  const purposeOf = (key: string) => ({ role: 'settle', work: [{ key }] });
+
+  const sendOrdinary = (lease: RelayPublisherLease, key: string) =>
+    lease.sendOrdinary(purposeOf(key), utils => utils.sendAndMonitorTransaction(request));
+
+  const signPrivate = async (lease: RelayPublisherLease, key: string, overrides: Partial<PrivateTransaction> = {}) =>
+    lease.signPrivate({
+      ...request,
+      role: 'execute',
+      work: [{ key }],
+      gasLimit: 21_000n,
+      maxFeePerGas: 10n ** 11n,
+      maxPriorityFeePerGas: 1n,
+      target: { blockNumber: BigInt(await cheatCodes.blockNumber()) + 1n },
+      provider: 'test',
+      ...overrides,
+    });
+
+  const getPublicSends = (): Hex[] =>
+    rpc.requests
+      .filter(({ method }) => method === 'eth_sendRawTransaction')
+      .map(({ params }) => String(params[0]) as Hex);
+
+  const waitForSends = (count: number) => retryFastUntil(() => getPublicSends().length >= count, `${count} sends`);
+
+  const getAttempt = (hash: Hex) => pool.attempts.getAttempts().find(attempt => attempt.hash === hash);
+
+  const waitForState = (hash: Hex, state: L1Attempt['state']['type']) =>
+    retryFastUntil(() => getAttempt(hash)?.state.type === state, `attempt ${state}`);
+
+  /** Takes the last ordinary transaction out of the pool of the L1 node, so that only a later send can mine it. */
+  const dropLastSend = async () => {
+    const signed = getPublicSends().at(-1)!;
+    await cheatCodes.dropTransaction(keccak256(signed));
+    return signed;
+  };
+
+  const passTime = async (seconds: number) =>
+    cheatCodes.warp((await cheatCodes.lastBlockTimestamp()) + seconds, { silent: true });
+
+  const landPrivately = async (serializedTransaction: Hex) => {
+    await privateClient.sendRawTransaction({ serializedTransaction });
+    await cheatCodes.mine();
+  };
+
+  it('records an ordinary transaction and its speed-up before sending each', async () => {
+    const sentBeforeSave = new Map<Hex, boolean>();
+    beforeSave = attempts => {
+      const sent = getPublicSends().map(signed => keccak256(signed));
+      attempts
+        .filter(({ hash }) => !sentBeforeSave.has(hash))
+        .forEach(({ hash }) => sentBeforeSave.set(hash, sent.includes(hash)));
+    };
+
+    const lease = await waitForLease();
+    const sending = sendOrdinary(lease, 'batch');
+    await waitForSends(1);
+    await dropLastSend();
+    await passTime(20);
+    await waitForSends(2);
+    await cheatCodes.mine();
+    const { receipt } = await sending;
+
+    const [first, second] = getPublicSends().map(signed => keccak256(signed));
+    expect(receipt.transactionHash).toBe(second);
+    expect(sentBeforeSave).toEqual(
+      new Map([
+        [first, false],
+        [second, false],
+      ]),
+    );
+    await waitForState(second, 'mined');
+    const common = { sender: lease.address, payee, nonce: 0, role: 'settle', work: [{ key: 'batch', retired: false }] };
+    expect(getAttempt(first)).toMatchObject({
+      ...common,
+      deployment: { rollupVersion: 7, vault },
+      route: { type: 'ordinary', kind: 'initial' },
+      state: { type: 'displaced', winner: second },
+    });
+    expect(getAttempt(second)).toMatchObject({
+      ...common,
+      route: { type: 'ordinary', kind: 'speed-up' },
+      state: { type: 'mined', cost: receipt.gasUsed * receipt.effectiveGasPrice },
+    });
+
+    const next = await waitForLease();
+    expect(lease.state).toBe('released');
+    const { attempt } = await signPrivate(next, 'r1');
+    expect(attempt.nonce).toBe(1);
+  });
+
+  it('keeps an account for itself while it monitors, even after the target has passed', async () => {
+    const lease = await waitForLease();
+    const failure = expect(sendOrdinary(lease, 'batch')).rejects.toThrow(TimeoutError);
+    await waitForSends(1);
+    const hash = keccak256(await dropLastSend());
+
+    // Passes the target, but not the timeout nor the time to speed it up.
+    const { target } = getAttempt(hash)!;
+    await cheatCodes.setBlockInterval(0);
+    const timestamp = await cheatCodes.lastBlockTimestamp();
+    await cheatCodes.mine(Number(target.blockNumber) - (await cheatCodes.blockNumber()));
+    expect((await cheatCodes.lastBlockTimestamp()) - timestamp).toBeLessThan(TIMEOUT_MS / 1000);
+    await waitForState(hash, 'missed');
+    expect(lease.state).toBe('signing');
+    await expect(tryLease()).resolves.toBeUndefined();
+
+    await passTime(TIMEOUT_MS / 1000);
+    await failure;
+    const next = await waitForLease();
+    expect(next.address).toEqual(lease.address);
+    expect(lease.state).toBe('released');
+  });
+
+  it('keeps an account fenced after a timeout, and finds a transaction that lands later', async () => {
+    const lease = await waitForLease();
+    const failure = expect(sendOrdinary(lease, 'batch')).rejects.toThrow(TimeoutError);
+    await waitForSends(1);
+    const signed = await dropLastSend();
+    await passTime(TIMEOUT_MS / 1000);
+    await failure;
+    const hash = keccak256(signed);
+    expect(getAttempt(hash)).toMatchObject({ state: { type: 'live' } });
+    await expect(tryLease()).resolves.toBeUndefined();
+
+    await landPrivately(signed);
+    await waitForState(hash, 'mined');
+    const { attempt } = await signPrivate(await waitForLease(), 'r1');
+    expect(attempt.nonce).toBe(1);
+  });
+
+  it('sends nothing to the public endpoint after a restart with a private transaction on its way', async () => {
+    const target = { blockNumber: BigInt(await cheatCodes.blockNumber()) + 2n };
+    const { attempt, serializedTransaction } = await signPrivate(await waitForLease(), 'r1', { target });
+    await restartPool();
+    expect(getAttempt(attempt.hash)).toEqual(attempt);
+    await expect(tryLease()).resolves.toBeUndefined();
+    await cheatCodes.mine();
+    await expect(tryLease()).resolves.toBeUndefined();
+
+    await landPrivately(serializedTransaction);
+    await waitForState(attempt.hash, 'mined');
+    await waitForLease();
+    expect(getPublicSends()).toEqual([]);
+
+    await pool.stop();
+    for (const file of await readdir(dataDirectory, { recursive: true, withFileTypes: true })) {
+      const data = file.isFile() ? await readFile(join(file.parentPath, file.name)) : '';
+      expect(data.includes(serializedTransaction.slice(2, 100))).toBe(false);
+    }
+  });
+
+  it('finds before any lease what was mined while it was down', async () => {
+    const sending = sendOrdinary(await waitForLease(), 'batch').catch((err: unknown) => err);
+    await waitForSends(1);
+    await pool.stop();
+    expect(await sending).toBeInstanceOf(TimeoutError);
+    await cheatCodes.mine();
+
+    pool = await startPool();
+    const [attempt] = pool.attempts.getAttempts();
+    expect(attempt).toMatchObject({ hash: keccak256(getPublicSends()[0]), state: { type: 'mined' } });
+    const next = await signPrivate(await waitForLease(), 'r1');
+    expect(next.attempt.nonce).toBe(1);
+  });
+
+  it('tells which private transaction displaced an ordinary one', async () => {
+    const { attempt, serializedTransaction } = await signPrivate(await waitForLease(), 'r1');
+    await cheatCodes.mine();
+    const sending = sendOrdinary(await waitForLease(), 'batch').catch((err: unknown) => err);
+    await waitForSends(1);
+    const ordinaryHash = keccak256(await dropLastSend());
+    expect(getAttempt(ordinaryHash)).toMatchObject({ nonce: attempt.nonce });
+
+    await landPrivately(serializedTransaction);
+    const error = await sending;
+    expect(error).toBeInstanceOf(DisplacedTransactionError);
+    expect(error).toMatchObject({ winner: attempt.hash });
+    expect(getAttempt(ordinaryHash)).toMatchObject({ state: { type: 'displaced', winner: attempt.hash } });
+    await waitForLease();
+  });
+
+  it('sends nothing if the journal cannot be written', async () => {
+    beforeSave = () => {
+      throw new Error('disk full');
+    };
+    await expect(sendOrdinary(await waitForLease(), 'batch')).rejects.toThrow('disk full');
+    await expect(signPrivate(await waitForLease(), 'r1')).rejects.toThrow('disk full');
+    expect(getPublicSends()).toEqual([]);
+    expect(pool.attempts.getAttempts()).toEqual([]);
+
+    beforeSave = undefined;
+    await signPrivate(await waitForLease(), 'r1');
+  });
+
+  it('does not attempt work with another account while it can still land', async () => {
+    await pool.stop();
+    pool = await startPool(2);
+    const { attempt } = await signPrivate(await waitForLease(), 'r1');
+    const other = await waitForLease();
+    expect(other.address).not.toEqual(attempt.sender);
+    await expect(signPrivate(other, 'r1')).rejects.toMatchObject({ reason: 'work-held' });
+    await signPrivate(await waitForLease(), 'r2');
+  });
+
+  it('frees an account whose holder fails before sending', async () => {
+    const lease = await waitForLease();
+    await expect(lease.sendOrdinary(purposeOf('batch'), () => Promise.reject(new Error('changed')))).rejects.toThrow(
+      'changed',
+    );
+    await waitForLease();
+    expect(lease.state).toBe('released');
+  });
+
+  it('ends an unused lease with its scope, and keeps the account while it is in use', async () => {
+    {
+      using _lease = await waitForLease();
+      await expect(tryLease()).resolves.toBeUndefined();
+    }
+    let kept: L1TxUtils | undefined;
+    const sending = (await waitForLease()).sendOrdinary(purposeOf('batch'), async utils => {
+      kept = utils;
+      await cheatCodes.mine();
+      const { length } = rpc.requests;
+      await retryFastUntil(() => rpc.requests.length > length + 10, 'checks of the L1 head');
+      await expect(tryLease()).resolves.toBeUndefined();
+    });
+    await sending;
+    expect(kept).toBeDefined();
+    // Without a lease, there is no purpose to record.
+    await waitForLease();
+    await expect(kept!.sendTransaction(request)).rejects.toThrow(/purpose/);
+  });
+
+  it('keeps running while L1 cannot be read, and catches up later', async () => {
+    const { attempt, serializedTransaction } = await signPrivate(await waitForLease(), 'r1');
+    isRpcDown = true;
+    await landPrivately(serializedTransaction);
+    const { length } = rpc.requests;
+    await retryFastUntil(() => rpc.requests.length > length + 5, 'failed requests');
+    expect(getAttempt(attempt.hash)).toMatchObject({ state: { type: 'live' } });
+
+    isRpcDown = false;
+    await waitForState(attempt.hash, 'mined');
+    await waitForLease();
+  });
+
+  it('does not start if the journal cannot be loaded or L1 cannot be read, and can start later', async () => {
+    await pool.stop();
+    await expect(tryLease()).resolves.toBeUndefined();
+    expect(() => pool.attempts).toThrow(/not ready/);
+
+    let isUnreadable = true;
+    pool = makePool({
+      openAttemptStore: async () => {
+        const store = await createL1AttemptStore({ dataDirectory, dataStoreMapSizeKb: 1024 });
+        const loadAttempts = () => (isUnreadable ? Promise.reject(new Error('unreadable')) : store.loadAttempts());
+        return { ...hookSaves(store), loadAttempts };
+      },
+    });
+    await expect(pool.start(deployment)).rejects.toThrow('unreadable');
+    await expect(tryLease()).resolves.toBeUndefined();
+    await pool.stop();
+
+    isUnreadable = false;
+    isRpcDown = true;
+    await expect(pool.start(deployment)).rejects.toThrow();
+    await pool.stop();
+
+    isRpcDown = false;
+    await pool.start(deployment);
+    await waitForLease();
+  });
+
+  it('closes everything if it is stopped while it starts', async () => {
+    await pool.stop();
+    pool = makePool();
+    const starting = pool.start(deployment);
+    await pool.stop();
+    await starting;
+    await expect(tryLease()).resolves.toBeUndefined();
+    await restartPool();
+    await waitForLease();
+  });
+});

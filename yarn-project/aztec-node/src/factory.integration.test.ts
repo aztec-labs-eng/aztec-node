@@ -9,6 +9,9 @@ import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import type { EthPrivateKey } from '@aztec-labs/node-keystore';
 import { getVKTreeRoot } from '@aztec-labs/noir-protocol-circuits-types/vk-tree';
 import { DEFAULT_GENESIS_DATA, protocolContractsHash } from '@aztec-labs/protocol-contracts';
+import { mkdtemp, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
@@ -48,9 +51,15 @@ describe('createAztecNodeService with an invalid relayer configuration', () => {
     await expect(createAztecNodeService(config)).rejects.toThrow(/RELAYER_PUBLISHER_PRIVATE_KEYS.*the prover/);
   });
 
+  it('rejects a relayer without a data directory', async () => {
+    const config = { ...baseConfig, relayerPublisherPrivateKeys: [new SecretValue(randomKey())] };
+    await expect(createAztecNodeService(config)).rejects.toThrow(/DATA_DIRECTORY/);
+  });
+
   it('does not take the accounts of the relayer for those of a validator', async () => {
     const config = {
       ...baseConfig,
+      dataDirectory: '/data',
       disableValidator: false,
       relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
     };
@@ -108,7 +117,12 @@ describeWithAnvil('createAztecNodeService on a node without validator or prover'
       relayerPayeeAddress: payee,
       relayerPublisherPrivateKeys: [new SecretValue(publisher)],
     };
-    node = await createAztecNodeService({ ...config, ...relayerConfig }, {}, { genesis: DEFAULT_GENESIS_DATA });
+    const dataDirectory = await mkdtemp(join(tmpdir(), 'aztec-node-relayer-test-'));
+    node = await createAztecNodeService(
+      { ...config, ...relayerConfig, dataDirectory },
+      {},
+      { genesis: DEFAULT_GENESIS_DATA },
+    );
 
     const relayer = node.getRelayer()!;
     const status = await retryFastUntil(async () => {
@@ -128,5 +142,6 @@ describeWithAnvil('createAztecNodeService on a node without validator or prover'
     await node.stop();
     node = undefined;
     await expect(relayer.getStatus()).resolves.toMatchObject({ state: 'stopped' });
+    await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
   });
 });

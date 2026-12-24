@@ -11,7 +11,7 @@ import {
   createUpDownCounterWithDefault,
 } from '@aztec-labs/telemetry-client';
 
-export type L1TxScope = 'sequencer' | 'prover' | 'other';
+export type L1TxScope = 'sequencer' | 'prover' | 'relayer' | 'other';
 
 /**
  * Metrics for L1 transaction utils tracking tx lifecycle and gas costs.
