@@ -95,7 +95,8 @@ fn assert_deadline(deadline: u64, anchor: u64, max_window: u64) {
     assert(deadline <= anchor + max_window, "Deadline is too far in the future");
 }
 
-fn current_deployment(context: PrivateContext) -> RelayDeployment {
+/// Returns the pair of the ledger that runs, in a private function.
+pub(crate) fn current_deployment(context: PrivateContext) -> RelayDeployment {
     let ledger = context.this_address();
     let vault = EthAddress::from_field(get_contract_instance(ledger).immutables_hash);
     assert(!vault.is_zero(), "The ledger has no vault");

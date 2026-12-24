@@ -1,3 +1,4 @@
+mod credit;
 mod issue;
 mod test;
 
@@ -15,6 +16,17 @@ use aztec::macros::aztec;
 /// The ledger only checks the payment. Whether the payload is well-formed, matches its hash and can be executed is up
 /// to the app that authorizes it and to the relayers that read it.
 ///
+/// ## Credits
+///
+/// The vault credits an app with an L1-to-L2 message. Anyone can deliver it, in public or in private, and it can only
+/// be delivered once: both ways consume the message with the same nullifier. Neither hides the app or the amount.
+///
+/// If a credit makes the balance overflow, nothing is credited and the message stays available, so the credit can be
+/// delivered again, in either way, once the app has spent enough.
+///
+/// Since anyone can deliver a credit, a transaction that delivers one next to other actions fails if somebody else
+/// delivers it first.
+///
 /// ## Limits
 ///
 /// - A transaction can send 8 messages to L1, so it can make up to 8 requests, less the other messages that it sends.
@@ -30,9 +42,12 @@ use aztec::macros::aztec;
 /// `set_expiration_timestamp` with the deadline.
 #[aztec]
 pub contract RelayLedger {
-    use crate::issue::{issue_proof, issue_relay};
+    use crate::{
+        credit::{credit_content, CREDIT_SECRET, get_vault_in_public},
+        issue::{current_deployment, issue_proof, issue_relay},
+    };
     use aztec::{
-        macros::{events::event, functions::{external, only_self, view}, storage::storage},
+        macros::{events::event, functions::{external, internal, only_self, view}, storage::storage},
         protocol::address::AztecAddress,
         state_vars::{Map, PublicMutable},
     };
@@ -133,6 +148,45 @@ pub contract RelayLedger {
         assert(available >= reservation, "Insufficient balance for the request");
         balance.write(available - reservation);
         self.emit(RelayRequested { app, salt, payload_hash, a, b });
+    }
+
+    /// Delivers a credit from the vault to an app.
+    ///
+    /// `leaf_index` is the index of the message in the L1-to-L2 message tree. If the balance overflows, this call
+    /// reverts, which also discards the nullifier of the message.
+    #[external("public")]
+    fn credit_public(app: AztecAddress, amount: u128, leaf_index: Field) {
+        let vault = get_vault_in_public(self.address);
+        self.context.consume_l1_to_l2_message(credit_content(app, amount), [CREDIT_SECRET], vault, leaf_index);
+        self.internal.increase_balance(app, amount);
+    }
+
+    /// Delivers a credit from the vault to an app, for callers that cannot make public calls.
+    ///
+    /// `leaf_index` is the index of the message in the L1-to-L2 message tree. If the balance overflows, the public
+    /// call that this function enqueues reverts. The protocol then discards the nullifier of the message, or the
+    /// whole transaction if this function runs in its setup phase.
+    // Never add `#[allow_phase_change]` to this function. The check that it removes keeps the nullifier in the same
+    // phase of the transaction as the public call. Otherwise, the nullifier could remain when the public call
+    // reverts, and the credit would be lost.
+    #[external("private")]
+    fn credit_private(app: AztecAddress, amount: u128, leaf_index: Field) {
+        let vault = current_deployment(*self.context).vault;
+        self.context.consume_l1_to_l2_message(credit_content(app, amount), [CREDIT_SECRET], vault, leaf_index);
+        self.enqueue_self._credit(app, amount);
+    }
+
+    #[external("public")]
+    #[only_self]
+    fn _credit(app: AztecAddress, amount: u128) {
+        self.internal.increase_balance(app, amount);
+    }
+
+    #[internal("public")]
+    fn increase_balance(app: AztecAddress, amount: u128) {
+        let balance = self.storage.balances.at(app);
+        // The addition fails if it overflows.
+        balance.write(balance.read() + amount);
     }
 
     /// Returns what an app can spend on requests, in AZTEC base units.
