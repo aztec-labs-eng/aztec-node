@@ -44,7 +44,7 @@ A node can now run a relayer, which in later releases will execute L1 calls that
 | `RELAYER_PUBLISHER_PRIVATE_KEYS` | `--relayer.relayerPublisherPrivateKeys` | Private keys of its L1 accounts, comma-separated. |
 | `RELAYER_PUBLISHER_ADDRESSES` | `--relayer.relayerPublisherAddresses` | Its L1 accounts if they sign with `WEB3_SIGNER_URL`, comma-separated. |
 
-With `KEY_STORE_DIRECTORY`, set the accounts in the new `relayer` field of the keystore instead, in either schema version. Only one file can have it:
+With `KEY_STORE_DIRECTORY`, set the accounts in the new `relayer` field of the keystore instead, in either schema version. Only one file can have it, and earlier releases do not load a keystore that has it, so remove it before a downgrade:
 
 ```json
 { "schemaVersion": 1, "relayer": { "payee": "0x...", "publisher": ["0x..."] } }
