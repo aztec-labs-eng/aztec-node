@@ -1,0 +1,172 @@
+import { makeL1HttpTransport } from '@aztec-labs/ethereum/client';
+import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { type KeyStore, KeystoreManager } from '@aztec-labs/node-keystore';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import type { RelayerState } from '@aztec-labs/stdlib/interfaces/server';
+import { createPublicClient, padHex } from 'viem';
+import { foundry } from 'viem/chains';
+
+import type { NodeDeployment } from './deployment.js';
+import { createRelayer } from './factory.js';
+import type { RelayerService } from './relayer-service.js';
+import { FakeRpcServer, type VaultBindings } from './test/fake_rpc_server.js';
+
+describe('relayer deployment', () => {
+  const node: NodeDeployment = {
+    l1ChainId: foundry.id,
+    rollupVersion: 4_000_000_000,
+    rollupAddress: EthAddress.random(),
+    inboxAddress: EthAddress.random(),
+    outboxAddress: EthAddress.random(),
+    feeJuiceAddress: EthAddress.random(),
+    governanceAddress: EthAddress.random(),
+  };
+  const vault = EthAddress.random();
+  const payee = EthAddress.random();
+  const publisher = EthAddress.random();
+
+  let ledger: AztecAddress;
+  let bindings: VaultBindings;
+  let l1: FakeRpcServer;
+  let signer: FakeRpcServer;
+  let l1Client: ViemPublicClient;
+  let relayer: RelayerService | undefined;
+
+  beforeEach(async () => {
+    ledger = await AztecAddress.random();
+    bindings = {
+      ROLLUP: padHex(node.rollupAddress.toString()),
+      VERSION: padHex(`0x${node.rollupVersion.toString(16)}`),
+      LEDGER: ledger.toString(),
+      INBOX: padHex(node.inboxAddress.toString()),
+      OUTBOX: padHex(node.outboxAddress.toString()),
+      AZTEC: padHex(node.feeJuiceAddress.toString()),
+      GOVERNANCE: padHex(node.governanceAddress.toString()),
+    };
+    l1 = await FakeRpcServer.start();
+    signer = await FakeRpcServer.start();
+    signer.accounts = [publisher.toString()];
+    l1Client = createPublicClient({ chain: foundry, transport: makeL1HttpTransport([l1.url]) });
+  });
+
+  afterEach(async () => {
+    await relayer?.stop();
+    relayer = undefined;
+    await Promise.all([l1.stop(), signer.stop()]);
+  });
+
+  const startRelayer = () => {
+    const keyStore: KeyStore = { schemaVersion: 1, remoteSigner: signer.url, relayer: { payee, publisher } };
+    relayer = createRelayer({ vault, payee, publishers: [publisher] }, node, {
+      l1Client,
+      keyStoreManager: new KeystoreManager(keyStore),
+    });
+    relayer.start();
+    return relayer;
+  };
+
+  const waitForState = (relayer: RelayerService, state: RelayerState) =>
+    retryFastUntil(async () => {
+      const status = await relayer.getStatus();
+      return status.state === state ? status : undefined;
+    }, `relayer ${state}`);
+
+  it('runs with a vault that belongs to the deployment of the node', async () => {
+    l1.setContract(vault, bindings);
+    const status = await waitForState(startRelayer(), 'running');
+    expect(status).toEqual({
+      state: 'running',
+      deployment: { l1ChainId: node.l1ChainId, rollupVersion: node.rollupVersion, ledger, vault },
+      publishers: [publisher],
+      payee,
+    });
+  });
+
+  it.each([
+    ['rollup', 'ROLLUP'],
+    ['rollup version', 'VERSION'],
+    ['Inbox', 'INBOX'],
+    ['Outbox', 'OUTBOX'],
+    ['fee asset', 'AZTEC'],
+    ['governance', 'GOVERNANCE'],
+  ] as const)('reports a vault with another %s', async (name, binding) => {
+    l1.setContract(vault, { ...bindings, [binding]: padHex('0x1234') });
+    const status = await waitForState(startRelayer(), 'misconfigured');
+    expect(status.lastError!.message).toMatch(new RegExp(`its ${name} is .*RELAYER_VAULT_ADDRESS`));
+    expect(status.deployment).toBeUndefined();
+  });
+
+  it('does not check again a vault that belongs to another deployment', async () => {
+    l1.setContract(vault, { ...bindings, ROLLUP: padHex('0x1234') });
+    await waitForState(startRelayer(), 'misconfigured');
+    await expect(l1.nextRequest(1500)).resolves.toBe(false);
+  });
+
+  it.each([
+    ['zero', padHex('0x')],
+    ['out of the field', `0x${'f'.repeat(64)}`],
+  ] as const)('reports a vault with a ledger that is %s', async (_, value) => {
+    l1.setContract(vault, { ...bindings, LEDGER: value });
+    const status = await waitForState(startRelayer(), 'misconfigured');
+    expect(status.lastError!.message).toMatch(/ledger/);
+  });
+
+  it('reports a vault without code, and runs once it is deployed', async () => {
+    const relayer = startRelayer();
+    const status = await waitForState(relayer, 'misconfigured');
+    expect(status.lastError!.message).toMatch(/no contract at .*RELAYER_VAULT_ADDRESS/);
+
+    l1.setContract(vault, bindings);
+    await waitForState(relayer, 'running');
+  });
+
+  it.each([
+    ['answers nothing', undefined],
+    ['reverts', 'revert'],
+  ] as const)('reports a contract that is not a vault and %s', async (_, value) => {
+    l1.setContract(vault, { ...bindings, INBOX: value });
+    const status = await waitForState(startRelayer(), 'misconfigured');
+    expect(status.lastError!.message).toMatch(/does not answer like a relay vault.*RELAYER_VAULT_ADDRESS/);
+  });
+
+  it('runs once L1 recovers, without showing the RPC URL in the meantime', async () => {
+    l1.setContract(vault, bindings);
+    l1.failing = true;
+    const relayer = startRelayer();
+    const status = await waitForState(relayer, 'retrying');
+    expect(status.lastError!.message).toBeTruthy();
+    expect(JSON.stringify(status)).not.toContain(FakeRpcServer.API_KEY);
+
+    l1.failing = false;
+    await expect(waitForState(relayer, 'running')).resolves.toMatchObject({ lastError: status.lastError });
+  });
+
+  it('runs once the remote signer has its accounts, without showing its URL in the meantime', async () => {
+    l1.setContract(vault, bindings);
+    signer.accounts = [];
+    const relayer = startRelayer();
+    const status = await waitForState(relayer, 'retrying');
+    expect(status.lastError!.message).toContain(publisher.toString());
+
+    await signer.stop();
+    await retryFastUntil(
+      async () => (await relayer.getStatus()).lastError!.message.includes('Unable to connect'),
+      'connection error',
+    );
+    expect(JSON.stringify(await relayer.getStatus())).not.toContain(FakeRpcServer.API_KEY);
+
+    signer.accounts = [publisher.toString()];
+    await signer.restart();
+    await waitForState(relayer, 'running');
+  });
+
+  it('stops while L1 does not answer', async () => {
+    l1.hanging = true;
+    const relayer = startRelayer();
+    await expect(l1.nextRequest(5000)).resolves.toBe(true);
+    await relayer.stop();
+    await expect(relayer.getStatus()).resolves.toMatchObject({ state: 'stopped', lastError: undefined });
+  });
+});

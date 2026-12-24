@@ -1,0 +1,124 @@
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import type { KeystoreManager } from '@aztec-labs/node-keystore';
+
+import { type RelayerAccountSourceConfig, type RelayerConfig, RelayerConfigError } from './config.js';
+
+/** Settings of an enabled relayer, once checked. */
+export type RelayerSettings = {
+  vault: EthAddress;
+  /** L1 address that receives what the relayer earns. */
+  payee: EthAddress;
+  /** L1 accounts that send the transactions of the relayer. No other role of the node sends from them. */
+  publishers: EthAddress[];
+};
+
+/**
+ * Checks everything about the configuration of the relayer that does not need L1 or a remote signer. Returns undefined
+ * if the relayer is disabled.
+ * @param keyStoreManager - The accounts of all the roles of the node.
+ * @throws RelayerConfigError with the setting to fix.
+ */
+export function resolveRelayerSettings(
+  config: RelayerConfig & RelayerAccountSourceConfig,
+  keyStoreManager: KeystoreManager | undefined,
+): RelayerSettings | undefined {
+  if (!config.relayerEnabled) {
+    return undefined;
+  }
+
+  const vault = config.relayerVaultAddress;
+  if (!vault || vault.isZero()) {
+    throw new RelayerConfigError('set RELAYER_VAULT_ADDRESS to the L1 address of the relay vault.');
+  }
+
+  const accounts = createSigners('relayer.publisher', () => keyStoreManager?.createRelayerSigners());
+  checkAccountSource(config, accounts !== undefined);
+  if (!accounts || accounts.signers.length === 0) {
+    throw new RelayerConfigError(
+      config.keyStoreDirectory
+        ? "add a 'relayer' with a 'payee' and a 'publisher' to the keystore in KEY_STORE_DIRECTORY."
+        : 'the relayer has no L1 accounts. Set RELAYER_PUBLISHER_PRIVATE_KEYS, set RELAYER_PUBLISHER_ADDRESSES and ' +
+          "WEB3_SIGNER_URL, or add a 'relayer' to a keystore in KEY_STORE_DIRECTORY.",
+    );
+  }
+
+  const { payee } = accounts;
+  const payeeSetting = config.keyStoreDirectory ? "'relayer.payee' in the keystore" : 'RELAYER_PAYEE_ADDRESS';
+  if (payee.isZero()) {
+    throw new RelayerConfigError(`${payeeSetting} is the zero address.`);
+  }
+  if (config.relayerPayeeAddress && !config.relayerPayeeAddress.equals(payee)) {
+    throw new RelayerConfigError(
+      `RELAYER_PAYEE_ADDRESS is ${config.relayerPayeeAddress} but 'relayer.payee' in the keystore is ${payee}. ` +
+        'Remove one, or make them equal.',
+    );
+  }
+
+  const publishers = accounts.signers.map(signer => signer.address);
+  checkPublishersAreDedicated(config, publishers, keyStoreManager!);
+  return { vault, payee, publishers };
+}
+
+/** Rejects accounts set in the environment that the node does not read because it has a keystore directory. */
+function checkAccountSource(config: RelayerConfig & RelayerAccountSourceConfig, isInKeyStore: boolean): void {
+  const ignored = [
+    config.relayerPublisherPrivateKeys?.length ? 'RELAYER_PUBLISHER_PRIVATE_KEYS' : undefined,
+    config.relayerPublisherAddresses?.length ? 'RELAYER_PUBLISHER_ADDRESSES' : undefined,
+  ].find(setting => setting !== undefined);
+  if (config.keyStoreDirectory && ignored) {
+    throw new RelayerConfigError(
+      `${ignored} has no effect when KEY_STORE_DIRECTORY is set. ` +
+        (isInKeyStore
+          ? "Remove it, since the keystore already has a 'relayer'."
+          : "Move the accounts to 'relayer.publisher' in the keystore."),
+    );
+  }
+}
+
+/** Rejects publishers that are repeated, or that another role sends from. */
+function checkPublishersAreDedicated(
+  config: RelayerConfig & RelayerAccountSourceConfig,
+  publishers: EthAddress[],
+  keyStoreManager: KeystoreManager,
+): void {
+  const setting = config.keyStoreDirectory
+    ? "'relayer.publisher' in the keystore"
+    : config.relayerPublisherPrivateKeys?.length
+      ? 'RELAYER_PUBLISHER_PRIVATE_KEYS'
+      : 'RELAYER_PUBLISHER_ADDRESSES';
+
+  const repeated = publishers.find((publisher, i) => publishers.findIndex(other => other.equals(publisher)) !== i);
+  if (repeated) {
+    throw new RelayerConfigError(`${setting} has the account ${repeated} more than once.`);
+  }
+
+  const otherSenders = [
+    {
+      role: 'a validator',
+      signers: createSigners('validators', () => keyStoreManager.createAllValidatorPublisherSigners()),
+    },
+    { role: 'the prover', signers: createSigners('prover', () => keyStoreManager.createProverSigners()?.signers) },
+    { role: 'the slasher', signers: createSigners('slasher', () => keyStoreManager.createSlasherSigners()) },
+    {
+      role: 'the funding account',
+      signers: createSigners('fundingAccount', () => [keyStoreManager.createFundingSigner()]),
+    },
+  ];
+  for (const { role, signers } of otherSenders) {
+    const shared = publishers.find(publisher => signers?.some(signer => signer?.address.equals(publisher)));
+    if (shared) {
+      throw new RelayerConfigError(
+        `${setting} has the account ${shared}, which is also used by ${role}. Give the relayer its own accounts.`,
+      );
+    }
+  }
+}
+
+function createSigners<T>(keyStoreField: string, create: () => T): T {
+  try {
+    return create();
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new RelayerConfigError(`cannot load '${keyStoreField}' from the keystore: ${reason}`, { cause: err });
+  }
+}

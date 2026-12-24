@@ -65,7 +65,8 @@
     { "path": "cli/tsconfig.json" },
     { "path": "cli-wallet/tsconfig.json" },
     { "path": "wallet-sdk/tsconfig.json" },
-    { "path": "relay-lib/tsconfig.json" }
+    { "path": "relay-lib/tsconfig.json" },
+    { "path": "relayer/tsconfig.json" }
   ],
   "files": ["./@types/jest/index.d.ts"],
   "exclude": ["node_modules", "**/node_modules", "**/.*/"]

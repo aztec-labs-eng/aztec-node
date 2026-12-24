@@ -52,6 +52,9 @@
       "path": "../prover-node"
     },
     {
+      "path": "../relayer"
+    },
+    {
       "path": "../sequencer-client"
     },
     {

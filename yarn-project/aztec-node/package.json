@@ -81,6 +81,7 @@
     "@aztec-labs/protocol-contracts": "workspace:^",
     "@aztec-labs/prover-client": "workspace:^",
     "@aztec-labs/prover-node": "workspace:^",
+    "@aztec-labs/relayer": "workspace:^",
     "@aztec-labs/sequencer-client": "workspace:^",
     "@aztec-labs/simulator": "workspace:^",
     "@aztec-labs/slasher": "workspace:^",

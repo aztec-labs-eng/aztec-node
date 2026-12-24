@@ -988,6 +988,7 @@ __metadata:
     "@aztec-labs/protocol-contracts": "workspace:^"
     "@aztec-labs/prover-client": "workspace:^"
     "@aztec-labs/prover-node": "workspace:^"
+    "@aztec-labs/relayer": "workspace:^"
     "@aztec-labs/sequencer-client": "workspace:^"
     "@aztec-labs/simulator": "workspace:^"
     "@aztec-labs/slasher": "workspace:^"
@@ -1067,6 +1068,7 @@ __metadata:
     "@aztec-labs/prover-client": "workspace:^"
     "@aztec-labs/prover-node": "workspace:^"
     "@aztec-labs/pxe": "workspace:^"
+    "@aztec-labs/relayer": "workspace:^"
     "@aztec-labs/sequencer-client": "workspace:^"
     "@aztec-labs/standard-contracts": "workspace:^"
     "@aztec-labs/stdlib": "workspace:^"
@@ -1994,7 +1996,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@aztec-labs/relay-lib@workspace:relay-lib":
+"@aztec-labs/relay-lib@workspace:^, @aztec-labs/relay-lib@workspace:relay-lib":
   version: 0.0.0-use.local
   resolution: "@aztec-labs/relay-lib@workspace:relay-lib"
   dependencies:
@@ -2005,6 +2007,28 @@ __metadata:
     "@types/node": "npm:^22.15.17"
     "@typescript/native-preview": "npm:7.0.0-dev.20260113.1"
     buffer: "npm:^6.0.3"
+    jest: "npm:^30.0.0"
+    ts-node: "npm:^10.9.1"
+    tslib: "npm:^2.4.0"
+    typescript: "npm:^5.3.3"
+    viem: "npm:2.57.1"
+  languageName: unknown
+  linkType: soft
+
+"@aztec-labs/relayer@workspace:^, @aztec-labs/relayer@workspace:relayer":
+  version: 0.0.0-use.local
+  resolution: "@aztec-labs/relayer@workspace:relayer"
+  dependencies:
+    "@aztec-labs/ethereum": "workspace:^"
+    "@aztec-labs/foundation": "workspace:^"
+    "@aztec-labs/node-keystore": "workspace:^"
+    "@aztec-labs/relay-lib": "workspace:^"
+    "@aztec-labs/stdlib": "workspace:^"
+    "@aztec-labs/telemetry-client": "workspace:^"
+    "@jest/globals": "npm:^30.0.0"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^22.15.17"
+    "@typescript/native-preview": "npm:7.0.0-dev.20260113.1"
     jest: "npm:^30.0.0"
     ts-node: "npm:^10.9.1"
     tslib: "npm:^2.4.0"

@@ -20,6 +20,7 @@ export * from './prover-client.js';
 export * from './prover-node.js';
 export * from './proving-job-source.js';
 export * from './proving-job.js';
+export * from './relayer.js';
 export * from './server_circuit_prover.js';
 export * from './service.js';
 export * from './slasher.js';
