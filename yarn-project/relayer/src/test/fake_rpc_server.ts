@@ -2,7 +2,7 @@ import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { retryUntil } from '@aztec-labs/foundation/retry';
 import { RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
 import { Buffer } from 'buffer';
-import { type Server, type ServerResponse, createServer } from 'http';
+import { type ServerResponse, createServer } from 'http';
 import type { AddressInfo } from 'net';
 import { type Hex, toFunctionSelector } from 'viem';
 
@@ -21,7 +21,7 @@ export class FakeRpcServer {
 
   /** Accounts that the remote signer holds. */
   public accounts: string[] = [];
-  /** Answers with an HTTP error. */
+  /** Answers with an HTTP error that mentions the path of the URL, as some servers do. */
   public failing = false;
   /** Does not answer. */
   public hanging = false;
@@ -29,11 +29,15 @@ export class FakeRpcServer {
   private readonly contracts = new Map<string, VaultBindings>();
   private requestCount = 0;
   private port = 0;
-  private server: Server | undefined;
+  private readonly server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', chunk => chunks.push(chunk)).on('end', () => this.respond(Buffer.concat(chunks).toString(), res));
+  });
 
   public static async start(): Promise<FakeRpcServer> {
     const server = new FakeRpcServer();
-    await server.restart();
+    await new Promise<void>(resolve => server.server.listen(0, '127.0.0.1', resolve));
+    server.port = (server.server.address() as AddressInfo).port;
     return server;
   }
 
@@ -55,24 +59,9 @@ export class FakeRpcServer {
     }
   }
 
-  /** Listens again after a stop, on the same port. */
-  public async restart(): Promise<void> {
-    const server = createServer((req, res) => {
-      const chunks: Buffer[] = [];
-      req.on('data', chunk => chunks.push(chunk)).on('end', () => this.respond(Buffer.concat(chunks).toString(), res));
-    });
-    await new Promise<void>(resolve => server.listen(this.port, '127.0.0.1', resolve));
-    this.port = (server.address() as AddressInfo).port;
-    this.server = server;
-  }
-
   public async stop(): Promise<void> {
-    const { server } = this;
-    this.server = undefined;
-    if (server) {
-      server.closeAllConnections();
-      await new Promise(resolve => server.close(resolve));
-    }
+    this.server.closeAllConnections();
+    await new Promise(resolve => this.server.close(resolve));
   }
 
   private respond(body: string, res: ServerResponse): void {
@@ -81,7 +70,7 @@ export class FakeRpcServer {
       return;
     }
     if (this.failing) {
-      res.writeHead(503).end();
+      res.writeHead(503).end(`Cannot POST /${FakeRpcServer.API_KEY}`);
       return;
     }
     const request: RpcRequest = JSON.parse(body);

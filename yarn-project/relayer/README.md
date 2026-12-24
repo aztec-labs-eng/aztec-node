@@ -22,7 +22,7 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 
 If `KEY_STORE_DIRECTORY` is set, the accounts and the payee come from the keystore. The publisher variables are then rejected, and `RELAYER_PAYEE_ADDRESS` can only repeat the payee of the keystore. See an [example keystore](../node-keystore/examples/v1/simple-relayer.json).
 
-The publishers have to be dedicated: the relayer never borrows an account from another role, and the node does not start if a validator, the prover, the slasher or the funding account of its keystore uses one of them.
+The publishers have to be dedicated: the relayer never borrows an account from another role, and the node does not start if a validator, the prover, the slasher or the funding account of its keystore uses one of them. This includes the attesters of validators that have their own publishers.
 
 ## Failures
 
@@ -44,5 +44,5 @@ The `relayer_getStatus` method of the admin API returns the state, the last erro
 The work of the relayer goes in `RelayerComponent`s, which `createRelayer` passes to the `RelayerService`. The service starts them in order once the vault is verified, and stops them in reverse, before the prover node, the p2p client and the archiver.
 
 - `start` receives the verified deployment and returns once the background work of the component is running. That work has to handle its own errors.
-- If any component fails to start, the service stops all of them and later calls `start` again on the same instances.
-- `stop` may be called after a failed `start`, or while `start` is still pending if the node is stopping. All components share a timeout of 10 seconds.
+- If a component fails to start, the service stops it and those started before it, and later calls `start` again on the same instances.
+- `stop` may be called after a failed `start`, or while `start` is still pending if the node is stopping. The relayer has 10 seconds to stop, divided between its components so that one that hangs leaves time for the rest.

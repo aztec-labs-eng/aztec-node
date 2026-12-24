@@ -2,6 +2,7 @@ import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { backoffGenerator } from '@aztec-labs/foundation/retry';
 import { InterruptibleSleep } from '@aztec-labs/foundation/sleep';
 import { DateProvider, Timer, execWithSignal, withTimeout } from '@aztec-labs/foundation/timer';
+import { SignerError } from '@aztec-labs/node-keystore';
 import type { RelayDeployment } from '@aztec-labs/relay-lib';
 import type { RelayerApi, RelayerState, RelayerStatus } from '@aztec-labs/stdlib/interfaces/server';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
@@ -61,6 +62,7 @@ export class RelayerService implements RelayerApi {
   /** Components to stop, in the order they were started. Includes one that is starting or that failed to. */
   private activeComponents: RelayerComponent[] = [];
   private runPromise: Promise<void> | undefined;
+  private componentsStopPromise: Promise<boolean> | undefined;
   private stopPromise: Promise<void> | undefined;
 
   private state: RelayerState = 'stopped';
@@ -165,23 +167,31 @@ export class RelayerService implements RelayerApi {
     this.stopping.abort();
     this.retrySleep.interrupt();
     if (this.runPromise) {
-      await this.settles(this.runPromise, 'its startup', this.stopTimeoutMs);
+      // Leaves time to stop the components that did start if another one hangs.
+      await this.settles(this.runPromise, 'its startup', this.stopTimeoutMs / 2);
     }
-    await this.stopComponents(timer);
+    await this.stopComponents(this.stopTimeoutMs - timer.ms());
     this.state = 'stopped';
     this.log.info('Relayer stopped');
   }
 
-  /** Stops the active components, sharing the stop timeout between them. Returns whether all of them stopped. */
-  private async stopComponents(timer = new Timer()): Promise<boolean> {
+  /** Stops the active components, or waits for them if they are already stopping. Returns whether all stopped. */
+  private stopComponents(timeoutMs = this.stopTimeoutMs): Promise<boolean> {
+    this.componentsStopPromise ??= this.doStopComponents(timeoutMs).finally(
+      () => (this.componentsStopPromise = undefined),
+    );
+    return this.componentsStopPromise;
+  }
+
+  private async doStopComponents(timeoutMs: number): Promise<boolean> {
+    const timer = new Timer();
+    const components = this.activeComponents.splice(0).reverse();
     let allStopped = true;
-    for (const component of this.activeComponents.splice(0).reverse()) {
-      const remainingMs = Math.max(0, this.stopTimeoutMs - timer.ms());
-      const stopped = await this.settles(
-        (async () => await component.stop())(),
-        `component ${component.name}`,
-        remainingMs,
-      );
+    for (const [i, component] of components.entries()) {
+      // One that hangs only uses its share, so that the rest still have time to stop.
+      const shareMs = Math.max(0, timeoutMs - timer.ms()) / (components.length - i);
+      const stopping = (async () => await component.stop())();
+      const stopped = await this.settles(stopping, `component ${component.name}`, shareMs);
       allStopped &&= stopped;
     }
     return allStopped;
@@ -190,7 +200,7 @@ export class RelayerService implements RelayerApi {
   /** Waits for part of the relayer to stop. Returns false if it fails or takes too long. */
   private async settles(promise: Promise<void>, name: string, timeoutMs: number): Promise<boolean> {
     try {
-      await withTimeout(promise, timeoutMs, `did not stop in ${this.stopTimeoutMs}ms`, { unref: true });
+      await withTimeout(promise, timeoutMs, `did not stop in ${Math.round(timeoutMs)}ms`, { unref: true });
       return true;
     } catch (err) {
       this.log.error(`Error stopping ${name} of the relayer: ${describeError(err)}`);
@@ -201,6 +211,11 @@ export class RelayerService implements RelayerApi {
 
 /** Describes an error without the URLs that it mentions, since those of RPCs and signers can hold credentials. */
 function describeError(err: unknown): string {
+  if (err instanceof SignerError) {
+    // Its message has the answer of the server, which can mention the path or the credentials of the request.
+    const code = err.errorCode === undefined ? `HTTP status ${err.statusCode}` : `JSON-RPC code ${err.errorCode}`;
+    return `The remote signer answered ${err.method} with an error: ${code}.`;
+  }
   const message = err instanceof BaseError ? err.shortMessage : err instanceof Error ? err.message : String(err);
   return message.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]');
 }

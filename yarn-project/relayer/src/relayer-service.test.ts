@@ -1,6 +1,7 @@
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type PromiseWithResolvers, promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { sleep } from '@aztec-labs/foundation/sleep';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { RelayDeployment } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -204,6 +205,43 @@ describe('RelayerService', () => {
     await service.stop();
     expect(events.at(-1)).toEqual('stop a');
     await expect(service.getStatus()).resolves.toMatchObject({ state: 'stopped' });
+  });
+
+  describe('with a component that takes a while to stop', () => {
+    const slow = makeComponent('slow', {
+      stop: async () => {
+        events.push('stopping slow');
+        await sleep(20);
+        events.push('stopped slow');
+      },
+    });
+    const hang = () => new Promise<void>(() => {});
+
+    it('waits for it even if another one hangs on stop', async () => {
+      const service = makeService({ components: [slow, makeComponent('b', { stop: hang })] });
+      service.start();
+      await waitForState(service, 'running');
+      await service.stop();
+      expect(events.slice(-2)).toEqual(['stopping slow', 'stopped slow']);
+    });
+
+    it('waits for it even if another one hangs on start', async () => {
+      const service = makeService({ components: [slow, makeComponent('b', { start: hang })] });
+      service.start();
+      await retryFastUntil(() => events.length > 0, 'component started');
+      await service.stop();
+      expect(events.slice(-3)).toEqual(['stop b', 'stopping slow', 'stopped slow']);
+    });
+
+    it('waits for it if the components were already stopping after an error', async () => {
+      const failing = makeComponent('b', { start: () => Promise.reject(new Error('broken')), stop: hang });
+      const service = makeService({ components: [slow, failing] });
+      service.start();
+      await waitForState(service, 'retrying');
+      await service.stop();
+      expect(events.slice(-2)).toEqual(['stopping slow', 'stopped slow']);
+      await expect(service.getStatus()).resolves.toMatchObject({ state: 'stopped' });
+    });
   });
 
   describe('with a component that is starting', () => {

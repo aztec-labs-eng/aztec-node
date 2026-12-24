@@ -143,23 +143,31 @@ describe('relayer deployment', () => {
     await expect(waitForState(relayer, 'running')).resolves.toMatchObject({ lastError: status.lastError });
   });
 
-  it('runs once the remote signer has its accounts, without showing its URL in the meantime', async () => {
+  it('runs once the remote signer has its accounts', async () => {
     l1.setContract(vault, bindings);
     signer.accounts = [];
     const relayer = startRelayer();
     const status = await waitForState(relayer, 'retrying');
     expect(status.lastError!.message).toContain(publisher.toString());
 
-    await signer.stop();
-    await retryFastUntil(
-      async () => (await relayer.getStatus()).lastError!.message.includes('Unable to connect'),
-      'connection error',
-    );
-    expect(JSON.stringify(await relayer.getStatus())).not.toContain(FakeRpcServer.API_KEY);
-
     signer.accounts = [publisher.toString()];
-    await signer.restart();
     await waitForState(relayer, 'running');
+  });
+
+  it('does not show the URL of a remote signer that is down', async () => {
+    l1.setContract(vault, bindings);
+    await signer.stop();
+    const status = await waitForState(startRelayer(), 'retrying');
+    expect(status.lastError!.message).toMatch(/Unable to connect to web3signer/);
+    expect(JSON.stringify(status)).not.toContain(FakeRpcServer.API_KEY);
+  });
+
+  it('does not show what a remote signer answers with an error, which can mention its URL', async () => {
+    l1.setContract(vault, bindings);
+    signer.failing = true;
+    const status = await waitForState(startRelayer(), 'retrying');
+    expect(status.lastError!.message).toMatch(/remote signer.*503/i);
+    expect(JSON.stringify(status)).not.toContain(FakeRpcServer.API_KEY);
   });
 
   it('stops while L1 does not answer', async () => {
