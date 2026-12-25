@@ -120,6 +120,8 @@ contract RelayExecutorTest is ExecutorFixture {
     assertEq(executor.DOMAIN(), RelayRequestLib.computeDomain(block.chainid, ROLLUP_VERSION, LEDGER, vault));
     assertNotEq(executor.DOMAIN(), new RelayExecutor(rollup, APP, vault, 0).DOMAIN());
     assertNotEq(executor.DOMAIN(), new RelayExecutor(rollup, LEDGER, payee, 0).DOMAIN());
+    vm.chainId(block.chainid + 1);
+    assertNotEq(executor.DOMAIN(), new RelayExecutor(rollup, LEDGER, vault, 0).DOMAIN());
   }
 
   function testFuzz_HasNoReceiptOfUnknownRequests(bytes32 _requestId) external {

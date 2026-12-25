@@ -136,7 +136,7 @@ contract RelayExecutorCalldataTest is ExecutorFixture, RelayFixtures {
       (, targetCall) = executeAndRecord(buildCall(address(target), 0x11223344, 2, 0, fixedArgs));
       assertEq(targetCall, bytes.concat(bytes4(0x11223344), fixedArgs, bytes32(0)));
 
-      // The padding is zero, whatever was in memory before.
+      // The resolved arguments are padded with zeros.
       RelayCall memory relayCall = buildCall(address(target), 0x11223344, 2, 0, fixedArgs);
       relayCall.relayerResolvedArgs = hex"ffffff";
       (, targetCall) = executeAndRecord(relayCall);

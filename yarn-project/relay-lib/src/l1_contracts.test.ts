@@ -29,6 +29,7 @@ import {
   toFunctionSelector,
   toFunctionSignature,
 } from 'viem';
+import { formatAbiItem } from 'viem/utils';
 
 import { RELAY_EXECUTOR_ABI, RELAY_EXECUTOR_METADATA_ABI, RELAY_RESOLVER_ABI, RELAY_VAULT_ABI } from './abi.js';
 import { type RelayDeployment, computeRelayDomain, computeRelayRequestId } from './commitments.js';
@@ -95,6 +96,11 @@ describe('L1 contracts', () => {
       .filter(entry => entry.contract === contract)
       .map(entry => [entry.signature, entry.selector]);
     expect(Object.fromEntries(actualSelectors)).toEqual(Object.fromEntries(expectedSelectors));
+  });
+
+  it('have the errors that the codec knows for the executor', () => {
+    const describeErrors = (abi: Abi) => abi.filter(item => item.type === 'error').map(item => formatAbiItem(item));
+    expect(describeErrors(IRelayExecutorAbi)).toEqual(describeErrors(RELAY_EXECUTOR_ABI));
   });
 
   it.each<[string, Abi, Abi]>([
