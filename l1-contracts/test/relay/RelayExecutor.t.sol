@@ -3,6 +3,7 @@ pragma solidity >=0.8.27;
 
 import {RelayTargetMock} from "@aztec-node/mock/RelayTargetMock.sol";
 import {RelayExecutor} from "@aztec-node/relay/RelayExecutor.sol";
+import {RelayExecutionContext} from "@aztec-node/relay/RelayExecutionContext.sol";
 import {IAztecOutbox} from "@aztec-node/relay/interfaces/IAztecOutbox.sol";
 import {IAztecRollup} from "@aztec-node/relay/interfaces/IAztecRollup.sol";
 import {IRelayExecutor, RelayCall} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
@@ -312,15 +313,13 @@ contract RelayExecutorTest is ExecutorFixture {
 
   /// @dev Executing them as if they had no flag would skip what the app asked for
   function test_RevertWhen_TheFlagsAreNotSupported() external {
-    for (uint256 flags = 4; flags < 256; flags++) {
-      if (flags & ~uint256(11) == 0) continue;
+    for (uint256 flags = 16; flags < 256; flags++) {
       uint8 count = uint8(flags & 1);
       RelayCall memory relayCall = buildSimpleCall(address(target));
       relayCall.descriptor = packDescriptor(1, address(target), 0x11223344, uint8(flags), count);
       relayCall.packedWitnesses = count == 1 ? packWitness(makeWitness(5)) : bytes("");
       seal(relayCall);
-      bytes memory unsupported =
-        abi.encodeWithSelector(RelayExecutor.RelayExecutor__UnsupportedFlags.selector, uint8(flags));
+      bytes memory unsupported = abi.encodeWithSelector(RelayGasLib.RelayGas__UnsupportedFlags.selector, uint8(flags));
       expectError(relayCall, unsupported);
       vm.expectRevert(unsupported);
       executor.getMaxOverheadGas(4096, 32, uint8(flags), count);
@@ -505,7 +504,10 @@ contract RelayExecutorTest is ExecutorFixture {
       reentrant.setNested(nested[i]);
       executor.execute(outer, payee);
       assertFalse(reentrant.nestedSuccess());
-      assertEq(reentrant.nestedResult(), abi.encodeWithSelector(RelayExecutor.RelayExecutor__AlreadyExecuting.selector));
+      assertEq(
+        reentrant.nestedResult(),
+        abi.encodeWithSelector(RelayExecutionContext.RelayExecutionContext__AlreadyExecuting.selector)
+      );
       assertReceipt(outer, payee);
       assertNoReceipt(other);
       vm.revertToState(snapshot);

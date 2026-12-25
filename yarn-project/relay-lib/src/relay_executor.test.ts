@@ -65,10 +65,10 @@ const cases: [string, ExecutionCase][] = [
     { ...plainHttp, flags: RelayFlag.RESOLVED_ARGS, witnesses: [], relayerResolvedArgs: Buffer.from('a signature') },
   ],
   [
-    'witnesses and resolved arguments',
+    'witnesses, resolved arguments and context',
     {
       ...plainHttp,
-      flags: RelayFlag.WITNESSES | RelayFlag.RESOLVED_ARGS,
+      flags: RelayFlag.WITNESSES | RelayFlag.RESOLVED_ARGS | RelayFlag.EXPOSE_CONTEXT,
       witnesses: [makeWitness(3, 17)],
       relayerResolvedArgs: Buffer.from('a signature'),
     },

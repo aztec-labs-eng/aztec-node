@@ -8,7 +8,8 @@ import {IRelayExecutorMetadata} from "@aztec-node/relay/interfaces/IRelayExecuto
 import {CallDescriptor, RelayCallLib} from "@aztec-node/relay/libraries/RelayCallLib.sol";
 import {GasPrices, OverheadParams, RelayGasLib} from "@aztec-node/relay/libraries/RelayGasLib.sol";
 import {RelayRequestLib, RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
-import {REQUIRE_PROVEN_FLAG, RelayRequest, RESOLVED_ARGS_FLAG, WITNESSES_FLAG} from "@aztec-node/relay/RelayTypes.sol";
+import {RelayExecutionContext} from "@aztec-node/relay/RelayExecutionContext.sol";
+import {EXPOSE_CONTEXT_FLAG, REQUIRE_PROVEN_FLAG, RelayRequest} from "@aztec-node/relay/RelayTypes.sol";
 import {Constants} from "@aztec/core/libraries/ConstantsGen.sol";
 import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
 import {Math} from "@oz/utils/math/Math.sol";
@@ -19,9 +20,9 @@ import {Math} from "@oz/utils/math/Math.sol";
  * @notice Executes the calls of relay requests, once each, and keeps for good a receipt of what to pay for their gas
  * @dev It has no owner, and makes any call that it is asked for. So it must never hold funds or have any permission,
  * since anyone could use them. It only knows if a request was made on L2 if the request asks to check that,
- * but the vault always does before it pays. Requests that expose their context to the target are not supported yet.
+ * but the vault always does before it pays.
  */
-contract RelayExecutor is IRelayExecutor, IRelayExecutorMetadata {
+contract RelayExecutor is RelayExecutionContext, IRelayExecutor, IRelayExecutorMetadata {
   struct Receipt {
     address payee;
     uint96 gasPayment;
@@ -32,6 +33,7 @@ contract RelayExecutor is IRelayExecutor, IRelayExecutorMetadata {
     bytes32 requestId;
     RelayTerms terms;
     address target;
+    uint8 flags;
     uint256 targetGas;
     bytes targetCall;
     uint256 ethPerFeeAsset;
@@ -66,12 +68,9 @@ contract RelayExecutor is IRelayExecutor, IRelayExecutorMetadata {
 
   mapping(bytes32 requestId => Receipt receipt) private receipts;
 
-  bool private transient isExecuting;
-
   error RelayExecutor__InvalidRollup(address rollup);
   error RelayExecutor__InvalidVault();
   error RelayExecutor__InvalidLedger(bytes32 ledger);
-  error RelayExecutor__AlreadyExecuting();
   error RelayExecutor__AlreadyExecuted(bytes32 requestId);
   error RelayExecutor__NonCanonicalField(bytes32 value);
   error RelayExecutor__InvalidPayloadHash(bytes32 payloadHash);
@@ -80,7 +79,6 @@ contract RelayExecutor is IRelayExecutor, IRelayExecutorMetadata {
   error RelayExecutor__DeadlinePassed(uint40 deadline);
   error RelayExecutor__InvalidPayee(address payee);
   error RelayExecutor__InvalidTarget(address target);
-  error RelayExecutor__UnsupportedFlags(uint8 flags);
   error RelayExecutor__UnexpectedRequestWitness();
   error RelayExecutor__TargetArgsTooLong(uint256 length, uint256 maxArgsLen);
   error RelayExecutor__InsufficientGas(uint256 available, uint256 required);
@@ -108,20 +106,27 @@ contract RelayExecutor is IRelayExecutor, IRelayExecutorMetadata {
   /// @inheritdoc IRelayExecutor
   function execute(RelayCall calldata _relayCall, address _payee) external override(IRelayExecutor) {
     uint256 gasAtStart = gasleft();
-    require(!isExecuting, RelayExecutor__AlreadyExecuting());
-    isExecuting = true;
+    lock();
 
     Execution memory execution = prepare(_relayCall, _payee);
+    bool exposesContext = RelayGasLib.hasFlag(execution.flags, EXPOSE_CONTEXT_FLAG);
+    if (exposesContext) {
+      bool isProven = RelayGasLib.hasFlag(execution.flags, REQUIRE_PROVEN_FLAG);
+      exposeContext(execution.requestId, _relayCall.request, _payee, isProven);
+    }
 
     // Two sections, so that rules that return gas during a call could not pay for the work before it. The ones of
     // Amsterdam only return it to a contract that paid for new storage, and this one writes none before the call.
     uint256 gasBeforeCall = gasleft();
     callTarget(execution);
+    if (exposesContext) {
+      hideContext();
+    }
     uint256 measuredGas = RelayGasLib.computeSectionGas(gasBeforeCall, gasleft())
       + RelayGasLib.computeSectionGas(gasAtStart, gasBeforeCall);
 
     storeReceipt(execution, _relayCall.request.app, _payee, measuredGas);
-    isExecuting = false;
+    unlock();
   }
 
   /// @inheritdoc IRelayExecutor
@@ -142,7 +147,6 @@ contract RelayExecutor is IRelayExecutor, IRelayExecutorMetadata {
     override(IRelayExecutorMetadata)
     returns (uint32)
   {
-    requireSupportedFlags(_flags);
     uint256 maxOverheadGas = RelayGasLib.computeMaxOverheadGas(
       OverheadParams({
         maxArgsLen: _maxArgsLen, fixedArgsLength: _fixedArgsLength, flags: _flags, messageCount: _messageCount
@@ -210,7 +214,6 @@ contract RelayExecutor is IRelayExecutor, IRelayExecutorMetadata {
     require(receipts[execution.requestId].payee == address(0), RelayExecutor__AlreadyExecuted(execution.requestId));
 
     CallDescriptor memory descriptor = RelayCallLib.unpackDescriptor(_relayCall.descriptor);
-    requireSupportedFlags(descriptor.flags);
     execution.targetGas = RelayGasLib.computeTargetGas(
       OverheadParams({
         maxArgsLen: terms.maxArgsLen,
@@ -248,6 +251,7 @@ contract RelayExecutor is IRelayExecutor, IRelayExecutorMetadata {
       RelayCallLib.requireProvenMessage(OUTBOX, messageHash, _relayCall.requestWitness);
     }
 
+    execution.flags = descriptor.flags;
     execution.terms = terms;
     execution.target = descriptor.target;
     execution.targetCall = RelayCallLib.encodeTargetCall(_relayCall, descriptor, argsLength);
@@ -274,11 +278,6 @@ contract RelayExecutor is IRelayExecutor, IRelayExecutorMetadata {
     uint256 requiredGas = _targetGas + CALL_GAS + Math.max(Math.ceilDiv(_targetGas, 63), FINISH_GAS);
     uint256 availableGas = gasleft();
     require(availableGas >= requiredGas, RelayExecutor__InsufficientGas(availableGas, requiredGas));
-  }
-
-  function requireSupportedFlags(uint8 _flags) private pure {
-    uint256 supported = WITNESSES_FLAG | RESOLVED_ARGS_FLAG | REQUIRE_PROVEN_FLAG;
-    require(_flags & ~supported == 0, RelayExecutor__UnsupportedFlags(_flags));
   }
 
   function isCanonicalField(bytes32 _value) private pure returns (bool) {

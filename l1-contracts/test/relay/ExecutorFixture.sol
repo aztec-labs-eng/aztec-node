@@ -32,6 +32,7 @@ abstract contract ExecutorFixture is RollupFixture {
   RelayTargetMock internal target = new RelayTargetMock();
 
   uint256 private salt;
+  uint256 private provenEpoch = 1000;
 
   function deployExecutor() internal {
     vm.warp(1_800_000_000);
@@ -98,9 +99,13 @@ abstract contract ExecutorFixture is RollupFixture {
     );
   }
 
-  /// @dev Puts the message of the request in the Outbox, and its witness in the call
-  function proveRequest(RelayCall memory _relayCall, uint256 _pathLength) internal {
-    OutboxWitness memory witness = makeWitness(_pathLength);
+  /// @dev Puts the message of the request in the Outbox, in an epoch of its own, and its witness in the call
+  function proveRequest(RelayCall memory _relayCall, uint256 _pathLength)
+    internal
+    returns (OutboxWitness memory witness)
+  {
+    witness = makeWitness(_pathLength);
+    witness.epoch = ++provenEpoch;
     insertRoot(witness.epoch, witness.numCheckpointsInEpoch, computeRoot(requestMessageHash(_relayCall), witness));
     _relayCall.requestWitness = packWitness(witness);
   }

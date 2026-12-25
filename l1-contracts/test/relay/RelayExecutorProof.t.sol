@@ -38,10 +38,9 @@ contract RelayExecutorProofTest is ExecutorFixture {
 
   function test_LeavesTheMessageToTheVault() external {
     RelayCall memory relayCall = buildProvenCall();
-    proveRequest(relayCall, 7);
+    OutboxWitness memory witness = proveRequest(relayCall, 7);
     executor.execute(relayCall, payee);
 
-    OutboxWitness memory witness = makeWitness(7);
     DataStructures.L2ToL1Msg memory message = requestMessage(relayCall);
     vm.prank(vault);
     outbox.consume(message, witness.epoch, witness.numCheckpointsInEpoch, witness.leafIndex, witness.path);
@@ -49,8 +48,7 @@ contract RelayExecutorProofTest is ExecutorFixture {
 
   function test_RevertWhen_TheOutboxHasNoRoot() external {
     RelayCall memory relayCall = buildProvenCall();
-    proveRequest(relayCall, 7);
-    OutboxWitness memory witness = makeWitness(7);
+    OutboxWitness memory witness = proveRequest(relayCall, 7);
     witness.numCheckpointsInEpoch++;
     checkMissingRoot(relayCall, witness);
     witness.numCheckpointsInEpoch -= 2;
@@ -87,14 +85,13 @@ contract RelayExecutorProofTest is ExecutorFixture {
 
   function test_RevertWhen_TheWitnessLeadsElsewhere() external {
     RelayCall memory relayCall = buildProvenCall();
-    proveRequest(relayCall, 7);
+    OutboxWitness memory witness = proveRequest(relayCall, 7);
     bytes memory right = relayCall.requestWitness;
 
-    OutboxWitness memory witness = makeWitness(7);
     witness.leafIndex ^= 1;
     relayCall.requestWitness = packWitness(witness);
     expectPartialError(relayCall, Errors.MerkleLib__InvalidRoot.selector);
-    witness = makeWitness(7);
+    witness.leafIndex ^= 1;
     witness.path[6] ^= bytes32(uint256(1));
     relayCall.requestWitness = packWitness(witness);
     expectPartialError(relayCall, Errors.MerkleLib__InvalidRoot.selector);
