@@ -33,7 +33,7 @@ import { executeTimeout } from '@aztec-labs/foundation/timer';
 import { SpamContract } from '@aztec-labs/noir-test-contracts.js/Spam';
 import { TestContract } from '@aztec-labs/noir-test-contracts.js/Test';
 import { getMockPubSubP2PServiceFactory } from '@aztec-labs/p2p/test-helpers';
-import type { ProverNodeConfig, ProverNodeDeps } from '@aztec-labs/prover-node';
+import type { ProverNodeDeps } from '@aztec-labs/prover-node';
 import type { PXEConfig } from '@aztec-labs/pxe/config';
 import {
   type Sequencer,
@@ -404,8 +404,9 @@ export class SingleNodeTestContext {
     return accountManager.address;
   }
 
+  /** @param opts - Config overrides. Pass the data directory of a stopped node to start it again. */
   public async createProverNode(
-    opts: { dontStart?: boolean; proverNodeDeps?: Partial<ProverNodeDeps> } & Partial<ProverNodeConfig> = {},
+    opts: { dontStart?: boolean; proverNodeDeps?: Partial<ProverNodeDeps> } & Partial<AztecNodeConfig> = {},
   ) {
     this.logger.warn('Creating and syncing a simulated prover node...');
     const { proverNodeDeps, ...configOverrides } = opts;
@@ -424,7 +425,8 @@ export class SingleNodeTestContext {
             ...configOverrides,
           },
           {
-            dataDirectory: join(this.context.config.dataDirectory!, randomBytes(8).toString('hex')),
+            dataDirectory:
+              opts.dataDirectory ?? join(this.context.config.dataDirectory!, randomBytes(8).toString('hex')),
           },
           {
             dateProvider: this.context.dateProvider,
