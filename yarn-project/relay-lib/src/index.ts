@@ -21,5 +21,6 @@ export * from './retry.js';
 export * from './settlement.js';
 export * from './state.js';
 export * from './target_args.js';
+export * from './url.js';
 export * from './withdrawal.js';
 export * from './witness.js';

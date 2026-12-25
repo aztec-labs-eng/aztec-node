@@ -117,7 +117,8 @@ export function buildResolverRequest(
 
 /**
  * Builds a request for a call with arguments that the relayer gets from a server.
- * @param call - The call, with the absolute HTTPS URL to send a POST to. The request commits to it byte by byte.
+ * @param call - The call, with the absolute HTTPS URL to send a POST to. The request commits to it byte by byte. It needs
+ * a host name and the default port, and cannot have a user or password.
  */
 export function buildHttpRequest(
   context: RelayRequestContext,
@@ -129,7 +130,8 @@ export function buildHttpRequest(
 
 /**
  * Builds a request for an Oxide withdrawal, which takes the witnesses of its messages and a signature of the fleet.
- * @param call - The call, with the absolute HTTPS URL of the fleet. The request commits to it byte by byte.
+ * @param call - The call, with the absolute HTTPS URL of the fleet. The request commits to it byte by byte. It needs a
+ * host name and the default port, and cannot have a user or password.
  */
 export function buildOxideRequest(
   context: RelayRequestContext,

@@ -186,6 +186,30 @@ describe('request builders', () => {
     },
   );
 
+  it.each([
+    'https://user:password@example.org/v1',
+    'https://user@example.org/v1',
+    'https://@example.org/v1',
+    'https://example.org:8443/v1',
+    'https://127.0.0.1/v1',
+    'https://2130706433/v1',
+    'https://0x7f.1/v1',
+    'https://8.8.8.8./v1',
+    'https://[::1]/v1',
+    'https://[2606:4700::1111]/v1',
+  ])('rejects a URL that relayers do not send requests to: "%s"', url => {
+    expectReason(() => buildHttpRequest(context, { ...swap, url }, resolvedTerms), 'invalid_handler_data');
+    expectReason(() => buildOxideRequest(context, { ...run, fleetUrl: url }, resolvedTerms), 'invalid_handler_data');
+  });
+
+  it.each(['https://example.org', 'https://example.org:443/v1', 'https://1.example.org/a@b?c=d@e#f', 'https://7.org1'])(
+    'accepts "%s"',
+    url => {
+      const { payload } = buildHttpRequest(context, { ...swap, url }, resolvedTerms);
+      expect(payload!.handlerData.toString()).toBe(url);
+    },
+  );
+
   it('commits to the URL of the fleet as it is', () => {
     const build = (fleetUrl: string) => buildOxideRequest(context, { ...run, fleetUrl }, resolvedTerms);
     const urls = ['https://example.org/v1?a=1&b=2', 'https://example.org/v1?b=2&a=1', 'https://EXAMPLE.org/v1?a=1&b=2'];

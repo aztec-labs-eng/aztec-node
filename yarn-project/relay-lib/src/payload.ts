@@ -8,6 +8,7 @@ import { ARGS_FLAGS, assertRelayFlags } from './flags.js';
 import { uintToBuffer } from './integers.js';
 import { type MessageReference, assertMessageCount } from './references.js';
 import { assertTargetArgsLength, computeMinTargetArgsLength } from './target_args.js';
+import { parseServerUrl } from './url.js';
 
 /** Length of the serialized {@link RelayDescriptor}, in bytes. */
 export const RELAY_DESCRIPTOR_LENGTH = 30;
@@ -63,9 +64,9 @@ type HandlerRules = {
 
 const HANDLER_RULES: Record<RelayPayloadType, HandlerRules> = {
   [RelayPayloadType.VANILLA]: { argsFlags: [0, 1], isValidHandlerData: data => data.length === 0 },
-  [RelayPayloadType.OXIDE_WITHDRAWAL]: { argsFlags: [3], isValidHandlerData: isHttpsUrl },
+  [RelayPayloadType.OXIDE_WITHDRAWAL]: { argsFlags: [3], isValidHandlerData: isServerUrl },
   [RelayPayloadType.L1_RESOLVER]: { argsFlags: [2, 3], isValidHandlerData: isNonzeroAddress },
-  [RelayPayloadType.PLAIN_HTTP]: { argsFlags: [2, 3], isValidHandlerData: isHttpsUrl },
+  [RelayPayloadType.PLAIN_HTTP]: { argsFlags: [2, 3], isValidHandlerData: isServerUrl },
 };
 
 /** Returns the descriptor of a payload. */
@@ -169,13 +170,9 @@ function isNonzeroAddress(data: Buffer): boolean {
   return data.length === EthAddress.SIZE_IN_BYTES && data.some(byte => byte !== 0);
 }
 
-function isHttpsUrl(data: Buffer): boolean {
+function isServerUrl(data: Buffer): boolean {
   try {
-    const url = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
-    // The URL parser accepts more than URLs: it drops whitespace, reads backslashes as slashes and tolerates a missing
-    // host. Any of those would send the relayer to a URL other than the committed one.
-    // eslint-disable-next-line no-control-regex
-    return /^https:\/\/[^/?#]/i.test(url) && !/[\u0000-\u0020\u007f\\]/.test(url) && URL.canParse(url);
+    return parseServerUrl(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data)) !== undefined;
   } catch {
     return false;
   }
