@@ -10,7 +10,7 @@ import { TxHash } from '@aztec-labs/stdlib/tx';
 import { Buffer } from 'buffer';
 import { type Abi, type Hex, hexToNumber, toEventSelector, toFunctionSelector } from 'viem';
 
-import { RELAY_EXECUTOR_ABI, RELAY_RESOLVER_ABI, RELAY_VAULT_ABI } from './abi.js';
+import { RELAY_EXECUTOR_ABI, RELAY_EXECUTOR_METADATA_ABI, RELAY_RESOLVER_ABI, RELAY_VAULT_ABI } from './abi.js';
 import {
   CREDIT_SECRET,
   type RelayDeployment,
@@ -421,7 +421,12 @@ describe('shared fixtures', () => {
   });
 
   it('matches the selectors of the L1 contracts', () => {
-    const abis = { executor: RELAY_EXECUTOR_ABI, vault: RELAY_VAULT_ABI, resolver: RELAY_RESOLVER_ABI };
+    const abis = {
+      executor: RELAY_EXECUTOR_ABI,
+      executorMetadata: RELAY_EXECUTOR_METADATA_ABI,
+      vault: RELAY_VAULT_ABI,
+      resolver: RELAY_RESOLVER_ABI,
+    };
     const actual = Object.entries(abis).flatMap(([contract, abi]) =>
       (abi as Abi)
         .filter(item => item.type === 'function' || item.type === 'event')

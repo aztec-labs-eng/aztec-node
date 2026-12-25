@@ -8,12 +8,15 @@ export const RELAY_EXECUTOR_ABI = parseAbi([
   'error TargetCallFailed(bytes revertData)',
   'function execute(RelayCall relayCall, address payee) external',
   'function getReceipt(bytes32 requestId) external view returns (address payee, uint96 gasPayment)',
-  'function getMaxOverheadGas(uint32 maxArgsLen, uint32 fixedArgsLength, uint8 flags, uint8 messageCount) external pure returns (uint32)',
-  'function ROLLUP() external view returns (address)',
-  'function VERSION() external view returns (uint256)',
-  'function LEDGER() external view returns (bytes32)',
-  'function VAULT() external view returns (address)',
+]);
+
+/** What the L1 executor is deployed for, and how much gas it needs. */
+export const RELAY_EXECUTOR_METADATA_ABI = parseAbi([
   'function AUTHORITY_ID() external view returns (uint16)',
+  'function DOMAIN() external view returns (bytes32)',
+  'function ROLLUP() external view returns (address)',
+  'function VAULT() external view returns (address)',
+  'function getMaxOverheadGas(uint32 maxArgsLen, uint32 fixedArgsLength, uint8 flags, uint8 messageCount) external pure returns (uint32)',
 ]);
 
 /** Interface of the L1 contract that holds the funds of relay requests and settles them. */

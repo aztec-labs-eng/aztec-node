@@ -11,7 +11,7 @@ Codec for version 1 of relay requests, by which an L2 contract pays for an L1 ca
 | `ledger` | Selectors of the ledger's debit function and event |
 | `witness`, `target_args`, `executor` | The call to the L1 executor, and the arguments that the executor passes to the target |
 | `gas`, `gas_coefficients` | The most gas that the executor spends around the target call, what it charges, and the limit of the transactions to it |
-| `abi` | Interfaces of the L1 executor, vault and resolver |
+| `abi` | Interfaces of the L1 executor, with its metadata, and of the vault and resolver |
 
 Every rejection is a `RelayCodecError` with a `reason` to branch on.
 

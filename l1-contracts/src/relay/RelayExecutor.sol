@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity >=0.8.27;
 
+import {IAztecOutbox} from "@aztec-node/relay/interfaces/IAztecOutbox.sol";
 import {IAztecRollup} from "@aztec-node/relay/interfaces/IAztecRollup.sol";
 import {IRelayExecutor, RelayCall} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
+import {IRelayExecutorMetadata} from "@aztec-node/relay/interfaces/IRelayExecutorMetadata.sol";
 import {CallDescriptor, RelayCallLib} from "@aztec-node/relay/libraries/RelayCallLib.sol";
 import {GasPrices, OverheadParams, RelayGasLib} from "@aztec-node/relay/libraries/RelayGasLib.sol";
 import {RelayRequestLib, RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
@@ -18,7 +20,7 @@ import {Math} from "@oz/utils/math/Math.sol";
  * since anyone could use them. It does not know if a request was ever made on L2: only the vault checks that,
  * when it pays. Requests that expose their context to the target or require a proof are not supported yet.
  */
-contract RelayExecutor is IRelayExecutor {
+contract RelayExecutor is IRelayExecutor, IRelayExecutorMetadata {
   struct Receipt {
     address payee;
     uint96 gasPayment;
@@ -45,22 +47,27 @@ contract RelayExecutor is IRelayExecutor {
 
   uint256 private constant MAX_REVERT_DATA_LENGTH = 256;
 
-  /// @notice The rollup that sets the price of AZTEC
-  address public immutable override(IRelayExecutor) ROLLUP;
-  uint256 public immutable override(IRelayExecutor) VERSION;
-  /// @notice The L2 contract that authorizes payments
-  bytes32 public immutable override(IRelayExecutor) LEDGER;
-  /// @notice The contract that pays for the receipts
-  address public immutable override(IRelayExecutor) VAULT;
-  /// @notice The ID by which requests select this executor
-  uint16 public immutable override(IRelayExecutor) AUTHORITY_ID;
+  /// @inheritdoc IRelayExecutorMetadata
+  uint16 public immutable override(IRelayExecutorMetadata) AUTHORITY_ID;
+  /// @inheritdoc IRelayExecutorMetadata
+  bytes32 public immutable override(IRelayExecutorMetadata) DOMAIN;
+  /// @inheritdoc IRelayExecutorMetadata
+  address public immutable override(IRelayExecutorMetadata) ROLLUP;
+  /// @inheritdoc IRelayExecutorMetadata
+  address public immutable override(IRelayExecutorMetadata) VAULT;
 
-  bytes32 private immutable DOMAIN;
+  /// @notice The version of the rollup
+  uint256 public immutable VERSION;
+  /// @notice The Outbox of the rollup
+  IAztecOutbox public immutable OUTBOX;
+  /// @notice The L2 contract that authorizes payments
+  bytes32 public immutable LEDGER;
 
   mapping(bytes32 requestId => Receipt receipt) private receipts;
 
   bool private transient isExecuting;
 
+  error RelayExecutor__InvalidRollup(address rollup);
   error RelayExecutor__InvalidVault();
   error RelayExecutor__InvalidLedger(bytes32 ledger);
   error RelayExecutor__AlreadyExecuting();
@@ -80,16 +87,17 @@ contract RelayExecutor is IRelayExecutor {
   /**
    * @param _rollup - The rollup that the requests come from
    * @param _ledger - The address of the ledger on L2
-   * @param _vault - The address of the vault. The vault can be deployed later, since it needs to know this contract
-   * too.
+   * @param _vault - The address of the vault, which may have no code yet, since it needs to know this contract too
    * @param _authorityId - The ID that the vault will bind to this contract
    */
   constructor(IAztecRollup _rollup, bytes32 _ledger, address _vault, uint16 _authorityId) {
+    require(address(_rollup).code.length > 0, RelayExecutor__InvalidRollup(address(_rollup)));
     require(_vault != address(0), RelayExecutor__InvalidVault());
     require(_ledger != 0 && isCanonicalField(_ledger), RelayExecutor__InvalidLedger(_ledger));
 
     ROLLUP = address(_rollup);
     VERSION = _rollup.getVersion();
+    OUTBOX = _rollup.getOutbox();
     LEDGER = _ledger;
     VAULT = _vault;
     AUTHORITY_ID = _authorityId;
@@ -126,11 +134,11 @@ contract RelayExecutor is IRelayExecutor {
     return (receipt.payee, receipt.gasPayment);
   }
 
-  /// @inheritdoc IRelayExecutor
+  /// @inheritdoc IRelayExecutorMetadata
   function getMaxOverheadGas(uint32 _maxArgsLen, uint32 _fixedArgsLength, uint8 _flags, uint8 _messageCount)
     external
     pure
-    override(IRelayExecutor)
+    override(IRelayExecutorMetadata)
     returns (uint32)
   {
     requireSupportedFlags(_flags);

@@ -69,6 +69,7 @@ contract StorageTarget {
 
 contract PricedRollup {
   uint256 public constant getVersion = 6;
+  address public constant getOutbox = address(0xb0c5);
   uint256 public getEthPerFeeAsset;
 
   function setEthPerFeeAsset(uint256 _ethPerFeeAsset) external {

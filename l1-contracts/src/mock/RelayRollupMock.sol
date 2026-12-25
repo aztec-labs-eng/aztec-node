@@ -23,4 +23,9 @@ contract RelayRollupMock {
   function getEthPerFeeAsset() external view returns (uint256) {
     return ETH_PER_FEE_ASSET;
   }
+
+  /// @dev There is no Outbox either, so any address does
+  function getOutbox() external view returns (address) {
+    return address(this);
+  }
 }

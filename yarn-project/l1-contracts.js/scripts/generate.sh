@@ -9,6 +9,7 @@ contracts=(
   IAztecOutbox
   IAztecRollup
   IRelayExecutor
+  IRelayExecutorMetadata
   IRelayResolver
   IRelayVault
   RelayExecutor

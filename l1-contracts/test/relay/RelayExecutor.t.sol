@@ -4,6 +4,7 @@ pragma solidity >=0.8.27;
 import {RelayTargetMock} from "@aztec-node/mock/RelayTargetMock.sol";
 import {RelayExecutor} from "@aztec-node/relay/RelayExecutor.sol";
 import {IAztecOutbox} from "@aztec-node/relay/interfaces/IAztecOutbox.sol";
+import {IAztecRollup} from "@aztec-node/relay/interfaces/IAztecRollup.sol";
 import {IRelayExecutor, RelayCall} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
 import {RelayCallLib} from "@aztec-node/relay/libraries/RelayCallLib.sol";
 import {RelayGasLib} from "@aztec-node/relay/libraries/RelayGasLib.sol";
@@ -104,15 +105,36 @@ contract RelayExecutorTest is ExecutorFixture {
     deployExecutor();
   }
 
-  function test_KnowsItsDeployment() external view {
+  function test_KnowsItsDeployment() external {
     assertEq(executor.ROLLUP(), address(rollup));
     assertEq(executor.VERSION(), ROLLUP_VERSION);
     assertEq(executor.LEDGER(), LEDGER);
+    assertEq(address(executor.OUTBOX()), address(outbox));
     assertEq(executor.VAULT(), vault);
     assertEq(executor.AUTHORITY_ID(), 0);
+    assertEq(new RelayExecutor(rollup, LEDGER, vault, type(uint16).max).AUTHORITY_ID(), type(uint16).max);
+  }
+
+  /// @dev Requests of one deployment have other IDs in any other
+  function test_HasTheDomainOfItsDeployment() external {
+    assertEq(executor.DOMAIN(), RelayRequestLib.computeDomain(block.chainid, ROLLUP_VERSION, LEDGER, vault));
+    assertNotEq(executor.DOMAIN(), new RelayExecutor(rollup, APP, vault, 0).DOMAIN());
+    assertNotEq(executor.DOMAIN(), new RelayExecutor(rollup, LEDGER, payee, 0).DOMAIN());
+  }
+
+  function testFuzz_HasNoReceiptOfUnknownRequests(bytes32 _requestId) external {
+    checkNoReceipt(_requestId);
+    checkNoReceipt(0);
+    checkNoReceipt(bytes32(type(uint256).max));
+    executor.execute(buildSimpleCall(address(target)), payee);
+    checkNoReceipt(_requestId);
+    checkNoReceipt(0);
   }
 
   function test_RevertWhen_TheDeploymentIsInvalid() external {
+    address noCode = makeAddr("no code");
+    vm.expectRevert(abi.encodeWithSelector(RelayExecutor.RelayExecutor__InvalidRollup.selector, noCode));
+    new RelayExecutor(IAztecRollup(noCode), LEDGER, vault, 0);
     vm.expectRevert(RelayExecutor.RelayExecutor__InvalidVault.selector);
     new RelayExecutor(rollup, LEDGER, address(0), 0);
     vm.expectRevert(abi.encodeWithSelector(RelayExecutor.RelayExecutor__InvalidLedger.selector, bytes32(0)));
@@ -568,5 +590,11 @@ contract RelayExecutorTest is ExecutorFixture {
 
   function hashPair(bytes32 _left, bytes32 _right) private pure returns (bytes32) {
     return Hash.sha256ToField(bytes.concat(_left, _right));
+  }
+
+  function checkNoReceipt(bytes32 _requestId) private view {
+    (address storedPayee, uint96 gasPayment) = executor.getReceipt(_requestId);
+    assertEq(storedPayee, address(0));
+    assertEq(gasPayment, 0);
   }
 }

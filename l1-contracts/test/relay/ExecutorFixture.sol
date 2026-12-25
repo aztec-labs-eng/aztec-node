@@ -35,8 +35,9 @@ abstract contract ExecutorFixture is RollupFixture {
     vm.fee(1 gwei);
     vm.txGasPrice(2 gwei);
     deployRollup();
-    // The fixture does not run the constructor of the rollup, which sets the version.
+    // The fixture does not run the constructor of the rollup, which sets the version and the Outbox.
     vm.mockCall(address(rollup), abi.encodeCall(IAztecRollup.getVersion, ()), abi.encode(ROLLUP_VERSION));
+    vm.mockCall(address(rollup), abi.encodeCall(IAztecRollup.getOutbox, ()), abi.encode(outbox));
     executor = new RelayExecutor(rollup, LEDGER, vault, 0);
   }
 

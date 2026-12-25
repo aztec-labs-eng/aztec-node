@@ -28,8 +28,8 @@ import {
 import { privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
-import { RELAY_EXECUTOR_ABI } from './abi.js';
-import { type RelayDeployment, computeRelayRequestId } from './commitments.js';
+import { RELAY_EXECUTOR_ABI, RELAY_EXECUTOR_METADATA_ABI } from './abi.js';
+import { type RelayDeployment, computeRelayDomain, computeRelayRequestId } from './commitments.js';
 import { type RelayCore, type RelayTerms, packRelayTerms } from './core.js';
 import { type RelayerInputs, buildRelayCall, encodeExecuteCalldata } from './executor.js';
 import { RelayFlag } from './flags.js';
@@ -118,6 +118,15 @@ describe.each(['prague', 'amsterdam'])('relay executor with the rules of %s', ha
     await anvil?.stop();
   });
 
+  it('has the domain that the codec computes', async () => {
+    const domain = await client.readContract({
+      address: executor,
+      abi: RELAY_EXECUTOR_METADATA_ABI,
+      functionName: 'DOMAIN',
+    });
+    expect(domain).toEqual(computeRelayDomain(deployment).toString());
+  });
+
   it.each(cases)(
     'executes the calldata of the codec with %s',
     async (_name, { witnesses, relayerResolvedArgs, ...rest }) => {
@@ -157,7 +166,7 @@ describe.each(['prague', 'amsterdam'])('relay executor with the rules of %s', ha
 
       const overhead = await client.readContract({
         address: executor,
-        abi: RELAY_EXECUTOR_ABI,
+        abi: RELAY_EXECUTOR_METADATA_ABI,
         functionName: 'getMaxOverheadGas',
         args: [maxArgsLen, fixedArgs.length, payload.flags, witnesses.length],
       });
