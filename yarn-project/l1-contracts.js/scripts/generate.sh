@@ -11,7 +11,10 @@ contracts=(
   IRelayExecutor
   IRelayResolver
   IRelayVault
+  RelayExecutor
   RelayRequestHarness
+  RelayRollupMock
+  RelayTargetMock
 )
 
 out=../../l1-contracts/out
