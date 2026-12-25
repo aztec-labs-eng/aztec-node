@@ -33,11 +33,13 @@ contract RequestMessageTest is RelayFixtures {
 
   function checkConsume(RequestCase memory _case) private {
     vm.chainId(_case.deployment.l1ChainId);
-    DataStructures.L2ToL1Msg memory message = DataStructures.L2ToL1Msg({
-      sender: DataStructures.L2Actor({actor: _case.deployment.ledger, version: _case.deployment.rollupVersion}),
-      recipient: DataStructures.L1Actor({actor: _case.deployment.vault, chainId: _case.deployment.l1ChainId}),
-      content: harness.computeRequestId(_case.domain, _case.request)
-    });
+    DataStructures.L2ToL1Msg memory message = harness.buildRequestMessage(
+      _case.deployment.l1ChainId,
+      _case.deployment.rollupVersion,
+      _case.deployment.ledger,
+      _case.deployment.vault,
+      harness.computeRequestId(_case.domain, _case.request)
+    );
     assertEq(Hash.sha256ToField(message), _case.leaf, _case.name);
 
     bytes32[] memory path = new bytes32[](5);

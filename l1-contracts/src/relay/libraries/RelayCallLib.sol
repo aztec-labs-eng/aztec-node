@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity >=0.8.27;
 
+import {IAztecOutbox} from "@aztec-node/relay/interfaces/IAztecOutbox.sol";
 import {RelayCall} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
 import {RelayGasLib} from "@aztec-node/relay/libraries/RelayGasLib.sol";
 import {
@@ -12,6 +13,7 @@ import {
 } from "@aztec-node/relay/RelayTypes.sol";
 import {Constants} from "@aztec/core/libraries/ConstantsGen.sol";
 import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
+import {MerkleLib} from "@aztec/core/libraries/crypto/MerkleLib.sol";
 
 /**
  * @notice What the descriptor of a request says about its call, besides the type that selects the off-chain handler
@@ -56,7 +58,30 @@ library RelayCallLib {
   error RelayCall__InvalidDescriptor(bytes32 descriptor);
   error RelayCall__InvalidWitness(uint256 index);
   error RelayCall__TrailingWitnessBytes(uint256 length);
+  error RelayCall__InvalidRequestWitness();
+  error RelayCall__MissingRoot(uint256 epoch, uint256 numCheckpointsInEpoch);
   error RelayCall__UnexpectedResolvedArgs();
+
+  /**
+   * @notice Checks that a proven epoch has a message, without consuming it
+   * @dev Reverts if the Outbox has no root for the checkpoints of the witness. If the root covers too few of them for
+   * the message, no path leads from it to the root, so it reverts as for any wrong path.
+   * @param _outbox - The Outbox
+   * @param _messageHash - The hash of the message
+   * @param _packed - The witness of the message, whose format is valid
+   */
+  function requireProvenMessage(IAztecOutbox _outbox, bytes32 _messageHash, bytes calldata _packed) internal view {
+    (uint256 epoch, uint256 numCheckpointsInEpoch, uint256 leafIndex, uint256 pathLength) =
+      loadWitnessHeader(_packed, 0);
+    bytes32[] calldata path;
+    assembly ("memory-safe") {
+      path.offset := add(_packed.offset, WITNESS_HEADER_LENGTH)
+      path.length := pathLength
+    }
+    bytes32 root = _outbox.getRootData(epoch, numCheckpointsInEpoch);
+    require(root != 0, RelayCall__MissingRoot(epoch, numCheckpointsInEpoch));
+    MerkleLib.verifyMembership(path, _messageHash, leafIndex, root);
+  }
 
   /**
    * @notice Checks that the calldata of the current call to `execute` is the canonical encoding of its arguments
@@ -187,21 +212,37 @@ library RelayCallLib {
     writeBytes(cursor, _relayCall.relayerResolvedArgs);
   }
 
+  /**
+   * @notice Checks that the bytes are exactly one packed witness, whatever it leads to
+   * @param _packed - The witness of the request itself
+   */
+  function requireValidRequestWitness(bytes calldata _packed) internal pure {
+    (bool isValid, uint256 end) = checkWitness(_packed, 0);
+    require(isValid && end == _packed.length, RelayCall__InvalidRequestWitness());
+  }
+
   /// @dev Checks that packed witnesses are as many as expected, and that nothing follows them
   function requireValidWitnesses(bytes calldata _packed, uint256 _count) private pure {
     uint256 start = 0;
     for (uint256 i = 0; i < _count; i++) {
-      require(start + WITNESS_HEADER_LENGTH <= _packed.length, RelayCall__InvalidWitness(i));
-      (, uint256 numCheckpointsInEpoch, uint256 leafIndex, uint256 pathLength) = loadWitnessHeader(_packed, start);
-      start += WITNESS_HEADER_LENGTH + WORD * pathLength;
-      require(
-        start <= _packed.length && pathLength >= MIN_WITNESS_PATH_LENGTH && pathLength <= MAX_WITNESS_PATH_LENGTH
-          && numCheckpointsInEpoch >= 1 && numCheckpointsInEpoch <= Constants.MAX_CHECKPOINTS_PER_EPOCH
-          && leafIndex >> pathLength == 0,
-        RelayCall__InvalidWitness(i)
-      );
+      bool isValid;
+      (isValid, start) = checkWitness(_packed, start);
+      require(isValid, RelayCall__InvalidWitness(i));
     }
     require(start == _packed.length, RelayCall__TrailingWitnessBytes(_packed.length - start));
+  }
+
+  /// @dev Checks the format of the packed witness that starts at a position. The end only makes sense if it is valid.
+  function checkWitness(bytes calldata _packed, uint256 _start) private pure returns (bool isValid, uint256 end) {
+    end = _start + WITNESS_HEADER_LENGTH;
+    if (end > _packed.length) {
+      return (false, end);
+    }
+    (, uint256 numCheckpointsInEpoch, uint256 leafIndex, uint256 pathLength) = loadWitnessHeader(_packed, _start);
+    end += WORD * pathLength;
+    isValid = end <= _packed.length && pathLength >= MIN_WITNESS_PATH_LENGTH && pathLength <= MAX_WITNESS_PATH_LENGTH
+      && numCheckpointsInEpoch >= 1 && numCheckpointsInEpoch <= Constants.MAX_CHECKPOINTS_PER_EPOCH
+      && leafIndex >> pathLength == 0;
   }
 
   /// @dev Writes packed witnesses as the encoding of an `OutboxWitness[]`, without its offset

@@ -349,11 +349,6 @@ contract RelayExecutorCalldataTest is ExecutorFixture, RelayFixtures {
     assertEq(result, abi.encodeWithSelector(RelayCallLib.RelayCall__NonCanonicalCalldata.selector));
   }
 
-  function expectError(RelayCall memory _relayCall, bytes memory _error) private {
-    vm.expectRevert(_error);
-    executor.execute(_relayCall, payee);
-  }
-
   function buildWitnessCall(uint8 _count) private returns (RelayCall memory) {
     return buildCall(address(target), 0x11223344, 1, _count, abi.encode(32));
   }

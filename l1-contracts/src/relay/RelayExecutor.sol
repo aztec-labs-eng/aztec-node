@@ -8,8 +8,9 @@ import {IRelayExecutorMetadata} from "@aztec-node/relay/interfaces/IRelayExecuto
 import {CallDescriptor, RelayCallLib} from "@aztec-node/relay/libraries/RelayCallLib.sol";
 import {GasPrices, OverheadParams, RelayGasLib} from "@aztec-node/relay/libraries/RelayGasLib.sol";
 import {RelayRequestLib, RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
-import {RelayRequest, RESOLVED_ARGS_FLAG, WITNESSES_FLAG} from "@aztec-node/relay/RelayTypes.sol";
+import {REQUIRE_PROVEN_FLAG, RelayRequest, RESOLVED_ARGS_FLAG, WITNESSES_FLAG} from "@aztec-node/relay/RelayTypes.sol";
 import {Constants} from "@aztec/core/libraries/ConstantsGen.sol";
+import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
 import {Math} from "@oz/utils/math/Math.sol";
 
 /**
@@ -17,8 +18,8 @@ import {Math} from "@oz/utils/math/Math.sol";
  * @author Aztec Labs
  * @notice Executes the calls of relay requests, once each, and keeps for good a receipt of what to pay for their gas
  * @dev It has no owner, and makes any call that it is asked for. So it must never hold funds or have any permission,
- * since anyone could use them. It does not know if a request was ever made on L2: only the vault checks that,
- * when it pays. Requests that expose their context to the target or require a proof are not supported yet.
+ * since anyone could use them. It only knows if a request was made on L2 if the request asks to check that,
+ * but the vault always does before it pays. Requests that expose their context to the target are not supported yet.
  */
 contract RelayExecutor is IRelayExecutor, IRelayExecutorMetadata {
   struct Receipt {
@@ -210,7 +211,6 @@ contract RelayExecutor is IRelayExecutor, IRelayExecutorMetadata {
 
     CallDescriptor memory descriptor = RelayCallLib.unpackDescriptor(_relayCall.descriptor);
     requireSupportedFlags(descriptor.flags);
-    require(_relayCall.requestWitness.length == 0, RelayExecutor__UnexpectedRequestWitness());
     execution.targetGas = RelayGasLib.computeTargetGas(
       OverheadParams({
         maxArgsLen: terms.maxArgsLen,
@@ -222,6 +222,12 @@ contract RelayExecutor is IRelayExecutor, IRelayExecutorMetadata {
       }),
       terms.maxTotalGasLimit
     );
+    bool requiresProven = RelayGasLib.hasFlag(descriptor.flags, REQUIRE_PROVEN_FLAG);
+    if (requiresProven) {
+      RelayCallLib.requireValidRequestWitness(_relayCall.requestWitness);
+    } else {
+      require(_relayCall.requestWitness.length == 0, RelayExecutor__UnexpectedRequestWitness());
+    }
     // It has to be checked again before the call, but there is no point in going on without it.
     requireGasFor(execution.targetGas);
     uint256 argsLength = RelayCallLib.computeTargetArgsLength(_relayCall, descriptor);
@@ -233,6 +239,14 @@ contract RelayExecutor is IRelayExecutor, IRelayExecutorMetadata {
 
     bytes32 payloadHash = RelayCallLib.computePayloadHash(_relayCall);
     require(payloadHash == request.payloadHash, RelayExecutor__PayloadHashMismatch(request.payloadHash, payloadHash));
+
+    if (requiresProven) {
+      // Only the vault can consume the message, when it settles the request.
+      bytes32 messageHash = Hash.sha256ToField(
+        RelayRequestLib.buildRequestMessage(block.chainid, VERSION, LEDGER, VAULT, execution.requestId)
+      );
+      RelayCallLib.requireProvenMessage(OUTBOX, messageHash, _relayCall.requestWitness);
+    }
 
     execution.terms = terms;
     execution.target = descriptor.target;
@@ -263,7 +277,8 @@ contract RelayExecutor is IRelayExecutor, IRelayExecutorMetadata {
   }
 
   function requireSupportedFlags(uint8 _flags) private pure {
-    require(_flags <= WITNESSES_FLAG | RESOLVED_ARGS_FLAG, RelayExecutor__UnsupportedFlags(_flags));
+    uint256 supported = WITNESSES_FLAG | RESOLVED_ARGS_FLAG | REQUIRE_PROVEN_FLAG;
+    require(_flags & ~supported == 0, RelayExecutor__UnsupportedFlags(_flags));
   }
 
   function isCanonicalField(bytes32 _value) private pure returns (bool) {

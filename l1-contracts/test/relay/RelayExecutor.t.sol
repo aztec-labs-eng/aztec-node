@@ -10,11 +10,9 @@ import {RelayCallLib} from "@aztec-node/relay/libraries/RelayCallLib.sol";
 import {RelayGasLib} from "@aztec-node/relay/libraries/RelayGasLib.sol";
 import {RelayRequestLib, RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
 import {OutboxWitness} from "@aztec-node/relay/RelayTypes.sol";
-import {IOutbox} from "@aztec/core/interfaces/messagebridge/IOutbox.sol";
 import {Constants} from "@aztec/core/libraries/ConstantsGen.sol";
 import {DataStructures} from "@aztec/core/libraries/DataStructures.sol";
 import {Errors} from "@aztec/core/libraries/Errors.sol";
-import {Epoch} from "@aztec/core/libraries/TimeLib.sol";
 import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {ExecutorFixture} from "./ExecutorFixture.sol";
@@ -315,6 +313,7 @@ contract RelayExecutorTest is ExecutorFixture {
   /// @dev Executing them as if they had no flag would skip what the app asked for
   function test_RevertWhen_TheFlagsAreNotSupported() external {
     for (uint256 flags = 4; flags < 256; flags++) {
+      if (flags & ~uint256(11) == 0) continue;
       uint8 count = uint8(flags & 1);
       RelayCall memory relayCall = buildSimpleCall(address(target));
       relayCall.descriptor = packDescriptor(1, address(target), 0x11223344, uint8(flags), count);
@@ -545,16 +544,6 @@ contract RelayExecutorTest is ExecutorFixture {
     assertNoReceipt(relayCall);
   }
 
-  function expectError(RelayCall memory _relayCall, bytes memory _error) private {
-    vm.expectRevert(_error);
-    executor.execute(_relayCall, payee);
-  }
-
-  function expectPartialError(RelayCall memory _relayCall, bytes4 _selector) private {
-    vm.expectPartialRevert(_selector);
-    executor.execute(_relayCall, payee);
-  }
-
   /// @dev Inserts a root with messages for the portal, whose contents are consecutive, and returns their witnesses
   function insertMessages(Portal _portal, uint256 _firstContent, uint256 _count)
     private
@@ -578,8 +567,7 @@ contract RelayExecutorTest is ExecutorFixture {
       }
       root = hashPair(root, sibling);
     }
-    vm.prank(address(rollup));
-    IOutbox(address(outbox)).insert(Epoch.wrap(EPOCH), 1, root);
+    insertRoot(EPOCH, 1, root);
   }
 
   function alreadyExecuted(RelayCall memory _relayCall) private view returns (bytes memory) {
@@ -588,10 +576,6 @@ contract RelayExecutorTest is ExecutorFixture {
 
   function payloadMismatch(bytes32 _expected, bytes32 _actual) private pure returns (bytes memory) {
     return abi.encodeWithSelector(RelayExecutor.RelayExecutor__PayloadHashMismatch.selector, _expected, _actual);
-  }
-
-  function hashPair(bytes32 _left, bytes32 _right) private pure returns (bytes32) {
-    return Hash.sha256ToField(bytes.concat(_left, _right));
   }
 
   function checkNoReceipt(bytes32 _requestId) private view {
