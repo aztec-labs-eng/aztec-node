@@ -5,7 +5,7 @@ import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
-import { RelayCodecError, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { RelayCodecError, type SettlementItem, unpackRelayTerms } from '@aztec-labs/relay-lib';
 
 import { aztecToWei } from './call-price.js';
 import type { CanonicalL1State } from './l1-state.js';
@@ -16,7 +16,7 @@ import type { RequestReservations } from './request-reservations.js';
 import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
 import { type RelayRequest, isIncluded } from './request.js';
 import { type ReadySettlement, sumIncome } from './settlement-batch.js';
-import { type SettlementItem, evaluateSettlements } from './settlement.js';
+import { evaluateSettlements } from './settlement.js';
 
 /** Most requests to look at in a pass. The node reads a whole epoch to prove the message of a new one. */
 const MAX_CHECKS_PER_PASS = 50;

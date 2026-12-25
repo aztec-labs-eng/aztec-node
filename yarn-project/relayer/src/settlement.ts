@@ -1,22 +1,8 @@
-import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { type OutboxWitness, RELAY_VAULT_ABI, type RelayCore, relayCoreToAbi } from '@aztec-labs/relay-lib';
-import {
-  type Hex,
-  type Log,
-  decodeErrorResult,
-  encodeFunctionData,
-  isAddressEqual,
-  parseAbi,
-  parseEventLogs,
-  size,
-  slice,
-} from 'viem';
+import { RELAY_VAULT_ABI, type SettlementItem, encodeSettle } from '@aztec-labs/relay-lib';
+import { type Hex, type Log, decodeErrorResult, isAddressEqual, parseAbi, parseEventLogs, size, slice } from 'viem';
 
 import type { CanonicalL1State } from './l1-state.js';
-
-/** What the vault takes to settle a request. All of it is public, and none of it is the payload. */
-export type SettlementItem = { readonly id: Fr; readonly core: RelayCore; readonly witness: OutboxWitness };
 
 /** An amount of AZTEC, in its base units, that an address receives. */
 export type SettlementPayment = {
@@ -47,14 +33,6 @@ const EXPECTED_ERRORS_ABI = parseAbi([
   'error Outbox__AlreadyNullified(uint256 epoch, uint256 leafId)',
   'error Outbox__NothingToConsumeAtEpoch(uint256 epoch)',
 ]);
-
-export function encodeSettle(items: Pick<SettlementItem, 'core' | 'witness'>[]): Hex {
-  return encodeFunctionData({
-    abi: RELAY_VAULT_ABI,
-    functionName: 'settle',
-    args: [items.map(({ core, witness }) => ({ request: relayCoreToAbi(core), paymentWitness: witness }))],
-  });
-}
 
 /**
  * Asks the vault what it would do with each request, in a transaction after those of the previous ones. Does not know the

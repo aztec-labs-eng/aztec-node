@@ -4,6 +4,7 @@ import { readTestData, writeTestData } from '@aztec-labs/foundation/testing/file
 import { MAX_TXS_PER_CHECKPOINT } from '@aztec-labs/stdlib/deserialization';
 import { type Hex, hexToNumber, size } from 'viem';
 
+import type { RelayTerms } from './core.js';
 import type { RelayErrorReason } from './errors.js';
 import {
   MAX_OUTER_GAS_LIMIT,
@@ -17,7 +18,8 @@ import {
   computeRequiredGasLimit,
   computeTargetGas,
 } from './gas.js';
-import { EXECUTOR_GAS_COEFFICIENTS } from './gas_coefficients.js';
+import { EXECUTOR_GAS_COEFFICIENTS, SETTLEMENT_GAS_COEFFICIENTS } from './gas_coefficients.js';
+import { computeCost } from './quotes.js';
 import { MAX_WITNESS_PATH_LENGTH, MIN_WITNESS_PATH_LENGTH } from './witness.js';
 
 type Case<Expected = Record<string, string>> = { name: string; description: string; expected: Expected };
@@ -33,6 +35,15 @@ type PaymentJson = {
   maxAztecPerGas: string;
   maxPriorityAztecPerGas: string;
 };
+type OutcomeJson = {
+  maxTotalGasLimit: string;
+  maxAztecPerGas: string;
+  relayTip: string;
+  latencyTip: string;
+  /** Absent if nobody executed the request. */
+  gasPayment?: string;
+  isLatencyTipEarned: boolean;
+};
 type InvalidCase = { name: string; description: string; operation: string; input: never; reason: RelayErrorReason };
 type GasFixtures = {
   schemaVersion: number;
@@ -42,6 +53,8 @@ type GasFixtures = {
   sections: SectionCase[];
   charges: (Case & ChargeJson)[];
   payments: (Case & PaymentJson)[];
+  settlementCoefficients: Record<string, string>;
+  outcomes: (Case & OutcomeJson)[];
   invalid: InvalidCase[];
 };
 type ExecuteCase = {
@@ -64,8 +77,8 @@ const parseParams = (json: ParamsJson): OverheadParams => ({
   messageCount: Number(json.messageCount),
 });
 
-const computeCoefficients = () =>
-  Object.fromEntries(Object.entries(EXECUTOR_GAS_COEFFICIENTS).map(([name, value]) => [name, value.toString()]));
+const toStrings = (values: Record<string, number | bigint>) =>
+  Object.fromEntries(Object.entries(values).map(([name, value]) => [name, value.toString()]));
 
 function computeQuote({ params: json, targetGas }: Pick<QuoteCase, 'params' | 'targetGas'>) {
   const params = parseParams(json);
@@ -97,6 +110,22 @@ const computePayment = (json: PaymentJson) => ({
   }).toString(),
 });
 
+function computeOutcome({ gasPayment, isLatencyTipEarned, ...json }: OutcomeJson) {
+  const terms: RelayTerms = {
+    maxTotalGasLimit: Number(json.maxTotalGasLimit),
+    maxArgsLen: 0,
+    maxAztecPerGas: BigInt(json.maxAztecPerGas),
+    maxPriorityAztecPerGas: 0n,
+    executionAuthorityId: 0,
+    relayTip: BigInt(json.relayTip),
+    deadline: 1n,
+    latencyTip: BigInt(json.latencyTip),
+    latencyDeadline: 1n,
+  };
+  const outcome = { isLatencyTipEarned, gasPayment: gasPayment === undefined ? undefined : BigInt(gasPayment) };
+  return toStrings(computeCost(terms, outcome));
+}
+
 const update = <T, E>(cases: T[], compute: (testCase: T) => E) =>
   cases.map(testCase => ({ ...testCase, expected: compute(testCase) }));
 
@@ -111,16 +140,19 @@ describe('gas', () => {
     beforeAll(() => {
       const updated = {
         ...fixtures,
-        coefficients: computeCoefficients(),
+        coefficients: toStrings(EXECUTOR_GAS_COEFFICIENTS),
         quotes: update(fixtures.quotes, computeQuote),
         charges: update(fixtures.charges, computeCharge),
         payments: update(fixtures.payments, computePayment),
+        settlementCoefficients: toStrings(SETTLEMENT_GAS_COEFFICIENTS),
+        outcomes: update(fixtures.outcomes, computeOutcome),
       };
       writeTestData(`${FIXTURES_DIR}/gas.json`, JSON.stringify(updated, null, 2) + '\n');
     });
 
-    it('have the coefficients of the executor', () => {
-      expect(computeCoefficients()).toEqual(fixtures.coefficients);
+    it('have the coefficients of the executor and of settlements', () => {
+      expect(toStrings(EXECUTOR_GAS_COEFFICIENTS)).toEqual(fixtures.coefficients);
+      expect(toStrings(SETTLEMENT_GAS_COEFFICIENTS)).toEqual(fixtures.settlementCoefficients);
     });
 
     it.each(fixtures.quotes)('quotes $name', testCase => {
@@ -133,6 +165,10 @@ describe('gas', () => {
 
     it.each(fixtures.payments)('converts $name', testCase => {
       expect(computePayment(testCase)).toEqual(testCase.expected);
+    });
+
+    it.each(fixtures.outcomes)('split the reservation of $name', testCase => {
+      expect(computeOutcome(testCase)).toEqual(testCase.expected);
     });
 
     it.each(fixtures.invalid)('rejects $name in $operation', ({ operation, input, reason }) => {

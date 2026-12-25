@@ -1,11 +1,11 @@
 import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import type { OutboxWitness } from '@aztec-labs/relay-lib';
+import type { OutboxWitness, SettlementItem } from '@aztec-labs/relay-lib';
 import { type Hex, encodeErrorResult, parseAbi } from 'viem';
 
 import type { SimulatedCall, SimulatedTransaction } from './l1-state.js';
-import { type SettlementItem, evaluateSettlements } from './settlement.js';
+import { evaluateSettlements } from './settlement.js';
 import { makeRelayCore } from './test/requests.js';
 
 describe('evaluateSettlements', () => {

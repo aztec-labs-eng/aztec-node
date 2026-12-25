@@ -1,9 +1,10 @@
 import { sumBigint } from '@aztec-labs/foundation/bigint';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { type SettlementItem, encodeSettle } from '@aztec-labs/relay-lib';
 import type { Hex } from 'viem';
 
 import { aztecToWei } from './call-price.js';
-import { type SettlementItem, type SettlementPayment, encodeSettle, getPayments } from './settlement.js';
+import { type SettlementPayment, getPayments } from './settlement.js';
 import type { SimulatedVaultCall } from './vault-sender.js';
 
 /** Its calldata stays well below the size at which the mempool rejects a transaction. */

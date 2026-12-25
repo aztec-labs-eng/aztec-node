@@ -65,6 +65,7 @@ export const RELAY_ERROR_REASONS = [
   'total_gas_limit_too_low',
   'outer_gas_limit_too_high',
   'zero_fee_asset_price',
+  'unknown_executor',
 ] as const;
 
 /** Machine-readable reason for rejecting relay data. */

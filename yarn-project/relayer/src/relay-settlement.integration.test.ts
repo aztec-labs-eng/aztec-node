@@ -18,6 +18,7 @@ import {
   buildRelayCall,
   computeMaxTotalGasLimit,
   encodeExecuteCalldata,
+  encodeSettle,
   toOutboxWitness,
 } from '@aztec-labs/relay-lib';
 import { BlockHash, GENESIS_CHECKPOINT_HEADER_HASH, L2Block } from '@aztec-labs/stdlib/block';
@@ -53,7 +54,6 @@ import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } fro
 import type { RelaySettlementConfig } from './settlement-config.js';
 import { SettlementTracker } from './settlement-tracker.js';
 import { SettlementWorker } from './settlement-worker.js';
-import { encodeSettle } from './settlement.js';
 import { TestL2Chain } from './test/l2_chain.js';
 import { type RelayL1, getTokens, setVaultFunds, startRelayL1 } from './test/relay_l1.js';
 import { makeCapturedRequest, makeExecutionPayload, makeRelayCore } from './test/requests.js';
