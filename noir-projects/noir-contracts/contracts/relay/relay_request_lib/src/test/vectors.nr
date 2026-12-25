@@ -781,3 +781,305 @@ mod bucket_boundaries {
         );
     }
 }
+
+/// Overhead of the executor for the parameters of a request.
+mod gas {
+    use crate::{gas::{coefficients, max_overhead_gas}, test::check_quote};
+
+    #[test]
+    unconstrained fn has_the_shared_coefficients() {
+        assert_eq(coefficients::UNMEASURED_GAS, 120000);
+        assert_eq(coefficients::METERED_BASE_GAS, 60000);
+        assert_eq(coefficients::EXPOSE_CONTEXT_GAS, 2000);
+        assert_eq(coefficients::PER_MESSAGE_GAS, 2000);
+        assert_eq(coefficients::PER_CALLDATA_WORD_GAS, 30);
+        assert_eq(coefficients::PER_TARGET_ARGS_WORD_GAS, 10);
+        assert_eq(coefficients::REQUEST_PROOF_GAS, 30000);
+        assert_eq(coefficients::BASE_MEMORY_WORDS, 64);
+    }
+
+    #[test]
+    unconstrained fn quotes_flags_0() {
+        let params = (4096, 160, 0x00, 0);
+        check_quote(params, (160, 740), 213905);
+    }
+
+    #[test]
+    unconstrained fn quotes_flags_1() {
+        let params = (4096, 160, 0x01, 1);
+        check_quote(params, (1280, 1668), 232197);
+    }
+
+    #[test]
+    unconstrained fn quotes_flags_2() {
+        let params = (4096, 160, 0x02, 0);
+        check_quote(params, (4096, 4644), 318216);
+    }
+
+    #[test]
+    unconstrained fn quotes_flags_3() {
+        let params = (4096, 160, 0x03, 1);
+        check_quote(params, (4096, 4388), 301832);
+    }
+
+    #[test]
+    unconstrained fn quotes_flags_4() {
+        let params = (4096, 160, 0x04, 0);
+        check_quote(params, (160, 740), 215905);
+    }
+
+    #[test]
+    unconstrained fn quotes_flags_5() {
+        let params = (4096, 160, 0x05, 1);
+        check_quote(params, (1280, 1668), 234197);
+    }
+
+    #[test]
+    unconstrained fn quotes_flags_6() {
+        let params = (4096, 160, 0x06, 0);
+        check_quote(params, (4096, 4644), 318216);
+    }
+
+    #[test]
+    unconstrained fn quotes_flags_7() {
+        let params = (4096, 160, 0x07, 1);
+        check_quote(params, (4096, 4388), 301832);
+    }
+
+    #[test]
+    unconstrained fn quotes_flags_8() {
+        let params = (4096, 160, 0x08, 0);
+        check_quote(params, (160, 1668), 259723);
+    }
+
+    #[test]
+    unconstrained fn quotes_flags_9() {
+        let params = (4096, 160, 0x09, 1);
+        check_quote(params, (1280, 2596), 278021);
+    }
+
+    #[test]
+    unconstrained fn quotes_flags_a() {
+        let params = (4096, 160, 0x0a, 0);
+        check_quote(params, (4096, 5572), 377608);
+    }
+
+    #[test]
+    unconstrained fn quotes_flags_b() {
+        let params = (4096, 160, 0x0b, 1);
+        check_quote(params, (4096, 5316), 361224);
+    }
+
+    #[test]
+    unconstrained fn quotes_flags_c() {
+        let params = (4096, 160, 0x0c, 0);
+        check_quote(params, (160, 1668), 261723);
+    }
+
+    #[test]
+    unconstrained fn quotes_flags_d() {
+        let params = (4096, 160, 0x0d, 1);
+        check_quote(params, (1280, 2596), 280021);
+    }
+
+    #[test]
+    unconstrained fn quotes_flags_e() {
+        let params = (4096, 160, 0x0e, 0);
+        check_quote(params, (4096, 5572), 377608);
+    }
+
+    #[test]
+    unconstrained fn quotes_flags_f() {
+        let params = (4096, 160, 0x0f, 1);
+        check_quote(params, (4096, 5316), 361224);
+    }
+
+    #[test]
+    unconstrained fn quotes_eight_messages_flags_1() {
+        let params = (16384, 160, 0x01, 8);
+        check_quote(params, (8896, 8036), 535304);
+    }
+
+    #[test]
+    unconstrained fn quotes_eight_messages_flags_3() {
+        let params = (16384, 160, 0x03, 8);
+        check_quote(params, (16384, 15428), 1008392);
+    }
+
+    #[test]
+    unconstrained fn quotes_eight_messages_flags_9() {
+        let params = (16384, 160, 0x09, 8);
+        check_quote(params, (8896, 8964), 594696);
+    }
+
+    #[test]
+    unconstrained fn quotes_eight_messages_flags_f() {
+        let params = (16384, 160, 0x0f, 8);
+        check_quote(params, (16384, 16356), 1067784);
+    }
+
+    #[test]
+    unconstrained fn quotes_two_messages() {
+        let params = (4096, 160, 0x01, 2);
+        check_quote(params, (2368, 2564), 249944);
+    }
+
+    #[test]
+    unconstrained fn quotes_three_messages() {
+        let params = (4096, 160, 0x01, 3);
+        check_quote(params, (3456, 3492), 268253);
+    }
+
+    #[test]
+    unconstrained fn quotes_no_arguments() {
+        let params = (0, 0, 0x00, 0);
+        check_quote(params, (0, 580), 211112);
+    }
+
+    #[test]
+    unconstrained fn quotes_resolved_empty_only() {
+        let params = (32, 0, 0x02, 0);
+        check_quote(params, (32, 580), 211125);
+    }
+
+    #[test]
+    unconstrained fn quotes_fixed_not_padded() {
+        let params = (4096, 161, 0x02, 0);
+        check_quote(params, (4065, 4644), 318216);
+    }
+
+    #[test]
+    unconstrained fn quotes_shortest_path_only() {
+        let params = (544, 160, 0x01, 1);
+        check_quote(params, (544, 932), 219339);
+    }
+
+    #[test]
+    unconstrained fn quotes_one_byte_below_a_sibling() {
+        let params = (575, 160, 0x01, 1);
+        check_quote(params, (544, 932), 219339);
+    }
+
+    #[test]
+    unconstrained fn quotes_one_more_sibling() {
+        let params = (576, 160, 0x01, 1);
+        check_quote(params, (576, 964), 219897);
+    }
+
+    #[test]
+    unconstrained fn quotes_longest_path_exact() {
+        let params = (1280, 160, 0x01, 1);
+        check_quote(params, (1280, 1668), 232197);
+    }
+
+    #[test]
+    unconstrained fn quotes_one_byte_below_the_longest_path() {
+        let params = (1279, 160, 0x01, 1);
+        check_quote(params, (1248, 1636), 231637);
+    }
+
+    #[test]
+    unconstrained fn quotes_eight_shortest_paths_only() {
+        let params = (2848, 0, 0x01, 8);
+        check_quote(params, (2848, 1988), 252327);
+    }
+
+    #[test]
+    unconstrained fn quotes_tuple_minimum() {
+        let params = (640, 160, 0x03, 1);
+        check_quote(params, (640, 932), 219379);
+    }
+
+    #[test]
+    unconstrained fn quotes_largest_static() {
+        let params = (65536, 65536, 0x00, 0);
+        check_quote(params, (65536, 66116), 4252424);
+    }
+
+    #[test]
+    unconstrained fn quotes_largest_resolved() {
+        let params = (65536, 0, 0x02, 0);
+        check_quote(params, (65536, 66084), 4250376);
+    }
+
+    #[test]
+    unconstrained fn quotes_largest_tuple() {
+        let params = (65536, 0, 0x0f, 8);
+        check_quote(params, (65536, 65508), 4213512);
+    }
+
+    #[test(should_fail_with = "Too many messages")]
+    unconstrained fn rejects_nine_messages() {
+        let _ = max_overhead_gas(65536, 0, 0x01, 9);
+    }
+
+    #[test(should_fail_with = "Too many messages")]
+    unconstrained fn rejects_most_messages_in_a_descriptor() {
+        let _ = max_overhead_gas(65536, 0, 0x01, 255);
+    }
+
+    #[test(should_fail_with = "Unsupported flags")]
+    unconstrained fn rejects_lowest_unknown_flag() {
+        let _ = max_overhead_gas(4096, 160, 0x10, 0);
+    }
+
+    #[test(should_fail_with = "Unsupported flags")]
+    unconstrained fn rejects_every_flag_bit() {
+        let _ = max_overhead_gas(4096, 160, 0xff, 1);
+    }
+
+    #[test(should_fail_with = "The witnesses flag does not match the number of messages")]
+    unconstrained fn rejects_witnesses_flag_without_messages() {
+        let _ = max_overhead_gas(4096, 160, 0x01, 0);
+    }
+
+    #[test(should_fail_with = "The witnesses flag does not match the number of messages")]
+    unconstrained fn rejects_messages_without_witnesses_flag() {
+        let _ = max_overhead_gas(4096, 160, 0x0a, 1);
+    }
+
+    #[test(should_fail_with = "The arguments limit is too high")]
+    unconstrained fn rejects_limit_above_the_maximum() {
+        let _ = max_overhead_gas(65537, 160, 0x00, 0);
+    }
+
+    #[test(should_fail_with = "The arguments limit is too high")]
+    unconstrained fn rejects_largest_limit() {
+        let _ = max_overhead_gas(4294967295, 160, 0x02, 0);
+    }
+
+    #[test(should_fail_with = "The arguments do not fit in their limit")]
+    unconstrained fn rejects_fixed_args_above_the_limit() {
+        let _ = max_overhead_gas(159, 160, 0x00, 0);
+    }
+
+    #[test(should_fail_with = "The arguments do not fit in their limit")]
+    unconstrained fn rejects_fixed_args_far_above_the_limit() {
+        let _ = max_overhead_gas(65536, 65537, 0x00, 0);
+    }
+
+    #[test(should_fail_with = "The arguments do not fit in their limit")]
+    unconstrained fn rejects_largest_fixed_args() {
+        let _ = max_overhead_gas(65536, 4294967295, 0x02, 0);
+    }
+
+    #[test(should_fail_with = "The arguments do not fit in their limit")]
+    unconstrained fn rejects_no_room_for_the_shortest_path() {
+        let _ = max_overhead_gas(543, 160, 0x01, 1);
+    }
+
+    #[test(should_fail_with = "The arguments do not fit in their limit")]
+    unconstrained fn rejects_no_room_for_empty_resolved_args() {
+        let _ = max_overhead_gas(191, 160, 0x02, 0);
+    }
+
+    #[test(should_fail_with = "The arguments do not fit in their limit")]
+    unconstrained fn rejects_no_room_for_the_tuple() {
+        let _ = max_overhead_gas(639, 160, 0x03, 1);
+    }
+
+    #[test(should_fail_with = "The arguments do not fit in their limit")]
+    unconstrained fn rejects_no_room_for_eight_paths() {
+        let _ = max_overhead_gas(2847, 0, 0x01, 8);
+    }
+}

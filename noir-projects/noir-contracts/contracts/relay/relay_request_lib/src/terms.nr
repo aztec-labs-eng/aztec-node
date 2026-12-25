@@ -15,8 +15,8 @@ global TWO_POW_40: u64 = 1 << 40;
 /// the limits below when it issues a request, while [`pack`](RelayTerms::pack) only checks that the values fit.
 #[derive(Deserialize, Eq, Serialize)]
 pub struct RelayTerms {
-    /// Gas units that cover the target call and the most that the executor can spend around it. Each executor
-    /// publishes the latter.
+    /// Gas units that cover the target call and the most that the executor can spend around it. For the initial
+    /// executor, the latter is [`max_overhead_gas`](crate::gas::max_overhead_gas).
     pub max_total_gas_limit: u32,
     /// Limit on the encoded arguments of the target call, in bytes, including those that the relayer appends.
     pub max_args_len: u32,

@@ -13,6 +13,9 @@
       "path": "../stdlib"
     },
     {
+      "path": "../constants"
+    },
+    {
       "path": "../ethereum"
     },
     {

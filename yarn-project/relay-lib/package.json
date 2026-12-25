@@ -31,6 +31,7 @@
   },
   "devDependencies": {
     "@aztec-foundation/l1-artifacts": "0.1.0-dummy",
+    "@aztec-labs/constants": "workspace:^",
     "@aztec-labs/ethereum": "workspace:^",
     "@aztec-labs/l1-contracts.js": "workspace:^",
     "@aztec-labs/noir-contracts.js": "workspace:^",

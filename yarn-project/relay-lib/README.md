@@ -1,6 +1,6 @@
 # Relay Lib
 
-Codec for version 1 of relay requests, by which an L2 contract pays for an L1 call or for a fast proof. It is pure: it does not access the network, quote fees or sign anything.
+Codec for version 1 of relay requests, by which an L2 contract pays for an L1 call or for a fast proof. It also computes the gas that executions quote and charge. It is pure: it does not access the network or sign anything.
 
 | Module | What it covers |
 |---|---|
@@ -10,6 +10,7 @@ Codec for version 1 of relay requests, by which an L2 contract pays for an L1 ca
 | `payload_stream`, `references`, `debit_call` | How the payload and the core travel in the calldata of the ledger's public debit call |
 | `ledger` | Selectors of the ledger's debit function and event |
 | `witness`, `target_args`, `executor` | The call to the L1 executor, and the arguments that the executor passes to the target |
+| `gas`, `gas_coefficients` | The most gas that the executor spends around the target call, what it charges, and the limit of the transactions to it |
 | `abi` | Interfaces of the L1 executor, vault and resolver |
 
 Every rejection is a `RelayCodecError` with a `reason` to branch on.
@@ -30,6 +31,21 @@ Rules that only affect execution belong to the last step. For example, a request
 
 The caller still has to check that both the contract that the call is for and its sender are the trusted ledger, and that the transaction sent the payment message. The check of the sender matters because any contract can enqueue a call to the debit function of the ledger. That call reverts, but it is still part of the transaction, and it can have the core of a real request next to another payload. The payment message is the one whose hash is `computeLedgerMessageLeaf(computeRelayRequestId(core, deployment), deployment)`.
 
+## Gas
+
+An app sets `maxTotalGasLimit` to `computeMaxTotalGasLimit(params, targetGas)`, and the executor gives the target exactly `targetGas`. The difference is the most that the executor can spend around the call, which only depends on what the request commits to. The model is the same in the Solidity library `RelayGasLib` and in the function `max_overhead_gas` of the Noir library, which does not compute charges.
+
+- It prices a transaction that calls the executor directly, with the higher cost of each item before and after Amsterdam. The prices do not change when it activates.
+- `computeReimbursableGas` takes the length of the actual calldata and the gas that the executor measured, so a request can cost less than its limit.
+- Call `assertOuterGasLimit` with the final gas limit of every transaction before signing it. That limit is not the one of the request.
+
+The formulas hold for any executor with the calldata of `IRelayExecutor`. What depends on its bytecode is in `gas_coefficients`, whose values are **provisional**: they are estimates, and nobody should pay for requests with them. To replace them with measurements:
+
+1. Change `src/gas_coefficients.ts`, and run the tests with `AZTEC_GENERATE_TEST_DATA=1` twice. It updates `gas.json` and the vectors for Noir.
+2. Copy the values to `RelayGasCoefficients.sol` and to `gas/coefficients.nr`. The Solidity and Noir tests fail until they match.
+
+`unmeasuredGas` is part of every charge, so it has to be the cost of an ordinary execution. The others are only part of the maximum, and need a margin. Measure `requestProofGas` with a path of `MAX_WITNESS_PATH_LENGTH` siblings, which a test compares with the largest epoch that a node can build. If a new release allows longer paths, that constant has to grow in the three languages, which takes a new executor.
+
 ## Fixtures
 
 `fixtures/v1` has test vectors for every implementation of the format, in any language. Bytes are `0x`-prefixed hex of their exact width, and integers are decimal strings. An optional value that is absent has no key, which is not the same as an empty one (`0x` or `[]`).
@@ -42,6 +58,7 @@ The caller still has to check that both the contract that the call is for and it
 | `debit_calls.json` | Arguments of the debit call without the function selector, and the bucket for payloads of boundary sizes |
 | `ledger_selectors.json` | Selectors of the ledger's debit function and event. A test compares them with the compiled contract. |
 | `execute_calls.json` | Calldata of the executor, and the arguments that the target receives without its selector |
+| `gas.json` | Coefficients of the executor, and the quotes, metered sections, charges and payments that result from them, with their own inputs to reject |
 | `invalid_cases.json` | Inputs to reject. `operation` says how to read `input`, and `reason` is the one in `RelayCodecError`. |
 | `abi_selectors.json` | Function selectors and event topics of the L1 contracts. A test compares them, and the interfaces in `abi`, with the compiled ones in `l1-contracts`. |
 
@@ -50,6 +67,6 @@ The caller still has to check that both the contract that the call is for and it
 - In `execute_calls.json`, `placeholderCalldata` is the target call encoded with an empty value for the argument that the executor appends.
 - The payloads in `bucketBoundaries` are vanilla calls to target `8` with selector `0x11223344`. Byte `i` of the fixed arguments is `(i % 255) + 1`, message `i` has hash `i + 1`, and the first `explicitTxHashCount` messages have transaction hash `100 + i`. The witnesses flag is set if there are messages. `payloadSha256` is the SHA-256 of all the payload fields, padding included, as 32-byte words.
 
-To add a case, append its inputs and run the tests with `AZTEC_GENERATE_TEST_DATA=1`, which fills in `expected` in all files but the agreed vectors, the invalid cases and the selectors. New cases fail in that run and pass in the next one. Check the new values with another implementation before committing them.
+To add a case, append its inputs and run the tests with `AZTEC_GENERATE_TEST_DATA=1`, which fills in `expected` in all files but the agreed vectors, the invalid cases and the selectors. The metered sections in `gas.json` are not updated either, since TypeScript has no use for them. New cases fail in that run and pass in the next one. Check the new values with another implementation before committing them.
 
-The Solidity library `RelayRequestLib`, in `l1-contracts`, reads the requests from these files in its tests. The Noir library `relay_request_lib`, in `noir-projects/noir-contracts/contracts/relay`, is tested with the requests and debit calls, and the ledger with the credits too. Noir tests cannot read JSON, so `noir_vectors.test.ts` writes them to its `src/test/vectors.nr` when it runs with `AZTEC_GENERATE_TEST_DATA=1`, and fails in any other run if that file is out of date. After changing the fixtures, generate a second time, since the first run may read them before they are updated.
+The Solidity libraries `RelayRequestLib` and `RelayGasLib`, in `l1-contracts`, read the requests and the gas cases from these files in their tests. The Noir library `relay_request_lib`, in `noir-projects/noir-contracts/contracts/relay`, is tested with the requests, debit calls and gas quotes, and the ledger with the credits too. Noir tests cannot read JSON, so `noir_vectors.test.ts` writes them to its `src/test/vectors.nr` when it runs with `AZTEC_GENERATE_TEST_DATA=1`, and fails in any other run if that file is out of date. After changing the fixtures, generate a second time, since the first run may read them before they are updated.

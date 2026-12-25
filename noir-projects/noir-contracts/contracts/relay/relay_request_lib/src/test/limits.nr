@@ -1,4 +1,11 @@
-use crate::{payload::{MAX_RELAY_MESSAGES, MessageReference, RelayPayload, VANILLA_PAYLOAD_TYPE}, terms::RelayTerms};
+use crate::{
+    gas::max_overhead_gas,
+    payload::{
+        EXPOSE_CONTEXT_FLAG, MAX_RELAY_MESSAGES, MessageReference, RelayPayload, REQUIRE_PROVEN_FLAG,
+        RESOLVED_ARGS_FLAG, VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG,
+    },
+    terms::RelayTerms,
+};
 use aztec::protocol::address::EthAddress;
 
 global TWO_POW_248: Field = 0x100000000000000000000000000000000000000000000000000000000000000;
@@ -188,4 +195,47 @@ fn unpack_reverts_pack(
     };
     let (a, b) = terms.pack();
     assert_eq(RelayTerms::unpack(a, b), terms);
+}
+
+unconstrained fn max_overhead_gas_unconstrained(
+    max_args_len: u32,
+    fixed_args_len: u32,
+    flags: u8,
+    message_count: u32,
+) -> u32 {
+    max_overhead_gas(max_args_len, fixed_args_len, flags, message_count)
+}
+
+/// Takes inputs that are unknown at compile time, so that it runs the constrained code. The fixtures run the other one.
+#[test]
+fn max_overhead_gas_is_the_same_in_a_circuit(
+    fixed_args_len: u16,
+    spare_len: u16,
+    is_tight: bool,
+    message_count: u8,
+    takes_resolved_args: bool,
+    exposes_context: bool,
+    requires_proof: bool,
+) {
+    let message_count = message_count as u32 % (MAX_RELAY_MESSAGES + 1);
+    let fixed_args_len = fixed_args_len as u32 % 5_000;
+    // The longest paths of eight messages take 5,888 bytes more than the shortest ones.
+    let spare_len = spare_len as u32 % (if is_tight { 6_000 } else { 50_000 });
+    let max_args_len = fixed_args_len + 128 + message_count * (192 + 5 * 32) + spare_len;
+    let mut flags = if message_count > 0 { WITNESSES_FLAG } else { 0 };
+    if takes_resolved_args {
+        flags += RESOLVED_ARGS_FLAG;
+    }
+    if exposes_context {
+        flags += EXPOSE_CONTEXT_FLAG;
+    }
+    if requires_proof {
+        flags += REQUIRE_PROVEN_FLAG;
+    }
+
+    let gas = max_overhead_gas(max_args_len, fixed_args_len, flags, message_count);
+
+    // Safety: this is a test
+    let expected = unsafe { max_overhead_gas_unconstrained(max_args_len, fixed_args_len, flags, message_count) };
+    assert_eq(gas, expected);
 }

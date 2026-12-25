@@ -1,6 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity >=0.8.27;
 
+/// @dev Flag of a request whose target takes the Outbox witnesses of the referenced messages
+uint8 constant WITNESSES_FLAG = 0x01;
+/// @dev Flag of a request whose target takes arguments that the relayer resolves
+uint8 constant RESOLVED_ARGS_FLAG = 0x02;
+/// @dev Flag of a request that the executor exposes to the target during the call
+uint8 constant EXPOSE_CONTEXT_FLAG = 0x04;
+/// @dev Flag of a request whose own message to the vault the executor verifies before the call
+uint8 constant REQUIRE_PROVEN_FLAG = 0x08;
+
+/// @dev Limit on the encoded arguments of any target call, in bytes and without its selector
+uint256 constant MAX_TARGET_ARGS_LENGTH = 65_536;
+/// @dev Most messages that a request can reference
+uint256 constant MAX_RELAY_MESSAGES = 8;
+
+/// @dev Length in bytes of a packed witness without its path
+uint256 constant WITNESS_HEADER_LENGTH = 14;
+/// @dev Bounds of the paths that the executor accepts. The Outbox itself accepts longer ones.
+uint256 constant MIN_WITNESS_PATH_LENGTH = 5;
+uint256 constant MAX_WITNESS_PATH_LENGTH = 28;
+
 /**
  * @notice The payment core of a relay request, as the L2 ledger publishes it
  * @param app - The L2 contract that pays for the request

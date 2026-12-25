@@ -32,10 +32,32 @@ type BoundaryCase = {
   expected: { usedFields: string; bucket: string; payloadSha256: Hex };
 };
 
+type OverheadParams = { maxArgsLen: string; fixedArgsLength: string; flags: Hex; messageCount: string };
+type QuoteCase = {
+  name: string;
+  params: OverheadParams;
+  expected: { maxTargetArgsLength: string; maxCalldataLength: string; maxOverheadGas: string };
+};
+type InvalidGasCase = { name: string; reason: string } & (
+  | { operation: 'computeMaxOverheadGas'; input: OverheadParams }
+  | { operation: 'computeTargetGas' | 'computeGasPayment' }
+);
+
+type GasFixtures = { coefficients: Record<string, string>; quotes: QuoteCase[]; invalid: InvalidGasCase[] };
+
 const FIXTURES_DIR = 'yarn-project/relay-lib/fixtures/v1';
 // @dependency ../../../noir-projects/noir-contracts/contracts/relay/relay_request_lib/src/test/vectors.nr
 const NOIR_FILE = 'noir-projects/noir-contracts/contracts/relay/relay_request_lib/src/test/vectors.nr';
 const DEBIT_PREFIX_ARGS = 6;
+
+/** Messages with which the library rejects the parameters of a quote, by reason. */
+const QUOTE_REJECTIONS = new Map([
+  ['too_many_messages', 'Too many messages'],
+  ['unsupported_flags', 'Unsupported flags'],
+  ['message_flag_mismatch', 'The witnesses flag does not match the number of messages'],
+  ['max_args_len_out_of_range', 'The arguments limit is too high'],
+  ['args_too_long', 'The arguments do not fit in their limit'],
+]);
 
 const readFixtures = (name: string) => JSON.parse(readTestData(`${FIXTURES_DIR}/${name}.json`).toString());
 
@@ -163,10 +185,41 @@ ${credits
 `;
 }
 
+const renderCoefficients = (coefficients: Record<string, string>) => `
+    #[test]
+    unconstrained fn has_the_shared_coefficients() {
+${Object.entries(coefficients)
+  .map(([name, value]) => `        assert_eq(coefficients::${snakeCase(name).toUpperCase()}, ${value});\n`)
+  .join('')}    }
+`;
+
+const renderOverheadParams = ({ maxArgsLen, fixedArgsLength, flags, messageCount }: OverheadParams) =>
+  [maxArgsLen, fixedArgsLength, flags, messageCount].join(', ');
+
+const renderQuote = ({ name, params, expected }: QuoteCase) => `
+    #[test]
+    unconstrained fn quotes_${name}() {
+        let params = (${renderOverheadParams(params)});
+        check_quote(params, (${expected.maxTargetArgsLength}, ${expected.maxCalldataLength}), ${expected.maxOverheadGas});
+    }
+`;
+
+/** The library only computes the maximum overhead, so it has no other gas operations to reject. */
+const renderInvalidQuote = (testCase: InvalidGasCase) =>
+  testCase.operation !== 'computeMaxOverheadGas'
+    ? ''
+    : `
+    #[test(should_fail_with = "${QUOTE_REJECTIONS.get(testCase.reason)}")]
+    unconstrained fn rejects_${testCase.name}() {
+        let _ = max_overhead_gas(${renderOverheadParams(testCase.input)});
+    }
+`;
+
 function renderNoirVectors() {
   const requests: RequestCase[] = [...readFixtures('spec_vectors').requests, ...readFixtures('requests').requests];
   const { calls, bucketBoundaries }: { calls: DebitCase[]; bucketBoundaries: BoundaryCase[] } =
     readFixtures('debit_calls');
+  const { coefficients, quotes, invalid }: GasFixtures = readFixtures('gas');
   return `// DO NOT EDIT. Generated from yarn-project/relay-lib/fixtures/v1, see the README there.
 
 /// Requests with their commitments.
@@ -196,6 +249,11 @@ ${renderCredits(readFixtures('credits'))}}
 mod bucket_boundaries {
     use crate::test::check_boundary;
 ${bucketBoundaries.map(renderBoundary).join('')}}
+
+/// Overhead of the executor for the parameters of a request.
+mod gas {
+    use crate::{gas::{coefficients, max_overhead_gas}, test::check_quote};
+${renderCoefficients(coefficients)}${quotes.map(renderQuote).join('')}${invalid.map(renderInvalidQuote).join('')}}
 `;
 }
 
