@@ -1,14 +1,15 @@
+import { compactArray, maxBy } from '@aztec-labs/foundation/collection';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { backoffGenerator } from '@aztec-labs/foundation/retry';
 import { InterruptibleSleep } from '@aztec-labs/foundation/sleep';
 import { DateProvider, Timer, execWithSignal, withTimeout } from '@aztec-labs/foundation/timer';
-import { type KeystoreManager, SignerError } from '@aztec-labs/node-keystore';
+import type { KeystoreManager } from '@aztec-labs/node-keystore';
 import type { RelayDeployment } from '@aztec-labs/relay-lib';
 import type { RelayerApi, RelayerState, RelayerStatus } from '@aztec-labs/stdlib/interfaces/server';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
-import { BaseError } from 'viem';
 
 import { RelayVaultMismatchError } from './deployment.js';
+import { describeError } from './errors.js';
 import { RelayerMetrics } from './metrics.js';
 import type { RelayerSettings } from './settings.js';
 
@@ -27,7 +28,17 @@ export interface RelayerComponent {
 
   /** Stops the component. Is also called if `start` threw, or if it takes too long and the node is stopping. */
   stop(): Promise<void>;
+
+  /** Returns whether the background work of the component is failing. One that does not have this never reports it. */
+  getHealth?(): RelayerComponentHealth;
 }
+
+export type RelayerComponentHealth = {
+  /** False while the component cannot do its work and tries again. */
+  isWorking: boolean;
+  /** The last error, even if the component works again. Must not have URLs or keys. */
+  lastError?: RelayerStatus['lastError'];
+};
 
 export type RelayerServiceDeps = {
   settings: RelayerSettings;
@@ -81,7 +92,7 @@ export class RelayerService implements RelayerApi {
     this.log = deps.log ?? createLogger('relayer');
     this.retryBackoff = deps.retryBackoff ?? backoffGenerator();
     this.stopTimeoutMs = deps.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
-    new RelayerMetrics(deps.telemetry ?? getTelemetryClient(), () => this.state);
+    new RelayerMetrics(deps.telemetry ?? getTelemetryClient(), () => this.getState());
   }
 
   /** Starts the relayer in the background. Does nothing if it was already started, even if it has been stopped since. */
@@ -110,13 +121,24 @@ export class RelayerService implements RelayerApi {
   }
 
   public getStatus(): Promise<RelayerStatus> {
+    const errors = compactArray([this.lastError, ...this.getHealth().map(({ lastError }) => lastError)]);
     return Promise.resolve({
-      state: this.state,
-      lastError: this.lastError,
+      state: this.getState(),
+      lastError: maxBy(errors, ({ timestamp }) => timestamp),
       deployment: this.deployment,
       publishers: this.settings.publishers,
       payee: this.settings.payee,
     });
+  }
+
+  private getHealth(): RelayerComponentHealth[] {
+    return compactArray(this.components.map(component => component.getHealth?.()));
+  }
+
+  /** A component that fails after it started tries again by itself, without starting the others again. */
+  private getState(): RelayerState {
+    const isWorking = this.state !== 'running' || this.getHealth().every(({ isWorking }) => isWorking);
+    return isWorking ? this.state : 'retrying';
   }
 
   private async run(): Promise<void> {
@@ -220,15 +242,4 @@ export class RelayerService implements RelayerApi {
       return false;
     }
   }
-}
-
-/** Describes an error without the URLs that it mentions, since those of RPCs and signers can hold credentials. */
-function describeError(err: unknown): string {
-  if (err instanceof SignerError) {
-    // Its message has the answer of the server, which can mention the path or the credentials of the request.
-    const code = err.errorCode === undefined ? `HTTP status ${err.statusCode}` : `JSON-RPC code ${err.errorCode}`;
-    return `The remote signer answered ${err.method} with an error: ${code}.`;
-  }
-  const message = err instanceof BaseError ? err.shortMessage : err instanceof Error ? err.message : String(err);
-  return message.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]');
 }
