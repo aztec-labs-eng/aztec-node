@@ -377,6 +377,75 @@ pub mod requests {
     unconstrained fn reproduces_finalize_withdrawal() {
         check_request(finalize_withdrawal());
     }
+
+    pub fn executable_l1_resolver() -> RequestVector<32, 0, 20> {
+        // noir-fmt:ignore
+        RequestVector {
+            deployment: RelayDeployment { l1_chain_id: 1, rollup_version: 6, ledger: AztecAddress::from_field(0x0000000000000000000000000000000000000000000000000000000000000002), vault: EthAddress::from_field(0x0000000000000000000000000000000000000003) },
+            app: AztecAddress::from_field(0x0000000000000000000000000000000000000000000000000000000000000004),
+            salt: 0x0000000000000000000000000000000000000000000000000000000000000005,
+            terms: RelayTerms { max_total_gas_limit: 700000, max_args_len: 4096, max_aztec_per_gas: 100000, max_priority_aztec_per_gas: 12000, execution_authority_id: 0, relay_tip: 200, deadline: 1900086400, latency_tip: 300, latency_deadline: 1900003600 },
+            payload: Option::some(RelayPayload { payload_type: 0x00020001, target: EthAddress::from_field(0x0000000000000000000000000000000000000008), selector: 0x11223344, flags: 0x02, fixed_args: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20], messages: [], handler_data: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0a] }),
+            domain: 0x00b31d5ef777455a57f724cc4963ef92417e3eb15640b61412ef3c16b86e2da6,
+            a: 0x00000000000000000000000000002ee000000000000186a000001000000aae60,
+            b: 0x000000713fc1100000000000000000012c0071410480000000000000000000c8,
+            reservation: 70000000500,
+            payload_hash: 0x003a585a9d5369d095933687af47a9698d7349788cd35bac1bd2dc745bede824,
+            request_id: 0x0091dfa80ba7ca40ed143878863bc0ec549d252eee51c10971cc061957b30c80,
+            leaf: 0x0075ddf091ffd820034110a6bfa29281ca996aff5d1c87fbab68602572924cd1,
+        }
+    }
+
+    #[test]
+    unconstrained fn reproduces_executable_l1_resolver() {
+        check_request(executable_l1_resolver());
+    }
+
+    pub fn executable_plain_http() -> RequestVector<32, 0, 21> {
+        // noir-fmt:ignore
+        RequestVector {
+            deployment: RelayDeployment { l1_chain_id: 1, rollup_version: 6, ledger: AztecAddress::from_field(0x0000000000000000000000000000000000000000000000000000000000000002), vault: EthAddress::from_field(0x0000000000000000000000000000000000000003) },
+            app: AztecAddress::from_field(0x0000000000000000000000000000000000000000000000000000000000000004),
+            salt: 0x0000000000000000000000000000000000000000000000000000000000000005,
+            terms: RelayTerms { max_total_gas_limit: 700000, max_args_len: 4096, max_aztec_per_gas: 100000, max_priority_aztec_per_gas: 12000, execution_authority_id: 0, relay_tip: 200, deadline: 1900086400, latency_tip: 300, latency_deadline: 1900003600 },
+            payload: Option::some(RelayPayload { payload_type: 0x00030001, target: EthAddress::from_field(0x0000000000000000000000000000000000000008), selector: 0x11223344, flags: 0x02, fixed_args: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20], messages: [], handler_data: [0x68, 0x74, 0x74, 0x70, 0x73, 0x3a, 0x2f, 0x2f, 0x65, 0x78, 0x61, 0x6d, 0x70, 0x6c, 0x65, 0x2e, 0x6f, 0x72, 0x67, 0x2f, 0x71] }),
+            domain: 0x00b31d5ef777455a57f724cc4963ef92417e3eb15640b61412ef3c16b86e2da6,
+            a: 0x00000000000000000000000000002ee000000000000186a000001000000aae60,
+            b: 0x000000713fc1100000000000000000012c0071410480000000000000000000c8,
+            reservation: 70000000500,
+            payload_hash: 0x00f836e2b2cf3d1325da93089355c0391104642691114bfdd11acabe125d774a,
+            request_id: 0x0007bb76e1d7edc7f9f58dc825a51aa50fe127a66ae243aa0764fbd9fcb719a7,
+            leaf: 0x0068c8c70f22a505149c4caec7abcb1496e419665103fdb08610d89d5d329e6f,
+        }
+    }
+
+    #[test]
+    unconstrained fn reproduces_executable_plain_http() {
+        check_request(executable_plain_http());
+    }
+
+    pub fn executable_oxide() -> RequestVector<64, 1, 62> {
+        // noir-fmt:ignore
+        RequestVector {
+            deployment: RelayDeployment { l1_chain_id: 1, rollup_version: 6, ledger: AztecAddress::from_field(0x0000000000000000000000000000000000000000000000000000000000000002), vault: EthAddress::from_field(0x0000000000000000000000000000000000000003) },
+            app: AztecAddress::from_field(0x0000000000000000000000000000000000000000000000000000000000000004),
+            salt: 0x0000000000000000000000000000000000000000000000000000000000000005,
+            terms: RelayTerms { max_total_gas_limit: 700000, max_args_len: 4096, max_aztec_per_gas: 100000, max_priority_aztec_per_gas: 12000, execution_authority_id: 0, relay_tip: 200, deadline: 1900086400, latency_tip: 300, latency_deadline: 1900003600 },
+            payload: Option::some(RelayPayload { payload_type: 0x00010001, target: EthAddress::from_field(0x0000000000000000000000000000000000000008), selector: 0x11223344, flags: 0x03, fixed_args: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40], messages: [MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000009, index: Option::none(), tx_hash: Option::none() }], handler_data: [0x68, 0x74, 0x74, 0x70, 0x73, 0x3a, 0x2f, 0x2f, 0x66, 0x6c, 0x65, 0x65, 0x74, 0x2e, 0x65, 0x78, 0x61, 0x6d, 0x70, 0x6c, 0x65, 0x2e, 0x6f, 0x72, 0x67, 0x2f, 0x76, 0x31, 0x2f, 0x66, 0x69, 0x6e, 0x61, 0x6c, 0x69, 0x7a, 0x65, 0x3f, 0x69, 0x6e, 0x73, 0x74, 0x61, 0x6e, 0x63, 0x65, 0x3d, 0x61, 0x25, 0x32, 0x46, 0x62, 0x26, 0x6d, 0x6f, 0x64, 0x65, 0x3d, 0x66, 0x61, 0x73, 0x74] }),
+            domain: 0x00b31d5ef777455a57f724cc4963ef92417e3eb15640b61412ef3c16b86e2da6,
+            a: 0x00000000000000000000000000002ee000000000000186a000001000000aae60,
+            b: 0x000000713fc1100000000000000000012c0071410480000000000000000000c8,
+            reservation: 70000000500,
+            payload_hash: 0x00f6e07b5f54f3d73d9190e191d4ad19b165dbc5042667acf7a10e9978b3c399,
+            request_id: 0x00fa6f1aa79f2b6e5b336a3e765a9fe7756a4f838a0bdffc14f44e7714feb72f,
+            leaf: 0x003530d9b57a37077aaf7de990bbccbcabcaf659ef80d3e5065ea9e1d49fecb2,
+        }
+    }
+
+    #[test]
+    unconstrained fn reproduces_executable_oxide() {
+        check_request(executable_oxide());
+    }
 }
 
 /// Withdrawals with their commitments.

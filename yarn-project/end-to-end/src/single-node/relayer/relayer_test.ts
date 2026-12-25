@@ -40,6 +40,7 @@ import {
   computeMaxTotalGasLimit,
   computeRelayContractAddresses,
   findIssuedRequests,
+  relayTermsToNoir,
 } from '@aztec-labs/relay-lib';
 import {
   type ContractInstanceWithAddress,
@@ -224,7 +225,7 @@ export class RelayerTest extends SingleNodeTestContext {
   /** Sends the two messages of an exit from the app to its portal, and requests the L1 call that consumes them. */
   public async exitAndRequestRelay(contents: Fr[], terms: RelayTerms): Promise<TxReceipt> {
     const { receipt } = await this.app.methods
-      .exit_and_request_relay(this.ledger.address, encodeTerms(terms), Fr.random(), this.portal, contents)
+      .exit_and_request_relay(this.ledger.address, relayTermsToNoir(terms), Fr.random(), this.portal, contents)
       .send({ from: this.user });
     return receipt;
   }
@@ -368,21 +369,4 @@ export class RelayerTest extends SingleNodeTestContext {
     }
     return receipt;
   }
-}
-
-/** Returns the terms of a request with the names that they have in the contracts. */
-function encodeTerms(terms: RelayTerms) {
-  /* eslint-disable camelcase */
-  return {
-    max_total_gas_limit: terms.maxTotalGasLimit,
-    max_args_len: terms.maxArgsLen,
-    max_aztec_per_gas: terms.maxAztecPerGas,
-    max_priority_aztec_per_gas: terms.maxPriorityAztecPerGas,
-    execution_authority_id: terms.executionAuthorityId,
-    relay_tip: terms.relayTip,
-    deadline: terms.deadline,
-    latency_tip: terms.latencyTip,
-    latency_deadline: terms.latencyDeadline,
-  };
-  /* eslint-enable camelcase */
 }

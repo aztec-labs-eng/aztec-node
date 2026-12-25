@@ -8,6 +8,7 @@ export const RELAY_ERROR_REASONS = [
   'payload_hash_out_of_range',
   'unused_bits_set',
   'missing_deadline',
+  'deadline_out_of_range',
   'latency_terms_mismatch',
   'invalid_proof_only_terms',
   // Debit call
@@ -29,6 +30,7 @@ export const RELAY_ERROR_REASONS = [
   'invalid_message_reference',
   'payload_hash_mismatch',
   // Dispatch rules
+  'invalid_target',
   'unsupported_payload_type',
   'unsupported_flags',
   'message_flag_mismatch',
@@ -56,6 +58,8 @@ export const RELAY_ERROR_REASONS = [
   'missing_request_witness',
   'unexpected_request_witness',
   'invalid_placeholder',
+  // Withdrawals
+  'invalid_recipient',
   // Gas
   'total_gas_limit_too_low',
   'outer_gas_limit_too_high',

@@ -1,4 +1,5 @@
 export * from './abi.js';
+export * from './builders.js';
 export * from './commitments.js';
 export * from './core.js';
 export * from './debit_call.js';
@@ -14,4 +15,5 @@ export * from './payload.js';
 export * from './payload_stream.js';
 export * from './references.js';
 export * from './target_args.js';
+export * from './withdrawal.js';
 export * from './witness.js';

@@ -9,13 +9,48 @@ Codec for version 1 of relay requests, by which an L2 contract pays for an L1 ca
 | `payload`, `flags` | The L1 call that a request asks for, its hash, and the rules of each handler |
 | `payload_stream`, `references`, `debit_call` | How the payload and the core travel in the calldata of the ledger's public debit call |
 | `l2_requests` | The requests that an L2 transaction issued, and their payloads |
-| `ledger` | Selectors of the ledger's debit and withdrawal functions, and of their events |
+| `ledger` | Selectors of the ledger's debit and withdrawal functions, and of their events, and the terms as Noir takes them |
+| `builders`, `withdrawal` | Requests and withdrawals from what an app wants, checked before the app pays for them |
 | `witness`, `target_args`, `executor` | The call to the L1 executor, and the arguments that the executor passes to the target |
 | `deployment` | The addresses of the L1 contracts, before they are deployed |
 | `gas`, `gas_coefficients` | The most gas that the executor spends around the target call, what it charges, and the limit of the transactions to it |
 | `abi` | Interfaces of the L1 executor, with its metadata, and of the vault and resolver |
 
 Every rejection is a `RelayCodecError` with a `reason` to branch on.
+
+It works in browsers. `browser.test.ts` bundles it for one, fails if anything imports a module of Node.js, and makes a request with only the globals of a page.
+
+## Making a request
+
+There is a builder for each kind of request. It returns the core, the payload and the ID, or rejects what the ledger would not accept and what no relayer would execute, since a request that cannot be executed locks the funds of the app until its deadline.
+
+| Builder | Request |
+|---|---|
+| `buildVanillaRequest` | A call that takes at most the witnesses of its messages |
+| `buildResolverRequest`, `buildHttpRequest`, `buildOxideRequest` | A call with arguments that the relayer gets from an L1 contract, a server or an Oxide fleet |
+| `buildProofRequest` | Only a reward for a fast proof |
+| `buildFinalizeWithdrawalRequest` | The call that pays a withdrawal from the ledger |
+| `buildExecutionRequest` | Any of the calls, from its payload |
+
+```typescript
+const { id, terms, payloadFields } = buildVanillaRequest(
+  { deployment, app, salt, anchorTimestamp },
+  {
+    target: portal,
+    // The executor replaces the empty list with the witnesses of the messages.
+    calldata: encodeFunctionData({ abi, functionName: 'finalizeExit', args: [content, []] }),
+    messages: [{ hash: computeL2ToL1MessageHash(message) }],
+  },
+  { targetGas: 300_000, maxAztecPerGas, maxPriorityAztecPerGas, relayTip, deadline },
+);
+```
+
+Contracts that build their own payload with the Noir library `relay_request_lib` only need the terms, as `relayTermsToNoir(terms)`. Compare the ID that they return with the one of the builder.
+
+- The builder cannot see the state of either chain. The app needs enough balance in the ledger, the target needs code, and it cannot be the executor.
+- **A transaction can be included when its request can no longer be executed.** The ledger only checks that the deadline is after the block that the transaction is built on. The app gets the reservation back, but whoever paid for the L2 transaction does not get its cost. Leave time for the inclusion, the proof of the epoch, and the execution.
+- Only the app can withdraw from its balance, so it needs a function that calls `withdraw` in the ledger. Without one, its funds can only pay for requests.
+- An app that leaves for good cannot pay for a request with what it withdraws. It can withdraw everything and call `finalizeWithdrawal` on L1, which anyone can do, with `encodeFinalizeWithdrawal`. That needs the withdrawal and the hash of its transaction, so keep both.
 
 ## Reading a request from L2
 
@@ -62,7 +97,7 @@ The formulas hold for any executor with the calldata of `IRelayExecutor`. What d
 | File | Contents |
 |---|---|
 | `spec_vectors.json` | Agreed vectors, with every intermediate hash. Never regenerate them. |
-| `requests.json` | More requests and withdrawals in the same layout: other deployments, handlers, terms and values |
+| `requests.json` | More requests and withdrawals in the same layout: other deployments, handlers, terms and values. The initial executor can only execute those of L1 resolvers, servers and Oxide if they start with `executable`, or have a lower `maxArgsLen`: the rest pay for less gas than its maximum overhead. |
 | `credits.json` | Content of the messages that credit an app, and the hash of their secret. The secret is public, and its hash is the protocol's hash of `[0]`, not zero. |
 | `debit_calls.json` | Arguments of the debit call without the function selector, and the bucket for payloads of boundary sizes |
 | `ledger_selectors.json` | Selectors of the ledger's debit and withdrawal functions, and of their events. A test compares them with the compiled contract. |
