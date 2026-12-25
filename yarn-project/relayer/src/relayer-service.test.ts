@@ -9,7 +9,12 @@ import type { RelayerState } from '@aztec-labs/stdlib/interfaces/server';
 import { Attributes, Metrics } from '@aztec-labs/telemetry-client';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 
-import { type RelayerComponent, RelayerService, type RelayerServiceDeps } from './relayer-service.js';
+import {
+  type RelayerComponent,
+  type RelayerComponentHealth,
+  RelayerService,
+  type RelayerServiceDeps,
+} from './relayer-service.js';
 
 describe('RelayerService', () => {
   const settings = { vault: EthAddress.random(), payee: EthAddress.random(), publishers: [EthAddress.random()] };
@@ -173,6 +178,27 @@ describe('RelayerService', () => {
     const { lastError } = await waitForState(service, 'running');
     expect(lastError!.message).toBe('Relayer component b failed to start: no store at [url]');
     expect(events).toEqual(['start a for 3', 'stop b', 'stop a', 'start a for 3', 'start b for 3', 'start c for 3']);
+  });
+
+  it('reports a component that fails after it started, without starting any again', async () => {
+    const health: RelayerComponentHealth = { isWorking: true };
+    const service = makeService({
+      components: [makeComponent('a', { getHealth: () => health }), makeComponent('b')],
+    });
+    service.start();
+    await waitForState(service, 'running');
+
+    const lastError = { message: 'disk full', timestamp: 7000 };
+    Object.assign(health, { isWorking: false, lastError });
+    await expect(service.getStatus()).resolves.toMatchObject({ state: 'retrying', lastError });
+
+    health.isWorking = true;
+    await expect(service.getStatus()).resolves.toMatchObject({ state: 'running', lastError });
+    expect(events).toEqual(['start a for 3', 'start b for 3']);
+
+    health.isWorking = false;
+    await service.stop();
+    await expect(service.getStatus()).resolves.toMatchObject({ state: 'stopped' });
   });
 
   it('does not start again if a component does not stop after an error', async () => {
