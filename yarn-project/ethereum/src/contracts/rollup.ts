@@ -956,6 +956,19 @@ export class RollupContract {
     return EpochNumber.fromBigInt(await this.rollup.read.getCurrentEpoch());
   }
 
+  /**
+   * Returns the ID of the prover that first proved a checkpoint, or undefined if it is not proven.
+   * @param blockHash - Hash of the L1 block to read from.
+   */
+  async getFirstProvenBy(checkpointNumber: CheckpointNumber, blockHash: Hex): Promise<EthAddress | undefined> {
+    // The contract reverts for a checkpoint that is not proven, which would look the same as a failed read.
+    const proven = await this.rollup.read.getProvenCheckpointNumber({ blockHash });
+    if (checkpointNumber > proven) {
+      return undefined;
+    }
+    return EthAddress.fromString(await this.rollup.read.getFirstProvenBy([BigInt(checkpointNumber)], { blockHash }));
+  }
+
   async getEpochNumberForCheckpoint(checkpointNumber: CheckpointNumber): Promise<EpochNumber> {
     return EpochNumber.fromBigInt(await this.rollup.read.getEpochForCheckpoint([BigInt(checkpointNumber)]));
   }

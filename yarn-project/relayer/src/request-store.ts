@@ -1,6 +1,7 @@
 import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { chunk, compactArray, times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { toArray } from '@aztec-labs/foundation/iterable';
 import { jsonParseWithSchema, jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
@@ -137,6 +138,8 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   private readonly payloads: AztecAsyncMap<string, Uint8Array>; // key: request ID, value: fields of the payload
   private readonly totals: AztecAsyncSingleton<Totals>;
   private readonly finalTimestamp: AztecAsyncSingleton<string>; // of the last final L2 block, in seconds
+  private readonly payees: AztecAsyncMap<string, boolean>; // key: address
+  private readonly collectibleSince: AztecAsyncMap<string, string>; // key: address, value: time in seconds
 
   private readonly byBlock: Record<RelayRequestFilter, RequestIndex>;
   private readonly byDeadline: RequestIndex;
@@ -164,6 +167,8 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     this.payloads = store.openMap(`${domain}_payloads`);
     this.totals = store.openSingleton(`${domain}_totals`);
     this.finalTimestamp = store.openSingleton(`${domain}_final_timestamp`);
+    this.payees = store.openMap(`${domain}_payees`);
+    this.collectibleSince = store.openMap(`${domain}_collectible_since`);
     this.byBlock = {
       all: openIndex('by_block', request => request.inclusion?.blockNumber),
       'awaiting-payload': openIndex('awaiting_payload', ({ payload, inclusion }) =>
@@ -391,10 +396,57 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     }
   }
 
+  /**
+   * Iterates over all the requests, in no particular order, including those that the relayer has to settle but are not in
+   * the L2 chain now. Reads them in batches, so it can miss what changes in the meantime.
+   */
+  public async *getAll(): AsyncIterableIterator<RelayRequest> {
+    let start: string | undefined;
+    while (true) {
+      const entries = await toArray(this.requests.entriesAsync({ start, limit: BATCH_SIZE }));
+      yield* compactArray(entries.map(([id, value]) => parseRequest(id, value)));
+      const last = entries.at(-1);
+      if (!last || entries.length < BATCH_SIZE) {
+        return;
+      }
+      // The first key after the last one, since IDs have the same length.
+      start = `${last[0]}0`;
+    }
+  }
+
   /** Returns how much the store has of this deployment, and the size of the whole database. */
   public async getSize(): Promise<Totals & { database: StoreSize }> {
     const [totals, database] = await Promise.all([this.getTotals(), this.store.estimateSize()]);
     return { ...totals, database };
+  }
+
+  /** Returns the time of the last final L2 block, in seconds, or zero if there is none. */
+  public async getFinalTimestamp(): Promise<bigint> {
+    return BigInt((await this.finalTimestamp.getAsync()) ?? 0);
+  }
+
+  // Beneficiaries
+
+  /** Remembers an address that executions of this relayer pay, since it is still owed for them if the operator sets another. */
+  public async addPayee(payee: EthAddress): Promise<void> {
+    await this.payees.set(payee.toString(), true);
+  }
+
+  /** Returns all the addresses that executions of this relayer have paid. */
+  public async getPayees(): Promise<EthAddress[]> {
+    return (await toArray(this.payees.keysAsync())).map(EthAddress.fromString);
+  }
+
+  /** Returns since when the vault has something for an address, in seconds, if that was saved. */
+  public async getCollectibleSince(beneficiary: EthAddress): Promise<bigint | undefined> {
+    const since = await this.collectibleSince.getAsync(beneficiary.toString());
+    return since === undefined ? undefined : BigInt(since);
+  }
+
+  /** @param since - In seconds, or undefined once the vault has nothing for the address. */
+  public async setCollectibleSince(beneficiary: EthAddress, since: bigint | undefined): Promise<void> {
+    const key = beneficiary.toString();
+    await (since === undefined ? this.collectibleSince.delete(key) : this.collectibleSince.set(key, since.toString()));
   }
 
   /** Runs a change in a transaction, and reports it once it is saved. */
@@ -552,10 +604,6 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
 
   private async read(id: string): Promise<RelayRequest | undefined> {
     return parseRequest(id, await this.requests.getAsync(id));
-  }
-
-  private async getFinalTimestamp(): Promise<bigint> {
-    return BigInt((await this.finalTimestamp.getAsync()) ?? 0);
   }
 
   private async getTotals(): Promise<Totals> {

@@ -1,4 +1,7 @@
-import { computeRelayFees } from './relay-fees.js';
+import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+
+import { computeRelayFees, getReplaceableAttempts } from './relay-fees.js';
 
 describe('computeRelayFees', () => {
   const makeMarket = (maxFeePerGas = 1_000_000n) => ({
@@ -33,5 +36,28 @@ describe('computeRelayFees', () => {
     const replaced = [{ maxFeePerGas: 100_000n, maxPriorityFeePerGas: 1000n }];
     const fees = computeRelayFees(makeMarket(105_000n), 20_000n, replaced);
     expect(fees).toEqual({ maxFeePerGas: 105_000n, maxPriorityFeePerGas: 1100n });
+  });
+});
+
+describe('getReplaceableAttempts', () => {
+  const account = EthAddress.random();
+  const makeAttempt = (overrides: Partial<L1Attempt> = {}) =>
+    ({
+      sender: account,
+      state: { type: 'missed' },
+      route: { type: 'ordinary', kind: 'initial' },
+      target: { blockNumber: 100n },
+      ...overrides,
+    }) as L1Attempt;
+
+  it('finds what the mempool can still have from the account', () => {
+    const attempt = makeAttempt();
+    const others = [
+      makeAttempt({ sender: EthAddress.random() }),
+      makeAttempt({ route: { type: 'private' } as L1Attempt['route'] }),
+      makeAttempt({ state: { type: 'live' } as L1Attempt['state'] }),
+    ];
+    expect(getReplaceableAttempts([attempt, ...others], account, 101n)).toEqual([attempt]);
+    expect(getReplaceableAttempts([attempt], account, 100_000n)).toEqual([]);
   });
 });

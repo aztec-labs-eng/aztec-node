@@ -7,6 +7,7 @@ import type { Hex } from 'viem';
 import { mainnet } from 'viem/chains';
 
 import type { RelayPublisher, RelayPurpose } from './publisher.js';
+import { getVaultAction } from './work-keys.js';
 
 /** A transaction to sign, which is sent by other means than the `L1TxUtils` of the account. */
 export type UnsentTransaction = RelayPurpose & {
@@ -64,11 +65,13 @@ export class RelayPublisherLease implements Disposable {
 
   /**
    * Signs a transaction and records it, to send it through the RPC of the node without speed-ups. Everyone can see it
-   * there, so this is not available on mainnet. The account is not used again before the target passes, and a later
-   * transaction with the same nonce has to pay more for the mempool to accept it.
+   * there and copy it, so on mainnet this is only available for calls to the vault. The account is not used again before
+   * the target passes, and a later transaction with the same nonce has to pay more for the mempool to accept it.
    */
   public async signForMempool(tx: UnsentTransaction): Promise<SignedTransaction> {
-    if (this.publisher.l1ChainId === mainnet.id) {
+    // Nobody gains by copying a call to the vault, since it pays the same accounts whoever sends it.
+    const isSafeToShow = tx.work.length > 0 && tx.work.every(({ key }) => getVaultAction(key) !== undefined);
+    if (this.publisher.l1ChainId === mainnet.id && !isSafeToShow) {
       throw new Error('Transactions of the relayer that others can copy are not signed on mainnet');
     }
     return await this.sign(tx, { type: 'ordinary', kind: 'initial' });

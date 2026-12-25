@@ -52,7 +52,7 @@ import { FakePrivateEndpoint } from './test/fake_private_endpoint.js';
 import { TestL2Chain } from './test/l2_chain.js';
 import { type RelayL1, startRelayL1 } from './test/relay_l1.js';
 import { makeCapturedRequest, makeExecutionPayload } from './test/requests.js';
-import { getExecutionWorkKey } from './work-keys.js';
+import { SETTLEMENT_TASK, getExecutionWorkKey } from './work-keys.js';
 import { resolveRelayWorkerConfig } from './worker-config.js';
 
 const MNEMONIC = 'test test test test test test test test test test test junk';
@@ -316,7 +316,6 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     });
 
     const hookSigner = (transport: RelayTransport): RelayTransport => ({
-      hasMempool: transport.hasMempool,
       sign: async (lease, tx) => {
         signCount++;
         await signerGate;
@@ -551,6 +550,32 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       await expectFinished(request);
       await expect(getExecutions(request)).resolves.toEqual([keccak256(first)]);
       expectSameNonce(getSent().length);
+    });
+
+    it('uses an account without a transaction in the mempool that could be mined instead', async () => {
+      const lease = await stack.pool.tryAcquireLease({
+        requirement: { gasLimit: 100_000n, blobCount: 0 },
+        expiresInMs: HOUR_S * 1000,
+      });
+      const { number } = await l1.publicClient.getBlock();
+      const { attempt } = await lease!.signForMempool({
+        to: l1.contracts.vault.toString(),
+        data: '0x',
+        gasLimit: 100_000n,
+        maxFeePerGas: 10n ** 11n,
+        maxPriorityFeePerGas: 1n,
+        target: { blockNumber: number + 1n },
+        role: 'vault',
+        work: [{ key: SETTLEMENT_TASK }],
+      });
+      lease![Symbol.dispose]();
+      await mine(2);
+      const request = await addRequest();
+      await act();
+      const [{ from }] = await getSentCalls();
+      expect(from.toLowerCase()).not.toEqual(attempt.sender.toString());
+      await mine();
+      await expect(getExecutions(request)).resolves.toHaveLength(1);
     });
 
     describe('after a restart', () => {

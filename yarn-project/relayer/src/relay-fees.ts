@@ -1,9 +1,31 @@
+import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
 import { MIN_REPLACEMENT_BUMP_PERCENTAGE, minimumReplacementFee } from '@aztec-labs/ethereum/l1-tx-utils';
 import { maxBigint, minBigint } from '@aztec-labs/foundation/bigint';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 
 import type { L1Fees } from './l1-state.js';
 import type { L1FeeMarket } from './publisher-pool.js';
 import { RelayRejectedError } from './rejection.js';
+
+/**
+ * After this many blocks, the mempool has dropped a transaction that was not mined. Nodes keep them for about 3 hours. If
+ * one is still there, it refuses a replacement that does not pay enough, which is harmless.
+ */
+const MEMPOOL_BLOCKS = 900n;
+
+/**
+ * Returns the transactions of an account that may still be in the mempool with a nonce that is unused. The next
+ * transaction of the account has to pay more than them, whatever its route, or they could be mined instead.
+ */
+export function getReplaceableAttempts(attempts: L1Attempt[], account: EthAddress, blockNumber: bigint): L1Attempt[] {
+  return attempts.filter(
+    ({ sender, state, route, target }) =>
+      sender.equals(account) &&
+      state.type === 'missed' &&
+      route.type === 'ordinary' &&
+      target.blockNumber + MEMPOOL_BLOCKS > blockNumber,
+  );
+}
 
 /**
  * Computes what a transaction for the next L1 block has to offer. Leaves no margin for later blocks with a higher base

@@ -608,6 +608,97 @@ describe('RelayWorker', () => {
     });
   });
 
+  describe('priority for the accounts', () => {
+    const isWaiting = async () =>
+      worker.isWaitingForAccount(await CanonicalL1State.latest(l1.client, l1.contracts, SLOT_S));
+
+    const getHeld = async () => worker.getHeldAccounts(await CanonicalL1State.latest(l1.client, l1.contracts, SLOT_S));
+
+    /** Lets the worker do all that it can on a new L1 block, for which it needs one poll per try and account. */
+    const mineAndPoll = async () => {
+      await mine();
+      for (let poll = 0; poll < 10; poll++) {
+        dateProvider.advanceTime(1);
+        await worker.sync();
+      }
+    };
+
+    it('waits for one until it knows its requests', async () => {
+      const state = await CanonicalL1State.latest(l1.client, l1.contracts, SLOT_S);
+      await worker.stop();
+      const starting = worker.start();
+      expect(worker.isWaitingForAccount(state)).toBe(true);
+      await starting;
+      await mineAndPoll();
+      await expect(isWaiting()).resolves.toBe(false);
+    });
+
+    it('waits for one while a request has none, and not once it is sent', async () => {
+      await start({}, [accountA]);
+      await mineAndPoll();
+      sender.behavior = 'misses';
+      const request = await addRequest();
+      await expect(isWaiting()).resolves.toBe(true);
+      await mineAndPoll();
+      expect(getSends(request)).toHaveLength(1);
+      await expect(isWaiting()).resolves.toBe(false);
+      // Its transaction can be replaced in the next block.
+      await mine(FINALITY_BLOCKS);
+      sender.behavior = 'lands';
+      await mine(FINALITY_BLOCKS);
+      await expect(isWaiting()).resolves.toBe(false);
+    });
+
+    it('does not wait for one for a request without its proof, or that failed in this block', async () => {
+      const bad = makePayload();
+      l1.revertingTargets.add(bad.target.toString());
+      await addRequest({}, bad);
+      await addRequest({}, makePayload({ flags: RelayFlag.REQUIRE_PROVEN }));
+      await expect(isWaiting()).resolves.toBe(true);
+      await mineAndPoll();
+      await expect(isWaiting()).resolves.toBe(false);
+      prove();
+      l1.mine();
+      await expect(isWaiting()).resolves.toBe(true);
+    });
+
+    it('keeps the account of a transaction that missed its block, and does not wait for another one', async () => {
+      await start({}, [accountA, accountB]);
+      sender.behavior = 'misses';
+      const request = await addRequest();
+      await mineAndPoll();
+      const [{ account }] = getSends(request);
+      await mine(2);
+      expect((await getHeld()).map(String)).toEqual([account.toString()]);
+
+      // The request has to wait for that account, so the other one is free for anything else.
+      sender.occupy(account);
+      l1.mine();
+      l1.mine();
+      l1.mine();
+      await expect(isWaiting()).resolves.toBe(false);
+    });
+
+    it('does not keep the account of a request once it is too late to execute it', async () => {
+      sender.behavior = 'misses';
+      await addRequest({ deadline: getTimestamp() + 60n });
+      await mineAndPoll();
+      await mine(20);
+      expect(await getHeld()).toEqual([]);
+    });
+
+    it('does not wait for one if the work of the block is done, although there is more', async () => {
+      const bad = makePayload();
+      l1.revertingTargets.add(bad.target.toString());
+      await include(times(20, () => makeRequest({}, bad)));
+      await start({ maxWorkPerL1Block: 8 });
+      await mineAndPoll();
+      await expect(isWaiting()).resolves.toBe(false);
+      l1.mine();
+      await expect(isWaiting()).resolves.toBe(true);
+    });
+  });
+
   describe('restarts', () => {
     /** Leaves the worker in the middle of a call, and starts another one on the same stores. */
     const crash = async (behavior: SendBehavior) => {

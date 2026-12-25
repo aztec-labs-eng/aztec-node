@@ -1,11 +1,11 @@
 import { OutboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import { isInsufficientFundsRpcError } from '@aztec-labs/ethereum/l1-tx-utils';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
-import type { EpochNumber } from '@aztec-labs/foundation/branded-types';
+import { type CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
-import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { getErrorCause } from '@aztec-labs/foundation/types';
-import { RELAY_EXECUTOR_ABI, RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
+import { type OutboxWitness, RELAY_EXECUTOR_ABI, RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
 import { type Block, type Hex, type Log, MethodNotFoundRpcError, MethodNotSupportedRpcError, zeroAddress } from 'viem';
 
 import { RelayRejectedError } from './rejection.js';
@@ -34,6 +34,9 @@ export type L1Fees = { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint };
 /** All that a transaction of the relayer does. It never sends ETH. */
 export type RelayTransaction = Readonly<L1Fees & { sender: Hex; to: Hex; data: Hex; gasLimit: bigint }>;
 
+/** A call that is only simulated, so nobody has to pay for it. */
+export type SimulatedCall = Readonly<{ to: Hex; data: Hex; gasLimit: bigint }>;
+
 /** What a simulated transaction did. */
 export type SimulatedTransaction = {
   status: 'success' | 'failure';
@@ -55,6 +58,7 @@ export class CanonicalL1State {
   private readonly roots = new Map<string, Promise<Fr>>();
   private readonly balances = new Map<Hex, Promise<bigint>>();
   private readonly tipFees = new Map<bigint, Promise<number>>();
+  private readonly provers = new Map<CheckpointNumber, Promise<EthAddress | undefined>>();
 
   private constructor(
     private readonly client: ViemPublicClient,
@@ -66,12 +70,30 @@ export class CanonicalL1State {
   ) {}
 
   /** Takes the state of the latest L1 block. */
-  public static async latest(
+  public static latest(
     client: ViemPublicClient,
     contracts: RelayL1Contracts,
     ethereumSlotDuration: number,
   ): Promise<CanonicalL1State> {
-    const block = await client.getBlock({ blockTag: 'latest', includeTransactions: false });
+    return CanonicalL1State.at('latest', client, contracts, ethereumSlotDuration);
+  }
+
+  /** Takes the state of the last final L1 block, which no reorg can undo. */
+  public static finalized(
+    client: ViemPublicClient,
+    contracts: RelayL1Contracts,
+    ethereumSlotDuration: number,
+  ): Promise<CanonicalL1State> {
+    return CanonicalL1State.at('finalized', client, contracts, ethereumSlotDuration);
+  }
+
+  private static async at(
+    blockTag: 'latest' | 'finalized',
+    client: ViemPublicClient,
+    contracts: RelayL1Contracts,
+    ethereumSlotDuration: number,
+  ): Promise<CanonicalL1State> {
+    const block = await client.getBlock({ blockTag, includeTransactions: false });
     const { number, hash, timestamp } = block;
     const nextBlock = {
       number: number + 1n,
@@ -143,6 +165,44 @@ export class CanonicalL1State {
     });
   }
 
+  /** Returns the ID of the prover that first proved a checkpoint, or undefined if it is not proven. */
+  public getFirstProver(checkpoint: CheckpointNumber): Promise<EthAddress | undefined> {
+    return remember(this.provers, checkpoint, () =>
+      new RollupContract(this.client, this.contracts.rollup.toString()).getFirstProvenBy(checkpoint, this.block.hash),
+    );
+  }
+
+  /**
+   * Returns the last proven checkpoint, and how many checkpoints of its epoch have a root in the Outbox. Reads the block by
+   * its number, so a simulation has to confirm what they are used for.
+   */
+  public async getProvenTip(): Promise<{ checkpoint: CheckpointNumber; rootCount: number }> {
+    const rollup = new RollupContract(this.client, this.contracts.rollup.toString());
+    const options = { blockNumber: this.block.number };
+    const checkpoint = await rollup.getProvenCheckpointNumber(options);
+    const epoch = await rollup.getEpochNumberForCheckpoint(checkpoint);
+    const roots = await new OutboxContract(this.client, this.contracts.outbox).getRoots(epoch, options);
+    return { checkpoint, rootCount: roots.findLastIndex(root => !root.isZero()) + 1 };
+  }
+
+  /** Returns whether the message of a witness was consumed, which for the payment of a request means that it is settled. */
+  public isConsumed({ epoch, leafIndex, path }: OutboxWitness): Promise<boolean> {
+    const outbox = new OutboxContract(this.client, this.contracts.outbox);
+    const leafId = (1n << BigInt(path.length)) + leafIndex;
+    return outbox.hasMessageBeenConsumedAtEpoch(EpochNumber.fromBigInt(epoch), leafId, { blockHash: this.block.hash });
+  }
+
+  /** Returns the AZTEC that an address can collect from the vault. */
+  public getClaimable(beneficiary: EthAddress): Promise<bigint> {
+    return this.client.readContract({
+      address: this.contracts.vault.toString(),
+      abi: RELAY_VAULT_ABI,
+      functionName: 'claimable',
+      args: [beneficiary.toString()],
+      blockHash: this.block.hash,
+    });
+  }
+
   /** Returns the ETH of an account, in wei. */
   public getBalance(address: Hex): Promise<bigint> {
     return remember(this.balances, address, () => this.client.getBalance({ address, blockHash: this.block.hash }));
@@ -159,18 +219,28 @@ export class CanonicalL1State {
    * @throws RelayRejectedError if L1 cannot run it, or ran it in another block.
    */
   public async simulate({ sender, gasLimit, ...tx }: RelayTransaction): Promise<SimulatedTransaction> {
+    const [result] = await this.simulateBlock([{ ...tx, account: sender, gas: gasLimit }]);
+    return result;
+  }
+
+  /**
+   * Runs calls that nobody pays for, one after the other in the next block. Each one sees what the ones before it did.
+   * @throws RelayRejectedError if L1 cannot run them, or ran them in another block.
+   */
+  public simulateCalls(calls: SimulatedCall[]): Promise<SimulatedTransaction[]> {
+    return this.simulateBlock(calls.map(({ to, data, gasLimit }) => ({ to, data, gas: gasLimit })));
+  }
+
+  private async simulateBlock(
+    calls: ({ to: Hex; data: Hex; gas: bigint; account?: Hex } & Partial<L1Fees>)[],
+  ): Promise<SimulatedTransaction[]> {
     const { timestamp, baseFee } = this.nextBlock;
     const [block] = await this.client
       .simulateBlocks({
         blockNumber: this.block.number,
         // Validation would also check the nonce, which is not known until the transaction is signed.
         validation: false,
-        blocks: [
-          {
-            blockOverrides: { time: timestamp, baseFeePerGas: baseFee },
-            calls: [{ ...tx, account: sender, gas: gasLimit }],
-          },
-        ],
+        blocks: [{ blockOverrides: { time: timestamp, baseFeePerGas: baseFee }, calls }],
       })
       .catch(err => {
         throw toSimulationError(err);
@@ -187,8 +257,10 @@ export class CanonicalL1State {
         'The L1 RPC ignores the time or the base fee of simulated blocks',
       );
     }
-    const [{ status, gasUsed, data, logs = [] }] = block.calls;
-    return { status, gasUsed, data, logs };
+    if (block.calls.length !== calls.length) {
+      throw new Error(`The L1 RPC simulated ${block.calls.length} calls out of ${calls.length}`);
+    }
+    return block.calls.map(({ status, gasUsed, data, logs = [] }) => ({ status, gasUsed, data, logs }));
   }
 
   private async readGasPayment(

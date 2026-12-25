@@ -37,9 +37,6 @@ export type Delivery =
  * cannot be given to anyone else.
  */
 export interface RelayTransport {
-  /** Whether a transaction with the same nonce as an earlier one has to pay more. */
-  readonly hasMempool: boolean;
-
   /** Signs a transaction and records it in the journal. */
   sign(lease: RelayPublisherLease, tx: UnsentTransaction): Promise<SignedTransaction>;
 
@@ -52,10 +49,8 @@ export function createRelayTransport(route: RelayRoute, client: ViemPublicClient
   return route.type === 'private' ? new PrivateTransport(route.url) : new MempoolTransport(client);
 }
 
-/** Sends through the L1 RPC of the node, where everyone can see the transactions. Cannot sign for mainnet. */
+/** Sends through the L1 RPC of the node, where everyone can see the transactions. Cannot sign executions for mainnet. */
 export class MempoolTransport implements RelayTransport {
-  public readonly hasMempool = true;
-
   constructor(private readonly client: ViemPublicClient) {}
 
   public sign(lease: RelayPublisherLease, tx: UnsentTransaction): Promise<SignedTransaction> {
@@ -93,8 +88,6 @@ class PrivateEndpointError extends Error {
  * that was configured by mistake does not have it, and would show to everyone what it gets by `eth_sendRawTransaction`.
  */
 export class PrivateTransport implements RelayTransport {
-  public readonly hasMempool = false;
-
   /** Identifies the sender of the requests, as the endpoint demands. It holds no funds, and changes on each start. */
   private readonly identity = privateKeyToAccount(generatePrivateKey());
 

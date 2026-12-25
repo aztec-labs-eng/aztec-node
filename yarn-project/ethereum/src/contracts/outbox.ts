@@ -77,8 +77,9 @@ export class OutboxContract {
     return this.outbox;
   }
 
-  public hasMessageBeenConsumedAtEpoch(epoch: EpochNumber, leafId: bigint) {
-    return this.outbox.read.hasMessageBeenConsumedAtEpoch([BigInt(epoch), leafId]);
+  /** @param opts - Pass the hash of an L1 block to read what it left. */
+  public hasMessageBeenConsumedAtEpoch(epoch: EpochNumber, leafId: bigint, opts?: { blockHash?: Hex }) {
+    return this.outbox.read.hasMessageBeenConsumedAtEpoch([BigInt(epoch), leafId], opts);
   }
 
   /** @param opts - Pass the hash of an L1 block to read the root that it left. */

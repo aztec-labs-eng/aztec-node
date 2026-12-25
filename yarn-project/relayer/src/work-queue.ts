@@ -105,6 +105,12 @@ export class WorkQueue {
     this.items.delete(id.toString());
   }
 
+  /** Returns whether a request may be tried again, in an L1 block with some timestamp or later. */
+  public canRetry(id: string, nextTimestamp: bigint): boolean {
+    const item = this.items.get(id);
+    return item !== undefined && nextTimestamp <= item.endsAt && item.wait?.until !== 'new-inclusion';
+  }
+
   /** Returns the requests that nothing on L2 holds back. L1 can still do. */
   public getReady({ nowMs, provenBlock, lastBlock }: L2View): WorkItem[] {
     return [...this.items.values()].filter(({ wait, blockNumber }) => {
@@ -125,13 +131,14 @@ export class WorkQueue {
   }
 
   /** Returns which of the ready requests to try on an L1 block, and drops those whose time has passed. */
-  public getDue(ready: WorkItem[], { blockNumber, nextTimestamp, nextBaseFee }: L1View): WorkItem[] {
-    const isWaiting = ({ wait }: WorkItem) =>
-      wait?.until === 'l1-block' &&
-      wait.number > blockNumber &&
-      !(wait.maxBaseFee !== undefined && nextBaseFee <= wait.maxBaseFee);
-    ready.filter(({ endsAt }) => nextTimestamp > endsAt + EXPIRY_MARGIN_S).forEach(({ id }) => this.delete(id));
-    return ready.filter(item => nextTimestamp <= item.endsAt && !isWaiting(item));
+  public getDue(ready: WorkItem[], view: L1View): WorkItem[] {
+    ready.filter(({ endsAt }) => view.nextTimestamp > endsAt + EXPIRY_MARGIN_S).forEach(({ id }) => this.delete(id));
+    return ready.filter(item => isDue(item, view));
+  }
+
+  /** Returns whether there is any of the ready requests to try on an L1 block. */
+  public isAnyDue(ready: WorkItem[], view: L1View): boolean {
+    return ready.some(item => isDue(item, view));
   }
 
   /**
@@ -215,6 +222,14 @@ export class WorkQueue {
   public stop(item: WorkItem): void {
     item.wait = { until: 'new-inclusion' };
   }
+}
+
+function isDue({ endsAt, wait }: WorkItem, { blockNumber, nextTimestamp, nextBaseFee }: L1View): boolean {
+  const isWaiting =
+    wait?.until === 'l1-block' &&
+    wait.number > blockNumber &&
+    !(wait.maxBaseFee !== undefined && nextBaseFee <= wait.maxBaseFee);
+  return nextTimestamp <= endsAt && !isWaiting;
 }
 
 /** Returns the first items in an order, without sorting all of them. */

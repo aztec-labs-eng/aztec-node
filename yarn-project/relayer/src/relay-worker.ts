@@ -1,4 +1,5 @@
 import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
+import { compactArray } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
@@ -20,7 +21,7 @@ import type { RelayerComponent, RelayerComponentHealth } from './relayer-service
 import type { ExecutionHistory, RequestReservation, RequestReservations } from './request-reservations.js';
 import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
 import { type IncludedRelayRequest, isIncluded } from './request.js';
-import { type WorkItem, WorkQueue, getInclusionKey } from './work-queue.js';
+import { type L2View, type WorkItem, WorkQueue, getInclusionKey } from './work-queue.js';
 import type { RelayWorkerConfig } from './worker-config.js';
 
 const DEFAULT_POLL_INTERVAL_MS = 1000;
@@ -77,6 +78,8 @@ export class RelayWorker implements RelayerComponent {
 
   private l1: { state: CanonicalL1State; checkedAt: number } | undefined;
   private lastL2Block: L2BlockId | undefined;
+  /** What the last look at the L2 chain found. */
+  private l2: Pick<L2View, 'provenBlock' | 'lastBlock'> | undefined;
   /** Work done since an L1 block with this number was first seen. */
   private work = { blockNumber: -1n, done: 0 };
 
@@ -99,6 +102,7 @@ export class RelayWorker implements RelayerComponent {
     this.isLoaded = false;
     this.l1 = undefined;
     this.lastL2Block = undefined;
+    this.l2 = undefined;
     this.failure = undefined;
     this.backoff = backoffGenerator();
     this.cannotSimulate = false;
@@ -121,6 +125,35 @@ export class RelayWorker implements RelayerComponent {
 
   public getHealth(): RelayerComponentHealth {
     return { isWorking: this.failure === undefined && !this.cannotSimulate, lastError: this.lastError };
+  }
+
+  /**
+   * Returns whether a request could use an account in the block after an L1 state, or if that is not known yet. What is
+   * already being sent has its account. Once the work of the block is done, no other request can use one in it.
+   */
+  public isWaitingForAccount({ block, nextBlock }: Pick<CanonicalL1State, 'block' | 'nextBlock'>): boolean {
+    if (!this.isLoaded || !this.l2 || this.changed.size > 0 || this.failure) {
+      return true;
+    }
+    if (this.work.blockNumber >= block.number && this.work.done >= this.deps.config.maxWorkPerL1Block) {
+      return false;
+    }
+    return this.queue.isAnyDue(this.getTriable(this.l2, this.deps.sender.getFreeAccounts()), {
+      blockNumber: block.number,
+      nextTimestamp: nextBlock.timestamp,
+      nextBaseFee: nextBlock.baseFee,
+    });
+  }
+
+  /**
+   * Returns the accounts whose next nonce has a transaction for a request that missed its block. The request can only be
+   * tried again with that account and nonce, so using them for anything else would delay it until that is final.
+   */
+  public getHeldAccounts({ nextBlock }: Pick<CanonicalL1State, 'nextBlock'>): EthAddress[] {
+    const histories = [...this.deps.reservations.getHistories()];
+    return compactArray(
+      histories.map(([id, { account }]) => (this.queue.canRetry(id, nextBlock.timestamp) ? account : undefined)),
+    );
   }
 
   /** Has to be called after each change to the store of requests. */
@@ -229,21 +262,16 @@ export class RelayWorker implements RelayerComponent {
 
   /** Tries some of the requests that are due, while there are free accounts and work left for this L1 block. */
   private async tryRequests(tips: L2Tips): Promise<void> {
-    const { sender, reservations, config } = this.deps;
+    const { sender, config } = this.deps;
     const provenBlock = tips.proven.block.number;
     const lastBlock = config.timing === 'l1-checkpoint' ? tips.checkpointed.block.number : undefined;
+    this.l2 = { provenBlock, lastBlock };
     const accounts = sender.getFreeAccounts();
     if (accounts.length === 0 || this.executions.size >= MAX_EXECUTIONS || this.isStopping) {
       return;
     }
 
-    const histories = reservations.getHistories();
-    const canTry = ({ id }: WorkItem) => {
-      const { isPending = false, account } = histories.get(id.toString()) ?? {};
-      const hasAccount = !account || accounts.some(free => free.equals(account));
-      return !isPending && hasAccount && !reservations.isReserved(id);
-    };
-    const ready = this.queue.getReady({ nowMs: this.dateProvider.now(), provenBlock, lastBlock }).filter(canTry);
+    const ready = this.getTriable(this.l2, accounts);
     if (ready.length === 0) {
       return;
     }
@@ -269,6 +297,17 @@ export class RelayWorker implements RelayerComponent {
         return;
       }
     }
+  }
+
+  /** Returns the requests that L2 does not hold back and that one of some accounts can execute. */
+  private getTriable(l2: Pick<L2View, 'provenBlock' | 'lastBlock'>, accounts: EthAddress[]): WorkItem[] {
+    const { reservations } = this.deps;
+    const histories = reservations.getHistories();
+    return this.queue.getReady({ nowMs: this.dateProvider.now(), ...l2 }).filter(({ id }) => {
+      const { isPending = false, account } = histories.get(id.toString()) ?? {};
+      const hasAccount = !account || accounts.some(free => free.equals(account));
+      return !isPending && hasAccount && !reservations.isReserved(id);
+    });
   }
 
   /** Returns the state of the last L1 block, which is the same object until there is another one. */

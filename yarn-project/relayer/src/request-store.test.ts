@@ -662,6 +662,37 @@ describe('RelayRequestStore', () => {
     await expect(getIds('executable')).resolves.toHaveLength(375);
   });
 
+  it('iterates over all the requests, also the retained ones that are in no block', async () => {
+    const requests = times(450, () => makeRequest());
+    await addBlock(1, requests.slice(0, 200));
+    await addBlock(2, requests.slice(200));
+    const pruned = requests.slice(200, 210).map(({ id }) => id);
+    await Promise.all(pruned.map(id => store.retain(id)));
+    await pruneTo(1);
+    const all = await toArray(store.getAll());
+    // A prune also keeps what still has a payload.
+    expect(new Set(all.map(({ id }) => id.toString()))).toEqual(new Set(requests.map(({ id }) => id.toString())));
+    expect(all.filter(({ retained, inclusion }) => retained && !inclusion)).toHaveLength(pruned.length);
+  });
+
+  it('remembers who it pays and since when, for each deployment', async () => {
+    const [payee, other] = [EthAddress.random(), EthAddress.random()];
+    await store.addPayee(payee);
+    await store.addPayee(other);
+    await store.addPayee(payee);
+    await store.setCollectibleSince(payee, 5n);
+    await store.setCollectibleSince(other, 6n);
+    await store.setCollectibleSince(other, undefined);
+    await open();
+    expect(new Set((await store.getPayees()).map(String))).toEqual(new Set([payee, other].map(String)));
+    await expect(store.getCollectibleSince(payee)).resolves.toEqual(5n);
+    await expect(store.getCollectibleSince(other)).resolves.toBeUndefined();
+
+    makeStore({ deployment: { ...deployment, vault: EthAddress.fromNumber(4) } });
+    await expect(store.getPayees()).resolves.toEqual([]);
+    await expect(store.getCollectibleSince(payee)).resolves.toBeUndefined();
+  });
+
   it('keeps the requests of each deployment apart', async () => {
     const request = makeRequest();
     await addBlock(1, [request]);

@@ -9,7 +9,7 @@ import { TxHash } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 
 import { MessageWitnessFinder } from './message-witnesses.js';
-import { type RelayRejection, toRelayResult } from './rejection.js';
+import { RelayRejectedError, type RelayRejection, toRelayResult } from './rejection.js';
 import { TestL2Chain } from './test/l2_chain.js';
 import { makeExecutionPayload } from './test/requests.js';
 
@@ -84,6 +84,18 @@ describe('MessageWitnessFinder', () => {
     expect(witnesses[1].leafIndex % 2n).toEqual(1n);
     expect(requestWitness).toBeUndefined();
     expect(roots).toEqual([{ epoch: 3, numCheckpointsInEpoch: 2, root }]);
+  });
+
+  it('finds the payment message of a request without its payload', async () => {
+    const { request } = addRequest([], [randomMessage()]);
+    const withoutPayload = { ...request, payload: { status: 'unavailable', reason: 'not-seen' } } as const;
+    await expect(finder.findPaymentWitness(withoutPayload, state)).rejects.toThrow(RelayRejectedError);
+    prove(1);
+    const witness = await finder.findPaymentWitness(withoutPayload, state);
+    expect(computeRoot(request.messageHash, witness)).toEqual(chain.getRoot());
+
+    chain.prune(0);
+    await expect(finder.findPaymentWitness(withoutPayload, state)).rejects.toThrow(RelayRejectedError);
   });
 
   it('does not ask the node to prove messages that wait for a proof', async () => {

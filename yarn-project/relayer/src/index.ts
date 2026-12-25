@@ -22,4 +22,5 @@ export * from './request-store.js';
 export * from './request-tracker.js';
 export * from './sender-config.js';
 export * from './settings.js';
+export * from './vault-sender.js';
 export * from './worker-config.js';
