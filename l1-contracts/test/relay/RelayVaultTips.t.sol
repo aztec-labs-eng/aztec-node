@@ -204,6 +204,38 @@ contract RelayVaultLatencyTest is RelayVaultTipsBase {
     assertEq(relayVault.claimable(bob), 1000);
   }
 
+  /// @dev Then the index of a message is not the index of its checkpoint
+  function test_PaysTheFirstProverOfCheckpointsWithTwoMessages() external {
+    bytes32[32] memory roots;
+    RelayCall[] memory calls = new RelayCall[](4);
+    for (uint256 i = 0; i < 2; i++) {
+      calls[2 * i] = makeProofOnly(proofOnlyTerms());
+      calls[2 * i + 1] = makeProofOnly(proofOnlyTerms());
+      roots[i] = hashPair(requestMessageHash(calls[2 * i]), requestMessageHash(calls[2 * i + 1]));
+      propose(0, i + 1, 1);
+      (bytes32 root,) = buildEpoch(0, roots, i + 1);
+      prove(1, i + 1, i == 0 ? prover : bob, root);
+    }
+
+    (, OutboxWitness[] memory witnesses) = buildEpoch(0, roots, 2);
+    Settlement[] memory items = new Settlement[](4);
+    for (uint256 i = 0; i < 4; i++) {
+      OutboxWitness memory witness = witnesses[i / 2];
+      bytes32[] memory path = new bytes32[](6);
+      path[0] = requestMessageHash(calls[i ^ 1]);
+      for (uint256 j = 0; j < 5; j++) {
+        path[j + 1] = witness.path[j];
+      }
+      items[i] = Settlement({
+        request: calls[i].request,
+        paymentWitness: OutboxWitness({epoch: 0, numCheckpointsInEpoch: 2, leafIndex: i, path: path})
+      });
+    }
+    relayVault.settle(items);
+    assertEq(relayVault.claimable(prover), 2000);
+    assertEq(relayVault.claimable(bob), 2000);
+  }
+
   function test_ReturnsTheTipWithoutAFeeIfTheProverIsZero() external {
     checkProverWithoutTip(address(0));
   }

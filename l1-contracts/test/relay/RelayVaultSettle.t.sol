@@ -8,6 +8,7 @@ import {RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
 import {IOutbox} from "@aztec/core/interfaces/messagebridge/IOutbox.sol";
 import {Epoch} from "@aztec/core/libraries/TimeLib.sol";
 import {Errors} from "@aztec/core/libraries/Errors.sol";
+import {IERC20Errors} from "@oz/interfaces/draft-IERC6093.sol";
 import {ERC20} from "@oz/token/ERC20/ERC20.sol";
 import {FakeExecutor, SettlementFixture} from "./SettlementFixture.sol";
 
@@ -306,6 +307,26 @@ contract RelayVaultBatchTest is RelayVaultSettleBase {
     assertEq(relayVault.pendingCredits(OTHER_APP), 800 + 1100);
   }
 
+  /// @dev A relayer that charged nothing for a request without a tip
+  function test_MakesNoTransferForAPaymentOfZero() external {
+    RelayTerms memory terms = fakeTerms();
+    terms.relayTip = 0;
+    RelayCall memory relayCall = makeRequest(APP, terms);
+    setReceipt(relayCall, bob, 0);
+    Settlement[] memory items = new Settlement[](3);
+    items[0] = makeExecuted(APP, alice, 100);
+    items[1] = prove(relayCall);
+    items[2] = makeExecuted(APP, alice, 200);
+
+    vm.recordLogs();
+    relayVault.settle(items);
+    (address[] memory recipients, uint256[] memory amounts) = getTransfers();
+    assertEq(recipients.length, 1);
+    assertEq(recipients[0], alice);
+    assertEq(amounts[0], 100 + 200 + 2 * 100);
+    assertEq(relayVault.pendingCredits(APP), 900 + 1000 + 800);
+  }
+
   function test_SettlesNothing() external {
     vm.recordLogs();
     relayVault.settle(new Settlement[](0));
@@ -330,13 +351,16 @@ contract RelayVaultBatchTest is RelayVaultSettleBase {
   }
 
   function test_RevertsAllIfAPaymentFails() external {
-    Settlement memory item = makeExecuted(APP, alice, 700);
-    uint256 balance = token.balanceOf(vault);
+    Settlement[] memory items = new Settlement[](2);
+    items[0] = makeExecuted(APP, alice, 700);
+    items[1] = makeExecuted(APP, bob, 700);
+    uint256 excess = token.balanceOf(vault) - 800;
     vm.prank(vault);
-    token.transfer(bob, balance);
-    Settlement[] memory items = listOf(item);
-    vm.expectRevert();
+    token.transfer(address(1), excess);
+    vm.expectPartialRevert(IERC20Errors.ERC20InsufficientBalance.selector);
     relayVault.settle(items);
-    assertFalse(isConsumed(item));
+    assertEq(token.balanceOf(alice), 0);
+    assertFalse(isConsumed(items[0]));
+    assertFalse(isConsumed(items[1]));
   }
 }

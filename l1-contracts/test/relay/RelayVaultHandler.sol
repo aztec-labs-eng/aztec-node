@@ -55,6 +55,7 @@ contract RelayVaultHandler is SettlementFixture {
   FeePolicy[] private policies;
   RelayExecutor private lateExecutor;
   address private failingTarget = address(new FailingTarget());
+  bool private isLateRegistered;
   uint256 private messageCount;
   uint256 private epoch;
   uint256 private lastProven;
@@ -66,9 +67,11 @@ contract RelayVaultHandler is SettlementFixture {
     lateExecutor = new RelayExecutor(rollup, LEDGER, vault, LATE_ID);
     // The checkpoints of the fixture have no fees, so the rollup would have no price.
     vm.mockCall(address(rollup), abi.encodeCall(IAztecRollup.getEthPerFeeAsset, ()), abi.encode(1e12));
-    // A run lasts a few days, so a first fee has to be effective from the start.
-    addPolicy(uint40(block.timestamp + 7 days + 1), 1000, actorOf(0));
-    vm.warp(block.timestamp + 8 days);
+    // A run lasts a few days, less than the notice of a fee. So schedule some that change during the run.
+    for (uint256 i = 0; i < 10; i++) {
+      addPolicy(uint40(block.timestamp + 7 days + 1 + i * 8 hours), uint16(1000 * (i + 1)), actorOf(i));
+    }
+    vm.warp(block.timestamp + 7 days + 1);
   }
 
   function deposit(uint256 _app, uint256 _depositor, uint256 _amount) external {
@@ -96,7 +99,8 @@ contract RelayVaultHandler is SettlementFixture {
     } else {
       terms.maxTotalGasLimit = uint32(relayCall.request.a);
       terms.maxArgsLen = 4096;
-      terms.maxAztecPerGas = uint64(bound(uint256(keccak256(abi.encode(_seed))), 0, type(uint64).max));
+      // The price of gas is around 1.5 gwei, so this is sometimes a limit and sometimes not.
+      terms.maxAztecPerGas = uint64(pick(_seed, "price", 3 gwei));
       if (uint256(terms.maxTotalGasLimit) * terms.maxAztecPerGas > available / 2) terms.maxAztecPerGas = 0;
       terms.maxPriorityAztecPerGas = type(uint64).max;
       terms.relayTip = uint80(pick(_seed, "relay tip", maxTip + 1));
@@ -250,7 +254,8 @@ contract RelayVaultHandler is SettlementFixture {
 
   /// @dev Late in most runs, so that some requests expire first, with a receipt that the vault cannot see
   function registerLateExecutor(uint256 _seed) external {
-    if (pick(_seed, "register", 4) == 0 && relayVault.getExecutionAuthority(LATE_ID) == address(0)) {
+    if (pick(_seed, "register", 4) == 0 && !isLateRegistered) {
+      isLateRegistered = true;
       vm.prank(governance);
       relayVault.registerExecutionAuthority(LATE_ID, address(lateExecutor));
     }
@@ -354,8 +359,7 @@ contract RelayVaultHandler is SettlementFixture {
   }
 
   function isPayable(Entry storage _entry) private view returns (bool) {
-    return
-      _entry.payee != address(0) && relayVault.getExecutionAuthority(_entry.terms.executionAuthorityId) != address(0);
+    return _entry.payee != address(0) && (_entry.terms.executionAuthorityId != LATE_ID || isLateRegistered);
   }
 
   function canExecute(RelayTerms memory _terms) private pure returns (bool) {
