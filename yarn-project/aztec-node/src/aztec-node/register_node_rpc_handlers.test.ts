@@ -137,11 +137,12 @@ describe('registerAztecNodeRpcHandlers', () => {
     registerAztecNodeRpcHandlers(relayerNode, services, adminServices);
 
     const httpServer = await startHttpRpcServer(createNamespacedSafeJsonRpcServer(adminServices), { port: 0 });
+    using resources = new DisposableStack();
+    resources.defer(() => httpServer.close());
     const client = createSafeJsonRpcClient<RelayerApi>(`http://127.0.0.1:${httpServer.port}`, RelayerApiSchema, {
       namespaceMethods: 'relayer',
     });
     await expect(client.getStatus()).resolves.toMatchObject(status);
-    httpServer.close();
     expect(services.relayer).toBeUndefined();
 
     const otherAdminServices: NamespacedApiHandlers = {};
