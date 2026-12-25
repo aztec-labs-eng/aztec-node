@@ -1,7 +1,6 @@
-import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
-import { type DateProvider, execWithSignal, executeTimeout } from '@aztec-labs/foundation/timer';
+import type { DateProvider } from '@aztec-labs/foundation/timer';
 import { assertOuterGasLimit } from '@aztec-labs/relay-lib';
 
 import type { AssembledRelayCall } from './call-assembler.js';
@@ -16,25 +15,18 @@ import {
 import type { L1Fees } from './l1-state.js';
 import type { RelaySenderMetrics } from './metrics.js';
 import type { PreparedRelayCall } from './prepared-call.js';
-import type { RelayPublisherLease, SignedTransaction, UnsentTransaction } from './publisher-lease.js';
+import type { RelayPublisherLease } from './publisher-lease.js';
 import type { L1FeeMarket, RelayPublisherPool } from './publisher-pool.js';
 import { RelayRejectedError, type RelayResult, toRelayResult } from './rejection.js';
-import { computeRelayFees } from './relay-fees.js';
+import { computeRelayFees, getReplaceableAttempts } from './relay-fees.js';
 import type { RelaySendResult, RelaySendSlot, RelaySender } from './relay-sender.js';
 import type { RelayTransport } from './relay-transport.js';
 import type { RelayRequestStore } from './request-store.js';
+import { TransactionDispatcher } from './transaction-dispatcher.js';
 import { getExecutionWorkKey } from './work-keys.js';
-
-/**
- * After this many blocks, the mempool has dropped a transaction that was not mined. Nodes keep them for about 3 hours. If
- * one is still there, it refuses a replacement that does not pay enough, which is harmless.
- */
-const MEMPOOL_BLOCKS = 900n;
 
 /** Time to simulate a call once it has an account, before the account goes back to the others. */
 const LEASE_EXPIRY_MS = 60_000;
-/** A remote signer could never answer. What it signs after this is not sent, and until then nobody else signs it. */
-const SIGN_TIMEOUT_MS = 5000;
 
 /** Limits what the relayer can lose at once, on top of the profit that each execution needs. */
 export interface RelaySpendLimit {
@@ -70,10 +62,11 @@ export class L1RelaySender implements RelaySender {
   /** Fees of the last L1 block, which all the requests of the block share. */
   private market: { blockHash: string; value: Promise<L1FeeMarket> } | undefined;
 
-  /** Requests that a signer is working on, even after the sender gave up on it. */
-  private readonly signing = new Set<string>();
+  private readonly dispatcher: TransactionDispatcher;
 
-  constructor(private readonly deps: L1RelaySenderDeps) {}
+  constructor(private readonly deps: L1RelaySenderDeps) {
+    this.dispatcher = new TransactionDispatcher(deps.transport, deps.log, deps.signTimeoutMs);
+  }
 
   public getFreeAccounts(): EthAddress[] {
     return this.deps.pool.getFreeAccounts();
@@ -95,14 +88,10 @@ export class L1RelaySender implements RelaySender {
   }
 
   private async reserve(call: AssembledRelayCall, account?: EthAddress): Promise<RelaySendSlot | undefined> {
-    if (this.signing.has(call.request.id.toString())) {
+    if (this.dispatcher.isSigning(getExecutionWorkKey(call.request.id))) {
       return undefined;
     }
-    const lease = await this.deps.pool.tryAcquireLease({
-      requirement: { gasLimit: call.gasLimit, blobCount: 0 },
-      expiresInMs: LEASE_EXPIRY_MS,
-      filter: address => !account || address.equals(account),
-    });
+    const lease = await this.tryLease(call, account);
     if (!lease) {
       return undefined;
     }
@@ -122,11 +111,31 @@ export class L1RelaySender implements RelaySender {
   }
 
   /**
+   * Leases an account, if possible one without a transaction in the mempool that could be mined instead of the execution.
+   */
+  private async tryLease(call: AssembledRelayCall, account?: EthAddress): Promise<RelayPublisherLease | undefined> {
+    const { pool } = this.deps;
+    const tryAcquire = (filter: (address: EthAddress) => boolean) =>
+      pool.tryAcquireLease({
+        requirement: { gasLimit: call.gasLimit, blobCount: 0 },
+        expiresInMs: LEASE_EXPIRY_MS,
+        filter,
+      });
+    if (account) {
+      return tryAcquire(address => address.equals(account));
+    }
+    const attempts = pool.attempts.getAttempts();
+    const { number } = call.state.block;
+    const lease = await tryAcquire(address => getReplaceableAttempts(attempts, address, number).length === 0);
+    return lease ?? (await tryAcquire(() => true));
+  }
+
+  /**
    * Returns the fees for the next L1 block.
    * @param account - Has to pay more than its transactions that may still be in the mempool, if there is one.
    */
   private async getFees({ block, nextBlock }: RelayPayment['state'], account?: EthAddress): Promise<L1Fees> {
-    const { pool, transport } = this.deps;
+    const { pool } = this.deps;
     if (this.market?.blockHash !== block.hash) {
       this.market = { blockHash: block.hash, value: pool.getFeeMarket() };
     }
@@ -137,18 +146,7 @@ export class L1RelaySender implements RelaySender {
       }
       throw err;
     });
-    const replaced =
-      account && transport.hasMempool
-        ? pool.attempts
-            .getAttempts()
-            .filter(
-              ({ sender, state, route, target }) =>
-                sender.equals(account) &&
-                state.type === 'missed' &&
-                route.type === 'ordinary' &&
-                target.blockNumber + MEMPOOL_BLOCKS > block.number,
-            )
-        : [];
+    const replaced = account ? getReplaceableAttempts(pool.attempts.getAttempts(), account, block.number) : [];
     return computeRelayFees(value, nextBlock.baseFee, replaced);
   }
 
@@ -175,7 +173,7 @@ export class L1RelaySender implements RelaySender {
     prepared: PreparedRelayCall,
     signal: AbortSignal,
   ): Promise<RelaySendResult> {
-    const { tracker, transport, metrics, log, signTimeoutMs = SIGN_TIMEOUT_MS } = this.deps;
+    const { tracker, metrics } = this.deps;
     const { id } = prepared.call.request;
     // The last one reads L1, so that the prices of the first are still those of the last block.
     const checked = await toRelayResult(() => Promise.resolve(this.checkBeforeSigning(prepared)));
@@ -184,42 +182,17 @@ export class L1RelaySender implements RelaySender {
       return tx;
     }
 
-    const signed = await executeTimeout(
-      () =>
-        execWithSignal(
-          () => this.sign(lease, { ...tx.value, role: 'execution', work: [{ key: getExecutionWorkKey(id) }] }, id),
-          signal,
-        ),
-      signTimeoutMs,
-      'signature of a relay transaction',
+    const work = [{ key: getExecutionWorkKey(id) }];
+    const delivery = await this.dispatcher.dispatch(
+      lease,
+      { ...tx.value, role: 'execution', work },
+      prepared.call.state,
+      signal,
     );
-    const { hash } = signed.attempt;
-    // The signer may have been slow. The journal has the transaction, so the worker tries again after its target.
-    if (!(await execWithSignal(() => prepared.call.state.isLatest(), signal))) {
-      log.info(`Not sending L1 transaction ${hash}, since there was a new L1 block while it was signed`, { id, hash });
-      return { status: 'sent' };
-    }
-    const delivery = await transport.deliver(signed, signal);
-    metrics.recordSent(delivery.status);
-    if (delivery.status !== 'accepted') {
-      const { status, reason } = delivery;
-      log.warn(`The endpoint did not accept L1 transaction ${hash}, which can be mined anyway`, {
-        hash,
-        status,
-        reason,
-      });
+    if (delivery) {
+      metrics.recordSent(delivery.status);
     }
     return { status: 'sent' };
-  }
-
-  private async sign(lease: RelayPublisherLease, tx: UnsentTransaction, id: Fr): Promise<SignedTransaction> {
-    const key = id.toString();
-    this.signing.add(key);
-    try {
-      return await this.deps.transport.sign(lease, tx);
-    } finally {
-      this.signing.delete(key);
-    }
   }
 
   private checkBeforeSigning(prepared: PreparedRelayCall): void {

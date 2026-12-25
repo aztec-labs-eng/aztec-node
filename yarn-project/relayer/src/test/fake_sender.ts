@@ -67,6 +67,11 @@ export class FakeSender implements RelaySender {
     this.released.resolve();
   }
 
+  /** Takes an account for good, as another part of the relayer can do for a while. */
+  public occupy(account: EthAddress): void {
+    this.leased.add(account.toString());
+  }
+
   public getFreeAccounts(): EthAddress[] {
     return this.accounts.filter(
       account => !this.leased.has(account.toString()) && this.journal.getSenderStatus(account).type === 'available',

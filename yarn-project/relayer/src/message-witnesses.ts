@@ -16,7 +16,7 @@ import type { IndexedTxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 import { describeError } from './errors.js';
 import type { CanonicalL1State, OutboxRoot } from './l1-state.js';
 import { RelayRejectedError } from './rejection.js';
-import type { RelayCandidate } from './request.js';
+import type { IncludedRelayRequest, RelayCandidate } from './request.js';
 
 /** Each one takes a few KB at most. */
 const MAX_CACHED_WITNESSES = 1000;
@@ -51,15 +51,11 @@ export class MessageWitnessFinder {
    * @throws RelayRejectedError if a message is not there or not proven yet, or RelayCodecError if it never will be.
    */
   public async find({ request, payload }: RelayCandidate, state: RootSource): Promise<RelayWitnesses> {
-    const { txHash: requestTxHash, messageHash, inclusion } = request;
     const needsRequestWitness = hasFlag(payload.flags, RelayFlag.REQUIRE_PROVEN);
     if (payload.messages.length === 0 && !needsRequestWitness) {
       return { witnesses: [], roots: [] };
     }
-    const requestTx = await this.source.getTxEffect(requestTxHash);
-    if (requestTx?.l2BlockHash.toString() !== inclusion.blockHash) {
-      throw new RelayRejectedError('stale', 'new-state', `Transaction ${requestTxHash} is no longer in the same block`);
-    }
+    const requestTx = await this.getRequestTx(request);
 
     const found: L2ToL1MembershipWitness[] = [];
     // One at a time, since the node loads a whole epoch for each.
@@ -67,7 +63,7 @@ export class MessageWitnessFinder {
       found.push(await this.findWitness(reference, requestTx, state));
     }
     const requestWitness = needsRequestWitness
-      ? await this.findWitness({ hash: messageHash, index: inclusion.messageIndexInTx }, requestTx, state)
+      ? await this.findWitness(getPaymentMessage(request), requestTx, state)
       : undefined;
 
     const roots = new Map<string, OutboxRoot>();
@@ -82,6 +78,24 @@ export class MessageWitnessFinder {
       requestWitness: requestWitness && toOutboxWitness(requestWitness),
       roots: [...roots.values()],
     };
+  }
+
+  /**
+   * Returns the witness of the message with which the ledger issued a request, which is what settles it. Does not need the
+   * payload, nor the full transaction.
+   * @throws RelayRejectedError if it is not proven yet.
+   */
+  public async findPaymentWitness(request: IncludedRelayRequest, state: RootSource): Promise<OutboxWitness> {
+    const requestTx = await this.getRequestTx(request);
+    return toOutboxWitness(await this.findWitness(getPaymentMessage(request), requestTx, state));
+  }
+
+  private async getRequestTx({ txHash, inclusion }: IncludedRelayRequest): Promise<IndexedTxEffect> {
+    const requestTx = await this.source.getTxEffect(txHash);
+    if (requestTx?.l2BlockHash.toString() !== inclusion.blockHash) {
+      throw new RelayRejectedError('stale', 'new-state', `Transaction ${txHash} is no longer in the same block`);
+    }
+    return requestTx;
   }
 
   private async findWitness(
@@ -168,4 +182,8 @@ export class MessageWitnessFinder {
 
 function getRoot({ epochNumber, numCheckpointsInEpoch }: L2ToL1MembershipWitness, state: RootSource) {
   return state.getOutboxRoot(epochNumber, numCheckpointsInEpoch);
+}
+
+function getPaymentMessage({ messageHash, inclusion }: IncludedRelayRequest): MessageReference {
+  return { hash: messageHash, index: inclusion.messageIndexInTx };
 }

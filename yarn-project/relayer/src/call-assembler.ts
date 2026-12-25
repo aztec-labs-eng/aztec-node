@@ -113,11 +113,20 @@ export class RelayCallAssembler {
 }
 
 /** Computes what is left of the relay tip after the fee of the protocol, in AZTEC base units. */
-export async function computeNetRelayTip(
+export function computeNetRelayTip(
   { relayTip, deadline }: Pick<RelayTerms, 'relayTip' | 'deadline'>,
   state: Pick<CanonicalL1State, 'getTipFeeBps'>,
 ): Promise<bigint> {
-  return relayTip - (relayTip * BigInt(await state.getTipFeeBps(deadline))) / MAX_BPS;
+  return computeNetTip(relayTip, deadline, state);
+}
+
+/** Computes what is left of a tip with some deadline after the fee of the protocol, in AZTEC base units. */
+export async function computeNetTip(
+  tip: bigint,
+  deadline: bigint,
+  state: Pick<CanonicalL1State, 'getTipFeeBps'>,
+): Promise<bigint> {
+  return tip - (tip * BigInt(await state.getTipFeeBps(deadline))) / MAX_BPS;
 }
 
 function computeGasLimit({ maxArgsLen, maxTotalGasLimit }: RelayTerms, payload: ExecutionPayload): bigint {
