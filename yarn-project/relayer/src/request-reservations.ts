@@ -1,4 +1,5 @@
 import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
+import { sum } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 
@@ -15,6 +16,7 @@ export function getExecutionWorkKey(id: Fr): string {
 
 /** What the journal knows about the transactions that were signed to execute a request. */
 export type ExecutionHistory = {
+  /** Times that a transaction was recorded, which goes up each time that something is signed. */
   attempts: number;
   /** Whether one can land in its target block, or has an outcome that an L1 reorg can undo. Nothing else can be signed. */
   isPending: boolean;
@@ -85,12 +87,14 @@ export class RequestReservation {
 
   /**
    * Marks in the store that the relayer may sign a transaction for the request. Call it right before that.
-   * @returns The request as it is now, or undefined if it is no longer there or an earlier transaction is pending.
+   * @returns The request as it is now, or undefined if it is no longer there, or if an earlier transaction is pending or
+   * was mined for good.
    */
   public async mark(): Promise<RelayRequest | undefined> {
     this.isMarked = true;
     const request = await this.tracker.requests.retain(this.id);
-    return this.getHistory()?.isPending ? undefined : request;
+    const history = this.getHistory();
+    return history?.isPending || history?.wasMined ? undefined : request;
   }
 
   /**
@@ -113,7 +117,7 @@ function toHistory(id: string, attempts: L1Attempt[]): ExecutionHistory {
   const missed = attempts.filter(({ state }) => state.type === 'missed');
   const isRetired = missed.some(({ work }) => work.some(({ key, retired }) => retired && key.endsWith(id)));
   return {
-    attempts: attempts.length,
+    attempts: sum(attempts.map(({ generation }) => generation)),
     isPending:
       isRetired ||
       attempts.some(({ state }) => state.type === 'live' || ('irreversible' in state && !state.irreversible)),

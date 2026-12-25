@@ -94,6 +94,7 @@ export class RelayWorker implements RelayerComponent {
     this.l1 = undefined;
     this.lastL2Block = undefined;
     this.failure = undefined;
+    this.backoff = backoffGenerator();
     this.cannotSimulate = false;
     this.stopping = new AbortController();
     this.running = new RunningPromise(
@@ -158,7 +159,7 @@ export class RelayWorker implements RelayerComponent {
     const timestamp = this.dateProvider.now();
     const message = `Cannot execute relay requests: ${describeError(err)}`;
     if (!this.failure || this.lastError?.message !== message) {
-      this.log.error('Cannot execute relay requests, will keep trying', err);
+      this.log.error(`Will keep trying. ${message}`);
     }
     this.failure = { retryAt: timestamp + this.backoff.next().value * 1000 };
     this.lastError = { message, timestamp };
@@ -285,10 +286,13 @@ export class RelayWorker implements RelayerComponent {
     if (!reservation) {
       return;
     }
-    // Read again, since another part of the relayer may have executed it before the reservation.
-    const history = reservation.getHistory();
     let execution: Promise<void> | undefined;
     try {
+      // Read again, since another part of the relayer may have executed it before the reservation.
+      const history = reservation.getHistory();
+      if (history?.isPending) {
+        return;
+      }
       const prepared = await this.prepare(item, state, provenBlock, history);
       if (prepared) {
         execution = this.execute(item, prepared, reservation).finally(() => this.executions.delete(execution!));
@@ -335,7 +339,7 @@ export class RelayWorker implements RelayerComponent {
       queue.waitForL1Block(item, state.block.number, { isUnlucky: true });
       return undefined;
     }
-    if (request.retained && !(await this.canRetry(item, request, history, state))) {
+    if ((request.retained || history) && !(await this.canRetry(item, request, history, state))) {
       return undefined;
     }
     const assembled = await assembler.assemble(candidate, state);
@@ -368,11 +372,12 @@ export class RelayWorker implements RelayerComponent {
     let wasSent = false;
     try {
       using _ = slot;
+      const attempts = reservation.getHistory()?.attempts ?? 0;
       const result = await this.simulateAndSend(item, call, slot, reservation);
       wasSent = result?.status === 'sent';
       if (result?.status === 'rejected') {
         await this.handleRejection(item, result.rejection, call.state);
-      } else if (wasSent && !reservation.getHistory()) {
+      } else if (wasSent && (reservation.getHistory()?.attempts ?? 0) <= attempts) {
         this.log.error(`Relay request ${item.id} was sent without a record, so it is not tried again`, undefined, {
           id: item.id,
         });
@@ -396,6 +401,9 @@ export class RelayWorker implements RelayerComponent {
     reservation: RequestReservation,
   ): Promise<RelaySendResult | undefined> {
     const { signal } = this.stopping;
+    if (signal.aborted) {
+      return undefined;
+    }
     const simulated = await this.deps.simulator.simulate(call, slot.account, slot.fees);
     if (simulated.status === 'ok' || simulated.rejection.retry !== 'after-error') {
       this.cannotSimulate = false;
@@ -424,7 +432,10 @@ export class RelayWorker implements RelayerComponent {
       return await slot.send(simulated.value, signal);
     } catch (err) {
       // It may have been sent or not. The journal knows, and the request is not tried while it could be mined.
-      this.log.warn(`Error sending the execution of relay request ${item.id}`, { id: item.id, err });
+      this.log.warn(`Error sending the execution of relay request ${item.id}`, {
+        id: item.id,
+        reason: describeError(err),
+      });
       return {
         status: 'rejected',
         rejection: { code: 'unavailable', retry: 'after-error', message: describeError(err) },

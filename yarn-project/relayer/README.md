@@ -164,7 +164,7 @@ A request must not be executed twice, and must not be lost. The first of these r
 |---|---|---|
 | Receipt of the executor on L1 | Nobody can execute it again, whoever did. In a final block, the worker closes the request | An L1 reorg undoes it |
 | Transactions with the key `execute:<id>` in the journal of [L1 accounts](#l1-accounts) | The account and nonce that signed. Nothing else is signed while one can land in its target block, or while a reorg can undo its outcome. After a miss, only that account can try again | Another transaction uses the nonce in a final block |
-| Mark of `retain` in the store | This relayer, which may be about to sign | The request is settled. If nothing was signed, the worker takes the mark away |
+| Mark of `retain` in the store | This relayer, which may be about to sign | The request is settled. If nothing was signed, the worker takes the mark away, except as described below |
 | Reservation in `RequestReservations` | One part of the relayer, which is preparing the call | It ends the reservation, or the process stops |
 
 The mark is saved before anything is signed, and the journal before any signed byte leaves the process. So this is what a crash or an error leaves behind:
@@ -175,7 +175,9 @@ The mark is saved before anything is signed, and the journal before any signed b
 | Between the mark and the journal | There is no transaction in the journal and no receipt. The worker takes the mark away and tries again |
 | After the journal, whether or not the transaction was sent | The transaction may land. The worker waits until it does or misses its target, and then tries again with the same account |
 
-The worker does not trust the sender about this. It looks in the journal after each call, whether the sender answered or threw. If the sender says that it sent a transaction that is not in the journal, the worker logs an error and does not touch the request again.
+If the process stops between the mark and the journal, and the request can no longer be executed after the restart, the mark stays. It takes up a place in the store until whoever settles requests finds that the request has no receipt and forgets it.
+
+The worker does not trust the sender about this. It looks in the journal after each call, whether the sender answered or threw. If the sender says that it sent a transaction that is not in the journal, the worker logs an error and leaves the request alone until the relayer restarts or another block includes it.
 
 If a transaction for a request reverts in a final block, the worker does not try that request again. Its target may only work in simulations, and each attempt costs gas.
 
@@ -202,17 +204,17 @@ By default, only requests for the executor with ID 0 in the vault are executed. 
 | Result | Next try |
 |---|---|
 | `when-proven` | When the block is proven, or after a prune |
-| `new-state`, or a transaction that missed its block | After 1 L1 block, then 2, then 3, up to 50. A change of L1 block in the middle is forgiven once |
+| `new-state`, or a transaction that missed its block | After 1 L1 block, then 2, then 3, up to 50, counted from the block that the last try was based on. A change of L1 block in the middle is forgiven once |
 | `after-error` | After 1 second, then 2, then 4, up to 15 minutes |
 | `never` | Only if another transaction or block includes the request |
-| L1, the node or a store does not work | The whole worker waits, up to 64 seconds, and reports it in the status of the relayer. The requests are not penalized |
+| L1 or a store does not answer, or the node does not say where its chain is | The whole worker waits, up to 64 seconds, and reports it in the status of the relayer. The requests are not penalized |
 
 ### Limits
 
 Requests come from strangers, and one that fails costs them only an L2 transaction. So the work does not grow with the number of requests:
 
 - **Per L1 block**, the worker does 32 units of work. Trying a request is one, and each message that it needs is one more. The last request that starts can go over the limit.
-- **Per poll**, it looks at 32 requests, including those that turn out to wait for a proof.
+- **Per poll**, it looks at 32 requests, including those that turn out to wait for a proof. A flood of new requests can delay others by the time that it takes to look at each once.
 - **Per request**, the wait after each failure is longer than the last.
 - **Without a free account**, it does not read L1 or assemble calls.
 

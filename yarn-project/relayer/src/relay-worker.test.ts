@@ -518,11 +518,37 @@ describe('RelayWorker', () => {
       expect(l1.getTransactions(request.id)).toHaveLength(1);
     });
 
-    it('does not send again what the sender did not record', async () => {
-      sender.behavior = 'forgets-to-record';
+    it('does not try again a request if it finds out during the simulation that its transaction reverted', async () => {
+      sender.behavior = 'misses';
       const request = await addRequest();
+      await mine();
+      const [{ hash, account }] = getSends(request);
+      l1.mine();
+      await journal.reconcile(l1.head);
+
+      // The transaction lands late, and is already final when the journal sees it.
+      l1.pending.push({ hash: hash!, sender: account, nonce: 0, requestId: request.id, reverts: true });
+      times(FINALITY_BLOCKS * 3, () => l1.mine());
+      l1.finalizedNumber = l1.head.number - BigInt(FINALITY_BLOCKS);
+      dateProvider.advanceTime(SLOT_S * FINALITY_BLOCKS * 3);
+      l1.onSimulate = () => journal.reconcile(l1.head).then(() => {});
+      await worker.sync();
+      expect(l1.simulatedTargets).toHaveLength(2);
+
       await mine(5);
       expect(getSends(request)).toHaveLength(1);
+    });
+
+    it.each([
+      { name: 'the first time', earlier: 0 },
+      { name: 'after another transaction', earlier: 1 },
+    ])('does not send again what the sender did not record: $name', async ({ earlier }) => {
+      sender.behavior = 'misses';
+      const request = await addRequest();
+      await (earlier > 0 ? mine() : Promise.resolve());
+      sender.behavior = 'forgets-to-record';
+      await mine(8);
+      expect(getSends(request)).toHaveLength(earlier + 1);
       await expect(isRetained(request)).resolves.toBe(true);
     });
 
