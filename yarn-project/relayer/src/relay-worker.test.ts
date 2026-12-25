@@ -326,6 +326,19 @@ describe('RelayWorker', () => {
       expect(sender.calls).toEqual([]);
     });
 
+    it('closes a request that it tried before if somebody else executed it, even if it pays too little now', async () => {
+      sender.behavior = 'misses';
+      const request = await addRequest({ relayTip: 100n });
+      await mine();
+      expect(getSends(request)).toHaveLength(1);
+      sender.minTip = 200n;
+      l1.pending.push({ hash: TxHash.random().toString(), sender: accountB, nonce: 0, requestId: request.id });
+      await mine(FINALITY_BLOCKS * 3);
+      await expect(store.get(request.id)).resolves.toMatchObject({
+        payload: { status: 'unavailable', reason: 'closed' },
+      });
+    });
+
     it('does not work on requests that this relayer cannot execute', async () => {
       await addRequest({ executionAuthorityId: 5 });
       const handlerData = EthAddress.random().toBuffer();
@@ -708,6 +721,29 @@ describe('RelayWorker', () => {
         }
         expect(getSimulations(bad)).toEqual(8 * block);
       }
+    });
+
+    it.each([
+      ['with the fee of the protocol', 99n],
+      ['only without the fee of the protocol', 150n],
+    ])('hardly reads L1 for many requests whose tip is too low %s', async (_, relayTip) => {
+      l1.tipFeeBps = 5000;
+      const deadline = getTimestamp() + BigInt(HOUR_S);
+      await include(times(300, i => makeRequest({ relayTip, deadline: deadline + BigInt(i) })));
+      await start({ maxWorkPerL1Block: 8 });
+      sender.minTip = 100n;
+      l1.mine();
+      const { requestCount } = l1;
+      for (let poll = 0; poll < 11; poll++) {
+        await worker.sync();
+        dateProvider.advanceTime(1);
+      }
+      expect(l1.requestCount - requestCount).toBeLessThan(40);
+      expect(l1.simulatedTargets).toEqual([]);
+
+      const good = await addRequest({ relayTip: 200n });
+      await mine(2);
+      expect(getSends(good)).toHaveLength(1);
     });
 
     it('tries a request that always fails less and less often', async () => {

@@ -54,6 +54,7 @@ export class CanonicalL1State {
   private readonly executors = new Map<number, Promise<Hex | undefined>>();
   private readonly roots = new Map<string, Promise<Fr>>();
   private readonly balances = new Map<Hex, Promise<bigint>>();
+  private readonly tipFees = new Map<bigint, Promise<number>>();
 
   private constructor(
     private readonly client: ViemPublicClient,
@@ -107,34 +108,31 @@ export class CanonicalL1State {
 
   /** Returns whether an executor has executed a request, and whether that can no longer be undone. */
   public async getExecution(executor: Hex, requestId: Fr): Promise<'none' | 'reversible' | 'final'> {
-    const hasReceipt = async (block: { blockHash: Hex } | { blockTag: 'finalized' }) => {
-      const [payee] = await this.client.readContract({
-        address: executor,
-        abi: RELAY_EXECUTOR_ABI,
-        functionName: 'getReceipt',
-        args: [requestId.toString()],
-        ...block,
-      });
-      return payee !== zeroAddress;
-    };
-    if (!(await hasReceipt({ blockHash: this.block.hash }))) {
+    if ((await this.getGasPayment(executor, requestId)) === undefined) {
       return 'none';
     }
     // Reading the final block also fails if the executor was not deployed yet.
-    const isFinal = await hasReceipt({ blockTag: 'finalized' }).catch(() => false);
-    return isFinal ? 'final' : 'reversible';
+    const payment = await this.readGasPayment(executor, requestId, { blockTag: 'finalized' }).catch(() => undefined);
+    return payment === undefined ? 'reversible' : 'final';
+  }
+
+  /** Returns the AZTEC that an executor charged for the gas of a request, or undefined if it has not executed it. */
+  public getGasPayment(executor: Hex, requestId: Fr): Promise<bigint | undefined> {
+    return this.readGasPayment(executor, requestId, { blockHash: this.block.hash });
   }
 
   /** Returns what the vault takes from a tip with the given deadline, in hundredths of a percent. */
-  public async getTipFeeBps(deadline: bigint): Promise<number> {
-    const [, bps] = await this.client.readContract({
-      address: this.contracts.vault.toString(),
-      abi: RELAY_VAULT_ABI,
-      functionName: 'getFeePolicy',
-      args: [Number(deadline)],
-      blockHash: this.block.hash,
+  public getTipFeeBps(deadline: bigint): Promise<number> {
+    return remember(this.tipFees, deadline, async () => {
+      const [, bps] = await this.client.readContract({
+        address: this.contracts.vault.toString(),
+        abi: RELAY_VAULT_ABI,
+        functionName: 'getFeePolicy',
+        args: [Number(deadline)],
+        blockHash: this.block.hash,
+      });
+      return bps;
     });
-    return bps;
   }
 
   /** Returns the root of the Outbox for the first checkpoints of an epoch, or zero if there is none. */
@@ -191,6 +189,21 @@ export class CanonicalL1State {
     }
     const [{ status, gasUsed, data, logs = [] }] = block.calls;
     return { status, gasUsed, data, logs };
+  }
+
+  private async readGasPayment(
+    executor: Hex,
+    requestId: Fr,
+    block: { blockHash: Hex } | { blockTag: 'finalized' },
+  ): Promise<bigint | undefined> {
+    const [payee, gasPayment] = await this.client.readContract({
+      address: executor,
+      abi: RELAY_EXECUTOR_ABI,
+      functionName: 'getReceipt',
+      args: [requestId.toString()],
+      ...block,
+    });
+    return payee === zeroAddress ? undefined : gasPayment;
   }
 }
 

@@ -29,7 +29,7 @@ describe('WorkQueue', () => {
 
   beforeEach(() => {
     queue = new WorkQueue({ monitoringWindowS: 24 * HOUR, initialRetryDelayMs: 1000, maxRetryDelayMs: 60_000 });
-    l1 = { blockNumber: 100n, nextTimestamp: BigInt(NOW) };
+    l1 = { blockNumber: 100n, nextTimestamp: BigInt(NOW), nextBaseFee: 100n };
     nowMs = NOW * 1000;
     provenBlock = 0;
   });
@@ -76,6 +76,19 @@ describe('WorkQueue', () => {
     }
     return Number(l1.blockNumber - blockNumber);
   };
+
+  it('tries again a request that was too expensive as soon as the base fee is lower', () => {
+    add();
+    const [item] = take(1);
+    times(5, () => queue.waitForL1Block(item, l1.blockNumber, { maxBaseFee: 99n }));
+
+    l1 = { ...l1, blockNumber: 101n };
+    expect(getDue()).toEqual([]);
+    l1 = { ...l1, nextBaseFee: 99n };
+    expect(getDue()).toEqual([item]);
+    l1 = { ...l1, blockNumber: 105n, nextBaseFee: 200n };
+    expect(getDue()).toEqual([item]);
+  });
 
   it('takes turns between the highest tip, the earliest deadline and the longest wait', () => {
     const oldest = add();

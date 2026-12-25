@@ -95,7 +95,7 @@ export class RelayCallAssembler {
     const { witnesses, requestWitness, roots } = await this.witnessFinder.find({ request, payload }, state);
     const inputs = { witnesses, requestWitness, relayerResolvedArgs: resolvedArgs };
     const data = encodeExecuteCalldata(buildCall(request, payload, inputs), this.payee);
-    const tipFee = (terms.relayTip * BigInt(await state.getTipFeeBps(terms.deadline))) / MAX_BPS;
+    const netRelayTip = await computeNetRelayTip(terms, state);
 
     const { id, txHash, inclusion, core } = request;
     return Object.freeze({
@@ -105,11 +105,19 @@ export class RelayCallAssembler {
       executor,
       data,
       gasLimit,
-      netRelayTip: terms.relayTip - tipFee,
+      netRelayTip,
       roots: Object.freeze(roots),
       state,
     });
   }
+}
+
+/** Computes what is left of the relay tip after the fee of the protocol, in AZTEC base units. */
+export async function computeNetRelayTip(
+  { relayTip, deadline }: Pick<RelayTerms, 'relayTip' | 'deadline'>,
+  state: Pick<CanonicalL1State, 'getTipFeeBps'>,
+): Promise<bigint> {
+  return relayTip - (relayTip * BigInt(await state.getTipFeeBps(deadline))) / MAX_BPS;
 }
 
 function computeGasLimit({ maxArgsLen, maxTotalGasLimit }: RelayTerms, payload: ExecutionPayload): bigint {

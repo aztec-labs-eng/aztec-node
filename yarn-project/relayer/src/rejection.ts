@@ -30,6 +30,8 @@ export type RelayRetry = 'never' | 'when-proven' | 'new-state' | 'after-error';
  * - `target-reverted`: the target of the request rejected the call. `revertData` has the start of what it returned.
  * - `executor-reverted`: the executor rejected the call, for example because the target has no code.
  * - `screened-out`: the screener refused it.
+ * - `unprofitable`: it does not earn the minimum of the operator at the current prices.
+ * - `spend-limit`: it could cost more than what the operator still wants to risk.
  * - `stale`: the call was for another L1 block, L2 block or sender than the current one, or the store does not hold the
  *   request to execute it.
  * - `simulation-unsupported`: the L1 RPC cannot simulate the call as it would be mined.
@@ -48,6 +50,8 @@ export type RelayRejectionCode =
   | 'target-reverted'
   | 'executor-reverted'
   | 'screened-out'
+  | 'unprofitable'
+  | 'spend-limit'
   | 'stale'
   | 'simulation-unsupported'
   | 'unavailable';
@@ -56,6 +60,8 @@ type RejectionDetails = {
   reason?: RelayErrorReason;
   /** The L2 block that has to be proven. */
   awaitedBlock?: BlockNumber;
+  /** The next L1 block would need a base fee as low as this for another result, unless something else changes. */
+  maxBaseFee?: bigint;
   /** At most 256 bytes, chosen by the target. */
   revertData?: Hex;
 };

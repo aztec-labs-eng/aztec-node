@@ -21,6 +21,11 @@ export class AttemptTracker {
     await this.queue.end();
   }
 
+  /** Whether the journal is at the last head that was read. It is not while a reorg leaves L1 with a lower one. */
+  public get hasHead(): boolean {
+    return this.head !== undefined;
+  }
+
   /** Returns the number of the last block that the journal was moved to. Throws if there is none. */
   public getHeadNumber(): bigint {
     if (!this.head) {

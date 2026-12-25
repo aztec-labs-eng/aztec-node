@@ -1,17 +1,20 @@
 import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { backoffGenerator } from '@aztec-labs/foundation/retry';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { DateProvider } from '@aztec-labs/foundation/timer';
-import { type ExecutionPayload, RelayFlag, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { type ExecutionPayload, RelayFlag, type RelayTerms, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockId, L2BlockSource, L2Tips } from '@aztec-labs/stdlib/block';
+import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
-import type { AssembledRelayCall, RelayCallAssembler } from './call-assembler.js';
+import { type AssembledRelayCall, type RelayCallAssembler, computeNetRelayTip } from './call-assembler.js';
 import type { RelayCallSimulator } from './call-simulator.js';
 import { describeError } from './errors.js';
 import type { CanonicalL1State } from './l1-state.js';
-import type { RelayRejection } from './rejection.js';
+import { RelayWorkerMetrics } from './metrics.js';
+import { type RelayRejection, type RelayResult, toRelayResult } from './rejection.js';
 import type { RelaySendResult, RelaySendSlot, RelaySender } from './relay-sender.js';
 import type { RelayerComponent, RelayerComponentHealth } from './relayer-service.js';
 import type { ExecutionHistory, RequestReservation, RequestReservations } from './request-reservations.js';
@@ -40,6 +43,7 @@ export type RelayWorkerDeps = {
   /** Takes the state of the last L1 block. */
   getL1State: () => Promise<CanonicalL1State>;
   config: RelayWorkerConfig;
+  telemetry?: TelemetryClient;
   dateProvider?: DateProvider;
   log?: Logger;
   pollIntervalMs?: number;
@@ -60,6 +64,7 @@ export class RelayWorker implements RelayerComponent {
 
   private readonly dateProvider: DateProvider;
   private readonly log: Logger;
+  private readonly metrics: RelayWorkerMetrics;
 
   private queue: WorkQueue;
   /** Requests that changed in the store since the queue was updated. */
@@ -85,6 +90,7 @@ export class RelayWorker implements RelayerComponent {
     this.dateProvider = deps.dateProvider ?? new DateProvider();
     this.log = deps.log ?? createLogger('relayer:worker');
     this.queue = new WorkQueue(deps.config);
+    this.metrics = new RelayWorkerMetrics(deps.telemetry ?? getTelemetryClient(), () => this.queue.size);
   }
 
   public start(): Promise<void> {
@@ -243,7 +249,11 @@ export class RelayWorker implements RelayerComponent {
     }
 
     const { block, nextBlock } = await this.getL1State();
-    const due = this.queue.getDue(ready, { blockNumber: block.number, nextTimestamp: nextBlock.timestamp });
+    const due = this.queue.getDue(ready, {
+      blockNumber: block.number,
+      nextTimestamp: nextBlock.timestamp,
+      nextBaseFee: nextBlock.baseFee,
+    });
     // Checked before each one, since the last may have used the account or the work that was left.
     const canGoOn = () =>
       !this.isStopping &&
@@ -334,14 +344,22 @@ export class RelayWorker implements RelayerComponent {
       return undefined;
     }
 
-    this.work.done += 1 + payload.messages.length + (hasFlag(payload.flags, RelayFlag.REQUIRE_PROVEN) ? 1 : 0);
     if (!(await this.isInChain(request))) {
       queue.waitForL1Block(item, state.block.number, { isUnlucky: true });
       return undefined;
     }
-    if ((request.retained || history) && !(await this.canRetry(item, request, history, state))) {
+    if (request.retained || history) {
+      this.work.done++;
+      if (!(await this.canRetry(item, request, history, state))) {
+        return undefined;
+      }
+    }
+    const payment = await this.checkPayment(unpackRelayTerms(request.core), state, history?.account);
+    if (payment.status === 'rejected') {
+      await this.handleRejection(item, payment.rejection, state);
       return undefined;
     }
+    this.work.done += payload.messages.length + (hasFlag(payload.flags, RelayFlag.REQUIRE_PROVEN) ? 1 : 0);
     const assembled = await assembler.assemble(candidate, state);
     if (assembled.status === 'rejected') {
       await this.handleRejection(item, assembled.rejection, state);
@@ -361,6 +379,27 @@ export class RelayWorker implements RelayerComponent {
       return undefined;
     }
     return { call, slot: reserved.value };
+  }
+
+  /**
+   * Rejects a request that pays too little. Its author loses almost nothing, so it must not use up the work of the others.
+   * If it is rejected, it only counts as work when the fee of the protocol made the difference, since that is read from L1.
+   */
+  private async checkPayment(
+    terms: RelayTerms,
+    state: CanonicalL1State,
+    account: EthAddress | undefined,
+  ): Promise<RelayResult<void>> {
+    const { sender } = this.deps;
+    const result = await sender.checkPayment({ terms, state, netRelayTip: terms.relayTip }, account);
+    if (result.status === 'rejected') {
+      return result;
+    }
+    this.work.done++;
+    const netRelayTip = await toRelayResult(() => computeNetRelayTip(terms, state));
+    return netRelayTip.status === 'ok'
+      ? sender.checkPayment({ terms, state, netRelayTip: netRelayTip.value }, account)
+      : netRelayTip;
   }
 
   /** Simulates a call and gives it to the sender. Never throws. */
@@ -383,7 +422,7 @@ export class RelayWorker implements RelayerComponent {
         });
         this.queue.stop(item);
       } else if (wasSent) {
-        this.log.info(`Sent the execution of relay request ${item.id}`, { id: item.id, account: slot.account });
+        this.log.info(`Signed an L1 transaction for relay request ${item.id}`, { id: item.id, account: slot.account });
         this.queue.waitForL1Block(item, call.state.block.number);
       }
     } catch (err) {
@@ -446,7 +485,7 @@ export class RelayWorker implements RelayerComponent {
   /**
    * Looks at a request that the relayer may have executed before, according to its mark in the store. Takes the mark away
    * if the relayer stopped before it signed anything.
-   * @returns False if there is no point in trying it, because an earlier transaction failed for good.
+   * @returns False if there is no point in trying it, because it was executed or an earlier transaction failed for good.
    */
   private async canRetry(
     item: WorkItem,
@@ -455,7 +494,13 @@ export class RelayWorker implements RelayerComponent {
     state: CanonicalL1State,
   ): Promise<boolean> {
     const executor = await state.getExecutor(unpackRelayTerms(request.core).executionAuthorityId);
-    if (!executor || (await state.getExecution(executor, item.id)) !== 'none') {
+    const execution = executor ? await state.getExecution(executor, item.id) : undefined;
+    if (execution === 'final') {
+      await this.deps.tracker.requests.closeExecution([item.id]);
+      this.queue.stop(item);
+      return false;
+    }
+    if (execution !== 'none') {
       return true;
     }
     if (history?.wasMined) {
@@ -472,8 +517,9 @@ export class RelayWorker implements RelayerComponent {
 
   /** Decides when to try again a request that cannot be executed now. Throws if it is L1 that does not work. */
   private async handleRejection(item: WorkItem, rejection: RelayRejection, state: CanonicalL1State): Promise<void> {
-    const { code, retry, message, awaitedBlock } = rejection;
+    const { code, retry, message, awaitedBlock, maxBaseFee } = rejection;
     this.log.verbose(`Cannot execute relay request ${item.id} now: ${message}`, { id: item.id, code, retry });
+    this.metrics.recordRejected(code);
     switch (retry) {
       case 'never':
         if (code === 'already-executed') {
@@ -483,7 +529,7 @@ export class RelayWorker implements RelayerComponent {
       case 'when-proven':
         return this.queue.waitForProof(item, awaitedBlock ?? item.blockNumber);
       case 'new-state':
-        return this.queue.waitForL1Block(item, state.block.number, { isUnlucky: code === 'stale' });
+        return this.queue.waitForL1Block(item, state.block.number, { isUnlucky: code === 'stale', maxBaseFee });
       case 'after-error':
         if (code === 'simulation-unsupported') {
           this.cannotSimulate = true;

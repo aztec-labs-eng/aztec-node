@@ -381,8 +381,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
 
     const selectionsAtStart = this.unleasedSelectionCount;
     const isEligible = (publisher: UtilsType) =>
-      !busyStates.includes(publisher.state) &&
-      !this.isLeased(publisher) &&
+      this.isLeasable(publisher) &&
       // Selected by a concurrent getAvailablePublisher, whose caller has not had time to send yet.
       (this.lastUnleasedSelection.get(publisher.getSenderAddress().toString()) ?? 0) <= selectionsAtStart &&
       filter(publisher);
@@ -411,6 +410,14 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       expiresAtMs,
     });
     return lease;
+  }
+
+  /**
+   * Returns whether the publisher is idle and not leased, without reading L1. {@link tryAcquireLease} can still refuse
+   * it, since it also needs the publisher to afford the send.
+   */
+  public isLeasable(publisher: UtilsType): boolean {
+    return !busyStates.includes(publisher.state) && !this.isLeased(publisher);
   }
 
   private isLeased(publisher: UtilsType): boolean {

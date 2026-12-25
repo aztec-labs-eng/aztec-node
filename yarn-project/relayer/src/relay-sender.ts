@@ -1,6 +1,7 @@
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 
 import type { AssembledRelayCall } from './call-assembler.js';
+import type { RelayPayment } from './call-price.js';
 import type { L1Fees } from './l1-state.js';
 import type { PreparedRelayCall } from './prepared-call.js';
 import type { RelayRejection, RelayResult } from './rejection.js';
@@ -35,8 +36,15 @@ export interface RelaySender {
   getFreeAccounts(): EthAddress[];
 
   /**
+   * Rejects a payment that is not worth it whatever the call does. This does not count as work of the worker, so what it
+   * reads from L1 has to be the same for all the requests of a block.
+   * @param account - The only account that can send it, if there is one.
+   */
+  checkPayment(payment: RelayPayment, account?: EthAddress): Promise<RelayResult<void>>;
+
+  /**
    * Reserves an account for a call that was not simulated yet, without waiting for one. Rejects calls that are not worth
-   * a simulation. Returns `busy` if no account can send it now.
+   * a simulation from that account. Returns `busy` if no account can send it now.
    * @param account - The only account to use, because an earlier transaction for the same request can still be mined.
    */
   tryReserve(call: AssembledRelayCall, account?: EthAddress): Promise<RelayResult<RelaySendSlot> | { status: 'busy' }>;

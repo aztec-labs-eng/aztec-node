@@ -65,6 +65,8 @@ export class FakeL1 {
   public readonly failingTargets = new Set<string>();
   public isDown = false;
   public finalizedNumber = 0n;
+  /** What the vault takes from tips, in hundredths of a percent. */
+  public tipFeeBps = 0;
   /** Root of the Outbox for any number of checkpoints, from the next block on. */
   public outboxRoot: Hex = zeroHash;
 
@@ -216,7 +218,7 @@ export class FakeL1 {
       case 'getExecutionAuthority':
         return encodeFunctionResult({ abi: RELAY_VAULT_ABI, functionName, result: this.executor });
       case 'getFeePolicy':
-        return encodeFunctionResult({ abi: RELAY_VAULT_ABI, functionName, result: [0, 0, zeroAddress] });
+        return encodeFunctionResult({ abi: RELAY_VAULT_ABI, functionName, result: [0, this.tipFeeBps, zeroAddress] });
       case 'getReceipt': {
         const wasExecuted = transactions.some(tx => !tx.reverts && tx.requestId.toString() === args[0]);
         const result = [wasExecuted ? PAYEE : zeroAddress, 0n] as const;
