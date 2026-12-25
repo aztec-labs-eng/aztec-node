@@ -2,6 +2,7 @@ export * from './abi.js';
 export * from './commitments.js';
 export * from './core.js';
 export * from './debit_call.js';
+export * from './deployment.js';
 export * from './errors.js';
 export * from './executor.js';
 export * from './flags.js';

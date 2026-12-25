@@ -12,6 +12,7 @@ contracts=(
   IRelayExecutorMetadata
   IRelayResolver
   IRelayVault
+  RelayDeployer
   RelayExecutor
   RelayRequestHarness
   RelayRollupMock

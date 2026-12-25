@@ -5,7 +5,7 @@ pragma solidity >=0.8.27;
 /**
  * @title RelayRollupMock
  * @author Aztec Labs
- * @notice Has the values that the executor reads from a rollup, for tests that have no rollup
+ * @notice Has the values that the executor and the vault read from a rollup, for tests that have no rollup
  */
 contract RelayRollupMock {
   uint256 private immutable VERSION;
@@ -24,8 +24,20 @@ contract RelayRollupMock {
     return ETH_PER_FEE_ASSET;
   }
 
-  /// @dev There is no Outbox either, so any address does
+  /// @dev There are no other contracts either, so any address does
   function getOutbox() external view returns (address) {
     return address(this);
+  }
+
+  function getInbox() external view returns (address) {
+    return address(this);
+  }
+
+  function getFeeAsset() external view returns (address) {
+    return address(this);
+  }
+
+  function getEpochDuration() external pure returns (uint256) {
+    return 32;
   }
 }
