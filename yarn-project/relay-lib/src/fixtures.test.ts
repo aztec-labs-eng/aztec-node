@@ -100,7 +100,7 @@ const FIXTURES_DIR = 'yarn-project/relay-lib/fixtures/v1';
 const readFixtures = (name: string) => JSON.parse(readTestData(`${FIXTURES_DIR}/${name}.json`).toString());
 
 const specVectors: { requests: RequestCase[]; withdrawals: WithdrawalCase[] } = readFixtures('spec_vectors');
-const requests: { requests: RequestCase[] } = readFixtures('requests');
+const requests: { requests: RequestCase[]; withdrawals: WithdrawalCase[] } = readFixtures('requests');
 const credits: { secret: Hex; secretHash: Hex; credits: CreditCase[] } = readFixtures('credits');
 const debitCalls: { calls: DebitCase[]; bucketBoundaries: BoundaryCase[] } = readFixtures('debit_calls');
 const executeCalls: { calls: ExecuteCase[] } = readFixtures('execute_calls');
@@ -309,7 +309,11 @@ const update = <T, E>(cases: T[], compute: (testCase: T) => E) =>
 describe('shared fixtures', () => {
   // The vectors of the specification are left out on purpose: an implementation must never overwrite them.
   beforeAll(() => {
-    updateFixtures('requests', { ...requests, requests: update(requests.requests, computeRequest) });
+    updateFixtures('requests', {
+      ...requests,
+      requests: update(requests.requests, computeRequest),
+      withdrawals: update(requests.withdrawals, computeWithdrawal),
+    });
     updateFixtures('credits', { ...credits, credits: update(credits.credits, computeCredit) });
     updateFixtures('debit_calls', {
       ...debitCalls,
@@ -331,7 +335,7 @@ describe('shared fixtures', () => {
     });
   });
 
-  it.each(specVectors.withdrawals)('commits to $name', testCase => {
+  it.each([...specVectors.withdrawals, ...requests.withdrawals])('commits to $name', testCase => {
     expect(computeWithdrawal(testCase)).toEqual(testCase.expected);
   });
 

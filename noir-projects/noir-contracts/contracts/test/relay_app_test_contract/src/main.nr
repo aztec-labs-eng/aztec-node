@@ -1,17 +1,52 @@
 mod test;
 
-use aztec::macros::aztec;
+use aztec::{
+    macros::aztec,
+    protocol::{hash::compute_l2_to_l1_message_hash, messaging::l2_to_l1_message::L2ToL1Message, traits::ToField},
+};
+use relay_request_lib::{
+    payload::{MessageReference, RelayPayload, VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG},
+    request::RelayDeployment,
+    withdrawal::RelayWithdrawal,
+};
+
+/// Describes the L1 call that finalizes a withdrawal on the vault.
+fn finalization_payload(withdrawal: RelayWithdrawal, deployment: RelayDeployment) -> RelayPayload<160, 1, 0> {
+    let message = L2ToL1Message { recipient: deployment.vault, content: withdrawal.id(deployment) };
+    RelayPayload {
+        payload_type: VANILLA_PAYLOAD_TYPE,
+        target: deployment.vault,
+        // finalizeWithdrawal(bytes32,bytes32,uint128,address,(uint256,uint256,uint256,bytes32[])[])
+        selector: 0x809151b0,
+        flags: WITNESSES_FLAG,
+        fixed_args: withdrawal
+            .app
+            .to_field()
+            .to_be_bytes::<32>()
+            .concat(withdrawal.salt.to_be_bytes::<32>())
+            .concat((withdrawal.amount as Field).to_be_bytes::<32>())
+            .concat(withdrawal.recipient.to_field().to_be_bytes::<32>())
+            // The offset of the list of witnesses, which the executor appends.
+            .concat(160.to_be_bytes::<32>()),
+        messages: [MessageReference::new(compute_l2_to_l1_message_hash(
+            message.scope(deployment.ledger),
+            deployment.rollup_version,
+            deployment.l1_chain_id,
+        ))],
+        handler_data: [],
+    }
+}
 
 /// An app that pays for relay requests from its own balance in the ledger.
 #[aztec]
 pub contract RelayAppTest {
+    use super::finalization_payload;
     use aztec::{
         macros::functions::external,
         protocol::{
             address::{AztecAddress, EthAddress},
             hash::compute_l2_to_l1_message_hash,
             messaging::l2_to_l1_message::L2ToL1Message,
-            traits::ToField,
         },
     };
     use relay_ledger_contract::RelayLedger;
@@ -78,34 +113,17 @@ pub contract RelayAppTest {
         amount: u128,
         recipient: EthAddress,
     ) -> Field {
-        let l1_chain_id = self.context.chain_id();
-        let rollup_version = self.context.version();
-        let withdrawal_id = RelayWithdrawal { app: self.address, salt, amount, recipient }.id(
-            RelayDeployment { l1_chain_id, rollup_version, ledger, vault },
-        );
-        let message = MessageReference::new(compute_l2_to_l1_message_hash(
-            L2ToL1Message { recipient: vault, content: withdrawal_id }.scope(ledger),
-            rollup_version,
-            l1_chain_id,
-        ));
-        self.enqueue(RelayLedger::at(ledger).withdraw(amount, recipient, salt));
-
-        let payload = RelayPayload {
-            payload_type: VANILLA_PAYLOAD_TYPE,
-            target: vault,
-            // finalizeWithdrawal(bytes32,bytes32,uint128,address,(uint256,uint256,uint256,bytes32[])[])
-            selector: 0x809151b0,
-            flags: WITNESSES_FLAG,
-            fixed_args: self
-                .address
-                .to_field()
-                .to_be_bytes::<32>()
-                .concat(salt.to_be_bytes::<32>())
-                .concat((amount as Field).to_be_bytes::<32>())
-                .concat(recipient.to_field().to_be_bytes::<32>()),
-            messages: [message],
-            handler_data: [],
+        let deployment = RelayDeployment {
+            l1_chain_id: self.context.chain_id(),
+            rollup_version: self.context.version(),
+            ledger,
+            vault,
         };
+        self.enqueue(RelayLedger::at(ledger).withdraw(amount, recipient, salt));
+        let payload = finalization_payload(
+            RelayWithdrawal { app: self.address, salt, amount, recipient },
+            deployment,
+        );
         request_relay(self.context, ledger, terms, salt, payload)
     }
 

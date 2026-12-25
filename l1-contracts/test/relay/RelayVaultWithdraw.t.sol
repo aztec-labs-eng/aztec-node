@@ -48,7 +48,14 @@ abstract contract RelayVaultWithdrawBase is RelayVaultSettleBase {
 
 contract RelayVaultWithdrawTest is RelayVaultWithdrawBase, RelayFixtures {
   function test_MatchesTheAgreedVectors() external view {
-    string memory json = readFixture("spec_vectors");
+    checkVectors(readFixture("spec_vectors"));
+  }
+
+  function test_MatchesTheOtherVectors() external view {
+    checkVectors(readFixture("requests"));
+  }
+
+  function checkVectors(string memory json) private view {
     uint256 count = countItems(json, ".withdrawals");
     for (uint256 i = 0; i < count; i++) {
       string memory key = at(".withdrawals", i);
@@ -345,6 +352,8 @@ contract RelayVaultRelayedWithdrawTest is RelayVaultWithdrawBase, RelayFixtures 
     proveBoth(second);
     executor.execute(second, payee);
     assertEq(token.balanceOf(withdrawal.recipient), withdrawal.amount);
+    // Its witness is valid by now, so only the lack of the message can stop it.
+    first.packedWitnesses = second.packedWitnesses;
     expectTargetError(first, alreadyConsumed(witness));
     assertNoReceipt(first);
   }

@@ -55,7 +55,7 @@ The formulas hold for any executor with the calldata of `IRelayExecutor`. What d
 | File | Contents |
 |---|---|
 | `spec_vectors.json` | Agreed vectors, with every intermediate hash. Never regenerate them. |
-| `requests.json` | More requests in the same layout: other deployments, handlers and terms |
+| `requests.json` | More requests and withdrawals in the same layout: other deployments, handlers, terms and values |
 | `credits.json` | Content of the messages that credit an app, and the hash of their secret. The secret is public, and its hash is the protocol's hash of `[0]`, not zero. |
 | `debit_calls.json` | Arguments of the debit call without the function selector, and the bucket for payloads of boundary sizes |
 | `ledger_selectors.json` | Selectors of the ledger's debit and withdrawal functions, and of their events. A test compares them with the compiled contract. |

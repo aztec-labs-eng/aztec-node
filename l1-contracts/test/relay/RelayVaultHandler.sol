@@ -168,8 +168,8 @@ contract RelayVaultHandler is SettlementFixture {
     }
   }
 
-  /// @dev Proves a new epoch with the messages of up to four requests and two withdrawals, in one proof or in two of
-  /// different provers
+  /// @dev Proves a new epoch with up to six messages, of which up to four are requests and the others withdrawals, in
+  /// one proof or in two of different provers
   function proveEpoch(uint256 _seed) external {
     uint256[] memory ids = new uint256[](6);
     uint256 count = 0;

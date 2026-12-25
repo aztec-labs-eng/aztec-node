@@ -242,7 +242,7 @@ const renderInvalidQuote = (testCase: InvalidGasCase) =>
 
 function renderNoirVectors() {
   const requests: RequestCase[] = [...readFixtures('spec_vectors').requests, ...readFixtures('requests').requests];
-  const withdrawals: WithdrawalCase[] = readFixtures('spec_vectors').withdrawals;
+  const withdrawals: WithdrawalCase[] = ['spec_vectors', 'requests'].flatMap(name => readFixtures(name).withdrawals);
   const { calls, bucketBoundaries }: { calls: DebitCase[]; bucketBoundaries: BoundaryCase[] } =
     readFixtures('debit_calls');
   const { coefficients, quotes, invalid }: GasFixtures = readFixtures('gas');

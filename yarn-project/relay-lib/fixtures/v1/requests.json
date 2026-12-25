@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "Commitments of other relay requests",
+  "description": "Commitments of other relay requests and withdrawals",
   "requests": [
     {
       "name": "oxide",
@@ -510,6 +510,81 @@
         "requestId": "0x00f56ce0adea455734ee8135ecf39a9e788f2e019fbf65ddc7d61864b5d71303",
         "leaf": "0x0046fc0ae146838e5e8321fac36407589e98f6613471a8089330b7e1ecf706a8",
         "dispatch": "accepted"
+      }
+    },
+    {
+      "name": "finalize_withdrawal",
+      "description": "The request of the call that finalizes the agreed withdrawal",
+      "deployment": {
+        "l1ChainId": "1",
+        "rollupVersion": "6",
+        "ledger": "0x0000000000000000000000000000000000000000000000000000000000000002",
+        "vault": "0x0000000000000000000000000000000000000003"
+      },
+      "request": {
+        "app": "0x0000000000000000000000000000000000000000000000000000000000000004",
+        "salt": "0x0000000000000000000000000000000000000000000000000000000000000005",
+        "terms": {
+          "maxTotalGasLimit": "300000",
+          "maxArgsLen": "4096",
+          "maxAztecPerGas": "100000",
+          "maxPriorityAztecPerGas": "12000",
+          "executionAuthorityId": "0",
+          "relayTip": "200",
+          "deadline": "1900086400",
+          "latencyTip": "300",
+          "latencyDeadline": "1900003600"
+        },
+        "payload": {
+          "payloadType": "0x00000001",
+          "target": "0x0000000000000000000000000000000000000003",
+          "selector": "0x809151b0",
+          "flags": "0x01",
+          "fixedArgs": "0x000000000000000000000000000000000000000000000000000000000000000400000000000000000000000000000000000000000000000000000000000000050000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000700000000000000000000000000000000000000000000000000000000000000a0",
+          "messages": [
+            {
+              "hash": "0x0040c7475803c401a2c12118991d9b475b5458442f926ef59ff1ec9f0cb07e8b"
+            }
+          ],
+          "handlerData": "0x"
+        }
+      },
+      "expected": {
+        "domain": "0x00b31d5ef777455a57f724cc4963ef92417e3eb15640b61412ef3c16b86e2da6",
+        "a": "0x00000000000000000000000000002ee000000000000186a000001000000493e0",
+        "b": "0x000000713fc1100000000000000000012c0071410480000000000000000000c8",
+        "reservation": "30000000500",
+        "descriptor": "0x0000000000010000000000000000000000000000000000000003809151b00101",
+        "fixedArgsHash": "0x0053a6b5d09937340749a4b478072b999304564ac93fb614f7afce3cdaa1c883",
+        "messageDigest": "0x0060b4601b408f644f998eec4d3fae34d38a22e9c100d4f67583fb0cab4f4e5f",
+        "handlerDataHash": "0x00e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8",
+        "payloadHash": "0x00a758153dc413cfd55fb4e22bf7f2549b516c71518d457d282e821f090f4db4",
+        "requestId": "0x000d9c9b7359273c1766495cf355b6132fafaa0b220ca9d06d0a5308202c0b98",
+        "leaf": "0x002c4ade66a209acf7f809e817fd8b3bfebb94c1d7b554c485973f2f1aa98aa0",
+        "dispatch": "accepted"
+      }
+    }
+  ],
+  "withdrawals": [
+    {
+      "name": "largest_withdrawal",
+      "description": "The largest value of each field, in another deployment",
+      "deployment": {
+        "l1ChainId": "11155111",
+        "rollupVersion": "4294967295",
+        "ledger": "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000000",
+        "vault": "0xffffffffffffffffffffffffffffffffffffffff"
+      },
+      "withdrawal": {
+        "app": "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000000",
+        "salt": "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000000",
+        "amount": "340282366920938463463374607431768211455",
+        "recipient": "0xfffffffffffffffffffffffffffffffffffffffe"
+      },
+      "expected": {
+        "domain": "0x00f480818f6234fec34b5e3c31f0ed8390e85b2055bc0886fbd4d4f09a649c0d",
+        "withdrawalId": "0x007ca0fa6ae76f1ed6727aafb5c87e3ac96f3a8123b04fc92e431383c98054cb",
+        "leaf": "0x00e5a7cbee45cb1c831263229c3b28242514b17d688b22a8f6640056289183c4"
       }
     }
   ]

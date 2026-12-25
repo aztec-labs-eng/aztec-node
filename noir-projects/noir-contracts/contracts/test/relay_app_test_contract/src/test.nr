@@ -1,4 +1,4 @@
-use crate::RelayAppTest;
+use crate::{finalization_payload, RelayAppTest};
 use aztec::{
     oracle::message_processing::get_tx_effect,
     protocol::{
@@ -6,7 +6,6 @@ use aztec::{
         blob_data::TxEffect,
         hash::{compute_l2_to_l1_message_hash, compute_siloed_nullifier},
         messaging::l2_to_l1_message::L2ToL1Message,
-        traits::ToField,
     },
     state_vars::{Map, PublicMutable, StateVariable},
     test::helpers::{test_environment::{DeployOptions, TestEnvironment}, txe_oracles},
@@ -16,7 +15,7 @@ use relay_request_lib::{
     payload::{MessageReference, RelayPayload, VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG},
     request::{RelayDeployment, RelayRequest},
     terms::RelayTerms,
-    test::vectors::credits,
+    test::vectors::{credits, requests, withdrawals},
     withdrawal::RelayWithdrawal,
 };
 
@@ -145,6 +144,14 @@ unconstrained fn a_transaction_makes_two_requests() {
     assert_eq(setup.balance(), BALANCE - RESERVATION - 300);
 }
 
+/// The tests of the vault run the call of this vector on L1.
+#[test]
+unconstrained fn the_call_that_finalizes_a_withdrawal_matches_the_vector() {
+    let vector = withdrawals::withdrawal();
+    let expected = requests::finalize_withdrawal();
+    assert_eq(finalization_payload(vector.withdrawal, vector.deployment).hash(), expected.payload_hash);
+}
+
 #[test]
 unconstrained fn a_transaction_withdraws_and_requests_the_call_that_finalizes_it() {
     let setup = setup();
@@ -152,27 +159,14 @@ unconstrained fn a_transaction_withdraws_and_requests_the_call_that_finalizes_it
     let recipient = EthAddress::from_field(0xbeef);
     // All that the request does not reserve.
     let amount = BALANCE - RESERVATION;
-    let withdrawal_id = RelayWithdrawal { app: setup.app, salt: 5, amount, recipient }.id(setup.deployment);
+    let withdrawal = RelayWithdrawal { app: setup.app, salt: 5, amount, recipient };
+    let withdrawal_id = withdrawal.id(setup.deployment);
+    let payload = finalization_payload(withdrawal, setup.deployment);
     let message_hash = |content| compute_l2_to_l1_message_hash(
         L2ToL1Message { recipient: vault, content }.scope(ledger),
         rollup_version,
         l1_chain_id,
     );
-    let payload = RelayPayload {
-        payload_type: VANILLA_PAYLOAD_TYPE,
-        target: vault,
-        selector: 0x809151b0,
-        flags: WITNESSES_FLAG,
-        fixed_args: setup
-            .app
-            .to_field()
-            .to_be_bytes::<32>()
-            .concat(5.to_be_bytes::<32>())
-            .concat((amount as Field).to_be_bytes::<32>())
-            .concat(recipient.to_field().to_be_bytes::<32>()),
-        messages: [MessageReference::new(message_hash(withdrawal_id))],
-        handler_data: [],
-    };
     let expected = setup.expected_id(setup.terms, 5, payload.hash());
 
     let request_id = setup.env.call_private(
