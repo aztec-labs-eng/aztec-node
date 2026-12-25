@@ -1,4 +1,5 @@
 import type { RelayTerms } from './core.js';
+import type { SettledRequest } from './settlement.js';
 
 /**
  * What is known about a request. All of it has to be from the same L1 block, and the credit from any later L2 block. Take
@@ -9,12 +10,10 @@ export type RelayRequestFacts = {
   timestamp: bigint;
   /** Whether `getReceipt` returns a payee, in the executor that the vault has for the request. False if it has none. */
   isExecuted: boolean;
-  /** When the vault first saw the proof of the request, from `getProofObservation`. Undefined if it has not. */
+  /** When the vault first saw the proof of the request, from `getProofObservation`. Undefined or zero if it has not. */
   proofObservedAt?: bigint;
-  /** Undefined if the vault has not settled the request. */
-  settlement?: {
-    /** What goes back to the app, from the `RequestSettled` event. */
-    credit: bigint;
+  /** From `findSettledRequest`, undefined if the vault has not settled the request. It decides over the facts above. */
+  settlement?: SettledRequest & {
     /** Whether someone called `pushCredits` for the app after the settlement, which sends all of its credits. */
     isCreditSent: boolean;
     /** Whether that credit was delivered in the ledger. */
@@ -34,8 +33,9 @@ export type RelayRequestState = {
   /**
    * - `none`: the request has no reward for a fast proof.
    * - `pending`: a proof can still earn the tip, or did and the vault has not seen it.
-   * - `earned`: the vault saw the proof in time.
-   * - `expired`: it did not, so the app gets the tip back.
+   * - `earned`: the vault saw the proof in time. Until the settlement, this assumes that the proof names a prover that can
+   *   collect the tip. If it does not, the app gets it back.
+   * - `expired`: nobody earned it, so the app gets it back.
    */
   latency: 'none' | 'pending' | 'earned' | 'expired';
   /**
@@ -62,10 +62,13 @@ export function getRelayRequestState(
 
 function getExecutionState(
   { deadline }: Pick<RelayTerms, 'deadline'>,
-  { timestamp, isExecuted }: RelayRequestFacts,
+  { timestamp, isExecuted, settlement }: RelayRequestFacts,
 ): RelayRequestState['execution'] {
   if (deadline === 0n) {
     return 'none';
+  }
+  if (settlement) {
+    return settlement.gasPayment === undefined ? 'expired' : 'executed';
   }
   if (isExecuted) {
     return 'executed';
@@ -75,12 +78,15 @@ function getExecutionState(
 
 function getLatencyState(
   { latencyTip, latencyDeadline }: Pick<RelayTerms, 'latencyTip' | 'latencyDeadline'>,
-  { timestamp, proofObservedAt }: RelayRequestFacts,
+  { timestamp, proofObservedAt, settlement }: RelayRequestFacts,
 ): RelayRequestState['latency'] {
   if (latencyTip === 0n) {
     return 'none';
   }
-  if (proofObservedAt !== undefined) {
+  if (settlement) {
+    return settlement.isLatencyTipEarned ? 'earned' : 'expired';
+  }
+  if (proofObservedAt) {
     return proofObservedAt <= latencyDeadline ? 'earned' : 'expired';
   }
   return timestamp > latencyDeadline ? 'expired' : 'pending';

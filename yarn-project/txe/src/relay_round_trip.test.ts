@@ -59,6 +59,7 @@ import {
   findIssuedRequests,
   findPayloadFields,
   findSentCredits,
+  findSettledRequest,
   getLedgerEvents,
   getOverheadParams,
   getRelayRequestState,
@@ -383,7 +384,8 @@ describeWithAnvil('relay round trip', () => {
   const sendSettlement = async (calldata: Hex) => {
     const receipt = await sendToL1(vault, calldata);
     const [{ args }] = parseEventLogs({ abi: RelayVaultAbi, logs: receipt.logs, eventName: 'RequestSettled' });
-    return args;
+    const settled = findSettledRequest(receipt.logs, Fr.fromHexString(args.requestId), deployment)!;
+    return { ...args, settled };
   };
 
   const settle = async (epoch: ProvenEpoch, tx: L2Tx) => sendSettlement(await encodeSettlement(epoch, tx));
@@ -662,11 +664,11 @@ describeWithAnvil('relay round trip', () => {
     const [call] = parseEventLogs({ abi: RelayTargetMockAbi, logs });
     expect(call.args).toMatchObject({ sender: getAddress(executor), data: concat(['0x11223344', arg.toString()]) });
 
-    const { gasPayment, sponsorCredit } = await settle(epoch, tx);
+    const { gasPayment, settled } = await settle(epoch, tx);
     expect(gasPayment).toEqual(charged);
-    expect(computeCost(request.terms, { gasPayment, isLatencyTipEarned: true })).toMatchObject({
+    expect(computeCost(request.terms, settled)).toMatchObject({
       total: gasPayment + 8000n,
-      credit: sponsorCredit,
+      credit: settled.credit,
     });
     expect(await getTokens(payee)).toEqual(gasPayment + 4500n);
     await expectBacked();
@@ -861,9 +863,13 @@ describeWithAnvil('relay round trip', () => {
 
     await warpTo(terms.deadline + 1n);
     expect(await getState(record)).toMatchObject({ execution: 'expired', settlement: 'open' });
-    const { sponsorCredit: credit } = await sendSettlement(settlement);
-    const settled = { credit, isCreditSent: false, isCreditDelivered: false };
-    expect(await getState(record, settled)).toMatchObject({ settlement: 'credit-pending' });
+    const { settled } = await sendSettlement(settlement);
+    expect(settled).toEqual({ isLatencyTipEarned: false, credit: deposited - (await getAppBalance()) });
+    expect(await getState(record, { ...settled, isCreditSent: false, isCreditDelivered: false })).toEqual({
+      execution: 'expired',
+      latency: 'none',
+      settlement: 'credit-pending',
+    });
 
     await deliverCredit(await pushCredits(), 'public');
     expect(await getAppBalance()).toEqual(deposited);

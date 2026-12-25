@@ -6,8 +6,8 @@ import { RELAY_VAULT_ABI } from './abi.js';
 import type { RelayDeployment } from './commitments.js';
 
 /**
- * AZTEC that the vault sent to an app on L2. Anyone can deliver it, by calling `credit_private` or `credit_public` in the
- * ledger with these three values, once the message is in the L2 chain.
+ * AZTEC that the vault sent to an app on L2. Anyone can deliver it once the message is in the L2 chain, by calling
+ * `credit_private` or `credit_public` in the ledger with the app, the amount and the leaf index.
  */
 export type SentCredit = {
   app: AztecAddress;

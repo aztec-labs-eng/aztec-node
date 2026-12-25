@@ -13,6 +13,9 @@ import { type RelayRequestRecord, getRecordId, getRecordPayload } from './record
  * Both requests can be open at once, and whichever executes first wins: the other call fails because its messages were
  * consumed, and its request is refunded after its deadline. This is only safe if the target consumes its messages, as
  * portals do. A request without any is rejected, since both calls would succeed.
+ *
+ * A relayer can use any message with the same hash, from any transaction. If the app sent the same message twice, both
+ * requests can execute, each with one of them, so the contents of each message should be unique.
  * @param options - What tells the new request apart, and the time in seconds of the L2 block that its transaction is built
  * on.
  * @param terms - The new terms. The limit of the arguments defaults to the one of the earlier request.

@@ -81,11 +81,12 @@ const record = parseRelayRequestRecord(text);
 const { txHash, messageHash } = getSettlementMessage(record);
 const witness = await node.getL2ToL1MembershipWitness(txHash, messageHash); // Undefined until its epoch is proven
 const settlement = encodeSettle([buildSettlementItem(record, toOutboxWitness(witness))]); // Call to the vault
+const settled = findSettledRequest(receipt.logs, getRecordId(record), record.deployment); // From the receipt of that call
 const push = encodePushCredits(record.core.app); // Call to the vault, once it is settled
 const credits = findSentCredits(receipt.logs, record.core.app, record.deployment); // From the receipt of that call
 ```
 
-Each credit is then an argument list for `credit_public` or `credit_private` in the ledger, as soon as the node has its message. `pushCredits` sends the credits of all the settled requests of the app together, so a credit does not belong to one request.
+Then `credit_public` or `credit_private` in the ledger takes the app, the amount and the leaf index of each credit, as soon as the node has its message. `pushCredits` sends the credits of all the settled requests of the app together, so a credit does not belong to one request.
 
 `getRelayRequestState(terms, facts)` tells how a request is, from what the caller reads on both chains. Its three parts do not wait for each other: a request can expire and still pay for a fast proof, or be executed and lose that tip. The state does not tell whether the vault accepts a settlement now: simulate it. A request for an executor that the vault does not have can be settled after its deadline, as any other that was not executed.
 
@@ -93,7 +94,7 @@ Each credit is then an argument list for `credit_public` or `credit_private` in 
 
 If nobody executes an exit, its messages are still there. `buildRetryRequest(record, { salt, anchorTimestamp }, terms)` makes a request for the same call with other terms, which references the messages by the transaction of the first one. The app needs a function that requests it without sending the messages again.
 
-There is no need to wait for the first request to expire. If both are open, the first execution consumes the messages, and the other one fails and does not get paid, so the exit is released once and the app gets the funds of the other request back after its deadline. That depends on the target: it has to consume the messages, as portals do with the Outbox.
+There is no need to wait for the first request to expire. If both are open, the first execution consumes the messages, and the other one fails and does not get paid, so the exit is released once and the app gets the funds of the other request back after its deadline. That depends on the target: it has to consume the messages, as portals do with the Outbox. **It also depends on the contents of each message being unique.** A request commits to the hash of its messages and not to their transaction, so if the app sent two equal ones, each request can execute with one of them.
 
 ## Reading a request from L2
 

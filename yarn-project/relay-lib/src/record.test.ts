@@ -8,7 +8,7 @@ import { decodeFunctionData, encodeFunctionData, padHex, parseAbi } from 'viem';
 import { RELAY_VAULT_ABI } from './abi.js';
 import { type ExecutionTerms, type RelayRequestContext, buildProofRequest, buildVanillaRequest } from './builders.js';
 import { relayCoreFromAbi } from './core.js';
-import type { RelayErrorReason } from './errors.js';
+import { RelayCodecError, type RelayErrorReason } from './errors.js';
 import {
   buildSettlementItem,
   createRelayRequestRecord,
@@ -102,13 +102,14 @@ describe('records', () => {
     const text = serializeRelayRequestRecord(record);
     const damaged = text.replace(exit.payloadFields[1].toString(), new Fr(1).toString());
     expect(damaged).not.toEqual(text);
-    expect(() => parseRelayRequestRecord(damaged)).toThrow();
+    expect(() => parseRelayRequestRecord(damaged)).toThrow(RelayCodecError);
+    expectReason(() => parseRelayRequestRecord(text.slice(0, -1)), 'invalid_record');
   });
 
   it('reject text of another version', () => {
     const { version, ...rest } = JSON.parse(serializeRelayRequestRecord(record));
-    expect(() => parseRelayRequestRecord(JSON.stringify({ version: version + 1, ...rest }))).toThrow();
-    expect(() => parseRelayRequestRecord(JSON.stringify(rest))).toThrow();
+    expectReason(() => parseRelayRequestRecord(JSON.stringify({ version: version + 1, ...rest })), 'invalid_record');
+    expectReason(() => parseRelayRequestRecord(JSON.stringify(rest)), 'invalid_record');
   });
 
   describe('retries', () => {

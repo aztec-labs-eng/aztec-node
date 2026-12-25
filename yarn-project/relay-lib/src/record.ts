@@ -84,9 +84,20 @@ export function serializeRelayRequestRecord({
 
 /** Reads a record from JSON, rejecting one that is damaged or that this version does not know. */
 export function parseRelayRequestRecord(json: string): RelayRequestRecord {
-  const { version: _version, ...record } = jsonParseWithSchema(json, recordSchema);
+  const { version: _version, ...record } = parseRecordJson(json);
   assertRecord(record);
   return record;
+}
+
+function parseRecordJson(json: string): z.infer<typeof recordSchema> {
+  try {
+    return jsonParseWithSchema(json, recordSchema);
+  } catch (err) {
+    if (err instanceof RelayCodecError) {
+      throw err;
+    }
+    throw new RelayCodecError('invalid_record', `Cannot read the record of a request: ${err}`);
+  }
 }
 
 /** Returns the ID of the request of a record. */

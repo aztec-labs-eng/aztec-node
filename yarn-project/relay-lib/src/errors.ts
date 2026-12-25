@@ -64,6 +64,8 @@ export const RELAY_ERROR_REASONS = [
   // Retries
   'retry_without_messages',
   'duplicate_request',
+  // Records
+  'invalid_record',
   // Gas
   'total_gas_limit_too_low',
   'outer_gas_limit_too_high',

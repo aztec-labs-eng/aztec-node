@@ -3,7 +3,7 @@ import { type RelayRequestFacts, type RelayRequestState, getRelayRequestState } 
 describe('request state', () => {
   const terms = { deadline: 1000n, latencyTip: 1n, latencyDeadline: 500n };
   const early: RelayRequestFacts = { timestamp: 100n, isExecuted: false };
-  const settlement = { credit: 1n, isCreditSent: false, isCreditDelivered: false };
+  const settlement = { credit: 1n, isLatencyTipEarned: false, isCreditSent: false, isCreditDelivered: false };
 
   it.each<[string, Partial<typeof terms>, Partial<RelayRequestFacts>, Partial<RelayRequestState>]>([
     ['is pending at first', {}, {}, { execution: 'pending', latency: 'pending', settlement: 'open' }],
@@ -24,6 +24,25 @@ describe('request state', () => {
       { execution: 'expired', latency: 'earned' },
     ],
     ['loses the latency tip if the proof is seen late', {}, { proofObservedAt: 501n }, { latency: 'expired' }],
+    ['has a proof that the vault has not seen', {}, { proofObservedAt: 0n }, { latency: 'pending' }],
+    [
+      'loses the latency tip if the proof names nobody',
+      {},
+      { proofObservedAt: 100n, isExecuted: true, settlement: { ...settlement, gasPayment: 1n } },
+      { execution: 'executed', latency: 'expired' },
+    ],
+    [
+      'stays refunded if its executor is registered later',
+      {},
+      { timestamp: 1001n, isExecuted: true, settlement },
+      { execution: 'expired' },
+    ],
+    [
+      'pays all that it can',
+      {},
+      { settlement: { ...settlement, gasPayment: 1n, isLatencyTipEarned: true } },
+      { execution: 'executed', latency: 'earned' },
+    ],
     ['has no latency tip', { latencyTip: 0n, latencyDeadline: 0n }, { timestamp: 1001n }, { latency: 'none' }],
     ['is only for a proof', { deadline: 0n }, { timestamp: 100n }, { execution: 'none', latency: 'pending' }],
     ['returns nothing', {}, { settlement: { ...settlement, credit: 0n } }, { settlement: 'settled' }],
