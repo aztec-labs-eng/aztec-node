@@ -6,4 +6,5 @@ export * from './publisher-pool.js';
 export * from './relayer-service.js';
 export * from './request.js';
 export * from './request-store.js';
+export * from './request-tracker.js';
 export * from './settings.js';

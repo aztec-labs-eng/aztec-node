@@ -1,6 +1,6 @@
 # Relayer
 
-Optional role of an Aztec node that will execute relay requests: L1 calls that L2 contracts pay for. It is off by default. For now it only checks its configuration, accounts and vault, and keeps track of its L1 accounts. **It does not relay anything yet.**
+Optional role of an Aztec node that will execute relay requests: L1 calls that L2 contracts pay for. It is off by default. For now it only checks its configuration, accounts and vault, keeps track of its L1 accounts, and records the relay requests of the L2 chain. **It does not relay anything yet.**
 
 The relayer runs inside the node, next to its other roles, and works on a node that is neither a validator nor a prover. The other roles do not depend on it.
 
@@ -22,7 +22,7 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 
 If `KEY_STORE_DIRECTORY` is set, the accounts and the payee come from the keystore. The publisher variables are then rejected, and `RELAYER_PAYEE_ADDRESS` can only repeat the payee of the keystore. See an [example keystore](../node-keystore/examples/v1/simple-relayer.json).
 
-The relayer needs `DATA_DIRECTORY`, since it records its L1 transactions there. See [L1 accounts](#l1-accounts).
+The relayer needs `DATA_DIRECTORY`, since it records its L1 transactions and the requests there. See [L1 accounts](#l1-accounts) and [Requests](#requests).
 
 The publishers have to be dedicated: the relayer never borrows an account from another role, and the node does not start if a validator, the prover, the slasher or the funding account of its keystore uses one of them. This includes the attesters of validators that have their own publishers.
 
@@ -32,10 +32,10 @@ A mistake that can be found by looking at the configuration alone stops the node
 
 | State | Meaning |
 |---|---|
-| `starting` | Checking the vault and the remote signers, or starting components |
-| `retrying` | L1, a remote signer or a component failed. Tries again with a backoff |
+| `starting` | Checking the vault and the remote signers, waiting for the node to sync with L1, or starting components |
+| `retrying` | L1, a remote signer or a component failed, before or after it started. Tries again later |
 | `misconfigured` | The vault belongs to another deployment, is not a vault, or does not exist. Tries again only in the last two cases |
-| `running` | The vault and the accounts are usable, and every component has started |
+| `running` | The vault and the accounts are usable, and every component has started and works |
 | `failed` | A component failed to start and then did not stop. Needs a restart of the node |
 | `stopped` | The node is stopping |
 
@@ -73,7 +73,25 @@ Whoever decides what to send has two duties:
 
 ## Requests
 
-The `RelayRequestStore` keeps the relay requests of the L2 chain in the `relayer-requests` directory, together with the last block that it took them from. Nothing fills it yet. It has two parts for each request:
+The `RelayRequestTracker` follows the L2 chain of the node and saves its relay requests. On a node that never ran a relayer, it starts at the last final block. **It does not look for earlier requests, so this relayer never executes or settles them.** After that it goes on from the last block that it saved, however old, one block at a time.
+
+Anyone can write anything in a transaction, so the tracker only trusts what the ledger did:
+
+- **A request** is an event of the ledger whose payment message is in the effects of the same transaction. That is enough to settle it.
+- **Its payload** comes from the full transaction, which is only in the pool of the node: from a call to the debit function that the ledger made to itself, for that same request, in a phase that did not revert. It has to match the hash in the request.
+
+If the pool does not have the transaction yet, the tracker looks for it again after each new block, until the block of the request is final. A request without a valid payload stays in the store, since it can still be settled. An event that is not a request is left out, and does not affect the others in its block.
+
+If the tracker cannot save a block, it stays at the one before and tries again every 10 seconds. Meanwhile, the state of the relayer is `retrying`, and `lastError` says why. The sync of the node does not wait for the tracker.
+
+| Metric | What it counts |
+|---|---|
+| `aztec.relayer.request.found_count` | Requests found |
+| `aztec.relayer.request.without_payload_count` | Those that this node cannot execute, with the reason in `aztec.error_type`. `not_seen` means that the node never had the full transaction |
+| `aztec.relayer.request.rejected_count` | Events of the ledger that are not a request, with the reason in `aztec.error_type`. Expected to be 0 |
+| `aztec.relayer.request.store_count`, `aztec.relayer.request.store_payload_size` | Requests and bytes of payloads in the store |
+
+The `RelayRequestStore` keeps the requests in the `relayer-requests` directory, together with the last block that it took them from. **Do not delete that directory**, or the relayer forgets the requests of the blocks that are already final. It has two parts for each request:
 
 | Part | Used to | Kept |
 |---|---|---|
@@ -96,6 +114,6 @@ Each change is saved whole or not at all. If the disk is full or the store fails
 
 The work of the relayer goes in `RelayerComponent`s, which `createRelayer` passes to the `RelayerService`. The service starts them in order once the vault is verified, and stops them in reverse, before the prover node, the p2p client and the archiver.
 
-- `start` receives the verified deployment and returns once the background work of the component is running. That work has to handle its own errors.
+- `start` receives the verified deployment and returns once the background work of the component is running. That work has to handle its own errors, and can report them with `getHealth`.
 - If a component fails to start, the service stops it and those started before it, and later calls `start` again on the same instances.
 - `stop` may be called after a failed `start`, or while `start` is still pending if the node is stopping. The relayer has 10 seconds to stop, divided between its components so that one that hangs leaves time for the rest.

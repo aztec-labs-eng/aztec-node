@@ -2038,6 +2038,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@aztec-labs/relayer@workspace:relayer"
   dependencies:
+    "@aztec-labs/archiver": "workspace:^"
     "@aztec-labs/ethereum": "workspace:^"
     "@aztec-labs/foundation": "workspace:^"
     "@aztec-labs/kv-store": "workspace:^"

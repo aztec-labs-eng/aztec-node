@@ -9,7 +9,7 @@ import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import type { EthPrivateKey } from '@aztec-labs/node-keystore';
 import { getVKTreeRoot } from '@aztec-labs/noir-protocol-circuits-types/vk-tree';
 import { DEFAULT_GENESIS_DATA, protocolContractsHash } from '@aztec-labs/protocol-contracts';
-import { mkdtemp, rm } from 'fs/promises';
+import { mkdtemp, readdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
@@ -104,8 +104,16 @@ describeWithAnvil('createAztecNodeService on a node without validator or prover'
   });
 
   it('has no relayer by default', async () => {
-    node = await createAztecNodeService(config, {}, { genesis: DEFAULT_GENESIS_DATA });
+    const dataDirectory = await mkdtemp(join(tmpdir(), 'aztec-node-relayer-test-'));
+    node = await createAztecNodeService({ ...config, dataDirectory }, {}, { genesis: DEFAULT_GENESIS_DATA });
     expect(node.getRelayer()).toBeUndefined();
+    const stores = await readdir(dataDirectory);
+    expect(stores).toContain('archiver');
+    expect(stores.filter(name => name.includes('relayer') || name.includes('attempt'))).toEqual([]);
+
+    await node.stop();
+    node = undefined;
+    await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
   });
 
   it('works while its relayer reports that there is no vault', async () => {

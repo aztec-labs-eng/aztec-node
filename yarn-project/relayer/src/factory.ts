@@ -12,6 +12,7 @@ import { DateProvider } from '@aztec-labs/foundation/timer';
 import type { KeystoreManager } from '@aztec-labs/node-keystore';
 import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
 import { L1TxMetrics } from '@aztec-labs/node-lib/metrics';
+import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
@@ -19,12 +20,20 @@ import type { RelayerAccountSourceConfig, RelayerConfig } from './config.js';
 import { type NodeDeployment, verifyRelayVault } from './deployment.js';
 import { RelayPublisherPool } from './publisher-pool.js';
 import { type RelayerComponent, RelayerService } from './relayer-service.js';
+import { getRelayRequestLimits, openRelayRequestDatabase } from './request-store.js';
+import { type FullTxSource, RelayRequestTracker } from './request-tracker.js';
 import { type RelayerSettings, resolveRelayerSettings } from './settings.js';
 
 export type RelayerDeps = {
   /** The L1 public client of the node. */
   l1Client: ViemPublicClient;
   keyStoreManager: KeystoreManager;
+  /** The L2 chain of the node. */
+  blockSource: L2BlockSource;
+  /** The transaction pool of the node. */
+  txSource: FullTxSource;
+  /** Resolves once the block source has the chain that was on L1 when the node started. */
+  waitForInitialSync: () => Promise<void>;
   telemetry?: TelemetryClient;
   dateProvider?: DateProvider;
   log?: Logger;
@@ -47,6 +56,9 @@ export function createRelayer(
   const {
     l1Client,
     keyStoreManager,
+    blockSource,
+    txSource,
+    waitForInitialSync,
     telemetry = getTelemetryClient(),
     dateProvider = new DateProvider(),
     log = createLogger('relayer'),
@@ -65,11 +77,22 @@ export function createRelayer(
     dateProvider,
     log: log.createChild('publisher-pool'),
   });
-  const components: RelayerComponent[] = [publisherPool];
+  const requestTracker = new RelayRequestTracker({
+    blockSource,
+    txSource,
+    openDatabase: () => openRelayRequestDatabase(config, log.getBindings()),
+    limits: getRelayRequestLimits(config),
+    telemetry,
+    dateProvider,
+    log: log.createChild('request-tracker'),
+  });
+  const components: RelayerComponent[] = [requestTracker, publisherPool];
 
   const verifyDeployment = async () => {
     const deployment = await verifyRelayVault(l1Client, settings.vault, node, log);
     await keyStoreManager.validateRelayerSigners();
+    // Before that, the last final block that the node knows can be much older than the one on L1.
+    await waitForInitialSync();
     return deployment;
   };
 

@@ -1644,7 +1644,13 @@ describe('aztec node', () => {
             config,
             { vault, payee: relayer.payee, publishers: [] },
             { ...nodeConfig, l1ChainId: 1, rollupVersion: 1 },
-            { l1Client: mock<ViemPublicClient>(), keyStoreManager: mock<KeystoreManager>() },
+            {
+              l1Client: mock<ViemPublicClient>(),
+              keyStoreManager: mock<KeystoreManager>(),
+              blockSource: l2BlockSource,
+              txSource: p2p,
+              waitForInitialSync: () => Promise.resolve(),
+            },
           );
           Object.assign(nodeWithValidator, { relayer: service });
         };

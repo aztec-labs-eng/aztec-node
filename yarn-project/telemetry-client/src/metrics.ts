@@ -1983,3 +1983,29 @@ export const RELAYER_STATE: MetricDefinition = {
   description: 'State of the relayer: 1 for its current state and 0 for the others',
   valueType: ValueType.INT,
 };
+export const RELAYER_REQUEST_FOUND_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.request.found_count',
+  description: 'Relay requests found in L2 blocks. Counts a request again if another block includes it after a reorg',
+  valueType: ValueType.INT,
+};
+export const RELAYER_REQUEST_WITHOUT_PAYLOAD_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.request.without_payload_count',
+  description: 'Relay requests that this node cannot execute because it does not have a valid payload, by reason',
+  valueType: ValueType.INT,
+};
+export const RELAYER_REQUEST_REJECTED_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.request.rejected_count',
+  description: 'Request events of the relay ledger that do not match a payment message, by reason',
+  valueType: ValueType.INT,
+};
+export const RELAYER_REQUEST_STORE_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.request.store_count',
+  description: 'Relay requests in the store of the relayer',
+  valueType: ValueType.INT,
+};
+export const RELAYER_REQUEST_STORE_PAYLOAD_SIZE: MetricDefinition = {
+  name: 'aztec.relayer.request.store_payload_size',
+  description: 'Size of the payloads in the store of the relayer',
+  unit: 'By',
+  valueType: ValueType.INT,
+};

@@ -1,3 +1,4 @@
+import { MockL2BlockSource } from '@aztec-labs/archiver/test';
 import { makeL1HttpTransport } from '@aztec-labs/ethereum/client';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -79,6 +80,9 @@ describe('relayer deployment', () => {
     relayer = createRelayer(config, { vault, payee, publishers: [publisher] }, node, {
       l1Client,
       keyStoreManager: new KeystoreManager(keyStore),
+      blockSource: new MockL2BlockSource(),
+      txSource: { getTxByHashFromPool: () => Promise.resolve(undefined), hasTxsInPool: () => Promise.resolve([]) },
+      waitForInitialSync: () => Promise.resolve(),
       log,
     });
     relayer.start();
@@ -102,17 +106,20 @@ describe('relayer deployment', () => {
     });
   });
 
-  it('does not run with a journal of L1 attempts that it cannot read, and recovers once it can', async () => {
+  it.each([
+    ['journal of L1 attempts', 'attempt', 'publisher-pool'],
+    ['store of requests', 'relayer-requests', 'request-tracker'],
+  ])('does not run with a %s that it cannot read, and recovers once it can', async (_, directory, component) => {
     l1.setContract(vault, bindings);
     await waitForState(startRelayer(), 'running');
     await relayer!.stop();
-    const journalDirectory = (await readdir(dataDirectory)).find(name => name.includes('attempt'))!;
-    const versionFile = join(dataDirectory, journalDirectory, DATABASE_VERSION_FILE_NAME);
+    const storeDirectory = (await readdir(dataDirectory)).find(name => name.includes(directory))!;
+    const versionFile = join(dataDirectory, storeDirectory, DATABASE_VERSION_FILE_NAME);
     const version = await readFile(versionFile);
 
     await writeFile(versionFile, 'not a version');
     const status = await waitForState(startRelayer(), 'retrying');
-    expect(status.lastError!.message).toMatch(/publisher-pool.*version file/);
+    expect(status.lastError!.message).toMatch(new RegExp(`${component}.*version file`));
 
     await writeFile(versionFile, version);
     await waitForState(relayer!, 'running');
