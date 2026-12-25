@@ -78,6 +78,7 @@ abstract contract VaultFixture is ExecutorFixture {
     for (uint256 i = 0; i < logs.length; i++) {
       if (logs[i].topics[0] == IInbox.MessageSent.selector) {
         messages++;
+        assertEq(logs[i].emitter, address(inbox));
         assertEq(logs[i].topics[1], messageHash, "message in the Inbox");
       } else if (logs[i].topics[0] == IRelayVault.CreditSent.selector) {
         credits++;

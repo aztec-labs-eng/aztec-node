@@ -141,13 +141,15 @@ interface IRelayVault {
 
   /**
    * @notice Binds an executor to an ID for good. Only for governance.
-   * @dev It takes effect at once, also for the requests that already name the ID and are not settled yet.
+   * @dev It takes effect at once, also for the requests that already name the ID and are not settled yet, and for the
+   * receipts that the executor already has.
    * The checks of this function only catch mistakes, since a contract can answer them with anything. A bad executor can
    * make up receipts, which take up to the gas budget and the relay tip of each request that names its ID. It can also
    * block the settlement of those requests forever. So governance has to review the deployed code first:
    * - It can never change. It is not a proxy, and not an account that delegates to other code.
    * - It only stores a receipt for a request that it executed, once, by its deadline, and with a correct payment.
-   * - Receipts never change, and `getReceipt` never fails and always has a low cost.
+   * - The payee of a receipt is never zero or the vault, since the request could not be settled.
+   * - Receipts never change, and `getReceipt` never fails, always has a low cost, and returns zeros without a receipt.
    * @param _id - An ID that is not in use
    * @param _executor - The contract to read the receipts of the ID from
    */
@@ -155,12 +157,11 @@ interface IRelayVault {
 
   /**
    * @notice Appends an entry to the schedule of protocol fees. Only for governance.
-   * @dev Entries cannot be changed or removed, and each one has to be later than the ones before. So an entry far in
-   * the
-   * future blocks any change until then.
+   * @dev Entries cannot be changed or removed, and each one has to be later than the ones before. So an entry that is
+   * far in the future blocks any change until then.
    * @param _effectiveAt - The first deadline that the entry applies to, more than 7 days from now
-   * @param _bps - The share of each earned tip, in basis points
-   * @param _recipient - The account that can collect the fees
+   * @param _bps - The share of each earned tip, in basis points, up to 10,000
+   * @param _recipient - The account that can collect the fees. Never zero or the vault, not even if the share is zero.
    */
   function scheduleFeePolicy(uint40 _effectiveAt, uint16 _bps, address _recipient) external;
 
@@ -177,7 +178,7 @@ interface IRelayVault {
   /**
    * @notice Returns the protocol fee of a tip
    * @param _deadline - The deadline of the tip
-   * @return effectiveAt - The time from which the fee applies, or zero if there is no fee
+   * @return effectiveAt - The first deadline that the fee applies to. All values are zero before the first entry.
    * @return bps - The share of the tip, in basis points
    * @return recipient - The account that can collect the fee
    */

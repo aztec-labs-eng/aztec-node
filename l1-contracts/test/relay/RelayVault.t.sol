@@ -89,6 +89,22 @@ contract RelayVaultDeploymentTest is RelayVaultTestBase {
     checkUnsupportedRollup(1 << 32, EPOCH_DURATION);
   }
 
+  function test_AcceptsTheLimitsOfWhatItSupports() external {
+    bytes32 ledger = bytes32(Constants.P - 1);
+    vm.mockCall(address(rollup), abi.encodeCall(IAztecRollup.getVersion, ()), abi.encode(type(uint32).max));
+    vm.mockCall(address(rollup), abi.encodeCall(IAztecRollup.getEpochDuration, ()), abi.encode(1));
+    (address predicted, address first) = deployNextExecutor(ledger);
+    RelayVault deployed = new PartialRelayVault(rollup, ledger, governance, first);
+    assertEq(address(deployed), predicted);
+    assertEq(deployed.VERSION(), type(uint32).max);
+  }
+
+  function test_RejectsAnExecutorThatIsTheGovernance() external {
+    (, address first) = deployNextExecutor(LEDGER);
+    vm.expectRevert(abi.encodeWithSelector(RelayVault.RelayVault__InvalidExecutor.selector, first));
+    new PartialRelayVault(rollup, LEDGER, first, first);
+  }
+
   function checkUnsupportedRollup(uint256 _version, uint256 _epochDuration) private {
     vm.mockCall(address(rollup), abi.encodeCall(IAztecRollup.getVersion, ()), abi.encode(_version));
     vm.mockCall(address(rollup), abi.encodeCall(IAztecRollup.getEpochDuration, ()), abi.encode(_epochDuration));
@@ -135,6 +151,14 @@ contract RelayVaultCreditsTest is RelayVaultTestBase, RelayFixtures {
     assertCreditSent(app, alice, amount, 0);
     assertEq(token.balanceOf(vault), amount);
     assertEq(relayVault.pendingCredits(app), 0);
+  }
+
+  function test_AcceptsTheFirstAndLastAddresses() external {
+    mintAndApprove(alice, 2);
+    vm.startPrank(alice);
+    relayVault.deposit(bytes32(uint256(1)), 1);
+    relayVault.deposit(bytes32(Constants.P - 1), 1);
+    assertEq(inbox.getTotalMessagesInserted(), 2);
   }
 
   function test_RejectsDepositsThatTheLedgerCannotCredit() external {
@@ -345,6 +369,8 @@ contract RelayVaultFeesTest is RelayVaultTestBase {
       }
       checkPolicy(deadline, policy.effectiveAt, policy.bps, policy.recipient);
     }
+    checkPolicy(type(uint40).max, policy.effectiveAt, policy.bps, policy.recipient);
+    checkPolicy(0, 0, 0, address(0));
   }
 
   function schedule(uint40 _effectiveAt, uint16 _bps, address _recipient) private {

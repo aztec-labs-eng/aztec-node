@@ -195,12 +195,13 @@ abstract contract RelayVault is IRelayVault {
     emit CreditSent(_app, _depositor, messageHash, _amount, messageIndex);
   }
 
-  /// @dev These checks only catch mistakes. An executor can answer them with anything.
+  /// @dev These checks only catch mistakes. An executor can answer them with anything. It can never be the governance,
+  /// since it makes any call that it is asked for.
   function registerExecutor(uint16 _id, address _executor) private {
     require(executors[_id] == address(0), RelayVault__AuthorityAlreadyRegistered(_id, executors[_id]));
     require(
       _executor.code.length > 0 && _executor != address(this) && _executor != ROLLUP && _executor != INBOX
-        && _executor != OUTBOX && _executor != AZTEC,
+        && _executor != OUTBOX && _executor != AZTEC && _executor != GOVERNANCE,
       RelayVault__InvalidExecutor(_executor)
     );
     IRelayExecutorMetadata metadata = IRelayExecutorMetadata(_executor);
