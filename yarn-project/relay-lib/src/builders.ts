@@ -1,7 +1,7 @@
 import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { hexToBuffer } from '@aztec-labs/foundation/string';
+import { bufferToHex, hexToBuffer } from '@aztec-labs/foundation/string';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { Buffer } from 'buffer';
 import type { Hex } from 'viem';
@@ -18,7 +18,7 @@ import { RelayFlag, hasFlag } from './flags.js';
 import { type OverheadParams, assertOuterGasLimit, computeMaxTotalGasLimit, computeRequiredGasLimit } from './gas.js';
 import { type ExecutionPayload, RelayPayloadType, computePayloadHash, validateDispatch } from './payload.js';
 import { encodeExecutionPayload } from './payload_stream.js';
-import type { MessageReference } from './references.js';
+import { type MessageReference, assertOwnMessageCount } from './references.js';
 import { computeTargetArgsLength, splitTargetCalldata } from './target_args.js';
 import { assertWithdrawal, computeWithdrawalMessage, encodeFinalizeWithdrawal } from './withdrawal.js';
 import { MAX_WITNESS_PATH_LENGTH } from './witness.js';
@@ -54,8 +54,8 @@ export type LatencyTerms = Pick<RelayTerms, 'latencyTip' | 'latencyDeadline'>;
 export type ExecutionTerms = Pick<RelayTerms, 'maxAztecPerGas' | 'maxPriorityAztecPerGas' | 'relayTip' | 'deadline'> &
   Partial<LatencyTerms> & {
     /**
-     * Limit on the encoded arguments of the target call, in bytes. By default, the longest ones that the call can have. It
-     * has no default if the relayer resolves some of them.
+     * Limit on the encoded arguments of the target call, in bytes. By default, the longest ones that the call can have, up
+     * to the 65,536 that relayers take. It has no default if the relayer resolves some of them.
      */
     maxArgsLen?: number;
   } & ({ targetGas: number } | Pick<RelayTerms, 'maxTotalGasLimit' | 'executionAuthorityId'>);
@@ -192,6 +192,7 @@ export function buildExecutionRequest(
   if (payload.target.isZero()) {
     throw new RelayCodecError('invalid_target', 'The target of a request cannot be the zero address');
   }
+  assertOwnMessageCount(payload.messages);
   const { maxArgsLen = computeDefaultMaxArgsLength(payload), latencyTip = 0n, latencyDeadline = 0n } = executionTerms;
   validateDispatch(payload, maxArgsLen);
   const { maxAztecPerGas, maxPriorityAztecPerGas, relayTip, deadline } = executionTerms;
@@ -240,12 +241,16 @@ function buildRequest(
 
 function buildPayload(payloadType: RelayPayloadType, call: TargetCall, handlerData: Buffer): ExecutionPayload {
   const { target, calldata, messages = [], exposeContext = false, requireProven = false } = call;
+  const calldataBuffer = hexToBuffer(calldata);
+  if (bufferToHex(calldataBuffer) !== calldata.toLowerCase()) {
+    throw new RelayCodecError('invalid_calldata', 'The calldata of a request has to be a hex string of whole bytes');
+  }
   const flags =
     (messages.length > 0 ? RelayFlag.WITNESSES : 0) |
     (payloadType === RelayPayloadType.VANILLA ? 0 : RelayFlag.RESOLVED_ARGS) |
     (exposeContext ? RelayFlag.EXPOSE_CONTEXT : 0) |
     (requireProven ? RelayFlag.REQUIRE_PROVEN : 0);
-  return { payloadType, target, flags, messages, handlerData, ...splitTargetCalldata(flags, hexToBuffer(calldata)) };
+  return { payloadType, target, flags, messages, handlerData, ...splitTargetCalldata(flags, calldataBuffer) };
 }
 
 function computeGasTerms(

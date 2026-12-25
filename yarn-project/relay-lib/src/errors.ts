@@ -31,6 +31,7 @@ export const RELAY_ERROR_REASONS = [
   'payload_hash_mismatch',
   // Dispatch rules
   'invalid_target',
+  'invalid_calldata',
   'unsupported_payload_type',
   'unsupported_flags',
   'message_flag_mismatch',

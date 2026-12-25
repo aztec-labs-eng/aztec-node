@@ -151,6 +151,20 @@ describe('request builders', () => {
       () => buildVanillaRequest(context, { ...consume, messages: tooManyMessages }, terms),
       'too_many_messages',
     );
+    // The transaction also sends the message of the request.
+    const eightMessages = times(8, i => ({ hash: new Fr(i + 1) }));
+    const [firstMessage, ...ownMessages] = eightMessages;
+    expectReason(
+      () => buildVanillaRequest(context, { ...consume, messages: eightMessages }, terms),
+      'too_many_messages',
+    );
+    const earlierMessage = { ...firstMessage, txHash: TxHash.random() };
+    expect(() =>
+      buildVanillaRequest(context, { ...consume, messages: [earlierMessage, ...ownMessages] }, terms),
+    ).not.toThrow();
+    for (const invalid of ['0x1122334', '0x112233445g'] as const) {
+      expectReason(() => buildVanillaRequest(context, { target, calldata: invalid }, terms), 'invalid_calldata');
+    }
     const calldata = concat([swap.calldata.slice(0, 10) as `0x${string}`, padHex('0x', { size: 70_000 })]);
     expectReason(() => buildVanillaRequest(context, { target, calldata }, terms), 'args_too_long');
   });
