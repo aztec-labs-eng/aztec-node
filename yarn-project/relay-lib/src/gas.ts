@@ -14,7 +14,7 @@ const WORD = 32;
 /** Cost of a transaction before its calldata and execution. */
 const BASE_TX_GAS = 21_000;
 /** Cost of a byte of calldata. Zero bytes cost the same as the others, so that nobody has to count them. */
-const CALLDATA_BYTE_GAS = 16;
+export const CALLDATA_BYTE_GAS = 16;
 /** Cost of a byte of calldata in a transaction whose execution is so cheap that it pays the calldata floor. */
 const CALLDATA_BYTE_FLOOR_GAS = 64;
 

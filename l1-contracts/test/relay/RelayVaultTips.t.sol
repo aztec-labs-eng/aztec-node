@@ -8,6 +8,7 @@ import {ProofObservationLib} from "@aztec-node/relay/libraries/ProofObservationL
 import {RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
 import {OutboxWitness} from "@aztec-node/relay/RelayTypes.sol";
 import {Vm} from "forge-std/Vm.sol";
+import {RelayFixtures} from "./RelayFixtures.sol";
 import {RelayVaultSettleBase} from "./RelayVaultSettle.t.sol";
 
 /// @notice Puts requests in checkpoints of the first epoch of the rollup, whose numbers start at one
@@ -260,7 +261,7 @@ contract RelayVaultLatencyTest is RelayVaultTipsBase {
   }
 }
 
-contract RelayVaultTipFeesTest is RelayVaultTipsBase {
+contract RelayVaultTipFeesTest is RelayVaultTipsBase, RelayFixtures {
   struct Shares {
     uint32 gasLimit;
     uint64 price;
@@ -387,6 +388,48 @@ contract RelayVaultTipFeesTest is RelayVaultTipsBase {
     uint256 earnedTips =
       uint256(_shares.isExecuted ? _shares.relayTip : 0) + uint256(_shares.isObserved ? _shares.latencyTip : 0);
     assertEq(relayVault.pendingCredits(APP), reservation - gasPayment - earnedTips, "returned");
+  }
+
+  /// @dev The library that quotes the cost of a request splits it in the same way
+  function test_MatchesTheSharedOutcomes() external {
+    string memory json = readFixture("gas");
+    uint256 count = countItems(json, ".outcomes");
+    for (uint256 i = 0; i < count; i++) {
+      string memory key = at(".outcomes", i);
+      RelayTerms memory terms = tippedTerms();
+      // forge-lint: disable-next-item(unsafe-typecast)
+      {
+        terms.maxTotalGasLimit = uint32(parseUint(json, key, ".maxTotalGasLimit"));
+        terms.maxAztecPerGas = uint64(parseUint(json, key, ".maxAztecPerGas"));
+        terms.relayTip = uint80(parseUint(json, key, ".relayTip"));
+        terms.latencyTip = uint80(parseUint(json, key, ".latencyTip"));
+      }
+      if (terms.latencyTip == 0) terms.latencyDeadline = 0;
+      bytes32 app = bytes32(1 + i);
+      RelayCall memory relayCall = makeRequest(app, terms);
+      if (vm.keyExistsJson(json, string.concat(key, ".gasPayment"))) {
+        setReceipt(relayCall, alice, parseUint(json, key, ".gasPayment"));
+      }
+      include(relayCall);
+      proveAll(prover);
+      if (vm.parseJsonBool(json, string.concat(key, ".isLatencyTipEarned"))) relayVault.recordProvenCheckpoint();
+
+      vm.warp(terms.deadline + 1);
+      (uint256 paid, uint256 accrued) = (token.balanceOf(alice), relayVault.claimable(prover));
+      settle(itemAt(relayCall, i));
+      string memory name = vm.parseJsonString(json, string.concat(key, ".name"));
+      paid = token.balanceOf(alice) - paid;
+      accrued = relayVault.claimable(prover) - accrued;
+      uint256 executionCost = parseUint(json, key, ".expected.gasPayment") + parseUint(json, key, ".expected.relayTip");
+      assertEq(paid, executionCost, name);
+      assertEq(accrued, parseUint(json, key, ".expected.latencyTip"), name);
+      assertEq(paid + accrued, parseUint(json, key, ".expected.total"), name);
+      assertEq(relayVault.pendingCredits(app), parseUint(json, key, ".expected.credit"), name);
+    }
+  }
+
+  function parseUint(string memory _json, string memory _key, string memory _name) private pure returns (uint256) {
+    return vm.parseJsonUint(_json, string.concat(_key, _name));
   }
 
   function sumOfEvents() private returns (uint256 total) {

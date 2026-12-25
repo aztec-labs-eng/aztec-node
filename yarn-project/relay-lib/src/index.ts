@@ -13,6 +13,7 @@ export * from './l2_requests.js';
 export * from './ledger.js';
 export * from './payload.js';
 export * from './payload_stream.js';
+export * from './quotes.js';
 export * from './references.js';
 export * from './target_args.js';
 export * from './withdrawal.js';

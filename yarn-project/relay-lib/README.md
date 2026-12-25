@@ -14,6 +14,7 @@ Codec for version 1 of relay requests, by which an L2 contract pays for an L1 ca
 | `witness`, `target_args`, `executor` | The call to the L1 executor, and the arguments that the executor passes to the target |
 | `deployment` | The addresses of the L1 contracts, before they are deployed |
 | `gas`, `gas_coefficients` | The most gas that the executor spends around the target call, what it charges, and the limit of the transactions to it |
+| `quotes` | What a request can cost to its app, what it costs once it ends, and the gas to settle it |
 | `abi` | Interfaces of the L1 executor, with its metadata, and of the vault and resolver |
 
 Every rejection is a `RelayCodecError` with a `reason` to branch on.
@@ -51,6 +52,17 @@ Contracts that build their own payload with the Noir library `relay_request_lib`
 - **A transaction can be included when its request can no longer be executed.** The ledger only checks that the deadline is after the block that the transaction is built on. The app gets the reservation back, but whoever paid for the L2 transaction does not get its cost. Leave time for the inclusion, the proof of the epoch, and the execution.
 - Only the app can withdraw from its balance, so it needs a function that calls `withdraw` in the ledger. Without one, its funds can only pay for requests.
 - An app that leaves for good cannot pay for a request with what it withdraws. It can withdraw everything and call `finalizeWithdrawal` on L1, which anyone can do, with `encodeFinalizeWithdrawal`. That needs the withdrawal and the hash of its transaction, so keep both.
+
+## What a request costs
+
+| Question | Function |
+|---|---|
+| How much does the ledger take from the balance of the app? | `computeMaxCost(terms)`, split into gas payment, relay tip and latency tip |
+| How much of the gas payment is an execution likely to need? | `computeExpectedGasPayment(getOverheadParams(payload, maxArgsLen), terms, execution)`, only for the initial executor |
+| How much does the app get back? | `computeCost(terms, { gasPayment, isLatencyTipEarned })`, as the vault splits it |
+| How much gas does it take to settle it? | `computeMaxSettlementGas([{ terms }])`, paid in ETH by whoever sends the transaction |
+
+`computeMaxSettlementGas` assumes that the vault never paid the app, the relayer or the prover before, and uses the higher gas prices of Amsterdam. Other settlements take much less. A refund that is worth less than its gas can wait, since the vault sets no deadline for it, and one more request in a batch costs less than one alone.
 
 ## Reading a request from L2
 
@@ -102,7 +114,7 @@ The formulas hold for any executor with the calldata of `IRelayExecutor`. What d
 | `debit_calls.json` | Arguments of the debit call without the function selector, and the bucket for payloads of boundary sizes |
 | `ledger_selectors.json` | Selectors of the ledger's debit and withdrawal functions, and of their events. A test compares them with the compiled contract. |
 | `execute_calls.json` | Calldata of the executor, and the arguments that the target receives without its selector |
-| `gas.json` | Coefficients of the executor, and the quotes, metered sections, charges and payments that result from them, with their own inputs to reject |
+| `gas.json` | Coefficients of the executor, and the quotes, metered sections, charges and payments that result from them, with their own inputs to reject. Also how the vault splits what the ledger took for a request, and the most gas that a settlement takes, which `RelaySettlementGas.t.sol` measures. |
 | `invalid_cases.json` | Inputs to reject. `operation` says how to read `input`, and `reason` is the one in `RelayCodecError`. |
 | `abi_selectors.json` | Function selectors and event topics of the L1 contracts. A test compares them, and the interfaces in `abi`, with the compiled ones in `l1-contracts`. |
 

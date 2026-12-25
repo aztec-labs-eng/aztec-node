@@ -1132,5 +1132,146 @@
       },
       "reason": "zero_fee_asset_price"
     }
+  ],
+  "settlementCoefficients": {
+    "baseGas": "165000",
+    "perRequestGas": "360000",
+    "perSiblingGas": "1300",
+    "perLatencyTipGas": "450000"
+  },
+  "outcomes": [
+    {
+      "name": "executed",
+      "description": "Charged less than the maximum, with both tips",
+      "maxTotalGasLimit": "300000",
+      "maxAztecPerGas": "100000",
+      "relayTip": "200",
+      "latencyTip": "300",
+      "gasPayment": "20000000000",
+      "isLatencyTipEarned": true,
+      "expected": {
+        "gasPayment": "20000000000",
+        "relayTip": "200",
+        "latencyTip": "300",
+        "total": "20000000500",
+        "credit": "10000000000"
+      }
+    },
+    {
+      "name": "executed_and_proven_late",
+      "description": "The proof did not earn its tip",
+      "maxTotalGasLimit": "300000",
+      "maxAztecPerGas": "100000",
+      "relayTip": "200",
+      "latencyTip": "300",
+      "gasPayment": "20000000000",
+      "isLatencyTipEarned": false,
+      "expected": {
+        "gasPayment": "20000000000",
+        "relayTip": "200",
+        "latencyTip": "0",
+        "total": "20000000200",
+        "credit": "10000000300"
+      }
+    },
+    {
+      "name": "executed_for_free",
+      "description": "A receipt with no gas payment still earns the relay tip",
+      "maxTotalGasLimit": "300000",
+      "maxAztecPerGas": "100000",
+      "relayTip": "200",
+      "latencyTip": "0",
+      "gasPayment": "0",
+      "isLatencyTipEarned": false,
+      "expected": {
+        "gasPayment": "0",
+        "relayTip": "200",
+        "latencyTip": "0",
+        "total": "200",
+        "credit": "30000000000"
+      }
+    },
+    {
+      "name": "executed_for_the_maximum",
+      "description": "Nothing is left for the app",
+      "maxTotalGasLimit": "300000",
+      "maxAztecPerGas": "100000",
+      "relayTip": "200",
+      "latencyTip": "300",
+      "gasPayment": "30000000000",
+      "isLatencyTipEarned": true,
+      "expected": {
+        "gasPayment": "30000000000",
+        "relayTip": "200",
+        "latencyTip": "300",
+        "total": "30000000500",
+        "credit": "0"
+      }
+    },
+    {
+      "name": "expired",
+      "description": "Everything goes back to the app",
+      "maxTotalGasLimit": "300000",
+      "maxAztecPerGas": "100000",
+      "relayTip": "200",
+      "latencyTip": "300",
+      "isLatencyTipEarned": false,
+      "expected": {
+        "gasPayment": "0",
+        "relayTip": "0",
+        "latencyTip": "0",
+        "total": "0",
+        "credit": "30000000500"
+      }
+    },
+    {
+      "name": "expired_and_proven",
+      "description": "Only the proof was in time",
+      "maxTotalGasLimit": "300000",
+      "maxAztecPerGas": "100000",
+      "relayTip": "200",
+      "latencyTip": "300",
+      "isLatencyTipEarned": true,
+      "expected": {
+        "gasPayment": "0",
+        "relayTip": "0",
+        "latencyTip": "300",
+        "total": "300",
+        "credit": "30000000200"
+      }
+    },
+    {
+      "name": "largest_executed",
+      "description": "The largest terms, charged for the maximum",
+      "maxTotalGasLimit": "4294967295",
+      "maxAztecPerGas": "18446744073709551615",
+      "relayTip": "1208925819614629174706175",
+      "latencyTip": "1208925819614629174706175",
+      "gasPayment": "79228162495817593515539431425",
+      "isLatencyTipEarned": true,
+      "expected": {
+        "gasPayment": "79228162495817593515539431425",
+        "relayTip": "1208925819614629174706175",
+        "latencyTip": "1208925819614629174706175",
+        "total": "79230580347456822773888843775",
+        "credit": "0"
+      }
+    },
+    {
+      "name": "largest_expired",
+      "description": "The largest credit, which takes 97 bits",
+      "maxTotalGasLimit": "4294967295",
+      "maxAztecPerGas": "18446744073709551615",
+      "relayTip": "1208925819614629174706175",
+      "latencyTip": "1208925819614629174706175",
+      "isLatencyTipEarned": false,
+      "expected": {
+        "gasPayment": "0",
+        "relayTip": "0",
+        "latencyTip": "0",
+        "total": "0",
+        "credit": "79230580347456822773888843775"
+      }
+    }
   ]
 }

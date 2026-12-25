@@ -28,3 +28,19 @@ export const EXECUTOR_GAS_COEFFICIENTS = {
   /** Most gas that finishing the execution takes after the target call. It has to be left before the call too. */
   finishGas: 150_000,
 } as const;
+
+/**
+ * Most gas that the vault takes to settle requests, besides their calldata. Each value is the higher one of the gas rules
+ * before and after Amsterdam, for accounts that the vault never paid before. They come from the measurements of the tests
+ * in `RelaySettlementGas.t.sol`, which fail if `fixtures/v1/gas.json` has lower values than what a settlement takes.
+ */
+export const SETTLEMENT_GAS_COEFFICIENTS = {
+  /** The cost of the transaction, and what the vault does once in it. */
+  baseGas: 165_000,
+  /** Consuming the message of a request, paying its relayer and crediting its app. */
+  perRequestGas: 360_000,
+  /** Hashing a sibling of the path of a message. */
+  perSiblingGas: 1_300,
+  /** Finding out who earned a latency tip, which may need to record a proof, and accruing it. */
+  perLatencyTipGas: 450_000,
+} as const;
