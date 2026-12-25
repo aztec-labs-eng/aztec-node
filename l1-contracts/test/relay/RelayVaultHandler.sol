@@ -19,8 +19,7 @@ contract FailingTarget {
 }
 
 /**
- * @notice Runs the operations of the vault with real executors and messages, and keeps the balances that they should
- * lead to
+ * @notice Runs the operations of the vault with real executors and messages, and keeps the balances that it expects
  * @dev A few accounts take all the roles, so that one can be the payee, the prover and the recipient of fees at once
  */
 contract RelayVaultHandler is SettlementFixture {
