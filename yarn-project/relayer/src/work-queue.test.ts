@@ -1,0 +1,216 @@
+import { BlockNumber, CheckpointNumber, IndexWithinCheckpoint } from '@aztec-labs/foundation/branded-types';
+import { times } from '@aztec-labs/foundation/collection';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import type { RelayDeployment, RelayTerms } from '@aztec-labs/relay-lib';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { TxHash } from '@aztec-labs/stdlib/tx';
+
+import { RelayerConfigError } from './config.js';
+import type { IncludedRelayRequest } from './request.js';
+import { makeCapturedRequest } from './test/requests.js';
+import { type L1View, type WorkItem, WorkQueue } from './work-queue.js';
+import { resolveRelayWorkerConfig } from './worker-config.js';
+
+const NOW = 1_800_000_000;
+const HOUR = 3600;
+
+describe('WorkQueue', () => {
+  const deployment: RelayDeployment = {
+    l1ChainId: 31337,
+    rollupVersion: 7,
+    ledger: AztecAddress.fromNumberUnsafe(2),
+    vault: EthAddress.random(),
+  };
+
+  let queue: WorkQueue;
+  let l1: L1View;
+  let nowMs: number;
+  let provenBlock: number;
+
+  beforeEach(() => {
+    queue = new WorkQueue({ monitoringWindowS: 24 * HOUR, initialRetryDelayMs: 1000, maxRetryDelayMs: 60_000 });
+    l1 = { blockNumber: 100n, nextTimestamp: BigInt(NOW) };
+    nowMs = NOW * 1000;
+    provenBlock = 0;
+  });
+
+  const makeRequest = (terms: Partial<RelayTerms> = {}, blockNumber = 1): IncludedRelayRequest => {
+    const { id, core, txHash, messageHash } = makeCapturedRequest(deployment, {
+      terms: { deadline: BigInt(NOW + 12 * HOUR), relayTip: 10n, ...terms },
+    });
+    return {
+      id,
+      core,
+      messageHash,
+      txHash,
+      inclusion: {
+        blockNumber: BlockNumber(blockNumber),
+        blockHash: TxHash.random().toString(),
+        blockTimestamp: BigInt(NOW),
+        checkpointNumber: CheckpointNumber.fromBlockNumber(BlockNumber(blockNumber)),
+        indexWithinCheckpoint: IndexWithinCheckpoint(0),
+        txIndexInBlock: 0,
+        messageIndexInTx: 0,
+      },
+      payload: { status: 'available', size: 1 },
+      retained: false,
+      expired: false,
+    };
+  };
+
+  const add = (terms?: Partial<RelayTerms>, blockNumber?: number) => {
+    const request = makeRequest(terms, blockNumber);
+    queue.put(request);
+    return request;
+  };
+
+  const getDue = () => queue.getDue(queue.getReady({ nowMs, provenBlock: BlockNumber(provenBlock) }), l1);
+  const take = (limit: number): WorkItem[] => [...queue.take(getDue(), limit)];
+  const takeIds = (limit: number) => take(limit).map(({ id }) => id.toString());
+
+  /** Returns after how many L1 blocks the request is due again, without trying it before that. */
+  const countBlocks = () => {
+    const { blockNumber } = l1;
+    while (getDue().length === 0) {
+      l1.blockNumber++;
+    }
+    return Number(l1.blockNumber - blockNumber);
+  };
+
+  it('takes turns between the highest tip, the earliest deadline and the longest wait', () => {
+    const oldest = add();
+    times(5, () => add());
+    const urgent = add({ deadline: BigInt(NOW + HOUR) });
+    const generous = add({ relayTip: 500n });
+    expect(takeIds(3)).toEqual([generous, urgent, oldest].map(({ id }) => id.toString()));
+  });
+
+  it('goes on with the next order in the next poll, even if it takes one request each time', () => {
+    const oldest = add();
+    times(20, () => add({ relayTip: 900n, deadline: BigInt(NOW + HOUR) }));
+    const taken = times(3, () => takeIds(1)[0]);
+    expect(taken).toContain(oldest.id.toString());
+  });
+
+  it('gives most turns to requests that never failed, and some to the others', () => {
+    times(20, () => add({ relayTip: 900n }));
+    for (const item of take(20)) {
+      queue.waitForL1Block(item, l1.blockNumber);
+    }
+    l1.blockNumber++;
+    times(20, () => add());
+    const failures = take(8).filter(({ tries }) => tries > 0);
+    expect(failures).toHaveLength(2);
+  });
+
+  it('takes each request once, and all of them if there is room', () => {
+    times(10, i => add({ relayTip: BigInt(i) }));
+    const ids = takeIds(50);
+    expect(ids).toHaveLength(10);
+    expect(new Set(ids).size).toEqual(10);
+  });
+
+  it('waits one more L1 block after each failure, and starts over with another inclusion', () => {
+    const request = add();
+    const waits = times(4, () => {
+      queue.waitForL1Block(take(1)[0], l1.blockNumber);
+      return countBlocks();
+    });
+    expect(waits).toEqual([1, 2, 3, 4]);
+
+    queue.waitForL1Block(take(1)[0], l1.blockNumber);
+    queue.put(request);
+    expect(getDue()).toEqual([]);
+    queue.put({ ...request, txHash: TxHash.random() });
+    expect(getDue()).toHaveLength(1);
+    queue.waitForL1Block(take(1)[0], l1.blockNumber);
+    expect(countBlocks()).toEqual(1);
+  });
+
+  it('forgives a request that was unlucky, but only once', () => {
+    add();
+    const waits = times(3, () => {
+      queue.waitForL1Block(take(1)[0], l1.blockNumber, { isUnlucky: true });
+      return countBlocks();
+    });
+    expect(waits).toEqual([1, 1, 2]);
+  });
+
+  it('remembers the tries of a request from before a restart', () => {
+    queue.put(makeRequest(), 5);
+    queue.waitForL1Block(take(1)[0], l1.blockNumber);
+    expect(countBlocks()).toEqual(6);
+  });
+
+  it('waits twice as long after each error, up to a limit, and starts over once there is an answer', () => {
+    add();
+    const getWait = () => {
+      queue.waitAfterError(take(1)[0], nowMs);
+      const start = nowMs;
+      while (getDue().length === 0) {
+        nowMs += 1000;
+      }
+      return (nowMs - start) / 1000;
+    };
+    expect(times(8, getWait)).toEqual([1, 2, 4, 8, 16, 32, 60, 60]);
+    queue.waitForL1Block(take(1)[0], l1.blockNumber);
+    countBlocks();
+    expect(getWait()).toEqual(1);
+  });
+
+  it('waits for the proof of a block, or for a prune', () => {
+    add({}, 5);
+    queue.waitForProof(take(1)[0], BlockNumber(5));
+    provenBlock = 4;
+    expect(getDue()).toEqual([]);
+    provenBlock = 5;
+    expect(getDue()).toHaveLength(1);
+
+    queue.waitForProof(take(1)[0], BlockNumber(9));
+    expect(getDue()).toEqual([]);
+    queue.recheckProofs();
+    expect(getDue()).toHaveLength(1);
+  });
+
+  it('only gives requests up to the last block that can be executed', () => {
+    const [first] = [add({}, 1), add({}, 2)];
+    const ready = queue.getReady({ nowMs, provenBlock: BlockNumber.ZERO, lastBlock: BlockNumber(1) });
+    expect(ready.map(({ id }) => id)).toEqual([first.id]);
+  });
+
+  it('stops at the deadline or at the end of the window, and goes on if an L1 reorg takes the time back', () => {
+    const [short, long] = [add({ deadline: BigInt(NOW + HOUR) }), add({ deadline: BigInt(NOW + 72 * HOUR) })];
+    l1.nextTimestamp = BigInt(NOW + HOUR);
+    expect(getDue()).toHaveLength(2);
+    l1.nextTimestamp += 12n;
+    expect(getDue().map(({ id }) => id)).toEqual([long.id]);
+    l1.nextTimestamp -= 12n;
+    expect(getDue().map(({ id }) => id)).toEqual([short.id, long.id]);
+
+    l1.nextTimestamp = BigInt(NOW + 24 * HOUR + 1);
+    expect(getDue()).toEqual([]);
+  });
+
+  it('counts the window from the block that the transaction was built on, if it is known', () => {
+    queue.put({ ...makeRequest(), anchorTimestamp: BigInt(NOW - 24 * HOUR - 1) });
+    expect(getDue()).toEqual([]);
+  });
+});
+
+describe('resolveRelayWorkerConfig', () => {
+  it('rejects the mempool, which is not available yet, with the options that are', () => {
+    expect(() => resolveRelayWorkerConfig({ timing: 'mempool' })).toThrow(/mempool.*l2-block.*l1-checkpoint/);
+  });
+
+  it.each([
+    { monitoringWindowS: 0 },
+    { monitoringWindowS: 30 * 24 * HOUR },
+    { initialRetryDelayMs: 0 },
+    { initialRetryDelayMs: 5000, maxRetryDelayMs: 1000 },
+    { maxRetryDelayMs: Infinity },
+    { maxWorkPerL1Block: 0 },
+    { maxWorkPerL1Block: NaN },
+  ])('rejects %j', config => {
+    expect(() => resolveRelayWorkerConfig(config)).toThrow(RelayerConfigError);
+  });
+});

@@ -1,0 +1,220 @@
+import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
+import { partition } from '@aztec-labs/foundation/collection';
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { unpackRelayTerms } from '@aztec-labs/relay-lib';
+
+import type { IncludedRelayRequest } from './request.js';
+import type { RelayWorkerConfig } from './worker-config.js';
+
+/** Most L1 blocks between two tries of a request that L1 rejects. */
+const MAX_BLOCKS_BETWEEN_TRIES = 50n;
+
+/** How long to keep a request after its time has passed on L1, in seconds, since a reorg can take the time back. */
+const EXPIRY_MARGIN_S = 900n;
+
+/** What has to happen before a request is tried again. */
+type Wait =
+  | { until: 'proof'; blockNumber: BlockNumber }
+  | { until: 'l1-block'; number: bigint }
+  | { until: 'time'; ms: number }
+  /** Only another L2 block with the request can change the result. */
+  | { until: 'new-inclusion' };
+
+/** A request that the relayer can execute, and when to try it. */
+export type WorkItem = {
+  readonly id: Fr;
+  /** Changes if another transaction or block includes the request. */
+  readonly inclusionKey: string;
+  readonly blockNumber: BlockNumber;
+  readonly relayTip: bigint;
+  /** Last time at which it can be executed, in seconds. */
+  readonly endsAt: bigint;
+  wait?: Wait;
+  /** Times that it was tried without executing it, unless it was because of an error. */
+  tries: number;
+  /** Errors in a row. */
+  errors: number;
+  /** Whether it had to be tried again through no fault of its own. Only counts as a try from the second time on. */
+  wasUnlucky: boolean;
+  /** Order in which the requests were last looked at. */
+  turn: number;
+};
+
+/** What the L2 chain and the clock say about which requests are ready. */
+export type L2View = {
+  nowMs: number;
+  provenBlock: BlockNumber;
+  /** Last L2 block whose requests can be executed. Unset if all can. */
+  lastBlock?: BlockNumber;
+};
+
+/** The last L1 block, and the time of the next one in seconds. */
+export type L1View = { blockNumber: bigint; nextTimestamp: bigint };
+
+/** Returns what identifies the transaction and the block that include a request. */
+export function getInclusionKey({ txHash, inclusion }: IncludedRelayRequest): string {
+  return `${txHash}:${inclusion.blockHash}`;
+}
+
+/**
+ * The requests that can be executed, with when to try each and in which order. It is only in memory, because after a
+ * restart it is right to try them all again. The store of requests limits how many there can be.
+ */
+export class WorkQueue {
+  private readonly items = new Map<string, WorkItem>();
+  private lastTurn = 0;
+  private nextOrder = 0;
+
+  constructor(
+    private readonly config: Pick<RelayWorkerConfig, 'monitoringWindowS' | 'initialRetryDelayMs' | 'maxRetryDelayMs'>,
+  ) {}
+
+  /**
+   * Adds a request. If it is already there, it only starts over if its transaction or its block are others.
+   * @param tries - Times that it was tried before the queue existed.
+   */
+  public put(request: IncludedRelayRequest, tries = 0): void {
+    const key = request.id.toString();
+    const inclusionKey = getInclusionKey(request);
+    if (this.items.get(key)?.inclusionKey === inclusionKey) {
+      return;
+    }
+    const { relayTip, deadline } = unpackRelayTerms(request.core);
+    const { blockNumber, blockTimestamp } = request.inclusion;
+    const windowEnd = (request.anchorTimestamp ?? blockTimestamp) + BigInt(this.config.monitoringWindowS);
+    this.items.set(key, {
+      id: request.id,
+      inclusionKey,
+      blockNumber,
+      relayTip,
+      endsAt: deadline < windowEnd ? deadline : windowEnd,
+      tries,
+      errors: 0,
+      wasUnlucky: false,
+      turn: ++this.lastTurn,
+    });
+  }
+
+  public delete(id: Fr): void {
+    this.items.delete(id.toString());
+  }
+
+  /** Returns the requests that nothing on L2 holds back. L1 can still do. */
+  public getReady({ nowMs, provenBlock, lastBlock }: L2View): WorkItem[] {
+    return [...this.items.values()].filter(({ wait, blockNumber }) => {
+      if (lastBlock !== undefined && blockNumber > lastBlock) {
+        return false;
+      }
+      switch (wait?.until) {
+        case 'proof':
+          return wait.blockNumber <= provenBlock;
+        case 'time':
+          return wait.ms <= nowMs;
+        case 'new-inclusion':
+          return false;
+        default:
+          return true;
+      }
+    });
+  }
+
+  /** Returns which of the ready requests to try on an L1 block, and drops those whose time has passed. */
+  public getDue(ready: WorkItem[], { blockNumber, nextTimestamp }: L1View): WorkItem[] {
+    ready.filter(({ endsAt }) => nextTimestamp > endsAt + EXPIRY_MARGIN_S).forEach(({ id }) => this.delete(id));
+    return ready.filter(
+      ({ wait, endsAt }) => nextTimestamp <= endsAt && (wait?.until !== 'l1-block' || wait.number <= blockNumber),
+    );
+  }
+
+  /**
+   * Iterates over the requests to try first. Takes turns between four orders, so that no kind of request can keep the
+   * others waiting, however many there are: highest tip, earliest deadline and longest without a look, for those that
+   * never failed, and longest without a look for the rest. The turns go on where the last iteration ended.
+   */
+  public *take(items: WorkItem[], limit: number): Generator<WorkItem> {
+    const [failed, fresh] = partition(items, ({ tries, errors }) => tries > 0 || errors > 0);
+    const orders = [
+      firstBy(fresh, limit, (a, b) => a.relayTip > b.relayTip),
+      firstBy(fresh, limit, (a, b) => a.endsAt < b.endsAt),
+      firstBy(fresh, limit, (a, b) => a.turn < b.turn),
+      firstBy(failed, limit, (a, b) => a.turn < b.turn),
+    ];
+    const taken = new Set<WorkItem>();
+    let emptyOrders = 0;
+    while (taken.size < limit && emptyOrders < orders.length) {
+      const item = orders[this.nextOrder].find(item => !taken.has(item));
+      this.nextOrder = (this.nextOrder + 1) % orders.length;
+      if (!item) {
+        emptyOrders++;
+        continue;
+      }
+      emptyOrders = 0;
+      taken.add(item);
+      item.turn = ++this.lastTurn;
+      yield item;
+    }
+  }
+
+  /** Waits for the proof of an L2 block. */
+  public waitForProof(item: WorkItem, blockNumber: BlockNumber): void {
+    item.errors = 0;
+    item.wait = { until: 'proof', blockNumber };
+  }
+
+  /** Tries again the requests that wait for a proof, since their messages may be in earlier blocks now. */
+  public recheckProofs(): void {
+    for (const item of this.items.values()) {
+      if (item.wait?.until === 'proof') {
+        item.wait = undefined;
+      }
+    }
+  }
+
+  /**
+   * Waits for a later L1 block. Each time takes one block more than the last, because the author of a request does not
+   * pay for the tries that fail.
+   * @param isUnlucky - Whether the request may not be to blame, such as when a new L1 block came in the middle.
+   */
+  public waitForL1Block(item: WorkItem, currentBlock: bigint, { isUnlucky = false } = {}): void {
+    if (isUnlucky && !item.wasUnlucky) {
+      item.wasUnlucky = true;
+    } else {
+      item.tries++;
+    }
+    const blocks = BigInt(Math.max(item.tries, 1));
+    item.errors = 0;
+    item.wait = {
+      until: 'l1-block',
+      number: currentBlock + (blocks < MAX_BLOCKS_BETWEEN_TRIES ? blocks : MAX_BLOCKS_BETWEEN_TRIES),
+    };
+  }
+
+  /** Waits for some time after an error, twice as long as after the previous one. */
+  public waitAfterError(item: WorkItem, nowMs: number): void {
+    const { initialRetryDelayMs, maxRetryDelayMs } = this.config;
+    const delayMs = Math.min(initialRetryDelayMs * 2 ** item.errors, maxRetryDelayMs);
+    item.errors++;
+    item.wait = { until: 'time', ms: nowMs + delayMs };
+  }
+
+  /** Does not try a request again unless another transaction or block includes it. */
+  public stop(item: WorkItem): void {
+    item.wait = { until: 'new-inclusion' };
+  }
+}
+
+/** Returns the first items in an order, without sorting all of them. */
+function firstBy<T>(items: T[], count: number, isBefore: (a: T, b: T) => boolean): T[] {
+  const first: T[] = [];
+  for (const item of items) {
+    if (first.length === count && !isBefore(item, first[count - 1])) {
+      continue;
+    }
+    const index = first.findIndex(other => isBefore(item, other));
+    first.splice(index === -1 ? first.length : index, 0, item);
+    if (first.length > count) {
+      first.pop();
+    }
+  }
+  return first;
+}
