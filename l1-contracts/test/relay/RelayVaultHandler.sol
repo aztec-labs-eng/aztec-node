@@ -10,7 +10,7 @@ import {RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
 import {FeePolicy} from "@aztec-node/relay/libraries/FeeScheduleLib.sol";
 import {OutboxWitness} from "@aztec-node/relay/RelayTypes.sol";
 import {IERC20} from "@oz/token/ERC20/IERC20.sol";
-import {SettlementFixture} from "./SettlementFixture.sol";
+import {SettlementFixture, Withdrawal} from "./SettlementFixture.sol";
 
 contract FailingTarget {
   fallback() external {
@@ -37,20 +37,31 @@ contract RelayVaultHandler is SettlementFixture {
     bool isSettled;
   }
 
+  /// @dev A withdrawal that the ledger already took from the balance of its app
+  struct WithdrawalEntry {
+    Withdrawal withdrawal;
+    OutboxWitness witness;
+    bool isProven;
+    bool isPaid;
+  }
+
   uint256 public constant ACTORS = 3;
   /// @dev An authority that has an executor from the start, but that the vault only gets to know later
   uint16 private constant LATE_ID = 7;
   uint16 private constant UNKNOWN_ID = 8;
 
-  /// @dev What the vault holds for the ledger: the balances of apps, credits on their way, and reservations
+  /// @dev What the vault holds for the ledger: the balances of apps, credits on their way, reservations, and
+  /// withdrawals that are not paid yet
   uint256 public available;
   uint256 public reserved;
+  uint256 public withdrawing;
   uint256 public donated;
   mapping(bytes32 app => uint256 amount) public pendingCredits;
   mapping(address account => uint256 amount) public claimable;
   mapping(address account => uint256 amount) public received;
 
   Entry[] private entries;
+  WithdrawalEntry[] private withdrawals;
   FeePolicy[] private policies;
   RelayExecutor private lateExecutor;
   address private failingTarget = address(new FailingTarget());
@@ -122,6 +133,22 @@ contract RelayVaultHandler is SettlementFixture {
     reserved += reservation;
   }
 
+  /// @dev Rarely takes all, since requests need funds. Some withdrawals only differ in their salt.
+  function withdraw(uint256 _app, uint256 _recipient, uint256 _seed) external {
+    uint256 most = min(available, type(uint128).max);
+    if (most == 0) {
+      return;
+    }
+    uint256 part = pick(_seed, "part", 8);
+    uint256 amount = part == 0 ? most : part == 1 ? 1 : 1 + pick(_seed, "amount", most) / 8;
+    WithdrawalEntry storage entry = withdrawals.push();
+    entry.withdrawal = Withdrawal({
+      app: appOf(_app), salt: bytes32(withdrawals.length), amount: uint128(amount), recipient: actorOf(_recipient)
+    });
+    available -= amount;
+    withdrawing += amount;
+  }
+
   function execute(uint256 _seed, uint256 _payee) external {
     vm.fee(1 gwei);
     vm.txGasPrice(1 gwei + pick(_seed, "priority", 1 gwei));
@@ -141,15 +168,23 @@ contract RelayVaultHandler is SettlementFixture {
     }
   }
 
-  /// @dev Proves a new epoch with the messages of up to six requests, in one proof or in two of different provers
+  /// @dev Proves a new epoch with the messages of up to four requests and two withdrawals, in one proof or in two of
+  /// different provers
   function proveEpoch(uint256 _seed) external {
     uint256[] memory ids = new uint256[](6);
     uint256 count = 0;
     bytes32[32] memory leaves;
-    for (uint256 i = 0; i < entries.length && count < ids.length; i++) {
+    for (uint256 i = 0; i < entries.length && count < 4; i++) {
       if (!entries[i].isProven) {
         leaves[count] = requestMessageHash(entries[i].relayCall);
         ids[count++] = i;
+      }
+    }
+    // The IDs of the withdrawals follow the ones of the requests.
+    for (uint256 i = 0; i < withdrawals.length && count < ids.length; i++) {
+      if (!withdrawals[i].isProven) {
+        leaves[count] = withdrawalMessageHash(withdrawals[i].withdrawal);
+        ids[count++] = entries.length + i;
       }
     }
     epoch = (block.timestamp - genesisTime) / (SLOT_DURATION * EPOCH_DURATION) + 1;
@@ -205,6 +240,31 @@ contract RelayVaultHandler is SettlementFixture {
       }
     } catch {
       assertFalse(succeeds, "failed to settle");
+    }
+  }
+
+  /// @dev Tries a proven withdrawal, sometimes one that was already paid, or with another recipient or amount
+  function finalizeWithdrawal(uint256 _seed) external {
+    uint256 first = pick(_seed, "first", withdrawals.length + 1);
+    bool repeats = pick(_seed, "repeat", 4) == 0;
+    for (uint256 i = 0; i < withdrawals.length; i++) {
+      WithdrawalEntry storage entry = withdrawals[(first + i) % withdrawals.length];
+      if (!entry.isProven || (entry.isPaid && !repeats)) continue;
+
+      Withdrawal memory withdrawal = entry.withdrawal;
+      uint256 change = pick(_seed, "change", 8);
+      if (change == 0) withdrawal.recipient = makeAddr("thief");
+      if (change == 1) withdrawal.amount += withdrawal.amount == type(uint128).max ? 0 : 1;
+      bool isChanged = keccak256(abi.encode(withdrawal)) != keccak256(abi.encode(entry.withdrawal));
+      bool succeeds = !entry.isPaid && !isChanged;
+      (bool success,) = vault.call(encodeFinalize(withdrawal, listOf(entry.witness)));
+      assertEq(success, succeeds, "outcome of a withdrawal");
+      if (success) {
+        entry.isPaid = true;
+        withdrawing -= withdrawal.amount;
+        received[withdrawal.recipient] += withdrawal.amount;
+      }
+      return;
     }
   }
 
@@ -334,6 +394,12 @@ contract RelayVaultHandler is SettlementFixture {
     (bytes32 root, OutboxWitness[] memory witnesses) = buildEpoch(epoch, _leaves, _to);
     prove(_start, _start + _to - 1, _prover, root);
     for (uint256 i = _from; i < _to; i++) {
+      if (_ids[i] >= entries.length) {
+        WithdrawalEntry storage withdrawal = withdrawals[_ids[i] - entries.length];
+        withdrawal.witness = witnesses[i];
+        withdrawal.isProven = true;
+        continue;
+      }
       Entry storage entry = entries[_ids[i]];
       entry.witness = witnesses[i];
       entry.isProven = true;

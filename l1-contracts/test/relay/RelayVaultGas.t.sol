@@ -4,10 +4,12 @@ pragma solidity >=0.8.27;
 import {RelayCall} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
 import {Settlement} from "@aztec-node/relay/interfaces/IRelayVault.sol";
 import {RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
-import {SettlementFixture} from "./SettlementFixture.sol";
+import {MAX_WITNESS_PATH_LENGTH, OutboxWitness} from "@aztec-node/relay/RelayTypes.sol";
+import {SettlementFixture, Withdrawal} from "./SettlementFixture.sol";
 
 /**
- * @notice Prints the gas of a settlement of 1, 5 and 20 requests of the real executor, without a latency tip
+ * @notice Prints the gas of a settlement of 1, 5 and 20 requests of the real executor, without a latency tip, and the
+ * gas of a withdrawal
  * @dev `setUp` is another transaction, so the storage is cold. The cost of the transaction itself is not included. Each
  * request is in an epoch of its own, which costs more than several requests of the same epoch.
  */
@@ -18,6 +20,11 @@ contract RelayVaultGasTest is SettlementFixture {
   Settlement[] private payments;
   Settlement[] private paymentsToAll;
   Settlement[] private refunds;
+  Withdrawal private withdrawal;
+  Withdrawal private withdrawalToNewAccount;
+  OutboxWitness private shortWitness;
+  OutboxWitness private longWitness;
+  OutboxWitness private newAccountWitness;
 
   function setUp() external {
     deploySettlement();
@@ -26,6 +33,12 @@ contract RelayVaultGasTest is SettlementFixture {
       paymentsToAll.push(makePayment(appOf(i), payeeOf(i)));
       refunds.push(proveLong(makeCall(APP)));
     }
+    withdrawal = Withdrawal({app: APP, salt: bytes32(uint256(1)), amount: 100, recipient: payee});
+    shortWitness = proveMessage(withdrawalMessageHash(withdrawal), PATH_LENGTH);
+    longWitness = proveMessage(withdrawalMessageHash(withdrawal), MAX_WITNESS_PATH_LENGTH);
+    withdrawalToNewAccount = withdrawal;
+    withdrawalToNewAccount.recipient = payeeOf(0);
+    newAccountWitness = proveMessage(withdrawalMessageHash(withdrawalToNewAccount), MAX_WITNESS_PATH_LENGTH);
     // Accounts that were paid before, but only for the tests with a single one.
     accrue(APP, 1, payee, 0);
     token.mint(payee, 1);
@@ -64,6 +77,18 @@ contract RelayVaultGasTest is SettlementFixture {
     checkRefunds(20);
   }
 
+  function test_Withdrawal() external {
+    measureWithdrawal("withdrawal", withdrawal, shortWitness);
+  }
+
+  function test_WithdrawalWithTheLongestPath() external {
+    measureWithdrawal("withdrawal, longest path", withdrawal, longWitness);
+  }
+
+  function test_WithdrawalToANewAccountWithTheLongestPath() external {
+    measureWithdrawal("withdrawal to a new account, longest path", withdrawalToNewAccount, newAccountWitness);
+  }
+
   function checkPayments(uint256 _count) private {
     measure("payments, one app and payee", payments, _count);
     assertGt(token.balanceOf(payee), _count * 100);
@@ -91,6 +116,19 @@ contract RelayVaultGasTest is SettlementFixture {
     relayVault.settle(items);
     gasUsed -= gasleft();
     emit log_named_uint(string.concat(vm.toString(_count), " ", _name), gasUsed);
+  }
+
+  function measureWithdrawal(string memory _name, Withdrawal memory _withdrawal, OutboxWitness memory _witness)
+    private
+  {
+    bytes memory data = encodeFinalize(_withdrawal, listOf(_witness));
+    uint256 gasUsed = gasleft();
+    (bool success,) = vault.call(data);
+    gasUsed -= gasleft();
+    assertTrue(success);
+    emit log_named_uint(_name, gasUsed);
+    // The accounts with a balance had one unit. Reading it first would make the withdrawal cheaper.
+    assertEq(token.balanceOf(_withdrawal.recipient), _withdrawal.amount + (_withdrawal.recipient == payee ? 1 : 0));
   }
 
   function makePayment(bytes32 _app, address _payee) private returns (Settlement memory) {

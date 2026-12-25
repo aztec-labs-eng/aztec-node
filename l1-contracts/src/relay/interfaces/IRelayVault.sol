@@ -19,7 +19,7 @@ struct Settlement {
 /**
  * @title IRelayVault
  * @author Aztec Labs
- * @notice Holds the funds of relay requests, settles them, and returns to L2 what they did not use
+ * @notice Holds the funds of relay requests, settles them, returns to L2 what they did not use, and pays withdrawals
  */
 interface IRelayVault {
   /**
@@ -73,6 +73,14 @@ interface IRelayVault {
   );
 
   event Collected(address indexed beneficiary, uint256 amount);
+
+  /**
+   * @notice Emitted once per withdrawal, when it is paid
+   * @param withdrawalId - The ID of the withdrawal
+   * @param app - The L2 contract that requested it
+   * @param recipient - The account paid
+   * @param amount - The amount paid
+   */
   event WithdrawalFinalized(
     bytes32 indexed withdrawalId, bytes32 indexed app, address indexed recipient, uint128 amount
   );
@@ -129,6 +137,26 @@ interface IRelayVault {
    * @param _beneficiary - The account to pay
    */
   function collect(address _beneficiary) external;
+
+  /**
+   * @notice Pays a withdrawal that an app requested on L2
+   * @dev Anyone can call it once the epoch of the withdrawal is proven, directly or through an executor. It has no
+   * deadline and no fee. It pays the whole amount to the recipient that the app chose, and nobody can change them.
+   * Reverts, with no effect, if any value is not the one that the app chose, if the withdrawal was already paid, or if
+   * the transfer fails.
+   * @param _app - The L2 contract that requested the withdrawal
+   * @param _salt - The salt of the withdrawal
+   * @param _amount - The amount to withdraw
+   * @param _recipient - The account to pay
+   * @param _witnesses - The location of the message that authorizes the withdrawal, as the only item of a list
+   */
+  function finalizeWithdrawal(
+    bytes32 _app,
+    bytes32 _salt,
+    uint128 _amount,
+    address _recipient,
+    OutboxWitness[] calldata _witnesses
+  ) external;
 
   /**
    * @notice Records that the latest proven checkpoint, and the ones before it in its epoch, are proven by now

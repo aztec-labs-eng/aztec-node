@@ -5,6 +5,10 @@ import {IRelayVault, Settlement} from "@aztec-node/relay/interfaces/IRelayVault.
 import {RelayCall} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
 import {RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
 import {OutboxWitness} from "@aztec-node/relay/RelayTypes.sol";
+import {IOutbox} from "@aztec/core/interfaces/messagebridge/IOutbox.sol";
+import {Errors} from "@aztec/core/libraries/Errors.sol";
+import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
+import {Epoch} from "@aztec/core/libraries/TimeLib.sol";
 import {IERC20} from "@oz/token/ERC20/IERC20.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {VaultFixture} from "./VaultFixture.sol";
@@ -66,7 +70,15 @@ contract FakeExecutor {
   }
 }
 
-/// @notice Puts requests in the Outbox, and settles them
+/// @notice A withdrawal that an app requested on L2
+struct Withdrawal {
+  bytes32 app;
+  bytes32 salt;
+  uint128 amount;
+  address recipient;
+}
+
+/// @notice Puts requests and withdrawals in the Outbox, and settles and finalizes them
 abstract contract SettlementFixture is VaultFixture {
   /// @dev The authority of the fake executor
   uint16 internal constant FAKE_ID = 1;
@@ -110,6 +122,65 @@ abstract contract SettlementFixture is VaultFixture {
     return Settlement({request: _relayCall.request, paymentWitness: proveRequest(_relayCall, 7)});
   }
 
+  function proveWithdrawal(Withdrawal memory _withdrawal) internal returns (OutboxWitness memory) {
+    return proveMessage(withdrawalMessageHash(_withdrawal), 7);
+  }
+
+  function finalize(Withdrawal memory _withdrawal, OutboxWitness memory _witness) internal {
+    relayVault.finalizeWithdrawal(
+      _withdrawal.app, _withdrawal.salt, _withdrawal.amount, _withdrawal.recipient, listOf(_witness)
+    );
+  }
+
+  function encodeFinalize(Withdrawal memory _withdrawal, OutboxWitness[] memory _witnesses)
+    internal
+    pure
+    returns (bytes memory)
+  {
+    return abi.encodeCall(
+      IRelayVault.finalizeWithdrawal,
+      (_withdrawal.app, _withdrawal.salt, _withdrawal.amount, _withdrawal.recipient, _witnesses)
+    );
+  }
+
+  function withdrawalMessageHash(Withdrawal memory _withdrawal) internal view returns (bytes32) {
+    return Hash.sha256ToField(ledgerMessage(withdrawalId(_withdrawal)));
+  }
+
+  /// @dev Computed here from its definition, and not with the library that the vault uses
+  function withdrawalId(Withdrawal memory _withdrawal) internal view returns (bytes32) {
+    bytes32 domain = Hash.sha256ToField(
+      bytes.concat(
+        bytes32("AZTEC_RELAY_WITHDRAWAL_V1"),
+        bytes32(block.chainid),
+        bytes32(ROLLUP_VERSION),
+        LEDGER,
+        bytes32(uint256(uint160(vault)))
+      )
+    );
+    return Hash.sha256ToField(
+      bytes.concat(
+        domain,
+        _withdrawal.app,
+        _withdrawal.salt,
+        bytes32(uint256(_withdrawal.amount)),
+        bytes32(uint256(uint160(_withdrawal.recipient)))
+      )
+    );
+  }
+
+  function alreadyConsumed(OutboxWitness memory _witness) internal pure returns (bytes memory) {
+    return abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, _witness.epoch, leafIdOf(_witness));
+  }
+
+  function isConsumed(OutboxWitness memory _witness) internal view returns (bool) {
+    return IOutbox(address(outbox)).hasMessageBeenConsumedAtEpoch(Epoch.wrap(_witness.epoch), leafIdOf(_witness));
+  }
+
+  function leafIdOf(OutboxWitness memory _witness) private pure returns (uint256) {
+    return (1 << _witness.path.length) + _witness.leafIndex;
+  }
+
   function setReceipt(RelayCall memory _relayCall, address _payee, uint256 _gasPayment) internal {
     fakeExecutor.setReceipt(requestId(_relayCall), _payee, _gasPayment);
   }
@@ -134,6 +205,11 @@ abstract contract SettlementFixture is VaultFixture {
   function listOf(Settlement memory _item) internal pure returns (Settlement[] memory items) {
     items = new Settlement[](1);
     items[0] = _item;
+  }
+
+  function listOf(OutboxWitness memory _witness) internal pure returns (OutboxWitness[] memory witnesses) {
+    witnesses = new OutboxWitness[](1);
+    witnesses[0] = _witness;
   }
 
   /// @dev The amounts of the token transfers in the recorded logs, in order

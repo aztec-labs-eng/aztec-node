@@ -10,6 +10,7 @@ import {IRelayVault, RelayTipKind, Settlement} from "@aztec-node/relay/interface
 import {FeePolicy, FeeSchedule, FeeScheduleLib} from "@aztec-node/relay/libraries/FeeScheduleLib.sol";
 import {ProofObservationLib, ProofObservations} from "@aztec-node/relay/libraries/ProofObservationLib.sol";
 import {RelayRequestLib, RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
+import {RelayWithdrawalLib} from "@aztec-node/relay/libraries/RelayWithdrawalLib.sol";
 import {OutboxWitness, RelayRequest} from "@aztec-node/relay/RelayTypes.sol";
 import {Constants} from "@aztec/core/libraries/ConstantsGen.sol";
 import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
@@ -22,13 +23,11 @@ import {Math} from "@oz/utils/math/Math.sol";
  * @title RelayVault
  * @author Aztec Labs
  * @notice Holds the AZTEC with which apps pay for relay requests. The ledger on L2 keeps the balance of each app.
- * @dev Its token balance covers what the ledger holds or has reserved, the credits on their way to L2, the pending
- * credits and the claimable balances. That assumes a token that transfers exact amounts, as AZTEC does.
- *
- * Not finished: apps cannot withdraw from L2 what they do not spend. It is abstract because of that, since those funds
- * would never leave a deployed copy.
+ * @dev Its token balance covers what the ledger holds or has reserved, the withdrawals that are not paid yet, the
+ * credits on their way to L2, the pending credits and the claimable balances. That assumes a token that transfers exact
+ * amounts, as AZTEC does.
  */
-abstract contract RelayVault is IRelayVault {
+contract RelayVault is IRelayVault {
   using SafeERC20 for IERC20;
   using FeeScheduleLib for FeeSchedule;
   using ProofObservationLib for ProofObservations;
@@ -53,6 +52,8 @@ abstract contract RelayVault is IRelayVault {
   address public immutable override(IRelayVault) GOVERNANCE;
   /// @notice The domain of the request IDs. It covers the L1 chain, the rollup version, the ledger and this contract.
   bytes32 public immutable DOMAIN;
+  /// @notice The domain of the withdrawal IDs, which covers the same values
+  bytes32 public immutable WITHDRAWAL_DOMAIN;
 
   mapping(bytes32 app => uint256 amount) public override(IRelayVault) pendingCredits;
   mapping(address beneficiary => uint256 amount) public override(IRelayVault) claimable;
@@ -70,6 +71,7 @@ abstract contract RelayVault is IRelayVault {
   error RelayVault__NoPendingCredits(bytes32 app);
   error RelayVault__OutcomePending(bytes32 requestId, uint40 deadline);
   error RelayVault__InvalidReceipt(bytes32 requestId, address payee, uint96 gasPayment);
+  error RelayVault__InvalidWitnessCount(uint256 count);
   error RelayVault__AuthorityAlreadyRegistered(uint16 id, address executor);
   error RelayVault__InvalidExecutor(address executor);
   error RelayVault__ExecutorMismatch(uint16 id, address executor);
@@ -105,6 +107,7 @@ abstract contract RelayVault is IRelayVault {
     AZTEC = address(_rollup.getFeeAsset());
     GOVERNANCE = _governance;
     DOMAIN = RelayRequestLib.computeDomain(block.chainid, version, _ledger, address(this));
+    WITHDRAWAL_DOMAIN = RelayWithdrawalLib.computeDomain(block.chainid, version, _ledger, address(this));
 
     registerExecutor(0, _executor);
   }
@@ -159,6 +162,24 @@ abstract contract RelayVault is IRelayVault {
     claimable[_beneficiary] = 0;
     emit Collected(_beneficiary, amount);
     IERC20(AZTEC).safeTransfer(_beneficiary, amount);
+  }
+
+  /// @inheritdoc IRelayVault
+  function finalizeWithdrawal(
+    bytes32 _app,
+    bytes32 _salt,
+    uint128 _amount,
+    address _recipient,
+    OutboxWitness[] calldata _witnesses
+  ) external override(IRelayVault) {
+    require(_witnesses.length == 1, RelayVault__InvalidWitnessCount(_witnesses.length));
+    bytes32 withdrawalId = RelayWithdrawalLib.computeWithdrawalId(WITHDRAWAL_DOMAIN, _app, _salt, _amount, _recipient);
+    // Only this tells that the ledger authorized these values, and that it was not paid before.
+    consumeMessage(withdrawalId, _witnesses[0]);
+    // The Outbox calls nobody.
+    // forge-lint: disable-next-line(reentrancy-events)
+    emit WithdrawalFinalized(withdrawalId, _app, _recipient, _amount);
+    IERC20(AZTEC).safeTransfer(_recipient, _amount);
   }
 
   /// @inheritdoc IRelayVault
@@ -222,7 +243,7 @@ abstract contract RelayVault is IRelayVault {
     RelayTerms memory terms = RelayRequestLib.unpackTerms(request);
     bytes32 requestId = RelayRequestLib.computeRequestId(DOMAIN, request);
     // First, since only this tells that the request and its witness are authentic, and that it was not settled before.
-    consumeRequest(requestId, _item.paymentWitness);
+    consumeMessage(requestId, _item.paymentWitness);
 
     uint256 maxGasPayment = uint256(terms.maxTotalGasLimit) * terms.maxAztecPerGas;
     uint256 unused = maxGasPayment + terms.relayTip + terms.latencyTip;
@@ -253,11 +274,11 @@ abstract contract RelayVault is IRelayVault {
     emit RequestSettled(requestId, request.app, payee, gasPayment, netRelayTip, uint128(unused));
   }
 
-  /// @dev Reverts if the ledger did not make the request, or if it was already settled
-  function consumeRequest(bytes32 _requestId, OutboxWitness calldata _witness) private {
+  /// @dev Reverts if the ledger did not send a message with the ID of a request or withdrawal, or if it was consumed
+  function consumeMessage(bytes32 _id, OutboxWitness calldata _witness) private {
     IAztecOutbox(OUTBOX)
       .consume(
-        RelayRequestLib.buildRequestMessage(block.chainid, VERSION, LEDGER, address(this), _requestId),
+        RelayRequestLib.buildRequestMessage(block.chainid, VERSION, LEDGER, address(this), _id),
         _witness.epoch,
         _witness.numCheckpointsInEpoch,
         _witness.leafIndex,
