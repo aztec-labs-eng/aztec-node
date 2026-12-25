@@ -1,0 +1,425 @@
+// SPDX-License-Identifier: Apache-2.0
+pragma solidity >=0.8.27;
+
+import {RelayVault} from "@aztec-node/relay/RelayVault.sol";
+import {IRelayExecutor, RelayCall} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
+import {IRelayVault, RelayTipKind, Settlement} from "@aztec-node/relay/interfaces/IRelayVault.sol";
+import {ProofObservationLib} from "@aztec-node/relay/libraries/ProofObservationLib.sol";
+import {RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
+import {OutboxWitness} from "@aztec-node/relay/RelayTypes.sol";
+import {Vm} from "forge-std/Vm.sol";
+import {RelayVaultSettleBase} from "./RelayVaultSettle.t.sol";
+
+/// @notice Puts requests in checkpoints of the first epoch of the rollup, whose numbers start at one
+abstract contract RelayVaultTipsBase is RelayVaultSettleBase {
+  address internal prover = makeAddr("prover");
+
+  bytes32[32] private leaves;
+  uint256 private checkpoints;
+
+  /// @dev Terms with a relay tip of 100 and a latency tip of 1000
+  function tippedTerms() internal view returns (RelayTerms memory terms) {
+    terms = fakeTerms();
+    terms.deadline = uint40(block.timestamp + 1 days);
+    terms.latencyTip = 1000;
+    terms.latencyDeadline = uint40(block.timestamp + 6 hours);
+  }
+
+  function proofOnlyTerms() internal view returns (RelayTerms memory terms) {
+    terms.latencyTip = 1000;
+    terms.latencyDeadline = uint40(block.timestamp + 6 hours);
+  }
+
+  function makeProofOnly(RelayTerms memory _terms) internal returns (RelayCall memory relayCall) {
+    relayCall = makeRequest(APP, _terms);
+    relayCall.request.payloadHash = 0;
+  }
+
+  /// @dev Adds a checkpoint with the message of a request
+  function include(RelayCall memory _relayCall) internal {
+    leaves[checkpoints] = requestMessageHash(_relayCall);
+    propose(0, checkpoints + 1, 1);
+    checkpoints++;
+  }
+
+  /// @dev Proves the checkpoints up to the last one
+  function proveAll(address _prover) internal {
+    (bytes32 root,) = buildEpoch(0, leaves, checkpoints);
+    prove(1, checkpoints, _prover, root);
+  }
+
+  /// @dev The settlement of the request in a checkpoint, given its position
+  function itemAt(RelayCall memory _relayCall, uint256 _index) internal view returns (Settlement memory) {
+    (, OutboxWitness[] memory witnesses) = buildEpoch(0, leaves, checkpoints);
+    return Settlement({request: _relayCall.request, paymentWitness: witnesses[_index]});
+  }
+
+  /// @dev Makes the proven tip leave the epoch of the requests
+  function proveNextEpoch() internal {
+    uint256 last = propose(1, 0, 1);
+    prove(last, last, address(99));
+  }
+
+  function countEvents(bytes32 _topic) internal returns (uint256 count) {
+    Vm.Log[] memory logs = vm.getRecordedLogs();
+    for (uint256 i = 0; i < logs.length; i++) {
+      if (logs[i].topics[0] == _topic) count++;
+    }
+  }
+
+  function schedule(uint40 _effectiveAt, uint16 _bps, address _recipient) internal {
+    vm.prank(governance);
+    relayVault.scheduleFeePolicy(_effectiveAt, _bps, _recipient);
+  }
+}
+
+contract RelayVaultLatencyTest is RelayVaultTipsBase {
+  function test_PaysTheProverAndTheRelayer() external {
+    RelayTerms memory terms = tippedTerms();
+    RelayCall memory relayCall = makeRequest(APP, terms);
+    setReceipt(relayCall, alice, 700);
+    include(relayCall);
+    proveAll(prover);
+    relayVault.recordProvenCheckpoint();
+    vm.warp(block.timestamp + 30 days);
+
+    Settlement memory item = itemAt(relayCall, 0);
+    vm.expectEmit(vault);
+    emit IRelayVault.LatencyTipAccrued(requestId(relayCall), prover, 1000);
+    expectSettled(item, alice, 700, 100, 300);
+    settle(item);
+    assertEq(token.balanceOf(alice), 800);
+    assertEq(token.balanceOf(prover), 0);
+    assertEq(relayVault.claimable(prover), 1000);
+    assertEq(relayVault.pendingCredits(APP), 300);
+
+    relayVault.collect(prover);
+    assertEq(token.balanceOf(prover), 1000);
+  }
+
+  function test_PaysTheProverIfTheExecutionNeverHappened() external {
+    RelayTerms memory terms = tippedTerms();
+    RelayCall memory relayCall = makeRequest(APP, terms);
+    include(relayCall);
+    proveAll(prover);
+    relayVault.recordProvenCheckpoint();
+    Settlement memory item = itemAt(relayCall, 0);
+    expectPending(relayCall, item, terms.deadline);
+
+    vm.warp(terms.deadline + 1);
+    expectSettled(item, address(0), 0, 0, 1100);
+    settle(item);
+    assertEq(relayVault.claimable(prover), 1000);
+    assertEq(relayVault.pendingCredits(APP), 1100);
+  }
+
+  /// @dev At once, and without the executor, which here fails
+  function test_SettlesARequestForAProofOnly() external {
+    RelayCall memory relayCall = makeProofOnly(proofOnlyTerms());
+    include(relayCall);
+    proveAll(prover);
+    vm.mockCallRevert(address(executor), abi.encodePacked(IRelayExecutor.getReceipt.selector), "broken");
+    Settlement memory item = itemAt(relayCall, 0);
+    expectSettled(item, address(0), 0, 0, 0);
+    settle(item);
+    assertEq(relayVault.claimable(prover), 1000);
+    assertEq(relayVault.pendingCredits(APP), 0);
+  }
+
+  function test_RecordsTheProofItselfUntilTheDeadline() external {
+    RelayTerms memory terms = proofOnlyTerms();
+    RelayCall memory relayCall = makeProofOnly(terms);
+    include(relayCall);
+    proveAll(prover);
+    vm.warp(terms.latencyDeadline);
+    settle(itemAt(relayCall, 0));
+    assertEq(relayVault.claimable(prover), 1000);
+    (uint256 checkpoint, uint256 time) = relayVault.getProofObservation(0, 0);
+    assertEq(checkpoint, 1);
+    assertEq(time, terms.latencyDeadline);
+  }
+
+  function test_ReturnsTheTipOfAProofObservedLate() external {
+    RelayTerms memory terms = proofOnlyTerms();
+    RelayCall memory relayCall = makeProofOnly(terms);
+    include(relayCall);
+    proveAll(prover);
+    vm.warp(terms.latencyDeadline + 1);
+    relayVault.recordProvenCheckpoint();
+    settle(itemAt(relayCall, 0));
+    assertEq(relayVault.claimable(prover), 0);
+    assertEq(relayVault.pendingCredits(APP), 1000);
+  }
+
+  /// @dev Nobody recorded the proof before the proven tip left its epoch. The relayer has to wait for the deadline too.
+  function test_WaitsForTheLatencyDeadlineIfTheTipIsUnresolved() external {
+    RelayTerms memory terms = tippedTerms();
+    RelayCall memory relayCall = makeRequest(APP, terms);
+    setReceipt(relayCall, alice, 700);
+    include(relayCall);
+    proveAll(prover);
+    proveNextEpoch();
+
+    Settlement memory item = itemAt(relayCall, 0);
+    bytes memory unresolved = abi.encodeWithSelector(ProofObservationLib.ProofObservation__Unresolved.selector, 0, 0);
+    expectSettleError(item, unresolved);
+    vm.warp(terms.latencyDeadline);
+    expectSettleError(item, unresolved);
+    assertFalse(isConsumed(item));
+
+    vm.warp(terms.latencyDeadline + 1);
+    settle(item);
+    assertEq(token.balanceOf(alice), 800);
+    assertEq(relayVault.claimable(prover), 0);
+    assertEq(relayVault.pendingCredits(APP), 300 + 1000);
+  }
+
+  function test_AFailedBatchKeepsNoObservation() external {
+    RelayCall memory relayCall = makeProofOnly(proofOnlyTerms());
+    include(relayCall);
+    proveAll(prover);
+    Settlement[] memory items = new Settlement[](2);
+    items[0] = itemAt(relayCall, 0);
+    items[1] = prove(makeRequest(APP, fakeTerms()));
+    vm.expectPartialRevert(RelayVault.RelayVault__OutcomePending.selector);
+    relayVault.settle(items);
+    (uint256 checkpoint,) = relayVault.getProofObservation(0, 0);
+    assertEq(checkpoint, 0);
+    assertFalse(isConsumed(items[0]));
+  }
+
+  function test_PaysTheFirstProverOfEachCheckpoint() external {
+    RelayCall memory first = makeProofOnly(proofOnlyTerms());
+    include(first);
+    proveAll(prover);
+    RelayCall memory second = makeProofOnly(proofOnlyTerms());
+    include(second);
+    proveAll(bob);
+
+    Settlement[] memory items = new Settlement[](2);
+    items[0] = itemAt(first, 0);
+    items[1] = itemAt(second, 1);
+    relayVault.settle(items);
+    assertEq(relayVault.claimable(prover), 1000);
+    assertEq(relayVault.claimable(bob), 1000);
+  }
+
+  /// @dev Then the index of a message is not the index of its checkpoint
+  function test_PaysTheFirstProverOfCheckpointsWithTwoMessages() external {
+    bytes32[32] memory roots;
+    RelayCall[] memory calls = new RelayCall[](4);
+    for (uint256 i = 0; i < 2; i++) {
+      calls[2 * i] = makeProofOnly(proofOnlyTerms());
+      calls[2 * i + 1] = makeProofOnly(proofOnlyTerms());
+      roots[i] = hashPair(requestMessageHash(calls[2 * i]), requestMessageHash(calls[2 * i + 1]));
+      propose(0, i + 1, 1);
+      (bytes32 root,) = buildEpoch(0, roots, i + 1);
+      prove(1, i + 1, i == 0 ? prover : bob, root);
+    }
+
+    (, OutboxWitness[] memory witnesses) = buildEpoch(0, roots, 2);
+    Settlement[] memory items = new Settlement[](4);
+    for (uint256 i = 0; i < 4; i++) {
+      OutboxWitness memory witness = witnesses[i / 2];
+      bytes32[] memory path = new bytes32[](6);
+      path[0] = requestMessageHash(calls[i ^ 1]);
+      for (uint256 j = 0; j < 5; j++) {
+        path[j + 1] = witness.path[j];
+      }
+      items[i] = Settlement({
+        request: calls[i].request,
+        paymentWitness: OutboxWitness({epoch: 0, numCheckpointsInEpoch: 2, leafIndex: i, path: path})
+      });
+    }
+    relayVault.settle(items);
+    assertEq(relayVault.claimable(prover), 2000);
+    assertEq(relayVault.claimable(bob), 2000);
+  }
+
+  function test_ReturnsTheTipWithoutAFeeIfTheProverIsZero() external {
+    checkProverWithoutTip(address(0));
+  }
+
+  function test_ReturnsTheTipWithoutAFeeIfTheProverIsTheVault() external {
+    checkProverWithoutTip(vault);
+  }
+
+  function checkProverWithoutTip(address _prover) private {
+    schedule(uint40(block.timestamp + 8 days), 1000, bob);
+    RelayTerms memory terms = proofOnlyTerms();
+    terms.latencyDeadline = uint40(block.timestamp + 9 days);
+    RelayCall memory relayCall = makeProofOnly(terms);
+    include(relayCall);
+    proveAll(_prover);
+    vm.recordLogs();
+    settle(itemAt(relayCall, 0));
+    assertEq(countEvents(IRelayVault.LatencyTipAccrued.selector), 0);
+    assertEq(relayVault.claimable(_prover), 0);
+    assertEq(relayVault.claimable(bob), 0);
+    assertEq(relayVault.pendingCredits(APP), 1000);
+  }
+}
+
+contract RelayVaultTipFeesTest is RelayVaultTipsBase {
+  struct Shares {
+    uint32 gasLimit;
+    uint64 price;
+    uint80 relayTip;
+    uint80 latencyTip;
+    uint96 gasPayment;
+    uint16 bps;
+    bool isExecuted;
+    bool isObserved;
+  }
+
+  address private feeRecipient = makeAddr("feeRecipient");
+  address private nextRecipient = makeAddr("nextRecipient");
+  uint256 private count;
+
+  function test_EachTipPaysTheFeeOfItsOwnDeadline() external {
+    uint40 change = uint40(block.timestamp + 20 days);
+    schedule(change - 10 days, 1000, feeRecipient);
+    schedule(change, 2500, nextRecipient);
+
+    settleEarned(100, change - 1, 1000, change);
+    assertEq(relayVault.claimable(feeRecipient), 10);
+    assertEq(relayVault.claimable(nextRecipient), 250);
+    assertEq(token.balanceOf(alice), 700 + 90);
+    assertEq(relayVault.claimable(prover), 750);
+
+    settleEarned(100, change, 1000, change - 1);
+    assertEq(relayVault.claimable(feeRecipient), 10 + 100);
+    assertEq(relayVault.claimable(nextRecipient), 250 + 25);
+    assertEq(relayVault.pendingCredits(APP), 2 * 300);
+  }
+
+  /// @dev A settlement after the change still uses the old fee
+  function test_TheTimeOfTheSettlementDoesNotMatter() external {
+    uint40 change = uint40(block.timestamp + 8 days);
+    schedule(change, 10_000, feeRecipient);
+    Settlement memory item = earned(100, change - 1, 1000, change - 1);
+    relayVault.recordProvenCheckpoint();
+    vm.warp(change + 30 days);
+    vm.recordLogs();
+    settle(item);
+    assertEq(countEvents(IRelayVault.ProtocolFeeAccrued.selector), 0);
+    assertEq(relayVault.claimable(feeRecipient), 0);
+    assertEq(token.balanceOf(alice), 800);
+    assertEq(relayVault.claimable(prover), 1000);
+  }
+
+  function test_AFeeCanTakeAllOfTheTips() external {
+    uint40 change = uint40(block.timestamp + 8 days);
+    schedule(change, 10_000, feeRecipient);
+    Settlement memory item = earned(100, change, 1000, change);
+    RelayCall memory relayCall;
+    relayCall.request = item.request;
+    bytes32 id = requestId(relayCall);
+    vm.expectEmit(vault);
+    emit IRelayVault.ProtocolFeeAccrued(id, RelayTipKind.Relay, feeRecipient, 100);
+    vm.expectEmit(vault);
+    emit IRelayVault.ProtocolFeeAccrued(id, RelayTipKind.Latency, feeRecipient, 1000);
+    vm.expectEmit(vault);
+    emit IRelayVault.LatencyTipAccrued(id, prover, 0);
+    expectSettled(item, alice, 700, 0, 300);
+    settle(item);
+    assertEq(token.balanceOf(alice), 700);
+    assertEq(relayVault.claimable(prover), 0);
+    assertEq(relayVault.claimable(feeRecipient), 1100);
+  }
+
+  /// @dev 10% of 19 is 1 for each tip. Of the four tips together it would be 7.
+  function test_RoundsTheFeeOfEachTipDown() external {
+    uint40 change = uint40(block.timestamp + 8 days);
+    schedule(change, 1000, feeRecipient);
+    settleEarned(19, change, 19, change);
+    settleEarned(19, change, 19, change);
+    assertEq(relayVault.claimable(feeRecipient), 4);
+    assertEq(relayVault.claimable(prover), 2 * 18);
+    assertEq(token.balanceOf(alice), 2 * (700 + 18));
+  }
+
+  function test_ReturnedFundsPayNoFee() external {
+    uint40 change = uint40(block.timestamp + 8 days);
+    schedule(change, 1000, feeRecipient);
+    RelayTerms memory terms = tippedTerms();
+    terms.deadline = change;
+    terms.latencyDeadline = change;
+    RelayCall memory relayCall = makeRequest(APP, terms);
+    include(relayCall);
+    proveAll(prover);
+    vm.warp(change + 1);
+    settle(itemAt(relayCall, 0));
+    assertEq(relayVault.pendingCredits(APP), 2100);
+    assertEq(relayVault.claimable(feeRecipient), 0);
+  }
+
+  /// @dev What the events say adds up to the reservation, and is what the balances have
+  function testFuzz_SharesAddUpToTheReservation(Shares memory _shares) external {
+    uint40 change = uint40(block.timestamp + 8 days);
+    schedule(change, uint16(bound(_shares.bps, 0, 10_000)), feeRecipient);
+    uint256 budget = uint256(_shares.gasLimit) * _shares.price;
+    uint256 gasPayment = _shares.isExecuted ? bound(_shares.gasPayment, 0, budget) : 0;
+
+    RelayTerms memory terms = fakeTerms();
+    terms.maxTotalGasLimit = _shares.gasLimit;
+    terms.maxAztecPerGas = _shares.price;
+    terms.relayTip = _shares.relayTip;
+    terms.latencyTip = _shares.latencyTip;
+    terms.deadline = change;
+    terms.latencyDeadline = change;
+    RelayCall memory relayCall = makeRequest(APP, terms);
+    include(relayCall);
+    proveAll(prover);
+    if (_shares.isExecuted) setReceipt(relayCall, alice, gasPayment);
+    if (_shares.isObserved) relayVault.recordProvenCheckpoint();
+    vm.warp(change + 1);
+
+    uint256 balance = token.balanceOf(vault);
+    vm.recordLogs();
+    settle(itemAt(relayCall, 0));
+    uint256 reservation = budget + _shares.relayTip + _shares.latencyTip;
+    assertEq(sumOfEvents(), reservation, "sum of the events");
+    uint256 paid = token.balanceOf(alice);
+    assertEq(balance - token.balanceOf(vault), paid, "tokens that left");
+    uint256 accrued = relayVault.claimable(prover) + relayVault.claimable(feeRecipient);
+    assertEq(accrued + relayVault.pendingCredits(APP) + paid, reservation, "sum of the balances");
+    uint256 earnedTips =
+      uint256(_shares.isExecuted ? _shares.relayTip : 0) + uint256(_shares.isObserved ? _shares.latencyTip : 0);
+    assertEq(relayVault.pendingCredits(APP), reservation - gasPayment - earnedTips, "returned");
+  }
+
+  function sumOfEvents() private returns (uint256 total) {
+    Vm.Log[] memory logs = vm.getRecordedLogs();
+    for (uint256 i = 0; i < logs.length; i++) {
+      bytes32 topic = logs[i].topics[0];
+      if (topic == IRelayVault.RequestSettled.selector) {
+        (uint256 gasPayment, uint256 tip, uint256 credit) = abi.decode(logs[i].data, (uint256, uint256, uint256));
+        total += gasPayment + tip + credit;
+      } else if (topic == IRelayVault.LatencyTipAccrued.selector || topic == IRelayVault.ProtocolFeeAccrued.selector) {
+        total += abi.decode(logs[i].data, (uint256));
+      }
+    }
+  }
+
+  function settleEarned(uint80 _relayTip, uint40 _deadline, uint80 _latencyTip, uint40 _latencyDeadline) private {
+    settle(earned(_relayTip, _deadline, _latencyTip, _latencyDeadline));
+  }
+
+  /// @dev A request whose tips were both earned, with a gas payment of 700
+  function earned(uint80 _relayTip, uint40 _deadline, uint80 _latencyTip, uint40 _latencyDeadline)
+    private
+    returns (Settlement memory)
+  {
+    RelayTerms memory terms = fakeTerms();
+    terms.relayTip = _relayTip;
+    terms.deadline = _deadline;
+    terms.latencyTip = _latencyTip;
+    terms.latencyDeadline = _latencyDeadline;
+    RelayCall memory relayCall = makeRequest(APP, terms);
+    setReceipt(relayCall, alice, 700);
+    include(relayCall);
+    proveAll(prover);
+    return itemAt(relayCall, count++);
+  }
+}

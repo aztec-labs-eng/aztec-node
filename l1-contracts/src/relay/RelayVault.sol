@@ -6,10 +6,11 @@ import {IAztecOutbox} from "@aztec-node/relay/interfaces/IAztecOutbox.sol";
 import {IAztecRollup} from "@aztec-node/relay/interfaces/IAztecRollup.sol";
 import {IRelayExecutor} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
 import {IRelayExecutorMetadata} from "@aztec-node/relay/interfaces/IRelayExecutorMetadata.sol";
-import {IRelayVault} from "@aztec-node/relay/interfaces/IRelayVault.sol";
+import {IRelayVault, RelayTipKind, Settlement} from "@aztec-node/relay/interfaces/IRelayVault.sol";
 import {FeePolicy, FeeSchedule, FeeScheduleLib} from "@aztec-node/relay/libraries/FeeScheduleLib.sol";
 import {ProofObservationLib, ProofObservations} from "@aztec-node/relay/libraries/ProofObservationLib.sol";
-import {RelayRequestLib} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
+import {RelayRequestLib, RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
+import {OutboxWitness, RelayRequest} from "@aztec-node/relay/RelayTypes.sol";
 import {Constants} from "@aztec/core/libraries/ConstantsGen.sol";
 import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
 import {DataStructures} from "@aztec/core/libraries/DataStructures.sol";
@@ -24,13 +25,19 @@ import {Math} from "@oz/utils/math/Math.sol";
  * @dev Its token balance covers what the ledger holds or has reserved, the credits on their way to L2, the pending
  * credits and the claimable balances. That assumes a token that transfers exact amounts, as AZTEC does.
  *
- * Not finished: it has no `settle`, and no way to withdraw from L2. It is abstract because of that, since deposits to a
- * deployed copy would be lost.
+ * Not finished: apps cannot withdraw from L2 what they do not spend. It is abstract because of that, since those funds
+ * would never leave a deployed copy.
  */
 abstract contract RelayVault is IRelayVault {
   using SafeERC20 for IERC20;
   using FeeScheduleLib for FeeSchedule;
   using ProofObservationLib for ProofObservations;
+
+  /// @dev A transfer to make at the end of a settlement
+  struct Payment {
+    address payee;
+    uint256 amount;
+  }
 
   /// @dev The protocol's hash of the secret [0], which is not zero. The secret is public, so that anyone can deliver a
   /// credit on L2.
@@ -61,6 +68,8 @@ abstract contract RelayVault is IRelayVault {
   error RelayVault__InvalidApp(bytes32 app);
   error RelayVault__InvalidAmount(uint256 amount);
   error RelayVault__NoPendingCredits(bytes32 app);
+  error RelayVault__OutcomePending(bytes32 requestId, uint40 deadline);
+  error RelayVault__InvalidReceipt(bytes32 requestId, address payee, uint96 gasPayment);
   error RelayVault__AuthorityAlreadyRegistered(uint16 id, address executor);
   error RelayVault__InvalidExecutor(address executor);
   error RelayVault__ExecutorMismatch(uint16 id, address executor);
@@ -118,6 +127,27 @@ abstract contract RelayVault is IRelayVault {
     pendingCredits[_app] = pending - amount;
     // forge-lint: disable-next-line(unsafe-typecast)
     sendCredit(_app, address(0), uint128(amount));
+  }
+
+  /// @inheritdoc IRelayVault
+  function settle(Settlement[] calldata _items) external override(IRelayVault) {
+    Payment[] memory payments = new Payment[](_items.length);
+    uint256 count = 0;
+    for (uint256 i = 0; i < _items.length; i++) {
+      (address payee, uint256 amount) = settleRequest(_items[i]);
+      if (amount == 0) {
+        continue;
+      }
+      if (count > 0 && payments[count - 1].payee == payee) {
+        payments[count - 1].amount += amount;
+      } else {
+        payments[count++] = Payment({payee: payee, amount: amount});
+      }
+    }
+    // Only once all the requests are settled, so that no tokens move while the balances are changing.
+    for (uint256 i = 0; i < count; i++) {
+      IERC20(AZTEC).safeTransfer(payments[i].payee, payments[i].amount);
+    }
   }
 
   /// @inheritdoc IRelayVault
@@ -182,6 +212,83 @@ abstract contract RelayVault is IRelayVault {
     return observations.getObservation(_epoch, _index);
   }
 
+  /**
+   * @dev Splits what the ledger reserved for a request between the relayer, the prover, the protocol and the app
+   * @return payee - The account to pay for the execution, or zero if there is none
+   * @return payment - What to pay it now. All other shares are already in the balances of this contract.
+   */
+  function settleRequest(Settlement calldata _item) private returns (address payee, uint256 payment) {
+    RelayRequest calldata request = _item.request;
+    RelayTerms memory terms = RelayRequestLib.unpackTerms(request);
+    bytes32 requestId = RelayRequestLib.computeRequestId(DOMAIN, request);
+    // First, since only this tells that the request and its witness are authentic, and that it was not settled before.
+    consumeRequest(requestId, _item.paymentWitness);
+
+    uint256 maxGasPayment = uint256(terms.maxTotalGasLimit) * terms.maxAztecPerGas;
+    uint256 unused = maxGasPayment + terms.relayTip + terms.latencyTip;
+
+    uint96 gasPayment = 0;
+    uint80 netRelayTip = 0;
+    // A request without a payload only rewards a proof. The ledger reserves nothing else for it, so no executor counts.
+    if (request.payloadHash != 0) {
+      (payee, gasPayment) = readReceipt(requestId, terms, maxGasPayment);
+    }
+    if (payee != address(0)) {
+      unused -= uint256(gasPayment) + terms.relayTip;
+      netRelayTip = chargeFee(requestId, RelayTipKind.Relay, terms.relayTip, terms.deadline);
+      payment = uint256(gasPayment) + netRelayTip;
+    }
+
+    address prover = resolveProver(terms, _item.paymentWitness);
+    if (prover != address(0)) {
+      unused -= terms.latencyTip;
+      uint80 netTip = chargeFee(requestId, RelayTipKind.Latency, terms.latencyTip, terms.latencyDeadline);
+      claimable[prover] += netTip;
+      emit LatencyTipAccrued(requestId, prover, netTip);
+    }
+
+    pendingCredits[request.app] += unused;
+    // The largest reservation has 97 bits.
+    // forge-lint: disable-next-line(unsafe-typecast)
+    emit RequestSettled(requestId, request.app, payee, gasPayment, netRelayTip, uint128(unused));
+  }
+
+  /// @dev Reverts if the ledger did not make the request, or if it was already settled
+  function consumeRequest(bytes32 _requestId, OutboxWitness calldata _witness) private {
+    IAztecOutbox(OUTBOX)
+      .consume(
+        RelayRequestLib.buildRequestMessage(block.chainid, VERSION, LEDGER, address(this), _requestId),
+        _witness.epoch,
+        _witness.numCheckpointsInEpoch,
+        _witness.leafIndex,
+        _witness.path
+      );
+  }
+
+  /// @dev Returns who earned the latency tip, or zero if nobody did. Reverts if somebody still can.
+  function resolveProver(RelayTerms memory _terms, OutboxWitness calldata _witness) private returns (address) {
+    if (_terms.latencyTip == 0) {
+      return address(0);
+    }
+    address prover =
+      observations.resolveProver(IAztecRollup(ROLLUP), IAztecOutbox(OUTBOX), _witness, _terms.latencyDeadline);
+    // A proof can name any address, and this contract could not collect a tip.
+    return prover == address(this) ? address(0) : prover;
+  }
+
+  /// @dev Takes the protocol fee of an earned tip, and returns the rest
+  function chargeFee(bytes32 _requestId, RelayTipKind _kind, uint80 _tip, uint40 _deadline) private returns (uint80) {
+    FeePolicy memory policy = feeSchedule.getPolicy(_deadline);
+    // At most the tip, since the share is at most 100%.
+    // forge-lint: disable-next-line(unsafe-typecast)
+    uint80 fee = uint80(uint256(_tip) * policy.bps / FeeScheduleLib.MAX_BPS);
+    if (fee > 0) {
+      claimable[policy.recipient] += fee;
+      emit ProtocolFeeAccrued(_requestId, _kind, policy.recipient, fee);
+    }
+    return _tip - fee;
+  }
+
   /// @dev Tells the ledger to credit an app. The tokens must be in this contract already, and in no other balance.
   function sendCredit(bytes32 _app, address _depositor, uint128 _amount) private {
     (bytes32 messageHash, uint256 messageIndex) = IAztecInbox(INBOX)
@@ -215,6 +322,32 @@ abstract contract RelayVault is IRelayVault {
 
     executors[_id] = _executor;
     emit ExecutionAuthorityRegistered(_id, _executor);
+  }
+
+  /**
+   * @dev Returns the outcome of a request with an execution: its receipt, or zeros if it can no longer be executed.
+   * Reverts if it still can, and if the read fails or makes no sense, since then it may have a receipt.
+   */
+  function readReceipt(bytes32 _requestId, RelayTerms memory _terms, uint256 _maxGasPayment)
+    private
+    view
+    returns (address payee, uint96 gasPayment)
+  {
+    address executor = executors[_terms.executionAuthorityId];
+    if (executor != address(0)) {
+      // Never catch a failure here. It could be for lack of gas, which the caller chooses.
+      (payee, gasPayment) = IRelayExecutor(executor).getReceipt(_requestId);
+      if (payee != address(0) || gasPayment != 0) {
+        require(
+          payee != address(0) && payee != address(this) && gasPayment <= _maxGasPayment,
+          RelayVault__InvalidReceipt(_requestId, payee, gasPayment)
+        );
+        return (payee, gasPayment);
+      }
+    }
+    // Executors accept requests until their deadline, that second included.
+    // forge-lint: disable-next-line(block-timestamp)
+    require(block.timestamp > _terms.deadline, RelayVault__OutcomePending(_requestId, _terms.deadline));
   }
 
   /// @dev Whether a word can be the address of a contract on L2, which is a field element
