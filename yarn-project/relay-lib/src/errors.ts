@@ -61,6 +61,11 @@ export const RELAY_ERROR_REASONS = [
   'invalid_placeholder',
   // Withdrawals
   'invalid_recipient',
+  // Retries
+  'retry_without_messages',
+  'duplicate_request',
+  // Records
+  'invalid_record',
   // Gas
   'total_gas_limit_too_low',
   'outer_gas_limit_too_high',

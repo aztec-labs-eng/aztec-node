@@ -1,4 +1,4 @@
-use crate::{finalization_payload, RelayAppTest};
+use crate::{exit_payload, finalization_payload, RelayAppTest};
 use aztec::{
     oracle::message_processing::get_tx_effect,
     protocol::{
@@ -142,6 +142,40 @@ unconstrained fn a_transaction_makes_two_requests() {
     assert_eq(nullifiers[1], compute_siloed_nullifier(ledger, expected[0]));
     assert_eq(nullifiers[2], compute_siloed_nullifier(ledger, expected[1]));
     assert_eq(setup.balance(), BALANCE - RESERVATION - 300);
+}
+
+#[test]
+unconstrained fn an_exit_is_requested_again_without_sending_its_messages() {
+    let setup = setup();
+    let RelayDeployment { l1_chain_id, rollup_version, ledger, vault } = setup.deployment;
+    let portal = EthAddress::from_field(PORTAL);
+    let contents = [7, 8];
+    let first_id = setup.env.call_private(
+        setup.user,
+        RelayAppTest::at(setup.app).exit_and_request_relay(ledger, setup.terms, 5, portal, contents),
+    );
+    let exit_tx = txe_oracles::get_last_tx_effects().tx_hash;
+    let payload = exit_payload(
+        setup.app,
+        portal,
+        contents,
+        Option::none(),
+        rollup_version,
+        l1_chain_id,
+    );
+    assert_eq(first_id, setup.expected_id(setup.terms, 5, payload.hash()));
+
+    let second_id = setup.env.call_private(
+        setup.user,
+        RelayAppTest::at(setup.app).request_relay_of_exit(ledger, setup.terms, 6, portal, contents, exit_tx),
+    );
+
+    // Both make the same call, which consumes the messages of the first transaction.
+    assert_eq(second_id, setup.expected_id(setup.terms, 6, payload.hash()));
+    let request_message = L2ToL1Message { recipient: vault, content: second_id }.scope(ledger);
+    let request_message_hash = compute_l2_to_l1_message_hash(request_message, rollup_version, l1_chain_id);
+    assert_eq(setup.last_effects().l2_to_l1_msgs, [request_message_hash, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq(setup.balance(), BALANCE - 2 * RESERVATION);
 }
 
 /// The tests of the vault run the call of this vector on L1.

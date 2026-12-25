@@ -29,27 +29,45 @@ import { RelayAppTestContractArtifact } from '@aztec-labs/noir-test-contracts.js
 import { ContractStore } from '@aztec-labs/pxe/server';
 import { Option } from '@aztec-labs/pxe/simulator';
 import {
+  type BuiltRelayRequest,
+  type ExecutionTerms,
   type OutboxWitness,
   RELAY_WITHDRAWAL_REQUESTED_EVENT_SELECTOR_V1,
   type RelayDeployment,
-  RelayFlag,
-  type RelayTerms,
+  type RelayRequestContext,
+  type RelayRequestFacts,
+  type RelayRequestRecord,
+  buildFinalizeWithdrawalRequest,
   buildRelayCall,
-  computeLedgerMessageLeaf,
-  computeMaxTotalGasLimit,
+  buildRetryRequest,
+  buildSettlementItem,
+  buildVanillaRequest,
+  computeCost,
+  computeMaxCost,
   computeRelayContractAddresses,
+  computeRelayRequestId,
   computeRequiredGasLimit,
   computeReservation,
-  computeWithdrawalId,
+  computeWithdrawalMessage,
+  createRelayRequestRecord,
   decodeRequestPayload,
   encodeExecuteCalldata,
+  encodeFinalizeWithdrawal,
+  encodePushCredits,
+  encodeSettle,
   findDebitCalls,
   findIssuedRequests,
   findPayloadFields,
+  findSentCredits,
+  findSettledRequest,
   getLedgerEvents,
-  relayCoreToAbi,
+  getOverheadParams,
+  getRelayRequestState,
+  getSettlementMessage,
+  parseRelayRequestRecord,
   relayTermsToNoir,
   resolveMessageReferences,
+  serializeRelayRequestRecord,
   toOutboxWitness,
   unpackRelayTerms,
 } from '@aztec-labs/relay-lib';
@@ -58,7 +76,7 @@ import { type ContractArtifact, FunctionSelector, encodeArguments, getAllFunctio
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { getContractInstanceFromInstantiationParams } from '@aztec-labs/stdlib/contract';
 import { Gas, GasFees, GasSettings } from '@aztec-labs/stdlib/gas';
-import { computeVarArgsHash } from '@aztec-labs/stdlib/hash';
+import { computeL2ToL1MessageHash, computeVarArgsHash } from '@aztec-labs/stdlib/hash';
 import { computeEpochOutHash, computeL2ToL1MembershipWitnessFromMessagesInEpoch } from '@aztec-labs/stdlib/messaging';
 import type { Tx, TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
@@ -103,6 +121,8 @@ type L2Tx = {
 
 /** An epoch that L1 takes as proven. The simulated L2 has one block per checkpoint, and one transaction per block. */
 type ProvenEpoch = { epochNumber: EpochNumber; firstCheckpoint: number; messages: Fr[][][][] };
+
+type ProvenTx = { epoch: ProvenEpoch; tx: L2Tx };
 
 /**
  * Takes relay requests from the ledger on a simulated L2 to the relay contracts on anvil, and the credits back. Each side
@@ -149,12 +169,14 @@ describeWithAnvil('relay round trip', () => {
   const sendToL1 = async (to: Hex, data: Hex, gas?: bigint) =>
     waitForSuccess(await client.sendTransaction({ to, data, gas }));
 
-  /** Checks that a call to the vault fails with a custom error. */
-  const expectVaultError = async (data: Hex, error: string) => {
+  /** Checks that a call fails with a custom error. */
+  const expectL1Error = async (to: Hex, data: Hex, error: string, gas?: bigint) => {
     // The transport of the other client hides what the node answers.
     const plainClient = createPublicClient({ chain: foundry, transport: http(rpcUrl) });
-    await expect(plainClient.call({ to: vault, data })).rejects.toThrow(toFunctionSelector(error));
+    await expect(plainClient.call({ to, data, gas })).rejects.toThrow(toFunctionSelector(error));
   };
+
+  const expectVaultError = (data: Hex, error: string) => expectL1Error(vault, data, error);
 
   const getL1Time = async () => (await client.getBlock()).timestamp;
 
@@ -240,9 +262,9 @@ describeWithAnvil('relay round trip', () => {
 
   /** Delivers the credit that a transaction of the vault sent, as anyone who sees its event can. */
   const deliverCredit = async (receipt: TransactionReceipt, mode: 'private' | 'public') => {
-    const [{ args }] = parseEventLogs({ abi: RelayVaultAbi, logs: receipt.logs, eventName: 'CreditSent' });
+    const [{ amount, leafIndex }] = findSentCredits(receipt.logs, app, deployment);
     await syncL2();
-    const call = [AztecAddress.fromStringUnsafe(args.app), args.amount, new Fr(args.messageIndex)];
+    const call = [app, amount, leafIndex];
     if (mode === 'private') {
       await callPrivate(RelayLedgerContractArtifact, ledger, 'credit_private', call);
     } else {
@@ -281,7 +303,12 @@ describeWithAnvil('relay round trip', () => {
     return { epochNumber, firstCheckpoint, messages };
   };
 
-  const getWitness = (epoch: ProvenEpoch, tx: L2Tx, message: Fr, index?: number): OutboxWitness => {
+  const getWitness = (
+    epoch: ProvenEpoch,
+    tx: Pick<L2Tx, 'blockNumber'>,
+    message: Fr,
+    index?: number,
+  ): OutboxWitness => {
     const { epochNumber, firstCheckpoint, messages } = epoch;
     const checkpointIndex = tx.blockNumber - firstCheckpoint;
     return toOutboxWitness({
@@ -309,36 +336,88 @@ describeWithAnvil('relay round trip', () => {
     return { core: request.core, reservation: debitCalls[0].reservation, payload };
   };
 
-  /** Executes the only request of a transaction, and returns the events and what the executor charged. */
-  const execute = async (epoch: ProvenEpoch, tx: L2Tx) => {
+  /**
+   * Encodes the execution of the only request of a transaction, with the gas that it needs.
+   * @param sources - The transactions that have the messages of the request.
+   */
+  const encodeExecution = async (tx: L2Tx, sources: ProvenTx[]) => {
     const { core, payload } = await readRequest(tx);
-    const references = resolveMessageReferences(payload!.messages, tx.txHash, [tx]);
-    const witnesses = references.map(({ hash, index }) => getWitness(epoch, tx, hash, index));
-    const { maxArgsLen, maxTotalGasLimit } = unpackRelayTerms(core);
-    const { flags, fixedArgs, messages } = payload!;
-    const gas = computeRequiredGasLimit(
-      { maxArgsLen, fixedArgsLength: fixedArgs.length, flags, messageCount: messages.length },
-      maxTotalGasLimit,
+    const references = resolveMessageReferences(
+      payload!.messages,
+      tx.txHash,
+      sources.map(source => source.tx),
     );
-    const calldata = encodeExecuteCalldata(buildRelayCall(core, payload!, { witnesses }), payee);
+    const witnesses = references.map(({ hash, index, txHash }) => {
+      const source = sources.find(({ tx }) => tx.txHash.equals(txHash))!;
+      return getWitness(source.epoch, source.tx, hash, index);
+    });
+    const { maxArgsLen, maxTotalGasLimit } = unpackRelayTerms(core);
+    const gas = computeRequiredGasLimit(getOverheadParams(payload!, maxArgsLen), maxTotalGasLimit);
+    return { gas, calldata: encodeExecuteCalldata(buildRelayCall(core, payload!, { witnesses }), payee) };
+  };
+
+  /** Executes the only request of a transaction, and returns the events and what the executor charged. */
+  const execute = async (epoch: ProvenEpoch, tx: L2Tx, sources: ProvenTx[] = [{ epoch, tx }]) => {
+    const { calldata, gas } = await encodeExecution(tx, sources);
     const { logs } = await sendToL1(executor, calldata, gas);
     const [{ args }] = parseEventLogs({ abi: RelayExecutorAbi, logs, eventName: 'CallExecuted' });
     expect(args.gasPayment).toBeGreaterThan(0n);
     return { logs, charged: args.gasPayment };
   };
 
-  /** Settles the only request of a transaction with what the event of the ledger tells. */
-  const encodeSettle = async (epoch: ProvenEpoch, tx: L2Tx) => {
-    const { core, messageHash, messageIndex } = await findRequest(tx);
-    const paymentWitness = getWitness(epoch, tx, messageHash, messageIndex);
-    const items = [{ request: relayCoreToAbi(core), paymentWitness }];
-    return encodeFunctionData({ abi: RelayVaultAbi, functionName: 'settle', args: [items] });
+  /** Checks that the execution of the only request of a transaction fails with an error of the executor. */
+  const expectExecutionError = async (tx: L2Tx, sources: ProvenTx[], error: string) => {
+    const { calldata, gas } = await encodeExecution(tx, sources);
+    await expectL1Error(executor, calldata, error, gas);
+    const receipt = await client.waitForTransactionReceipt({
+      hash: await client.sendTransaction({ to: executor, data: calldata, gas }),
+    });
+    expect(receipt.status).toEqual('reverted');
   };
 
-  const settle = async (epoch: ProvenEpoch, tx: L2Tx) => {
-    const receipt = await sendToL1(vault, await encodeSettle(epoch, tx));
+  /** Settles the only request of a transaction with what the event of the ledger tells. */
+  const encodeSettlement = async (epoch: ProvenEpoch, tx: L2Tx) => {
+    const { core, messageHash, messageIndex } = await findRequest(tx);
+    return encodeSettle([{ core, witness: getWitness(epoch, tx, messageHash, messageIndex) }]);
+  };
+
+  const sendSettlement = async (calldata: Hex) => {
+    const receipt = await sendToL1(vault, calldata);
     const [{ args }] = parseEventLogs({ abi: RelayVaultAbi, logs: receipt.logs, eventName: 'RequestSettled' });
-    return args;
+    const settled = findSettledRequest(receipt.logs, Fr.fromHexString(args.requestId), deployment)!;
+    return { ...args, settled };
+  };
+
+  const settle = async (epoch: ProvenEpoch, tx: L2Tx) => sendSettlement(await encodeSettlement(epoch, tx));
+
+  /** Encodes the settlement of a saved record. Of its transaction, it only needs the effects that all nodes keep. */
+  const encodeSettlementOfRecord = async (epoch: ProvenEpoch, saved: string) => {
+    const record = parseRelayRequestRecord(saved);
+    const { txHash, messageHash } = getSettlementMessage(record);
+    const { l2BlockNumber } = (await session['stateMachine'].archiver.getTxEffect(txHash))!;
+    return encodeSettle([buildSettlementItem(record, getWitness(epoch, { blockNumber: l2BlockNumber }, messageHash))]);
+  };
+
+  /** Reads from L1 how a request is, given its settlement if there was one. */
+  const getState = async ({ core, deployment }: RelayRequestRecord, settlement?: RelayRequestFacts['settlement']) => {
+    const terms = unpackRelayTerms(core);
+    const authority = await client.readContract({
+      address: vault,
+      abi: RelayVaultAbi,
+      functionName: 'getExecutionAuthority',
+      args: [terms.executionAuthorityId],
+    });
+    const [receiptPayee] =
+      authority === zeroAddress
+        ? [zeroAddress]
+        : await client.readContract({
+            address: authority,
+            abi: RelayExecutorAbi,
+            functionName: 'getReceipt',
+            args: [computeRelayRequestId(core, deployment).toString()],
+          });
+    const isExecuted = receiptPayee !== zeroAddress;
+    return getRelayRequestState(terms, { timestamp: await getL1Time(), isExecuted, settlement });
   };
 
   const collect = async (beneficiary: EthAddress) => {
@@ -346,11 +425,10 @@ describeWithAnvil('relay round trip', () => {
     await sendToL1(vault, encodeFunctionData({ abi: RelayVaultAbi, functionName: 'collect', args }));
   };
 
-  const pushCredits = () =>
-    sendToL1(vault, encodeFunctionData({ abi: RelayVaultAbi, functionName: 'pushCredits', args: [app.toString()] }));
+  const pushCredits = () => sendToL1(vault, encodePushCredits(app));
 
   /** Reads the only withdrawal of a transaction from the event of the ledger, and encodes the call that finalizes it. */
-  const encodeFinalizeWithdrawal = async (epoch: ProvenEpoch, tx: L2Tx) => {
+  const encodeFinalization = async (epoch: ProvenEpoch, tx: L2Tx) => {
     const [fields, ...others] = await getLedgerEvents(
       tx.effects.publicLogs,
       ledger,
@@ -364,39 +442,103 @@ describeWithAnvil('relay round trip', () => {
       amount: amount.toBigInt(),
       recipient: EthAddress.fromField(recipientField),
     };
-    const leaf = computeLedgerMessageLeaf(computeWithdrawalId(withdrawal, deployment), deployment);
-    return encodeFunctionData({
-      abi: RelayVaultAbi,
-      functionName: 'finalizeWithdrawal',
-      args: [
-        withdrawal.app.toString(),
-        withdrawal.salt.toString(),
-        withdrawal.amount,
-        withdrawal.recipient.toString(),
-        [getWitness(epoch, tx, leaf)],
-      ],
-    });
+    const leaf = computeWithdrawalMessage(withdrawal, deployment);
+    return encodeFinalizeWithdrawal(withdrawal, [getWitness(epoch, tx, leaf)]);
   };
 
   /** Terms of a request that has enough gas for its target, and pays more per gas than what it costs. */
-  const makeTerms = async (
-    params: { fixedArgsLength: number; flags: number; messageCount: number },
-    overrides: Partial<RelayTerms> = {},
-  ): Promise<RelayTerms> => {
-    const maxArgsLen = 4096;
+  const makeTerms = async (overrides: Partial<ExecutionTerms> = {}): Promise<ExecutionTerms> => {
     const { maxFeePerGas } = await client.estimateFeesPerGas();
     const maxAztecPerGas = (4n * maxFeePerGas * 10n ** 12n) / (await rollup.getEthPerFeeAsset());
     return {
-      maxTotalGasLimit: computeMaxTotalGasLimit({ maxArgsLen, ...params }, 300_000),
-      maxArgsLen,
+      targetGas: 300_000,
       maxAztecPerGas,
       maxPriorityAztecPerGas: maxAztecPerGas,
-      executionAuthorityId: 0,
       relayTip: 5000n,
       deadline: (await getL1Time()) + 6n * HOUR,
-      latencyTip: 0n,
-      latencyDeadline: 0n,
       ...overrides,
+    };
+  };
+
+  /** What tells a request apart, for a transaction built on the last L2 block. */
+  const makeContext = async (): Promise<RelayRequestContext> => {
+    await syncL2();
+    return { deployment, app, salt: Fr.random(), anchorTimestamp: await getL1Time() };
+  };
+
+  /** Asks the app for a request that was built out of it, which has to be the one that the ledger issues. */
+  const issue = async (request: BuiltRelayRequest, name: string, ...args: unknown[]) => {
+    const tx = await callApp(name, relayTermsToNoir(request.terms), request.core.salt, ...args);
+    expect(await readRequest(tx)).toEqual({
+      core: request.core,
+      payload: request.payload,
+      reservation: computeMaxCost(request.terms).total,
+    });
+    return tx;
+  };
+
+  const buildCall = async (target: EthAddress, arg: Fr, terms: ExecutionTerms) =>
+    buildVanillaRequest(await makeContext(), { target, calldata: concat(['0x11223344', arg.toString()]) }, terms);
+
+  const deployPortal = async () => {
+    const { outboxAddress } = await rollup.getRollupAddresses();
+    const { contractAddress } = await waitForSuccess(
+      await client.deployContract({
+        abi: RelayPortalMockAbi,
+        bytecode: RelayPortalMockBytecode,
+        args: [outboxAddress.toString(), BigInt(deployment.rollupVersion), app.toString()],
+      }),
+    );
+    return EthAddress.fromString(contractAddress!);
+  };
+
+  const buildExit = async (portal: EthAddress, contents: [Fr, Fr], terms: ExecutionTerms) => {
+    const words = contents.map(content => content.toString());
+    const { rollupVersion, l1ChainId } = deployment;
+    const messages = contents.map(content => ({
+      hash: computeL2ToL1MessageHash({
+        l2Sender: app,
+        l1Recipient: portal,
+        content,
+        rollupVersion: new Fr(rollupVersion),
+        chainId: new Fr(l1ChainId),
+      }),
+    }));
+    const calldata = encodeFunctionData({
+      abi: RelayPortalMockAbi,
+      functionName: 'finalizeExit',
+      args: [[words[0], words[1]], []],
+    });
+    return buildVanillaRequest(await makeContext(), { target: portal, calldata, messages }, terms);
+  };
+
+  /** Requests an exit, and then again with what was saved of the first request, whose messages it does not send again. */
+  const requestExitTwice = async () => {
+    const portal = await deployPortal();
+    const contents: [Fr, Fr] = [Fr.random(), Fr.random()];
+    const first = await buildExit(portal, contents, await makeTerms());
+    const firstTx = await issue(first, 'exit_and_request_relay', portal, contents);
+    const firstRecord = serializeRelayRequestRecord(createRelayRequestRecord(deployment, first, firstTx.txHash));
+    const firstEpoch = await proveEpoch();
+
+    const requestAgain = async () => {
+      const { salt, anchorTimestamp } = await makeContext();
+      const record = parseRelayRequestRecord(firstRecord);
+      const retry = buildRetryRequest(record, { salt, anchorTimestamp }, await makeTerms({ relayTip: 6000n }));
+      const retryTx = await issue(retry, 'request_relay_of_exit', portal, contents, record.txHash.hash);
+      const retryRecord = serializeRelayRequestRecord(createRelayRequestRecord(deployment, retry, retryTx.txHash));
+      const retryEpoch = await proveEpoch();
+      return { request: retry, tx: retryTx, record: retryRecord, epoch: retryEpoch };
+    };
+    const getExits = async () => {
+      const logs = await client.getLogs({ address: portal.toString(), fromBlock: 0n });
+      return parseEventLogs({ abi: RelayPortalMockAbi, logs }).map(({ args }) => args.contents);
+    };
+    return {
+      contents: contents.map(content => content.toString()),
+      first: { request: first, tx: firstTx, record: firstRecord, epoch: firstEpoch },
+      requestAgain,
+      getExits,
     };
   };
 
@@ -505,13 +647,15 @@ describeWithAnvil('relay round trip', () => {
     const { contractAddress: target } = await waitForSuccess(
       await client.deployContract({ abi: RelayTargetMockAbi, bytecode: RelayTargetMockBytecode }),
     );
-    const terms = await makeTerms(
-      { fixedArgsLength: 32, flags: 0, messageCount: 0 },
-      { latencyTip: 3000n, latencyDeadline: (await getL1Time()) + 6n * HOUR },
-    );
-    const reservation = computeReservation(terms);
+    const executionTerms = await makeTerms({
+      latencyTip: 3000n,
+      latencyDeadline: (await getL1Time()) + 6n * HOUR,
+    });
     const arg = Fr.random();
-    const tx = await callApp('call_l1', relayTermsToNoir(terms), Fr.random(), EthAddress.fromString(target!), arg);
+    const targetAddress = EthAddress.fromString(target!);
+    const request = await buildCall(targetAddress, arg, executionTerms);
+    const reservation = computeReservation(request.terms);
+    const tx = await issue(request, 'call_l1', targetAddress, arg);
     expect(await getAppBalance()).toEqual(deposited - reservation);
     await expectBacked(reservation);
 
@@ -520,9 +664,12 @@ describeWithAnvil('relay round trip', () => {
     const [call] = parseEventLogs({ abi: RelayTargetMockAbi, logs });
     expect(call.args).toMatchObject({ sender: getAddress(executor), data: concat(['0x11223344', arg.toString()]) });
 
-    const { gasPayment, sponsorCredit } = await settle(epoch, tx);
+    const { gasPayment, settled } = await settle(epoch, tx);
     expect(gasPayment).toEqual(charged);
-    expect(sponsorCredit).toEqual(reservation - gasPayment - 8000n);
+    expect(computeCost(request.terms, settled)).toMatchObject({
+      total: gasPayment + 8000n,
+      credit: settled.credit,
+    });
     expect(await getTokens(payee)).toEqual(gasPayment + 4500n);
     await expectBacked();
 
@@ -539,11 +686,13 @@ describeWithAnvil('relay round trip', () => {
 
   it('returns all to the app if nobody executes the call before its deadline', async () => {
     const deposited = await fundApp('private');
-    const terms = await makeTerms({ fixedArgsLength: 32, flags: 0, messageCount: 0 });
-    const tx = await callApp('call_l1', relayTermsToNoir(terms), Fr.random(), EthAddress.random(), Fr.random());
+    const [target, arg] = [EthAddress.random(), Fr.random()];
+    const request = await buildCall(target, arg, await makeTerms());
+    const { terms } = request;
+    const tx = await issue(request, 'call_l1', target, arg);
 
     const epoch = await proveEpoch();
-    await expectVaultError(await encodeSettle(epoch, tx), 'RelayVault__OutcomePending(bytes32,uint40)');
+    await expectVaultError(await encodeSettlement(epoch, tx), 'RelayVault__OutcomePending(bytes32,uint40)');
     await warpTo(terms.deadline + 1n);
     expect(await settle(epoch, tx)).toMatchObject({ payee: zeroAddress, sponsorCredit: computeReservation(terms) });
     await expectBacked();
@@ -576,18 +725,10 @@ describeWithAnvil('relay round trip', () => {
 
   it('executes an exit that consumes two messages of its transaction', async () => {
     const deposited = await fundApp('public');
-    const outbox = (await rollup.getRollupAddresses()).outboxAddress;
-    const { contractAddress: portal } = await waitForSuccess(
-      await client.deployContract({
-        abi: RelayPortalMockAbi,
-        bytecode: RelayPortalMockBytecode,
-        args: [outbox.toString(), BigInt(deployment.rollupVersion), app.toString()],
-      }),
-    );
-    const terms = await makeTerms({ fixedArgsLength: 96, flags: RelayFlag.WITNESSES, messageCount: 2 });
-    const contents = [Fr.random(), Fr.random()];
-    const portalAddress = EthAddress.fromString(portal!);
-    const tx = await callApp('exit_and_request_relay', relayTermsToNoir(terms), Fr.random(), portalAddress, contents);
+    const portal = await deployPortal();
+    const contents: [Fr, Fr] = [Fr.random(), Fr.random()];
+    const request = await buildExit(portal, contents, await makeTerms());
+    const tx = await issue(request, 'exit_and_request_relay', portal, contents);
 
     const epoch = await proveEpoch();
     const { logs, charged } = await execute(epoch, tx);
@@ -610,7 +751,7 @@ describeWithAnvil('relay round trip', () => {
     await expect(findIssuedRequests(tx.effects, deployment)).resolves.toEqual({ requests: [], rejected: [] });
     expect(await getAppBalance()).toEqual(0n);
 
-    await sendToL1(vault, await encodeFinalizeWithdrawal(await proveEpoch(), tx));
+    await sendToL1(vault, await encodeFinalization(await proveEpoch(), tx));
     expect(await getTokens(recipient)).toEqual(deposited);
     await expectBacked();
   });
@@ -618,30 +759,120 @@ describeWithAnvil('relay round trip', () => {
   it('finalizes a withdrawal with a request of the same transaction', async () => {
     const deposited = await fundApp('public');
     const recipient = EthAddress.random();
-    const terms = await makeTerms({ fixedArgsLength: 160, flags: RelayFlag.WITNESSES, messageCount: 1 });
     const withdrawn = deposited / 2n;
-    const { vault: vaultAddress } = deployment;
+    const context = await makeContext();
+    const withdrawal = { app, salt: context.salt, amount: withdrawn, recipient };
+    const request = buildFinalizeWithdrawalRequest(context, withdrawal, await makeTerms());
     const tx = await callApp(
       'withdraw_and_request_relay',
-      vaultAddress,
-      relayTermsToNoir(terms),
-      Fr.random(),
+      deployment.vault,
+      relayTermsToNoir(request.terms),
+      context.salt,
       withdrawn,
       recipient,
     );
-    expect(await getAppBalance()).toEqual(deposited - withdrawn - computeReservation(terms));
+    expect(await readRequest(tx)).toMatchObject({ core: request.core, payload: request.payload });
+    expect(await getAppBalance()).toEqual(deposited - withdrawn - computeReservation(request.terms));
 
     const epoch = await proveEpoch();
     const { charged } = await execute(epoch, tx);
     expect(await getTokens(recipient)).toEqual(withdrawn);
     // The event tells of the same withdrawal that the request finalized.
-    await expectVaultError(await encodeFinalizeWithdrawal(epoch, tx), 'Outbox__AlreadyNullified(uint256,uint256)');
+    await expectVaultError(await encodeFinalization(epoch, tx), 'Outbox__AlreadyNullified(uint256,uint256)');
 
     const { gasPayment } = await settle(epoch, tx);
     expect(gasPayment).toEqual(charged);
     expect(await getTokens(payee)).toEqual(gasPayment + 4500n);
     await deliverCredit(await pushCredits(), 'public');
     expect(await getAppBalance()).toEqual(deposited - withdrawn - gasPayment - 5000n);
+    await expectBacked();
+  });
+
+  it('releases an exit once if nobody executed it before it was requested again', async () => {
+    const deposited = await fundApp('public');
+    const { first, requestAgain, getExits, contents } = await requestExitTwice();
+    await warpTo(first.request.terms.deadline + 1n);
+    expect(await getState(parseRelayRequestRecord(first.record))).toMatchObject({
+      execution: 'expired',
+      settlement: 'open',
+    });
+
+    const retry = await requestAgain();
+    await expectExecutionError(first.tx, [first], 'RelayExecutor__DeadlinePassed(uint40)');
+    await execute(retry.epoch, retry.tx, [first, retry]);
+    await expectExecutionError(first.tx, [first], 'RelayExecutor__DeadlinePassed(uint40)');
+    expect(await getExits()).toEqual([contents]);
+    expect(await getState(parseRelayRequestRecord(retry.record))).toMatchObject({ execution: 'executed' });
+
+    const firstSettled = await sendSettlement(await encodeSettlementOfRecord(first.epoch, first.record));
+    expect(firstSettled).toMatchObject({ payee: zeroAddress, sponsorCredit: computeReservation(first.request.terms) });
+    const { gasPayment } = await sendSettlement(await encodeSettlementOfRecord(retry.epoch, retry.record));
+    await deliverCredit(await pushCredits(), 'public');
+    const { total } = computeCost(retry.request.terms, { gasPayment, isLatencyTipEarned: false });
+    expect(await getAppBalance()).toEqual(deposited - total);
+    await expectBacked();
+  });
+
+  it.each(['first', 'second'])(
+    'releases an exit once if the %s of two open requests executes before the other',
+    async winnerName => {
+      const deposited = await fundApp('public');
+      const { first, requestAgain, getExits, contents } = await requestExitTwice();
+      const retry = await requestAgain();
+      const [winner, loser] = winnerName === 'first' ? [first, retry] : [retry, first];
+
+      await execute(winner.epoch, winner.tx, [first, retry]);
+      await expectExecutionError(loser.tx, [first, retry], 'TargetCallFailed(bytes)');
+      expect(await getExits()).toEqual([contents]);
+      const encodeSettlements = () =>
+        Promise.all([winner, loser].map(({ epoch, record }) => encodeSettlementOfRecord(epoch, record)));
+      const [settleWinner, settleLoser] = await encodeSettlements();
+      const { gasPayment } = await sendSettlement(settleWinner);
+      await expectVaultError(settleLoser, 'RelayVault__OutcomePending(bytes32,uint40)');
+
+      await warpTo(loser.request.terms.deadline + 1n);
+      expect(await sendSettlement(settleLoser)).toMatchObject({
+        payee: zeroAddress,
+        sponsorCredit: computeReservation(loser.request.terms),
+      });
+      await deliverCredit(await pushCredits(), 'private');
+      const { total } = computeCost(winner.request.terms, { gasPayment, isLatencyTipEarned: false });
+      expect(await getAppBalance()).toEqual(deposited - total);
+      expect(await getExits()).toEqual([contents]);
+      await expectBacked();
+    },
+  );
+
+  it('refunds a request for an unknown executor with nothing but its record', async () => {
+    const deposited = await fundApp('private');
+    const [target, arg] = [EthAddress.random(), Fr.random()];
+    const { maxAztecPerGas, maxPriorityAztecPerGas, relayTip, deadline } = await makeTerms();
+    const prices = { maxAztecPerGas, maxPriorityAztecPerGas, relayTip, deadline };
+    const terms = { ...prices, maxTotalGasLimit: 500_000, executionAuthorityId: 7 };
+    const request = await buildCall(target, arg, terms);
+    const { txHash } = await issue(request, 'call_l1', target, arg);
+    const saved = serializeRelayRequestRecord(createRelayRequestRecord(deployment, request, txHash));
+    // Anything else that was in memory about the transaction is gone.
+    processTxs.mockClear();
+
+    const record = parseRelayRequestRecord(saved);
+    const epoch = await proveEpoch();
+    const settlement = await encodeSettlementOfRecord(epoch, saved);
+    await expectVaultError(settlement, 'RelayVault__OutcomePending(bytes32,uint40)');
+    expect(await getState(record)).toEqual({ execution: 'pending', latency: 'none', settlement: 'open' });
+
+    await warpTo(terms.deadline + 1n);
+    expect(await getState(record)).toMatchObject({ execution: 'expired', settlement: 'open' });
+    const { settled } = await sendSettlement(settlement);
+    expect(settled).toEqual({ isLatencyTipEarned: false, credit: deposited - (await getAppBalance()) });
+    expect(await getState(record, { ...settled, isCreditSent: false, isCreditDelivered: false })).toEqual({
+      execution: 'expired',
+      latency: 'none',
+      settlement: 'credit-pending',
+    });
+
+    await deliverCredit(await pushCredits(), 'public');
+    expect(await getAppBalance()).toEqual(deposited);
     await expectBacked();
   });
 });
