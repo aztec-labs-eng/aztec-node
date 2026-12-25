@@ -28,6 +28,27 @@ contract WatchfulToken is ERC20("", "") {
   }
 }
 
+/// @notice A target that settles requests while it is called, and finishes even if that fails
+contract SettlingTarget {
+  address private immutable VAULT;
+  bytes private settleCall;
+
+  event Settled(bool success, bytes result);
+
+  constructor(address _vault) {
+    VAULT = _vault;
+  }
+
+  function setItems(Settlement[] calldata _items) external {
+    settleCall = abi.encodeCall(IRelayVault.settle, (_items));
+  }
+
+  fallback() external {
+    (bool success, bytes memory result) = VAULT.call(settleCall);
+    emit Settled(success, result);
+  }
+}
+
 abstract contract RelayVaultSettleBase is SettlementFixture {
   bytes32 internal constant OTHER_APP = bytes32(uint256(APP) + 1);
 
@@ -235,6 +256,60 @@ contract RelayVaultOutcomeTest is RelayVaultSettleBase {
     expectSettleError(
       prove(relayCall), abi.encodeWithSelector(RelayVault.RelayVault__InvalidReceipt.selector, id, _payee, _gasPayment)
     );
+  }
+}
+
+/// @notice Settlements that the target of a request makes, while the real executor calls it
+contract RelayVaultNestedTest is RelayVaultSettleBase {
+  /// @dev In the last second before its app could get the funds back
+  function test_ATargetCannotSettleItsOwnRequest() external {
+    SettlingTarget settlingTarget = new SettlingTarget(vault);
+    (RelayCall memory relayCall, RelayTerms memory terms) = buildSettlingCall(settlingTarget);
+    Settlement memory item = prove(relayCall);
+    // The executor only takes the witness if the request asks for it.
+    relayCall.requestWitness = "";
+    settlingTarget.setItems(listOf(item));
+    vm.warp(terms.deadline);
+
+    bytes memory pending =
+      abi.encodeWithSelector(RelayVault.RelayVault__OutcomePending.selector, requestId(relayCall), terms.deadline);
+    vm.expectEmit(address(settlingTarget));
+    emit SettlingTarget.Settled(false, pending);
+    executor.execute(relayCall, payee);
+    assertFalse(isConsumed(item));
+    assertEq(relayVault.pendingCredits(APP), 0);
+
+    (, uint96 gasPayment) = executor.getReceipt(requestId(relayCall));
+    assertGt(gasPayment, 0);
+    settle(item);
+    assertEq(token.balanceOf(payee), uint256(gasPayment) + terms.relayTip);
+    assertEq(relayVault.pendingCredits(APP), uint256(terms.maxTotalGasLimit) * terms.maxAztecPerGas - gasPayment);
+  }
+
+  function test_ATargetCanSettleAnotherRequest() external {
+    SettlingTarget settlingTarget = new SettlingTarget(vault);
+    (RelayCall memory relayCall,) = buildSettlingCall(settlingTarget);
+    Settlement memory other = makeExecuted(OTHER_APP, alice, 700);
+    settlingTarget.setItems(listOf(other));
+
+    vm.expectEmit(address(settlingTarget));
+    emit SettlingTarget.Settled(true, "");
+    executor.execute(relayCall, payee);
+    assertReceipt(relayCall, payee);
+    assertTrue(isConsumed(other));
+    assertEq(token.balanceOf(alice), 800);
+    assertEq(relayVault.pendingCredits(OTHER_APP), 300);
+  }
+
+  function buildSettlingCall(SettlingTarget _target)
+    private
+    returns (RelayCall memory relayCall, RelayTerms memory terms)
+  {
+    relayCall = buildSimpleCall(address(_target));
+    terms = defaultTerms();
+    terms.maxAztecPerGas = 1e12;
+    terms.relayTip = 500;
+    setTerms(relayCall, terms);
   }
 }
 
