@@ -13,6 +13,7 @@ import {
 } from '@aztec-labs/foundation/branded-types';
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { times } from '@aztec-labs/foundation/collection';
+import { getDefaultConfig } from '@aztec-labs/foundation/config';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { BadRequestError } from '@aztec-labs/foundation/json-rpc';
@@ -28,7 +29,14 @@ import type { P2P } from '@aztec-labs/p2p';
 import { protocolContractsHash } from '@aztec-labs/protocol-contracts';
 import { computeFeePayerBalanceLeafSlot } from '@aztec-labs/protocol-contracts/fee-juice';
 import type { ProverNode } from '@aztec-labs/prover-node';
-import { RelayerConfigError, RelayerService, createRelayer, resolveRelayWorkerConfig } from '@aztec-labs/relayer';
+import {
+  RelayerConfigError,
+  RelayerService,
+  createRelayer,
+  relayerConfigMappings,
+  resolveRelaySettlementConfig,
+  resolveRelayWorkerConfig,
+} from '@aztec-labs/relayer';
 import type { GlobalVariableBuilder, Sequencer, SequencerClient } from '@aztec-labs/sequencer-client';
 import type { SlasherClientInterface } from '@aztec-labs/slasher';
 import { RevertCode } from '@aztec-labs/stdlib/avm';
@@ -1648,6 +1656,7 @@ describe('aztec node', () => {
               publishers: [],
               worker: resolveRelayWorkerConfig(),
               sender: { route: { type: 'ordinary' }, minProfitWei: 0n },
+              settlement: resolveRelaySettlementConfig(getDefaultConfig(relayerConfigMappings)),
             },
             { ...nodeConfig, l1ChainId: 1, rollupVersion: 1 },
             {

@@ -25,6 +25,8 @@ export * from './sender-config.js';
 export * from './settings.js';
 export * from './settlement.js';
 export * from './settlement-batch.js';
+export * from './settlement-config.js';
 export * from './settlement-tracker.js';
+export * from './settlement-worker.js';
 export * from './vault-sender.js';
 export * from './worker-config.js';

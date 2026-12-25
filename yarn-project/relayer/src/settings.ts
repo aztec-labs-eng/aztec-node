@@ -12,6 +12,7 @@ import {
 } from './config.js';
 import { describeError } from './errors.js';
 import { type RelaySenderConfig, resolveRelaySenderConfig } from './sender-config.js';
+import { type RelaySettlementConfig, resolveRelaySettlementConfig } from './settlement-config.js';
 import { type RelayWorkerConfig, resolveRelayWorkerConfig } from './worker-config.js';
 
 /** Contract and accounts of an enabled relayer, once checked. */
@@ -24,7 +25,12 @@ export type RelayerAccounts = {
 };
 
 /** Settings of an enabled relayer, once checked. */
-export type RelayerSettings = RelayerAccounts & { worker: RelayWorkerConfig; sender: RelaySenderConfig };
+export type RelayerSettings = RelayerAccounts & {
+  worker: RelayWorkerConfig;
+  /** Unset if the relayer does not execute requests. */
+  sender?: RelaySenderConfig;
+  settlement: RelaySettlementConfig;
+};
 
 /**
  * Checks everything about the configuration of the relayer that does not need L1 or a remote signer. Returns undefined
@@ -33,7 +39,10 @@ export type RelayerSettings = RelayerAccounts & { worker: RelayWorkerConfig; sen
  * @throws RelayerConfigError with the setting to fix.
  */
 export function resolveRelayerSettings(
-  config: RelayerConfig & RelayerAccountSourceConfig & RelayerStorageConfig & RelayerL1Config,
+  config: RelayerConfig &
+    RelayerAccountSourceConfig &
+    RelayerStorageConfig &
+    RelayerL1Config & { proverId?: EthAddress },
   keyStoreManager: KeystoreManager | undefined,
 ): RelayerSettings | undefined {
   if (!config.relayerEnabled) {
@@ -53,7 +62,20 @@ export function resolveRelayerSettings(
     maxRetryDelayMs: config.relayerRetryMaxDelayMs,
     executionAuthorityIds: config.relayerExecutionAuthorityIds,
   });
-  return { ...accounts, worker, sender: resolveRelaySenderConfig(config) };
+  const settlement = resolveRelaySettlementConfig(config, getNodeProverId(config.proverId, keyStoreManager));
+  return { ...accounts, worker, sender: resolveRelaySenderConfig(config), settlement };
+}
+
+/** Returns the ID with which the prover of the node proves, or undefined if the node has no prover. */
+function getNodeProverId(
+  configured: EthAddress | undefined,
+  keyStoreManager: KeystoreManager | undefined,
+): EthAddress | undefined {
+  const prover = createSigners('prover', () => keyStoreManager?.createProverSigners());
+  if (!prover) {
+    return undefined;
+  }
+  return prover.id ?? (configured?.isZero() ? undefined : configured) ?? prover.signers.at(0)?.address;
 }
 
 /**

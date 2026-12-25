@@ -1,0 +1,1259 @@
+import { getPublicClient } from '@aztec-labs/ethereum/client';
+import { OutboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
+import type { IL1AttemptStore, L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
+import { type RecordingRpcServer, describeWithAnvil, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
+import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { createLogger } from '@aztec-labs/foundation/log';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { ManualDateProvider } from '@aztec-labs/foundation/timer';
+import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
+import { RelayTargetMockAbi, RelayTargetMockBytecode, RelayVaultAbi } from '@aztec-labs/l1-contracts.js';
+import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
+import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
+import {
+  MAX_OUTER_GAS_LIMIT,
+  type RelayTerms,
+  buildRelayCall,
+  computeMaxTotalGasLimit,
+  encodeExecuteCalldata,
+  toOutboxWitness,
+} from '@aztec-labs/relay-lib';
+import { BlockHash, GENESIS_CHECKPOINT_HEADER_HASH, L2Block } from '@aztec-labs/stdlib/block';
+import { Attributes } from '@aztec-labs/telemetry-client';
+import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
+import { jest } from '@jest/globals';
+import { mkdtemp, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import {
+  type Hex,
+  type TransactionSerializedEIP1559,
+  bytesToHex,
+  decodeFunctionData,
+  encodeFunctionData,
+  keccak256,
+  numberToHex,
+  parseEventLogs,
+  parseGwei,
+  parseTransaction,
+  toFunctionSelector,
+} from 'viem';
+import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
+
+import { CanonicalL1State } from './l1-state.js';
+import { MessageWitnessFinder } from './message-witnesses.js';
+import { SettlementMetrics } from './metrics.js';
+import { ProofRecorder } from './proof-recorder.js';
+import { RelayPublisherPool } from './publisher-pool.js';
+import { MempoolTransport } from './relay-transport.js';
+import { type ExecutionHistory, RequestReservations } from './request-reservations.js';
+import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } from './request-store.js';
+import type { RelaySettlementConfig } from './settlement-config.js';
+import { SettlementTracker } from './settlement-tracker.js';
+import { SettlementWorker } from './settlement-worker.js';
+import { encodeSettle } from './settlement.js';
+import { TestL2Chain } from './test/l2_chain.js';
+import { type RelayL1, getTokens, setVaultFunds, startRelayL1 } from './test/relay_l1.js';
+import { makeCapturedRequest, makeExecutionPayload, makeRelayCore } from './test/requests.js';
+import { VaultSender } from './vault-sender.js';
+import { getVaultAction } from './work-keys.js';
+
+const MNEMONIC = 'test test test test test test test test test test test junk';
+const SLOT_S = 12;
+const HOUR_S = 3600;
+const DAY_S = 24 * HOUR_S;
+const WEEK_S = 7 * DAY_S;
+const AZTEC = 10n ** 18n;
+
+/** What a restart replaces. */
+type Stack = {
+  database: AztecAsyncKVStore;
+  store: RelayRequestStore;
+  pool: RelayPublisherPool;
+  worker: SettlementWorker;
+  stop: () => Promise<void>;
+};
+
+describeWithAnvil('settlement of relay requests by the relayer', () => {
+  jest.setTimeout(120_000);
+
+  const log = createLogger('relayer:test:settlement');
+  const genesisHash = BlockHash.random();
+  const keys = [2, 3].map(addressIndex =>
+    bytesToHex(mnemonicToAccount(MNEMONIC, { addressIndex }).getHdKey().privateKey!),
+  ) as EthPrivateKey[];
+  const payee = EthAddress.fromNumber(0xfee);
+  const prover = EthAddress.fromNumber(0xabc);
+  const accounts = keys.map(key => EthAddress.fromString(privateKeyToAccount(key).address));
+  const dateProvider = new ManualDateProvider();
+
+  let l1: RelayL1;
+  let rollup: RollupContract;
+  let target: EthAddress;
+  let snapshot: Hex;
+  let rpc: RecordingRpcServer;
+  let dataDirectory: string;
+  let chain: TestL2Chain;
+  let metrics: InMemoryMetrics;
+  let options: RelaySettlementConfig & { accounts: number; payee: EthAddress };
+  let stack: Stack;
+
+  /** All that was signed, even if it was not sent. */
+  let recorded: Map<Hex, L1Attempt>;
+  /** What the journal says about executions, on top of what it has. */
+  let histories: Map<string, ExecutionHistory>;
+  let isExecutionWaiting: boolean;
+  /** Accounts that executions have to use again. */
+  let heldAccounts: EthAddress[];
+  /** Says which requests to the RPC fail. */
+  let isFailing: (request: { method: string; params: unknown[] }) => boolean;
+  /** Whether the transactions that the relayer sends get lost. */
+  let dropsTransactions: boolean;
+  /** Says which calls to the vault fail with less gas than the first simulation gives them. */
+  let failsWithFinalGas: ((data: Hex) => boolean) | undefined;
+  /** Runs before each simulation. */
+  let onSimulate: (() => Promise<void>) | undefined;
+  /** If set, simulated blocks have this time, although the answer says otherwise. */
+  let simulatedTime: bigint | undefined;
+
+  beforeAll(async () => {
+    l1 = await startRelayL1({ dateProvider });
+    rollup = new RollupContract(l1.publicClient, l1.contracts.rollup);
+    const hash = await l1.client.deployContract({ abi: RelayTargetMockAbi, bytecode: RelayTargetMockBytecode });
+    const { contractAddress } = await l1.client.waitForTransactionReceipt({ hash });
+    target = EthAddress.fromString(contractAddress!);
+    await setVaultFunds(l1, 1_000_000n * AZTEC);
+    await l1.cheatCodes.setAutomine(false);
+    await l1.cheatCodes.mine(3);
+    snapshot = await l1.cheatCodes.rpcCall<Hex>('evm_snapshot', []);
+  });
+
+  afterAll(async () => {
+    await l1?.anvil.stop();
+  });
+
+  beforeEach(async () => {
+    dateProvider.setTime((await getL1Time()) * 1000);
+    rpc = await startRecordingRpcServer({ forwardTo: l1.rpcUrl, answer });
+    dataDirectory = await mkdtemp(join(tmpdir(), 'relay-settlement-test-'));
+    chain = new TestL2Chain(new OutboxContract(l1.publicClient, l1.contracts.outbox));
+    metrics = new InMemoryMetrics();
+    options = {
+      accounts: 1,
+      payee,
+      maxGasPrice: parseGwei('100'),
+      maxAgeS: WEEK_S,
+      minAmountWei: 0n,
+      proverIds: [prover],
+      recordProofs: false,
+    };
+    recorded = new Map();
+    histories = new Map();
+    isExecutionWaiting = false;
+    heldAccounts = [];
+    isFailing = () => false;
+    dropsTransactions = false;
+    failsWithFinalGas = undefined;
+    onSimulate = undefined;
+    simulatedTime = undefined;
+    stack = await start();
+  });
+
+  afterEach(async () => {
+    await stack.stop();
+    await metrics.stop();
+    await rpc.close();
+    await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
+    await l1.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
+    await l1.cheatCodes.rpcCall('evm_revert', [snapshot]);
+    snapshot = await l1.cheatCodes.rpcCall<Hex>('evm_snapshot', []);
+  });
+
+  const getL1Time = async () => Number((await l1.publicClient.getBlock()).timestamp);
+
+  const answer = async (method: string, forward: () => Promise<unknown>) => {
+    if (isFailing(rpc.requests.at(-1)!)) {
+      throw new Error('The RPC is down');
+    }
+    if (method === 'eth_simulateV1') {
+      await onSimulate?.();
+      const [{ blockStateCalls }] = rpc.requests.at(-1)!.params as [
+        { blockStateCalls: { calls: { data: Hex; gas: Hex; maxFeePerGas?: Hex }[] }[] },
+      ];
+      const [{ data, gas, maxFeePerGas }] = blockStateCalls[0].calls;
+      const result = await (simulatedTime === undefined ? forward() : simulateAt(simulatedTime));
+      if (maxFeePerGas && BigInt(gas) < MAX_OUTER_GAS_LIMIT && failsWithFinalGas?.(data)) {
+        const [block] = result as { calls: object[] }[];
+        return [{ ...block, calls: [{ ...block.calls[0], status: '0x0', logs: [] }] }];
+      }
+      return result;
+    }
+    if (method === 'eth_sendRawTransaction' && dropsTransactions) {
+      return keccak256(rpc.requests.at(-1)!.params[0] as Hex);
+    }
+    return forward();
+  };
+
+  /** Runs the last simulation in a block with another time, and hides that from whoever asked for it. */
+  const simulateAt = async (time: bigint) => {
+    type Simulation = { blockStateCalls: { blockOverrides: { time: Hex } }[] };
+    const { params } = rpc.requests.filter(({ method }) => method === 'eth_simulateV1').at(-1)!;
+    const [simulation, block] = structuredClone(params) as [Simulation, Hex];
+    const { blockOverrides } = simulation.blockStateCalls[0];
+    const askedTime = blockOverrides.time;
+    blockOverrides.time = numberToHex(time);
+    const response = await fetch(l1.rpcUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_simulateV1', params: [simulation, block] }),
+    });
+    const { result } = (await response.json()) as { result: object[] };
+    return [{ ...result[0], timestamp: askedTime }];
+  };
+
+  /** Builds the part of the relayer that settles from what is on disk, as `createRelayer` does. */
+  const start = async (): Promise<Stack> => {
+    const { deployment, contracts } = l1;
+    const { vault } = contracts;
+    const client = getPublicClient({
+      l1RpcUrls: [rpc.url],
+      l1ChainId: deployment.l1ChainId,
+      viemPollingIntervalMS: 20,
+    });
+    const publisher = keys.slice(0, options.accounts);
+    const keyStore = new KeystoreManager({ schemaVersion: 1, relayer: { payee: options.payee, publisher } });
+    const storeConfig = { dataDirectory, dataStoreMapSizeKb: 10_000 };
+    const database = await openRelayRequestDatabase(storeConfig);
+    const store = new RelayRequestStore(database, {
+      deployment,
+      initialBlockHash: genesisHash,
+      limits: { maxRequests: 100, maxPayloadBytes: 1_000_000 },
+      onChange: changes => worker.onRequestsChanged(changes),
+    });
+    const tracker = { requests: store };
+    const pool = new RelayPublisherPool({
+      client,
+      signers: keyStore.createRelayerSigners()!.signers,
+      payee: options.payee,
+      config: { ethereumSlotDuration: SLOT_S },
+      openAttemptStore: async () => recordSaves(await createL1AttemptStore(storeConfig)),
+      openTxStore: () => createRelayerL1TxStore(storeConfig, log),
+      dateProvider,
+      log,
+    });
+    const reservations = new RequestReservations(tracker, pool);
+    const sender = new VaultSender({
+      pool,
+      accounts: accounts.slice(0, options.accounts),
+      transport: new MempoolTransport(client),
+      vault,
+      executions: { isWaitingForAccount: () => isExecutionWaiting, getHeldAccounts: () => heldAccounts },
+      log,
+    });
+    const { proverIds } = options;
+    const recorder = options.recordProofs ? new ProofRecorder({ sender, vault, proverIds, dateProvider }) : undefined;
+    const settlements = new SettlementTracker({
+      tracker,
+      reservations: { getHistories: () => new Map([...reservations.getHistories(), ...histories]) },
+      witnessFinder: new MessageWitnessFinder(chain),
+      recorder,
+      vault,
+      proverIds,
+      dateProvider,
+      log,
+    });
+    const worker: SettlementWorker = new SettlementWorker({
+      tracker,
+      settlements,
+      recorder,
+      sender,
+      pool,
+      getL1State: () => CanonicalL1State.latest(client, contracts, SLOT_S),
+      getFinalL1State: () => CanonicalL1State.finalized(client, contracts, SLOT_S),
+      vault,
+      payee: options.payee,
+      config: options,
+      metrics: new SettlementMetrics(metrics, () => worker.getOwed()),
+      dateProvider,
+      log,
+      pollIntervalMs: WEEK_S * 1000,
+    });
+    await pool.start(deployment);
+    await worker.start(deployment);
+    // The first pass would otherwise see some of what the test does next, depending on how fast it is.
+    await worker.sync();
+    const stop = async () => {
+      await worker.stop();
+      await pool.stop();
+      await database.close();
+    };
+    return { database, store, pool, worker, stop };
+  };
+
+  const restart = async (overrides: Partial<typeof options> = {}) => {
+    await stack.stop();
+    Object.assign(options, overrides);
+    stack = await start();
+  };
+
+  const recordSaves = (store: IL1AttemptStore): IL1AttemptStore => ({
+    saveAttempts: async attempts => {
+      await store.saveAttempts(attempts);
+      attempts.forEach(attempt => recorded.set(attempt.hash, attempt));
+    },
+    loadAttempts: () => store.loadAttempts(),
+    deleteAttempts: hashes => store.deleteAttempts(hashes),
+    close: () => store.close(),
+  });
+
+  /** Adds a request to the L2 chain, without any payload, as if the node had pruned its transaction. */
+  const addRequest = async (
+    kind: 'execution' | 'proof-only',
+    terms: Partial<RelayTerms> = {},
+  ): Promise<CapturedRequest & { execution: ReturnType<typeof makeExecutionPayload> }> => {
+    const now = BigInt(await getL1Time());
+    const execution = { ...makeExecutionPayload(), target };
+    const { flags, fixedArgs } = execution;
+    const maxArgsLen = 4096;
+    const params = { maxArgsLen, fixedArgsLength: fixedArgs.length, flags, messageCount: 0 };
+    const deadlines = { latencyDeadline: now + BigInt(12 * HOUR_S) };
+    const executionTerms = {
+      maxArgsLen,
+      maxTotalGasLimit: computeMaxTotalGasLimit(params, 300_000),
+      maxAztecPerGas: AZTEC / 10n ** 6n,
+      maxPriorityAztecPerGas: AZTEC / 10n ** 6n,
+      relayTip: 1_000n * AZTEC,
+      deadline: now + BigInt(12 * HOUR_S),
+      latencyDeadline: terms.latencyTip ? deadlines.latencyDeadline : 0n,
+      ...terms,
+    };
+    const core =
+      kind === 'execution'
+        ? makeRelayCore(execution, executionTerms)
+        : makeRelayCore(undefined, { ...deadlines, latencyTip: 1_000n * AZTEC, ...terms });
+    const request: CapturedRequest = {
+      ...makeCapturedRequest(l1.deployment, { core, anchorTimestamp: undefined }),
+      payload: { status: kind === 'execution' ? 'awaiting' : 'none' },
+    };
+    const block = await L2Block.random(BlockNumber(chain.length + 1), { txsPerBlock: 0, timestamp: now });
+    chain.addTx([request.messageHash], request.txHash, await block.hash());
+    await stack.store.addBlock(block, [request]);
+    return { ...request, execution };
+  };
+
+  /** Executes a request for some payee, from an account that is not of the relayer. */
+  const execute = async (request: Awaited<ReturnType<typeof addRequest>>, forPayee = payee) => {
+    const data = encodeExecuteCalldata(buildRelayCall(request.core, request.execution, { witnesses: [] }), forPayee);
+    await sendFromOthers(l1.executor, data);
+  };
+
+  const sendFromOthers = async (to: Hex, data: Hex) => {
+    const hash = await l1.client.sendTransaction({ to, data, gas: 3_000_000n, maxFeePerGas: parseGwei('200') });
+    await mineOnly();
+    const receipt = await l1.publicClient.getTransactionReceipt({ hash });
+    expect(receipt.status).toEqual('success');
+  };
+
+  /** Adds a request that the relayer executed, so that only the settlement is left. */
+  const addExecuted = async (terms: Partial<RelayTerms> = {}) => {
+    const request = await addRequest('execution', terms);
+    await execute(request);
+    await markExecuted(request);
+    return request;
+  };
+
+  /** Leaves in the store what the worker and the follower do. */
+  const markExecuted = async ({ id }: { id: Fr }) => {
+    await stack.store.retain(id);
+    await stack.store.closeExecution([id]);
+  };
+
+  const prove = async (by = prover) => {
+    await chain.proveAs(by, l1.rollupCheatCodes, rollup);
+    await mineOnly();
+  };
+
+  /** Leaves a won tip that nobody can observe any more, although its deadline has not passed. */
+  const addUnobservableTip = async () => {
+    const request = await addExecuted({ latencyTip: 500n * AZTEC });
+    await prove();
+    await chain.proveLaterEpoch(l1.rollupCheatCodes, rollup);
+    await mineOnly();
+    return request;
+  };
+
+  /** Lets the relayer act on the last L1 block. */
+  const act = async () => {
+    const { number } = await l1.publicClient.getBlock();
+    await retryFastUntil(() => (stack.pool.getHeadNumber() ?? 0n) >= number, 'the pool to see the block');
+    // The second pass does what the first one left for later on the same block.
+    await stack.worker.sync();
+    await stack.worker.sync();
+  };
+
+  const mineOnly = async () => {
+    await l1.cheatCodes.evmMine();
+    dateProvider.setTime((await getL1Time()) * 1000);
+  };
+
+  const mine = async (count = 1) => {
+    for (let i = 0; i < count; i++) {
+      await mineOnly();
+      await act();
+    }
+  };
+
+  /** Lets some time pass with a few blocks, so that the last ones are also old for final blocks. */
+  const passTime = async (seconds: number) => {
+    await l1.cheatCodes.warp((await getL1Time()) + seconds, { silent: true, resetBlockInterval: true });
+    await mine(4);
+  };
+
+  const getSent = () =>
+    rpc.requests
+      .filter(({ method }) => method === 'eth_sendRawTransaction')
+      .map(({ params }) => {
+        const serialized = params[0] as TransactionSerializedEIP1559;
+        const tx = parseTransaction(serialized);
+        return {
+          ...tx,
+          hash: keccak256(serialized),
+          call: decodeFunctionData({ abi: RelayVaultAbi, data: tx.data! }),
+        };
+      });
+
+  const countItems = () =>
+    getSent().map(({ call }) => (call.functionName === 'settle' ? call.args[0].length : call.functionName));
+
+  const isSettled = async ({ id }: { id: Fr }) => {
+    const events = await l1.publicClient.getContractEvents({
+      address: l1.contracts.vault.toString(),
+      abi: RelayVaultAbi,
+      eventName: 'RequestSettled',
+      args: { requestId: id.toString() },
+      fromBlock: 0n,
+    });
+    return events.length === 1;
+  };
+
+  const isStored = async ({ id }: { id: Fr }) => (await stack.store.get(id)) !== undefined;
+
+  const getClaimable = (address: EthAddress) =>
+    l1.publicClient.readContract({
+      address: l1.contracts.vault.toString(),
+      abi: RelayVaultAbi,
+      functionName: 'claimable',
+      args: [address.toString()],
+    });
+
+  const getOutcomes = async () => {
+    const { 'aztec.relayer.settlement.outcome_count': points = [] } = await metrics.collect();
+    return Object.fromEntries(
+      points
+        .filter(({ value }) => value !== 0)
+        .map(({ value, attributes }) => [
+          `${attributes[Attributes.L1_TX_TYPE]}:${attributes[Attributes.STATUS]}`,
+          value,
+        ]),
+    );
+  };
+
+  const getWitness = async (request: CapturedRequest) =>
+    toOutboxWitness((await chain.getL2ToL1MembershipWitness(request.txHash, request.messageHash, 0))!);
+
+  const settleFromOthers = async (...requests: CapturedRequest[]) => {
+    const items = await Promise.all(requests.map(async r => ({ core: r.core, witness: await getWitness(r) })));
+    await sendFromOthers(l1.contracts.vault.toString(), encodeSettle(items));
+  };
+
+  // The rules without exceptions, which hold whatever each test does.
+  afterEach(() => {
+    const simulations = rpc.requests
+      .filter(({ method }) => method === 'eth_simulateV1')
+      .map(({ params }) => JSON.stringify(params).toLowerCase());
+    for (const { hash, data, gas, maxFeePerGas, maxPriorityFeePerGas, nonce } of getSent()) {
+      const attempt = recorded.get(hash)!;
+      expect(attempt).toMatchObject({ nonce, gasLimit: gas, maxFeePerGas });
+      // The same transaction was simulated on the block before its target.
+      const parts = [
+        attempt.sender.toString().toLowerCase(),
+        data!,
+        `"gas":"${numberToHex(gas!)}"`,
+        `"maxfeepergas":"${numberToHex(maxFeePerGas!)}"`,
+        `"maxpriorityfeepergas":"${numberToHex(maxPriorityFeePerGas!)}"`,
+      ];
+      const suffix = `"${numberToHex(attempt.target.blockNumber - 1n)}"]`;
+      expect(simulations.some(s => s.endsWith(suffix) && parts.every(part => s.includes(part)))).toBe(true);
+    }
+    for (const { work } of recorded.values()) {
+      expect(work.every(({ key }) => getVaultAction(key) !== undefined)).toBe(true);
+    }
+  });
+
+  describe('of a batch', () => {
+    it('settles in one transaction what pays the operator, and nothing else', async () => {
+      const executed = await addExecuted();
+      const withTip = await addExecuted({ latencyTip: 500n * AZTEC });
+      const expiredWithTip = await addRequest('execution', {
+        latencyTip: 500n * AZTEC,
+        deadline: BigInt(await getL1Time()) + 60n,
+      });
+      const proofOnly = await addRequest('proof-only');
+      const unpaid = await addRequest('execution', { deadline: BigInt(await getL1Time()) + 60n });
+      await stack.store.retain(unpaid.id);
+      const pending = await addRequest('execution');
+      await stack.store.retain(pending.id);
+      const ofOthers = await addRequest('execution');
+      await execute(ofOthers, EthAddress.random());
+      await stack.store.retain(ofOthers.id);
+      await prove();
+      await sendFromOthers(l1.contracts.vault.toString(), RECORD_PROOF);
+
+      await passTime(HOUR_S);
+      await mine(2);
+      expect(countItems()[0]).toEqual(4);
+      for (const request of [executed, withTip, expiredWithTip, proofOnly]) {
+        await expect(isSettled(request)).resolves.toBe(true);
+      }
+      for (const request of [unpaid, pending, ofOthers]) {
+        await expect(isSettled(request)).resolves.toBe(false);
+      }
+      await mine(6);
+      await expect(getTokens(l1, payee)).resolves.toBeGreaterThan(2_000n * AZTEC);
+      await expect(getTokens(l1, prover)).resolves.toEqual(2_000n * AZTEC);
+      await expect(getClaimable(prover)).resolves.toEqual(0n);
+
+      await passTime(60);
+      await mine(3);
+      const requests = [executed, withTip, expiredWithTip, proofOnly, unpaid, pending, ofOthers];
+      await expect(Promise.all(requests.map(isStored))).resolves.toEqual([
+        false,
+        false,
+        false,
+        false,
+        false,
+        true,
+        false,
+      ]);
+      expect(countItems()).toEqual([4, 'collect']);
+      expect(stack.pool.attempts.getAttempts()).toEqual([]);
+      await expect(getOutcomes()).resolves.toEqual({ 'settle:included': 1, 'collect:included': 1 });
+    });
+
+    it('settles the others if one of them only fails with the final gas limit', async () => {
+      const requests = [await addExecuted(), await addExecuted(), await addExecuted(), await addExecuted()];
+      await prove();
+      const bad = requests[1];
+      failsWithFinalGas = data => data.includes(bad.core.salt.toString().slice(2));
+      await mine(12);
+      for (const request of requests) {
+        await expect(isSettled(request)).resolves.toBe(request !== bad);
+      }
+    });
+
+    it('leaves out what does not work together, and settles it later', async () => {
+      const requests = [await addExecuted(), await addExecuted(), await addExecuted()];
+      await prove();
+      // Enough for each one, but not for all.
+      const reserved = 1_000n * AZTEC + 200_000n * (AZTEC / 10n ** 6n) * 2n;
+      await setVaultFunds(l1, reserved);
+      await mine(2);
+      const isAnySettled = async () => (await Promise.all(requests.map(isSettled))).filter(Boolean).length;
+      const count = await isAnySettled();
+      expect(count).toBeGreaterThan(0);
+      expect(count).toBeLessThan(3);
+
+      await setVaultFunds(l1, 1_000_000n * AZTEC);
+      await passTime(10 * 60);
+      await mine(6);
+      await expect(isAnySettled()).resolves.toEqual(3);
+    });
+
+    it('does not settle what is worth less than its share of the cost', async () => {
+      const good = await addExecuted();
+      const dust = await addRequest('execution', { latencyTip: 1n, deadline: BigInt(await getL1Time()) + 30n });
+      await stack.store.retain(dust.id);
+      await prove();
+      await mine(5);
+      await expect(isSettled(good)).resolves.toBe(true);
+      await expect(isSettled(dust)).resolves.toBe(false);
+      await expect(isStored(dust)).resolves.toBe(true);
+    });
+
+    it('waits for the message to be proven', async () => {
+      const request = await addExecuted();
+      await mine(3);
+      expect(recorded.size).toEqual(0);
+      await prove();
+      await passTime(10 * 60);
+      await expect(isSettled(request)).resolves.toBe(true);
+    });
+  });
+
+  describe('when it is time', () => {
+    beforeEach(() => restart({ minAmountWei: 10n ** 30n }));
+
+    it('waits until the oldest request is old enough, also across restarts', async () => {
+      const old = await addExecuted();
+      await prove();
+      await mine();
+      await passTime(4 * DAY_S);
+      const recent = await addExecuted();
+      await prove();
+      await restart();
+      await passTime(2 * DAY_S);
+      expect(recorded.size).toEqual(0);
+      const { 'aztec.relayer.settlement.oldest_age': age } = await metrics.collect();
+      expect(age[0].value).toBeGreaterThan(6 * DAY_S);
+
+      await restart();
+      await passTime(DAY_S);
+      await expect(isSettled(old)).resolves.toBe(true);
+      await expect(isSettled(recent)).resolves.toBe(true);
+      expect(countItems()).toEqual([2]);
+    });
+
+    it('settles earlier what reaches the amount', async () => {
+      const { ethPerFeeAsset } = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
+      await restart({ minAmountWei: (2_500n * AZTEC * ethPerFeeAsset) / 10n ** 12n });
+      await addExecuted();
+      await addExecuted();
+      await prove();
+      await mine(3);
+      expect(recorded.size).toEqual(0);
+      await addExecuted();
+      await prove();
+      await mine(3);
+      expect(countItems()).toEqual([3]);
+    });
+
+    it('waits for cheap gas however old the requests are', async () => {
+      await restart({ maxGasPrice: parseGwei('5') });
+      const request = await addExecuted();
+      await prove();
+      await l1.cheatCodes.warp((await getL1Time()) + 3 * WEEK_S, { silent: true, resetBlockInterval: true });
+      for (let i = 0; i < 3; i++) {
+        await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('50'));
+        await mine();
+      }
+      expect(recorded.size).toEqual(0);
+      await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('1'));
+      await mine(2);
+      await expect(isSettled(request)).resolves.toBe(true);
+      expect(getSent()[0].maxFeePerGas).toBeLessThanOrEqual(parseGwei('5'));
+    });
+  });
+
+  describe('of a latency tip', () => {
+    it('waits until the deadline if the vault does not resolve the tip before', async () => {
+      const other = await addExecuted();
+      const request = await addUnobservableTip();
+      await mine(3);
+      await expect(isSettled(other)).resolves.toBe(true);
+      await passTime(6 * HOUR_S);
+      await expect(isSettled(request)).resolves.toBe(false);
+      expect(countItems()).toEqual([1]);
+
+      await passTime(6 * HOUR_S + 60);
+      await expect(isSettled(request)).resolves.toBe(true);
+      await expect(getClaimable(prover)).resolves.toEqual(0n);
+    });
+
+    it('settles it at once if the vault does', async () => {
+      const request = await addUnobservableTip();
+      const { timestamp } = await l1.publicClient.getBlock();
+      const later = timestamp + BigInt(DAY_S);
+      simulatedTime = later;
+      await act();
+      expect(countItems()).toEqual([1]);
+      await l1.cheatCodes.warp(later, { silent: true, resetBlockInterval: true });
+      await expect(isSettled(request)).resolves.toBe(true);
+    });
+
+    it('does not settle the tips of other provers', async () => {
+      const request = await addRequest('proof-only');
+      await prove(EthAddress.random());
+      await passTime(DAY_S);
+      expect(recorded.size).toEqual(0);
+      await expect(isStored(request)).resolves.toBe(true);
+    });
+
+    it('keeps a won tip that others could push out of the store', async () => {
+      await restart({ minAmountWei: 10n ** 30n });
+      const request = await addRequest('proof-only');
+      await prove();
+      await mine(5);
+      await expect(stack.store.get(request.id)).resolves.toMatchObject({ retained: true });
+    });
+  });
+
+  describe('to tell if it is still owed something', () => {
+    const getReport = async () => {
+      const points = await metrics.collect();
+      const get = (name: string) => points[`aztec.relayer.settlement.${name}`]?.[0]?.value;
+      return {
+        open: get('open_count'),
+        ready: get('pending_count'),
+        age: get('oldest_age'),
+        isDone: get('is_done') === 1,
+      };
+    };
+
+    it('counts an execution that is not proven, until its settlement is final', async () => {
+      const request = await addExecuted();
+      await mine(3);
+      await expect(getReport()).resolves.toMatchObject({ open: 1, ready: 0, isDone: false });
+      await passTime(DAY_S);
+      await restart();
+      await expect(getReport()).resolves.toMatchObject({ isDone: false });
+      await mine();
+      await expect(getReport()).resolves.toMatchObject({ open: 1, ready: 0, isDone: false });
+      expect((await getReport()).age).toBeGreaterThanOrEqual(DAY_S);
+
+      await prove();
+      await l1.cheatCodes.warp((await getL1Time()) + HOUR_S, { silent: true, resetBlockInterval: true });
+      for (let i = 0; i < 5 && !(await isSettled(request)); i++) {
+        await mine();
+      }
+      await expect(isSettled(request)).resolves.toBe(true);
+      await expect(getReport()).resolves.toMatchObject({ open: 1, isDone: false });
+      await passTime(60);
+      await passTime(60);
+      await expect(getReport()).resolves.toEqual({ open: 0, ready: 0, age: 0, isDone: true });
+    });
+
+    it('counts a request that the vault refuses for now', async () => {
+      await addUnobservableTip();
+      await mine(3);
+      await expect(getReport()).resolves.toMatchObject({ open: 1, ready: 0, isDone: false });
+      await restart();
+      await mine();
+      await expect(getReport()).resolves.toMatchObject({ open: 1, ready: 0, isDone: false });
+    });
+
+    it('waits until a collection is final', async () => {
+      await restart({ minAmountWei: 10n ** 30n });
+      const request = await addRequest('proof-only');
+      await prove();
+      await settleFromOthers(request);
+      await passTime(60);
+      await passTime(60);
+      await expect(getReport()).resolves.toMatchObject({ open: 0, isDone: false });
+
+      await restart({ minAmountWei: 0n });
+      await act();
+      expect(countItems()).toEqual(['collect']);
+      await mine();
+      await expect(getClaimable(prover)).resolves.toEqual(0n);
+      await expect(getReport()).resolves.toMatchObject({ open: 0, isDone: false });
+      await mine(4);
+      await expect(getReport()).resolves.toMatchObject({ open: 0, isDone: true });
+    });
+
+    it('waits until the collection of someone else is final', async () => {
+      await restart({ minAmountWei: 10n ** 30n });
+      const request = await addRequest('proof-only');
+      await prove();
+      await settleFromOthers(request);
+      await passTime(60);
+      await passTime(60);
+      const args = [prover.toString()] as const;
+      const data = encodeFunctionData({ abi: RelayVaultAbi, functionName: 'collect', args });
+      await sendFromOthers(l1.contracts.vault.toString(), data);
+      await act();
+      await expect(getClaimable(prover)).resolves.toEqual(0n);
+      await expect(getReport()).resolves.toMatchObject({ open: 0, isDone: false });
+      await mine(4);
+      await expect(getReport()).resolves.toMatchObject({ isDone: true });
+    });
+
+    it.each([
+      ['missed its block', false],
+      ['has an account with a nonce that something else used', true],
+    ])('does not wait for an execution that %s if someone else got paid for the request', async (_, isPending) => {
+      const request = await addRequest('execution');
+      await stack.store.retain(request.id);
+      histories.set(request.id.toString(), { attempts: 1, isPending, wasMined: false, account: accounts[0] });
+      await mine();
+      await expect(getReport()).resolves.toMatchObject({ open: 1, isDone: false });
+      await execute(request, EthAddress.random());
+      await prove();
+      await settleFromOthers(request);
+      await passTime(HOUR_S);
+      await passTime(HOUR_S);
+      await expect(getReport()).resolves.toMatchObject({ open: 0, isDone: true });
+      await expect(isStored(request)).resolves.toBe(true);
+    });
+
+    it('counts a won tip once gas is cheap enough for it again', async () => {
+      await restart({ minAmountWei: 10n ** 30n });
+      await addRequest('proof-only');
+      await prove();
+      for (let i = 0; i < 5; i++) {
+        await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('1000'));
+        await mine();
+      }
+      await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('1'));
+      await mine();
+      await expect(getReport()).resolves.toMatchObject({ open: 1, isDone: false });
+    });
+
+    it('does not say that it is done while it cannot read L1, nor once it stops', async () => {
+      // Its tip is not decided, so the relayer looks at each block if a prover of the operator won it.
+      await addRequest('proof-only');
+      await mine();
+      await expect(getReport()).resolves.toMatchObject({ open: 0, isDone: true });
+      const getClaimableSelector = toFunctionSelector('claimable(address)');
+      const getProvenSelector = toFunctionSelector('getProvenCheckpointNumber()');
+      for (const failing of ['eth_call', 'eth_getBlockByNumber', getClaimableSelector, getProvenSelector]) {
+        isFailing = ({ method, params }) => method === failing || JSON.stringify(params).includes(failing);
+        await mineOnly();
+        await stack.worker.sync();
+        await expect(getReport()).resolves.toMatchObject({ isDone: false });
+        isFailing = () => false;
+        await mine();
+        await expect(getReport()).resolves.toMatchObject({ isDone: true });
+      }
+      await stack.worker.stop();
+      await expect(getReport()).resolves.toMatchObject({ isDone: false });
+    });
+  });
+
+  describe('when others act first', () => {
+    it('drops what someone else settled right before, and settles the rest', async () => {
+      const [first, second] = [await addExecuted(), await addExecuted()];
+      await prove();
+      dropsTransactions = true;
+      await act();
+      expect(countItems()).toEqual([2]);
+      await settleFromOthers(first);
+      dropsTransactions = false;
+      await mine(3);
+      expect(countItems()).toEqual([2, 1]);
+      await expect(isSettled(second)).resolves.toBe(true);
+      const [before, after] = getSent();
+      expect(after.nonce).toEqual(before.nonce);
+      expect(after.maxFeePerGas).toBeGreaterThan(before.maxFeePerGas!);
+    });
+
+    it('does not send a batch if L1 has another block after its simulation', async () => {
+      const [first, second] = [await addExecuted(), await addExecuted()];
+      await prove();
+      const items = [{ core: first.core, witness: await getWitness(first) }];
+      onSimulate = async () => {
+        onSimulate = undefined;
+        await sendFromOthers(l1.contracts.vault.toString(), encodeSettle(items));
+      };
+      await stack.worker.sync();
+      expect(recorded.size).toEqual(0);
+      await mine(3);
+      expect(countItems()).toEqual([1]);
+      await expect(isSettled(second)).resolves.toBe(true);
+    });
+
+    it('collects what is left if someone else settled everything', async () => {
+      const request = await addRequest('proof-only');
+      await prove();
+      await settleFromOthers(request);
+      await expect(getClaimable(prover)).resolves.toEqual(1_000n * AZTEC);
+      await mine(3);
+      expect(countItems()).toEqual(['collect']);
+      await expect(getTokens(l1, prover)).resolves.toEqual(1_000n * AZTEC);
+      await passTime(60);
+      await mine(3);
+      await expect(isStored(request)).resolves.toBe(false);
+    });
+
+    it('waits to collect until the balance is old, also across restarts', async () => {
+      await restart({ minAmountWei: 10n ** 30n });
+      const request = await addRequest('proof-only');
+      await prove();
+      await settleFromOthers(request);
+      await mine(3);
+      await passTime(6 * DAY_S);
+      await restart();
+      await act();
+      expect(recorded.size).toEqual(0);
+      await passTime(DAY_S);
+      expect(countItems()).toEqual(['collect']);
+    });
+  });
+
+  describe('after an L1 reorg', () => {
+    it('settles again, and forgets the request only once that is final', async () => {
+      const request = await addExecuted();
+      await prove();
+      await mine(2);
+      await act();
+      await mineOnly();
+      await expect(isSettled(request)).resolves.toBe(true);
+      await expect(isStored(request)).resolves.toBe(true);
+
+      const { blockNumber } = await getSettlementBlock(request);
+      const depth = Number((await l1.publicClient.getBlockNumber({ cacheTime: 0 })) - blockNumber + 1n);
+      await l1.cheatCodes.reorg(depth);
+      await l1.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
+      await expect(isSettled(request)).resolves.toBe(false);
+      for (let i = 0; i < depth + 1; i++) {
+        await mineOnly();
+      }
+      await passTime(60);
+      await mine(4);
+      await expect(isSettled(request)).resolves.toBe(true);
+      await passTime(60);
+      await mine(2);
+      await expect(isStored(request)).resolves.toBe(false);
+      const { blockNumber: settledAt } = await getSettlementBlock(request);
+      expect((await l1.publicClient.getBlock({ blockTag: 'finalized' })).number).toBeGreaterThanOrEqual(settledAt);
+    });
+
+    const getSettlementBlock = async ({ id }: CapturedRequest) => {
+      const logs = await l1.publicClient.getLogs({ address: l1.contracts.vault.toString(), fromBlock: 0n });
+      const [event] = parseEventLogs({
+        abi: RelayVaultAbi,
+        eventName: 'RequestSettled',
+        args: { requestId: id.toString() },
+        logs,
+      });
+      return event;
+    };
+  });
+
+  describe('of the accounts', () => {
+    it('leaves them to the executions that wait for one', async () => {
+      const request = await addExecuted();
+      await prove();
+      isExecutionWaiting = true;
+      await mine(2);
+      expect(recorded.size).toEqual(0);
+      isExecutionWaiting = false;
+      await mine(2);
+      await expect(isSettled(request)).resolves.toBe(true);
+    });
+
+    it('gives way to an execution that comes during the simulation', async () => {
+      const request = await addExecuted();
+      await prove();
+      onSimulate = () => {
+        // Only the simulations of a transaction with an account have fees.
+        const { params } = rpc.requests.at(-1)!;
+        isExecutionWaiting ||= JSON.stringify(params).includes('maxFeePerGas');
+        return Promise.resolve();
+      };
+      await act();
+      expect(isExecutionWaiting).toBe(true);
+      expect(recorded.size).toEqual(0);
+      onSimulate = undefined;
+      isExecutionWaiting = false;
+      // There is still time for the same block.
+      await act();
+      expect(recorded.size).toEqual(1);
+      await mine();
+      await expect(isSettled(request)).resolves.toBe(true);
+    });
+
+    it('does not take the nonce of a transaction with which an execution will be tried again', async () => {
+      const request = await addExecuted();
+      await prove();
+      heldAccounts = [accounts[0]];
+      await mine(2);
+      expect(recorded.size).toEqual(0);
+
+      await restart({ accounts: 2 });
+      await mine(2);
+      await expect(isSettled(request)).resolves.toBe(true);
+      expect([...recorded.values()].map(({ sender }) => sender.toString())).toEqual([accounts[1].toString()]);
+    });
+
+    it('does not take the last free one', async () => {
+      await restart({ accounts: 2 });
+      const request = await addExecuted();
+      await prove();
+      await retryFastUntil(() => stack.pool.getFreeAccounts().length === 2, 'the accounts');
+      const lease = await stack.pool.tryAcquireLease({
+        requirement: { gasLimit: 100_000n, blobCount: 0 },
+        expiresInMs: WEEK_S * 1000,
+      });
+      await mine(2);
+      expect(recorded.size).toEqual(0);
+      lease![Symbol.dispose]();
+      await mine(2);
+      await expect(isSettled(request)).resolves.toBe(true);
+    });
+  });
+
+  describe('when an account stops working', () => {
+    /** Leaves a settlement from the second account that no block has. */
+    const missSettlement = async () => {
+      const [other, sender] = accounts;
+      await l1.cheatCodes.setBalance(other, 10n ** 18n);
+      await restart({ accounts: 2 });
+      await retryFastUntil(() => stack.pool.getFreeAccounts().length === 2, 'the accounts');
+      const request = await addExecuted();
+      await prove();
+      dropsTransactions = true;
+      await act();
+      expect([...recorded.values()].map(attempt => attempt.sender.toString())).toEqual([sender.toString()]);
+      return { request, sender, other };
+    };
+
+    it('settles with another one if someone else used its nonce', async () => {
+      const { request, sender, other } = await missSettlement();
+      const stranger = privateKeyToAccount(keys[1]);
+      const serializedTransaction = await stranger.signTransaction({
+        chainId: l1.deployment.l1ChainId,
+        to: sender.toString(),
+        nonce: getSent()[0].nonce,
+        gas: 21_000n,
+        maxFeePerGas: parseGwei('200'),
+        maxPriorityFeePerGas: parseGwei('10'),
+      });
+      await l1.publicClient.sendRawTransaction({ serializedTransaction });
+      dropsTransactions = false;
+      await mine(6);
+      await expect(isSettled(request)).resolves.toBe(true);
+      expect([...recorded.values()].at(-1)!.sender.toString()).toEqual(other.toString());
+    });
+
+    it.each([
+      ['has no ETH left', 1n],
+      ['has too little ETH for the batch', 1_000_000n],
+    ])('settles with another one if it %s', async (_, gas) => {
+      const { request, sender } = await missSettlement();
+      const { nextBlock } = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
+      await l1.cheatCodes.setBalance(sender, gas * nextBlock.baseFee);
+      dropsTransactions = false;
+      await mine(6);
+      await expect(isSettled(request)).resolves.toBe(true);
+    });
+
+    it('settles with another one if it cannot pay for the priority fee', async () => {
+      const { request, sender } = await missSettlement();
+      dropsTransactions = false;
+      const baseFee = parseGwei('0.01');
+      await l1.cheatCodes.setBalance(sender, 20_000_000n * baseFee);
+      for (let i = 0; i < 6; i++) {
+        await l1.cheatCodes.setNextBlockBaseFeePerGas(baseFee);
+        await mine();
+      }
+      await expect(isSettled(request)).resolves.toBe(true);
+    });
+
+    it('settles with another one if an execution has to use it again', async () => {
+      const { request, sender, other } = await missSettlement();
+      dropsTransactions = false;
+      heldAccounts = [sender];
+      await mine(6);
+      await expect(isSettled(request)).resolves.toBe(true);
+      expect([...recorded.values()].at(-1)!.sender.toString()).toEqual(other.toString());
+    });
+
+    it('settles with another one if the operator removed it', async () => {
+      const { request, other } = await missSettlement();
+      dropsTransactions = false;
+      await restart({ accounts: 1 });
+      await mine(6);
+      await expect(isSettled(request)).resolves.toBe(true);
+      expect([...recorded.values()].at(-1)!.sender.toString()).toEqual(other.toString());
+    });
+
+    it('does not blame a request for an account without enough ETH', async () => {
+      const request = await addExecuted();
+      await prove();
+      const { nextBlock } = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
+      await l1.cheatCodes.setBalance(accounts[0], 60_000n * (nextBlock.baseFee + parseGwei('2')));
+      await mine();
+      expect(recorded.size).toEqual(0);
+      await l1.cheatCodes.setBalance(accounts[0], 10n ** 18n);
+      await mine(2);
+      await expect(isSettled(request)).resolves.toBe(true);
+    });
+  });
+
+  describe('when it cannot know', () => {
+    const isConsumedSelector = toFunctionSelector('hasMessageBeenConsumedAtEpoch(uint256,uint256)');
+    const provenSelector = toFunctionSelector('getProvenCheckpointNumber()');
+
+    it.each([
+      ['all calls fail', 'eth_call'],
+      ['the simulations fail', 'eth_simulateV1'],
+      ['no block can be read', 'eth_getBlockByNumber'],
+      ['it cannot tell what is settled', isConsumedSelector],
+    ])('does not send nor forget anything while %s', async (_, failing) => {
+      const settled = await addExecuted();
+      const open = await addExecuted();
+      await prove();
+      await settleFromOthers(settled);
+      isFailing = ({ method, params }) => method === failing || JSON.stringify(params).includes(failing);
+      await mineOnly();
+      await stack.worker.sync();
+      await passWithoutPool(2 * DAY_S);
+      await stack.worker.sync();
+      expect(recorded.size).toEqual(0);
+      await expect(isStored(settled)).resolves.toBe(true);
+      await expect(isStored(open)).resolves.toBe(true);
+      expect(stack.worker.getHealth()).toMatchObject({ isWorking: false });
+      expect(JSON.stringify(stack.worker.getHealth())).not.toContain(rpc.url);
+
+      isFailing = () => false;
+      await passTime(60);
+      await mine(3);
+      await expect(isSettled(open)).resolves.toBe(true);
+      await expect(isStored(settled)).resolves.toBe(false);
+      expect(stack.worker.getHealth()).toMatchObject({ isWorking: true });
+    });
+
+    it('does not miss a won tip because it could not read who proved it', async () => {
+      const request = await addRequest('proof-only');
+      await prove();
+      isFailing = ({ params }) => JSON.stringify(params).includes(provenSelector);
+      await mine(4);
+      expect(recorded.size).toEqual(0);
+      isFailing = () => false;
+      await mine(3);
+      await expect(isSettled(request)).resolves.toBe(true);
+    });
+
+    const passWithoutPool = async (seconds: number) => {
+      await l1.cheatCodes.warp((await getL1Time()) + seconds, { silent: true, resetBlockInterval: true });
+      await mineOnly();
+    };
+  });
+
+  describe('of a request that owes nothing', () => {
+    it('forgets it once its deadline is final, unless one of its transactions is in the journal', async () => {
+      const failed = await addRequest('execution');
+      const reverted = await addRequest('execution');
+      await stack.store.retain(failed.id);
+      await stack.store.retain(reverted.id);
+      histories.set(reverted.id.toString(), { attempts: 1, isPending: false, wasMined: true });
+      await prove();
+      await mine(3);
+      await expect(isStored(failed)).resolves.toBe(true);
+      await passTime(13 * HOUR_S);
+      await passTime(120);
+      await expect(isStored(failed)).resolves.toBe(false);
+      await expect(isStored(reverted)).resolves.toBe(true);
+
+      histories.clear();
+      await passTime(120);
+      await passTime(120);
+      await expect(isStored(reverted)).resolves.toBe(false);
+      expect(recorded.size).toEqual(0);
+    });
+
+    it('does not settle a request while an execution of the relayer can still change', async () => {
+      const request = await addExecuted();
+      await prove();
+      histories.set(request.id.toString(), { attempts: 1, isPending: true, wasMined: false });
+      await passTime(60);
+      expect(recorded.size).toEqual(0);
+      histories.clear();
+      await passTime(60);
+      await expect(isSettled(request)).resolves.toBe(true);
+    });
+
+    it('forgets a pruned request once no block can include it again', async () => {
+      const request = await addRequest('execution');
+      await stack.store.retain(request.id);
+      const block = { number: BlockNumber.ZERO, hash: genesisHash.toString() };
+      const checkpoint = { number: CheckpointNumber.ZERO, hash: GENESIS_CHECKPOINT_HEADER_HASH.toString() };
+      const genesis = { block, checkpoint };
+      await stack.store.prune({ type: 'chain-pruned', block, checkpointed: genesis, proven: genesis });
+      const finalizeAt = (seconds: number) =>
+        stack.store.finalize({ type: 'chain-finalized', block, checkpoint }, BigInt(seconds));
+      const start = await getL1Time();
+      await finalizeAt(start + DAY_S);
+      await restart();
+      await passTime(DAY_S);
+      await expect(isStored(request)).resolves.toBe(true);
+      await finalizeAt(start + 2 * DAY_S);
+      await passTime(DAY_S);
+      await expect(isStored(request)).resolves.toBe(false);
+    });
+  });
+
+  it('still settles and collects for a payee that the operator replaced', async () => {
+    const request = await addExecuted();
+    await prove();
+    await restart({ payee: EthAddress.random() });
+    await mine(3);
+    await expect(isSettled(request)).resolves.toBe(true);
+    await expect(getTokens(l1, payee)).resolves.toBeGreaterThan(0n);
+  });
+
+  describe('with proofs to record', () => {
+    beforeEach(() => restart({ recordProofs: true, minAmountWei: 10n ** 30n }));
+
+    it('records a proof that earns a tip, once', async () => {
+      const request = await addRequest('proof-only');
+      await prove();
+      await mine(6);
+      expect(countItems()).toEqual(['recordProvenCheckpoint']);
+      await chain.proveLaterEpoch(l1.rollupCheatCodes, rollup);
+      await passTime(WEEK_S);
+      await mine(3);
+      await expect(isSettled(request)).resolves.toBe(true);
+      await expect(getTokens(l1, prover)).resolves.toEqual(1_000n * AZTEC);
+    });
+
+    it.each<[string, EthAddress, Partial<RelayTerms>]>([
+      ['of another prover', EthAddress.random(), {}],
+      ['that pay less than the cost', prover, { latencyTip: 1000n }],
+      ['whose deadline has passed', prover, { latencyDeadline: 1n }],
+    ])('does not record a proof for tips %s', async (_, by, terms) => {
+      await addRequest('proof-only', terms);
+      await prove(by);
+      await mine(4);
+      expect(recorded.size).toEqual(0);
+    });
+
+    it('replaces a transaction that no block has with the one for a later proof', async () => {
+      await restart({ accounts: 2 });
+      await retryFastUntil(() => stack.pool.getFreeAccounts().length === 2, 'the accounts');
+      dropsTransactions = true;
+      for (let i = 0; i < 2; i++) {
+        await addRequest('proof-only');
+        await prove();
+        await act();
+      }
+      const [first, second] = [...recorded.values()];
+      expect(second.work).not.toEqual(first.work);
+      expect(second.nonce).toEqual(first.nonce);
+      expect(second.sender.toString()).toEqual(first.sender.toString());
+    });
+
+    it('records a later proof with another account if the first one has no ETH left', async () => {
+      await restart({ accounts: 2 });
+      await retryFastUntil(() => stack.pool.getFreeAccounts().length === 2, 'the accounts');
+      dropsTransactions = true;
+      await addRequest('proof-only');
+      await prove();
+      await act();
+      const [{ sender }] = [...recorded.values()];
+      await l1.cheatCodes.setBalance(sender, 1n);
+      dropsTransactions = false;
+      await addRequest('proof-only');
+      await prove();
+      await act();
+      expect(getSent().map(({ call }) => call.functionName)).toEqual([
+        'recordProvenCheckpoint',
+        'recordProvenCheckpoint',
+      ]);
+      expect([...recorded.values()].at(-1)!.sender.equals(sender)).toBe(false);
+    });
+
+    it('does not record a proof that someone else recorded', async () => {
+      await addRequest('proof-only');
+      await prove();
+      await sendFromOthers(l1.contracts.vault.toString(), RECORD_PROOF);
+      await mine(4);
+      expect(recorded.size).toEqual(0);
+    });
+  });
+});
+
+/** Calldata of `recordProvenCheckpoint()`. */
+const RECORD_PROOF = keccak256(new TextEncoder().encode('recordProvenCheckpoint()')).slice(0, 10) as Hex;

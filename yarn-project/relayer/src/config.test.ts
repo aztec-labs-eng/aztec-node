@@ -60,7 +60,7 @@ function resolveFromEnv(config: NodeConfig, ...otherRoles: KeyStore[]) {
 
 /** Resolves settings as the node does with a keystore directory. */
 function resolveFromFiles(
-  overrides: Partial<RelayerConfig & RelayerAccountSourceConfig>,
+  overrides: Partial<RelayerConfig & RelayerAccountSourceConfig> & { proverId?: EthAddress },
   ...keyStores: [KeyStore, ...KeyStore[]]
 ) {
   const config = makeConfig({ keyStoreDirectory: '/keystore', relayerPayeeAddress: undefined, ...overrides });
@@ -247,6 +247,40 @@ describe('relayer configuration', () => {
     });
   });
 
+  describe('settlement', () => {
+    const relayer = { payee, publisher: randomKey() };
+    const [id, otherId] = [EthAddress.random(), EthAddress.random()];
+    const publisher = randomKey();
+    const resolve = (overrides: Partial<NodeConfig> & { proverId?: EthAddress }, keyStore: Partial<KeyStore> = {}) =>
+      resolveFromFiles(overrides, { schemaVersion: 1, ...keyStore, relayer })!.settlement;
+
+    it.each<[string, Partial<NodeConfig> & { proverId?: EthAddress }, Partial<KeyStore>, EthAddress[]]>([
+      ['of nobody without a prover', { proverId: id }, {}, []],
+      ['of the prover in the key store', { proverId: otherId }, { prover: { id, publisher } }, [id]],
+      ['of the prover with an ID in the configuration', { proverId: id }, { prover: publisher }, [id]],
+      ['of the account of the prover without an ID', {}, { prover: publisher }, [addressOf(publisher)]],
+      ['of the provers that the operator lists', { relayerProverIds: [id] }, { prover: publisher }, [id]],
+      ['of nobody if the operator says so', { relayerProverIds: [] }, { prover: publisher }, []],
+    ])('collects the tips %s', (_, overrides, keyStore, expected) => {
+      expect(resolve(overrides, keyStore).proverIds.map(String)).toEqual(expected.map(String));
+    });
+
+    it('takes prices in gwei', () => {
+      expect(resolve({ relayerSettlementMaxGasPriceGwei: 0.25 }).maxGasPrice).toEqual(250_000_000n);
+    });
+
+    it.each<[string, Partial<NodeConfig>, RegExp]>([
+      ['no gas price', { relayerSettlementMaxGasPriceGwei: 0 }, /MAX_GAS_PRICE_GWEI/],
+      ['a negative age', { relayerSettlementMaxAgeS: -1 }, /MAX_AGE_S/],
+      ['a negative amount', { relayerSettlementAmountWei: -1n }, /AMOUNT_WEI/],
+      ['the zero address as a prover', { relayerProverIds: [EthAddress.ZERO] }, /RELAYER_PROVER_IDS/],
+      ['proofs to record without a prover', { relayerRecordProofs: true }, /RELAYER_PROVER_IDS/],
+    ])('rejects %s', (_, overrides, message) => {
+      expect(() => resolve(overrides)).toThrow(RelayerConfigError);
+      expect(() => resolve(overrides)).toThrow(message);
+    });
+  });
+
   describe('execution', () => {
     const key = randomKey();
     const privateUrl = 'https://private.example/secret-key';
@@ -260,12 +294,12 @@ describe('relayer configuration', () => {
     it('sends only to the private endpoint on mainnet', () => {
       const { sender } = resolve({ l1ChainId: mainnet.id, relayerMinProfitWei: 5n, ...privateRoute(privateUrl) });
       expect(sender).toEqual({ route: { type: 'private', url: new SecretValue(privateUrl) }, minProfitWei: 5n });
-      expect(`${inspect(sender)} ${JSON.stringify(sender.route)}`).not.toContain('secret-key');
+      expect(`${inspect(sender)} ${JSON.stringify(sender!.route)}`).not.toContain('secret-key');
     });
 
     it('sends as the operator says on other networks', () => {
-      expect(resolve({}).sender.route).toEqual({ type: 'ordinary' });
-      expect(resolve(privateRoute('http://localhost:1234')).sender.route.type).toEqual('private');
+      expect(resolve({}).sender!.route).toEqual({ type: 'ordinary' });
+      expect(resolve(privateRoute('http://localhost:1234')).sender!.route.type).toEqual('private');
     });
 
     it.each<[string, Partial<NodeConfig>, RegExp]>([
@@ -294,6 +328,13 @@ describe('relayer configuration', () => {
       expect(() => resolve(overrides)).toThrow(RelayerConfigError);
       expect(() => resolve(overrides)).toThrow(message);
       expect(() => resolve(overrides)).not.toThrow(/secret-key|some-key/);
+    });
+
+    it('can only collect, without a route nor a minimum profit', () => {
+      const overrides = { relayerExecutionRoute: 'none' as const, relayerMinProfitWei: undefined };
+      expect(resolve(overrides).sender).toBeUndefined();
+      expect(resolve({ ...overrides, l1ChainId: mainnet.id }).sender).toBeUndefined();
+      expect(() => resolve({ ...overrides, relayerPrivateRpcUrl: new SecretValue(privateUrl) })).toThrow(/no effect/);
     });
 
     it('parses the IDs of the executors', () => {

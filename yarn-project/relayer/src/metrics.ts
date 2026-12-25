@@ -14,6 +14,8 @@ import {
 } from '@aztec-labs/telemetry-client';
 import { formatEther } from 'viem';
 
+import { VAULT_ACTIONS, type VaultAction } from './work-keys.js';
+
 /** Telemetry of the relayer. Reads the state when metrics are exported. */
 export class RelayerMetrics {
   constructor(
@@ -185,6 +187,68 @@ export class RelaySenderMetrics implements IPublisherManagerMetrics {
 
   public recordBalanceSnapshot(snapshot: PublisherBalanceSnapshot | undefined): void {
     this.balances = snapshot;
+  }
+}
+
+const VAULT_OUTCOMES = ['included', 'reverted', 'missed'] as const;
+
+/** What became of a transaction to the vault, once it is final. `missed` if another transaction used its nonce. */
+export type VaultTransactionOutcome = (typeof VAULT_OUTCOMES)[number];
+
+/** What the vault owes to the operator. */
+export type OwedSummary = {
+  /** Requests that may still owe something, whether or not they can be settled now. */
+  openRequests: number;
+  /** Those of them that can be settled now. */
+  readyRequests: number;
+  /** What the vault owes for the requests that can be settled now, and as balances, in wei. */
+  amount: bigint;
+  /** Seconds since the L2 block of the oldest open request, or 0 if there is none. */
+  oldestAge: number;
+  /** Whether nothing is owed, and no L1 reorg can change that. */
+  isDone: boolean;
+};
+
+/** Telemetry of how the relayer gets paid. */
+export class SettlementMetrics {
+  private readonly outcomes: UpDownCounter;
+  private readonly cost: UpDownCounter;
+
+  /** @param getOwed - Returns undefined while it is not known. */
+  constructor(client: TelemetryClient, getOwed: () => OwedSummary | undefined) {
+    const meter = client.getMeter('Relayer');
+    this.outcomes = createUpDownCounterWithDefault(meter, Metrics.RELAYER_SETTLEMENT_OUTCOME_COUNT, {
+      [Attributes.L1_TX_TYPE]: [...VAULT_ACTIONS],
+      [Attributes.STATUS]: [...VAULT_OUTCOMES],
+    });
+    this.cost = createUpDownCounterWithDefault(meter, Metrics.RELAYER_SETTLEMENT_COST, {
+      [Attributes.L1_TX_TYPE]: [...VAULT_ACTIONS],
+    });
+    const isDone = meter.createObservableGauge(Metrics.RELAYER_SETTLEMENT_IS_DONE);
+    const open = meter.createObservableGauge(Metrics.RELAYER_SETTLEMENT_OPEN_COUNT);
+    const ready = meter.createObservableGauge(Metrics.RELAYER_SETTLEMENT_PENDING_COUNT);
+    const amount = meter.createObservableGauge(Metrics.RELAYER_SETTLEMENT_OWED);
+    const oldestAge = meter.createObservableGauge(Metrics.RELAYER_SETTLEMENT_OLDEST_AGE);
+    meter.addBatchObservableCallback(
+      observer => {
+        const owed = getOwed();
+        // A gauge that is not observed goes on with its last value, so this one has to say when it is not known.
+        observer.observe(isDone, owed?.isDone ? 1 : 0);
+        if (owed) {
+          observer.observe(open, owed.openRequests);
+          observer.observe(ready, owed.readyRequests);
+          observer.observe(amount, toEth(owed.amount));
+          observer.observe(oldestAge, owed.oldestAge);
+        }
+      },
+      [isDone, open, ready, amount, oldestAge],
+    );
+  }
+
+  /** @param cost - Fees that the transaction paid, in wei. */
+  public recordOutcome(action: VaultAction, outcome: VaultTransactionOutcome, cost: bigint): void {
+    this.outcomes.add(1, { [Attributes.L1_TX_TYPE]: action, [Attributes.STATUS]: outcome });
+    this.cost.add(toEth(cost), { [Attributes.L1_TX_TYPE]: action });
   }
 }
 

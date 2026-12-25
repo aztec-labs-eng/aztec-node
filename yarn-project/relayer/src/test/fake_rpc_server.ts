@@ -4,7 +4,7 @@ import { RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
 import { Buffer } from 'buffer';
 import { type ServerResponse, createServer } from 'http';
 import type { AddressInfo } from 'net';
-import { type Hex, padHex, toFunctionSelector } from 'viem';
+import { type Hex, numberToHex, padHex, toFunctionSelector } from 'viem';
 
 const BINDINGS = ['ROLLUP', 'VERSION', 'LEDGER', 'INBOX', 'OUTBOX', 'AZTEC', 'GOVERNANCE'] as const;
 
@@ -81,7 +81,8 @@ export class FakeRpcServer {
   private handle({ method, params }: RpcRequest): RpcResponse {
     const param = params?.[0];
     if (method === 'eth_getBlockByNumber') {
-      return { result: { number: '0x1', hash: padHex('0xb1'), timestamp: '0x1', transactions: [] } };
+      const gas = { baseFeePerGas: '0x1', gasUsed: '0x0', gasLimit: '0x3938700' };
+      return { result: { number: '0x1', hash: padHex('0xb1'), timestamp: '0x1', transactions: [], ...gas } };
     } else if (method === 'eth_getTransactionCount' || method === 'eth_getBalance') {
       return { result: '0x0' };
     }
@@ -96,6 +97,12 @@ export class FakeRpcServer {
   }
 
   private call(contract: VaultBindings | undefined, data: Hex): RpcResponse {
+    // What the relayer reads in each block, even if it has nothing to do.
+    if (data === toFunctionSelector('getEthPerFeeAsset()')) {
+      return { result: numberToHex(10_000_000n, { size: 32 }) };
+    } else if (data.startsWith(toFunctionSelector('claimable(address)'))) {
+      return { result: numberToHex(0n, { size: 32 }) };
+    }
     const binding = BINDINGS.find(name => {
       const getter = RELAY_VAULT_ABI.find(item => item.type === 'function' && item.name === name);
       return getter?.type === 'function' && toFunctionSelector(getter) === data;

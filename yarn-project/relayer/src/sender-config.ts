@@ -16,14 +16,18 @@ export type RelaySenderConfig = {
 
 /**
  * Checks the settings of the sender.
+ * @returns Undefined if the relayer does not execute requests.
  * @throws RelayerConfigError with the setting to fix. It never has the URL, which can hold credentials.
  */
 export function resolveRelaySenderConfig(
   config: Pick<RelayerConfig, 'relayerExecutionRoute' | 'relayerPrivateRpcUrl' | 'relayerMinProfitWei'> &
     RelayerL1Config,
-): RelaySenderConfig {
+): RelaySenderConfig | undefined {
   const { relayerMinProfitWei: minProfitWei } = config;
   const route = resolveRoute(config);
+  if (!route) {
+    return undefined;
+  }
   if (minProfitWei === undefined) {
     throw new RelayerConfigError(
       'set RELAYER_MIN_PROFIT_WEI to the least that an execution has to earn. With 0, it only has to cover its cost.',
@@ -40,26 +44,26 @@ function resolveRoute({
   relayerPrivateRpcUrl: url,
   l1ChainId,
   l1RpcUrls,
-}: Pick<RelayerConfig, 'relayerExecutionRoute' | 'relayerPrivateRpcUrl'> & RelayerL1Config): RelayRoute {
+}: Pick<RelayerConfig, 'relayerExecutionRoute' | 'relayerPrivateRpcUrl'> & RelayerL1Config): RelayRoute | undefined {
   const isMainnet = l1ChainId === mainnet.id;
   if (type === undefined) {
     throw new RelayerConfigError(
       isMainnet
         ? "set RELAYER_EXECUTION_ROUTE to 'private', and RELAYER_PRIVATE_RPC_URL to a private endpoint."
-        : "set RELAYER_EXECUTION_ROUTE to 'private' or 'ordinary'.",
+        : "set RELAYER_EXECUTION_ROUTE to 'private' or 'ordinary', or to 'none' to only collect what the relayer is owed.",
     );
   }
-  if (type === 'ordinary') {
-    if (isMainnet) {
-      throw new RelayerConfigError(
-        "RELAYER_EXECUTION_ROUTE is 'ordinary', which is not available on mainnet, where others would copy the " +
-          "transactions. Set it to 'private', and RELAYER_PRIVATE_RPC_URL to a private endpoint.",
-      );
-    }
+  if (type === 'ordinary' && isMainnet) {
+    throw new RelayerConfigError(
+      "RELAYER_EXECUTION_ROUTE is 'ordinary', which is not available on mainnet, where others would copy the " +
+        "transactions. Set it to 'private', and RELAYER_PRIVATE_RPC_URL to a private endpoint.",
+    );
+  }
+  if (type !== 'private') {
     if (url) {
-      throw new RelayerConfigError("RELAYER_PRIVATE_RPC_URL has no effect if RELAYER_EXECUTION_ROUTE is 'ordinary'.");
+      throw new RelayerConfigError(`RELAYER_PRIVATE_RPC_URL has no effect if RELAYER_EXECUTION_ROUTE is '${type}'.`);
     }
-    return { type };
+    return type === 'none' ? undefined : { type };
   }
 
   if (!url) {

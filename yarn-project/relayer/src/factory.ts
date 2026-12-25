@@ -23,15 +23,21 @@ import { type NodeDeployment, verifyRelayVault } from './deployment.js';
 import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
 import { L1RelaySender } from './l1-relay-sender.js';
 import { CanonicalL1State } from './l1-state.js';
-import { RelaySenderMetrics } from './metrics.js';
+import { MessageWitnessFinder } from './message-witnesses.js';
+import { RelaySenderMetrics, SettlementMetrics } from './metrics.js';
+import { ProofRecorder } from './proof-recorder.js';
 import { RelayPublisherPool } from './publisher-pool.js';
-import { createRelayTransport } from './relay-transport.js';
+import { MempoolTransport, createRelayTransport } from './relay-transport.js';
 import { RelayWorker } from './relay-worker.js';
 import { type RelayerComponent, RelayerService } from './relayer-service.js';
 import { RequestReservations } from './request-reservations.js';
 import { getRelayRequestLimits, openRelayRequestDatabase } from './request-store.js';
 import { type FullTxSource, RelayRequestTracker } from './request-tracker.js';
+import type { RelaySenderConfig } from './sender-config.js';
 import { type RelayerSettings, resolveRelayerAccounts } from './settings.js';
+import { SettlementTracker } from './settlement-tracker.js';
+import { SettlementWorker } from './settlement-worker.js';
+import { VaultSender } from './vault-sender.js';
 
 export type RelayerDeps = {
   /** The L1 public client of the node. */
@@ -94,13 +100,17 @@ export function createRelayer(
     txSource,
     openDatabase: () => openRelayRequestDatabase(config, log.getBindings()),
     limits: getRelayRequestLimits(config),
-    onChange: changes => worker.onRequestsChanged(changes),
+    onChange: changes => {
+      worker?.onRequestsChanged(changes);
+      settlementWorker.onRequestsChanged(changes);
+    },
     telemetry,
     dateProvider,
     log: log.createChild('request-tracker'),
   });
   const contracts = { vault: settings.vault, rollup: node.rollupAddress, outbox: node.outboxAddress };
   const getL1State = () => CanonicalL1State.latest(l1Client, contracts, publisherConfig.ethereumSlotDuration);
+  const getFinalL1State = () => CanonicalL1State.finalized(l1Client, contracts, publisherConfig.ethereumSlotDuration);
   const reservations = new RequestReservations(requestTracker, publisherPool);
   const follower = new ExecutionFollower({
     pool: publisherPool,
@@ -111,30 +121,76 @@ export function createRelayer(
     dateProvider,
     log: log.createChild('execution-follower'),
   });
-  const sender = new L1RelaySender({
+  const createWorker = (senderConfig: RelaySenderConfig) =>
+    new RelayWorker({
+      tracker: requestTracker,
+      reservations,
+      assembler: new RelayCallAssembler(blockSource, settings.payee),
+      simulator: new RelayCallSimulator(),
+      sender: new L1RelaySender({
+        pool: publisherPool,
+        tracker: requestTracker,
+        transport: createRelayTransport(senderConfig.route, l1Client),
+        minProfitWei: senderConfig.minProfitWei,
+        metrics: senderMetrics,
+        dateProvider,
+        log: log.createChild('sender'),
+      }),
+      blockSource,
+      getL1State,
+      config: settings.worker,
+      telemetry,
+      dateProvider,
+      log: log.createChild('worker'),
+    });
+  const worker: RelayWorker | undefined = settings.sender && createWorker(settings.sender);
+
+  const { proverIds, recordProofs } = settings.settlement;
+  const { vault } = settings;
+  const vaultSender = new VaultSender({
     pool: publisherPool,
-    tracker: requestTracker,
-    transport: createRelayTransport(settings.sender.route, l1Client),
-    minProfitWei: settings.sender.minProfitWei,
-    metrics: senderMetrics,
-    dateProvider,
-    log: log.createChild('sender'),
+    accounts: settings.publishers,
+    transport: new MempoolTransport(l1Client),
+    vault,
+    executions: worker,
+    log: log.createChild('vault-sender'),
   });
-  const worker: RelayWorker = new RelayWorker({
+  const recorder = recordProofs
+    ? new ProofRecorder({ sender: vaultSender, vault, proverIds, dateProvider })
+    : undefined;
+  const settlementWorker: SettlementWorker = new SettlementWorker({
     tracker: requestTracker,
-    reservations,
-    assembler: new RelayCallAssembler(blockSource, settings.payee),
-    simulator: new RelayCallSimulator(),
-    sender,
-    blockSource,
+    settlements: new SettlementTracker({
+      tracker: requestTracker,
+      reservations,
+      witnessFinder: new MessageWitnessFinder(blockSource),
+      recorder,
+      vault,
+      proverIds,
+      dateProvider,
+      log: log.createChild('settlement-tracker'),
+    }),
+    recorder,
+    sender: vaultSender,
+    pool: publisherPool,
     getL1State,
-    config: settings.worker,
-    telemetry,
+    getFinalL1State,
+    vault,
+    payee: settings.payee,
+    config: settings.settlement,
+    metrics: new SettlementMetrics(telemetry, () => settlementWorker.getOwed()),
     dateProvider,
-    log: log.createChild('worker'),
+    log: log.createChild('settlement-worker'),
   });
+
   // Stopped in reverse, so that each one stops before what it uses.
-  const components: RelayerComponent[] = [requestTracker, publisherPool, follower, worker];
+  const components: RelayerComponent[] = [
+    requestTracker,
+    publisherPool,
+    follower,
+    ...(worker ? [worker] : []),
+    settlementWorker,
+  ];
 
   const verifyDeployment = async () => {
     const deployment = await verifyRelayVault(l1Client, settings.vault, node, log);
