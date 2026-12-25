@@ -284,7 +284,7 @@ contract RelayVaultProofOffersTest is RelayVaultTipsBase {
     setReceipt(calls[2], alice, 700);
     calls[3] = makeFailingCall(OTHER_APP, 8000, observedAt);
     calls[4] = makeOffer(THIRD_APP, 16_000, observedAt - 1);
-    // The second proof comes one second later, which is too late for one of these.
+    // The second proof comes one second later, which is too late for one of these. Only a settlement observes it.
     calls[5] = makeOffer(APP, 32_000, observedAt);
     calls[6] = makeOffer(THIRD_APP, 64_000, observedAt + 1);
     for (uint256 i = 0; i < OFFERS; i++) {
@@ -295,8 +295,6 @@ contract RelayVaultProofOffersTest is RelayVaultTipsBase {
     relayVault.recordProvenCheckpoint();
     vm.warp(observedAt + 1);
     proveAll(bob);
-    relayVault.recordProvenCheckpoint();
-    vm.warp(observedAt + 1 days);
     for (uint256 i = 0; i < OFFERS; i++) {
       offers.push(itemAt(calls[i], i));
     }
@@ -313,22 +311,28 @@ contract RelayVaultProofOffersTest is RelayVaultTipsBase {
     assertEq(token.balanceOf(vault), funds - 800, "vault");
   }
 
-  /// @dev A later proof of the same epoch has another root, with which the message has another witness
+  /// @dev A later proof of the same epoch has another root, with which the message has another witness. Both are valid.
   function test_PaysAnOfferOnceIfProofsOverlap() external {
-    RelayCall memory offer = makeOffer(APP, 1000, uint40(block.timestamp + 6 hours));
+    uint40 deadline = uint40(block.timestamp + 6 hours);
+    RelayCall memory offer = makeOffer(APP, 1000, deadline);
+    Settlement[2] memory items;
     include(offer);
     proveAll(prover);
-    Settlement memory item = itemAt(offer, 0);
-    include(makeOffer(OTHER_APP, 1000, uint40(block.timestamp + 6 hours)));
+    items[0] = itemAt(offer, 0);
+    include(makeOffer(OTHER_APP, 1000, deadline));
     proveAll(bob);
-    Settlement memory sameItem = itemAt(offer, 0);
-    assertNotEq(item.paymentWitness.numCheckpointsInEpoch, sameItem.paymentWitness.numCheckpointsInEpoch);
+    items[1] = itemAt(offer, 0);
+    assertNotEq(items[0].paymentWitness.numCheckpointsInEpoch, items[1].paymentWitness.numCheckpointsInEpoch);
 
-    settle(item);
-    expectSettleError(sameItem, alreadySettled(item));
-    assertEq(relayVault.claimable(prover), 1000);
-    assertEq(relayVault.claimable(bob), 0);
-    assertEq(relayVault.pendingCredits(APP), 0);
+    uint256 snapshot = vm.snapshotState();
+    for (uint256 i = 0; i < items.length; i++) {
+      settle(items[i]);
+      expectSettleError(items[1 - i], alreadySettled(items[1 - i]));
+      assertEq(relayVault.claimable(prover), 1000);
+      assertEq(relayVault.claimable(bob), 0);
+      assertEq(relayVault.pendingCredits(APP), 0);
+      assertTrue(vm.revertToState(snapshot));
+    }
   }
 
   function makeOffer(bytes32 _app, uint80 _tip, uint40 _deadline) private returns (RelayCall memory offer) {
@@ -344,6 +348,7 @@ contract RelayVaultProofOffersTest is RelayVaultTipsBase {
     RelayTerms memory terms = defaultTerms();
     terms.maxAztecPerGas = 0;
     terms.relayTip = 1100;
+    terms.deadline = _deadline;
     setTerms(relayCall, bundledTerms(terms, _tip, _deadline));
     expectPartialError(relayCall, IRelayExecutor.TargetCallFailed.selector);
   }
@@ -376,8 +381,10 @@ contract RelayVaultProofOffersTest is RelayVaultTipsBase {
       for (uint256 i = 0; i < batch.length; i++) {
         batch[i] = offers[settled++];
       }
-      vm.prank(makeAddr(string.concat("caller", vm.toString(settled))));
+      address caller = makeAddr(string.concat("caller", vm.toString(settled)));
+      vm.prank(caller);
       relayVault.settle(batch);
+      assertEq(relayVault.claimable(caller), 0, "caller");
       for (uint256 i = 0; i < batch.length; i++) {
         expectSettleError(batch[i], alreadySettled(batch[i]));
       }
