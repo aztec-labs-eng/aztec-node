@@ -1,0 +1,117 @@
+import { sumBigint } from '@aztec-labs/foundation/bigint';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import type { Hex } from 'viem';
+
+import { aztecToWei } from './call-price.js';
+import { type SettlementItem, type SettlementPayment, encodeSettle, getPayments } from './settlement.js';
+import type { SimulatedVaultCall } from './vault-sender.js';
+
+/** Its calldata stays well below the size at which the mempool rejects a transaction. */
+const MAX_BATCH_ITEMS = 50;
+/** The gas limit of a transaction has to stay below what a block accepts from one, with room to spare. */
+const MAX_BATCH_GAS = 10_000_000n;
+
+/** A request that the vault settles in a transaction, with what that pays to the operator. */
+export type ReadySettlement = SettlementItem & {
+  readonly payments: SettlementPayment[];
+  /** What the operator gets, in AZTEC base units. */
+  readonly income: bigint;
+  /** Gas of a transaction that settles nothing else. */
+  readonly gasUsed: bigint;
+  /** Time of the L2 block of the request, in seconds. */
+  readonly createdAt: bigint;
+};
+
+/** A transaction that settles some requests and earns more than it costs. */
+export type SettlementBatch = { items: ReadySettlement[]; income: bigint; call: SimulatedVaultCall };
+
+/** Returns the requests that may be worth their share of a batch. The simulation of the batch has the last word. */
+export function getWorthwhile(items: ReadySettlement[], gasPrice: bigint, ethPerFeeAsset: bigint): ReadySettlement[] {
+  // In a batch, a request takes from a half to all the gas that it takes alone.
+  return items.filter(({ income, gasUsed }) => aztecToWei(income, ethPerFeeAsset) > (gasPrice * gasUsed) / 2n);
+}
+
+/** Chooses the requests that pay the most for their gas, up to what fits in a transaction. */
+export function selectBatch(items: ReadySettlement[]): ReadySettlement[] {
+  const selected: ReadySettlement[] = [];
+  let gas = 0n;
+  for (const item of [...items].sort((a, b) => compare(b.income * a.gasUsed, a.income * b.gasUsed))) {
+    if (selected.length < MAX_BATCH_ITEMS && gas + item.gasUsed <= MAX_BATCH_GAS) {
+      selected.push(item);
+      gas += item.gasUsed;
+    }
+  }
+  return selected;
+}
+
+/**
+ * Finds a batch that works and in which every request pays for its share of the cost. If the vault rejects them
+ * together, leaves out as few as possible.
+ * @param onRefused - Called with each request that the vault does not settle even alone.
+ */
+export async function buildSettlementBatch(
+  selected: ReadySettlement[],
+  {
+    simulate,
+    ethPerFeeAsset,
+    vault,
+    isOurs,
+    onRefused,
+  }: {
+    /** Runs a transaction to the vault in the next L1 block. Returns undefined if it reverts. */
+    simulate: (data: Hex) => Promise<SimulatedVaultCall | undefined>;
+    ethPerFeeAsset: bigint;
+    vault: EthAddress;
+    isOurs: (address: EthAddress) => boolean;
+    onRefused: (item: ReadySettlement) => void;
+  },
+): Promise<SettlementBatch | undefined> {
+  /** Adds to a batch as many as it can of some requests, looking by halves for those that make it fail. */
+  const add = async (
+    batch: SettlementBatch | undefined,
+    added: ReadySettlement[],
+  ): Promise<SettlementBatch | undefined> => {
+    const items = [...(batch?.items ?? []), ...added];
+    const call = await simulate(encodeSettle(items));
+    if (call) {
+      return { items, call, income: sumIncome(getPayments(call.logs, items, vault), isOurs) };
+    }
+    if (added.length > 1) {
+      const middle = added.length >> 1;
+      return add(await add(batch, added.slice(0, middle)), added.slice(middle));
+    }
+    if (!batch) {
+      onRefused(added[0]);
+    }
+    return batch;
+  };
+
+  let items = [...selected].sort((a, b) => compare(getPayee(a), getPayee(b)));
+  while (items.length > 0) {
+    const batch = await add(undefined, items);
+    if (!batch) {
+      return undefined;
+    }
+    const { cost } = batch.call;
+    const totalGas = sumBigint(batch.items.map(({ gasUsed }) => gasUsed));
+    items = batch.items.filter(({ income, gasUsed }) => aztecToWei(income, ethPerFeeAsset) * totalGas > cost * gasUsed);
+    if (items.length === batch.items.length) {
+      return batch;
+    }
+  }
+  return undefined;
+}
+
+/** Sums what some payments give to the operator. */
+export function sumIncome(payments: SettlementPayment[], isOurs: (address: EthAddress) => boolean): bigint {
+  return sumBigint(payments.filter(({ beneficiary }) => isOurs(beneficiary)).map(({ amount }) => amount));
+}
+
+/** The vault pays once to an address for all its requests in a row. */
+function getPayee({ payments }: ReadySettlement): string {
+  return payments.find(({ role }) => role === 'payee')?.beneficiary.toString() ?? '';
+}
+
+function compare<T extends bigint | string>(a: T, b: T): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
