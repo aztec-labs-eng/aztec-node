@@ -245,23 +245,24 @@ const renderQuote = ({ name, params, expected }: QuoteCase) => `
     }
 `;
 
-const renderRejection = (name: string, message: string, expression: string) => `
-    #[test(should_fail_with = "${message}")]
-    unconstrained fn rejects_${name}() {
-        // noir-fmt:ignore
-        let _ = ${expression};
-    }
-`;
-
 /** The library only computes the maximum overhead, so it has no other gas operations to reject. */
 const renderInvalidQuote = (testCase: InvalidGasCase) =>
   testCase.operation !== 'computeMaxOverheadGas'
     ? ''
-    : renderRejection(
-        testCase.name,
-        `${QUOTE_REJECTIONS.get(testCase.reason)}`,
-        `max_overhead_gas(${renderOverheadParams(testCase.input)})`,
-      );
+    : `
+    #[test(should_fail_with = "${QUOTE_REJECTIONS.get(testCase.reason)}")]
+    unconstrained fn rejects_${testCase.name}() {
+        let _ = max_overhead_gas(${renderOverheadParams(testCase.input)});
+    }
+`;
+
+const renderRejection = (name: string, message: string, expression: string) => `
+    #[test(should_fail_with = "${message}")]
+    fn rejects_${name}() {
+        // noir-fmt:ignore
+        let _ = ${expression};
+    }
+`;
 
 function renderInvalidCase(testCase: InvalidCase) {
   if (testCase.operation === 'decodeCore') {
