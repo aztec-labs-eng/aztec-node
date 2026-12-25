@@ -17,6 +17,7 @@ import { DateProvider } from '@aztec-labs/foundation/timer';
 import {
   RelayDeployerAbi,
   RelayDeployerBytecode,
+  RelayExecutorAbi,
   RelayPortalMockAbi,
   RelayPortalMockBytecode,
   RelayTargetMockAbi,
@@ -323,7 +324,8 @@ describeWithAnvil('relay round trip', () => {
     return { core, reservation, payload: decodeRequestPayload(core, payloadFields) };
   };
 
-  const execute = (epoch: ProvenEpoch, tx: L2Tx) => {
+  /** Executes the only request of a transaction, and returns the events and what the executor charged. */
+  const execute = async (epoch: ProvenEpoch, tx: L2Tx) => {
     const { core, payload } = readRequest(tx);
     const references = resolveMessageReferences(payload!.messages, tx.txHash, [tx]);
     const witnesses = references.map(({ hash, index }) => getWitness(epoch, tx, hash, index));
@@ -333,7 +335,11 @@ describeWithAnvil('relay round trip', () => {
       { maxArgsLen, fixedArgsLength: fixedArgs.length, flags, messageCount: messages.length },
       maxTotalGasLimit,
     );
-    return sendToL1(executor, encodeExecuteCalldata(buildRelayCall(core, payload!, { witnesses }), payee), gas);
+    const calldata = encodeExecuteCalldata(buildRelayCall(core, payload!, { witnesses }), payee);
+    const { logs } = await sendToL1(executor, calldata, gas);
+    const [{ args }] = parseEventLogs({ abi: RelayExecutorAbi, logs, eventName: 'CallExecuted' });
+    expect(args.gasPayment).toBeGreaterThan(0n);
+    return { logs, charged: args.gasPayment };
   };
 
   /** Settles the only request of a transaction with what the event of the ledger tells. */
@@ -528,12 +534,12 @@ describeWithAnvil('relay round trip', () => {
     await expectBacked(reservation);
 
     const epoch = await proveEpoch();
-    const { logs } = await execute(epoch, tx);
+    const { logs, charged } = await execute(epoch, tx);
     const [call] = parseEventLogs({ abi: RelayTargetMockAbi, logs });
     expect(call.args).toMatchObject({ sender: getAddress(executor), data: concat(['0x11223344', arg.toString()]) });
 
     const { gasPayment, sponsorCredit } = await settle(epoch, tx);
-    expect(gasPayment).toBeGreaterThan(0n);
+    expect(gasPayment).toEqual(charged);
     expect(sponsorCredit).toEqual(reservation - gasPayment - 8000n);
     expect(await getTokens(payee)).toEqual(gasPayment + 4500n);
     await expectBacked();
@@ -602,11 +608,12 @@ describeWithAnvil('relay round trip', () => {
     const tx = await callApp('exit_and_request_relay', encodeTerms(terms), Fr.random(), portalAddress, contents);
 
     const epoch = await proveEpoch();
-    const { logs } = await execute(epoch, tx);
+    const { logs, charged } = await execute(epoch, tx);
     const [exit] = parseEventLogs({ abi: RelayPortalMockAbi, logs });
     expect(exit.args).toEqual({ caller: getAddress(executor), contents: contents.map(content => content.toString()) });
 
     const { gasPayment } = await settle(epoch, tx);
+    expect(gasPayment).toEqual(charged);
     expect(await getTokens(payee)).toEqual(gasPayment + 4500n);
     await deliverCredit(await pushCredits(), 'public');
     expect(await getAppBalance()).toEqual(deposited - gasPayment - 5000n);
@@ -642,12 +649,13 @@ describeWithAnvil('relay round trip', () => {
     expect(await getAppBalance()).toEqual(deposited - withdrawn - computeReservation(terms));
 
     const epoch = await proveEpoch();
-    await execute(epoch, tx);
+    const { charged } = await execute(epoch, tx);
     expect(await getTokens(recipient)).toEqual(withdrawn);
     // The event tells of the same withdrawal that the request finalized.
     await expectVaultError(await encodeFinalizeWithdrawal(epoch, tx), 'Outbox__AlreadyNullified(uint256,uint256)');
 
     const { gasPayment } = await settle(epoch, tx);
+    expect(gasPayment).toEqual(charged);
     expect(await getTokens(payee)).toEqual(gasPayment + 4500n);
     await deliverCredit(await pushCredits(), 'public');
     expect(await getAppBalance()).toEqual(deposited - withdrawn - gasPayment - 5000n);
