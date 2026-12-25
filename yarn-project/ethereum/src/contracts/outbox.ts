@@ -81,8 +81,9 @@ export class OutboxContract {
     return this.outbox.read.hasMessageBeenConsumedAtEpoch([BigInt(epoch), leafId]);
   }
 
-  public getRootData(epoch: EpochNumber, numCheckpointsInEpoch: number) {
-    return this.outbox.read.getRootData([BigInt(epoch), BigInt(numCheckpointsInEpoch)]);
+  /** @param opts - Pass the hash of an L1 block to read the root that it left. */
+  public getRootData(epoch: EpochNumber, numCheckpointsInEpoch: number, opts?: { blockHash?: Hex }) {
+    return this.outbox.read.getRootData([BigInt(epoch), BigInt(numCheckpointsInEpoch)], opts);
   }
 
   /**

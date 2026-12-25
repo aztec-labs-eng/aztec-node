@@ -1,0 +1,103 @@
+import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
+import { RelayCodecError, type RelayErrorReason } from '@aztec-labs/relay-lib';
+import type { Hex } from 'viem';
+
+import { describeError } from './errors.js';
+
+const MAX_MESSAGE_LENGTH = 500;
+
+/**
+ * When a rejected request can have another result:
+ * - `never`: only if another L2 block includes the request, so stop working on it.
+ * - `when-proven`: once L1 has a proof of the L2 block in `awaitedBlock`.
+ * - `new-state`: with the state of a later L1 block.
+ * - `after-error`: at any time, since something failed before the answer was known. Wait longer after each failure.
+ */
+export type RelayRetry = 'never' | 'when-proven' | 'new-state' | 'after-error';
+
+/**
+ * Why a request cannot be executed now:
+ * - `invalid-request`: no call can be built from it. `reason` has the details.
+ * - `expired`: its deadline is before the next L1 block.
+ * - `already-executed`: the executor has a receipt for it. Can be retried until that receipt is in a final block.
+ * - `unknown-executor`: the vault has no executor for its authority ID.
+ * - `message-not-found`: a message of another transaction is not there, at least for now.
+ * - `not-proven`: L1 has no root that covers one of its messages.
+ * - `root-mismatch`: the node and L1 have different roots for the same checkpoints.
+ * - `fee-cap-too-low`: the next L1 block cannot include a transaction with these fees.
+ * - `insufficient-funds`: the sender cannot pay for the transaction.
+ * - `target-reverted`: the target of the request rejected the call. `revertData` has the start of what it returned.
+ * - `executor-reverted`: the executor rejected the call, for example because the target has no code.
+ * - `screened-out`: the screener refused it.
+ * - `stale`: the call was for another L1 block, L2 block or sender than the current one.
+ * - `simulation-unsupported`: the L1 RPC cannot simulate the call as it would be mined.
+ * - `unavailable`: L1, the node or the screener did not answer.
+ */
+export type RelayRejectionCode =
+  | 'invalid-request'
+  | 'expired'
+  | 'already-executed'
+  | 'unknown-executor'
+  | 'message-not-found'
+  | 'not-proven'
+  | 'root-mismatch'
+  | 'fee-cap-too-low'
+  | 'insufficient-funds'
+  | 'target-reverted'
+  | 'executor-reverted'
+  | 'screened-out'
+  | 'stale'
+  | 'simulation-unsupported'
+  | 'unavailable';
+
+type RejectionDetails = {
+  reason?: RelayErrorReason;
+  /** The L2 block that has to be proven. */
+  awaitedBlock?: BlockNumber;
+  /** At most 256 bytes, chosen by the target. */
+  revertData?: Hex;
+};
+
+/** Why a request cannot be executed now, and when to try again. */
+export type RelayRejection = RejectionDetails & {
+  code: RelayRejectionCode;
+  retry: RelayRetry;
+  /** For logs. Has no URLs, and nothing long that a request or its target chose. */
+  message: string;
+};
+
+/** What a step of the execution of a request returns. These steps never throw. */
+export type RelayResult<T> = { status: 'ok'; value: T } | { status: 'rejected'; rejection: RelayRejection };
+
+/** Ends a step from within. {@link toRelayResult} turns it into a result. */
+export class RelayRejectedError extends Error {
+  constructor(
+    public readonly code: RelayRejectionCode,
+    public readonly retry: RelayRetry,
+    message: string,
+    public readonly details: RejectionDetails = {},
+  ) {
+    super(message);
+    this.name = 'RelayRejectedError';
+  }
+}
+
+/** Runs a step, and returns whatever it throws as a rejection. */
+export async function toRelayResult<T>(step: () => Promise<T>): Promise<RelayResult<T>> {
+  try {
+    return { status: 'ok', value: await step() };
+  } catch (err) {
+    return { status: 'rejected', rejection: toRejection(err) };
+  }
+}
+
+function toRejection(err: unknown): RelayRejection {
+  const message = describeError(err).slice(0, MAX_MESSAGE_LENGTH);
+  if (err instanceof RelayRejectedError) {
+    return { code: err.code, retry: err.retry, message, ...err.details };
+  }
+  if (err instanceof RelayCodecError) {
+    return { code: 'invalid-request', retry: 'never', message, reason: err.reason };
+  }
+  return { code: 'unavailable', retry: 'after-error', message };
+}

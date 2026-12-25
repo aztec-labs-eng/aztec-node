@@ -776,8 +776,9 @@ export class RollupContract {
     };
   }
 
-  getEthPerFeeAsset(): Promise<bigint> {
-    return this.rollup.read.getEthPerFeeAsset();
+  /** @param options - Pass the hash of an L1 block to read the price that it left. */
+  getEthPerFeeAsset(options?: { blockHash?: Hex }): Promise<bigint> {
+    return this.rollup.read.getEthPerFeeAsset(options);
   }
 
   async getCommitteeAt(timestamp: bigint, options?: { blockNumber?: bigint }): Promise<EthAddress[] | undefined> {
