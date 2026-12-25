@@ -15,6 +15,42 @@
       "selector": "0xfcecbb61"
     },
     {
+      "contract": "executor",
+      "type": "event",
+      "signature": "CallExecuted(bytes32,bytes32,address,address,uint32,uint96)",
+      "selector": "0xb76f892f5053c84b8c6da1041b2ba462b04efc268b7769b0920608ea9c1a36fb"
+    },
+    {
+      "contract": "executorMetadata",
+      "type": "function",
+      "signature": "AUTHORITY_ID()",
+      "selector": "0x598f7ea0"
+    },
+    {
+      "contract": "executorMetadata",
+      "type": "function",
+      "signature": "DOMAIN()",
+      "selector": "0x52a9674b"
+    },
+    {
+      "contract": "executorMetadata",
+      "type": "function",
+      "signature": "ROLLUP()",
+      "selector": "0x9611c5c2"
+    },
+    {
+      "contract": "executorMetadata",
+      "type": "function",
+      "signature": "VAULT()",
+      "selector": "0x411557d1"
+    },
+    {
+      "contract": "executorMetadata",
+      "type": "function",
+      "signature": "getMaxOverheadGas(uint32,uint32,uint8,uint8)",
+      "selector": "0x74510d42"
+    },
+    {
       "contract": "vault",
       "type": "function",
       "signature": "AZTEC()",

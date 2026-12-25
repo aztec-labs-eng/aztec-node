@@ -9,6 +9,7 @@ import {
   IAztecOutboxAbi,
   IAztecRollupAbi,
   IRelayExecutorAbi,
+  IRelayExecutorMetadataAbi,
   IRelayResolverAbi,
   IRelayVaultAbi,
   RelayRequestHarnessAbi,
@@ -28,8 +29,9 @@ import {
   toFunctionSelector,
   toFunctionSignature,
 } from 'viem';
+import { formatAbiItem } from 'viem/utils';
 
-import { RELAY_EXECUTOR_ABI, RELAY_RESOLVER_ABI, RELAY_VAULT_ABI } from './abi.js';
+import { RELAY_EXECUTOR_ABI, RELAY_EXECUTOR_METADATA_ABI, RELAY_RESOLVER_ABI, RELAY_VAULT_ABI } from './abi.js';
 import { type RelayDeployment, computeRelayDomain, computeRelayRequestId } from './commitments.js';
 import { type RelayCore, type RelayTerms, packRelayTerms, relayCoreToAbi } from './core.js';
 
@@ -80,6 +82,7 @@ const describeFunctions = (abi: Abi) =>
 describe('L1 contracts', () => {
   it.each<[string, Abi, Abi]>([
     ['executor', IRelayExecutorAbi, RELAY_EXECUTOR_ABI],
+    ['executorMetadata', IRelayExecutorMetadataAbi, RELAY_EXECUTOR_METADATA_ABI],
     ['vault', IRelayVaultAbi, RELAY_VAULT_ABI],
     ['resolver', IRelayResolverAbi, RELAY_RESOLVER_ABI],
   ])('have the ABI and selectors that the codec uses for the %s', (contract, actual, expected) => {
@@ -93,6 +96,11 @@ describe('L1 contracts', () => {
       .filter(entry => entry.contract === contract)
       .map(entry => [entry.signature, entry.selector]);
     expect(Object.fromEntries(actualSelectors)).toEqual(Object.fromEntries(expectedSelectors));
+  });
+
+  it('have the errors that the codec knows for the executor', () => {
+    const describeErrors = (abi: Abi) => abi.filter(item => item.type === 'error').map(item => formatAbiItem(item));
+    expect(describeErrors(IRelayExecutorAbi)).toEqual(describeErrors(RELAY_EXECUTOR_ABI));
   });
 
   it.each<[string, Abi, Abi]>([

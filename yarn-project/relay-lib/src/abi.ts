@@ -4,8 +4,19 @@ import { parseAbi } from 'viem';
 export const RELAY_EXECUTOR_ABI = parseAbi([
   'struct RelayRequest { bytes32 app; bytes32 salt; bytes32 payloadHash; uint256 a; uint256 b; }',
   'struct RelayCall { RelayRequest request; bytes32 descriptor; bytes32 messageDigest; bytes32 handlerDataHash; bytes fixedArgs; bytes packedWitnesses; bytes relayerResolvedArgs; bytes requestWitness; }',
+  'event CallExecuted(bytes32 indexed requestId, bytes32 indexed app, address submitter, address indexed payee, uint32 reimbursableGas, uint96 gasPayment)',
+  'error TargetCallFailed(bytes revertData)',
   'function execute(RelayCall relayCall, address payee) external',
   'function getReceipt(bytes32 requestId) external view returns (address payee, uint96 gasPayment)',
+]);
+
+/** What the L1 executor is deployed for, and how much gas it needs. */
+export const RELAY_EXECUTOR_METADATA_ABI = parseAbi([
+  'function AUTHORITY_ID() external view returns (uint16)',
+  'function DOMAIN() external view returns (bytes32)',
+  'function ROLLUP() external view returns (address)',
+  'function VAULT() external view returns (address)',
+  'function getMaxOverheadGas(uint32 maxArgsLen, uint32 fixedArgsLength, uint8 flags, uint8 messageCount) external pure returns (uint32)',
 ]);
 
 /** Interface of the L1 contract that holds the funds of relay requests and settles them. */

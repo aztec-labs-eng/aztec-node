@@ -32,7 +32,34 @@ struct RelayCall {
  */
 interface IRelayExecutor {
   /**
-   * @notice Executes the call of a request
+   * @notice Emitted once per executed request
+   * @param requestId - The ID of the request
+   * @param app - The L2 contract that pays for the request. Nobody has verified it, so anyone can make up a request of
+   * any app. Only the vault checks that the app authorized the payment.
+   * @param submitter - The caller of the executor
+   * @param payee - The account that the vault has to pay
+   * @param reimbursableGas - The gas that the execution charges
+   * @param gasPayment - The gas reimbursement
+   */
+  event CallExecuted(
+    bytes32 indexed requestId,
+    bytes32 indexed app,
+    address submitter,
+    address indexed payee,
+    uint32 reimbursableGas,
+    uint96 gasPayment
+  );
+
+  /**
+   * @notice Thrown when the target call reverts, to tell its errors from the ones of the executor
+   * @param revertData - The first 256 bytes of what the target returned, which can be anything
+   */
+  error TargetCallFailed(bytes revertData);
+
+  /**
+   * @notice Executes the call of a request, and stores a receipt with the payment for its gas
+   * @dev Reverts, with no receipt, if the request was already executed or if its call fails. The calldata has to be the
+   * canonical ABI encoding of the arguments, with nothing after them.
    * @param _relayCall - The request and its inputs
    * @param _payee - The account that the vault has to pay
    */
@@ -40,6 +67,8 @@ interface IRelayExecutor {
 
   /**
    * @notice Returns the receipt of a request
+   * @dev A request without one can still be executed until its deadline, that second included. It has none during its
+   * own call either. So its funds can only be returned after the deadline.
    * @param _requestId - The ID of the request
    * @return payee - The account to pay, or zero if the request was not executed
    * @return gasPayment - The gas reimbursement

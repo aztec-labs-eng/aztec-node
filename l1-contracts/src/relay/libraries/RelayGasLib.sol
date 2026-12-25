@@ -200,6 +200,14 @@ library RelayGasLib {
     return Math.min(Math.min(total, withPriorityCap), withTotalCap).toUint96();
   }
 
+  function padToWords(uint256 _length) internal pure returns (uint256) {
+    return Math.ceilDiv(_length, 32) * 32;
+  }
+
+  function hasFlag(uint256 _flags, uint256 _flag) internal pure returns (bool) {
+    return _flags & _flag != 0;
+  }
+
   function computeMaxExecutorGas(
     OverheadParams memory _params,
     uint256 _maxTargetArgsLength,
@@ -230,13 +238,5 @@ library RelayGasLib {
 
   function toFeeAsset(uint256 _ethValue, uint256 _ethPerFeeAsset) private pure returns (uint256) {
     return FeeAssetValue.unwrap(PriceLib.toFeeAsset(EthValue.wrap(_ethValue), EthPerFeeAssetE12.wrap(_ethPerFeeAsset)));
-  }
-
-  function padToWords(uint256 _length) private pure returns (uint256) {
-    return Math.ceilDiv(_length, 32) * 32;
-  }
-
-  function hasFlag(uint256 _flags, uint256 _flag) private pure returns (bool) {
-    return _flags & _flag != 0;
   }
 }
