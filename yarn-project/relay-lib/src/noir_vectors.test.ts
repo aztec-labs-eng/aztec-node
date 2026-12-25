@@ -185,10 +185,14 @@ ${credits
 `;
 }
 
+/** The library only computes the maximum overhead, which does not depend on what has to be left before the call. */
+const COEFFICIENTS_NOT_IN_NOIR = ['callGas', 'finishGas'];
+
 const renderCoefficients = (coefficients: Record<string, string>) => `
     #[test]
     unconstrained fn has_the_shared_coefficients() {
 ${Object.entries(coefficients)
+  .filter(([name]) => !COEFFICIENTS_NOT_IN_NOIR.includes(name))
   .map(([name, value]) => `        assert_eq(coefficients::${snakeCase(name).toUpperCase()}, ${value});\n`)
   .join('')}    }
 `;

@@ -37,7 +37,8 @@ global MAX_WITNESS_PATH_LEN: u32 = 28;
 /// relayer can add fit in `max_args_len`.
 ///
 /// It does not check that a transaction can carry the gas. Relayers send none with a gas limit above 2^24, so if the
-/// target needs close to that, nobody executes the request and its funds are locked until the deadline.
+/// target needs close to that, nobody executes the request and its funds are locked until the deadline. The function
+/// `computeMaxTotalGasLimit` of the TypeScript library rejects such requests.
 ///
 /// ## Cost
 ///

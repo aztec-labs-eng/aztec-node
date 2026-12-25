@@ -30,7 +30,6 @@ contract RelayExecutorCalldataTest is ExecutorFixture, RelayFixtures {
   function test_BuildsTheSharedTargetArgs() external {
     string memory json = readFixture("execute_calls");
     uint256 count = countItems(json, ".calls");
-    uint256 executed = 0;
     for (uint256 i = 0; i < count; i++) {
       string memory expected = string.concat(at(".calls", i), ".expected");
       bytes memory data = vm.parseJsonBytes(json, string.concat(expected, ".executeCalldata"));
@@ -44,17 +43,11 @@ contract RelayExecutorCalldataTest is ExecutorFixture, RelayFixtures {
       // Some cases only differ in what the relayer adds, so they are the same request.
       relayCall.request.salt = bytes32(i);
       seal(relayCall);
-      if (flags > 3) {
-        vm.expectRevert(abi.encodeWithSelector(RelayExecutor.RelayExecutor__UnsupportedFlags.selector, flags));
-        executor.execute(relayCall, payee);
-        continue;
-      }
+      if (flags & 8 == 8) proveRequest(relayCall, 5);
       (, bytes memory targetCall) = executeAndRecord(relayCall);
       bytes memory targetArgs = vm.parseJsonBytes(json, string.concat(expected, ".targetArgs"));
       assertEq(targetCall, bytes.concat(selector, targetArgs), vm.toString(i));
-      executed++;
     }
-    assertGt(executed, 0);
   }
 
   /// @dev Compares with the encoder of Solidity, for calls whose other arguments are static and dynamic
@@ -347,11 +340,6 @@ contract RelayExecutorCalldataTest is ExecutorFixture, RelayFixtures {
     (bool success, bytes memory result) = address(executor).call(_data);
     assertFalse(success);
     assertEq(result, abi.encodeWithSelector(RelayCallLib.RelayCall__NonCanonicalCalldata.selector));
-  }
-
-  function expectError(RelayCall memory _relayCall, bytes memory _error) private {
-    vm.expectRevert(_error);
-    executor.execute(_relayCall, payee);
   }
 
   function buildWitnessCall(uint8 _count) private returns (RelayCall memory) {

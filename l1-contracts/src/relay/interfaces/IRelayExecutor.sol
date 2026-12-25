@@ -34,8 +34,9 @@ interface IRelayExecutor {
   /**
    * @notice Emitted once per executed request
    * @param requestId - The ID of the request
-   * @param app - The L2 contract that pays for the request. Nobody has verified it, so anyone can make up a request of
-   * any app. Only the vault checks that the app authorized the payment.
+   * @param app - The L2 contract that pays for the request. The executor only verifies it if the request asks for that,
+   * and the event does not tell, so anyone can make up a request of any app. The vault always checks that the app
+   * authorized the payment.
    * @param submitter - The caller of the executor
    * @param payee - The account that the vault has to pay
    * @param reimbursableGas - The gas that the execution charges

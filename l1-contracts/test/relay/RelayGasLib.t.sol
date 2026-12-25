@@ -30,6 +30,8 @@ contract RelayGasLibTest is RelayFixtures {
     checkCoefficient("perTargetArgsWordGas", RelayGasCoefficients.PER_TARGET_ARGS_WORD_GAS);
     checkCoefficient("requestProofGas", RelayGasCoefficients.REQUEST_PROOF_GAS);
     checkCoefficient("baseMemoryWords", RelayGasCoefficients.BASE_MEMORY_WORDS);
+    checkCoefficient("callGas", RelayGasCoefficients.CALL_GAS);
+    checkCoefficient("finishGas", RelayGasCoefficients.FINISH_GAS);
   }
 
   function test_MatchesTheSharedQuotes() external view {

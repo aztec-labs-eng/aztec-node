@@ -3,6 +3,7 @@ pragma solidity >=0.8.27;
 
 import {RelayRequest} from "@aztec-node/relay/RelayTypes.sol";
 import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
+import {DataStructures} from "@aztec/core/libraries/DataStructures.sol";
 
 /**
  * @notice Payment terms of a relay request, unpacked from words A and B
@@ -94,5 +95,28 @@ library RelayRequestLib {
    */
   function computeRequestId(bytes32 _domain, RelayRequest calldata _request) internal pure returns (bytes32) {
     return Hash.sha256ToField(abi.encode(_domain, _request));
+  }
+
+  /**
+   * @notice Builds the message by which the ledger authorizes a request
+   * @param _l1ChainId - The chain ID of the L1
+   * @param _rollupVersion - The version of the rollup that the ledger is deployed to
+   * @param _ledger - The L2 contract that sends the message
+   * @param _vault - The L1 contract that consumes it
+   * @param _requestId - The ID of the request
+   * @return The message, as the Outbox takes it
+   */
+  function buildRequestMessage(
+    uint256 _l1ChainId,
+    uint256 _rollupVersion,
+    bytes32 _ledger,
+    address _vault,
+    bytes32 _requestId
+  ) internal pure returns (DataStructures.L2ToL1Msg memory) {
+    return DataStructures.L2ToL1Msg({
+      sender: DataStructures.L2Actor({actor: _ledger, version: _rollupVersion}),
+      recipient: DataStructures.L1Actor({actor: _vault, chainId: _l1ChainId}),
+      content: _requestId
+    });
   }
 }

@@ -7,6 +7,9 @@ import {IAztecRollup} from "@aztec-node/relay/interfaces/IAztecRollup.sol";
 import {IRelayExecutor, RelayCall} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
 import {RelayRequestLib, RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
 import {OutboxWitness, RelayRequest} from "@aztec-node/relay/RelayTypes.sol";
+import {IOutbox} from "@aztec/core/interfaces/messagebridge/IOutbox.sol";
+import {DataStructures} from "@aztec/core/libraries/DataStructures.sol";
+import {Epoch} from "@aztec/core/libraries/TimeLib.sol";
 import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {RollupFixture} from "./RollupFixture.sol";
@@ -29,6 +32,7 @@ abstract contract ExecutorFixture is RollupFixture {
   RelayTargetMock internal target = new RelayTargetMock();
 
   uint256 private salt;
+  uint256 private provenEpoch = 1000;
 
   function deployExecutor() internal {
     vm.warp(1_800_000_000);
@@ -95,6 +99,46 @@ abstract contract ExecutorFixture is RollupFixture {
     );
   }
 
+  /// @dev Puts the message of the request in the Outbox, in an epoch of its own, and its witness in the call
+  function proveRequest(RelayCall memory _relayCall, uint256 _pathLength)
+    internal
+    returns (OutboxWitness memory witness)
+  {
+    witness = makeWitness(_pathLength);
+    witness.epoch = ++provenEpoch;
+    insertRoot(witness.epoch, witness.numCheckpointsInEpoch, computeRoot(requestMessageHash(_relayCall), witness));
+    _relayCall.requestWitness = packWitness(witness);
+  }
+
+  function insertRoot(uint256 _epoch, uint256 _numCheckpointsInEpoch, bytes32 _root) internal {
+    vm.prank(address(rollup));
+    IOutbox(address(outbox)).insert(Epoch.wrap(_epoch), _numCheckpointsInEpoch, _root);
+  }
+
+  function requestMessage(RelayCall memory _relayCall) internal view returns (DataStructures.L2ToL1Msg memory) {
+    return DataStructures.L2ToL1Msg({
+      sender: DataStructures.L2Actor({actor: LEDGER, version: ROLLUP_VERSION}),
+      recipient: DataStructures.L1Actor({actor: vault, chainId: block.chainid}),
+      content: requestId(_relayCall)
+    });
+  }
+
+  function requestMessageHash(RelayCall memory _relayCall) internal view returns (bytes32) {
+    return Hash.sha256ToField(requestMessage(_relayCall));
+  }
+
+  function computeRoot(bytes32 _leaf, OutboxWitness memory _witness) internal pure returns (bytes32 root) {
+    root = _leaf;
+    for (uint256 i = 0; i < _witness.path.length; i++) {
+      bool isRight = (_witness.leafIndex >> i) & 1 == 1;
+      root = isRight ? hashPair(_witness.path[i], root) : hashPair(root, _witness.path[i]);
+    }
+  }
+
+  function hashPair(bytes32 _left, bytes32 _right) internal pure returns (bytes32) {
+    return Hash.sha256ToField(bytes.concat(_left, _right));
+  }
+
   /// @dev Executes a request, and returns what the mock target got
   function executeAndRecord(RelayCall memory _relayCall) internal returns (uint256 gasLeft, bytes memory data) {
     vm.recordLogs();
@@ -115,6 +159,16 @@ abstract contract ExecutorFixture is RollupFixture {
     Vm.Log memory last = logs[logs.length - 1];
     assertEq(last.topics[0], IRelayExecutor.CallExecuted.selector);
     (, reimbursableGas,) = abi.decode(last.data, (address, uint32, uint96));
+  }
+
+  function expectError(RelayCall memory _relayCall, bytes memory _error) internal {
+    vm.expectRevert(_error);
+    executor.execute(_relayCall, payee);
+  }
+
+  function expectPartialError(RelayCall memory _relayCall, bytes4 _selector) internal {
+    vm.expectPartialRevert(_selector);
+    executor.execute(_relayCall, payee);
   }
 
   function assertNoReceipt(RelayCall memory _relayCall) internal view {

@@ -11,8 +11,7 @@ interface IRelayExecutorMetadata {
   // solhint-disable func-name-mixedcase
   /// @notice The ID by which requests select the executor
   function AUTHORITY_ID() external view returns (uint16);
-  /// @notice The domain of the IDs of its requests. It covers the L1 chain, the rollup version, the ledger and the
-  /// vault.
+  /// @notice The domain of its request IDs. It covers the L1 chain, the rollup version, the ledger and the vault.
   function DOMAIN() external view returns (bytes32);
   /// @notice The rollup that sets the price of AZTEC
   function ROLLUP() external view returns (address);

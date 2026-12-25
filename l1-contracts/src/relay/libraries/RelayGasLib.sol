@@ -208,11 +208,17 @@ library RelayGasLib {
     return _flags & _flag != 0;
   }
 
+  /**
+   * @notice Returns the most gas that the executor can use itself, without the target or the costs of a transaction
+   * @param _params - The parameters of the request
+   * @param _maxTargetArgsLength - The first result of `computeSizeBounds`
+   * @param _maxCalldataLength - The second one
+   */
   function computeMaxExecutorGas(
     OverheadParams memory _params,
     uint256 _maxTargetArgsLength,
     uint256 _maxCalldataLength
-  ) private pure returns (uint256 executorGas) {
+  ) internal pure returns (uint256 executorGas) {
     uint256 calldataWords = Math.ceilDiv(_maxCalldataLength, 32);
     uint256 targetArgsWords = Math.ceilDiv(_maxTargetArgsLength, 32);
     executorGas = RelayGasCoefficients.UNMEASURED_GAS + RelayGasCoefficients.METERED_BASE_GAS

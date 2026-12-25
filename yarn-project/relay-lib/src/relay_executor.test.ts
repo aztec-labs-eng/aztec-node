@@ -33,7 +33,7 @@ import { type RelayDeployment, computeRelayDomain, computeRelayRequestId } from 
 import { type RelayCore, type RelayTerms, packRelayTerms } from './core.js';
 import { type RelayerInputs, buildRelayCall, encodeExecuteCalldata } from './executor.js';
 import { RelayFlag } from './flags.js';
-import { computeGasPayment, computeMaxOverheadGas, computeMaxTotalGasLimit } from './gas.js';
+import { computeGasPayment, computeMaxOverheadGas, computeMaxTotalGasLimit, computeRequiredGasLimit } from './gas.js';
 import { type ExecutionPayload, RelayPayloadType, computePayloadHash } from './payload.js';
 import { assembleTargetArgs } from './target_args.js';
 import type { OutboxWitness } from './witness.js';
@@ -65,10 +65,10 @@ const cases: [string, ExecutionCase][] = [
     { ...plainHttp, flags: RelayFlag.RESOLVED_ARGS, witnesses: [], relayerResolvedArgs: Buffer.from('a signature') },
   ],
   [
-    'witnesses and resolved arguments',
+    'witnesses, resolved arguments and context',
     {
       ...plainHttp,
-      flags: RelayFlag.WITNESSES | RelayFlag.RESOLVED_ARGS,
+      flags: RelayFlag.WITNESSES | RelayFlag.RESOLVED_ARGS | RelayFlag.EXPOSE_CONTEXT,
       witnesses: [makeWitness(3, 17)],
       relayerResolvedArgs: Buffer.from('a signature'),
     },
@@ -176,7 +176,7 @@ describe.each(['prague', 'amsterdam'])('relay executor with the rules of %s', ha
       const hash = await client.sendTransaction({
         to: executor,
         data,
-        gas: 3_000_000n,
+        gas: computeRequiredGasLimit(params, terms.maxTotalGasLimit),
         maxFeePerGas: parseGwei('10'),
         maxPriorityFeePerGas: parseGwei('1'),
       });
