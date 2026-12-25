@@ -5,6 +5,7 @@ import {
   bigintConfigHelper,
   booleanConfigHelper,
   enumConfigHelper,
+  floatConfigHelper,
   numberConfigHelper,
   secretStringConfigHelper,
 } from '@aztec-labs/foundation/config';
@@ -14,6 +15,7 @@ import type { EthPrivateKey, KeyStore } from '@aztec-labs/node-keystore/types';
 import { privateKeyToAddress } from 'viem/accounts';
 
 import { RelayerConfigError } from './errors.js';
+import { DEFAULT_RELAY_SETTLEMENT_CONFIG } from './settlement-config.js';
 import { DEFAULT_RELAY_WORKER_CONFIG, RELAY_TIMINGS, type RelayTiming } from './worker-config.js';
 
 export { RelayerConfigError } from './errors.js';
@@ -22,10 +24,11 @@ export { RelayerConfigError } from './errors.js';
  * How the relayer sends the transactions that execute requests:
  * - `private`: only to a private endpoint, which does not show them before they are mined.
  * - `ordinary`: through the L1 RPC of the node, where anyone can see and copy them. Not available on mainnet.
+ * - `none`: it does not execute requests, and only gets paid for what it is owed.
  */
 export type RelayRouteType = (typeof RELAY_ROUTE_TYPES)[number];
 
-export const RELAY_ROUTE_TYPES = ['private', 'ordinary'] as const;
+export const RELAY_ROUTE_TYPES = ['private', 'ordinary', 'none'] as const;
 
 /** Settings of the relayer. Everything else that it needs comes from the node. */
 export type RelayerConfig = {
@@ -54,6 +57,16 @@ export type RelayerConfig = {
   relayerRetryMaxDelayMs: number;
   /** IDs of the executors in the vault that the relayer uses. */
   relayerExecutionAuthorityIds: number[];
+  /** Most to pay per gas to settle requests and collect, in gwei. */
+  relayerSettlementMaxGasPriceGwei: number;
+  /** How long the vault can owe something before the relayer settles or collects it, in seconds. */
+  relayerSettlementMaxAgeS: number;
+  /** Amount that the relayer settles or collects before that, in wei. */
+  relayerSettlementAmountWei: bigint;
+  /** IDs of the provers whose latency tips the relayer settles and collects. Defaults to the prover of the node. */
+  relayerProverIds?: EthAddress[];
+  /** Whether to record proofs in the vault when that earns a latency tip. */
+  relayerRecordProofs: boolean;
 };
 
 /** The settings that say which contract and accounts the relayer uses. */
@@ -111,8 +124,9 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   relayerExecutionRoute: {
     env: 'RELAYER_EXECUTION_ROUTE',
     description:
-      "How to send the transactions that execute requests: 'private' for only to RELAYER_PRIVATE_RPC_URL, or 'ordinary' " +
-      'for through the L1 RPC of the node, which is not available on mainnet. Required to run a relayer.',
+      "How to send the transactions that execute requests: 'private' for only to RELAYER_PRIVATE_RPC_URL, 'ordinary' for " +
+      "through the L1 RPC of the node, which is not available on mainnet, or 'none' to only settle requests and collect " +
+      'what the relayer is owed. Required to run a relayer.',
     parseEnv: enumConfigHelper([...RELAY_ROUTE_TYPES], 'private').parseEnv,
   },
   relayerPrivateRpcUrl: {
@@ -123,8 +137,8 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   relayerMinProfitWei: {
     env: 'RELAYER_MIN_PROFIT_WEI',
     description:
-      'Least that an execution has to earn at current prices, in wei, for the relayer to send it. Required to run a ' +
-      'relayer.',
+      'Least that an execution has to earn at current prices, in wei, for the relayer to send it. Required to execute ' +
+      'requests.',
     parseEnv: bigintConfigHelper(0n).parseEnv,
   },
   relayerExecutionTiming: {
@@ -157,6 +171,35 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     description: 'IDs of the executors in the vault that the relayer uses. It ignores the requests for others.',
     parseEnv: (val: string) => val.split(',').map(parseExecutionAuthorityId),
     defaultValue: DEFAULT_RELAY_WORKER_CONFIG.executionAuthorityIds,
+  },
+  relayerSettlementMaxGasPriceGwei: {
+    env: 'RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI',
+    description: 'Most to pay per gas to settle requests and collect what the relayer is owed, in gwei.',
+    ...floatConfigHelper(DEFAULT_RELAY_SETTLEMENT_CONFIG.maxGasPriceGwei),
+  },
+  relayerSettlementMaxAgeS: {
+    env: 'RELAYER_SETTLEMENT_MAX_AGE_S',
+    description: 'How long the relayer can be owed something before it settles or collects it, in seconds.',
+    ...numberConfigHelper(DEFAULT_RELAY_SETTLEMENT_CONFIG.maxAgeS),
+  },
+  relayerSettlementAmountWei: {
+    env: 'RELAYER_SETTLEMENT_AMOUNT_WEI',
+    description:
+      'If the relayer is owed this much at current prices, in wei, it settles or collects it without waiting any longer.',
+    ...bigintConfigHelper(DEFAULT_RELAY_SETTLEMENT_CONFIG.minAmountWei),
+  },
+  relayerProverIds: {
+    env: 'RELAYER_PROVER_IDS',
+    description:
+      'IDs of the provers whose latency tips the relayer settles and collects. Defaults to the prover of the node, if it ' +
+      'has one.',
+    parseEnv: (val: string) => val.split(',').map((address, i) => parseAddress('RELAYER_PROVER_IDS', address, i)),
+  },
+  relayerRecordProofs: {
+    env: 'RELAYER_RECORD_PROOFS',
+    description:
+      'Whether to record proofs in the vault, which costs gas, when a latency tip of RELAYER_PROVER_IDS depends on it.',
+    ...booleanConfigHelper(false),
   },
 };
 

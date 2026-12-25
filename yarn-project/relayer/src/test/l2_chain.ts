@@ -1,4 +1,4 @@
-import type { OutboxContract } from '@aztec-labs/ethereum/contracts';
+import type { OutboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import type { RollupCheatCodes } from '@aztec-labs/ethereum/test';
 import {
   BlockNumber,
@@ -8,8 +8,10 @@ import {
   SlotNumber,
 } from '@aztec-labs/foundation/branded-types';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { ExecutionPayload, RelayDeployment, RelayTerms } from '@aztec-labs/relay-lib';
 import { type BlockData, BlockHash, type BlockQuery } from '@aztec-labs/stdlib/block';
+import { getSlotRangeForEpoch } from '@aztec-labs/stdlib/epoch-helpers';
 import {
   type L2ToL1MembershipWitness,
   computeEpochOutHash,
@@ -96,6 +98,36 @@ export class TestL2Chain implements MessageSource {
     this.provenBlock = this.txs.length;
   }
 
+  /**
+   * Proves all the blocks as the rollup does, with a prover. The epoch can still get more blocks and another proof.
+   * @param rollup - Where to read the price of the fee asset, which each checkpoint has.
+   */
+  public async proveAs(
+    prover: EthAddress,
+    rollupCheatCodes: RollupCheatCodes,
+    rollup: Pick<RollupContract, 'getEthPerFeeAsset'>,
+  ): Promise<void> {
+    const [firstSlot] = await getEpochSlots(EPOCH, rollupCheatCodes);
+    for (let i = this.provenBlock; i < this.txs.length; i++) {
+      await setPending(CheckpointNumber(i + 1), SlotNumber.add(firstSlot, i), rollupCheatCodes, rollup);
+    }
+    await this.prove(rollupCheatCodes);
+    await rollupCheatCodes.setFirstProvenBy(CheckpointNumber(this.txs.length), prover);
+    await rollupCheatCodes.markAsProven(CheckpointNumber(this.txs.length));
+  }
+
+  /** Proves a later epoch without blocks, after which nobody can tell the vault that the ones here are proven. */
+  public async proveLaterEpoch(
+    rollupCheatCodes: RollupCheatCodes,
+    rollup: Pick<RollupContract, 'getEthPerFeeAsset'>,
+  ): Promise<void> {
+    const [firstSlot] = await getEpochSlots(EpochNumber(Number(EPOCH) + 1), rollupCheatCodes);
+    const checkpoint = CheckpointNumber(this.txs.length + 1);
+    await setPending(checkpoint, firstSlot, rollupCheatCodes, rollup);
+    await rollupCheatCodes.setFirstProvenBy(checkpoint, EthAddress.random());
+    await rollupCheatCodes.markAsProven(checkpoint);
+  }
+
   public getTxEffect(txHash: TxHash): Promise<IndexedTxEffect | undefined> {
     return Promise.resolve(this.txs.find(tx => tx.data.txHash.equals(txHash)));
   }
@@ -156,4 +188,23 @@ export class TestL2Chain implements MessageSource {
   private getMessages(): Fr[][][][] {
     return this.txs.map(tx => [[tx.data.l2ToL1Msgs]]);
   }
+}
+
+async function getEpochSlots(
+  epoch: EpochNumber,
+  rollupCheatCodes: RollupCheatCodes,
+): Promise<[SlotNumber, SlotNumber]> {
+  const { epochDuration } = await rollupCheatCodes.getConfig();
+  return getSlotRangeForEpoch(epoch, { epochDuration: Number(epochDuration) });
+}
+
+async function setPending(
+  checkpoint: CheckpointNumber,
+  slot: SlotNumber,
+  rollupCheatCodes: RollupCheatCodes,
+  rollup: Pick<RollupContract, 'getEthPerFeeAsset'>,
+): Promise<void> {
+  const ethPerFeeAsset = await rollup.getEthPerFeeAsset();
+  const feeHeader = { excessMana: 0n, manaUsed: 0n, ethPerFeeAsset, protocolFee: 0n, proverCost: 0n };
+  await rollupCheatCodes.setPendingCheckpoint(checkpoint, slot, feeHeader);
 }

@@ -1,6 +1,6 @@
 # Relayer
 
-Optional role of an Aztec node that executes relay requests: L1 calls that L2 contracts pay for. It is off by default. It finds the requests in the L2 chain, and sends an L1 transaction for each one that [earns enough](#what-is-worth-it). **It pays for those transactions with its own ETH, and does not collect what the vault owes for them yet.** It keeps the requests that it executed, to collect it later.
+Optional role of an Aztec node that executes relay requests: L1 calls that L2 contracts pay for. It is off by default. It finds the requests in the L2 chain, and sends an L1 transaction for each one that [earns enough](#what-is-worth-it). It pays for those transactions with its own ETH, and the vault owes it AZTEC for them. The relayer [settles](#getting-paid) what it is owed later, when there is enough or after a week, so **it has to keep running, or come back, to get paid**.
 
 The relayer runs inside the node, next to its other roles, and works on a node that is neither a validator nor a prover. The other roles do not depend on it.
 
@@ -19,13 +19,18 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_PAYEE_ADDRESS` | `--relayer.relayerPayeeAddress` | `relayer.payee` | Required. L1 address that receives what the relayer earns |
 | `RELAYER_PUBLISHER_PRIVATE_KEYS` | `--relayer.relayerPublisherPrivateKeys` | `relayer.publisher` | Comma-separated |
 | `RELAYER_PUBLISHER_ADDRESSES` | `--relayer.relayerPublisherAddresses` | `relayer.publisher` | Comma-separated. Sign with `WEB3_SIGNER_URL` |
-| `RELAYER_EXECUTION_ROUTE` | `--relayer.relayerExecutionRoute` | | Required. `private` or `ordinary`. Has to be `private` on mainnet. See [Routes](#routes) |
-| `RELAYER_PRIVATE_RPC_URL` | `--relayer.relayerPrivateRpcUrl` | | Required for the `private` route, and rejected for the other |
-| `RELAYER_MIN_PROFIT_WEI` | `--relayer.relayerMinProfitWei` | | Required. Least that an execution has to earn, in wei. See [What is worth it](#what-is-worth-it) |
+| `RELAYER_EXECUTION_ROUTE` | `--relayer.relayerExecutionRoute` | | Required. `private`, `ordinary` or `none`. Cannot be `ordinary` on mainnet. See [Routes](#routes) |
+| `RELAYER_PRIVATE_RPC_URL` | `--relayer.relayerPrivateRpcUrl` | | Required for the `private` route, and rejected for the others |
+| `RELAYER_MIN_PROFIT_WEI` | `--relayer.relayerMinProfitWei` | | Required, except with the route `none`. Least that an execution has to earn, in wei. See [What is worth it](#what-is-worth-it) |
 | `RELAYER_EXECUTION_TIMING` | `--relayer.relayerExecutionTiming` | | `l2-block` by default. See [When a request is executed](#when-a-request-is-executed) |
 | `RELAYER_MONITORING_WINDOW_S` | `--relayer.relayerMonitoringWindowS` | | How long to try a request. 24 hours by default |
 | `RELAYER_RETRY_INITIAL_DELAY_MS`, `RELAYER_RETRY_MAX_DELAY_MS` | `--relayer.relayerRetryInitialDelayMs`, `--relayer.relayerRetryMaxDelayMs` | | Wait after a failure of L1 or of the node: 1 second, which doubles up to 15 minutes |
 | `RELAYER_EXECUTION_AUTHORITY_IDS` | `--relayer.relayerExecutionAuthorityIds` | | Comma-separated IDs of the executors to use. `0` by default |
+| `RELAYER_SETTLEMENT_MAX_AGE_S` | `--relayer.relayerSettlementMaxAgeS` | | How long the relayer can be owed something before it settles or collects it. A week by default. See [Getting paid](#getting-paid) |
+| `RELAYER_SETTLEMENT_AMOUNT_WEI` | `--relayer.relayerSettlementAmountWei` | | Settles or collects earlier once it is owed this much, in wei. 0.1 ETH by default |
+| `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.relayerSettlementMaxGasPriceGwei` | | Most to pay per gas for that, however long it takes. 10 by default |
+| `RELAYER_PROVER_IDS` | `--relayer.relayerProverIds` | | Comma-separated IDs of the provers whose latency tips the relayer settles and collects. The prover of the node by default, if it has one |
+| `RELAYER_RECORD_PROOFS` | `--relayer.relayerRecordProofs` | | Whether to pay to [record proofs](#latency-tips) for those tips. `false` by default |
 
 If `KEY_STORE_DIRECTORY` is set, the accounts and the payee come from the keystore. The publisher variables are then rejected, and `RELAYER_PAYEE_ADDRESS` can only repeat the payee of the keystore. See an [example keystore](../node-keystore/examples/v1/simple-relayer.json).
 
@@ -57,7 +62,7 @@ The relayer sends ordinary L1 transactions, and others through private endpoints
 - Work that was attempted stays tied to its account and nonce until another transaction uses the nonce in a finalized block. Otherwise it could be done twice.
 - If L1 cannot be read, the relayer keeps what it knows and tries again on the next head. If the journal cannot be read, the relayer does not run, and its status says why. The rest of the node is not affected.
 
-**Do not delete the `l1-attempt-journal` and `relayer-l1-tx-utils` directories**, and do not use the accounts for anything else, not even from another node. If a transaction that the relayer does not know uses a nonce that it had signed for, it logs an error with the account and stops using it for good, since it cannot tell what that transaction did. The work that it had attempted at that nonce stays blocked too. Set another account in its place.
+**Do not delete the `l1-attempt-journal` and `relayer-l1-tx-utils` directories**, and do not use the accounts for anything else, not even from another node. If a transaction that the relayer does not know uses a nonce that it had signed for, it logs an error with the account and stops using it for good, since it cannot tell what that transaction did. The executions that it had attempted at that nonce stay blocked too, while settlements go on with another account. Set another account in its place.
 
 A component gets an account by leasing it, which never waits:
 
@@ -66,6 +71,8 @@ using lease = await pool.tryAcquireLease({ requirement, expiresInMs });
 if (lease) {
   // For a private endpoint. Send the bytes there, and nowhere else.
   const { attempt, serializedTransaction } = await lease.signPrivate({ role, work, target, provider, ...tx });
+  // Or through the RPC of the node without speed-ups. On mainnet, only for calls to the vault.
+  const signed = await lease.signForMempool({ role, work, target, ...tx });
   // Or through the RPC of the node, with speed-ups. Not for executions.
   const { receipt } = await lease.sendOrdinary({ role, work }, utils => utils.sendAndMonitorTransaction(request));
 }
@@ -80,7 +87,7 @@ Whoever decides what to send has two duties:
 
 ## Requests
 
-The `RelayRequestTracker` follows the L2 chain of the node and saves its relay requests. On a node that never ran a relayer, it starts at the last final block. **It does not look for earlier requests, so this relayer never executes or settles them.** After that it goes on from the last block that it saved, however old, one block at a time.
+The `RelayRequestTracker` follows the L2 chain of the node and saves its relay requests. On a node that never ran a relayer, it starts at the last final block. **It does not look for earlier requests, so this relayer never executes or settles them.** If the relayer lost its data directory, the vault still owes it for the requests before that, but somebody else has to settle them. After that it goes on from the last block that it saved, however old, one block at a time.
 
 Anyone can write anything in a transaction, so the tracker only trusts what the ledger did:
 
@@ -182,7 +189,7 @@ The mark is saved before anything is signed, and the journal before any signed b
 | Between the mark and the journal | There is no transaction in the journal and no receipt. The worker takes the mark away and tries again |
 | After the journal, whether or not the transaction was sent | The transaction may land. The worker waits until it does or misses its target, and then tries again with the same account |
 
-If the process stops between the mark and the journal, and the request can no longer be executed after the restart, the mark stays. It takes up a place in the store until whoever settles requests finds that the request has no receipt and forgets it.
+If the process stops between the mark and the journal, and the request can no longer be executed after the restart, the mark stays. It takes up a place in the store until its deadlines are final on L1, when the [settlement](#getting-paid) finds that the vault owes nothing for it.
 
 The worker does not trust the sender about this. It looks in the journal after each call, whether the sender answered or threw. If the sender says that it sent a transaction that is not in the journal, the worker logs an error and leaves the request alone until the relayer restarts or another block includes it.
 
@@ -234,7 +241,7 @@ Requests take turns in four orders: the highest relay tip, the earliest deadline
 
 The `L1RelaySender` chooses the account and the fees, decides if a call is worth it, and signs and sends the transaction. Two rules have no exceptions:
 
-- **On mainnet, the transaction only goes to the private endpoint.** No error, timeout, restart or setting sends it anywhere else.
+- **On mainnet, an execution only goes to the private endpoint.** No error, timeout, restart or setting sends it anywhere else.
 - **Nothing is signed that was not simulated on the last L1 block, or that does not earn enough there.** This includes each retry. The block is checked right before asking the signer, and again before sending, since another one can arrive while the signer works. The transaction is not sent then.
 
 ### Routes
@@ -243,6 +250,7 @@ The `L1RelaySender` chooses the account and the fees, decides if a call is worth
 |---|---|
 | `private` | Only to `RELAYER_PRIVATE_RPC_URL`, which has to have the API of [Flashbots Protect](https://docs.flashbots.net/flashbots-protect/overview) |
 | `ordinary` | To the L1 RPC of the node, where everyone can see them. Not available on mainnet, since anyone can copy the call, be first and earn the payment |
+| `none` | The relayer does not execute requests. It still settles and collects what it is owed, for which it needs its accounts |
 
 The private endpoint gets each transaction with `eth_sendPrivateTransaction`, never with `eth_sendRawTransaction`. An ordinary RPC does not have the first method, so a wrong URL makes the request fail instead of showing the transaction to everyone. For the same reason, the URL cannot have the host and port of one of the `ETHEREUM_HOSTS`. On mainnet it has to use `https`. The request asks to include the transaction only in the next block, to share it with all builders, and to show nothing but its hash to others.
 
@@ -250,7 +258,7 @@ Each request is signed with a key that the relayer creates when it starts, becau
 
 ### What is worth it
 
-An execution earns the gas payment of the executor and the relay tip, without the fee of the protocol, at the price of AZTEC in the rollup. It costs the gas of the transaction. The difference has to be at least `RELAYER_MIN_PROFIT_WEI`. It does not include what it costs to settle the request later, nor what the relayer loses when a transaction reverts because someone else was first, so set it above both.
+An execution earns the gas payment of the executor and the relay tip, without the fee of the protocol, at the price of AZTEC in the rollup. It costs the gas of the transaction. The difference has to be at least `RELAYER_MIN_PROFIT_WEI`. It does not include what it costs to [settle the request](#what-it-costs) later, nor what the relayer loses when a transaction reverts because someone else was first, so set it above both.
 
 The sender checks the most that the request can pay before the call is assembled, and again once it has an account, which can have higher fees. Right before signing, it checks what the simulation cost and paid. It also gives each call to its `RelaySpendLimit`, if there is one, with the most that the transaction can cost.
 
@@ -281,6 +289,90 @@ The `ExecutionFollower` reports the outcome of each transaction once it is in a 
 | `aztec.l1_publisher.balance`, `aztec.l1_publisher.sends_affordable` | Funds of each account, with `relayer` in `aztec.l1_tx.scope` |
 
 A transaction that failed for good while the node was down is not in the outcomes. The relayer logs a warning when an execution fails, when no account has been free for 5 minutes, and when a nonce has had a transaction that was not mined for 50 L1 blocks. It logs an error when none of its accounts can pay for a transaction of 1,000,000 gas.
+
+## Getting paid
+
+An execution leaves a receipt on L1, and the vault pays for it once someone settles the request. Anyone can do that at any time after the request is proven, and the payment always goes to the same addresses. The `SettlementWorker` does it for the requests that owe something to the operator:
+
+- Requests that the relayer may have executed, which are those with a mark of `retain`. The receipt says if the payee is one of the operator, including payees that it set earlier in this data directory.
+- Requests with a [latency tip](#latency-tips) that a prover of the operator won.
+
+It does not settle requests that only give money back to others. **It does not know about executions that paid the operator from another relayer**, nor from before the `relayer-requests` directory was lost.
+
+It needs neither the payload of a request nor its L2 transaction, so it also works after the node prunes them. It goes on with the route `none`, which is how to [retire a relayer](#how-to-retire-a-relayer).
+
+### When it settles
+
+It looks at each new L1 block, and sends a batch when gas costs less than `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` and one of these is true:
+
+- What it is owed, settled or not, is worth `RELAYER_SETTLEMENT_AMOUNT_WEI`.
+- The L2 block of one of its requests is older than `RELAYER_SETTLEMENT_MAX_AGE_S`.
+
+Payments do not expire, so nothing is lost if gas is expensive for long. The relayer logs a warning when it starts to wait for that. The ages come from what is on disk, so restarts do not reset them.
+
+`settle` pays the payee at once, and leaves latency tips in the vault until someone calls `collect`. The worker calls it for each payee and prover of the operator, under the same conditions, also if someone else settled everything.
+
+### How it settles
+
+| Step | What it does |
+|---|---|
+| `evaluateSettlements` | Simulates one transaction per request, one after another, on the last L1 block. The result says what it pays and to whom, that it is settled, or that the vault refuses |
+| `SettlementTracker` | Keeps those results. A request that the vault refuses stays out for 5 minutes, then 10, up to 6 hours, but not past its next deadline |
+| `buildSettlementBatch` | Puts together up to 50 requests that take at most 10,000,000 gas, sorted by payee. If the batch reverts, looks by halves for the requests that make it fail, and leaves them for later. Drops the requests that pay less than their share |
+| `VaultSender` | Chooses the account and the fees, simulates each call and then the exact transaction with its gas limit, and signs and sends one of those |
+
+**The relayer does not repeat the rules of the vault**, such as when a latency tip has a winner. It asks the vault with a simulation. The rules only decide how long a request waits.
+
+Each transaction is for the next L1 block. If it is not mined there, the worker checks the requests again, builds another batch without those that someone else settled, and signs it with the same account and nonce and higher fees. It waits longer each time, up to 16 blocks. There is one settlement at a time, with the key `settle@<account>` in the journal of [L1 accounts](#l1-accounts).
+
+If the account cannot go on, because it was removed, something else used its nonce, an execution has to use it again, or it may be short of ETH and another has more, the worker continues with another account. Both transactions could then be mined. The vault pays each request once, so the second one fails and only costs gas.
+
+These transactions go through the RPC of the node, also on mainnet, because nobody gains by copying them.
+
+**Executions come first.** The worker only takes an account when no request waits for one, and never one with which an execution that missed its block will be tried again. With two accounts or more, it never takes the last one that is free, unless the relayer does not execute requests. An execution prefers an account without a settlement in the mempool, and otherwise pays more than it. Have at least two accounts: with a single one, a settlement that missed its block can still be mined instead of the execution that uses its nonce. The execution is then tried again.
+
+### When it forgets a request
+
+| The request | Is forgotten once |
+|---|---|
+| Was settled, by anyone | That is in a final L1 block |
+| Has nothing for the operator, such as when nobody executed it before its deadline | The vault says so on a final L1 block, and the journal has no transaction for it |
+| Was pruned and not included again | No L2 block can include it any more: 24 hours after its last deadline, in final L2 blocks |
+
+An L1 reorg can undo a settlement. The request is still in the store, so the worker settles it again. **A read of L1 that fails says nothing about a request**, so the worker does nothing until it works.
+
+### What it costs
+
+Settling is not free, and `RELAYER_MIN_PROFIT_WEI` does not include it. Without counting the calldata, one more request in a batch takes about 62,000 gas when others have the same app and payee, and about 95,000 when it is alone. With the gas prices of the Glamsterdam upgrade of L1, it takes about 151,000 and 207,000, and up to 374,000 for a new app and payee. Multiply that by the gas price at which you expect to settle. A request that does not pay for its share waits for cheaper gas.
+
+### Latency tips
+
+A request can have a tip for the prover that first proves its block. The vault gives it to that prover if it saw the proof before the deadline of the tip, and it only sees a proof when someone settles a request of the epoch or calls `recordProvenCheckpoint`.
+
+With `RELAYER_RECORD_PROOFS`, the relayer makes that call when a prover of `RELAYER_PROVER_IDS` was first and the tips that depend on it are worth more than the gas. It does not wait for `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`, since the tip has a deadline, but `L1_GAS_PRICE_MAX` applies. It is off by default because it spends ETH now for tips that are collected later. **Without it, a tip is usually lost**, unless someone else records the proof or settles a request of the epoch in time: tips have to be observed within a day, and the relayer settles after a week.
+
+If you change the ID of your prover, list the old one too in `RELAYER_PROVER_IDS` until its tips are collected.
+
+### Settlement metrics
+
+| Metric | What it says |
+|---|---|
+| `aztec.relayer.settlement.is_done` | 1 if nothing is owed for the requests in the store and all of that is final on L1. 0 if something may be, or if the relayer does not know: after a start, while it is stopped, and while it cannot read L1 or the store |
+| `aztec.relayer.settlement.open_count` | Requests that may still owe something, until a final L1 block says that they do not. Includes those that are not proven, and those that the vault does not settle yet |
+| `aztec.relayer.settlement.pending_count` | Those of them that could be settled now |
+| `aztec.relayer.settlement.owed` | What the vault owes for the ones that could be settled now, and as balances to collect, in ETH. **It can be 0 while others are not proven** |
+| `aztec.relayer.settlement.oldest_age` | Seconds since the L2 block of the oldest open request. An alert well above `RELAYER_SETTLEMENT_MAX_AGE_S` finds a request that is not proven or a relayer that cannot settle |
+| `aztec.relayer.settlement.outcome_count` | Final outcomes in `aztec.status`: `included`, `reverted` or `missed`, by what the transaction does in `aztec.l1.tx_type`: `settle`, `collect` or `record-proof` |
+| `aztec.relayer.settlement.cost` | ETH paid in fees, by what the transaction does |
+
+While the relayer cannot read L1 or the store, all of them except `is_done` keep their last value.
+
+### How to retire a relayer
+
+1. Set `RELAYER_EXECUTION_ROUTE` to `none` and restart the node, so that it does not execute more requests. If it collects the tips of a prover, stop that prover too.
+2. Leave the relayer on, with its accounts and its data directory, until `aztec.relayer.settlement.is_done` has been 1 for an hour. A tip only counts once the proof that won it is final on L1, which takes about 15 minutes.
+
+What costs more gas than it is worth is not settled or collected, so `is_done` can stay at 0. In that case `pending_count` is equal to `open_count`, and `owed` is what you give up if you stop. Tips worth less than 40,000 gas do not count, so do not stop the relayer while gas is much more expensive than usual.
 
 ## Adding components
 

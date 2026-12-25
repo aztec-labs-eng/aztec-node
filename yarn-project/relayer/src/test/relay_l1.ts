@@ -8,9 +8,9 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { RelayDeployerAbi, RelayDeployerBytecode } from '@aztec-labs/l1-contracts.js';
-import { type RelayDeployment, computeRelayContractAddresses } from '@aztec-labs/relay-lib';
+import { RELAY_VAULT_ABI, type RelayDeployment, computeRelayContractAddresses } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import type { Hex } from 'viem';
+import { type Hex, erc20Abi } from 'viem';
 import { foundry } from 'viem/chains';
 
 import type { RelayL1Contracts } from '../l1-state.js';
@@ -82,4 +82,24 @@ export async function startRelayL1({
     await anvil.stop();
     throw err;
   }
+}
+
+/** Gives AZTEC to the vault, as if it had been deposited, so that it can pay what tests make it owe. */
+export async function setVaultFunds({ publicClient, cheatCodes, contracts }: RelayL1, amount: bigint): Promise<void> {
+  const vault = contracts.vault.toString();
+  const token = await publicClient.readContract({ address: vault, abi: RELAY_VAULT_ABI, functionName: 'AZTEC' });
+  // The balances are the first thing in the storage of the token.
+  await cheatCodes.store(EthAddress.fromString(token), cheatCodes.keccak256(0n, BigInt(vault)), amount);
+}
+
+/** Returns the AZTEC of an address, apart from what it can collect. */
+export async function getTokens({ publicClient, contracts }: RelayL1, owner: EthAddress): Promise<bigint> {
+  const vault = contracts.vault.toString();
+  const token = await publicClient.readContract({ address: vault, abi: RELAY_VAULT_ABI, functionName: 'AZTEC' });
+  return publicClient.readContract({
+    address: token,
+    abi: erc20Abi,
+    functionName: 'balanceOf',
+    args: [owner.toString()],
+  });
 }

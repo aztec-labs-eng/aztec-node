@@ -2046,6 +2046,53 @@ export const RELAYER_EXECUTION_INCOME: MetricDefinition = {
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };
+export const RELAYER_SETTLEMENT_IS_DONE: MetricDefinition = {
+  name: 'aztec.relayer.settlement.is_done',
+  description:
+    'Whether nothing is owed to the relayer for the relay requests that it knows, as of the last L1 block (1), or ' +
+    'something may be, or it could not find out (0)',
+  valueType: ValueType.INT,
+};
+export const RELAYER_SETTLEMENT_OPEN_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.settlement.open_count',
+  description:
+    'Relay requests that may still owe something to the relayer, whether or not it can settle them now. They count ' +
+    'until their settlement is final on L1',
+  valueType: ValueType.INT,
+};
+export const RELAYER_SETTLEMENT_PENDING_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.settlement.pending_count',
+  description: 'Relay requests that the relayer could settle now to get paid',
+  valueType: ValueType.INT,
+};
+export const RELAYER_SETTLEMENT_OWED: MetricDefinition = {
+  name: 'aztec.relayer.settlement.owed',
+  description:
+    'Value in ETH at current prices of what the vault owes to the relayer: for requests that can be settled, or as a ' +
+    'balance to collect',
+  unit: 'eth',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_SETTLEMENT_OLDEST_AGE: MetricDefinition = {
+  name: 'aztec.relayer.settlement.oldest_age',
+  description:
+    'Time since the L2 block of the oldest relay request that may still owe something to the relayer, or 0 if none',
+  unit: 's',
+  valueType: ValueType.INT,
+};
+export const RELAYER_SETTLEMENT_OUTCOME_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.settlement.outcome_count',
+  description:
+    'Transactions of the relayer to the vault whose outcome is final, by what they do and by outcome: included, ' +
+    'reverted, or missed because another transaction used the nonce',
+  valueType: ValueType.INT,
+};
+export const RELAYER_SETTLEMENT_COST: MetricDefinition = {
+  name: 'aztec.relayer.settlement.cost',
+  description: 'ETH paid in fees by transactions of the relayer to the vault whose outcome is final, by what they do',
+  unit: 'eth',
+  valueType: ValueType.DOUBLE,
+};
 export const RELAYER_ACCOUNT_FREE_COUNT: MetricDefinition = {
   name: 'aztec.relayer.account.free_count',
   description: 'L1 accounts of the relayer that can sign a transaction now, whether or not they can afford it',

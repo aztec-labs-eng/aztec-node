@@ -1,6 +1,7 @@
 import { MockL2BlockSource } from '@aztec-labs/archiver/test';
 import { makeL1HttpTransport } from '@aztec-labs/ethereum/client';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
+import { getDefaultConfig } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
@@ -15,10 +16,12 @@ import { join } from 'path';
 import { createPublicClient, padHex } from 'viem';
 import { foundry } from 'viem/chains';
 
+import { relayerConfigMappings } from './config.js';
 import type { NodeDeployment } from './deployment.js';
 import { createRelayer } from './factory.js';
 import type { RelayerService } from './relayer-service.js';
 import type { RelayerSettings } from './settings.js';
+import { resolveRelaySettlementConfig } from './settlement-config.js';
 import { FakeRpcServer, type VaultBindings } from './test/fake_rpc_server.js';
 import { resolveRelayWorkerConfig } from './worker-config.js';
 
@@ -70,7 +73,7 @@ describe('relayer deployment', () => {
     await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
   });
 
-  const startRelayer = () => {
+  const startRelayer = (overrides: Partial<RelayerSettings> = {}) => {
     const keyStore: KeyStore = { schemaVersion: 1, remoteSigner: signer.url, relayer: { payee, publisher } };
     const config = {
       relayerEnabled: true,
@@ -85,6 +88,8 @@ describe('relayer deployment', () => {
       publishers: [publisher],
       worker: resolveRelayWorkerConfig(),
       sender: { route: { type: 'ordinary' }, minProfitWei: 0n },
+      settlement: resolveRelaySettlementConfig(getDefaultConfig(relayerConfigMappings)),
+      ...overrides,
     };
     relayer = createRelayer(config, settings, node, {
       l1Client,
@@ -113,6 +118,11 @@ describe('relayer deployment', () => {
       publishers: [publisher],
       payee,
     });
+  });
+
+  it('runs without executing requests', async () => {
+    l1.setContract(vault, bindings);
+    await waitForState(startRelayer({ sender: undefined }), 'running');
   });
 
   it.each([
