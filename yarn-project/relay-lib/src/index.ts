@@ -15,6 +15,7 @@ export * from './payload.js';
 export * from './payload_stream.js';
 export * from './quotes.js';
 export * from './references.js';
+export * from './settlement.js';
 export * from './target_args.js';
 export * from './withdrawal.js';
 export * from './witness.js';
