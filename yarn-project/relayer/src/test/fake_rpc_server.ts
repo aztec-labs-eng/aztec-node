@@ -11,7 +11,7 @@ const BINDINGS = ['ROLLUP', 'VERSION', 'LEDGER', 'INBOX', 'OUTBOX', 'AZTEC', 'GO
 /** What each getter of a vault returns: data, a revert, or nothing if undefined. */
 export type VaultBindings = Record<(typeof BINDINGS)[number], Hex | 'revert' | undefined>;
 
-type RpcRequest = { id: number; method: string; params: [{ to: Hex; data: Hex }] | [Hex] };
+type RpcRequest = { id: number; method: string; params?: [{ to: Hex; data: Hex }] | [Hex] };
 type RpcResponse = { result: unknown } | { error: { code: number; message: string } };
 
 /** JSON-RPC server that answers the calls that a relayer makes to L1 and to its remote signer. */
@@ -79,7 +79,7 @@ export class FakeRpcServer {
   }
 
   private handle({ method, params }: RpcRequest): RpcResponse {
-    const [param] = params;
+    const param = params?.[0];
     if (method === 'eth_getBlockByNumber') {
       return { result: { number: '0x1', hash: padHex('0xb1'), timestamp: '0x1', transactions: [] } };
     } else if (method === 'eth_getTransactionCount' || method === 'eth_getBalance') {
