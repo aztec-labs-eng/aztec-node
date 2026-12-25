@@ -11,13 +11,16 @@ pub contract RelayAppTest {
             address::{AztecAddress, EthAddress},
             hash::compute_l2_to_l1_message_hash,
             messaging::l2_to_l1_message::L2ToL1Message,
+            traits::ToField,
         },
     };
     use relay_ledger_contract::RelayLedger;
     use relay_request_lib::{
         ledger::{request_encoded_relay, request_proof, request_relay},
         payload::{MAX_PAYLOAD_BUCKET, MessageReference, RelayPayload, VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG},
+        request::RelayDeployment,
         terms::RelayTerms,
+        withdrawal::RelayWithdrawal,
     };
 
     /// Requests a call with one argument.
@@ -63,6 +66,47 @@ pub contract RelayAppTest {
             request_relay(self.context, ledger, terms, salt, payload),
             request_proof(self.context, ledger, salt, 300, terms.deadline),
         ]
+    }
+
+    /// Withdraws part of the balance, and requests the L1 call that finalizes the withdrawal.
+    #[external("private")]
+    fn withdraw_and_request_relay(
+        ledger: AztecAddress,
+        vault: EthAddress,
+        terms: RelayTerms,
+        salt: Field,
+        amount: u128,
+        recipient: EthAddress,
+    ) -> Field {
+        let l1_chain_id = self.context.chain_id();
+        let rollup_version = self.context.version();
+        let withdrawal_id = RelayWithdrawal { app: self.address, salt, amount, recipient }.id(
+            RelayDeployment { l1_chain_id, rollup_version, ledger, vault },
+        );
+        let message = MessageReference::new(compute_l2_to_l1_message_hash(
+            L2ToL1Message { recipient: vault, content: withdrawal_id }.scope(ledger),
+            rollup_version,
+            l1_chain_id,
+        ));
+        self.enqueue(RelayLedger::at(ledger).withdraw(amount, recipient, salt));
+
+        let payload = RelayPayload {
+            payload_type: VANILLA_PAYLOAD_TYPE,
+            target: vault,
+            // finalizeWithdrawal(bytes32,bytes32,uint128,address,(uint256,uint256,uint256,bytes32[])[])
+            selector: 0x809151b0,
+            flags: WITNESSES_FLAG,
+            fixed_args: self
+                .address
+                .to_field()
+                .to_be_bytes::<32>()
+                .concat(salt.to_be_bytes::<32>())
+                .concat((amount as Field).to_be_bytes::<32>())
+                .concat(recipient.to_field().to_be_bytes::<32>()),
+            messages: [message],
+            handler_data: [],
+        };
+        request_relay(self.context, ledger, terms, salt, payload)
     }
 
     /// Makes the same request twice.

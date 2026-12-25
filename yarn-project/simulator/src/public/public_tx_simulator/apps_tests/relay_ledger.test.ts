@@ -197,6 +197,54 @@ describe('Public TX simulator apps tests: RelayLedger contract', () => {
     expect(await getWrittenBalance(app, result)).toEqual(7n);
   });
 
+  describe('withdrawals', () => {
+    const app = AztecAddress.fromNumberUnsafe(77);
+    const recipient = EthAddress.fromNumber(0xbeef);
+
+    const withdraw = (...withdrawals: { amount: bigint; salt: number }[]) =>
+      tester.simulateTx(
+        sender,
+        /*setupCalls=*/ [],
+        withdrawals.map(({ amount, salt }) => ({
+          sender: app,
+          address: ledger,
+          fnName: 'withdraw',
+          args: [amount, recipient, salt],
+        })),
+        /*teardownCall=*/ undefined,
+        /*feePayer=*/ sender,
+        { nonRevertible: { nullifiers: [TX_NULLIFIER] } },
+      );
+
+    it('debit the app, and send a message to the vault next to the nullifier of its content', async () => {
+      await setBalance(app.toField(), 1000n);
+
+      const result = await withdraw({ amount: 300n, salt: 1 }, { amount: 300n, salt: 2 });
+
+      expect(result.revertCode.isOK()).toBe(true);
+      const { nullifiers, l2ToL1Msgs, publicLogs } = result.publicTxEffect;
+      expect(l2ToL1Msgs).toHaveLength(2);
+      const ids = l2ToL1Msgs.map(({ message }) => message.content);
+      expect(ids[0]).not.toEqual(ids[1]);
+      expect(l2ToL1Msgs).toEqual(ids.map(id => new ScopedL2ToL1Message(new L2ToL1Message(ledgerVault, id), ledger)));
+      expect(nullifiers).toEqual([TX_NULLIFIER, ...(await Promise.all(ids.map(id => siloNullifier(ledger, id))))]);
+      const { eventSelector } = RelayLedgerContract.events.WithdrawalRequested;
+      const tag = await computeLogTag(eventSelector.toField(), DomainSeparator.EVENT_LOG_TAG);
+      expect(publicLogs.map(log => log.getEmittedFields())).toEqual(
+        [1, 2].map(salt => [tag, app.toField(), new Fr(salt), new Fr(300), recipient.toField()]),
+      );
+      expect(await getWrittenBalance(app.toField(), result)).toEqual(400n);
+    });
+
+    it.each([
+      ['the balance does not cover it', { amount: 401n, salt: 2 }],
+      ['a later one repeats it', { amount: 600n, salt: 1 }],
+    ])('leave nothing if %s', async (_, second) => {
+      await setBalance(app.toField(), second.salt === 1 ? 1200n : 1000n);
+      await expectNothingRequested([app.toField()], await withdraw({ amount: 600n, salt: 1 }, second));
+    });
+  });
+
   describe('when a credit overflows the balance', () => {
     const app = Fr.fromHexString(credits[0].app);
     const amount = Fr.fromString(credits[0].amount);
