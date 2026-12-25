@@ -14,7 +14,7 @@ import {RollupDouble} from "./RollupDouble.sol";
  * their provers do not use them, but the getters of the version and of other contracts do.
  */
 abstract contract RollupFixture is Test {
-  string private constant ARTIFACTS = "../yarn-project/node_modules/@aztec-foundation/l1-artifacts/l1-contracts/out/";
+  string internal constant ARTIFACTS = "../yarn-project/node_modules/@aztec-foundation/l1-artifacts/l1-contracts/out/";
   uint256 internal constant ROLLUP_VERSION = 6;
 
   uint256 internal constant SLOT_DURATION = 72;
