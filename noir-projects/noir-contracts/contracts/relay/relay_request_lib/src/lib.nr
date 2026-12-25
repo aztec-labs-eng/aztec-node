@@ -27,6 +27,7 @@
 //!     let request_id = request_relay(self.context, ledger, terms, salt, payload);
 //! }
 //! ```
+pub mod gas;
 pub mod ledger;
 pub mod payload;
 pub mod request;

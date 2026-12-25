@@ -3,6 +3,7 @@ mod limits;
 pub mod vectors;
 
 use crate::{
+    gas::{max_overhead_gas, size_bounds},
     payload::{MessageReference, RelayPayload, VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG},
     request::{RelayDeployment, RelayRequest},
     terms::RelayTerms,
@@ -116,4 +117,11 @@ unconstrained fn check_boundary<let ArgsLen: u32, let MessageCount: u32, let Buc
     };
     assert_eq(payload.used_fields(), used_fields);
     assert_eq(crate::request::sha256_words(payload.encode::<Bucket>()), encoding_hash);
+}
+
+/// Checks the longest target arguments and executor calldata, and the overhead that results from them.
+unconstrained fn check_quote(params: (u32, u32, u8, u32), expected_sizes: (u32, u32), expected_gas: u32) {
+    let (max_args_len, fixed_args_len, flags, message_count) = params;
+    assert_eq(size_bounds(max_args_len, fixed_args_len, flags, message_count), expected_sizes);
+    assert_eq(max_overhead_gas(max_args_len, fixed_args_len, flags, message_count), expected_gas);
 }
