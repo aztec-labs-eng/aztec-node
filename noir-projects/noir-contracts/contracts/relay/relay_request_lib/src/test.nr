@@ -7,6 +7,7 @@ use crate::{
     payload::{MessageReference, RelayPayload, VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG},
     request::{RelayDeployment, RelayRequest},
     terms::RelayTerms,
+    withdrawal::RelayWithdrawal,
 };
 use aztec::protocol::{
     address::{AztecAddress, EthAddress},
@@ -52,6 +53,16 @@ pub struct CreditVector {
     pub content: Field,
 }
 
+/// A withdrawal with its commitments.
+pub struct WithdrawalVector {
+    pub deployment: RelayDeployment,
+    pub withdrawal: RelayWithdrawal,
+    pub domain: Field,
+    pub withdrawal_id: Field,
+    /// Hash of the message from the ledger to the vault.
+    pub leaf: Field,
+}
+
 unconstrained fn check_request<let ArgsLen: u32, let MessageCount: u32, let HandlerDataLen: u32>(
     vector: RequestVector<ArgsLen, MessageCount, HandlerDataLen>,
 ) {
@@ -59,7 +70,6 @@ unconstrained fn check_request<let ArgsLen: u32, let MessageCount: u32, let Hand
     let (a, b) = vector.terms.pack();
     let request = RelayRequest { app: vector.app, salt: vector.salt, payload_hash, a, b };
     let request_id = request.id(vector.deployment);
-    let message = L2ToL1Message { recipient: vector.deployment.vault, content: request_id };
 
     assert_eq(payload_hash, vector.payload_hash);
     assert_eq((a, b), (vector.a, vector.b));
@@ -67,14 +77,24 @@ unconstrained fn check_request<let ArgsLen: u32, let MessageCount: u32, let Hand
     assert_eq(vector.terms.reservation(), vector.reservation);
     assert_eq(vector.deployment.domain(), vector.domain);
     assert_eq(request_id, vector.request_id);
-    assert_eq(
-        compute_l2_to_l1_message_hash(
-            message.scope(vector.deployment.ledger),
-            vector.deployment.rollup_version,
-            vector.deployment.l1_chain_id,
-        ),
-        vector.leaf,
-    );
+    assert_eq(message_leaf(vector.deployment, request_id), vector.leaf);
+}
+
+unconstrained fn check_withdrawal(vector: WithdrawalVector) {
+    let withdrawal_id = vector.withdrawal.id(vector.deployment);
+    assert_eq(vector.deployment.withdrawal_domain(), vector.domain);
+    assert_eq(withdrawal_id, vector.withdrawal_id);
+    assert_eq(message_leaf(vector.deployment, withdrawal_id), vector.leaf);
+}
+
+/// Computes the hash of the message by which the ledger sends an ID to the vault.
+unconstrained fn message_leaf(deployment: RelayDeployment, id: Field) -> Field {
+    let message = L2ToL1Message { recipient: deployment.vault, content: id };
+    compute_l2_to_l1_message_hash(
+        message.scope(deployment.ledger),
+        deployment.rollup_version,
+        deployment.l1_chain_id,
+    )
 }
 
 unconstrained fn check_debit<let ArgsLen: u32, let MessageCount: u32, let HandlerDataLen: u32, let Bucket: u32>(

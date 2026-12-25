@@ -1,6 +1,6 @@
 # Relay Lib
 
-Codec for version 1 of relay requests, by which an L2 contract pays for an L1 call or for a fast proof. It also computes the gas that executions quote and charge. It is pure: it does not access the network or sign anything.
+Codec for version 1 of relay requests, by which an L2 contract pays for an L1 call or for a fast proof. It also computes the IDs of withdrawals from the relay ledger, and the gas that executions quote and charge. It is pure: it does not access the network or sign anything.
 
 | Module | What it covers |
 |---|---|
@@ -8,7 +8,7 @@ Codec for version 1 of relay requests, by which an L2 contract pays for an L1 ca
 | `commitments` | Request, withdrawal and message leaf hashes for a deployment, and the content of credits |
 | `payload`, `flags` | The L1 call that a request asks for, its hash, and the rules of each handler |
 | `payload_stream`, `references`, `debit_call` | How the payload and the core travel in the calldata of the ledger's public debit call |
-| `ledger` | Selectors of the ledger's debit function and event |
+| `ledger` | Selectors of the ledger's debit and withdrawal functions, and of their events |
 | `witness`, `target_args`, `executor` | The call to the L1 executor, and the arguments that the executor passes to the target |
 | `gas`, `gas_coefficients` | The most gas that the executor spends around the target call, what it charges, and the limit of the transactions to it |
 | `abi` | Interfaces of the L1 executor, with its metadata, and of the vault and resolver |
@@ -58,7 +58,7 @@ The formulas hold for any executor with the calldata of `IRelayExecutor`. What d
 | `requests.json` | More requests in the same layout: other deployments, handlers and terms |
 | `credits.json` | Content of the messages that credit an app, and the hash of their secret. The secret is public, and its hash is the protocol's hash of `[0]`, not zero. |
 | `debit_calls.json` | Arguments of the debit call without the function selector, and the bucket for payloads of boundary sizes |
-| `ledger_selectors.json` | Selectors of the ledger's debit function and event. A test compares them with the compiled contract. |
+| `ledger_selectors.json` | Selectors of the ledger's debit and withdrawal functions, and of their events. A test compares them with the compiled contract. |
 | `execute_calls.json` | Calldata of the executor, and the arguments that the target receives without its selector |
 | `gas.json` | Coefficients of the executor, and the quotes, metered sections, charges and payments that result from them, with their own inputs to reject |
 | `invalid_cases.json` | Inputs to reject. `operation` says how to read `input`, and `reason` is the one in `RelayCodecError`. |
@@ -71,4 +71,4 @@ The formulas hold for any executor with the calldata of `IRelayExecutor`. What d
 
 To add a case, append its inputs and run the tests with `AZTEC_GENERATE_TEST_DATA=1`, which fills in `expected` in all files but the agreed vectors, the invalid cases and the selectors. The metered sections in `gas.json` are not updated either, since TypeScript has no use for them. New cases fail in that run and pass in the next one. Check the new values with another implementation before committing them.
 
-The Solidity libraries `RelayRequestLib` and `RelayGasLib`, in `l1-contracts`, read the requests and the gas cases from these files in their tests. The tests of `RelayExecutor` read `execute_calls.json`, and `relay_executor.test.ts` runs the calldata of this package on that contract. The Noir library `relay_request_lib`, in `noir-projects/noir-contracts/contracts/relay`, is tested with the requests, debit calls and gas quotes, and the ledger with the credits too. Noir tests cannot read JSON, so `noir_vectors.test.ts` writes them to its `src/test/vectors.nr` when it runs with `AZTEC_GENERATE_TEST_DATA=1`, and fails in any other run if that file is out of date. After changing the fixtures, generate a second time, since the first run may read them before they are updated.
+The Solidity libraries `RelayRequestLib`, `RelayWithdrawalLib` and `RelayGasLib`, in `l1-contracts`, read the requests, the withdrawals and the gas cases from these files in their tests. The tests of `RelayExecutor` and `RelayVault` read `execute_calls.json`, and `relay_executor.test.ts` runs the calldata of this package on that contract. The Noir library `relay_request_lib`, in `noir-projects/noir-contracts/contracts/relay`, is tested with the requests, withdrawals, debit calls and gas quotes, and the ledger with the credits too. Noir tests cannot read JSON, so `noir_vectors.test.ts` writes them to its `src/test/vectors.nr` when it runs with `AZTEC_GENERATE_TEST_DATA=1`, and fails in any other run if that file is out of date. After changing the fixtures, generate a second time, since the first run may read them before they are updated.

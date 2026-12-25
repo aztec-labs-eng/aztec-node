@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "Selectors of the ledger's debit function, for payloads of all sizes, and of the event that it emits",
+  "description": "Selectors of the ledger's debit function, for payloads of all sizes, of its withdrawal function, and of the events that they emit",
   "entries": [
     {
       "contract": "ledger",
@@ -13,6 +13,18 @@
       "type": "event",
       "signature": "RelayRequested((Field),Field,Field,Field,Field)",
       "selector": "0xa30b9db8"
+    },
+    {
+      "contract": "ledger",
+      "type": "function",
+      "signature": "withdraw(u128,(Field),Field)",
+      "selector": "0x962a919d"
+    },
+    {
+      "contract": "ledger",
+      "type": "event",
+      "signature": "WithdrawalRequested((Field),Field,u128,(Field))",
+      "selector": "0x769ba89c"
     }
   ]
 }

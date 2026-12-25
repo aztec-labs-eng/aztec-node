@@ -1,23 +1,33 @@
 use aztec::protocol::{address::{AztecAddress, EthAddress}, hash::sha256_to_field, traits::ToField};
 
 global DOMAIN_TAG: str<14> = "AZTEC_RELAY_V1";
+global WITHDRAWAL_DOMAIN_TAG: str<25> = "AZTEC_RELAY_WITHDRAWAL_V1";
 
-/// The ledger and vault pair that a request belongs to.
+/// The ledger and vault pair that a request or withdrawal belongs to.
 #[derive(Eq)]
 pub struct RelayDeployment {
     pub l1_chain_id: Field,
     pub rollup_version: Field,
     /// The L2 contract that holds the balances of the apps.
     pub ledger: AztecAddress,
-    /// The L1 contract that settles requests.
+    /// The L1 contract that settles requests and pays withdrawals.
     pub vault: EthAddress,
 }
 
 impl RelayDeployment {
     /// Computes the domain separator of the requests of this deployment.
     pub fn domain(self) -> Field {
+        self.tagged_domain(DOMAIN_TAG)
+    }
+
+    /// Computes the domain separator of the withdrawals of this deployment.
+    pub fn withdrawal_domain(self) -> Field {
+        self.tagged_domain(WITHDRAWAL_DOMAIN_TAG)
+    }
+
+    fn tagged_domain<let N: u32>(self, tag: str<N>) -> Field {
         self.vault.validate();
-        let tag = DOMAIN_TAG.as_bytes();
+        let tag = tag.as_bytes();
         let mut tag_word = [0; 32];
         for i in 0..tag.len() {
             tag_word[i] = tag[i];

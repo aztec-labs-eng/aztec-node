@@ -10,6 +10,10 @@ use aztec::macros::aztec;
 /// balance of the app that calls it, and authorizes the paired L1 vault to pay that amount with an L2-to-L1 message.
 /// Apps make requests with the helpers in `relay_request_lib`.
 ///
+/// An app takes what it does not spend out of the ledger with [`withdraw`](RelayLedger::withdraw), and the vault pays
+/// it
+/// on L1.
+///
 /// The address of the vault is the `immutables_hash` of the ledger instance, so it is part of the address of the
 /// ledger.
 ///
@@ -27,9 +31,26 @@ use aztec::macros::aztec;
 /// Since anyone can deliver a credit, a transaction that delivers one next to other actions fails if somebody else
 /// delivers it first.
 ///
+/// ## Withdrawals
+///
+/// Only the app itself can withdraw its balance, by calling this contract. So an app that has no function for it can
+/// only spend its balance on requests, whoever deposited it.
+///
+/// A withdrawal leaves the balance at once, and cannot be cancelled. It never takes what is reserved for requests.
+/// After
+/// its epoch is proven, anyone can finalize it on the vault, which then pays the whole amount to the recipient. There
+/// is
+/// no deadline.
+///
+/// An app can also request the L1 call that finalizes its withdrawal, in the same transaction or later. If somebody
+/// else
+/// finalizes it first, that call fails and the request returns to the app as a credit, like any other that was not
+/// executed. An app that has to leave with nothing behind should finalize its last withdrawal without paying for a
+/// request, since what a request does not use comes back as another credit.
+///
 /// ## Limits
 ///
-/// - A transaction can send 8 messages to L1, so it can make up to 8 requests, less the other messages that it sends.
+/// - A transaction can send 8 messages to L1. Each request and each withdrawal sends one.
 /// - A request takes 7 fields of public calldata plus the size of its payload. The protocol limits the calldata of all
 ///   the public calls of a transaction to 16,000 fields, which is enough for 7 of the largest requests.
 /// - Nodes reject transactions over 512 KiB, which is a lower limit: 6 of the largest requests, which leave less than
@@ -48,10 +69,10 @@ pub contract RelayLedger {
     };
     use aztec::{
         macros::{events::event, functions::{external, internal, only_self, view}, storage::storage},
-        protocol::address::AztecAddress,
+        protocol::address::{AztecAddress, EthAddress},
         state_vars::{Map, PublicMutable},
     };
-    use relay_request_lib::terms::RelayTerms;
+    use relay_request_lib::{request::RelayDeployment, terms::RelayTerms, withdrawal::RelayWithdrawal};
 
     /// A request was paid for. It has all that is needed to settle the request on L1, but not its payload.
     #[event]
@@ -61,6 +82,15 @@ pub contract RelayLedger {
         payload_hash: Field,
         a: Field,
         b: Field,
+    }
+
+    /// An app withdrew part of its balance. It has all that is needed to finalize the withdrawal on L1.
+    #[event]
+    pub struct WithdrawalRequested {
+        app: AztecAddress,
+        salt: Field,
+        amount: u128,
+        recipient: EthAddress,
     }
 
     #[storage]
@@ -183,6 +213,41 @@ pub contract RelayLedger {
         self.internal.increase_balance(app, amount);
     }
 
+    /// Takes `amount` from the balance of the caller, and authorizes the vault to pay it to `recipient` on L1.
+    ///
+    /// The caller has to be visible. Nobody can change the recipient later, not even the app: what is sent to an
+    /// account
+    /// that cannot use it is lost.
+    ///
+    /// `salt` tells apart the withdrawals of the caller. This function rejects a withdrawal that repeats the salt, the
+    /// amount and the recipient of an earlier one.
+    #[external("public")]
+    fn withdraw(amount: u128, recipient: EthAddress, salt: Field) {
+        let app = self.context.maybe_msg_sender().expect(f"Withdrawals need a visible caller");
+        let vault = get_vault_in_public(self.address);
+        assert(amount != 0, "Cannot withdraw a zero amount");
+        // Public functions do not check the range of addresses in their arguments.
+        recipient.validate();
+        assert(!recipient.is_zero(), "Cannot withdraw to the zero address");
+        assert(recipient != vault, "Cannot withdraw to the vault");
+
+        let balance = self.storage.balances.at(app);
+        let available = balance.read();
+        assert(available >= amount, "Insufficient balance for the withdrawal");
+        balance.write(available - amount);
+
+        let deployment = RelayDeployment {
+            l1_chain_id: self.context.chain_id(),
+            rollup_version: self.context.version(),
+            ledger: self.address,
+            vault,
+        };
+        let withdrawal_id = RelayWithdrawal { app, salt, amount, recipient }.id(deployment);
+        self.context.push_nullifier_unsafe(withdrawal_id);
+        self.context.message_portal(vault, withdrawal_id);
+        self.emit(WithdrawalRequested { app, salt, amount, recipient });
+    }
+
     #[internal("public")]
     fn increase_balance(app: AztecAddress, amount: u128) {
         let balance = self.storage.balances.at(app);
@@ -190,7 +255,7 @@ pub contract RelayLedger {
         balance.write(balance.read() + amount);
     }
 
-    /// Returns what an app can spend on requests, in AZTEC base units.
+    /// Returns what an app can spend on requests or withdraw, in AZTEC base units.
     #[external("public")]
     #[view]
     fn balance_of(app: AztecAddress) -> u128 {

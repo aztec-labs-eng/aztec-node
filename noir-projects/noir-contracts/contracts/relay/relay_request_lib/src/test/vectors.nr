@@ -356,6 +356,28 @@ pub mod requests {
     }
 }
 
+/// Withdrawals with their commitments.
+pub mod withdrawals {
+    use crate::{request::RelayDeployment, test::{check_withdrawal, WithdrawalVector}, withdrawal::RelayWithdrawal};
+    use aztec::protocol::{address::{AztecAddress, EthAddress}, traits::FromField};
+
+    pub fn withdrawal() -> WithdrawalVector {
+        // noir-fmt:ignore
+        WithdrawalVector {
+            deployment: RelayDeployment { l1_chain_id: 1, rollup_version: 6, ledger: AztecAddress::from_field(0x0000000000000000000000000000000000000000000000000000000000000002), vault: EthAddress::from_field(0x0000000000000000000000000000000000000003) },
+            withdrawal: RelayWithdrawal { app: AztecAddress::from_field(0x0000000000000000000000000000000000000000000000000000000000000004), salt: 0x0000000000000000000000000000000000000000000000000000000000000005, amount: 6, recipient: EthAddress::from_field(0x0000000000000000000000000000000000000007) },
+            domain: 0x0047280941610504b173abec851dd36c45ed60d2aed71651ef5cbb92b62568d1,
+            withdrawal_id: 0x00f0c29441c1b72f923a58040f07fac51edd0f2e8e3613aa8bd743091e05bd8a,
+            leaf: 0x0040c7475803c401a2c12118991d9b475b5458442f926ef59ff1ec9f0cb07e8b,
+        }
+    }
+
+    #[test]
+    unconstrained fn reproduces_withdrawal() {
+        check_withdrawal(withdrawal());
+    }
+}
+
 /// Requests with the arguments of the public call that debits the app.
 pub mod debit_calls {
     use crate::{payload::{MessageReference, RelayPayload}, terms::RelayTerms, test::{check_debit, DebitVector}};
