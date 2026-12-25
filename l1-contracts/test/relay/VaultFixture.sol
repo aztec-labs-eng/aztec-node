@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity >=0.8.27;
 
+import {RelayDeployer} from "@aztec-node/relay/RelayDeployer.sol";
 import {RelayExecutor} from "@aztec-node/relay/RelayExecutor.sol";
 import {RelayVault} from "@aztec-node/relay/RelayVault.sol";
 import {IAztecRollup} from "@aztec-node/relay/interfaces/IAztecRollup.sol";
@@ -38,9 +39,10 @@ abstract contract VaultFixture is ExecutorFixture {
     vm.mockCall(address(rollup), abi.encodeCall(IAztecRollup.getInbox, ()), abi.encode(inbox));
     vm.mockCall(address(rollup), abi.encodeCall(IAztecRollup.getFeeAsset, ()), abi.encode(token));
 
-    vault = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
-    executor = new RelayExecutor(rollup, LEDGER, vault, 0);
-    relayVault = new RelayVault(rollup, LEDGER, governance, address(executor));
+    vault = vm.computeCreateAddress(vm.computeCreateAddress(address(this), vm.getNonce(address(this))), 2);
+    RelayDeployer deployer = new RelayDeployer(rollup, LEDGER, governance, vault);
+    executor = RelayExecutor(deployer.EXECUTOR());
+    relayVault = RelayVault(deployer.VAULT());
     assertEq(address(relayVault), vault, "address of the vault");
   }
 
