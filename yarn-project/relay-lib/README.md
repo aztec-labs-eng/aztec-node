@@ -15,6 +15,8 @@ Codec for version 1 of relay requests, by which an L2 contract pays for an L1 ca
 | `deployment` | The addresses of the L1 contracts, before they are deployed |
 | `gas`, `gas_coefficients` | The most gas that the executor spends around the target call, what it charges, and the limit of the transactions to it |
 | `quotes` | What a request can cost to its app, what it costs once it ends, and the gas to settle it |
+| `record`, `state`, `retry` | What to keep of a request, how each of its parts is, and another request for the same call |
+| `settlement`, `credits` | The calls to the vault that settle requests and send credits, and the credits that it sent |
 | `abi` | Interfaces of the L1 executor, with its metadata, and of the vault and resolver |
 
 Every rejection is a `RelayCodecError` with a `reason` to branch on.
@@ -63,6 +65,35 @@ Contracts that build their own payload with the Noir library `relay_request_lib`
 | How much gas does it take to settle it? | `computeMaxSettlementGas([{ terms }])`, paid in ETH by whoever sends the transaction |
 
 `computeMaxSettlementGas` assumes that the vault never paid the app, the relayer or the prover before, and uses the higher gas prices of Amsterdam. Other settlements take much less. A refund that is worth less than its gas can wait, since the vault sets no deadline for it, and one more request in a batch costs less than one alone.
+
+## Getting the money back
+
+What an app does not spend goes back to its balance in the ledger, but only once someone settles the request. Relayers settle the requests that pay them, and **have no reason to settle one that expired without paying anyone**. Its app or its wallet has to be able to do it. Anyone can send the transactions. Save a record of each request before sending its L2 transaction:
+
+```typescript
+const text = serializeRelayRequestRecord(createRelayRequestRecord(deployment, request, txHash));
+```
+
+The record is enough after the nodes drop the transaction, since they keep the messages that it sent. It has the hash of the transaction, so replace it if the transaction is sent again with other fees.
+
+```typescript
+const record = parseRelayRequestRecord(text);
+const { txHash, messageHash } = getSettlementMessage(record);
+const witness = await node.getL2ToL1MembershipWitness(txHash, messageHash); // Undefined until its epoch is proven
+const settlement = encodeSettle([buildSettlementItem(record, toOutboxWitness(witness))]); // Call to the vault
+const push = encodePushCredits(record.core.app); // Call to the vault, once it is settled
+const credits = findSentCredits(receipt.logs, record.core.app, record.deployment); // From the receipt of that call
+```
+
+Each credit is then an argument list for `credit_public` or `credit_private` in the ledger, as soon as the node has its message. `pushCredits` sends the credits of all the settled requests of the app together, so a credit does not belong to one request.
+
+`getRelayRequestState(terms, facts)` tells how a request is, from what the caller reads on both chains. Its three parts do not wait for each other: a request can expire and still pay for a fast proof, or be executed and lose that tip. The state does not tell whether the vault accepts a settlement now: simulate it. A request for an executor that the vault does not have can be settled after its deadline, as any other that was not executed.
+
+### Requesting an exit again
+
+If nobody executes an exit, its messages are still there. `buildRetryRequest(record, { salt, anchorTimestamp }, terms)` makes a request for the same call with other terms, which references the messages by the transaction of the first one. The app needs a function that requests it without sending the messages again.
+
+There is no need to wait for the first request to expire. If both are open, the first execution consumes the messages, and the other one fails and does not get paid, so the exit is released once and the app gets the funds of the other request back after its deadline. That depends on the target: it has to consume the messages, as portals do with the Outbox.
 
 ## Reading a request from L2
 
