@@ -172,15 +172,20 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
     const localData: L2BlockStreamLocalDataProvider = {
       getL2Tips: () => {
         this.startPass();
-        return this.attempt(() => store.getL2Tips());
+        return this.attempt(async () => {
+          if (this.failure) {
+            // The stream does not repeat an event that failed after its block was saved.
+            await this.retryMissingPayloads();
+          }
+          return store.getL2Tips();
+        });
       },
       getL2BlockHash: number => this.attempt(() => store.getL2BlockHash(number)),
     };
     const stream = new EventDrivenL2BlockStream(blockSource, localData, this, this.log.createChild('block-stream'), {
       pollIntervalMS: pollIntervalMs,
       batchSize: BLOCK_BATCH_SIZE,
-      // Only applies while the store is empty.
-      startingBlock: finalized.block.number,
+      startingBlock: saved.proposed.number === 0 ? finalized.block.number : undefined,
     });
     this.resources.defer(() => stream.stop());
     if (this.isStopping) {
@@ -342,18 +347,17 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
    * a block of the old chain, the stream would only compare the second one from then on, and never fix the first.
    */
   private async checkFollowsSavedBlock(block: L2Block): Promise<void> {
-    const previousNumber = block.number - 1;
-    const previousHash = previousNumber > 0 && (await this.getOpen().store.getL2BlockHash(previousNumber));
-    // There is none if this is the first block that it saves.
-    if (previousHash) {
-      const previous = await this.deps.blockSource.getBlockData({ hash: BlockHash.fromString(previousHash) });
-      if (!previous?.archive.root.equals(block.header.lastArchive.root)) {
-        this.log.verbose(`L2 block ${block.number} does not follow the last one saved, since the chain changed`, {
-          blockNumber: block.number,
-          previousHash,
-        });
-        throw new AbortError();
-      }
+    const { proposed: saved } = await this.getOpen().store.getL2Tips();
+    if (saved.number === 0) {
+      return;
+    }
+    const previous = await this.deps.blockSource.getBlockData({ hash: BlockHash.fromString(saved.hash) });
+    if (!previous?.archive.root.equals(block.header.lastArchive.root)) {
+      this.log.verbose(`L2 block ${block.number} does not follow the last one saved, since the chain changed`, {
+        blockNumber: block.number,
+        saved,
+      });
+      throw new AbortError();
     }
   }
 

@@ -514,6 +514,21 @@ describe('RelayRequestTracker', () => {
     });
   });
 
+  it('takes the whole new chain if a reorg that came while it was off undid all that it had', async () => {
+    const calls = times(3, () => makeCall());
+    await addBlock();
+    await addBlock();
+    await start();
+    await tracker.stop();
+    blockSource.removeBlocks(2);
+    for (const call of calls) {
+      await addBlock(await makeTx([call]));
+    }
+    blockSource.setFinalizedBlockNumber(2);
+    await start();
+    await expect(getCores()).resolves.toEqual(calls.map(({ core }) => core));
+  });
+
   it('stops in the middle of a block, and goes on from it later', async () => {
     const calls = times(4, () => makeCall());
     const txs = await timesAsync(4, i => makeTx([calls[i]]));
@@ -599,7 +614,7 @@ describe('RelayRequestTracker', () => {
       await expect(getSavedBlock()).resolves.toEqual(2);
     });
 
-    it('works again even if the chain does not change', async () => {
+    it('tries again to save the payloads of earlier blocks, even if the chain does not change', async () => {
       const call = makeCall();
       const tx = await makeTx([call]);
       await addBlock(tx);
@@ -610,13 +625,16 @@ describe('RelayRequestTracker', () => {
       await tracker.sync();
       expect(tracker.getHealth()).toEqual({ isWorking: false, lastError });
 
-      addToStore.mockRestore();
       dateProvider.setTime(6000);
       await tracker.sync();
       await tracker.sync();
-      expect(tracker.getHealth()).toEqual({ isWorking: true, lastError });
-      await addBlock();
+      expect(tracker.getHealth()).toEqual({ isWorking: false, lastError: { ...lastError, timestamp: 6000 } });
+
+      addToStore.mockRestore();
+      dateProvider.setTime(7000);
       await tracker.sync();
+      await tracker.sync();
+      expect(tracker.getHealth()).toEqual({ isWorking: true, lastError: { ...lastError, timestamp: 6000 } });
       await expect(getPayload(call.core)).resolves.toMatchObject({ status: 'available' });
     });
 
