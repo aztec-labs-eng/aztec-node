@@ -788,26 +788,26 @@ mod gas {
 
     #[test]
     unconstrained fn has_the_shared_coefficients() {
-        assert_eq(coefficients::UNMEASURED_GAS, 120000);
-        assert_eq(coefficients::METERED_BASE_GAS, 60000);
-        assert_eq(coefficients::EXPOSE_CONTEXT_GAS, 2000);
-        assert_eq(coefficients::PER_MESSAGE_GAS, 2000);
-        assert_eq(coefficients::PER_CALLDATA_WORD_GAS, 30);
-        assert_eq(coefficients::PER_TARGET_ARGS_WORD_GAS, 10);
-        assert_eq(coefficients::REQUEST_PROOF_GAS, 30000);
-        assert_eq(coefficients::BASE_MEMORY_WORDS, 64);
+        assert_eq(coefficients::UNMEASURED_GAS, 115100);
+        assert_eq(coefficients::METERED_BASE_GAS, 49000);
+        assert_eq(coefficients::EXPOSE_CONTEXT_GAS, 1800);
+        assert_eq(coefficients::PER_MESSAGE_GAS, 3700);
+        assert_eq(coefficients::PER_CALLDATA_WORD_GAS, 16);
+        assert_eq(coefficients::PER_TARGET_ARGS_WORD_GAS, 8);
+        assert_eq(coefficients::REQUEST_PROOF_GAS, 51000);
+        assert_eq(coefficients::BASE_MEMORY_WORDS, 96);
     }
 
     #[test]
     unconstrained fn quotes_flags_0() {
         let params = (4096, 160, 0x00, 0);
-        check_quote(params, (160, 740), 213905);
+        check_quote(params, (160, 740), 197769);
     }
 
     #[test]
     unconstrained fn quotes_flags_1() {
         let params = (4096, 160, 0x01, 1);
-        check_quote(params, (1280, 1668), 232197);
+        check_quote(params, (1280, 1668), 217292);
     }
 
     #[test]
@@ -825,13 +825,13 @@ mod gas {
     #[test]
     unconstrained fn quotes_flags_4() {
         let params = (4096, 160, 0x04, 0);
-        check_quote(params, (160, 740), 215905);
+        check_quote(params, (160, 740), 199569);
     }
 
     #[test]
     unconstrained fn quotes_flags_5() {
         let params = (4096, 160, 0x05, 1);
-        check_quote(params, (1280, 1668), 234197);
+        check_quote(params, (1280, 1668), 219092);
     }
 
     #[test]
@@ -849,13 +849,13 @@ mod gas {
     #[test]
     unconstrained fn quotes_flags_8() {
         let params = (4096, 160, 0x08, 0);
-        check_quote(params, (160, 1668), 259723);
+        check_quote(params, (160, 1668), 264184);
     }
 
     #[test]
     unconstrained fn quotes_flags_9() {
         let params = (4096, 160, 0x09, 1);
-        check_quote(params, (1280, 2596), 278021);
+        check_quote(params, (1280, 2596), 283714);
     }
 
     #[test]
@@ -873,13 +873,13 @@ mod gas {
     #[test]
     unconstrained fn quotes_flags_c() {
         let params = (4096, 160, 0x0c, 0);
-        check_quote(params, (160, 1668), 261723);
+        check_quote(params, (160, 1668), 265984);
     }
 
     #[test]
     unconstrained fn quotes_flags_d() {
         let params = (4096, 160, 0x0d, 1);
-        check_quote(params, (1280, 2596), 280021);
+        check_quote(params, (1280, 2596), 285514);
     }
 
     #[test]
@@ -921,25 +921,25 @@ mod gas {
     #[test]
     unconstrained fn quotes_two_messages() {
         let params = (4096, 160, 0x01, 2);
-        check_quote(params, (2368, 2564), 249944);
+        check_quote(params, (2368, 2564), 236288);
     }
 
     #[test]
     unconstrained fn quotes_three_messages() {
         let params = (4096, 160, 0x01, 3);
-        check_quote(params, (3456, 3492), 268253);
+        check_quote(params, (3456, 3492), 255830);
     }
 
     #[test]
     unconstrained fn quotes_no_arguments() {
         let params = (0, 0, 0x00, 0);
-        check_quote(params, (0, 580), 211112);
+        check_quote(params, (0, 580), 195054);
     }
 
     #[test]
     unconstrained fn quotes_resolved_empty_only() {
         let params = (32, 0, 0x02, 0);
-        check_quote(params, (32, 580), 211125);
+        check_quote(params, (32, 580), 195066);
     }
 
     #[test]
@@ -951,43 +951,43 @@ mod gas {
     #[test]
     unconstrained fn quotes_shortest_path_only() {
         let params = (544, 160, 0x01, 1);
-        check_quote(params, (544, 932), 219339);
+        check_quote(params, (544, 932), 204796);
     }
 
     #[test]
     unconstrained fn quotes_one_byte_below_a_sibling() {
         let params = (575, 160, 0x01, 1);
-        check_quote(params, (544, 932), 219339);
+        check_quote(params, (544, 932), 204796);
     }
 
     #[test]
     unconstrained fn quotes_one_more_sibling() {
         let params = (576, 160, 0x01, 1);
-        check_quote(params, (576, 964), 219897);
+        check_quote(params, (576, 964), 205340);
     }
 
     #[test]
     unconstrained fn quotes_longest_path_exact() {
         let params = (1280, 160, 0x01, 1);
-        check_quote(params, (1280, 1668), 232197);
+        check_quote(params, (1280, 1668), 217292);
     }
 
     #[test]
     unconstrained fn quotes_one_byte_below_the_longest_path() {
         let params = (1279, 160, 0x01, 1);
-        check_quote(params, (1248, 1636), 231637);
+        check_quote(params, (1248, 1636), 216749);
     }
 
     #[test]
     unconstrained fn quotes_eight_shortest_paths_only() {
         let params = (2848, 0, 0x01, 8);
-        check_quote(params, (2848, 1988), 252327);
+        check_quote(params, (2848, 1988), 249092);
     }
 
     #[test]
     unconstrained fn quotes_tuple_minimum() {
         let params = (640, 160, 0x03, 1);
-        check_quote(params, (640, 932), 219379);
+        check_quote(params, (640, 932), 204831);
     }
 
     #[test]

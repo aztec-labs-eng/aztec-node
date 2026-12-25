@@ -2,14 +2,16 @@
   "schemaVersion": 1,
   "description": "Gas quotes, charges and payments of executions",
   "coefficients": {
-    "unmeasuredGas": "120000",
-    "meteredBaseGas": "60000",
-    "exposeContextGas": "2000",
-    "perMessageGas": "2000",
-    "perCalldataWordGas": "30",
-    "perTargetArgsWordGas": "10",
-    "requestProofGas": "30000",
-    "baseMemoryWords": "64"
+    "unmeasuredGas": "115100",
+    "meteredBaseGas": "49000",
+    "exposeContextGas": "1800",
+    "perMessageGas": "3700",
+    "perCalldataWordGas": "16",
+    "perTargetArgsWordGas": "8",
+    "requestProofGas": "51000",
+    "baseMemoryWords": "96",
+    "callGas": "5000",
+    "finishGas": "150000"
   },
   "quotes": [
     {
@@ -25,8 +27,8 @@
       "expected": {
         "maxTargetArgsLength": "160",
         "maxCalldataLength": "740",
-        "maxOverheadGas": "213905",
-        "maxTotalGasLimit": "513905"
+        "maxOverheadGas": "197769",
+        "maxTotalGasLimit": "497769"
       }
     },
     {
@@ -42,8 +44,8 @@
       "expected": {
         "maxTargetArgsLength": "1280",
         "maxCalldataLength": "1668",
-        "maxOverheadGas": "232197",
-        "maxTotalGasLimit": "532197"
+        "maxOverheadGas": "217292",
+        "maxTotalGasLimit": "517292"
       }
     },
     {
@@ -93,8 +95,8 @@
       "expected": {
         "maxTargetArgsLength": "160",
         "maxCalldataLength": "740",
-        "maxOverheadGas": "215905",
-        "maxTotalGasLimit": "515905"
+        "maxOverheadGas": "199569",
+        "maxTotalGasLimit": "499569"
       }
     },
     {
@@ -110,8 +112,8 @@
       "expected": {
         "maxTargetArgsLength": "1280",
         "maxCalldataLength": "1668",
-        "maxOverheadGas": "234197",
-        "maxTotalGasLimit": "534197"
+        "maxOverheadGas": "219092",
+        "maxTotalGasLimit": "519092"
       }
     },
     {
@@ -161,8 +163,8 @@
       "expected": {
         "maxTargetArgsLength": "160",
         "maxCalldataLength": "1668",
-        "maxOverheadGas": "259723",
-        "maxTotalGasLimit": "559723"
+        "maxOverheadGas": "264184",
+        "maxTotalGasLimit": "564184"
       }
     },
     {
@@ -178,8 +180,8 @@
       "expected": {
         "maxTargetArgsLength": "1280",
         "maxCalldataLength": "2596",
-        "maxOverheadGas": "278021",
-        "maxTotalGasLimit": "578021"
+        "maxOverheadGas": "283714",
+        "maxTotalGasLimit": "583714"
       }
     },
     {
@@ -229,8 +231,8 @@
       "expected": {
         "maxTargetArgsLength": "160",
         "maxCalldataLength": "1668",
-        "maxOverheadGas": "261723",
-        "maxTotalGasLimit": "561723"
+        "maxOverheadGas": "265984",
+        "maxTotalGasLimit": "565984"
       }
     },
     {
@@ -246,8 +248,8 @@
       "expected": {
         "maxTargetArgsLength": "1280",
         "maxCalldataLength": "2596",
-        "maxOverheadGas": "280021",
-        "maxTotalGasLimit": "580021"
+        "maxOverheadGas": "285514",
+        "maxTotalGasLimit": "585514"
       }
     },
     {
@@ -365,8 +367,8 @@
       "expected": {
         "maxTargetArgsLength": "2368",
         "maxCalldataLength": "2564",
-        "maxOverheadGas": "249944",
-        "maxTotalGasLimit": "549944"
+        "maxOverheadGas": "236288",
+        "maxTotalGasLimit": "536288"
       }
     },
     {
@@ -382,8 +384,8 @@
       "expected": {
         "maxTargetArgsLength": "3456",
         "maxCalldataLength": "3492",
-        "maxOverheadGas": "268253",
-        "maxTotalGasLimit": "568253"
+        "maxOverheadGas": "255830",
+        "maxTotalGasLimit": "555830"
       }
     },
     {
@@ -399,8 +401,8 @@
       "expected": {
         "maxTargetArgsLength": "0",
         "maxCalldataLength": "580",
-        "maxOverheadGas": "211112",
-        "maxTotalGasLimit": "511112"
+        "maxOverheadGas": "195054",
+        "maxTotalGasLimit": "495054"
       }
     },
     {
@@ -416,8 +418,8 @@
       "expected": {
         "maxTargetArgsLength": "32",
         "maxCalldataLength": "580",
-        "maxOverheadGas": "211125",
-        "maxTotalGasLimit": "511125"
+        "maxOverheadGas": "195066",
+        "maxTotalGasLimit": "495066"
       }
     },
     {
@@ -450,8 +452,8 @@
       "expected": {
         "maxTargetArgsLength": "544",
         "maxCalldataLength": "932",
-        "maxOverheadGas": "219339",
-        "maxTotalGasLimit": "519339"
+        "maxOverheadGas": "204796",
+        "maxTotalGasLimit": "504796"
       }
     },
     {
@@ -467,8 +469,8 @@
       "expected": {
         "maxTargetArgsLength": "544",
         "maxCalldataLength": "932",
-        "maxOverheadGas": "219339",
-        "maxTotalGasLimit": "519339"
+        "maxOverheadGas": "204796",
+        "maxTotalGasLimit": "504796"
       }
     },
     {
@@ -484,8 +486,8 @@
       "expected": {
         "maxTargetArgsLength": "576",
         "maxCalldataLength": "964",
-        "maxOverheadGas": "219897",
-        "maxTotalGasLimit": "519897"
+        "maxOverheadGas": "205340",
+        "maxTotalGasLimit": "505340"
       }
     },
     {
@@ -501,8 +503,8 @@
       "expected": {
         "maxTargetArgsLength": "1280",
         "maxCalldataLength": "1668",
-        "maxOverheadGas": "232197",
-        "maxTotalGasLimit": "532197"
+        "maxOverheadGas": "217292",
+        "maxTotalGasLimit": "517292"
       }
     },
     {
@@ -518,8 +520,8 @@
       "expected": {
         "maxTargetArgsLength": "1248",
         "maxCalldataLength": "1636",
-        "maxOverheadGas": "231637",
-        "maxTotalGasLimit": "531637"
+        "maxOverheadGas": "216749",
+        "maxTotalGasLimit": "516749"
       }
     },
     {
@@ -535,8 +537,8 @@
       "expected": {
         "maxTargetArgsLength": "2848",
         "maxCalldataLength": "1988",
-        "maxOverheadGas": "252327",
-        "maxTotalGasLimit": "552327"
+        "maxOverheadGas": "249092",
+        "maxTotalGasLimit": "549092"
       }
     },
     {
@@ -552,8 +554,8 @@
       "expected": {
         "maxTargetArgsLength": "640",
         "maxCalldataLength": "932",
-        "maxOverheadGas": "219379",
-        "maxTotalGasLimit": "519379"
+        "maxOverheadGas": "204831",
+        "maxTotalGasLimit": "504831"
       }
     },
     {
@@ -654,7 +656,7 @@
       "calldataLength": "1668",
       "measuredGas": "150000",
       "expected": {
-        "reimbursableGas": "317688"
+        "reimbursableGas": "312788"
       }
     },
     {
@@ -674,7 +676,7 @@
       "calldataLength": "580",
       "measuredGas": "0",
       "expected": {
-        "reimbursableGas": "150280"
+        "reimbursableGas": "145380"
       }
     },
     {

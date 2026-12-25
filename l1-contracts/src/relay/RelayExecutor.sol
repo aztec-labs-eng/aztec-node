@@ -6,6 +6,7 @@ import {IAztecRollup} from "@aztec-node/relay/interfaces/IAztecRollup.sol";
 import {IRelayExecutor, RelayCall} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
 import {IRelayExecutorMetadata} from "@aztec-node/relay/interfaces/IRelayExecutorMetadata.sol";
 import {CallDescriptor, RelayCallLib} from "@aztec-node/relay/libraries/RelayCallLib.sol";
+import {RelayGasCoefficients} from "@aztec-node/relay/libraries/RelayGasCoefficients.sol";
 import {GasPrices, OverheadParams, RelayGasLib} from "@aztec-node/relay/libraries/RelayGasLib.sol";
 import {RelayRequestLib, RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
 import {RelayExecutionContext} from "@aztec-node/relay/RelayExecutionContext.sol";
@@ -40,13 +41,6 @@ contract RelayExecutor is RelayExecutionContext, IRelayExecutor, IRelayExecutorM
   }
 
   uint256 private constant PAYLOAD_HASH_BITS = 248;
-
-  /// @dev Bound on the gas between the check of the gas left and the start of the target, besides what the target gets.
-  /// Most of it is for a target that delegates to the code of another account, which can be cold.
-  uint256 private constant CALL_GAS = 5000;
-  /// @dev Bound on the gas from the end of the target call to the end of the execution. Writing the receipt takes most
-  /// of it, and costs several times more after Amsterdam.
-  uint256 private constant FINISH_GAS = 150_000;
 
   uint256 private constant MAX_REVERT_DATA_LENGTH = 256;
 
@@ -275,7 +269,8 @@ contract RelayExecutor is RelayExecutionContext, IRelayExecutor, IRelayExecutorM
 
   /// @dev A call keeps 1/64 of the gas left, and silently gives the target less than asked if the rest is not enough
   function requireGasFor(uint256 _targetGas) private view {
-    uint256 requiredGas = _targetGas + CALL_GAS + Math.max(Math.ceilDiv(_targetGas, 63), FINISH_GAS);
+    uint256 requiredGas = _targetGas + RelayGasCoefficients.CALL_GAS
+      + Math.max(Math.ceilDiv(_targetGas, 63), RelayGasCoefficients.FINISH_GAS);
     uint256 availableGas = gasleft();
     require(availableGas >= requiredGas, RelayExecutor__InsufficientGas(availableGas, requiredGas));
   }
