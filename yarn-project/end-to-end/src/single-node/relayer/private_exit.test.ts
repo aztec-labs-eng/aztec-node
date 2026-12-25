@@ -30,14 +30,14 @@ describe('single-node/relayer/private_exit', () => {
   it('executes a private exit, and gets paid for it after a restart', async () => {
     const { deposited, payee, feeRecipient } = t;
     const sequencerNode = t.context.aztecNodeService;
-    const relayerNode = await t.startRelayer();
+    const relayerNode = await t.startRelayer({ relayerSettlementAmountWei: 10n ** 30n });
     await expect(t.getRelayerStatus(relayerNode)).resolves.toMatchObject({
       state: 'running',
       deployment: t.deployment,
       publishers: t.relayerAccounts,
       payee,
     });
-    await expect(t.getRelayerStatus(sequencerNode)).rejects.toThrow();
+    await expect(t.getRelayerStatus(sequencerNode)).rejects.toThrow('Method not found');
     expect(await t.getAppBalance()).toEqual(deposited);
 
     // The app sends the two messages of an exit, and requests the L1 call that consumes them.
@@ -69,17 +69,18 @@ describe('single-node/relayer/private_exit', () => {
       getAddress(executionReceipt.from),
     );
     const [exit] = parseEventLogs({ abi: RelayPortalMockAbi, logs: executionReceipt.logs });
-    expect(exit.address).toEqual(t.portal.toString());
+    expect(getAddress(exit.address)).toEqual(getAddress(t.portal.toString()));
     expect(exit.args).toEqual({
       caller: getAddress(t.executor.toString()),
       contents: contents.map(content => content.toString()),
     });
 
-    // The relayer is owed too little to settle by default, so it stops with the payment still in the vault.
+    // The relayer stops with its payment still in the vault, and the other node goes on without it.
     await t.stopRelayer(relayerNode);
+    await waitForBlockNumber(sequencerNode, (await sequencerNode.getBlockNumber()) + 1, { tag: 'checkpointed' });
     expect(await t.getSettlements(request)).toEqual([]);
     expect(await t.getTokens(payee)).toEqual(0n);
-    await waitForBlockNumber(sequencerNode, (await sequencerNode.getBlockNumber()) + 1);
+    expect(await t.getRelayerTxCount()).toEqual(1);
 
     // A relayer only settles the requests that its own data says it tried to execute, so this needs what the first one
     // stored.
@@ -116,6 +117,7 @@ describe('single-node/relayer/private_exit', () => {
     const balance = await t.getAppBalance();
     expect(balance).toEqual(deposited - reserved + credited);
     expect(await t.getTokens(t.deployment.vault)).toEqual(balance);
-    expect(await t.getExecutions(request)).toHaveLength(1);
+    // One execution and one settlement.
+    expect(await t.getRelayerTxCount()).toEqual(2);
   });
 });

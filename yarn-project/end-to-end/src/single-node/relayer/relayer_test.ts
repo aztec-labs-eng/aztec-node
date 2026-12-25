@@ -9,6 +9,7 @@ import { createExtendedL1Client } from '@aztec-labs/ethereum/client';
 import type { DeployAztecL1ContractsReturnType } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
 import { deployL1Contract } from '@aztec-labs/ethereum/deploy-l1-contract';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
+import { sum } from '@aztec-labs/foundation/collection';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { randomBytes } from '@aztec-labs/foundation/crypto/random';
 import { createSafeJsonRpcClient, makeFetch } from '@aztec-labs/foundation/json-rpc/client';
@@ -65,8 +66,8 @@ export const RELAY_FEE_BPS = 1000n;
 
 /**
  * A sequencer without a relayer, the relay contracts on both chains, and an app with a balance to pay for requests.
- * Tests start the relayer in a second node, which also proves the epochs, and can stop it and start it again on the same
- * data. That node gets the transactions from the gossip of the first, as any full node does.
+ * Tests start the relayer in a second node, which also proves the epochs, and can stop it and start it again on the
+ * same data. That node gets the transactions from the gossip of the first, as any full node does.
  *
  * L1 contracts and the first deposit are in place before the first node starts.
  */
@@ -98,6 +99,8 @@ export class RelayerTest extends SingleNodeTestContext {
   private ledgerInstance!: ContractInstanceWithAddress;
   private appInstance!: ContractInstanceWithAddress;
   private depositReceipt!: TransactionReceipt;
+  /** Timestamp of the first L2 block on which a request with the last deadline possible pays the protocol fee. */
+  private feeAppliesFrom!: bigint;
 
   /** L1 accounts of the relayer. */
   public get relayerAccounts(): EthAddress[] {
@@ -113,11 +116,14 @@ export class RelayerTest extends SingleNodeTestContext {
       startProverNode: false,
       aztecProofSubmissionEpochs: NO_REORG_SUBMISSION_EPOCHS,
       mockGossipSubNetwork: true,
+      // The nodes would otherwise raise the priority fee over their own last transactions each time, until the relayer
+      // finds gas too expensive.
+      priorityFeeBumpPercentage: 0,
       ...opts,
       deployExtraL1Contracts: ({ l1Client, deployL1ContractsValues, logger }) =>
         this.setupL1(l1Client, deployL1ContractsValues, logger),
     });
-    const { wallet, accounts, config } = this.context;
+    const { wallet, accounts, config, deployL1ContractsValues } = this.context;
     // The sequencer does not take transactions or propose without peers, and it has none while the relayer is stopped.
     await registerPhantomGossipPeer(this.context.mockGossipSubNetwork!);
     this.user = accounts[0];
@@ -129,6 +135,8 @@ export class RelayerTest extends SingleNodeTestContext {
       undefined,
       L1_DIRECT_WRITE_ACCOUNT_INDEX,
     );
+    const { feeJuiceAddress, feeAssetHandlerAddress } = deployL1ContractsValues.l1ContractAddresses;
+    this.tokens = new L1TokenManager(feeJuiceAddress, feeAssetHandlerAddress, this.anyone, this.logger);
 
     // The app only has private functions, so it does not have to be deployed.
     await wallet.registerContract(this.appInstance, RelayAppTestContract.artifact);
@@ -159,6 +167,7 @@ export class RelayerTest extends SingleNodeTestContext {
     return node;
   }
 
+  /** Stops the node with the relayer. The next prover node takes its L1 account and prover ID. */
   public async stopRelayer(node: AztecNodeService): Promise<void> {
     await node.stop();
     this.proverNodes = this.proverNodes.filter(other => other !== node);
@@ -180,14 +189,23 @@ export class RelayerTest extends SingleNodeTestContext {
 
   /**
    * Returns terms that pay for a call at up to four times the current L1 fees. Their deadline is the last one that the
-   * ledger accepts, so that the protocol fee applies to them.
+   * ledger accepts, and waits until the protocol fee applies to it.
    */
   public async makeTerms(params: Omit<OverheadParams, 'maxArgsLen'>, targetGas: number): Promise<RelayTerms> {
     const maxArgsLen = 4096;
-    const [{ maxFeePerGas }, ethPerFeeAsset, anchor] = await Promise.all([
+    const anchorTimestamp = await retryUntil(
+      async () => {
+        const block = await this.context.aztecNode.getBlockData('checkpointed');
+        const timestamp = block?.header.globalVariables.timestamp ?? 0n;
+        return timestamp >= this.feeAppliesFrom ? timestamp : undefined;
+      },
+      'protocol fee applies',
+      this.L2_SLOT_DURATION_IN_S * 10,
+      0.5,
+    );
+    const [{ maxFeePerGas }, ethPerFeeAsset] = await Promise.all([
       this.l1Client.estimateFeesPerGas(),
       this.rollup.getEthPerFeeAsset(),
-      this.context.aztecNode.getBlockData('checkpointed'),
     ]);
     const maxAztecPerGas = (4n * maxFeePerGas * 10n ** 12n) / ethPerFeeAsset;
     return {
@@ -196,8 +214,8 @@ export class RelayerTest extends SingleNodeTestContext {
       maxAztecPerGas,
       maxPriorityAztecPerGas: maxAztecPerGas,
       executionAuthorityId: 0,
-      relayTip: 10n ** 18n,
-      deadline: anchor!.header.globalVariables.timestamp + MAX_EXECUTION_WINDOW_S,
+      relayTip: 10n ** 19n,
+      deadline: anchorTimestamp + MAX_EXECUTION_WINDOW_S,
       latencyTip: 0n,
       latencyDeadline: 0n,
     };
@@ -219,6 +237,14 @@ export class RelayerTest extends SingleNodeTestContext {
       throw new Error(`Found ${requests.length} requests and ${rejected.length} invalid ones in ${txHash}`);
     }
     return requests[0];
+  }
+
+  /** Returns how many L1 transactions the accounts of the relayer have in the chain, including those that reverted. */
+  public async getRelayerTxCount(): Promise<number> {
+    const counts = await Promise.all(
+      this.relayerAccounts.map(account => this.l1Client.getTransactionCount({ address: account.toString() })),
+    );
+    return sum(counts);
   }
 
   /** Returns the executions of a request on L1. */
@@ -246,7 +272,10 @@ export class RelayerTest extends SingleNodeTestContext {
   }
 
   /** Calls the vault from an account that has nothing to do with the app or the relayer. */
-  public async callVault(functionName: 'pushCredits' | 'collect', address: AztecAddress | EthAddress) {
+  public async callVault(
+    functionName: 'pushCredits' | 'collect',
+    address: AztecAddress | EthAddress,
+  ): Promise<TransactionReceipt> {
     const to = this.deployment.vault.toString();
     const data = encodeFunctionData({ abi: RelayVaultAbi, functionName, args: [address.toString()] });
     return this.waitForSuccess(this.anyone, await this.anyone.sendTransaction({ to, data }));
@@ -313,7 +342,8 @@ export class RelayerTest extends SingleNodeTestContext {
     const callVault = async (data: Hex) =>
       this.waitForSuccess(l1Client, await l1Client.sendTransaction({ to: vault.toString(), data }));
     // Fees need a notice of a bit more than the longest time that a request can last.
-    const effectiveAt = (await l1Client.getBlock()).timestamp + MAX_EXECUTION_WINDOW_S + 10n;
+    this.feeAppliesFrom = (await l1Client.getBlock()).timestamp + 30n;
+    const effectiveAt = this.feeAppliesFrom + MAX_EXECUTION_WINDOW_S;
     await callVault(
       encodeFunctionData({
         abi: RelayVaultAbi,
@@ -322,10 +352,10 @@ export class RelayerTest extends SingleNodeTestContext {
       }),
     );
 
-    this.tokens = new L1TokenManager(feeJuiceAddress, feeAssetHandlerAddress, l1Client, logger);
-    this.deposited = await this.tokens.getMintAmount();
-    await this.tokens.mint(owner);
-    await this.tokens.approve(this.deposited, vault.toString(), 'relay vault');
+    const tokens = new L1TokenManager(feeJuiceAddress, feeAssetHandlerAddress, l1Client, logger);
+    this.deposited = await tokens.getMintAmount();
+    await tokens.mint(owner);
+    await tokens.approve(this.deposited, vault.toString(), 'relay vault');
     this.depositReceipt = await callVault(
       encodeFunctionData({ abi: RelayVaultAbi, functionName: 'deposit', args: [app.toString(), this.deposited] }),
     );
