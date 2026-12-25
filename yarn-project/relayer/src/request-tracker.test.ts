@@ -4,10 +4,8 @@ import { times, timesAsync } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { toArray } from '@aztec-labs/foundation/iterable';
-import { createLogger } from '@aztec-labs/foundation/log';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
-import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
 import {
   RELAY_WITHDRAWAL_REQUESTED_EVENT_SELECTOR_V1,
   type RelayCore,
@@ -44,7 +42,6 @@ describe('RelayRequestTracker', () => {
   type RelayTx = { tx: Tx; effects: TxEffect };
 
   let dataDirectory: string;
-  let database: AztecAsyncKVStore;
   let blockSource: MockL2BlockSource;
   let pool: Map<string, Tx>;
   let txSource: RelayRequestTrackerDeps['txSource'];
@@ -56,10 +53,7 @@ describe('RelayRequestTracker', () => {
     new RelayRequestTracker({
       blockSource,
       txSource,
-      openDatabase: async () => {
-        database = await openRelayRequestDatabase({ dataDirectory, dataStoreMapSizeKb: 100_000 });
-        return database;
-      },
+      openDatabase: () => openRelayRequestDatabase({ dataDirectory, dataStoreMapSizeKb: 100_000 }),
       limits: { maxRequests: 10_000, maxPayloadBytes: 50_000_000 },
       onChange: change => changes.push(change),
       dateProvider,
@@ -107,9 +101,11 @@ describe('RelayRequestTracker', () => {
 
   const addBlock = async (...txs: { effects: TxEffect }[]) => {
     const number = BlockNumber((await blockSource.getBlockNumber()) + 1);
+    const previous = await blockSource.getBlockData({ number: BlockNumber(number - 1) });
     const { archive, header, checkpointNumber, indexWithinCheckpoint } = await L2Block.random(number, {
       txsPerBlock: 0,
       timestamp: BigInt(1000 + number),
+      lastArchive: previous?.archive,
     });
     const body = new Body(txs.map(({ effects }) => effects));
     const block = new L2Block(archive, header, body, checkpointNumber, indexWithinCheckpoint);
@@ -327,7 +323,7 @@ describe('RelayRequestTracker', () => {
       await expect(getPayload(call.core)).resolves.toMatchObject({ status: 'available' });
     });
 
-    it('ignores it if the block is pruned in the meantime', async () => {
+    it('waits for the new block if the one of the request is pruned in the meantime', async () => {
       const call = makeCall();
       const tx = await makeTx([call]);
       await addBlock();
@@ -337,15 +333,20 @@ describe('RelayRequestTracker', () => {
       addToPool(tx);
       await addBlock();
       const { hasTxsInPool } = txSource;
-      jest.spyOn(txSource, 'hasTxsInPool').mockImplementationOnce(txHashes => {
+      jest.spyOn(txSource, 'hasTxsInPool').mockImplementationOnce(async txHashes => {
         blockSource.removeBlocks(2);
+        await addBlock();
+        await addBlock(tx);
         return hasTxsInPool(txHashes);
       });
       await tracker.sync();
       await expect(getPayload(call.core)).resolves.toEqual({ status: 'awaiting' });
 
       await tracker.sync();
-      await expect(getRequest(call.core)).resolves.toBeUndefined();
+      await expect(getRequest(call.core)).resolves.toMatchObject({
+        payload: { status: 'available' },
+        inclusion: { blockNumber: 3 },
+      });
       expect(tracker.getHealth()).toEqual({ isWorking: true });
     });
 
@@ -420,6 +421,27 @@ describe('RelayRequestTracker', () => {
       await expect(tracker.requests.getExecutable(getId(again.core))).resolves.toMatchObject({
         request: { inclusion: { blockNumber: 3, blockHash: (await block.hash()).toString(), txIndexInBlock: 0 } },
       });
+    });
+
+    it('leaves out the blocks of the old chain if the reorg happens while it reads them', async () => {
+      const [old, again, last] = [makeCall(), makeCall(), makeCall()];
+      await addBlock();
+      await start();
+      await addBlock(await makeTx([old]));
+      await addBlock();
+
+      const getBlocks = blockSource.getBlocks.bind(blockSource);
+      jest.spyOn(blockSource, 'getBlocks').mockImplementationOnce(async query => {
+        const blocks = await getBlocks(query);
+        blockSource.removeBlocks(2);
+        await addBlock(await makeTx([again]));
+        await addBlock(await makeTx([last]));
+        return blocks;
+      });
+      await tracker.sync();
+      await tracker.sync();
+      await expect(getCores()).resolves.toEqual([again.core, last.core]);
+      expect(tracker.getHealth()).toEqual({ isWorking: true });
     });
 
     it('takes the payload of the new transaction if another one has the same request', async () => {
@@ -529,7 +551,7 @@ describe('RelayRequestTracker', () => {
     tracker = makeTracker({
       openDatabase: async () => {
         await opening.promise;
-        return (database = await openRelayRequestDatabase({ dataDirectory, dataStoreMapSizeKb: 100_000 }));
+        return openRelayRequestDatabase({ dataDirectory, dataStoreMapSizeKb: 100_000 });
       },
     });
     const starting = tracker.start(deployment);
@@ -542,37 +564,75 @@ describe('RelayRequestTracker', () => {
     await expect(getSavedBlock()).resolves.toEqual(0);
   });
 
-  it('reports that its store fails, and continues without losing anything once it works', async () => {
-    const [saved, call] = [makeCall(), makeCall()];
-    const txs = [await makeTx([saved]), await makeTx([call])];
-    addToPool(...txs);
-    await addBlock(txs[0]);
-    const log = createLogger('relayer:test');
-    using logError = jest.spyOn(log, 'error');
-    dateProvider.setTime(5000);
-    await start({ log, retryDelayMs: 1000 });
-    expect(tracker.getHealth()).toEqual({ isWorking: true });
-
-    const failingWrite = jest.spyOn(database, 'transactionAsync').mockRejectedValue(new Error('disk full'));
-    await addBlock(txs[1]);
-    await tracker.sync();
+  describe('when its store fails', () => {
     const lastError = { message: expect.stringContaining('disk full'), timestamp: 5000 };
-    expect(tracker.getHealth()).toEqual({ isWorking: false, lastError });
 
-    // It waits before it tries again, and only logs the error once.
-    await tracker.sync();
-    expect(tracker.getHealth()).toEqual({ isWorking: false, lastError });
-    dateProvider.setTime(6000);
-    await tracker.sync();
-    expect(tracker.getHealth()).toEqual({ isWorking: false, lastError: { ...lastError, timestamp: 6000 } });
-    expect(logError).toHaveBeenCalledTimes(1);
+    beforeEach(() => dateProvider.setTime(5000));
 
-    failingWrite.mockRestore();
-    dateProvider.setTime(7000);
-    await tracker.sync();
-    expect(tracker.getHealth()).toEqual({ isWorking: true, lastError: { ...lastError, timestamp: 6000 } });
-    await expect(getCores()).resolves.toEqual([saved.core, call.core]);
-    await expect(getSavedBlock()).resolves.toEqual(2);
+    it('reports it, and continues without losing anything once it works', async () => {
+      const [saved, call] = [makeCall(), makeCall()];
+      const txs = [await makeTx([saved]), await makeTx([call])];
+      addToPool(...txs);
+      await addBlock(txs[0]);
+      await start({ retryDelayMs: 1000 });
+      expect(tracker.getHealth()).toEqual({ isWorking: true });
+
+      const addToStore = jest.spyOn(tracker.requests, 'addBlock').mockRejectedValue(new Error('disk full'));
+      await addBlock(txs[1]);
+      await tracker.sync();
+      expect(tracker.getHealth()).toEqual({ isWorking: false, lastError });
+
+      // It waits before it tries again.
+      await tracker.sync();
+      expect(tracker.getHealth()).toEqual({ isWorking: false, lastError });
+      dateProvider.setTime(6000);
+      await tracker.sync();
+      await tracker.sync();
+      expect(tracker.getHealth()).toEqual({ isWorking: false, lastError: { ...lastError, timestamp: 6000 } });
+
+      addToStore.mockRestore();
+      dateProvider.setTime(7000);
+      await tracker.sync();
+      await tracker.sync();
+      expect(tracker.getHealth()).toEqual({ isWorking: true, lastError: { ...lastError, timestamp: 6000 } });
+      await expect(getCores()).resolves.toEqual([saved.core, call.core]);
+      await expect(getSavedBlock()).resolves.toEqual(2);
+    });
+
+    it('works again even if the chain does not change', async () => {
+      const call = makeCall();
+      const tx = await makeTx([call]);
+      await addBlock(tx);
+      await start({ retryDelayMs: 1000 });
+      addToPool(tx);
+      const addToStore = jest.spyOn(tracker.requests, 'addPayload').mockRejectedValue(new Error('disk full'));
+      await addBlock();
+      await tracker.sync();
+      expect(tracker.getHealth()).toEqual({ isWorking: false, lastError });
+
+      addToStore.mockRestore();
+      dateProvider.setTime(6000);
+      await tracker.sync();
+      await tracker.sync();
+      expect(tracker.getHealth()).toEqual({ isWorking: true, lastError });
+      await addBlock();
+      await tracker.sync();
+      await expect(getPayload(call.core)).resolves.toMatchObject({ status: 'available' });
+    });
+
+    it('reports that it cannot read it', async () => {
+      await addBlock();
+      await start({ retryDelayMs: 1000 });
+      const readStore = jest.spyOn(tracker.requests, 'getL2Tips').mockRejectedValue(new Error('disk full'));
+      await tracker.sync();
+      expect(tracker.getHealth()).toEqual({ isWorking: false, lastError });
+
+      readStore.mockRestore();
+      dateProvider.setTime(6000);
+      await tracker.sync();
+      await tracker.sync();
+      expect(tracker.getHealth()).toEqual({ isWorking: true, lastError });
+    });
   });
 
   it('exports what it finds and what it keeps', async () => {

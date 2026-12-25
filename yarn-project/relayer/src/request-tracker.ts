@@ -7,6 +7,7 @@ import { DateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
 import type { RelayDeployment } from '@aztec-labs/relay-lib';
 import {
+  BlockHash,
   EventDrivenL2BlockStream,
   type L2Block,
   type L2BlockId,
@@ -94,8 +95,8 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
   private starting: Promise<void> | undefined;
   private isStopping = false;
 
-  /** Set while it fails, with the time at which to try again. */
-  private failure: { isReadingTips: boolean; retryAt: number } | undefined;
+  /** Set from an error until a whole pass of the stream works. */
+  private failure: { retryAt: number; isRetrying: boolean } | undefined;
   private lastError: RelayerComponentHealth['lastError'];
   /** Block at which to continue looking for full transactions. */
   private nextRetryBlock: BlockNumber | undefined;
@@ -142,7 +143,7 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
 
   /** Only for the block stream. */
   public async handleBlockStreamEvent(event: L2BlockStreamEvent): Promise<void> {
-    await this.attempt(false, () => this.handleEvent(event));
+    await this.attempt(() => this.handleEvent(event));
   }
 
   private async openTracker(deployment: RelayDeployment): Promise<void> {
@@ -169,8 +170,11 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
     }
 
     const localData: L2BlockStreamLocalDataProvider = {
-      getL2Tips: () => this.attempt(true, () => store.getL2Tips()),
-      getL2BlockHash: number => this.attempt(true, () => store.getL2BlockHash(number)),
+      getL2Tips: () => {
+        this.startPass();
+        return this.attempt(() => store.getL2Tips());
+      },
+      getL2BlockHash: number => this.attempt(() => store.getL2BlockHash(number)),
     };
     const stream = new EventDrivenL2BlockStream(blockSource, localData, this, this.log.createChild('block-stream'), {
       pollIntervalMS: pollIntervalMs,
@@ -193,40 +197,44 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
     return this.open;
   }
 
+  /** The stream reads the tips at the start of each pass, and nothing tells when one ends. */
+  private startPass(): void {
+    if (this.failure?.isRetrying) {
+      // There was no other error since the last pass started.
+      this.failure = undefined;
+      this.log.info('Tracking relay requests again after an error');
+    } else if (this.failure && this.dateProvider.now() >= this.failure.retryAt) {
+      this.failure.isRetrying = true;
+    }
+  }
+
   /**
    * Runs a part of the work of the block stream. If it fails, reports it and ends the pass of the stream with an
    * `AbortError`, which the stream does not log. Passes during the delay that follows end right away.
    */
-  private async attempt<T>(isReadingTips: boolean, action: () => Promise<T>): Promise<T> {
+  private async attempt<T>(action: () => Promise<T>): Promise<T> {
     this.throwIfStopping();
-    if (this.failure && this.dateProvider.now() < this.failure.retryAt) {
+    if (this.failure && !this.failure.isRetrying) {
       throw new AbortError();
     }
-    let result: T;
     try {
-      result = await action();
+      return await action();
     } catch (err) {
       if (!(err instanceof AbortError) && !this.isStopping) {
-        this.recordFailure(err, isReadingTips);
+        this.recordFailure(err);
       }
       throw new AbortError();
     }
-    // Each pass reads the tips first, which says nothing about whether it can save a block.
-    if (this.failure && (this.failure.isReadingTips || !isReadingTips)) {
-      this.failure = undefined;
-      this.log.info('Tracking relay requests again after an error');
-    }
-    return result;
   }
 
-  private recordFailure(err: unknown, isReadingTips: boolean): void {
+  private recordFailure(err: unknown): void {
     const { retryDelayMs = DEFAULT_RETRY_DELAY_MS } = this.deps;
     const timestamp = this.dateProvider.now();
     const message = `Cannot track relay requests: ${describeError(err)}`;
     if (!this.failure || this.lastError?.message !== message) {
       this.log.error('Cannot track relay requests, will keep trying', err);
     }
-    this.failure = { isReadingTips, retryAt: timestamp + retryDelayMs };
+    this.failure = { retryAt: timestamp + retryDelayMs, isRetrying: false };
     this.lastError = { message, timestamp };
   }
 
@@ -276,6 +284,7 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
   /** Saves the requests of a block, with the payloads that are already in the pool. */
   private async addBlock(block: L2Block): Promise<void> {
     const { store, deployment } = this.getOpen();
+    await this.checkFollowsSavedBlock(block);
     let payloadBytesLeft = this.deps.maxPayloadBytesPerBlock ?? DEFAULT_MAX_PAYLOAD_BYTES_PER_BLOCK;
     const captured: CapturedRequest[] = [];
     const rejectedReasons: string[] = [];
@@ -325,6 +334,26 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
         reasons,
       });
       rejectedReasons.forEach(reason => this.metrics.recordRejected(reason));
+    }
+  }
+
+  /**
+   * The stream reads one block at a time, so a reorg can come between two of them. If the second one was saved on top of
+   * a block of the old chain, the stream would only compare the second one from then on, and never fix the first.
+   */
+  private async checkFollowsSavedBlock(block: L2Block): Promise<void> {
+    const previousNumber = block.number - 1;
+    const previousHash = previousNumber > 0 && (await this.getOpen().store.getL2BlockHash(previousNumber));
+    // There is none if this is the first block that it saves.
+    if (previousHash) {
+      const previous = await this.deps.blockSource.getBlockData({ hash: BlockHash.fromString(previousHash) });
+      if (!previous?.archive.root.equals(block.header.lastArchive.root)) {
+        this.log.verbose(`L2 block ${block.number} does not follow the last one saved, since the chain changed`, {
+          blockNumber: block.number,
+          previousHash,
+        });
+        throw new AbortError();
+      }
     }
   }
 
