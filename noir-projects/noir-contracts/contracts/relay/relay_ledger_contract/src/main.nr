@@ -43,10 +43,11 @@ use aztec::macros::aztec;
 /// no deadline.
 ///
 /// An app can also request the L1 call that finalizes its withdrawal, in the same transaction or later. If somebody
-/// else
-/// finalizes it first, that call fails and the request returns to the app as a credit, like any other that was not
-/// executed. An app that has to leave with nothing behind should finalize its last withdrawal without paying for a
-/// request, since what a request does not use comes back as another credit.
+/// else finalizes it first, that call fails. As with any other request that was not executed, what it reserved for the
+/// call returns to the app as a credit after its deadline, but a tip for a fast proof is still paid if it was earned.
+///
+/// An app that has to leave with nothing behind should finalize its last withdrawal without paying for a request, since
+/// what a request does not use comes back as another credit.
 ///
 /// ## Limits
 ///

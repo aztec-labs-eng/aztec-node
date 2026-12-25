@@ -142,8 +142,8 @@ interface IRelayVault {
    * @notice Pays a withdrawal that an app requested on L2
    * @dev Anyone can call it once the epoch of the withdrawal is proven, directly or through an executor. It has no
    * deadline and no fee. It pays the whole amount to the recipient that the app chose, and nobody can change them.
-   * Reverts, with no effect, if any value is not the one that the app chose, if the withdrawal was already paid, or if
-   * the transfer fails.
+   * Reverts, with no effect, if there is not exactly one witness, if the epoch is not proven yet, if any value is not
+   * the one that the app chose, if the withdrawal was already paid, or if the transfer fails.
    * @param _app - The L2 contract that requested the withdrawal
    * @param _salt - The salt of the withdrawal
    * @param _amount - The amount to withdraw
