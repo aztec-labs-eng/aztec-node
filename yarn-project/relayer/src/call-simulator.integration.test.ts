@@ -1,0 +1,653 @@
+import { L1RpcError, getPublicClient } from '@aztec-labs/ethereum/client';
+import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
+import { OutboxContract } from '@aztec-labs/ethereum/contracts';
+import { deployAztecL1Contracts } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
+import {
+  type Anvil,
+  EthCheatCodes,
+  RollupCheatCodes,
+  describeAcrossL1Forks,
+  isAmsterdamTestRun,
+  startAnvil,
+} from '@aztec-labs/ethereum/test';
+import type { ExtendedViemWalletClient, ViemPublicClient } from '@aztec-labs/ethereum/types';
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { DateProvider } from '@aztec-labs/foundation/timer';
+import {
+  RelayDeployerAbi,
+  RelayDeployerBytecode,
+  RelayExecutorAbi,
+  RelayPortalMockAbi,
+  RelayPortalMockBytecode,
+  RelayTargetMockAbi,
+  RelayTargetMockBytecode,
+  RelayVaultAbi,
+} from '@aztec-labs/l1-contracts.js';
+import {
+  type ExecutionPayload,
+  type RelayDeployment,
+  RelayFlag,
+  RelayPayloadType,
+  type RelayTerms,
+  computeMaxTotalGasLimit,
+  computeRelayContractAddresses,
+} from '@aztec-labs/relay-lib';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { computeL2ToL1MessageHash } from '@aztec-labs/stdlib/hash';
+import { jest } from '@jest/globals';
+import { Buffer } from 'buffer';
+import {
+  type Hex,
+  MethodNotFoundRpcError,
+  concatHex,
+  encodeFunctionData,
+  hexToNumber,
+  parseEventLogs,
+  parseGwei,
+  size,
+  toEventSelector,
+  toFunctionSelector,
+} from 'viem';
+import { foundry } from 'viem/chains';
+
+import { type AssembledRelayCall, RelayCallAssembler } from './call-assembler.js';
+import { estimateRelayPrice } from './call-price.js';
+import { type RelayCallScreener, RelayCallSimulator } from './call-simulator.js';
+import { CanonicalL1State, type RelayL1Contracts, type RelayTransaction } from './l1-state.js';
+import type { PreparedRelayCall } from './prepared-call.js';
+import type { RelayRejection, RelayResult } from './rejection.js';
+import type { RelayCandidate, RelayRequest } from './request.js';
+import { TestL2Chain } from './test/l2_chain.js';
+
+const PRIVATE_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
+const TARGET_GAS = 300_000;
+const FEES = { maxFeePerGas: parseGwei('100'), maxPriorityFeePerGas: parseGwei('1') };
+const DAY = 24n * 3600n;
+const FEE_BPS = 1000;
+
+const REVERT_WITH_100_KB: Hex = '0x620186a05ffd';
+const USE_ALL_GAS: Hex = '0xfe';
+/** Emits empty logs until 8192 gas are left. */
+const FILL_WITH_LOGS: Hex = '0x5b5f5fa06120005a115f5700';
+
+describeAcrossL1Forks('execution of relay requests on L1', () => {
+  const payee = EthAddress.random();
+  const app = AztecAddress.fromNumberUnsafe(4);
+
+  let anvil: Anvil;
+  let client: ExtendedViemWalletClient;
+  let publicClient: ViemPublicClient;
+  let cheatCodes: EthCheatCodes;
+  let rollupCheatCodes: RollupCheatCodes;
+  let contracts: RelayL1Contracts;
+  let deployment: RelayDeployment;
+  let executor: Hex;
+  let sender: EthAddress;
+  let snapshot: Hex;
+
+  let chain: TestL2Chain;
+  let assembler: RelayCallAssembler;
+  let simulator: RelayCallSimulator;
+  let target: EthAddress;
+  let deadline: bigint;
+  let current: RelayRequest | undefined;
+
+  const requests = { get: () => Promise.resolve(current) };
+
+  const waitForSuccess = async (hash: Hex) => {
+    const receipt = await client.waitForTransactionReceipt({ hash });
+    expect(receipt.status).toEqual('success');
+    return receipt;
+  };
+
+  const getState = () => CanonicalL1State.latest(publicClient, contracts, 12);
+
+  /** Puts code at a new address. */
+  const deployCode = async (code: Hex) => {
+    const address = EthAddress.random();
+    await cheatCodes.etch(address, code);
+    await cheatCodes.evmMine();
+    return address;
+  };
+
+  const makePayload = (overrides: Partial<ExecutionPayload> = {}): ExecutionPayload => ({
+    payloadType: RelayPayloadType.VANILLA,
+    target,
+    selector: 0x11223344,
+    flags: 0,
+    fixedArgs: Buffer.alloc(32, 7),
+    messages: [],
+    handlerData: Buffer.alloc(0),
+    ...overrides,
+  });
+
+  const addRequest = (payload = makePayload(), messages: Fr[] = [], terms: Partial<RelayTerms> = {}) => {
+    const { fixedArgs, flags, messages: references } = payload;
+    const maxArgsLen = 4096;
+    const overhead = { maxArgsLen, fixedArgsLength: fixedArgs.length, flags, messageCount: references.length };
+    const candidate = chain.addRequest(
+      deployment,
+      payload,
+      {
+        maxTotalGasLimit: computeMaxTotalGasLimit(overhead, TARGET_GAS),
+        maxArgsLen,
+        maxAztecPerGas: 10n ** 18n,
+        maxPriorityAztecPerGas: 10n ** 18n,
+        relayTip: 5001n,
+        deadline,
+        ...terms,
+      },
+      messages,
+    );
+    current = candidate.request;
+    return candidate;
+  };
+
+  /** Adds a request for an exit that consumes two messages of its transaction. */
+  const addExit = async (flags = RelayFlag.WITNESSES) => {
+    const { contractAddress } = await waitForSuccess(
+      await client.deployContract({
+        abi: RelayPortalMockAbi,
+        bytecode: RelayPortalMockBytecode,
+        args: [contracts.outbox.toString(), BigInt(deployment.rollupVersion), app.toString()],
+      }),
+    );
+    const portal = EthAddress.fromString(contractAddress!);
+    const contents = [Fr.random(), Fr.random()];
+    const messages = contents.map(content =>
+      computeL2ToL1MessageHash({
+        l2Sender: app,
+        l1Recipient: portal,
+        content,
+        rollupVersion: new Fr(deployment.rollupVersion),
+        chainId: new Fr(foundry.id),
+      }),
+    );
+    // The offset of the witnesses is relative to the start of the arguments, which has three words.
+    const fixedArgs = Buffer.concat([...contents, new Fr(96)].map(word => word.toBuffer()));
+    const selector = hexToNumber(toFunctionSelector('finalizeExit(bytes32[2],(uint256,uint256,uint256,bytes32[])[])'));
+    const references = messages.map(hash => ({ hash }));
+    return addRequest(makePayload({ target: portal, selector, flags, fixedArgs, messages: references }), messages);
+  };
+
+  const proveOnL1 = async (root?: Fr) => {
+    await chain.prove(rollupCheatCodes, root);
+    await cheatCodes.evmMine();
+  };
+
+  const getValue = <T>(result: RelayResult<T>): T => {
+    if (result.status === 'rejected') {
+      throw new Error(`Rejected: ${JSON.stringify(result.rejection)}`);
+    }
+    return result.value;
+  };
+
+  const getRejection = (result: RelayResult<unknown>): RelayRejection => {
+    if (result.status === 'ok') {
+      throw new Error('It was not rejected');
+    }
+    expect(result.rejection.message.length).toBeLessThanOrEqual(500);
+    return result.rejection;
+  };
+
+  const assemble = async (candidate: RelayCandidate, resolvedArgs?: Buffer): Promise<AssembledRelayCall> =>
+    getValue(await assembler.assemble(candidate, await getState(), resolvedArgs));
+
+  const simulate = async (candidate: RelayCandidate): Promise<RelayResult<PreparedRelayCall>> =>
+    simulator.simulate(await assemble(candidate), sender, FEES);
+
+  /** With the rules of Amsterdam, anvil has the new prices for storage in simulations but not in blocks. */
+  const expectGas = (mined: bigint, simulated: bigint) =>
+    isAmsterdamTestRun() ? expect(simulated).toBeGreaterThan(mined) : expect(simulated).toEqual(mined);
+
+  /** Sends what a prepared call says, and returns what the executor charged for it. */
+  const send = async (prepared: PreparedRelayCall) => {
+    const { target: attemptTarget, gasLimit, ...tx } = getValue(await prepared.getTransactionToSign(sender, requests));
+    const receipt = await waitForSuccess(await client.sendTransaction({ ...tx, gas: gasLimit }));
+    expect(receipt.blockNumber).toEqual(attemptTarget.blockNumber);
+    const [{ args }] = parseEventLogs({ abi: RelayExecutorAbi, logs: receipt.logs, eventName: 'CallExecuted' });
+    return { receipt, charged: args.gasPayment };
+  };
+
+  beforeAll(async () => {
+    const started = await startAnvil({ port: 0 });
+    anvil = started.anvil;
+    cheatCodes = new EthCheatCodes([started.rpcUrl], new DateProvider());
+    const deployed = await deployAztecL1Contracts(started.rpcUrl, PRIVATE_KEY, foundry.id, {
+      ...DefaultL1ContractsConfig,
+      vkTreeRoot: Fr.random(),
+      protocolContractsHash: Fr.random(),
+      genesisArchiveRoot: Fr.random(),
+      realVerifier: false,
+    });
+    client = deployed.l1Client;
+    publicClient = getPublicClient({ l1RpcUrls: [started.rpcUrl], l1ChainId: foundry.id });
+    rollupCheatCodes = new RollupCheatCodes(cheatCodes, deployed.l1ContractAddresses);
+    const { rollupAddress: rollup, outboxAddress: outbox } = deployed.l1ContractAddresses;
+
+    const deployer = client.account.address;
+    sender = EthAddress.fromString(deployer);
+    const nonce = await client.getTransactionCount({ address: deployer });
+    const predicted = computeRelayContractAddresses(sender, nonce);
+    const ledger = AztecAddress.fromNumberUnsafe(3);
+    await waitForSuccess(
+      await client.deployContract({
+        abi: RelayDeployerAbi,
+        bytecode: RelayDeployerBytecode,
+        args: [rollup.toString(), ledger.toString(), deployer, predicted.vault.toString()],
+      }),
+    );
+    executor = predicted.executor.toString();
+    contracts = { vault: predicted.vault, rollup, outbox };
+    deployment = {
+      l1ChainId: foundry.id,
+      rollupVersion: deployed.rollupVersion,
+      ledger,
+      vault: predicted.vault,
+    };
+
+    const effectiveAt = (await client.getBlock()).timestamp + 8n * DAY;
+    const data = encodeFunctionData({
+      abi: RelayVaultAbi,
+      functionName: 'scheduleFeePolicy',
+      args: [Number(effectiveAt), FEE_BPS, EthAddress.random().toString()],
+    });
+    await waitForSuccess(await client.sendTransaction({ to: contracts.vault.toString(), data }));
+    await cheatCodes.warp(effectiveAt, { silent: true, resetBlockInterval: true });
+    const { contractAddress } = await waitForSuccess(
+      await client.deployContract({ abi: RelayTargetMockAbi, bytecode: RelayTargetMockBytecode }),
+    );
+    target = EthAddress.fromString(contractAddress!);
+    snapshot = await cheatCodes.rpcCall<Hex>('evm_snapshot', []);
+  });
+
+  beforeEach(async () => {
+    chain = new TestL2Chain(new OutboxContract(client, contracts.outbox));
+    assembler = new RelayCallAssembler(chain, payee);
+    simulator = new RelayCallSimulator();
+    deadline = (await client.getBlock()).timestamp + DAY;
+  });
+
+  afterEach(async () => {
+    await cheatCodes.rpcCall('evm_revert', [snapshot]);
+    snapshot = await cheatCodes.rpcCall<Hex>('evm_snapshot', []);
+  });
+
+  afterAll(async () => {
+    await anvil?.stop();
+  });
+
+  describe('of a call that works', () => {
+    it('costs and pays what the simulation says', async () => {
+      const call = await assemble(addRequest());
+      const prepared = getValue(await simulator.simulate(call, sender, FEES));
+      const { price } = prepared;
+      const { receipt, charged } = await send(prepared);
+
+      expect(receipt.effectiveGasPrice).toEqual(price.gasPrice);
+      expect(price.cost).toEqual(price.gasUsed * receipt.effectiveGasPrice);
+      expectGas(receipt.gasUsed, price.gasUsed);
+      expectGas(charged, price.gasPayment.aztec);
+      expect(price.gasPayment.wei).toBeGreaterThan(0n);
+      // The tip without 10%, which rounds down.
+      expect(price.relayTip.aztec).toEqual(4501n);
+
+      const estimate = estimateRelayPrice(call, FEES);
+      expect(estimate.gasPrice).toEqual(price.gasPrice);
+      expect(estimate.gasPayment.aztec).toBeGreaterThan(price.gasPayment.aztec);
+    });
+
+    it('takes the messages of the request in their order', async () => {
+      chain.addTx([Fr.random()]);
+      const candidate = await addExit();
+      chain.addTx([Fr.random()]);
+      await proveOnL1();
+
+      const prepared = getValue(await simulate(candidate));
+      expect(prepared.call.roots).toEqual([{ epoch: 3, numCheckpointsInEpoch: 3, root: chain.getRoot() }]);
+      const { receipt } = await send(prepared);
+      expect(parseEventLogs({ abi: RelayPortalMockAbi, logs: receipt.logs })).toHaveLength(1);
+    });
+
+    it('proves the request itself if it asks for that', async () => {
+      const candidate = addRequest(makePayload({ flags: RelayFlag.REQUIRE_PROVEN }));
+      expect(getRejection(await assembler.assemble(candidate, await getState()))).toMatchObject({
+        code: 'not-proven',
+        retry: 'when-proven',
+        awaitedBlock: 1,
+      });
+
+      await proveOnL1();
+      await send(getValue(await simulate(candidate)));
+    });
+
+    it('depends on the arguments of the resolver', async () => {
+      const candidate = addRequest(
+        makePayload({
+          payloadType: RelayPayloadType.PLAIN_HTTP,
+          flags: RelayFlag.RESOLVED_ARGS,
+          handlerData: Buffer.from('https://example.org/q'),
+        }),
+      );
+      const simulateWith = async (length: number) =>
+        getValue(await simulator.simulate(await assemble(candidate, Buffer.alloc(length, 1)), sender, FEES));
+      const [short, long] = [await simulateWith(32), await simulateWith(2048)];
+      expect(long.price.gasUsed).toBeGreaterThan(short.price.gasUsed);
+      expect(long.price.gasPayment.aztec).toBeGreaterThan(short.price.gasPayment.aztec);
+      // The limit covers whatever a resolver returns.
+      expect(long.call.gasLimit).toEqual(short.call.gasLimit);
+      const { receipt } = await send(long);
+      expectGas(receipt.gasUsed, long.price.gasUsed);
+
+      const missing = getRejection(await assembler.assemble(candidate, short.call.state));
+      expect(missing).toMatchObject({ code: 'invalid-request', retry: 'never', reason: 'missing_resolved_args' });
+      const tooLong = getRejection(await assembler.assemble(candidate, short.call.state, Buffer.alloc(5000)));
+      expect(tooLong).toMatchObject({ code: 'invalid-request', retry: 'new-state', reason: 'args_too_long' });
+    });
+  });
+
+  describe('before simulating', () => {
+    it('rejects a request that is past its deadline in the next block', async () => {
+      const state = await getState();
+      const atDeadline = addRequest(makePayload(), [], { deadline: state.nextBlock.timestamp });
+      expect((await simulator.simulate(await assemble(atDeadline), sender, FEES)).status).toEqual('ok');
+      const past = addRequest(makePayload(), [], { deadline: state.nextBlock.timestamp - 1n });
+      expect(getRejection(await assembler.assemble(past, state))).toMatchObject({ code: 'expired', retry: 'never' });
+    });
+
+    it('rejects a request for an executor that is not registered', async () => {
+      const candidate = addRequest(makePayload(), [], { executionAuthorityId: 9 });
+      expect(getRejection(await assembler.assemble(candidate, await getState()))).toMatchObject({
+        code: 'unknown-executor',
+        retry: 'new-state',
+      });
+    });
+
+    it('rejects a request that was executed, for good once that is final', async () => {
+      const candidate = addRequest();
+      await send(getValue(await simulate(candidate)));
+      expect(getRejection(await assembler.assemble(candidate, await getState()))).toMatchObject({
+        code: 'already-executed',
+        retry: 'new-state',
+      });
+      await cheatCodes.mineUntilFinalized(await client.getBlockNumber({ cacheTime: 0 }));
+      expect(getRejection(await assembler.assemble(candidate, await getState()))).toMatchObject({
+        code: 'already-executed',
+        retry: 'never',
+      });
+    });
+
+    it('rejects a call to the executor itself', async () => {
+      const candidate = addRequest(makePayload({ target: EthAddress.fromString(executor) }));
+      expect(getRejection(await assembler.assemble(candidate, await getState()))).toMatchObject({
+        code: 'invalid-request',
+        retry: 'never',
+      });
+    });
+
+    it('rejects a request whose gas limit is too low or too high', async () => {
+      const state = await getState();
+      const tooLow = addRequest(makePayload(), [], { maxTotalGasLimit: 1000 });
+      expect(getRejection(await assembler.assemble(tooLow, state))).toMatchObject({
+        reason: 'total_gas_limit_too_low',
+        retry: 'never',
+      });
+      const tooHigh = addRequest(makePayload(), [], { maxTotalGasLimit: 17_000_000 });
+      expect(getRejection(await assembler.assemble(tooHigh, state))).toMatchObject({
+        reason: 'outer_gas_limit_too_high',
+        retry: 'never',
+      });
+    });
+
+    it('rejects a root that the node does not have, and uses the right one once L1 has it', async () => {
+      const candidate = await addExit();
+      await proveOnL1();
+      const { state } = await assemble(candidate);
+      expect(chain.witnessCount).toEqual(2);
+      await assemble(candidate);
+      expect(chain.witnessCount).toEqual(2);
+
+      const root = chain.getRoot();
+      await proveOnL1(Fr.random());
+      expect(getRejection(await assembler.assemble(candidate, await getState()))).toMatchObject({
+        code: 'root-mismatch',
+        retry: 'new-state',
+      });
+      await proveOnL1(root);
+      expect(getValue(await simulate(candidate)).call.state.block.number).toBeGreaterThan(state.block.number);
+    });
+  });
+
+  describe('of a call that fails', () => {
+    it('reports the start of what the target returned', async () => {
+      const target = await deployCode(REVERT_WITH_100_KB);
+      const rejection = getRejection(await simulate(addRequest(makePayload({ target }))));
+      expect(rejection).toMatchObject({ code: 'target-reverted', retry: 'new-state' });
+      expect(size(rejection.revertData!)).toEqual(256);
+    });
+
+    it('reports a target that uses all its gas', async () => {
+      const target = await deployCode(USE_ALL_GAS);
+      const rejection = getRejection(await simulate(addRequest(makePayload({ target }))));
+      expect(rejection).toMatchObject({ code: 'target-reverted', revertData: '0x' });
+    });
+
+    it('reports a target without code, which can be deployed later', async () => {
+      const candidate = addRequest(makePayload({ target: EthAddress.random() }));
+      expect(getRejection(await simulate(candidate))).toMatchObject({
+        code: 'executor-reverted',
+        retry: 'new-state',
+        message: expect.stringContaining('InvalidTarget'),
+      });
+    });
+
+    it('reports messages that were already consumed', async () => {
+      const candidate = await addExit();
+      await proveOnL1();
+      await send(getValue(await simulate(candidate)));
+      // Another request can point to the messages of the first one.
+      const { txHash } = candidate.request;
+      const messages = candidate.payload.messages.map(({ hash }) => ({ hash, txHash }));
+      const again = addRequest({ ...candidate.payload, messages });
+      await proveOnL1();
+      expect(getRejection(await simulate(again))).toMatchObject({ code: 'target-reverted' });
+    });
+
+    it('reports a sender without funds and fees that are too low', async () => {
+      const call = await assemble(addRequest());
+      expect(getRejection(await simulator.simulate(call, EthAddress.random(), FEES))).toMatchObject({
+        code: 'insufficient-funds',
+        retry: 'new-state',
+      });
+      const maxFeePerGas = call.state.nextBlock.baseFee - 1n;
+      const lowFees = { maxFeePerGas, maxPriorityFeePerGas: 0n };
+      expect(getRejection(await simulator.simulate(call, sender, lowFees))).toMatchObject({
+        code: 'fee-cap-too-low',
+        retry: 'new-state',
+      });
+    });
+  });
+
+  describe('on an L1 RPC that does not work as expected', () => {
+    let call: AssembledRelayCall;
+
+    beforeEach(async () => {
+      call = await assemble(addRequest());
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('reports that it has no simulations', async () => {
+      const cause = new MethodNotFoundRpcError(new Error('no such method'), { method: 'eth_simulateV1' });
+      jest.spyOn(publicClient, 'simulateBlocks').mockRejectedValue(new L1RpcError('L1 RPC request failed', { cause }));
+      expect(getRejection(await simulator.simulate(call, sender, FEES))).toMatchObject({
+        code: 'simulation-unsupported',
+        retry: 'after-error',
+      });
+    });
+
+    it.each(['timestamp', 'baseFeePerGas'] as const)('does not trust a simulation with another %s', async field => {
+      const simulateBlocks = publicClient.simulateBlocks.bind(publicClient);
+      jest.spyOn(publicClient, 'simulateBlocks').mockImplementation(async (...args) => {
+        const [block] = await simulateBlocks(...args);
+        return [{ ...block, [field]: 1n }];
+      });
+      expect(getRejection(await simulator.simulate(call, sender, FEES))).toMatchObject({
+        code: 'simulation-unsupported',
+      });
+    });
+
+    it('reports that it does not answer, and can go on later', async () => {
+      const failure = new L1RpcError('L1 RPC request failed');
+      const spies = [
+        jest.spyOn(publicClient, 'simulateBlocks').mockRejectedValue(failure),
+        jest.spyOn(publicClient, 'readContract').mockRejectedValue(failure),
+      ];
+      const candidate = addRequest();
+      const unavailable = { code: 'unavailable', retry: 'after-error' };
+      expect(getRejection(await simulator.simulate(call, sender, FEES))).toMatchObject(unavailable);
+      const state = call.state;
+      const otherExecutor = addRequest(makePayload(), [], { executionAuthorityId: 9 });
+      expect(getRejection(await assembler.assemble(otherExecutor, state))).toMatchObject(unavailable);
+
+      spies.forEach(spy => spy.mockRestore());
+      expect(getRejection(await assembler.assemble(otherExecutor, state))).toMatchObject({ code: 'unknown-executor' });
+      expect((await simulate(candidate)).status).toEqual('ok');
+    });
+
+    it('does not return the transaction if it cannot tell the last block', async () => {
+      const prepared = getValue(await simulator.simulate(call, sender, FEES));
+      jest.spyOn(publicClient, 'getBlock').mockRejectedValue(new L1RpcError('L1 RPC request failed'));
+      expect(getRejection(await prepared.getTransactionToSign(sender, requests))).toMatchObject({
+        code: 'unavailable',
+        retry: 'after-error',
+      });
+    });
+  });
+
+  describe('of a hostile target', () => {
+    it('drops the logs that fill the simulation', async () => {
+      const target = await deployCode(FILL_WITH_LOGS);
+      const targetGas = 14_000_000;
+      const overhead = { maxArgsLen: 4096, fixedArgsLength: 32, flags: 0, messageCount: 0 };
+      const maxTotalGasLimit = computeMaxTotalGasLimit(overhead, targetGas);
+      const candidate = addRequest(makePayload({ target }), [], { maxTotalGasLimit });
+      const { price } = getValue(await simulate(candidate));
+      expect(price.gasUsed).toBeGreaterThan(BigInt(targetGas));
+    });
+
+    it('does not believe an event that the target imitates', async () => {
+      const event = 'CallExecuted(bytes32,bytes32,address,address,uint32,uint96)';
+      const makeCode = (requestId: Hex) =>
+        concatHex([
+          ...[payee.toField().toString(), app.toString(), requestId, toEventSelector(event)].map(
+            topic => `0x7f${topic.slice(2)}` as const,
+          ),
+          '0x60805fa400',
+        ]);
+      const target = EthAddress.random();
+      const candidate = addRequest(makePayload({ target }));
+      await cheatCodes.etch(target, makeCode(candidate.request.id.toString()));
+      await cheatCodes.evmMine();
+      // The imitation comes first, and says that the payment is zero.
+      const { price } = getValue(await simulate(candidate));
+      expect(price.gasPayment.aztec).toBeGreaterThan(0n);
+    });
+  });
+
+  describe('after simulating', () => {
+    const expectStale = async (prepared: PreparedRelayCall) =>
+      expect(getRejection(await prepared.getTransactionToSign(sender, requests))).toMatchObject({
+        code: 'stale',
+        retry: 'new-state',
+      });
+
+    it('does not return the transaction after another L1 block', async () => {
+      const prepared = getValue(await simulate(addRequest()));
+      await cheatCodes.evmMine();
+      await expectStale(prepared);
+    });
+
+    it('does not return the transaction, nor simulate on the same state, after a reorg', async () => {
+      await cheatCodes.mine(2);
+      const call = await assemble(addRequest());
+      const prepared = getValue(await simulator.simulate(call, sender, FEES));
+      const { number, hash } = call.state.block;
+      await cheatCodes.reorgWithReplacement(1, [[{ to: EthAddress.random(), value: 1n }]]);
+      const replaced = await client.getBlock();
+      expect(replaced.number).toEqual(number);
+      expect(replaced.hash).not.toEqual(hash);
+
+      await expectStale(prepared);
+      expect(getRejection(await simulator.simulate(call, sender, FEES))).toMatchObject({ code: 'stale' });
+    });
+
+    it('does not return the transaction for another sender', async () => {
+      const prepared = getValue(await simulate(addRequest()));
+      const result = await prepared.getTransactionToSign(EthAddress.random(), requests);
+      expect(getRejection(result)).toMatchObject({ code: 'stale' });
+    });
+
+    it('does not return the transaction if the L2 chain or the store changed the request', async () => {
+      const candidate = addRequest();
+      const prepared = getValue(await simulate(candidate));
+      const { request } = candidate;
+      const changes: (RelayRequest | undefined)[] = [
+        undefined,
+        { ...request, inclusion: undefined },
+        { ...request, inclusion: { ...request.inclusion, blockHash: Fr.random().toString() } },
+        { ...request, payload: { status: 'unavailable', reason: 'closed' } },
+      ];
+      for (const change of changes) {
+        current = change;
+        await expectStale(prepared);
+      }
+      current = request;
+      expect((await prepared.getTransactionToSign(sender, requests)).status).toEqual('ok');
+    });
+
+    it('does not return a transaction that can be changed', async () => {
+      const prepared = getValue(await simulate(addRequest()));
+      const first = getValue(await prepared.getTransactionToSign(sender, requests));
+      const { data, gasLimit } = first;
+      Object.assign(first, { data: '0x', gasLimit: 1n });
+      expect(getValue(await prepared.getTransactionToSign(sender, requests))).toMatchObject({ data, gasLimit });
+    });
+  });
+
+  describe('with a screener', () => {
+    const simulateWith = (screen: RelayCallScreener['screen']) => {
+      simulator = new RelayCallSimulator({ screen });
+      return simulate(addRequest());
+    };
+
+    it('shows it the transaction that will be signed, and follows what it says', async () => {
+      const seen: RelayTransaction[] = [];
+      const prepared = getValue(
+        await simulateWith((_call, tx) => {
+          seen.push(tx);
+          return Promise.resolve({ status: 'accepted' });
+        }),
+      );
+      const toSign = getValue(await prepared.getTransactionToSign(sender, requests));
+      const { sender: seenSender, ...seenTx } = seen[0];
+      expect(seenSender).toEqual(sender.toString());
+      expect(toSign).toMatchObject(seenTx);
+
+      const refuse = (isFinal: boolean) => () =>
+        Promise.resolve({ status: 'refused' as const, reason: 'x'.repeat(10_000), isFinal });
+      expect(getRejection(await simulateWith(refuse(true)))).toMatchObject({ code: 'screened-out', retry: 'never' });
+      expect(getRejection(await simulateWith(refuse(false)))).toMatchObject({ retry: 'new-state' });
+    });
+
+    it('does not use the call if it fails', async () => {
+      const result = await simulateWith(() => Promise.reject(new Error('Cannot reach https://key@example.org/x')));
+      const rejection = getRejection(result);
+      expect(rejection).toMatchObject({ code: 'unavailable', retry: 'after-error' });
+      expect(rejection.message).not.toContain('key@');
+    });
+  });
+});

@@ -110,6 +110,42 @@ Anyone can send many requests with large payloads for the fee of an L2 transacti
 
 Each change is saved whole or not at all. If the disk is full or the store fails, it stays at the last block that it saved, and can go on from there. If it cannot be opened, the relayer does not run.
 
+## Calls
+
+Three steps turn a request into a transaction. Nothing calls them yet.
+
+```ts
+const state = await CanonicalL1State.latest(l1Client, contracts, ethereumSlotDuration);
+const assembled = await assembler.assemble(candidate, state);          // The call, or why there is none
+const prepared = await simulator.simulate(assembled.value, sender, fees);  // The same call, once it works
+const tx = await prepared.value.getTransactionToSign(sender, tracker.requests);
+await lease.signPrivate({ role, work, provider, ...tx.value });
+```
+
+| Step | What it does |
+|---|---|
+| `CanonicalL1State` | Fixes an L1 block by its hash. All reads for a call are from it, and the simulation runs in the block after it. Use one for all the requests of a block |
+| `RelayCallAssembler` | Checks the deadline, the executor, the receipt and the gas limit, and then finds the witnesses. L1 must have each root in that same block |
+| `RelayCallSimulator` | Runs the exact transaction with `eth_simulateV1`, from the account that will sign it and with its gas limit and fees. Then it asks the `RelayCallScreener`, if there is one |
+| `PreparedRelayCall` | Gives out the transaction only while its L1 block is the last one and the store has the same request in the same L2 block |
+
+A result is only valid for those bytes, sender, gas, fees and block. **Do not change the fees of the transaction**, since the payment depends on them: simulate again. The same goes for speed-ups of transactions that go through the RPC of the node.
+
+**A successful simulation does not promise that the transaction will succeed.** The target is code of a stranger, which can tell a simulation from a real block, and other transactions can come first.
+
+None of the steps decide if a call is worth it. `estimateRelayPrice` says what a call pays if it uses all its gas, without simulating it, and `PreparedRelayCall.price` what it cost and paid in the simulation. Both have the amounts in AZTEC and in wei, with the exchange rate and its L1 block.
+
+The steps do not throw. They return a rejection with a `code`, a short `message` for logs, and when to try again:
+
+| `retry` | Meaning |
+|---|---|
+| `never` | Only another L2 block with the request can change it, such as after the deadline or with an invalid payload |
+| `when-proven` | L1 needs a proof of `awaitedBlock` |
+| `new-state` | A later L1 block can change it, such as when the target reverts |
+| `after-error` | L1, the node or the screener failed. Wait longer after each failure |
+
+The L1 RPC needs `eth_simulateV1` with overrides of the time and the base fee. Without them, all calls are rejected with `simulation-unsupported`.
+
 ## Adding components
 
 The work of the relayer goes in `RelayerComponent`s, which `createRelayer` passes to the `RelayerService`. The service starts them in order once the vault is verified, and stops them in reverse, before the prover node, the p2p client and the archiver.

@@ -1,0 +1,116 @@
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { Semaphore } from '@aztec-labs/foundation/queue';
+import { RELAY_EXECUTOR_ABI } from '@aztec-labs/relay-lib';
+import { type Hex, type Log, decodeErrorResult, isAddressEqual, parseAbi, parseEventLogs, size, slice } from 'viem';
+
+import type { AssembledRelayCall } from './call-assembler.js';
+import { type RelayPrice, priceRelayCall } from './call-price.js';
+import type { L1Fees, RelayTransaction } from './l1-state.js';
+import { PreparedRelayCall } from './prepared-call.js';
+import { RelayRejectedError, type RelayResult, toRelayResult } from './rejection.js';
+
+/** The answer to a simulation takes some 15 MB if the target fills it with logs, so few can be in memory at once. */
+const MAX_CONCURRENT_SIMULATIONS = 4;
+
+/** Errors of the executor that depend on the state of L1. */
+const EXECUTOR_ERRORS_ABI = parseAbi([
+  'error TargetCallFailed(bytes revertData)',
+  'error RelayExecutor__InvalidTarget(address target)',
+  'error RelayExecutor__InsufficientGas(uint256 available, uint256 required)',
+]);
+
+/** What a screener thinks of a call. The rejection of a request has the start of `reason`. */
+export type ScreeningVerdict =
+  | { status: 'accepted' }
+  | { status: 'refused'; reason: string; /** Whether it would refuse any call of the request. */ isFinal: boolean };
+
+/** Decides whether a call that can be executed is safe to send. */
+export interface RelayCallScreener {
+  /**
+   * Looks at a call whose simulation succeeded. If it throws, the call is not used.
+   * @param tx - The transaction that will be signed. It has no nonce yet.
+   */
+  screen(call: AssembledRelayCall, tx: RelayTransaction, price: RelayPrice): Promise<ScreeningVerdict>;
+}
+
+/** Runs assembled calls as they would be mined, and returns the ones that can be sent. */
+export class RelayCallSimulator {
+  private readonly slots = new Semaphore(MAX_CONCURRENT_SIMULATIONS);
+
+  constructor(private readonly screener?: RelayCallScreener) {}
+
+  /**
+   * Simulates a call in the next L1 block, with all that its transaction will have except for the nonce. Never throws.
+   * @param sender - The account that will sign it.
+   */
+  public simulate(call: AssembledRelayCall, sender: EthAddress, fees: L1Fees): Promise<RelayResult<PreparedRelayCall>> {
+    return toRelayResult(() => this.trySimulate(call, sender, fees));
+  }
+
+  private async trySimulate(call: AssembledRelayCall, sender: EthAddress, fees: L1Fees): Promise<PreparedRelayCall> {
+    const { executor: to, data, gasLimit, state } = call;
+    const { maxFeePerGas, maxPriorityFeePerGas } = fees;
+    if (maxFeePerGas < state.nextBlock.baseFee || maxFeePerGas < maxPriorityFeePerGas) {
+      throw new RelayRejectedError(
+        'fee-cap-too-low',
+        'new-state',
+        `The fee cap ${maxFeePerGas} is below the base fee ${state.nextBlock.baseFee} or the priority fee`,
+      );
+    }
+    const tx = Object.freeze({ sender: sender.toString(), to, data, gasLimit, maxFeePerGas, maxPriorityFeePerGas });
+    const execution = await this.run(call, tx);
+    const price = priceRelayCall(call, fees, execution);
+
+    const verdict = await this.screener?.screen(call, tx, price);
+    if (verdict?.status === 'refused') {
+      throw new RelayRejectedError('screened-out', verdict.isFinal ? 'never' : 'new-state', verdict.reason);
+    }
+    return new PreparedRelayCall(call, tx, price);
+  }
+
+  /** Only returns numbers, so that nothing that the target produced stays in memory. */
+  private async run(call: AssembledRelayCall, tx: RelayTransaction): Promise<{ gasUsed: bigint; gasPayment: bigint }> {
+    await this.slots.acquire();
+    try {
+      const { status, gasUsed, data, logs } = await call.state.simulate(tx);
+      if (status === 'failure') {
+        throw toExecutionError(data);
+      }
+      return { gasUsed, gasPayment: findGasPayment(call, logs) };
+    } finally {
+      this.slots.release();
+    }
+  }
+}
+
+/** Finds what the executor charged. The target can emit the same event, but not from the address of the executor. */
+function findGasPayment({ executor, request }: AssembledRelayCall, logs: Log[]): bigint {
+  const [event] = parseEventLogs({
+    abi: RELAY_EXECUTOR_ABI,
+    eventName: 'CallExecuted',
+    args: { requestId: request.id.toString() },
+    logs: logs.filter(log => isAddressEqual(log.address, executor)),
+  });
+  if (!event) {
+    throw new Error('The simulated call succeeded without an event of the executor');
+  }
+  return event.args.gasPayment;
+}
+
+function toExecutionError(data: Hex): RelayRejectedError {
+  const error = decodeExecutorError(data);
+  if (error?.errorName === 'TargetCallFailed') {
+    const [revertData] = error.args;
+    return new RelayRejectedError('target-reverted', 'new-state', 'The target rejected the call', { revertData });
+  }
+  const name = error?.errorName ?? (size(data) >= 4 ? `error ${slice(data, 0, 4)}` : 'no data');
+  return new RelayRejectedError('executor-reverted', 'new-state', `The executor reverted with ${name}`);
+}
+
+function decodeExecutorError(data: Hex) {
+  try {
+    return decodeErrorResult({ abi: EXECUTOR_ERRORS_ABI, data });
+  } catch {
+    return undefined;
+  }
+}
