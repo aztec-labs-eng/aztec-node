@@ -1,9 +1,9 @@
-use crate::RelayAppTest;
+use crate::{finalization_payload, RelayAppTest};
 use aztec::{
     oracle::message_processing::get_tx_effect,
     protocol::{
         address::{AztecAddress, EthAddress},
-        constants::MAX_NULLIFIERS_PER_TX,
+        blob_data::TxEffect,
         hash::{compute_l2_to_l1_message_hash, compute_siloed_nullifier},
         messaging::l2_to_l1_message::L2ToL1Message,
     },
@@ -15,7 +15,8 @@ use relay_request_lib::{
     payload::{MessageReference, RelayPayload, VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG},
     request::{RelayDeployment, RelayRequest},
     terms::RelayTerms,
-    test::vectors::credits,
+    test::vectors::{credits, requests, withdrawals},
+    withdrawal::RelayWithdrawal,
 };
 
 global VAULT: Field = 0x1234;
@@ -70,9 +71,9 @@ impl Setup {
         self.env.view_public(RelayLedger::at(self.deployment.ledger).balance_of(self.app))
     }
 
-    unconstrained fn last_nullifiers(self) -> [Field; MAX_NULLIFIERS_PER_TX] {
+    unconstrained fn last_effects(self) -> TxEffect {
         let tx_hash = txe_oracles::get_last_tx_effects().tx_hash;
-        self.env.utility_context(|_| get_tx_effect(tx_hash)).unwrap().nullifiers
+        self.env.utility_context(|_| get_tx_effect(tx_hash)).unwrap()
     }
 }
 
@@ -136,11 +137,50 @@ unconstrained fn a_transaction_makes_two_requests() {
     );
 
     assert_eq(request_ids, expected);
-    let nullifiers = setup.last_nullifiers();
+    let nullifiers = setup.last_effects().nullifiers;
     let ledger = setup.deployment.ledger;
     assert_eq(nullifiers[1], compute_siloed_nullifier(ledger, expected[0]));
     assert_eq(nullifiers[2], compute_siloed_nullifier(ledger, expected[1]));
     assert_eq(setup.balance(), BALANCE - RESERVATION - 300);
+}
+
+/// The tests of the vault run the call of this vector on L1.
+#[test]
+unconstrained fn the_call_that_finalizes_a_withdrawal_matches_the_vector() {
+    let vector = withdrawals::withdrawal();
+    let expected = requests::finalize_withdrawal();
+    assert_eq(finalization_payload(vector.withdrawal, vector.deployment).hash(), expected.payload_hash);
+}
+
+#[test]
+unconstrained fn a_transaction_withdraws_and_requests_the_call_that_finalizes_it() {
+    let setup = setup();
+    let RelayDeployment { l1_chain_id, rollup_version, ledger, vault } = setup.deployment;
+    let recipient = EthAddress::from_field(0xbeef);
+    // All that the request does not reserve.
+    let amount = BALANCE - RESERVATION;
+    let withdrawal = RelayWithdrawal { app: setup.app, salt: 5, amount, recipient };
+    let withdrawal_id = withdrawal.id(setup.deployment);
+    let payload = finalization_payload(withdrawal, setup.deployment);
+    let message_hash = |content| compute_l2_to_l1_message_hash(
+        L2ToL1Message { recipient: vault, content }.scope(ledger),
+        rollup_version,
+        l1_chain_id,
+    );
+    let expected = setup.expected_id(setup.terms, 5, payload.hash());
+
+    let request_id = setup.env.call_private(
+        setup.user,
+        RelayAppTest::at(setup.app).withdraw_and_request_relay(ledger, vault, setup.terms, 5, amount, recipient),
+    );
+
+    assert_eq(request_id, expected);
+    assert_eq(setup.balance(), 0);
+    let effects = setup.last_effects();
+    // Private effects come before the public ones, whatever the order of the calls.
+    assert_eq(effects.nullifiers[1], compute_siloed_nullifier(ledger, request_id));
+    assert_eq(effects.nullifiers[2], compute_siloed_nullifier(ledger, withdrawal_id));
+    assert_eq(effects.l2_to_l1_msgs, [message_hash(request_id), message_hash(withdrawal_id), 0, 0, 0, 0, 0, 0]);
 }
 
 #[test(should_fail_with = "Duplicate siloed nullifier")]

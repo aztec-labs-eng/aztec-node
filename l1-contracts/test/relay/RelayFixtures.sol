@@ -61,7 +61,7 @@ abstract contract RelayFixtures is Test {
     });
   }
 
-  function parseDeployment(string memory _json, string memory _key) private pure returns (RelayDeployment memory) {
+  function parseDeployment(string memory _json, string memory _key) internal pure returns (RelayDeployment memory) {
     return RelayDeployment({
       l1ChainId: vm.parseJsonUint(_json, string.concat(_key, ".l1ChainId")),
       rollupVersion: vm.parseJsonUint(_json, string.concat(_key, ".rollupVersion")),

@@ -13,13 +13,6 @@ import {StdStorage, stdStorage} from "forge-std/StdStorage.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {ExecutorFixture} from "./ExecutorFixture.sol";
 
-/// @notice The vault is abstract until it is finished
-contract ConcreteRelayVault is RelayVault {
-  constructor(IAztecRollup _rollup, bytes32 _ledger, address _governance, address _executor)
-    RelayVault(_rollup, _ledger, _governance, _executor)
-  {}
-}
-
 /// @notice Deploys the vault and its executor, with the published Inbox, Outbox and token
 abstract contract VaultFixture is ExecutorFixture {
   using stdStorage for StdStorage;
@@ -47,7 +40,7 @@ abstract contract VaultFixture is ExecutorFixture {
 
     vault = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
     executor = new RelayExecutor(rollup, LEDGER, vault, 0);
-    relayVault = new ConcreteRelayVault(rollup, LEDGER, governance, address(executor));
+    relayVault = new RelayVault(rollup, LEDGER, governance, address(executor));
     assertEq(address(relayVault), vault, "address of the vault");
   }
 

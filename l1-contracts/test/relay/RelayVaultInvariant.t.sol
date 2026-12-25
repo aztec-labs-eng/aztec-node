@@ -20,10 +20,12 @@ contract RelayVaultInvariantTest is Test {
     (vault, token) = handler.getContracts();
     addSelector(handler.deposit.selector, 1);
     addSelector(handler.request.selector, 5);
+    addSelector(handler.withdraw.selector, 1);
     addSelector(handler.execute.selector, 3);
     addSelector(handler.proveEpoch.selector, 2);
     addSelector(handler.recordProof.selector, 1);
     addSelector(handler.settle.selector, 4);
+    addSelector(handler.finalizeWithdrawal.selector, 2);
     addSelector(handler.pushCredits.selector, 1);
     addSelector(handler.collect.selector, 1);
     addSelector(handler.donate.selector, 1);
@@ -36,7 +38,7 @@ contract RelayVaultInvariantTest is Test {
 
   /// @dev The vault has the tokens for all that it owes, and no operation takes or leaves any other
   function invariant_TokensCoverAllBalances() external {
-    uint256 owed = handler.available() + handler.reserved();
+    uint256 owed = handler.available() + handler.reserved() + handler.withdrawing();
     for (uint256 i = 0; i < handler.ACTORS(); i++) {
       owed += vault.pendingCredits(handler.appOf(i)) + vault.claimable(handler.actorOf(i));
     }

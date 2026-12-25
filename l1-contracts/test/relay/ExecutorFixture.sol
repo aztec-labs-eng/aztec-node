@@ -104,10 +104,15 @@ abstract contract ExecutorFixture is RollupFixture {
     internal
     returns (OutboxWitness memory witness)
   {
+    witness = proveMessage(requestMessageHash(_relayCall), _pathLength);
+    _relayCall.requestWitness = packWitness(witness);
+  }
+
+  /// @dev Puts a message in the Outbox, in an epoch of its own
+  function proveMessage(bytes32 _messageHash, uint256 _pathLength) internal returns (OutboxWitness memory witness) {
     witness = makeWitness(_pathLength);
     witness.epoch = ++provenEpoch;
-    insertRoot(witness.epoch, witness.numCheckpointsInEpoch, computeRoot(requestMessageHash(_relayCall), witness));
-    _relayCall.requestWitness = packWitness(witness);
+    insertRoot(witness.epoch, witness.numCheckpointsInEpoch, computeRoot(_messageHash, witness));
   }
 
   function insertRoot(uint256 _epoch, uint256 _numCheckpointsInEpoch, bytes32 _root) internal {
@@ -116,10 +121,15 @@ abstract contract ExecutorFixture is RollupFixture {
   }
 
   function requestMessage(RelayCall memory _relayCall) internal view returns (DataStructures.L2ToL1Msg memory) {
+    return ledgerMessage(requestId(_relayCall));
+  }
+
+  /// @dev The message by which the ledger sends an ID to the vault
+  function ledgerMessage(bytes32 _id) internal view returns (DataStructures.L2ToL1Msg memory) {
     return DataStructures.L2ToL1Msg({
       sender: DataStructures.L2Actor({actor: LEDGER, version: ROLLUP_VERSION}),
       recipient: DataStructures.L1Actor({actor: vault, chainId: block.chainid}),
-      content: requestId(_relayCall)
+      content: _id
     });
   }
 

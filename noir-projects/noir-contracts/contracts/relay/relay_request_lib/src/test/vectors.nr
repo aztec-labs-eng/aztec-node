@@ -354,6 +354,67 @@ pub mod requests {
     unconstrained fn reproduces_reordered_messages_swapped() {
         check_request(reordered_messages_swapped());
     }
+
+    pub fn finalize_withdrawal() -> RequestVector<160, 1, 0> {
+        // noir-fmt:ignore
+        RequestVector {
+            deployment: RelayDeployment { l1_chain_id: 1, rollup_version: 6, ledger: AztecAddress::from_field(0x0000000000000000000000000000000000000000000000000000000000000002), vault: EthAddress::from_field(0x0000000000000000000000000000000000000003) },
+            app: AztecAddress::from_field(0x0000000000000000000000000000000000000000000000000000000000000004),
+            salt: 0x0000000000000000000000000000000000000000000000000000000000000005,
+            terms: RelayTerms { max_total_gas_limit: 300000, max_args_len: 4096, max_aztec_per_gas: 100000, max_priority_aztec_per_gas: 12000, execution_authority_id: 0, relay_tip: 200, deadline: 1900086400, latency_tip: 300, latency_deadline: 1900003600 },
+            payload: Option::some(RelayPayload { payload_type: 0x00000001, target: EthAddress::from_field(0x0000000000000000000000000000000000000003), selector: 0x809151b0, flags: 0x01, fixed_args: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa0], messages: [MessageReference { hash: 0x0040c7475803c401a2c12118991d9b475b5458442f926ef59ff1ec9f0cb07e8b, index: Option::none(), tx_hash: Option::none() }], handler_data: [] }),
+            domain: 0x00b31d5ef777455a57f724cc4963ef92417e3eb15640b61412ef3c16b86e2da6,
+            a: 0x00000000000000000000000000002ee000000000000186a000001000000493e0,
+            b: 0x000000713fc1100000000000000000012c0071410480000000000000000000c8,
+            reservation: 30000000500,
+            payload_hash: 0x00a758153dc413cfd55fb4e22bf7f2549b516c71518d457d282e821f090f4db4,
+            request_id: 0x000d9c9b7359273c1766495cf355b6132fafaa0b220ca9d06d0a5308202c0b98,
+            leaf: 0x002c4ade66a209acf7f809e817fd8b3bfebb94c1d7b554c485973f2f1aa98aa0,
+        }
+    }
+
+    #[test]
+    unconstrained fn reproduces_finalize_withdrawal() {
+        check_request(finalize_withdrawal());
+    }
+}
+
+/// Withdrawals with their commitments.
+pub mod withdrawals {
+    use crate::{request::RelayDeployment, test::{check_withdrawal, WithdrawalVector}, withdrawal::RelayWithdrawal};
+    use aztec::protocol::{address::{AztecAddress, EthAddress}, traits::FromField};
+
+    pub fn withdrawal() -> WithdrawalVector {
+        // noir-fmt:ignore
+        WithdrawalVector {
+            deployment: RelayDeployment { l1_chain_id: 1, rollup_version: 6, ledger: AztecAddress::from_field(0x0000000000000000000000000000000000000000000000000000000000000002), vault: EthAddress::from_field(0x0000000000000000000000000000000000000003) },
+            withdrawal: RelayWithdrawal { app: AztecAddress::from_field(0x0000000000000000000000000000000000000000000000000000000000000004), salt: 0x0000000000000000000000000000000000000000000000000000000000000005, amount: 6, recipient: EthAddress::from_field(0x0000000000000000000000000000000000000007) },
+            domain: 0x0047280941610504b173abec851dd36c45ed60d2aed71651ef5cbb92b62568d1,
+            withdrawal_id: 0x00f0c29441c1b72f923a58040f07fac51edd0f2e8e3613aa8bd743091e05bd8a,
+            leaf: 0x0040c7475803c401a2c12118991d9b475b5458442f926ef59ff1ec9f0cb07e8b,
+        }
+    }
+
+    #[test]
+    unconstrained fn reproduces_withdrawal() {
+        check_withdrawal(withdrawal());
+    }
+
+    pub fn largest_withdrawal() -> WithdrawalVector {
+        // noir-fmt:ignore
+        WithdrawalVector {
+            deployment: RelayDeployment { l1_chain_id: 11155111, rollup_version: 4294967295, ledger: AztecAddress::from_field(0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000000), vault: EthAddress::from_field(0xffffffffffffffffffffffffffffffffffffffff) },
+            withdrawal: RelayWithdrawal { app: AztecAddress::from_field(0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000000), salt: 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000000, amount: 340282366920938463463374607431768211455, recipient: EthAddress::from_field(0xfffffffffffffffffffffffffffffffffffffffe) },
+            domain: 0x00f480818f6234fec34b5e3c31f0ed8390e85b2055bc0886fbd4d4f09a649c0d,
+            withdrawal_id: 0x007ca0fa6ae76f1ed6727aafb5c87e3ac96f3a8123b04fc92e431383c98054cb,
+            leaf: 0x00e5a7cbee45cb1c831263229c3b28242514b17d688b22a8f6640056289183c4,
+        }
+    }
+
+    #[test]
+    unconstrained fn reproduces_largest_withdrawal() {
+        check_withdrawal(largest_withdrawal());
+    }
 }
 
 /// Requests with the arguments of the public call that debits the app.

@@ -9,13 +9,14 @@ import {IRelayExecutorMetadata} from "@aztec-node/relay/interfaces/IRelayExecuto
 import {IRelayVault} from "@aztec-node/relay/interfaces/IRelayVault.sol";
 import {FeePolicy, FeeScheduleLib} from "@aztec-node/relay/libraries/FeeScheduleLib.sol";
 import {RelayRequestLib} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
+import {RelayWithdrawalLib} from "@aztec-node/relay/libraries/RelayWithdrawalLib.sol";
 import {Constants} from "@aztec/core/libraries/ConstantsGen.sol";
 import {DataStructures} from "@aztec/core/libraries/DataStructures.sol";
 import {IInbox} from "@aztec/core/interfaces/messagebridge/IInbox.sol";
 import {ERC20} from "@oz/token/ERC20/ERC20.sol";
 import {IERC20} from "@oz/token/ERC20/IERC20.sol";
 import {RelayFixtures} from "./RelayFixtures.sol";
-import {ConcreteRelayVault, VaultFixture} from "./VaultFixture.sol";
+import {VaultFixture} from "./VaultFixture.sol";
 
 /// @notice A token that calls the vault again while it sends tokens
 contract ReentrantToken is ERC20("", "") {
@@ -59,6 +60,9 @@ contract RelayVaultDeploymentTest is RelayVaultTestBase {
     assertEq(relayVault.AZTEC(), address(token));
     assertEq(relayVault.GOVERNANCE(), governance);
     assertEq(relayVault.DOMAIN(), RelayRequestLib.computeDomain(block.chainid, ROLLUP_VERSION, LEDGER, vault));
+    assertEq(
+      relayVault.WITHDRAWAL_DOMAIN(), RelayWithdrawalLib.computeDomain(block.chainid, ROLLUP_VERSION, LEDGER, vault)
+    );
     assertEq(relayVault.getExecutionAuthority(0), address(executor));
   }
 
@@ -66,21 +70,21 @@ contract RelayVaultDeploymentTest is RelayVaultTestBase {
     (address predicted, address first) = deployNextExecutor(LEDGER);
     vm.expectEmit(predicted);
     emit IRelayVault.ExecutionAuthorityRegistered(0, first);
-    new ConcreteRelayVault(rollup, LEDGER, governance, first);
+    new RelayVault(rollup, LEDGER, governance, first);
   }
 
   function test_RejectsAnExecutorOfAnotherVault() external {
     vm.expectRevert(abi.encodeWithSelector(RelayVault.RelayVault__ExecutorMismatch.selector, 0, executor));
-    new ConcreteRelayVault(rollup, LEDGER, governance, address(executor));
+    new RelayVault(rollup, LEDGER, governance, address(executor));
   }
 
   function test_RejectsInvalidArguments() external {
     vm.expectRevert(abi.encodeWithSelector(RelayVault.RelayVault__InvalidLedger.selector, 0));
-    new ConcreteRelayVault(rollup, 0, governance, address(executor));
+    new RelayVault(rollup, 0, governance, address(executor));
     vm.expectRevert(abi.encodeWithSelector(RelayVault.RelayVault__InvalidLedger.selector, Constants.P));
-    new ConcreteRelayVault(rollup, bytes32(Constants.P), governance, address(executor));
+    new RelayVault(rollup, bytes32(Constants.P), governance, address(executor));
     vm.expectRevert(RelayVault.RelayVault__InvalidGovernance.selector);
-    new ConcreteRelayVault(rollup, LEDGER, address(0), address(executor));
+    new RelayVault(rollup, LEDGER, address(0), address(executor));
   }
 
   function test_RejectsRollupsThatItDoesNotSupport() external {
@@ -94,7 +98,7 @@ contract RelayVaultDeploymentTest is RelayVaultTestBase {
     vm.mockCall(address(rollup), abi.encodeCall(IAztecRollup.getVersion, ()), abi.encode(type(uint32).max));
     vm.mockCall(address(rollup), abi.encodeCall(IAztecRollup.getEpochDuration, ()), abi.encode(1));
     (address predicted, address first) = deployNextExecutor(ledger);
-    RelayVault deployed = new ConcreteRelayVault(rollup, ledger, governance, first);
+    RelayVault deployed = new RelayVault(rollup, ledger, governance, first);
     assertEq(address(deployed), predicted);
     assertEq(deployed.VERSION(), type(uint32).max);
   }
@@ -102,14 +106,14 @@ contract RelayVaultDeploymentTest is RelayVaultTestBase {
   function test_RejectsAnExecutorThatIsTheGovernance() external {
     (, address first) = deployNextExecutor(LEDGER);
     vm.expectRevert(abi.encodeWithSelector(RelayVault.RelayVault__InvalidExecutor.selector, first));
-    new ConcreteRelayVault(rollup, LEDGER, first, first);
+    new RelayVault(rollup, LEDGER, first, first);
   }
 
   function checkUnsupportedRollup(uint256 _version, uint256 _epochDuration) private {
     vm.mockCall(address(rollup), abi.encodeCall(IAztecRollup.getVersion, ()), abi.encode(_version));
     vm.mockCall(address(rollup), abi.encodeCall(IAztecRollup.getEpochDuration, ()), abi.encode(_epochDuration));
     vm.expectRevert(abi.encodeWithSelector(RelayVault.RelayVault__UnsupportedRollup.selector, _version, _epochDuration));
-    new ConcreteRelayVault(rollup, LEDGER, governance, address(executor));
+    new RelayVault(rollup, LEDGER, governance, address(executor));
   }
 
   /// @dev Deploys an executor for the vault that the next `new` creates

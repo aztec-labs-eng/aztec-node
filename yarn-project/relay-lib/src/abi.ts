@@ -19,7 +19,7 @@ export const RELAY_EXECUTOR_METADATA_ABI = parseAbi([
   'function getMaxOverheadGas(uint32 maxArgsLen, uint32 fixedArgsLength, uint8 flags, uint8 messageCount) external pure returns (uint32)',
 ]);
 
-/** Interface of the L1 contract that holds the funds of relay requests and settles them. */
+/** Interface of the L1 contract that holds the funds of relay requests, settles them, and pays withdrawals. */
 export const RELAY_VAULT_ABI = parseAbi([
   'struct RelayRequest { bytes32 app; bytes32 salt; bytes32 payloadHash; uint256 a; uint256 b; }',
   'struct OutboxWitness { uint256 epoch; uint256 numCheckpointsInEpoch; uint256 leafIndex; bytes32[] path; }',
@@ -37,6 +37,7 @@ export const RELAY_VAULT_ABI = parseAbi([
   'function pushCredits(bytes32 app) external',
   'function settle(Settlement[] items) external',
   'function collect(address beneficiary) external',
+  'function finalizeWithdrawal(bytes32 app, bytes32 salt, uint128 amount, address recipient, OutboxWitness[] witnesses) external',
   'function recordProvenCheckpoint() external',
   'function recordProvenCheckpoint(uint8 checkpointCount) external',
   'function registerExecutionAuthority(uint16 id, address executor) external',

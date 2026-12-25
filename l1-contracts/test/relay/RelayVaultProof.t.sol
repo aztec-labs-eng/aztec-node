@@ -6,7 +6,7 @@ import {RelayVault} from "@aztec-node/relay/RelayVault.sol";
 import {IAztecOutbox} from "@aztec-node/relay/interfaces/IAztecOutbox.sol";
 import {IAztecRollup} from "@aztec-node/relay/interfaces/IAztecRollup.sol";
 import {GasBurner} from "./ProofObservationGas.t.sol";
-import {ConcreteRelayVault, VaultFixture} from "./VaultFixture.sol";
+import {VaultFixture} from "./VaultFixture.sol";
 
 /// @notice Checks that the vault records proofs of its own rollup, and the gas that IRelayVault asks callers to forward
 contract RelayVaultProofTest is VaultFixture {
@@ -77,6 +77,6 @@ contract RelayVaultProofTest is VaultFixture {
 
     address predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
     address slowExecutor = address(new RelayExecutor(slowRollup, LEDGER, predicted, 0));
-    return new ConcreteRelayVault(slowRollup, LEDGER, governance, slowExecutor);
+    return new RelayVault(slowRollup, LEDGER, governance, slowExecutor);
   }
 }

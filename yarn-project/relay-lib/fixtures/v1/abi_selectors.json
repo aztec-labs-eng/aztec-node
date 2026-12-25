@@ -113,6 +113,12 @@
     {
       "contract": "vault",
       "type": "function",
+      "signature": "finalizeWithdrawal(bytes32,bytes32,uint128,address,(uint256,uint256,uint256,bytes32[])[])",
+      "selector": "0x809151b0"
+    },
+    {
+      "contract": "vault",
+      "type": "function",
       "signature": "getExecutionAuthority(uint16)",
       "selector": "0x180cb3f6"
     },

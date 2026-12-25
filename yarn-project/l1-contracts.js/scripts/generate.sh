@@ -16,6 +16,7 @@ contracts=(
   RelayRequestHarness
   RelayRollupMock
   RelayTargetMock
+  RelayVault
 )
 
 out=../../l1-contracts/out

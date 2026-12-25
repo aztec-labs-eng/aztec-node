@@ -5,8 +5,6 @@ import {RelayVault} from "@aztec-node/relay/RelayVault.sol";
 import {RelayCall} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
 import {IRelayVault, Settlement} from "@aztec-node/relay/interfaces/IRelayVault.sol";
 import {RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
-import {IOutbox} from "@aztec/core/interfaces/messagebridge/IOutbox.sol";
-import {Epoch} from "@aztec/core/libraries/TimeLib.sol";
 import {Errors} from "@aztec/core/libraries/Errors.sol";
 import {IERC20Errors} from "@oz/interfaces/draft-IERC6093.sol";
 import {ERC20} from "@oz/token/ERC20/ERC20.sol";
@@ -73,13 +71,11 @@ abstract contract RelayVaultSettleBase is SettlementFixture {
   }
 
   function alreadySettled(Settlement memory _item) internal pure returns (bytes memory) {
-    uint256 leafId = (1 << _item.paymentWitness.path.length) + _item.paymentWitness.leafIndex;
-    return abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, _item.paymentWitness.epoch, leafId);
+    return alreadyConsumed(_item.paymentWitness);
   }
 
   function isConsumed(Settlement memory _item) internal view returns (bool) {
-    uint256 leafId = (1 << _item.paymentWitness.path.length) + _item.paymentWitness.leafIndex;
-    return IOutbox(address(outbox)).hasMessageBeenConsumedAtEpoch(Epoch.wrap(_item.paymentWitness.epoch), leafId);
+    return isConsumed(_item.paymentWitness);
   }
 }
 

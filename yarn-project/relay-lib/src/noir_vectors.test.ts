@@ -11,12 +11,19 @@ type PayloadJson = {
   messages: MessageJson[];
   handlerData: Hex;
 };
+type DeploymentJson = { l1ChainId: string; rollupVersion: string; ledger: Hex; vault: Hex };
 type RequestJson = { app: Hex; salt: Hex; terms: Record<string, string>; payload?: PayloadJson };
 type RequestCase = {
   name: string;
-  deployment: { l1ChainId: string; rollupVersion: string; ledger: Hex; vault: Hex };
+  deployment: DeploymentJson;
   request: RequestJson;
   expected: Record<string, string>;
+};
+type WithdrawalCase = {
+  name: string;
+  deployment: DeploymentJson;
+  withdrawal: { app: Hex; salt: Hex; amount: string; recipient: Hex };
+  expected: { domain: Hex; withdrawalId: Hex; leaf: Hex };
 };
 type DebitCase = { name: string; request: RequestJson; expected: { bucket?: string; args: Hex[] } };
 type CreditFixtures = {
@@ -79,6 +86,9 @@ const struct = (name: string, fields: Record<string, string>) =>
 const renderMessage = ({ hash, index, txHash }: MessageJson) =>
   struct('MessageReference', { hash, index: option(index), txHash: option(txHash) });
 
+const renderDeployment = ({ l1ChainId, rollupVersion, ledger, vault }: DeploymentJson) =>
+  struct('RelayDeployment', { l1ChainId, rollupVersion, ledger: address(ledger), vault: ethAddress(vault) });
+
 const renderPayload = (payload: PayloadJson) =>
   struct('RelayPayload', {
     payloadType: payload.payloadType,
@@ -123,12 +133,7 @@ function renderRequestVector({ name, deployment, request, expected }: RequestCas
     name,
     `RequestVector<${generics(request.payload).join(', ')}>`,
     {
-      deployment: struct('RelayDeployment', {
-        l1ChainId: deployment.l1ChainId,
-        rollupVersion: deployment.rollupVersion,
-        ledger: address(deployment.ledger),
-        vault: ethAddress(deployment.vault),
-      }),
+      deployment: renderDeployment(deployment),
       ...renderRequest(request),
       domain: expected.domain,
       a: expected.a,
@@ -139,6 +144,22 @@ function renderRequestVector({ name, deployment, request, expected }: RequestCas
       leaf: expected.leaf,
     },
     'check_request',
+  );
+}
+
+function renderWithdrawalVector({ name, deployment, withdrawal, expected }: WithdrawalCase) {
+  const { app, salt, amount, recipient } = withdrawal;
+  return renderVector(
+    name,
+    'WithdrawalVector',
+    {
+      deployment: renderDeployment(deployment),
+      withdrawal: struct('RelayWithdrawal', { app: address(app), salt, amount, recipient: ethAddress(recipient) }),
+      domain: expected.domain,
+      withdrawalId: expected.withdrawalId,
+      leaf: expected.leaf,
+    },
+    'check_withdrawal',
   );
 }
 
@@ -221,6 +242,7 @@ const renderInvalidQuote = (testCase: InvalidGasCase) =>
 
 function renderNoirVectors() {
   const requests: RequestCase[] = [...readFixtures('spec_vectors').requests, ...readFixtures('requests').requests];
+  const withdrawals: WithdrawalCase[] = ['spec_vectors', 'requests'].flatMap(name => readFixtures(name).withdrawals);
   const { calls, bucketBoundaries }: { calls: DebitCase[]; bucketBoundaries: BoundaryCase[] } =
     readFixtures('debit_calls');
   const { coefficients, quotes, invalid }: GasFixtures = readFixtures('gas');
@@ -236,6 +258,12 @@ pub mod requests {
     };
     use aztec::protocol::{address::{AztecAddress, EthAddress}, traits::FromField};
 ${requests.map(renderRequestVector).join('')}}
+
+/// Withdrawals with their commitments.
+pub mod withdrawals {
+    use crate::{request::RelayDeployment, test::{check_withdrawal, WithdrawalVector}, withdrawal::RelayWithdrawal};
+    use aztec::protocol::{address::{AztecAddress, EthAddress}, traits::FromField};
+${withdrawals.map(renderWithdrawalVector).join('')}}
 
 /// Requests with the arguments of the public call that debits the app.
 pub mod debit_calls {
