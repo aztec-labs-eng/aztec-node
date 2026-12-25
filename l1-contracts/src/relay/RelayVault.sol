@@ -248,7 +248,7 @@ abstract contract RelayVault is IRelayVault {
     }
 
     pendingCredits[request.app] += unused;
-    // The terms have less than 97 bits in all.
+    // The largest reservation has 97 bits.
     // forge-lint: disable-next-line(unsafe-typecast)
     emit RequestSettled(requestId, request.app, payee, gasPayment, netRelayTip, uint128(unused));
   }
