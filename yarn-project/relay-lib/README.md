@@ -10,6 +10,7 @@ Codec for version 1 of relay requests, by which an L2 contract pays for an L1 ca
 | `payload_stream`, `references`, `debit_call` | How the payload and the core travel in the calldata of the ledger's public debit call |
 | `ledger` | Selectors of the ledger's debit and withdrawal functions, and of their events |
 | `witness`, `target_args`, `executor` | The call to the L1 executor, and the arguments that the executor passes to the target |
+| `deployment` | The addresses of the L1 contracts, before they are deployed |
 | `gas`, `gas_coefficients` | The most gas that the executor spends around the target call, what it charges, and the limit of the transactions to it |
 | `abi` | Interfaces of the L1 executor, with its metadata, and of the vault and resolver |
 

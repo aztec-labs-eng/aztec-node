@@ -4,7 +4,7 @@ Solidity contracts that belong to this repository. The ones of the protocol, suc
 
 | Path | What it holds |
 |---|---|
-| `src/relay` | Types, interfaces and libraries of the contracts that execute and settle relay requests |
+| `src/relay` | The contracts that execute and settle relay requests, and the one that deploys them |
 | `src/mock` | Contracts that only tests deploy, in Solidity or TypeScript |
 | `test` | Forge tests |
 
@@ -46,6 +46,54 @@ The sources of the protocol contracts, OpenZeppelin and forge-std come from the 
 - Call deployed protocol contracts through the narrow interfaces `IAztecRollup`, `IAztecInbox` and `IAztecOutbox`. A test in `yarn-project/relay-lib` checks them against the ABIs of the pinned release.
 - In tests, deploy protocol contracts from the artifacts in the package, with `deployCode`, and not with `new`. The latter would compile them with the settings of this project, so their gas and bytecode could differ from the deployed ones. Compiler profiles do not prevent it, since `new` uses the profile of the test.
 - Tests that need a rollup extend `RollupFixture`. It has the published code of the rollup, and moves the chain by writing its storage, without proofs or attestations.
+
+## Deploying the relay contracts
+
+`RelayDeployer` creates a `RelayVault` and its first `RelayExecutor` from its constructor. Neither can be upgraded, and the ledger on L2, the vault and the executor know each other for good. So the order matters:
+
+1. Choose an account for this only, without code (no EIP-7702 delegation) or pending transactions. Predict the address of the vault from it and its next nonce. In TypeScript, use `computeRelayContractAddresses` of `@aztec-labs/relay-lib`.
+2. Compute the address that the ledger will have on L2. Its `immutables_hash` is the address of the vault. Keep every other value of the instance too, such as its salt and class: without them, nobody can deploy the ledger at that address.
+3. Check the rollup, the token, the governance and the instance of the ledger with the lists below, since a mistake in any of them needs a new deployment.
+4. Deploy `RelayDeployer` with the rollup, the ledger, the governance and the predicted vault. The account has to send the transaction itself, without a recipient: a factory or a multisig leads to other addresses. A failed transaction uses the nonce too, so go back to the first step.
+5. Wait until the transaction is finalized, and go through the whole checklist.
+6. Only then deploy the ledger. Go through its list before anyone deposits real funds.
+
+The deployment takes about 5M gas before Amsterdam, and about 35M with its rules, nearly all of it for the size of the code. Simulate it with the rules of the chain, and set a gas limit with some margin: some tools estimate with older rules, and some nodes and wallets limit the gas of a transaction.
+
+### Checklist
+
+Read everything from the chain, and compare it with values from another source than the deployment script.
+
+**Code**
+
+- [ ] The transaction has no recipient, and the contract that it created is the predicted deployer.
+- [ ] The input of the transaction is the creation code of `RelayDeployer`, built from the release commit, followed by the intended arguments.
+- [ ] The code of the vault and of the executor is the `deployedBytecode` of that build, other than the immutable values.
+- [ ] `VAULT` and `EXECUTOR` of the deployer are the predicted addresses.
+
+**Vault**
+
+- [ ] `ROLLUP` is the canonical rollup of the network, and `VERSION`, `INBOX`, `OUTBOX` and `AZTEC` are what that rollup returns.
+- [ ] `LEDGER` is the computed address of the ledger.
+- [ ] `GOVERNANCE` is the intended account, exists on this chain, and can make calls. It can never be changed.
+- [ ] `DOMAIN` and `WITHDRAWAL_DOMAIN` are the values that `computeRelayDomain` and `computeWithdrawalDomain` of `relay-lib` return for this deployment.
+- [ ] `getExecutionAuthority(0)` is the executor. The vault has no other `ExecutionAuthorityRegistered` event up to the latest block.
+- [ ] `getFeePolicy` returns zeros for the largest `uint40`, which also covers the fees that are already scheduled. The vault has no `FeePolicyScheduled` event up to the latest block.
+
+**Executor**
+
+- [ ] `ROLLUP`, `VERSION`, `OUTBOX`, `LEDGER` and `DOMAIN` are the same as in the vault, `VAULT` is the vault, and `AUTHORITY_ID` is zero.
+- [ ] No contract or account of this deployment, the protocol or its governance gives it funds, allowances or permissions, and none ever will. It makes any call that anyone asks for, so anyone could use them. Tokens that a stranger sends to it do no harm.
+
+**AZTEC token**
+
+- [ ] Its code, and the code behind it if it is a proxy, transfers exact amounts. It has no pause, no fees, no hooks, and no restrictions on senders or recipients. Nobody can add them later.
+
+**Ledger**
+
+- [ ] The address of its instance is `LEDGER`, and its `immutables_hash` is the address of the vault.
+- [ ] Its original and current classes are the one built from the release commit. Its initialization hash is zero, and its public keys are the default ones.
+- [ ] Once it is deployed, a small deposit becomes the balance of an app, a request of that app is executed and settled, and a withdrawal brings back the rest.
 
 ## TypeScript
 
