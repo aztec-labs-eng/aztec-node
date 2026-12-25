@@ -88,6 +88,12 @@
     "zod": "~4.6.7"
   },
   "devDependencies": {
+    "@aztec-foundation/l1-artifacts": "0.1.0-dummy",
+    "@aztec-labs/ethereum": "workspace:^",
+    "@aztec-labs/l1-contracts.js": "workspace:^",
+    "@aztec-labs/noir-contracts.js": "workspace:^",
+    "@aztec-labs/noir-test-contracts.js": "workspace:^",
+    "@aztec-labs/relay-lib": "workspace:^",
     "@jest/globals": "^30.0.0",
     "@types/jest": "^30.0.0",
     "@types/node": "^22.15.17",
@@ -96,7 +102,8 @@
     "jest": "^30.0.0",
     "jest-mock-extended": "^4.0.0",
     "ts-node": "^10.9.1",
-    "typescript": "^5.3.3"
+    "typescript": "^5.3.3",
+    "viem": "2.57.1"
   },
   "files": [
     "dest/bin/index.js",
