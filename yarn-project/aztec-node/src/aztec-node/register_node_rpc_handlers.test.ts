@@ -1,4 +1,5 @@
 import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { createSafeJsonRpcClient } from '@aztec-labs/foundation/json-rpc/client';
 import {
@@ -7,13 +8,20 @@ import {
   startHttpRpcServer,
 } from '@aztec-labs/foundation/json-rpc/server';
 import type { P2P } from '@aztec-labs/p2p';
+import type { RelayerService } from '@aztec-labs/relayer';
 import type { L2Tips } from '@aztec-labs/stdlib/block';
 import {
   AztecNodeAdminApiSchema,
   AztecNodeApiSchema,
   AztecNodeDebugApiSchema,
 } from '@aztec-labs/stdlib/interfaces/client';
-import { P2PApiSchema, type P2PConnectivity } from '@aztec-labs/stdlib/interfaces/server';
+import {
+  P2PApiSchema,
+  type P2PConnectivity,
+  type RelayerApi,
+  RelayerApiSchema,
+  type RelayerStatus,
+} from '@aztec-labs/stdlib/interfaces/server';
 import type { ApiSchemaFor } from '@aztec-labs/stdlib/schemas';
 import { mock } from 'jest-mock-extended';
 
@@ -116,6 +124,29 @@ describe('registerAztecNodeRpcHandlers', () => {
         details: { enabled: false, connectedPeers: 0 },
       });
     });
+  });
+
+  it('serves the status of the relayer only to admins, and only if the node has one', async () => {
+    const status: RelayerStatus = { state: 'running', publishers: [EthAddress.random()], payee: EthAddress.random() };
+    const relayer = mock<RelayerService>({ getStatus: () => Promise.resolve(status) });
+    const relayerNode = mock<AztecNodeService>();
+    relayerNode.getP2P.mockReturnValue(p2p);
+    relayerNode.getRelayer.mockReturnValue(relayer);
+    const services: NamespacedApiHandlers = {};
+    const adminServices: NamespacedApiHandlers = {};
+    registerAztecNodeRpcHandlers(relayerNode, services, adminServices);
+
+    const httpServer = await startHttpRpcServer(createNamespacedSafeJsonRpcServer(adminServices), { port: 0 });
+    const client = createSafeJsonRpcClient<RelayerApi>(`http://127.0.0.1:${httpServer.port}`, RelayerApiSchema, {
+      namespaceMethods: 'relayer',
+    });
+    await expect(client.getStatus()).resolves.toMatchObject(status);
+    httpServer.close();
+    expect(services.relayer).toBeUndefined();
+
+    const otherAdminServices: NamespacedApiHandlers = {};
+    registerAztecNodeRpcHandlers(mockNode, {}, otherAdminServices);
+    expect(otherAdminServices.relayer).toBeUndefined();
   });
 
   it('serves node_* methods as aliases of aztec_*', async () => {
