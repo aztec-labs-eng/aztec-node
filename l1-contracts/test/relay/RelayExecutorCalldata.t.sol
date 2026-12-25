@@ -5,8 +5,8 @@ import {RelayExecutor} from "@aztec-node/relay/RelayExecutor.sol";
 import {IRelayExecutor, RelayCall} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
 import {RelayCallLib} from "@aztec-node/relay/libraries/RelayCallLib.sol";
 import {RelayGasLib} from "@aztec-node/relay/libraries/RelayGasLib.sol";
-import {RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
-import {OutboxWitness} from "@aztec-node/relay/RelayTypes.sol";
+import {RelayRequestLib, RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
+import {OutboxWitness, RelayRequest} from "@aztec-node/relay/RelayTypes.sol";
 import {ExecutorFixture, RelayInputs} from "./ExecutorFixture.sol";
 import {RelayFixtures} from "./RelayFixtures.sol";
 
@@ -35,6 +35,9 @@ contract RelayExecutorCalldataTest is ExecutorFixture, RelayFixtures {
       bytes memory data = vm.parseJsonBytes(json, string.concat(expected, ".executeCalldata"));
       (RelayCall memory relayCall, address fixturePayee) = decodeExecute(data);
       assertEq(abi.encodeCall(IRelayExecutor.execute, (relayCall, fixturePayee)), data, "not canonical");
+      bytes32 payloadHash = relayCall.request.payloadHash;
+      seal(relayCall);
+      assertEq(relayCall.request.payloadHash, payloadHash, "payload hash");
 
       uint8 flags = uint8(uint256(relayCall.descriptor) >> 8);
       bytes4 selector = bytes4(uint32(uint256(relayCall.descriptor) >> 16));
@@ -47,6 +50,43 @@ contract RelayExecutorCalldataTest is ExecutorFixture, RelayFixtures {
       (, bytes memory targetCall) = executeAndRecord(relayCall);
       bytes memory targetArgs = vm.parseJsonBytes(json, string.concat(expected, ".targetArgs"));
       assertEq(targetCall, bytes.concat(selector, targetArgs), vm.toString(i));
+    }
+  }
+
+  function test_RevertWhen_TheSharedRequestsAreInvalid() external {
+    string memory json = readFixture("invalid_cases");
+    string[] memory keys = listInvalidCases(json, "decodeCore");
+    uint256 checkedCases = 0;
+    for (uint256 i = 0; i < keys.length; i++) {
+      string memory reason = vm.parseJsonString(json, string.concat(keys[i], ".reason"));
+      // Execution does not depend on the reward for a proof.
+      if (isEqual(reason, "latency_terms_mismatch")) continue;
+
+      bytes32[] memory words = vm.parseJsonBytes32Array(json, string.concat(keys[i], ".input.words"));
+      RelayCall memory relayCall = buildSimpleCall(address(target));
+      relayCall.request = RelayRequest({
+        app: words[0], salt: words[1], payloadHash: words[2], a: uint256(words[3]), b: uint256(words[4])
+      });
+      expectPartialError(relayCall, requestError(reason));
+      checkedCases++;
+    }
+    assertGt(checkedCases, 0, "no cases");
+  }
+
+  function test_RevertWhen_TheSharedWitnessesAreInvalid() external {
+    string memory json = readFixture("invalid_cases");
+    string[] memory keys = listInvalidCases(json, "unpackWitnesses");
+    for (uint256 i = 0; i < keys.length; i++) {
+      uint256 count = vm.parseJsonUint(json, string.concat(keys[i], ".input.count"));
+      RelayCall memory relayCall = count == 0 ? buildSimpleCall(address(target)) : buildWitnessCall(uint8(count));
+      relayCall.packedWitnesses = vm.parseJsonBytes(json, string.concat(keys[i], ".input.packedWitnesses"));
+      bool isTrailing = isEqual(vm.parseJsonString(json, string.concat(keys[i], ".reason")), "trailing_witness_bytes");
+      expectPartialError(
+        relayCall,
+        isTrailing
+          ? RelayCallLib.RelayCall__TrailingWitnessBytes.selector
+          : RelayCallLib.RelayCall__InvalidWitness.selector
+      );
     }
   }
 
@@ -296,6 +336,18 @@ contract RelayExecutorCalldataTest is ExecutorFixture, RelayFixtures {
     relayCall.relayerResolvedArgs = "";
     relayCall.requestWitness = packWitness(makeWitness(5));
     expectError(relayCall, abi.encodeWithSelector(RelayExecutor.RelayExecutor__UnexpectedRequestWitness.selector));
+  }
+
+  /// @dev The error for each reason to reject the words of a request
+  function requestError(string memory _reason) private pure returns (bytes4) {
+    if (isEqual(_reason, "non_canonical_field")) return RelayExecutor.RelayExecutor__NonCanonicalField.selector;
+    if (isEqual(_reason, "unused_bits_set")) return RelayRequestLib.RelayRequest__UnusedBitsSet.selector;
+    if (isEqual(_reason, "missing_deadline")) return RelayExecutor.RelayExecutor__DeadlinePassed.selector;
+    // No request without a payload hash can execute, whatever its terms are.
+    if (isEqual(_reason, "payload_hash_out_of_range") || isEqual(_reason, "invalid_proof_only_terms")) {
+      return RelayExecutor.RelayExecutor__InvalidPayloadHash.selector;
+    }
+    revert(string.concat("unknown reason: ", _reason));
   }
 
   function minArgsLength(uint256 _fixedArgsLength, uint8 _flags, uint256 _count) private pure returns (uint256) {

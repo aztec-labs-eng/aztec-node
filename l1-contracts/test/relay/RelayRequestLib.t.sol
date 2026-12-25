@@ -19,14 +19,11 @@ contract RelayRequestLibTest is RelayFixtures {
 
   function test_RevertWhen_UnusedBitsAreSet() external {
     string memory json = readFixture("invalid_cases");
-    uint256 count = countItems(json, ".cases");
+    string[] memory keys = listInvalidCases(json, "decodeCore");
     uint256 checkedCases = 0;
-    for (uint256 i = 0; i < count; i++) {
-      string memory key = at(".cases", i);
-      if (keccak256(bytes(vm.parseJsonString(json, string.concat(key, ".reason")))) != keccak256("unused_bits_set")) {
-        continue;
-      }
-      bytes32[] memory words = vm.parseJsonBytes32Array(json, string.concat(key, ".input.words"));
+    for (uint256 i = 0; i < keys.length; i++) {
+      if (!isEqual(vm.parseJsonString(json, string.concat(keys[i], ".reason")), "unused_bits_set")) continue;
+      bytes32[] memory words = vm.parseJsonBytes32Array(json, string.concat(keys[i], ".input.words"));
       expectUnusedBitsRevert(uint256(words[3]), uint256(words[4]));
       checkedCases++;
     }
