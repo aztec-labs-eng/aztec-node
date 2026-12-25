@@ -12,8 +12,7 @@ import {RelayFixtures, RequestCase} from "./RelayFixtures.sol";
 
 /// @notice Checks the message by which the ledger authorizes a request against the Outbox of the pinned release
 contract RequestMessageTest is RelayFixtures {
-  // The published artifact, and not `new Outbox()`, so that it does not depend on the compiler settings of this
-  // project.
+  // The published artifact, and not `new Outbox()`, so that it does not depend on our compiler settings.
   string private constant OUTBOX_ARTIFACT =
     "../yarn-project/node_modules/@aztec-foundation/l1-artifacts/l1-contracts/out/Outbox.sol/Outbox.json";
 

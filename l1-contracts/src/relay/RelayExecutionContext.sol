@@ -63,9 +63,8 @@ abstract contract RelayExecutionContext is IRelayExecutionContext {
   /**
    * @dev Makes the context readable until it is hidden
    * @param _requestId - The ID of the request
-   * @param _request - The payment core of the request, whose app has to be a canonical field element: with more bits,
-   * it
-   * would change the state that it shares a word with
+   * @param _request - The payment core of the request, whose app has to be a canonical field element.
+   * With more bits, it would change the state that it shares a word with.
    * @param _payee - The account that the vault has to pay
    * @param _isProven - Whether the message of the request to the vault is in the Outbox
    */

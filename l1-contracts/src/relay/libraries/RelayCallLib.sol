@@ -174,8 +174,7 @@ library RelayCallLib {
   }
 
   /**
-   * @notice Builds the calldata of the target: the fixed arguments, and the value of the last one if the relayer adds
-   * it
+   * @notice Builds the calldata of the target: the fixed arguments, and the last one's value if the relayer adds it
    * @dev The fixed arguments end with the offset of the last one, so only its tail is appended
    * @param _relayCall - The call, whose witnesses are valid
    * @param _descriptor - The unpacked descriptor of the call
