@@ -4,7 +4,7 @@
 //! the same values, and document how to measure them.
 
 /// Work outside of the sections that the executor meters, such as writing the receipt and emitting the event.
-pub(crate) global UNMEASURED_GAS: u32 = 115_100;
+pub(crate) global UNMEASURED_GAS: u32 = 115_200;
 /// Metered work that does not depend on the request, such as reading the price and accessing the target.
 pub(crate) global METERED_BASE_GAS: u32 = 49_000;
 /// Exposing the request to the target.

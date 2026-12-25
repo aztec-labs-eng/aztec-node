@@ -46,7 +46,7 @@ The formulas hold for any executor with the calldata of `IRelayExecutor`. What d
 2. Change `src/gas_coefficients.ts`, and run the tests with `AZTEC_GENERATE_TEST_DATA=1` twice. It updates `gas.json` and the vectors for Noir.
 3. Copy the values to `RelayGasCoefficients.sol` and to `gas/coefficients.nr`. The Solidity and Noir tests fail until they match.
 
-`unmeasuredGas` is part of every charge, so it has to be the cost of an ordinary execution. The others are only part of the maximum, and need a margin. `callGas` and `finishGas` are not part of it: they are what the executor requires to be left before the call. Measure `requestProofGas` with a path of `MAX_WITNESS_PATH_LENGTH` siblings, which a test compares with the largest epoch that a node can build. If a new release allows longer paths, that constant has to grow in the three languages, which takes a new executor.
+`unmeasuredGas` is part of every charge, so it only has to cover the cost of the longest calls. The others are only part of the maximum, and need a margin. `callGas` and `finishGas` are not part of it: they are what the executor requires to be left before the call. Measure `requestProofGas` with a path of `MAX_WITNESS_PATH_LENGTH` siblings, which a test compares with the largest epoch that a node can build. If a new release allows longer paths, that constant has to grow in the three languages, which takes a new executor.
 
 ## Fixtures
 

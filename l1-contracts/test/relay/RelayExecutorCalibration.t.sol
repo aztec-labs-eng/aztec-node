@@ -88,8 +88,11 @@ contract RelayExecutorCalibrationTest is ExecutorFixture {
     unusedSlot = 1;
     bool isAmsterdam = gasBefore - gasleft() > 50_000;
 
-    for (uint8 flags = 0; flags < 16; flags++) {
-      (RelayCall memory relayCall,) = buildShape(Shape(flags, flags & 1, 12, 100, flags & 2 == 2 ? 100 : 0, 12));
+    for (uint8 i = 0; i < 32; i++) {
+      uint8 flags = i % 16;
+      uint256 length = i < 16 ? 100 : 63_000;
+      (RelayCall memory relayCall, OverheadParams memory params) =
+        buildShape(Shape(flags, flags & 1, 28, length, flags & 2 == 2 ? 100 : 0, 28));
       bytes memory data = abi.encodeCall(IRelayExecutor.execute, (relayCall, payee));
       uint256 snapshot = vm.snapshotState();
       uint256 meteredGas = measure(relayCall);
@@ -97,18 +100,20 @@ contract RelayExecutorCalibrationTest is ExecutorFixture {
 
       address to = address(executor);
       assertGt(to.code.length, 0, "makes the account warm");
+      uint256 gasLimit = computeRequiredGas(params);
       uint256 gasUsed;
       bool success;
       assembly ("memory-safe") {
         gasUsed := gas()
-        success := call(gas(), to, 0, add(data, 32), mload(data), 0, 0)
+        success := call(gasLimit, to, 0, add(data, 32), mload(data), 0, 0)
         gasUsed := sub(gasUsed, gas())
       }
-      assertTrue(success);
+      assertTrue(success, "needs more gas than computed");
       uint256 unmeasuredGas = gasUsed - WARM_CALL_GAS - meteredGas - BURNED_GAS;
-      emit log_named_uint(string.concat("not metered, with flags ", vm.toString(flags)), unmeasuredGas);
-      assertLe(unmeasuredGas, RelayGasCoefficients.UNMEASURED_GAS);
-      if (isAmsterdam) assertGt(unmeasuredGas + 100, RelayGasCoefficients.UNMEASURED_GAS);
+      string memory name = string.concat(vm.toString(length), " bytes with flags ", vm.toString(flags));
+      emit log_named_uint(string.concat("not metered, for ", name), unmeasuredGas);
+      assertLe(unmeasuredGas, RelayGasCoefficients.UNMEASURED_GAS, name);
+      if (isAmsterdam) assertGt(unmeasuredGas + 200, RelayGasCoefficients.UNMEASURED_GAS, name);
     }
   }
 
@@ -154,6 +159,15 @@ contract RelayExecutorCalibrationTest is ExecutorFixture {
     setTerms(relayCall, terms);
     seal(relayCall);
     if (_shape.flags & 8 == 8) proveRequest(relayCall, _shape.requestPathLength);
+  }
+
+  /// @dev The gas limit of a call to the executor that is always enough, as the TypeScript library computes it
+  function computeRequiredGas(OverheadParams memory _params) private pure returns (uint256) {
+    (uint256 maxTargetArgsLength, uint256 maxCalldataLength) = RelayGasLib.computeSizeBounds(_params);
+    uint256 maxExecutorGas = RelayGasLib.computeMaxExecutorGas(_params, maxTargetArgsLength, maxCalldataLength);
+    uint256 targetGas = BURNED_GAS + SPARE_GAS;
+    return maxExecutorGas - RelayGasCoefficients.UNMEASURED_GAS + targetGas + RelayGasCoefficients.CALL_GAS
+      + Math.max(Math.ceilDiv(targetGas, 63), RelayGasCoefficients.FINISH_GAS);
   }
 
   /// @dev What the encoding of the witnesses and the resolved arguments takes after the fixed ones

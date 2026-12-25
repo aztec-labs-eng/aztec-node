@@ -12,8 +12,8 @@ pragma solidity >=0.8.27;
  */
 library RelayGasCoefficients {
   /// @notice Work outside of the sections that the executor meters, such as writing the receipt and emitting the event
-  /// @dev It is added to every charge, so it has to be the cost of an ordinary execution, with no margin
-  uint256 internal constant UNMEASURED_GAS = 115_100;
+  /// @dev It is added to every charge, so it covers the cost of the longest calls and nothing more
+  uint256 internal constant UNMEASURED_GAS = 115_200;
 
   /// @notice Metered work that does not depend on the request, such as reading the price and accessing the target
   uint256 internal constant METERED_BASE_GAS = 49_000;

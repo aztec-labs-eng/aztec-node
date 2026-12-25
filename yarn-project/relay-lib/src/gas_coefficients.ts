@@ -6,9 +6,9 @@
 export const EXECUTOR_GAS_COEFFICIENTS = {
   /**
    * Work outside of the sections that the executor meters, such as writing the receipt and emitting the event. It is
-   * added to every charge, so it has to be the cost of an ordinary execution, with no margin.
+   * added to every charge, so it covers the cost of the longest calls and nothing more.
    */
-  unmeasuredGas: 115_100,
+  unmeasuredGas: 115_200,
   /** Metered work that does not depend on the request, such as reading the price and accessing the target. */
   meteredBaseGas: 49_000,
   /** Exposing the request to the target. */
