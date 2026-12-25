@@ -1,0 +1,54 @@
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+libs = []
+# The compiler settings are the ones of the l1-artifacts package pinned in yarn-project. bootstrap.sh fails if the solc or
+# EVM versions differ from it.
+solc_version = "0.8.30"
+evm_version = "prague"
+optimizer = true
+optimizer_runs = 100
+# Append no metadata hash, so that the bytecode does not depend on comments, file paths or remappings.
+bytecode_hash = "none"
+match_path = "test/**/*.t.sol"
+# Run each test as one transaction, as the l1-artifacts package does.
+isolate = false
+allow_paths = ["../yarn-project/node_modules/@aztec-foundation/l1-artifacts"]
+# Listed explicitly, since auto-detection depends on the libraries and paths of each checkout.
+auto_detect_remappings = false
+remappings = [
+  "@oz/=../yarn-project/node_modules/@aztec-foundation/l1-artifacts/l1-contracts/lib/openzeppelin-contracts/contracts/",
+  "@aztec/=../yarn-project/node_modules/@aztec-foundation/l1-artifacts/l1-contracts/src/",
+  "@aztec-node/=src/",
+  "forge-std/=../yarn-project/node_modules/@aztec-foundation/l1-artifacts/l1-contracts/lib/forge-std/src/",
+]
+fs_permissions = [
+  { access = "read", path = "../yarn-project/relay-lib/fixtures" },
+  { access = "read", path = "../yarn-project/node_modules/@aztec-foundation/l1-artifacts/l1-contracts/out" },
+]
+
+# Runs the same bytecode under the gas rules of Amsterdam, which solc 0.8.30 cannot target. It has its own output, since
+# concurrent runs of forge overwrite the cache of each other.
+[profile.amsterdam]
+hardfork = "amsterdam"
+out = "cache/amsterdam/out"
+cache_path = "cache/amsterdam"
+
+[fmt]
+line_length = 120
+tab_width = 2
+wrap_comments = true
+number_underscore = "thousands"
+override_spacing = false
+
+[lint]
+exclude_lints = [
+  "unused-import",
+  "incorrect-shift",
+  "asm-keccak256",
+  "mixed-case-variable",
+  "mixed-case-function",
+  "screaming-snake-case-const",
+  "screaming-snake-case-immutable",
+]

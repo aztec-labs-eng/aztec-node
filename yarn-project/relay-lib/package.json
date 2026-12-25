@@ -30,6 +30,9 @@
     "viem": "2.57.1"
   },
   "devDependencies": {
+    "@aztec-foundation/l1-artifacts": "0.1.0-dummy",
+    "@aztec-labs/ethereum": "workspace:^",
+    "@aztec-labs/l1-contracts.js": "workspace:^",
     "@aztec-labs/noir-contracts.js": "workspace:^",
     "@jest/globals": "^30.0.0",
     "@types/jest": "^30.0.0",

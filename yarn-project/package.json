@@ -39,6 +39,7 @@
     "ivc-integration",
     "key-store",
     "kv-store",
+    "l1-contracts.js",
     "native",
     "node-keystore",
     "node-lib",
@@ -82,6 +83,7 @@
     "eslint-plugin-import-x": "^4.6.1",
     "nodemon": "^3.1.9",
     "prettier": "^3.5.3",
+    "solhint": "5.1.0",
     "typedoc": "^0.28.16",
     "typescript": "^5.3.3"
   },

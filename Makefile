@@ -54,7 +54,7 @@ endef
 # PHONY TARGETS - List every target that has a file/dir of the same name.
 #==============================================================================
 
-.PHONY: noir-projects release-image playground aztec-up spartan labs-aztec-toolchain yarn-project
+.PHONY: noir-projects release-image playground aztec-up spartan labs-aztec-toolchain yarn-project l1-contracts
 
 #==============================================================================
 # BOOTSTRAP TARGETS
@@ -62,6 +62,7 @@ endef
 
 # Fast bootstrap.
 fast: yarn-project yarn-project-tests \
+		l1-contracts-tests \
 		aztec-nr \
 		noir-contracts \
 		aztec-up aztec-up-tests \
@@ -142,11 +143,26 @@ contract-snapshots-tests: noir-projects-format-check labs-aztec-toolchain
 noir-projects: noir-contracts aztec-nr
 
 #==============================================================================
+# L1 Contracts
+#==============================================================================
+
+# Installs the npm dependencies of yarn-project. The L1 contracts compile against one of them, and yarn-project needs
+# the compiled L1 contracts, so this can be part of neither. Nothing else may install them during the build.
+yarn-project-deps:
+	$(call build,$@,yarn-project,install_deps)
+
+l1-contracts: yarn-project-deps
+	$(call build,$@,l1-contracts)
+
+l1-contracts-tests: l1-contracts
+	$(call test,$@,l1-contracts)
+
+#==============================================================================
 # Yarn Project - TypeScript monorepo with all TS packages
 #==============================================================================
 
-yarn-project: noir-projects labs-aztec-toolchain
-	$(call build,$@,yarn-project)
+yarn-project: noir-projects labs-aztec-toolchain yarn-project-deps l1-contracts
+	$(call build,$@,yarn-project,build_packages)
 
 # crs: the prover e2e tests run in no-network containers, so bb and bb.js must find the
 # CRS on disk rather than fetch on demand.

@@ -48,6 +48,7 @@ protocol-contracts/artifacts
 protocol-contracts/src/protocol_contract_data.ts
 standard-contracts/artifacts
 scripts/tmp
+l1-contracts.js/src
 noir-contracts.js/src
 noir-contracts.js/artifacts/
 noir-contracts.js/codegenCache.json
