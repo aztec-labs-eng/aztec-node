@@ -5,7 +5,7 @@ import {RelayDeployer} from "@aztec-node/relay/RelayDeployer.sol";
 import {RelayExecutor} from "@aztec-node/relay/RelayExecutor.sol";
 import {RelayVault} from "@aztec-node/relay/RelayVault.sol";
 import {RelayCall} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
-import {RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
+import {RelayRequestLib, RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
 import {RelayWithdrawalLib} from "@aztec-node/relay/libraries/RelayWithdrawalLib.sol";
 import {Constants} from "@aztec/core/libraries/ConstantsGen.sol";
 import {SettlementFixture} from "./SettlementFixture.sol";
@@ -40,6 +40,7 @@ contract RelayDeployerTest is SettlementFixture {
     assertEq(created.AZTEC(), address(token));
     assertEq(created.GOVERNANCE(), governance);
     assertEq(created.getExecutionAuthority(0), address(itsExecutor));
+    assertEq(created.DOMAIN(), RelayRequestLib.computeDomain(block.chainid, ROLLUP_VERSION, LEDGER, address(created)));
     assertEq(
       created.WITHDRAWAL_DOMAIN(),
       RelayWithdrawalLib.computeDomain(block.chainid, ROLLUP_VERSION, LEDGER, address(created))

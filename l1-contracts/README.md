@@ -51,13 +51,14 @@ The sources of the protocol contracts, OpenZeppelin and forge-std come from the 
 
 `RelayDeployer` creates a `RelayVault` and its first `RelayExecutor` from its constructor. Neither can be upgraded, and the ledger on L2, the vault and the executor know each other for good. So the order matters:
 
-1. Predict the address of the vault from the account that deploys and its next nonce. In TypeScript, use `computeRelayContractAddresses` of `@aztec-labs/relay-lib`.
-2. Compute the address that the ledger will have on L2. Its `immutables_hash` is the address of the vault.
-3. Deploy `RelayDeployer` with the rollup, the ledger, the governance and the predicted vault. The account has to send the transaction itself, without a recipient: a factory or a multisig leads to other addresses. A failed transaction uses the nonce too, so go back to the first step.
-4. Wait until the transaction is finalized, and go through the checklist.
-5. Only then deploy the ledger, and only after that deposit funds.
+1. Choose an account for this only, without code (no EIP-7702 delegation) or pending transactions. Predict the address of the vault from it and its next nonce. In TypeScript, use `computeRelayContractAddresses` of `@aztec-labs/relay-lib`.
+2. Compute the address that the ledger will have on L2. Its `immutables_hash` is the address of the vault. Keep every other value of the instance too, such as its salt and class: without them, nobody can deploy the ledger at that address.
+3. Check the rollup, the token, the governance and the instance of the ledger with the lists below, since a mistake in any of them needs a new deployment.
+4. Deploy `RelayDeployer` with the rollup, the ledger, the governance and the predicted vault. The account has to send the transaction itself, without a recipient: a factory or a multisig leads to other addresses. A failed transaction uses the nonce too, so go back to the first step.
+5. Wait until the transaction is finalized, and go through the whole checklist.
+6. Only then deploy the ledger. Go through its list before anyone deposits real funds.
 
-The deployment takes about 5M gas before Amsterdam, and 35M with its rules, nearly all of it for the size of the code. Set the gas limit by hand if the tools do not know the rules of the chain.
+The deployment takes about 5M gas before Amsterdam, and about 35M with its rules, nearly all of it for the size of the code. Simulate it with the rules of the chain, and set a gas limit with some margin: some tools estimate with older rules, and some nodes and wallets limit the gas of a transaction.
 
 ### Checklist
 
@@ -65,6 +66,7 @@ Read everything from the chain, and compare it with values from another source t
 
 **Code**
 
+- [ ] The transaction has no recipient, and the contract that it created is the predicted deployer.
 - [ ] The input of the transaction is the creation code of `RelayDeployer`, built from the release commit, followed by the intended arguments.
 - [ ] The code of the vault and of the executor is the `deployedBytecode` of that build, other than the immutable values.
 - [ ] `VAULT` and `EXECUTOR` of the deployer are the predicted addresses.
@@ -75,23 +77,23 @@ Read everything from the chain, and compare it with values from another source t
 - [ ] `LEDGER` is the computed address of the ledger.
 - [ ] `GOVERNANCE` is the intended account, exists on this chain, and can make calls. It can never be changed.
 - [ ] `DOMAIN` and `WITHDRAWAL_DOMAIN` are the values that `computeRelayDomain` and `computeWithdrawalDomain` of `relay-lib` return for this deployment.
-- [ ] `getExecutionAuthority(0)` is the executor. There is no other `ExecutionAuthorityRegistered` event.
-- [ ] `getFeePolicy` returns zeros for any deadline. There is no `FeePolicyScheduled` event.
+- [ ] `getExecutionAuthority(0)` is the executor. The vault has no other `ExecutionAuthorityRegistered` event up to the latest block.
+- [ ] `getFeePolicy` returns zeros for the largest `uint40`, which also covers the fees that are already scheduled. The vault has no `FeePolicyScheduled` event up to the latest block.
 
 **Executor**
 
 - [ ] `ROLLUP`, `VERSION`, `OUTBOX`, `LEDGER` and `DOMAIN` are the same as in the vault, `VAULT` is the vault, and `AUTHORITY_ID` is zero.
-- [ ] It has no funds, allowances or permissions in any contract, and nothing will ever give it any. It makes any call that anyone asks for, so anyone could use them.
+- [ ] No contract or account of this deployment, the protocol or its governance gives it funds, allowances or permissions, and none ever will. It makes any call that anyone asks for, so anyone could use them. Tokens that a stranger sends to it do no harm.
 
 **AZTEC token**
 
 - [ ] Its code, and the code behind it if it is a proxy, transfers exact amounts. It has no pause, no fees, no hooks, and no restrictions on senders or recipients. Nobody can add them later.
 
-**Ledger, once it is deployed on L2**
+**Ledger**
 
-- [ ] Its address is `LEDGER`, and its class is the one built from the release commit.
-- [ ] The `immutables_hash` of its instance is the address of the vault.
-- [ ] Before anyone deposits more, a small deposit becomes the balance of an app, and a withdrawal by that app brings it back.
+- [ ] The address of its instance is `LEDGER`, and its `immutables_hash` is the address of the vault.
+- [ ] Its original and current classes are the one built from the release commit. Its initialization hash is zero, and its public keys are the default ones.
+- [ ] Once it is deployed, a small deposit becomes the balance of an app, a request of that app is executed and settled, and a withdrawal brings back the rest.
 
 ## TypeScript
 
