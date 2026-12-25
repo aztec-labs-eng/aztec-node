@@ -60,28 +60,6 @@ fn pack_rejects_a_latency_deadline_over_40_bits() {
     let _ = terms.pack();
 }
 
-#[test(should_fail_with = "Unused bits are set in the relay terms")]
-fn unpack_rejects_unused_bits_of_a() {
-    // Word A uses 208 bits.
-    let _ = RelayTerms::unpack(0x10000000000000000000000000000000000000000000000000000, 0);
-}
-
-#[test(should_fail_with = "Unused bits are set in the relay terms")]
-fn unpack_rejects_unused_bits_of_b() {
-    // Word B uses 240 bits.
-    let _ = RelayTerms::unpack(
-        0,
-        0x1000000000000000000000000000000000000000000000000000000000000,
-    );
-}
-
-#[test(should_fail_with = "Payload type cannot be zero")]
-fn encode_rejects_a_zero_payload_type() {
-    let mut payload = payload::<0, 0>([]);
-    payload.payload_type = 0;
-    let _ = payload.encode::<4>();
-}
-
 #[test(should_fail_with = "Payload does not fit in the bucket")]
 fn encode_rejects_a_bucket_that_is_too_small() {
     let _ = payload::<200, 0>([]).encode::<4>();
@@ -90,11 +68,6 @@ fn encode_rejects_a_bucket_that_is_too_small() {
 #[test(should_fail_with = "Payload fits in a smaller bucket")]
 fn encode_rejects_a_bucket_that_is_too_large() {
     let _ = payload::<0, 0>([]).encode::<8>();
-}
-
-#[test(should_fail_with = "Too many messages")]
-fn encode_rejects_nine_messages() {
-    let _ = payload::<0, MAX_RELAY_MESSAGES + 1>([MessageReference::new(1); MAX_RELAY_MESSAGES + 1]).encode::<16>();
 }
 
 #[test(should_fail_with = "A message reference cannot have a zero hash")]

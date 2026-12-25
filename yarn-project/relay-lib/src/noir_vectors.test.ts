@@ -1,3 +1,4 @@
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { readTestData, writeTestData } from '@aztec-labs/foundation/testing/files';
 import type { Hex } from 'viem';
 
@@ -50,6 +51,12 @@ type InvalidGasCase = { name: string; reason: string } & (
   | { operation: 'computeTargetGas' | 'computeGasPayment' }
 );
 
+/** A case of the operations that the library rejects too. It has no function for the others. */
+type InvalidCase = { name: string; reason: string } & (
+  | { operation: 'decodeCore'; input: { words: Hex[] } }
+  | { operation: 'validateDispatch'; input: { payload: PayloadJson } }
+);
+
 type GasFixtures = { coefficients: Record<string, string>; quotes: QuoteCase[]; invalid: InvalidGasCase[] };
 
 const FIXTURES_DIR = 'yarn-project/relay-lib/fixtures/v1';
@@ -64,6 +71,15 @@ const QUOTE_REJECTIONS = new Map([
   ['message_flag_mismatch', 'The witnesses flag does not match the number of messages'],
   ['max_args_len_out_of_range', 'The arguments limit is too high'],
   ['args_too_long', 'The arguments do not fit in their limit'],
+]);
+
+/** Messages with which the library rejects packed terms, by reason. The ledger checks what the terms mean. */
+const TERMS_REJECTIONS = new Map([['unused_bits_set', 'Unused bits are set in the relay terms']]);
+
+/** Messages with which the library rejects a payload, by reason. It leaves the rest to who builds the call. */
+const PAYLOAD_REJECTIONS = new Map([
+  ['zero_payload_type', 'Payload type cannot be zero'],
+  ['too_many_messages', 'Too many messages'],
 ]);
 
 const readFixtures = (name: string) => JSON.parse(readTestData(`${FIXTURES_DIR}/${name}.json`).toString());
@@ -229,16 +245,40 @@ const renderQuote = ({ name, params, expected }: QuoteCase) => `
     }
 `;
 
+const renderRejection = (name: string, message: string, expression: string) => `
+    #[test(should_fail_with = "${message}")]
+    unconstrained fn rejects_${name}() {
+        // noir-fmt:ignore
+        let _ = ${expression};
+    }
+`;
+
 /** The library only computes the maximum overhead, so it has no other gas operations to reject. */
 const renderInvalidQuote = (testCase: InvalidGasCase) =>
   testCase.operation !== 'computeMaxOverheadGas'
     ? ''
-    : `
-    #[test(should_fail_with = "${QUOTE_REJECTIONS.get(testCase.reason)}")]
-    unconstrained fn rejects_${testCase.name}() {
-        let _ = max_overhead_gas(${renderOverheadParams(testCase.input)});
-    }
-`;
+    : renderRejection(
+        testCase.name,
+        `${QUOTE_REJECTIONS.get(testCase.reason)}`,
+        `max_overhead_gas(${renderOverheadParams(testCase.input)})`,
+      );
+
+function renderInvalidCase(testCase: InvalidCase) {
+  if (testCase.operation === 'decodeCore') {
+    const [a, b] = testCase.input.words.slice(-2);
+    const message = TERMS_REJECTIONS.get(testCase.reason);
+    // Noir cannot even write a word that is not a field.
+    const isWritable = [a, b].every(word => BigInt(word) < Fr.MODULUS);
+    return message && isWritable ? renderRejection(testCase.name, message, `RelayTerms::unpack(${a}, ${b})`) : '';
+  }
+  if (testCase.operation === 'validateDispatch') {
+    const payload = renderPayload(testCase.input.payload);
+    const message = PAYLOAD_REJECTIONS.get(testCase.reason);
+    // The library checks the size of the bucket after the payload, so any size works.
+    return message ? renderRejection(testCase.name, message, `${payload}.encode::<16>()`) : '';
+  }
+  return '';
+}
 
 function renderNoirVectors() {
   const requests: RequestCase[] = [...readFixtures('spec_vectors').requests, ...readFixtures('requests').requests];
@@ -246,6 +286,7 @@ function renderNoirVectors() {
   const { calls, bucketBoundaries }: { calls: DebitCase[]; bucketBoundaries: BoundaryCase[] } =
     readFixtures('debit_calls');
   const { coefficients, quotes, invalid }: GasFixtures = readFixtures('gas');
+  const { cases }: { cases: InvalidCase[] } = readFixtures('invalid_cases');
   return `// DO NOT EDIT. Generated from yarn-project/relay-lib/fixtures/v1, see the README there.
 
 /// Requests with their commitments.
@@ -281,6 +322,12 @@ ${renderCredits(readFixtures('credits'))}}
 mod bucket_boundaries {
     use crate::test::check_boundary;
 ${bucketBoundaries.map(renderBoundary).join('')}}
+
+/// Terms and payloads that the library rejects.
+mod invalid_cases {
+    use crate::{payload::{MessageReference, RelayPayload}, terms::RelayTerms};
+    use aztec::protocol::{address::EthAddress, traits::FromField};
+${cases.map(renderInvalidCase).join('')}}
 
 /// Overhead of the executor for the parameters of a request.
 mod gas {

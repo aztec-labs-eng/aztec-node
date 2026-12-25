@@ -843,6 +843,36 @@ mod bucket_boundaries {
     }
 }
 
+/// Terms and payloads that the library rejects.
+mod invalid_cases {
+    use crate::{payload::{MessageReference, RelayPayload}, terms::RelayTerms};
+    use aztec::protocol::{address::EthAddress, traits::FromField};
+
+    #[test(should_fail_with = "Unused bits are set in the relay terms")]
+    unconstrained fn rejects_word_a_unused_bit() {
+        // noir-fmt:ignore
+        let _ = RelayTerms::unpack(0x00000000000100000000000000002ee000000000000186a000001000000493e0, 0x000000713fc1100000000000000000012c0071410480000000000000000000c8);
+    }
+
+    #[test(should_fail_with = "Unused bits are set in the relay terms")]
+    unconstrained fn rejects_word_b_unused_bit() {
+        // noir-fmt:ignore
+        let _ = RelayTerms::unpack(0x00000000000000000000000000002ee000000000000186a000001000000493e0, 0x000100713fc1100000000000000000012c0071410480000000000000000000c8);
+    }
+
+    #[test(should_fail_with = "Payload type cannot be zero")]
+    unconstrained fn rejects_dispatch_type_zero() {
+        // noir-fmt:ignore
+        let _ = RelayPayload { payload_type: 0x00000000, target: EthAddress::from_field(0x0000000000000000000000000000000000000008), selector: 0x11223344, flags: 0x00, fixed_args: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07], messages: [], handler_data: [] }.encode::<16>();
+    }
+
+    #[test(should_fail_with = "Too many messages")]
+    unconstrained fn rejects_nine_messages_at_dispatch() {
+        // noir-fmt:ignore
+        let _ = RelayPayload { payload_type: 0x00000001, target: EthAddress::from_field(0x0000000000000000000000000000000000000008), selector: 0x11223344, flags: 0x01, fixed_args: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20], messages: [MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000001, index: Option::none(), tx_hash: Option::none() }, MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000002, index: Option::none(), tx_hash: Option::none() }, MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000003, index: Option::none(), tx_hash: Option::none() }, MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000004, index: Option::none(), tx_hash: Option::none() }, MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000005, index: Option::none(), tx_hash: Option::none() }, MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000006, index: Option::none(), tx_hash: Option::none() }, MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000007, index: Option::none(), tx_hash: Option::none() }, MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000008, index: Option::none(), tx_hash: Option::none() }, MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000009, index: Option::none(), tx_hash: Option::none() }], handler_data: [] }.encode::<16>();
+    }
+}
+
 /// Overhead of the executor for the parameters of a request.
 mod gas {
     use crate::{gas::{coefficients, max_overhead_gas}, test::check_quote};
@@ -1071,76 +1101,91 @@ mod gas {
 
     #[test(should_fail_with = "Too many messages")]
     unconstrained fn rejects_nine_messages() {
+        // noir-fmt:ignore
         let _ = max_overhead_gas(65536, 0, 0x01, 9);
     }
 
     #[test(should_fail_with = "Too many messages")]
     unconstrained fn rejects_most_messages_in_a_descriptor() {
+        // noir-fmt:ignore
         let _ = max_overhead_gas(65536, 0, 0x01, 255);
     }
 
     #[test(should_fail_with = "Unsupported flags")]
     unconstrained fn rejects_lowest_unknown_flag() {
+        // noir-fmt:ignore
         let _ = max_overhead_gas(4096, 160, 0x10, 0);
     }
 
     #[test(should_fail_with = "Unsupported flags")]
     unconstrained fn rejects_every_flag_bit() {
+        // noir-fmt:ignore
         let _ = max_overhead_gas(4096, 160, 0xff, 1);
     }
 
     #[test(should_fail_with = "The witnesses flag does not match the number of messages")]
     unconstrained fn rejects_witnesses_flag_without_messages() {
+        // noir-fmt:ignore
         let _ = max_overhead_gas(4096, 160, 0x01, 0);
     }
 
     #[test(should_fail_with = "The witnesses flag does not match the number of messages")]
     unconstrained fn rejects_messages_without_witnesses_flag() {
+        // noir-fmt:ignore
         let _ = max_overhead_gas(4096, 160, 0x0a, 1);
     }
 
     #[test(should_fail_with = "The arguments limit is too high")]
     unconstrained fn rejects_limit_above_the_maximum() {
+        // noir-fmt:ignore
         let _ = max_overhead_gas(65537, 160, 0x00, 0);
     }
 
     #[test(should_fail_with = "The arguments limit is too high")]
     unconstrained fn rejects_largest_limit() {
+        // noir-fmt:ignore
         let _ = max_overhead_gas(4294967295, 160, 0x02, 0);
     }
 
     #[test(should_fail_with = "The arguments do not fit in their limit")]
     unconstrained fn rejects_fixed_args_above_the_limit() {
+        // noir-fmt:ignore
         let _ = max_overhead_gas(159, 160, 0x00, 0);
     }
 
     #[test(should_fail_with = "The arguments do not fit in their limit")]
     unconstrained fn rejects_fixed_args_far_above_the_limit() {
+        // noir-fmt:ignore
         let _ = max_overhead_gas(65536, 65537, 0x00, 0);
     }
 
     #[test(should_fail_with = "The arguments do not fit in their limit")]
     unconstrained fn rejects_largest_fixed_args() {
+        // noir-fmt:ignore
         let _ = max_overhead_gas(65536, 4294967295, 0x02, 0);
     }
 
     #[test(should_fail_with = "The arguments do not fit in their limit")]
     unconstrained fn rejects_no_room_for_the_shortest_path() {
+        // noir-fmt:ignore
         let _ = max_overhead_gas(543, 160, 0x01, 1);
     }
 
     #[test(should_fail_with = "The arguments do not fit in their limit")]
     unconstrained fn rejects_no_room_for_empty_resolved_args() {
+        // noir-fmt:ignore
         let _ = max_overhead_gas(191, 160, 0x02, 0);
     }
 
     #[test(should_fail_with = "The arguments do not fit in their limit")]
     unconstrained fn rejects_no_room_for_the_tuple() {
+        // noir-fmt:ignore
         let _ = max_overhead_gas(639, 160, 0x03, 1);
     }
 
     #[test(should_fail_with = "The arguments do not fit in their limit")]
     unconstrained fn rejects_no_room_for_eight_paths() {
+        // noir-fmt:ignore
         let _ = max_overhead_gas(2847, 0, 0x01, 8);
     }
 }
