@@ -5,6 +5,7 @@ import type { RelayDeployment } from '@aztec-labs/relay-lib';
 import { type Hex, numberToHex, parseGwei } from 'viem';
 
 import type { AssembledRelayCall } from '../call-assembler.js';
+import type { RelayPayment } from '../call-price.js';
 import type { PreparedRelayCall } from '../prepared-call.js';
 import type { RelayRejection } from '../rejection.js';
 import type { RelaySendResult, RelaySendSlot, RelaySender } from '../relay-sender.js';
@@ -36,6 +37,8 @@ export type SendBehavior =
 /** Sends calls to a fake L1. Uses a real journal in the way that a sender has to. */
 export class FakeSender implements RelaySender {
   public behavior: SendBehavior = 'lands';
+  /** Rejects requests with a lower tip. */
+  public minTip = 0n;
   /** Rejects calls before simulating them. */
   public rejection: RelayRejection | undefined;
   /** Calls that it was asked to send, whatever became of them. */
@@ -67,6 +70,13 @@ export class FakeSender implements RelaySender {
   public getFreeAccounts(): EthAddress[] {
     return this.accounts.filter(
       account => !this.leased.has(account.toString()) && this.journal.getSenderStatus(account).type === 'available',
+    );
+  }
+
+  public checkPayment({ netRelayTip }: RelayPayment): ReturnType<RelaySender['checkPayment']> {
+    const rejection: RelayRejection = { code: 'unprofitable', retry: 'new-state', message: 'The tip is too low' };
+    return Promise.resolve(
+      netRelayTip < this.minTip ? { status: 'rejected', rejection } : { status: 'ok', value: undefined },
     );
   }
 

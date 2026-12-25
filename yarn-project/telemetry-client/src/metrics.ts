@@ -2009,3 +2009,53 @@ export const RELAYER_REQUEST_STORE_PAYLOAD_SIZE: MetricDefinition = {
   unit: 'By',
   valueType: ValueType.INT,
 };
+export const RELAYER_EXECUTION_QUEUE_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.execution.queue_count',
+  description: 'Relay requests that the relayer may still execute, including those that wait for something',
+  valueType: ValueType.INT,
+};
+export const RELAYER_EXECUTION_REJECTED_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.execution.rejected_count',
+  description: 'Times that the relayer looked at a relay request and could not execute it then, by reason',
+  valueType: ValueType.INT,
+};
+export const RELAYER_EXECUTION_SENT_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.execution.sent_count',
+  description:
+    'Executions that the relayer signed and sent, by what the endpoint answered: accepted, refused or unknown',
+  valueType: ValueType.INT,
+};
+export const RELAYER_EXECUTION_OUTCOME_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.execution.outcome_count',
+  description:
+    'Executions whose outcome is final: included, reverted, lost to someone else who executed the request first, or ' +
+    'missed because another transaction used the nonce',
+  valueType: ValueType.INT,
+};
+export const RELAYER_EXECUTION_COST: MetricDefinition = {
+  name: 'aztec.relayer.execution.cost',
+  description: 'ETH paid in fees by executions whose outcome is final, by outcome',
+  unit: 'eth',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_EXECUTION_INCOME: MetricDefinition = {
+  name: 'aztec.relayer.execution.income',
+  description:
+    'Value in ETH of what the vault owes for executions in final blocks, at the price when the relayer saw them as ' +
+    'final. Not paid until the requests are settled',
+  unit: 'eth',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_ACCOUNT_FREE_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.account.free_count',
+  description: 'L1 accounts of the relayer that can sign a transaction now, whether or not they can afford it',
+  valueType: ValueType.INT,
+};
+export const RELAYER_ACCOUNT_UNRESOLVED_AGE: MetricDefinition = {
+  name: 'aztec.relayer.account.unresolved_age',
+  description:
+    'L1 blocks since the target of the oldest transaction of the relayer that was not mined and whose nonce is unused, ' +
+    'or 0 if there is none',
+  unit: 'blocks',
+  valueType: ValueType.INT,
+};

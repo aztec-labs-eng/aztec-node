@@ -15,7 +15,8 @@ const EXPIRY_MARGIN_S = 900n;
 /** What has to happen before a request is tried again. */
 type Wait =
   | { until: 'proof'; blockNumber: BlockNumber }
-  | { until: 'l1-block'; number: bigint }
+  /** Or an earlier block, if its base fee is not above the one given. */
+  | { until: 'l1-block'; number: bigint; maxBaseFee?: bigint }
   | { until: 'time'; ms: number }
   /** Only another L2 block with the request can change the result. */
   | { until: 'new-inclusion' };
@@ -48,8 +49,8 @@ export type L2View = {
   lastBlock?: BlockNumber;
 };
 
-/** The last L1 block, and the time of the next one in seconds. */
-export type L1View = { blockNumber: bigint; nextTimestamp: bigint };
+/** The last L1 block, and the time and base fee of the next one, in seconds and in wei. */
+export type L1View = { blockNumber: bigint; nextTimestamp: bigint; nextBaseFee: bigint };
 
 /** Returns what identifies the transaction and the block that include a request. */
 export function getInclusionKey({ txHash, inclusion }: IncludedRelayRequest): string {
@@ -95,6 +96,11 @@ export class WorkQueue {
     });
   }
 
+  /** Number of requests in the queue. */
+  public get size(): number {
+    return this.items.size;
+  }
+
   public delete(id: Fr): void {
     this.items.delete(id.toString());
   }
@@ -119,11 +125,13 @@ export class WorkQueue {
   }
 
   /** Returns which of the ready requests to try on an L1 block, and drops those whose time has passed. */
-  public getDue(ready: WorkItem[], { blockNumber, nextTimestamp }: L1View): WorkItem[] {
+  public getDue(ready: WorkItem[], { blockNumber, nextTimestamp, nextBaseFee }: L1View): WorkItem[] {
+    const isWaiting = ({ wait }: WorkItem) =>
+      wait?.until === 'l1-block' &&
+      wait.number > blockNumber &&
+      !(wait.maxBaseFee !== undefined && nextBaseFee <= wait.maxBaseFee);
     ready.filter(({ endsAt }) => nextTimestamp > endsAt + EXPIRY_MARGIN_S).forEach(({ id }) => this.delete(id));
-    return ready.filter(
-      ({ wait, endsAt }) => nextTimestamp <= endsAt && (wait?.until !== 'l1-block' || wait.number <= blockNumber),
-    );
+    return ready.filter(item => nextTimestamp <= item.endsAt && !isWaiting(item));
   }
 
   /**
@@ -173,9 +181,14 @@ export class WorkQueue {
   /**
    * Waits for a later L1 block. Each time takes one block more than the last, because the author of a request does not
    * pay for the tries that fail.
-   * @param isUnlucky - Whether the request may not be to blame, such as when a new L1 block came in the middle.
+   * @param opts.isUnlucky - Whether the request may not be to blame, such as when a new L1 block came in the middle.
+   * @param opts.maxBaseFee - Does not wait for longer once the base fee is this or less, if it was too expensive.
    */
-  public waitForL1Block(item: WorkItem, currentBlock: bigint, { isUnlucky = false } = {}): void {
+  public waitForL1Block(
+    item: WorkItem,
+    currentBlock: bigint,
+    { isUnlucky = false, maxBaseFee }: { isUnlucky?: boolean; maxBaseFee?: bigint } = {},
+  ): void {
     if (isUnlucky && !item.wasUnlucky) {
       item.wasUnlucky = true;
     } else {
@@ -186,6 +199,7 @@ export class WorkQueue {
     item.wait = {
       until: 'l1-block',
       number: currentBlock + (blocks < MAX_BLOCKS_BETWEEN_TRIES ? blocks : MAX_BLOCKS_BETWEEN_TRIES),
+      maxBaseFee,
     };
   }
 

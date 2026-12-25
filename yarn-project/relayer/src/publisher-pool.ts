@@ -1,7 +1,14 @@
 import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
 import { type IL1AttemptStore, L1AttemptJournal } from '@aztec-labs/ethereum/l1-attempts';
-import type { IL1TxMetrics, IL1TxStore, L1TxUtilsConfig, SendCostRequirement } from '@aztec-labs/ethereum/l1-tx-utils';
-import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
+import {
+  type FeesPerGas,
+  type IL1TxMetrics,
+  type IL1TxStore,
+  type L1TxUtilsConfig,
+  type SendCostRequirement,
+  toEffectiveFeeCapWei,
+} from '@aztec-labs/ethereum/l1-tx-utils';
+import { type IPublisherManagerMetrics, PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -12,12 +19,16 @@ import type { DateProvider } from '@aztec-labs/foundation/timer';
 import type { RelayDeployment } from '@aztec-labs/relay-lib';
 
 import { AttemptTracker } from './attempt-tracker.js';
+import { describeError } from './errors.js';
 import { RelayPublisherLease } from './publisher-lease.js';
 import { RelayPublisher } from './publisher.js';
 import type { RelayerComponent } from './relayer-service.js';
 
 /** Time that a transaction being sent has to end when the pool stops, since its RPC or its sender could hang. */
 const STOP_SENDS_TIMEOUT_S = 5;
+
+/** What an account has to afford for the operator not to be told to fund it. */
+const REFERENCE_SEND = { name: 'relay execution', requirement: { gasLimit: 1_000_000n, blobCount: 0 } };
 
 export type RelayPublisherPoolDeps = {
   client: ViemPublicClient;
@@ -28,9 +39,13 @@ export type RelayPublisherPoolDeps = {
   openAttemptStore: () => Promise<IL1AttemptStore>;
   openTxStore: () => Promise<IL1TxStore>;
   metrics?: IL1TxMetrics;
+  balanceMetrics?: IPublisherManagerMetrics;
   dateProvider: DateProvider;
   log: Logger;
 };
+
+/** What L1 transactions pay per gas now, and the most that the operator accepts. */
+export type L1FeeMarket = { fees: FeesPerGas; maxFeePerGas: bigint };
 
 /** The parts of the journal for the components that decide what to send. */
 export type RelayAttempts = Pick<
@@ -80,12 +95,40 @@ export class RelayPublisherPool implements RelayerComponent {
     await this.resources.disposeAsync();
   }
 
+  /** Whether the pool has found out what became of the recorded transactions, so that its accounts can be used. */
+  public get isRunning(): boolean {
+    return this.pool !== undefined;
+  }
+
   /** The attempts made with the accounts. Throws if the pool is not running. */
   public get attempts(): RelayAttempts {
-    if (!this.pool) {
-      throw new Error('The L1 accounts of the relayer are not ready');
-    }
-    return this.pool.tracker.journal;
+    return this.getOpen().tracker.journal;
+  }
+
+  /**
+   * Returns the number of the L1 block that the journal is at, or undefined while it is not at any, such as after a reorg
+   * that leaves a lower one.
+   */
+  public getHeadNumber(): bigint | undefined {
+    const { tracker } = this.pool ?? {};
+    return tracker?.hasHead ? tracker.getHeadNumber() : undefined;
+  }
+
+  /**
+   * Returns the accounts that can sign a transaction now, whether or not they can afford it. Does not read L1. Returns
+   * none if the pool is not running.
+   */
+  public getFreeAccounts(): EthAddress[] {
+    const { manager, publishers = [] } = this.pool ?? {};
+    return publishers
+      .filter(({ isAvailable, l1TxUtils }) => isAvailable && manager!.isLeasable(l1TxUtils))
+      .map(({ address }) => address);
+  }
+
+  /** Reads what L1 transactions pay now, according to the fee settings of the node. */
+  public async getFeeMarket(): Promise<L1FeeMarket> {
+    const [{ l1TxUtils }] = this.getOpen().publishers;
+    return { fees: await l1TxUtils.getFeesPerGas(), maxFeePerGas: toEffectiveFeeCapWei(l1TxUtils.config.maxGwei) };
   }
 
   /**
@@ -118,8 +161,15 @@ export class RelayPublisherPool implements RelayerComponent {
     return lease && new RelayPublisherLease(lease, find(lease.address));
   }
 
+  private getOpen(): OpenPool {
+    if (!this.pool) {
+      throw new Error('The L1 accounts of the relayer are not ready');
+    }
+    return this.pool;
+  }
+
   private async open(deployment: RelayDeployment): Promise<void> {
-    const { client, signers, payee, config, metrics, dateProvider, log } = this.deps;
+    const { client, signers, payee, config, metrics, balanceMetrics, dateProvider, log } = this.deps;
     const { resources } = this;
 
     const attemptStore = await this.deps.openAttemptStore();
@@ -163,7 +213,7 @@ export class RelayPublisherPool implements RelayerComponent {
     const manager = new PublisherManager(
       publishers.map(publisher => publisher.l1TxUtils),
       {},
-      { bindings: log.getBindings(), dateProvider },
+      { bindings: log.getBindings(), dateProvider, metrics: balanceMetrics, referenceSend: REFERENCE_SEND },
     );
     // Runs once the manager has interrupted the transactions, and before their store closes.
     resources.defer(() => this.waitForSends(publishers));
@@ -210,7 +260,7 @@ export class RelayPublisherPool implements RelayerComponent {
 
   private onSyncError(err: unknown): void {
     if (!this.isFailing) {
-      this.deps.log.warn('Could not check the L1 transactions of the relayer, will keep trying', { err });
+      this.deps.log.warn(`Could not check the L1 transactions of the relayer, will keep trying: ${describeError(err)}`);
     }
     this.isFailing = true;
   }

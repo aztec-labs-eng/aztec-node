@@ -2,7 +2,15 @@ import { computeGasPayment } from '@aztec-labs/relay-lib';
 import { ETH_PER_FEE_ASSET_PRECISION } from '@aztec-labs/stdlib/gas';
 
 import type { AssembledRelayCall } from './call-assembler.js';
-import type { L1BlockId, L1Fees } from './l1-state.js';
+import type { CanonicalL1State, L1BlockId, L1Fees } from './l1-state.js';
+
+/** Gas of an L1 transaction that does nothing. */
+export const MIN_TRANSACTION_GAS = 21_000n;
+
+/** What is needed to price a call. It is known before the call is assembled. */
+export type RelayPayment = Pick<AssembledRelayCall, 'terms' | 'netRelayTip'> & {
+  state: Pick<CanonicalL1State, 'block' | 'nextBlock' | 'ethPerFeeAsset'>;
+};
 
 /** An amount of AZTEC, in its base units, and what it is worth in wei. */
 export type AztecAmount = { aztec: bigint; wei: bigint };
@@ -28,8 +36,8 @@ export type RelayPrice = Readonly<{
  * Prices a call that uses all the gas that its request pays for, without running it. If the price caps of the request
  * are too low for these fees, it already shows here. Does not check that the next block can include the transaction.
  */
-export function estimateRelayPrice(call: AssembledRelayCall, fees: L1Fees): RelayPrice {
-  const { terms, state } = call;
+export function estimateRelayPrice(payment: RelayPayment, fees: L1Fees): RelayPrice {
+  const { terms, state } = payment;
   const gasPayment = computeGasPayment({
     ...terms,
     reimbursableGas: terms.maxTotalGasLimit,
@@ -37,18 +45,18 @@ export function estimateRelayPrice(call: AssembledRelayCall, fees: L1Fees): Rela
     baseFee: state.nextBlock.baseFee,
     ethPerFeeAsset: state.ethPerFeeAsset,
   });
-  return priceRelayCall(call, fees, { gasUsed: BigInt(terms.maxTotalGasLimit), gasPayment });
+  return priceRelayCall(payment, fees, { gasUsed: BigInt(terms.maxTotalGasLimit), gasPayment });
 }
 
 /** Prices a call that used some gas and for which the executor charged some AZTEC. */
 export function priceRelayCall(
-  { netRelayTip, state }: AssembledRelayCall,
+  { netRelayTip, state }: Omit<RelayPayment, 'terms'>,
   fees: L1Fees,
   { gasUsed, gasPayment }: { gasUsed: bigint; gasPayment: bigint },
 ): RelayPrice {
   const { ethPerFeeAsset, block, nextBlock } = state;
   const gasPrice = computeGasPrice(fees, nextBlock.baseFee);
-  const toAmount = (aztec: bigint) => ({ aztec, wei: (aztec * ethPerFeeAsset) / ETH_PER_FEE_ASSET_PRECISION });
+  const toAmount = (aztec: bigint) => ({ aztec, wei: aztecToWei(aztec, ethPerFeeAsset) });
   return Object.freeze({
     gasUsed,
     gasPrice,
@@ -58,6 +66,31 @@ export function priceRelayCall(
     ethPerFeeAsset,
     block,
   });
+}
+
+/**
+ * Returns what a call earns to the relayer after its cost, in wei. Negative if it loses.
+ * @param gas - What the transaction uses. Executors charge for more than that, by an amount that only a simulation tells.
+ *   So for an estimated price, {@link MIN_TRANSACTION_GAS} gives more than what the call can earn.
+ */
+export function computeProfit({ gasPayment, relayTip, gasPrice, gasUsed }: RelayPrice, gas = gasUsed): bigint {
+  return gasPayment.wei + relayTip.wei - gas * gasPrice;
+}
+
+/**
+ * Returns the highest base fee that could be low enough for a call that earns too little now. Negative if none is, such
+ * as when the call pays nothing. With a lower base fee the payment is the same or less, so only the cost can make up for
+ * what is missing.
+ * @param missing - What the profit lacks at the current base fee, in wei.
+ * @param gas - What the transaction uses.
+ */
+export function computeMaxBaseFee(baseFee: bigint, missing: bigint, gas: bigint): bigint {
+  return baseFee - (missing + gas - 1n) / gas;
+}
+
+/** Converts AZTEC base units to wei, rounding down. */
+export function aztecToWei(aztec: bigint, ethPerFeeAsset: bigint): bigint {
+  return (aztec * ethPerFeeAsset) / ETH_PER_FEE_ASSET_PRECISION;
 }
 
 function computeGasPrice({ maxFeePerGas, maxPriorityFeePerGas }: L1Fees, baseFee: bigint): bigint {

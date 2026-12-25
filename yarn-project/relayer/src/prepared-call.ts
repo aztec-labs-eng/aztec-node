@@ -36,6 +36,11 @@ export class PreparedRelayCall {
     this.#tx = tx;
   }
 
+  /** The most that the transaction can cost, in wei. */
+  public get maxSpend(): bigint {
+    return this.#tx.gasLimit * this.#tx.maxFeePerGas;
+  }
+
   /**
    * Returns the simulated transaction if it is still for the next L1 block and for the same request. Never throws.
    * Sign it at once, with these fees: others need another simulation.

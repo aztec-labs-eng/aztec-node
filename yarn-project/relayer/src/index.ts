@@ -4,6 +4,8 @@ export * from './call-simulator.js';
 export * from './config.js';
 export * from './deployment.js';
 export * from './factory.js';
+export * from './execution-follower.js';
+export * from './l1-relay-sender.js';
 export * from './l1-state.js';
 export * from './message-witnesses.js';
 export * from './prepared-call.js';

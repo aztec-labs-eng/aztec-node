@@ -434,6 +434,16 @@ describe('PublisherManager', () => {
       expect(mockPublishers.map(p => p.balanceReads)).toEqual(readsBefore);
     });
 
+    it('says which publishers can be leased', async () => {
+      const getLeasable = () => mockPublishers.filter(p => publisherManager.isLeasable(p));
+      mockPublishers[0].state = TxUtilsState.SENT;
+      expect(getLeasable()).toEqual(mockPublishers.slice(1));
+      const lease = await acquireOrFail();
+      expect(getLeasable()).toHaveLength(1);
+      lease.release();
+      expect(getLeasable()).toEqual(mockPublishers.slice(1));
+    });
+
     it('rotates through publishers by least recent lease, regardless of balance and release order', async () => {
       mockPublishers[0].balance = 5000n;
       const first = await acquireOrFail();
