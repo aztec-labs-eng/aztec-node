@@ -107,7 +107,14 @@ interface IRelayVault {
 
   /**
    * @notice Pays for the outcome of requests, and keeps what they did not use as pending credits of their apps
-   * @dev Reverts, with no effect, if any of the requests was already settled or its outcome is not known yet
+   * @dev Anyone can call it. Reverts, with no effect, if any of the requests was already settled or its outcome is not
+   * known yet. Its outcome has two parts, and each one pays on its own:
+   * - The execution. If the executor has a receipt, its payee gets the gas payment and the relay tip, even after the
+   *   deadline. If not, they return to the app, but only after the deadline.
+   * - The proof. If it was observed by the latency deadline, its first prover can collect the latency tip. If not, it
+   *   returns to the app, but only after that deadline.
+   * Tips pay the protocol fee that is effective at their own deadline. The gas payment and what returns do not.
+   * Consecutive payments to the same payee are a single transfer.
    * @param _items - The requests to settle, of any app and payee
    */
   function settle(Settlement[] calldata _items) external;

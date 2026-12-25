@@ -4,7 +4,7 @@ pragma solidity >=0.8.27;
 import {RelayExecutor} from "@aztec-node/relay/RelayExecutor.sol";
 import {RelayVault} from "@aztec-node/relay/RelayVault.sol";
 import {IAztecRollup} from "@aztec-node/relay/interfaces/IAztecRollup.sol";
-import {IRelayVault, Settlement} from "@aztec-node/relay/interfaces/IRelayVault.sol";
+import {IRelayVault} from "@aztec-node/relay/interfaces/IRelayVault.sol";
 import {IInbox} from "@aztec/core/interfaces/messagebridge/IInbox.sol";
 import {DataStructures} from "@aztec/core/libraries/DataStructures.sol";
 import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
@@ -13,15 +13,11 @@ import {StdStorage, stdStorage} from "forge-std/StdStorage.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {ExecutorFixture} from "./ExecutorFixture.sol";
 
-/// @notice The vault without settlement, which tests replace with `accrue`
-contract PartialRelayVault is RelayVault {
+/// @notice The vault is abstract until it is finished
+contract ConcreteRelayVault is RelayVault {
   constructor(IAztecRollup _rollup, bytes32 _ledger, address _governance, address _executor)
     RelayVault(_rollup, _ledger, _governance, _executor)
   {}
-
-  function settle(Settlement[] calldata) external pure override(IRelayVault) {
-    revert("not implemented");
-  }
 }
 
 /// @notice Deploys the vault and its executor, with the published Inbox, Outbox and token
@@ -51,7 +47,7 @@ abstract contract VaultFixture is ExecutorFixture {
 
     vault = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
     executor = new RelayExecutor(rollup, LEDGER, vault, 0);
-    relayVault = new PartialRelayVault(rollup, LEDGER, governance, address(executor));
+    relayVault = new ConcreteRelayVault(rollup, LEDGER, governance, address(executor));
     assertEq(address(relayVault), vault, "address of the vault");
   }
 
@@ -61,7 +57,7 @@ abstract contract VaultFixture is ExecutorFixture {
     token.approve(vault, _amount);
   }
 
-  /// @dev Adds to the balances of an app and of a beneficiary, as a settlement does. It adds no tokens.
+  /// @dev Writes to the balances of an app and of a beneficiary, for tests that need no settlement. It adds no tokens.
   function accrue(bytes32 _app, uint256 _credit, address _beneficiary, uint256 _reward) internal {
     uint256 pending = relayVault.pendingCredits(_app) + _credit;
     stdstore.target(vault).sig(IRelayVault.pendingCredits.selector).with_key(_app).checked_write(pending);
