@@ -1,6 +1,6 @@
 # Relayer
 
-Optional role of an Aztec node that will execute relay requests: L1 calls that L2 contracts pay for. It is off by default. For now it only checks its configuration, accounts and vault, keeps track of its L1 accounts, and records the relay requests of the L2 chain. **It does not relay anything yet**, because the node does not give it a [sender](#sending).
+Optional role of an Aztec node that executes relay requests: L1 calls that L2 contracts pay for. It is off by default. It finds the requests in the L2 chain, and sends an L1 transaction for each one that [earns enough](#what-is-worth-it). **It pays for those transactions with its own ETH, and does not collect what the vault owes for them yet.** It keeps the requests that it executed, to collect it later.
 
 The relayer runs inside the node, next to its other roles, and works on a node that is neither a validator nor a prover. The other roles do not depend on it.
 
@@ -8,7 +8,7 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 
 | Comes from | What |
 |---|---|
-| Operator | Whether it is enabled, the vault address, the payee and the publisher accounts |
+| Operator | Whether it is enabled, the vault address, the payee, the publisher accounts, how to send transactions, and which requests to execute |
 | Vault contract | The L2 ledger |
 | Node | L1 chain and RPC, L1 fee and monitoring settings (`L1_*`), data directory, rollup address and version, Inbox, Outbox, fee asset, governance, telemetry |
 
@@ -19,6 +19,13 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_PAYEE_ADDRESS` | `--relayer.relayerPayeeAddress` | `relayer.payee` | Required. L1 address that receives what the relayer earns |
 | `RELAYER_PUBLISHER_PRIVATE_KEYS` | `--relayer.relayerPublisherPrivateKeys` | `relayer.publisher` | Comma-separated |
 | `RELAYER_PUBLISHER_ADDRESSES` | `--relayer.relayerPublisherAddresses` | `relayer.publisher` | Comma-separated. Sign with `WEB3_SIGNER_URL` |
+| `RELAYER_EXECUTION_ROUTE` | `--relayer.relayerExecutionRoute` | | Required. `private` or `ordinary`. Has to be `private` on mainnet. See [Routes](#routes) |
+| `RELAYER_PRIVATE_RPC_URL` | `--relayer.relayerPrivateRpcUrl` | | Required for the `private` route, and rejected for the other |
+| `RELAYER_MIN_PROFIT_WEI` | `--relayer.relayerMinProfitWei` | | Required. Least that an execution has to earn, in wei. See [What is worth it](#what-is-worth-it) |
+| `RELAYER_EXECUTION_TIMING` | `--relayer.relayerExecutionTiming` | | `l2-block` by default. See [When a request is executed](#when-a-request-is-executed) |
+| `RELAYER_MONITORING_WINDOW_S` | `--relayer.relayerMonitoringWindowS` | | How long to try a request. 24 hours by default |
+| `RELAYER_RETRY_INITIAL_DELAY_MS`, `RELAYER_RETRY_MAX_DELAY_MS` | `--relayer.relayerRetryInitialDelayMs`, `--relayer.relayerRetryMaxDelayMs` | | Wait after a failure of L1 or of the node: 1 second, which doubles up to 15 minutes |
+| `RELAYER_EXECUTION_AUTHORITY_IDS` | `--relayer.relayerExecutionAuthorityIds` | | Comma-separated IDs of the executors to use. `0` by default |
 
 If `KEY_STORE_DIRECTORY` is set, the accounts and the payee come from the keystore. The publisher variables are then rejected, and `RELAYER_PAYEE_ADDRESS` can only repeat the payee of the keystore. See an [example keystore](../node-keystore/examples/v1/simple-relayer.json).
 
@@ -59,7 +66,7 @@ using lease = await pool.tryAcquireLease({ requirement, expiresInMs });
 if (lease) {
   // For a private endpoint. Send the bytes there, and nowhere else.
   const { attempt, serializedTransaction } = await lease.signPrivate({ role, work, target, provider, ...tx });
-  // Or through the RPC of the node, with speed-ups.
+  // Or through the RPC of the node, with speed-ups. Not for executions.
   const { receipt } = await lease.sendOrdinary({ role, work }, utils => utils.sendAndMonitorTransaction(request));
 }
 ```
@@ -133,7 +140,7 @@ A result is only valid for those bytes, sender, gas, fees and block. **Do not ch
 
 **A successful simulation does not promise that the transaction will succeed.** The target is code of a stranger, which can tell a simulation from a real block, and other transactions can come first.
 
-None of the steps decide if a call is worth it. `estimateRelayPrice` says what a call pays if it uses all its gas, without simulating it, and `PreparedRelayCall.price` what it cost and paid in the simulation. Both have the amounts in AZTEC and in wei, with the exchange rate and its L1 block.
+None of the steps decide if a call is worth it, which is up to the [sender](#sending). `estimateRelayPrice` says what a call pays if it uses all its gas, without assembling or simulating it, and `PreparedRelayCall.price` what it cost and paid in the simulation. Both have the amounts in AZTEC and in wei, with the exchange rate and its L1 block.
 
 Only `CanonicalL1State.latest` throws, if it cannot read the block or its prices. The other steps return a rejection with a `code`, a short `message` for logs, and when to try again:
 
@@ -151,10 +158,10 @@ The L1 RPC needs `eth_simulateV1` with overrides of the time and the base fee. W
 The `RelayWorker` decides which requests to execute, when, and when to try again. It polls every second and does this:
 
 1. Updates its queue with the requests that changed in the store, and looks at the tips of the L2 chain of the node.
-2. If an account is free, takes the requests that are due and assembles their calls, one at a time.
+2. If an account is free, takes the requests that are due, one at a time. If a request can pay enough, assembles its call.
 3. Simulates each call and gives it to the sender, in the background. There are at most 4 of these at once.
 
-The worker only exists if `createRelayer` gets a sender in `execution`. It runs apart from the sync of the node, sequencing and proving, and none of them waits for it.
+The worker runs apart from the sync of the node, sequencing and proving, and none of them waits for it.
 
 ### Who owns a request
 
@@ -195,9 +202,9 @@ If a transaction for a request reverts in a final block, the worker does not try
 
 Whatever the timing, a request that needs a proof waits for it. This does not use L1, and the worker looks at the request again as soon as the node sees the proof or prunes a block.
 
-A request is no longer tried after its deadline, nor 24 hours after the L2 block that its transaction was built on. `monitoringWindowS` can change the second limit, up to 7 days, the longest that the ledger accepts. If a request leaves the L2 chain, the worker stops. If another transaction or block includes it, it starts over, but what the journal says still applies.
+A request is no longer tried after its deadline, nor 24 hours after the L2 block that its transaction was built on. `RELAYER_MONITORING_WINDOW_S` can change the second limit, up to 7 days, the longest that the ledger accepts. If a request leaves the L2 chain, the worker stops. If another transaction or block includes it, it starts over, but what the journal says still applies.
 
-By default, only requests for the executor with ID 0 in the vault are executed. The others are ignored, since an operator should decide which executors to call.
+By default, only requests for the executor with ID 0 in the vault are executed. The others are ignored, since an operator should decide which executors to call with `RELAYER_EXECUTION_AUTHORITY_IDS`.
 
 ### When it tries again
 
@@ -205,6 +212,7 @@ By default, only requests for the executor with ID 0 in the vault are executed. 
 |---|---|
 | `when-proven` | When the block is proven, or after a prune |
 | `new-state`, or a transaction that missed its block | After 1 L1 block, then 2, then 3, up to 50, counted from the block that the last try was based on. A change of L1 block in the middle is forgiven once |
+| `unprofitable`, which is a `new-state` | The same, or as soon as the base fee of the next L1 block is low enough for what the request pays. If no base fee is, only the same |
 | `after-error` | After 1 second, then 2, then 4, up to 15 minutes |
 | `never` | Only if another transaction or block includes the request |
 | L1 or a store does not answer, or the node does not say where its chain is | The whole worker waits, up to 64 seconds, and reports it in the status of the relayer. The requests are not penalized |
@@ -213,24 +221,66 @@ By default, only requests for the executor with ID 0 in the vault are executed. 
 
 Requests come from strangers, and one that fails costs them only an L2 transaction. So the work does not grow with the number of requests:
 
-- **Per L1 block**, the worker does 32 units of work. Trying a request is one, and each message that it needs is one more. The last request that starts can go over the limit.
-- **Per poll**, it looks at 32 requests, including those that turn out to wait for a proof. A flood of new requests can delay others by the time that it takes to look at each once.
+- **Per L1 block**, the worker does 32 units of work. Trying a request that pays enough is one, and each message to prove is one more, including its own if it needs that proof. If the relayer tried to execute it before, looking up what happened is one more. The last request that starts can go over the limit.
+- **Without enough payment**, a request is rejected before the worker looks for its messages. It is not work, unless only the fee of the protocol makes the payment too low, since that takes a read of L1 and counts as one. Nor does the worker notice then if someone else executed the request, unless the relayer had tried to. The store keeps it until it pays enough or its deadline passes. What a request pays is an upper bound here, so one can still pay too little in its simulation.
+- **While it waits for a proof**, a request is not work either.
+- **Per poll**, it looks at 32 requests, including those that turn out to wait for a proof or to pay too little. A flood of new requests can delay others by the time that it takes to look at each once.
 - **Per request**, the wait after each failure is longer than the last.
 - **Without a free account**, it does not read L1 or assemble calls.
 
 Requests take turns in four orders: the highest relay tip, the earliest deadline, the longest wait, and the longest wait among those that failed before. The first three are only for requests that never failed. So requests with high tips or short deadlines cannot keep the others waiting for good, and requests that fail get at most one turn in four while there are others. The queue is in memory, and a restart tries again the requests that were waiting.
 
-### Sending
+## Sending
 
-A `RelaySender` chooses the account and the fees, decides if a call is worth it, and signs and sends the transaction. It has to:
+The `L1RelaySender` chooses the account and the fees, decides if a call is worth it, and signs and sends the transaction. Two rules have no exceptions:
 
-- **Reject cheap** in `tryReserve`, before the simulation, what is not worth it. `estimateRelayPrice` is for that.
-- **Record the transaction in the journal** with the key of `getExecutionWorkKey` before any signed byte leaves the process. `lease.signPrivate` does that.
-- **Settle in a limited time**, and sign nothing after its signal is aborted. The relayer has 10 seconds to stop.
-- **Use only the account** that `tryReserve` asks for, if it does.
-- **Not forget attempts too early.** An attempt that failed has to stay in the journal while the request can still be executed, or the worker tries it again.
+- **On mainnet, the transaction only goes to the private endpoint.** No error, timeout, restart or setting sends it anywhere else.
+- **Nothing is signed that was not simulated on the last L1 block, or that does not earn enough there.** This includes each retry. The block is checked right before asking the signer, and again before sending, since another one can arrive while the signer works. The transaction is not sent then.
 
-To turn execution on, pass `execution: { createSender, config }` to `createRelayer` in the node.
+### Routes
+
+| `RELAYER_EXECUTION_ROUTE` | Where the transactions go |
+|---|---|
+| `private` | Only to `RELAYER_PRIVATE_RPC_URL`, which has to have the API of [Flashbots Protect](https://docs.flashbots.net/flashbots-protect/overview) |
+| `ordinary` | To the L1 RPC of the node, where everyone can see them. Not available on mainnet, since anyone can copy the call, be first and earn the payment |
+
+The private endpoint gets each transaction with `eth_sendPrivateTransaction`, never with `eth_sendRawTransaction`. An ordinary RPC does not have the first method, so a wrong URL makes the request fail instead of showing the transaction to everyone. For the same reason, the URL cannot have the host and port of one of the `ETHEREUM_HOSTS`. On mainnet it has to use `https`. The request asks to include the transaction only in the next block, to share it with all builders, and to show nothing but its hash to others.
+
+Each request is signed with a key that the relayer creates when it starts, because Flashbots demands an identity. Flashbots pays gas fee refunds to that identity, so **those refunds are lost**.
+
+### What is worth it
+
+An execution earns the gas payment of the executor and the relay tip, without the fee of the protocol, at the price of AZTEC in the rollup. It costs the gas of the transaction. The difference has to be at least `RELAYER_MIN_PROFIT_WEI`. It does not include what it costs to settle the request later, nor what the relayer loses when a transaction reverts because someone else was first, so set it above both.
+
+The sender checks the most that the request can pay before the call is assembled, and again once it has an account, which can have higher fees. Right before signing, it checks what the simulation cost and paid. It also gives each call to its `RelaySpendLimit`, if there is one, with the most that the transaction can cost.
+
+The fees are for the next L1 block: its base fee, plus the priority fee that the node pays for its own transactions. There is no margin for later blocks, except in replacements on the `ordinary` route. `L1_GAS_PRICE_MAX` is the limit, and the request waits while the base fee is above it.
+
+### After sending
+
+Each transaction is offered once, for one block. If it is not in that block, the worker prepares the call again, and the same account signs it with the same nonce, so at most one of the transactions can be mined. On the `ordinary` route the earlier one may still be in the mempool, so for about 3 hours the new one offers at least 10% more, up to `L1_GAS_PRICE_MAX`. If it is mined in a later block with a higher base fee, it can cost more than in the simulation.
+
+If the signer does not answer in 5 seconds, the relayer goes on without the transaction. It does not ask any account to sign for that request again until the first signer answers or the node restarts, and never sends what a late signer returns.
+
+**What the endpoint answers is only for logs and metrics.** A transaction that it refused or did not answer about may be mined anyway, so the relayer only believes L1.
+
+The `ExecutionFollower` reports the outcome of each transaction once it is in a final L1 block, closes the requests that were executed, and forgets the transactions that nobody needs. A transaction that failed stays in the journal until the deadline of its request passes in a final L2 block, so that the worker does not try it again.
+
+### Metrics and alerts
+
+| Metric | What it says |
+|---|---|
+| `aztec.relayer.execution.queue_count` | Requests that may still be executed |
+| `aztec.relayer.execution.rejected_count` | Times that a request could not be executed, with the code in `aztec.error_type`, such as `unprofitable` |
+| `aztec.relayer.execution.sent_count` | Transactions sent, with what the endpoint said in `aztec.status`: `accepted`, `refused` or `unknown` |
+| `aztec.relayer.execution.outcome_count` | Final outcomes, in `aztec.status`: `included`, `reverted`, `lost` if someone else executed the request, or `missed` if another transaction used the nonce |
+| `aztec.relayer.execution.cost` | ETH paid in fees, by outcome |
+| `aztec.relayer.execution.income` | What the vault owes for the executions, in ETH |
+| `aztec.relayer.account.free_count` | Accounts that can sign now |
+| `aztec.relayer.account.unresolved_age` | L1 blocks since the target of the oldest transaction whose nonce is not used, or 0 if there is none |
+| `aztec.l1_publisher.balance`, `aztec.l1_publisher.sends_affordable` | Funds of each account, with `relayer` in `aztec.l1_tx.scope` |
+
+A transaction that failed for good while the node was down is not in the outcomes. The relayer logs a warning when an execution fails, when no account has been free for 5 minutes, and when a nonce has had a transaction that was not mined for 50 L1 blocks. It logs an error when none of its accounts can pay for a transaction of 1,000,000 gas.
 
 ## Adding components
 

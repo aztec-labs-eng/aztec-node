@@ -32,9 +32,9 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
-### `RELAYER_ENABLED` adds an optional relayer role to the node, which does not relay yet
+### `RELAYER_ENABLED` adds an optional relayer role to the node, which executes L1 calls that L2 contracts pay for
 
-A node can now run a relayer, which in later releases will execute L1 calls that L2 contracts pay for. **The role is off by default and does not relay anything yet**: when enabled, it only checks its configuration, accounts and vault, keeps track of its L1 accounts, and records the relay requests of the L2 chain. It works on any full node, with or without a validator or prover.
+A node can now run a relayer, which finds the relay requests of the L2 chain and sends an L1 transaction for each one that earns enough. The role is off by default, and works on any full node, with or without a validator or prover. **It spends the ETH of its accounts, and cannot collect what the vault owes for the executions yet**, which is for a later release. Keep its data directory until then.
 
 | Environment variable | CLI flag | Value |
 |---|---|---|
@@ -43,6 +43,14 @@ A node can now run a relayer, which in later releases will execute L1 calls that
 | `RELAYER_PAYEE_ADDRESS` | `--relayer.relayerPayeeAddress` | L1 address that receives what the relayer earns. Required unless the keystore sets it. |
 | `RELAYER_PUBLISHER_PRIVATE_KEYS` | `--relayer.relayerPublisherPrivateKeys` | Private keys of its L1 accounts, comma-separated. |
 | `RELAYER_PUBLISHER_ADDRESSES` | `--relayer.relayerPublisherAddresses` | Its L1 accounts if they sign with `WEB3_SIGNER_URL`, comma-separated. |
+| `RELAYER_EXECUTION_ROUTE` | `--relayer.relayerExecutionRoute` | `private` to send transactions only to `RELAYER_PRIVATE_RPC_URL`, or `ordinary` to send them through `ETHEREUM_HOSTS`. Required, and has to be `private` on mainnet. |
+| `RELAYER_PRIVATE_RPC_URL` | `--relayer.relayerPrivateRpcUrl` | Endpoint with `eth_sendPrivateTransaction`, such as the Flashbots relay. Required for the `private` route, and rejected for the other. Cannot be one of the `ETHEREUM_HOSTS` or have a user or password, and has to use `https` on mainnet. |
+| `RELAYER_MIN_PROFIT_WEI` | `--relayer.relayerMinProfitWei` | Least that an execution has to earn after its gas, in wei. Required. |
+| `RELAYER_EXECUTION_TIMING` | `--relayer.relayerExecutionTiming` | `l2-block` to execute a request once an L2 block has it, or `l1-checkpoint` to wait until its checkpoint is on L1. Defaults to `l2-block`. |
+| `RELAYER_MONITORING_WINDOW_S` | `--relayer.relayerMonitoringWindowS` | How long to try to execute a request, in seconds. Defaults to `86400`, and can be up to `604800`. |
+| `RELAYER_RETRY_INITIAL_DELAY_MS` | `--relayer.relayerRetryInitialDelayMs` | Wait after the first failure of L1 or of the node, in milliseconds. Doubles with each one. Defaults to `1000`. |
+| `RELAYER_RETRY_MAX_DELAY_MS` | `--relayer.relayerRetryMaxDelayMs` | Longest of those waits. Defaults to `900000`. |
+| `RELAYER_EXECUTION_AUTHORITY_IDS` | `--relayer.relayerExecutionAuthorityIds` | IDs of the executors in the vault to use, comma-separated. Defaults to `0`. |
 
 With `KEY_STORE_DIRECTORY`, set the accounts in the new `relayer` field of the keystore instead, in either schema version. Only one file can have it, and earlier releases do not load a keystore that has it, so remove it before a downgrade:
 
@@ -52,9 +60,11 @@ With `KEY_STORE_DIRECTORY`, set the accounts in the new `relayer` field of the k
 
 The relayer also needs `DATA_DIRECTORY`: it records there the L1 transactions that it sends, so that it does not repeat them after a restart, and the relay requests. The node does not start without it if the relayer is enabled. Keep the `l1-attempt-journal`, `relayer-l1-tx-utils` and `relayer-requests` directories when you move or resync the node. If the relayer cannot read them, it does not run, and the rest of the node does.
 
-The relayer needs its own L1 accounts, which nothing else may use, not even another node. If a transaction that the relayer does not know uses one of them, it logs an error and may stop using that account. Set another one in its place. With the relayer enabled, the node does not start if they are missing or repeated, or if a validator (as attester or publisher), the prover, the slasher or the funding account uses one of them. Problems found later, such as a vault for another rollup or an L1 RPC that is down, only affect the relayer and not the health endpoint. To see them, call the new `relayer_getStatus` method of the admin API, or use the new `aztec.relayer.state` metric, which is 1 for the current state and 0 for the others.
+The L1 RPC has to support `eth_simulateV1` with overrides of the time and the base fee, since the relayer only signs what works and earns enough in a simulation on the last L1 block. It pays at most `L1_GAS_PRICE_MAX` per gas. With `l2-block`, it can pay for the execution of a request whose L2 block never reaches L1, and then it is not paid. Whatever the timing, it pays for transactions that revert because someone else executed the request first. Flashbots pays gas fee refunds to an identity that the relayer creates on each start, so they are lost.
 
-The first time that it runs, the relayer starts looking for requests at the last final L2 block. **It does not capture earlier ones**, nor those that became final while its `relayer-requests` directory was missing. After a restart, it goes on from where it was. The directory holds up to 1 GiB of request payloads, or less with a low `DATA_STORE_MAP_SIZE_KB`. If the relayer cannot write to it, for example because the disk is full, its state is `retrying` until it can, and the node continues to sync. The new `aztec.relayer.request.*` metrics count the requests that it finds, those that it cannot execute, and what the store holds.
+The relayer needs its own L1 accounts, with ETH, which nothing else may use, not even another node. If a transaction that the relayer does not know uses one of them, it logs an error and may stop using that account. Set another one in its place. With the relayer enabled, the node does not start if they are missing or repeated, or if a validator (as attester or publisher), the prover, the slasher or the funding account uses one of them. Problems found later, such as a vault for another rollup or an L1 RPC that is down, only affect the relayer and not the health endpoint. To see them, call the new `relayer_getStatus` method of the admin API, or use the new `aztec.relayer.state` metric, which is 1 for the current state and 0 for the others.
+
+The first time that it runs, the relayer starts looking for requests at the last final L2 block. **It does not capture earlier ones**, nor those that became final while its `relayer-requests` directory was missing. After a restart, it goes on from where it was. The directory holds up to 1 GiB of request payloads, or less with a low `DATA_STORE_MAP_SIZE_KB`. If the relayer cannot write to it, for example because the disk is full, its state is `retrying` until it can, and the node continues to sync. The new `aztec.relayer.request.*` metrics count the requests that it finds, those that it cannot execute, and what the store holds. The new `aztec.relayer.execution.*` metrics count the transactions, their outcomes, what they cost and what the vault owes, and `aztec.relayer.account.*` the accounts that are free or held by a transaction that was not mined. The balances of the accounts are in `aztec.l1_publisher.balance`, and how many executions they can pay for in `aztec.l1_publisher.sends_affordable`, with `relayer` in `aztec.l1_tx.scope`.
 
 **Migration**: none. Nothing changes unless `RELAYER_ENABLED` is set.
 

@@ -1,0 +1,993 @@
+import { getPublicClient } from '@aztec-labs/ethereum/client';
+import { OutboxContract } from '@aztec-labs/ethereum/contracts';
+import type { IL1AttemptStore, L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
+import { type RecordingRpcServer, describeWithAnvil, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
+import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import { times } from '@aztec-labs/foundation/collection';
+import { SecretValue } from '@aztec-labs/foundation/config';
+import { sha256ToField } from '@aztec-labs/foundation/crypto/sha256';
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { createLogger } from '@aztec-labs/foundation/log';
+import { type PromiseWithResolvers, promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { sleep } from '@aztec-labs/foundation/sleep';
+import { ManualDateProvider } from '@aztec-labs/foundation/timer';
+import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
+import { RelayExecutorAbi, RelayTargetMockAbi, RelayTargetMockBytecode } from '@aztec-labs/l1-contracts.js';
+import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
+import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
+import { RelayFlag, type RelayTerms, computeMaxTotalGasLimit } from '@aztec-labs/relay-lib';
+import { BlockHash, type BlockQuery, GENESIS_CHECKPOINT_HEADER_HASH, L2Block } from '@aztec-labs/stdlib/block';
+import { Attributes } from '@aztec-labs/telemetry-client';
+import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
+import { jest } from '@jest/globals';
+import { mkdtemp, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import {
+  type Hex,
+  type TransactionSerializedEIP1559,
+  bytesToHex,
+  keccak256,
+  parseGwei,
+  parseTransaction,
+  recoverTransactionAddress,
+} from 'viem';
+import { mnemonicToAccount } from 'viem/accounts';
+import { foundry, mainnet } from 'viem/chains';
+
+import { RelayCallAssembler } from './call-assembler.js';
+import { RelayCallSimulator } from './call-simulator.js';
+import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
+import { L1RelaySender, type RelaySpendLimit } from './l1-relay-sender.js';
+import { CanonicalL1State } from './l1-state.js';
+import { RelaySenderMetrics } from './metrics.js';
+import { RelayPublisherPool } from './publisher-pool.js';
+import { type RelayTransport, createRelayTransport } from './relay-transport.js';
+import { RelayWorker } from './relay-worker.js';
+import { RequestReservations } from './request-reservations.js';
+import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } from './request-store.js';
+import { FakePrivateEndpoint } from './test/fake_private_endpoint.js';
+import { TestL2Chain } from './test/l2_chain.js';
+import { type RelayL1, startRelayL1 } from './test/relay_l1.js';
+import { makeCapturedRequest, makeExecutionPayload } from './test/requests.js';
+import { getExecutionWorkKey } from './work-keys.js';
+import { resolveRelayWorkerConfig } from './worker-config.js';
+
+const MNEMONIC = 'test test test test test test test test test test test junk';
+const SLOT_S = 12;
+const HOUR_S = 3600;
+const AZTEC = 10n ** 18n;
+const REVERT: Hex = '0x5f5ffd';
+
+/**
+ * What becomes of a transaction that is sent on the route of the relayer:
+ * - `includes`: it can be mined in the next block.
+ * - `includes-without-answer`: the same, but there is no answer.
+ * - `drops`: the endpoint accepts it, and nothing else.
+ * - `refuses`, `fails`: the endpoint answers with an error, and does nothing else.
+ */
+type Behavior = 'includes' | 'includes-without-answer' | 'drops' | 'refuses' | 'fails';
+
+type SignedCall = ReturnType<typeof parseTransaction<TransactionSerializedEIP1559>> & { hash: Hex; from: Hex };
+
+/** What a restart replaces. */
+type Stack = {
+  database: AztecAsyncKVStore;
+  store: RelayRequestStore;
+  pool: RelayPublisherPool;
+  follower: ExecutionFollower;
+  worker: RelayWorker;
+  stop: () => Promise<void>;
+};
+
+describeWithAnvil('execution of relay requests by the relayer', () => {
+  jest.setTimeout(120_000);
+
+  const log = createLogger('relayer:test:execution');
+  const genesisHash = BlockHash.random();
+  const keys = [2, 3].map(addressIndex =>
+    bytesToHex(mnemonicToAccount(MNEMONIC, { addressIndex }).getHdKey().privateKey!),
+  ) as EthPrivateKey[];
+
+  describe.each([
+    { route: 'private' as const, chainId: mainnet.id },
+    { route: 'ordinary' as const, chainId: foundry.id },
+  ])('on the $route route of chain $chainId', ({ route, chainId }) => {
+    const dateProvider = new ManualDateProvider();
+    let l1: RelayL1;
+    let target: EthAddress;
+    let snapshot: Hex;
+
+    /** The RPC of the node, which is public. */
+    let rpc: RecordingRpcServer;
+    let endpoint: FakePrivateEndpoint;
+    /** What the builders behind the private endpoint have. They only include it in the block that it asks for. */
+    let bundles: { tx: Hex; maxBlockNumber: bigint }[];
+    let publicBehavior: Behavior;
+    let publicAnswer: PromiseWithResolvers<void>;
+    let publicReceived: PromiseWithResolvers<void>;
+
+    let dataDirectory: string;
+    let chain: TestL2Chain;
+    let metrics: InMemoryMetrics;
+    let options: {
+      accounts: number;
+      minProfitWei: bigint;
+      spendLimit?: RelaySpendLimit;
+      maxGwei?: number;
+      signTimeoutMs?: number;
+    };
+    /** All that was signed, even if it was not sent. */
+    let recorded: Map<Hex, L1Attempt>;
+    /** Holds the answers of the signer. */
+    let signerGate: Promise<void> | undefined;
+    /** Number of transactions that the signer was asked for. */
+    let signCount: number;
+    let onSave: ((attempts: L1Attempt[], save: () => Promise<void>) => Promise<void>) | undefined;
+    let stack: Stack;
+
+    beforeAll(async () => {
+      l1 = await startRelayL1({ chainId, dateProvider });
+      const { client } = l1;
+      const hash = await client.deployContract({ abi: RelayTargetMockAbi, bytecode: RelayTargetMockBytecode });
+      const { contractAddress } = await client.waitForTransactionReceipt({ hash });
+      target = EthAddress.fromString(contractAddress!);
+      await l1.cheatCodes.setAutomine(false);
+      snapshot = await l1.cheatCodes.rpcCall<Hex>('evm_snapshot', []);
+    });
+
+    afterAll(async () => {
+      await l1?.anvil.stop();
+    });
+
+    beforeEach(async () => {
+      dateProvider.setTime(Number((await l1.publicClient.getBlock()).timestamp) * 1000);
+      bundles = [];
+      endpoint = await FakePrivateEndpoint.start(tx => {
+        const { maxBlockNumber } = endpoint.requests.at(-1)!.params[0];
+        bundles.push({ tx, maxBlockNumber: BigInt(maxBlockNumber) });
+        return Promise.resolve();
+      });
+      publicBehavior = 'includes';
+      publicAnswer = promiseWithResolvers<void>();
+      publicReceived = promiseWithResolvers<void>();
+      rpc = await startRecordingRpcServer({ forwardTo: l1.rpcUrl, answer: answerPublicly });
+      dataDirectory = await mkdtemp(join(tmpdir(), 'relay-execution-test-'));
+      chain = new TestL2Chain(new OutboxContract(l1.publicClient, l1.contracts.outbox));
+      metrics = new InMemoryMetrics();
+      options = { accounts: 2, minProfitWei: 0n };
+      recorded = new Map();
+      onSave = undefined;
+      signerGate = undefined;
+      signCount = 0;
+      stack = await start();
+    });
+
+    afterEach(async () => {
+      publicAnswer.resolve();
+      await stack.stop();
+      await metrics.stop();
+      await endpoint.stop();
+      await rpc.close();
+      await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
+      await l1.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
+      await l1.cheatCodes.rpcCall('evm_revert', [snapshot]);
+      snapshot = await l1.cheatCodes.rpcCall<Hex>('evm_snapshot', []);
+    });
+
+    const answerPublicly = async (method: string, forward: () => Promise<unknown>) => {
+      if (method !== 'eth_sendRawTransaction') {
+        return forward();
+      }
+      const tx = rpc.requests.filter(request => request.method === method).at(-1)!.params[0] as Hex;
+      if (publicBehavior === 'drops') {
+        return keccak256(tx);
+      } else if (publicBehavior === 'refuses' || publicBehavior === 'fails') {
+        throw new Error(`cannot take ${tx}`);
+      }
+      const hash = await forward();
+      if (publicBehavior === 'includes-without-answer') {
+        publicReceived.resolve();
+        await publicAnswer.promise;
+      }
+      return hash;
+    };
+
+    const setBehavior = (behavior: Behavior) => {
+      endpoint.behavior = behavior;
+      publicBehavior = behavior;
+    };
+
+    /** Waits for a transaction that the endpoint does not answer. */
+    const waitUntilUnanswered = () => (route === 'private' ? endpoint.unanswered : publicReceived.promise);
+
+    /** Builds the relayer from what is on disk, as `createRelayer` does. The tests say when each part acts. */
+    const start = async (): Promise<Stack> => {
+      const { deployment, contracts } = l1;
+      const client = getPublicClient({ l1RpcUrls: [rpc.url], l1ChainId: chainId, viemPollingIntervalMS: 20 });
+      const payee = EthAddress.fromNumber(0xfee);
+      const keyStore = new KeystoreManager({
+        schemaVersion: 1,
+        relayer: { payee, publisher: keys.slice(0, options.accounts) },
+      });
+      const storeConfig = { dataDirectory, dataStoreMapSizeKb: 10_000 };
+      const database = await openRelayRequestDatabase(storeConfig);
+      const store = new RelayRequestStore(database, {
+        deployment,
+        initialBlockHash: genesisHash,
+        limits: { maxRequests: 100, maxPayloadBytes: 1_000_000 },
+        onChange: changes => worker.onRequestsChanged(changes),
+      });
+      const tracker = { requests: store };
+      const senderMetrics = new RelaySenderMetrics(metrics, () => getAccountUsage(pool));
+      const pool: RelayPublisherPool = new RelayPublisherPool({
+        client,
+        signers: keyStore.createRelayerSigners()!.signers,
+        payee,
+        config: { ethereumSlotDuration: SLOT_S, maxGwei: options.maxGwei },
+        openAttemptStore: async () => hookSaves(await createL1AttemptStore(storeConfig)),
+        openTxStore: () => createRelayerL1TxStore(storeConfig, log),
+        balanceMetrics: senderMetrics,
+        dateProvider,
+        log,
+      });
+      const getL1State = () => CanonicalL1State.latest(client, contracts, SLOT_S);
+      const reservations = new RequestReservations(tracker, pool);
+      const pollIntervalMs = 24 * HOUR_S * 1000;
+      const follower = new ExecutionFollower({
+        pool,
+        reservations,
+        tracker,
+        getL1State,
+        metrics: senderMetrics,
+        dateProvider,
+        log,
+        pollIntervalMs,
+      });
+      const url = new SecretValue(endpoint.url);
+      const transport = createRelayTransport(route === 'private' ? { type: route, url } : { type: route }, client);
+      const sender = new L1RelaySender({
+        pool,
+        tracker,
+        transport: hookSigner(transport),
+        signTimeoutMs: options.signTimeoutMs,
+        minProfitWei: options.minProfitWei,
+        spendLimit: options.spendLimit,
+        metrics: senderMetrics,
+        dateProvider,
+        log,
+      });
+      const worker: RelayWorker = new RelayWorker({
+        tracker,
+        reservations,
+        sender,
+        assembler: new RelayCallAssembler(chain, payee),
+        simulator: new RelayCallSimulator(),
+        blockSource: { getL2Tips, getBlockData: (query: BlockQuery) => chain.getBlockData(query) },
+        getL1State,
+        config: resolveRelayWorkerConfig(),
+        telemetry: metrics,
+        dateProvider,
+        pollIntervalMs,
+      });
+      await pool.start(deployment);
+      await follower.start();
+      await worker.start();
+      const stop = async () => {
+        await worker.stop();
+        await follower.stop();
+        await pool.stop();
+        await database.close();
+      };
+      return { database, store, pool, follower, worker, stop };
+    };
+
+    const restart = async () => {
+      await stack.stop();
+      stack = await start();
+    };
+
+    const getL2Tips = () => {
+      const getTip = (number: number) => ({
+        block: { number: BlockNumber(number), hash: chain.getBlockHash(number) ?? genesisHash.toString() },
+        checkpoint: { number: CheckpointNumber(number), hash: GENESIS_CHECKPOINT_HEADER_HASH.toString() },
+      });
+      return Promise.resolve({
+        proposed: getTip(chain.length).block,
+        checkpointed: getTip(chain.length),
+        proven: getTip(chain.provenBlock),
+        finalized: getTip(0),
+      });
+    };
+
+    const hookSaves = (store: IL1AttemptStore): IL1AttemptStore => ({
+      saveAttempts: async attempts => {
+        const save = async () => {
+          await store.saveAttempts(attempts);
+          attempts.forEach(attempt => recorded.set(attempt.hash, attempt));
+        };
+        await (onSave ? onSave(attempts, save) : save());
+      },
+      loadAttempts: () => store.loadAttempts(),
+      deleteAttempts: hashes => store.deleteAttempts(hashes),
+      close: () => store.close(),
+    });
+
+    const hookSigner = (transport: RelayTransport): RelayTransport => ({
+      hasMempool: transport.hasMempool,
+      sign: async (lease, tx) => {
+        signCount++;
+        await signerGate;
+        return transport.sign(lease, tx);
+      },
+      deliver: (signed, signal) => transport.deliver(signed, signal),
+    });
+
+    /** @param hashes - Messages of the transaction of the request, all of which it needs. */
+    const addRequest = async (terms: Partial<RelayTerms> = {}, hashes: Fr[] = []): Promise<CapturedRequest> => {
+      const needsMessages = { flags: RelayFlag.WITNESSES, messages: hashes.map(hash => ({ hash })) };
+      const payload = { ...makeExecutionPayload(), target, ...(hashes.length > 0 ? needsMessages : {}) };
+      const maxArgsLen = 4096;
+      const { flags, fixedArgs, messages } = payload;
+      const params = { maxArgsLen, fixedArgsLength: fixedArgs.length, flags, messageCount: messages.length };
+      const timestamp = BigInt(Math.floor(dateProvider.now() / 1000));
+      const request = makeCapturedRequest(l1.deployment, {
+        payload,
+        anchorTimestamp: timestamp,
+        terms: {
+          maxArgsLen,
+          maxTotalGasLimit: computeMaxTotalGasLimit(params, 300_000),
+          maxAztecPerGas: AZTEC,
+          maxPriorityAztecPerGas: AZTEC,
+          relayTip: 10n * AZTEC,
+          deadline: timestamp + BigInt(12 * HOUR_S),
+          ...terms,
+        },
+      });
+      const block = await L2Block.random(BlockNumber(chain.length + 1), { txsPerBlock: 0, timestamp });
+      chain.addTx([request.messageHash, ...hashes], request.txHash, await block.hash());
+      await stack.store.addBlock(block, [request]);
+      return request;
+    };
+
+    /** Lets the relayer act on the last L1 block. */
+    const act = async () => {
+      const { number } = await l1.publicClient.getBlock();
+      await retryFastUntil(() => (stack.pool.getHeadNumber() ?? 0n) >= number, 'the pool to see the block');
+      await stack.follower.sync();
+      await stack.worker.sync();
+    };
+
+    /** Mines a block with the transactions that the relayer sent, if their builders or the mempool have them. */
+    const mineOnly = async () => {
+      const next = (await l1.publicClient.getBlockNumber({ cacheTime: 0 })) + 1n;
+      if (route === 'private') {
+        for (const { tx } of bundles.filter(({ maxBlockNumber }) => maxBlockNumber >= next)) {
+          // Builders leave out what cannot pay the base fee.
+          await l1.publicClient.sendRawTransaction({ serializedTransaction: tx }).catch(() => {});
+        }
+        bundles = [];
+      }
+      await l1.cheatCodes.evmMine();
+      if (route === 'private') {
+        await l1.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
+      }
+      dateProvider.advanceTime(SLOT_S);
+    };
+
+    const mine = async (count = 1) => {
+      for (let i = 0; i < count; i++) {
+        await mineOnly();
+        await act();
+      }
+    };
+
+    /** The signed transactions that left the process, whoever got them. */
+    const getSent = (): Hex[] => [
+      ...endpoint.transactions,
+      ...rpc.requests.filter(({ method }) => method === 'eth_sendRawTransaction').map(({ params }) => params[0] as Hex),
+    ];
+
+    const parse = async (serializedTransaction: Hex): Promise<SignedCall> => ({
+      ...parseTransaction(serializedTransaction as TransactionSerializedEIP1559),
+      hash: keccak256(serializedTransaction),
+      from: await recoverTransactionAddress({
+        serializedTransaction: serializedTransaction as TransactionSerializedEIP1559,
+      }),
+    });
+
+    const getSentCalls = () => Promise.all(getSent().map(parse));
+
+    const getExecutions = async ({ id }: { id: Fr }) => {
+      const events = await l1.publicClient.getContractEvents({
+        address: l1.executor,
+        abi: RelayExecutorAbi,
+        eventName: 'CallExecuted',
+        args: { requestId: id.toString() },
+        fromBlock: 0n,
+      });
+      return events.map(({ transactionHash }) => transactionHash);
+    };
+
+    const getAttempts = () => stack.pool.attempts.getAttempts();
+
+    const getOutcomes = async () => {
+      const { 'aztec.relayer.execution.outcome_count': points = [] } = await metrics.collect();
+      return Object.fromEntries(
+        points
+          .filter(({ value }) => value !== 0)
+          .map(({ value, attributes }) => [attributes[Attributes.STATUS], value]),
+      );
+    };
+
+    const isClosed = async ({ id }: { id: Fr }) => {
+      const payload = (await stack.store.get(id))?.payload;
+      return payload?.status === 'unavailable' && payload.reason === 'closed';
+    };
+
+    /** Mines until the executions are final, and checks that each request was executed once and that nothing is left. */
+    const expectFinished = async (...requests: CapturedRequest[]) => {
+      for (let i = 0; i < 30 && !(await Promise.all(requests.map(isClosed))).every(Boolean); i++) {
+        await mine();
+      }
+      for (const request of requests) {
+        await expect(getExecutions(request)).resolves.toHaveLength(1);
+        await expect(isClosed(request)).resolves.toBe(true);
+      }
+      const sent = getSent().length;
+      await mine(3);
+      expect(getAttempts()).toEqual([]);
+      expect(getSent()).toHaveLength(sent);
+    };
+
+    // The two rules without exceptions, which hold whatever each test does.
+    afterEach(async () => {
+      // Nobody but the endpoint of the route gets a transaction, and only for the next block.
+      if (route === 'private') {
+        expect(rpc.methods.filter(method => /send|bundle/i.test(method))).toEqual([]);
+        for (const { method, params } of endpoint.requests) {
+          expect(method).toEqual('eth_sendPrivateTransaction');
+          const { target } = recorded.get(keccak256(params[0].tx))!;
+          expect(BigInt(params[0].maxBlockNumber)).toEqual(target.blockNumber);
+        }
+      } else {
+        expect(endpoint.requests).toEqual([]);
+      }
+
+      const simulations = rpc.requests
+        .filter(({ method }) => method === 'eth_simulateV1')
+        .map(({ params }) => JSON.stringify(params).toLowerCase());
+      for (const call of await getSentCalls()) {
+        const { hash, from, to, data, gas, maxFeePerGas, maxPriorityFeePerGas, nonce, chainId: signedChainId } = call;
+        // It was in the journal before it left.
+        const attempt = recorded.get(hash)!;
+        expect(attempt).toMatchObject({ nonce, gasLimit: gas, maxFeePerGas });
+        expect(signedChainId).toEqual(chainId);
+        // The same transaction was simulated on the block before its target.
+        const parts = [
+          from.toLowerCase(),
+          to!.toLowerCase(),
+          data!,
+          `"gas":"0x${gas!.toString(16)}"`,
+          `"maxfeepergas":"0x${maxFeePerGas!.toString(16)}"`,
+          `"maxpriorityfeepergas":"0x${maxPriorityFeePerGas!.toString(16)}"`,
+        ];
+        const suffix = `"0x${(attempt.target.blockNumber - 1n).toString(16)}"]`;
+        expect(simulations.some(s => s.endsWith(suffix) && parts.every(part => s.includes(part)))).toBe(true);
+      }
+
+      // Whatever was signed for a request, at most one transaction can be mined.
+      const nonces = new Map<string, Set<string>>();
+      for (const { work, sender, nonce } of recorded.values()) {
+        nonces.set(work[0].key, (nonces.get(work[0].key) ?? new Set()).add(`${sender}:${nonce}`));
+      }
+      expect([...nonces.values()].filter(({ size }) => size > 1)).toEqual([]);
+    });
+
+    /** Checks that at most one of the transactions could have been mined, whatever anyone did with them. */
+    const expectSameNonce = (count: number) => {
+      const attempts = [...recorded.values()];
+      expect(attempts).toHaveLength(count);
+      expect(new Set(attempts.map(({ sender, nonce }) => `${sender}:${nonce}`)).size).toEqual(1);
+    };
+
+    it('executes a request once and reports what it cost and earned', async () => {
+      const request = await addRequest();
+      await act();
+      expect(getSent()).toHaveLength(1);
+      await mine();
+      await expect(getExecutions(request)).resolves.toHaveLength(1);
+      await expect(getOutcomes()).resolves.toEqual({});
+      await expect(isClosed(request)).resolves.toBe(false);
+
+      await expectFinished(request);
+      expect(getSent()).toHaveLength(1);
+      await expect(getOutcomes()).resolves.toEqual({ included: 1 });
+      const { 'aztec.relayer.execution.cost': cost, 'aztec.relayer.execution.income': income } =
+        await metrics.collect();
+      const paid = cost.find(({ attributes }) => attributes[Attributes.STATUS] === 'included')!.value;
+      expect(paid).toBeGreaterThan(0);
+      expect(income[0].value).toBeGreaterThan(paid as number);
+      await expect(stack.store.get(request.id)).resolves.toMatchObject({ retained: true });
+    });
+
+    it.each<Behavior>(['drops', 'refuses', 'fails'])(
+      'offers it again for the next block, with the same nonce, if the endpoint %s',
+      async behavior => {
+        setBehavior(behavior);
+        const request = await addRequest();
+        await act();
+        await mine(3);
+        const count = getSent().length;
+        expect(count).toBeGreaterThan(1);
+        expectSameNonce(count);
+
+        setBehavior('includes');
+        await expectFinished(request);
+        expectSameNonce(getSent().length);
+      },
+    );
+
+    it('does not take the lack of an answer for an answer', async () => {
+      setBehavior('includes-without-answer');
+      const request = await addRequest();
+      await act();
+      await mine();
+      await expect(getExecutions(request)).resolves.toHaveLength(1);
+      await expectFinished(request);
+      expectSameNonce(1);
+    });
+
+    it('executes only once if a transaction that it gave up on is mined late', async () => {
+      setBehavior('drops');
+      const request = await addRequest();
+      await act();
+      await mine(2);
+      const [first, ...others] = getSent();
+      expect(others.length).toBeGreaterThan(0);
+      await l1.publicClient.sendRawTransaction({ serializedTransaction: first });
+      await expectFinished(request);
+      await expect(getExecutions(request)).resolves.toEqual([keccak256(first)]);
+      expectSameNonce(getSent().length);
+    });
+
+    describe('after a restart', () => {
+      it('starts over if it stopped before the journal had the transaction, which nobody got', async () => {
+        onSave = () => Promise.reject(new Error('The disk is full'));
+        const request = await addRequest();
+        await act();
+        expect(getSent()).toEqual([]);
+
+        onSave = undefined;
+        await restart();
+        await act();
+        await expectFinished(request);
+        expect(getSent()).toHaveLength(1);
+      });
+
+      it('waits for the target if it stopped between the journal and the endpoint', async () => {
+        let stopping: Promise<void> | undefined;
+        onSave = async (_, save) => {
+          await save();
+          stopping ??= stack.stop();
+        };
+        const request = await addRequest();
+        await act().catch(() => {});
+        await stopping;
+        expect(getSent()).toEqual([]);
+        expect(recorded.size).toEqual(1);
+
+        onSave = undefined;
+        stack = await start();
+        await act();
+        expect(getSent()).toEqual([]);
+        await expectFinished(request);
+        expectSameNonce(2);
+      });
+
+      it('does not send again what the endpoint did not answer', async () => {
+        setBehavior('includes-without-answer');
+        const received = waitUntilUnanswered();
+        const request = await addRequest();
+        const acting = act();
+        await received;
+        await restart();
+        await acting;
+        await act();
+        expect(getSent()).toHaveLength(1);
+        await expectFinished(request);
+        expectSameNonce(1);
+        await expect(getOutcomes()).resolves.toEqual({ included: 1 });
+      });
+
+      it('uses the same nonce for a transaction that was not mined', async () => {
+        setBehavior('drops');
+        const request = await addRequest();
+        await act();
+        await mineOnly();
+        await restart();
+        await act();
+        expectSameNonce(2);
+        setBehavior('includes');
+        await expectFinished(request);
+        expectSameNonce(getSent().length);
+      });
+
+      it('waits for the outcome to be final', async () => {
+        const request = await addRequest();
+        await act();
+        await mine();
+        await restart();
+        await act();
+        await expect(getOutcomes()).resolves.toEqual({});
+        await expectFinished(request);
+        expectSameNonce(1);
+        await expect(getOutcomes()).resolves.toEqual({ included: 1 });
+      });
+    });
+
+    it('does not repeat a call that failed on L1, and counts it once', async () => {
+      const code = await l1.cheatCodes.getBytecode(target);
+      const request = await addRequest({ deadline: BigInt(Math.floor(dateProvider.now() / 1000) + HOUR_S) });
+      await act();
+      await l1.cheatCodes.etch(target, REVERT);
+      await mine();
+      await l1.cheatCodes.etch(target, code);
+      await mine(5);
+      expectSameNonce(1);
+      await expect(getOutcomes()).resolves.toEqual({ reverted: 1 });
+
+      await restart();
+      await mine(2);
+      expectSameNonce(1);
+      expect(getAttempts()).toHaveLength(1);
+      await expect(getOutcomes()).resolves.toEqual({ reverted: 1 });
+      await expect(getExecutions(request)).resolves.toEqual([]);
+
+      // Nobody needs the transaction once the store gives up on the request.
+      await stack.store.closeExecution([request.id]);
+      await mine();
+      expect(getAttempts()).toEqual([]);
+      await expect(getOutcomes()).resolves.toEqual({ reverted: 1 });
+    });
+
+    it('waits for a signer that is late before it asks another account to sign', async () => {
+      options.signTimeoutMs = 200;
+      await restart();
+      const gate = promiseWithResolvers<void>();
+      signerGate = gate.promise;
+      const request = await addRequest();
+      await act();
+      expect(signCount).toEqual(1);
+      // Long enough for the worker to try again after the error.
+      dateProvider.advanceTime(60);
+      await mine(3);
+      expect(signCount).toEqual(1);
+      expect(getSent()).toEqual([]);
+
+      gate.resolve();
+      signerGate = undefined;
+      dateProvider.advanceTime(60);
+      await retryFastUntil(() => stack.pool.getFreeAccounts().length > 0, 'the accounts to be free');
+      await expectFinished(request);
+    });
+
+    it('does not send a transaction if L1 has another block once it is signed', async () => {
+      await mine(2);
+      const gate = promiseWithResolvers<void>();
+      signerGate = gate.promise;
+      const request = await addRequest();
+      const acting = act();
+      await retryFastUntil(() => signCount === 1, 'the signer');
+      // Another block at the same height, so the target is still ahead.
+      await l1.cheatCodes.reorgWithReplacement(1);
+      gate.resolve();
+      signerGate = undefined;
+      await acting;
+      expect(recorded.size).toEqual(1);
+      expect(getSent()).toEqual([]);
+      await expectFinished(request);
+    });
+
+    it('sends nothing if it stops while the signer is working', async () => {
+      const gate = promiseWithResolvers<void>();
+      signerGate = gate.promise;
+      const request = await addRequest();
+      const acting = act();
+      await retryFastUntil(() => signCount === 1, 'the signer');
+      await stack.stop();
+      gate.resolve();
+      signerGate = undefined;
+      await acting.catch(() => {});
+      await sleep(50);
+      expect(getSent()).toEqual([]);
+      expect(recorded.size).toEqual(0);
+
+      stack = await start();
+      await act();
+      await expectFinished(request);
+    });
+
+    it('closes the request and forgets the transaction even if the store fails at first', async () => {
+      const request = await addRequest();
+      await act();
+      const close = jest.spyOn(stack.store, 'closeExecution').mockRejectedValue(new Error('The disk is full'));
+      await mine(6);
+      expect(close).toHaveBeenCalled();
+      expect(stack.follower.getHealth()).toMatchObject({ isWorking: false });
+      await expect(getOutcomes()).resolves.toEqual({});
+
+      close.mockRestore();
+      await expectFinished(request);
+      expect(stack.follower.getHealth()).toMatchObject({ isWorking: true });
+      await expect(getOutcomes()).resolves.toEqual({ included: 1 });
+    });
+
+    it('executes again after an L1 reorg takes the execution away, with the same nonce', async () => {
+      const request = await addRequest();
+      await act();
+      await mine();
+      await expect(getExecutions(request)).resolves.toHaveLength(1);
+      await l1.cheatCodes.reorg(1);
+      await l1.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
+      await expect(getExecutions(request)).resolves.toEqual([]);
+
+      await expectFinished(request);
+      expectSameNonce(2);
+      await expect(getOutcomes()).resolves.toEqual({ included: 1, missed: 1 });
+    });
+
+    it('reports accounts that wait for a transaction, also while an L1 reorg leaves it without a head', async () => {
+      const getUsage = async () => {
+        const { 'aztec.relayer.account.free_count': free, 'aztec.relayer.account.unresolved_age': age } =
+          await metrics.collect();
+        return { free: free[0].value, age: age[0].value };
+      };
+      await expect(getUsage()).resolves.toEqual({ free: 2, age: 0 });
+      setBehavior('drops');
+      await addRequest();
+      await act();
+      await expect(getUsage()).resolves.toMatchObject({ free: 1 });
+      await mine(3);
+      const { age } = await getUsage();
+      expect(age).toBeGreaterThan(0);
+
+      await l1.cheatCodes.reorg(2);
+      await retryFastUntil(async () => (await getUsage()).age === 0, 'the pool to see the reorg');
+      // It takes a head again once there is one above the last that it saw.
+      await mineOnly();
+      await mineOnly();
+      await mine();
+      expect((await getUsage()).age).toBeGreaterThan(0);
+    });
+
+    describe('when someone else executes the request first', () => {
+      /** Sends the call of the relayer from another account and for a higher fee, as whoever sees it can do. */
+      const compete = async () => {
+        const [{ to, data, gas, maxFeePerGas, maxPriorityFeePerGas }] = await getSentCalls();
+        return l1.client.sendTransaction({
+          to: to!,
+          data,
+          gas,
+          maxFeePerGas: 2n * maxFeePerGas!,
+          maxPriorityFeePerGas: 2n * maxPriorityFeePerGas!,
+        });
+      };
+
+      it('loses its fee if it is in the same block, and does not try again', async () => {
+        const request = await addRequest();
+        await act();
+        const winner = await compete();
+        await mine();
+        await expect(getExecutions(request)).resolves.toEqual([winner]);
+        await expectFinished(request);
+        expectSameNonce(1);
+        await expect(getOutcomes()).resolves.toEqual({ lost: 1 });
+        const { 'aztec.relayer.execution.cost': cost } = await metrics.collect();
+        expect(cost.find(({ attributes }) => attributes[Attributes.STATUS] === 'lost')!.value).toBeGreaterThan(0);
+      });
+
+      it('loses nothing if its transaction is not mined, and uses the nonce for the next request', async () => {
+        options.accounts = 1;
+        await restart();
+        setBehavior('drops');
+        const request = await addRequest();
+        await act();
+        await compete();
+        await mine(4);
+        await expect(getExecutions(request)).resolves.toHaveLength(1);
+        expect(getSent()).toHaveLength(1);
+        await expect(getOutcomes()).resolves.toEqual({});
+
+        setBehavior('includes');
+        const next = await addRequest();
+        await act();
+        await expectFinished(request, next);
+        expectSameNonce(2);
+        await expect(getOutcomes()).resolves.toEqual({ lost: 1, included: 1 });
+      });
+    });
+
+    it('does not use an account twice at once, nor a busy one', async () => {
+      options.accounts = 1;
+      await restart();
+      const requests = [await addRequest(), await addRequest(), await addRequest()];
+      await act();
+      expect(getSent()).toHaveLength(1);
+      await act();
+      expect(getSent()).toHaveLength(1);
+      await expectFinished(...requests);
+      const nonces = (await getSentCalls()).map(({ nonce }) => nonce);
+      expect(new Set(nonces).size).toEqual(3);
+    });
+
+    it('uses several accounts at once', async () => {
+      const requests = [await addRequest(), await addRequest()];
+      await act();
+      const calls = await getSentCalls();
+      expect(new Set(calls.map(({ from }) => from)).size).toEqual(2);
+      await expectFinished(...requests);
+      expect(getSent()).toHaveLength(2);
+    });
+
+    it('signs nothing while its accounts cannot pay, and goes on once they can', async () => {
+      const accounts = stack.pool.getFreeAccounts();
+      await Promise.all(accounts.map(account => l1.cheatCodes.setBalance(account, 0n)));
+      const request = await addRequest();
+      await act();
+      await mine(2);
+      expect(recorded.size).toEqual(0);
+
+      await Promise.all(accounts.map(account => l1.cheatCodes.setBalance(account, AZTEC)));
+      await expectFinished(request);
+    });
+
+    it('does not sign a request past its deadline, even if a transaction for it was not mined', async () => {
+      setBehavior('drops');
+      const deadline = BigInt(Math.floor(dateProvider.now() / 1000) + 3 * SLOT_S);
+      const request = await addRequest({ deadline });
+      await act();
+      const count = getSent().length;
+      expect(count).toEqual(1);
+      await l1.cheatCodes.warp(deadline + 1n, { silent: true });
+      await act();
+      await mine(3);
+      expect(recorded.size).toEqual(count);
+      await expect(getExecutions(request)).resolves.toEqual([]);
+    });
+
+    describe('with the fees of L1', () => {
+      const setBaseFee = async (baseFee: bigint) => {
+        await l1.cheatCodes.setNextBlockBaseFeePerGas(baseFee);
+        await mineOnly();
+      };
+
+      it('waits while the request does not pay for the gas, and goes on as soon as it does', async () => {
+        // Pays for about 20 gwei per gas, at the initial price of AZTEC.
+        const { ethPerFeeAsset } = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
+        const maxAztecPerGas = (parseGwei('20') * 10n ** 12n) / ethPerFeeAsset;
+        await setBaseFee(parseGwei('100'));
+        const request = await addRequest({ maxAztecPerGas, maxPriorityAztecPerGas: maxAztecPerGas, relayTip: 0n });
+        await act();
+        expect(recorded.size).toEqual(0);
+        const { 'aztec.relayer.execution.rejected_count': rejected } = await metrics.collect();
+        expect(rejected.map(({ attributes }) => attributes[Attributes.ERROR_TYPE])).toEqual(['unprofitable']);
+        await mine(3);
+        expect(recorded.size).toEqual(0);
+        await expectFinished(request);
+      });
+
+      it('does not wait any longer once the base fee is low enough', async () => {
+        const { ethPerFeeAsset } = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
+        const maxAztecPerGas = (parseGwei('20') * 10n ** 12n) / ethPerFeeAsset;
+        const request = await addRequest({ maxAztecPerGas, maxPriorityAztecPerGas: maxAztecPerGas, relayTip: 0n });
+        // Enough blocks for the next try to be some blocks away.
+        for (let i = 0; i < 8; i++) {
+          await setBaseFee(parseGwei('100'));
+          await act();
+        }
+        expect(recorded.size).toEqual(0);
+        await setBaseFee(parseGwei('5'));
+        await act();
+        expect(recorded.size).toEqual(1);
+        await expectFinished(request);
+      });
+
+      it('tries less and less often a request that never pays, even if the base fee keeps going down', async () => {
+        await setBaseFee(parseGwei('100'));
+        await addRequest({ maxAztecPerGas: 0n, maxPriorityAztecPerGas: 0n, relayTip: 0n });
+        await act();
+        await mine(10);
+        const { 'aztec.relayer.execution.rejected_count': rejected } = await metrics.collect();
+        // After 1, 2, 3 and 4 blocks.
+        expect(rejected.map(({ value }) => value)).toEqual([5]);
+      });
+
+      it('makes a transaction again if the base fee rises before it is mined', async () => {
+        const request = await addRequest();
+        await act();
+        const [first] = await getSentCalls();
+        // Too high for the first transaction, and still higher than what it offers after the fall of an empty block.
+        await setBaseFee(2n * first.maxFeePerGas!);
+        await expect(getExecutions(request)).resolves.toEqual([]);
+        await act();
+        const [, second] = await getSentCalls();
+        expect(second.maxFeePerGas).toBeGreaterThan(first.maxFeePerGas!);
+        await expectFinished(request);
+        expectSameNonce(2);
+      });
+
+      it('does not pay more than what the operator accepts', async () => {
+        options.maxGwei = 30;
+        await restart();
+        await setBaseFee(parseGwei('50'));
+        const request = await addRequest({ relayTip: 1_000_000n * AZTEC });
+        await act();
+        expect(recorded.size).toEqual(0);
+        await expectFinished(request);
+        const [{ maxFeePerGas }] = await getSentCalls();
+        expect(maxFeePerGas).toBeLessThanOrEqual(parseGwei('30'));
+      });
+    });
+
+    it('signs only what reaches the minimum profit', async () => {
+      const { ethPerFeeAsset } = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
+      const toWei = (aztec: bigint) => (aztec * ethPerFeeAsset) / 10n ** 12n;
+      options.minProfitWei = toWei(1000n * AZTEC);
+      await restart();
+      // The first one could be enough with the most gas that it pays for, so only its simulation rules it out.
+      const [low, high] = [await addRequest({ relayTip: 400n * AZTEC }), await addRequest({ relayTip: 1000n * AZTEC })];
+      await act();
+      await expectFinished(high);
+      expect(getSent()).toHaveLength(1);
+      await expect(getExecutions(low)).resolves.toEqual([]);
+    });
+
+    it('counts what the request pays for its gas as profit, without a tip', async () => {
+      options.minProfitWei = parseGwei('1');
+      await restart();
+      const request = await addRequest({ relayTip: 0n });
+      await act();
+      await expectFinished(request);
+    });
+
+    it('does not let requests with many messages that pay nothing delay one that pays', async () => {
+      // More than what fits in the work of an L1 block, with as many messages as a transaction can have.
+      for (let i = 0; i < 8; i++) {
+        await addRequest(
+          { maxAztecPerGas: 0n, maxPriorityAztecPerGas: 0n, relayTip: 0n },
+          times(7, () => sha256ToField([Fr.random()])),
+        );
+      }
+      const good = await addRequest({ relayTip: 0n });
+      await chain.prove(l1.rollupCheatCodes);
+      await mineOnly();
+      await act();
+      expect([...recorded.values()].map(({ work }) => work[0].key)).toEqual([getExecutionWorkKey(good.id)]);
+      expect(chain.witnessCount).toEqual(0);
+      await expectFinished(good);
+    });
+
+    it('signs only what the spend limit allows', async () => {
+      const spends: bigint[] = [];
+      let isAllowed = false;
+      options.spendLimit = {
+        canSpend: (_, maxSpend) => {
+          spends.push(maxSpend);
+          return isAllowed;
+        },
+      };
+      await restart();
+      const request = await addRequest();
+      await act();
+      expect(recorded.size).toEqual(0);
+
+      isAllowed = true;
+      await expectFinished(request);
+      const [{ gas, maxFeePerGas }] = await getSentCalls();
+      expect(spends.at(-1)).toEqual(gas! * maxFeePerGas!);
+    });
+  });
+});

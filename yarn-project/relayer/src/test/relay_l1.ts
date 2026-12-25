@@ -1,0 +1,85 @@
+import { createEthereumChain } from '@aztec-labs/ethereum/chain';
+import { createExtendedL1Client, getPublicClient } from '@aztec-labs/ethereum/client';
+import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
+import { deployAztecL1Contracts } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
+import { type Anvil, EthCheatCodes, RollupCheatCodes, startAnvil } from '@aztec-labs/ethereum/test';
+import type { ExtendedViemWalletClient, ViemPublicClient } from '@aztec-labs/ethereum/types';
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { DateProvider } from '@aztec-labs/foundation/timer';
+import { RelayDeployerAbi, RelayDeployerBytecode } from '@aztec-labs/l1-contracts.js';
+import { type RelayDeployment, computeRelayContractAddresses } from '@aztec-labs/relay-lib';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import type { Hex } from 'viem';
+import { foundry } from 'viem/chains';
+
+import type { RelayL1Contracts } from '../l1-state.js';
+
+const PRIVATE_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
+
+/** An anvil with a rollup and the relay contracts. */
+export type RelayL1 = {
+  anvil: Anvil;
+  rpcUrl: string;
+  /** Client of the account that deployed the contracts, which is the governance of the vault. */
+  client: ExtendedViemWalletClient;
+  publicClient: ViemPublicClient;
+  cheatCodes: EthCheatCodes;
+  rollupCheatCodes: RollupCheatCodes;
+  contracts: RelayL1Contracts;
+  deployment: RelayDeployment;
+  executor: Hex;
+};
+
+/**
+ * Starts anvil and deploys a rollup and the relay contracts to it.
+ * @param chainId - Taken by anvil once it has the rollup, whose deployment has other rules on mainnet.
+ */
+export async function startRelayL1({
+  chainId = foundry.id,
+  dateProvider = new DateProvider(),
+}: { chainId?: number; dateProvider?: DateProvider } = {}): Promise<RelayL1> {
+  const { anvil, rpcUrl } = await startAnvil({ port: 0 });
+  try {
+    const cheatCodes = new EthCheatCodes([rpcUrl], dateProvider);
+    const { l1ContractAddresses, rollupVersion } = await deployAztecL1Contracts(rpcUrl, PRIVATE_KEY, foundry.id, {
+      ...DefaultL1ContractsConfig,
+      vkTreeRoot: Fr.random(),
+      protocolContractsHash: Fr.random(),
+      genesisArchiveRoot: Fr.random(),
+      realVerifier: false,
+    });
+    const { rollupAddress: rollup, outboxAddress: outbox } = l1ContractAddresses;
+
+    await cheatCodes.rpcCall('anvil_setChainId', [chainId]);
+    const { chainInfo } = createEthereumChain([rpcUrl], chainId);
+    const client = createExtendedL1Client([rpcUrl], PRIVATE_KEY, chainInfo, 100);
+    const deployer = client.account.address;
+    const nonce = await client.getTransactionCount({ address: deployer });
+    const { vault, executor } = computeRelayContractAddresses(EthAddress.fromString(deployer), nonce);
+    const ledger = AztecAddress.fromNumberUnsafe(3);
+    const hash = await client.deployContract({
+      abi: RelayDeployerAbi,
+      bytecode: RelayDeployerBytecode,
+      args: [rollup.toString(), ledger.toString(), deployer, vault.toString()],
+    });
+    const receipt = await client.waitForTransactionReceipt({ hash });
+    if (receipt.status !== 'success') {
+      throw new Error('The relay contracts were not deployed');
+    }
+    return {
+      anvil,
+      rpcUrl,
+      client,
+      publicClient: getPublicClient({ l1RpcUrls: [rpcUrl], l1ChainId: chainId }),
+      cheatCodes,
+      rollupCheatCodes: new RollupCheatCodes(cheatCodes, l1ContractAddresses),
+      contracts: { vault, rollup, outbox },
+      deployment: { l1ChainId: chainId, rollupVersion, ledger, vault },
+      executor: executor.toString(),
+    };
+  } catch (err) {
+    await anvil.stop();
+    throw err;
+  }
+}
