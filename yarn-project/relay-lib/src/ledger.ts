@@ -1,5 +1,7 @@
 import { EventSelector, FunctionSelector } from '@aztec-labs/stdlib/abi';
 
+import type { RelayTerms } from './core.js';
+
 /**
  * Selector of the public function by which the ledger debits an app: `_debit_v1((Field),u128,Field,Field,Field,Field)`.
  * It is the same for payloads of all sizes, and for proof-only requests.
@@ -14,3 +16,20 @@ export const RELAY_WITHDRAW_SELECTOR_V1 = FunctionSelector.fromString('0x962a919
 
 /** Selector of the event that a withdrawal emits: `WithdrawalRequested((Field),Field,u128,(Field))`. */
 export const RELAY_WITHDRAWAL_REQUESTED_EVENT_SELECTOR_V1 = EventSelector.fromString('0x769ba89c');
+
+/** Converts terms to the `RelayTerms` struct of the Noir library, as the functions of a contract take it. */
+export function relayTermsToNoir(terms: RelayTerms) {
+  /* eslint-disable camelcase */
+  return {
+    max_total_gas_limit: terms.maxTotalGasLimit,
+    max_args_len: terms.maxArgsLen,
+    max_aztec_per_gas: terms.maxAztecPerGas,
+    max_priority_aztec_per_gas: terms.maxPriorityAztecPerGas,
+    execution_authority_id: terms.executionAuthorityId,
+    relay_tip: terms.relayTip,
+    deadline: terms.deadline,
+    latency_tip: terms.latencyTip,
+    latency_deadline: terms.latencyDeadline,
+  };
+  /* eslint-enable camelcase */
+}

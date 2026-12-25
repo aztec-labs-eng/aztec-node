@@ -8,12 +8,24 @@ import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { computeSecretHash } from '@aztec-labs/stdlib/hash';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 import { Buffer } from 'buffer';
-import { type Abi, type Hex, hexToNumber, toEventSelector, toFunctionSelector } from 'viem';
+import { type Abi, type Hex, concat, hexToNumber, toEventSelector, toFunctionSelector } from 'viem';
 
 import { RELAY_EXECUTOR_ABI, RELAY_EXECUTOR_METADATA_ABI, RELAY_RESOLVER_ABI, RELAY_VAULT_ABI } from './abi.js';
 import {
+  type BuiltRelayRequest,
+  type RelayRequestContext,
+  buildExecutionRequest,
+  buildFinalizeWithdrawalRequest,
+  buildHttpRequest,
+  buildOxideRequest,
+  buildProofRequest,
+  buildResolverRequest,
+  buildVanillaRequest,
+} from './builders.js';
+import {
   CREDIT_SECRET,
   type RelayDeployment,
+  type RelayWithdrawal,
   computeCreditContent,
   computeLedgerMessageLeaf,
   computeRelayDomain,
@@ -28,13 +40,16 @@ import {
   getRelayMode,
   packRelayTerms,
   relayCoreFromAbi,
+  relayCoreToFields,
   unpackRelayTerms,
 } from './core.js';
 import { decodeDebitArgs, encodeDebitArgs } from './debit_call.js';
 import { RelayCodecError } from './errors.js';
 import { type RelayerInputs, buildRelayCall, encodeExecuteCalldata } from './executor.js';
+import { RelayFlag, hasFlag } from './flags.js';
 import {
   type ExecutionPayload,
+  RelayPayloadType,
   computePayloadDigests,
   computePayloadHash,
   getRelayDescriptor,
@@ -153,6 +168,13 @@ const parseRequest = (json: RequestJson): { core: RelayCore; payload: ExecutionP
   return { core: { app: parseApp(json.app), salt: parseField(json.salt), payloadHash, ...words }, payload };
 };
 
+const parseWithdrawal = ({ app, salt, amount, recipient }: WithdrawalCase['withdrawal']): RelayWithdrawal => ({
+  app: parseApp(app),
+  salt: parseField(salt),
+  amount: BigInt(amount),
+  recipient: EthAddress.fromString(recipient),
+});
+
 const parseCoreWords = ([app, salt, payloadHash, a, b]: Hex[]) =>
   relayCoreFromAbi({ app, salt, payloadHash, a: BigInt(a), b: BigInt(b) });
 
@@ -209,17 +231,43 @@ function computeRequest({ deployment: deploymentJson, request }: RequestCase) {
   };
 }
 
+/** Builds a request as an app does, from the call that it wants instead of the payload. */
+function buildFromCase({ deployment, request: { app, salt, terms: termsJson, payload: json } }: RequestCase) {
+  const terms = parseTerms(termsJson);
+  const deadlines = [terms.deadline, terms.latencyDeadline].filter(deadline => deadline > 0n).map(Number);
+  const context: RelayRequestContext = {
+    deployment: parseDeployment(deployment),
+    app: parseApp(app),
+    salt: parseField(salt),
+    anchorTimestamp: BigInt(Math.min(...deadlines) - 1),
+  };
+  if (!json) {
+    return buildProofRequest(context, terms);
+  }
+  const { payloadType, target, flags, fixedArgs, messages, handlerData } = parsePayload(json);
+  const nothing = { witnesses: [], relayerResolvedArgs: Buffer.alloc(0) };
+  const args = assembleTargetArgs(flags, fixedArgs, nothing, terms.maxArgsLen);
+  const call = {
+    target,
+    calldata: concat([json.selector, bufferToHex(args)]),
+    messages,
+    exposeContext: hasFlag(flags, RelayFlag.EXPOSE_CONTEXT),
+    requireProven: hasFlag(flags, RelayFlag.REQUIRE_PROVEN),
+  };
+  const builders: Record<number, () => BuiltRelayRequest> = {
+    [RelayPayloadType.VANILLA]: () => buildVanillaRequest(context, call, terms),
+    [RelayPayloadType.L1_RESOLVER]: () =>
+      buildResolverRequest(context, { ...call, resolver: new EthAddress(handlerData) }, terms),
+    [RelayPayloadType.PLAIN_HTTP]: () => buildHttpRequest(context, { ...call, url: handlerData.toString() }, terms),
+    [RelayPayloadType.OXIDE_WITHDRAWAL]: () =>
+      buildOxideRequest(context, { ...call, fleetUrl: handlerData.toString() }, terms),
+  };
+  return builders[payloadType]();
+}
+
 function computeWithdrawal({ deployment: deploymentJson, withdrawal }: WithdrawalCase) {
   const deployment = parseDeployment(deploymentJson);
-  const withdrawalId = computeWithdrawalId(
-    {
-      app: parseApp(withdrawal.app),
-      salt: parseField(withdrawal.salt),
-      amount: BigInt(withdrawal.amount),
-      recipient: EthAddress.fromString(withdrawal.recipient),
-    },
-    deployment,
-  );
+  const withdrawalId = computeWithdrawalId(parseWithdrawal(withdrawal), deployment);
   return {
     domain: computeWithdrawalDomain(deployment).toString(),
     withdrawalId: withdrawalId.toString(),
@@ -332,6 +380,56 @@ describe('shared fixtures', () => {
       const core = parseCoreWords([request.app, request.salt, expected.payloadHash, expected.a, expected.b] as Hex[]);
       expect(unpackRelayTerms(core)).toEqual(parseTerms(request.terms));
       expect(getRelayMode(core)).toBe(request.payload ? 'execution' : 'proof-only');
+    });
+  });
+
+  describe('builders', () => {
+    const cases = [...specVectors.requests, ...requests.requests];
+    const rejections = new Map([
+      // The initial executor could need more gas than what these pay for.
+      ['l1_resolver', 'total_gas_limit_too_low'],
+      ['plain_http', 'total_gas_limit_too_low'],
+      ['oxide', 'total_gas_limit_too_low'],
+      ['oxide_other_url', 'total_gas_limit_too_low'],
+      // It has no URL.
+      ['oxide_hash_only', 'invalid_handler_data'],
+    ]);
+
+    it.each(cases.filter(({ name }) => !rejections.has(name)))('build $name', testCase => {
+      const { id, core, terms, messageHash, payload, payloadFields } = buildFromCase(testCase);
+      const { requestId, leaf } = testCase.expected;
+      expect({ id: id.toString(), messageHash: messageHash.toString() }).toEqual({ id: requestId, messageHash: leaf });
+      expect({ core, payload }).toEqual(parseRequest(testCase.request));
+      expect(terms).toEqual(parseTerms(testCase.request.terms));
+      expect(decodeRequestPayload(core, payloadFields)).toEqual(payload);
+      expect([...relayCoreToFields(core), ...payloadFields]).toEqual(
+        encodeDebitArgs(core, payload).filter((_, i) => i !== 1),
+      );
+    });
+
+    it.each(cases.filter(({ name }) => rejections.has(name)))('reject $name', testCase => {
+      expect(rejectionReason(() => buildFromCase(testCase))).toBe(rejections.get(testCase.name));
+    });
+
+    it('build the call that finalizes the withdrawal of the vectors', () => {
+      const { deployment, withdrawal } = specVectors.withdrawals[0];
+      const { request, expected } = requests.requests.find(({ name }) => name === 'finalize_withdrawal')!;
+      const context: RelayRequestContext = {
+        deployment: parseDeployment(deployment),
+        app: parseApp(request.app),
+        salt: parseField(request.salt),
+        anchorTimestamp: BigInt(request.terms.latencyDeadline) - 1n,
+      };
+      const built = buildFinalizeWithdrawalRequest(context, parseWithdrawal(withdrawal), parseTerms(request.terms));
+      expect(built.id.toString()).toBe(expected.requestId);
+    });
+
+    it('build a request again from its payload', () => {
+      const testCase = requests.requests.find(({ name }) => name === 'executable_oxide')!;
+      const { id, core, payload, terms } = buildFromCase(testCase);
+      const context = { deployment: parseDeployment(testCase.deployment), app: core.app, salt: core.salt };
+      const anchorTimestamp = terms.latencyDeadline - 1n;
+      expect(buildExecutionRequest({ ...context, anchorTimestamp }, payload!, terms).id).toEqual(id);
     });
   });
 

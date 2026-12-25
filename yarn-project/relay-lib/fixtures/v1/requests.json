@@ -563,6 +563,154 @@
         "leaf": "0x002c4ade66a209acf7f809e817fd8b3bfebb94c1d7b554c485973f2f1aa98aa0",
         "dispatch": "accepted"
       }
+    },
+    {
+      "name": "executable_l1_resolver",
+      "description": "L1 resolver with enough gas for the initial executor",
+      "deployment": {
+        "l1ChainId": "1",
+        "rollupVersion": "6",
+        "ledger": "0x0000000000000000000000000000000000000000000000000000000000000002",
+        "vault": "0x0000000000000000000000000000000000000003"
+      },
+      "request": {
+        "app": "0x0000000000000000000000000000000000000000000000000000000000000004",
+        "salt": "0x0000000000000000000000000000000000000000000000000000000000000005",
+        "terms": {
+          "maxTotalGasLimit": "700000",
+          "maxArgsLen": "4096",
+          "maxAztecPerGas": "100000",
+          "maxPriorityAztecPerGas": "12000",
+          "executionAuthorityId": "0",
+          "relayTip": "200",
+          "deadline": "1900086400",
+          "latencyTip": "300",
+          "latencyDeadline": "1900003600"
+        },
+        "payload": {
+          "payloadType": "0x00020001",
+          "target": "0x0000000000000000000000000000000000000008",
+          "selector": "0x11223344",
+          "flags": "0x02",
+          "fixedArgs": "0x0000000000000000000000000000000000000000000000000000000000000020",
+          "messages": [],
+          "handlerData": "0x000000000000000000000000000000000000000a"
+        }
+      },
+      "expected": {
+        "domain": "0x00b31d5ef777455a57f724cc4963ef92417e3eb15640b61412ef3c16b86e2da6",
+        "a": "0x00000000000000000000000000002ee000000000000186a000001000000aae60",
+        "b": "0x000000713fc1100000000000000000012c0071410480000000000000000000c8",
+        "reservation": "70000000500",
+        "descriptor": "0x0000000200010000000000000000000000000000000000000008112233440200",
+        "fixedArgsHash": "0x009633190bf775667487569d0f5e7adfebc899e55ab9d62aaabe9f8754a3fa9c",
+        "messageDigest": "0x00e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8",
+        "handlerDataHash": "0x00d616a6a0c91f075f5da0ee72018c57d5c154af3e86d29104466c604229ccc5",
+        "payloadHash": "0x003a585a9d5369d095933687af47a9698d7349788cd35bac1bd2dc745bede824",
+        "requestId": "0x0091dfa80ba7ca40ed143878863bc0ec549d252eee51c10971cc061957b30c80",
+        "leaf": "0x0075ddf091ffd820034110a6bfa29281ca996aff5d1c87fbab68602572924cd1",
+        "dispatch": "accepted"
+      }
+    },
+    {
+      "name": "executable_plain_http",
+      "description": "Plain HTTP with enough gas for the initial executor",
+      "deployment": {
+        "l1ChainId": "1",
+        "rollupVersion": "6",
+        "ledger": "0x0000000000000000000000000000000000000000000000000000000000000002",
+        "vault": "0x0000000000000000000000000000000000000003"
+      },
+      "request": {
+        "app": "0x0000000000000000000000000000000000000000000000000000000000000004",
+        "salt": "0x0000000000000000000000000000000000000000000000000000000000000005",
+        "terms": {
+          "maxTotalGasLimit": "700000",
+          "maxArgsLen": "4096",
+          "maxAztecPerGas": "100000",
+          "maxPriorityAztecPerGas": "12000",
+          "executionAuthorityId": "0",
+          "relayTip": "200",
+          "deadline": "1900086400",
+          "latencyTip": "300",
+          "latencyDeadline": "1900003600"
+        },
+        "payload": {
+          "payloadType": "0x00030001",
+          "target": "0x0000000000000000000000000000000000000008",
+          "selector": "0x11223344",
+          "flags": "0x02",
+          "fixedArgs": "0x0000000000000000000000000000000000000000000000000000000000000020",
+          "messages": [],
+          "handlerData": "0x68747470733a2f2f6578616d706c652e6f72672f71"
+        }
+      },
+      "expected": {
+        "domain": "0x00b31d5ef777455a57f724cc4963ef92417e3eb15640b61412ef3c16b86e2da6",
+        "a": "0x00000000000000000000000000002ee000000000000186a000001000000aae60",
+        "b": "0x000000713fc1100000000000000000012c0071410480000000000000000000c8",
+        "reservation": "70000000500",
+        "descriptor": "0x0000000300010000000000000000000000000000000000000008112233440200",
+        "fixedArgsHash": "0x009633190bf775667487569d0f5e7adfebc899e55ab9d62aaabe9f8754a3fa9c",
+        "messageDigest": "0x00e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8",
+        "handlerDataHash": "0x006dfee3e134c0c1deb6707e8f5ac9482bbca866bfebd8d4dff93079d41d837d",
+        "payloadHash": "0x00f836e2b2cf3d1325da93089355c0391104642691114bfdd11acabe125d774a",
+        "requestId": "0x0007bb76e1d7edc7f9f58dc825a51aa50fe127a66ae243aa0764fbd9fcb719a7",
+        "leaf": "0x0068c8c70f22a505149c4caec7abcb1496e419665103fdb08610d89d5d329e6f",
+        "dispatch": "accepted"
+      }
+    },
+    {
+      "name": "executable_oxide",
+      "description": "Oxide withdrawal with enough gas for the initial executor",
+      "deployment": {
+        "l1ChainId": "1",
+        "rollupVersion": "6",
+        "ledger": "0x0000000000000000000000000000000000000000000000000000000000000002",
+        "vault": "0x0000000000000000000000000000000000000003"
+      },
+      "request": {
+        "app": "0x0000000000000000000000000000000000000000000000000000000000000004",
+        "salt": "0x0000000000000000000000000000000000000000000000000000000000000005",
+        "terms": {
+          "maxTotalGasLimit": "700000",
+          "maxArgsLen": "4096",
+          "maxAztecPerGas": "100000",
+          "maxPriorityAztecPerGas": "12000",
+          "executionAuthorityId": "0",
+          "relayTip": "200",
+          "deadline": "1900086400",
+          "latencyTip": "300",
+          "latencyDeadline": "1900003600"
+        },
+        "payload": {
+          "payloadType": "0x00010001",
+          "target": "0x0000000000000000000000000000000000000008",
+          "selector": "0x11223344",
+          "flags": "0x03",
+          "fixedArgs": "0x00000000000000000000000000000000000000000000000000000000000000070000000000000000000000000000000000000000000000000000000000000040",
+          "messages": [
+            {
+              "hash": "0x0000000000000000000000000000000000000000000000000000000000000009"
+            }
+          ],
+          "handlerData": "0x68747470733a2f2f666c6565742e6578616d706c652e6f72672f76312f66696e616c697a653f696e7374616e63653d6125324662266d6f64653d66617374"
+        }
+      },
+      "expected": {
+        "domain": "0x00b31d5ef777455a57f724cc4963ef92417e3eb15640b61412ef3c16b86e2da6",
+        "a": "0x00000000000000000000000000002ee000000000000186a000001000000aae60",
+        "b": "0x000000713fc1100000000000000000012c0071410480000000000000000000c8",
+        "reservation": "70000000500",
+        "descriptor": "0x0000000100010000000000000000000000000000000000000008112233440301",
+        "fixedArgsHash": "0x00d63c8b47edba18ef60071a1c3f9cdd5869196678cc0c4a0ed77ae391593f8d",
+        "messageDigest": "0x00887bf140ce0b6a497ed8db5c7498a45454f0b2bd644b0313f7a82acc084d00",
+        "handlerDataHash": "0x003c5ac184ada7f11bbf9325296796d028075503b5a4b4fb922ef916ca4dcfba",
+        "payloadHash": "0x00f6e07b5f54f3d73d9190e191d4ad19b165dbc5042667acf7a10e9978b3c399",
+        "requestId": "0x00fa6f1aa79f2b6e5b336a3e765a9fe7756a4f838a0bdffc14f44e7714feb72f",
+        "leaf": "0x003530d9b57a37077aaf7de990bbccbcabcaf659ef80d3e5065ea9e1d49fecb2",
+        "dispatch": "accepted"
+      }
     }
   ],
   "withdrawals": [

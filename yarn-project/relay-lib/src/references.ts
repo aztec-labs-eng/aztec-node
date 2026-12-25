@@ -1,3 +1,4 @@
+import { MAX_L2_TO_L1_MSGS_PER_TX } from '@aztec-labs/constants';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 
@@ -37,6 +38,20 @@ export function assertMessageCount(count: number): void {
     throw new RelayCodecError(
       'too_many_messages',
       `Payload has ${count} messages but the limit is ${MAX_RELAY_MESSAGES}`,
+    );
+  }
+}
+
+/**
+ * Rejects more references to the transaction of the request than messages it can have besides its own, which the ledger
+ * sends to the vault.
+ */
+export function assertOwnMessageCount(references: MessageReference[]): void {
+  const count = references.filter(({ txHash }) => txHash === undefined).length;
+  if (count >= MAX_L2_TO_L1_MSGS_PER_TX) {
+    throw new RelayCodecError(
+      'too_many_messages',
+      `A transaction with a request cannot send ${count} other messages, since the limit is ${MAX_L2_TO_L1_MSGS_PER_TX}`,
     );
   }
 }

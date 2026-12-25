@@ -48,6 +48,7 @@ import {
   findPayloadFields,
   getLedgerEvents,
   relayCoreToAbi,
+  relayTermsToNoir,
   resolveMessageReferences,
   toOutboxWitness,
   unpackRelayTerms,
@@ -399,11 +400,6 @@ describeWithAnvil('relay round trip', () => {
     };
   };
 
-  const encodeTerms = (terms: RelayTerms) =>
-    Object.fromEntries(
-      Object.entries(terms).map(([name, value]) => [name.replace(/[A-Z]/g, c => `_${c.toLowerCase()}`), value]),
-    );
-
   /** Checks that the vault holds exactly what it owes. `reserved` is what the ledger took for requests not settled yet. */
   const expectBacked = async (reserved = 0n) => {
     const claims = await Promise.all([
@@ -515,7 +511,7 @@ describeWithAnvil('relay round trip', () => {
     );
     const reservation = computeReservation(terms);
     const arg = Fr.random();
-    const tx = await callApp('call_l1', encodeTerms(terms), Fr.random(), EthAddress.fromString(target!), arg);
+    const tx = await callApp('call_l1', relayTermsToNoir(terms), Fr.random(), EthAddress.fromString(target!), arg);
     expect(await getAppBalance()).toEqual(deposited - reservation);
     await expectBacked(reservation);
 
@@ -544,7 +540,7 @@ describeWithAnvil('relay round trip', () => {
   it('returns all to the app if nobody executes the call before its deadline', async () => {
     const deposited = await fundApp('private');
     const terms = await makeTerms({ fixedArgsLength: 32, flags: 0, messageCount: 0 });
-    const tx = await callApp('call_l1', encodeTerms(terms), Fr.random(), EthAddress.random(), Fr.random());
+    const tx = await callApp('call_l1', relayTermsToNoir(terms), Fr.random(), EthAddress.random(), Fr.random());
 
     const epoch = await proveEpoch();
     await expectVaultError(await encodeSettle(epoch, tx), 'RelayVault__OutcomePending(bytes32,uint40)');
@@ -591,7 +587,7 @@ describeWithAnvil('relay round trip', () => {
     const terms = await makeTerms({ fixedArgsLength: 96, flags: RelayFlag.WITNESSES, messageCount: 2 });
     const contents = [Fr.random(), Fr.random()];
     const portalAddress = EthAddress.fromString(portal!);
-    const tx = await callApp('exit_and_request_relay', encodeTerms(terms), Fr.random(), portalAddress, contents);
+    const tx = await callApp('exit_and_request_relay', relayTermsToNoir(terms), Fr.random(), portalAddress, contents);
 
     const epoch = await proveEpoch();
     const { logs, charged } = await execute(epoch, tx);
@@ -628,7 +624,7 @@ describeWithAnvil('relay round trip', () => {
     const tx = await callApp(
       'withdraw_and_request_relay',
       vaultAddress,
-      encodeTerms(terms),
+      relayTermsToNoir(terms),
       Fr.random(),
       withdrawn,
       recipient,
