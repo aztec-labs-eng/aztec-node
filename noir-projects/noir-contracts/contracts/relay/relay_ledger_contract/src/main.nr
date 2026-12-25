@@ -10,9 +10,7 @@ use aztec::macros::aztec;
 /// balance of the app that calls it, and authorizes the paired L1 vault to pay that amount with an L2-to-L1 message.
 /// Apps make requests with the helpers in `relay_request_lib`.
 ///
-/// An app takes what it does not spend out of the ledger with [`withdraw`](RelayLedger::withdraw), and the vault pays
-/// it
-/// on L1.
+/// An app takes out what it does not spend with [`withdraw`](RelayLedger::withdraw), and the vault pays it on L1.
 ///
 /// The address of the vault is the `immutables_hash` of the ledger instance, so it is part of the address of the
 /// ledger.
@@ -37,10 +35,8 @@ use aztec::macros::aztec;
 /// only spend its balance on requests, whoever deposited it.
 ///
 /// A withdrawal leaves the balance at once, and cannot be cancelled. It never takes what is reserved for requests.
-/// After
-/// its epoch is proven, anyone can finalize it on the vault, which then pays the whole amount to the recipient. There
-/// is
-/// no deadline.
+/// Once its epoch is proven, anyone can finalize it on the vault, at any later time. The vault then pays the whole
+/// amount to the recipient.
 ///
 /// An app can also request the L1 call that finalizes its withdrawal, in the same transaction or later. If somebody
 /// else finalizes it first, that call fails. As with any other request that was not executed, what it reserved for the
@@ -216,9 +212,8 @@ pub contract RelayLedger {
 
     /// Takes `amount` from the balance of the caller, and authorizes the vault to pay it to `recipient` on L1.
     ///
-    /// The caller has to be visible. Nobody can change the recipient later, not even the app: what is sent to an
-    /// account
-    /// that cannot use it is lost.
+    /// The caller has to be visible. Nobody can change the recipient later, not even the app. What is sent to an
+    /// account that cannot use it is lost.
     ///
     /// `salt` tells apart the withdrawals of the caller. This function rejects a withdrawal that repeats the salt, the
     /// amount and the recipient of an earlier one.
