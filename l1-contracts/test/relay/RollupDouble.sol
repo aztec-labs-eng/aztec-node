@@ -41,7 +41,7 @@ contract RollupDouble {
     RollupStore storage store = STFLib.getStorage();
     uint256 pending = store.tips.getPending();
     Slot slot = Timestamp.wrap(block.timestamp).slotFromTimestamp();
-    require(pending == 0 || slot > STFLib.getSlotNumber(pending), "slot already used");
+    require(slot > STFLib.getSlotNumber(pending), "slot already used");
 
     checkpoint = pending + 1;
     store.tips = store.tips.updatePending(checkpoint);

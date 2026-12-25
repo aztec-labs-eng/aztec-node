@@ -7,20 +7,25 @@ import {IAztecRollup} from "@aztec-node/relay/interfaces/IAztecRollup.sol";
 import {OutboxWitness} from "@aztec-node/relay/RelayTypes.sol";
 import {RollupFixture} from "./RollupFixture.sol";
 
-/// @notice Forwards calls to another contract, and takes all the gas of one of them
+/// @notice Forwards calls to another contract, and takes all the gas of one of them, or almost all if it has to succeed
 contract GasBurner {
   address private immutable TARGET;
   bytes32 private immutable BURNING_CALL;
+  bool private immutable SUCCEEDS;
 
-  constructor(address _target, bytes memory _burningCall) {
+  constructor(address _target, bytes memory _burningCall, bool _succeeds) {
     TARGET = _target;
     BURNING_CALL = keccak256(_burningCall);
+    SUCCEEDS = _succeeds;
   }
 
   fallback(bytes calldata _data) external returns (bytes memory) {
     if (keccak256(_data) == BURNING_CALL) {
-      assembly {
-        invalid()
+      while (gasleft() > 12_000) {}
+      if (!SUCCEEDS) {
+        assembly {
+          invalid()
+        }
       }
     }
     (bool success, bytes memory result) = TARGET.staticcall(_data);
@@ -32,7 +37,7 @@ contract GasBurner {
 /// @dev Each test is one transaction and `setUp` is another, so the calls that a test measures start with cold storage.
 /// What they measure leaves out the cost of the transaction itself.
 abstract contract ProofObservationGasBase is RollupFixture {
-  uint256 internal constant FIRST = 33;
+  uint256 internal constant FIRST = 32;
   /// @dev The gas that IRelayVault asks for
   uint256 internal constant RECOMMENDED_GAS = 350_000;
 
@@ -42,19 +47,16 @@ abstract contract ProofObservationGasBase is RollupFixture {
     vm.warp(1_800_000_000);
     deployRollup();
     harness = new ProofObservationHarness(rollup, outbox);
-    propose(0, 0, 32);
-    prove(1, 32, address(1));
+    propose(0, 1, 31);
+    prove(1, 31, address(1));
     propose(1, 0, 32);
     prepare();
   }
 
   function prepare() internal virtual;
 
-  function checkRecord(ProofObservationHarness _harness, uint8 _count, string memory _name)
-    internal
-    returns (uint256 gasUsed)
-  {
-    gasUsed = gasleft();
+  function checkRecord(ProofObservationHarness _harness, uint8 _count, string memory _name) internal {
+    uint256 gasUsed = gasleft();
     _harness.recordProvenCheckpoint{gas: RECOMMENDED_GAS}(_count);
     gasUsed -= gasleft();
     emit log_named_uint(_name, gasUsed);
@@ -74,15 +76,19 @@ abstract contract ProofObservationGasBase is RollupFixture {
 contract FirstObservationGasTest is ProofObservationGasBase {
   ProofObservationHarness private burnedRoot;
   ProofObservationHarness private burnedEpoch;
+  ProofObservationHarness private burnedBoth;
 
   function prepare() internal override {
     prove(FIRST, FIRST + 3, address(1));
     prove(FIRST, FIRST + 7, address(2));
 
-    address burner = address(new GasBurner(address(outbox), abi.encodeCall(IAztecOutbox.getRootData, (1, 8))));
+    address burner = address(new GasBurner(address(outbox), abi.encodeCall(IAztecOutbox.getRootData, (1, 8)), false));
     burnedRoot = new ProofObservationHarness(rollup, IAztecOutbox(burner));
-    burner = address(new GasBurner(address(rollup), abi.encodeCall(IAztecRollup.getEpochForCheckpoint, (32))));
+    burner =
+      address(new GasBurner(address(rollup), abi.encodeCall(IAztecRollup.getEpochForCheckpoint, (FIRST - 1)), false));
     burnedEpoch = new ProofObservationHarness(IAztecRollup(burner), outbox);
+    address slowOutbox = address(new GasBurner(address(outbox), abi.encodeCall(IAztecOutbox.getRootData, (1, 8)), true));
+    burnedBoth = new ProofObservationHarness(IAztecRollup(burner), IAztecOutbox(slowOutbox));
   }
 
   function test_RightCount() external {
@@ -110,6 +116,10 @@ contract FirstObservationGasTest is ProofObservationGasBase {
     checkRecord(burnedEpoch, 8, "second probe takes all its gas");
   }
 
+  function test_BothProbesTakeAllTheirGas() external {
+    checkRecord(burnedBoth, 8, "both probes take all their gas");
+  }
+
   /// @dev Not even if a check of the count takes all the gas that it gets
   function test_NoCountMakesACallFailForLackOfGas() external {
     uint256 snapshot = vm.snapshotState();
@@ -125,6 +135,8 @@ contract FirstObservationGasTest is ProofObservationGasBase {
         assertTrue(tryRecord(burnedRoot, 8, gasLimit + 10_000), "first probe takes all its gas");
         vm.revertToState(snapshot);
         assertTrue(tryRecord(burnedEpoch, 8, gasLimit + 10_000), "second probe takes all its gas");
+        vm.revertToState(snapshot);
+        assertTrue(tryRecord(burnedBoth, 8, gasLimit + 20_000), "both probes take all their gas");
         vm.revertToState(snapshot);
       }
     }

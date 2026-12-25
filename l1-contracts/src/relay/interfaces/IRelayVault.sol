@@ -133,8 +133,9 @@ interface IRelayVault {
   /**
    * @notice Records that the latest proven checkpoint, and the ones before it in its epoch, are proven by now
    * @dev Anyone can call it, and earns nothing for it. The tips for a proof go to its prover, but only if the proof was
-   * recorded by their deadline. If the proven chain moves on to another epoch before the first call, there is no way
-   * to record the epoch that it left behind. Calls that have nothing to add do nothing.
+   * recorded by their deadline. It only records the epoch of the latest proven checkpoint. Once the proven chain moves
+   * on to another epoch, only `settle` can add to the record of the one before, and only if it has one already. Calls
+   * that have nothing to add do nothing.
    */
   function recordProvenCheckpoint() external;
 

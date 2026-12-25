@@ -12,9 +12,11 @@ import {Errors} from "@aztec/core/libraries/Errors.sol";
 import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
 import {RollupFixture} from "./RollupFixture.sol";
 
-/// @dev Epoch 0 has checkpoints 1 to 32, all proven and not observed. Epoch 1 has 33 to 64.
+/// @dev Epoch 0 has checkpoints 1 to 31, since slot 0 cannot have one. They are proven and not observed. Epoch 1 has 32
+/// to 63.
 contract ProofObservationLibTest is RollupFixture {
-  uint256 private constant FIRST = 33;
+  uint256 private constant FIRST = 32;
+  uint256 private constant LAST = 63;
 
   address private alice = makeAddr("alice");
   address private bob = makeAddr("bob");
@@ -26,8 +28,8 @@ contract ProofObservationLibTest is RollupFixture {
     vm.warp(1_800_000_000);
     deployRollup();
     harness = new ProofObservationHarness(rollup, outbox);
-    propose(0, 0, 32);
-    prove(1, 32, alice);
+    propose(0, 1, 31);
+    prove(1, 31, alice);
     propose(1, 0, 32);
   }
 
@@ -39,28 +41,28 @@ contract ProofObservationLibTest is RollupFixture {
 
   function test_RecordsTheSameWithAnyCountInTheFirstEpoch() external {
     deployFreshRollup();
-    propose(0, 0, 10);
+    propose(0, 1, 10);
     prove(1, 3, alice);
     prove(1, 9, bob);
     checkEveryCount(0, 1, 9);
   }
 
   function test_RecordsTheSameWithAnyCountAfterEpochsWithoutCheckpoints() external {
-    prove(FIRST, 64, alice);
+    prove(FIRST, LAST, alice);
     propose(4, 5, 3);
-    prove(65, 66, alice);
-    checkEveryCount(4, 65, 2);
+    prove(LAST + 1, LAST + 2, alice);
+    checkEveryCount(4, LAST + 1, 2);
   }
 
   function test_RecordsAFullEpoch() external {
-    prove(FIRST, 64, alice);
+    prove(FIRST, LAST, alice);
     checkEveryCount(1, FIRST, 32);
   }
 
   function test_IgnoresTheCountWhenItsChecksFail() external {
     prove(FIRST, FIRST + 7, alice);
     bytes memory getRootData = abi.encodeCall(IAztecOutbox.getRootData, (1, 8));
-    bytes memory getEpoch = abi.encodeCall(IAztecRollup.getEpochForCheckpoint, (32));
+    bytes memory getEpoch = abi.encodeCall(IAztecRollup.getEpochForCheckpoint, (FIRST - 1));
 
     uint256 snapshot = vm.snapshotState();
     vm.mockCallRevert(address(outbox), getRootData, "failed");
@@ -81,18 +83,18 @@ contract ProofObservationLibTest is RollupFixture {
 
   /// @dev The rollup forgets old checkpoints, and after a prune it returns newer data for some of them
   function test_IgnoresTheCountWhenTheRollupForgotThePreviousEpoch() external {
-    prove(FIRST, 64, alice);
+    prove(FIRST, LAST, alice);
     propose(2, 0, 32);
     propose(3, 0, 32);
     vm.expectPartialRevert(Errors.Rollup__UnavailableTempCheckpointLog.selector);
-    rollup.getEpochForCheckpoint(32);
+    rollup.getEpochForCheckpoint(FIRST - 1);
     uint256 snapshot = vm.snapshotState();
     checkRecord(32, 1, FIRST, 32);
 
     vm.revertToState(snapshot);
     vm.warp(slotTime(4, 0));
     prune();
-    assertEq(rollup.getEpochForCheckpoint(32), 3);
+    assertEq(rollup.getEpochForCheckpoint(FIRST - 1), 3);
     checkRecord(32, 1, FIRST, 32);
   }
 
@@ -131,18 +133,24 @@ contract ProofObservationLibTest is RollupFixture {
   }
 
   function test_EachWordCanBeReadOnItsOwn() external {
-    for (uint256 i = 0; i < 5; i++) {
-      prove(FIRST, FIRST + 2 * i, alice);
+    uint256 start = block.timestamp;
+    for (uint256 i = 0; i < 32; i++) {
+      vm.warp(start + i);
+      prove(FIRST, FIRST + i, alice);
       harness.recordProvenCheckpoint();
     }
     // The observations are the only storage of the harness.
-    uint256 firstWord = uint256(keccak256(abi.encode(1, 0)));
-    uint256 word = uint256(vm.load(address(harness), bytes32(firstWord + 1)));
-    assertEq(uint56(word), FIRST);
-    assertEq(uint8(word >> 56), 7);
-    assertEq(uint8(word >> 64), 9);
-    assertEq(uint40(word >> 72), block.timestamp);
-    assertEq(word >> 112, 0);
+    uint256 slot = uint256(keccak256(abi.encode(1, 0)));
+    for (uint256 i = 0; i < 8; i++) {
+      uint256 word = uint256(vm.load(address(harness), bytes32(slot + i)));
+      assertEq(uint56(word), FIRST);
+      assertEq(uint8(word >> 56), 4 * i);
+      for (uint256 j = 0; j < 4; j++) {
+        uint256 observation = word >> (64 + 48 * j);
+        assertEq(uint8(observation), 4 * i + j + 1);
+        assertEq(uint40(observation >> 8), start + 4 * i + j);
+      }
+    }
   }
 
   function test_KeepsTheFirstObservation() external {
@@ -163,7 +171,7 @@ contract ProofObservationLibTest is RollupFixture {
   function test_RecordsNothingAtGenesis() external {
     deployFreshRollup();
     checkRecordsNothing(0);
-    propose(0, 0, 1);
+    propose(0, 1, 1);
     checkRecordsNothing(0);
   }
 
@@ -176,10 +184,10 @@ contract ProofObservationLibTest is RollupFixture {
   }
 
   function test_CannotRecordAnEpochThatTheTipLeft() external {
-    prove(FIRST, 64, alice);
+    prove(FIRST, LAST, alice);
     propose(2, 0, 4);
-    prove(65, 68, bob);
-    checkRecord(4, 2, 65, 4);
+    prove(LAST + 1, LAST + 4, bob);
+    checkRecord(4, 2, LAST + 1, 4);
     checkObservation(1, 0, 0, 0);
 
     OutboxWitness memory witness = createWitness(1, 32, 3);
@@ -195,18 +203,18 @@ contract ProofObservationLibTest is RollupFixture {
     harness.recordProvenCheckpoint(4);
     uint256 observedAt = block.timestamp;
     prove(FIRST, FIRST + 15, bob);
-    prove(FIRST, 64, alice);
+    prove(FIRST, LAST, alice);
     propose(2, 0, 4);
-    prove(65, 68, alice);
+    prove(LAST + 1, LAST + 4, alice);
     harness.recordProvenCheckpoint(4);
 
     // It observes the whole epoch, and not only what the root of the witness covers.
     OutboxWitness memory witness = createWitness(1, 16, 10);
-    expectObserved(1, FIRST + 4, 64);
+    expectObserved(1, FIRST + 4, LAST);
     assertEq(harness.resolveProver(witness, uint40(block.timestamp)), bob);
     checkObservation(1, 3, FIRST + 3, observedAt);
     checkObservation(1, 10, FIRST + 10, block.timestamp);
-    checkObservation(1, 31, 64, block.timestamp);
+    checkObservation(1, 31, LAST, block.timestamp);
   }
 
   function test_ResolvingRecordsTheEpochOfTheTip() external {
@@ -324,33 +332,27 @@ contract ProofObservationLibTest is RollupFixture {
     checkInvalidWitness(5, 0, 33);
   }
 
-  /// @dev Uses a message that the Outbox accepts, in a tree with 4 messages for each checkpoint
-  function testFuzz_FindsTheCheckpointOfAMessage(uint256 _index, uint256 _count, uint256 _leaf) external {
+  /// @dev Uses a message that the Outbox accepts, at any depth in the tree of its checkpoint
+  function testFuzz_FindsTheCheckpointOfAMessage(uint256 _index, uint256 _count, uint256 _leaf, uint256 _depth)
+    external
+  {
     uint256 count = bound(_count, 1, 32);
     uint256 index = bound(_index, 0, count - 1);
+    uint256 depth = bound(_depth, 0, 250);
+    uint256 leafIndex = (index << depth) | (_leaf & ((1 << depth) - 1));
     DataStructures.L2ToL1Msg memory message = DataStructures.L2ToL1Msg({
       sender: DataStructures.L2Actor({actor: bytes32(uint256(1)), version: ROLLUP_VERSION}),
       recipient: DataStructures.L1Actor({actor: address(this), chainId: block.chainid}),
       content: bytes32(uint256(2))
     });
     OutboxWitness memory witness =
-      OutboxWitness({epoch: 1, numCheckpointsInEpoch: count, leafIndex: 0, path: new bytes32[](7)});
+      OutboxWitness({epoch: 1, numCheckpointsInEpoch: count, leafIndex: leafIndex, path: new bytes32[](depth + 5)});
     bytes32 root = Hash.sha256ToField(message);
-    // From the leaf to the root: two levels in the tree of the checkpoint, and five in the one of the epoch.
-    uint256[2] memory positions = [bound(_leaf, 0, 3), index];
-    uint256 level = 0;
-    for (uint256 tree = 0; tree < 2; tree++) {
-      for (uint256 i = 0; i < (tree == 0 ? 2 : 5); i++) {
-        bytes32 sibling = Hash.sha256ToField(abi.encode("sibling", level));
-        witness.path[level] = sibling;
-        if ((positions[tree] >> i) & 1 == 1) {
-          witness.leafIndex |= 1 << level;
-          root = Hash.sha256ToField(bytes.concat(sibling, root));
-        } else {
-          root = Hash.sha256ToField(bytes.concat(root, sibling));
-        }
-        level++;
-      }
+    for (uint256 i = 0; i < witness.path.length; i++) {
+      bytes32 sibling = Hash.sha256ToField(abi.encode("sibling", i));
+      witness.path[i] = sibling;
+      bool isRight = (leafIndex >> i) & 1 == 1;
+      root = Hash.sha256ToField(isRight ? bytes.concat(sibling, root) : bytes.concat(root, sibling));
     }
 
     // A proof up to the checkpoint before, from another prover.
@@ -361,7 +363,7 @@ contract ProofObservationLibTest is RollupFixture {
     outbox.consume(message, witness.epoch, witness.numCheckpointsInEpoch, witness.leafIndex, witness.path);
     assertEq(harness.resolveProver(witness, uint40(block.timestamp)), bob);
     if (index > 0) {
-      witness.leafIndex -= 4;
+      witness.leafIndex -= 1 << depth;
       assertEq(harness.resolveProver(witness, uint40(block.timestamp)), alice);
     }
   }

@@ -94,7 +94,7 @@ library ProofObservationLib {
   /**
    * @notice Returns who earned the tip for proving a message in time
    * @dev The caller must have consumed the message with this same witness, since only the Outbox authenticates it. It
-   * must also refuse to pay itself.
+   * must also refuse to pay itself, since a proof can name any address as its prover.
    * If there is no observation and the deadline has not passed, this records one now. For an epoch that is behind the
    * proven tip, it can only do so if the epoch already has an observation. If the checkpoint is still not covered, it
    * reverts, and the caller can try again after the deadline.

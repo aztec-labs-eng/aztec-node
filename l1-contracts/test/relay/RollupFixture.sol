@@ -10,8 +10,8 @@ import {RollupDouble} from "./RollupDouble.sol";
 
 /**
  * @notice Deploys the published code of the rollup, with an Outbox, and moves its chain through RollupDouble
- * @dev The constructor of the rollup is skipped, so its immutables are zero. The functions that the relay contracts
- * need do not use them, other than `getOutbox`.
+ * @dev The constructor of the rollup is skipped, so its immutables are zero. The functions that read checkpoints and
+ * their provers do not use them, but the getters of the version and of other contracts do.
  */
 abstract contract RollupFixture is Test {
   string private constant ARTIFACTS = "../yarn-project/node_modules/@aztec-foundation/l1-artifacts/l1-contracts/out/";
