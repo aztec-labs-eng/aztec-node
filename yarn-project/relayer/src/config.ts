@@ -1,8 +1,31 @@
-import { type ConfigMappingsType, type EnvVar, SecretValue, booleanConfigHelper } from '@aztec-labs/foundation/config';
+import {
+  type ConfigMappingsType,
+  type EnvVar,
+  SecretValue,
+  bigintConfigHelper,
+  booleanConfigHelper,
+  enumConfigHelper,
+  numberConfigHelper,
+  secretStringConfigHelper,
+} from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { ethPrivateKeySchema } from '@aztec-labs/node-keystore/schemas';
 import type { EthPrivateKey, KeyStore } from '@aztec-labs/node-keystore/types';
 import { privateKeyToAddress } from 'viem/accounts';
+
+import { RelayerConfigError } from './errors.js';
+import { DEFAULT_RELAY_WORKER_CONFIG, RELAY_TIMINGS, type RelayTiming } from './worker-config.js';
+
+export { RelayerConfigError } from './errors.js';
+
+/**
+ * How the relayer sends the transactions that execute requests:
+ * - `private`: only to a private endpoint, which does not show them before they are mined.
+ * - `ordinary`: through the L1 RPC of the node, where anyone can see and copy them. Not available on mainnet.
+ */
+export type RelayRouteType = (typeof RELAY_ROUTE_TYPES)[number];
+
+export const RELAY_ROUTE_TYPES = ['private', 'ordinary'] as const;
 
 /** Settings of the relayer. Everything else that it needs comes from the node. */
 export type RelayerConfig = {
@@ -16,21 +39,41 @@ export type RelayerConfig = {
   relayerPublisherPrivateKeys?: SecretValue<EthPrivateKey>[];
   /** L1 accounts that send the transactions of the relayer and sign with the node's Web3Signer. */
   relayerPublisherAddresses?: EthAddress[];
+  /** How the relayer sends the transactions that execute requests. */
+  relayerExecutionRoute?: RelayRouteType;
+  /** URL of the private endpoint. Can hold credentials. */
+  relayerPrivateRpcUrl?: SecretValue<string>;
+  /** Least that the relayer has to earn with an execution, in wei. */
+  relayerMinProfitWei?: bigint;
+  /** When the relayer can execute a request. */
+  relayerExecutionTiming: RelayTiming;
+  /** How long to try to execute a request, in seconds. */
+  relayerMonitoringWindowS: number;
+  /** Time to wait after a failure of L1 or of the node, in milliseconds. Doubles with each one in a row. */
+  relayerRetryInitialDelayMs: number;
+  relayerRetryMaxDelayMs: number;
+  /** IDs of the executors in the vault that the relayer uses. */
+  relayerExecutionAuthorityIds: number[];
 };
+
+/** The settings that say which contract and accounts the relayer uses. */
+export type RelayerAccountsConfig = Pick<
+  RelayerConfig,
+  | 'relayerEnabled'
+  | 'relayerVaultAddress'
+  | 'relayerPayeeAddress'
+  | 'relayerPublisherPrivateKeys'
+  | 'relayerPublisherAddresses'
+>;
 
 /** Settings of the node that say where the accounts of the relayer come from. */
 export type RelayerAccountSourceConfig = { keyStoreDirectory?: string; web3SignerUrl?: string };
 
+/** Settings of the node that say which L1 chain it uses, and how it reaches it. */
+export type RelayerL1Config = { l1ChainId: number; l1RpcUrls: string[] };
+
 /** Setting of the node that says where it stores its data. */
 export type RelayerStorageConfig = { dataDirectory?: string };
-
-/** A setting that the operator has to fix before the node can start with its relayer enabled. */
-export class RelayerConfigError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(`Invalid relayer configuration: ${message}`, options);
-    this.name = 'RelayerConfigError';
-  }
-}
 
 export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   relayerEnabled: {
@@ -65,6 +108,56 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
       val.split(',').map((address, i) => parseAddress('RELAYER_PUBLISHER_ADDRESSES', address, i)),
     defaultValue: [],
   },
+  relayerExecutionRoute: {
+    env: 'RELAYER_EXECUTION_ROUTE',
+    description:
+      "How to send the transactions that execute requests: 'private' for only to RELAYER_PRIVATE_RPC_URL, or 'ordinary' " +
+      'for through the L1 RPC of the node, which is not available on mainnet. Required to run a relayer.',
+    parseEnv: enumConfigHelper([...RELAY_ROUTE_TYPES], 'private').parseEnv,
+  },
+  relayerPrivateRpcUrl: {
+    env: 'RELAYER_PRIVATE_RPC_URL',
+    description: 'URL of a private endpoint with eth_sendPrivateTransaction. Required for the private route.',
+    ...secretStringConfigHelper(),
+  },
+  relayerMinProfitWei: {
+    env: 'RELAYER_MIN_PROFIT_WEI',
+    description:
+      'Least that an execution has to earn at current prices, in wei, for the relayer to send it. Required to run a ' +
+      'relayer.',
+    parseEnv: bigintConfigHelper(0n).parseEnv,
+  },
+  relayerExecutionTiming: {
+    env: 'RELAYER_EXECUTION_TIMING',
+    description:
+      "When to execute a request: 'l2-block' for once an L2 block has it, or 'l1-checkpoint' for once its block is in a " +
+      'checkpoint that was mined on L1.',
+    ...enumConfigHelper([...RELAY_TIMINGS], DEFAULT_RELAY_WORKER_CONFIG.timing),
+  },
+  relayerMonitoringWindowS: {
+    env: 'RELAYER_MONITORING_WINDOW_S',
+    description:
+      'How long to try to execute a request, in seconds since the L2 block that its transaction was built on.',
+    ...numberConfigHelper(DEFAULT_RELAY_WORKER_CONFIG.monitoringWindowS),
+  },
+  relayerRetryInitialDelayMs: {
+    env: 'RELAYER_RETRY_INITIAL_DELAY_MS',
+    description:
+      'Time to wait before trying a request again after a failure of L1 or of the node, in milliseconds. Doubles with ' +
+      'each failure in a row.',
+    ...numberConfigHelper(DEFAULT_RELAY_WORKER_CONFIG.initialRetryDelayMs),
+  },
+  relayerRetryMaxDelayMs: {
+    env: 'RELAYER_RETRY_MAX_DELAY_MS',
+    description: 'Longest time to wait before trying a request again after a failure, in milliseconds.',
+    ...numberConfigHelper(DEFAULT_RELAY_WORKER_CONFIG.maxRetryDelayMs),
+  },
+  relayerExecutionAuthorityIds: {
+    env: 'RELAYER_EXECUTION_AUTHORITY_IDS',
+    description: 'IDs of the executors in the vault that the relayer uses. It ignores the requests for others.',
+    parseEnv: (val: string) => val.split(',').map(parseExecutionAuthorityId),
+    defaultValue: DEFAULT_RELAY_WORKER_CONFIG.executionAuthorityIds,
+  },
 };
 
 /**
@@ -73,7 +166,7 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
  * @throws RelayerConfigError if the accounts are incomplete or ambiguous.
  */
 export function createKeyStoreForRelayer(
-  config: RelayerConfig & Pick<RelayerAccountSourceConfig, 'web3SignerUrl'>,
+  config: RelayerAccountsConfig & Pick<RelayerAccountSourceConfig, 'web3SignerUrl'>,
 ): KeyStore | undefined {
   const privateKeys = config.relayerPublisherPrivateKeys ?? [];
   const addresses = config.relayerPublisherAddresses ?? [];
@@ -108,6 +201,14 @@ function parseAddress(env: EnvVar, value: string, index?: number): EthAddress {
     throw new RelayerConfigError(`${describeSetting(env, index)} is not an L1 address.`);
   }
   return EthAddress.fromString(trimmed);
+}
+
+function parseExecutionAuthorityId(value: string, index: number): number {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new RelayerConfigError(`${describeSetting('RELAYER_EXECUTION_AUTHORITY_IDS', index)} is not an ID.`);
+  }
+  return Number(trimmed);
 }
 
 function parsePrivateKey(env: EnvVar, value: string, index: number): EthPrivateKey {

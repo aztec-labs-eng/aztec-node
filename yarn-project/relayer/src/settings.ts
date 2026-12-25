@@ -4,19 +4,27 @@ import type { KeystoreManager } from '@aztec-labs/node-keystore';
 
 import {
   type RelayerAccountSourceConfig,
+  type RelayerAccountsConfig,
   type RelayerConfig,
   RelayerConfigError,
+  type RelayerL1Config,
   type RelayerStorageConfig,
 } from './config.js';
+import { describeError } from './errors.js';
+import { type RelaySenderConfig, resolveRelaySenderConfig } from './sender-config.js';
+import { type RelayWorkerConfig, resolveRelayWorkerConfig } from './worker-config.js';
 
-/** Settings of an enabled relayer, once checked. */
-export type RelayerSettings = {
+/** Contract and accounts of an enabled relayer, once checked. */
+export type RelayerAccounts = {
   vault: EthAddress;
   /** L1 address that receives what the relayer earns. */
   payee: EthAddress;
   /** L1 accounts that send the transactions of the relayer. No other role of the node uses them. */
   publishers: EthAddress[];
 };
+
+/** Settings of an enabled relayer, once checked. */
+export type RelayerSettings = RelayerAccounts & { worker: RelayWorkerConfig; sender: RelaySenderConfig };
 
 /**
  * Checks everything about the configuration of the relayer that does not need L1 or a remote signer. Returns undefined
@@ -25,13 +33,37 @@ export type RelayerSettings = {
  * @throws RelayerConfigError with the setting to fix.
  */
 export function resolveRelayerSettings(
-  config: RelayerConfig & RelayerAccountSourceConfig & RelayerStorageConfig,
+  config: RelayerConfig & RelayerAccountSourceConfig & RelayerStorageConfig & RelayerL1Config,
   keyStoreManager: KeystoreManager | undefined,
 ): RelayerSettings | undefined {
   if (!config.relayerEnabled) {
     return undefined;
   }
 
+  const accounts = resolveRelayerAccounts(config, keyStoreManager);
+  if (!config.dataDirectory) {
+    throw new RelayerConfigError(
+      'set DATA_DIRECTORY. The relayer records its L1 transactions there, so that it does not repeat them after a restart.',
+    );
+  }
+  const worker = resolveRelayWorkerConfig({
+    timing: config.relayerExecutionTiming,
+    monitoringWindowS: config.relayerMonitoringWindowS,
+    initialRetryDelayMs: config.relayerRetryInitialDelayMs,
+    maxRetryDelayMs: config.relayerRetryMaxDelayMs,
+    executionAuthorityIds: config.relayerExecutionAuthorityIds,
+  });
+  return { ...accounts, worker, sender: resolveRelaySenderConfig(config) };
+}
+
+/**
+ * Checks the contract and the accounts of an enabled relayer.
+ * @throws RelayerConfigError with the setting to fix.
+ */
+export function resolveRelayerAccounts(
+  config: RelayerAccountsConfig & RelayerAccountSourceConfig,
+  keyStoreManager: KeystoreManager | undefined,
+): RelayerAccounts {
   const vault = config.relayerVaultAddress;
   if (!vault || vault.isZero()) {
     throw new RelayerConfigError('set RELAYER_VAULT_ADDRESS to the L1 address of the relay vault.');
@@ -67,17 +99,11 @@ export function resolveRelayerSettings(
 
   const publishers = accounts.signers.map(signer => signer.address);
   checkPublishersAreDedicated(config, publishers, keyStoreManager!);
-
-  if (!config.dataDirectory) {
-    throw new RelayerConfigError(
-      'set DATA_DIRECTORY. The relayer records its L1 transactions there, so that it does not repeat them after a restart.',
-    );
-  }
   return { vault, payee, publishers };
 }
 
 /** Rejects accounts set in the environment that the node does not read because it has a keystore directory. */
-function checkAccountSource(config: RelayerConfig & RelayerAccountSourceConfig, isInKeyStore: boolean): void {
+function checkAccountSource(config: RelayerAccountsConfig & RelayerAccountSourceConfig, isInKeyStore: boolean): void {
   const ignored = [
     config.relayerPublisherPrivateKeys?.length ? 'RELAYER_PUBLISHER_PRIVATE_KEYS' : undefined,
     config.relayerPublisherAddresses?.length ? 'RELAYER_PUBLISHER_ADDRESSES' : undefined,
@@ -94,7 +120,7 @@ function checkAccountSource(config: RelayerConfig & RelayerAccountSourceConfig, 
 
 /** Rejects publishers that are repeated, or that another role uses. */
 function checkPublishersAreDedicated(
-  config: RelayerConfig & RelayerAccountSourceConfig,
+  config: RelayerAccountsConfig & RelayerAccountSourceConfig,
   publishers: EthAddress[],
   keyStoreManager: KeystoreManager,
 ): void {
@@ -141,7 +167,8 @@ function createSigners<T>(keyStoreField: string, create: () => T): T {
   try {
     return create();
   } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
-    throw new RelayerConfigError(`cannot load '${keyStoreField}' from the keystore: ${reason}`, { cause: err });
+    throw new RelayerConfigError(`cannot load '${keyStoreField}' from the keystore: ${describeError(err)}`, {
+      cause: err,
+    });
   }
 }

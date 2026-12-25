@@ -10,11 +10,13 @@ import {
 } from '@aztec-labs/node-keystore';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
+import { mainnet, sepolia } from 'viem/chains';
 
 import {
   type RelayerAccountSourceConfig,
   type RelayerConfig,
   RelayerConfigError,
+  type RelayerL1Config,
   type RelayerStorageConfig,
   createKeyStoreForRelayer,
   relayerConfigMappings,
@@ -23,27 +25,31 @@ import { resolveRelayerSettings } from './settings.js';
 
 const vault = EthAddress.random();
 const payee = EthAddress.random();
+/** All the settings of the node that the relayer looks at. */
+type NodeConfig = RelayerConfig & RelayerAccountSourceConfig & RelayerStorageConfig & RelayerL1Config;
+
 const web3SignerUrl = 'http://web3signer:9000';
 
 const randomKey = () => generatePrivateKey() as EthPrivateKey;
 const addressOf = (key: EthPrivateKey) => EthAddress.fromString(privateKeyToAddress(key));
 
-function makeConfig(overrides: Partial<RelayerConfig & RelayerAccountSourceConfig & RelayerStorageConfig> = {}) {
+function makeConfig(overrides: Partial<NodeConfig> = {}) {
   return {
     ...getDefaultConfig(relayerConfigMappings),
     relayerEnabled: true,
     relayerVaultAddress: vault,
     relayerPayeeAddress: payee,
+    relayerExecutionRoute: 'ordinary' as const,
+    relayerMinProfitWei: 0n,
     dataDirectory: '/data',
+    l1ChainId: sepolia.id,
+    l1RpcUrls: ['http://l1-node:8545/some-key'],
     ...overrides,
   };
 }
 
 /** Resolves settings as the node does, from the accounts in the environment plus those of its other roles. */
-function resolveFromEnv(
-  config: RelayerConfig & RelayerAccountSourceConfig & RelayerStorageConfig,
-  ...otherRoles: KeyStore[]
-) {
+function resolveFromEnv(config: NodeConfig, ...otherRoles: KeyStore[]) {
   const relayer = createKeyStoreForRelayer(config);
   const keyStores = relayer ? [...otherRoles, relayer] : otherRoles;
   return resolveRelayerSettings(
@@ -63,7 +69,7 @@ function resolveFromFiles(
 
 describe('relayer configuration', () => {
   it('is disabled by default and then needs no other setting', () => {
-    const config = getDefaultConfig(relayerConfigMappings);
+    const config = { ...getDefaultConfig(relayerConfigMappings), l1ChainId: mainnet.id, l1RpcUrls: [] };
     expect(createKeyStoreForRelayer(config)).toBeUndefined();
     expect(resolveRelayerSettings(config, undefined)).toBeUndefined();
   });
@@ -88,19 +94,19 @@ describe('relayer configuration', () => {
     it('uses private keys on a node without other roles', () => {
       const keys = [randomKey(), randomKey()];
       const config = makeConfig({ relayerPublisherPrivateKeys: keys.map(key => new SecretValue(key)) });
-      expect(resolveFromEnv(config)).toEqual({ vault, payee, publishers: keys.map(addressOf) });
+      expect(resolveFromEnv(config)).toMatchObject({ vault, payee, publishers: keys.map(addressOf) });
     });
 
     it('uses private keys when the node has a remote signer for other roles', () => {
       const key = randomKey();
       const config = makeConfig({ relayerPublisherPrivateKeys: [new SecretValue(key)], web3SignerUrl });
-      expect(resolveFromEnv(config)).toEqual({ vault, payee, publishers: [addressOf(key)] });
+      expect(resolveFromEnv(config)).toMatchObject({ vault, payee, publishers: [addressOf(key)] });
     });
 
     it('signs with the remote signer of the node for addresses, without changing the one of other roles', () => {
       const publisher = EthAddress.random();
       const config = makeConfig({ relayerPublisherAddresses: [publisher], web3SignerUrl });
-      expect(resolveFromEnv(config)).toEqual({ vault, payee, publishers: [publisher] });
+      expect(resolveFromEnv(config)).toMatchObject({ vault, payee, publishers: [publisher] });
 
       const proverPublisher = EthAddress.random();
       const proverKeyStore: KeyStore = {
@@ -137,7 +143,7 @@ describe('relayer configuration', () => {
   describe('accounts from the keystore', () => {
     it.each([1, 2] as const)('uses the relayer of a v%i keystore that has no other role', schemaVersion => {
       const key = randomKey();
-      expect(resolveFromFiles({}, { schemaVersion, relayer: { payee, publisher: key } })).toEqual({
+      expect(resolveFromFiles({}, { schemaVersion, relayer: { payee, publisher: key } })).toMatchObject({
         vault,
         payee,
         publishers: [addressOf(key)],
@@ -237,7 +243,63 @@ describe('relayer configuration', () => {
           relayer: { payee: addressOf(proverKey), publisher: relayerKey },
         },
       );
-      expect(settings).toEqual({ vault, payee: addressOf(proverKey), publishers: [addressOf(relayerKey)] });
+      expect(settings).toMatchObject({ vault, payee: addressOf(proverKey), publishers: [addressOf(relayerKey)] });
+    });
+  });
+
+  describe('execution', () => {
+    const key = randomKey();
+    const privateUrl = 'https://private.example/secret-key';
+    const resolve = (overrides: Partial<NodeConfig>) =>
+      resolveFromEnv(makeConfig({ relayerPublisherPrivateKeys: [new SecretValue(key)], ...overrides }))!;
+    const privateRoute = (url: string): Partial<NodeConfig> => ({
+      relayerExecutionRoute: 'private',
+      relayerPrivateRpcUrl: new SecretValue(url),
+    });
+
+    it('sends only to the private endpoint on mainnet', () => {
+      const { sender } = resolve({ l1ChainId: mainnet.id, relayerMinProfitWei: 5n, ...privateRoute(privateUrl) });
+      expect(sender).toEqual({ route: { type: 'private', url: new SecretValue(privateUrl) }, minProfitWei: 5n });
+      expect(`${inspect(sender)} ${JSON.stringify(sender.route)}`).not.toContain('secret-key');
+    });
+
+    it('sends as the operator says on other networks', () => {
+      expect(resolve({}).sender.route).toEqual({ type: 'ordinary' });
+      expect(resolve(privateRoute('http://localhost:1234')).sender.route.type).toEqual('private');
+    });
+
+    it.each<[string, Partial<NodeConfig>, RegExp]>([
+      ['no route', { relayerExecutionRoute: undefined }, /RELAYER_EXECUTION_ROUTE/],
+      ['no route on mainnet', { l1ChainId: mainnet.id, relayerExecutionRoute: undefined }, /RELAYER_PRIVATE_RPC_URL/],
+      ['the ordinary route on mainnet', { l1ChainId: mainnet.id }, /not available on mainnet/],
+      [
+        'the ordinary route on mainnet with a private endpoint',
+        { l1ChainId: mainnet.id, relayerPrivateRpcUrl: new SecretValue(privateUrl) },
+        /not available on mainnet/,
+      ],
+      ['a private route without an endpoint', { relayerExecutionRoute: 'private' }, /RELAYER_PRIVATE_RPC_URL/],
+      ['an endpoint that is not used', { relayerPrivateRpcUrl: new SecretValue(privateUrl) }, /no effect/],
+      ['an endpoint that is not a URL', privateRoute('secret-key'), /not an HTTP URL/],
+      ['an endpoint with a password', privateRoute('https://user:secret-key@private.example'), /password/],
+      ['an insecure endpoint on mainnet', { l1ChainId: mainnet.id, ...privateRoute('http://a/secret-key') }, /https/],
+      ['the L1 RPC as the private endpoint', privateRoute('http://l1-node:8545/secret-key'), /ETHEREUM_HOSTS/],
+      ['no minimum profit', { relayerMinProfitWei: undefined }, /RELAYER_MIN_PROFIT_WEI/],
+      ['a negative minimum profit', { relayerMinProfitWei: -1n }, /RELAYER_MIN_PROFIT_WEI/],
+      ['a timing that is not available', { relayerExecutionTiming: 'mempool' }, /mempool/],
+      ['a window that is too long', { relayerMonitoringWindowS: 30 * 24 * 3600 }, /monitoring window/],
+      ['a first delay above the longest', { relayerRetryInitialDelayMs: 2, relayerRetryMaxDelayMs: 1 }, /retry delay/],
+      ['no executors', { relayerExecutionAuthorityIds: [] }, /authority IDs/],
+      ['an executor that cannot exist', { relayerExecutionAuthorityIds: [0, 65_536] }, /authority IDs/],
+    ])('rejects %s', (_, overrides, message) => {
+      expect(() => resolve(overrides)).toThrow(RelayerConfigError);
+      expect(() => resolve(overrides)).toThrow(message);
+      expect(() => resolve(overrides)).not.toThrow(/secret-key|some-key/);
+    });
+
+    it('parses the IDs of the executors', () => {
+      const { parseEnv } = relayerConfigMappings.relayerExecutionAuthorityIds;
+      expect(parseEnv!('0, 3')).toEqual([0, 3]);
+      expect(() => parseEnv!('0,,1')).toThrow(/entry 2 of RELAYER_EXECUTION_AUTHORITY_IDS/);
     });
   });
 

@@ -16,10 +16,11 @@ import { createPublicClient, padHex } from 'viem';
 import { foundry } from 'viem/chains';
 
 import type { NodeDeployment } from './deployment.js';
-import { type RelayerDeps, createRelayer } from './factory.js';
-import type { RelaySender } from './relay-sender.js';
+import { createRelayer } from './factory.js';
 import type { RelayerService } from './relayer-service.js';
+import type { RelayerSettings } from './settings.js';
 import { FakeRpcServer, type VaultBindings } from './test/fake_rpc_server.js';
+import { resolveRelayWorkerConfig } from './worker-config.js';
 
 describe('relayer deployment', () => {
   const node: NodeDeployment = {
@@ -69,7 +70,7 @@ describe('relayer deployment', () => {
     await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
   });
 
-  const startRelayer = (execution?: RelayerDeps['execution']) => {
+  const startRelayer = () => {
     const keyStore: KeyStore = { schemaVersion: 1, remoteSigner: signer.url, relayer: { payee, publisher } };
     const config = {
       relayerEnabled: true,
@@ -78,14 +79,20 @@ describe('relayer deployment', () => {
       dataDirectory,
       dataStoreMapSizeKb: 1024,
     };
-    relayer = createRelayer(config, { vault, payee, publishers: [publisher] }, node, {
+    const settings: RelayerSettings = {
+      vault,
+      payee,
+      publishers: [publisher],
+      worker: resolveRelayWorkerConfig(),
+      sender: { route: { type: 'ordinary' }, minProfitWei: 0n },
+    };
+    relayer = createRelayer(config, settings, node, {
       l1Client,
       keyStoreManager: new KeystoreManager(keyStore),
       blockSource: new MockL2BlockSource(),
       txSource: { getTxByHashFromPool: () => Promise.resolve(undefined), hasTxsInPool: () => Promise.resolve([]) },
       waitForInitialSync: () => Promise.resolve(),
       log,
-      execution,
     });
     relayer.start();
     return relayer;
@@ -106,17 +113,6 @@ describe('relayer deployment', () => {
       publishers: [publisher],
       payee,
     });
-  });
-
-  it('runs with a sender, and rejects a timing that is not available before it starts anything', async () => {
-    l1.setContract(vault, bindings);
-    const sender: RelaySender = {
-      getFreeAccounts: () => [],
-      tryReserve: () => Promise.resolve({ status: 'busy' }),
-    };
-    const createSender = () => sender;
-    expect(() => startRelayer({ createSender, config: { timing: 'mempool' } })).toThrow(/mempool/);
-    await waitForState(startRelayer({ createSender }), 'running');
   });
 
   it.each([

@@ -18,7 +18,7 @@ import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-
 
 import { RelayCallAssembler } from './call-assembler.js';
 import { RelayCallSimulator } from './call-simulator.js';
-import type { RelayerAccountSourceConfig, RelayerConfig } from './config.js';
+import type { RelayerAccountSourceConfig, RelayerAccountsConfig } from './config.js';
 import { type NodeDeployment, verifyRelayVault } from './deployment.js';
 import { CanonicalL1State } from './l1-state.js';
 import { RelayPublisherPool } from './publisher-pool.js';
@@ -28,7 +28,7 @@ import { type RelayerComponent, RelayerService } from './relayer-service.js';
 import { RequestReservations } from './request-reservations.js';
 import { getRelayRequestLimits, openRelayRequestDatabase } from './request-store.js';
 import { type FullTxSource, RelayRequestTracker } from './request-tracker.js';
-import { type RelayerSettings, resolveRelayerSettings } from './settings.js';
+import { type RelayerSettings, resolveRelayerAccounts } from './settings.js';
 import { type RelayWorkerConfig, resolveRelayWorkerConfig } from './worker-config.js';
 
 export type RelayerDeps = {
@@ -65,7 +65,7 @@ export type RelayerDeps = {
  * @throws RelayerConfigError if the settings of the execution are not valid.
  */
 export function createRelayer(
-  config: RelayerConfig & RelayerAccountSourceConfig & Omit<DataStoreConfig, 'rollupAddress'> & L1TxUtilsConfig,
+  config: RelayerAccountsConfig & RelayerAccountSourceConfig & Omit<DataStoreConfig, 'rollupAddress'> & L1TxUtilsConfig,
   settings: RelayerSettings,
   node: NodeDeployment,
   deps: RelayerDeps,
@@ -134,7 +134,7 @@ export function createRelayer(
   };
 
   const checkKeyStore = (reloaded: KeystoreManager) => {
-    resolveRelayerSettings(config, reloaded);
+    resolveRelayerAccounts(config, reloaded);
   };
 
   return new RelayerService({ settings, checkKeyStore, verifyDeployment, components, telemetry, dateProvider, log });

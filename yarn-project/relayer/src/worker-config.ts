@@ -1,4 +1,4 @@
-import { RelayerConfigError } from './config.js';
+import { RelayerConfigError } from './errors.js';
 
 /**
  * When the relayer can execute a request:
@@ -8,7 +8,9 @@ import { RelayerConfigError } from './config.js';
  *
  * Whatever the timing, a request that needs a proof waits for it.
  */
-export type RelayTiming = 'mempool' | 'l2-block' | 'l1-checkpoint';
+export type RelayTiming = (typeof RELAY_TIMINGS)[number];
+
+export const RELAY_TIMINGS = ['mempool', 'l2-block', 'l1-checkpoint'] as const;
 
 /** How the relayer chooses which requests to execute, and how much work it puts into them. */
 export type RelayWorkerConfig = {
@@ -21,8 +23,8 @@ export type RelayWorkerConfig = {
   /** IDs of the executors in the vault that the relayer uses. Requests for others are ignored. */
   executionAuthorityIds: number[];
   /**
-   * Most work per L1 block. Trying a request counts as one, and as one more for each message to prove. The last request
-   * that starts can go over it.
+   * Most work per L1 block. Trying a request that pays enough counts as one, and as one more for each message to prove.
+   * The last request that starts can go over it.
    */
   maxWorkPerL1Block: number;
 };
@@ -30,7 +32,9 @@ export type RelayWorkerConfig = {
 /** The ledger does not accept execution deadlines later than this after the block that the transaction was built on. */
 const MAX_MONITORING_WINDOW_S = 7 * 24 * 3600;
 
-const DEFAULT_CONFIG: RelayWorkerConfig = {
+const MAX_EXECUTION_AUTHORITY_ID = 0xffff;
+
+export const DEFAULT_RELAY_WORKER_CONFIG: RelayWorkerConfig = {
   timing: 'l2-block',
   monitoringWindowS: 24 * 3600,
   initialRetryDelayMs: 1000,
@@ -44,8 +48,9 @@ const DEFAULT_CONFIG: RelayWorkerConfig = {
  * @throws RelayerConfigError if one is not valid.
  */
 export function resolveRelayWorkerConfig(overrides: Partial<RelayWorkerConfig> = {}): RelayWorkerConfig {
-  const config = { ...DEFAULT_CONFIG, ...overrides };
-  const { timing, monitoringWindowS, initialRetryDelayMs, maxRetryDelayMs, maxWorkPerL1Block } = config;
+  const config = { ...DEFAULT_RELAY_WORKER_CONFIG, ...overrides };
+  const { timing, monitoringWindowS, initialRetryDelayMs, maxRetryDelayMs, executionAuthorityIds, maxWorkPerL1Block } =
+    config;
   if (timing === 'mempool') {
     throw new RelayerConfigError(
       "executing requests from the mempool is not available yet. Set the execution timing to 'l2-block' or 'l1-checkpoint'.",
@@ -59,8 +64,17 @@ export function resolveRelayWorkerConfig(overrides: Partial<RelayWorkerConfig> =
   if (!(initialRetryDelayMs > 0 && initialRetryDelayMs <= maxRetryDelayMs && Number.isFinite(maxRetryDelayMs))) {
     throw new RelayerConfigError('the first retry delay has to be above 0, and not above the longest one.');
   }
+  if (executionAuthorityIds.length === 0 || !executionAuthorityIds.every(isExecutionAuthorityId)) {
+    throw new RelayerConfigError(
+      `the execution authority IDs have to be one or more integers between 0 and ${MAX_EXECUTION_AUTHORITY_ID}.`,
+    );
+  }
   if (!(maxWorkPerL1Block >= 1)) {
     throw new RelayerConfigError('the work per L1 block has to be at least 1.');
   }
   return config;
+}
+
+function isExecutionAuthorityId(id: number): boolean {
+  return Number.isInteger(id) && id >= 0 && id <= MAX_EXECUTION_AUTHORITY_ID;
 }

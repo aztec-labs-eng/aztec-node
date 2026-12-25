@@ -11,7 +11,7 @@ import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-
 import { RelayVaultMismatchError } from './deployment.js';
 import { describeError } from './errors.js';
 import { RelayerMetrics } from './metrics.js';
-import type { RelayerSettings } from './settings.js';
+import type { RelayerAccounts } from './settings.js';
 
 const DEFAULT_STOP_TIMEOUT_MS = 10_000;
 
@@ -41,7 +41,7 @@ export type RelayerComponentHealth = {
 };
 
 export type RelayerServiceDeps = {
-  settings: RelayerSettings;
+  settings: RelayerAccounts;
   /** Throws if the node could not start with this relayer and the given accounts. */
   checkKeyStore: (keyStoreManager: KeystoreManager) => void;
   /** Checks that the relayer can work with its vault and accounts. Runs until it succeeds. */
@@ -62,7 +62,7 @@ export type RelayerServiceDeps = {
  * away, errors only show up in the status and in the logs, and `stop` does not wait for longer than its timeout.
  */
 export class RelayerService implements RelayerApi {
-  private readonly settings: RelayerSettings;
+  private readonly settings: RelayerAccounts;
   private readonly components: RelayerComponent[];
   private readonly checkKeyStore: RelayerServiceDeps['checkKeyStore'];
   private readonly verifyDeployment: () => Promise<RelayDeployment>;

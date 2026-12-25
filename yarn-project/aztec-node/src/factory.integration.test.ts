@@ -34,6 +34,8 @@ describe('createAztecNodeService with an invalid relayer configuration', () => {
     relayerEnabled: true,
     relayerVaultAddress: EthAddress.random(),
     relayerPayeeAddress: EthAddress.random(),
+    relayerExecutionRoute: 'ordinary',
+    relayerMinProfitWei: 0n,
   };
 
   it('rejects a relayer without accounts', async () => {
@@ -54,6 +56,16 @@ describe('createAztecNodeService with an invalid relayer configuration', () => {
   it('rejects a relayer without a data directory', async () => {
     const config = { ...baseConfig, relayerPublisherPrivateKeys: [new SecretValue(randomKey())] };
     await expect(createAztecNodeService(config)).rejects.toThrow(/DATA_DIRECTORY/);
+  });
+
+  it('rejects a relayer whose transactions would be public on mainnet', async () => {
+    const config = {
+      ...baseConfig,
+      l1ChainId: 1,
+      dataDirectory: '/data',
+      relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
+    };
+    await expect(createAztecNodeService(config)).rejects.toThrow(/RELAYER_EXECUTION_ROUTE.*mainnet/);
   });
 
   it('does not take the accounts of the relayer for those of a validator', async () => {
@@ -119,8 +131,10 @@ describeWithAnvil('createAztecNodeService on a node without validator or prover'
   it('works while its relayer reports that there is no vault', async () => {
     const publisher = randomKey();
     const payee = EthAddress.random();
-    const relayerConfig = {
+    const relayerConfig: Partial<AztecNodeConfig> = {
       relayerEnabled: true,
+      relayerExecutionRoute: 'ordinary',
+      relayerMinProfitWei: 0n,
       relayerVaultAddress: EthAddress.random(),
       relayerPayeeAddress: payee,
       relayerPublisherPrivateKeys: [new SecretValue(publisher)],
