@@ -11,7 +11,8 @@ export const MIN_WITNESS_PATH_LENGTH = 5;
 export const MAX_WITNESS_PATH_LENGTH = 28;
 export const MAX_WITNESS_CHECKPOINTS = 32;
 
-const HEADER_LENGTH = 14;
+/** Length in bytes of a packed witness without its path. */
+export const WITNESS_HEADER_LENGTH = 14;
 const SIBLING_LENGTH = 32;
 
 /** Membership proof of an L2-to-L1 message, as the L1 contracts take it. */
@@ -67,7 +68,7 @@ export function unpackWitnesses(packed: Buffer, count: number): OutboxWitness[] 
   const witnesses: OutboxWitness[] = [];
   let offset = 0;
   while (witnesses.length < count) {
-    if (packed.length - offset < HEADER_LENGTH) {
+    if (packed.length - offset < WITNESS_HEADER_LENGTH) {
       throw new RelayCodecError('truncated_witness', `Witness ${witnesses.length} has a truncated header`);
     }
     const epoch = BigInt(packed.readUInt32BE(offset));
@@ -75,7 +76,7 @@ export function unpackWitnesses(packed: Buffer, count: number): OutboxWitness[] 
     const leafIndex = packed.readBigUInt64BE(offset + 5);
     const pathLength = packed.readUInt8(offset + 13);
     assertWitnessBounds(numCheckpointsInEpoch, leafIndex, pathLength);
-    offset += HEADER_LENGTH;
+    offset += WITNESS_HEADER_LENGTH;
 
     if (packed.length - offset < pathLength * SIBLING_LENGTH) {
       throw new RelayCodecError('truncated_witness', `Witness ${witnesses.length} has a truncated path`);

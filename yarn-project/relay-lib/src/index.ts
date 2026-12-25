@@ -5,6 +5,8 @@ export * from './debit_call.js';
 export * from './errors.js';
 export * from './executor.js';
 export * from './flags.js';
+export * from './gas.js';
+export * from './gas_coefficients.js';
 export * from './ledger.js';
 export * from './payload.js';
 export * from './payload_stream.js';

@@ -2015,6 +2015,7 @@ __metadata:
   resolution: "@aztec-labs/relay-lib@workspace:relay-lib"
   dependencies:
     "@aztec-foundation/l1-artifacts": "npm:0.1.0-dummy"
+    "@aztec-labs/constants": "workspace:^"
     "@aztec-labs/ethereum": "workspace:^"
     "@aztec-labs/foundation": "workspace:^"
     "@aztec-labs/l1-contracts.js": "workspace:^"

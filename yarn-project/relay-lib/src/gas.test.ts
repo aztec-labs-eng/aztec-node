@@ -1,0 +1,217 @@
+import { MAX_BLOCKS_PER_CHECKPOINT, MAX_CHECKPOINTS_PER_EPOCH, MAX_L2_TO_L1_MSGS_PER_TX } from '@aztec-labs/constants';
+import { sum } from '@aztec-labs/foundation/collection';
+import { readTestData, writeTestData } from '@aztec-labs/foundation/testing/files';
+import { MAX_TXS_PER_CHECKPOINT } from '@aztec-labs/stdlib/deserialization';
+import { type Hex, hexToNumber, size } from 'viem';
+
+import type { RelayErrorReason } from './errors.js';
+import {
+  type OverheadParams,
+  assertOuterGasLimit,
+  computeExecutionSizeBounds,
+  computeGasPayment,
+  computeMaxOverheadGas,
+  computeMaxTotalGasLimit,
+  computeReimbursableGas,
+  computeTargetGas,
+} from './gas.js';
+import { EXECUTOR_GAS_COEFFICIENTS } from './gas_coefficients.js';
+import { MAX_WITNESS_PATH_LENGTH } from './witness.js';
+
+type Case<Expected = Record<string, string>> = { name: string; description: string; expected: Expected };
+type ParamsJson = { maxArgsLen: string; fixedArgsLength: string; flags: Hex; messageCount: string };
+type QuoteCase = Case & { params: ParamsJson; targetGas: string };
+type SectionCase = Case<unknown> & { gasBefore: string; gasAfter: string };
+type ChargeJson = { maxTotalGasLimit: string; calldataLength: string; measuredGas: string };
+type PaymentJson = {
+  reimbursableGas: string;
+  gasPrice: string;
+  baseFee: string;
+  ethPerFeeAsset: string;
+  maxAztecPerGas: string;
+  maxPriorityAztecPerGas: string;
+};
+type InvalidCase = { name: string; description: string; operation: string; input: never; reason: RelayErrorReason };
+type GasFixtures = {
+  schemaVersion: number;
+  description: string;
+  coefficients: Record<string, string>;
+  quotes: QuoteCase[];
+  sections: SectionCase[];
+  charges: (Case & ChargeJson)[];
+  payments: (Case & PaymentJson)[];
+  invalid: InvalidCase[];
+};
+type ExecuteCase = {
+  name: string;
+  request: { terms: { maxArgsLen: string }; payload: { flags: Hex; fixedArgs: Hex; messages: unknown[] } };
+  expected: { executeCalldata: Hex; targetArgsLength: string };
+};
+
+const FIXTURES_DIR = 'yarn-project/relay-lib/fixtures/v1';
+
+const readFixtures = (name: string) => JSON.parse(readTestData(`${FIXTURES_DIR}/${name}.json`).toString());
+
+const fixtures: GasFixtures = readFixtures('gas');
+const executeCalls: { calls: ExecuteCase[] } = readFixtures('execute_calls');
+
+const parseParams = (json: ParamsJson): OverheadParams => ({
+  maxArgsLen: Number(json.maxArgsLen),
+  fixedArgsLength: Number(json.fixedArgsLength),
+  flags: hexToNumber(json.flags),
+  messageCount: Number(json.messageCount),
+});
+
+const computeCoefficients = () =>
+  Object.fromEntries(Object.entries(EXECUTOR_GAS_COEFFICIENTS).map(([name, value]) => [name, value.toString()]));
+
+function computeQuote({ params: json, targetGas }: Pick<QuoteCase, 'params' | 'targetGas'>) {
+  const params = parseParams(json);
+  const { maxTargetArgsLength, maxCalldataLength } = computeExecutionSizeBounds(params);
+  return {
+    maxTargetArgsLength: maxTargetArgsLength.toString(),
+    maxCalldataLength: maxCalldataLength.toString(),
+    maxOverheadGas: computeMaxOverheadGas(params).toString(),
+    maxTotalGasLimit: computeMaxTotalGasLimit(params, Number(targetGas)).toString(),
+  };
+}
+
+const computeCharge = ({ maxTotalGasLimit, calldataLength, measuredGas }: ChargeJson) => ({
+  reimbursableGas: computeReimbursableGas({
+    maxTotalGasLimit: Number(maxTotalGasLimit),
+    calldataLength: Number(calldataLength),
+    measuredGas: Number(measuredGas),
+  }).toString(),
+});
+
+const computePayment = (json: PaymentJson) => ({
+  gasPayment: computeGasPayment({
+    reimbursableGas: Number(json.reimbursableGas),
+    gasPrice: BigInt(json.gasPrice),
+    baseFee: BigInt(json.baseFee),
+    ethPerFeeAsset: BigInt(json.ethPerFeeAsset),
+    maxAztecPerGas: BigInt(json.maxAztecPerGas),
+    maxPriorityAztecPerGas: BigInt(json.maxPriorityAztecPerGas),
+  }).toString(),
+});
+
+const update = <T, E>(cases: T[], compute: (testCase: T) => E) =>
+  cases.map(testCase => ({ ...testCase, expected: compute(testCase) }));
+
+const expectReason = (fn: () => unknown, reason: RelayErrorReason) =>
+  expect(fn).toThrow(expect.objectContaining({ name: 'RelayCodecError', reason }));
+
+describe('gas', () => {
+  const params: OverheadParams = { maxArgsLen: 4096, fixedArgsLength: 160, flags: 1, messageCount: 1 };
+
+  describe('fixtures', () => {
+    // Runs with AZTEC_GENERATE_TEST_DATA=1 to update the expected values from the inputs in the file.
+    beforeAll(() => {
+      const updated = {
+        ...fixtures,
+        coefficients: computeCoefficients(),
+        quotes: update(fixtures.quotes, computeQuote),
+        charges: update(fixtures.charges, computeCharge),
+        payments: update(fixtures.payments, computePayment),
+      };
+      writeTestData(`${FIXTURES_DIR}/gas.json`, JSON.stringify(updated, null, 2) + '\n');
+    });
+
+    it('have the coefficients of the executor', () => {
+      expect(computeCoefficients()).toEqual(fixtures.coefficients);
+    });
+
+    it.each(fixtures.quotes)('quotes $name', testCase => {
+      expect(computeQuote(testCase)).toEqual(testCase.expected);
+    });
+
+    it.each(fixtures.charges)('charges $name', testCase => {
+      expect(computeCharge(testCase)).toEqual(testCase.expected);
+    });
+
+    it.each(fixtures.payments)('converts $name', testCase => {
+      expect(computePayment(testCase)).toEqual(testCase.expected);
+    });
+
+    it.each(fixtures.invalid)('rejects $name in $operation', ({ operation, input, reason }) => {
+      const operations: Record<string, (input: never) => unknown> = {
+        computeMaxOverheadGas: (json: ParamsJson) => computeMaxOverheadGas(parseParams(json)),
+        computeTargetGas: ({ params, maxTotalGasLimit }: { params: ParamsJson; maxTotalGasLimit: string }) =>
+          computeTargetGas(parseParams(params), Number(maxTotalGasLimit)),
+        computeGasPayment: computePayment,
+      };
+      expectReason(() => operations[operation](input), reason);
+    });
+  });
+
+  it('bounds the paths of an application witness, and adds the one of the request only to the calldata', () => {
+    const bounds = computeExecutionSizeBounds(params);
+    expect(bounds).toEqual({ maxTargetArgsLength: 1280, maxCalldataLength: 1668 });
+    expect(computeExecutionSizeBounds({ ...params, flags: 9 })).toEqual({
+      maxTargetArgsLength: bounds.maxTargetArgsLength,
+      maxCalldataLength: bounds.maxCalldataLength + 928,
+    });
+  });
+
+  it.each(executeCalls.calls)('bounds the encoded call of $name', ({ request, expected }) => {
+    const { flags, fixedArgs, messages } = request.payload;
+    const bounds = computeExecutionSizeBounds({
+      maxArgsLen: Number(request.terms.maxArgsLen),
+      fixedArgsLength: size(fixedArgs),
+      flags: hexToNumber(flags),
+      messageCount: messages.length,
+    });
+    expect(size(expected.executeCalldata)).toBeLessThanOrEqual(bounds.maxCalldataLength);
+    expect(Number(expected.targetArgsLength)).toBeLessThanOrEqual(bounds.maxTargetArgsLength);
+  });
+
+  it('accepts the paths of every message that a node can include', () => {
+    // A path goes through the messages of a transaction, the transactions of a block, the blocks of a checkpoint and the
+    // checkpoints of an epoch.
+    const leavesPerLevel = [
+      MAX_L2_TO_L1_MSGS_PER_TX,
+      MAX_TXS_PER_CHECKPOINT,
+      MAX_BLOCKS_PER_CHECKPOINT,
+      MAX_CHECKPOINTS_PER_EPOCH,
+    ];
+    const longestPath = sum(leavesPerLevel.map(leaves => Math.ceil(Math.log2(leaves))));
+    expect(longestPath).toBeLessThanOrEqual(MAX_WITNESS_PATH_LENGTH);
+  });
+
+  it('gives the target the gas that the app asked for', () => {
+    for (const targetGas of [0, 1, 300_000]) {
+      expect(computeTargetGas(params, computeMaxTotalGasLimit(params, targetGas))).toBe(targetGas);
+    }
+    expectReason(() => computeTargetGas(params, computeMaxOverheadGas(params) - 1), 'total_gas_limit_too_low');
+  });
+
+  it('rejects a target gas whose total does not fit in the request', () => {
+    const mostTargetGas = 2 ** 32 - 1 - computeMaxOverheadGas(params);
+    expect(computeMaxTotalGasLimit(params, mostTargetGas)).toBe(2 ** 32 - 1);
+    expectReason(() => computeMaxTotalGasLimit(params, mostTargetGas + 1), 'value_out_of_range');
+  });
+
+  it('charges at most the total when the target and the overhead take all their gas', () => {
+    const targetGas = 300_000;
+    const maxTotalGasLimit = computeMaxTotalGasLimit(params, targetGas);
+    const { maxCalldataLength: calldataLength } = computeExecutionSizeBounds(params);
+    const charge = (measuredGas: number) => computeReimbursableGas({ maxTotalGasLimit, calldataLength, measuredGas });
+    expect(charge(targetGas)).toBeGreaterThan(targetGas);
+    expect(charge(targetGas)).toBeLessThan(maxTotalGasLimit);
+    expect(charge(maxTotalGasLimit)).toBe(maxTotalGasLimit);
+  });
+
+  it.each<Partial<OverheadParams>>([
+    { maxArgsLen: 4096.5 },
+    { fixedArgsLength: -1 },
+    { flags: 0.5 },
+    { messageCount: Number.NaN },
+  ])('rejects parameters that are not unsigned integers: %p', overrides => {
+    expectReason(() => computeMaxOverheadGas({ ...params, ...overrides }), 'value_out_of_range');
+  });
+
+  it('rejects signed gas limits above 2^24', () => {
+    expect(() => assertOuterGasLimit(16_777_216n)).not.toThrow();
+    expectReason(() => assertOuterGasLimit(16_777_217n), 'outer_gas_limit_too_high');
+  });
+});

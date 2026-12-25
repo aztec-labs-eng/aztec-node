@@ -1,4 +1,3 @@
-import { times } from '@aztec-labs/foundation/collection';
 import { sha256ToField } from '@aztec-labs/foundation/crypto/sha256';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -8,8 +7,7 @@ import { RelayCodecError } from './errors.js';
 import { ARGS_FLAGS, assertRelayFlags } from './flags.js';
 import { uintToBuffer } from './integers.js';
 import { type MessageReference, assertMessageCount } from './references.js';
-import { assertTargetArgsLength, computeTargetArgsLength } from './target_args.js';
-import { MIN_WITNESS_PATH_LENGTH } from './witness.js';
+import { assertTargetArgsLength, computeMinTargetArgsLength } from './target_args.js';
 
 /** Length of the serialized {@link RelayDescriptor}, in bytes. */
 export const RELAY_DESCRIPTOR_LENGTH = 30;
@@ -155,11 +153,10 @@ export function validateDispatch(payload: ExecutionPayload, maxArgsLen: number):
     );
   }
 
-  const minLength = computeTargetArgsLength({
+  const minLength = computeMinTargetArgsLength({
     flags,
     fixedArgsLength: fixedArgs.length,
-    pathLengths: times(messages.length, () => MIN_WITNESS_PATH_LENGTH),
-    resolvedArgsLength: 0,
+    messageCount: messages.length,
   });
   assertTargetArgsLength(minLength, maxArgsLen);
 }

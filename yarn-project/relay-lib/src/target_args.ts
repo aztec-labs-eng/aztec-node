@@ -1,4 +1,4 @@
-import { sum } from '@aztec-labs/foundation/collection';
+import { sum, times } from '@aztec-labs/foundation/collection';
 import { bufferToHex } from '@aztec-labs/foundation/string';
 import { Buffer } from 'buffer';
 import { type Hex, encodeAbiParameters, hexToBytes, parseAbiParameters } from 'viem';
@@ -6,7 +6,7 @@ import { type Hex, encodeAbiParameters, hexToBytes, parseAbiParameters } from 'v
 import { MAX_TARGET_ARGS_LENGTH } from './core.js';
 import { RelayCodecError } from './errors.js';
 import { RelayFlag, hasFlag } from './flags.js';
-import { type OutboxWitness, assertWitness } from './witness.js';
+import { MIN_WITNESS_PATH_LENGTH, type OutboxWitness, assertWitness } from './witness.js';
 
 const WORD = 32;
 const SELECTOR_LENGTH = 4;
@@ -38,7 +38,7 @@ export function computeTargetArgsLength(params: {
 }): number {
   const { flags, fixedArgsLength, pathLengths, resolvedArgsLength } = params;
   const witnessesLength = WORD + sum(pathLengths.map(length => 6 * WORD + length * WORD));
-  const resolvedLength = Math.ceil(resolvedArgsLength / WORD) * WORD;
+  const resolvedLength = padToWords(resolvedArgsLength);
   const takesWitnesses = hasFlag(flags, RelayFlag.WITNESSES);
   const takesResolvedArgs = hasFlag(flags, RelayFlag.RESOLVED_ARGS);
   if (takesWitnesses && takesResolvedArgs) {
@@ -48,6 +48,26 @@ export function computeTargetArgsLength(params: {
     return fixedArgsLength + witnessesLength;
   }
   return takesResolvedArgs ? fixedArgsLength + WORD + resolvedLength : fixedArgsLength;
+}
+
+/** Computes the length of the shortest arguments that the target can get, whatever the relayer appends to them. */
+export function computeMinTargetArgsLength(params: {
+  flags: number;
+  fixedArgsLength: number;
+  messageCount: number;
+}): number {
+  const { flags, fixedArgsLength, messageCount } = params;
+  return computeTargetArgsLength({
+    flags,
+    fixedArgsLength,
+    pathLengths: times(messageCount, () => MIN_WITNESS_PATH_LENGTH),
+    resolvedArgsLength: 0,
+  });
+}
+
+/** Rounds a length in bytes up to whole ABI words. */
+export function padToWords(length: number): number {
+  return Math.ceil(length / WORD) * WORD;
 }
 
 /** Rejects target arguments above the limit of the request, and a limit above the one of the protocol. */

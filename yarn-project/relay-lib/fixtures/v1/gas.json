@@ -1,0 +1,1122 @@
+{
+  "schemaVersion": 1,
+  "description": "Gas quotes, charges and payments of executions",
+  "coefficients": {
+    "unmeasuredGas": "120000",
+    "meteredBaseGas": "60000",
+    "exposeContextGas": "2000",
+    "perMessageGas": "2000",
+    "perCalldataWordGas": "30",
+    "perTargetArgsWordGas": "10",
+    "requestProofGas": "30000",
+    "baseMemoryWords": "64"
+  },
+  "quotes": [
+    {
+      "name": "flags_0",
+      "description": "Flags 0x00 with no messages",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x00",
+        "messageCount": "0"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "160",
+        "maxCalldataLength": "740",
+        "maxOverheadGas": "213905",
+        "maxTotalGasLimit": "513905"
+      }
+    },
+    {
+      "name": "flags_1",
+      "description": "Flags 0x01 with one message",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x01",
+        "messageCount": "1"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "1280",
+        "maxCalldataLength": "1668",
+        "maxOverheadGas": "232197",
+        "maxTotalGasLimit": "532197"
+      }
+    },
+    {
+      "name": "flags_2",
+      "description": "Flags 0x02 with no messages",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x02",
+        "messageCount": "0"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "4096",
+        "maxCalldataLength": "4644",
+        "maxOverheadGas": "318216",
+        "maxTotalGasLimit": "618216"
+      }
+    },
+    {
+      "name": "flags_3",
+      "description": "Flags 0x03 with one message",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x03",
+        "messageCount": "1"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "4096",
+        "maxCalldataLength": "4388",
+        "maxOverheadGas": "301832",
+        "maxTotalGasLimit": "601832"
+      }
+    },
+    {
+      "name": "flags_4",
+      "description": "Flags 0x04 with no messages",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x04",
+        "messageCount": "0"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "160",
+        "maxCalldataLength": "740",
+        "maxOverheadGas": "215905",
+        "maxTotalGasLimit": "515905"
+      }
+    },
+    {
+      "name": "flags_5",
+      "description": "Flags 0x05 with one message",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x05",
+        "messageCount": "1"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "1280",
+        "maxCalldataLength": "1668",
+        "maxOverheadGas": "234197",
+        "maxTotalGasLimit": "534197"
+      }
+    },
+    {
+      "name": "flags_6",
+      "description": "Flags 0x06 with no messages",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x06",
+        "messageCount": "0"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "4096",
+        "maxCalldataLength": "4644",
+        "maxOverheadGas": "318216",
+        "maxTotalGasLimit": "618216"
+      }
+    },
+    {
+      "name": "flags_7",
+      "description": "Flags 0x07 with one message",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x07",
+        "messageCount": "1"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "4096",
+        "maxCalldataLength": "4388",
+        "maxOverheadGas": "301832",
+        "maxTotalGasLimit": "601832"
+      }
+    },
+    {
+      "name": "flags_8",
+      "description": "Flags 0x08 with no messages",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x08",
+        "messageCount": "0"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "160",
+        "maxCalldataLength": "1668",
+        "maxOverheadGas": "259723",
+        "maxTotalGasLimit": "559723"
+      }
+    },
+    {
+      "name": "flags_9",
+      "description": "Flags 0x09 with one message",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x09",
+        "messageCount": "1"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "1280",
+        "maxCalldataLength": "2596",
+        "maxOverheadGas": "278021",
+        "maxTotalGasLimit": "578021"
+      }
+    },
+    {
+      "name": "flags_a",
+      "description": "Flags 0x0a with no messages",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x0a",
+        "messageCount": "0"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "4096",
+        "maxCalldataLength": "5572",
+        "maxOverheadGas": "377608",
+        "maxTotalGasLimit": "677608"
+      }
+    },
+    {
+      "name": "flags_b",
+      "description": "Flags 0x0b with one message",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x0b",
+        "messageCount": "1"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "4096",
+        "maxCalldataLength": "5316",
+        "maxOverheadGas": "361224",
+        "maxTotalGasLimit": "661224"
+      }
+    },
+    {
+      "name": "flags_c",
+      "description": "Flags 0x0c with no messages",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x0c",
+        "messageCount": "0"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "160",
+        "maxCalldataLength": "1668",
+        "maxOverheadGas": "261723",
+        "maxTotalGasLimit": "561723"
+      }
+    },
+    {
+      "name": "flags_d",
+      "description": "Flags 0x0d with one message",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x0d",
+        "messageCount": "1"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "1280",
+        "maxCalldataLength": "2596",
+        "maxOverheadGas": "280021",
+        "maxTotalGasLimit": "580021"
+      }
+    },
+    {
+      "name": "flags_e",
+      "description": "Flags 0x0e with no messages",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x0e",
+        "messageCount": "0"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "4096",
+        "maxCalldataLength": "5572",
+        "maxOverheadGas": "377608",
+        "maxTotalGasLimit": "677608"
+      }
+    },
+    {
+      "name": "flags_f",
+      "description": "Flags 0x0f with one message",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x0f",
+        "messageCount": "1"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "4096",
+        "maxCalldataLength": "5316",
+        "maxOverheadGas": "361224",
+        "maxTotalGasLimit": "661224"
+      }
+    },
+    {
+      "name": "eight_messages_flags_1",
+      "description": "Flags 0x01 with the most messages",
+      "params": {
+        "maxArgsLen": "16384",
+        "fixedArgsLength": "160",
+        "flags": "0x01",
+        "messageCount": "8"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "8896",
+        "maxCalldataLength": "8036",
+        "maxOverheadGas": "535304",
+        "maxTotalGasLimit": "835304"
+      }
+    },
+    {
+      "name": "eight_messages_flags_3",
+      "description": "Flags 0x03 with the most messages",
+      "params": {
+        "maxArgsLen": "16384",
+        "fixedArgsLength": "160",
+        "flags": "0x03",
+        "messageCount": "8"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "16384",
+        "maxCalldataLength": "15428",
+        "maxOverheadGas": "1008392",
+        "maxTotalGasLimit": "1308392"
+      }
+    },
+    {
+      "name": "eight_messages_flags_9",
+      "description": "Flags 0x09 with the most messages",
+      "params": {
+        "maxArgsLen": "16384",
+        "fixedArgsLength": "160",
+        "flags": "0x09",
+        "messageCount": "8"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "8896",
+        "maxCalldataLength": "8964",
+        "maxOverheadGas": "594696",
+        "maxTotalGasLimit": "894696"
+      }
+    },
+    {
+      "name": "eight_messages_flags_f",
+      "description": "Flags 0x0f with the most messages",
+      "params": {
+        "maxArgsLen": "16384",
+        "fixedArgsLength": "160",
+        "flags": "0x0f",
+        "messageCount": "8"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "16384",
+        "maxCalldataLength": "16356",
+        "maxOverheadGas": "1067784",
+        "maxTotalGasLimit": "1367784"
+      }
+    },
+    {
+      "name": "two_messages",
+      "description": "Packed headers of two witnesses take one word",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x01",
+        "messageCount": "2"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "2368",
+        "maxCalldataLength": "2564",
+        "maxOverheadGas": "249944",
+        "maxTotalGasLimit": "549944"
+      }
+    },
+    {
+      "name": "three_messages",
+      "description": "Packed headers of three witnesses take two words",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x01",
+        "messageCount": "3"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "3456",
+        "maxCalldataLength": "3492",
+        "maxOverheadGas": "268253",
+        "maxTotalGasLimit": "568253"
+      }
+    },
+    {
+      "name": "no_arguments",
+      "description": "Nothing in the target call but its selector",
+      "params": {
+        "maxArgsLen": "0",
+        "fixedArgsLength": "0",
+        "flags": "0x00",
+        "messageCount": "0"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "0",
+        "maxCalldataLength": "580",
+        "maxOverheadGas": "211112",
+        "maxTotalGasLimit": "511112"
+      }
+    },
+    {
+      "name": "resolved_empty_only",
+      "description": "Only the empty value of the resolved arguments fits",
+      "params": {
+        "maxArgsLen": "32",
+        "fixedArgsLength": "0",
+        "flags": "0x02",
+        "messageCount": "0"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "32",
+        "maxCalldataLength": "580",
+        "maxOverheadGas": "211125",
+        "maxTotalGasLimit": "511125"
+      }
+    },
+    {
+      "name": "fixed_not_padded",
+      "description": "Fixed arguments that do not fill their last word",
+      "params": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "161",
+        "flags": "0x02",
+        "messageCount": "0"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "4065",
+        "maxCalldataLength": "4644",
+        "maxOverheadGas": "318216",
+        "maxTotalGasLimit": "618216"
+      }
+    },
+    {
+      "name": "shortest_path_only",
+      "description": "Only a path of 5 siblings fits",
+      "params": {
+        "maxArgsLen": "544",
+        "fixedArgsLength": "160",
+        "flags": "0x01",
+        "messageCount": "1"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "544",
+        "maxCalldataLength": "932",
+        "maxOverheadGas": "219339",
+        "maxTotalGasLimit": "519339"
+      }
+    },
+    {
+      "name": "one_byte_below_a_sibling",
+      "description": "The limit misses a sixth sibling by one byte",
+      "params": {
+        "maxArgsLen": "575",
+        "fixedArgsLength": "160",
+        "flags": "0x01",
+        "messageCount": "1"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "544",
+        "maxCalldataLength": "932",
+        "maxOverheadGas": "219339",
+        "maxTotalGasLimit": "519339"
+      }
+    },
+    {
+      "name": "one_more_sibling",
+      "description": "A sixth sibling fits",
+      "params": {
+        "maxArgsLen": "576",
+        "fixedArgsLength": "160",
+        "flags": "0x01",
+        "messageCount": "1"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "576",
+        "maxCalldataLength": "964",
+        "maxOverheadGas": "219897",
+        "maxTotalGasLimit": "519897"
+      }
+    },
+    {
+      "name": "longest_path_exact",
+      "description": "The limit is what a path of 28 siblings takes",
+      "params": {
+        "maxArgsLen": "1280",
+        "fixedArgsLength": "160",
+        "flags": "0x01",
+        "messageCount": "1"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "1280",
+        "maxCalldataLength": "1668",
+        "maxOverheadGas": "232197",
+        "maxTotalGasLimit": "532197"
+      }
+    },
+    {
+      "name": "one_byte_below_the_longest_path",
+      "description": "The limit misses a path of 28 siblings by one byte",
+      "params": {
+        "maxArgsLen": "1279",
+        "fixedArgsLength": "160",
+        "flags": "0x01",
+        "messageCount": "1"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "1248",
+        "maxCalldataLength": "1636",
+        "maxOverheadGas": "231637",
+        "maxTotalGasLimit": "531637"
+      }
+    },
+    {
+      "name": "eight_shortest_paths_only",
+      "description": "Only eight paths of 5 siblings fit",
+      "params": {
+        "maxArgsLen": "2848",
+        "fixedArgsLength": "0",
+        "flags": "0x01",
+        "messageCount": "8"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "2848",
+        "maxCalldataLength": "1988",
+        "maxOverheadGas": "252327",
+        "maxTotalGasLimit": "552327"
+      }
+    },
+    {
+      "name": "tuple_minimum",
+      "description": "Only the shortest path and empty resolved arguments fit",
+      "params": {
+        "maxArgsLen": "640",
+        "fixedArgsLength": "160",
+        "flags": "0x03",
+        "messageCount": "1"
+      },
+      "targetGas": "300000",
+      "expected": {
+        "maxTargetArgsLength": "640",
+        "maxCalldataLength": "932",
+        "maxOverheadGas": "219379",
+        "maxTotalGasLimit": "519379"
+      }
+    },
+    {
+      "name": "largest_static",
+      "description": "Fixed arguments fill the largest limit",
+      "params": {
+        "maxArgsLen": "65536",
+        "fixedArgsLength": "65536",
+        "flags": "0x00",
+        "messageCount": "0"
+      },
+      "targetGas": "0",
+      "expected": {
+        "maxTargetArgsLength": "65536",
+        "maxCalldataLength": "66116",
+        "maxOverheadGas": "4252424",
+        "maxTotalGasLimit": "4252424"
+      }
+    },
+    {
+      "name": "largest_resolved",
+      "description": "Resolved arguments fill the largest limit",
+      "params": {
+        "maxArgsLen": "65536",
+        "fixedArgsLength": "0",
+        "flags": "0x02",
+        "messageCount": "0"
+      },
+      "targetGas": "8000000",
+      "expected": {
+        "maxTargetArgsLength": "65536",
+        "maxCalldataLength": "66084",
+        "maxOverheadGas": "4250376",
+        "maxTotalGasLimit": "12250376"
+      }
+    },
+    {
+      "name": "largest_tuple",
+      "description": "The most messages and resolved arguments, with a proof and context",
+      "params": {
+        "maxArgsLen": "65536",
+        "fixedArgsLength": "0",
+        "flags": "0x0f",
+        "messageCount": "8"
+      },
+      "targetGas": "4000000",
+      "expected": {
+        "maxTargetArgsLength": "65536",
+        "maxCalldataLength": "65508",
+        "maxOverheadGas": "4213512",
+        "maxTotalGasLimit": "8213512"
+      }
+    }
+  ],
+  "sections": [
+    {
+      "name": "decreasing",
+      "description": "Gas left goes down",
+      "gasBefore": "120000",
+      "gasAfter": "100000",
+      "expected": {
+        "gasUsed": "20000"
+      }
+    },
+    {
+      "name": "equal",
+      "description": "Gas left does not change",
+      "gasBefore": "190000",
+      "gasAfter": "190000",
+      "expected": {
+        "gasUsed": "0"
+      }
+    },
+    {
+      "name": "increasing",
+      "description": "A refill leaves more gas than before",
+      "gasBefore": "100000",
+      "gasAfter": "190000",
+      "expected": {
+        "gasUsed": "0"
+      }
+    },
+    {
+      "name": "all_gas",
+      "description": "Uses all gas",
+      "gasBefore": "16777216",
+      "gasAfter": "0",
+      "expected": {
+        "gasUsed": "16777216"
+      }
+    }
+  ],
+  "charges": [
+    {
+      "name": "execution",
+      "description": "Execution costs more than the calldata floor",
+      "maxTotalGasLimit": "1000000",
+      "calldataLength": "1668",
+      "measuredGas": "150000",
+      "expected": {
+        "reimbursableGas": "317688"
+      }
+    },
+    {
+      "name": "calldata_floor",
+      "description": "The calldata floor costs more than execution",
+      "maxTotalGasLimit": "10000000",
+      "calldataLength": "60000",
+      "measuredGas": "100000",
+      "expected": {
+        "reimbursableGas": "3861000"
+      }
+    },
+    {
+      "name": "no_measured_gas",
+      "description": "Every metered section counted as zero",
+      "maxTotalGasLimit": "1000000",
+      "calldataLength": "580",
+      "measuredGas": "0",
+      "expected": {
+        "reimbursableGas": "150280"
+      }
+    },
+    {
+      "name": "capped_execution",
+      "description": "Execution above the total gas limit",
+      "maxTotalGasLimit": "200000",
+      "calldataLength": "1668",
+      "measuredGas": "150000",
+      "expected": {
+        "reimbursableGas": "200000"
+      }
+    },
+    {
+      "name": "capped_calldata_floor",
+      "description": "Calldata floor above the total gas limit",
+      "maxTotalGasLimit": "1000000",
+      "calldataLength": "60000",
+      "measuredGas": "0",
+      "expected": {
+        "reimbursableGas": "1000000"
+      }
+    },
+    {
+      "name": "largest",
+      "description": "The largest total gas limit and more gas than it",
+      "maxTotalGasLimit": "4294967295",
+      "calldataLength": "65536",
+      "measuredGas": "4294967295",
+      "expected": {
+        "reimbursableGas": "4294967295"
+      }
+    }
+  ],
+  "payments": [
+    {
+      "name": "actual_price",
+      "description": "Neither cap applies",
+      "reimbursableGas": "250000",
+      "gasPrice": "3000000000",
+      "baseFee": "2000000000",
+      "ethPerFeeAsset": "10000000",
+      "maxAztecPerGas": "1000000000000000",
+      "maxPriorityAztecPerGas": "1000000000000000",
+      "expected": {
+        "gasPayment": "75000000000000000000"
+      }
+    },
+    {
+      "name": "priority_cap",
+      "description": "Priority fee above its cap",
+      "reimbursableGas": "250000",
+      "gasPrice": "30000000000",
+      "baseFee": "2000000000",
+      "ethPerFeeAsset": "10000000",
+      "maxAztecPerGas": "10000000000000000",
+      "maxPriorityAztecPerGas": "10000000000000",
+      "expected": {
+        "gasPayment": "52500000000000000000"
+      }
+    },
+    {
+      "name": "priority_cap_of_zero",
+      "description": "Only pays the base fee",
+      "reimbursableGas": "250000",
+      "gasPrice": "3000000000",
+      "baseFee": "2000000000",
+      "ethPerFeeAsset": "10000000",
+      "maxAztecPerGas": "1000000000000000",
+      "maxPriorityAztecPerGas": "0",
+      "expected": {
+        "gasPayment": "50000000000000000000"
+      }
+    },
+    {
+      "name": "total_cap",
+      "description": "Price above the total cap",
+      "reimbursableGas": "250000",
+      "gasPrice": "3000000000",
+      "baseFee": "2000000000",
+      "ethPerFeeAsset": "10000000",
+      "maxAztecPerGas": "100000000000000",
+      "maxPriorityAztecPerGas": "1000000000000000",
+      "expected": {
+        "gasPayment": "25000000000000000000"
+      }
+    },
+    {
+      "name": "total_cap_with_priority_cap",
+      "description": "Both caps apply and the total one is lower",
+      "reimbursableGas": "250000",
+      "gasPrice": "30000000000",
+      "baseFee": "20000000000",
+      "ethPerFeeAsset": "10000000",
+      "maxAztecPerGas": "1000000000000000",
+      "maxPriorityAztecPerGas": "1000000000000",
+      "expected": {
+        "gasPayment": "250000000000000000000"
+      }
+    },
+    {
+      "name": "total_cap_of_zero",
+      "description": "Pays nothing",
+      "reimbursableGas": "250000",
+      "gasPrice": "3000000000",
+      "baseFee": "2000000000",
+      "ethPerFeeAsset": "10000000",
+      "maxAztecPerGas": "0",
+      "maxPriorityAztecPerGas": "1000000000000000",
+      "expected": {
+        "gasPayment": "0"
+      }
+    },
+    {
+      "name": "free_gas",
+      "description": "Gas price of zero",
+      "reimbursableGas": "250000",
+      "gasPrice": "0",
+      "baseFee": "0",
+      "ethPerFeeAsset": "10000000",
+      "maxAztecPerGas": "1000000000000000",
+      "maxPriorityAztecPerGas": "1000000000000000",
+      "expected": {
+        "gasPayment": "0"
+      }
+    },
+    {
+      "name": "no_gas",
+      "description": "No gas to reimburse",
+      "reimbursableGas": "0",
+      "gasPrice": "3000000000",
+      "baseFee": "2000000000",
+      "ethPerFeeAsset": "10000000",
+      "maxAztecPerGas": "1000000000000000",
+      "maxPriorityAztecPerGas": "1000000000000000",
+      "expected": {
+        "gasPayment": "0"
+      }
+    },
+    {
+      "name": "exact_conversion",
+      "description": "A conversion with no remainder",
+      "reimbursableGas": "3",
+      "gasPrice": "1000000007",
+      "baseFee": "1000000000",
+      "ethPerFeeAsset": "1000000000000",
+      "maxAztecPerGas": "1000000000000000",
+      "maxPriorityAztecPerGas": "1000000000000000",
+      "expected": {
+        "gasPayment": "3000000021"
+      }
+    },
+    {
+      "name": "rounds_up",
+      "description": "A remainder of less than one unit rounds up",
+      "reimbursableGas": "1",
+      "gasPrice": "1",
+      "baseFee": "1",
+      "ethPerFeeAsset": "1000000000001",
+      "maxAztecPerGas": "1000000000000000",
+      "maxPriorityAztecPerGas": "1000000000000000",
+      "expected": {
+        "gasPayment": "1"
+      }
+    },
+    {
+      "name": "rounds_the_total",
+      "description": "Rounds the price of all gas, and not of each unit",
+      "reimbursableGas": "1000000",
+      "gasPrice": "1",
+      "baseFee": "1",
+      "ethPerFeeAsset": "3000000000000",
+      "maxAztecPerGas": "1000000000000000",
+      "maxPriorityAztecPerGas": "1000000000000000",
+      "expected": {
+        "gasPayment": "333334"
+      }
+    },
+    {
+      "name": "rounds_the_base_fee_first",
+      "description": "Rounds the base fee before it adds the priority fee",
+      "reimbursableGas": "7",
+      "gasPrice": "100",
+      "baseFee": "3",
+      "ethPerFeeAsset": "2000000000000",
+      "maxAztecPerGas": "1000000000000000",
+      "maxPriorityAztecPerGas": "1",
+      "expected": {
+        "gasPayment": "18"
+      }
+    },
+    {
+      "name": "cheapest_asset",
+      "description": "Lowest price that the rollup accepts",
+      "reimbursableGas": "300000",
+      "gasPrice": "1000000000",
+      "baseFee": "500000000",
+      "ethPerFeeAsset": "100",
+      "maxAztecPerGas": "18446744073709551615",
+      "maxPriorityAztecPerGas": "18446744073709551615",
+      "expected": {
+        "gasPayment": "3000000000000000000000000"
+      }
+    },
+    {
+      "name": "most_expensive_asset",
+      "description": "Highest price that the rollup accepts",
+      "reimbursableGas": "300000",
+      "gasPrice": "1000000000",
+      "baseFee": "500000000",
+      "ethPerFeeAsset": "100000000000000",
+      "maxAztecPerGas": "18446744073709551615",
+      "maxPriorityAztecPerGas": "18446744073709551615",
+      "expected": {
+        "gasPayment": "3000000000000"
+      }
+    },
+    {
+      "name": "largest_payment",
+      "description": "The payment takes 96 bits",
+      "reimbursableGas": "4294967295",
+      "gasPrice": "340282366920938463463374607431768211456",
+      "baseFee": "340282366920938463463374607431768211456",
+      "ethPerFeeAsset": "100",
+      "maxAztecPerGas": "18446744073709551615",
+      "maxPriorityAztecPerGas": "18446744073709551615",
+      "expected": {
+        "gasPayment": "79228162495817593515539431425"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "nine_messages",
+      "description": "One message above the limit",
+      "operation": "computeMaxOverheadGas",
+      "input": {
+        "maxArgsLen": "65536",
+        "fixedArgsLength": "0",
+        "flags": "0x01",
+        "messageCount": "9"
+      },
+      "reason": "too_many_messages"
+    },
+    {
+      "name": "most_messages_in_a_descriptor",
+      "description": "The most messages that a descriptor can have",
+      "operation": "computeMaxOverheadGas",
+      "input": {
+        "maxArgsLen": "65536",
+        "fixedArgsLength": "0",
+        "flags": "0x01",
+        "messageCount": "255"
+      },
+      "reason": "too_many_messages"
+    },
+    {
+      "name": "lowest_unknown_flag",
+      "description": "The lowest bit with no meaning",
+      "operation": "computeMaxOverheadGas",
+      "input": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x10",
+        "messageCount": "0"
+      },
+      "reason": "unsupported_flags"
+    },
+    {
+      "name": "every_flag_bit",
+      "description": "All bits set",
+      "operation": "computeMaxOverheadGas",
+      "input": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0xff",
+        "messageCount": "1"
+      },
+      "reason": "unsupported_flags"
+    },
+    {
+      "name": "witnesses_flag_without_messages",
+      "description": "Witnesses of no messages",
+      "operation": "computeMaxOverheadGas",
+      "input": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x01",
+        "messageCount": "0"
+      },
+      "reason": "message_flag_mismatch"
+    },
+    {
+      "name": "messages_without_witnesses_flag",
+      "description": "Messages whose witnesses the target does not take",
+      "operation": "computeMaxOverheadGas",
+      "input": {
+        "maxArgsLen": "4096",
+        "fixedArgsLength": "160",
+        "flags": "0x0a",
+        "messageCount": "1"
+      },
+      "reason": "message_flag_mismatch"
+    },
+    {
+      "name": "limit_above_the_maximum",
+      "description": "Arguments limit one byte above the maximum",
+      "operation": "computeMaxOverheadGas",
+      "input": {
+        "maxArgsLen": "65537",
+        "fixedArgsLength": "160",
+        "flags": "0x00",
+        "messageCount": "0"
+      },
+      "reason": "max_args_len_out_of_range"
+    },
+    {
+      "name": "largest_limit",
+      "description": "The largest arguments limit that a request can have",
+      "operation": "computeMaxOverheadGas",
+      "input": {
+        "maxArgsLen": "4294967295",
+        "fixedArgsLength": "160",
+        "flags": "0x02",
+        "messageCount": "0"
+      },
+      "reason": "max_args_len_out_of_range"
+    },
+    {
+      "name": "fixed_args_above_the_limit",
+      "description": "Fixed arguments one byte above the limit",
+      "operation": "computeMaxOverheadGas",
+      "input": {
+        "maxArgsLen": "159",
+        "fixedArgsLength": "160",
+        "flags": "0x00",
+        "messageCount": "0"
+      },
+      "reason": "args_too_long"
+    },
+    {
+      "name": "fixed_args_far_above_the_limit",
+      "description": "Fixed arguments one byte above the maximum",
+      "operation": "computeMaxOverheadGas",
+      "input": {
+        "maxArgsLen": "65536",
+        "fixedArgsLength": "65537",
+        "flags": "0x00",
+        "messageCount": "0"
+      },
+      "reason": "args_too_long"
+    },
+    {
+      "name": "no_room_for_the_shortest_path",
+      "description": "The limit misses the shortest path by one byte",
+      "operation": "computeMaxOverheadGas",
+      "input": {
+        "maxArgsLen": "543",
+        "fixedArgsLength": "160",
+        "flags": "0x01",
+        "messageCount": "1"
+      },
+      "reason": "args_too_long"
+    },
+    {
+      "name": "no_room_for_empty_resolved_args",
+      "description": "The limit misses the empty resolved arguments by one byte",
+      "operation": "computeMaxOverheadGas",
+      "input": {
+        "maxArgsLen": "191",
+        "fixedArgsLength": "160",
+        "flags": "0x02",
+        "messageCount": "0"
+      },
+      "reason": "args_too_long"
+    },
+    {
+      "name": "no_room_for_the_tuple",
+      "description": "The limit misses the shortest tuple by one byte",
+      "operation": "computeMaxOverheadGas",
+      "input": {
+        "maxArgsLen": "639",
+        "fixedArgsLength": "160",
+        "flags": "0x03",
+        "messageCount": "1"
+      },
+      "reason": "args_too_long"
+    },
+    {
+      "name": "no_room_for_eight_paths",
+      "description": "The limit misses eight shortest paths by one byte",
+      "operation": "computeMaxOverheadGas",
+      "input": {
+        "maxArgsLen": "2847",
+        "fixedArgsLength": "0",
+        "flags": "0x01",
+        "messageCount": "8"
+      },
+      "reason": "args_too_long"
+    },
+    {
+      "name": "total_below_the_overhead",
+      "description": "A total gas limit that does not even cover the base cost of a transaction",
+      "operation": "computeTargetGas",
+      "input": {
+        "params": {
+          "maxArgsLen": "4096",
+          "fixedArgsLength": "160",
+          "flags": "0x00",
+          "messageCount": "0"
+        },
+        "maxTotalGasLimit": "20999"
+      },
+      "reason": "total_gas_limit_too_low"
+    },
+    {
+      "name": "no_total",
+      "description": "A total gas limit of zero",
+      "operation": "computeTargetGas",
+      "input": {
+        "params": {
+          "maxArgsLen": "4096",
+          "fixedArgsLength": "160",
+          "flags": "0x00",
+          "messageCount": "0"
+        },
+        "maxTotalGasLimit": "0"
+      },
+      "reason": "total_gas_limit_too_low"
+    },
+    {
+      "name": "zero_price",
+      "description": "Price of AZTEC in ETH of zero",
+      "operation": "computeGasPayment",
+      "input": {
+        "reimbursableGas": "250000",
+        "gasPrice": "3000000000",
+        "baseFee": "2000000000",
+        "ethPerFeeAsset": "0",
+        "maxAztecPerGas": "1000000000000000",
+        "maxPriorityAztecPerGas": "1000000000000000"
+      },
+      "reason": "zero_fee_asset_price"
+    }
+  ]
+}
