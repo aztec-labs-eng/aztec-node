@@ -1,0 +1,126 @@
+import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+
+import type { RelayAttempts } from './publisher-pool.js';
+import type { RelayRequestStore } from './request-store.js';
+import type { RelayRequest } from './request.js';
+
+const WORK_KEY_PREFIX = 'execute:';
+
+/** Returns the key with which the journal of L1 attempts records the execution of a request. */
+export function getExecutionWorkKey(id: Fr): string {
+  return `${WORK_KEY_PREFIX}${id}`;
+}
+
+/** What the journal knows about the transactions that were signed to execute a request. */
+export type ExecutionHistory = {
+  attempts: number;
+  /** Whether one can land in its target block, or has an outcome that an L1 reorg can undo. Nothing else can be signed. */
+  isPending: boolean;
+  /** Whether one that was not a cancellation was mined for good. If the executor has no receipt then, it failed. */
+  wasMined: boolean;
+  /** The only account that can try again, since a transaction of it can still be mined after its target. */
+  account?: EthAddress;
+};
+
+/**
+ * Decides which part of the relayer can execute a request, so that no two do. Every part has to reserve a request here
+ * before it executes it, whatever the route.
+ *
+ * Within the process, there is one reservation per request at most. Across restarts, the mark in the store says that the
+ * relayer may have signed something, and the journal what it signed.
+ */
+export class RequestReservations {
+  private readonly reserved = new Set<string>();
+
+  constructor(
+    private readonly tracker: { readonly requests: Pick<RelayRequestStore, 'retain' | 'release'> },
+    private readonly pool: { readonly attempts: Pick<RelayAttempts, 'getAttempts'> },
+  ) {}
+
+  public isReserved(id: Fr): boolean {
+    return this.reserved.has(id.toString());
+  }
+
+  /** Reserves a request, or returns undefined if another part of the relayer has it. */
+  public tryReserve(id: Fr): RequestReservation | undefined {
+    const key = id.toString();
+    if (this.reserved.has(key)) {
+      return undefined;
+    }
+    this.reserved.add(key);
+    return new RequestReservation(
+      id,
+      this.tracker,
+      () => this.getHistories().get(key),
+      () => this.reserved.delete(key),
+    );
+  }
+
+  /** Returns what is known about each request with recorded transactions, by its ID. */
+  public getHistories(): Map<string, ExecutionHistory> {
+    const attemptsById = new Map<string, L1Attempt[]>();
+    for (const attempt of this.pool.attempts.getAttempts()) {
+      for (const { key } of attempt.work.filter(({ key }) => key.startsWith(WORK_KEY_PREFIX))) {
+        const id = key.slice(WORK_KEY_PREFIX.length);
+        attemptsById.set(id, [...(attemptsById.get(id) ?? []), attempt]);
+      }
+    }
+    return new Map([...attemptsById].map(([id, attempts]) => [id, toHistory(id, attempts)]));
+  }
+}
+
+/** Exclusive right to execute a request. Has to be ended. */
+export class RequestReservation {
+  private isMarked = false;
+
+  constructor(
+    public readonly id: Fr,
+    private readonly tracker: { readonly requests: Pick<RelayRequestStore, 'retain' | 'release'> },
+    /** Returns what the journal knows about the request now. */
+    public readonly getHistory: () => ExecutionHistory | undefined,
+    private readonly onEnd: () => void,
+  ) {}
+
+  /**
+   * Marks in the store that the relayer may sign a transaction for the request. Call it right before that.
+   * @returns The request as it is now, or undefined if it is no longer there or an earlier transaction is pending.
+   */
+  public async mark(): Promise<RelayRequest | undefined> {
+    this.isMarked = true;
+    const request = await this.tracker.requests.retain(this.id);
+    return this.getHistory()?.isPending ? undefined : request;
+  }
+
+  /**
+   * Lets others reserve the request. Takes the mark away only if the journal has no transaction for it. If the journal
+   * cannot be read, the mark stays, and whoever takes the request later finds out.
+   * @param wasSent - Keeps the mark in any case.
+   */
+  public async end({ wasSent = false } = {}): Promise<void> {
+    try {
+      if (this.isMarked && !wasSent && !this.getHistory()) {
+        await this.tracker.requests.release(this.id);
+      }
+    } finally {
+      this.onEnd();
+    }
+  }
+}
+
+function toHistory(id: string, attempts: L1Attempt[]): ExecutionHistory {
+  const missed = attempts.filter(({ state }) => state.type === 'missed');
+  const isRetired = missed.some(({ work }) => work.some(({ key, retired }) => retired && key.endsWith(id)));
+  return {
+    attempts: attempts.length,
+    isPending:
+      isRetired ||
+      attempts.some(({ state }) => state.type === 'live' || ('irreversible' in state && !state.irreversible)),
+    wasMined: attempts.some(
+      ({ state, route }) =>
+        state.type === 'mined' && state.irreversible && !(route.type === 'ordinary' && route.kind === 'cancellation'),
+    ),
+    account: missed.at(0)?.sender,
+  };
+}

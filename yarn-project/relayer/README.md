@@ -1,6 +1,6 @@
 # Relayer
 
-Optional role of an Aztec node that will execute relay requests: L1 calls that L2 contracts pay for. It is off by default. For now it only checks its configuration, accounts and vault, keeps track of its L1 accounts, and records the relay requests of the L2 chain. **It does not relay anything yet.**
+Optional role of an Aztec node that will execute relay requests: L1 calls that L2 contracts pay for. It is off by default. For now it only checks its configuration, accounts and vault, keeps track of its L1 accounts, and records the relay requests of the L2 chain. **It does not relay anything yet**, because the node does not give it a [sender](#sending).
 
 The relayer runs inside the node, next to its other roles, and works on a node that is neither a validator nor a prover. The other roles do not depend on it.
 
@@ -112,7 +112,7 @@ Each change is saved whole or not at all. If the disk is full or the store fails
 
 ## Calls
 
-A request becomes a transaction in these steps. Nothing calls them yet.
+A request becomes a transaction in these steps. The [worker](#execution) and its sender go through them.
 
 ```ts
 const state = await CanonicalL1State.latest(l1Client, contracts, ethereumSlotDuration);
@@ -145,6 +145,90 @@ Only `CanonicalL1State.latest` throws, if it cannot read the block or its prices
 | `after-error` | L1, the node or the screener failed. Wait longer after each failure |
 
 The L1 RPC needs `eth_simulateV1` with overrides of the time and the base fee. Without them, all calls are rejected with `simulation-unsupported`.
+
+## Execution
+
+The `RelayWorker` decides which requests to execute, when, and when to try again. It polls every second and does this:
+
+1. Updates its queue with the requests that changed in the store, and looks at the tips of the L2 chain of the node.
+2. If an account is free, takes the requests that are due and assembles their calls, one at a time.
+3. Simulates each call and gives it to the sender, in the background. There are at most 4 of these at once.
+
+The worker only exists if `createRelayer` gets a sender in `execution`. It runs apart from the sync of the node, sequencing and proving, and none of them waits for it.
+
+### Who owns a request
+
+A request must not be executed twice, and must not be lost. The first of these records that applies decides who can execute it:
+
+| Record | Who owns the request | Until |
+|---|---|---|
+| Receipt of the executor on L1 | Nobody can execute it again, whoever did. In a final block, the worker closes the request | An L1 reorg undoes it |
+| Transactions with the key `execute:<id>` in the journal of [L1 accounts](#l1-accounts) | The account and nonce that signed. Nothing else is signed while one can land in its target block, or while a reorg can undo its outcome. After a miss, only that account can try again | Another transaction uses the nonce in a final block |
+| Mark of `retain` in the store | This relayer, which may be about to sign | The request is settled. If nothing was signed, the worker takes the mark away |
+| Reservation in `RequestReservations` | One part of the relayer, which is preparing the call | It ends the reservation, or the process stops |
+
+The mark is saved before anything is signed, and the journal before any signed byte leaves the process. So this is what a crash or an error leaves behind:
+
+| It happened | After a restart |
+|---|---|
+| Before the mark | The request is tried as if it were new |
+| Between the mark and the journal | There is no transaction in the journal and no receipt. The worker takes the mark away and tries again |
+| After the journal, whether or not the transaction was sent | The transaction may land. The worker waits until it does or misses its target, and then tries again with the same account |
+
+The worker does not trust the sender about this. It looks in the journal after each call, whether the sender answered or threw. If the sender says that it sent a transaction that is not in the journal, the worker logs an error and does not touch the request again.
+
+If a transaction for a request reverts in a final block, the worker does not try that request again. Its target may only work in simulations, and each attempt costs gas.
+
+**Every part of the relayer that executes requests has to reserve them in the same `RequestReservations`**, whatever the route, and use `getExecutionWorkKey` in the journal.
+
+### When a request is executed
+
+| `timing` | A request can be executed once |
+|---|---|
+| `l2-block` (default) | An L2 block of the node has it |
+| `l1-checkpoint` | Its block is in a checkpoint that was mined on L1 |
+| `mempool` | Not available yet. The relayer rejects it before it starts |
+
+**With `l2-block`, the relayer can pay for the execution of a request that never reaches L1.** Then it is not paid, because the L2 block was not in a checkpoint or was pruned. `l1-checkpoint` lowers that risk, but it is slower, and an L1 reorg can still remove the checkpoint.
+
+Whatever the timing, a request that needs a proof waits for it. This does not use L1, and the worker looks at the request again as soon as the node sees the proof or prunes a block.
+
+A request is no longer tried after its deadline, nor 24 hours after the L2 block that its transaction was built on. `monitoringWindowS` can change the second limit, up to 7 days, the longest that the ledger accepts. If a request leaves the L2 chain, the worker stops. If another transaction or block includes it, it starts over, but what the journal says still applies.
+
+By default, only requests for the executor with ID 0 in the vault are executed. The others are ignored, since an operator should decide which executors to call.
+
+### When it tries again
+
+| Result | Next try |
+|---|---|
+| `when-proven` | When the block is proven, or after a prune |
+| `new-state`, or a transaction that missed its block | After 1 L1 block, then 2, then 3, up to 50. A change of L1 block in the middle is forgiven once |
+| `after-error` | After 1 second, then 2, then 4, up to 15 minutes |
+| `never` | Only if another transaction or block includes the request |
+| L1, the node or a store does not work | The whole worker waits, up to 64 seconds, and reports it in the status of the relayer. The requests are not penalized |
+
+### Limits
+
+Requests come from strangers, and one that fails costs them only an L2 transaction. So the work does not grow with the number of requests:
+
+- **Per L1 block**, the worker does 32 units of work. Trying a request is one, and each message that it needs is one more. The last request that starts can go over the limit.
+- **Per poll**, it looks at 32 requests, including those that turn out to wait for a proof.
+- **Per request**, the wait after each failure is longer than the last.
+- **Without a free account**, it does not read L1 or assemble calls.
+
+Requests take turns in four orders: the highest relay tip, the earliest deadline, the longest wait, and the longest wait among those that failed before. The first three are only for requests that never failed. So requests with high tips or short deadlines cannot keep the others waiting for good, and requests that fail get at most one turn in four while there are others. The queue is in memory, and a restart tries again the requests that were waiting.
+
+### Sending
+
+A `RelaySender` chooses the account and the fees, decides if a call is worth it, and signs and sends the transaction. It has to:
+
+- **Reject cheap** in `tryReserve`, before the simulation, what is not worth it. `estimateRelayPrice` is for that.
+- **Record the transaction in the journal** with the key of `getExecutionWorkKey` before any signed byte leaves the process. `lease.signPrivate` does that.
+- **Settle in a limited time**, and sign nothing after its signal is aborted. The relayer has 10 seconds to stop.
+- **Use only the account** that `tryReserve` asks for, if it does.
+- **Not forget attempts too early.** An attempt that failed has to stay in the journal while the request can still be executed, or the worker tries it again.
+
+To turn execution on, pass `execution: { createSender, config }` to `createRelayer` in the node.
 
 ## Adding components
 

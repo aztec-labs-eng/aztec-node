@@ -9,13 +9,14 @@ import {
 } from '@aztec-labs/foundation/branded-types';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { ExecutionPayload, RelayDeployment, RelayTerms } from '@aztec-labs/relay-lib';
-import { BlockHash } from '@aztec-labs/stdlib/block';
+import { type BlockData, BlockHash, type BlockQuery } from '@aztec-labs/stdlib/block';
 import {
   type L2ToL1MembershipWitness,
   computeEpochOutHash,
   computeL2ToL1MembershipWitnessFromMessagesInEpoch,
 } from '@aztec-labs/stdlib/messaging';
-import { type IndexedTxEffect, TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
+import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
+import { BlockHeader, type IndexedTxEffect, TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 
 import type { MessageSource } from '../message-witnesses.js';
 import type { RelayCandidate } from '../request.js';
@@ -37,11 +38,11 @@ export class TestL2Chain implements MessageSource {
   constructor(private readonly outbox: Pick<OutboxContract, 'getRoots'>) {}
 
   /** Adds a block with a transaction that sends some messages. */
-  public addTx(l2ToL1Msgs: Fr[], txHash = TxHash.random()): IndexedTxEffect {
+  public addTx(l2ToL1Msgs: Fr[], txHash = TxHash.random(), l2BlockHash = BlockHash.random()): IndexedTxEffect {
     const tx = {
       data: TxEffect.from({ ...TxEffect.empty(), txHash, l2ToL1Msgs }),
       l2BlockNumber: BlockNumber(this.txs.length + 1),
-      l2BlockHash: BlockHash.random(),
+      l2BlockHash,
       txIndexInBlock: 0,
       slotNumber: SlotNumber(this.txs.length + 1),
     };
@@ -79,6 +80,11 @@ export class TestL2Chain implements MessageSource {
     this.txs.find(tx => tx.data.txHash.equals(txHash))!.l2BlockHash = BlockHash.random();
   }
 
+  /** Removes the blocks after one. */
+  public prune(blockNumber: number): void {
+    this.txs.splice(blockNumber);
+  }
+
   /** Returns the root that a proof of all the blocks has. */
   public getRoot(): Fr {
     return computeEpochOutHash(this.getMessages());
@@ -92,6 +98,28 @@ export class TestL2Chain implements MessageSource {
 
   public getTxEffect(txHash: TxHash): Promise<IndexedTxEffect | undefined> {
     return Promise.resolve(this.txs.find(tx => tx.data.txHash.equals(txHash)));
+  }
+
+  /** Number of the last block. */
+  public get length(): number {
+    return this.txs.length;
+  }
+
+  public getBlockData(query: BlockQuery): Promise<BlockData | undefined> {
+    const tx = 'number' in query ? this.txs.at(query.number - 1) : undefined;
+    return Promise.resolve(
+      tx && {
+        header: BlockHeader.empty(),
+        archive: AppendOnlyTreeSnapshot.empty(),
+        blockHash: tx.l2BlockHash,
+        checkpointNumber: CheckpointNumber.fromBlockNumber(tx.l2BlockNumber),
+        indexWithinCheckpoint: IndexWithinCheckpoint(0),
+      },
+    );
+  }
+
+  public getBlockHash(blockNumber: number): string | undefined {
+    return this.txs.at(blockNumber - 1)?.l2BlockHash.toString();
   }
 
   public getBlockNumber(query?: Parameters<MessageSource['getBlockNumber']>[0]): Promise<BlockNumber> {
