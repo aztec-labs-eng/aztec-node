@@ -115,22 +115,6 @@ interface IRelayVault {
   function collect(address _beneficiary) external;
 
   /**
-   * @notice Pays a withdrawal that an app requested on L2
-   * @param _app - The L2 contract that requested the withdrawal
-   * @param _salt - The salt of the withdrawal
-   * @param _amount - The amount to withdraw
-   * @param _recipient - The account to pay
-   * @param _witnesses - The location of the message that authorizes the withdrawal
-   */
-  function finalizeWithdrawal(
-    bytes32 _app,
-    bytes32 _salt,
-    uint128 _amount,
-    address _recipient,
-    OutboxWitness[] calldata _witnesses
-  ) external;
-
-  /**
    * @notice Records that the latest proven checkpoint, and the ones before it in its epoch, are proven by now
    * @dev Anyone can call it, and earns nothing for it. The tips for a proof go to its prover, but only if the proof was
    * recorded by their deadline. It only records the epoch of the latest proven checkpoint. Once the proven chain moves
