@@ -37,7 +37,6 @@ export const RELAY_VAULT_ABI = parseAbi([
   'function pushCredits(bytes32 app) external',
   'function settle(Settlement[] items) external',
   'function collect(address beneficiary) external',
-  'function finalizeWithdrawal(bytes32 app, bytes32 salt, uint128 amount, address recipient, OutboxWitness[] witnesses) external',
   'function recordProvenCheckpoint() external',
   'function recordProvenCheckpoint(uint8 checkpointCount) external',
   'function registerExecutionAuthority(uint16 id, address executor) external',
