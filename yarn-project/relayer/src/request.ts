@@ -9,6 +9,7 @@ import {
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { type ZodFor, optional, schemas } from '@aztec-labs/foundation/schemas';
 import {
+  type ExecutionPayload,
   RELAY_ERROR_REASONS,
   type RelayCore,
   type RelayErrorReason,
@@ -75,6 +76,9 @@ export type RelayRequest = {
 
 /** A request that is in the L2 chain. */
 export type IncludedRelayRequest = RelayRequest & { inclusion: RelayRequestInclusion };
+
+/** A request that can be executed, with its payload. */
+export type RelayCandidate = { request: IncludedRelayRequest; payload: ExecutionPayload };
 
 /** Returns whether the L2 chain has the request. */
 export function isIncluded(request: RelayRequest): request is IncludedRelayRequest {

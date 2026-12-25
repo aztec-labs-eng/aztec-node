@@ -9,7 +9,6 @@ import type { AztecAsyncKVStore, AztecAsyncMap, AztecAsyncSingleton, StoreSize }
 import { L2TipsKVStore } from '@aztec-labs/kv-store/stores';
 import { createDurableStore } from '@aztec-labs/node-lib/factories';
 import {
-  type ExecutionPayload,
   type RelayDeployment,
   computeRelayDomain,
   decodeRequestPayload,
@@ -29,6 +28,7 @@ import {
   type IncludedRelayRequest,
   type MissingPayload,
   type PayloadState,
+  type RelayCandidate,
   type RelayRequest,
   type RelayRequestInclusion,
   StoredRelayRequestSchema,
@@ -351,7 +351,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   }
 
   /** Returns a request with its payload, or undefined if it cannot be executed or is not in the L2 chain. */
-  public getExecutable(id: Fr): Promise<{ request: IncludedRelayRequest; payload: ExecutionPayload } | undefined> {
+  public getExecutable(id: Fr): Promise<RelayCandidate | undefined> {
     return this.store.readOnlyTransaction(async () => {
       const request = await this.read(id.toString());
       const bytes = request && (await this.payloads.getAsync(id.toString()));
