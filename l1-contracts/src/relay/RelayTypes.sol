@@ -23,8 +23,6 @@ uint256 constant WITNESS_HEADER_LENGTH = 14;
 /// @dev Bounds of the paths that the executor accepts. The Outbox itself accepts longer ones.
 uint256 constant MIN_WITNESS_PATH_LENGTH = EPOCH_TREE_HEIGHT;
 uint256 constant MAX_WITNESS_PATH_LENGTH = 28;
-/// @dev Most checkpoints that a root of the Outbox can cover
-uint256 constant MAX_WITNESS_CHECKPOINTS = 32;
 
 /**
  * @notice The payment core of a relay request, as the L2 ledger publishes it

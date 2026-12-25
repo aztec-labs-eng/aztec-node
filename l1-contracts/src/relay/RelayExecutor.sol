@@ -14,7 +14,8 @@ import {Math} from "@oz/utils/math/Math.sol";
  * @title RelayExecutor
  * @author Aztec Labs
  * @notice Executes the calls of relay requests, once each, and keeps for good a receipt of what to pay for their gas
- * @dev It holds no funds, has no owner, and does not know if a request was ever made on L2: only the vault checks that,
+ * @dev It has no owner, and makes any call that it is asked for. So it must never hold funds or have any permission,
+ * since anyone could use them. It does not know if a request was ever made on L2: only the vault checks that,
  * when it pays. Requests that expose their context to the target or require a proof are not supported yet.
  */
 contract RelayExecutor is IRelayExecutor {
@@ -170,11 +171,7 @@ contract RelayExecutor is IRelayExecutor {
     uint256 targetGas = _execution.targetGas;
     bytes memory targetCall = _execution.targetCall;
 
-    // A call keeps 1/64 of the gas left, and silently gives the target less than asked if the rest is not enough.
-    uint256 requiredGas = targetGas + CALL_GAS + Math.max(Math.ceilDiv(targetGas, 63), FINISH_GAS);
-    uint256 availableGas = gasleft();
-    require(availableGas >= requiredGas, RelayExecutor__InsufficientGas(availableGas, requiredGas));
-
+    requireGasFor(targetGas);
     bool success;
     assembly ("memory-safe") {
       success := call(targetGas, target, 0, add(targetCall, 32), mload(targetCall), 0, 0)
@@ -199,6 +196,10 @@ contract RelayExecutor is IRelayExecutor {
     RelayTerms memory terms = checkRequest(request);
     require(_payee != address(0) && _payee != VAULT, RelayExecutor__InvalidPayee(_payee));
 
+    // Early, since losing the race against another relayer is the most common reason to revert.
+    execution.requestId = RelayRequestLib.computeRequestId(DOMAIN, request);
+    require(receipts[execution.requestId].payee == address(0), RelayExecutor__AlreadyExecuted(execution.requestId));
+
     CallDescriptor memory descriptor = RelayCallLib.unpackDescriptor(_relayCall.descriptor);
     requireSupportedFlags(descriptor.flags);
     require(_relayCall.requestWitness.length == 0, RelayExecutor__UnexpectedRequestWitness());
@@ -213,6 +214,8 @@ contract RelayExecutor is IRelayExecutor {
       }),
       terms.maxTotalGasLimit
     );
+    // It has to be checked again before the call, but there is no point in going on without it.
+    requireGasFor(execution.targetGas);
     uint256 argsLength = RelayCallLib.computeTargetArgsLength(_relayCall, descriptor);
     require(argsLength <= terms.maxArgsLen, RelayExecutor__TargetArgsTooLong(argsLength, terms.maxArgsLen));
     require(
@@ -220,12 +223,9 @@ contract RelayExecutor is IRelayExecutor {
       RelayExecutor__InvalidTarget(descriptor.target)
     );
 
-    bytes32 requestId = RelayRequestLib.computeRequestId(DOMAIN, request);
-    require(receipts[requestId].payee == address(0), RelayExecutor__AlreadyExecuted(requestId));
     bytes32 payloadHash = RelayCallLib.computePayloadHash(_relayCall);
     require(payloadHash == request.payloadHash, RelayExecutor__PayloadHashMismatch(request.payloadHash, payloadHash));
 
-    execution.requestId = requestId;
     execution.terms = terms;
     execution.target = descriptor.target;
     execution.targetCall = RelayCallLib.encodeTargetCall(_relayCall, descriptor, argsLength);
@@ -245,6 +245,13 @@ contract RelayExecutor is IRelayExecutor {
     require(terms.executionAuthorityId == AUTHORITY_ID, RelayExecutor__WrongAuthority(terms.executionAuthorityId));
     // The vault only returns the funds after the deadline, so a request cannot be both executed and refunded.
     require(block.timestamp <= terms.deadline, RelayExecutor__DeadlinePassed(terms.deadline));
+  }
+
+  /// @dev A call keeps 1/64 of the gas left, and silently gives the target less than asked if the rest is not enough
+  function requireGasFor(uint256 _targetGas) private view {
+    uint256 requiredGas = _targetGas + CALL_GAS + Math.max(Math.ceilDiv(_targetGas, 63), FINISH_GAS);
+    uint256 availableGas = gasleft();
+    require(availableGas >= requiredGas, RelayExecutor__InsufficientGas(availableGas, requiredGas));
   }
 
   function requireSupportedFlags(uint8 _flags) private pure {

@@ -4,13 +4,13 @@ pragma solidity >=0.8.27;
 import {RelayCall} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
 import {RelayGasLib} from "@aztec-node/relay/libraries/RelayGasLib.sol";
 import {
-  MAX_WITNESS_CHECKPOINTS,
   MAX_WITNESS_PATH_LENGTH,
   MIN_WITNESS_PATH_LENGTH,
   RESOLVED_ARGS_FLAG,
   WITNESS_HEADER_LENGTH,
   WITNESSES_FLAG
 } from "@aztec-node/relay/RelayTypes.sol";
+import {Constants} from "@aztec/core/libraries/ConstantsGen.sol";
 import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
 
 /**
@@ -196,7 +196,7 @@ library RelayCallLib {
       start += WITNESS_HEADER_LENGTH + WORD * pathLength;
       require(
         start <= _packed.length && pathLength >= MIN_WITNESS_PATH_LENGTH && pathLength <= MAX_WITNESS_PATH_LENGTH
-          && numCheckpointsInEpoch >= 1 && numCheckpointsInEpoch <= MAX_WITNESS_CHECKPOINTS
+          && numCheckpointsInEpoch >= 1 && numCheckpointsInEpoch <= Constants.MAX_CHECKPOINTS_PER_EPOCH
           && leafIndex >> pathLength == 0,
         RelayCall__InvalidWitness(i)
       );

@@ -2,6 +2,7 @@
 pragma solidity >=0.8.27;
 
 import {RelayExecutor} from "@aztec-node/relay/RelayExecutor.sol";
+import {IAztecRollup} from "@aztec-node/relay/interfaces/IAztecRollup.sol";
 import {IRelayExecutor, RelayCall} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
 import {RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
 import {Vm} from "forge-std/Vm.sol";
@@ -66,6 +67,15 @@ contract StorageTarget {
   }
 }
 
+contract PricedRollup {
+  uint256 public constant getVersion = 6;
+  uint256 public getEthPerFeeAsset;
+
+  function setEthPerFeeAsset(uint256 _ethPerFeeAsset) external {
+    getEthPerFeeAsset = _ethPerFeeAsset;
+  }
+}
+
 /// @notice What the executor gives to the target, and what it charges. The test script runs it with the gas rules
 /// before and after Amsterdam.
 contract RelayExecutorGasTest is ExecutorFixture {
@@ -79,12 +89,10 @@ contract RelayExecutorGasTest is ExecutorFixture {
 
   function test_GivesTheTargetWhatTheQuoteLeaves() external {
     // The mock logs its gas a few instructions after it starts.
-    for (uint256 i = 0; i < 3; i++) {
-      uint8 flags = uint8(i);
-      bytes memory packed = flags == 1 ? packWitness(makeWitness(28)) : bytes("");
+    for (uint8 flags = 0; flags < 4; flags++) {
       RelayCall memory relayCall = buildCall(address(target), 0x11223344, flags, flags & 1, abi.encode(32));
-      relayCall.packedWitnesses = packed;
-      if (flags == 2) relayCall.relayerResolvedArgs = new bytes(3000);
+      if (flags & 1 == 1) relayCall.packedWitnesses = packWitness(makeWitness(28));
+      if (flags & 2 == 2) relayCall.relayerResolvedArgs = new bytes(1000);
       (uint256 gasLeft,) = executeAndRecord(relayCall);
       assertLe(gasLeft, TARGET_GAS);
       assertGt(gasLeft, TARGET_GAS - 5000);
@@ -103,8 +111,8 @@ contract RelayExecutorGasTest is ExecutorFixture {
   function test_NeverGivesLessToATargetThatDelegates() external {
     address delegator = makeAddr("delegator");
     vm.etch(delegator, abi.encodePacked(hex"ef0100", address(greedyTarget)));
-    RelayCall memory relayCall = buildCallWithGas(delegator, 12_000_000);
-    checkGasLimits(relayCall, 12_000_000);
+    checkGasLimits(buildCallWithGas(delegator, 100_000), 100_000);
+    checkGasLimits(buildCallWithGas(delegator, 12_000_000), 12_000_000);
   }
 
   function test_ChargesForTheGasOfTheTarget() external {
@@ -160,6 +168,19 @@ contract RelayExecutorGasTest is ExecutorFixture {
     uint256 difference = charges[1] - charges[0];
     assertGe(difference, 16 * 320);
     assertLe(difference, 16 * 320 + 5000);
+  }
+
+  function test_ChargesAtThePriceFromBeforeTheCall() external {
+    PricedRollup pricedRollup = new PricedRollup();
+    pricedRollup.setEthPerFeeAsset(1e7);
+    executor = new RelayExecutor(IAztecRollup(address(pricedRollup)), LEDGER, vault, 0);
+    // The target of the request makes AZTEC a thousand times cheaper.
+    RelayCall memory relayCall =
+      buildCall(address(pricedRollup), PricedRollup.setEthPerFeeAsset.selector, 0, 0, abi.encode(1e4));
+    uint256 gasUsed = execute(relayCall);
+    assertEq(pricedRollup.getEthPerFeeAsset(), 1e4);
+    (, uint256 payment) = executor.getReceipt(requestId(relayCall));
+    assertEq(payment, gasUsed * tx.gasprice * 1e12 / 1e7);
   }
 
   function test_AppliesThePriceCaps() external {

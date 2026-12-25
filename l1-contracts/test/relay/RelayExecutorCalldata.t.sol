@@ -4,6 +4,7 @@ pragma solidity >=0.8.27;
 import {RelayExecutor} from "@aztec-node/relay/RelayExecutor.sol";
 import {IRelayExecutor, RelayCall} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
 import {RelayCallLib} from "@aztec-node/relay/libraries/RelayCallLib.sol";
+import {RelayGasLib} from "@aztec-node/relay/libraries/RelayGasLib.sol";
 import {RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
 import {OutboxWitness} from "@aztec-node/relay/RelayTypes.sol";
 import {ExecutorFixture, RelayInputs} from "./ExecutorFixture.sol";
@@ -115,7 +116,11 @@ contract RelayExecutorCalldataTest is ExecutorFixture, RelayFixtures {
     vm.revertToState(snapshot);
     terms.maxArgsLen--;
     setTerms(relayCall, terms);
-    vm.expectRevert();
+    // If not even the shortest arguments fit, the quote rejects them first.
+    bool fitsAny = expected.length - 4 > minArgsLength(fixedArgs.length, flags, count);
+    vm.expectPartialRevert(
+      fitsAny ? RelayExecutor.RelayExecutor__TargetArgsTooLong.selector : RelayGasLib.RelayGas__ArgsTooLong.selector
+    );
     executor.execute(relayCall, payee);
   }
 
@@ -130,6 +135,12 @@ contract RelayExecutorCalldataTest is ExecutorFixture, RelayFixtures {
 
       (, targetCall) = executeAndRecord(buildCall(address(target), 0x11223344, 2, 0, fixedArgs));
       assertEq(targetCall, bytes.concat(bytes4(0x11223344), fixedArgs, bytes32(0)));
+
+      // The padding is zero, whatever was in memory before.
+      RelayCall memory relayCall = buildCall(address(target), 0x11223344, 2, 0, fixedArgs);
+      relayCall.relayerResolvedArgs = hex"ffffff";
+      (, targetCall) = executeAndRecord(relayCall);
+      assertEq(targetCall, bytes.concat(bytes4(0x11223344), fixedArgs, bytes32(uint256(3)), bytes32(hex"ffffff")));
     }
   }
 
@@ -194,6 +205,12 @@ contract RelayExecutorCalldataTest is ExecutorFixture, RelayFixtures {
       }
     }
     expectSuccess(data);
+
+    // The fourth string has to be empty for now, but its padding is checked before that.
+    relayCall.requestWitness = hex"01";
+    data = abi.encodeCall(IRelayExecutor.execute, (relayCall, payee));
+    data[data.length - 1] = 0x01;
+    expectNonCanonical(data);
   }
 
   function test_RevertWhen_BytesFollowTheCall() external {
@@ -286,6 +303,13 @@ contract RelayExecutorCalldataTest is ExecutorFixture, RelayFixtures {
     relayCall.relayerResolvedArgs = "";
     relayCall.requestWitness = packWitness(makeWitness(5));
     expectError(relayCall, abi.encodeWithSelector(RelayExecutor.RelayExecutor__UnexpectedRequestWitness.selector));
+  }
+
+  function minArgsLength(uint256 _fixedArgsLength, uint8 _flags, uint256 _count) private pure returns (uint256) {
+    if (_flags == 0) return _fixedArgsLength;
+    if (_flags == 2) return _fixedArgsLength + 32;
+    // An offset, five words and five siblings per witness, after their number.
+    return _fixedArgsLength + 32 + 352 * _count + (_flags == 3 ? 96 : 0);
   }
 
   function checkWitness(uint256 _epoch, uint256 _checkpoints, uint256 _leafIndex, uint256 _pathLength, bool _isValid)

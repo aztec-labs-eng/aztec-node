@@ -67,6 +67,8 @@ interface IRelayExecutor {
 
   /**
    * @notice Returns the receipt of a request
+   * @dev A request without one can still be executed until its deadline, that second included. It has none during its
+   * own call either. So its funds can only be returned after the deadline.
    * @param _requestId - The ID of the request
    * @return payee - The account to pay, or zero if the request was not executed
    * @return gasPayment - The gas reimbursement
