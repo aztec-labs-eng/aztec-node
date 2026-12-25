@@ -1,0 +1,687 @@
+import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import { compactArray, sum, times, timesAsync } from '@aztec-labs/foundation/collection';
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { toArray } from '@aztec-labs/foundation/iterable';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import type { AztecAsyncKVStore, AztecAsyncMap } from '@aztec-labs/kv-store';
+import type { RelayDeployment, RelayTerms } from '@aztec-labs/relay-lib';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { BlockHash, GENESIS_CHECKPOINT_HEADER_HASH, L2Block, type L2BlockId } from '@aztec-labs/stdlib/block';
+import { TxHash } from '@aztec-labs/stdlib/tx';
+import { jest } from '@jest/globals';
+import { mkdtemp, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
+import {
+  type CapturedPayload,
+  type CapturedRequest,
+  type RelayRequestChanges,
+  type RelayRequestFilter,
+  RelayRequestStore,
+  type RelayRequestStoreOptions,
+  getRelayRequestLimits,
+  openRelayRequestDatabase,
+} from './request-store.js';
+import { isIncluded } from './request.js';
+import { makeCapturedRequest, makeExecutionPayload, makeRelayCore } from './test/requests.js';
+
+describe('RelayRequestStore', () => {
+  const deployment: RelayDeployment = {
+    l1ChainId: 1,
+    rollupVersion: 6,
+    ledger: AztecAddress.fromNumberUnsafe(2),
+    vault: EthAddress.fromNumber(3),
+  };
+  const initialBlockHash = BlockHash.random();
+  const awaiting: CapturedPayload = { status: 'awaiting' };
+
+  let dataDirectory: string;
+  let database: AztecAsyncKVStore;
+  let store: RelayRequestStore;
+  let changes: RelayRequestChanges[];
+
+  const makeStore = (options: Partial<RelayRequestStoreOptions> = {}) =>
+    (store = new RelayRequestStore(database, {
+      deployment,
+      initialBlockHash,
+      limits: { maxRequests: 1000, maxPayloadBytes: 10_000_000 },
+      onChange: change => changes.push(change),
+      ...options,
+    }));
+
+  const open = async (dataStoreMapSizeKb = 100_000) => {
+    await database?.close();
+    database = await openRelayRequestDatabase({ dataDirectory, dataStoreMapSizeKb });
+    return makeStore();
+  };
+
+  beforeEach(async () => {
+    changes = [];
+    dataDirectory = await mkdtemp(join(tmpdir(), 'relay-request-store-test-'));
+    await open();
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await database.close();
+    await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  const makeRequest = (options?: Parameters<typeof makeCapturedRequest>[1]) => makeCapturedRequest(deployment, options);
+  const makeProofOnly = (terms?: Partial<RelayTerms>): CapturedRequest => ({
+    ...makeRequest({ core: makeRelayCore(undefined, terms) }),
+    payload: { status: 'none' },
+  });
+
+  const makeBlock = (number: number) =>
+    L2Block.random(BlockNumber(number), { txsPerBlock: 0, timestamp: BigInt(1000 + number) });
+
+  const addBlock = async (number: number, requests: CapturedRequest[] = []) => {
+    const block = await makeBlock(number);
+    await store.addBlock(block, requests);
+    return block;
+  };
+
+  const getBlockId = async (number: number): Promise<L2BlockId> => ({
+    number: BlockNumber(number),
+    hash: (await store.getL2BlockHash(number))!,
+  });
+
+  const genesis = {
+    block: { number: BlockNumber.ZERO, hash: initialBlockHash.toString() },
+    checkpoint: { number: CheckpointNumber.ZERO, hash: GENESIS_CHECKPOINT_HEADER_HASH.toString() },
+  };
+
+  const pruneTo = async (number: number) =>
+    store.prune({ type: 'chain-pruned', block: await getBlockId(number), checkpointed: genesis, proven: genesis });
+
+  const finalize = async (number: number, timestamp: bigint) =>
+    store.finalize(
+      { type: 'chain-finalized', block: await getBlockId(number), checkpoint: { ...genesis.checkpoint } },
+      timestamp,
+    );
+
+  const getIds = async (filter: RelayRequestFilter, range?: { from?: BlockNumber; to?: BlockNumber }) =>
+    (await toArray(store.getRequests(filter, range))).map(({ id }) => id);
+
+  /** Checks that a request is in the store, but not in the L2 chain. */
+  const expectPruned = async (id: Fr) => {
+    const request = await store.get(id);
+    expect(request).toBeDefined();
+    expect(request!.inclusion).toBeUndefined();
+  };
+
+  const getProposedNumber = async () => (await store.getL2Tips()).proposed.number;
+
+  /** Makes the next write to a map of the store fail after some others. */
+  const failWrite = (name: string, writesBefore = 0) => {
+    const openMap = database.openMap.bind(database);
+    let writesLeft = writesBefore;
+    jest.spyOn(database, 'openMap').mockImplementation(((mapName: string) => {
+      const map: AztecAsyncMap<string, unknown> = openMap(mapName);
+      if (mapName.endsWith(name)) {
+        const set = map.set.bind(map);
+        map.set = (key, value) => (writesLeft-- === 0 ? Promise.reject(new Error('disk full')) : set(key, value));
+      }
+      return map;
+    }) as typeof database.openMap);
+    makeStore();
+    jest.restoreAllMocks();
+  };
+
+  it('returns every kind of request as it was saved after opening it again', async () => {
+    const payload = makeExecutionPayload(1000);
+    const executable = makeRequest({ payload, txIndexInBlock: 3, messageIndexInTx: 2 });
+    const others = [
+      makeProofOnly(),
+      { ...makeRequest(), payload: awaiting, anchorTimestamp: undefined },
+      {
+        ...makeRequest(),
+        payload: { status: 'unavailable', reason: 'invalid', detail: 'payload_hash_mismatch' } as const,
+      },
+    ];
+    const block = await addBlock(1, [executable, ...others]);
+    await open();
+
+    const inclusion = {
+      blockNumber: 1,
+      blockHash: (await block.hash()).toString(),
+      blockTimestamp: 1001n,
+      checkpointNumber: block.checkpointNumber,
+      indexWithinCheckpoint: block.indexWithinCheckpoint,
+      txIndexInBlock: 3,
+      messageIndexInTx: 2,
+    };
+    const { id, core, messageHash, txHash } = executable;
+    const request = await store.get(id);
+    expect(request).toMatchObject({ id, core, messageHash, txHash, inclusion, anchorTimestamp: 900n, retained: false });
+    await expect(store.getExecutable(id)).resolves.toEqual({ request, payload });
+
+    for (const other of others) {
+      const request = await store.get(other.id);
+      expect(request).toMatchObject({ core: other.core, payload: other.payload });
+      expect(request!.anchorTimestamp).toEqual(other.anchorTimestamp);
+      await expect(store.getExecutable(other.id)).resolves.toBeUndefined();
+    }
+    await expect(getProposedNumber()).resolves.toEqual(1);
+  });
+
+  it('saves the requests of a block together with its number, or nothing', async () => {
+    await addBlock(1);
+    const requests = times(3, () => makeRequest());
+    failWrite('by_value', 2);
+    const block = await makeBlock(2);
+    await expect(store.addBlock(block, requests)).rejects.toThrow('disk full');
+    expect(changes).toEqual([]);
+
+    await open();
+    await expect(getProposedNumber()).resolves.toEqual(1);
+    await expect(getIds('all')).resolves.toEqual([]);
+    await expect(store.getSize()).resolves.toMatchObject({ requests: 0, payloadBytes: 0 });
+
+    await store.addBlock(block, requests);
+    await expect(getProposedNumber()).resolves.toEqual(2);
+    await expect(getIds('executable')).resolves.toHaveLength(3);
+  });
+
+  it('saves nothing of a block if it closes before the end', async () => {
+    const [request, other] = [makeRequest(), makeRequest()];
+    await addBlock(1, [request]);
+    const block = await makeBlock(2);
+
+    const [writing, closed] = [promiseWithResolvers<void>(), promiseWithResolvers<void>()];
+    const hash = await block.hash();
+    // The second time is for the tip, which is the last thing that is written.
+    jest
+      .spyOn(block, 'hash')
+      .mockResolvedValueOnce(hash)
+      .mockImplementation(async () => {
+        writing.resolve();
+        await closed.promise;
+        return hash;
+      });
+    const adding = store.addBlock(block, [other]);
+    const failure = expect(adding).rejects.toThrow();
+    await writing.promise;
+    const closing = store.close();
+    closed.resolve();
+    await Promise.all([closing, failure]);
+
+    await open();
+    await expect(getProposedNumber()).resolves.toEqual(1);
+    await expect(getIds('all')).resolves.toEqual([request.id]);
+  });
+
+  it('changes nothing if it gets the same block again', async () => {
+    const block = await makeBlock(1);
+    const requests = [makeRequest(), makeProofOnly()];
+    await store.addBlock(block, requests);
+    const size = await store.getSize();
+    expect(changes).toHaveLength(1);
+
+    await store.addBlock(block, requests);
+    expect(changes).toHaveLength(1);
+    await expect(store.getSize()).resolves.toMatchObject({ requests: 2, payloadBytes: size.payloadBytes });
+  });
+
+  it('forgets what is in pruned blocks, except for requests with a payload', async () => {
+    const [kept, executable, missing, proofOnly] = [makeRequest(), makeRequest(), makeRequest(), makeProofOnly()];
+    await addBlock(1, [kept]);
+    await addBlock(2, [executable, { ...missing, payload: awaiting }]);
+    await addBlock(3, [proofOnly]);
+    changes = [];
+    await pruneTo(1);
+
+    await expect(getIds('all')).resolves.toEqual([kept.id]);
+    await expectPruned(executable.id);
+    await expect(store.get(executable.id)).resolves.toMatchObject({ payload: { status: 'available' } });
+    await expect(store.getExecutable(executable.id)).resolves.toBeUndefined();
+    await expect(store.get(missing.id)).resolves.toBeUndefined();
+    await expect(store.get(proofOnly.id)).resolves.toBeUndefined();
+    await expect(getProposedNumber()).resolves.toEqual(1);
+    expect(changes.flatMap(({ removed }) => removed)).toEqual([proofOnly.id, missing.id]);
+    expect(changes.flatMap(({ updated }) => updated)).toEqual([executable.id]);
+  });
+
+  it('updates where a request is if another block includes its transaction', async () => {
+    const payload = makeExecutionPayload();
+    const request = makeRequest({ payload });
+    await addBlock(1);
+    await addBlock(2, [request]);
+    await pruneTo(1);
+    await addBlock(2);
+    // The pool may no longer have the transaction.
+    const block = await addBlock(3, [{ ...request, txIndexInBlock: 5, payload: awaiting, anchorTimestamp: undefined }]);
+
+    await expect(store.getExecutable(request.id)).resolves.toMatchObject({
+      payload,
+      request: {
+        anchorTimestamp: 900n,
+        inclusion: { blockNumber: 3, blockHash: (await block.hash()).toString(), txIndexInBlock: 5 },
+      },
+    });
+    await expect(getIds('awaiting-payload')).resolves.toEqual([]);
+  });
+
+  it('does not use the payload of another transaction with the same request', async () => {
+    const request = makeRequest();
+    await addBlock(1, [request]);
+    await pruneTo(0);
+    const other = { ...request, txHash: TxHash.random(), payload: awaiting, anchorTimestamp: undefined };
+    await addBlock(1, [other]);
+
+    await expect(store.getExecutable(request.id)).resolves.toBeUndefined();
+    const updated = await store.get(request.id);
+    expect(updated!.txHash).toEqual(other.txHash);
+    expect(updated!.anchorTimestamp).toBeUndefined();
+    await expect(store.getSize()).resolves.toMatchObject({ payloadBytes: 0 });
+
+    const { payload } = request;
+    await store.addPayload(request.id, { txHash: request.txHash, payload });
+    await expect(getIds('executable')).resolves.toEqual([]);
+    await store.addPayload(request.id, { txHash: other.txHash, payload, anchorTimestamp: 950n });
+    await expect(getIds('executable')).resolves.toEqual([request.id]);
+    await expect(store.get(request.id)).resolves.toMatchObject({ anchorTimestamp: 950n });
+  });
+
+  it('matches its tip if a prune is interrupted', async () => {
+    const requests = times(3, () => makeRequest());
+    for (const [i, request] of requests.entries()) {
+      await addBlock(i + 1, [request]);
+    }
+    failWrite('l2_tips', 1);
+    await expect(pruneTo(0)).rejects.toThrow('disk full');
+
+    await open();
+    await expect(getProposedNumber()).resolves.toEqual(2);
+    await expect(getIds('all')).resolves.toEqual([requests[0].id, requests[1].id]);
+
+    await pruneTo(0);
+    await expect(getProposedNumber()).resolves.toEqual(0);
+    await expect(getIds('all')).resolves.toEqual([]);
+  });
+
+  it('finds the whole reorg again if a prune is interrupted', async () => {
+    const requests = times(5, () => makeRequest());
+    for (const [i, request] of requests.entries()) {
+      await addBlock(i + 1, [request]);
+    }
+    const checkpoint = { number: CheckpointNumber(4), hash: '0x04' };
+    await store.setTip({ type: 'chain-checkpointed', block: await getBlockId(4), checkpoint });
+    const oldHashes = await timesAsync(5, i => store.getL2BlockHash(i + 1));
+
+    // The other fork has a checkpoint after the last block that both have.
+    const newTip = { block: { number: BlockNumber(3), hash: BlockHash.random().toString() }, checkpoint };
+    const event = { type: 'chain-pruned', block: await getBlockId(1), checkpointed: newTip, proven: genesis } as const;
+    // The first step has to be saved, with all that it writes.
+    failWrite('l2_tips', 2);
+    await expect(store.prune(event)).rejects.toThrow('disk full');
+
+    await open();
+    const proposed = await getProposedNumber();
+    expect(proposed).toBeGreaterThan(1);
+    const hashes = await timesAsync(proposed, i => store.getL2BlockHash(i + 1));
+    expect(hashes).toEqual(oldHashes.slice(0, proposed));
+
+    await store.prune(event);
+    await expect(getIds('all')).resolves.toEqual([requests[0].id]);
+    await expect(store.getL2Tips()).resolves.toMatchObject({ proposed: { number: 1 }, checkpointed: newTip });
+  });
+
+  it('takes the payload of a transaction that arrives after its block', async () => {
+    const payload = makeExecutionPayload();
+    const request = makeRequest({ payload });
+    await addBlock(1, [{ ...request, payload: awaiting, anchorTimestamp: undefined }]);
+    await expect(getIds('awaiting-payload')).resolves.toEqual([request.id]);
+
+    await store.addPayload(request.id, request);
+    await open();
+    await expect(store.getExecutable(request.id)).resolves.toMatchObject({
+      payload,
+      request: { anchorTimestamp: 900n },
+    });
+    await expect(getIds('awaiting-payload')).resolves.toEqual([]);
+  });
+
+  it('ignores a payload that arrives after a prune', async () => {
+    const request = makeRequest();
+    await addBlock(1, [{ ...request, payload: awaiting }]);
+    await pruneTo(0);
+    await store.addPayload(request.id, request);
+    await expect(store.get(request.id)).resolves.toBeUndefined();
+    await expect(store.getSize()).resolves.toMatchObject({ requests: 0, payloadBytes: 0 });
+  });
+
+  it('gives up on payloads that did not arrive before their block is final', async () => {
+    const [first, second] = times(2, () => ({ ...makeRequest(), payload: awaiting }));
+    await addBlock(1, [first]);
+    await addBlock(2, [second]);
+    await finalize(1, 1001n);
+
+    await expect(store.get(first.id)).resolves.toMatchObject({
+      payload: { status: 'unavailable', reason: 'not-seen' },
+    });
+    await expect(getIds('awaiting-payload')).resolves.toEqual([second.id]);
+    await expect(getIds('all')).resolves.toEqual([first.id, second.id]);
+    await expect(store.getL2Tips()).resolves.toMatchObject({ finalized: { block: { number: 1 } } });
+  });
+
+  it('keeps payloads until their deadline, and what settlement needs for longer', async () => {
+    const request = makeRequest({ terms: { deadline: 2000n, latencyTip: 1n, latencyDeadline: 3000n } });
+    await addBlock(1, [request]);
+    await addBlock(2);
+
+    await finalize(1, 2000n);
+    await expect(getIds('executable')).resolves.toEqual([request.id]);
+
+    await finalize(2, 2001n);
+    await expect(store.get(request.id)).resolves.toMatchObject({
+      payload: { status: 'unavailable', reason: 'closed' },
+      expired: false,
+    });
+    await expect(store.getSize()).resolves.toMatchObject({ requests: 1, payloadBytes: 0 });
+
+    await finalize(2, 3001n);
+    await expect(store.get(request.id)).resolves.toMatchObject({ core: request.core, expired: true });
+  });
+
+  it('continues if it is interrupted while it applies deadlines', async () => {
+    const requests = times(250, () => makeRequest({ terms: { deadline: 2000n } }));
+    await addBlock(1, requests);
+    failWrite('requests', 220);
+    await expect(finalize(1, 2001n)).rejects.toThrow('disk full');
+
+    await open();
+    await expect(store.getL2Tips()).resolves.toMatchObject({ finalized: { block: { number: 0 } } });
+    await finalize(1, 2001n);
+    await expect(getIds('executable')).resolves.toEqual([]);
+    await expect(store.getSize()).resolves.toMatchObject({ requests: 250, payloadBytes: 0 });
+  });
+
+  it('does not take the payload of a request whose deadline passed before its block', async () => {
+    await addBlock(1);
+    await finalize(1, 2001n);
+    const request = makeRequest({ terms: { deadline: 2000n } });
+    await addBlock(2, [request]);
+    await expect(store.get(request.id)).resolves.toMatchObject({
+      payload: { status: 'unavailable', reason: 'closed' },
+      expired: true,
+    });
+  });
+
+  it('does not open a request again if another transaction includes it', async () => {
+    const request = makeRequest();
+    await addBlock(1, [request]);
+    await store.retain(request.id);
+    await store.closeExecution([request.id]);
+    await pruneTo(0);
+    await addBlock(1, [{ ...request, txHash: TxHash.random() }]);
+    await expect(store.get(request.id)).resolves.toMatchObject({
+      payload: { status: 'unavailable', reason: 'closed' },
+      inclusion: { blockNumber: 1 },
+    });
+  });
+
+  it('applies the deadlines of more requests than it changes at a time', async () => {
+    const requests = times(450, i => makeRequest({ terms: { deadline: BigInt(2000 + i) } }));
+    await addBlock(1, requests);
+    await finalize(1, 2440n);
+    await expect(getIds('executable')).resolves.toHaveLength(10);
+    await expect(getIds('all')).resolves.toHaveLength(450);
+  });
+
+  it('keeps a retained request until it is forgotten', async () => {
+    const request = makeRequest();
+    await addBlock(1, [request]);
+    await expect(store.retain(request.id)).resolves.toMatchObject({ payload: { status: 'available' }, retained: true });
+    await store.closeExecution([request.id]);
+    await pruneTo(0);
+    await open();
+
+    await expect(store.get(request.id)).resolves.toMatchObject({
+      core: request.core,
+      payload: { status: 'unavailable', reason: 'closed' },
+      retained: true,
+    });
+    await expectPruned(request.id);
+    await addBlock(1, [request]);
+    await expect(store.get(request.id)).resolves.toMatchObject({ inclusion: { blockNumber: 1 }, retained: true });
+
+    await store.forget([request.id]);
+    await expect(store.get(request.id)).resolves.toBeUndefined();
+    await expect(store.getSize()).resolves.toMatchObject({ requests: 0, payloadBytes: 0 });
+  });
+
+  it('does not retain a request that it does not have', async () => {
+    const request = makeRequest();
+    await expect(store.retain(request.id)).resolves.toBeUndefined();
+    await store.release(request.id);
+    await store.forget([request.id]);
+    await store.closeExecution([request.id]);
+    await expect(store.getSize()).resolves.toMatchObject({ requests: 0 });
+  });
+
+  it('treats a released request as any other', async () => {
+    const request = makeRequest();
+    await addBlock(1, [request]);
+    await store.retain(request.id);
+    await store.closeExecution([request.id]);
+    await pruneTo(0);
+    await store.release(request.id);
+    await expect(store.get(request.id)).resolves.toBeUndefined();
+  });
+
+  describe('when it is full', () => {
+    it('drops the payloads that pay less for their size, and keeps the requests', async () => {
+      const small = makeRequest({ payload: makeExecutionPayload(100), terms: { relayTip: 100n } });
+      const large = makeRequest({ payload: makeExecutionPayload(10_000), terms: { relayTip: 1000n } });
+      const retained = makeRequest({ payload: makeExecutionPayload(10_000), terms: { relayTip: 0n } });
+      const best = makeRequest({ payload: makeExecutionPayload(10_000), terms: { relayTip: 100_000n } });
+      const sizes = [small, retained, best].map(({ payload }) => 'fields' in payload && payload.fields.length * 32);
+      const maxPayloadBytes = sum(sizes.map(Number));
+      makeStore({ limits: { maxRequests: 10, maxPayloadBytes } });
+
+      await addBlock(1, [retained]);
+      await store.retain(retained.id);
+      await addBlock(2, [small, large]);
+      await expect(getIds('executable')).resolves.toHaveLength(3);
+      await addBlock(3, [best]);
+
+      await expect(store.get(large.id)).resolves.toMatchObject({
+        core: large.core,
+        payload: { status: 'unavailable', reason: 'dropped' },
+      });
+      await expect(getIds('executable')).resolves.toEqual([retained.id, small.id, best.id]);
+      await expect(store.getSize()).resolves.toMatchObject({ requests: 4, payloadBytes: maxPayloadBytes });
+    });
+
+    it('drops the requests past their deadlines, and then the ones that pay less', async () => {
+      makeStore({ limits: { maxRequests: 3, maxPayloadBytes: 1_000_000 } });
+      const expired = makeRequest({ terms: { relayTip: 1000n, deadline: 1500n } });
+      const [retained, low, mid, high] = [0n, 1n, 2n, 3n].map(relayTip => makeRequest({ terms: { relayTip } }));
+      await addBlock(1, [expired, retained, low]);
+      await store.retain(retained.id);
+      await finalize(1, 1501n);
+
+      changes = [];
+      await addBlock(2, [mid]);
+      expect(changes).toEqual([{ updated: [mid.id], removed: [expired.id] }]);
+      await addBlock(3, [high]);
+      await expect(getIds('all')).resolves.toEqual([retained.id, mid.id, high.id]);
+
+      changes = [];
+      const last = makeRequest({ terms: { relayTip: 0n } });
+      await addBlock(4, [last]);
+      await expect(store.get(last.id)).resolves.toBeUndefined();
+      await expect(getProposedNumber()).resolves.toEqual(4);
+      expect(changes).toEqual([]);
+    });
+
+    it('does not drop a payload to make room for a request that it does not keep', async () => {
+      const large = makeRequest({ payload: makeExecutionPayload(10_000), terms: { relayTip: 1000n } });
+      const { size } = (await addBlock(1, [large]), (await store.get(large.id))!.payload as { size: number });
+      makeStore({ limits: { maxRequests: 2, maxPayloadBytes: size } });
+      await addBlock(2, [makeProofOnly({ latencyTip: 1000n })]);
+
+      const small = makeRequest({ terms: { relayTip: 500n } });
+      await addBlock(3, [small]);
+      await expect(store.get(small.id)).resolves.toBeUndefined();
+      await expect(getIds('executable')).resolves.toEqual([large.id]);
+    });
+
+    it('drops first the requests that it cannot earn from', async () => {
+      const limits = { maxRequests: 3, maxPayloadBytes: 1_000_000 };
+      makeStore({ limits });
+      const invalid: CapturedRequest = {
+        ...makeRequest({ terms: { relayTip: 1000n } }),
+        payload: { status: 'unavailable', reason: 'invalid' },
+      };
+      const pruned = makeRequest({ terms: { relayTip: 1000n } });
+      const [first, second, third] = times(3, () => makeRequest({ terms: { relayTip: 10n } }));
+      await addBlock(1, [invalid, first]);
+      await addBlock(2, [pruned]);
+      await pruneTo(1);
+
+      await addBlock(2, [second]);
+      await expect(store.get(pruned.id)).resolves.toBeUndefined();
+      await addBlock(3, [third]);
+      await expect(getIds('all')).resolves.toEqual([first.id, second.id, third.id]);
+    });
+
+    it('never drops retained requests, even if there are too many', async () => {
+      const requests = times(4, () => makeRequest());
+      await addBlock(1, requests);
+      for (const { id } of requests) {
+        await store.retain(id);
+      }
+      makeStore({ limits: { maxRequests: 2, maxPayloadBytes: 0 } });
+      const other = makeRequest();
+      await addBlock(2, [other]);
+      await expect(getIds('executable')).resolves.toHaveLength(4);
+      await expect(store.get(other.id)).resolves.toBeUndefined();
+
+      for (const { id } of requests) {
+        await store.release(id);
+      }
+      await expect(store.getSize()).resolves.toMatchObject({ requests: 2, payloadBytes: 0 });
+    });
+
+    it('keeps working when more arrives than fits in its database', async () => {
+      const dataStoreMapSizeKb = 32 * 1024;
+      await open(dataStoreMapSizeKb);
+      makeStore({ limits: getRelayRequestLimits({ dataStoreMapSizeKb }) });
+      const [blockCount, largePerBlock] = [60, 10];
+      const payload = makeExecutionPayload(60_000);
+      const arrivingBytes = blockCount * largePerBlock * payload.fixedArgs.length;
+      expect(arrivingBytes).toBeGreaterThan(dataStoreMapSizeKb * 1024);
+
+      for (let number = 1; number <= blockCount; number++) {
+        const terms = { relayTip: BigInt(number) };
+        const large = times(largePerBlock, () => makeRequest({ payload, terms }));
+        const small = times(40, () => makeRequest({ terms }));
+        await addBlock(number, [...large, ...small]);
+      }
+      await expect(getProposedNumber()).resolves.toEqual(blockCount);
+      // The last ones pay the most.
+      await expect(getIds('executable', { from: BlockNumber(blockCount) })).resolves.toHaveLength(50);
+    });
+  });
+
+  it('returns the same from all its queries after any changes', async () => {
+    const limits = { maxRequests: 30, maxPayloadBytes: 20_000 };
+    makeStore({ limits });
+    const known: CapturedRequest[] = [];
+    // A fixed sequence, so that a failure can be repeated.
+    let state = 7;
+    const next = (limit: number) => (state = (state * 48_271) % 2_147_483_647) % limit;
+    let finalized = 0;
+
+    for (let step = 0; step < 300; step++) {
+      const tip = await getProposedNumber();
+      const some = known.length > 0 ? known[next(known.length)] : undefined;
+      const action = next(10);
+      if (action < 5 || !some) {
+        const requests = times(next(5), () =>
+          makeRequest({
+            payload: makeExecutionPayload(next(2000)),
+            terms: { relayTip: BigInt(next(100)), deadline: BigInt(1000 + tip + next(30)) },
+          }),
+        ).map(request => (next(3) === 0 ? { ...request, payload: awaiting } : request));
+        known.push(...requests);
+        const isIncludedAgain = some && !(await store.get(some.id))?.inclusion;
+        const again = isIncludedAgain ? [next(2) ? some : { ...some, txHash: TxHash.random() }] : [];
+        await addBlock(tip + 1, [...requests, ...again]);
+      } else if (action === 5) {
+        await pruneTo(finalized + next(tip - finalized + 1));
+      } else if (action === 6) {
+        finalized += next(Math.min(tip - finalized, 5) + 1);
+        await finalize(finalized, BigInt(1000 + finalized));
+      } else if (action === 7) {
+        await store.addPayload(some.id, { ...some, payload: makeRequest().payload });
+      } else if (action === 8) {
+        await (next(2) ? store.retain(some.id) : store.release(some.id));
+      } else {
+        await (next(2) ? store.forget([some.id]) : store.closeExecution([some.id]));
+      }
+
+      if (step % 10 === 0) {
+        const requests = compactArray(await Promise.all(known.map(({ id }) => store.get(id))));
+        const included = requests.filter(isIncluded);
+        const getSorted = (list: { id: Fr }[]) => list.map(({ id }) => id.toString()).sort();
+        const queried = await timesAsync(3, async i =>
+          getSorted(await toArray(store.getRequests((['all', 'awaiting-payload', 'executable'] as const)[i]))),
+        );
+        expect(queried).toEqual([
+          getSorted(included),
+          getSorted(included.filter(({ payload }) => payload.status === 'awaiting')),
+          getSorted(included.filter(({ payload }) => payload.status === 'available')),
+        ]);
+        const payloadBytes = sum(requests.map(({ payload }) => (payload.status === 'available' ? payload.size : 0)));
+        await expect(store.getSize()).resolves.toMatchObject({ requests: requests.length, payloadBytes });
+        expect(requests.filter(({ retained }) => !retained).length).toBeLessThanOrEqual(limits.maxRequests);
+      }
+    }
+    expect(known.length).toBeGreaterThan(100);
+  });
+
+  it('iterates over many requests in the order of their blocks', async () => {
+    const blocks = await timesAsync(3, async i => {
+      const requests = times(250, j => ({ ...makeRequest(), ...(j % 2 ? { payload: awaiting } : {}) }));
+      await addBlock(i + 1, requests);
+      return requests.map(({ id }) => id.toString());
+    });
+    const all = (await getIds('all')).map(id => id.toString());
+    expect(all).toHaveLength(750);
+    expect(new Set(all.slice(250, 500))).toEqual(new Set(blocks[1]));
+
+    const middle = await getIds('all', { from: BlockNumber(2), to: BlockNumber(2) });
+    expect(middle.map(id => id.toString())).toEqual(all.slice(250, 500));
+    await expect(getIds('awaiting-payload', { to: BlockNumber(1) })).resolves.toHaveLength(125);
+    await expect(getIds('executable')).resolves.toHaveLength(375);
+  });
+
+  it('keeps the requests of each deployment apart', async () => {
+    const request = makeRequest();
+    await addBlock(1, [request]);
+    makeStore({ deployment: { ...deployment, vault: EthAddress.fromNumber(4) } });
+    await expect(getProposedNumber()).resolves.toEqual(0);
+    await expect(getIds('all')).resolves.toEqual([]);
+    await expect(store.get(request.id)).resolves.toBeUndefined();
+
+    makeStore();
+    await expect(getIds('all')).resolves.toEqual([request.id]);
+  });
+
+  it('saves a change even if whoever hears about it fails', async () => {
+    const request = makeRequest();
+    makeStore({
+      onChange: () => {
+        throw new Error('listener failed');
+      },
+    });
+    await addBlock(1, [request]);
+    await expect(getIds('all')).resolves.toEqual([request.id]);
+  });
+});

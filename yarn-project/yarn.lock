@@ -2040,6 +2040,7 @@ __metadata:
   dependencies:
     "@aztec-labs/ethereum": "workspace:^"
     "@aztec-labs/foundation": "workspace:^"
+    "@aztec-labs/kv-store": "workspace:^"
     "@aztec-labs/node-keystore": "workspace:^"
     "@aztec-labs/node-lib": "workspace:^"
     "@aztec-labs/relay-lib": "workspace:^"
@@ -2054,6 +2055,7 @@ __metadata:
     tslib: "npm:^2.4.0"
     typescript: "npm:^5.3.3"
     viem: "npm:2.57.1"
+    zod: "npm:~4.6.7"
   languageName: unknown
   linkType: soft
 

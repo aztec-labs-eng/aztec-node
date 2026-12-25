@@ -4,4 +4,6 @@ export * from './factory.js';
 export * from './publisher-lease.js';
 export * from './publisher-pool.js';
 export * from './relayer-service.js';
+export * from './request.js';
+export * from './request-store.js';
 export * from './settings.js';
