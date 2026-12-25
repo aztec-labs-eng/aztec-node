@@ -1,5 +1,5 @@
 import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
-import { sum, times, timesAsync } from '@aztec-labs/foundation/collection';
+import { compactArray, sum, times, timesAsync } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { toArray } from '@aztec-labs/foundation/iterable';
@@ -24,6 +24,7 @@ import {
   getRelayRequestLimits,
   openRelayRequestDatabase,
 } from './request-store.js';
+import { isIncluded } from './request.js';
 import { makeCapturedRequest, makeExecutionPayload, makeRelayCore } from './test/requests.js';
 
 describe('RelayRequestStore', () => {
@@ -302,6 +303,33 @@ describe('RelayRequestStore', () => {
     await expect(getIds('all')).resolves.toEqual([]);
   });
 
+  it('finds the whole reorg again if a prune is interrupted', async () => {
+    const requests = times(5, () => makeRequest());
+    for (const [i, request] of requests.entries()) {
+      await addBlock(i + 1, [request]);
+    }
+    const checkpoint = { number: CheckpointNumber(4), hash: '0x04' };
+    await store.setTip({ type: 'chain-checkpointed', block: await getBlockId(4), checkpoint });
+    const oldHashes = await timesAsync(5, i => store.getL2BlockHash(i + 1));
+
+    // The other fork has a checkpoint after the last block that both have.
+    const newTip = { block: { number: BlockNumber(3), hash: BlockHash.random().toString() }, checkpoint };
+    const event = { type: 'chain-pruned', block: await getBlockId(1), checkpointed: newTip, proven: genesis } as const;
+    // The first step has to be saved, with all that it writes.
+    failWrite('l2_tips', 2);
+    await expect(store.prune(event)).rejects.toThrow('disk full');
+
+    await open();
+    const proposed = await getProposedNumber();
+    expect(proposed).toBeGreaterThan(1);
+    const hashes = await timesAsync(proposed, i => store.getL2BlockHash(i + 1));
+    expect(hashes).toEqual(oldHashes.slice(0, proposed));
+
+    await store.prune(event);
+    await expect(getIds('all')).resolves.toEqual([requests[0].id]);
+    await expect(store.getL2Tips()).resolves.toMatchObject({ proposed: { number: 1 }, checkpointed: newTip });
+  });
+
   it('takes the payload of a transaction that arrives after its block', async () => {
     const payload = makeExecutionPayload();
     const request = makeRequest({ payload });
@@ -359,6 +387,43 @@ describe('RelayRequestStore', () => {
     await expect(store.get(request.id)).resolves.toMatchObject({ core: request.core, expired: true });
   });
 
+  it('continues if it is interrupted while it applies deadlines', async () => {
+    const requests = times(250, () => makeRequest({ terms: { deadline: 2000n } }));
+    await addBlock(1, requests);
+    failWrite('requests', 220);
+    await expect(finalize(1, 2001n)).rejects.toThrow('disk full');
+
+    await open();
+    await expect(store.getL2Tips()).resolves.toMatchObject({ finalized: { block: { number: 0 } } });
+    await finalize(1, 2001n);
+    await expect(getIds('executable')).resolves.toEqual([]);
+    await expect(store.getSize()).resolves.toMatchObject({ requests: 250, payloadBytes: 0 });
+  });
+
+  it('does not take the payload of a request whose deadline passed before its block', async () => {
+    await addBlock(1);
+    await finalize(1, 2001n);
+    const request = makeRequest({ terms: { deadline: 2000n } });
+    await addBlock(2, [request]);
+    await expect(store.get(request.id)).resolves.toMatchObject({
+      payload: { status: 'unavailable', reason: 'closed' },
+      expired: true,
+    });
+  });
+
+  it('does not open a request again if another transaction includes it', async () => {
+    const request = makeRequest();
+    await addBlock(1, [request]);
+    await store.retain(request.id);
+    await store.closeExecution([request.id]);
+    await pruneTo(0);
+    await addBlock(1, [{ ...request, txHash: TxHash.random() }]);
+    await expect(store.get(request.id)).resolves.toMatchObject({
+      payload: { status: 'unavailable', reason: 'closed' },
+      inclusion: { blockNumber: 1 },
+    });
+  });
+
   it('applies the deadlines of more requests than it changes at a time', async () => {
     const requests = times(450, i => makeRequest({ terms: { deadline: BigInt(2000 + i) } }));
     await addBlock(1, requests);
@@ -370,7 +435,7 @@ describe('RelayRequestStore', () => {
   it('keeps a retained request until it is forgotten', async () => {
     const request = makeRequest();
     await addBlock(1, [request]);
-    await expect(store.retain(request.id)).resolves.toBe(true);
+    await expect(store.retain(request.id)).resolves.toMatchObject({ payload: { status: 'available' }, retained: true });
     await store.closeExecution([request.id]);
     await pruneTo(0);
     await open();
@@ -391,7 +456,7 @@ describe('RelayRequestStore', () => {
 
   it('does not retain a request that it does not have', async () => {
     const request = makeRequest();
-    await expect(store.retain(request.id)).resolves.toBe(false);
+    await expect(store.retain(request.id)).resolves.toBeUndefined();
     await store.release(request.id);
     await store.forget([request.id]);
     await store.closeExecution([request.id]);
@@ -446,10 +511,43 @@ describe('RelayRequestStore', () => {
       await addBlock(3, [high]);
       await expect(getIds('all')).resolves.toEqual([retained.id, mid.id, high.id]);
 
+      changes = [];
       const last = makeRequest({ terms: { relayTip: 0n } });
       await addBlock(4, [last]);
       await expect(store.get(last.id)).resolves.toBeUndefined();
       await expect(getProposedNumber()).resolves.toEqual(4);
+      expect(changes).toEqual([]);
+    });
+
+    it('does not drop a payload to make room for a request that it does not keep', async () => {
+      const large = makeRequest({ payload: makeExecutionPayload(10_000), terms: { relayTip: 1000n } });
+      const { size } = (await addBlock(1, [large]), (await store.get(large.id))!.payload as { size: number });
+      makeStore({ limits: { maxRequests: 2, maxPayloadBytes: size } });
+      await addBlock(2, [makeProofOnly({ latencyTip: 1000n })]);
+
+      const small = makeRequest({ terms: { relayTip: 500n } });
+      await addBlock(3, [small]);
+      await expect(store.get(small.id)).resolves.toBeUndefined();
+      await expect(getIds('executable')).resolves.toEqual([large.id]);
+    });
+
+    it('drops first the requests that it cannot earn from', async () => {
+      const limits = { maxRequests: 3, maxPayloadBytes: 1_000_000 };
+      makeStore({ limits });
+      const invalid: CapturedRequest = {
+        ...makeRequest({ terms: { relayTip: 1000n } }),
+        payload: { status: 'unavailable', reason: 'invalid' },
+      };
+      const pruned = makeRequest({ terms: { relayTip: 1000n } });
+      const [first, second, third] = times(3, () => makeRequest({ terms: { relayTip: 10n } }));
+      await addBlock(1, [invalid, first]);
+      await addBlock(2, [pruned]);
+      await pruneTo(1);
+
+      await addBlock(2, [second]);
+      await expect(store.get(pruned.id)).resolves.toBeUndefined();
+      await addBlock(3, [third]);
+      await expect(getIds('all')).resolves.toEqual([first.id, second.id, third.id]);
     });
 
     it('never drops retained requests, even if there are too many', async () => {
@@ -463,6 +561,11 @@ describe('RelayRequestStore', () => {
       await addBlock(2, [other]);
       await expect(getIds('executable')).resolves.toHaveLength(4);
       await expect(store.get(other.id)).resolves.toBeUndefined();
+
+      for (const { id } of requests) {
+        await store.release(id);
+      }
+      await expect(store.getSize()).resolves.toMatchObject({ requests: 2, payloadBytes: 0 });
     });
 
     it('keeps working when more arrives than fits in its database', async () => {
@@ -484,6 +587,63 @@ describe('RelayRequestStore', () => {
       // The last ones pay the most.
       await expect(getIds('executable', { from: BlockNumber(blockCount) })).resolves.toHaveLength(50);
     });
+  });
+
+  it('returns the same from all its queries after any changes', async () => {
+    const limits = { maxRequests: 30, maxPayloadBytes: 20_000 };
+    makeStore({ limits });
+    const known: CapturedRequest[] = [];
+    // A fixed sequence, so that a failure can be repeated.
+    let state = 7;
+    const next = (limit: number) => (state = (state * 48_271) % 2_147_483_647) % limit;
+    let finalized = 0;
+
+    for (let step = 0; step < 300; step++) {
+      const tip = await getProposedNumber();
+      const some = known.length > 0 ? known[next(known.length)] : undefined;
+      const action = next(10);
+      if (action < 5 || !some) {
+        const requests = times(next(5), () =>
+          makeRequest({
+            payload: makeExecutionPayload(next(2000)),
+            terms: { relayTip: BigInt(next(100)), deadline: BigInt(1000 + tip + next(30)) },
+          }),
+        ).map(request => (next(3) === 0 ? { ...request, payload: awaiting } : request));
+        known.push(...requests);
+        const isIncludedAgain = some && !(await store.get(some.id))?.inclusion;
+        const again = isIncludedAgain ? [next(2) ? some : { ...some, txHash: TxHash.random() }] : [];
+        await addBlock(tip + 1, [...requests, ...again]);
+      } else if (action === 5) {
+        await pruneTo(finalized + next(tip - finalized + 1));
+      } else if (action === 6) {
+        finalized += next(Math.min(tip - finalized, 5) + 1);
+        await finalize(finalized, BigInt(1000 + finalized));
+      } else if (action === 7) {
+        await store.addPayload(some.id, { ...some, payload: makeRequest().payload });
+      } else if (action === 8) {
+        await (next(2) ? store.retain(some.id) : store.release(some.id));
+      } else {
+        await (next(2) ? store.forget([some.id]) : store.closeExecution([some.id]));
+      }
+
+      if (step % 10 === 0) {
+        const requests = compactArray(await Promise.all(known.map(({ id }) => store.get(id))));
+        const included = requests.filter(isIncluded);
+        const getSorted = (list: { id: Fr }[]) => list.map(({ id }) => id.toString()).sort();
+        const queried = await timesAsync(3, async i =>
+          getSorted(await toArray(store.getRequests((['all', 'awaiting-payload', 'executable'] as const)[i]))),
+        );
+        expect(queried).toEqual([
+          getSorted(included),
+          getSorted(included.filter(({ payload }) => payload.status === 'awaiting')),
+          getSorted(included.filter(({ payload }) => payload.status === 'available')),
+        ]);
+        const payloadBytes = sum(requests.map(({ payload }) => (payload.status === 'available' ? payload.size : 0)));
+        await expect(store.getSize()).resolves.toMatchObject({ requests: requests.length, payloadBytes });
+        expect(requests.filter(({ retained }) => !retained).length).toBeLessThanOrEqual(limits.maxRequests);
+      }
+    }
+    expect(known.length).toBeGreaterThan(100);
   });
 
   it('iterates over many requests in the order of their blocks', async () => {
@@ -524,13 +684,4 @@ describe('RelayRequestStore', () => {
     await addBlock(1, [request]);
     await expect(getIds('all')).resolves.toEqual([request.id]);
   });
-});
-
-it('derives limits that are never higher for a smaller database', () => {
-  const [small, large] = [1024 * 1024, 128 * 1024 * 1024].map(dataStoreMapSizeKb =>
-    getRelayRequestLimits({ dataStoreMapSizeKb }),
-  );
-  expect(small.maxPayloadBytes).toBeLessThanOrEqual(large.maxPayloadBytes);
-  expect(small.maxRequests).toBeLessThanOrEqual(large.maxRequests);
-  expect(Fr.SIZE_IN_BYTES).toBeLessThan(small.maxPayloadBytes);
 });

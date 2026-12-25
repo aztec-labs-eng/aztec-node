@@ -84,11 +84,11 @@ A payload can be missing, for example because the node never got the transaction
 
 Whoever uses the requests reports what the store cannot know:
 
-- **`retain`** before executing a request. From then on, nothing but `forget` removes it. `release` undoes it.
+- **`retain`** before executing a request. It returns the request as it is at that moment, to check that it can still be executed. From then on, nothing but `forget` removes it. `release` undoes it.
 - **`closeExecution`** when nobody can execute a request any more, such as when someone else already did.
 - **`forget`** once a request is settled in a final L1 block.
 
-Anyone can send many requests with large payloads for the fee of an L2 transaction, so the store has limits: 1 GiB of payloads and 100,000 requests, or less with a low `DATA_STORE_MAP_SIZE_KB`. When it is full, it first drops the payloads with the lowest relay tip for their size, and the requests that are past all their deadlines, followed by those with the lowest tips. It never drops what is retained.
+Anyone can send many requests with large payloads for the fee of an L2 transaction, so the store has limits: 1 GiB of payloads and 100,000 requests, or less with a low `DATA_STORE_MAP_SIZE_KB`. When it is full, it first drops requests that are past all their deadlines or whose block was pruned, and then the ones with the lowest tips that can still be earned. If the payloads still do not fit, it drops the ones with the lowest relay tip for their size and keeps their requests. It never drops what is retained.
 
 Each change is saved whole or not at all. If the disk is full or the store fails, it stays at the last block that it saved, and can go on from there. If it cannot be opened, the relayer does not run.
 

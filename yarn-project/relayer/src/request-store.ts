@@ -83,7 +83,8 @@ type RequestIndex = {
 
 type Totals = { requests: number; payloadBytes: number };
 
-type ChangedIds = { updated: Set<string>; removed: Set<string> };
+/** Whether each request that changed was in the store before the change, and whether it is there after it. */
+type ChangedIds = Map<string, { before: boolean; after: boolean }>;
 
 /**
  * Opens the database of the requests in the data directory. Throws if there is one that cannot be read, since it has what
@@ -122,9 +123,9 @@ export function getRelayRequestLimits({
  * has to settle it. Then:
  * - `forget` removes it, once it is settled for good. Nothing else removes a request that is retained.
  * - Its payload goes earlier, when nobody can execute it any more.
- * - If the store is full, it drops first the payloads with the lowest relay tip for their size, and the requests past all
- *   their deadlines followed by those with the lowest tips. An attacker can only push a request out by filling the store
- *   with others that lock more in tips.
+ * - If the store is full, it drops first what is past all its deadlines or no longer in the chain. Then go the requests
+ *   with the lowest tips that can still be earned, and the payloads with the lowest relay tip for their size. An attacker
+ *   can only push a request out by filling the store with others that lock more in tips.
  */
 export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   private readonly limits: RelayRequestLimits;
@@ -135,6 +136,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   private readonly requests: AztecAsyncMap<string, string>; // key: request ID, value: StoredRelayRequest as JSON
   private readonly payloads: AztecAsyncMap<string, Uint8Array>; // key: request ID, value: fields of the payload
   private readonly totals: AztecAsyncSingleton<Totals>;
+  private readonly finalTimestamp: AztecAsyncSingleton<string>; // of the last final L2 block, in seconds
 
   private readonly byBlock: Record<RelayRequestFilter, RequestIndex>;
   private readonly byDeadline: RequestIndex;
@@ -161,6 +163,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     this.requests = store.openMap(`${domain}_requests`);
     this.payloads = store.openMap(`${domain}_payloads`);
     this.totals = store.openSingleton(`${domain}_totals`);
+    this.finalTimestamp = store.openSingleton(`${domain}_final_timestamp`);
     this.byBlock = {
       all: openIndex('by_block', request => request.inclusion?.blockNumber),
       'awaiting-payload': openIndex('awaiting_payload', ({ payload, inclusion }) =>
@@ -195,6 +198,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   public async addBlock(block: L2Block, captured: CapturedRequest[]): Promise<void> {
     const blockHash = (await block.hash()).toString();
     await this.commit(async changes => {
+      const finalTimestamp = await this.getFinalTimestamp();
       for (const { txIndexInBlock, messageIndexInTx, payload, ...request } of captured) {
         const inclusion: RelayRequestInclusion = {
           blockNumber: block.number,
@@ -207,17 +211,21 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
         };
         await this.update(
           request.id.toString(),
-          current =>
-            // Another transaction can refer to other messages with the same request, so its payload is another one.
-            current?.txHash.equals(request.txHash)
+          current => {
+            // Another transaction can refer to other messages with the same request, so its payload is another one. But
+            // what closes a request does so for all transactions.
+            const isClosed = current?.payload.status === 'unavailable' && current.payload.reason === 'closed';
+            const next = current?.txHash.equals(request.txHash)
               ? { ...addCaptured(current, { ...request, payload }), inclusion }
               : {
                   ...request,
                   inclusion,
-                  payload: getPayloadState(payload),
+                  payload: isClosed ? current.payload : getPayloadState(payload),
                   retained: current?.retained ?? false,
                   expired: false,
-                },
+                };
+            return applyDeadlines(next, finalTimestamp);
+          },
           changes,
           payload,
         );
@@ -260,21 +268,32 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     let isDone = false;
     while (!isDone) {
       isDone = await this.commit(async changes => {
-        const range = { start: [event.block.number + 1] as [number], reverse: true, limit: 1 };
-        const [last] = await toArray(this.byBlock.all.map.valuesAsync(range));
-        if (!last) {
-          await this.tips.handleBlockStreamEvent(event);
-          return true;
+        while (true) {
+          const range = { start: [event.block.number + 1] as [number], reverse: true, limit: 1 };
+          const [last] = await toArray(this.byBlock.all.map.valuesAsync(range));
+          if (!last) {
+            await this.tips.handleBlockStreamEvent(event);
+            return true;
+          }
+          const blockNumber = Number(last[0]);
+          for (const id of await this.getIds(this.byBlock.all, { start: [blockNumber] })) {
+            await this.update(id, current => current && { ...current, inclusion: undefined }, changes);
+          }
+          const previous = BlockNumber(blockNumber - 1);
+          const hash = previous > event.block.number ? await this.tips.getL2BlockHash(previous) : undefined;
+          if (hash) {
+            // The other tips in the event are of the new chain. With their hashes saved before the prune is complete, the
+            // stream would take the old blocks below them for blocks of the new chain, and not prune them any more.
+            const { checkpointed, proven } = await this.tips.getL2Tips();
+            await this.tips.handleBlockStreamEvent({
+              type: 'chain-pruned',
+              block: { number: previous, hash },
+              checkpointed,
+              proven,
+            });
+            return false;
+          }
         }
-        const blockNumber = Number(last[0]);
-        for (const id of await this.getIds(this.byBlock.all, { start: [blockNumber] })) {
-          await this.update(id, current => current && { ...current, inclusion: undefined }, changes);
-        }
-        const hash = await this.tips.getL2BlockHash(BlockNumber(blockNumber - 1));
-        if (hash) {
-          await this.tips.handleBlockStreamEvent({ ...event, block: { number: BlockNumber(blockNumber - 1), hash } });
-        }
-        return false;
       });
     }
   }
@@ -286,35 +305,33 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
    * nothing can still happen on L1 before this time.
    */
   public async finalize(event: ChainEvent<'chain-finalized'>, timestamp: bigint): Promise<void> {
+    // Saved first, so that no request that arrives from now on misses it.
+    await this.finalTimestamp.set(timestamp.toString());
     await this.updateUpTo(this.byBlock['awaiting-payload'], event.block.number + 1, current => ({
       ...current,
       payload: { status: 'unavailable', reason: 'not-seen' },
     }));
-    // Deadlines are inclusive.
-    await this.updateUpTo(this.byDeadline, Number(timestamp), current => {
-      const { deadline, latencyDeadline } = unpackRelayTerms(current.core);
-      return {
-        ...current,
-        payload: deadline < timestamp ? closePayload(current.payload) : current.payload,
-        expired: deadline < timestamp && latencyDeadline < timestamp,
-      };
-    });
+    await this.updateUpTo(this.byDeadline, Number(timestamp), current => applyDeadlines(current, timestamp));
     await this.tips.handleBlockStreamEvent(event);
   }
 
   // Outcomes
 
   /**
-   * Keeps a request until it is forgotten, even if the store is full or its block is pruned. Call it before executing the
-   * request, and do not execute it if this returns false: the request is no longer here.
+   * Keeps a request until it is forgotten, even if the store is full or its block is pruned. Call it before execution.
+   * @returns The request as it is now, or undefined if it is no longer here. Do not execute it if it is not included any
+   * more, or if its payload is not available.
    */
-  public async retain(id: Fr): Promise<boolean> {
-    return (await this.setRetained(id, true)) !== undefined;
+  public retain(id: Fr): Promise<RelayRequest | undefined> {
+    return this.commit(changes => this.setRetained(id, true, changes));
   }
 
   /** Undoes `retain`, once it is certain that the relayer did not execute the request. */
   public async release(id: Fr): Promise<void> {
-    await this.setRetained(id, false);
+    await this.commit(async changes => {
+      await this.setRetained(id, false, changes);
+      await this.enforceLimits(changes);
+    });
   }
 
   /** Drops the payloads of requests that nobody can execute any more, such as those with a final receipt on L1. */
@@ -382,12 +399,13 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
 
   /** Runs a change in a transaction, and reports it once it is saved. */
   private async commit<T>(change: (changes: ChangedIds) => Promise<T>): Promise<T> {
-    const changes: ChangedIds = { updated: new Set(), removed: new Set() };
+    const changes: ChangedIds = new Map();
     const result = await this.store.transactionAsync(() => change(changes));
-    if (changes.updated.size > 0 || changes.removed.size > 0) {
-      const toIds = (ids: Set<string>) => [...ids].map(id => Fr.fromString(id));
+    const updated = [...changes].filter(([, { after }]) => after).map(([id]) => Fr.fromString(id));
+    const removed = [...changes].filter(([, { before, after }]) => before && !after).map(([id]) => Fr.fromString(id));
+    if (updated.length > 0 || removed.length > 0) {
       try {
-        this.onChange({ updated: toIds(changes.updated), removed: toIds(changes.removed) });
+        this.onChange({ updated, removed });
       } catch (err) {
         this.log.error('Error handling a change of the relay requests', err);
       }
@@ -449,8 +467,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
       payloadBytes: totals.payloadBytes + getPayloadSize(next) - getPayloadSize(current),
     });
 
-    changes[next ? 'updated' : 'removed'].add(id);
-    changes[next ? 'removed' : 'updated'].delete(id);
+    changes.set(id, { before: changes.get(id)?.before ?? current !== undefined, after: next !== undefined });
     return next;
   }
 
@@ -482,19 +499,24 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     } while (count === BATCH_SIZE);
   }
 
-  private setRetained(id: Fr, retained: boolean): Promise<RelayRequest | undefined> {
-    return this.commit(changes =>
-      this.update(
-        id.toString(),
-        current => (!current || current.retained === retained ? current : { ...current, retained }),
-        changes,
-      ),
+  private setRetained(id: Fr, retained: boolean, changes: ChangedIds): Promise<RelayRequest | undefined> {
+    return this.update(
+      id.toString(),
+      current => (!current || current.retained === retained ? current : { ...current, retained }),
+      changes,
     );
   }
 
   /** Drops what the store has no room for. */
   private async enforceLimits(changes: ChangedIds): Promise<void> {
     const { maxPayloadBytes, maxRequests } = this.limits;
+
+    // Requests go first, so that one that does not stay does not push out the payload of another.
+    const excess = (await this.getTotals()).requests - maxRequests;
+    const ids = excess > 0 ? await this.getIds(this.byValue, { limit: excess }) : [];
+    for (const id of ids) {
+      await this.update(id, () => undefined, changes);
+    }
 
     const payload: PayloadState = { status: 'unavailable', reason: 'dropped' };
     let payloadCount = 0;
@@ -510,12 +532,6 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
         await this.update(id, current => current && { ...current, payload }, changes);
         payloadCount++;
       }
-    }
-
-    const excess = (await this.getTotals()).requests - maxRequests;
-    const ids = excess > 0 ? await this.getIds(this.byValue, { limit: excess }) : [];
-    for (const id of ids) {
-      await this.update(id, () => undefined, changes);
     }
 
     if (payloadCount > 0 || ids.length > 0) {
@@ -536,6 +552,10 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
 
   private async read(id: string): Promise<RelayRequest | undefined> {
     return parseRequest(id, await this.requests.getAsync(id));
+  }
+
+  private async getFinalTimestamp(): Promise<bigint> {
+    return BigInt((await this.finalTimestamp.getAsync()) ?? 0);
   }
 
   private async getTotals(): Promise<Totals> {
@@ -595,6 +615,16 @@ function closePayload(payload: PayloadState): PayloadState {
     : payload;
 }
 
+/** Closes what can no longer happen on L1 once all its blocks before a time are final. Deadlines are inclusive. */
+function applyDeadlines(request: RelayRequest, finalTimestamp: bigint): RelayRequest {
+  const { deadline, latencyDeadline } = unpackRelayTerms(request.core);
+  return {
+    ...request,
+    payload: deadline < finalTimestamp ? closePayload(request.payload) : request.payload,
+    expired: deadline < finalTimestamp && latencyDeadline < finalTimestamp,
+  };
+}
+
 /** Returns the next deadline after which something about the request changes. */
 function getNextDeadline({ core, payload, expired }: RelayRequest): number | undefined {
   const { deadline, latencyDeadline } = unpackRelayTerms(core);
@@ -605,17 +635,22 @@ function getNextDeadline({ core, payload, expired }: RelayRequest): number | und
 }
 
 /** Orders the requests that can be dropped. The first ones go first. */
-function getRequestRank({ core, retained, expired }: RelayRequest): string | undefined {
+function getRequestRank({ core, payload, inclusion, retained, expired }: RelayRequest): string | undefined {
+  if (retained) {
+    return undefined;
+  }
   const { relayTip, latencyTip } = unpackRelayTerms(core);
-  return retained ? undefined : `${expired ? 0 : 1}${toSortable(relayTip + latencyTip)}`;
+  const isExecutable = payload.status === 'available' || payload.status === 'awaiting';
+  return `${expired || !inclusion ? 0 : 1}${toSortable(latencyTip + (isExecutable ? relayTip : 0n))}`;
 }
 
 /** Orders the payloads that can be dropped. The first ones go first. */
-function getPayloadRank({ core, payload, retained }: RelayRequest): string | undefined {
+function getPayloadRank({ core, payload, inclusion, retained }: RelayRequest): string | undefined {
   if (payload.status !== 'available' || retained) {
     return undefined;
   }
-  return toSortable((unpackRelayTerms(core).relayTip << 32n) / BigInt(Math.max(payload.size, 1)));
+  const tipPerByte = (unpackRelayTerms(core).relayTip << 32n) / BigInt(Math.max(payload.size, 1));
+  return `${inclusion ? 1 : 0}${toSortable(tipPerByte)}`;
 }
 
 /** Writes a value of up to 128 bits so that its text has the same order. */
