@@ -38,7 +38,7 @@ import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } fro
 import { FakeL1 } from './test/fake_l1.js';
 import { FakeSender, type SendBehavior } from './test/fake_sender.js';
 import { TestL2Chain } from './test/l2_chain.js';
-import { makeCapturedRequest, makeExecutionPayload } from './test/requests.js';
+import { makeCapturedRequest, makeExecutionPayload, makeRelayCore } from './test/requests.js';
 import { type RelayWorkerConfig, resolveRelayWorkerConfig } from './worker-config.js';
 
 const SLOT_S = 12;
@@ -346,6 +346,8 @@ describe('RelayWorker', () => {
       await addRequest({}, makePayload(resolved));
       await mine();
       const { requestCount } = l1;
+      const proofOnly = makeCapturedRequest(deployment, { core: makeRelayCore(undefined) });
+      await include([{ ...proofOnly, payload: { status: 'none' } }]);
       dateProvider.advanceTime(SLOT_S);
       await worker.sync();
       expect(l1.requestCount).toEqual(requestCount);

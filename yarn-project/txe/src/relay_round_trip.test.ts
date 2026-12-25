@@ -38,6 +38,7 @@ import {
   type RelayRequestFacts,
   type RelayRequestRecord,
   buildFinalizeWithdrawalRequest,
+  buildProofRequest,
   buildRelayCall,
   buildRetryRequest,
   buildSettlementItem,
@@ -720,6 +721,25 @@ describeWithAnvil('relay round trip', () => {
     await collect(feeRecipient);
     expect(await getTokens(prover)).toEqual(2700n);
     expect((await getTokens(feeRecipient)) - balancesBefore.feeRecipient).toEqual(300n);
+    await expectBacked();
+  });
+
+  it('returns the tip for a fast proof to the app if nobody records the proof in time', async () => {
+    const deposited = await fundApp('private');
+    const context = await makeContext();
+    const latencyDeadline = context.anchorTimestamp + 6n * HOUR;
+    const { core } = buildProofRequest(context, { latencyTip: 3000n, latencyDeadline });
+    const tx = await callApp('request_fast_proof', context.salt, 3000n, latencyDeadline);
+    expect(await readRequest(tx)).toEqual({ core, payload: undefined, reservation: 3000n });
+
+    const epoch = await proveEpoch();
+    await warpTo(latencyDeadline + 1n);
+    await sendToL1(vault, encodeFunctionData({ abi: RelayVaultAbi, functionName: 'recordProvenCheckpoint' }));
+    expect(await settle(epoch, tx)).toMatchObject({ payee: zeroAddress, gasPayment: 0n, sponsorCredit: 3000n });
+    await expectBacked();
+
+    await deliverCredit(await pushCredits(), 'public');
+    expect(await getAppBalance()).toEqual(deposited);
     await expectBacked();
   });
 
