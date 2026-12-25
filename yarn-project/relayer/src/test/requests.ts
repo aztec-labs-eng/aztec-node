@@ -1,0 +1,86 @@
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import {
+  type ExecutionPayload,
+  type RelayCore,
+  type RelayDeployment,
+  RelayPayloadType,
+  type RelayTerms,
+  computeLedgerMessageLeaf,
+  computePayloadHash,
+  computeRelayRequestId,
+  encodeExecutionPayload,
+  packRelayTerms,
+} from '@aztec-labs/relay-lib';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { TxHash } from '@aztec-labs/stdlib/tx';
+import { Buffer } from 'buffer';
+
+import type { CapturedRequest } from '../request-store.js';
+
+/** Returns a vanilla call with fixed arguments of the given length. */
+export function makeExecutionPayload(fixedArgsLength = 32): ExecutionPayload {
+  return {
+    payloadType: RelayPayloadType.VANILLA,
+    target: EthAddress.random(),
+    selector: 0x11223344,
+    flags: 0,
+    fixedArgs: Buffer.alloc(fixedArgsLength, 7),
+    messages: [],
+    handlerData: Buffer.alloc(0),
+  };
+}
+
+/** Returns a core with a random salt. Without a payload, it only rewards a fast proof. */
+export function makeRelayCore(payload: ExecutionPayload | undefined, terms: Partial<RelayTerms> = {}): RelayCore {
+  const executionTerms = {
+    maxTotalGasLimit: 300_000,
+    maxArgsLen: 65_536,
+    maxAztecPerGas: 100n,
+    maxPriorityAztecPerGas: 10n,
+    relayTip: 200n,
+    deadline: 5000n,
+    latencyTip: 0n,
+    latencyDeadline: 0n,
+  };
+  const proofOnlyTerms = {
+    maxTotalGasLimit: 0,
+    maxArgsLen: 0,
+    maxAztecPerGas: 0n,
+    maxPriorityAztecPerGas: 0n,
+    relayTip: 0n,
+    deadline: 0n,
+    latencyTip: 300n,
+    latencyDeadline: 5000n,
+  };
+  return {
+    app: AztecAddress.fromNumberUnsafe(4),
+    salt: Fr.random(),
+    payloadHash: payload ? computePayloadHash(payload) : Fr.ZERO,
+    ...packRelayTerms({ executionAuthorityId: 0, ...(payload ? executionTerms : proofOnlyTerms), ...terms }),
+  };
+}
+
+/** Returns a request as it is captured from a full transaction. */
+export function makeCapturedRequest(
+  deployment: RelayDeployment,
+  {
+    payload = makeExecutionPayload(),
+    terms,
+    ...overrides
+  }: { payload?: ExecutionPayload; terms?: Partial<RelayTerms> } & Partial<Omit<CapturedRequest, 'payload'>> = {},
+): CapturedRequest {
+  const core = overrides.core ?? makeRelayCore(payload, terms);
+  const id = computeRelayRequestId(core, deployment);
+  return {
+    id,
+    core,
+    messageHash: computeLedgerMessageLeaf(id, deployment),
+    txHash: TxHash.random(),
+    anchorTimestamp: 900n,
+    txIndexInBlock: 0,
+    messageIndexInTx: 0,
+    payload: { status: 'available', fields: encodeExecutionPayload(payload) },
+    ...overrides,
+  };
+}

@@ -1,0 +1,132 @@
+import {
+  type BlockNumber,
+  BlockNumberSchema,
+  type CheckpointNumber,
+  CheckpointNumberSchema,
+  type IndexWithinCheckpoint,
+  IndexWithinCheckpointSchema,
+} from '@aztec-labs/foundation/branded-types';
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { type ZodFor, optional, schemas } from '@aztec-labs/foundation/schemas';
+import {
+  RELAY_ERROR_REASONS,
+  type RelayCore,
+  type RelayErrorReason,
+  relayCoreFromFields,
+  relayCoreToFields,
+} from '@aztec-labs/relay-lib';
+import { TxHash } from '@aztec-labs/stdlib/tx';
+import { z } from 'zod';
+
+/** Where the L2 chain has a request, and the position of its payment message among the L2-to-L1 messages. */
+export type RelayRequestInclusion = {
+  blockNumber: BlockNumber;
+  blockHash: string;
+  /** In seconds. */
+  blockTimestamp: bigint;
+  checkpointNumber: CheckpointNumber;
+  indexWithinCheckpoint: IndexWithinCheckpoint;
+  txIndexInBlock: number;
+  messageIndexInTx: number;
+};
+
+const UNAVAILABLE_PAYLOAD_REASONS = ['not-seen', 'invalid', 'unsupported', 'closed', 'dropped'] as const;
+
+/**
+ * Why a request has no payload to execute:
+ * - `not-seen`: its block is final, and the full transaction never reached this node.
+ * - `invalid`: what its transaction carries is not a payload, or not the one that the request commits to.
+ * - `unsupported`: no handler of this version accepts it.
+ * - `closed`: nobody can execute it any more, because its deadline passed or because it was reported.
+ * - `dropped`: the store was full.
+ */
+export type UnavailablePayloadReason = (typeof UNAVAILABLE_PAYLOAD_REASONS)[number];
+
+/** A payload that is not in the store, at least for now. */
+export type MissingPayload =
+  /** The request only rewards a fast proof. */
+  | { status: 'none' }
+  /** The full transaction can still arrive. */
+  | { status: 'awaiting' }
+  /** There is nothing to execute, and only another transaction with the same request can change it. */
+  | { status: 'unavailable'; reason: UnavailablePayloadReason; detail?: RelayErrorReason };
+
+/** Whether the store has the payload of a request. */
+export type PayloadState = MissingPayload | { status: 'available'; /** In bytes. */ size: number };
+
+/** A relay request of the L2 chain, with what it takes to settle it. Its payload is read apart. */
+export type RelayRequest = {
+  id: Fr;
+  core: RelayCore;
+  /** Hash of the message by which the ledger sends the ID to the vault. */
+  messageHash: Fr;
+  /** Last transaction that included the request. Message references without a transaction are to messages of this one. */
+  txHash: TxHash;
+  /** Unset if the block was pruned and no other has included the request since. */
+  inclusion?: RelayRequestInclusion;
+  /** Time of the L2 block that the transaction was built on, in seconds. Unknown until the full transaction is seen. */
+  anchorTimestamp?: bigint;
+  payload: PayloadState;
+  /** Whether the relayer has to settle it, so that it cannot be dropped. */
+  retained: boolean;
+  /** Whether all its deadlines are before the last final L2 block. */
+  expired: boolean;
+};
+
+/** A request that is in the L2 chain. */
+export type IncludedRelayRequest = RelayRequest & { inclusion: RelayRequestInclusion };
+
+/** Returns whether the L2 chain has the request. */
+export function isIncluded(request: RelayRequest): request is IncludedRelayRequest {
+  return request.inclusion !== undefined;
+}
+
+type StoredRelayRequest = Omit<RelayRequest, 'id'>;
+
+const payloadStateSchema: ZodFor<PayloadState> = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('none') }),
+  z.object({ status: z.literal('awaiting') }),
+  z.object({
+    status: z.literal('unavailable'),
+    reason: z.enum(UNAVAILABLE_PAYLOAD_REASONS),
+    detail: optional(z.enum(RELAY_ERROR_REASONS)),
+  }),
+  z.object({ status: z.literal('available'), size: z.number().int().nonnegative() }),
+]);
+
+const inclusionSchema: ZodFor<RelayRequestInclusion> = z.object({
+  blockNumber: BlockNumberSchema,
+  blockHash: z.string(),
+  blockTimestamp: schemas.BigInt,
+  checkpointNumber: CheckpointNumberSchema,
+  indexWithinCheckpoint: IndexWithinCheckpointSchema,
+  txIndexInBlock: z.number().int().nonnegative(),
+  messageIndexInTx: z.number().int().nonnegative(),
+});
+
+/** Reads a request, except for its ID, from what {@link toStoredRequest} returns. */
+export const StoredRelayRequestSchema: ZodFor<StoredRelayRequest> = z.object({
+  core: z.array(schemas.Fr).transform(relayCoreFromFields),
+  messageHash: schemas.Fr,
+  txHash: TxHash.schema,
+  inclusion: optional(inclusionSchema),
+  anchorTimestamp: optional(schemas.BigInt),
+  payload: payloadStateSchema,
+  retained: z.boolean(),
+  expired: z.boolean(),
+});
+
+/** Converts a request to what is serialized under its ID. Its fields always have the same order. */
+export function toStoredRequest(request: RelayRequest) {
+  const { core, messageHash, txHash, inclusion, anchorTimestamp, payload, retained, expired } = request;
+  return {
+    core: relayCoreToFields(core),
+    messageHash,
+    txHash,
+    inclusion,
+    anchorTimestamp,
+    payload,
+    retained,
+    expired,
+  };
+}

@@ -71,6 +71,27 @@ Whoever decides what to send has two duties:
 - **Remember what work is done.** The pool only prevents repeating work until its outcome is final. After that, it accepts the same work again.
 - **Call `pool.attempts.forget`** for attempts with an irreversible outcome that are no longer needed. The pool keeps them until then, since it cannot tell when that is.
 
+## Requests
+
+The `RelayRequestStore` keeps the relay requests of the L2 chain in the `relayer-requests` directory, together with the last block that it took them from. Nothing fills it yet. It has two parts for each request:
+
+| Part | Used to | Kept |
+|---|---|---|
+| The five words of the request, its payment message and where the chain has it | Settle it | Until it is settled. Without its payload, a request whose block is pruned is removed, and comes back if another block includes it |
+| Its payload, which only the full transaction has | Execute it | Until its deadline passes in a final L2 block, also if its block is pruned |
+
+A payload can be missing, for example because the node never got the transaction. The request then says why, and can still be settled. A payload is only valid with the transaction that it came from, since it can refer to other messages of that transaction.
+
+Whoever uses the requests reports what the store cannot know:
+
+- **`retain`** before executing a request. From then on, nothing but `forget` removes it. `release` undoes it.
+- **`closeExecution`** when nobody can execute a request any more, such as when someone else already did.
+- **`forget`** once a request is settled in a final L1 block.
+
+Anyone can send many requests with large payloads for the fee of an L2 transaction, so the store has limits: 1 GiB of payloads and 100,000 requests, or less with a low `DATA_STORE_MAP_SIZE_KB`. When it is full, it first drops the payloads with the lowest relay tip for their size, and the requests that are past all their deadlines, followed by those with the lowest tips. It never drops what is retained.
+
+Each change is saved whole or not at all. If the disk is full or the store fails, it stays at the last block that it saved, and can go on from there. If it cannot be opened, the relayer does not run.
+
 ## Adding components
 
 The work of the relayer goes in `RelayerComponent`s, which `createRelayer` passes to the `RelayerService`. The service starts them in order once the vault is verified, and stops them in reverse, before the prover node, the p2p client and the archiver.

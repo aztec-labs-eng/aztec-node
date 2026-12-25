@@ -56,13 +56,15 @@
   "dependencies": {
     "@aztec-labs/ethereum": "workspace:^",
     "@aztec-labs/foundation": "workspace:^",
+    "@aztec-labs/kv-store": "workspace:^",
     "@aztec-labs/node-keystore": "workspace:^",
     "@aztec-labs/node-lib": "workspace:^",
     "@aztec-labs/relay-lib": "workspace:^",
     "@aztec-labs/stdlib": "workspace:^",
     "@aztec-labs/telemetry-client": "workspace:^",
     "tslib": "^2.4.0",
-    "viem": "2.57.1"
+    "viem": "2.57.1",
+    "zod": "~4.6.7"
   },
   "devDependencies": {
     "@jest/globals": "^30.0.0",

@@ -1,0 +1,624 @@
+import { BlockNumber } from '@aztec-labs/foundation/branded-types';
+import { chunk, compactArray, times } from '@aztec-labs/foundation/collection';
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { toArray } from '@aztec-labs/foundation/iterable';
+import { jsonParseWithSchema, jsonStringify } from '@aztec-labs/foundation/json-rpc';
+import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
+import { serializeToBuffer } from '@aztec-labs/foundation/serialize';
+import type { AztecAsyncKVStore, AztecAsyncMap, AztecAsyncSingleton, StoreSize } from '@aztec-labs/kv-store';
+import { L2TipsKVStore } from '@aztec-labs/kv-store/stores';
+import { createDurableStore } from '@aztec-labs/node-lib/factories';
+import {
+  type ExecutionPayload,
+  type RelayDeployment,
+  computeRelayDomain,
+  decodeRequestPayload,
+  unpackRelayTerms,
+} from '@aztec-labs/relay-lib';
+import type {
+  BlockHash,
+  L2Block,
+  L2BlockStreamEvent,
+  L2BlockStreamLocalDataProvider,
+  LocalL2Tips,
+} from '@aztec-labs/stdlib/block';
+import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
+import { Buffer } from 'buffer';
+
+import {
+  type IncludedRelayRequest,
+  type MissingPayload,
+  type PayloadState,
+  type RelayRequest,
+  type RelayRequestInclusion,
+  StoredRelayRequestSchema,
+  isIncluded,
+  toStoredRequest,
+} from './request.js';
+
+const REQUEST_STORE_NAME = 'relayer-requests';
+const REQUEST_STORE_SCHEMA_VERSION = 1;
+
+/** Requests that a transaction changes, or a query reads, at a time. */
+const BATCH_SIZE = 200;
+
+/** What the store can hold. Requests that the relayer has to settle count, but are never dropped. */
+export type RelayRequestLimits = {
+  maxRequests: number;
+  maxPayloadBytes: number;
+};
+
+/** What a transaction says about the execution of a request. */
+export type CapturedPayload = MissingPayload | { status: 'available'; /** As in the debit call. */ fields: Fr[] };
+
+/** A request found in a transaction of a block. */
+export type CapturedRequest = Pick<RelayRequest, 'id' | 'core' | 'messageHash' | 'txHash' | 'anchorTimestamp'> &
+  Pick<RelayRequestInclusion, 'txIndexInBlock' | 'messageIndexInTx'> & { payload: CapturedPayload };
+
+/** IDs of the requests that a change to the store added or updated, and of those that it removed. */
+export type RelayRequestChanges = { updated: Fr[]; removed: Fr[] };
+
+/** Which requests of the L2 chain to read. An `executable` one has its payload in the store. */
+export type RelayRequestFilter = 'all' | 'awaiting-payload' | 'executable';
+
+export type RelayRequestStoreOptions = {
+  deployment: RelayDeployment;
+  initialBlockHash: BlockHash;
+  limits: RelayRequestLimits;
+  /** Called after each change is saved. */
+  onChange?: (changes: RelayRequestChanges) => void;
+  log?: Logger;
+};
+
+type ChainEvent<T extends L2BlockStreamEvent['type']> = Extract<L2BlockStreamEvent, { type: T }>;
+
+type IndexKey = [rank: number | string, id: string];
+
+/** Orders the requests for which `getRank` returns something. */
+type RequestIndex = {
+  /** The value repeats the key, since iterating over the keys only returns the first part of each. */
+  map: AztecAsyncMap<IndexKey, IndexKey>;
+  getRank: (request: RelayRequest) => number | string | undefined;
+};
+
+type Totals = { requests: number; payloadBytes: number };
+
+type ChangedIds = { updated: Set<string>; removed: Set<string> };
+
+/**
+ * Opens the database of the requests in the data directory. Throws if there is one that cannot be read, since it has what
+ * is needed to collect what the relayer already earned.
+ */
+export function openRelayRequestDatabase(
+  config: Omit<DataStoreConfig, 'rollupAddress'>,
+  bindings?: LoggerBindings,
+): Promise<AztecAsyncKVStore> {
+  return createDurableStore(
+    REQUEST_STORE_NAME,
+    REQUEST_STORE_SCHEMA_VERSION,
+    'The store of relay requests',
+    config,
+    bindings,
+  );
+}
+
+/** Returns limits that keep the database below about 2 GB, and below the size at which it stops accepting changes. */
+export function getRelayRequestLimits({
+  dataStoreMapSizeKb,
+}: Pick<DataStoreConfig, 'dataStoreMapSizeKb'>): RelayRequestLimits {
+  const quarterBytes = dataStoreMapSizeKb * 256;
+  return {
+    maxPayloadBytes: Math.min(2 ** 30, quarterBytes),
+    // With its indexes, a request takes up to about 8 KB without its payload.
+    maxRequests: Math.min(100_000, Math.floor(quarterBytes / 8192)),
+  };
+}
+
+/**
+ * The relay requests of a deployment and the L2 block that they are up to date with, which are always saved together. A
+ * change that fails, or that a crash interrupts, leaves both as they were.
+ *
+ * A request is here while it is in the L2 chain, and after its block is pruned only if it has its payload or the relayer
+ * has to settle it. Then:
+ * - `forget` removes it, once it is settled for good. Nothing else removes a request that is retained.
+ * - Its payload goes earlier, when nobody can execute it any more.
+ * - If the store is full, it drops first the payloads with the lowest relay tip for their size, and the requests past all
+ *   their deadlines followed by those with the lowest tips. An attacker can only push a request out by filling the store
+ *   with others that lock more in tips.
+ */
+export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
+  private readonly limits: RelayRequestLimits;
+  private readonly onChange: (changes: RelayRequestChanges) => void;
+  private readonly log: Logger;
+
+  private readonly tips: L2TipsKVStore;
+  private readonly requests: AztecAsyncMap<string, string>; // key: request ID, value: StoredRelayRequest as JSON
+  private readonly payloads: AztecAsyncMap<string, Uint8Array>; // key: request ID, value: fields of the payload
+  private readonly totals: AztecAsyncSingleton<Totals>;
+
+  private readonly byBlock: Record<RelayRequestFilter, RequestIndex>;
+  private readonly byDeadline: RequestIndex;
+  private readonly byValue: RequestIndex;
+  private readonly byPayloadValue: RequestIndex;
+  private readonly indexes: RequestIndex[];
+
+  constructor(
+    private readonly store: AztecAsyncKVStore,
+    options: RelayRequestStoreOptions,
+  ) {
+    this.limits = options.limits;
+    this.onChange = options.onChange ?? (() => {});
+    this.log = options.log ?? createLogger('relayer:request-store');
+
+    // Each deployment has its own requests and its own position in the chain.
+    const domain = computeRelayDomain(options.deployment).toString();
+    const openIndex = (name: string, getRank: RequestIndex['getRank']): RequestIndex => ({
+      map: store.openMap(`${domain}_${name}`),
+      getRank,
+    });
+
+    this.tips = new L2TipsKVStore(store, domain, options.initialBlockHash);
+    this.requests = store.openMap(`${domain}_requests`);
+    this.payloads = store.openMap(`${domain}_payloads`);
+    this.totals = store.openSingleton(`${domain}_totals`);
+    this.byBlock = {
+      all: openIndex('by_block', request => request.inclusion?.blockNumber),
+      'awaiting-payload': openIndex('awaiting_payload', ({ payload, inclusion }) =>
+        payload.status === 'awaiting' ? inclusion?.blockNumber : undefined,
+      ),
+      executable: openIndex('executable', ({ payload, inclusion }) =>
+        payload.status === 'available' ? inclusion?.blockNumber : undefined,
+      ),
+    };
+    this.byDeadline = openIndex('by_deadline', getNextDeadline);
+    this.byValue = openIndex('by_value', getRequestRank);
+    this.byPayloadValue = openIndex('by_payload_value', getPayloadRank);
+    this.indexes = [...Object.values(this.byBlock), this.byDeadline, this.byValue, this.byPayloadValue];
+  }
+
+  /** Closes the database. A change in progress is not saved. */
+  public async close(): Promise<void> {
+    await this.store.close();
+  }
+
+  // Following the chain
+
+  public getL2Tips(): Promise<LocalL2Tips> {
+    return this.tips.getL2Tips();
+  }
+
+  public getL2BlockHash(number: number): Promise<string | undefined> {
+    return this.tips.getL2BlockHash(BlockNumber(number));
+  }
+
+  /** Saves the requests of the next block of the chain. Doing it again changes nothing. */
+  public async addBlock(block: L2Block, captured: CapturedRequest[]): Promise<void> {
+    const blockHash = (await block.hash()).toString();
+    await this.commit(async changes => {
+      for (const { txIndexInBlock, messageIndexInTx, payload, ...request } of captured) {
+        const inclusion: RelayRequestInclusion = {
+          blockNumber: block.number,
+          blockHash,
+          blockTimestamp: block.timestamp,
+          checkpointNumber: block.checkpointNumber,
+          indexWithinCheckpoint: block.indexWithinCheckpoint,
+          txIndexInBlock,
+          messageIndexInTx,
+        };
+        await this.update(
+          request.id.toString(),
+          current =>
+            // Another transaction can refer to other messages with the same request, so its payload is another one.
+            current?.txHash.equals(request.txHash)
+              ? { ...addCaptured(current, { ...request, payload }), inclusion }
+              : {
+                  ...request,
+                  inclusion,
+                  payload: getPayloadState(payload),
+                  retained: current?.retained ?? false,
+                  expired: false,
+                },
+          changes,
+          payload,
+        );
+      }
+      await this.enforceLimits(changes);
+      await this.tips.handleBlockStreamEvent({ type: 'blocks-added', blocks: [block] });
+    });
+  }
+
+  /**
+   * Saves what the full transaction of a request says, if it arrived after the block. Does nothing if the request no
+   * longer waits for that transaction, such as after a prune.
+   */
+  public async addPayload(
+    id: Fr,
+    captured: Pick<CapturedRequest, 'txHash' | 'anchorTimestamp' | 'payload'>,
+  ): Promise<void> {
+    await this.commit(async changes => {
+      await this.update(
+        id.toString(),
+        current =>
+          current?.payload.status === 'awaiting' && current.txHash.equals(captured.txHash)
+            ? addCaptured(current, captured)
+            : current,
+        changes,
+        captured.payload,
+      );
+      await this.enforceLimits(changes);
+    });
+  }
+
+  /** Saves the last block that is proposed, checkpointed or proven. */
+  public async setTip(event: ChainEvent<'chain-proposed' | 'chain-checkpointed' | 'chain-proven'>): Promise<void> {
+    await this.tips.handleBlockStreamEvent(event);
+  }
+
+  /** Undoes the blocks after the one in the event. */
+  public async prune(event: ChainEvent<'chain-pruned'>): Promise<void> {
+    // Goes back one block with requests at a time, so that the ones left always match the saved tip.
+    let isDone = false;
+    while (!isDone) {
+      isDone = await this.commit(async changes => {
+        const range = { start: [event.block.number + 1] as [number], reverse: true, limit: 1 };
+        const [last] = await toArray(this.byBlock.all.map.valuesAsync(range));
+        if (!last) {
+          await this.tips.handleBlockStreamEvent(event);
+          return true;
+        }
+        const blockNumber = Number(last[0]);
+        for (const id of await this.getIds(this.byBlock.all, { start: [blockNumber] })) {
+          await this.update(id, current => current && { ...current, inclusion: undefined }, changes);
+        }
+        const hash = await this.tips.getL2BlockHash(BlockNumber(blockNumber - 1));
+        if (hash) {
+          await this.tips.handleBlockStreamEvent({ ...event, block: { number: BlockNumber(blockNumber - 1), hash } });
+        }
+        return false;
+      });
+    }
+  }
+
+  /**
+   * Saves the last final block, and gives up on the payloads that no longer matter or that will not arrive: the pool
+   * deletes the transactions of final blocks. Look for the ones that still wait in the pool before calling this.
+   * @param timestamp - The one of the block, in seconds. The L1 block that proposed it is final and not earlier, so
+   * nothing can still happen on L1 before this time.
+   */
+  public async finalize(event: ChainEvent<'chain-finalized'>, timestamp: bigint): Promise<void> {
+    await this.updateUpTo(this.byBlock['awaiting-payload'], event.block.number + 1, current => ({
+      ...current,
+      payload: { status: 'unavailable', reason: 'not-seen' },
+    }));
+    // Deadlines are inclusive.
+    await this.updateUpTo(this.byDeadline, Number(timestamp), current => {
+      const { deadline, latencyDeadline } = unpackRelayTerms(current.core);
+      return {
+        ...current,
+        payload: deadline < timestamp ? closePayload(current.payload) : current.payload,
+        expired: deadline < timestamp && latencyDeadline < timestamp,
+      };
+    });
+    await this.tips.handleBlockStreamEvent(event);
+  }
+
+  // Outcomes
+
+  /**
+   * Keeps a request until it is forgotten, even if the store is full or its block is pruned. Call it before executing the
+   * request, and do not execute it if this returns false: the request is no longer here.
+   */
+  public async retain(id: Fr): Promise<boolean> {
+    return (await this.setRetained(id, true)) !== undefined;
+  }
+
+  /** Undoes `retain`, once it is certain that the relayer did not execute the request. */
+  public async release(id: Fr): Promise<void> {
+    await this.setRetained(id, false);
+  }
+
+  /** Drops the payloads of requests that nobody can execute any more, such as those with a final receipt on L1. */
+  public async closeExecution(ids: Fr[]): Promise<void> {
+    await this.updateMany(ids, current => ({ ...current, payload: closePayload(current.payload) }));
+  }
+
+  /** Removes requests. Only for those that are settled in a final L1 block, whether they were paid or returned. */
+  public async forget(ids: Fr[]): Promise<void> {
+    await this.updateMany(ids, () => undefined);
+  }
+
+  // Queries
+
+  public get(id: Fr): Promise<RelayRequest | undefined> {
+    return this.read(id.toString());
+  }
+
+  /** Returns a request with its payload, or undefined if it cannot be executed or is not in the L2 chain. */
+  public getExecutable(id: Fr): Promise<{ request: IncludedRelayRequest; payload: ExecutionPayload } | undefined> {
+    return this.store.readOnlyTransaction(async () => {
+      const request = await this.read(id.toString());
+      const bytes = request && (await this.payloads.getAsync(id.toString()));
+      if (!bytes || !isIncluded(request)) {
+        return undefined;
+      }
+      const payload = decodeRequestPayload(request.core, bytesToFields(bytes));
+      return payload && { request, payload };
+    });
+  }
+
+  /**
+   * Iterates over the requests of the L2 chain in the order of their blocks. Reads them in batches, so it can miss what
+   * changes in the meantime.
+   */
+  public async *getRequests(
+    filter: RelayRequestFilter = 'all',
+    range: { from?: BlockNumber; to?: BlockNumber } = {},
+  ): AsyncIterableIterator<IncludedRelayRequest> {
+    const { map } = this.byBlock[filter];
+    let start: [number] | IndexKey = [range.from ?? 0];
+    const end: [number] | undefined = range.to === undefined ? undefined : [range.to + 1];
+    while (true) {
+      const { last, batch } = await this.store.readOnlyTransaction(async () => {
+        const keys = await toArray(map.valuesAsync({ start, end, limit: BATCH_SIZE }));
+        const ids = keys.map(([, id]) => id);
+        const values = await this.requests.getManyAsync(ids);
+        const batch = compactArray(values.map((value, i) => parseRequest(ids[i], value))).filter(isIncluded);
+        return { last: keys.length === BATCH_SIZE ? keys.at(-1) : undefined, batch };
+      });
+      yield* batch;
+      if (!last) {
+        return;
+      }
+      // The first key after the last one, since IDs have the same length.
+      start = [last[0], `${last[1]}0`];
+    }
+  }
+
+  /** Returns how much the store has of this deployment, and the size of the whole database. */
+  public async getSize(): Promise<Totals & { database: StoreSize }> {
+    const [totals, database] = await Promise.all([this.getTotals(), this.store.estimateSize()]);
+    return { ...totals, database };
+  }
+
+  /** Runs a change in a transaction, and reports it once it is saved. */
+  private async commit<T>(change: (changes: ChangedIds) => Promise<T>): Promise<T> {
+    const changes: ChangedIds = { updated: new Set(), removed: new Set() };
+    const result = await this.store.transactionAsync(() => change(changes));
+    if (changes.updated.size > 0 || changes.removed.size > 0) {
+      const toIds = (ids: Set<string>) => [...ids].map(id => Fr.fromString(id));
+      try {
+        this.onChange({ updated: toIds(changes.updated), removed: toIds(changes.removed) });
+      } catch (err) {
+        this.log.error('Error handling a change of the relay requests', err);
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Replaces a request, and everything that depends on it. All changes to requests go through here.
+   * @param change - Returns the new request, undefined to remove it, or the same one to leave it as it is.
+   * @param captured - Where to take the payload from if the request did not have one.
+   */
+  private async update(
+    id: string,
+    change: (current: RelayRequest | undefined) => RelayRequest | undefined,
+    changes: ChangedIds,
+    captured?: CapturedPayload,
+  ): Promise<RelayRequest | undefined> {
+    const current = await this.read(id);
+    const changed = change(current);
+    if (changed === current) {
+      return current;
+    }
+    const isNeeded = changed && (changed.inclusion || changed.retained || changed.payload.status === 'available');
+    const next = isNeeded ? changed : undefined;
+    const isSame = next ? current && serializeRequest(current) === serializeRequest(next) : !current;
+    if (isSame) {
+      return current;
+    }
+
+    if (next) {
+      await this.requests.set(id, serializeRequest(next));
+    } else {
+      await this.requests.delete(id);
+    }
+
+    if (next?.payload.status !== 'available') {
+      await this.payloads.delete(id);
+    } else if (next.payload !== current?.payload && captured?.status === 'available') {
+      await this.payloads.set(id, serializeToBuffer(captured.fields));
+    }
+
+    for (const { map, getRank } of this.indexes) {
+      const [oldRank, newRank] = [current && getRank(current), next && getRank(next)];
+      if (oldRank === newRank) {
+        continue;
+      }
+      if (oldRank !== undefined) {
+        await map.delete([oldRank, id]);
+      }
+      if (newRank !== undefined) {
+        await map.set([newRank, id], [newRank, id]);
+      }
+    }
+
+    const totals = await this.getTotals();
+    await this.totals.set({
+      requests: totals.requests + (next ? 1 : 0) - (current ? 1 : 0),
+      payloadBytes: totals.payloadBytes + getPayloadSize(next) - getPayloadSize(current),
+    });
+
+    changes[next ? 'updated' : 'removed'].add(id);
+    changes[next ? 'removed' : 'updated'].delete(id);
+    return next;
+  }
+
+  private async updateMany(ids: Fr[], change: (current: RelayRequest) => RelayRequest | undefined): Promise<void> {
+    for (const batch of chunk(ids, BATCH_SIZE)) {
+      await this.commit(async changes => {
+        for (const id of batch) {
+          await this.update(id.toString(), current => current && change(current), changes);
+        }
+      });
+    }
+  }
+
+  /** Changes all requests with a lower rank, in batches. The change has to take them out of that range. */
+  private async updateUpTo(
+    index: RequestIndex,
+    endRank: number,
+    change: (current: RelayRequest) => RelayRequest,
+  ): Promise<void> {
+    let count: number;
+    do {
+      count = await this.commit(async changes => {
+        const ids = await this.getIds(index, { end: [endRank], limit: BATCH_SIZE });
+        for (const id of ids) {
+          await this.update(id, current => current && change(current), changes);
+        }
+        return ids.length;
+      });
+    } while (count === BATCH_SIZE);
+  }
+
+  private setRetained(id: Fr, retained: boolean): Promise<RelayRequest | undefined> {
+    return this.commit(changes =>
+      this.update(
+        id.toString(),
+        current => (!current || current.retained === retained ? current : { ...current, retained }),
+        changes,
+      ),
+    );
+  }
+
+  /** Drops what the store has no room for. */
+  private async enforceLimits(changes: ChangedIds): Promise<void> {
+    const { maxPayloadBytes, maxRequests } = this.limits;
+
+    const payload: PayloadState = { status: 'unavailable', reason: 'dropped' };
+    let payloadCount = 0;
+    while ((await this.getTotals()).payloadBytes > maxPayloadBytes) {
+      const ids = await this.getIds(this.byPayloadValue, { limit: BATCH_SIZE });
+      if (ids.length === 0) {
+        break;
+      }
+      for (const id of ids) {
+        if ((await this.getTotals()).payloadBytes <= maxPayloadBytes) {
+          break;
+        }
+        await this.update(id, current => current && { ...current, payload }, changes);
+        payloadCount++;
+      }
+    }
+
+    const excess = (await this.getTotals()).requests - maxRequests;
+    const ids = excess > 0 ? await this.getIds(this.byValue, { limit: excess }) : [];
+    for (const id of ids) {
+      await this.update(id, () => undefined, changes);
+    }
+
+    if (payloadCount > 0 || ids.length > 0) {
+      this.log.warn('The store of relay requests is full, so it dropped the least valuable ones', {
+        droppedPayloads: payloadCount,
+        droppedRequests: ids.length,
+        ...this.limits,
+      });
+    }
+  }
+
+  private async getIds(
+    { map }: RequestIndex,
+    range: { start?: [number]; end?: [number]; limit?: number },
+  ): Promise<string[]> {
+    return (await toArray(map.valuesAsync(range))).map(([, id]) => id);
+  }
+
+  private async read(id: string): Promise<RelayRequest | undefined> {
+    return parseRequest(id, await this.requests.getAsync(id));
+  }
+
+  private async getTotals(): Promise<Totals> {
+    return (await this.totals.getAsync()) ?? { requests: 0, payloadBytes: 0 };
+  }
+}
+
+function parseRequest(id: string, value: string | undefined): RelayRequest | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  try {
+    return { id: Fr.fromString(id), ...jsonParseWithSchema(value, StoredRelayRequestSchema) };
+  } catch (err) {
+    throw new Error(`Cannot read relay request ${id} from the store`, { cause: err });
+  }
+}
+
+function serializeRequest(request: RelayRequest): string {
+  return jsonStringify(toStoredRequest(request));
+}
+
+function bytesToFields(bytes: Uint8Array): Fr[] {
+  const buffer = Buffer.from(bytes);
+  const size = Fr.SIZE_IN_BYTES;
+  return times(buffer.length / size, i => Fr.fromBuffer(buffer.subarray(i * size, (i + 1) * size)));
+}
+
+function getPayloadState(payload: CapturedPayload): PayloadState {
+  return payload.status === 'available'
+    ? { status: 'available', size: payload.fields.length * Fr.SIZE_IN_BYTES }
+    : payload;
+}
+
+function getPayloadSize(request: RelayRequest | undefined): number {
+  return request?.payload.status === 'available' ? request.payload.size : 0;
+}
+
+/** Adds what a transaction says about a request to what was known from the same transaction. */
+function addCaptured(
+  current: RelayRequest,
+  { anchorTimestamp, payload }: Pick<CapturedRequest, 'anchorTimestamp' | 'payload'>,
+): RelayRequest {
+  const canChange =
+    current.payload.status === 'awaiting' ||
+    (current.payload.status === 'unavailable' && ['not-seen', 'dropped'].includes(current.payload.reason));
+  return {
+    ...current,
+    anchorTimestamp: current.anchorTimestamp ?? anchorTimestamp,
+    payload: canChange ? getPayloadState(payload) : current.payload,
+  };
+}
+
+function closePayload(payload: PayloadState): PayloadState {
+  return payload.status === 'awaiting' || payload.status === 'available'
+    ? { status: 'unavailable', reason: 'closed' }
+    : payload;
+}
+
+/** Returns the next deadline after which something about the request changes. */
+function getNextDeadline({ core, payload, expired }: RelayRequest): number | undefined {
+  const { deadline, latencyDeadline } = unpackRelayTerms(core);
+  if (payload.status === 'awaiting' || payload.status === 'available') {
+    return Number(deadline);
+  }
+  return expired ? undefined : Math.max(Number(deadline), Number(latencyDeadline));
+}
+
+/** Orders the requests that can be dropped. The first ones go first. */
+function getRequestRank({ core, retained, expired }: RelayRequest): string | undefined {
+  const { relayTip, latencyTip } = unpackRelayTerms(core);
+  return retained ? undefined : `${expired ? 0 : 1}${toSortable(relayTip + latencyTip)}`;
+}
+
+/** Orders the payloads that can be dropped. The first ones go first. */
+function getPayloadRank({ core, payload, retained }: RelayRequest): string | undefined {
+  if (payload.status !== 'available' || retained) {
+    return undefined;
+  }
+  return toSortable((unpackRelayTerms(core).relayTip << 32n) / BigInt(Math.max(payload.size, 1)));
+}
+
+/** Writes a value of up to 128 bits so that its text has the same order. */
+function toSortable(value: bigint): string {
+  return value.toString(16).padStart(32, '0');
+}
