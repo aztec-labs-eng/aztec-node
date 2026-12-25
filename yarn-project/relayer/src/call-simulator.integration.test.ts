@@ -1,22 +1,16 @@
-import { L1RpcError, getPublicClient } from '@aztec-labs/ethereum/client';
-import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
+import { L1RpcError } from '@aztec-labs/ethereum/client';
 import { OutboxContract } from '@aztec-labs/ethereum/contracts';
-import { deployAztecL1Contracts } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
 import {
   type Anvil,
   EthCheatCodes,
   RollupCheatCodes,
   describeAcrossL1Forks,
   isAmsterdamTestRun,
-  startAnvil,
 } from '@aztec-labs/ethereum/test';
 import type { ExtendedViemWalletClient, ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { DateProvider } from '@aztec-labs/foundation/timer';
 import {
-  RelayDeployerAbi,
-  RelayDeployerBytecode,
   RelayExecutorAbi,
   RelayPortalMockAbi,
   RelayPortalMockBytecode,
@@ -32,7 +26,6 @@ import {
   type RelayTerms,
   computeMaxTotalGasLimit,
   computeMinTargetArgsLength,
-  computeRelayContractAddresses,
 } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { computeL2ToL1MessageHash } from '@aztec-labs/stdlib/hash';
@@ -60,8 +53,8 @@ import type { PreparedRelayCall } from './prepared-call.js';
 import type { RelayRejection, RelayResult } from './rejection.js';
 import type { RelayCandidate, RelayRequest } from './request.js';
 import { TestL2Chain } from './test/l2_chain.js';
+import { startRelayL1 } from './test/relay_l1.js';
 
-const PRIVATE_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
 const TARGET_GAS = 300_000;
 const FEES = { maxFeePerGas: parseGwei('100'), maxPriorityFeePerGas: parseGwei('1') };
 const DAY = 24n * 3600n;
@@ -213,41 +206,9 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
   };
 
   beforeAll(async () => {
-    const started = await startAnvil({ port: 0 });
-    anvil = started.anvil;
-    cheatCodes = new EthCheatCodes([started.rpcUrl], new DateProvider());
-    const deployed = await deployAztecL1Contracts(started.rpcUrl, PRIVATE_KEY, foundry.id, {
-      ...DefaultL1ContractsConfig,
-      vkTreeRoot: Fr.random(),
-      protocolContractsHash: Fr.random(),
-      genesisArchiveRoot: Fr.random(),
-      realVerifier: false,
-    });
-    client = deployed.l1Client;
-    publicClient = getPublicClient({ l1RpcUrls: [started.rpcUrl], l1ChainId: foundry.id });
-    rollupCheatCodes = new RollupCheatCodes(cheatCodes, deployed.l1ContractAddresses);
-    const { rollupAddress: rollup, outboxAddress: outbox } = deployed.l1ContractAddresses;
-
-    const deployer = client.account.address;
-    sender = EthAddress.fromString(deployer);
-    const nonce = await client.getTransactionCount({ address: deployer });
-    const predicted = computeRelayContractAddresses(sender, nonce);
-    const ledger = AztecAddress.fromNumberUnsafe(3);
-    await waitForSuccess(
-      await client.deployContract({
-        abi: RelayDeployerAbi,
-        bytecode: RelayDeployerBytecode,
-        args: [rollup.toString(), ledger.toString(), deployer, predicted.vault.toString()],
-      }),
-    );
-    executor = predicted.executor.toString();
-    contracts = { vault: predicted.vault, rollup, outbox };
-    deployment = {
-      l1ChainId: foundry.id,
-      rollupVersion: deployed.rollupVersion,
-      ledger,
-      vault: predicted.vault,
-    };
+    ({ anvil, client, publicClient, cheatCodes, rollupCheatCodes, contracts, deployment, executor } =
+      await startRelayL1());
+    sender = EthAddress.fromString(client.account.address);
 
     const effectiveAt = (await client.getBlock()).timestamp + 8n * DAY;
     const data = encodeFunctionData({

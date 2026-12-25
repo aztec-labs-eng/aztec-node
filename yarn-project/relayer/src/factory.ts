@@ -6,7 +6,7 @@ import {
   l1TxUtilsConfigMappings,
 } from '@aztec-labs/ethereum/l1-tx-utils';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
-import { compactArray, getKeys, pick } from '@aztec-labs/foundation/collection';
+import { getKeys, pick } from '@aztec-labs/foundation/collection';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import type { KeystoreManager } from '@aztec-labs/node-keystore';
@@ -20,16 +20,18 @@ import { RelayCallAssembler } from './call-assembler.js';
 import { RelayCallSimulator } from './call-simulator.js';
 import type { RelayerAccountSourceConfig, RelayerAccountsConfig } from './config.js';
 import { type NodeDeployment, verifyRelayVault } from './deployment.js';
+import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
+import { L1RelaySender } from './l1-relay-sender.js';
 import { CanonicalL1State } from './l1-state.js';
+import { RelaySenderMetrics } from './metrics.js';
 import { RelayPublisherPool } from './publisher-pool.js';
-import type { RelaySender } from './relay-sender.js';
+import { createRelayTransport } from './relay-transport.js';
 import { RelayWorker } from './relay-worker.js';
 import { type RelayerComponent, RelayerService } from './relayer-service.js';
 import { RequestReservations } from './request-reservations.js';
 import { getRelayRequestLimits, openRelayRequestDatabase } from './request-store.js';
 import { type FullTxSource, RelayRequestTracker } from './request-tracker.js';
 import { type RelayerSettings, resolveRelayerAccounts } from './settings.js';
-import { type RelayWorkerConfig, resolveRelayWorkerConfig } from './worker-config.js';
 
 export type RelayerDeps = {
   /** The L1 public client of the node. */
@@ -48,21 +50,11 @@ export type RelayerDeps = {
   openAttemptStore?: () => Promise<IL1AttemptStore>;
   /** Opens the store of the ordinary L1 transactions. Defaults to one in the data directory. */
   openTxStore?: () => Promise<IL1TxStore>;
-  /** Executes requests with this sender. Without it, the relayer only records them. */
-  execution?: {
-    createSender: (relayer: {
-      publisherPool: RelayPublisherPool;
-      requestTracker: RelayRequestTracker;
-      log: Logger;
-    }) => RelaySender;
-    config?: Partial<RelayWorkerConfig>;
-  };
 };
 
 /**
  * Creates the relayer of a node. Does not read L1, open its stores or contact remote signers until the relayer starts.
  * @param settings - What `resolveRelayerSettings` returned for `config`.
- * @throws RelayerConfigError if the settings of the execution are not valid.
  */
 export function createRelayer(
   config: RelayerAccountsConfig & RelayerAccountSourceConfig & Omit<DataStoreConfig, 'rollupAddress'> & L1TxUtilsConfig,
@@ -81,12 +73,11 @@ export function createRelayer(
     log = createLogger('relayer'),
     openAttemptStore = () => createL1AttemptStore(config, log.getBindings()),
     openTxStore = () => createRelayerL1TxStore(config, log.createChild('l1-tx-utils')),
-    execution,
   } = deps;
-  const workerConfig = resolveRelayWorkerConfig(execution?.config);
   const publisherConfig = getPublisherConfig(config);
 
-  const publisherPool = new RelayPublisherPool({
+  const senderMetrics = new RelaySenderMetrics(telemetry, () => getAccountUsage(publisherPool));
+  const publisherPool: RelayPublisherPool = new RelayPublisherPool({
     client: l1Client,
     signers: keyStoreManager.createRelayerSigners()?.signers ?? [],
     payee: settings.payee,
@@ -94,6 +85,7 @@ export function createRelayer(
     openAttemptStore,
     openTxStore,
     metrics: new L1TxMetrics(telemetry.getMeter('L1TxUtils'), 'relayer', log.createChild('l1-tx-metrics')),
+    balanceMetrics: senderMetrics,
     dateProvider,
     log: log.createChild('publisher-pool'),
   });
@@ -102,28 +94,47 @@ export function createRelayer(
     txSource,
     openDatabase: () => openRelayRequestDatabase(config, log.getBindings()),
     limits: getRelayRequestLimits(config),
-    onChange: changes => worker?.onRequestsChanged(changes),
+    onChange: changes => worker.onRequestsChanged(changes),
     telemetry,
     dateProvider,
     log: log.createChild('request-tracker'),
   });
   const contracts = { vault: settings.vault, rollup: node.rollupAddress, outbox: node.outboxAddress };
-  const worker =
-    execution &&
-    new RelayWorker({
-      tracker: requestTracker,
-      reservations: new RequestReservations(requestTracker, publisherPool),
-      assembler: new RelayCallAssembler(blockSource, settings.payee),
-      simulator: new RelayCallSimulator(),
-      sender: execution.createSender({ publisherPool, requestTracker, log: log.createChild('sender') }),
-      blockSource,
-      getL1State: () => CanonicalL1State.latest(l1Client, contracts, publisherConfig.ethereumSlotDuration),
-      config: workerConfig,
-      dateProvider,
-      log: log.createChild('worker'),
-    });
-  // The worker is last, so that it stops before what it uses.
-  const components: RelayerComponent[] = compactArray([requestTracker, publisherPool, worker]);
+  const getL1State = () => CanonicalL1State.latest(l1Client, contracts, publisherConfig.ethereumSlotDuration);
+  const reservations = new RequestReservations(requestTracker, publisherPool);
+  const follower = new ExecutionFollower({
+    pool: publisherPool,
+    reservations,
+    tracker: requestTracker,
+    getL1State,
+    metrics: senderMetrics,
+    dateProvider,
+    log: log.createChild('execution-follower'),
+  });
+  const sender = new L1RelaySender({
+    pool: publisherPool,
+    tracker: requestTracker,
+    transport: createRelayTransport(settings.sender.route, l1Client),
+    minProfitWei: settings.sender.minProfitWei,
+    metrics: senderMetrics,
+    dateProvider,
+    log: log.createChild('sender'),
+  });
+  const worker: RelayWorker = new RelayWorker({
+    tracker: requestTracker,
+    reservations,
+    assembler: new RelayCallAssembler(blockSource, settings.payee),
+    simulator: new RelayCallSimulator(),
+    sender,
+    blockSource,
+    getL1State,
+    config: settings.worker,
+    telemetry,
+    dateProvider,
+    log: log.createChild('worker'),
+  });
+  // Stopped in reverse, so that each one stops before what it uses.
+  const components: RelayerComponent[] = [requestTracker, publisherPool, follower, worker];
 
   const verifyDeployment = async () => {
     const deployment = await verifyRelayVault(l1Client, settings.vault, node, log);
