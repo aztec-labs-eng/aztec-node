@@ -136,6 +136,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   private readonly tips: L2TipsKVStore;
   private readonly requests: AztecAsyncMap<string, string>; // key: request ID, value: StoredRelayRequest as JSON
   private readonly payloads: AztecAsyncMap<string, Uint8Array>; // key: request ID, value: fields of the payload
+  private readonly lookupAttempts: AztecAsyncMap<string, number>; // key: request ID
   private readonly totals: AztecAsyncSingleton<Totals>;
   private readonly finalTimestamp: AztecAsyncSingleton<string>; // of the last final L2 block, in seconds
   private readonly payees: AztecAsyncMap<string, boolean>; // key: address
@@ -165,6 +166,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     this.tips = new L2TipsKVStore(store, domain, options.initialBlockHash);
     this.requests = store.openMap(`${domain}_requests`);
     this.payloads = store.openMap(`${domain}_payloads`);
+    this.lookupAttempts = store.openMap(`${domain}_lookup_attempts`);
     this.totals = store.openSingleton(`${domain}_totals`);
     this.finalTimestamp = store.openSingleton(`${domain}_final_timestamp`);
     this.payees = store.openMap(`${domain}_payees`);
@@ -339,6 +341,23 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     });
   }
 
+  /**
+   * Counts one more try to get arguments for a request from a server. Call it before the try, so that a crash cannot give
+   * more of them. Only removing the request resets the count.
+   * @returns The number of tries with this one, or undefined if there were as many as the limit or the request is gone.
+   */
+  public recordLookupAttempt(id: Fr, limit: number): Promise<number | undefined> {
+    const key = id.toString();
+    return this.store.transactionAsync(async () => {
+      const attempts = (await this.lookupAttempts.getAsync(key)) ?? 0;
+      if (attempts >= limit || !(await this.requests.hasAsync(key))) {
+        return undefined;
+      }
+      await this.lookupAttempts.set(key, attempts + 1);
+      return attempts + 1;
+    });
+  }
+
   /** Drops the payloads of requests that nobody can execute any more, such as those with a final receipt on L1. */
   public async closeExecution(ids: Fr[]): Promise<void> {
     await this.updateMany(ids, current => ({ ...current, payload: closePayload(current.payload) }));
@@ -492,6 +511,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
       await this.requests.set(id, serializeRequest(next));
     } else {
       await this.requests.delete(id);
+      await this.lookupAttempts.delete(id);
     }
 
     if (next?.payload.status !== 'available') {

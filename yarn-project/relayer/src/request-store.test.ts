@@ -473,6 +473,46 @@ describe('RelayRequestStore', () => {
     await expect(store.get(request.id)).resolves.toBeUndefined();
   });
 
+  describe('attempts to look up arguments', () => {
+    it('counts them up to a limit, also after a restart', async () => {
+      const request = makeRequest();
+      await addBlock(1, [request]);
+      expect(await store.recordLookupAttempt(request.id, 2)).toBe(1);
+      await open();
+      expect(await store.recordLookupAttempt(request.id, 2)).toBe(2);
+      expect(await store.recordLookupAttempt(request.id, 2)).toBeUndefined();
+      expect(await store.recordLookupAttempt(request.id, 3)).toBe(3);
+    });
+
+    it('does not give more than the limit to calls at the same time', async () => {
+      const request = makeRequest();
+      await addBlock(1, [request]);
+      const attempts = await Promise.all(times(5, () => store.recordLookupAttempt(request.id, 2)));
+      expect(compactArray(attempts).sort()).toEqual([1, 2]);
+    });
+
+    it('goes on with the count after a reorg, also if another transaction includes the request', async () => {
+      const request = makeRequest();
+      await addBlock(1);
+      await addBlock(2, [request]);
+      await store.recordLookupAttempt(request.id, 8);
+      await pruneTo(1);
+      expect(await store.recordLookupAttempt(request.id, 8)).toBe(2);
+      await addBlock(2, [{ ...request, txHash: TxHash.random() }]);
+      expect(await store.recordLookupAttempt(request.id, 8)).toBe(3);
+    });
+
+    it('forgets the count with the request', async () => {
+      const request = makeRequest();
+      await addBlock(1, [request]);
+      await store.recordLookupAttempt(request.id, 8);
+      await store.forget([request.id]);
+      expect(await store.recordLookupAttempt(request.id, 8)).toBeUndefined();
+      await addBlock(2, [request]);
+      expect(await store.recordLookupAttempt(request.id, 8)).toBe(1);
+    });
+  });
+
   describe('when it is full', () => {
     it('drops the payloads that pay less for their size, and keeps the requests', async () => {
       const small = makeRequest({ payload: makeExecutionPayload(100), terms: { relayTip: 100n } });
