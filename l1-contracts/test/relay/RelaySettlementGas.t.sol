@@ -54,15 +54,18 @@ contract RelaySettlementGasTest is RelayVaultTipsBase, RelayFixtures {
 
   /// forge-config: default.isolate = true
   /// forge-config: amsterdam.isolate = true
-  function test_BoundsTheLastObservationOfAnEpoch() external {
+  function test_BoundsAnObservationInTheLastWordOfAnEpoch() external {
     chargeFees();
-    executeWithTips(31);
-    for (uint256 i = 0; i < 30; i++) {
+    executeWithTips(30);
+    // They fill all the words but the last one.
+    for (uint256 i = 0; i < 28; i++) {
       includeAndProve(i);
       relayVault.recordProvenCheckpoint();
     }
-    includeAndProve(30);
-    check("1 latency tip, last observation of the epoch", listOf(itemAt(relayCalls[30], 30)));
+    includeAndProve(28);
+    Settlement memory item = itemAt(relayCalls[28], 28);
+    includeAndProve(29);
+    check("1 latency tip, stale witness, last word of the epoch", listOf(item));
   }
 
   /// forge-config: default.isolate = true
@@ -105,6 +108,10 @@ contract RelaySettlementGasTest is RelayVaultTipsBase, RelayFixtures {
     (bool success,) = vault.call(data);
     gasUsed -= gasleft();
     assertTrue(success, _name);
+    // Real witnesses have fewer zero bytes, which cost less than the others.
+    for (uint256 i = 0; i < data.length; i++) {
+      if (data[i] == 0) gasUsed += 12;
+    }
     uint256 maxGas = 16 * data.length + coefficient("baseGas") + coefficient("perRequestGas") * _items.length
       + coefficient("perSiblingGas") * siblings + coefficient("perLatencyTipGas") * latencyTips;
     emit log_named_string(_name, string.concat(vm.toString(gasUsed), " of ", vm.toString(maxGas)));

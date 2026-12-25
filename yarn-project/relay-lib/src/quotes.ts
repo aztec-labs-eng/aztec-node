@@ -10,6 +10,7 @@ import {
   computeTargetGas,
 } from './gas.js';
 import { SETTLEMENT_GAS_COEFFICIENTS } from './gas_coefficients.js';
+import { assertUint } from './integers.js';
 import { MAX_WITNESS_PATH_LENGTH } from './witness.js';
 
 /** What a request takes from the balance of its app, in AZTEC base units. */
@@ -25,7 +26,7 @@ export type RelayCost = {
 export type RelayOutcome = {
   /** What the executor charged, as in its receipt and its event. Undefined if there was no execution. */
   gasPayment?: bigint;
-  /** Whether the vault saw the proof before the latency deadline. */
+  /** Whether the vault gave the latency tip to a prover, for which it emits `LatencyTipAccrued`. */
   isLatencyTipEarned: boolean;
 };
 
@@ -93,6 +94,7 @@ export function computeExpectedGasPayment(
       `Nothing is known about the gas of the executor with ID ${terms.executionAuthorityId}`,
     );
   }
+  assertUint(targetGas, 32, 'targetGas');
   const mostTargetGas = computeTargetGas(params, terms.maxTotalGasLimit);
   const reimbursableGas = computeMaxOverheadGas(params) + Math.min(targetGas, mostTargetGas);
   const { maxAztecPerGas, maxPriorityAztecPerGas } = terms;

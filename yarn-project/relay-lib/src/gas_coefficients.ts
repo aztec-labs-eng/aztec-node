@@ -42,5 +42,5 @@ export const SETTLEMENT_GAS_COEFFICIENTS = {
   /** Hashing a sibling of the path of a message. */
   perSiblingGas: 1_300,
   /** Finding out who earned a latency tip, which may need to record a proof, and accruing it. */
-  perLatencyTipGas: 450_000,
+  perLatencyTipGas: 480_000,
 } as const;
