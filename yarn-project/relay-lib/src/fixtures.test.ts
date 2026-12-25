@@ -8,7 +8,7 @@ import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { computeSecretHash } from '@aztec-labs/stdlib/hash';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 import { Buffer } from 'buffer';
-import { type AbiEvent, type AbiFunction, type Hex, hexToNumber, toEventSelector, toFunctionSelector } from 'viem';
+import { type Abi, type Hex, hexToNumber, toEventSelector, toFunctionSelector } from 'viem';
 
 import { RELAY_EXECUTOR_ABI, RELAY_RESOLVER_ABI, RELAY_VAULT_ABI } from './abi.js';
 import {
@@ -423,10 +423,12 @@ describe('shared fixtures', () => {
   it('matches the selectors of the L1 contracts', () => {
     const abis = { executor: RELAY_EXECUTOR_ABI, vault: RELAY_VAULT_ABI, resolver: RELAY_RESOLVER_ABI };
     const actual = Object.entries(abis).flatMap(([contract, abi]) =>
-      (abi as readonly (AbiFunction | AbiEvent)[]).map(
-        item =>
-          `${contract} ${item.type} ${item.type === 'function' ? toFunctionSelector(item) : toEventSelector(item)}`,
-      ),
+      (abi as Abi)
+        .filter(item => item.type === 'function' || item.type === 'event')
+        .map(
+          item =>
+            `${contract} ${item.type} ${item.type === 'function' ? toFunctionSelector(item) : toEventSelector(item)}`,
+        ),
     );
     const expected = selectors.entries.map(({ contract, type, selector }) => `${contract} ${type} ${selector}`);
     expect(actual.sort()).toEqual(expected.sort());

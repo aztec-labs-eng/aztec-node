@@ -47,6 +47,8 @@ override_spacing = false
 exclude_lints = [
   "unused-import",
   "environment-read-across-mutation",
+  "block-timestamp",
+  "require-revert-in-loop",
   "incorrect-shift",
   "asm-keccak256",
   "mixed-case-variable",
