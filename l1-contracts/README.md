@@ -39,11 +39,13 @@ The sources of the protocol contracts, OpenZeppelin and forge-std come from the 
 |---|---|
 | `@aztec-node/` | `src/` |
 | `@aztec/` | Sources of the protocol contracts |
+| `@aztec-blob-lib/` | The blob library that those sources import. Only tests need it. |
 | `@oz/` | OpenZeppelin |
 | `forge-std/` | forge-std |
 
 - Call deployed protocol contracts through the narrow interfaces `IAztecRollup`, `IAztecInbox` and `IAztecOutbox`. A test in `yarn-project/relay-lib` checks them against the ABIs of the pinned release.
 - In tests, deploy protocol contracts from the artifacts in the package, with `deployCode`, and not with `new`. The latter would compile them with the settings of this project, so their gas and bytecode could differ from the deployed ones. Compiler profiles do not prevent it, since `new` uses the profile of the test.
+- Tests that need a rollup extend `RollupFixture`. It has the published code of the rollup, and moves the chain by writing its storage, without proofs or attestations.
 
 ## TypeScript
 

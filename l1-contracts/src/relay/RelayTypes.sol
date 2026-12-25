@@ -15,10 +15,13 @@ uint256 constant MAX_TARGET_ARGS_LENGTH = 65_536;
 /// @dev Most messages that a request can reference
 uint256 constant MAX_RELAY_MESSAGES = 8;
 
+/// @dev Levels of an epoch tree above the trees of its checkpoints, however many it has
+uint256 constant EPOCH_TREE_HEIGHT = 5;
+
 /// @dev Length in bytes of a packed witness without its path
 uint256 constant WITNESS_HEADER_LENGTH = 14;
 /// @dev Bounds of the paths that the executor accepts. The Outbox itself accepts longer ones.
-uint256 constant MIN_WITNESS_PATH_LENGTH = 5;
+uint256 constant MIN_WITNESS_PATH_LENGTH = EPOCH_TREE_HEIGHT;
 uint256 constant MAX_WITNESS_PATH_LENGTH = 28;
 
 /**
