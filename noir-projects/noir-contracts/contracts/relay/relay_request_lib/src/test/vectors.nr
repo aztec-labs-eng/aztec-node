@@ -843,6 +843,36 @@ mod bucket_boundaries {
     }
 }
 
+/// Terms and payloads that the library rejects.
+mod invalid_cases {
+    use crate::{payload::{MessageReference, RelayPayload}, terms::RelayTerms};
+    use aztec::protocol::{address::EthAddress, traits::FromField};
+
+    #[test(should_fail_with = "Unused bits are set in the relay terms")]
+    fn rejects_word_a_unused_bit() {
+        // noir-fmt:ignore
+        let _ = RelayTerms::unpack(0x00000000000100000000000000002ee000000000000186a000001000000493e0, 0x000000713fc1100000000000000000012c0071410480000000000000000000c8);
+    }
+
+    #[test(should_fail_with = "Unused bits are set in the relay terms")]
+    fn rejects_word_b_unused_bit() {
+        // noir-fmt:ignore
+        let _ = RelayTerms::unpack(0x00000000000000000000000000002ee000000000000186a000001000000493e0, 0x000100713fc1100000000000000000012c0071410480000000000000000000c8);
+    }
+
+    #[test(should_fail_with = "Payload type cannot be zero")]
+    fn rejects_dispatch_type_zero() {
+        // noir-fmt:ignore
+        let _ = RelayPayload { payload_type: 0x00000000, target: EthAddress::from_field(0x0000000000000000000000000000000000000008), selector: 0x11223344, flags: 0x00, fixed_args: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07], messages: [], handler_data: [] }.encode::<16>();
+    }
+
+    #[test(should_fail_with = "Too many messages")]
+    fn rejects_nine_messages_at_dispatch() {
+        // noir-fmt:ignore
+        let _ = RelayPayload { payload_type: 0x00000001, target: EthAddress::from_field(0x0000000000000000000000000000000000000008), selector: 0x11223344, flags: 0x01, fixed_args: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20], messages: [MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000001, index: Option::none(), tx_hash: Option::none() }, MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000002, index: Option::none(), tx_hash: Option::none() }, MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000003, index: Option::none(), tx_hash: Option::none() }, MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000004, index: Option::none(), tx_hash: Option::none() }, MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000005, index: Option::none(), tx_hash: Option::none() }, MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000006, index: Option::none(), tx_hash: Option::none() }, MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000007, index: Option::none(), tx_hash: Option::none() }, MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000008, index: Option::none(), tx_hash: Option::none() }, MessageReference { hash: 0x0000000000000000000000000000000000000000000000000000000000000009, index: Option::none(), tx_hash: Option::none() }], handler_data: [] }.encode::<16>();
+    }
+}
+
 /// Overhead of the executor for the parameters of a request.
 mod gas {
     use crate::{gas::{coefficients, max_overhead_gas}, test::check_quote};

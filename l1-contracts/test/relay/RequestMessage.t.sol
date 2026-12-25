@@ -23,10 +23,18 @@ contract RequestMessageTest is RelayFixtures {
   RelayRequestHarness private harness = new RelayRequestHarness();
 
   function test_ConsumesTheMessageOfARequestOnce() external {
-    string memory json = readFixture("spec_vectors");
-    uint256 count = countItems(json, ".requests");
+    checkRequests(readFixture("spec_vectors"));
+  }
+
+  /// @dev Some of them only differ in one value of their deployment
+  function test_ConsumesTheMessagesOfTheOtherVectorsOnce() external {
+    checkRequests(readFixture("requests"));
+  }
+
+  function checkRequests(string memory _json) private {
+    uint256 count = countItems(_json, ".requests");
     for (uint256 i = 0; i < count; i++) {
-      checkConsume(parseRequestCase(json, at(".requests", i)));
+      checkConsume(parseRequestCase(_json, at(".requests", i)));
     }
   }
 

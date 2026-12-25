@@ -103,6 +103,46 @@ pub contract RelayAppTest {
         ]
     }
 
+    /// Sends the two messages of an exit, and requests the L1 call that consumes both.
+    #[external("private")]
+    fn exit_and_request_relay(
+        ledger: AztecAddress,
+        terms: RelayTerms,
+        salt: Field,
+        portal: EthAddress,
+        contents: [Field; 2],
+    ) -> Field {
+        let messages = contents.map(|content| {
+            self.context.message_portal(portal, content);
+            MessageReference::new(compute_l2_to_l1_message_hash(
+                L2ToL1Message { recipient: portal, content }.scope(self.address),
+                self.context.version(),
+                self.context.chain_id(),
+            ))
+        });
+        let payload = RelayPayload {
+            payload_type: VANILLA_PAYLOAD_TYPE,
+            target: portal,
+            // finalizeExit(bytes32[2],(uint256,uint256,uint256,bytes32[])[])
+            selector: 0x893d0eab,
+            flags: WITNESSES_FLAG,
+            fixed_args: contents[0]
+                .to_be_bytes::<32>()
+                .concat(contents[1].to_be_bytes::<32>())
+                // The offset of the list of witnesses, which the executor appends.
+                .concat(96.to_be_bytes::<32>()),
+            messages,
+            handler_data: [],
+        };
+        request_relay(self.context, ledger, terms, salt, payload)
+    }
+
+    /// Requests only a fast proof of the transaction.
+    #[external("private")]
+    fn request_fast_proof(ledger: AztecAddress, salt: Field, latency_tip: u128, latency_deadline: u64) -> Field {
+        request_proof(self.context, ledger, salt, latency_tip, latency_deadline)
+    }
+
     /// Withdraws part of the balance, and requests the L1 call that finalizes the withdrawal.
     #[external("private")]
     fn withdraw_and_request_relay(

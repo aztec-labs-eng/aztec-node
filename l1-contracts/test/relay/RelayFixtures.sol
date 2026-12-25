@@ -41,6 +41,31 @@ abstract contract RelayFixtures is Test {
     return string.concat(_list, "[", vm.toString(_index), "]");
   }
 
+  /// @dev Returns where each of the invalid inputs of an operation is
+  function listInvalidCases(string memory _json, string memory _operation)
+    internal
+    view
+    returns (string[] memory keys)
+  {
+    uint256 total = countItems(_json, ".cases");
+    keys = new string[](total);
+    uint256 count = 0;
+    for (uint256 i = 0; i < total; i++) {
+      string memory key = at(".cases", i);
+      if (isEqual(vm.parseJsonString(_json, string.concat(key, ".operation")), _operation)) {
+        keys[count++] = key;
+      }
+    }
+    assertGt(count, 0, "no cases");
+    assembly {
+      mstore(keys, count)
+    }
+  }
+
+  function isEqual(string memory _a, string memory _b) internal pure returns (bool) {
+    return keccak256(bytes(_a)) == keccak256(bytes(_b));
+  }
+
   function parseRequestCase(string memory _json, string memory _key) internal pure returns (RequestCase memory) {
     string memory request = string.concat(_key, ".request");
     string memory expected = string.concat(_key, ".expected");
