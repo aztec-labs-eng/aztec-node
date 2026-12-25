@@ -59,6 +59,10 @@ export class RelayCallSimulator {
     }
     const tx = Object.freeze({ sender: sender.toString(), to, data, gasLimit, maxFeePerGas, maxPriorityFeePerGas });
     const execution = await this.run(call, tx);
+    // Not all clients check this in a simulation. Last, because the simulation is what notices a reorg.
+    if ((await state.getBalance(tx.sender)) < gasLimit * maxFeePerGas) {
+      throw new RelayRejectedError('insufficient-funds', 'new-state', 'The sender cannot pay for the transaction');
+    }
     const price = priceRelayCall(call, fees, execution);
 
     const verdict = await this.screener?.screen(call, tx, price);

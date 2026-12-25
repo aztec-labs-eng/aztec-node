@@ -3,6 +3,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import {
   type ExecutionPayload,
   RelayCodecError,
+  type RelayErrorReason,
   type RelayTerms,
   type RelayerInputs,
   assertOuterGasLimit,
@@ -21,6 +22,17 @@ import { RelayRejectedError, type RelayResult, toRelayResult } from './rejection
 import type { IncludedRelayRequest, RelayCandidate } from './request.js';
 
 const MAX_BPS = 10_000n;
+
+/**
+ * Reasons that depend on what the relayer adds to a request. The arguments of the request itself fit, or it would have
+ * no gas limit. But a resolver can return less, and the length of a witness depends on the other blocks of its
+ * checkpoint.
+ */
+const INPUT_REASONS: ReadonlySet<RelayErrorReason> = new Set([
+  'missing_resolved_args',
+  'unexpected_resolved_args',
+  'args_too_long',
+]);
 
 /** The L1 call that executes a request, for the state that it was assembled on and no other. */
 export type AssembledRelayCall = Readonly<{
@@ -69,7 +81,12 @@ export class RelayCallAssembler {
   ): Promise<AssembledRelayCall> {
     const terms = unpackRelayTerms(request.core);
     if (state.nextBlock.timestamp > terms.deadline) {
-      throw new RelayRejectedError('expired', 'never', `The deadline ${terms.deadline} is before the next L1 block`);
+      // A reorg can take the time back a little. The store closes the request once its deadline is final.
+      throw new RelayRejectedError(
+        'expired',
+        'new-state',
+        `The deadline ${terms.deadline} is before the next L1 block`,
+      );
     }
     const gasLimit = computeGasLimit(terms, payload);
     const executor = await getExecutor(request.id, terms, payload, state);
@@ -128,8 +145,7 @@ function buildCall({ core }: IncludedRelayRequest, payload: ExecutionPayload, in
   try {
     return buildRelayCall(core, payload, inputs);
   } catch (err) {
-    if (err instanceof RelayCodecError && err.reason === 'args_too_long' && inputs.relayerResolvedArgs?.length) {
-      // A resolver can return less another time.
+    if (err instanceof RelayCodecError && INPUT_REASONS.has(err.reason)) {
       throw new RelayRejectedError('invalid-request', 'new-state', err.message, { reason: err.reason });
     }
     throw err;

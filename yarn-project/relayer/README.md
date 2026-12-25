@@ -112,7 +112,7 @@ Each change is saved whole or not at all. If the disk is full or the store fails
 
 ## Calls
 
-Three steps turn a request into a transaction. Nothing calls them yet.
+A request becomes a transaction in these steps. Nothing calls them yet.
 
 ```ts
 const state = await CanonicalL1State.latest(l1Client, contracts, ethereumSlotDuration);
@@ -124,10 +124,10 @@ await lease.signPrivate({ role, work, provider, ...tx.value });
 
 | Step | What it does |
 |---|---|
-| `CanonicalL1State` | Fixes an L1 block by its hash. All reads for a call are from it, and the simulation runs in the block after it. Use one for all the requests of a block |
+| `CanonicalL1State` | Fixes an L1 block by its hash. The values for a call are from it, and the simulation runs in the block after it. Use one for all the requests of a block |
 | `RelayCallAssembler` | Checks the deadline, the executor, the receipt and the gas limit, and then finds the witnesses. L1 must have each root in that same block |
 | `RelayCallSimulator` | Runs the exact transaction with `eth_simulateV1`, from the account that will sign it and with its gas limit and fees. Then it asks the `RelayCallScreener`, if there is one |
-| `PreparedRelayCall` | Gives out the transaction only while its L1 block is the last one and the store has the same request in the same L2 block |
+| `PreparedRelayCall` | Gives out the transaction only while its L1 block is the last one and the store has the same request in the same L2 block, and retained |
 
 A result is only valid for those bytes, sender, gas, fees and block. **Do not change the fees of the transaction**, since the payment depends on them: simulate again. The same goes for speed-ups of transactions that go through the RPC of the node.
 
@@ -135,13 +135,13 @@ A result is only valid for those bytes, sender, gas, fees and block. **Do not ch
 
 None of the steps decide if a call is worth it. `estimateRelayPrice` says what a call pays if it uses all its gas, without simulating it, and `PreparedRelayCall.price` what it cost and paid in the simulation. Both have the amounts in AZTEC and in wei, with the exchange rate and its L1 block.
 
-The steps do not throw. They return a rejection with a `code`, a short `message` for logs, and when to try again:
+Only `CanonicalL1State.latest` throws, if it cannot read the block or its prices. The other steps return a rejection with a `code`, a short `message` for logs, and when to try again:
 
 | `retry` | Meaning |
 |---|---|
-| `never` | Only another L2 block with the request can change it, such as after the deadline or with an invalid payload |
-| `when-proven` | L1 needs a proof of `awaitedBlock` |
-| `new-state` | A later L1 block can change it, such as when the target reverts |
+| `never` | Only another L2 block with the request can change it, such as with an invalid payload or a final receipt |
+| `when-proven` | The L2 block in `awaitedBlock` has no proof yet. Also try again after any prune, which can move the message to an earlier block |
+| `new-state` | A later L1 block can change it, such as when the target reverts. A request past its deadline is here too, until the store closes it |
 | `after-error` | L1, the node or the screener failed. Wait longer after each failure |
 
 The L1 RPC needs `eth_simulateV1` with overrides of the time and the base fee. Without them, all calls are rejected with `simulation-unsupported`.

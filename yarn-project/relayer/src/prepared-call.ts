@@ -20,9 +20,9 @@ export type TransactionToSign = L1Fees & {
 };
 
 /**
- * A call that succeeded in a simulation. The transaction can only be had from {@link getTransactionToSign}, which checks
- * that the simulation still holds. Success is no promise for execution: a target can tell a simulation from a real
- * block, and other transactions can come first.
+ * A call that succeeded in a simulation. The transaction can only be had from {@link getTransactionToSign}, which
+ * checks that the simulation still holds. Success is no promise for execution: a target can tell a simulation from a
+ * real block, and other transactions can come first.
  */
 export class PreparedRelayCall {
   readonly #tx: RelayTransaction;
@@ -40,7 +40,7 @@ export class PreparedRelayCall {
    * Returns the simulated transaction if it is still for the next L1 block and for the same request. Never throws.
    * Sign it at once, with these fees: others need another simulation.
    * @param sender - The account that will sign it.
-   * @param requests - The current store of the tracker. Retain the request in it before calling this.
+   * @param requests - The current store of the tracker, where the request has to be retained.
    */
   public getTransactionToSign(
     sender: EthAddress,
@@ -58,9 +58,10 @@ export class PreparedRelayCall {
         isIncluded(current) &&
         current.txHash.equals(request.txHash) &&
         current.inclusion.blockHash === request.blockHash &&
-        current.payload.status === 'available';
+        current.payload.status === 'available' &&
+        current.retained;
       if (!isSameRequest) {
-        throw stale('The L2 chain or the store no longer has the request as it was simulated');
+        throw stale('The L2 chain or the store no longer has the request as it was simulated, or it is not retained');
       }
       // Last, so that as little time as possible passes until it is signed.
       if (!(await state.isLatest())) {

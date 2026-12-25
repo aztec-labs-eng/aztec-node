@@ -26,7 +26,7 @@ export type RelayPrice = Readonly<{
 
 /**
  * Prices a call that uses all the gas that its request pays for, without running it. If the price caps of the request
- * are too low for these fees, it already shows here.
+ * are too low for these fees, it already shows here. Does not check that the next block can include the transaction.
  */
 export function estimateRelayPrice(call: AssembledRelayCall, fees: L1Fees): RelayPrice {
   const { terms, state } = call;

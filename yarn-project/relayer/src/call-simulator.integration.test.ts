@@ -31,6 +31,7 @@ import {
   RelayPayloadType,
   type RelayTerms,
   computeMaxTotalGasLimit,
+  computeMinTargetArgsLength,
   computeRelayContractAddresses,
 } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -145,7 +146,7 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
   };
 
   /** Adds a request for an exit that consumes two messages of its transaction. */
-  const addExit = async (flags = RelayFlag.WITNESSES) => {
+  const addExit = async (terms: Partial<RelayTerms> = {}) => {
     const { contractAddress } = await waitForSuccess(
       await client.deployContract({
         abi: RelayPortalMockAbi,
@@ -168,7 +169,8 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
     const fixedArgs = Buffer.concat([...contents, new Fr(96)].map(word => word.toBuffer()));
     const selector = hexToNumber(toFunctionSelector('finalizeExit(bytes32[2],(uint256,uint256,uint256,bytes32[])[])'));
     const references = messages.map(hash => ({ hash }));
-    return addRequest(makePayload({ target: portal, selector, flags, fixedArgs, messages: references }), messages);
+    const payload = { target: portal, selector, flags: RelayFlag.WITNESSES, fixedArgs, messages: references };
+    return addRequest(makePayload(payload), messages, terms);
   };
 
   const proveOnL1 = async (root?: Fr) => {
@@ -341,7 +343,7 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
       expectGas(receipt.gasUsed, long.price.gasUsed);
 
       const missing = getRejection(await assembler.assemble(candidate, short.call.state));
-      expect(missing).toMatchObject({ code: 'invalid-request', retry: 'never', reason: 'missing_resolved_args' });
+      expect(missing).toMatchObject({ code: 'invalid-request', retry: 'new-state', reason: 'missing_resolved_args' });
       const tooLong = getRejection(await assembler.assemble(candidate, short.call.state, Buffer.alloc(5000)));
       expect(tooLong).toMatchObject({ code: 'invalid-request', retry: 'new-state', reason: 'args_too_long' });
     });
@@ -353,7 +355,10 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
       const atDeadline = addRequest(makePayload(), [], { deadline: state.nextBlock.timestamp });
       expect((await simulator.simulate(await assemble(atDeadline), sender, FEES)).status).toEqual('ok');
       const past = addRequest(makePayload(), [], { deadline: state.nextBlock.timestamp - 1n });
-      expect(getRejection(await assembler.assemble(past, state))).toMatchObject({ code: 'expired', retry: 'never' });
+      expect(getRejection(await assembler.assemble(past, state))).toMatchObject({
+        code: 'expired',
+        retry: 'new-state',
+      });
     });
 
     it('rejects a request for an executor that is not registered', async () => {
@@ -400,6 +405,23 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
       });
     });
 
+    it('rejects witnesses that are too long, but not for good', async () => {
+      // Enough for the shortest witnesses that there can be.
+      const params = { flags: RelayFlag.WITNESSES, fixedArgsLength: 96, messageCount: 2 };
+      const candidate = await addExit({ maxArgsLen: computeMinTargetArgsLength(params) });
+      await proveOnL1();
+      expect(getRejection(await assembler.assemble(candidate, await getState()))).toMatchObject({
+        code: 'invalid-request',
+        retry: 'new-state',
+        reason: 'args_too_long',
+      });
+    });
+
+    it('rejects arguments of a resolver that the request does not take', async () => {
+      const result = await assembler.assemble(addRequest(), await getState(), Buffer.alloc(32));
+      expect(getRejection(result)).toMatchObject({ retry: 'new-state', reason: 'unexpected_resolved_args' });
+    });
+
     it('rejects a root that the node does not have, and uses the right one once L1 has it', async () => {
       const candidate = await addExit();
       await proveOnL1();
@@ -411,8 +433,9 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
       const root = chain.getRoot();
       await proveOnL1(Fr.random());
       expect(getRejection(await assembler.assemble(candidate, await getState()))).toMatchObject({
-        code: 'root-mismatch',
-        retry: 'new-state',
+        code: 'unavailable',
+        retry: 'after-error',
+        message: expect.stringContaining('does not match Outbox'),
       });
       await proveOnL1(root);
       expect(getValue(await simulate(candidate)).call.state.block.number).toBeGreaterThan(state.block.number);
@@ -471,8 +494,13 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
 
   describe('on an L1 RPC that does not work as expected', () => {
     let call: AssembledRelayCall;
+    let poorSender: EthAddress;
 
     beforeEach(async () => {
+      poorSender = EthAddress.random();
+      const { gasLimit } = await assemble(addRequest());
+      await cheatCodes.setBalance(poorSender, gasLimit * FEES.maxFeePerGas - 1n);
+      await cheatCodes.evmMine();
       call = await assemble(addRequest());
     });
 
@@ -498,6 +526,29 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
       expect(getRejection(await simulator.simulate(call, sender, FEES))).toMatchObject({
         code: 'simulation-unsupported',
       });
+    });
+
+    it('finds out by itself if the sender can pay', async () => {
+      // As a client that does not look at the balance.
+      const simulateBlocks = publicClient.simulateBlocks.bind(publicClient);
+      const stateOverrides = [{ address: poorSender.toString(), balance: 10n ** 24n }];
+      jest
+        .spyOn(publicClient, 'simulateBlocks')
+        .mockImplementation(({ blocks, ...rest }) =>
+          simulateBlocks({ ...rest, blocks: blocks.map(block => ({ ...block, stateOverrides })) }),
+        );
+      expect(getRejection(await simulator.simulate(call, poorSender, FEES))).toMatchObject({
+        code: 'insufficient-funds',
+        retry: 'new-state',
+      });
+      // One wei per gas less is enough.
+      const fees = { ...FEES, maxFeePerGas: FEES.maxFeePerGas - 1n };
+      expect((await simulator.simulate(call, poorSender, fees)).status).toEqual('ok');
+    });
+
+    it('needs a price of the fee asset', async () => {
+      jest.spyOn(publicClient, 'readContract').mockResolvedValue(0n);
+      await expect(getState()).rejects.toThrow('no price');
     });
 
     it('reports that it does not answer, and can go on later', async () => {
@@ -529,7 +580,7 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
   });
 
   describe('of a hostile target', () => {
-    it('drops the logs that fill the simulation', async () => {
+    it('gets the price if logs fill the answer of the simulation', async () => {
       const target = await deployCode(FILL_WITH_LOGS);
       const targetGas = 14_000_000;
       const overhead = { maxArgsLen: 4096, fixedArgsLength: 32, flags: 0, messageCount: 0 };
@@ -572,6 +623,8 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
     });
 
     it('does not return the transaction, nor simulate on the same state, after a reorg', async () => {
+      const otherSender = EthAddress.random();
+      await cheatCodes.setBalance(otherSender, 10n ** 18n * 100n);
       await cheatCodes.mine(2);
       const call = await assemble(addRequest());
       const prepared = getValue(await simulator.simulate(call, sender, FEES));
@@ -583,6 +636,7 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
 
       await expectStale(prepared);
       expect(getRejection(await simulator.simulate(call, sender, FEES))).toMatchObject({ code: 'stale' });
+      expect(getRejection(await simulator.simulate(call, otherSender, FEES))).toMatchObject({ code: 'stale' });
     });
 
     it('does not return the transaction for another sender', async () => {
@@ -600,6 +654,7 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
         { ...request, inclusion: undefined },
         { ...request, inclusion: { ...request.inclusion, blockHash: Fr.random().toString() } },
         { ...request, payload: { status: 'unavailable', reason: 'closed' } },
+        { ...request, retained: false },
       ];
       for (const change of changes) {
         current = change;
