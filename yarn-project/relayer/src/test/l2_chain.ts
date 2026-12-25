@@ -111,12 +111,18 @@ export class TestL2Chain implements MessageSource {
     if (rootIndex === -1) {
       return undefined;
     }
-    const messages = this.getMessages().slice(0, rootIndex + 1);
-    return {
-      epochNumber: EPOCH,
-      numCheckpointsInEpoch: rootIndex + 1,
-      ...computeL2ToL1MembershipWitnessFromMessagesInEpoch(messages, message, checkpointIndex, 0, 0, messageIndexInTx),
-    };
+    const witness = computeL2ToL1MembershipWitnessFromMessagesInEpoch(
+      this.getMessages().slice(0, rootIndex + 1),
+      message,
+      checkpointIndex,
+      0,
+      0,
+      messageIndexInTx,
+    );
+    if (!witness.root.equals(roots[rootIndex])) {
+      throw new Error('Local epoch out-hash does not match Outbox');
+    }
+    return { epochNumber: EPOCH, numCheckpointsInEpoch: rootIndex + 1, ...witness };
   }
 
   private getMessages(): Fr[][][][] {

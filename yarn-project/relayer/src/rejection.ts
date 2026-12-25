@@ -9,7 +9,8 @@ const MAX_MESSAGE_LENGTH = 500;
 /**
  * When a rejected request can have another result:
  * - `never`: only if another L2 block includes the request, so stop working on it.
- * - `when-proven`: once L1 has a proof of the L2 block in `awaitedBlock`.
+ * - `when-proven`: once the node sees a proof of the L2 block in `awaitedBlock`, or prunes any block, since a prune can
+ *   move the message to an earlier one.
  * - `new-state`: with the state of a later L1 block.
  * - `after-error`: at any time, since something failed before the answer was known. Wait longer after each failure.
  */
@@ -18,18 +19,19 @@ export type RelayRetry = 'never' | 'when-proven' | 'new-state' | 'after-error';
 /**
  * Why a request cannot be executed now:
  * - `invalid-request`: no call can be built from it. `reason` has the details.
- * - `expired`: its deadline is before the next L1 block.
+ * - `expired`: its deadline is before the next L1 block. The store closes it once that is final.
  * - `already-executed`: the executor has a receipt for it. Can be retried until that receipt is in a final block.
  * - `unknown-executor`: the vault has no executor for its authority ID.
  * - `message-not-found`: a message of another transaction is not there, at least for now.
- * - `not-proven`: L1 has no root that covers one of its messages.
- * - `root-mismatch`: the node and L1 have different roots for the same checkpoints.
+ * - `not-proven`: L1 has no root that covers one of its messages, or the node or this state has not seen it.
+ * - `root-mismatch`: L1 has another root than the one that the node just found there.
  * - `fee-cap-too-low`: the next L1 block cannot include a transaction with these fees.
  * - `insufficient-funds`: the sender cannot pay for the transaction.
  * - `target-reverted`: the target of the request rejected the call. `revertData` has the start of what it returned.
  * - `executor-reverted`: the executor rejected the call, for example because the target has no code.
  * - `screened-out`: the screener refused it.
- * - `stale`: the call was for another L1 block, L2 block or sender than the current one.
+ * - `stale`: the call was for another L1 block, L2 block or sender than the current one, or the store does not hold the
+ *   request to execute it.
  * - `simulation-unsupported`: the L1 RPC cannot simulate the call as it would be mined.
  * - `unavailable`: L1, the node or the screener did not answer.
  */

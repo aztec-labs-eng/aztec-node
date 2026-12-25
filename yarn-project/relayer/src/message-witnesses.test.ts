@@ -100,7 +100,10 @@ describe('MessageWitnessFinder', () => {
     const candidate = addRequest([{ hash }], [hash]);
     l1Roots = times(32, () => Fr.ZERO);
     prove(1);
-    expect(await reject(candidate)).toMatchObject({ code: 'not-proven', retry: 'when-proven' });
+    // The proof is there, so nobody should wait for another one.
+    const rejection = await reject(candidate);
+    expect(rejection).toMatchObject({ code: 'not-proven', retry: 'new-state' });
+    expect(rejection.awaitedBlock).toBeUndefined();
     l1Roots = nodeRoots;
     await expect(finder.find(candidate, state)).resolves.toMatchObject({ roots: [{ numCheckpointsInEpoch: 1 }] });
   });

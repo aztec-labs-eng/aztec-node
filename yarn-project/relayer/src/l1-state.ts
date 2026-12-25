@@ -45,14 +45,15 @@ export type SimulatedTransaction = {
 };
 
 /**
- * The state that a block of the L1 chain left, on which calls are assembled and simulated. Every read is from that block,
- * even after a reorg removes it. Remembers what several requests can share, so use one for all the requests of a block
- * and then drop it.
+ * The state that a block of the L1 chain left, on which calls are assembled and simulated. Its values are from that
+ * block even after a reorg removes it, or the read fails. Remembers what several requests can share, so use one for all
+ * the requests of a block and then drop it.
  */
 export class CanonicalL1State {
   public readonly type = 'canonical';
   private readonly executors = new Map<number, Promise<Hex | undefined>>();
   private readonly roots = new Map<string, Promise<Fr>>();
+  private readonly balances = new Map<Hex, Promise<bigint>>();
 
   private constructor(
     private readonly client: ViemPublicClient,
@@ -78,6 +79,9 @@ export class CanonicalL1State {
     };
     const rollup = new RollupContract(client, contracts.rollup.toString());
     const ethPerFeeAsset = await rollup.getEthPerFeeAsset({ blockHash: hash });
+    if (ethPerFeeAsset === 0n) {
+      throw new Error('The rollup has no price for the fee asset');
+    }
     return new CanonicalL1State(
       client,
       contracts,
@@ -139,6 +143,11 @@ export class CanonicalL1State {
       const outbox = new OutboxContract(this.client, this.contracts.outbox);
       return Fr.fromString(await outbox.getRootData(epoch, numCheckpointsInEpoch, { blockHash: this.block.hash }));
     });
+  }
+
+  /** Returns the ETH of an account, in wei. */
+  public getBalance(address: Hex): Promise<bigint> {
+    return remember(this.balances, address, () => this.client.getBalance({ address, blockHash: this.block.hash }));
   }
 
   /** Returns whether the block of this state is still the last one. */

@@ -1,4 +1,3 @@
-import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { LruMap } from '@aztec-labs/foundation/collection';
 import {
   type MessageReference,
@@ -98,13 +97,19 @@ export class MessageWitnessFinder {
     }
 
     const provenBlock = await this.source.getBlockNumber({ tag: 'proven' });
-    const witness =
-      provenBlock !== undefined && tx.l2BlockNumber <= provenBlock
-        ? await this.buildWitness(txHash, hash, index)
-        : undefined;
+    if (provenBlock === undefined || tx.l2BlockNumber > provenBlock) {
+      throw new RelayRejectedError(
+        'not-proven',
+        'when-proven',
+        `L2 block ${tx.l2BlockNumber}, with message ${index} of ${txHash}, is not proven`,
+        { awaitedBlock: tx.l2BlockNumber },
+      );
+    }
+    const witness = await this.buildWitness(txHash, hash, index);
     const root = witness && (await getRoot(witness, state));
     if (!root || root.isZero()) {
-      throw notProven(index, txHash, tx.l2BlockNumber);
+      // The node or the state is a little behind, so there is no other proof to wait for.
+      throw new RelayRejectedError('not-proven', 'new-state', `No root yet for message ${index} of ${txHash}`);
     }
     if (!root.equals(witness.root)) {
       throw new RelayRejectedError(
@@ -163,13 +168,4 @@ export class MessageWitnessFinder {
 
 function getRoot({ epochNumber, numCheckpointsInEpoch }: L2ToL1MembershipWitness, state: RootSource) {
   return state.getOutboxRoot(epochNumber, numCheckpointsInEpoch);
-}
-
-function notProven(index: number, txHash: TxHash, awaitedBlock: BlockNumber): RelayRejectedError {
-  return new RelayRejectedError(
-    'not-proven',
-    'when-proven',
-    `L1 has no root for message ${index} of ${txHash}, in L2 block ${awaitedBlock}`,
-    { awaitedBlock },
-  );
 }
