@@ -1,6 +1,8 @@
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { getContractAddress } from 'viem';
 
+import { assertUint } from './integers.js';
+
 /** L1 contracts that one transaction deploys together. */
 export type RelayContractAddresses = {
   /** The contract that creates the other two. It has no use afterwards. */
@@ -17,6 +19,7 @@ export type RelayContractAddresses = {
  * @param nonce - The nonce of that transaction. If it fails, the next one leads to other addresses.
  */
 export function computeRelayContractAddresses(account: EthAddress, nonce: number): RelayContractAddresses {
+  assertUint(nonce, 64, 'nonce');
   const deployer = computeCreateAddress(account, nonce);
   return {
     deployer,

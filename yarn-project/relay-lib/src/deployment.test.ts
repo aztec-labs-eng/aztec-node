@@ -9,14 +9,16 @@ import {
   RelayVaultAbi,
 } from '@aztec-labs/l1-contracts.js';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { type Hex, createTestClient, http, publicActions, walletActions } from 'viem';
+import { type Hex, createTestClient, http, publicActions, toFunctionSelector, walletActions } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
 import { computeRelayDomain, computeWithdrawalDomain } from './commitments.js';
 import { type RelayContractAddresses, computeRelayContractAddresses } from './deployment.js';
+import { RelayCodecError } from './errors.js';
 
 const PRIVATE_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
+const OTHER_PRIVATE_KEY = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
 const ROLLUP_VERSION = 6;
 const LEDGER = AztecAddress.fromNumberUnsafe(0x1ed6e4);
 const GOVERNANCE = EthAddress.fromNumber(0x90f);
@@ -69,6 +71,8 @@ describe.each(['prague', 'amsterdam'])('relay deployment with the rules of %s', 
     anvil = started.anvil;
     client = createClient(started.rpcUrl);
     const hash = await client.deployContract({
+      // Another account, so that the first nonce of the one that deploys is still zero.
+      account: privateKeyToAccount(OTHER_PRIVATE_KEY),
       abi: RelayRollupMockAbi,
       bytecode: RelayRollupMockBytecode,
       args: [BigInt(ROLLUP_VERSION), 1n],
@@ -80,11 +84,9 @@ describe.each(['prague', 'amsterdam'])('relay deployment with the rules of %s', 
     await anvil?.stop();
   });
 
-  // The encoding of the nonce in an address changes at 128 and 256.
-  it.each([undefined, 0x7f, 0x80, 0x100])('predicts the addresses of the contracts, with nonce %s', async nonce => {
-    if (nonce !== undefined) {
-      await client.setNonce({ address: account.address, nonce });
-    }
+  // The encoding of the nonce in an address changes at 1, 128 and 256.
+  it.each([0, 1, 0x7f, 0x80, 0x100])('predicts the addresses of the contracts, with nonce %s', async nonce => {
+    await client.setNonce({ address: account.address, nonce });
     const addresses = await predict();
     const { contractAddress } = await deploy(addresses.vault);
     expect(EthAddress.fromString(contractAddress!)).toEqual(addresses.deployer);
@@ -93,12 +95,23 @@ describe.each(['prague', 'amsterdam'])('relay deployment with the rules of %s', 
 
   it('needs new addresses after a failed deployment', async () => {
     const first = await predict();
+    const error = toFunctionSelector('RelayDeployer__UnexpectedVault(address,address)');
+    await expect(deploy(EthAddress.fromNumber(1))).rejects.toThrow(error);
     const { status } = await deploy(EthAddress.fromNumber(1), 5_000_000n);
     expect(status).toEqual('reverted');
+    for (const address of Object.values(first)) {
+      expect(await client.getCode({ address: address.toString() })).toBeUndefined();
+    }
 
     const second = await predict();
     expect(second.vault).not.toEqual(first.vault);
     await deploy(second.vault);
     await checkDeployed(second);
+  });
+});
+
+describe('relay contract addresses', () => {
+  it.each([-1, 0.5, NaN, 2 ** 53])('rejects the nonce %s', nonce => {
+    expect(() => computeRelayContractAddresses(EthAddress.fromNumber(1), nonce)).toThrow(RelayCodecError);
   });
 });
