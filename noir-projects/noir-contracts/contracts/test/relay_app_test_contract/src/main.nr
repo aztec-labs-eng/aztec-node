@@ -2,7 +2,12 @@ mod test;
 
 use aztec::{
     macros::aztec,
-    protocol::{hash::compute_l2_to_l1_message_hash, messaging::l2_to_l1_message::L2ToL1Message, traits::ToField},
+    protocol::{
+        address::{AztecAddress, EthAddress},
+        hash::compute_l2_to_l1_message_hash,
+        messaging::l2_to_l1_message::L2ToL1Message,
+        traits::ToField,
+    },
 };
 use relay_request_lib::{
     payload::{MessageReference, RelayPayload, VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG},
@@ -37,10 +42,46 @@ fn finalization_payload(withdrawal: RelayWithdrawal, deployment: RelayDeployment
     }
 }
 
+/// Describes the L1 call that consumes the two messages of an exit.
+///
+/// ## Arguments
+/// * `exit_tx` - The transaction that sent the messages, if it is not the one that makes the request.
+fn exit_payload(
+    app: AztecAddress,
+    portal: EthAddress,
+    contents: [Field; 2],
+    exit_tx: Option<Field>,
+    rollup_version: Field,
+    l1_chain_id: Field,
+) -> RelayPayload<96, 2, 0> {
+    let messages = contents.map(|content| {
+        let message = L2ToL1Message { recipient: portal, content }.scope(app);
+        MessageReference {
+            hash: compute_l2_to_l1_message_hash(message, rollup_version, l1_chain_id),
+            index: Option::none(),
+            tx_hash: exit_tx,
+        }
+    });
+    RelayPayload {
+        payload_type: VANILLA_PAYLOAD_TYPE,
+        target: portal,
+        // finalizeExit(bytes32[2],(uint256,uint256,uint256,bytes32[])[])
+        selector: 0x893d0eab,
+        flags: WITNESSES_FLAG,
+        fixed_args: contents[0]
+            .to_be_bytes::<32>()
+            .concat(contents[1].to_be_bytes::<32>())
+            // The offset of the list of witnesses, which the executor appends.
+            .concat(96.to_be_bytes::<32>()),
+        messages,
+        handler_data: [],
+    }
+}
+
 /// An app that pays for relay requests from its own balance in the ledger.
 #[aztec]
 pub contract RelayAppTest {
-    use super::finalization_payload;
+    use super::{exit_payload, finalization_payload};
     use aztec::{
         macros::functions::external,
         protocol::{
@@ -112,28 +153,41 @@ pub contract RelayAppTest {
         portal: EthAddress,
         contents: [Field; 2],
     ) -> Field {
-        let messages = contents.map(|content| {
+        for content in contents {
             self.context.message_portal(portal, content);
-            MessageReference::new(compute_l2_to_l1_message_hash(
-                L2ToL1Message { recipient: portal, content }.scope(self.address),
-                self.context.version(),
-                self.context.chain_id(),
-            ))
-        });
-        let payload = RelayPayload {
-            payload_type: VANILLA_PAYLOAD_TYPE,
-            target: portal,
-            // finalizeExit(bytes32[2],(uint256,uint256,uint256,bytes32[])[])
-            selector: 0x893d0eab,
-            flags: WITNESSES_FLAG,
-            fixed_args: contents[0]
-                .to_be_bytes::<32>()
-                .concat(contents[1].to_be_bytes::<32>())
-                // The offset of the list of witnesses, which the executor appends.
-                .concat(96.to_be_bytes::<32>()),
-            messages,
-            handler_data: [],
-        };
+        }
+        let payload = exit_payload(
+            self.address,
+            portal,
+            contents,
+            Option::none(),
+            self.context.version(),
+            self.context.chain_id(),
+        );
+        request_relay(self.context, ledger, terms, salt, payload)
+    }
+
+    /// Requests again the L1 call of an exit, without sending its messages again.
+    ///
+    /// Anyone can call it, as any request that this app pays for. The payload is for messages of this contract, so the
+    /// worst that a wrong `contents` or `exit_tx` can do is to make a request that nobody can execute.
+    #[external("private")]
+    fn request_relay_of_exit(
+        ledger: AztecAddress,
+        terms: RelayTerms,
+        salt: Field,
+        portal: EthAddress,
+        contents: [Field; 2],
+        exit_tx: Field,
+    ) -> Field {
+        let payload = exit_payload(
+            self.address,
+            portal,
+            contents,
+            Option::some(exit_tx),
+            self.context.version(),
+            self.context.chain_id(),
+        );
         request_relay(self.context, ledger, terms, salt, payload)
     }
 
