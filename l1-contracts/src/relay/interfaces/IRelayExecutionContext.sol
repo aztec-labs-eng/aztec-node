@@ -25,7 +25,8 @@ struct ExecutionContext {
  * @notice What an executor tells about the request that it is running, for targets that depend on who made it
  * @dev Only requests with the flag for it expose their context, and only during the call to their target. That includes
  * the calls that the target makes, so any contract that they reach can read it too. A target that acts for the app has
- * to check that its caller is an executor that it trusts, and then that the app is the one it expects.
+ * to check that its caller is an executor that it trusts, and then that `getProvenApp` returns the app that it expects.
+ * Anyone can make up a request of any app, so the app in the context is only authentic if `isProven` is set.
  */
 interface IRelayExecutionContext {
   /// @notice Thrown when there is no context to read, whether there is no execution or it does not expose it
