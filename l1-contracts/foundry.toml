@@ -20,6 +20,7 @@ auto_detect_remappings = false
 remappings = [
   "@oz/=../yarn-project/node_modules/@aztec-foundation/l1-artifacts/l1-contracts/lib/openzeppelin-contracts/contracts/",
   "@aztec/=../yarn-project/node_modules/@aztec-foundation/l1-artifacts/l1-contracts/src/",
+  "@aztec-blob-lib/=../yarn-project/node_modules/@aztec-foundation/l1-artifacts/l1-contracts/src/mock/libraries/",
   "@aztec-node/=src/",
   "forge-std/=../yarn-project/node_modules/@aztec-foundation/l1-artifacts/l1-contracts/lib/forge-std/src/",
 ]
@@ -45,6 +46,7 @@ override_spacing = false
 [lint]
 exclude_lints = [
   "unused-import",
+  "environment-read-across-mutation",
   "incorrect-shift",
   "asm-keccak256",
   "mixed-case-variable",

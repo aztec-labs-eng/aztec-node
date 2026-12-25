@@ -131,14 +131,21 @@ interface IRelayVault {
   ) external;
 
   /**
-   * @notice Records the time at which the latest proven checkpoint was observed
+   * @notice Records that the latest proven checkpoint, and the ones before it in its epoch, are proven by now
+   * @dev Anyone can call it, and earns nothing for it. The tips for a proof go to its prover, but only if the proof was
+   * recorded by their deadline. If the proven chain moves on to another epoch before the first call, there is no way
+   * to record the epoch that it left behind. Calls that have nothing to add do nothing.
    */
   function recordProvenCheckpoint() external;
 
   /**
-   * @notice Records the time at which the latest proven checkpoint was observed
-   * @param _checkpointCount - The number of proven checkpoints in its epoch. A wrong count is ignored, so it only makes
-   * the call cheaper.
+   * @notice Does the same as the version without arguments, for less gas if the count is right
+   * @dev Call it right after submitting a proof, in the same transaction. A wrong count only makes the call cost more,
+   * and never changes its result. Forward at least 350,000 gas. That is always enough, and with less the call may
+   * ignore the count.
+   * @param _checkpointCount - The number of checkpoints that the proof covers: its end minus its start plus one. It is
+   * not the number of checkpoints that the proof added. For a proof of 101 to 108 it is 8, even if 101 to 104 were
+   * already proven.
    */
   function recordProvenCheckpoint(uint8 _checkpointCount) external;
 
