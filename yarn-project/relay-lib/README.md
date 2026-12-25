@@ -37,6 +37,7 @@ An app sets `maxTotalGasLimit` to `computeMaxTotalGasLimit(params, targetGas)`, 
 
 - It prices a transaction that calls the executor directly, with the higher cost of each item before and after Amsterdam. The prices do not change when it activates.
 - `computeReimbursableGas` takes the length of the actual calldata and the gas that the executor measured, so a request can cost less than its limit.
+- `computeMaxTotalGasLimit` rejects a target gas with which an execution may not fit in a transaction of 2^24 gas, the most that relayers send. The Solidity and Noir libraries do not check it.
 - Call `assertOuterGasLimit` with the final gas limit of every transaction before signing it. That limit is not the one of the request.
 
 The formulas hold for any executor with the calldata of `IRelayExecutor`. What depends on its bytecode is in `gas_coefficients`. After any change to that bytecode, measure it again:

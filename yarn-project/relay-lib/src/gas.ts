@@ -91,16 +91,32 @@ export function computeMaxOverheadGas(params: OverheadParams): number {
 }
 
 /**
- * Returns the `maxTotalGasLimit` with which the initial executor gives the target exactly `targetGas`.
- *
- * It does not check that a transaction can carry that gas. If the target gets close to {@link MAX_OUTER_GAS_LIMIT}, no
- * relayer can execute the request, and its funds are locked until the deadline.
+ * Returns the `maxTotalGasLimit` with which the initial executor gives the target exactly `targetGas`. It rejects one with
+ * which an execution could need more than {@link MAX_OUTER_GAS_LIMIT}: no relayer would send it, and the funds of the
+ * request would be locked until its deadline.
  */
 export function computeMaxTotalGasLimit(params: OverheadParams, targetGas: number): number {
   assertUint(targetGas, 32, 'targetGas');
   const maxTotalGasLimit = targetGas + computeMaxOverheadGas(params);
   assertUint(maxTotalGasLimit, 32, 'maxTotalGasLimit');
+  assertOuterGasLimit(computeRequiredGasLimit(params, maxTotalGasLimit));
   return maxTotalGasLimit;
+}
+
+/**
+ * Returns a gas limit with which a transaction that calls the initial executor directly can execute a request, whatever
+ * the relayer adds to it and however much gas its target takes. It is higher than what the request pays for, since the
+ * executor reverts unless it has some gas left on top of the one of the target. A call through another contract needs
+ * more.
+ */
+export function computeRequiredGasLimit(params: OverheadParams, maxTotalGasLimit: number): bigint {
+  const targetGas = computeTargetGas(params, maxTotalGasLimit);
+  const { maxTargetArgsLength, maxCalldataLength } = computeExecutionSizeBounds(params);
+  const { unmeasuredGas, callGas, finishGas } = EXECUTOR_GAS_COEFFICIENTS;
+  const gasBeforeCall = computeMaxExecutorGas(params, maxTargetArgsLength, maxCalldataLength) - unmeasuredGas;
+  // A call cannot take the last 1/64 of the gas left.
+  const gasForCall = targetGas + callGas + Math.max(Math.ceil(targetGas / 63), finishGas);
+  return BigInt(computeTransactionGas(maxCalldataLength, gasBeforeCall + gasForCall));
 }
 
 /** Returns the gas that the initial executor gives the target, rejecting a total that does not cover the overhead. */

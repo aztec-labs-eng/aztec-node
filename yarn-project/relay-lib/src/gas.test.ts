@@ -6,6 +6,7 @@ import { type Hex, hexToNumber, size } from 'viem';
 
 import type { RelayErrorReason } from './errors.js';
 import {
+  MAX_OUTER_GAS_LIMIT,
   type OverheadParams,
   assertOuterGasLimit,
   computeExecutionSizeBounds,
@@ -13,6 +14,7 @@ import {
   computeMaxOverheadGas,
   computeMaxTotalGasLimit,
   computeReimbursableGas,
+  computeRequiredGasLimit,
   computeTargetGas,
 } from './gas.js';
 import { EXECUTOR_GAS_COEFFICIENTS } from './gas_coefficients.js';
@@ -182,9 +184,32 @@ describe('gas', () => {
   });
 
   it('rejects a target gas whose total does not fit in the request', () => {
-    const mostTargetGas = 2 ** 32 - 1 - computeMaxOverheadGas(params);
-    expect(computeMaxTotalGasLimit(params, mostTargetGas)).toBe(2 ** 32 - 1);
-    expectReason(() => computeMaxTotalGasLimit(params, mostTargetGas + 1), 'value_out_of_range');
+    const tooMuchGas = 2 ** 32 - computeMaxOverheadGas(params);
+    expectReason(() => computeMaxTotalGasLimit(params, tooMuchGas), 'value_out_of_range');
+  });
+
+  it.each<[string, Partial<OverheadParams>]>([
+    ['a short call', {}],
+    ['long arguments', { maxArgsLen: 65_536, flags: 2, messageCount: 0 }],
+    ['all flags and messages', { maxArgsLen: 65_536, flags: 15, messageCount: 8 }],
+  ])('rejects a target gas that no transaction can carry with %s', (_name, overrides) => {
+    const request = { ...params, ...overrides };
+    const fits = (targetGas: number) => {
+      const maxTotalGasLimit = computeMaxOverheadGas(request) + targetGas;
+      return computeRequiredGasLimit(request, maxTotalGasLimit) <= MAX_OUTER_GAS_LIMIT;
+    };
+    let [mostTargetGas, tooMuchGas] = [0, Number(MAX_OUTER_GAS_LIMIT)];
+    expect([fits(mostTargetGas), fits(tooMuchGas)]).toEqual([true, false]);
+    while (tooMuchGas - mostTargetGas > 1) {
+      const middle = Math.floor((mostTargetGas + tooMuchGas) / 2);
+      [mostTargetGas, tooMuchGas] = fits(middle) ? [middle, tooMuchGas] : [mostTargetGas, middle];
+    }
+
+    expect(computeTargetGas(request, computeMaxTotalGasLimit(request, mostTargetGas))).toBe(mostTargetGas);
+    expectReason(() => computeMaxTotalGasLimit(request, tooMuchGas), 'outer_gas_limit_too_high');
+    // Besides the calldata, the transaction has to leave 1/63 of what the target gets.
+    const { maxCalldataLength } = computeExecutionSizeBounds(request);
+    expect(mostTargetGas).toBeLessThan(((Number(MAX_OUTER_GAS_LIMIT) - 21_000 - 16 * maxCalldataLength) * 63) / 64);
   });
 
   it('never charges more than the total, which covers a target that takes all its gas', () => {
