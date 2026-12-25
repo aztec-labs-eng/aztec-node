@@ -2,7 +2,7 @@ import { FeeAssetHandlerAbi } from '@aztec-foundation/l1-artifacts/FeeAssetHandl
 import { TestERC20Abi } from '@aztec-foundation/l1-artifacts/TestERC20Abi';
 
 import { AztecNodeService } from '@aztec-labs/aztec-node';
-import { DomainSeparator, MAX_PROCESSABLE_DA_GAS_PER_CHECKPOINT, MAX_PROCESSABLE_L2_GAS } from '@aztec-labs/constants';
+import { MAX_PROCESSABLE_DA_GAS_PER_CHECKPOINT, MAX_PROCESSABLE_L2_GAS } from '@aztec-labs/constants';
 import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
 import { InboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import { deployAztecL1Contracts } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
@@ -30,8 +30,6 @@ import { ContractStore } from '@aztec-labs/pxe/server';
 import { Option } from '@aztec-labs/pxe/simulator';
 import {
   type OutboxWitness,
-  RELAY_DEBIT_SELECTOR_V1,
-  RELAY_REQUESTED_EVENT_SELECTOR_V1,
   RELAY_WITHDRAWAL_REQUESTED_EVENT_SELECTOR_V1,
   type RelayDeployment,
   RelayFlag,
@@ -40,34 +38,28 @@ import {
   computeLedgerMessageLeaf,
   computeMaxTotalGasLimit,
   computeRelayContractAddresses,
-  computeRelayRequestId,
   computeRequiredGasLimit,
   computeReservation,
   computeWithdrawalId,
-  decodeDebitCalldata,
   decodeRequestPayload,
   encodeExecuteCalldata,
-  relayCoreFromFields,
+  findDebitCalls,
+  findIssuedRequests,
+  findPayloadFields,
+  getLedgerEvents,
   relayCoreToAbi,
   resolveMessageReferences,
   toOutboxWitness,
   unpackRelayTerms,
 } from '@aztec-labs/relay-lib';
 import { PublicProcessor } from '@aztec-labs/simulator/server';
-import {
-  type ContractArtifact,
-  type EventSelector,
-  FunctionSelector,
-  encodeArguments,
-  getAllFunctionAbis,
-} from '@aztec-labs/stdlib/abi';
+import { type ContractArtifact, FunctionSelector, encodeArguments, getAllFunctionAbis } from '@aztec-labs/stdlib/abi';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { getContractInstanceFromInstantiationParams } from '@aztec-labs/stdlib/contract';
 import { Gas, GasFees, GasSettings } from '@aztec-labs/stdlib/gas';
-import { computeLogTag, computeVarArgsHash } from '@aztec-labs/stdlib/hash';
-import type { PublicLog } from '@aztec-labs/stdlib/logs';
+import { computeVarArgsHash } from '@aztec-labs/stdlib/hash';
 import { computeEpochOutHash, computeL2ToL1MembershipWitnessFromMessagesInEpoch } from '@aztec-labs/stdlib/messaging';
-import type { PublicCallRequestWithCalldata, Tx, TxHash } from '@aztec-labs/stdlib/tx';
+import type { Tx, TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 import {
   type Hex,
@@ -103,8 +95,8 @@ const GAS_SETTINGS = GasSettings.fallback({
 type L2Tx = {
   txHash: TxHash;
   blockNumber: BlockNumber;
-  publicCalls: PublicCallRequestWithCalldata[];
-  publicLogs: PublicLog[];
+  tx: Tx;
+  effects: TxEffect;
   messages: Fr[];
 };
 
@@ -205,15 +197,9 @@ describeWithAnvil('relay round trip', () => {
   const getLastL2Tx = async (): Promise<L2Tx> => {
     const blockNumber = await session['stateMachine'].archiver.getBlockNumber();
     const block = await session['stateMachine'].archiver.getBlock({ number: blockNumber });
-    const { txHash, publicLogs, l2ToL1Msgs } = block!.body.txEffects[0];
+    const [effects] = block!.body.txEffects;
     const [tx] = processTxs.mock.lastCall![0] as Tx[];
-    return {
-      txHash,
-      blockNumber,
-      publicCalls: tx.getPublicCallRequestsWithCalldata(),
-      publicLogs,
-      messages: l2ToL1Msgs,
-    };
+    return { txHash: effects.txHash, blockNumber, tx, effects, messages: effects.l2ToL1Msgs };
   };
 
   const getFunction = async (artifact: ContractArtifact, name: string) => {
@@ -304,29 +290,27 @@ describeWithAnvil('relay round trip', () => {
     });
   };
 
-  const getLedgerEvents = async (tx: L2Tx, selector: EventSelector) => {
-    const tag = await computeLogTag(selector.toField(), DomainSeparator.EVENT_LOG_TAG);
-    return tx.publicLogs
-      .filter(log => log.contractAddress.equals(ledger) && log.fields[0].equals(tag))
-      .map(log => log.fields.slice(1));
+  /** Finds the only request of a transaction in the event of the ledger and its message. */
+  const findRequest = async ({ effects }: L2Tx) => {
+    const { requests, rejected } = await findIssuedRequests(effects, deployment);
+    expect(requests).toHaveLength(1);
+    expect(rejected).toEqual([]);
+    return requests[0];
   };
 
   /** Reads the only request of a transaction from the call that pays for it. */
-  const readRequest = (tx: L2Tx) => {
-    const debitCalls = tx.publicCalls.filter(
-      ({ request, calldata }) =>
-        request.msgSender.equals(ledger) &&
-        request.contractAddress.equals(ledger) &&
-        calldata[0].equals(RELAY_DEBIT_SELECTOR_V1.toField()),
-    );
-    expect(debitCalls).toHaveLength(1);
-    const { core, reservation, payloadFields } = decodeDebitCalldata(RELAY_DEBIT_SELECTOR_V1, debitCalls[0].calldata);
-    return { core, reservation, payload: decodeRequestPayload(core, payloadFields) };
+  const readRequest = async (l2Tx: L2Tx) => {
+    const { tx, effects } = l2Tx;
+    const request = await findRequest(l2Tx);
+    const debitCalls = findDebitCalls(tx, effects, ledger);
+    expect(debitCalls.map(({ core }) => core)).toEqual([request.core]);
+    const payload = decodeRequestPayload(request.core, findPayloadFields(request, tx, effects, deployment));
+    return { core: request.core, reservation: debitCalls[0].reservation, payload };
   };
 
   /** Executes the only request of a transaction, and returns the events and what the executor charged. */
   const execute = async (epoch: ProvenEpoch, tx: L2Tx) => {
-    const { core, payload } = readRequest(tx);
+    const { core, payload } = await readRequest(tx);
     const references = resolveMessageReferences(payload!.messages, tx.txHash, [tx]);
     const witnesses = references.map(({ hash, index }) => getWitness(epoch, tx, hash, index));
     const { maxArgsLen, maxTotalGasLimit } = unpackRelayTerms(core);
@@ -344,11 +328,9 @@ describeWithAnvil('relay round trip', () => {
 
   /** Settles the only request of a transaction with what the event of the ledger tells. */
   const encodeSettle = async (epoch: ProvenEpoch, tx: L2Tx) => {
-    const [fields, ...others] = await getLedgerEvents(tx, RELAY_REQUESTED_EVENT_SELECTOR_V1);
-    expect(others).toEqual([]);
-    const core = relayCoreFromFields(fields);
-    const leaf = computeLedgerMessageLeaf(computeRelayRequestId(core, deployment), deployment);
-    const items = [{ request: relayCoreToAbi(core), paymentWitness: getWitness(epoch, tx, leaf) }];
+    const { core, messageHash, messageIndex } = await findRequest(tx);
+    const paymentWitness = getWitness(epoch, tx, messageHash, messageIndex);
+    const items = [{ request: relayCoreToAbi(core), paymentWitness }];
     return encodeFunctionData({ abi: RelayVaultAbi, functionName: 'settle', args: [items] });
   };
 
@@ -368,7 +350,11 @@ describeWithAnvil('relay round trip', () => {
 
   /** Reads the only withdrawal of a transaction from the event of the ledger, and encodes the call that finalizes it. */
   const encodeFinalizeWithdrawal = async (epoch: ProvenEpoch, tx: L2Tx) => {
-    const [fields, ...others] = await getLedgerEvents(tx, RELAY_WITHDRAWAL_REQUESTED_EVENT_SELECTOR_V1);
+    const [fields, ...others] = await getLedgerEvents(
+      tx.effects.publicLogs,
+      ledger,
+      RELAY_WITHDRAWAL_REQUESTED_EVENT_SELECTOR_V1,
+    );
     expect(others).toEqual([]);
     const [appField, salt, amount, recipientField] = fields;
     const withdrawal = {
@@ -575,7 +561,7 @@ describeWithAnvil('relay round trip', () => {
     const deposited = await fundApp('public');
     const latencyDeadline = (await getL1Time()) + 6n * HOUR;
     const tx = await callApp('request_fast_proof', Fr.random(), 3000n, latencyDeadline);
-    expect(readRequest(tx)).toMatchObject({ reservation: 3000n, payload: undefined });
+    await expect(readRequest(tx)).resolves.toMatchObject({ reservation: 3000n, payload: undefined });
     expect(await getAppBalance()).toEqual(deposited - 3000n);
 
     const epoch = await proveEpoch();
@@ -625,6 +611,7 @@ describeWithAnvil('relay round trip', () => {
     const recipient = EthAddress.random();
     await callLedgerInPublic(app, false, 'withdraw', [deposited, recipient, Fr.random()]);
     const tx = await getLastL2Tx();
+    await expect(findIssuedRequests(tx.effects, deployment)).resolves.toEqual({ requests: [], rejected: [] });
     expect(await getAppBalance()).toEqual(0n);
 
     await sendToL1(vault, await encodeFinalizeWithdrawal(await proveEpoch(), tx));

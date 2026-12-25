@@ -8,6 +8,7 @@ Codec for version 1 of relay requests, by which an L2 contract pays for an L1 ca
 | `commitments` | Request, withdrawal and message leaf hashes for a deployment, and the content of credits |
 | `payload`, `flags` | The L1 call that a request asks for, its hash, and the rules of each handler |
 | `payload_stream`, `references`, `debit_call` | How the payload and the core travel in the calldata of the ledger's public debit call |
+| `l2_requests` | The requests that an L2 transaction issued, and their payloads |
 | `ledger` | Selectors of the ledger's debit and withdrawal functions, and of their events |
 | `witness`, `target_args`, `executor` | The call to the L1 executor, and the arguments that the executor passes to the target |
 | `deployment` | The addresses of the L1 contracts, before they are deployed |
@@ -18,19 +19,24 @@ Every rejection is a `RelayCodecError` with a `reason` to branch on.
 
 ## Reading a request from L2
 
-Decoding has three steps, so that a request can still be settled if its payload cannot be executed:
+There are three steps, so that a request can still be settled if its payload is missing or cannot be executed:
 
 ```typescript
-const { core, payloadFields } = decodeDebitCalldata(selector, calldata); // Enough to identify and settle the request
-const payload = decodeRequestPayload(core, payloadFields); // Checks the encoding and the payload hash
-if (payload) {
-  validateDispatch(payload, unpackRelayTerms(core).maxArgsLen); // Checks that a v1 relayer can execute it
+const { requests } = await findIssuedRequests(effects, deployment); // Enough to identify and settle them
+for (const request of requests) {
+  const payloadFields = findPayloadFields(request, tx, effects, deployment); // Needs the full transaction
+  const payload = decodeRequestPayload(request.core, payloadFields); // Checks the encoding and the payload hash
+  if (payload) {
+    validateDispatch(payload, unpackRelayTerms(request.core).maxArgsLen); // Checks that a v1 relayer can execute it
+  }
 }
 ```
 
 Rules that only affect execution belong to the last step. For example, a request with a `maxArgsLen` above 65,536 decodes and can be settled, but `validateDispatch` rejects it.
 
-The caller still has to check that both the contract that the call is for and its sender are the trusted ledger, and that the transaction sent the payment message. The check of the sender matters because any contract can enqueue a call to the debit function of the ledger. That call reverts, but it is still part of the transaction, and it can have the core of a real request next to another payload. The payment message is the one whose hash is `computeLedgerMessageLeaf(computeRelayRequestId(core, deployment), deployment)`.
+A request only counts if the transaction sent its payment message, whose hash is `computeLedgerMessageLeaf(computeRelayRequestId(core, deployment), deployment)`. A debit call only counts if both the contract that it is for and its sender are the trusted ledger, and if its phase did not revert. The check of the sender matters because any contract can enqueue a call to the debit function of the ledger. That call reverts, but it is still part of the transaction, and it can have the core of a real request next to another payload. The functions above check all of this. `decodeDebitCalldata` does not, so its callers have to.
+
+`@aztec-labs/relay-lib/test` has helpers to make transactions with requests.
 
 ## Gas
 
