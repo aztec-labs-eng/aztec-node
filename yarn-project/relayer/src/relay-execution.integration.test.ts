@@ -252,7 +252,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         pool,
         tracker,
         transport: hookSigner(transport),
-        signTimeoutMs: options.signTimeoutMs ?? 200,
+        signTimeoutMs: options.signTimeoutMs,
         minProfitWei: options.minProfitWei,
         spendLimit: options.spendLimit,
         metrics: senderMetrics,
@@ -654,6 +654,8 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     });
 
     it('waits for a signer that is late before it asks another account to sign', async () => {
+      options.signTimeoutMs = 200;
+      await restart();
       const gate = promiseWithResolvers<void>();
       signerGate = gate.promise;
       const request = await addRequest();
@@ -673,8 +675,6 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     });
 
     it('does not send a transaction if L1 has another block once it is signed', async () => {
-      options.signTimeoutMs = 10_000;
-      await restart();
       await mine(2);
       const gate = promiseWithResolvers<void>();
       signerGate = gate.promise;
