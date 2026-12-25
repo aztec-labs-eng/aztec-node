@@ -43,6 +43,8 @@ type InvalidGasCase = { name: string; reason: string } & (
   | { operation: 'computeTargetGas' | 'computeGasPayment' }
 );
 
+type GasFixtures = { coefficients: Record<string, string>; quotes: QuoteCase[]; invalid: InvalidGasCase[] };
+
 const FIXTURES_DIR = 'yarn-project/relay-lib/fixtures/v1';
 // @dependency ../../../noir-projects/noir-contracts/contracts/relay/relay_request_lib/src/test/vectors.nr
 const NOIR_FILE = 'noir-projects/noir-contracts/contracts/relay/relay_request_lib/src/test/vectors.nr';
@@ -183,6 +185,14 @@ ${credits
 `;
 }
 
+const renderCoefficients = (coefficients: Record<string, string>) => `
+    #[test]
+    unconstrained fn has_the_shared_coefficients() {
+${Object.entries(coefficients)
+  .map(([name, value]) => `        assert_eq(coefficients::${snakeCase(name).toUpperCase()}, ${value});\n`)
+  .join('')}    }
+`;
+
 const renderOverheadParams = ({ maxArgsLen, fixedArgsLength, flags, messageCount }: OverheadParams) =>
   [maxArgsLen, fixedArgsLength, flags, messageCount].join(', ');
 
@@ -209,7 +219,7 @@ function renderNoirVectors() {
   const requests: RequestCase[] = [...readFixtures('spec_vectors').requests, ...readFixtures('requests').requests];
   const { calls, bucketBoundaries }: { calls: DebitCase[]; bucketBoundaries: BoundaryCase[] } =
     readFixtures('debit_calls');
-  const { quotes, invalid }: { quotes: QuoteCase[]; invalid: InvalidGasCase[] } = readFixtures('gas');
+  const { coefficients, quotes, invalid }: GasFixtures = readFixtures('gas');
   return `// DO NOT EDIT. Generated from yarn-project/relay-lib/fixtures/v1, see the README there.
 
 /// Requests with their commitments.
@@ -242,8 +252,8 @@ ${bucketBoundaries.map(renderBoundary).join('')}}
 
 /// Overhead of the executor for the parameters of a request.
 mod gas {
-    use crate::{gas::max_overhead_gas, test::check_quote};
-${quotes.map(renderQuote).join('')}${invalid.map(renderInvalidQuote).join('')}}
+    use crate::{gas::{coefficients, max_overhead_gas}, test::check_quote};
+${renderCoefficients(coefficients)}${quotes.map(renderQuote).join('')}${invalid.map(renderInvalidQuote).join('')}}
 `;
 }
 

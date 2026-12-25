@@ -784,7 +784,19 @@ mod bucket_boundaries {
 
 /// Overhead of the executor for the parameters of a request.
 mod gas {
-    use crate::{gas::max_overhead_gas, test::check_quote};
+    use crate::{gas::{coefficients, max_overhead_gas}, test::check_quote};
+
+    #[test]
+    unconstrained fn has_the_shared_coefficients() {
+        assert_eq(coefficients::UNMEASURED_GAS, 120000);
+        assert_eq(coefficients::METERED_BASE_GAS, 60000);
+        assert_eq(coefficients::EXPOSE_CONTEXT_GAS, 2000);
+        assert_eq(coefficients::PER_MESSAGE_GAS, 2000);
+        assert_eq(coefficients::PER_CALLDATA_WORD_GAS, 30);
+        assert_eq(coefficients::PER_TARGET_ARGS_WORD_GAS, 10);
+        assert_eq(coefficients::REQUEST_PROOF_GAS, 30000);
+        assert_eq(coefficients::BASE_MEMORY_WORDS, 64);
+    }
 
     #[test]
     unconstrained fn quotes_flags_0() {
@@ -1044,6 +1056,11 @@ mod gas {
     #[test(should_fail_with = "The arguments do not fit in their limit")]
     unconstrained fn rejects_fixed_args_far_above_the_limit() {
         let _ = max_overhead_gas(65536, 65537, 0x00, 0);
+    }
+
+    #[test(should_fail_with = "The arguments do not fit in their limit")]
+    unconstrained fn rejects_largest_fixed_args() {
+        let _ = max_overhead_gas(65536, 4294967295, 0x02, 0);
     }
 
     #[test(should_fail_with = "The arguments do not fit in their limit")]

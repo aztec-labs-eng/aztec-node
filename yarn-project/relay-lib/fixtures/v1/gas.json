@@ -1027,6 +1027,18 @@
       "reason": "args_too_long"
     },
     {
+      "name": "largest_fixed_args",
+      "description": "The largest length that a 32-bit integer can hold, to which nothing can be added",
+      "operation": "computeMaxOverheadGas",
+      "input": {
+        "maxArgsLen": "65536",
+        "fixedArgsLength": "4294967295",
+        "flags": "0x02",
+        "messageCount": "0"
+      },
+      "reason": "args_too_long"
+    },
+    {
       "name": "no_room_for_the_shortest_path",
       "description": "The limit misses the shortest path by one byte",
       "operation": "computeMaxOverheadGas",

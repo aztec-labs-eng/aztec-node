@@ -1,4 +1,4 @@
-mod coefficients;
+pub(crate) mod coefficients;
 
 use crate::{
     payload::{EXPOSE_CONTEXT_FLAG, MAX_RELAY_MESSAGES, REQUIRE_PROVEN_FLAG, RESOLVED_ARGS_FLAG, WITNESSES_FLAG},
@@ -35,6 +35,9 @@ global MAX_WITNESS_PATH_LEN: u32 = 28;
 /// `max_args_len` also comes from the terms. The other parameters are the length of the fixed arguments, the flags and
 /// the number of messages of the [`RelayPayload`](crate::payload::RelayPayload). It fails if no arguments that the
 /// relayer can add fit in `max_args_len`.
+///
+/// It does not check that a transaction can carry the gas. Relayers send none with a gas limit above 2^24, so if the
+/// target needs close to that, nobody executes the request and its funds are locked until the deadline.
 ///
 /// ## Cost
 ///
@@ -88,6 +91,8 @@ pub(crate) fn size_bounds(max_args_len: u32, fixed_args_len: u32, flags: u8, mes
     if takes_resolved_args {
         appended_words += if takes_witnesses { 3 } else { 1 };
     }
+    // Checked first since the sum could overflow.
+    assert(fixed_args_len <= max_args_len, "The arguments do not fit in their limit");
     let min_target_args_len = fixed_args_len + 32 * appended_words;
     assert(min_target_args_len <= max_args_len, "The arguments do not fit in their limit");
 

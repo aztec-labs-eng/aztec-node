@@ -1,4 +1,4 @@
-import { MAX_BLOCKS_PER_CHECKPOINT, MAX_CHECKPOINTS_PER_EPOCH, MAX_L2_TO_L1_MSGS_PER_TX } from '@aztec-labs/constants';
+import { MAX_BLOCKS_PER_CHECKPOINT, MAX_L2_TO_L1_MSGS_PER_TX, OUT_HASH_TREE_HEIGHT } from '@aztec-labs/constants';
 import { sum } from '@aztec-labs/foundation/collection';
 import { readTestData, writeTestData } from '@aztec-labs/foundation/testing/files';
 import { MAX_TXS_PER_CHECKPOINT } from '@aztec-labs/stdlib/deserialization';
@@ -16,7 +16,7 @@ import {
   computeTargetGas,
 } from './gas.js';
 import { EXECUTOR_GAS_COEFFICIENTS } from './gas_coefficients.js';
-import { MAX_WITNESS_PATH_LENGTH } from './witness.js';
+import { MAX_WITNESS_PATH_LENGTH, MIN_WITNESS_PATH_LENGTH } from './witness.js';
 
 type Case<Expected = Record<string, string>> = { name: string; description: string; expected: Expected };
 type ParamsJson = { maxArgsLen: string; fixedArgsLength: string; flags: Hex; messageCount: string };
@@ -166,16 +166,12 @@ describe('gas', () => {
   });
 
   it('accepts the paths of every message that a node can include', () => {
-    // A path goes through the messages of a transaction, the transactions of a block, the blocks of a checkpoint and the
-    // checkpoints of an epoch.
-    const leavesPerLevel = [
-      MAX_L2_TO_L1_MSGS_PER_TX,
-      MAX_TXS_PER_CHECKPOINT,
-      MAX_BLOCKS_PER_CHECKPOINT,
-      MAX_CHECKPOINTS_PER_EPOCH,
-    ];
-    const longestPath = sum(leavesPerLevel.map(leaves => Math.ceil(Math.log2(leaves))));
+    // The paths in the trees of a transaction, a block and a checkpoint are shorter if there are fewer leaves, or empty.
+    // The tree of an epoch always has all its levels.
+    const leaves = [MAX_L2_TO_L1_MSGS_PER_TX, MAX_TXS_PER_CHECKPOINT, MAX_BLOCKS_PER_CHECKPOINT];
+    const longestPath = OUT_HASH_TREE_HEIGHT + sum(leaves.map(count => Math.ceil(Math.log2(count))));
     expect(longestPath).toBeLessThanOrEqual(MAX_WITNESS_PATH_LENGTH);
+    expect(OUT_HASH_TREE_HEIGHT).toBeGreaterThanOrEqual(MIN_WITNESS_PATH_LENGTH);
   });
 
   it('gives the target the gas that the app asked for', () => {
@@ -191,7 +187,7 @@ describe('gas', () => {
     expectReason(() => computeMaxTotalGasLimit(params, mostTargetGas + 1), 'value_out_of_range');
   });
 
-  it('charges at most the total when the target and the overhead take all their gas', () => {
+  it('never charges more than the total, which covers a target that takes all its gas', () => {
     const targetGas = 300_000;
     const maxTotalGasLimit = computeMaxTotalGasLimit(params, targetGas);
     const { maxCalldataLength: calldataLength } = computeExecutionSizeBounds(params);

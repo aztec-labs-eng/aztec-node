@@ -4,10 +4,9 @@ pragma solidity >=0.8.27;
 /**
  * @title RelayGasCoefficients
  * @author Aztec Labs
- * @notice Gas costs of the initial executor, which depend on its bytecode. For each cost, take the higher one of the
- * gas
- * rules before and after Amsterdam.
- * @dev PROVISIONAL: these are estimates, and not measurements. They have to be replaced with measurements of the
+ * @notice Gas costs of the initial executor, which depend on its bytecode
+ * @dev For each cost, take the higher one of the gas rules before and after Amsterdam.
+ * PROVISIONAL: these are estimates, and not measurements. They have to be replaced with measurements of the
  * deployed bytecode before anyone pays for a request with them. The TypeScript and Noir libraries have the same values.
  */
 library RelayGasCoefficients {
@@ -30,7 +29,8 @@ library RelayGasCoefficients {
   /// @notice Assembling a word of the target's arguments
   uint256 internal constant PER_TARGET_ARGS_WORD_GAS = 10;
 
-  /// @notice Verifying the request's own message, with a path of the maximum length
+  /// @notice Verifying the request's own message, with a path of the maximum length and besides what each of its words
+  /// costs
   uint256 internal constant REQUEST_PROOF_GAS = 30_000;
 
   /// @notice Peak memory in words, besides a copy of the executor's calldata and one of the target's arguments

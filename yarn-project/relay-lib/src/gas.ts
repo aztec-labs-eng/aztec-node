@@ -90,7 +90,12 @@ export function computeMaxOverheadGas(params: OverheadParams): number {
   return computeTransactionGas(maxCalldataLength, executionGas);
 }
 
-/** Returns the `maxTotalGasLimit` with which the initial executor gives the target exactly `targetGas`. */
+/**
+ * Returns the `maxTotalGasLimit` with which the initial executor gives the target exactly `targetGas`.
+ *
+ * It does not check that a transaction can carry that gas. If the target gets close to {@link MAX_OUTER_GAS_LIMIT}, no
+ * relayer can execute the request, and its funds are locked until the deadline.
+ */
 export function computeMaxTotalGasLimit(params: OverheadParams, targetGas: number): number {
   assertUint(targetGas, 32, 'targetGas');
   const maxTotalGasLimit = targetGas + computeMaxOverheadGas(params);

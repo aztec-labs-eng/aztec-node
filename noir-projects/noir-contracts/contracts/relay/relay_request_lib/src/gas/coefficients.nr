@@ -16,7 +16,7 @@ pub(crate) global PER_MESSAGE_GAS: u32 = 2_000;
 pub(crate) global PER_CALLDATA_WORD_GAS: u32 = 30;
 /// Assembling a word of the target's arguments.
 pub(crate) global PER_TARGET_ARGS_WORD_GAS: u32 = 10;
-/// Verifying the request's own message, with a path of the maximum length.
+/// Verifying the request's own message, with a path of the maximum length and besides what each of its words costs.
 pub(crate) global REQUEST_PROOF_GAS: u32 = 30_000;
 /// Peak memory in words, besides a copy of the executor's calldata and one of the target's arguments.
 pub(crate) global BASE_MEMORY_WORDS: u32 = 64;

@@ -22,7 +22,7 @@ export const EXECUTOR_GAS_COEFFICIENTS = {
   perCalldataWordGas: 30,
   /** Assembling a word of the target's arguments. */
   perTargetArgsWordGas: 10,
-  /** Verifying the request's own message, with a path of the maximum length. */
+  /** Verifying the request's own message, with a path of the maximum length and besides what each of its words costs. */
   requestProofGas: 30_000,
   /** Peak memory of the executor, in words, besides a copy of its calldata and one of the target's arguments. */
   baseMemoryWords: 64,

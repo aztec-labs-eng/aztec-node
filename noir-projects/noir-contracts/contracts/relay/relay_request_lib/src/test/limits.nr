@@ -4,7 +4,7 @@ use crate::{
         EXPOSE_CONTEXT_FLAG, MAX_RELAY_MESSAGES, MessageReference, RelayPayload, REQUIRE_PROVEN_FLAG,
         RESOLVED_ARGS_FLAG, VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG,
     },
-    terms::{MAX_TARGET_ARGS_LEN, RelayTerms},
+    terms::RelayTerms,
 };
 use aztec::protocol::address::EthAddress;
 
@@ -209,17 +209,19 @@ unconstrained fn max_overhead_gas_unconstrained(
 /// Takes inputs that are unknown at compile time, so that it runs the constrained code. The fixtures run the other one.
 #[test]
 fn max_overhead_gas_is_the_same_in_a_circuit(
-    max_args_len: u16,
     fixed_args_len: u16,
+    spare_len: u16,
+    is_tight: bool,
     message_count: u8,
     takes_resolved_args: bool,
     exposes_context: bool,
     requires_proof: bool,
 ) {
     let message_count = message_count as u32 % (MAX_RELAY_MESSAGES + 1);
-    // Enough for the longest path of each message.
-    let max_args_len = MAX_TARGET_ARGS_LEN - max_args_len as u32 % 50_000;
     let fixed_args_len = fixed_args_len as u32 % 5_000;
+    // The longest paths of eight messages take 5,888 bytes more than the shortest ones.
+    let spare_len = spare_len as u32 % (if is_tight { 6_000 } else { 50_000 });
+    let max_args_len = fixed_args_len + 128 + message_count * (192 + 5 * 32) + spare_len;
     let mut flags = if message_count > 0 { WITNESSES_FLAG } else { 0 };
     if takes_resolved_args {
         flags += RESOLVED_ARGS_FLAG;
