@@ -74,12 +74,18 @@ describe('aztec_start_options commander integration', () => {
       ...['node', 'cli', '--relayer-enabled'],
       ...['--relayer.relayerVaultAddress', vault.toString()],
       ...['--relayer.relayerPublisherAddresses', publisher.toString()],
+      ...['--relayer.relayerExecutionRoute', 'ordinary'],
+      ...['--relayer.relayerMinProfitWei', '1000000000000000000'],
+      ...['--relayer.relayerExecutionAuthorityIds', '0,2'],
     ]);
     expect(extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node')).toMatchObject({
       relayerEnabled: true,
       relayerVaultAddress: vault,
       relayerPayeeAddress: payee,
       relayerPublisherAddresses: [publisher],
+      relayerExecutionRoute: 'ordinary',
+      relayerMinProfitWei: 10n ** 18n,
+      relayerExecutionAuthorityIds: [0, 2],
     });
   });
 

@@ -1,18 +1,14 @@
 import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
-import { sum } from '@aztec-labs/foundation/collection';
+import { compactArray, sum } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 
 import type { RelayAttempts } from './publisher-pool.js';
 import type { RelayRequestStore } from './request-store.js';
 import type { RelayRequest } from './request.js';
+import { getExecutedRequestId } from './work-keys.js';
 
-const WORK_KEY_PREFIX = 'execute:';
-
-/** Returns the key with which the journal of L1 attempts records the execution of a request. */
-export function getExecutionWorkKey(id: Fr): string {
-  return `${WORK_KEY_PREFIX}${id}`;
-}
+export { getExecutionWorkKey } from './work-keys.js';
 
 /** What the journal knows about the transactions that were signed to execute a request. */
 export type ExecutionHistory = {
@@ -62,14 +58,18 @@ export class RequestReservations {
 
   /** Returns what is known about each request with recorded transactions, by its ID. */
   public getHistories(): Map<string, ExecutionHistory> {
+    return new Map([...this.getAttemptsById()].map(([id, attempts]) => [id, toHistory(id, attempts)]));
+  }
+
+  /** Returns the recorded transactions that execute requests, by the ID of the request. */
+  public getAttemptsById(): Map<string, L1Attempt[]> {
     const attemptsById = new Map<string, L1Attempt[]>();
     for (const attempt of this.pool.attempts.getAttempts()) {
-      for (const { key } of attempt.work.filter(({ key }) => key.startsWith(WORK_KEY_PREFIX))) {
-        const id = key.slice(WORK_KEY_PREFIX.length);
+      for (const id of compactArray(attempt.work.map(({ key }) => getExecutedRequestId(key)))) {
         attemptsById.set(id, [...(attemptsById.get(id) ?? []), attempt]);
       }
     }
-    return new Map([...attemptsById].map(([id, attempts]) => [id, toHistory(id, attempts)]));
+    return attemptsById;
   }
 }
 

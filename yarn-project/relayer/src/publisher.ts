@@ -18,6 +18,7 @@ import type { DateProvider } from '@aztec-labs/foundation/timer';
 import type { Hex } from 'viem';
 
 import type { AttemptTracker } from './attempt-tracker.js';
+import { isExecutionWorkKey } from './work-keys.js';
 
 /** Blocks added to the target of an ordinary transaction, since its timeout is in seconds and the head can lag. */
 const ORDINARY_TARGET_MARGIN_BLOCKS = 5;
@@ -53,6 +54,11 @@ export class RelayPublisher implements IL1TxGuard {
   ) {
     this.address = signer.address;
     this.l1TxUtils = createL1TxUtils({ client, signer }, { ...deps, guard: this }, config);
+  }
+
+  /** Chain that the transactions are signed for. */
+  public get l1ChainId(): number {
+    return this.l1TxUtils.client.chain.id;
   }
 
   public get journal() {
@@ -122,6 +128,10 @@ export class RelayPublisher implements IL1TxGuard {
     const purpose = tx.kind === 'initial' ? this.use?.purpose : replaced;
     if (!purpose) {
       throw new Error(`Cannot send L1 transaction ${tx.hash} from ${this.address} since its purpose is not known`);
+    }
+    // Would be public, and its speed-ups would change the fees without another simulation.
+    if (purpose.work.some(({ key }) => isExecutionWorkKey(key))) {
+      throw new Error('Executions cannot be sent as ordinary L1 transactions of the account');
     }
 
     await this.journal.record({

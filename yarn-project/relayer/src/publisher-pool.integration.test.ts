@@ -15,6 +15,7 @@ import {
   startRecordingRpcServer,
 } from '@aztec-labs/ethereum/test';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { TimeoutError } from '@aztec-labs/foundation/error';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -33,10 +34,11 @@ import { join } from 'path';
 import { setImmediate } from 'timers/promises';
 import { type Hex, bytesToHex, keccak256 } from 'viem';
 import { mnemonicToAccount } from 'viem/accounts';
-import { foundry } from 'viem/chains';
+import { foundry, mainnet } from 'viem/chains';
 
 import type { PrivateTransaction, RelayPublisherLease } from './publisher-lease.js';
 import { RelayPublisherPool, type RelayPublisherPoolDeps } from './publisher-pool.js';
+import { getExecutionWorkKey } from './work-keys.js';
 
 const MNEMONIC = 'test test test test test test test test test test test junk';
 const SLOT_DURATION = 12;
@@ -312,6 +314,32 @@ describeWithAnvil('RelayPublisherPool', () => {
     await waitForState(hash, 'mined');
     const { attempt } = await signPrivate(await waitForLease(), 'r1');
     expect(attempt.nonce).toBe(1);
+  });
+
+  it('does not send executions as ordinary transactions of the account', async () => {
+    const lease = await waitForLease();
+    await expect(sendOrdinary(lease, getExecutionWorkKey(Fr.random()))).rejects.toThrow(/Executions/);
+    expect(getPublicSends()).toEqual([]);
+    expect(pool.attempts.getAttempts()).toEqual([]);
+  });
+
+  it('does not sign transactions for the mempool of mainnet', async () => {
+    await pool.stop();
+    pool = makePool({ client: getPublicClient({ l1RpcUrls: [rpc.url], l1ChainId: mainnet.id }) });
+    await cheatCodes.rpcCall('anvil_setChainId', [mainnet.id]);
+    await pool.start({ ...deployment, l1ChainId: mainnet.id });
+    const lease = await waitForLease();
+    await expect(
+      lease.signForMempool({
+        ...request,
+        ...purposeOf('r1'),
+        gasLimit: 21_000n,
+        maxFeePerGas: 10n ** 11n,
+        maxPriorityFeePerGas: 1n,
+        target: { blockNumber: 100n },
+      }),
+    ).rejects.toThrow(/mainnet/);
+    expect(pool.attempts.getAttempts()).toEqual([]);
   });
 
   it('sends nothing to the public endpoint after a restart with a private transaction on its way', async () => {

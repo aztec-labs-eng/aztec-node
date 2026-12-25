@@ -28,7 +28,7 @@ import type { P2P } from '@aztec-labs/p2p';
 import { protocolContractsHash } from '@aztec-labs/protocol-contracts';
 import { computeFeePayerBalanceLeafSlot } from '@aztec-labs/protocol-contracts/fee-juice';
 import type { ProverNode } from '@aztec-labs/prover-node';
-import { RelayerConfigError, RelayerService, createRelayer } from '@aztec-labs/relayer';
+import { RelayerConfigError, RelayerService, createRelayer, resolveRelayWorkerConfig } from '@aztec-labs/relayer';
 import type { GlobalVariableBuilder, Sequencer, SequencerClient } from '@aztec-labs/sequencer-client';
 import type { SlasherClientInterface } from '@aztec-labs/slasher';
 import { RevertCode } from '@aztec-labs/stdlib/avm';
@@ -1642,7 +1642,13 @@ describe('aztec node', () => {
           };
           const service = createRelayer(
             config,
-            { vault, payee: relayer.payee, publishers: [] },
+            {
+              vault,
+              payee: relayer.payee,
+              publishers: [],
+              worker: resolveRelayWorkerConfig(),
+              sender: { route: { type: 'ordinary' }, minProfitWei: 0n },
+            },
             { ...nodeConfig, l1ChainId: 1, rollupVersion: 1 },
             {
               l1Client: mock<ViemPublicClient>(),
