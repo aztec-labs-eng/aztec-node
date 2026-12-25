@@ -748,6 +748,9 @@ export async function createAztecNodeService(
         {
           l1Client: publicClient,
           keyStoreManager: keyStoreManager!,
+          blockSource: archiver,
+          txSource: p2pClient,
+          waitForInitialSync: () => archiver.waitForInitialSync(),
           telemetry,
           dateProvider,
           log: log.createChild('relayer'),
