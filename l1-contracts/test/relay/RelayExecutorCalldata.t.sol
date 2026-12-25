@@ -80,13 +80,7 @@ contract RelayExecutorCalldataTest is ExecutorFixture, RelayFixtures {
       uint256 count = vm.parseJsonUint(json, string.concat(keys[i], ".input.count"));
       RelayCall memory relayCall = count == 0 ? buildSimpleCall(address(target)) : buildWitnessCall(uint8(count));
       relayCall.packedWitnesses = vm.parseJsonBytes(json, string.concat(keys[i], ".input.packedWitnesses"));
-      bool isTrailing = isEqual(vm.parseJsonString(json, string.concat(keys[i], ".reason")), "trailing_witness_bytes");
-      expectPartialError(
-        relayCall,
-        isTrailing
-          ? RelayCallLib.RelayCall__TrailingWitnessBytes.selector
-          : RelayCallLib.RelayCall__InvalidWitness.selector
-      );
+      expectPartialError(relayCall, witnessError(vm.parseJsonString(json, string.concat(keys[i], ".reason"))));
     }
   }
 
@@ -346,6 +340,18 @@ contract RelayExecutorCalldataTest is ExecutorFixture, RelayFixtures {
     // No request without a payload hash can execute, whatever its terms are.
     if (isEqual(_reason, "payload_hash_out_of_range") || isEqual(_reason, "invalid_proof_only_terms")) {
       return RelayExecutor.RelayExecutor__InvalidPayloadHash.selector;
+    }
+    revert(string.concat("unknown reason: ", _reason));
+  }
+
+  /// @dev The error for each reason to reject the witnesses of a call
+  function witnessError(string memory _reason) private pure returns (bytes4) {
+    if (isEqual(_reason, "trailing_witness_bytes")) return RelayCallLib.RelayCall__TrailingWitnessBytes.selector;
+    if (
+      isEqual(_reason, "truncated_witness") || isEqual(_reason, "invalid_path_length")
+        || isEqual(_reason, "invalid_checkpoint_count") || isEqual(_reason, "invalid_leaf_index")
+    ) {
+      return RelayCallLib.RelayCall__InvalidWitness.selector;
     }
     revert(string.concat("unknown reason: ", _reason));
   }
