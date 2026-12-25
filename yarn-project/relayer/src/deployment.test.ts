@@ -16,7 +16,8 @@ import { createPublicClient, padHex } from 'viem';
 import { foundry } from 'viem/chains';
 
 import type { NodeDeployment } from './deployment.js';
-import { createRelayer } from './factory.js';
+import { type RelayerDeps, createRelayer } from './factory.js';
+import type { RelaySender } from './relay-sender.js';
 import type { RelayerService } from './relayer-service.js';
 import { FakeRpcServer, type VaultBindings } from './test/fake_rpc_server.js';
 
@@ -68,7 +69,7 @@ describe('relayer deployment', () => {
     await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
   });
 
-  const startRelayer = () => {
+  const startRelayer = (execution?: RelayerDeps['execution']) => {
     const keyStore: KeyStore = { schemaVersion: 1, remoteSigner: signer.url, relayer: { payee, publisher } };
     const config = {
       relayerEnabled: true,
@@ -84,6 +85,7 @@ describe('relayer deployment', () => {
       txSource: { getTxByHashFromPool: () => Promise.resolve(undefined), hasTxsInPool: () => Promise.resolve([]) },
       waitForInitialSync: () => Promise.resolve(),
       log,
+      execution,
     });
     relayer.start();
     return relayer;
@@ -104,6 +106,17 @@ describe('relayer deployment', () => {
       publishers: [publisher],
       payee,
     });
+  });
+
+  it('runs with a sender, and rejects a timing that is not available before it starts anything', async () => {
+    l1.setContract(vault, bindings);
+    const sender: RelaySender = {
+      getFreeAccounts: () => [],
+      tryReserve: () => Promise.resolve({ status: 'busy' }),
+    };
+    const createSender = () => sender;
+    expect(() => startRelayer({ createSender, config: { timing: 'mempool' } })).toThrow(/mempool/);
+    await waitForState(startRelayer({ createSender }), 'running');
   });
 
   it.each([

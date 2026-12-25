@@ -1,0 +1,512 @@
+import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { type Logger, createLogger } from '@aztec-labs/foundation/log';
+import { backoffGenerator } from '@aztec-labs/foundation/retry';
+import { RunningPromise } from '@aztec-labs/foundation/running-promise';
+import { DateProvider } from '@aztec-labs/foundation/timer';
+import { type ExecutionPayload, RelayFlag, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import type { L2BlockId, L2BlockSource, L2Tips } from '@aztec-labs/stdlib/block';
+
+import type { AssembledRelayCall, RelayCallAssembler } from './call-assembler.js';
+import type { RelayCallSimulator } from './call-simulator.js';
+import { describeError } from './errors.js';
+import type { CanonicalL1State } from './l1-state.js';
+import type { RelayRejection } from './rejection.js';
+import type { RelaySendResult, RelaySendSlot, RelaySender } from './relay-sender.js';
+import type { RelayerComponent, RelayerComponentHealth } from './relayer-service.js';
+import type { ExecutionHistory, RequestReservation, RequestReservations } from './request-reservations.js';
+import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
+import { type IncludedRelayRequest, isIncluded } from './request.js';
+import { type WorkItem, WorkQueue, getInclusionKey } from './work-queue.js';
+import type { RelayWorkerConfig } from './worker-config.js';
+
+const DEFAULT_POLL_INTERVAL_MS = 1000;
+/** Most requests to look at in a poll, including those that turn out to wait for a proof. */
+const MAX_REQUESTS_PER_POLL = 32;
+/** Most calls to simulate and send at once, however many accounts there are. */
+const MAX_EXECUTIONS = 4;
+/** How long to trust that an L1 block is the last one. */
+const L1_HEAD_MAX_AGE_MS = 1000;
+
+export type RelayWorkerDeps = {
+  /** Has the store of requests that is open at each moment. */
+  tracker: { readonly requests: RelayRequestStore };
+  reservations: RequestReservations;
+  assembler: Pick<RelayCallAssembler, 'assemble'>;
+  simulator: Pick<RelayCallSimulator, 'simulate'>;
+  sender: RelaySender;
+  /** The L2 chain of the node. */
+  blockSource: Pick<L2BlockSource, 'getL2Tips' | 'getBlockData'>;
+  /** Takes the state of the last L1 block. */
+  getL1State: () => Promise<CanonicalL1State>;
+  config: RelayWorkerConfig;
+  dateProvider?: DateProvider;
+  log?: Logger;
+  pollIntervalMs?: number;
+};
+
+/**
+ * Executes the requests in the store: chooses which ones to try on each L1 block, prepares their calls and hands them to
+ * a {@link RelaySender}. If a request cannot be executed, decides when to try it again.
+ *
+ * It never relies on what the sender says to know if a request can be tried again. That is up to the journal of L1
+ * attempts, and to the receipts of the executor on L1.
+ *
+ * Requests are assembled one at a time, only while there is a free account, and up to a limit per L1 block. So the reads
+ * from the node and from L1 do not depend on how many requests there are.
+ */
+export class RelayWorker implements RelayerComponent {
+  public readonly name = 'worker';
+
+  private readonly dateProvider: DateProvider;
+  private readonly log: Logger;
+
+  private queue: WorkQueue;
+  /** Requests that changed in the store since the queue was updated. */
+  private readonly changed = new Map<string, Fr>();
+  private isLoaded = false;
+  private running: RunningPromise | undefined;
+  private stopping = new AbortController();
+  /** Calls that are being simulated or sent. These promises never reject. */
+  private readonly executions = new Set<Promise<void>>();
+
+  private l1: { state: CanonicalL1State; checkedAt: number } | undefined;
+  private lastL2Block: L2BlockId | undefined;
+  /** Work done since an L1 block with this number was first seen. */
+  private work = { blockNumber: -1n, done: 0 };
+
+  private failure: { retryAt: number } | undefined;
+  private backoff: Generator<number> = backoffGenerator();
+  /** Whether the L1 RPC cannot simulate calls. */
+  private cannotSimulate = false;
+  private lastError: RelayerComponentHealth['lastError'];
+
+  constructor(private readonly deps: RelayWorkerDeps) {
+    this.dateProvider = deps.dateProvider ?? new DateProvider();
+    this.log = deps.log ?? createLogger('relayer:worker');
+    this.queue = new WorkQueue(deps.config);
+  }
+
+  public start(): Promise<void> {
+    this.queue = new WorkQueue(this.deps.config);
+    this.changed.clear();
+    this.isLoaded = false;
+    this.l1 = undefined;
+    this.lastL2Block = undefined;
+    this.failure = undefined;
+    this.backoff = backoffGenerator();
+    this.cannotSimulate = false;
+    this.stopping = new AbortController();
+    this.running = new RunningPromise(
+      () => this.runPass(),
+      this.log,
+      this.deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
+    );
+    this.running.start();
+    return Promise.resolve();
+  }
+
+  /** Waits for the calls that are being sent, since the journal of L1 attempts closes after this. */
+  public async stop(): Promise<void> {
+    this.stopping.abort();
+    await this.running?.stop();
+    await Promise.all(this.executions);
+  }
+
+  public getHealth(): RelayerComponentHealth {
+    return { isWorking: this.failure === undefined && !this.cannotSimulate, lastError: this.lastError };
+  }
+
+  /** Has to be called after each change to the store of requests. */
+  public onRequestsChanged({ updated, removed }: RelayRequestChanges): void {
+    [...updated, ...removed].forEach(id => this.changed.set(id.toString(), id));
+  }
+
+  /** Does the work that is due now, without waiting for the next poll, and waits until its calls are sent. */
+  public async sync(): Promise<void> {
+    await this.running?.trigger();
+    await Promise.all(this.executions);
+  }
+
+  private get isStopping(): boolean {
+    return this.stopping.signal.aborted;
+  }
+
+  private async runPass(): Promise<void> {
+    const { failure } = this;
+    if (failure && this.dateProvider.now() < failure.retryAt) {
+      return;
+    }
+    try {
+      await this.readChanges();
+      await this.tryRequests(await this.followL2());
+      // A call that is being sent can fail in the meantime.
+      if (failure && this.failure === failure) {
+        this.failure = undefined;
+        this.backoff = backoffGenerator();
+        this.log.info('Executing relay requests again after an error');
+      }
+    } catch (err) {
+      this.recordFailure(err);
+    }
+  }
+
+  /** Stops trying requests for a while, because of something that does not depend on them. */
+  private recordFailure(err: unknown): void {
+    if (this.isStopping) {
+      return;
+    }
+    const timestamp = this.dateProvider.now();
+    const message = `Cannot execute relay requests: ${describeError(err)}`;
+    if (!this.failure || this.lastError?.message !== message) {
+      this.log.error(`Will keep trying. ${message}`);
+    }
+    this.failure = { retryAt: timestamp + this.backoff.next().value * 1000 };
+    this.lastError = { message, timestamp };
+  }
+
+  /** Updates the queue with what changed in the store, or with all of it the first time. */
+  private async readChanges(): Promise<void> {
+    const { requests } = this.deps.tracker;
+    if (!this.isLoaded) {
+      const histories = this.deps.reservations.getHistories();
+      for await (const request of requests.getRequests('executable')) {
+        if (this.isStopping) {
+          return;
+        }
+        this.addToQueue(request, histories);
+      }
+      this.isLoaded = true;
+    }
+    const histories = this.changed.size > 0 ? this.deps.reservations.getHistories() : new Map();
+    for (const [key, id] of this.changed) {
+      if (this.isStopping) {
+        return;
+      }
+      // Before reading it, so that another change in the meantime is not lost.
+      this.changed.delete(key);
+      try {
+        const request = await requests.get(id);
+        if (request && isIncluded(request) && request.payload.status === 'available') {
+          this.addToQueue(request, histories);
+        } else {
+          this.queue.delete(id);
+        }
+      } catch (err) {
+        this.changed.set(key, id);
+        throw err;
+      }
+    }
+  }
+
+  private addToQueue(request: IncludedRelayRequest, histories: Map<string, ExecutionHistory>): void {
+    const { executionAuthorityId } = unpackRelayTerms(request.core);
+    if (this.deps.config.executionAuthorityIds.includes(executionAuthorityId)) {
+      this.queue.put(request, histories.get(request.id.toString())?.attempts);
+    }
+  }
+
+  /** Reads the tips of the L2 chain, and notices if it lost blocks since the last time. */
+  private async followL2(): Promise<L2Tips> {
+    const { blockSource } = this.deps;
+    const tips = await blockSource.getL2Tips();
+    const last = this.lastL2Block;
+    if (last && last.number > 0 && last.hash !== tips.proposed.hash) {
+      const block = await blockSource.getBlockData({ number: last.number });
+      if (block?.blockHash.toString() !== last.hash) {
+        this.queue.recheckProofs();
+      }
+    }
+    this.lastL2Block = tips.proposed;
+    return tips;
+  }
+
+  /** Tries some of the requests that are due, while there are free accounts and work left for this L1 block. */
+  private async tryRequests(tips: L2Tips): Promise<void> {
+    const { sender, reservations, config } = this.deps;
+    const provenBlock = tips.proven.block.number;
+    const lastBlock = config.timing === 'l1-checkpoint' ? tips.checkpointed.block.number : undefined;
+    const accounts = sender.getFreeAccounts();
+    if (accounts.length === 0 || this.executions.size >= MAX_EXECUTIONS || this.isStopping) {
+      return;
+    }
+
+    const histories = reservations.getHistories();
+    const canTry = ({ id }: WorkItem) => {
+      const { isPending = false, account } = histories.get(id.toString()) ?? {};
+      const hasAccount = !account || accounts.some(free => free.equals(account));
+      return !isPending && hasAccount && !reservations.isReserved(id);
+    };
+    const ready = this.queue.getReady({ nowMs: this.dateProvider.now(), provenBlock, lastBlock }).filter(canTry);
+    if (ready.length === 0) {
+      return;
+    }
+
+    const { block, nextBlock } = await this.getL1State();
+    const due = this.queue.getDue(ready, { blockNumber: block.number, nextTimestamp: nextBlock.timestamp });
+    // Checked before each one, since the last may have used the account or the work that was left.
+    const canGoOn = () =>
+      !this.isStopping &&
+      this.work.done < config.maxWorkPerL1Block &&
+      this.executions.size < MAX_EXECUTIONS &&
+      sender.getFreeAccounts().length > 0;
+    if (!canGoOn()) {
+      return;
+    }
+    for (const item of this.queue.take(due, MAX_REQUESTS_PER_POLL)) {
+      await this.tryRequest(item, await this.getL1State(), provenBlock);
+      if (!canGoOn()) {
+        return;
+      }
+    }
+  }
+
+  /** Returns the state of the last L1 block, which is the same object until there is another one. */
+  private async getL1State(): Promise<CanonicalL1State> {
+    const now = this.dateProvider.now();
+    if (this.l1 && now < this.l1.checkedAt + L1_HEAD_MAX_AGE_MS) {
+      return this.l1.state;
+    }
+    if (await this.l1?.state.isLatest()) {
+      this.l1!.checkedAt = now;
+      return this.l1!.state;
+    }
+    const state = await this.deps.getL1State();
+    this.l1 = { state, checkedAt: now };
+    // Only for a higher block, since an RPC with several servers can go back and forth between two.
+    if (state.block.number > this.work.blockNumber) {
+      this.work = { blockNumber: state.block.number, done: 0 };
+    }
+    return state;
+  }
+
+  /** Prepares the call of a request. If there is one, simulates and sends it in the background. */
+  private async tryRequest(item: WorkItem, state: CanonicalL1State, provenBlock: BlockNumber): Promise<void> {
+    const reservation = this.deps.reservations.tryReserve(item.id);
+    if (!reservation) {
+      return;
+    }
+    let execution: Promise<void> | undefined;
+    try {
+      // Read again, since another part of the relayer may have executed it before the reservation.
+      const history = reservation.getHistory();
+      if (history?.isPending) {
+        return;
+      }
+      const prepared = await this.prepare(item, state, provenBlock, history);
+      if (prepared) {
+        execution = this.execute(item, prepared, reservation).finally(() => this.executions.delete(execution!));
+        this.executions.add(execution);
+      }
+    } finally {
+      if (!execution) {
+        await reservation.end();
+      }
+    }
+  }
+
+  /** Checks a request, assembles its call and reserves an account for it. If it cannot, says when to try again. */
+  private async prepare(
+    item: WorkItem,
+    state: CanonicalL1State,
+    provenBlock: BlockNumber,
+    history: ExecutionHistory | undefined,
+  ): Promise<{ call: AssembledRelayCall; slot: RelaySendSlot } | undefined> {
+    const { queue } = this;
+    const { tracker, assembler, sender } = this.deps;
+    const candidate = await tracker.requests.getExecutable(item.id);
+    if (!candidate || getInclusionKey(candidate.request) !== item.inclusionKey) {
+      // The store has reported a change that is not in the queue yet.
+      queue.delete(item.id);
+      return undefined;
+    }
+
+    const { request, payload } = candidate;
+    const { blockNumber } = request.inclusion;
+    if (hasFlag(payload.flags, RelayFlag.RESOLVED_ARGS)) {
+      this.log.verbose(`Relay request ${item.id} needs arguments that this relayer cannot resolve`, { id: item.id });
+      queue.stop(item);
+      return undefined;
+    }
+    // Most exits wait here, so this does not read L1 and does not count as work.
+    if (blockNumber > provenBlock && needsProofOfOwnBlock(payload)) {
+      queue.waitForProof(item, blockNumber);
+      return undefined;
+    }
+
+    this.work.done += 1 + payload.messages.length + (hasFlag(payload.flags, RelayFlag.REQUIRE_PROVEN) ? 1 : 0);
+    if (!(await this.isInChain(request))) {
+      queue.waitForL1Block(item, state.block.number, { isUnlucky: true });
+      return undefined;
+    }
+    if ((request.retained || history) && !(await this.canRetry(item, request, history, state))) {
+      return undefined;
+    }
+    const assembled = await assembler.assemble(candidate, state);
+    if (assembled.status === 'rejected') {
+      await this.handleRejection(item, assembled.rejection, state);
+      return undefined;
+    }
+    if (this.isStopping) {
+      return undefined;
+    }
+
+    const call = assembled.value;
+    const reserved = await sender.tryReserve(call, history?.account);
+    if (reserved.status === 'busy') {
+      queue.waitForL1Block(item, state.block.number, { isUnlucky: true });
+      return undefined;
+    } else if (reserved.status === 'rejected') {
+      await this.handleRejection(item, reserved.rejection, state);
+      return undefined;
+    }
+    return { call, slot: reserved.value };
+  }
+
+  /** Simulates a call and gives it to the sender. Never throws. */
+  private async execute(
+    item: WorkItem,
+    { call, slot }: { call: AssembledRelayCall; slot: RelaySendSlot },
+    reservation: RequestReservation,
+  ): Promise<void> {
+    let wasSent = false;
+    try {
+      using _ = slot;
+      const attempts = reservation.getHistory()?.attempts ?? 0;
+      const result = await this.simulateAndSend(item, call, slot, reservation);
+      wasSent = result?.status === 'sent';
+      if (result?.status === 'rejected') {
+        await this.handleRejection(item, result.rejection, call.state);
+      } else if (wasSent && (reservation.getHistory()?.attempts ?? 0) <= attempts) {
+        this.log.error(`Relay request ${item.id} was sent without a record, so it is not tried again`, undefined, {
+          id: item.id,
+        });
+        this.queue.stop(item);
+      } else if (wasSent) {
+        this.log.info(`Sent the execution of relay request ${item.id}`, { id: item.id, account: slot.account });
+        this.queue.waitForL1Block(item, call.state.block.number);
+      }
+    } catch (err) {
+      this.recordFailure(err);
+    } finally {
+      await reservation.end({ wasSent }).catch(err => this.recordFailure(err));
+    }
+  }
+
+  /** Returns undefined if the relayer is stopping. */
+  private async simulateAndSend(
+    item: WorkItem,
+    call: AssembledRelayCall,
+    slot: RelaySendSlot,
+    reservation: RequestReservation,
+  ): Promise<RelaySendResult | undefined> {
+    const { signal } = this.stopping;
+    if (signal.aborted) {
+      return undefined;
+    }
+    const simulated = await this.deps.simulator.simulate(call, slot.account, slot.fees);
+    if (simulated.status === 'ok' || simulated.rejection.retry !== 'after-error') {
+      this.cannotSimulate = false;
+    }
+    if (simulated.status === 'rejected') {
+      return simulated;
+    }
+    if (signal.aborted) {
+      return undefined;
+    }
+
+    const request = await reservation.mark();
+    const canExecute =
+      request &&
+      isIncluded(request) &&
+      request.payload.status === 'available' &&
+      getInclusionKey(request) === item.inclusionKey;
+    if (!canExecute || !(await this.isInChain(request))) {
+      const message = 'The request changed during its simulation, or it is already being executed';
+      return { status: 'rejected', rejection: { code: 'stale', retry: 'new-state', message } };
+    }
+    if (signal.aborted) {
+      return undefined;
+    }
+    try {
+      return await slot.send(simulated.value, signal);
+    } catch (err) {
+      // It may have been sent or not. The journal knows, and the request is not tried while it could be mined.
+      this.log.warn(`Error sending the execution of relay request ${item.id}`, {
+        id: item.id,
+        reason: describeError(err),
+      });
+      return {
+        status: 'rejected',
+        rejection: { code: 'unavailable', retry: 'after-error', message: describeError(err) },
+      };
+    }
+  }
+
+  /**
+   * Looks at a request that the relayer may have executed before, according to its mark in the store. Takes the mark away
+   * if the relayer stopped before it signed anything.
+   * @returns False if there is no point in trying it, because an earlier transaction failed for good.
+   */
+  private async canRetry(
+    item: WorkItem,
+    request: IncludedRelayRequest,
+    history: ExecutionHistory | undefined,
+    state: CanonicalL1State,
+  ): Promise<boolean> {
+    const executor = await state.getExecutor(unpackRelayTerms(request.core).executionAuthorityId);
+    if (!executor || (await state.getExecution(executor, item.id)) !== 'none') {
+      return true;
+    }
+    if (history?.wasMined) {
+      // Its target may only work in simulations, and each transaction that fails costs gas.
+      this.log.warn(`Relay request ${item.id} failed on L1, so it is not tried again`, { id: item.id });
+      this.queue.stop(item);
+      return false;
+    }
+    if (!history) {
+      await this.deps.tracker.requests.release(item.id);
+    }
+    return true;
+  }
+
+  /** Decides when to try again a request that cannot be executed now. Throws if it is L1 that does not work. */
+  private async handleRejection(item: WorkItem, rejection: RelayRejection, state: CanonicalL1State): Promise<void> {
+    const { code, retry, message, awaitedBlock } = rejection;
+    this.log.verbose(`Cannot execute relay request ${item.id} now: ${message}`, { id: item.id, code, retry });
+    switch (retry) {
+      case 'never':
+        if (code === 'already-executed') {
+          await this.deps.tracker.requests.closeExecution([item.id]);
+        }
+        return this.queue.stop(item);
+      case 'when-proven':
+        return this.queue.waitForProof(item, awaitedBlock ?? item.blockNumber);
+      case 'new-state':
+        return this.queue.waitForL1Block(item, state.block.number, { isUnlucky: code === 'stale' });
+      case 'after-error':
+        if (code === 'simulation-unsupported') {
+          this.cannotSimulate = true;
+          this.lastError = { message: `Cannot execute relay requests: ${message}`, timestamp: this.dateProvider.now() };
+        } else {
+          await state.isLatest();
+        }
+        return this.queue.waitAfterError(item, this.dateProvider.now());
+      default: {
+        const _: never = retry;
+        return;
+      }
+    }
+  }
+
+  /** Asks the node itself, since the tracker can be behind, such as after a restart. */
+  private async isInChain({ inclusion }: IncludedRelayRequest): Promise<boolean> {
+    const block = await this.deps.blockSource.getBlockData({ number: inclusion.blockNumber });
+    return block?.blockHash.toString() === inclusion.blockHash;
+  }
+}
+
+/** Returns whether a request needs the proof of the block that includes it, whatever else it needs. */
+function needsProofOfOwnBlock({ flags, messages }: ExecutionPayload): boolean {
+  return hasFlag(flags, RelayFlag.REQUIRE_PROVEN) || messages.some(({ txHash }) => txHash === undefined);
+}

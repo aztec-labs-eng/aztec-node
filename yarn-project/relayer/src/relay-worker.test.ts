@@ -1,0 +1,746 @@
+import { type IL1AttemptStore, type L1Attempt, L1AttemptJournal } from '@aztec-labs/ethereum/l1-attempts';
+import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import { times } from '@aztec-labs/foundation/collection';
+import { sha256ToField } from '@aztec-labs/foundation/crypto/sha256';
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { ManualDateProvider } from '@aztec-labs/foundation/timer';
+import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
+import {
+  type ExecutionPayload,
+  type RelayDeployment,
+  RelayFlag,
+  RelayPayloadType,
+  type RelayTerms,
+  computeMaxTotalGasLimit,
+} from '@aztec-labs/relay-lib';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import {
+  BlockHash,
+  type BlockQuery,
+  GENESIS_CHECKPOINT_HEADER_HASH,
+  L2Block,
+  type L2TipId,
+} from '@aztec-labs/stdlib/block';
+import { TxHash } from '@aztec-labs/stdlib/tx';
+import { mkdtemp, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { setImmediate } from 'timers/promises';
+import type { Hex } from 'viem';
+
+import { RelayCallAssembler } from './call-assembler.js';
+import { RelayCallSimulator } from './call-simulator.js';
+import { CanonicalL1State } from './l1-state.js';
+import { RelayWorker } from './relay-worker.js';
+import { RequestReservations } from './request-reservations.js';
+import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } from './request-store.js';
+import { FakeL1 } from './test/fake_l1.js';
+import { FakeSender, type SendBehavior } from './test/fake_sender.js';
+import { TestL2Chain } from './test/l2_chain.js';
+import { makeCapturedRequest, makeExecutionPayload } from './test/requests.js';
+import { type RelayWorkerConfig, resolveRelayWorkerConfig } from './worker-config.js';
+
+const SLOT_S = 12;
+const HOUR_S = 3600;
+/** An L1 block is final after this many. */
+const FINALITY_BLOCKS = 5;
+
+describe('RelayWorker', () => {
+  const deployment: RelayDeployment = {
+    l1ChainId: 31337,
+    rollupVersion: 7,
+    ledger: AztecAddress.fromNumberUnsafe(2),
+    vault: EthAddress.fromNumber(0xa0),
+  };
+  const [accountA, accountB] = [EthAddress.fromNumber(0x1a), EthAddress.fromNumber(0x1b)];
+  const genesisHash = BlockHash.random();
+
+  let dataDirectory: string;
+  let database: AztecAsyncKVStore;
+  let dateProvider: ManualDateProvider;
+  let l1: FakeL1;
+  let chain: TestL2Chain;
+  let checkpointedBlock: number;
+  let attemptStore: MemoryAttemptStore;
+
+  // What a restart replaces.
+  let store: RelayRequestStore;
+  let journal: L1AttemptJournal;
+  let sender: FakeSender;
+  let reservations: RequestReservations;
+  let worker: RelayWorker;
+  let stopped: (() => Promise<void>)[];
+
+  const getTimestamp = () => BigInt(Math.floor(dateProvider.now() / 1000));
+
+  const getBlockId = (number: number) => ({
+    number: BlockNumber(number),
+    hash: chain.getBlockHash(number) ?? genesisHash.toString(),
+  });
+  const getTipId = (number: number): L2TipId => ({
+    block: getBlockId(number),
+    checkpoint: { number: CheckpointNumber(number), hash: GENESIS_CHECKPOINT_HEADER_HASH.toString() },
+  });
+  const blockSource = {
+    getL2Tips: () =>
+      Promise.resolve({
+        proposed: getBlockId(chain.length),
+        checkpointed: getTipId(checkpointedBlock),
+        proven: getTipId(chain.provenBlock),
+        finalized: getTipId(chain.finalBlock),
+      }),
+    getBlockData: (query: BlockQuery) => chain.getBlockData(query),
+  };
+
+  /** Starts a worker with what is on disk, and leaves behind the one that was running, as a crash does. */
+  const start = async (config: Partial<RelayWorkerConfig> = {}, accounts = [accountA]) => {
+    store = new RelayRequestStore(database, {
+      deployment,
+      initialBlockHash: genesisHash,
+      limits: { maxRequests: 10_000, maxPayloadBytes: 50_000_000 },
+      onChange: changes => worker?.onRequestsChanged(changes),
+    });
+    const client = l1.client;
+    journal = await L1AttemptJournal.open({ client, store: attemptStore, l1ChainId: 31337, senders: accounts });
+    await journal.reconcile(l1.head);
+    const tracker = { requests: store };
+    sender = new FakeSender(accounts, journal, tracker, l1, deployment);
+    reservations = new RequestReservations(tracker, { attempts: journal });
+    worker = new RelayWorker({
+      tracker,
+      reservations,
+      sender,
+      assembler: new RelayCallAssembler(chain, EthAddress.random()),
+      simulator: new RelayCallSimulator(),
+      blockSource,
+      getL1State: () => CanonicalL1State.latest(client, l1.contracts, SLOT_S),
+      config: resolveRelayWorkerConfig(config),
+      dateProvider,
+      // The tests say when to look for work.
+      pollIntervalMs: 3_600_000,
+    });
+    const started = { worker, sender };
+    stopped.push(async () => {
+      started.sender.release();
+      await started.worker.stop();
+    });
+    await worker.start();
+  };
+
+  beforeEach(async () => {
+    dataDirectory = await mkdtemp(join(tmpdir(), 'relay-worker-test-'));
+    database = await openRelayRequestDatabase({ dataDirectory, dataStoreMapSizeKb: 100_000 });
+    dateProvider = new ManualDateProvider();
+    l1 = new FakeL1(deployment, getTimestamp());
+    chain = new TestL2Chain({ getRoots: () => Promise.resolve(times(32, () => Fr.fromString(l1.outboxRoot))) });
+    checkpointedBlock = 0;
+    attemptStore = new MemoryAttemptStore();
+    stopped = [];
+    await start();
+  });
+
+  afterEach(async () => {
+    await Promise.all(stopped.map(stop => stop()));
+    await database.close();
+    await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  /** Mines L1 blocks, and lets the worker act after each. */
+  const mine = async (count = 1) => {
+    for (let i = 0; i < count; i++) {
+      l1.mine();
+      if (l1.head.number > FINALITY_BLOCKS) {
+        l1.finalizedNumber = l1.head.number - BigInt(FINALITY_BLOCKS);
+      }
+      dateProvider.advanceTime(SLOT_S);
+      if (!l1.isDown) {
+        await journal.reconcile(l1.head);
+      }
+      await worker.sync();
+    }
+  };
+
+  const makePayload = (overrides: Partial<ExecutionPayload> = {}) => ({ ...makeExecutionPayload(), ...overrides });
+
+  const makeRequest = (terms: Partial<RelayTerms> = {}, payload = makePayload()): CapturedRequest => {
+    const { fixedArgs, flags, messages } = payload;
+    const maxArgsLen = 4096;
+    const params = { maxArgsLen, fixedArgsLength: fixedArgs.length, flags, messageCount: messages.length };
+    return makeCapturedRequest(deployment, {
+      payload,
+      anchorTimestamp: getTimestamp(),
+      terms: {
+        maxArgsLen,
+        maxTotalGasLimit: computeMaxTotalGasLimit(params, 100_000),
+        maxAztecPerGas: 10n ** 18n,
+        maxPriorityAztecPerGas: 10n ** 18n,
+        deadline: getTimestamp() + BigInt(12 * HOUR_S),
+        ...terms,
+      },
+    });
+  };
+
+  /** Adds an L2 block with requests, the first of which has a transaction with the given messages too. */
+  const include = async (requests: CapturedRequest[], messages: Fr[] = []) => {
+    const number = BlockNumber(chain.length + 1);
+    const block = await L2Block.random(number, { txsPerBlock: 0, timestamp: getTimestamp() });
+    chain.addTx(
+      [...requests.slice(0, 1).map(r => r.messageHash), ...messages],
+      requests[0]?.txHash,
+      await block.hash(),
+    );
+    await store.addBlock(block, requests);
+  };
+
+  const addRequest = async (terms?: Partial<RelayTerms>, payload?: ExecutionPayload) => {
+    const request = makeRequest(terms, payload);
+    await include([request]);
+    return request;
+  };
+
+  const pruneTo = async (number: number) => {
+    const { block, ...tip } = getTipId(number);
+    chain.prune(number);
+    await store.prune({ type: 'chain-pruned', block, checkpointed: { block, ...tip }, proven: { block, ...tip } });
+  };
+
+  /** Proves all the L2 blocks. L1 has the root from the next block on. */
+  const prove = () => {
+    l1.outboxRoot = chain.getRoot().toString();
+    chain.provenBlock = chain.length;
+  };
+
+  /** Message hashes have 248 bits. */
+  const randomMessage = () => sha256ToField([Fr.random()]);
+
+  const getSends = ({ id }: { id: Fr }) => sender.calls.filter(call => call.id === id.toString());
+  const isRetained = async ({ id }: { id: Fr }) => (await store.get(id))?.retained;
+  const getSimulations = (payload: ExecutionPayload) =>
+    l1.simulatedTargets.filter(target => target === payload.target.toString()).length;
+
+  const expectExecutedOnce = ({ id }: { id: Fr }) =>
+    expect(l1.getTransactions(id).filter(({ reverts }) => !reverts)).toHaveLength(1);
+
+  describe('timing', () => {
+    it('executes a request as soon as an L2 block has it, and only once', async () => {
+      const request = await addRequest();
+      await mine();
+      expect(getSends(request)).toHaveLength(1);
+      await expect(isRetained(request)).resolves.toBe(true);
+
+      await mine(FINALITY_BLOCKS * 3);
+      expectExecutedOnce(request);
+      expect(sender.calls).toHaveLength(1);
+      // It is still there to settle it, but nobody can execute it any more.
+      await expect(store.get(request.id)).resolves.toMatchObject({
+        payload: { status: 'unavailable', reason: 'closed' },
+        retained: true,
+      });
+    });
+
+    it('waits for the checkpoint to be on L1 if the operator prefers so', async () => {
+      await start({ timing: 'l1-checkpoint' });
+      const [first, second] = [await addRequest(), await addRequest()];
+      await mine();
+      expect(sender.calls).toEqual([]);
+
+      checkpointedBlock = 1;
+      await mine(3);
+      expectExecutedOnce(first);
+      expect(getSends(second)).toEqual([]);
+    });
+
+    it.each([
+      ['its own message', { flags: RelayFlag.REQUIRE_PROVEN }],
+      ['a message that it needs', { flags: RelayFlag.WITNESSES, messages: [{ hash: randomMessage() }] }],
+    ])('waits for the proof of %s without using L1, and executes it with the root', async (_, overrides) => {
+      const request = makeRequest({}, makePayload(overrides));
+      await include([request], 'messages' in overrides ? overrides.messages.map(({ hash }) => hash) : []);
+      await mine();
+      const { requestCount } = l1;
+      await worker.sync();
+      dateProvider.advanceTime(SLOT_S);
+      await worker.sync();
+      expect(l1.requestCount).toEqual(requestCount);
+      expect(chain.witnessCount).toEqual(0);
+
+      prove();
+      await mine();
+      expect(getSends(request)).toHaveLength(1);
+      await mine();
+      expectExecutedOnce(request);
+    });
+
+    it('looks again at a request that waits for a proof if its message moves to an earlier block', async () => {
+      const hash = randomMessage();
+      const txHash = TxHash.random();
+      const payload = makePayload({ flags: RelayFlag.WITNESSES, messages: [{ hash, txHash }] });
+      const request = await addRequest({}, payload);
+      await include([]);
+      chain.addTx([hash], txHash);
+      await mine();
+      expect(sender.calls).toEqual([]);
+
+      // The request keeps its block, and the message takes the place of an empty one.
+      await pruneTo(1);
+      chain.addTx([hash], txHash);
+      prove();
+      chain.addTx([]);
+      await mine();
+      expect(getSends(request)).toHaveLength(1);
+    });
+  });
+
+  describe('end of the work on a request', () => {
+    it('does not try a request past its deadline', async () => {
+      sender.behavior = 'misses';
+      const request = await addRequest({ deadline: getTimestamp() + BigInt(SLOT_S * 4) });
+      await mine(4);
+      const sends = getSends(request).length;
+      expect(sends).toBeGreaterThan(0);
+      await mine(100);
+      expect(getSends(request)).toHaveLength(sends);
+    });
+
+    it.each([
+      { name: '24 hours by default', config: {}, isExecuted: false },
+      { name: 'longer if the operator asks', config: { monitoringWindowS: 48 * HOUR_S }, isExecuted: true },
+    ])('stops after the monitoring window, also after a restart: $name', async ({ config, isExecuted }) => {
+      const request = await addRequest({ deadline: getTimestamp() + BigInt(72 * HOUR_S) }, makePayload());
+      dateProvider.advanceTime(25 * HOUR_S);
+      l1 = new FakeL1(deployment, getTimestamp());
+      await start(config);
+      await mine();
+      expect(getSends(request)).toHaveLength(isExecuted ? 1 : 0);
+    });
+
+    it('closes a request that somebody else executed, once that is final', async () => {
+      const request = await addRequest();
+      const hash: Hex = `0x${'ab'.repeat(32)}`;
+      l1.pending.push({ hash, sender: EthAddress.random(), nonce: 0, requestId: request.id });
+      await mine();
+      await expect(store.get(request.id)).resolves.toMatchObject({ payload: { status: 'available' } });
+      await mine(FINALITY_BLOCKS * 3);
+      await expect(store.get(request.id)).resolves.toMatchObject({ payload: { reason: 'closed' }, retained: false });
+      expect(sender.calls).toEqual([]);
+    });
+
+    it('does not work on requests that this relayer cannot execute', async () => {
+      await addRequest({ executionAuthorityId: 5 });
+      const handlerData = EthAddress.random().toBuffer();
+      const resolved = { payloadType: RelayPayloadType.L1_RESOLVER, flags: RelayFlag.RESOLVED_ARGS, handlerData };
+      await addRequest({}, makePayload(resolved));
+      await mine();
+      const { requestCount } = l1;
+      dateProvider.advanceTime(SLOT_S);
+      await worker.sync();
+      expect(l1.requestCount).toEqual(requestCount);
+      expect(l1.simulatedTargets).toEqual([]);
+      expect(sender.calls).toEqual([]);
+    });
+  });
+
+  describe('L2 reorgs', () => {
+    it('stops with a request that leaves the chain, and starts over if another transaction brings it back', async () => {
+      const payload = makePayload();
+      l1.revertingTargets.add(payload.target.toString());
+      const request = await addRequest({}, payload);
+      await mine(20);
+      const simulations = getSimulations(payload);
+
+      await pruneTo(0);
+      await mine(20);
+      expect(getSimulations(payload)).toEqual(simulations);
+
+      l1.revertingTargets.clear();
+      await include([{ ...request, txHash: TxHash.random() }]);
+      await mine();
+      expect(getSends(request)).toHaveLength(1);
+    });
+
+    it('does not execute a request that the node no longer has, even if the store has it', async () => {
+      const request = await addRequest();
+      chain.prune(0);
+      chain.addTx([]);
+      await mine(3);
+      expect(getSends(request)).toEqual([]);
+    });
+
+    it('does not send a request that leaves the chain while its call is simulated', async () => {
+      const request = await addRequest();
+      l1.onSimulate = () => pruneTo(0);
+      await mine();
+      expect(l1.simulatedTargets).toHaveLength(1);
+      expect(sender.calls).toEqual([]);
+
+      l1.onSimulate = undefined;
+      await include([{ ...request, txHash: TxHash.random() }]);
+      await expect(isRetained(request)).resolves.toBe(false);
+      await mine();
+      expect(getSends(request)).toHaveLength(1);
+    });
+
+    it('does not execute again a request that comes back while its transaction can land', async () => {
+      await start({}, [accountA, accountB]);
+      sender.behavior = 'misses';
+      const request = await addRequest();
+      await mine();
+      const [{ hash, account }] = getSends(request);
+
+      await pruneTo(0);
+      await include([{ ...request, txHash: TxHash.random() }]);
+      await worker.sync();
+      expect(getSends(request)).toHaveLength(1);
+
+      // The first transaction lands after its target, instead of the second one.
+      l1.pending.push({ hash: hash!, sender: account, nonce: 0, requestId: request.id });
+      await mine(FINALITY_BLOCKS * 3);
+      expect(getSends(request)).toHaveLength(1);
+      expectExecutedOnce(request);
+    });
+  });
+
+  describe('L1 reorgs', () => {
+    it('executes again a request whose execution was undone', async () => {
+      const request = await addRequest();
+      await mine(2);
+      expectExecutedOnce(request);
+      l1.reorg(1);
+      expect(l1.getTransactions(request.id)).toEqual([]);
+      await mine(4);
+      expectExecutedOnce(request);
+      expect(new Set(getSends(request).map(({ account }) => account.toString()))).toEqual(
+        new Set([accountA.toString()]),
+      );
+    });
+  });
+
+  describe('errors', () => {
+    it('waits while L1 is down, reports it, and goes on without a penalty for the requests', async () => {
+      const request = await addRequest();
+      l1.isDown = true;
+      await mine(10);
+      expect(worker.getHealth()).toMatchObject({
+        isWorking: false,
+        lastError: { message: expect.stringContaining('Cannot execute relay requests') },
+      });
+
+      l1.isDown = false;
+      dateProvider.advanceTime(64);
+      await mine();
+      expect(getSends(request)).toHaveLength(1);
+      expect(worker.getHealth()).toMatchObject({ isWorking: true, lastError: expect.anything() });
+    });
+
+    it('blames L1 and not the request if L1 goes down during a simulation', async () => {
+      const request = await addRequest();
+      l1.onSimulate = () => {
+        l1.isDown = true;
+        return Promise.reject(new Error('The connection was lost'));
+      };
+      await mine();
+      expect(worker.getHealth().isWorking).toBe(false);
+
+      l1.isDown = false;
+      l1.onSimulate = undefined;
+      dateProvider.advanceTime(1);
+      await worker.sync();
+      expect(getSends(request)).toHaveLength(1);
+      expect(worker.getHealth().isWorking).toBe(true);
+    });
+
+    it('waits longer after each error of a request, up to a limit, and does not hold back others', async () => {
+      const config = { initialRetryDelayMs: SLOT_S * 1000, maxRetryDelayMs: SLOT_S * 4000 };
+      await start(config, [accountA, accountB]);
+      const payload = makePayload();
+      l1.failingTargets.add(payload.target.toString());
+      const [failing, other] = [await addRequest({ relayTip: 900n }, payload), await addRequest()];
+
+      const blocksWithTries: number[] = [];
+      for (const block of times(20, i => i)) {
+        const before = getSimulations(payload);
+        await mine();
+        if (getSimulations(payload) > before) {
+          blocksWithTries.push(block);
+        }
+      }
+      expect(blocksWithTries).toEqual([0, 1, 3, 7, 11, 15, 19]);
+      expectExecutedOnce(other);
+      expect(worker.getHealth().isWorking).toBe(true);
+
+      l1.failingTargets.clear();
+      await mine(4);
+      expect(getSends(failing)).toHaveLength(1);
+    });
+  });
+
+  describe('senders', () => {
+    it.each<{ behavior: SendBehavior; when: string }>([
+      { behavior: 'fails-before-signing', when: 'before' },
+      { behavior: 'fails-after-signing', when: 'after' },
+    ])('executes a request once if the sender fails $when it signs', async ({ behavior }) => {
+      const request = await addRequest();
+      sender.behavior = behavior;
+      await mine();
+      expect(getSends(request)).toHaveLength(1);
+      await expect(isRetained(request)).resolves.toBe(behavior === 'fails-after-signing');
+
+      sender.behavior = 'lands';
+      await mine(FINALITY_BLOCKS * 3);
+      expectExecutedOnce(request);
+      expect(l1.getTransactions(request.id)).toHaveLength(1);
+    });
+
+    it('tries again with the same account after a transaction misses its block', async () => {
+      await start({}, [accountA, accountB]);
+      sender.behavior = 'misses';
+      const request = await addRequest();
+      await mine();
+      const [{ account }] = getSends(request);
+      // The other account is free all the time.
+      await mine(10);
+      sender.behavior = 'lands';
+      await mine(10);
+      expect(getSends(request).length).toBeGreaterThan(2);
+      expect(getSends(request).every(send => send.account.equals(account))).toBe(true);
+      expectExecutedOnce(request);
+    });
+
+    it('does not try again a request whose transaction reverted', async () => {
+      sender.behavior = 'reverts';
+      const request = await addRequest();
+      await mine(FINALITY_BLOCKS * 4);
+      expect(getSends(request)).toHaveLength(1);
+      await start();
+      await mine(FINALITY_BLOCKS * 4);
+      expect(getSends(request)).toEqual([]);
+      expect(l1.getTransactions(request.id)).toHaveLength(1);
+    });
+
+    it('does not try again a request if it finds out during the simulation that its transaction reverted', async () => {
+      sender.behavior = 'misses';
+      const request = await addRequest();
+      await mine();
+      const [{ hash, account }] = getSends(request);
+      l1.mine();
+      await journal.reconcile(l1.head);
+
+      // The transaction lands late, and is already final when the journal sees it.
+      l1.pending.push({ hash: hash!, sender: account, nonce: 0, requestId: request.id, reverts: true });
+      times(FINALITY_BLOCKS * 3, () => l1.mine());
+      l1.finalizedNumber = l1.head.number - BigInt(FINALITY_BLOCKS);
+      dateProvider.advanceTime(SLOT_S * FINALITY_BLOCKS * 3);
+      l1.onSimulate = () => journal.reconcile(l1.head).then(() => {});
+      await worker.sync();
+      expect(l1.simulatedTargets).toHaveLength(2);
+
+      await mine(5);
+      expect(getSends(request)).toHaveLength(1);
+    });
+
+    it.each([
+      { name: 'the first time', earlier: 0 },
+      { name: 'after another transaction', earlier: 1 },
+    ])('does not send again what the sender did not record: $name', async ({ earlier }) => {
+      sender.behavior = 'misses';
+      const request = await addRequest();
+      await (earlier > 0 ? mine() : Promise.resolve());
+      sender.behavior = 'forgets-to-record';
+      await mine(8);
+      expect(getSends(request)).toHaveLength(earlier + 1);
+      await expect(isRetained(request)).resolves.toBe(true);
+    });
+
+    it('does not simulate what the sender does not want', async () => {
+      sender.rejection = { code: 'screened-out', retry: 'new-state', message: 'It pays too little' };
+      const request = await addRequest();
+      await mine(3);
+      expect(l1.simulatedTargets).toEqual([]);
+      await expect(isRetained(request)).resolves.toBe(false);
+
+      sender.rejection = undefined;
+      await mine(3);
+      expect(getSends(request)).toHaveLength(1);
+    });
+
+    it('does not use L1 while all accounts are busy', async () => {
+      sender.behavior = 'hangs-after-signing';
+      await addRequest();
+      l1.mine();
+      dateProvider.advanceTime(SLOT_S);
+      const sync = worker.sync();
+      await sender.hanging.promise;
+      await addRequest();
+      const { requestCount } = l1;
+      dateProvider.advanceTime(SLOT_S);
+      const secondSync = worker.sync();
+      for (let i = 0; i < 20; i++) {
+        await setImmediate();
+      }
+      expect(l1.requestCount).toEqual(requestCount);
+      sender.release();
+      await Promise.all([sync, secondSync]);
+    });
+
+    it('leaves alone a request that another part of the relayer reserved', async () => {
+      const request = await addRequest();
+      const reservation = reservations.tryReserve(request.id)!;
+      expect(reservations.tryReserve(request.id)).toBeUndefined();
+      await mine(3);
+      expect(sender.calls).toEqual([]);
+      await reservation.end();
+      await mine();
+      expect(getSends(request)).toHaveLength(1);
+    });
+  });
+
+  describe('restarts', () => {
+    /** Leaves the worker in the middle of a call, and starts another one on the same stores. */
+    const crash = async (behavior: SendBehavior) => {
+      sender.behavior = behavior;
+      const { calls } = sender;
+      l1.mine();
+      dateProvider.advanceTime(SLOT_S);
+      await journal.reconcile(l1.head);
+      void worker.sync();
+      await sender.hanging.promise;
+      await start({}, [accountA, accountB]);
+      return calls[0];
+    };
+
+    it('executes a request if it stopped before it signed the transaction', async () => {
+      const request = await addRequest();
+      await crash('hangs-before-signing');
+      await expect(isRetained(request)).resolves.toBe(true);
+      await mine(3);
+      expect(getSends(request)).toHaveLength(1);
+      expectExecutedOnce(request);
+    });
+
+    it('takes back the mark of a request that it did not sign if it cannot be executed any more', async () => {
+      const payload = makePayload();
+      const request = await addRequest({}, payload);
+      await crash('hangs-before-signing');
+      l1.revertingTargets.add(payload.target.toString());
+      await mine();
+      await expect(isRetained(request)).resolves.toBe(false);
+    });
+
+    it('does not execute again a request whose transaction landed while it was down', async () => {
+      const request = await addRequest();
+      await crash('hangs-after-signing');
+      await mine(FINALITY_BLOCKS * 3);
+      expect(getSends(request)).toEqual([]);
+      expectExecutedOnce(request);
+      await expect(store.get(request.id)).resolves.toMatchObject({ payload: { reason: 'closed' }, retained: true });
+    });
+
+    it('tries again with the same account if the transaction did not land', async () => {
+      const request = await addRequest();
+      const { account } = await crash('hangs-after-signing');
+      l1.pending = [];
+      await worker.sync();
+      expect(getSends(request)).toEqual([]);
+
+      await mine(4);
+      expect(getSends(request).map(send => send.account.toString())).toEqual([account.toString()]);
+      expectExecutedOnce(request);
+    });
+
+    it('waits for a call that is being sent when it stops, which cannot be signed after that', async () => {
+      const request = await addRequest();
+      sender.behavior = 'hangs-before-signing';
+      l1.mine();
+      dateProvider.advanceTime(SLOT_S);
+      void worker.sync().catch(() => {});
+      await sender.hanging.promise;
+
+      let isStopped = false;
+      const stopping = worker.stop().then(() => (isStopped = true));
+      await setImmediate();
+      expect(isStopped).toBe(false);
+      sender.release();
+      await stopping;
+      expect(journal.getAttempts()).toEqual([]);
+      await expect(isRetained(request)).resolves.toBe(false);
+
+      await start();
+      await mine(3);
+      expectExecutedOnce(request);
+    });
+  });
+
+  describe('many requests', () => {
+    it('executes good requests among many with higher tips that always fail', async () => {
+      const bad = makePayload();
+      l1.revertingTargets.add(bad.target.toString());
+      await include(times(300, () => makeRequest({ relayTip: 10n ** 6n, deadline: getTimestamp() + 7200n }, bad)));
+      const good = times(5, () => makeRequest({ relayTip: 1n }));
+      await include(good);
+      await include(times(300, () => makeRequest({ relayTip: 10n ** 6n, deadline: getTimestamp() + 7200n }, bad)));
+      await start({ maxWorkPerL1Block: 8, monitoringWindowS: 7 * 24 * HOUR_S }, [accountA, accountB]);
+
+      // One turn in four is for the ones that wait the longest, so 300 requests take at most 150 blocks.
+      await mine(160);
+      good.forEach(expectExecutedOnce);
+    });
+
+    it('does not spend the work of an L1 block on requests that wait for their proof', async () => {
+      const waiting = makePayload({ flags: RelayFlag.REQUIRE_PROVEN });
+      await include(times(20, () => makeRequest({ relayTip: 900n }, waiting)));
+      const good = await addRequest();
+      await start({ maxWorkPerL1Block: 1 });
+      await mine();
+      expect(getSends(good)).toHaveLength(1);
+    });
+
+    it('does a limited amount of work per L1 block', async () => {
+      const bad = makePayload();
+      l1.revertingTargets.add(bad.target.toString());
+      await include(times(100, () => makeRequest({}, bad)));
+      await start({ maxWorkPerL1Block: 8 });
+      for (const block of times(10, i => i + 1)) {
+        await mine();
+        for (let poll = 0; poll < 10; poll++) {
+          dateProvider.advanceTime(1);
+          await worker.sync();
+        }
+        expect(getSimulations(bad)).toEqual(8 * block);
+      }
+    });
+
+    it('tries a request that always fails less and less often', async () => {
+      const bad = makePayload();
+      l1.revertingTargets.add(bad.target.toString());
+      await addRequest({}, bad);
+      await mine(210);
+      // After 1 + 2 + ... + 20 blocks.
+      expect(getSimulations(bad)).toBeLessThanOrEqual(21);
+      expect(getSimulations(bad)).toBeGreaterThan(15);
+    });
+  });
+});
+
+/** Keeps attempts as a disk does. */
+class MemoryAttemptStore implements IL1AttemptStore {
+  private readonly attempts = new Map<Hex, L1Attempt>();
+
+  public saveAttempts(attempts: L1Attempt[]): Promise<void> {
+    attempts.forEach(attempt => this.attempts.set(attempt.hash, attempt));
+    return Promise.resolve();
+  }
+
+  public loadAttempts(): Promise<L1Attempt[]> {
+    return Promise.resolve([...this.attempts.values()]);
+  }
+
+  public deleteAttempts(hashes: Hex[]): Promise<void> {
+    hashes.forEach(hash => this.attempts.delete(hash));
+    return Promise.resolve();
+  }
+
+  public close(): Promise<void> {
+    return Promise.resolve();
+  }
+}
