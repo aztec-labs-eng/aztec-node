@@ -9,6 +9,7 @@ import {RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
 import {OutboxWitness} from "@aztec-node/relay/RelayTypes.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {RelayFixtures} from "./RelayFixtures.sol";
+import {FailingTarget} from "./RelayVaultHandler.sol";
 import {RelayVaultSettleBase} from "./RelayVaultSettle.t.sol";
 
 /// @notice Puts requests in checkpoints of the first epoch of the rollup, whose numbers start at one
@@ -45,8 +46,12 @@ abstract contract RelayVaultTipsBase is RelayVaultSettleBase {
 
   /// @dev Proves the checkpoints up to the last one
   function proveAll(address _prover) internal {
-    (bytes32 root,) = buildEpoch(0, leaves, checkpoints);
-    prove(1, checkpoints, _prover, root);
+    proveFirst(checkpoints, _prover);
+  }
+
+  function proveFirst(uint256 _count, address _prover) internal {
+    (bytes32 root,) = buildEpoch(0, leaves, _count);
+    prove(1, _count, _prover, root);
   }
 
   /// @dev The settlement of the request in a checkpoint, given its position
@@ -258,6 +263,125 @@ contract RelayVaultLatencyTest is RelayVaultTipsBase {
     assertEq(relayVault.claimable(_prover), 0);
     assertEq(relayVault.claimable(bob), 0);
     assertEq(relayVault.pendingCredits(APP), 1000);
+  }
+}
+
+/// @notice Offers of several apps for a fast proof, alone or next to a call, that the same proofs cover
+contract RelayVaultProofOffersTest is RelayVaultTipsBase {
+  bytes32 private constant THIRD_APP = bytes32(uint256(APP) + 2);
+  uint256 private constant OFFERS = 7;
+
+  Settlement[] private offers;
+
+  /// @dev What each offer pays depends neither on who settles it nor on what else is settled, before it or with it
+  function testFuzz_SettlesTheOffersOfAProofInAnyOrder(uint256 _seed) external {
+    uint40 observedAt = uint40(slotTime(0, OFFERS + 1));
+    RelayCall[] memory calls = new RelayCall[](OFFERS);
+    // The first proof covers these five, and is observed in the last second of all but one.
+    calls[0] = makeOffer(APP, 1000, observedAt);
+    calls[1] = makeOffer(OTHER_APP, 2000, observedAt);
+    calls[2] = makeRequest(APP, bundledTerms(fakeTerms(), 4000, observedAt));
+    setReceipt(calls[2], alice, 700);
+    calls[3] = makeFailingCall(OTHER_APP, 8000, observedAt);
+    calls[4] = makeOffer(THIRD_APP, 16_000, observedAt - 1);
+    // The second proof comes one second later, which is too late for one of these.
+    calls[5] = makeOffer(APP, 32_000, observedAt);
+    calls[6] = makeOffer(THIRD_APP, 64_000, observedAt + 1);
+    for (uint256 i = 0; i < OFFERS; i++) {
+      include(calls[i]);
+    }
+    vm.warp(observedAt);
+    proveFirst(5, prover);
+    relayVault.recordProvenCheckpoint();
+    vm.warp(observedAt + 1);
+    proveAll(bob);
+    relayVault.recordProvenCheckpoint();
+    vm.warp(observedAt + 1 days);
+    for (uint256 i = 0; i < OFFERS; i++) {
+      offers.push(itemAt(calls[i], i));
+    }
+
+    uint256 funds = token.balanceOf(vault);
+    shuffleOffers(_seed);
+    settleInBatches(_seed);
+    assertEq(relayVault.claimable(prover), 1000 + 2000 + 4000 + 8000, "first prover");
+    assertEq(relayVault.claimable(bob), 64_000, "second prover");
+    assertEq(token.balanceOf(alice), 800, "relayer");
+    assertEq(relayVault.pendingCredits(APP), 300 + 32_000, "first app");
+    assertEq(relayVault.pendingCredits(OTHER_APP), 1100, "second app");
+    assertEq(relayVault.pendingCredits(THIRD_APP), 16_000, "third app");
+    assertEq(token.balanceOf(vault), funds - 800, "vault");
+  }
+
+  /// @dev A later proof of the same epoch has another root, with which the message has another witness
+  function test_PaysAnOfferOnceIfProofsOverlap() external {
+    RelayCall memory offer = makeOffer(APP, 1000, uint40(block.timestamp + 6 hours));
+    include(offer);
+    proveAll(prover);
+    Settlement memory item = itemAt(offer, 0);
+    include(makeOffer(OTHER_APP, 1000, uint40(block.timestamp + 6 hours)));
+    proveAll(bob);
+    Settlement memory sameItem = itemAt(offer, 0);
+    assertNotEq(item.paymentWitness.numCheckpointsInEpoch, sameItem.paymentWitness.numCheckpointsInEpoch);
+
+    settle(item);
+    expectSettleError(sameItem, alreadySettled(item));
+    assertEq(relayVault.claimable(prover), 1000);
+    assertEq(relayVault.claimable(bob), 0);
+    assertEq(relayVault.pendingCredits(APP), 0);
+  }
+
+  function makeOffer(bytes32 _app, uint80 _tip, uint40 _deadline) private returns (RelayCall memory offer) {
+    RelayTerms memory terms;
+    offer = makeRequest(_app, bundledTerms(terms, _tip, _deadline));
+    offer.request.payloadHash = 0;
+  }
+
+  /// @dev A request whose call failed in the real executor
+  function makeFailingCall(bytes32 _app, uint80 _tip, uint40 _deadline) private returns (RelayCall memory relayCall) {
+    relayCall = buildSimpleCall(address(new FailingTarget()));
+    relayCall.request.app = _app;
+    RelayTerms memory terms = defaultTerms();
+    terms.maxAztecPerGas = 0;
+    terms.relayTip = 1100;
+    setTerms(relayCall, bundledTerms(terms, _tip, _deadline));
+    expectPartialError(relayCall, IRelayExecutor.TargetCallFailed.selector);
+  }
+
+  function bundledTerms(RelayTerms memory _terms, uint80 _tip, uint40 _deadline)
+    private
+    pure
+    returns (RelayTerms memory)
+  {
+    _terms.latencyTip = _tip;
+    _terms.latencyDeadline = _deadline;
+    return _terms;
+  }
+
+  function shuffleOffers(uint256 _seed) private {
+    for (uint256 i = OFFERS - 1; i > 0; i--) {
+      uint256 j = uint256(keccak256(abi.encode(_seed, "swap", i))) % (i + 1);
+      Settlement memory offer = offers[i];
+      offers[i] = offers[j];
+      offers[j] = offer;
+    }
+  }
+
+  /// @dev Each batch has another caller, and ends with an attempt to settle its offers again in the same block
+  function settleInBatches(uint256 _seed) private {
+    uint256 settled = 0;
+    while (settled < OFFERS) {
+      Settlement[] memory batch =
+        new Settlement[](1 + uint256(keccak256(abi.encode(_seed, "size", settled))) % (OFFERS - settled));
+      for (uint256 i = 0; i < batch.length; i++) {
+        batch[i] = offers[settled++];
+      }
+      vm.prank(makeAddr(string.concat("caller", vm.toString(settled))));
+      relayVault.settle(batch);
+      for (uint256 i = 0; i < batch.length; i++) {
+        expectSettleError(batch[i], alreadySettled(batch[i]));
+      }
+    }
   }
 }
 
