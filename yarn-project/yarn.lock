@@ -2042,6 +2042,7 @@ __metadata:
     "@aztec-labs/ethereum": "workspace:^"
     "@aztec-labs/foundation": "workspace:^"
     "@aztec-labs/kv-store": "workspace:^"
+    "@aztec-labs/l1-contracts.js": "workspace:^"
     "@aztec-labs/node-keystore": "workspace:^"
     "@aztec-labs/node-lib": "workspace:^"
     "@aztec-labs/relay-lib": "workspace:^"

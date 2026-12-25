@@ -32,6 +32,9 @@
     },
     {
       "path": "../archiver"
+    },
+    {
+      "path": "../l1-contracts.js"
     }
   ],
   "include": ["src"]
