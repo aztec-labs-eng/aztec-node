@@ -1,6 +1,7 @@
 import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import { type LookupInputs, type RelayDeployment, RelayPayloadType } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -96,6 +97,26 @@ describe('ArgsLookups', () => {
     lookUp = () => Promise.reject(new Error('down'));
     await expect(lookups.run(lookup)).resolves.toMatchObject({ status: 'rejected' });
     expect(lookups.getArgs(lookup.request.id, lookup.inputs)).toBeUndefined();
+  });
+
+  it('does not blame L1 for a lookup that another one replaced, nor keeps its result', async () => {
+    const first = makeLookup();
+    const answers = times(2, () => promiseWithResolvers<Buffer>());
+    const waiting = [...answers];
+    lookUp = () => waiting.shift()!.promise;
+    const firstResult = lookups.run(first);
+    // It ends just when the other one starts.
+    answers[0].resolve(Buffer.from([1]));
+    const second = { ...first, inputs: makeInputs() };
+    const secondResult = lookups.run(second);
+    answers[1].resolve(Buffer.from([2]));
+    await Promise.all([firstResult, secondResult]);
+    expect(lookups.getArgs(first.request.id, second.inputs)).toEqual(Buffer.from([2]));
+
+    lookUp = () => new Promise(() => {});
+    const replaced = lookups.run(first);
+    void lookups.run(second);
+    await expect(replaced).resolves.toMatchObject({ rejection: { code: 'lookup-failed' } });
   });
 
   it('gives up on a lookup that never ends, and frees its place', async () => {

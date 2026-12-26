@@ -240,12 +240,31 @@ export class CanonicalL1State {
       });
       return { status: 'success', data: result };
     } catch (err) {
-      // L1 nodes do not agree on the code of a call that reverts or runs out of gas.
       const answer = getErrorCause(err, RpcRequestError);
       if (!answer || isTransientL1RpcError(err)) {
         throw err;
       }
-      return { status: 'failure', data: isHex(answer.data) ? answer.data : '0x' };
+      if (isHex(answer.data) && answer.data !== '0x') {
+        return { status: 'failure', data: answer.data };
+      }
+      // L1 nodes do not agree on the code of a call that runs out of gas, nor on the one of a block that they do not have.
+      if (!(await this.canCall())) {
+        throw err;
+      }
+      return { status: 'failure', data: '0x' };
+    }
+  }
+
+  /** Returns whether L1 can run calls in the block of this state, with one to an address without code. */
+  private async canCall(): Promise<boolean> {
+    try {
+      await this.client.request({
+        method: 'eth_call',
+        params: [{ to: zeroAddress, data: '0x' }, { blockHash: this.block.hash }],
+      });
+      return true;
+    } catch {
+      return false;
     }
   }
 

@@ -169,11 +169,11 @@ Some requests leave part of the arguments of their call to the relayer, such as 
 | Payload type | Handler | Option |
 |---|---|---|
 | Plain HTTP | `HttpHandler` sends one POST with the request as JSON to the URL in the payload, and takes the hex string in `data` of a JSON response with status 200 | `RELAYER_APP_SERVERS_ENABLED`, off by default |
-| L1 resolver | `L1ResolverHandler` calls `resolve` in the L1 contract in the payload, and follows its lookups in gateways ([ERC-3668](https://eips.ethereum.org/EIPS/eip-3668)) | `RELAYER_L1_RESOLVERS_ENABLED`, on by default. Gateways need `RELAYER_APP_SERVERS_ENABLED` too |
+| L1 resolver | `L1ResolverHandler` calls `resolveRelayRequestExtraArgs` in the L1 contract in the payload, and follows its lookups in gateways ([ERC-3668](https://eips.ethereum.org/EIPS/eip-3668)) | `RELAYER_L1_RESOLVERS_ENABLED`, on by default. Gateways need `RELAYER_APP_SERVERS_ENABLED` too |
 
 Calls to resolvers only go to the L1 RPC of the node, which executes them without a transaction. Requests to servers tell strangers the IP address of the node and what it is about to execute, so the operator has to turn them on. A payload type that is off is left alone. A resolver that asks for a gateway while servers are off fails without any request.
 
-**The inputs are the same for all handlers.** `RelayCallAssembler.getLookupInputs` makes them from the blocks where the node has the request and each of its messages, once L1 has the roots that they need. Before that, it does all the checks of a call that do not need the arguments, including that the longest ones fit. `relay-lib` encodes the inputs as JSON or for the contract.
+**The inputs are the same for all handlers.** `RelayCallAssembler.prepareLookup` makes them from the blocks where the node has the request and each of its messages, once L1 has the roots that they need. Before that, it does all the checks of a call that do not need the arguments, including that the longest ones fit. `relay-lib` encodes the inputs as JSON or for the contract.
 
 **All the calls of a lookup in L1 are pinned to one block**, by its hash. A resolver can ask for gateways four times. The relayer checks that each lookup is of that contract and for the data that it was called with before it sends anything. It tries the gateways in order, up to 8. A status of 4xx ends the lookup, and after another error comes the next one. Each call has a limit of 16 million gas, and up to 256 KiB of result.
 
@@ -192,14 +192,16 @@ A lookup that fails never leads to a transaction. All failures have the code `lo
 | Failure | `retry` |
 |---|---|
 | Server: timeout, connection, busy, or status 408, 425, 429 or 5xx | `after-error`, and not before the server or the client say |
-| Server: any other status, a redirect, an address that is not allowed, or a response that is malformed or too large | `never` |
-| Resolver: it reverts, or returns something malformed or too large, or its lookup is not valid | `new-state` |
+| Server: any other status, a redirect, an address that is not allowed, or a response that is malformed or longer than the request accepts | `never` |
+| Resolver: it reverts, or returns something malformed or longer than the request accepts, or its lookup is not valid | `new-state` |
 | Gateways: none gave a response, and one can later | `after-error` |
 | Gateways: none gave a response, and none can later | `new-state` |
 | No attempts left | `never` |
 | The lookup took over 30 seconds | `after-error` |
 
-To add a handler, implement `ArgsHandler` and register it by payload type in `createRelayer`. `lookUp` gets the request, the inputs, the L1 block and a signal, and returns the arguments or throws a `RelayRejectedError`. If it sends anything to a server of an app, it has to be through the `OutboundClient` of the relayer.
+If L1 itself fails during a lookup, the code is `unavailable` as for any other call, and the resolver is not to blame.
+
+To add a handler, implement `ArgsHandler` and register it by payload type in `createArgsLookups`. `lookUp` gets the request, the inputs, the L1 block and a signal, and returns the arguments or throws a `RelayRejectedError`. It has to check their length with `assertArgsFit`. If it sends anything to a server of an app, it has to be through the `OutboundClient` of the relayer.
 
 ## Requests to servers of apps
 
@@ -310,7 +312,7 @@ Requests come from strangers, and one that fails costs them only an L2 transacti
 - **Per request**, the wait after each failure is longer than the last.
 - **Without a free account**, it does not read L1 or assemble calls.
 
-Requests take turns in five orders: the highest relay tip, the earliest deadline, the longest wait, the longest wait among those that failed before, and the longest wait among those whose [arguments](#arguments-from-elsewhere) just arrived. The first three are only for requests that never failed. So requests with high tips or short deadlines cannot keep the others waiting for good, and requests that fail get at most one turn in four while there are others. The queue is in memory, and a restart tries again the requests that were waiting.
+Requests take turns in five orders: the highest relay tip, the earliest deadline, the longest wait, the longest wait among those that failed before, and the longest wait among those whose [arguments](#arguments-from-elsewhere) just arrived. The first three are only for requests that never failed. So requests with high tips or short deadlines cannot keep the others waiting for good, and requests that fail get at most one turn in four while there are others that never did. The queue is in memory, and a restart tries again the requests that were waiting.
 
 ## Sending
 

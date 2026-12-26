@@ -72,7 +72,9 @@ export class ArgsLookups {
     try {
       return await toRelayResult(async () => {
         const args = await this.callHandler(lookup, controller.signal);
-        this.outcomes.set(id, { inputsHash: hashInputs(inputs), args, endsAt: startedAt + MAX_ARGS_AGE_MS });
+        if (!controller.signal.aborted) {
+          this.outcomes.set(id, { inputsHash: hashInputs(inputs), args, endsAt: startedAt + MAX_ARGS_AGE_MS });
+        }
       });
     } finally {
       if (this.running.get(id) === controller) {
@@ -100,6 +102,9 @@ export class ArgsLookups {
     } catch (err) {
       if (timeout.aborted) {
         throw new RelayRejectedError('lookup-failed', 'after-error', 'The lookup took too long');
+      }
+      if (replaced.aborted) {
+        throw new RelayRejectedError('lookup-failed', 'after-error', 'The request needs another lookup');
       }
       throw err;
     }

@@ -1,7 +1,14 @@
 import { RelayCodecError, decodeLookupResponse, encodeServerRequest } from '@aztec-labs/relay-lib';
 import type { Buffer } from 'buffer';
 
-import { type ArgsHandler, type ArgsLookup, JSON_HEADERS, isJson, toLookupRejection } from './args-handler.js';
+import {
+  type ArgsHandler,
+  type ArgsLookup,
+  JSON_HEADERS,
+  assertArgsFit,
+  isJson,
+  toLookupRejection,
+} from './args-handler.js';
 import type { OutboundClient } from './outbound-client.js';
 import { OutboundError } from './outbound-error.js';
 import { RelayRejectedError } from './rejection.js';
@@ -21,7 +28,9 @@ export class HttpHandler implements ArgsHandler {
       if (response.status !== 200 || !isJson(response.headers)) {
         throw new RelayRejectedError('lookup-failed', 'never', 'The server did not answer with status 200 and JSON');
       }
-      return decodeLookupResponse(response.body);
+      const args = decodeLookupResponse(response.body);
+      assertArgsFit(args, inputs);
+      return args;
     } catch (err) {
       if (err instanceof OutboundError) {
         throw toLookupRejection(err);

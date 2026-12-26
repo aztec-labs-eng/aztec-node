@@ -9,7 +9,6 @@ import { DateProvider } from '@aztec-labs/foundation/timer';
 import { type ExecutionPayload, RelayFlag, type RelayTerms, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockId, L2BlockSource, L2Tips } from '@aztec-labs/stdlib/block';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
-import type { Buffer } from 'buffer';
 
 import type { ArgsLookup } from './args-handler.js';
 import type { ArgsLookups } from './args-lookups.js';
@@ -41,7 +40,7 @@ export type RelayWorkerDeps = {
   /** Has the store of requests that is open at each moment. */
   tracker: { readonly requests: RelayRequestStore };
   reservations: RequestReservations;
-  assembler: Pick<RelayCallAssembler, 'assemble' | 'getLookupInputs'>;
+  assembler: Pick<RelayCallAssembler, 'assemble' | 'prepareLookup'>;
   /** Finds the arguments of the requests that leave some to the relayer. */
   lookups: ArgsLookups;
   simulator: Pick<RelayCallSimulator, 'simulate'>;
@@ -67,8 +66,8 @@ export type RelayWorkerDeps = {
  * Requests are assembled one at a time, only while there is a free account, and up to a limit per L1 block. So the reads
  * from the node and from L1 do not depend on how many requests there are.
  *
- * A request that leaves arguments to the relayer is assembled twice: once to look them up in the background, and again
- * with them. What is simulated then is what is sent.
+ * A request that leaves arguments to the relayer is prepared twice: once to look them up in the background, and again to
+ * assemble its call with them, if they are still for the same inputs. What is simulated then is what is sent.
  */
 export class RelayWorker implements RelayerComponent {
   public readonly name = 'worker';
@@ -421,11 +420,12 @@ export class RelayWorker implements RelayerComponent {
       return undefined;
     }
     this.work.done += payload.messages.length + (hasFlag(payload.flags, RelayFlag.REQUIRE_PROVEN) ? 1 : 0);
-    const args = needsLookup ? await this.findArgs(item, candidate, state) : undefined;
-    if (needsLookup && !args) {
+    const assembled = needsLookup
+      ? await this.assembleWithLookup(item, candidate, state)
+      : await assembler.assemble(candidate, state);
+    if (!assembled) {
       return undefined;
     }
-    const assembled = await assembler.assemble(candidate, state, args);
     if (assembled.status === 'rejected') {
       await this.handleRejection(item, assembled.rejection, state);
       return undefined;
@@ -447,31 +447,34 @@ export class RelayWorker implements RelayerComponent {
   }
 
   /**
-   * Returns the arguments that a request leaves to the relayer, if they were found. If not, looks them up in the
-   * background, so that a slow server only delays its own request, which is tried again when they are there.
+   * Assembles the call of a request that leaves arguments to the relayer, if they were found. If not, looks them up in
+   * the background, so that a slow server only delays its own request, which is tried again when they are there.
    */
-  private async findArgs(
+  private async assembleWithLookup(
     item: WorkItem,
     candidate: RelayCandidate,
     state: CanonicalL1State,
-  ): Promise<Buffer | undefined> {
+  ): Promise<RelayResult<AssembledRelayCall> | undefined> {
     const { assembler, lookups } = this.deps;
-    const inputs = await assembler.getLookupInputs(candidate, state);
-    if (inputs.status === 'rejected') {
-      await this.handleRejection(item, inputs.rejection, state);
-      return undefined;
+    const prepared = await assembler.prepareLookup(candidate, state);
+    if (prepared.status === 'rejected') {
+      return prepared;
     }
-    const args = lookups.getArgs(item.id, inputs.value);
-    if (!args && !this.isStopping) {
+    const { inputs, assemble } = prepared.value;
+    const args = lookups.getArgs(item.id, inputs);
+    if (args) {
+      return assemble(args);
+    }
+    if (!this.isStopping) {
       this.work.done++;
       this.queue.waitForLookup(item);
       const { signal } = this.stopping;
-      const lookup = this.lookUp(item, { request: candidate.request, inputs: inputs.value, state, signal }).finally(
-        () => this.pendingLookups.delete(lookup),
+      const lookup = this.lookUp(item, { request: candidate.request, inputs, state, signal }).finally(() =>
+        this.pendingLookups.delete(lookup),
       );
       this.pendingLookups.add(lookup);
     }
-    return args;
+    return undefined;
   }
 
   /** Looks up the arguments of a request, and decides when to try it again. Never throws. */
@@ -488,8 +491,8 @@ export class RelayWorker implements RelayerComponent {
       // The lookup can last for more than a block.
       await this.handleRejection(item, result.rejection, this.l1?.state ?? lookup.state);
     } catch (err) {
-      // It is still waiting for the lookup.
-      this.queue.waitAfterError(item, this.dateProvider.now());
+      // It is still waiting for the lookup, and L1 is to blame for the failure.
+      this.queue.waitUntil(item, this.dateProvider.now());
       this.recordFailure(err);
     }
   }

@@ -13,7 +13,14 @@ import {
 } from '@aztec-labs/relay-lib';
 import type { Buffer } from 'buffer';
 
-import { type ArgsHandler, type ArgsLookup, JSON_HEADERS, isJson, toLookupRejection } from './args-handler.js';
+import {
+  type ArgsHandler,
+  type ArgsLookup,
+  JSON_HEADERS,
+  assertArgsFit,
+  isJson,
+  toLookupRejection,
+} from './args-handler.js';
 import { MAX_URL_LENGTH, type OutboundClient } from './outbound-client.js';
 import { OutboundError } from './outbound-error.js';
 import { RelayRejectedError } from './rejection.js';
@@ -52,7 +59,9 @@ export class L1ResolverHandler implements ArgsHandler {
           throw failUntilNextBlock(`The resolver returned ${returned.length} bytes`);
         }
         if (result.status === 'success') {
-          return decodeResolverResult(returned);
+          const args = decodeResolverResult(returned);
+          assertArgsFit(args, inputs);
+          return args;
         }
         const offchainLookup = decodeOffchainLookup(returned, MAX_GATEWAYS);
         if (!offchainLookup) {

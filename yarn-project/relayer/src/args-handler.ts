@@ -1,4 +1,4 @@
-import type { LookupInputs } from '@aztec-labs/relay-lib';
+import { type LookupInputs, assertTargetArgsLength, computeTargetArgsLength } from '@aztec-labs/relay-lib';
 import type { Buffer } from 'buffer';
 
 import type { CanonicalL1State } from './l1-state.js';
@@ -22,10 +22,21 @@ export type ArgsLookup = {
  */
 export interface ArgsHandler {
   /**
-   * Returns the arguments as the target takes them. The caller checks their length.
+   * Returns the arguments as the target takes them, once {@link assertArgsFit} says that the call can have them.
    * @throws RelayRejectedError if it cannot get them, or whatever L1 throws if it does not work.
    */
   lookUp(lookup: ArgsLookup): Promise<Buffer>;
+}
+
+/** Checks that the call of a request can have some arguments, with the witnesses that it also needs. */
+export function assertArgsFit(args: Buffer, { payload, context, messages }: LookupInputs): void {
+  const length = computeTargetArgsLength({
+    flags: payload.flags,
+    fixedArgsLength: payload.fixedArgs.length,
+    pathLengths: messages.map(({ witness }) => witness.path.length),
+    resolvedArgsLength: args.length,
+  });
+  assertTargetArgsLength(length, context.maxArgsLen);
 }
 
 /** Headers of the requests with a JSON body. */

@@ -1,7 +1,7 @@
 import { OutboxContract } from '@aztec-labs/ethereum/contracts';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { hexToBuffer } from '@aztec-labs/foundation/string';
+import { bufferToHex, hexToBuffer } from '@aztec-labs/foundation/string';
 import { RelayResolverMockAbi, RelayResolverMockBytecode } from '@aztec-labs/l1-contracts.js';
 import {
   type ExecutionPayload,
@@ -15,7 +15,14 @@ import {
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
 import type { RequestListener } from 'http';
-import { type Hex, decodeAbiParameters, encodeAbiParameters, encodeErrorResult, parseAbiParameters } from 'viem';
+import {
+  type Hex,
+  RpcRequestError,
+  decodeAbiParameters,
+  encodeAbiParameters,
+  encodeErrorResult,
+  parseAbiParameters,
+} from 'viem';
 
 import type { ArgsHandler } from './args-handler.js';
 import { RelayCallAssembler } from './call-assembler.js';
@@ -64,7 +71,7 @@ describe('handlers of arguments', () => {
     chain.addRequest(l1.deployment, payload, { deadline, maxArgsLen, maxTotalGasLimit: 900_000 }, messages);
 
   const getInputs = async (candidate: RelayCandidate): Promise<LookupInputs> =>
-    getValue(await assembler.getLookupInputs(candidate, await getState()));
+    getValue(await assembler.prepareLookup(candidate, await getState())).inputs;
 
   const getValue = <T>(result: RelayResult<T>): T => {
     if (result.status === 'rejected') {
@@ -76,7 +83,7 @@ describe('handlers of arguments', () => {
   const lookUp = async (payload: ExecutionPayload, handler: ArgsHandler): Promise<Buffer> => {
     const candidate = addRequest(payload);
     const state = await getState();
-    const inputs = getValue(await assembler.getLookupInputs(candidate, state));
+    const { inputs } = getValue(await assembler.prepareLookup(candidate, state));
     return handler.lookUp({ request: candidate.request, inputs, state, signal: stopping.signal });
   };
   const askServer = (url?: string) => lookUp(makeHttpPayload(url), new HttpHandler(client));
@@ -217,15 +224,29 @@ describe('handlers of arguments', () => {
     it('wait for the blocks that they need', async () => {
       const candidate = addRequest();
       chain.reincludeTx(candidate.request.txHash);
-      const result = await assembler.getLookupInputs(candidate, await getState());
+      const result = await assembler.prepareLookup(candidate, await getState());
       expect(result).toMatchObject({ rejection: { code: 'stale', retry: 'new-state' } });
 
       const message = new Fr(7);
       const flags = RelayFlag.RESOLVED_ARGS | RelayFlag.WITNESSES;
       const unproven = addRequest(makePayload({ flags, messages: [{ hash: message }] }), [message]);
-      expect(await assembler.getLookupInputs(unproven, await getState())).toMatchObject({
+      expect(await assembler.prepareLookup(unproven, await getState())).toMatchObject({
         rejection: { code: 'not-proven', retry: 'when-proven' },
       });
+    });
+
+    it('go with a call that has the same witnesses, even if L2 loses a block in the meantime', async () => {
+      const message = new Fr(7);
+      const flags = RelayFlag.RESOLVED_ARGS | RelayFlag.WITNESSES;
+      const candidate = addRequest(makePayload({ flags, messages: [{ hash: message }] }), [message]);
+      await chain.prove(l1.rollupCheatCodes);
+      await l1.cheatCodes.evmMine();
+      const state = await getState();
+      const args = Buffer.from([1]);
+      const expected = getValue(await assembler.assemble(candidate, state, args));
+      const { assemble } = getValue(await assembler.prepareLookup(candidate, state));
+      chain.prune(0);
+      expect(getValue(await assemble(args))).toEqual(expected);
     });
 
     it('are not collected if not even empty arguments fit with the witnesses', async () => {
@@ -238,7 +259,7 @@ describe('handlers of arguments', () => {
       }
       await chain.prove(l1.rollupCheatCodes);
       await l1.cheatCodes.evmMine();
-      const result = await assembler.getLookupInputs(candidate, await getState());
+      const result = await assembler.prepareLookup(candidate, await getState());
       expect(result).toMatchObject({ rejection: { code: 'invalid-request', reason: 'args_too_long' } });
     });
   });
@@ -269,6 +290,7 @@ describe('handlers of arguments', () => {
       ['half a byte', respondWith('{"data":"0xabc"}')],
       ['a redirect', respondWith('', 307, { location: 'https://app.two.test/' })],
       ['a client error', respondWith('{"data":"0x"}', 404)],
+      ['more than the request accepts', respondWith(`{"data":"0x${'00'.repeat(4096)}"}`)],
       ['too much', respondWith(`{"data":"0x${'00'.repeat(200_000)}"}`)],
     ])('gives up after %s', async (_, respond) => {
       server.respond = respond;
@@ -305,13 +327,11 @@ describe('handlers of arguments', () => {
       expect(server.requests).toHaveLength(0);
     });
 
-    it('limits the gas of a call', async () => {
-      // Returns the gas that it has left.
-      await setResolverCode('0x5a5f5260205ff3');
-      const call = { to: resolver.toString(), data: '0x', gasLimit: 1_000_000n } as const;
-      const { status, data } = await (await getState()).call(call);
-      expect(status).toBe('success');
-      expect(BigInt(data)).toBeLessThan(1_000_000n);
+    it('does not let the contract use the gas of a whole block', async () => {
+      // Returns the gas that it has left, as bytes.
+      await setResolverCode('0x60205f5260206020525a60405260605ff3');
+      const { gasLimit } = await l1.client.getBlock();
+      expect(BigInt(bufferToHex(await askResolver()))).toBeLessThan((gasLimit * 2n) / 3n);
     });
 
     it('makes all the calls of a resolution on the same block', async () => {
@@ -438,26 +458,55 @@ describe('handlers of arguments', () => {
     });
 
     it('stops between calls if the relayer stops', async () => {
-      await setGateways([URL], 2);
-      server.respond = (req, res) => {
-        stopping.abort();
-        respondWith('{"data":"0x01"}')(req, res);
+      await setGateways([URL], 1);
+      const stopsAfterResponse: Pick<OutboundClient, 'send'> = {
+        send: async (...args) => {
+          const response = await client.send(...args);
+          stopping.abort();
+          return response;
+        },
       };
-      await expect(askResolver()).rejects.toThrow('aborted');
+      await expect(lookUp(makePayload(), new L1ResolverHandler(stopsAfterResponse))).rejects.toThrow('aborted');
       expect(server.requests).toHaveLength(1);
     });
 
-    it('does not blame the contract if L1 does not work', async () => {
+    it('does not take arguments that are longer than the request accepts', async () => {
+      const args = `0x${'00'.repeat(4096)}` as const;
+      await setResolverCode(makeRawContract('success', encodeAbiParameters(parseAbiParameters('bytes'), [args])));
+      expect(await getFailure(askResolver())).toMatchObject({ code: 'lookup-failed', retry: 'new-state' });
+    });
+
+    it.each([
+      ['does not answer', new Error('L1 is down')],
+      ['answers with an error of its own', makeRpcError(-32603, 'Internal error')],
+    ])('does not blame the contract if L1 %s', async (_, error) => {
       const candidate = addRequest();
       const inputs = await getInputs(candidate);
       const state = await getState();
-      const request = jest.spyOn(l1.publicClient, 'request').mockRejectedValue(new Error('L1 is down'));
+      const request = jest.spyOn(l1.publicClient, 'request').mockRejectedValue(error);
       try {
         const lookup = { request: candidate.request, inputs, state, signal: stopping.signal };
-        await expect(new L1ResolverHandler(client).lookUp(lookup)).rejects.toThrow('L1 is down');
+        await expect(new L1ResolverHandler(client).lookUp(lookup)).rejects.toBe(error);
       } finally {
         request.mockRestore();
       }
     });
+
+    it('does not blame the contract if its block is no longer in L1', async () => {
+      const candidate = addRequest();
+      const inputs = await getInputs(candidate);
+      const before = await l1.cheatCodes.rpcCall<Hex>('evm_snapshot', []);
+      await l1.cheatCodes.evmMine();
+      const state = await getState();
+      await l1.cheatCodes.rpcCall('evm_revert', [before]);
+      const lookup = { request: candidate.request, inputs, state, signal: stopping.signal };
+      const failure = await new L1ResolverHandler(client).lookUp(lookup).catch(err => err);
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure).not.toBeInstanceOf(RelayRejectedError);
+    });
   });
 });
+
+function makeRpcError(code: number, message: string) {
+  return new RpcRequestError({ body: {}, url: 'http://l1', error: { code, message } });
+}

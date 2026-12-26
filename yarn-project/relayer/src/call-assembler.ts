@@ -20,7 +20,7 @@ import type { Hex } from 'viem';
 import type { NodeDeployment } from './deployment.js';
 import type { CanonicalL1State, OutboxRoot } from './l1-state.js';
 import { type InclusionSource, buildLookupInputs } from './lookup-inputs.js';
-import { type MessageSource, MessageWitnessFinder } from './message-witnesses.js';
+import { type MessageSource, MessageWitnessFinder, type RelayWitnesses } from './message-witnesses.js';
 import { RelayRejectedError, type RelayResult, toRelayResult } from './rejection.js';
 import type { IncludedRelayRequest, RelayCandidate } from './request.js';
 
@@ -53,6 +53,16 @@ export type AssembledRelayCall = Readonly<{
   state: CanonicalL1State;
 }>;
 
+/** What the call of a request needs, except for the arguments that the relayer has to look up. */
+type CheckedRequest = { terms: RelayTerms; gasLimit: bigint; executor: Hex; found: RelayWitnesses };
+
+/** A request that only lacks the arguments that the relayer has to look up. */
+export type PreparedLookup = {
+  inputs: LookupInputs;
+  /** Builds the call with the arguments that were found for these inputs, and the same witnesses. Never throws. */
+  assemble(resolvedArgs: Buffer): Promise<RelayResult<AssembledRelayCall>>;
+};
+
 /** Turns requests into the calls that execute them. Does not decide whether they are worth it. */
 export class RelayCallAssembler {
   private readonly witnessFinder: MessageWitnessFinder;
@@ -78,32 +88,37 @@ export class RelayCallAssembler {
     state: CanonicalL1State,
     resolvedArgs?: Buffer,
   ): Promise<RelayResult<AssembledRelayCall>> {
-    return toRelayResult(() => this.tryAssemble(candidate, state, resolvedArgs));
+    return toRelayResult(async () =>
+      this.buildAssembledCall(candidate, state, await this.checkAndFindWitnesses(candidate, state), resolvedArgs),
+    );
   }
 
   /**
    * Collects what the server or the L1 contract of a request needs to return its arguments, after the same checks. So
    * nothing is asked for a request that could not be executed whatever the answer is. Never throws.
    */
-  public getLookupInputs(candidate: RelayCandidate, state: CanonicalL1State): Promise<RelayResult<LookupInputs>> {
+  public prepareLookup(candidate: RelayCandidate, state: CanonicalL1State): Promise<RelayResult<PreparedLookup>> {
     return toRelayResult(async () => {
       const { request, payload } = candidate;
-      const { terms, executor, found } = await this.checkAndFindWitnesses(candidate, state);
+      const checked = await this.checkAndFindWitnesses(candidate, state);
+      const { terms, executor, found } = checked;
       const { witnesses, requestWitness } = found;
       buildCall(request, payload, { witnesses, requestWitness, relayerResolvedArgs: Buffer.alloc(0) });
       const requestTx = await this.witnessFinder.getRequestTx(request);
       const context = { terms, executor: EthAddress.fromString(executor), deployment: this.deployment };
-      return buildLookupInputs(candidate, context, requestTx, found, this.blockSource);
+      return {
+        inputs: await buildLookupInputs(candidate, context, requestTx, found, this.blockSource),
+        assemble: resolvedArgs => toRelayResult(() => this.buildAssembledCall(candidate, state, checked, resolvedArgs)),
+      };
     });
   }
 
-  private async tryAssemble(
-    candidate: RelayCandidate,
+  private async buildAssembledCall(
+    { request, payload }: RelayCandidate,
     state: CanonicalL1State,
+    { terms, gasLimit, executor, found }: CheckedRequest,
     resolvedArgs: Buffer | undefined,
   ): Promise<AssembledRelayCall> {
-    const { request, payload } = candidate;
-    const { terms, gasLimit, executor, found } = await this.checkAndFindWitnesses(candidate, state);
     const { witnesses, requestWitness, roots } = found;
     const inputs = { witnesses, requestWitness, relayerResolvedArgs: resolvedArgs };
     const data = encodeExecuteCalldata(buildCall(request, payload, inputs), this.payee);
@@ -123,7 +138,10 @@ export class RelayCallAssembler {
     });
   }
 
-  private async checkAndFindWitnesses({ request, payload }: RelayCandidate, state: CanonicalL1State) {
+  private async checkAndFindWitnesses(
+    { request, payload }: RelayCandidate,
+    state: CanonicalL1State,
+  ): Promise<CheckedRequest> {
     const terms = unpackRelayTerms(request.core);
     if (state.nextBlock.timestamp > terms.deadline) {
       // A reorg can take the time back a little. The store closes the request once its deadline is final.
