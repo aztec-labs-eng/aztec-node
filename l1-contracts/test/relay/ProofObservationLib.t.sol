@@ -186,16 +186,65 @@ contract ProofObservationLibTest is RollupFixture {
   function test_CannotRecordAnEpochThatTheTipLeft() external {
     prove(FIRST, LAST, alice);
     propose(2, 0, 4);
-    prove(LAST + 1, LAST + 4, bob);
-    checkRecord(4, 2, LAST + 1, 4);
+    // One checkpoint of the next epoch is enough.
+    prove(LAST + 1, LAST + 1, bob);
+    uint256 snapshot = vm.snapshotState();
+    for (uint256 count = 0; count <= type(uint8).max; count++) {
+      harness.recordProvenCheckpoint(uint8(count));
+      checkObservation(1, 0, 0, 0);
+      vm.revertToState(snapshot);
+    }
+    checkRecord(1, 2, LAST + 1, 1);
     checkObservation(1, 0, 0, 0);
+  }
 
+  function test_NobodyEarnsTheTipOfAnEpochThatTheTipLeftWithoutObservations() external {
+    prove(FIRST, LAST, alice);
     OutboxWitness memory witness = createWitness(1, 32, 3);
-    vm.expectRevert(abi.encodeWithSelector(ProofObservationLib.ProofObservation__Unresolved.selector, 1, 3));
-    harness.resolveProver(witness, uint40(block.timestamp));
+    uint40 deadline = uint40(slotTime(3, 0));
+    uint256 snapshot = vm.snapshotState();
+    // The tip is the last checkpoint of the epoch, or the first one of the next.
+    assertEq(harness.resolveProver(witness, deadline), alice);
+    vm.revertToState(snapshot);
 
+    propose(2, 0, 1);
+    prove(LAST + 1, LAST + 1, bob);
+    vm.recordLogs();
+    assertEq(harness.resolveProver(witness, deadline), address(0));
+    assertEq(harness.resolveProver(witness, uint40(block.timestamp)), address(0));
     assertEq(harness.resolveProver(witness, uint40(block.timestamp - 1)), address(0));
+    assertEq(vm.getRecordedLogs().length, 0);
     checkObservation(1, 3, 0, 0);
+    checkObservation(2, 0, 0, 0);
+  }
+
+  /// @dev The epoch of a message that was consumed has a proof, so the tip cannot be before it
+  function test_RevertWhen_TheTipIsBeforeTheEpochOfTheMessage() external {
+    prove(FIRST, FIRST + 3, alice);
+    bytes memory getProven = abi.encodeCall(IAztecRollup.getProvenCheckpointNumber, ());
+    bytes memory unresolved = abi.encodeWithSelector(ProofObservationLib.ProofObservation__Unresolved.selector, 1, 3);
+    OutboxWitness memory witness = createWitness(1, 4, 3);
+    for (uint256 i = 0; i < 2; i++) {
+      vm.mockCall(address(rollup), getProven, abi.encode(i == 0 ? 0 : FIRST - 1));
+      vm.expectRevert(unresolved);
+      harness.resolveProver(witness, uint40(block.timestamp));
+    }
+    vm.clearMockedCalls();
+    assertEq(harness.resolveProver(witness, uint40(block.timestamp)), alice);
+  }
+
+  /// @dev Also if the next epoch with a proof has no messages, or is not the one right after
+  function test_NobodyEarnsTheTipIfTheNextProofHasNoMessages() external {
+    prove(FIRST, LAST, alice);
+    propose(4, 0, 1);
+    prove(LAST + 1, LAST + 1, bob, EMPTY_OUT_HASH);
+    assertEq(harness.resolveProver(createWitness(1, 32, 3), uint40(block.timestamp)), address(0));
+  }
+
+  function test_TheTipOfAnEpochIsNotLostWhileOnlyItsNextOneIsPending() external {
+    prove(FIRST, LAST, alice);
+    propose(2, 0, 4);
+    assertEq(harness.resolveProver(createWitness(1, 32, 3), uint40(block.timestamp)), alice);
   }
 
   function test_ResolvingExtendsAnEpochThatTheTipLeft() external {

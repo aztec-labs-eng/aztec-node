@@ -2,6 +2,8 @@
 pragma solidity >=0.8.27;
 
 import {RelayVault} from "@aztec-node/relay/RelayVault.sol";
+import {IAztecOutbox} from "@aztec-node/relay/interfaces/IAztecOutbox.sol";
+import {IAztecRollup} from "@aztec-node/relay/interfaces/IAztecRollup.sol";
 import {IRelayExecutor, RelayCall} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
 import {IRelayVault, RelayTipKind, Settlement} from "@aztec-node/relay/interfaces/IRelayVault.sol";
 import {ProofObservationLib} from "@aztec-node/relay/libraries/ProofObservationLib.sol";
@@ -11,6 +13,27 @@ import {Vm} from "forge-std/Vm.sol";
 import {RelayFixtures} from "./RelayFixtures.sol";
 import {FailingTarget} from "./RelayVaultHandler.sol";
 import {RelayVaultSettleBase} from "./RelayVaultSettle.t.sol";
+
+/// @notice Runs the code of the rollup, and takes gas in one of its functions first
+contract SlowRollup {
+  address private immutable IMPLEMENTATION;
+  bytes4 private immutable SLOW_FUNCTION;
+  uint256 private immutable GAS_TO_TAKE;
+
+  constructor(address _implementation, bytes4 _slowFunction, uint256 _gasToTake) {
+    IMPLEMENTATION = _implementation;
+    SLOW_FUNCTION = _slowFunction;
+    GAS_TO_TAKE = _gasToTake;
+  }
+
+  fallback(bytes calldata _data) external returns (bytes memory) {
+    uint256 gasAtStart = gasleft();
+    while (msg.sig == SLOW_FUNCTION && gasAtStart - gasleft() < GAS_TO_TAKE) {}
+    (bool success, bytes memory result) = IMPLEMENTATION.delegatecall(_data);
+    require(success, "failed");
+    return result;
+  }
+}
 
 /// @notice Puts requests in checkpoints of the first epoch of the rollup, whose numbers start at one
 abstract contract RelayVaultTipsBase is RelayVaultSettleBase {
@@ -61,8 +84,8 @@ abstract contract RelayVaultTipsBase is RelayVaultSettleBase {
   }
 
   /// @dev Makes the proven tip leave the epoch of the requests
-  function proveNextEpoch() internal {
-    uint256 last = propose(1, 0, 1);
+  function proveNextEpoch() internal returns (uint256 last) {
+    last = propose(1, 0, 1);
     prove(last, last, address(99));
   }
 
@@ -157,29 +180,6 @@ contract RelayVaultLatencyTest is RelayVaultTipsBase {
     assertEq(relayVault.pendingCredits(APP), 1000);
   }
 
-  /// @dev Nobody recorded the proof before the proven tip left its epoch. The relayer has to wait for the deadline too.
-  function test_WaitsForTheLatencyDeadlineIfTheTipIsUnresolved() external {
-    RelayTerms memory terms = tippedTerms();
-    RelayCall memory relayCall = makeRequest(APP, terms);
-    setReceipt(relayCall, alice, 700);
-    include(relayCall);
-    proveAll(prover);
-    proveNextEpoch();
-
-    Settlement memory item = itemAt(relayCall, 0);
-    bytes memory unresolved = abi.encodeWithSelector(ProofObservationLib.ProofObservation__Unresolved.selector, 0, 0);
-    expectSettleError(item, unresolved);
-    vm.warp(terms.latencyDeadline);
-    expectSettleError(item, unresolved);
-    assertFalse(isConsumed(item));
-
-    vm.warp(terms.latencyDeadline + 1);
-    settle(item);
-    assertEq(token.balanceOf(alice), 800);
-    assertEq(relayVault.claimable(prover), 0);
-    assertEq(relayVault.pendingCredits(APP), 300 + 1000);
-  }
-
   function test_AFailedBatchKeepsNoObservation() external {
     RelayCall memory relayCall = makeProofOnly(proofOnlyTerms());
     include(relayCall);
@@ -263,6 +263,286 @@ contract RelayVaultLatencyTest is RelayVaultTipsBase {
     assertEq(relayVault.claimable(_prover), 0);
     assertEq(relayVault.claimable(bob), 0);
     assertEq(relayVault.pendingCredits(APP), 1000);
+  }
+}
+
+/// @notice Tips of proofs that nobody recorded in time, and of those next to them that can still be recorded
+contract RelayVaultLostTipsTest is RelayVaultTipsBase {
+  function test_ReturnsALostTipAtOnce() external {
+    RelayCall memory relayCall = makeExecutedWithTip();
+    include(relayCall);
+    proveAll(prover);
+    proveNextEpoch();
+    checkLost(itemAt(relayCall, 0));
+  }
+
+  function test_ReturnsALostTipAtItsDeadline() external {
+    RelayCall memory relayCall = makeExecutedWithTip();
+    uint40 deadline = tippedTerms().latencyDeadline;
+    include(relayCall);
+    proveAll(prover);
+    proveNextEpoch();
+    vm.warp(deadline);
+    checkLost(itemAt(relayCall, 0));
+  }
+
+  function test_ReturnsALostTipOfARequestForAProofOnly() external {
+    RelayCall memory relayCall = makeProofOnly(proofOnlyTerms());
+    include(relayCall);
+    proveAll(prover);
+    proveNextEpoch();
+    vm.recordLogs();
+    settle(itemAt(relayCall, 0));
+    assertEq(countEvents(IRelayVault.LatencyTipAccrued.selector), 0);
+    assertEq(relayVault.claimable(prover), 0);
+    assertEq(relayVault.pendingCredits(APP), 1000);
+  }
+
+  function test_ALostTipPaysNoFee() external {
+    schedule(uint40(block.timestamp + 8 days), 1000, bob);
+    RelayTerms memory terms = tippedTerms();
+    terms.deadline = uint40(block.timestamp + 9 days);
+    terms.latencyDeadline = terms.deadline;
+    RelayCall memory relayCall = makeRequest(APP, terms);
+    setReceipt(relayCall, alice, 700);
+    include(relayCall);
+    proveAll(prover);
+    proveNextEpoch();
+    settle(itemAt(relayCall, 0));
+    assertEq(token.balanceOf(alice), 790);
+    assertEq(relayVault.claimable(bob), 10, "only the fee of the relay tip");
+    assertEq(relayVault.pendingCredits(APP), 300 + 1000);
+  }
+
+  /// @dev What makes it right to return the tip: from then on, no call can observe the proof
+  function test_NobodyCanObserveTheProofOfALostTip() external {
+    RelayCall memory first = makeProofOnly(proofOnlyTerms());
+    include(first);
+    RelayCall memory second = makeProofOnly(proofOnlyTerms());
+    include(second);
+    proveAll(prover);
+    proveNextEpoch();
+    settle(itemAt(first, 0));
+
+    relayVault.recordProvenCheckpoint();
+    for (uint256 count = 0; count <= type(uint8).max; count++) {
+      // forge-lint: disable-next-line(unsafe-typecast)
+      relayVault.recordProvenCheckpoint(uint8(count));
+    }
+    settle(itemAt(second, 1));
+    for (uint256 i = 0; i < 32; i++) {
+      (uint256 checkpoint,) = relayVault.getProofObservation(0, i);
+      assertEq(checkpoint, 0);
+    }
+    assertEq(relayVault.claimable(prover), 0);
+    assertEq(relayVault.pendingCredits(APP), 2000);
+  }
+
+  function test_PaysATimelyObservationAfterTheTipLeavesItsEpoch() external {
+    RelayCall memory relayCall = makeProofOnly(proofOnlyTerms());
+    include(relayCall);
+    proveAll(prover);
+    relayVault.recordProvenCheckpoint();
+    proveNextEpoch();
+    settle(itemAt(relayCall, 0));
+    assertEq(relayVault.claimable(prover), 1000);
+  }
+
+  /// @dev One observation of any part of an epoch is enough to observe the rest of it later
+  function test_PaysTheRestOfAnEpochWithAnObservation() external {
+    RelayCall memory second = preparePartialEpoch();
+    vm.expectEmit(vault);
+    emit IRelayVault.ProofObserved(0, 2, 2, uint40(block.timestamp));
+    settle(itemAt(second, 1));
+    assertEq(relayVault.claimable(bob), 1000);
+    assertEq(relayVault.claimable(prover), 0);
+    assertEq(relayVault.pendingCredits(APP), 0);
+  }
+
+  function test_SettlesLostAndEarnedTipsTogether() external {
+    RelayCall memory lost = makeProofOnly(proofOnlyTerms());
+    include(lost);
+    proveAll(prover);
+    RelayCall memory current = makeProofOnly(proofOnlyTerms());
+    bytes32[32] memory nextLeaves;
+    nextLeaves[0] = requestMessageHash(current);
+    uint256 checkpoint = propose(1, 0, 1);
+    (bytes32 root, OutboxWitness[] memory witnesses) = buildEpoch(1, nextLeaves, 1);
+    prove(checkpoint, checkpoint, bob, root);
+
+    Settlement[] memory items = new Settlement[](2);
+    items[0] = Settlement({request: current.request, paymentWitness: witnesses[0]});
+    items[1] = itemAt(lost, 0);
+    relayVault.settle(items);
+    assertEq(relayVault.claimable(bob), 1000);
+    assertEq(relayVault.claimable(prover), 0);
+    assertEq(relayVault.pendingCredits(APP), 1000);
+  }
+
+  function test_AFailedBatchSettlesNoLostTip() external {
+    RelayCall memory relayCall = makeProofOnly(proofOnlyTerms());
+    include(relayCall);
+    proveAll(prover);
+    proveNextEpoch();
+    Settlement[] memory items = new Settlement[](2);
+    items[0] = itemAt(relayCall, 0);
+    items[1] = prove(makeRequest(APP, fakeTerms()));
+    vm.expectPartialRevert(RelayVault.RelayVault__OutcomePending.selector);
+    relayVault.settle(items);
+    assertFalse(isConsumed(items[0]));
+    assertEq(relayVault.pendingCredits(APP), 0);
+  }
+
+  function test_AFailedReadSettlesNothing() external {
+    RelayCall memory relayCall = makeProofOnly(proofOnlyTerms());
+    include(relayCall);
+    proveAll(prover);
+    uint256 snapshot = vm.snapshotState();
+    // There is no root for this count, so it has to read all the roots.
+    Settlement memory item = itemAt(relayCall, 0);
+    checkFailedRead(item, address(rollup), abi.encodeCall(IAztecRollup.getProvenCheckpointNumber, ()));
+    checkFailedRead(item, address(rollup), abi.encodeCall(IAztecRollup.getEpochForCheckpoint, (1)));
+    checkFailedRead(item, address(rollup), abi.encodeCall(IAztecRollup.getFirstProvenBy, (1)));
+    settle(item);
+    assertEq(relayVault.claimable(prover), 1000);
+
+    vm.revertToState(snapshot);
+    uint256 last = proveNextEpoch();
+    checkFailedRead(item, address(rollup), abi.encodeCall(IAztecRollup.getProvenCheckpointNumber, ()));
+    checkFailedRead(item, address(rollup), abi.encodeCall(IAztecRollup.getEpochForCheckpoint, (last)));
+
+    vm.revertToState(snapshot);
+    RelayCall memory second = preparePartialEpoch();
+    item = itemAt(second, 1);
+    checkFailedRead(item, address(outbox), abi.encodeCall(IAztecOutbox.getRoots, (0)));
+    checkFailedRead(item, address(rollup), abi.encodeCall(IAztecRollup.getFirstProvenBy, (2)));
+  }
+
+  /// @dev None of these can happen, so none may cost a prover its tip
+  function test_AStateThatMakesNoSenseSettlesNothing() external {
+    RelayCall memory relayCall = makeProofOnly(proofOnlyTerms());
+    include(relayCall);
+    proveAll(prover);
+    proveNextEpoch();
+    Settlement memory item = itemAt(relayCall, 0);
+    bytes memory unresolved = abi.encodeWithSelector(ProofObservationLib.ProofObservation__Unresolved.selector, 0, 0);
+
+    vm.mockCall(address(rollup), abi.encodeCall(IAztecRollup.getProvenCheckpointNumber, ()), abi.encode(0));
+    expectSettleError(item, unresolved);
+    vm.clearMockedCalls();
+
+    // The proven tip is in the epoch of the request, which has no roots.
+    bytes32[32] memory noRoots;
+    vm.mockCall(address(rollup), abi.encodePacked(IAztecRollup.getEpochForCheckpoint.selector), abi.encode(0));
+    vm.mockCall(address(outbox), abi.encodePacked(IAztecOutbox.getRootData.selector), abi.encode(0));
+    vm.mockCall(address(outbox), abi.encodeCall(IAztecOutbox.getRoots, (0)), abi.encode(noRoots));
+    expectSettleError(item, unresolved);
+    vm.clearMockedCalls();
+    assertFalse(isConsumed(item));
+  }
+
+  /// @dev The caller chooses the gas, and with it which of the reads fail
+  function test_NoGasLimitReturnsATipThatCanBeEarned() external {
+    RelayCall memory relayCall = makeProofOnly(proofOnlyTerms());
+    include(relayCall);
+    proveAll(prover);
+    uint256 snapshot = vm.snapshotState();
+    sweepGas(itemAt(relayCall, 0), prover, 20_000, 700_000, 2000);
+
+    vm.revertToState(snapshot);
+    RelayCall memory second = preparePartialEpoch();
+    sweepGas(itemAt(second, 1), bob, 20_000, 700_000, 2000);
+  }
+
+  /// @dev A read that takes most of the gas fails with some left, with which the settlement could go on
+  function test_NoGasLimitReturnsATipThatCanBeEarnedIfTheRollupIsSlow() external {
+    RelayCall memory relayCall = makeProofOnly(proofOnlyTerms());
+    include(relayCall);
+    proveAll(prover);
+    bytes4[3] memory slowReads = [
+      IAztecRollup.getProvenCheckpointNumber.selector,
+      IAztecRollup.getEpochForCheckpoint.selector,
+      IAztecRollup.getFirstProvenBy.selector
+    ];
+    bytes memory code = address(rollup).code;
+    for (uint256 i = 0; i < slowReads.length; i++) {
+      address implementation = makeAddr("implementation");
+      vm.etch(implementation, code);
+      vm.etch(address(rollup), address(new SlowRollup(implementation, slowReads[i], 8_000_000)).code);
+      sweepGas(itemAt(relayCall, 0), prover, 7_600_000, 9_000_000, 100_000);
+    }
+  }
+
+  function checkFailedRead(Settlement memory _item, address _target, bytes memory _call) private {
+    vm.mockCallRevert(_target, _call, "failed");
+    expectSettleError(_item, "failed");
+    vm.mockCall(_target, _call, "");
+    Settlement[] memory items = listOf(_item);
+    vm.expectRevert();
+    relayVault.settle(items);
+    vm.clearMockedCalls();
+    assertFalse(isConsumed(_item));
+    assertEq(relayVault.pendingCredits(APP), 0);
+  }
+
+  /// @dev Each settlement has to pay the prover, or fail and leave the request as it was
+  function sweepGas(Settlement memory _item, address _prover, uint256 _minGas, uint256 _maxGas, uint256 _step) private {
+    Settlement[] memory items = listOf(_item);
+    uint256 snapshot = vm.snapshotState();
+    uint256 successes = 0;
+    uint256 failures = 0;
+    for (uint256 gasLimit = _minGas; gasLimit <= _maxGas; gasLimit += _step) {
+      try relayVault.settle{gas: gasLimit}(items) {
+        successes++;
+        assertEq(relayVault.claimable(_prover), 1000, vm.toString(gasLimit));
+        assertEq(relayVault.pendingCredits(APP), 0, vm.toString(gasLimit));
+      } catch {
+        failures++;
+        assertFalse(isConsumed(_item), vm.toString(gasLimit));
+      }
+      vm.revertToState(snapshot);
+    }
+    assertGt(successes, 0, "successes");
+    assertGt(failures, 0, "failures");
+  }
+
+  /// @dev The first checkpoint has an observation. The second one has none, and the tip left their epoch.
+  function preparePartialEpoch() private returns (RelayCall memory second) {
+    if (rollup.getProvenCheckpointNumber() == 0) {
+      include(makeProofOnly(proofOnlyTerms()));
+      proveAll(prover);
+    }
+    relayVault.recordProvenCheckpoint();
+    second = makeProofOnly(proofOnlyTerms());
+    include(second);
+    proveAll(bob);
+    proveNextEpoch();
+  }
+
+  function makeExecutedWithTip() private returns (RelayCall memory relayCall) {
+    relayCall = makeRequest(APP, tippedTerms());
+    setReceipt(relayCall, alice, 700);
+  }
+
+  /// @dev The relayer gets paid now, and the app gets the whole latency tip
+  function checkLost(Settlement memory _item) private {
+    uint256 snapshot = vm.snapshotState();
+    expectSettled(_item, alice, 700, 100, 300 + 1000);
+    settle(_item);
+    vm.revertToState(snapshot);
+
+    vm.recordLogs();
+    settle(_item);
+    Vm.Log[] memory logs = vm.getRecordedLogs();
+    for (uint256 i = 0; i < logs.length; i++) {
+      assertNotEq(logs[i].topics[0], IRelayVault.LatencyTipAccrued.selector);
+      assertNotEq(logs[i].topics[0], IRelayVault.ProofObserved.selector);
+    }
+    assertEq(token.balanceOf(alice), 800);
+    assertEq(relayVault.claimable(prover), 0);
+    assertEq(relayVault.pendingCredits(APP), 300 + 1000);
+    assertTrue(isConsumed(_item));
+    expectSettleError(_item, alreadySettled(_item));
   }
 }
 

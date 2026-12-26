@@ -61,6 +61,11 @@ contract RelayVaultInvariantTest is Test {
     assertEq(vault.claimable(address(vault)), 0);
   }
 
+  /// @dev Otherwise a prover could have earned the tip by waiting
+  function invariant_NobodyObservesALostTip() external view {
+    assertFalse(handler.hasObservedALostTip());
+  }
+
   function addSelector(bytes4 _selector, uint256 _weight) private {
     for (uint256 i = 0; i < _weight; i++) {
       selectors.push(_selector);

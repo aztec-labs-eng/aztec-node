@@ -121,10 +121,10 @@ interface IRelayVault {
    *   the relay tip, even after the deadline. If not, or if no executor has that ID, they return to the app, but only
    *   after the deadline.
    * - The proof, if there is a latency tip. If it was observed by the latency deadline, its first prover can collect
-   *   the tip. If not, the tip returns to the app, but only after that deadline. It also returns if the prover is zero
-   *   or this contract.
-   * If nobody recorded the proof while it was the last one, a relayer has to wait for the latency deadline too. The
-   * settlement records it if it still can, which takes more gas.
+   *   the tip. If not, the settlement observes it now if it still can, which takes more gas. The tip returns to the app
+   *   if the deadline passed, or if the proven tip of the rollup went on to a later epoch and nobody had recorded any
+   *   proof of the epoch of the request. It also returns if the prover is zero or this contract.
+   * So a proof never delays the payment of the execution, and a prover loses a tip that nobody records in time.
    * Tips pay the protocol fee that is effective at their own deadline. The gas payment and what returns do not.
    * Consecutive payments to the same payee are a single transfer, so it is cheaper to sort the requests by payee.
    * @param _items - The requests to settle, of any app and payee

@@ -69,6 +69,8 @@ contract RelayVaultHandler is SettlementFixture {
   uint256 private messageCount;
   uint256 private epoch;
   uint256 private lastProven;
+  /// @dev Witnesses of the requests whose tip returned before its deadline, since nobody could observe their proof
+  OutboxWitness[] private lostTips;
   /// @dev The epochs with an observation
   mapping(uint256 epoch => bool isObserved) private observedEpochs;
 
@@ -324,6 +326,15 @@ contract RelayVaultHandler is SettlementFixture {
     return (relayVault, token);
   }
 
+  /// @dev Whether the vault has an observation of a proof whose tip it returned because that could not happen
+  function hasObservedALostTip() external view returns (bool) {
+    for (uint256 i = 0; i < lostTips.length; i++) {
+      (uint256 checkpoint,) = relayVault.getProofObservation(lostTips[i].epoch, lostTips[i].leafIndex);
+      if (checkpoint != 0) return true;
+    }
+    return false;
+  }
+
   function actorOf(uint256 _index) public returns (address) {
     return makeAddr(string.concat("actor", vm.toString(_index % ACTORS)));
   }
@@ -350,7 +361,12 @@ contract RelayVaultHandler is SettlementFixture {
       returned -= _entry.gasPayment + terms.relayTip;
     }
     if (terms.latencyTip > 0) {
-      if (_entry.observedAt == 0 && block.timestamp <= terms.latencyDeadline) observe(_entry.witness.epoch);
+      uint256 itsEpoch = _entry.witness.epoch;
+      bool isObservable = itsEpoch == epoch || observedEpochs[itsEpoch];
+      if (_entry.observedAt == 0 && block.timestamp <= terms.latencyDeadline) {
+        if (isObservable) observe(itsEpoch);
+        else lostTips.push(_entry.witness);
+      }
       bool isTimely = _entry.observedAt != 0 && _entry.observedAt <= terms.latencyDeadline;
       if (isTimely && _entry.prover != address(0) && _entry.prover != vault) {
         claimable[_entry.prover] += chargeModel(terms.latencyTip, terms.latencyDeadline);
@@ -413,14 +429,9 @@ contract RelayVaultHandler is SettlementFixture {
     return actorOf(_index);
   }
 
-  /// @dev Whether the outcome of a request is known, or can be found out now
+  /// @dev Whether the outcome of a request is known. The one of its proof always is, once it is proven.
   function isResolved(Entry storage _entry) private view returns (bool) {
-    RelayTerms memory terms = _entry.terms;
-    uint256 itsEpoch = _entry.witness.epoch;
-    bool isExecutionResolved = isPayable(_entry) || block.timestamp > terms.deadline;
-    bool isProofResolved = terms.latencyTip == 0 || _entry.observedAt != 0 || block.timestamp > terms.latencyDeadline
-      || itsEpoch == epoch || observedEpochs[itsEpoch];
-    return isExecutionResolved && isProofResolved;
+    return isPayable(_entry) || block.timestamp > _entry.terms.deadline;
   }
 
   function isPayable(Entry storage _entry) private view returns (bool) {

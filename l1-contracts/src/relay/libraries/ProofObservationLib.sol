@@ -27,10 +27,12 @@ struct ProofObservations {
  * @author Aztec Labs
  * @notice Records when checkpoints are first observed to be proven, and tells who earned the tip for a timely proof
  * @dev It relies on these properties of the rollup:
- * - The proven tip never moves back, not even when the rollup prunes or invalidates checkpoints.
+ * - The proven tip never moves back, not even when the rollup prunes or invalidates checkpoints. The epochs of
+ *   checkpoints never decrease, so once the tip leaves an epoch, it never returns to it.
  * - A proof starts at the first checkpoint of its epoch. If it advances the proven tip, its root goes to the Outbox,
  *   under the number of checkpoints that it covers, unless the epoch has no messages up to there.
- * So the greatest count with a root in the epoch of the proven tip is the position of the tip in that epoch.
+ * So the greatest count with a root in the epoch of the proven tip is the position of the tip in that epoch. Only that
+ * epoch can get its first observation, since the position of the tip tells the number of its first checkpoint.
  */
 // The casts in this library take fields out of the words, so they truncate on purpose.
 // forge-lint: disable-next-item(unsafe-typecast)
@@ -72,22 +74,15 @@ library ProofObservationLib {
     IAztecOutbox _outbox,
     uint256 _checkpointCount
   ) internal {
-    uint256 proven = _rollup.getProvenCheckpointNumber();
+    (uint256 proven, uint256 epoch) = getProvenTip(_rollup);
     if (proven == 0) {
       return;
     }
-    uint256 epoch = _rollup.getEpochForCheckpoint(proven);
     uint256 firstCheckpoint = getFirstCheckpoint(_self, epoch);
     if (firstCheckpoint != 0) {
       append(_self, epoch, firstCheckpoint, proven - firstCheckpoint + 1);
-      return;
-    }
-
-    uint256 count = isPositionOfTip(_rollup, _outbox, epoch, proven, _checkpointCount)
-      ? _checkpointCount
-      : getGreatestRootCount(_outbox, epoch);
-    if (count != 0) {
-      append(_self, epoch, proven - count + 1, count);
+    } else {
+      recordFirst(_self, _rollup, _outbox, epoch, proven, _checkpointCount);
     }
   }
 
@@ -95,9 +90,10 @@ library ProofObservationLib {
    * @notice Returns who earned the tip for proving a message in time
    * @dev The caller must have consumed the message with this same witness, since only the Outbox authenticates it. It
    * must also refuse to pay itself, since a proof can name any address as its prover.
-   * If there is no observation and the deadline has not passed, this records one now. For an epoch that is behind the
-   * proven tip, it can only do so if the epoch already has an observation. If the checkpoint is still not covered, it
-   * reverts, and the caller can try again after the deadline.
+   * If there is no observation and the deadline has not passed, this records one now. If the epoch is behind the proven
+   * tip and has no observation at all, it can never have one, so nobody can earn the tip any more.
+   * A read that fails is never an answer, since the caller chooses the gas. This also reverts if recording does not
+   * cover the checkpoint, which should not happen.
    * @param _self - The observations
    * @param _rollup - The rollup
    * @param _outbox - The Outbox of the rollup
@@ -120,7 +116,13 @@ library ProofObservationLib {
     if (checkpoint == 0 && block.timestamp <= _deadline) {
       uint256 firstCheckpoint = getFirstCheckpoint(_self, epoch);
       if (firstCheckpoint == 0) {
-        recordProvenCheckpoint(_self, _rollup, _outbox, _witness.numCheckpointsInEpoch);
+        (uint256 proven, uint256 provenEpoch) = getProvenTip(_rollup);
+        if (provenEpoch > epoch) {
+          return address(0);
+        }
+        if (proven != 0 && provenEpoch == epoch) {
+          recordFirst(_self, _rollup, _outbox, epoch, proven, _witness.numCheckpointsInEpoch);
+        }
       } else {
         append(_self, epoch, firstCheckpoint, getGreatestRootCount(_outbox, epoch));
       }
@@ -181,6 +183,23 @@ library ProofObservationLib {
     return index;
   }
 
+  /// @dev Adds the first observation of the epoch of the proven tip, unless it has no messages up to the tip
+  function recordFirst(
+    ProofObservations storage _self,
+    IAztecRollup _rollup,
+    IAztecOutbox _outbox,
+    uint256 _epoch,
+    uint256 _proven,
+    uint256 _checkpointCount
+  ) private {
+    uint256 count = isPositionOfTip(_rollup, _outbox, _epoch, _proven, _checkpointCount)
+      ? _checkpointCount
+      : getGreatestRootCount(_outbox, _epoch);
+    if (count != 0) {
+      append(_self, _epoch, _proven - count + 1, count);
+    }
+  }
+
   /// @dev Adds an observation at the current time, unless there is already one that covers as much
   function append(ProofObservations storage _self, uint256 _epoch, uint256 _firstCheckpoint, uint256 _count) private {
     require(_count <= MAX_CHECKPOINTS, ProofObservation__TooManyCheckpoints(_epoch, _count));
@@ -206,6 +225,14 @@ library ProofObservationLib {
         }
         previousCount = count;
       }
+    }
+  }
+
+  /// @dev Returns the last proven checkpoint and its epoch, or zeros if there is none. Reverts if it cannot read them.
+  function getProvenTip(IAztecRollup _rollup) private view returns (uint256 proven, uint256 epoch) {
+    proven = _rollup.getProvenCheckpointNumber();
+    if (proven != 0) {
+      epoch = _rollup.getEpochForCheckpoint(proven);
     }
   }
 

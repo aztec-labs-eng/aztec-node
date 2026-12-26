@@ -286,7 +286,7 @@ contract RelayVault is IRelayVault {
       );
   }
 
-  /// @dev Returns who earned the latency tip, or zero if nobody did. Reverts if somebody still can.
+  /// @dev Returns who earned the latency tip, or zero if nobody did and nobody can any more
   function resolveProver(RelayTerms memory _terms, OutboxWitness calldata _witness) private returns (address) {
     if (_terms.latencyTip == 0) {
       return address(0);

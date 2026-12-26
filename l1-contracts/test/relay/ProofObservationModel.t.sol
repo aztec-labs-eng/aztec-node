@@ -2,7 +2,6 @@
 pragma solidity >=0.8.27;
 
 import {ProofObservationHarness} from "@aztec-node/mock/ProofObservationHarness.sol";
-import {ProofObservationLib} from "@aztec-node/relay/libraries/ProofObservationLib.sol";
 import {OutboxWitness} from "@aztec-node/relay/RelayTypes.sol";
 import {RollupFixture} from "./RollupFixture.sol";
 
@@ -176,12 +175,8 @@ contract ProofObservationModelTest is RollupFixture {
       assertEq(harness.resolveProver(witness, deadline), checkpoint.prover);
       observeModel(first + rootCount - 1);
     } else {
-      vm.expectRevert(
-        abi.encodeWithSelector(
-          ProofObservationLib.ProofObservation__Unresolved.selector, checkpoint.epoch, _number - first
-        )
-      );
-      harness.resolveProver(witness, deadline);
+      assertGt(checkpoints[proven].epoch, checkpoint.epoch);
+      assertEq(harness.resolveProver(witness, deadline), address(0));
     }
   }
 

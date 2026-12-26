@@ -68,6 +68,24 @@ contract RelaySettlementGasTest is RelayVaultTipsBase, RelayFixtures {
     check("1 latency tip, stale witness, last word of the epoch", listOf(item));
   }
 
+  /// @dev Each one reads the proven tip again
+  /// forge-config: default.isolate = true
+  /// forge-config: amsterdam.isolate = true
+  function test_BoundsLatencyTipsThatNobodyCanEarn() external {
+    chargeFees();
+    executeWithTips(20);
+    for (uint256 i = 0; i < 20; i++) {
+      includeAndProve(i);
+    }
+    proveNextEpoch();
+    Settlement[] memory items = new Settlement[](19);
+    for (uint256 i = 0; i < items.length; i++) {
+      items[i] = itemAt(relayCalls[i], i);
+    }
+    check("19 lost latency tips", items);
+    check("1 lost latency tip", listOf(itemAt(relayCalls[19], 19)));
+  }
+
   /// forge-config: default.isolate = true
   /// forge-config: amsterdam.isolate = true
   function test_BoundsManyLatencyTips() external {
