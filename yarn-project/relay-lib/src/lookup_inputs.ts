@@ -2,6 +2,7 @@ import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { bufferToHex } from '@aztec-labs/foundation/string';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import type { BlockHash } from '@aztec-labs/stdlib/block';
 import type { TxHash } from '@aztec-labs/stdlib/tx';
 import { type Hex, encodeFunctionData } from 'viem';
 
@@ -16,7 +17,7 @@ export type L2TxRef = {
   txHash: TxHash;
   /** Index of the transaction in its block (uint32). */
   txIndexInBlock: number;
-  blockHash: Fr;
+  blockHash: BlockHash;
   /** Number of the block (uint32). */
   blockNumber: number;
   /** Number of the checkpoint that has the block (uint32). */

@@ -5,6 +5,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { bufferToHex, hexToBuffer } from '@aztec-labs/foundation/string';
 import { readTestData, writeTestData } from '@aztec-labs/foundation/testing/files';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { BlockHash } from '@aztec-labs/stdlib/block';
 import { computeSecretHash } from '@aztec-labs/stdlib/hash';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 import { Buffer } from 'buffer';
@@ -235,7 +236,7 @@ const parseRelayerInputs = (json: RelayerInputsJson): RelayerInputs => ({
 const parseTxRef = (json: TxRefJson): L2TxRef => ({
   txHash: TxHash.fromString(json.txHash),
   txIndexInBlock: Number(json.txIndexInBlock),
-  blockHash: Fr.fromHexString(json.blockHash),
+  blockHash: BlockHash.fromString(json.blockHash),
   blockNumber: Number(json.blockNumber),
   checkpointNumber: Number(json.checkpointNumber),
   slot: BigInt(json.slot),

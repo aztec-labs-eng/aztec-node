@@ -3,6 +3,7 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { bufferToHex, hexToBuffer } from '@aztec-labs/foundation/string';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { BlockHash } from '@aztec-labs/stdlib/block';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 import { Buffer } from 'buffer';
 import { concat, encodeAbiParameters, numberToHex, parseAbiParameters } from 'viem';
@@ -29,7 +30,7 @@ const OFFCHAIN_LOOKUP_SELECTOR = '0x556f1830';
 const requestTx: L2TxRef = {
   txHash: new TxHash(new Fr(1)),
   txIndexInBlock: 2,
-  blockHash: new Fr(3),
+  blockHash: new BlockHash(new Fr(3)),
   blockNumber: 4,
   checkpointNumber: 5,
   slot: 6n,
