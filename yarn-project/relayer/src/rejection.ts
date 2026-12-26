@@ -31,12 +31,13 @@ export type RelayRetry = 'never' | 'when-proven' | 'new-state' | 'after-error';
  * - `target-reverted`: the target of the request rejected the call. `revertData` has the start of what it returned.
  * - `executor-reverted`: the executor rejected the call, for example because the target has no code.
  * - `screened-out`: the screener refused it.
+ * - `screening-failed`: the screener could not tell, because its service or the traces of L1 do not work.
  * - `unprofitable`: it does not earn the minimum of the operator at the current prices.
  * - `spend-limit`: it could cost more than what the operator still wants to risk.
  * - `stale`: the call was for another L1 block, L2 block or sender than the current one, or the store does not hold the
  *   request to execute it.
  * - `simulation-unsupported`: the L1 RPC cannot simulate the call as it would be mined.
- * - `unavailable`: L1, the node or the screener did not answer.
+ * - `unavailable`: L1 or the node did not answer.
  */
 export type RelayRejectionCode =
   | 'invalid-request'
@@ -52,6 +53,7 @@ export type RelayRejectionCode =
   | 'target-reverted'
   | 'executor-reverted'
   | 'screened-out'
+  | 'screening-failed'
   | 'unprofitable'
   | 'spend-limit'
   | 'stale'

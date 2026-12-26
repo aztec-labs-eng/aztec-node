@@ -33,8 +33,8 @@ import type { Hex } from 'viem';
 
 import type { ArgsHandler, ArgsLookup, FoundArgs } from './args-handler.js';
 import { ArgsLookups } from './args-lookups.js';
-import { RelayCallAssembler } from './call-assembler.js';
-import { RelayCallSimulator } from './call-simulator.js';
+import { type AssembledRelayCall, RelayCallAssembler } from './call-assembler.js';
+import { type RelayCallScreener, RelayCallSimulator } from './call-simulator.js';
 import { CanonicalL1State } from './l1-state.js';
 import { RelayRejectedError, type RelayRetry } from './rejection.js';
 import { RelayWorker } from './relay-worker.js';
@@ -77,6 +77,8 @@ describe('RelayWorker', () => {
   let worker: RelayWorker;
   let stopped: (() => Promise<void>)[];
   let argsHandler: FakeArgsHandler;
+  /** The relayer screens its calls if a test sets it before it starts. */
+  let screen: RelayCallScreener['screen'] | undefined;
 
   const getTimestamp = () => BigInt(Math.floor(dateProvider.now() / 1000));
 
@@ -122,7 +124,7 @@ describe('RelayWorker', () => {
         rollupAddress: l1.contracts.rollup,
       }),
       lookups: new ArgsLookups({ [RelayPayloadType.L1_RESOLVER]: argsHandler }, dateProvider),
-      simulator: new RelayCallSimulator(),
+      simulator: new RelayCallSimulator(screen && { screen: (...params) => screen!(...params) }),
       blockSource,
       getL1State: () => CanonicalL1State.latest(client, l1.contracts, SLOT_S),
       config: resolveRelayWorkerConfig(config),
@@ -148,6 +150,7 @@ describe('RelayWorker', () => {
     attemptStore = new MemoryAttemptStore();
     stopped = [];
     argsHandler = new FakeArgsHandler();
+    screen = undefined;
     await start();
   });
 
@@ -498,6 +501,74 @@ describe('RelayWorker', () => {
       l1.failingTargets.clear();
       await mine(4);
       expect(getSends(failing)).toHaveLength(1);
+    });
+
+    it('only holds back the requests that it cannot screen, and reports it without blaming L1', async () => {
+      const payload = makePayload();
+      const isUnclear = (call: AssembledRelayCall) => call.target.equals(payload.target);
+      screen = call =>
+        isUnclear(call)
+          ? Promise.reject(new Error('No answer from https://key@example.org'))
+          : Promise.resolve({ status: 'accepted' });
+      await start({ initialRetryDelayMs: SLOT_S * 1000, maxRetryDelayMs: SLOT_S * 1000 });
+      const unclear = await addRequest({}, payload);
+      await mine();
+      const { isWorking, lastError } = worker.getHealth();
+      expect(isWorking).toBe(false);
+      expect(lastError?.message).toContain('Cannot screen');
+      expect(lastError?.message).not.toContain('key@');
+
+      const other = await addRequest();
+      await mine(4);
+      expectExecutedOnce(other);
+      expect(getSends(unclear)).toEqual([]);
+      await expect(isRetained(unclear)).resolves.toBe(false);
+
+      screen = () => Promise.resolve({ status: 'accepted' });
+      await mine(2);
+      expectExecutedOnce(unclear);
+      expect(worker.getHealth().isWorking).toBe(true);
+    });
+
+    it('does not report a screening that failed once its request is gone', async () => {
+      screen = () => Promise.reject(new Error('No answer'));
+      await start();
+      await addRequest({ deadline: getTimestamp() + BigInt(SLOT_S * 3) });
+      await mine();
+      expect(worker.getHealth().isWorking).toBe(false);
+      await mine(4);
+      expect(worker.getHealth().isWorking).toBe(true);
+    });
+
+    it('does not try again a request that is refused for good', async () => {
+      let count = 0;
+      screen = () => {
+        count++;
+        return Promise.resolve({ status: 'refused', reason: 'listed', isFinal: true });
+      };
+      await start();
+      const request = await addRequest();
+      await mine(10);
+      expect(count).toEqual(1);
+      expect(getSends(request)).toEqual([]);
+      expect(worker.getHealth().isWorking).toBe(true);
+    });
+
+    it('does not wait for the screener to stop', async () => {
+      const started = promiseWithResolvers<void>();
+      screen = (_call, _tx, _participants, signal) => {
+        started.resolve();
+        return new Promise((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason)));
+      };
+      await start();
+      const request = await addRequest();
+      l1.mine();
+      dateProvider.advanceTime(SLOT_S);
+      const sync = worker.sync();
+      await started.promise;
+      await worker.stop();
+      await sync;
+      expect(getSends(request)).toEqual([]);
     });
   });
 

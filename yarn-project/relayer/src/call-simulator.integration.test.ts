@@ -6,10 +6,14 @@ import {
   RollupCheatCodes,
   describeAcrossL1Forks,
   isAmsterdamTestRun,
+  startRecordingRpcServer,
 } from '@aztec-labs/ethereum/test';
 import type { ExtendedViemWalletClient, ViemPublicClient } from '@aztec-labs/ethereum/types';
+import { times } from '@aztec-labs/foundation/collection';
+import { SecretValue } from '@aztec-labs/foundation/config';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { DateProvider } from '@aztec-labs/foundation/timer';
 import {
   RelayExecutorAbi,
   RelayPortalMockAbi,
@@ -47,11 +51,16 @@ import { foundry } from 'viem/chains';
 
 import { type AssembledRelayCall, RelayCallAssembler } from './call-assembler.js';
 import { estimateRelayPrice } from './call-price.js';
+import { CallScreener } from './call-screener.js';
 import { type RelayCallScreener, RelayCallSimulator } from './call-simulator.js';
+import { CallTracer } from './call-tracer.js';
 import { CanonicalL1State, type RelayL1Contracts, type RelayTransaction } from './l1-state.js';
 import type { PreparedRelayCall } from './prepared-call.js';
 import type { RelayRejection, RelayResult } from './rejection.js';
 import type { RelayCandidate, RelayRequest } from './request.js';
+import { ScreeningService } from './screening-service.js';
+import { callCode } from './test/bytecode.js';
+import { FakeScreeningService } from './test/fake_screening_service.js';
 import { TestL2Chain } from './test/l2_chain.js';
 import { startRelayL1 } from './test/relay_l1.js';
 
@@ -70,6 +79,7 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
   const app = AztecAddress.fromNumberUnsafe(4);
 
   let anvil: Anvil;
+  let rpcUrl: string;
   let client: ExtendedViemWalletClient;
   let publicClient: ViemPublicClient;
   let cheatCodes: EthCheatCodes;
@@ -206,7 +216,7 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
   };
 
   beforeAll(async () => {
-    ({ anvil, client, publicClient, cheatCodes, rollupCheatCodes, contracts, deployment, executor } =
+    ({ anvil, rpcUrl, client, publicClient, cheatCodes, rollupCheatCodes, contracts, deployment, executor } =
       await startRelayL1());
     sender = EthAddress.fromString(client.account.address);
 
@@ -662,8 +672,188 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
     it('does not use the call if it fails', async () => {
       const result = await simulateWith(() => Promise.reject(new Error('Cannot reach https://key@example.org/x')));
       const rejection = getRejection(result);
-      expect(rejection).toMatchObject({ code: 'unavailable', retry: 'after-error' });
+      expect(rejection).toMatchObject({ code: 'screening-failed', retry: 'after-error' });
       expect(rejection.message).not.toContain('key@');
+    });
+
+    describe('of the operator', () => {
+      const [alice, bob] = [EthAddress.random().toString(), EthAddress.random().toString()];
+      let service: FakeScreeningService;
+
+      beforeEach(async () => {
+        service = await FakeScreeningService.start();
+      });
+
+      afterEach(async () => {
+        await service.stop();
+      });
+
+      type Checks = { denylist?: Hex[]; hasService?: boolean; maxAddresses?: number };
+
+      const makeScreener = (
+        method: 'simulateV1' | 'trace',
+        { denylist, hasService = false, maxAddresses = 20 }: Checks,
+        rpcUrls = [rpcUrl],
+        maxGas?: bigint,
+      ) =>
+        new CallScreener({
+          maxAddresses,
+          denylist: denylist && new Set(denylist),
+          service: hasService
+            ? new ScreeningService({ url: new SecretValue(service.url) }, new DateProvider(), {
+                maxAnswersPerRequest: 100,
+                retryDelayMs: 1,
+              })
+            : undefined,
+          tracer: method === 'trace' ? new CallTracer({ rpcUrls, maxGas }) : undefined,
+        });
+
+      /** A request to a target that sends ETH to one address, and calls another without a trace in the logs. */
+      const addTransfer = async () => {
+        const target = await deployCode(concatHex([callCode(alice, { value: 1 }), callCode(bob)]));
+        await cheatCodes.setBalance(target, 100n);
+        await cheatCodes.evmMine();
+        return addRequest(makePayload({ target }));
+      };
+
+      const screen = (screener: CallScreener, candidate: RelayCandidate) => {
+        simulator = new RelayCallSimulator(screener);
+        return simulate(candidate);
+      };
+
+      describe.each(['simulateV1', 'trace'] as const)('with the addresses of %s', method => {
+        it('accepts a call if the list and the service do, after asking about each address once', async () => {
+          const candidate = await addTransfer();
+          const checks = { denylist: [EthAddress.random().toString()], hasService: true };
+          const prepared = getValue(await screen(makeScreener(method, checks), candidate));
+          const { asked } = service;
+          expect(new Set(asked).size).toEqual(asked.length);
+          expect(asked).toEqual(expect.arrayContaining([candidate.payload.target.toString(), alice, executor]));
+          expect(asked.includes(bob)).toBe(method === 'trace');
+          await send(prepared);
+        });
+
+        it('refuses a call for an address in the list, and tells the service nothing', async () => {
+          const candidate = await addTransfer();
+          const screener = makeScreener(method, { denylist: [alice], hasService: true });
+          const rejection = getRejection(await screen(screener, candidate));
+          expect(rejection).toMatchObject({ code: 'screened-out', retry: 'new-state' });
+          expect(rejection.message).toContain(alice);
+          expect(service.requests).toEqual([]);
+        });
+
+        it('refuses a request for good if its target is in the list', async () => {
+          const candidate = await addTransfer();
+          const denylist = [candidate.payload.target.toString()];
+          const screener = makeScreener(method, { denylist, hasService: true });
+          expect(getRejection(await screen(screener, candidate))).toMatchObject({
+            code: 'screened-out',
+            retry: 'never',
+          });
+          expect(service.requests).toEqual([]);
+        });
+
+        it('refuses what the service refuses, even if it is not in the list', async () => {
+          const candidate = await addTransfer();
+          const checks = { denylist: [EthAddress.random().toString()], hasService: true };
+          service.refused.add(alice);
+          expect(getRejection(await screen(makeScreener(method, checks), candidate))).toMatchObject({
+            code: 'screened-out',
+            retry: 'new-state',
+          });
+          service.refused.clear();
+          service.refused.add(candidate.payload.target.toString());
+          expect(getRejection(await screen(makeScreener(method, checks), candidate))).toMatchObject({
+            code: 'screened-out',
+            retry: 'never',
+          });
+        });
+
+        it('does not use a call if the service fails, even if the list has nothing against it', async () => {
+          const candidate = await addTransfer();
+          const checks = { denylist: [EthAddress.random().toString()], hasService: true };
+          service.respond = res => res.writeHead(500).end(service.url);
+          const rejection = getRejection(await screen(makeScreener(method, checks), candidate));
+          expect(rejection).toMatchObject({ code: 'screening-failed', retry: 'after-error' });
+          expect(JSON.stringify(rejection)).not.toContain(FakeScreeningService.URL_SECRET);
+        });
+
+        it('refuses a call with too many addresses, and tells the service nothing', async () => {
+          const target = await deployCode(
+            concatHex(times(30, () => callCode(EthAddress.random().toString(), { value: 1 }))),
+          );
+          await cheatCodes.setBalance(target, 100n);
+          await cheatCodes.evmMine();
+          const { payload } = addRequest(makePayload({ target }));
+          const overhead = { maxArgsLen: 4096, fixedArgsLength: 32, flags: 0, messageCount: 0 };
+          const candidate = addRequest(payload, [], {
+            maxTotalGasLimit: computeMaxTotalGasLimit(overhead, 10_000_000),
+          });
+          const rejection = getRejection(await screen(makeScreener(method, { hasService: true }), candidate));
+          expect(rejection).toMatchObject({ code: 'screened-out', retry: 'new-state' });
+          expect(service.requests).toEqual([]);
+          const screener = makeScreener(method, { hasService: true, maxAddresses: 50 });
+          expect((await screen(screener, candidate)).status).toEqual('ok');
+        });
+
+        it('looks again at a call whose target does something else in another block', async () => {
+          // Sends ETH to the address in its first slot.
+          const target = await deployCode('0x5f5f5f5f60015f545af15000');
+          await cheatCodes.setBalance(target, 100n);
+          await cheatCodes.store(target, 0n, BigInt(bob));
+          await cheatCodes.evmMine();
+          const candidate = addRequest(makePayload({ target }));
+          const screener = makeScreener(method, { denylist: [alice], hasService: true });
+          getValue(await screen(screener, candidate));
+
+          await cheatCodes.store(target, 0n, BigInt(alice));
+          await cheatCodes.evmMine();
+          expect(getRejection(await screen(screener, candidate))).toMatchObject({ code: 'screened-out' });
+
+          await cheatCodes.store(target, 0n, BigInt(bob));
+          await cheatCodes.evmMine();
+          expect((await screen(screener, candidate)).status).toEqual('ok');
+        });
+      });
+
+      it('finds an address that is called in silence only with a trace', async () => {
+        const candidate = await addTransfer();
+        const denylist = [bob];
+        expect((await screen(makeScreener('simulateV1', { denylist }), candidate)).status).toEqual('ok');
+        expect(getRejection(await screen(makeScreener('trace', { denylist }), candidate))).toMatchObject({
+          code: 'screened-out',
+        });
+      });
+
+      it('does not use the addresses of the simulation if there are no traces', async () => {
+        const candidate = await addTransfer();
+        const node = await startRecordingRpcServer();
+        try {
+          const screener = makeScreener('trace', { denylist: [EthAddress.random().toString()] }, [node.url]);
+          expect(getRejection(await screen(screener, candidate))).toMatchObject({
+            code: 'screening-failed',
+            retry: 'after-error',
+          });
+        } finally {
+          await node.close();
+        }
+      });
+
+      it('refuses for good a request with too much gas for a trace, and for now one with calls that are too long', async () => {
+        const denylist = [EthAddress.random().toString()];
+        const screener = makeScreener('trace', { denylist }, [rpcUrl], 100_000n);
+        expect(getRejection(await screen(screener, await addTransfer()))).toMatchObject({
+          code: 'screened-out',
+          retry: 'never',
+        });
+
+        const target = await deployCode('0x5f5f6103e85f5f305af100');
+        const candidate = addRequest(makePayload({ target }));
+        expect(getRejection(await screen(makeScreener('trace', { denylist }), candidate))).toMatchObject({
+          code: 'screened-out',
+          retry: 'new-state',
+        });
+      });
     });
   });
 });

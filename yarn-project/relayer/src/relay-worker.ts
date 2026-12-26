@@ -98,6 +98,8 @@ export class RelayWorker implements RelayerComponent {
   private backoff: Generator<number> = backoffGenerator();
   /** Whether the L1 RPC cannot simulate calls. */
   private cannotSimulate = false;
+  /** The last request whose call could not be screened, if no other has been since. */
+  private unscreenedId: string | undefined;
   private lastError: RelayerComponentHealth['lastError'];
 
   constructor(private readonly deps: RelayWorkerDeps) {
@@ -117,6 +119,7 @@ export class RelayWorker implements RelayerComponent {
     this.failure = undefined;
     this.backoff = backoffGenerator();
     this.cannotSimulate = false;
+    this.unscreenedId = undefined;
     this.stopping = new AbortController();
     this.running = new RunningPromise(
       () => this.runPass(),
@@ -135,7 +138,10 @@ export class RelayWorker implements RelayerComponent {
   }
 
   public getHealth(): RelayerComponentHealth {
-    return { isWorking: this.failure === undefined && !this.cannotSimulate, lastError: this.lastError };
+    const now = BigInt(Math.floor(this.dateProvider.now() / 1000));
+    const cannotScreen = this.unscreenedId !== undefined && this.queue.canRetry(this.unscreenedId, now);
+    const isWorking = this.failure === undefined && !this.cannotSimulate && !cannotScreen;
+    return { isWorking, lastError: this.lastError };
   }
 
   /**
@@ -562,9 +568,12 @@ export class RelayWorker implements RelayerComponent {
     if (signal.aborted) {
       return undefined;
     }
-    const simulated = await this.deps.simulator.simulate(call, slot.account, slot.fees);
+    const simulated = await this.deps.simulator.simulate(call, slot.account, slot.fees, signal);
     if (simulated.status === 'ok' || simulated.rejection.retry !== 'after-error') {
       this.cannotSimulate = false;
+    }
+    if (simulated.status === 'ok' || simulated.rejection.code === 'screened-out') {
+      this.unscreenedId = undefined;
     }
     if (simulated.status === 'rejected') {
       return simulated;
@@ -650,8 +659,13 @@ export class RelayWorker implements RelayerComponent {
       case 'new-state':
         return this.queue.waitForL1Block(item, state.block.number, { isUnlucky: code === 'stale', maxBaseFee });
       case 'after-error':
-        if (code === 'simulation-unsupported') {
-          this.cannotSimulate = true;
+        if (code === 'simulation-unsupported' || code === 'screening-failed') {
+          // Other requests go on, since a target can make the screening of its own call fail.
+          if (code === 'screening-failed') {
+            this.unscreenedId = item.id.toString();
+          } else {
+            this.cannotSimulate = true;
+          }
           this.lastError = { message: `Cannot execute relay requests: ${message}`, timestamp: this.dateProvider.now() };
         } else if (code !== 'lookup-failed') {
           await state.isLatest();
