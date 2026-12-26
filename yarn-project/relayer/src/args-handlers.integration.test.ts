@@ -305,6 +305,15 @@ describe('handlers of arguments', () => {
       expect(server.requests).toHaveLength(0);
     });
 
+    it('limits the gas of a call', async () => {
+      // Returns the gas that it has left.
+      await setResolverCode('0x5a5f5260205ff3');
+      const call = { to: resolver.toString(), data: '0x', gasLimit: 1_000_000n } as const;
+      const { status, data } = await (await getState()).call(call);
+      expect(status).toBe('success');
+      expect(BigInt(data)).toBeLessThan(1_000_000n);
+    });
+
     it('makes all the calls of a resolution on the same block', async () => {
       await setGateways([URL], 4);
       server.respond = (req, res) => {
@@ -353,6 +362,12 @@ describe('handlers of arguments', () => {
           '/3': respondWith('{"data":"0x03"}'),
         })[req.url!]!(req, res);
       expect(decodeResponses(await askResolver())[1]).toBe('0x03');
+    });
+
+    it('does not go on for long with gateways that cannot be reached', async () => {
+      await setGateways([...Array(8).fill('http://not-https.one.test'), URL]);
+      expect(await getFailure(askResolver())).toMatchObject({ code: 'lookup-failed', retry: 'new-state' });
+      expect(server.requests).toEqual([]);
     });
 
     it('stops after a client error of a gateway', async () => {

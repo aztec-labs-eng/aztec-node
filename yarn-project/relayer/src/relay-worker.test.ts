@@ -935,7 +935,10 @@ describe('RelayWorker', () => {
       failLookups('after-error', 600_000);
       const request = await addLookup();
       await mine();
+      const { requestCount } = l1;
       await finishLookups();
+      // It says nothing about L1.
+      expect(l1.requestCount).toBe(requestCount);
       argsHandler.respond = () => Promise.resolve(Buffer.alloc(0));
       await mine(600 / SLOT_S - 1);
       expect(argsHandler.lookups).toHaveLength(1);

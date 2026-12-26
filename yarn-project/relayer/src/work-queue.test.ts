@@ -60,13 +60,27 @@ describe('WorkQueue', () => {
   };
 
   it('goes soon to a request with new arguments, however many others there are', () => {
-    const request = add();
-    const [item] = take(1);
-    queue.waitForLookup(item);
     times(100, () => add({ relayTip: 1000n, deadline: BigInt(NOW + HOUR) }));
-    expect(takeIds(101)).not.toContain(request.id.toString());
+    const { id } = add();
+    // It is last in all the orders.
+    const item = take(101).at(-1)!;
+    expect(item.id).toEqual(id);
+    queue.waitForLookup(item);
+    expect(getDue()).not.toContain(item);
     queue.endLookup(item);
-    expect(takeIds(5)).toContain(request.id.toString());
+    expect(takeIds(5)).toContain(id.toString());
+  });
+
+  it('does not keep others with new arguments waiting for one that failed with them', () => {
+    const ids = [add().id, add().id].map(String);
+    const [first, second] = take(2);
+    [first, second].forEach(item => queue.waitForLookup(item));
+    queue.endLookup(first);
+    queue.waitForL1Block(take(1)[0], l1.blockNumber);
+    l1.blockNumber++;
+    times(100, () => add());
+    queue.endLookup(second);
+    expect(takeIds(5)).toEqual(expect.arrayContaining(ids));
   });
 
   it('waits after an error for as long as it is told, if that is longer', () => {
