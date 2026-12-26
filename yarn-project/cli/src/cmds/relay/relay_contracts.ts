@@ -11,11 +11,11 @@ import {
 } from '@aztec-labs/relay-deployment';
 import { getRelayRelease } from '@aztec-labs/relay-deployment/ledger';
 import { serializeRelayManifest } from '@aztec-labs/relay-lib';
-import { createAztecNodeClient } from '@aztec-labs/stdlib/interfaces/client';
 
 import {
   type SignerOptions,
   createManifestFile,
+  createNodeClient,
   getReadingClient,
   getSigningClient,
   readManifestFile,
@@ -67,8 +67,8 @@ export function deploy({ l1RpcUrls, manifest: path, log, debugLogger, ...signer 
     const manifest = await readManifestFile(path);
     const client = getSigningClient(l1RpcUrls, manifest.l1ChainId, signer);
     const deployed = await deployRelayContracts(client, manifest, await getRelayRelease(), { log: debugLogger });
-    await updateManifestFile(path, manifest, deployed);
-    log(serializeRelayManifest(deployed));
+    const { transaction, oxideAdapter } = deployed;
+    log(serializeRelayManifest(await updateManifestFile(path, manifest.vault, { transaction, oxideAdapter })));
     log(
       `The L1 contracts are deployed, and ${path} has their transaction. Once it is final, run \`aztec relay-contracts ` +
         `verify --new\`, and do what it lists. Do not send any funds before the ledger is deployed too.`,
@@ -81,9 +81,10 @@ export function deployForwarder({ l1RpcUrls, manifest: path, log, debugLogger, .
   return withSafeErrors(async () => {
     const manifest = await readManifestFile(path);
     const client = getSigningClient(l1RpcUrls, manifest.l1ChainId, signer);
-    const deployed = await deployProofForwarder(client, manifest, await getRelayRelease(), { log: debugLogger });
-    await updateManifestFile(path, manifest, deployed);
-    log(`The proof forwarder is ${deployed.proofForwarder}. It is in ${path} too.`);
+    const release = await getRelayRelease();
+    const { proofForwarder } = await deployProofForwarder(client, manifest, release, { log: debugLogger });
+    await updateManifestFile(path, manifest.vault, { proofForwarder });
+    log(`The proof forwarder is ${proofForwarder}. It is in ${path} too.`);
   });
 }
 
@@ -121,7 +122,7 @@ export function verify({ l1RpcUrls, nodeUrl, manifest: path, vault, fromBlock, l
         manifest = await readRelayDeployment(client, vault, release, fromBlock);
       }
     }
-    const node = nodeUrl ? createAztecNodeClient(nodeUrl) : undefined;
+    const node = nodeUrl ? createNodeClient(nodeUrl) : undefined;
     const checks = await verifyRelayDeployment(client, manifest, release, { ...options, node, isManifestFromChain });
     reportChecks(checks, log, json);
   });

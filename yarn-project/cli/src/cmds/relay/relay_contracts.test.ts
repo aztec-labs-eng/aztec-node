@@ -4,10 +4,12 @@ import type { L1ContractAddresses } from '@aztec-labs/ethereum/l1-contract-addre
 import { type Anvil, EthCheatCodes, startAnvil } from '@aztec-labs/ethereum/test';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { createLogger } from '@aztec-labs/foundation/log';
+import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
+import { createLogger, getLogLevel, registerLoggingStream, setLogLevel } from '@aztec-labs/foundation/log';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import type { RelayCheck } from '@aztec-labs/relay-deployment';
-import { parseRelayManifest } from '@aztec-labs/relay-lib';
+import { parseRelayManifest, serializeRelayManifest } from '@aztec-labs/relay-lib';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { Buffer } from 'buffer';
 import { Command } from 'commander';
 import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
@@ -15,6 +17,7 @@ import { type Server, createServer } from 'http';
 import type { AddressInfo } from 'net';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { Writable } from 'stream';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
@@ -22,17 +25,23 @@ import { injectCommands } from './index.js';
 
 const OWNER_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
 const RPC_KEY = 'key-of-the-rpc';
-const NODE_PATH = '/node';
+const NODE_PATH = '/key-of-the-node';
 
 // Runs the commands as a user would, against the contracts of a rollup on anvil, through an RPC whose URL is a secret.
 describe('relay-contracts commands', () => {
   let anvil: Anvil;
   let cheatCodes: EthCheatCodes;
   let l1: L1ContractAddresses;
+  let rollupVersion: number;
   let server: Server;
   let rpcUrl: string;
   /** Methods for which the RPC fails, after taking the request or before. */
   const failing = new Map<string, 'after' | 'before'>();
+
+  let nodeUrl: string;
+  let nodeInfo: object;
+  /** How many of the next requests to the L2 node fail. */
+  let nodeFailures: number;
 
   let directory: string;
   let manifestPath: string;
@@ -60,6 +69,24 @@ describe('relay-contracts commands', () => {
 
   const deploy = () => run('deploy', '--private-key', key, '--manifest', manifestPath);
 
+  const deployLedger = (...args: string[]) =>
+    run('deploy-ledger', '--manifest', manifestPath, '--node-url', nodeUrl, ...args);
+
+  const makeNodeInfo = (rollupAddress: EthAddress) => ({
+    nodeVersion: '1.0.0',
+    l1ChainId: foundry.id,
+    rollupVersion,
+    l1ContractAddresses: { ...l1, rollupAddress },
+    protocolContractAddresses: {
+      classRegistry: AztecAddress.fromNumberUnsafe(3),
+      feeJuice: AztecAddress.fromNumberUnsafe(5),
+      instanceRegistry: AztecAddress.fromNumberUnsafe(2),
+      multiCallEntrypoint: AztecAddress.fromNumberUnsafe(4),
+    },
+    realProofs: false,
+    txsLimits: { gas: { daGas: 1, l2Gas: 1 } },
+  });
+
   const verify = async (...args: string[]) => {
     output.length = 0;
     await run('verify', '--json', '--registry-address', l1.registryAddress.toString(), ...args);
@@ -72,7 +99,7 @@ describe('relay-contracts commands', () => {
     const started = await startAnvil({ port: 0 });
     anvil = started.anvil;
     cheatCodes = new EthCheatCodes([started.rpcUrl], new DateProvider());
-    ({ l1ContractAddresses: l1 } = await deployAztecL1Contracts(started.rpcUrl, OWNER_KEY, foundry.id, {
+    ({ l1ContractAddresses: l1, rollupVersion } = await deployAztecL1Contracts(started.rpcUrl, OWNER_KEY, foundry.id, {
       ...DefaultL1ContractsConfig,
       vkTreeRoot: Fr.random(),
       protocolContractsHash: Fr.random(),
@@ -89,9 +116,15 @@ describe('relay-contracts commands', () => {
         const body = Buffer.concat(chunks).toString();
         if (request.url === NODE_PATH) {
           // An L2 node that does not have the ledger.
-          response.writeHead(200, { 'content-type': 'application/json' });
-          const calls: { id: number }[] = JSON.parse(body);
-          response.end(JSON.stringify(calls.map(({ id }) => ({ jsonrpc: '2.0', id, result: null }))));
+          const calls: { id: number; method: string }[] = JSON.parse(body);
+          const status = nodeFailures-- > 0 ? 500 : 200;
+          response.writeHead(status, { 'content-type': 'application/json' });
+          const answers = calls.map(({ id, method }) => ({
+            jsonrpc: '2.0',
+            id,
+            result: method.endsWith('getNodeInfo') ? nodeInfo : null,
+          }));
+          response.end(jsonStringify(status === 200 ? answers : { error: { message: `Failed at ${nodeUrl}` } }));
           return;
         }
         const failure = [...failing].find(([method]) => body.includes(`"${method}"`))?.[1];
@@ -104,11 +137,14 @@ describe('relay-contracts commands', () => {
       handle().catch(() => response.destroy());
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    nodeUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}${NODE_PATH}`;
     rpcUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/${RPC_KEY}`;
   });
 
   beforeEach(async () => {
     failing.clear();
+    nodeFailures = 0;
+    nodeInfo = makeNodeInfo(l1.rollupAddress);
     output = [];
     directory = await mkdtemp(join(tmpdir(), 'relay-contracts-'));
     manifestPath = join(directory, 'manifest.json');
@@ -210,8 +246,6 @@ describe('relay-contracts commands', () => {
   });
 
   it('only lets the ledger be deployed once the L1 contracts are final and right', async () => {
-    const deployLedger = (...args: string[]) =>
-      run('deploy-ledger', '--manifest', manifestPath, '--node-url', new URL(NODE_PATH, rpcUrl).href, ...args);
     await prepare();
     await expect(deployLedger()).rejects.toThrow(/Failed checks: transaction, .*vault code/);
     await deploy();
@@ -221,6 +255,58 @@ describe('relay-contracts commands', () => {
     expect(output.at(-1)).toMatch(/The ledger can be deployed/);
     const error = await deployLedger('--secret-key', 'not-a-secret-key').catch(err => err);
     expect(error.message).toMatch(/secret key of the L2 account is not valid/);
+  });
+
+  it('does not log or print the URL of an L2 node that fails', async () => {
+    const logs: string[] = [];
+    const level = getLogLevel();
+    const stream = new Writable({
+      write(chunk, _encoding, done) {
+        logs.push(String(chunk));
+        done();
+      },
+    });
+    await prepare();
+    await deploy();
+    await cheatCodes.mine(2);
+    registerLoggingStream(stream);
+    setLogLevel('trace');
+    try {
+      nodeFailures = 1;
+      await deployLedger();
+      expect(output.at(-1)).toMatch(/The ledger can be deployed/);
+      nodeFailures = 100;
+      const error = await deployLedger().catch(err => err);
+      expect(error).toBeInstanceOf(Error);
+      expect(`${error.stack}${output.join()}`).not.toContain(NODE_PATH);
+    } finally {
+      setLogLevel(level);
+    }
+    expect(logs.length).toBeGreaterThan(0);
+    expect(logs.filter(line => line.includes(NODE_PATH))).toEqual([]);
+  });
+
+  it('does not say that a ledger can be deployed through the node of another rollup', async () => {
+    await prepare();
+    await deploy();
+    await cheatCodes.mine(2);
+    nodeInfo = makeNodeInfo(EthAddress.random());
+    await expect(deployLedger()).rejects.toThrow(/The node is for rollup/);
+  });
+
+  it('adds to the manifest what it did, after a write that stopped or by another command at once', async () => {
+    await prepare();
+    await deploy();
+    const withoutForwarder = await readFile(manifestPath, 'utf8');
+    await writeFile(`${manifestPath}.tmp`, 'left by a write that stopped');
+
+    const { transaction, ...prepared } = await parseRelayManifest(withoutForwarder);
+    await writeFile(manifestPath, serializeRelayManifest(prepared));
+    const deployForwarder = run('deploy-forwarder', '--private-key', OWNER_KEY, '--manifest', manifestPath);
+    await Promise.all([deployForwarder, deploy()]);
+    const manifest = await readManifest();
+    expect(manifest.transaction).toEqual(transaction);
+    expect(manifest.proofForwarder).toBeDefined();
   });
 
   it('does not use any key by default', async () => {

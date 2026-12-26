@@ -1,17 +1,16 @@
 import { SponsoredFeePaymentMethod } from '@aztec-labs/aztec.js/fee/testing';
 import { Fr } from '@aztec-labs/aztec.js/fields';
-import { createAztecNodeClient } from '@aztec-labs/aztec.js/node';
 import { TxStatus } from '@aztec-labs/aztec.js/tx';
 import { getFeeJuiceBalance } from '@aztec-labs/aztec.js/utils';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { LogFn } from '@aztec-labs/foundation/log';
 import { verifyRelayDeployment } from '@aztec-labs/relay-deployment';
-import { deployRelayLedger, getRelayRelease } from '@aztec-labs/relay-deployment/ledger';
+import { assertNodeOfRollup, deployRelayLedger, getRelayRelease } from '@aztec-labs/relay-deployment/ledger';
 import { deriveMasterMessageSigningSecretKey } from '@aztec-labs/stdlib/keys';
 import { EmbeddedWallet } from '@aztec-labs/wallets/embedded';
 
 import { getSponsoredFPC } from '../../utils/setup_contracts.js';
-import { getReadingClient, readManifestFile, reportChecks, withSafeErrors } from './shared.js';
+import { createNodeClient, getReadingClient, readManifestFile, reportChecks, withSafeErrors } from './shared.js';
 
 const INCLUSION_TIMEOUT_S = 15 * 60;
 
@@ -32,7 +31,8 @@ export function deployLedger(options: DeployLedgerOptions): Promise<void> {
     const manifest = await readManifestFile(path);
     const release = await getRelayRelease();
     const client = await getReadingClient(l1RpcUrls, manifest.l1ChainId);
-    const node = createAztecNodeClient(nodeUrl);
+    const node = createNodeClient(nodeUrl);
+    await assertNodeOfRollup(node, manifest);
 
     const verifyDeployed = async () =>
       reportChecks(await verifyRelayDeployment(client, manifest, release, { registry, node }), log);

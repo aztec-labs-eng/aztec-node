@@ -2,13 +2,18 @@ import { createEthereumChain } from '@aztec-labs/ethereum/chain';
 import { createExtendedL1Client, getPublicClient } from '@aztec-labs/ethereum/client';
 import type { ExtendedViemWalletClient, ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
+import { compact } from '@aztec-labs/foundation/collection';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
+import type { JsonRpcFetch } from '@aztec-labs/foundation/json-rpc/client';
 import type { LogFn } from '@aztec-labs/foundation/log';
+import { NoRetryError, makeBackoff, retry } from '@aztec-labs/foundation/retry';
 import { type RelayCheck, hasPassed } from '@aztec-labs/relay-deployment';
 import { type RelayManifest, parseRelayManifest, serializeRelayManifest } from '@aztec-labs/relay-lib';
-import { open, readFile } from 'fs/promises';
+import { type AztecNode, createAztecNodeClient } from '@aztec-labs/stdlib/interfaces/client';
+import { randomBytes } from 'crypto';
+import { open, readFile, rename } from 'fs/promises';
 import { type LocalAccount, mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
-
-import { atomicUpdateFile } from '../../utils/commands.js';
 
 const POLLING_INTERVAL_MS = 1000;
 
@@ -43,6 +48,34 @@ export async function getReadingClient(rpcUrls: string[], chainId?: number): Pro
   return getPublicClient({ l1RpcUrls: rpcUrls, l1ChainId, viemPollingIntervalMS: POLLING_INTERVAL_MS });
 }
 
+/** Returns a client of an L2 node. The default one logs its URL, which can have a key, whenever a request fails. */
+export function createNodeClient(url: string): AztecNode {
+  const fetchFromNode: JsonRpcFetch = (_url, body, extraHeaders) =>
+    retry(() => post(url, body, extraHeaders), 'Request to the L2 node', makeBackoff([1, 2, 3]), undefined, true);
+  return createAztecNodeClient(url, { fetch: fetchFromNode });
+}
+
+async function post(url: string, body: unknown, extraHeaders?: Record<string, string>) {
+  let response: Response;
+  let text: string;
+  try {
+    const headers = { 'content-type': 'application/json', ...extraHeaders };
+    response = await fetch(url, { method: 'POST', body: jsonStringify(body), headers });
+    text = await response.text();
+  } catch {
+    throw new Error('The L2 node does not answer. Check its URL.');
+  }
+  if (!response.ok) {
+    const message = `The L2 node answered with status ${response.status}.`;
+    throw response.status < 500 ? new NoRetryError(message) : new Error(message);
+  }
+  try {
+    return { response: JSON.parse(text), headers: response.headers };
+  } catch {
+    throw new Error('The L2 node did not answer with JSON.');
+  }
+}
+
 function getSigner({ privateKey, mnemonic, mnemonicIndex }: SignerOptions): LocalAccount {
   if (!!privateKey === !!mnemonic) {
     throw new Error('Pass either a private key or a mnemonic.');
@@ -59,9 +92,8 @@ function getSigner({ privateKey, mnemonic, mnemonicIndex }: SignerOptions): Loca
 
 /** Creates the file of a manifest, and returns once it is on disk. Fails if there is one already. */
 export async function createManifestFile(path: string, manifest: RelayManifest): Promise<void> {
-  let file;
   try {
-    file = await open(path, 'wx');
+    await writeNewFile(path, serializeRelayManifest(manifest));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
       throw new Error(
@@ -71,12 +103,6 @@ export async function createManifestFile(path: string, manifest: RelayManifest):
     }
     throw err;
   }
-  try {
-    await file.writeFile(serializeRelayManifest(manifest));
-    await file.sync();
-  } finally {
-    await file.close();
-  }
 }
 
 /** Reads the file of a manifest, and checks that its values agree with each other. */
@@ -84,11 +110,35 @@ export async function readManifestFile(path: string): Promise<RelayManifest> {
   return parseRelayManifest(await readFile(path, 'utf8'));
 }
 
-/** Replaces the file of a manifest, if it changed. */
-export async function updateManifestFile(path: string, previous: RelayManifest, manifest: RelayManifest) {
-  const contents = serializeRelayManifest(manifest);
-  if (contents !== serializeRelayManifest(previous)) {
-    await atomicUpdateFile(path, contents);
+/**
+ * Adds what was deployed to the file of a manifest, keeping what another command added to it meanwhile.
+ * @param vault - The one that the manifest is for, to not change the file of another deployment.
+ * @returns The manifest that the file has now.
+ */
+export async function updateManifestFile(
+  path: string,
+  vault: EthAddress,
+  added: Partial<Pick<RelayManifest, 'transaction' | 'proofForwarder' | 'oxideAdapter'>>,
+): Promise<RelayManifest> {
+  const current = await readManifestFile(path);
+  if (!current.vault.equals(vault)) {
+    throw new Error(`${path} now has the manifest of another deployment, so it was not updated.`);
+  }
+  const manifest = { ...current, ...compact(added) };
+  // With a name of its own, so that what is left of a write that stopped does not get in the way.
+  const temporaryPath = `${path}.${randomBytes(8).toString('hex')}.tmp`;
+  await writeNewFile(temporaryPath, serializeRelayManifest(manifest));
+  await rename(temporaryPath, path);
+  return manifest;
+}
+
+async function writeNewFile(path: string, contents: string): Promise<void> {
+  const file = await open(path, 'wx');
+  try {
+    await file.writeFile(contents);
+    await file.sync();
+  } finally {
+    await file.close();
   }
 }
 
