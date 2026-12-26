@@ -124,7 +124,7 @@ Some requests take arguments that nobody knows when the app makes them, such as 
 
 - A server gets a POST with the JSON of `encodeServerRequest`. Integers of more than 40 bits are decimal strings. It has to answer with status 200, content type `application/json`, and the arguments as `{"data":"0xabcd"}`.
 - An L1 contract implements `IRelayResolver` and returns the arguments. It can also revert with the `OffchainLookup` of ERC-3668 to get data from a gateway first. Its `sender` has to be the resolver, and its `callData` the whole `msg.data` of the first call, also in the lookups of a callback. Any other lookup fails before the relayer sends anything.
-- URLs have to be HTTPS on the default port, with a host name. Prefer gateways without `{data}` in the URL, since the calldata can be too long for one.
+- **URLs have to be HTTPS on port 443, with a host name.** This is a rule of v1, for servers and for gateways: no other port, no IP address, and no user or password. The builders and `validateDispatch` reject a request with another URL for its server, and relayers never execute it. They skip a gateway with another URL. An explicit `:443` is fine. Prefer gateways without `{data}` in the URL, since the calldata can be too long for one.
 - Several relayers can ask for the same request, more than once.
 
 `lookups.json` in the fixtures has examples of both.

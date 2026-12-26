@@ -1,7 +1,8 @@
 /**
  * Reads the URL of a server that relayers get arguments from. Returns undefined if they do not send requests to it, since
  * whoever makes the request chooses the URL, and it must not lead to the network of the operator. It has to be an
- * absolute HTTPS URL, with a host name instead of an IP address, the default port, and no user or password.
+ * absolute HTTPS URL, with a host name instead of an IP address, the default port, and no user or password. These rules
+ * are part of v1 of relay requests: all relayers have them, and a request with another URL is never executed.
  */
 export function parseServerUrl(text: string): URL | undefined {
   // The URL parser accepts more than URLs: it drops whitespace, reads backslashes as slashes and tolerates a missing
