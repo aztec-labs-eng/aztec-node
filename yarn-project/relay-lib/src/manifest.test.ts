@@ -1,9 +1,12 @@
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { computeContractAddressFromInstance } from '@aztec-labs/stdlib/contract';
+import { PublicKeys } from '@aztec-labs/stdlib/keys';
 
 import { computeRelayDomain } from './commitments.js';
+import { OXIDE_WITHDRAWAL_ADAPTER_ADDRESS } from './deployment.js';
 import {
   type RelayManifest,
   getLedgerInstance,
@@ -30,7 +33,7 @@ describe('relay manifest', () => {
   const parseWith = (change: (json: ManifestJson) => void) => {
     const json = JSON.parse(serializeRelayManifest(manifest));
     change(json);
-    return parseRelayManifest(JSON.stringify(json));
+    return parseRelayManifest(jsonStringify(json));
   };
 
   it('keeps every value through JSON', async () => {
@@ -42,7 +45,7 @@ describe('relay manifest', () => {
       ...manifest,
       executors: [...manifest.executors, { authorityId: 3, address: EthAddress.random() }],
       proofForwarder: EthAddress.random(),
-      oxideAdapter: EthAddress.random(),
+      oxideAdapter: OXIDE_WITHDRAWAL_ADAPTER_ADDRESS,
     };
     expect(await parseRelayManifest(serializeRelayManifest(manifest))).toEqual(manifest);
   });
@@ -81,6 +84,14 @@ describe('relay manifest', () => {
     ['another ledger', json => (json.ledger = AztecAddress.fromNumberUnsafe(5).toString()), /the ledger is/],
     ['another ledger class', json => (json.ledgerInstance.originalContractClassId = Fr.ONE.toString()), /ledger is/],
     ['a ledger for another vault', json => (json.ledgerInstance.immutablesHash = Fr.ONE.toString()), /for the vault/],
+    ['a ledger that only one account can deploy', json => (json.ledgerInstance.deployer = Fr.ONE.toString()), /anyone/],
+    ['a ledger to initialize', json => (json.ledgerInstance.initializationHash = Fr.ONE.toString()), /initialization/],
+    [
+      'a ledger with other keys',
+      json => (json.ledgerInstance.publicKeys = { ...PublicKeys.default(), npkMHash: Fr.ONE }),
+      /public keys/,
+    ],
+    ['another Oxide adapter', json => (json.oxideAdapter = other), /adapter for Oxide/],
     ['contracts that existed before', json => (json.transaction.blockNumber = 100), /cannot be from block 100/],
     ['another version of the format', json => (json.version = 2), /wrong or unknown fields: version$/],
     ['a missing value', json => delete json.governance, /wrong or unknown fields: governance$/],

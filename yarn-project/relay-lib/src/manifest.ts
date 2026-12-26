@@ -9,11 +9,12 @@ import {
   type ContractInstanceWithAddress,
   computeContractAddressFromInstance,
 } from '@aztec-labs/stdlib/contract';
+import { PublicKeys } from '@aztec-labs/stdlib/keys';
 import type { Hex } from 'viem';
 import { z } from 'zod';
 
 import type { RelayDeployment } from './commitments.js';
-import { computeRelayContractAddresses } from './deployment.js';
+import { OXIDE_WITHDRAWAL_ADAPTER_ADDRESS, computeRelayContractAddresses } from './deployment.js';
 import { RelayCodecError } from './errors.js';
 
 /** An executor that the vault pays for its executions. */
@@ -142,7 +143,7 @@ export function getLedgerInstance({ ledger, ledgerInstance }: RelayManifest): Co
 
 /** Checks that the values of a manifest agree with each other, except for the address of the ledger. */
 export function assertRelayManifest(manifest: RelayManifest): void {
-  const { account, nonce, executors, ledgerInstance, transaction, preparedAtBlock } = manifest;
+  const { account, nonce, executors, ledgerInstance, oxideAdapter, transaction, preparedAtBlock } = manifest;
   const predicted = computeRelayContractAddresses(account, nonce);
   for (const name of ['deployer', 'vault'] as const) {
     if (!manifest[name].equals(predicted[name])) {
@@ -157,6 +158,20 @@ export function assertRelayManifest(manifest: RelayManifest): void {
   }
   if (!ledgerInstance.immutablesHash.equals(manifest.vault.toField())) {
     throw invalid(`the instance of the ledger is not for the vault ${manifest.vault}`);
+  }
+  if (!ledgerInstance.deployer.isZero()) {
+    throw invalid('the instance of the ledger is not one that anyone can deploy');
+  }
+  if (!ledgerInstance.initializationHash.isZero()) {
+    throw invalid('the instance of the ledger needs an initialization, which the ledger does not have');
+  }
+  if (!ledgerInstance.publicKeys.equals(PublicKeys.default())) {
+    throw invalid('the public keys of the ledger are not the default ones');
+  }
+  if (oxideAdapter && !oxideAdapter.equals(OXIDE_WITHDRAWAL_ADAPTER_ADDRESS)) {
+    throw invalid(
+      `the adapter for Oxide is ${oxideAdapter}, but relayers only use ${OXIDE_WITHDRAWAL_ADAPTER_ADDRESS}`,
+    );
   }
   if (transaction && transaction.blockNumber <= preparedAtBlock) {
     throw invalid(`the contracts cannot be from block ${transaction.blockNumber}, since they did not exist then`);
