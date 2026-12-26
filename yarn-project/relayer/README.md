@@ -296,7 +296,7 @@ The service clears an address with an HTTP status 2xx and a JSON object that has
 | `RELAYER_SCREENING_METHOD` | Finds | Needs |
 |---|---|---|
 | `simulateV1` (default) | The target, the contracts that emit logs, and who sends and receives ETH and ERC-20, ERC-721 and ERC-1155 tokens | `eth_simulateV1` with `traceTransfers` on `ETHEREUM_HOSTS` |
-| `trace` | All of those, and every other address that is called, created or delegated to, even if it leaves no log | `debug_traceCall` with `callTracer` and JavaScript tracers on `ETHEREUM_DEBUG_HOSTS`, or on `ETHEREUM_HOSTS` if that is not set |
+| `trace` | All of those, and every other address that is called or created, or whose code runs, even if it leaves no log. This includes the one that a called account delegates to with EIP-7702 | `debug_traceCall` with `callTracer` and JavaScript tracers, and `eth_getCode`, on `ETHEREUM_DEBUG_HOSTS`, or on `ETHEREUM_HOSTS` if that is not set. In practice, [a node of the operator](#what-a-trace-costs) |
 
 The addresses are those of the exact transaction: same sender, gas, fees and L1 block as in the simulation that decides whether to send it. They include contracts that take part in all calls, such as the executor, so the service has to clear those too. When the relayer prepares a call again, it looks for its addresses again.
 
@@ -327,14 +327,18 @@ Calls are code of strangers, who can want to use up the quota of the service or 
 
 ### What a trace costs
 
-`callTracer` copies the input and the output of each call, so a target can make a trace take much more memory than its gas suggests. In geth 1.16, a target with 300,000 gas needed more than 4 GB, and the timeout of geth did not prevent it. So the relayer first runs a small JavaScript tracer, which adds up what the trace would copy and keeps nothing, and only asks for the trace if that is below 24 MiB. With that, the most expensive calls that we tried took 0.2 GB of memory and 0.4 seconds. There is one trace at a time.
+`callTracer` copies the input and the output of each call, so a target can make a trace take much more memory than its gas suggests. In geth 1.16, a target with 300,000 gas needed more than 4 GB, and the timeout of geth did not prevent it. So the relayer first runs a small JavaScript tracer, which adds up what the trace would copy and keeps nothing, and only asks for the trace if that is below 24 MiB. There is one trace at a time.
 
-Some L1 clients and providers do not run JavaScript tracers. For those, `RELAYER_SCREENING_TRACE_MAX_GAS` replaces that check with a limit on the gas of the transaction, and **the operator accepts what a trace with that gas can take**. In geth, a target took 0.3 GB with 50,000 gas, 0.9 GB with 100,000 and 2.6 GB with 200,000. Many honest calls need more gas than that, and would not be executed. Use a separate RPC in `ETHEREUM_DEBUG_HOSTS`, so that the node does not depend on the one that traces.
+**The 24 MiB is a limit on what the relayer asks for, and does not guarantee how much memory the L1 client takes.** With it, the most expensive calls that we tried in geth took 0.2 GB and 0.4 seconds. Another call, client or version can take more.
+
+**So `trace` needs a node that the operator runs**, such as geth: hosted RPCs usually do not run JavaScript tracers, and many do not have `debug_traceCall`. Use a separate one for this, in `ETHEREUM_DEBUG_HOSTS`, with a limit on its memory, so that the Aztec node does not depend on the L1 client that traces.
+
+For an RPC without JavaScript tracers, `RELAYER_SCREENING_TRACE_MAX_GAS` replaces that check with a limit on the gas of the transaction, and **the operator accepts what a trace with that gas can take**. In geth, a target took 0.3 GB with 50,000 gas, 0.9 GB with 100,000 and 2.6 GB with 200,000. The limit counts the whole transaction, with what the executor and the proofs of its messages take. So one that is low enough to be safe refuses most honest calls, for good.
 
 ### What it does not promise
 
 - **The block can be different from the check.** Other transactions can come first, and a target can tell a simulation from a real block. The transaction that is mined can then reach addresses that nobody looked at. A `private` route makes this less likely, not impossible.
-- With `simulateV1`, an address that is called and leaves no log is not seen, if it is not in a transfer either.
+- With `simulateV1`, an address that is called and leaves no log is not seen, if it is not in a transfer either. Nor is the one whose code runs in an account that delegates to it with EIP-7702.
 - Neither method sees addresses that are only in the arguments or in the storage of a contract, or tokens that do not emit the standard events.
 - **Only executions are screened.** The transactions that [settle, collect and record proofs](#getting-paid) are not. A batch of settlements can pay the relayer of someone else, if a prover of the operator won a latency tip of a request that the other relayer executed.
 - The servers that give [arguments](#arguments-from-elsewhere) are asked before the call exists, and so before it is screened.
