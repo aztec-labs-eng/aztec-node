@@ -467,7 +467,7 @@ describe('withdrawals from Oxide', () => {
     it.each<[string, RequestListener]>([
       ['a status that is not of its router', (_, res) => res.writeHead(404).end()],
       ['a redirect', (_, res) => res.writeHead(302, { location: 'https://fleet.two.test/' }).end()],
-      ['a compressed error', (_, res) => res.writeHead(502, { 'content-encoding': 'gzip' }).end('x')],
+      ['a compressed answer', (_, res) => res.writeHead(200, { 'content-encoding': 'gzip' }).end('x')],
     ])('try again later after %s', async (_, respond) => {
       server.respond = respond;
       const { retry, details } = await getFailure(addAndLookUp());
