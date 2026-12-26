@@ -155,7 +155,8 @@ function getAbiItemKey(item: AbiItem): string {
   return 'unknown';
 }
 
-function getNestedErrorData(error: unknown): string | undefined {
+/** Returns the data that an error or one of its causes holds, such as that of a revert. */
+export function getNestedErrorData(error: unknown): Hex | undefined {
   // If nothing, bail
   if (!error) {
     return undefined;
@@ -166,7 +167,7 @@ function getNestedErrorData(error: unknown): string | undefined {
   if (typeof error === 'object' && error !== null && 'data' in error) {
     const possibleData = error.data;
     if (typeof possibleData === 'string' && possibleData.startsWith('0x')) {
-      return possibleData;
+      return possibleData as Hex;
     }
   }
 
@@ -215,7 +216,7 @@ export function formatViemError(error: any, abi: Abi = ErrorsAbi): FormattedViem
       // Try to decode the error data using the ABI
       const decoded = decodeErrorResult({
         abi,
-        data: data as Hex,
+        data,
       });
       if (decoded) {
         return new FormattedViemError(`${decoded.errorName}(${decoded.args?.join(', ') ?? ''})`, error?.metaMessages, {
@@ -265,6 +266,20 @@ export function formatViemError(error: any, abi: Abi = ErrorsAbi): FormattedViem
   }
 
   return new FormattedViemError(truncateErrorMessage(String(error)), undefined, { cause: originalError });
+}
+
+/**
+ * Describes an error in one short text without the URLs that it mentions, since those of RPCs can hold credentials. The
+ * messages of viem also have the body of the request, so use this instead of logging its errors.
+ */
+export function describeErrorWithoutUrls(error: unknown): string {
+  // Viem copies the short message of the cause, which is undefined if the cause is not an error of viem.
+  if (error instanceof BaseError && !error.shortMessage) {
+    return error.cause ? describeErrorWithoutUrls(error.cause) : error.name;
+  }
+  const message =
+    error instanceof BaseError ? error.shortMessage : error instanceof Error ? error.message : String(error);
+  return message.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]');
 }
 
 /**

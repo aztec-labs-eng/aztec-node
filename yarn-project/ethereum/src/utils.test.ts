@@ -1,7 +1,16 @@
 import { getErrorCause } from '@aztec-labs/foundation/types';
-import { type Abi, InvalidRequestRpcError, RpcRequestError } from 'viem';
+import {
+  type Abi,
+  EstimateGasExecutionError,
+  HttpRequestError,
+  InvalidRequestRpcError,
+  RpcRequestError,
+  createPublicClient,
+} from 'viem';
+import { foundry } from 'viem/chains';
 
-import { formatViemError, mergeAbis, redactFromError } from './utils.js';
+import { makeL1HttpTransport } from './client.js';
+import { describeErrorWithoutUrls, formatViemError, mergeAbis, redactFromError } from './utils.js';
 
 describe('mergeAbis', () => {
   it('dedupes identical function items', () => {
@@ -82,6 +91,33 @@ describe('formatViemError', () => {
     const serialized = JSON.stringify({ message: formatted.message, ...(toJson!.call(formatted) as object) });
     expect(serialized.length).toBeLessThan(10_000);
     expect(serialized).not.toContain(hugeRawTxHex);
+  });
+});
+
+describe('describeErrorWithoutUrls', () => {
+  it('leaves out the URL and the body of a request that failed', () => {
+    const error = new HttpRequestError({ url: 'https://rpc.test/v2/SECRETKEY', body: { data: '0xabcdef' } });
+    const description = describeErrorWithoutUrls(error);
+    expect(description).not.toEqual('');
+    expect(description).not.toContain('SECRETKEY');
+    expect(description).not.toContain('0xabcdef');
+  });
+
+  it('describes an estimate that fails since L1 cannot be reached', async () => {
+    const client = createPublicClient({
+      chain: foundry,
+      transport: makeL1HttpTransport(['http://127.0.0.1:1/v2/SECRETKEY']),
+    });
+    const error = await client.estimateGas({ data: '0xabcdef' }).catch(err => err);
+    expect(error).toBeInstanceOf(EstimateGasExecutionError);
+    expect(describeErrorWithoutUrls(error)).toEqual('L1 RPC request failed');
+  });
+
+  it.each([
+    ['an error', new Error('no answer from wss://user:SECRETKEY@rpc.test, giving up')],
+    ['a text', 'no answer from wss://user:SECRETKEY@rpc.test, giving up'],
+  ])('keeps the rest of the message of %s', (_, error) => {
+    expect(describeErrorWithoutUrls(error)).toEqual('no answer from [url] giving up');
   });
 });
 
