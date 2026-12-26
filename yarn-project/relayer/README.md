@@ -32,7 +32,7 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_SETTLEMENT_AMOUNT_WEI` | `--relayer.relayerSettlementAmountWei` | | Settles or collects earlier once it is owed this much, in wei. 0.1 ETH by default |
 | `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.relayerSettlementMaxGasPriceGwei` | | Most to pay per gas for that, however long it takes, and to record proofs. 10 by default |
 | `RELAYER_PROVER_IDS` | `--relayer.relayerProverIds` | | Comma-separated IDs of the provers whose latency tips the relayer settles and collects. The prover of the node by default, if it has one |
-| `RELAYER_RECORD_PROOFS` | `--relayer.relayerRecordProofs` | | Whether to pay to [record proofs](#latency-tips) for those tips. `false` by default |
+| `RELAYER_RECORD_PROOFS` | `--relayer.relayerRecordProofs` | | Whether to pay to [record proofs](#latency-tips) for those tips. By default, only if the node proves for one of those provers |
 
 If `KEY_STORE_DIRECTORY` is set, the accounts and the payee come from the keystore. The publisher variables are then rejected, and `RELAYER_PAYEE_ADDRESS` can only repeat the payee of the keystore. See an [example keystore](../node-keystore/examples/v1/simple-relayer.json).
 
@@ -435,7 +435,15 @@ Settling is not free, and `RELAYER_MIN_PROFIT_WEI` does not include it. Without 
 
 A request can have a tip for the prover that first proves its block. The vault gives it to that prover if it saw the proof before the deadline of the tip, and it only sees a proof when someone settles a request of the epoch or calls `recordProvenCheckpoint`. **That has to happen before the rollup has a proof of a later epoch.** Otherwise nobody can earn the tip any more, unless the vault already saw another proof of the same epoch. Such a tip goes back to the app as soon as someone settles the request, so it does not delay the payment of the execution.
 
-With `RELAYER_RECORD_PROOFS`, the relayer makes that call when a prover of `RELAYER_PROVER_IDS` was first and the tips that depend on it are worth more than the gas. It never pays more per gas than `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`, so tips can be lost while gas costs more. It ignores the tips of requests for executors that are not in `RELAYER_EXECUTION_AUTHORITY_IDS`, since such an executor could keep the vault from ever paying them. It is off by default because it spends ETH now for tips that are collected later. **Without it, a tip is usually lost**, unless someone else records the proof or settles a request of the epoch in time: the next epoch can be proven a few minutes later, and the relayer settles after a week.
+If it records proofs, the relayer makes that call when a prover of `RELAYER_PROVER_IDS` was first and the tips that depend on it are worth more than the gas. It never pays more per gas than `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`, so tips can be lost while gas costs more. It ignores the tips of requests for executors that are not in `RELAYER_EXECUTION_AUTHORITY_IDS`, since such an executor could keep the vault from ever paying them. **Without that call, a tip is usually lost**, unless someone else records the proof or settles a request of the epoch in time: the next epoch can be proven a few minutes later, and the relayer settles after a week.
+
+It spends ETH now for tips that are collected later, so who does it depends on `RELAYER_RECORD_PROOFS`:
+
+| `RELAYER_RECORD_PROOFS` | Records proofs |
+|---|---|
+| Not set | If the node also runs a prover node, and the ID of its prover is in `RELAYER_PROVER_IDS`, as it is by default. A node that only relays does not, even if it collects the tips of provers elsewhere |
+| `true` | Yes. The node does not start if there is no prover to collect tips for |
+| `false` | No |
 
 If you change the ID of your prover, list the old one too in `RELAYER_PROVER_IDS` until its tips are collected.
 

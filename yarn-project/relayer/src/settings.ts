@@ -8,6 +8,7 @@ import {
   type RelayerConfig,
   RelayerConfigError,
   type RelayerL1Config,
+  type RelayerProverConfig,
   type RelayerStorageConfig,
 } from './config.js';
 import { describeError } from './errors.js';
@@ -47,10 +48,7 @@ export type RelayerSettings = RelayerAccounts & {
  * @throws RelayerConfigError with the setting to fix.
  */
 export function resolveRelayerSettings(
-  config: RelayerConfig &
-    RelayerAccountSourceConfig &
-    RelayerStorageConfig &
-    RelayerL1Config & { proverId?: EthAddress },
+  config: RelayerConfig & RelayerAccountSourceConfig & RelayerStorageConfig & RelayerL1Config & RelayerProverConfig,
   keyStoreManager: KeystoreManager | undefined,
 ): RelayerSettings | undefined {
   if (!config.relayerEnabled) {
@@ -70,12 +68,13 @@ export function resolveRelayerSettings(
     maxRetryDelayMs: config.relayerRetryMaxDelayMs,
     executionAuthorityIds: config.relayerExecutionAuthorityIds,
   });
-  const settlement = resolveRelaySettlementConfig(config, getNodeProverId(config.proverId, keyStoreManager));
+  const nodeProverId = getNodeProverId(config.proverId, keyStoreManager);
+  const settlement = resolveRelaySettlementConfig(config, nodeProverId, config.enableProverNode);
   const lookups = { l1Resolvers: config.relayerL1ResolversEnabled, appServers: config.relayerAppServersEnabled };
   return { ...accounts, worker, sender: resolveRelaySenderConfig(config), lookups, settlement };
 }
 
-/** Returns the ID with which the prover of the node proves, or undefined if the node has no prover. */
+/** Returns the ID with which the prover in the accounts of the node proves, or undefined if they have none. */
 function getNodeProverId(
   configured: EthAddress | undefined,
   keyStoreManager: KeystoreManager | undefined,

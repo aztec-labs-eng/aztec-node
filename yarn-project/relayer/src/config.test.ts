@@ -17,6 +17,7 @@ import {
   type RelayerConfig,
   RelayerConfigError,
   type RelayerL1Config,
+  type RelayerProverConfig,
   type RelayerStorageConfig,
   createKeyStoreForRelayer,
   relayerConfigMappings,
@@ -26,7 +27,11 @@ import { resolveRelayerSettings } from './settings.js';
 const vault = EthAddress.random();
 const payee = EthAddress.random();
 /** All the settings of the node that the relayer looks at. */
-type NodeConfig = RelayerConfig & RelayerAccountSourceConfig & RelayerStorageConfig & RelayerL1Config;
+type NodeConfig = RelayerConfig &
+  RelayerAccountSourceConfig &
+  RelayerStorageConfig &
+  RelayerL1Config &
+  RelayerProverConfig;
 
 const web3SignerUrl = 'http://web3signer:9000';
 
@@ -60,7 +65,7 @@ function resolveFromEnv(config: NodeConfig, ...otherRoles: KeyStore[]) {
 
 /** Resolves settings as the node does with a keystore directory. */
 function resolveFromFiles(
-  overrides: Partial<RelayerConfig & RelayerAccountSourceConfig> & { proverId?: EthAddress },
+  overrides: Partial<RelayerConfig & RelayerAccountSourceConfig & RelayerProverConfig>,
   ...keyStores: [KeyStore, ...KeyStore[]]
 ) {
   const config = makeConfig({ keyStoreDirectory: '/keystore', relayerPayeeAddress: undefined, ...overrides });
@@ -257,10 +262,10 @@ describe('relayer configuration', () => {
     const relayer = { payee, publisher: randomKey() };
     const [id, otherId] = [EthAddress.random(), EthAddress.random()];
     const publisher = randomKey();
-    const resolve = (overrides: Partial<NodeConfig> & { proverId?: EthAddress }, keyStore: Partial<KeyStore> = {}) =>
+    const resolve = (overrides: Partial<NodeConfig>, keyStore: Partial<KeyStore> = {}) =>
       resolveFromFiles(overrides, { schemaVersion: 1, ...keyStore, relayer })!.settlement;
 
-    it.each<[string, Partial<NodeConfig> & { proverId?: EthAddress }, Partial<KeyStore>, EthAddress[]]>([
+    it.each<[string, Partial<NodeConfig>, Partial<KeyStore>, EthAddress[]]>([
       ['of nobody without a prover', { proverId: id }, {}, []],
       ['of the prover in the key store', { proverId: otherId }, { prover: { id, publisher } }, [id]],
       ['of the prover with an ID in the configuration', { proverId: id }, { prover: publisher }, [id]],
@@ -269,6 +274,37 @@ describe('relayer configuration', () => {
       ['of nobody if the operator says so', { relayerProverIds: [] }, { prover: publisher }, []],
     ])('collects the tips %s', (_, overrides, keyStore, expected) => {
       expect(resolve(overrides, keyStore).proverIds.map(String)).toEqual(expected.map(String));
+    });
+
+    const proving = { enableProverNode: true };
+    it.each<[string, Partial<NodeConfig>, Partial<KeyStore>, boolean]>([
+      ['if the node proves', proving, { prover: publisher }, true],
+      ['if the node proves with an ID', proving, { prover: { id, publisher } }, true],
+      [
+        'if the operator lists the prover of the node',
+        { ...proving, relayerProverIds: [otherId, id] },
+        { prover: { id, publisher } },
+        true,
+      ],
+      [
+        'if the operator lists only other provers',
+        { ...proving, relayerProverIds: [otherId] },
+        { prover: { id, publisher } },
+        false,
+      ],
+      ['if the operator wants no tips', { ...proving, relayerProverIds: [] }, { prover: publisher }, false],
+      ['if the node only relays', {}, {}, false],
+      ['if the node only relays, for a prover elsewhere', { relayerProverIds: [id] }, {}, false],
+      ['if the keystore has a prover that the node does not run', {}, { prover: publisher }, false],
+      ['if the operator says no', { ...proving, relayerRecordProofs: false }, { prover: publisher }, false],
+      [
+        'if the operator says yes for a prover elsewhere',
+        { relayerRecordProofs: true, relayerProverIds: [id] },
+        {},
+        true,
+      ],
+    ])('decides whether to pay to record proofs %s', (_, overrides, keyStore, expected) => {
+      expect(resolve(overrides, keyStore).recordProofs).toBe(expected);
     });
 
     it('takes prices in gwei', () => {
@@ -281,6 +317,7 @@ describe('relayer configuration', () => {
       ['a negative amount', { relayerSettlementAmountWei: -1n }, /AMOUNT_WEI/],
       ['the zero address as a prover', { relayerProverIds: [EthAddress.ZERO] }, /RELAYER_PROVER_IDS/],
       ['proofs to record without a prover', { relayerRecordProofs: true }, /RELAYER_PROVER_IDS/],
+      ['proofs to record for nobody', { relayerRecordProofs: true, relayerProverIds: [] }, /RELAYER_PROVER_IDS/],
     ])('rejects %s', (_, overrides, message) => {
       expect(() => resolve(overrides)).toThrow(RelayerConfigError);
       expect(() => resolve(overrides)).toThrow(message);

@@ -69,8 +69,11 @@ export type RelayerConfig = {
   relayerSettlementAmountWei: bigint;
   /** IDs of the provers whose latency tips the relayer settles and collects. Defaults to the prover of the node. */
   relayerProverIds?: EthAddress[];
-  /** Whether to record proofs in the vault when that earns a latency tip. */
-  relayerRecordProofs: boolean;
+  /**
+   * Whether to record proofs in the vault when that earns a latency tip. If it is not set, only a node that proves for one
+   * of those provers does.
+   */
+  relayerRecordProofs?: boolean;
 };
 
 /** The settings that say which contract and accounts the relayer uses. */
@@ -88,6 +91,9 @@ export type RelayerAccountSourceConfig = { keyStoreDirectory?: string; web3Signe
 
 /** Settings of the node that say which L1 chain it uses, and how it reaches it. */
 export type RelayerL1Config = { l1ChainId: number; l1RpcUrls: string[] };
+
+/** Settings of the node that say if it proves, and with which ID. */
+export type RelayerProverConfig = { enableProverNode?: boolean; proverId?: EthAddress };
 
 /** Setting of the node that says where it stores its data. */
 export type RelayerStorageConfig = { dataDirectory?: string };
@@ -216,8 +222,10 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   relayerRecordProofs: {
     env: 'RELAYER_RECORD_PROOFS',
     description:
-      'Whether to record proofs in the vault, which costs gas, when a latency tip of RELAYER_PROVER_IDS depends on it.',
-    ...booleanConfigHelper(false),
+      'Whether to pay the gas to record proofs in the vault, when latency tips of RELAYER_PROVER_IDS that are worth more ' +
+      'depend on it. Defaults to true if the node also runs a prover node and its prover is one of them, and to false if not.',
+    parseEnv: booleanConfigHelper().parseEnv,
+    isBoolean: true,
   },
 };
 

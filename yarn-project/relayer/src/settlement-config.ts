@@ -26,7 +26,8 @@ export const DEFAULT_RELAY_SETTLEMENT_CONFIG = {
 
 /**
  * Checks the settings of the settlement.
- * @param nodeProverId - ID of the prover of the node, if it has one.
+ * @param nodeProverId - ID of the prover in the accounts of the node, if they have one.
+ * @param isProving - Whether the node runs that prover.
  * @throws RelayerConfigError with the setting to fix.
  */
 export function resolveRelaySettlementConfig(
@@ -39,12 +40,12 @@ export function resolveRelaySettlementConfig(
     | 'relayerRecordProofs'
   >,
   nodeProverId?: EthAddress,
+  isProving = false,
 ): RelaySettlementConfig {
   const {
     relayerSettlementMaxGasPriceGwei: maxGasPriceGwei,
     relayerSettlementMaxAgeS: maxAgeS,
     relayerSettlementAmountWei: minAmountWei,
-    relayerRecordProofs: recordProofs,
   } = config;
   if (!(maxGasPriceGwei > 0 && Number.isFinite(maxGasPriceGwei))) {
     throw new RelayerConfigError('RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI has to be above 0.');
@@ -59,6 +60,9 @@ export function resolveRelaySettlementConfig(
   if (proverIds.some(id => id.isZero())) {
     throw new RelayerConfigError('RELAYER_PROVER_IDS has the zero address.');
   }
+  // The operator pays now for tips that are collected later, so without a choice only its own proofs justify that.
+  const isOwnProverListed = nodeProverId !== undefined && proverIds.some(id => id.equals(nodeProverId));
+  const recordProofs = config.relayerRecordProofs ?? (isProving && isOwnProverListed);
   if (recordProofs && proverIds.length === 0) {
     throw new RelayerConfigError('RELAYER_RECORD_PROOFS needs a prover. Set RELAYER_PROVER_IDS to its ID.');
   }
