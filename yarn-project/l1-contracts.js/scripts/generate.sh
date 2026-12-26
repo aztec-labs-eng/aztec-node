@@ -16,6 +16,7 @@ contracts=(
   RelayExecutor
   RelayPortalMock
   RelayRequestHarness
+  RelayResolverMock
   RelayRollupMock
   RelayTargetMock
   RelayVault

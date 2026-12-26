@@ -8,7 +8,17 @@ import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { computeSecretHash } from '@aztec-labs/stdlib/hash';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 import { Buffer } from 'buffer';
-import { type Abi, type Hex, concat, hexToNumber, toEventSelector, toFunctionSelector } from 'viem';
+import {
+  type Abi,
+  type Hex,
+  concat,
+  encodeErrorResult,
+  getAddress,
+  hexToNumber,
+  parseAbi,
+  toEventSelector,
+  toFunctionSelector,
+} from 'viem';
 
 import { RELAY_EXECUTOR_ABI, RELAY_EXECUTOR_METADATA_ABI, RELAY_RESOLVER_ABI, RELAY_VAULT_ABI } from './abi.js';
 import {
@@ -47,6 +57,20 @@ import { decodeDebitArgs, encodeDebitArgs } from './debit_call.js';
 import { RelayCodecError } from './errors.js';
 import { type RelayerInputs, buildRelayCall, encodeExecuteCalldata } from './executor.js';
 import { RelayFlag, hasFlag } from './flags.js';
+import {
+  type L2TxRef,
+  type LookupInputs,
+  type RelayContext,
+  encodeResolverCalldata,
+  encodeServerRequest,
+} from './lookup_inputs.js';
+import {
+  buildGatewayRequest,
+  decodeLookupResponse,
+  decodeOffchainLookup,
+  decodeResolverResult,
+  encodeLookupCallback,
+} from './lookup_results.js';
 import {
   type ExecutionPayload,
   RelayPayloadType,
@@ -107,8 +131,24 @@ type ExecuteCase = Case & {
   payee: Hex;
   expected: Record<string, string>;
 };
+type TxRefJson = Record<keyof L2TxRef, string>;
+type LookupInputsCase = Case & {
+  payload: PayloadJson;
+  context: Record<Exclude<keyof RelayContext, 'requestTx'>, string> & { requestTx: TxRefJson };
+  messages: { sourceTx: TxRefJson; messageIndexInTx: string; witness: WitnessJson }[];
+  expected: { serverRequest?: string; resolverCalldata?: Hex };
+};
+type OffchainLookupCase = Case & {
+  lookup: { sender: Hex; urls: string[]; callData: Hex; callbackFunction: Hex; extraData: Hex };
+  response: Hex;
+  expected: { revertData: Hex; requests: { url: string; body?: string }[]; callbackCalldata: Hex };
+};
 type InvalidCase = Case & { operation: string; input: never; reason: string };
 type SelectorEntry = { contract: string; type: string; signature: string; selector: Hex };
+
+const OFFCHAIN_LOOKUP_ABI = parseAbi([
+  'error OffchainLookup(address sender, string[] urls, bytes callData, bytes4 callbackFunction, bytes extraData)',
+]);
 
 const FIXTURES_DIR = 'yarn-project/relay-lib/fixtures/v1';
 
@@ -119,6 +159,7 @@ const requests: { requests: RequestCase[]; withdrawals: WithdrawalCase[] } = rea
 const credits: { secret: Hex; secretHash: Hex; credits: CreditCase[] } = readFixtures('credits');
 const debitCalls: { calls: DebitCase[]; bucketBoundaries: BoundaryCase[] } = readFixtures('debit_calls');
 const executeCalls: { calls: ExecuteCase[] } = readFixtures('execute_calls');
+const lookups: { inputs: LookupInputsCase[]; offchainLookups: OffchainLookupCase[] } = readFixtures('lookups');
 const invalidCases: { cases: InvalidCase[] } = readFixtures('invalid_cases');
 const selectors: { entries: SelectorEntry[] } = readFixtures('abi_selectors');
 
@@ -189,6 +230,37 @@ const parseRelayerInputs = (json: RelayerInputsJson): RelayerInputs => ({
   witnesses: json.witnesses.map(parseWitness),
   relayerResolvedArgs: json.relayerResolvedArgs === undefined ? undefined : hexToBuffer(json.relayerResolvedArgs),
   requestWitness: json.requestWitness && parseWitness(json.requestWitness),
+});
+
+const parseTxRef = (json: TxRefJson): L2TxRef => ({
+  txHash: TxHash.fromString(json.txHash),
+  txIndexInBlock: Number(json.txIndexInBlock),
+  blockHash: Fr.fromHexString(json.blockHash),
+  blockNumber: Number(json.blockNumber),
+  checkpointNumber: Number(json.checkpointNumber),
+  slot: BigInt(json.slot),
+  epoch: BigInt(json.epoch),
+});
+
+const parseLookupInputs = ({ payload, context, messages }: LookupInputsCase): LookupInputs => ({
+  payload: parsePayload(payload),
+  context: {
+    relayRequestId: Fr.fromHexString(context.relayRequestId),
+    app: AztecAddress.fromFieldUnsafe(Fr.fromHexString(context.app)),
+    salt: Fr.fromHexString(context.salt),
+    deadline: BigInt(context.deadline),
+    maxArgsLen: Number(context.maxArgsLen),
+    l1ChainId: BigInt(context.l1ChainId),
+    rollup: EthAddress.fromString(context.rollup),
+    rollupVersion: Number(context.rollupVersion),
+    executor: EthAddress.fromString(context.executor),
+    requestTx: parseTxRef(context.requestTx),
+  },
+  messages: messages.map(({ sourceTx, messageIndexInTx, witness }) => ({
+    sourceTx: parseTxRef(sourceTx),
+    messageIndexInTx: Number(messageIndexInTx),
+    witness: parseWitness(witness),
+  })),
 });
 
 const wordHex = (word: bigint) => new Fr(word).toString();
@@ -342,6 +414,29 @@ function computeExecute(testCase: ExecuteCase) {
   };
 }
 
+const isServerCase = ({ payload }: LookupInputsCase) => payload.payloadType === '0x00030001';
+
+function computeLookupInputs(testCase: LookupInputsCase) {
+  const inputs = parseLookupInputs(testCase);
+  return isServerCase(testCase)
+    ? { serverRequest: encodeServerRequest(inputs) }
+    : { resolverCalldata: encodeResolverCalldata(inputs) };
+}
+
+function computeOffchainLookup({ lookup, response }: OffchainLookupCase) {
+  const { sender, urls, callData, callbackFunction, extraData } = lookup;
+  const revertData = encodeErrorResult({
+    abi: OFFCHAIN_LOOKUP_ABI,
+    args: [getAddress(sender), urls, callData, callbackFunction, extraData],
+  });
+  const decoded = decodeOffchainLookup(hexToBuffer(revertData), urls.length)!;
+  return {
+    revertData,
+    requests: urls.map(url => buildGatewayRequest(url, decoded, 4096)!),
+    callbackCalldata: encodeLookupCallback(decoded, hexToBuffer(response)),
+  };
+}
+
 const computeCredit = ({ app, amount }: Pick<CreditCase, 'app' | 'amount'>) => ({
   content: computeCreditContent(parseApp(app), BigInt(amount)).toString(),
 });
@@ -369,6 +464,11 @@ describe('shared fixtures', () => {
       bucketBoundaries: update(debitCalls.bucketBoundaries, computeBoundary),
     });
     updateFixtures('execute_calls', { ...executeCalls, calls: update(executeCalls.calls, computeExecute) });
+    updateFixtures('lookups', {
+      ...lookups,
+      inputs: update(lookups.inputs, computeLookupInputs),
+      offchainLookups: update(lookups.offchainLookups, computeOffchainLookup),
+    });
   });
 
   describe('requests', () => {
@@ -486,6 +586,47 @@ describe('shared fixtures', () => {
     });
   });
 
+  describe('lookups', () => {
+    const serverCases = lookups.inputs.filter(isServerCase);
+
+    it.each(lookups.inputs)('encodes $name', testCase => {
+      expect(computeLookupInputs(testCase)).toEqual(testCase.expected);
+    });
+
+    it.each(serverCases)('give the values of $name to the server', ({ payload, context, messages, expected }) => {
+      const body = JSON.parse(expected.serverRequest!);
+      const toText = (value: object) =>
+        JSON.parse(JSON.stringify(value), (_, item) => (typeof item === 'number' ? item.toString() : item));
+      const { messages: references, handlerData, ...fixed } = payload;
+      expect(body.version).toBe(1);
+      expect(body.payload).toEqual({
+        ...fixed,
+        messageHashes: references.map(({ hash }) => hash),
+        handlerData: hexToBuffer(handlerData).toString(),
+      });
+      expect(toText(body.context)).toEqual(context);
+      expect(toText(body.messages)).toEqual(messages);
+      // Only the integers above 40 bits are text.
+      expect(typeof body.context.deadline).toBe('number');
+      expect(typeof body.context.l1ChainId).toBe('string');
+      expect(typeof body.context.requestTx.slot).toBe('string');
+      expect(typeof body.context.requestTx.blockNumber).toBe('number');
+    });
+
+    it.each(lookups.offchainLookups)('reads $name', testCase => {
+      const { lookup, expected } = testCase;
+      expect(computeOffchainLookup(testCase)).toEqual(expected);
+      const decoded = decodeOffchainLookup(hexToBuffer(expected.revertData), lookup.urls.length)!;
+      expect(decoded).toEqual({
+        sender: EthAddress.fromString(lookup.sender),
+        urls: lookup.urls,
+        callData: hexToBuffer(lookup.callData),
+        callbackFunction: lookup.callbackFunction,
+        extraData: hexToBuffer(lookup.extraData),
+      });
+    });
+  });
+
   describe('invalid cases', () => {
     const operations: Record<string, (input: never) => unknown> = {
       decodeCore: ({ words }: { words: Hex[] }) => getRelayMode(parseCoreWords(words)),
@@ -515,6 +656,9 @@ describe('shared fixtures', () => {
       computeLedgerMessageLeaf: ({ content, deployment }: { content: Hex; deployment: DeploymentJson }) =>
         computeLedgerMessageLeaf(parseField(content), parseDeployment(deployment)),
       computeCredit,
+      decodeLookupResponse: ({ body }: { body: Hex }) => decodeLookupResponse(hexToBuffer(body)),
+      decodeResolverResult: ({ returnData }: { returnData: Hex }) => decodeResolverResult(hexToBuffer(returnData)),
+      decodeOffchainLookup: ({ revertData }: { revertData: Hex }) => decodeOffchainLookup(hexToBuffer(revertData), 8),
     };
 
     it.each(invalidCases.cases)('rejects $name in $operation', ({ operation, input, reason }) => {

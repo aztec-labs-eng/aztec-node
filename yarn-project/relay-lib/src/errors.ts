@@ -59,6 +59,10 @@ export const RELAY_ERROR_REASONS = [
   'missing_request_witness',
   'unexpected_request_witness',
   'invalid_placeholder',
+  // Lookups of arguments
+  'invalid_lookup_response',
+  'invalid_return_data',
+  'lookup_mismatch',
   // Withdrawals
   'invalid_recipient',
   // Retries

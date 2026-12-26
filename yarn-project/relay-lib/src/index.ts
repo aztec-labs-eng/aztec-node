@@ -12,6 +12,8 @@ export * from './gas.js';
 export * from './gas_coefficients.js';
 export * from './l2_requests.js';
 export * from './ledger.js';
+export * from './lookup_inputs.js';
+export * from './lookup_results.js';
 export * from './payload.js';
 export * from './payload_stream.js';
 export * from './quotes.js';

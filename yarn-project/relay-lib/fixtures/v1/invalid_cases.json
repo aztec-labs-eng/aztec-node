@@ -2111,6 +2111,213 @@
         "amount": "340282366920938463463374607431768211456"
       },
       "reason": "value_out_of_range"
+    },
+    {
+      "name": "response_not_json",
+      "description": "Text instead of JSON",
+      "operation": "decodeLookupResponse",
+      "input": {
+        "body": "0x307861626364"
+      },
+      "reason": "invalid_lookup_response"
+    },
+    {
+      "name": "response_empty",
+      "description": "Nothing",
+      "operation": "decodeLookupResponse",
+      "input": {
+        "body": "0x"
+      },
+      "reason": "invalid_lookup_response"
+    },
+    {
+      "name": "response_array",
+      "description": "An array around the object",
+      "operation": "decodeLookupResponse",
+      "input": {
+        "body": "0x5b7b2264617461223a223078227d5d"
+      },
+      "reason": "invalid_lookup_response"
+    },
+    {
+      "name": "response_null",
+      "description": "No object",
+      "operation": "decodeLookupResponse",
+      "input": {
+        "body": "0x6e756c6c"
+      },
+      "reason": "invalid_lookup_response"
+    },
+    {
+      "name": "response_without_data",
+      "description": "No data",
+      "operation": "decodeLookupResponse",
+      "input": {
+        "body": "0x7b22726573756c74223a223078227d"
+      },
+      "reason": "invalid_lookup_response"
+    },
+    {
+      "name": "response_data_number",
+      "description": "A number as data",
+      "operation": "decodeLookupResponse",
+      "input": {
+        "body": "0x7b2264617461223a31327d"
+      },
+      "reason": "invalid_lookup_response"
+    },
+    {
+      "name": "response_odd_hex",
+      "description": "Half a byte",
+      "operation": "decodeLookupResponse",
+      "input": {
+        "body": "0x7b2264617461223a223078616263227d"
+      },
+      "reason": "invalid_lookup_response"
+    },
+    {
+      "name": "response_no_prefix",
+      "description": "Hex without its prefix",
+      "operation": "decodeLookupResponse",
+      "input": {
+        "body": "0x7b2264617461223a2261626364227d"
+      },
+      "reason": "invalid_lookup_response"
+    },
+    {
+      "name": "response_not_hex",
+      "description": "Another character in the hex",
+      "operation": "decodeLookupResponse",
+      "input": {
+        "body": "0x7b2264617461223a22307861626367227d"
+      },
+      "reason": "invalid_lookup_response"
+    },
+    {
+      "name": "response_line_break",
+      "description": "A line break after the hex",
+      "operation": "decodeLookupResponse",
+      "input": {
+        "body": "0x7b2264617461223a22307861625c6e227d"
+      },
+      "reason": "invalid_lookup_response"
+    },
+    {
+      "name": "response_not_utf8",
+      "description": "Bytes that are not text",
+      "operation": "decodeLookupResponse",
+      "input": {
+        "body": "0x7b2264617461223a223078222c2261223a22ff227d"
+      },
+      "reason": "invalid_lookup_response"
+    },
+    {
+      "name": "result_empty",
+      "description": "What a contract without code returns",
+      "operation": "decodeResolverResult",
+      "input": {
+        "returnData": "0x"
+      },
+      "reason": "invalid_return_data"
+    },
+    {
+      "name": "result_offset_past_end",
+      "description": "An offset after the end",
+      "operation": "decodeResolverResult",
+      "input": {
+        "returnData": "0x00000000000000000000000000000000000000000000000000000000000000400000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "reason": "invalid_return_data"
+    },
+    {
+      "name": "result_huge_offset",
+      "description": "The largest offset",
+      "operation": "decodeResolverResult",
+      "input": {
+        "returnData": "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "reason": "invalid_return_data"
+    },
+    {
+      "name": "result_huge_length",
+      "description": "The largest length",
+      "operation": "decodeResolverResult",
+      "input": {
+        "returnData": "0x0000000000000000000000000000000000000000000000000000000000000020ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "reason": "invalid_return_data"
+    },
+    {
+      "name": "result_truncated",
+      "description": "Fewer bytes than the length says",
+      "operation": "decodeResolverResult",
+      "input": {
+        "returnData": "0x000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000210000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "reason": "invalid_return_data"
+    },
+    {
+      "name": "result_without_length",
+      "description": "No length",
+      "operation": "decodeResolverResult",
+      "input": {
+        "returnData": "0x0000000000000000000000000000000000000000000000000000000000000020"
+      },
+      "reason": "invalid_return_data"
+    },
+    {
+      "name": "lookup_only_selector",
+      "description": "No arguments",
+      "operation": "decodeOffchainLookup",
+      "input": {
+        "revertData": "0x556f1830"
+      },
+      "reason": "invalid_return_data"
+    },
+    {
+      "name": "lookup_dirty_sender",
+      "description": "A sender with more than 20 bytes",
+      "operation": "decodeOffchainLookup",
+      "input": {
+        "revertData": "0x556f1830010000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000a0b4a858010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a00000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "reason": "invalid_return_data"
+    },
+    {
+      "name": "lookup_dirty_callback",
+      "description": "A callback with more than 4 bytes",
+      "operation": "decodeOffchainLookup",
+      "input": {
+        "revertData": "0x556f1830000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000a0b4a858010000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000a00000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "reason": "invalid_return_data"
+    },
+    {
+      "name": "lookup_huge_url_count",
+      "description": "The largest number of URLs",
+      "operation": "decodeOffchainLookup",
+      "input": {
+        "revertData": "0x556f1830000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000a0b4a858010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "reason": "invalid_return_data"
+    },
+    {
+      "name": "lookup_missing_urls",
+      "description": "More URLs than the error has",
+      "operation": "decodeOffchainLookup",
+      "input": {
+        "revertData": "0x556f1830000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000a0b4a858010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a00000000000000000000000000000000000000000000000000000000000000005"
+      },
+      "reason": "invalid_return_data"
+    },
+    {
+      "name": "lookup_urls_past_end",
+      "description": "A list of URLs after the end",
+      "operation": "decodeOffchainLookup",
+      "input": {
+        "revertData": "0x556f18300000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000a0b4a858010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a00000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "reason": "invalid_return_data"
     }
   ]
 }

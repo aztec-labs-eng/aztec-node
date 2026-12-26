@@ -12,6 +12,7 @@ Codec for version 1 of relay requests, by which an L2 contract pays for an L1 ca
 | `ledger` | Selectors of the ledger's debit and withdrawal functions, and of their events, and the terms as Noir takes them |
 | `builders`, `withdrawal` | Requests and withdrawals from what an app wants, checked before the app pays for them |
 | `witness`, `target_args`, `executor` | The call to the L1 executor, and the arguments that the executor passes to the target |
+| `lookup_inputs`, `lookup_results` | What relayers send to the server or L1 contract that has some of the arguments, and how they read the answers |
 | `deployment` | The addresses of the L1 contracts, before they are deployed |
 | `gas`, `gas_coefficients` | The most gas that the executor spends around the target call, what it charges, and the limit of the transactions to it |
 | `quotes` | What a request can cost to its app, what it costs once it ends, and the gas to settle it |
@@ -117,6 +118,17 @@ A request only counts if the transaction sent its payment message, whose hash is
 
 `@aztec-labs/relay-lib/test` has helpers to make transactions with requests.
 
+## Answering lookups
+
+Some requests take arguments that nobody knows when the app makes them, such as a quote. The relayer gets them from a server or an L1 contract just before the execution, and gives both the same: the payload, where the request is in the L2 chain, and the same for each message with its witness. **The request does not commit to the arguments, so the target has to validate them.** Anyone can execute the request with others.
+
+- A server gets a POST with the JSON of `encodeServerRequest`. Integers of more than 40 bits are decimal strings. It has to answer with status 200, content type `application/json`, and the arguments as `{"data":"0xabcd"}`.
+- An L1 contract implements `IRelayResolver` and returns the arguments. It can also revert with the `OffchainLookup` of ERC-3668 to get data from a gateway first. Its `sender` has to be the resolver, and its `callData` the whole `msg.data` of the first call, also in the lookups of a callback. Any other lookup fails before the relayer sends anything.
+- URLs have to be HTTPS on the default port, with a host name. Prefer gateways without `{data}` in the URL, since the calldata can be too long for one.
+- Several relayers can ask for the same request, more than once.
+
+`lookups.json` in the fixtures has examples of both.
+
 ## Gas
 
 An app sets `maxTotalGasLimit` to `computeMaxTotalGasLimit(params, targetGas)`, and the executor gives the target exactly `targetGas`. The difference is the most that the executor can spend around the call, which only depends on what the request commits to. The model is the same in the Solidity library `RelayGasLib` and in the function `max_overhead_gas` of the Noir library, which does not compute charges.
@@ -146,6 +158,7 @@ The formulas hold for any executor with the calldata of `IRelayExecutor`. What d
 | `debit_calls.json` | Arguments of the debit call without the function selector, and the bucket for payloads of boundary sizes |
 | `ledger_selectors.json` | Selectors of the ledger's debit and withdrawal functions, and of their events. A test compares them with the compiled contract. |
 | `execute_calls.json` | Calldata of the executor, and the arguments that the target receives without its selector |
+| `lookups.json` | What a server and a resolver get for a request, the lookups with which a resolver asks for data from gateways, and the requests and calls that result from them |
 | `gas.json` | Coefficients of the executor, and the quotes, metered sections, charges and payments that result from them, with their own inputs to reject. Also how the vault splits what the ledger took for a request, and the most gas that a settlement takes, which `RelaySettlementGas.t.sol` measures. |
 | `invalid_cases.json` | Inputs to reject. `operation` says how to read `input`, and `reason` is the one in `RelayCodecError`. |
 | `abi_selectors.json` | Function selectors and event topics of the L1 contracts. A test compares them, and the interfaces in `abi`, with the compiled ones in `l1-contracts`. |
