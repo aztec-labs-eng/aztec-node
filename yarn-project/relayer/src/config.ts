@@ -279,14 +279,14 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     env: 'RELAYER_SCREENING_LIST_FILE',
     description:
       'File with L1 addresses, one per line. The relayer does not execute a request if any of them takes part in its ' +
-      'call. Read when the node starts.',
+      'call, nor settles one that pays any of them. Read when the node starts.',
   },
   relayerScreeningUrl: {
     env: 'RELAYER_SCREENING_URL',
     description:
-      'URL of a service that has to clear each address that takes part in a call before the relayer executes it. Used as ' +
-      'it is, with one POST request per address. If RELAYER_SCREENING_LIST_FILE is also set, both have to accept a call, ' +
-      'and the list goes first.',
+      'URL of a service that has to clear each address that takes part in a call before the relayer executes it, and ' +
+      'each payee of another relayer before it settles a request. Used as it is, with one POST request per address. If ' +
+      'RELAYER_SCREENING_LIST_FILE is also set, both have to accept an address, and the list goes first.',
     ...secretStringConfigHelper(),
   },
   relayerScreeningApiKey: {

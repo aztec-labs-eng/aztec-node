@@ -174,6 +174,19 @@ describe('ScreeningService', () => {
     expect(await service.screen('a', [good])).toEqual({ status: 'refused', address: good });
   });
 
+  it('does not count the answers for a settlement against any execution, and shares them', async () => {
+    const service = makeService({}, { maxAnswersPerRequest: 10 });
+    const addresses = randomAddresses(10);
+    for (let i = 0; i < 3; i++) {
+      expect(await service.screen(undefined, randomAddresses(10))).toEqual({ status: 'accepted' });
+    }
+    expect(await service.screen(undefined, addresses)).toEqual({ status: 'accepted' });
+    const { length } = server.requests;
+    expect(await service.screen('a', addresses)).toEqual({ status: 'accepted' });
+    expect(server.requests).toHaveLength(length);
+    expect(await service.screen('a', randomAddresses(10))).toEqual({ status: 'accepted' });
+  });
+
   it('does not remember a failure', async () => {
     const [address] = randomAddresses(1);
     const service = makeService();

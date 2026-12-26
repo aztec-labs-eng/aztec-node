@@ -57,6 +57,7 @@ export async function buildSettlementBatch(
     ethPerFeeAsset,
     vault,
     isOurs,
+    canPay = () => true,
     onRefused,
   }: {
     /** Runs a transaction to the vault in the next L1 block. Returns undefined if it reverts. */
@@ -64,6 +65,8 @@ export async function buildSettlementBatch(
     ethPerFeeAsset: bigint;
     vault: EthAddress;
     isOurs: (address: EthAddress) => boolean;
+    /** Whether the batch can pay someone who is not of the operator. Asked about what its last simulation pays. */
+    canPay?: (payee: EthAddress) => boolean;
     onRefused: (item: ReadySettlement) => void;
   },
 ): Promise<SettlementBatch | undefined> {
@@ -95,7 +98,11 @@ export async function buildSettlementBatch(
     }
     const { cost } = batch.call;
     const totalGas = sumBigint(batch.items.map(({ gasUsed }) => gasUsed));
-    items = batch.items.filter(({ income, gasUsed }) => aztecToWei(income, ethPerFeeAsset) * totalGas > cost * gasUsed);
+    items = batch.items.filter(item => {
+      const payee = findOtherPayee(getPayments(batch.call.logs, [item], vault), isOurs);
+      const isWorthIt = aztecToWei(item.income, ethPerFeeAsset) * totalGas > cost * item.gasUsed;
+      return isWorthIt && (!payee || canPay(payee));
+    });
     if (items.length === batch.items.length) {
       return batch;
     }
@@ -106,6 +113,17 @@ export async function buildSettlementBatch(
 /** Sums what some payments give to the operator. */
 export function sumIncome(payments: SettlementPayment[], isOurs: (address: EthAddress) => boolean): bigint {
   return sumBigint(payments.filter(({ beneficiary }) => isOurs(beneficiary)).map(({ amount }) => amount));
+}
+
+/**
+ * Returns who gets the payment of an execution, if it is not the operator. Then all that the operator gets is a latency
+ * tip. The tips of other provers do not count, since a settlement does not send them.
+ */
+export function findOtherPayee(
+  payments: SettlementPayment[],
+  isOurs: (address: EthAddress) => boolean,
+): EthAddress | undefined {
+  return payments.find(({ role, beneficiary }) => role === 'payee' && !isOurs(beneficiary))?.beneficiary;
 }
 
 /** The vault pays once to an address for all its requests in a row. */

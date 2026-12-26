@@ -90,10 +90,15 @@ export class ScreeningService {
 
   /**
    * Asks about the addresses that it does not know yet. Stops at the first one that is refused, or without an answer.
-   * @param requestId - The relay request that needs them.
+   * @param requestId - The relay request whose execution needs them. The answers count for its limit. Without one, there is
+   *   no limit, and the caller must not ask too often.
    * @throws ScreeningServiceError if there is no clear answer about one.
    */
-  public async screen(requestId: string, addresses: readonly Hex[], signal?: AbortSignal): Promise<ServiceVerdict> {
+  public async screen(
+    requestId: string | undefined,
+    addresses: readonly Hex[],
+    signal?: AbortSignal,
+  ): Promise<ServiceVerdict> {
     const now = this.dateProvider.now();
     const pending: Hex[] = [];
     for (const address of addresses) {
@@ -104,14 +109,22 @@ export class ScreeningService {
         return { status: 'refused', address };
       }
     }
-    if ((this.answerCounts.get(requestId) ?? 0) + pending.length > this.limits.maxAnswersPerRequest) {
+    if (requestId !== undefined && this.getAnswerCount(requestId) + pending.length > this.limits.maxAnswersPerRequest) {
       return { status: 'too-many' };
     }
     const address = await this.findRefused(requestId, pending, signal);
     return address ? { status: 'refused', address } : { status: 'accepted' };
   }
 
-  private async findRefused(requestId: string, pending: Hex[], signal?: AbortSignal): Promise<Hex | undefined> {
+  private getAnswerCount(requestId: string): number {
+    return this.answerCounts.get(requestId) ?? 0;
+  }
+
+  private async findRefused(
+    requestId: string | undefined,
+    pending: Hex[],
+    signal?: AbortSignal,
+  ): Promise<Hex | undefined> {
     const { callTimeoutMs, concurrency } = this.limits;
     const done = new AbortController();
     const timeout = AbortSignal.timeout(callTimeoutMs);
@@ -123,7 +136,9 @@ export class ScreeningService {
         try {
           const isCompliant = await this.ask(address, anySignal);
           this.answers.set(address, { isCompliant, expiresAt: this.dateProvider.now() + this.limits.answerTtlMs });
-          this.answerCounts.set(requestId, (this.answerCounts.get(requestId) ?? 0) + 1);
+          if (requestId !== undefined) {
+            this.answerCounts.set(requestId, this.getAnswerCount(requestId) + 1);
+          }
           if (isCompliant) {
             continue;
           }

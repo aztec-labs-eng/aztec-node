@@ -32,12 +32,15 @@ describe('settlement batches', () => {
   let isAccepted: (ids: string[]) => boolean;
   let simulated: string[][];
   let refused: string[];
+  /** Addresses that a batch cannot pay. */
+  let unpayable: EthAddress[];
 
   beforeEach(() => {
     items = [];
     isAccepted = () => true;
     simulated = [];
     refused = [];
+    unpayable = [];
   });
 
   const addItem = (income: bigint, { to = payee, gasUsed = ITEM_GAS } = {}): ReadySettlement => {
@@ -97,7 +100,8 @@ describe('settlement batches', () => {
   const build = async (selected = items) => {
     const isOurs = (address: EthAddress) => address.equals(payee) || address.equals(otherPayee);
     const onRefused = ({ id }: ReadySettlement) => refused.push(id.toString());
-    const batch = await buildSettlementBatch(selected, { simulate, ethPerFeeAsset, vault, isOurs, onRefused });
+    const canPay = (address: EthAddress) => !unpayable.some(other => other.equals(address));
+    const batch = await buildSettlementBatch(selected, { simulate, ethPerFeeAsset, vault, isOurs, canPay, onRefused });
     return batch && { ...batch, ids: batch.items.map(({ id }) => id.toString()) };
   };
 
@@ -138,6 +142,18 @@ describe('settlement batches', () => {
     const good = addItem(AZTEC).id.toString();
     addItem(ITEM_GAS / 2n);
     await expect(build()).resolves.toMatchObject({ ids: [good] });
+    expect(simulated.at(-1)).toEqual([good]);
+  });
+
+  it('leaves out a request if its last simulation pays someone who cannot be paid, whatever it paid before', async () => {
+    const good = addItem(AZTEC).id.toString();
+    const stranger = EthAddress.random();
+    const changed = addItem(AZTEC);
+    unpayable = [stranger];
+    // What the operator gets is a tip, and the other payment is only in the logs of the batch.
+    items[1] = { ...changed, payments: [{ role: 'payee', beneficiary: stranger, amount: 1n }] };
+    await expect(build([items[0], changed])).resolves.toMatchObject({ ids: [good] });
+    expect(simulated).toHaveLength(2);
     expect(simulated.at(-1)).toEqual([good]);
   });
 

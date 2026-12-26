@@ -1,5 +1,6 @@
 import { type L1Attempt, isIrreversibleAttempt } from '@aztec-labs/ethereum/l1-attempts';
 import { sumBigint } from '@aztec-labs/foundation/bigint';
+import { compactArray } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
@@ -11,11 +12,18 @@ import { aztecToWei } from './call-price.js';
 import { describeError } from './errors.js';
 import type { CanonicalL1State } from './l1-state.js';
 import type { OwedSummary, SettlementMetrics, VaultTransactionOutcome } from './metrics.js';
+import type { PayeeScreener, PayeeStatus } from './payee-screener.js';
 import type { ProofRecorder } from './proof-recorder.js';
 import type { RelayPublisherPool } from './publisher-pool.js';
 import type { RelayerComponent, RelayerComponentHealth } from './relayer-service.js';
 import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
-import { type ReadySettlement, buildSettlementBatch, getWorthwhile, selectBatch } from './settlement-batch.js';
+import {
+  type ReadySettlement,
+  buildSettlementBatch,
+  findOtherPayee,
+  getWorthwhile,
+  selectBatch,
+} from './settlement-batch.js';
 import type { RelaySettlementConfig } from './settlement-config.js';
 import type { SettlementTracker } from './settlement-tracker.js';
 import type { VaultSender } from './vault-sender.js';
@@ -35,6 +43,8 @@ export type SettlementWorkerDeps = {
   /** Unset if the operator does not want to pay for that. */
   recorder?: ProofRecorder;
   sender: VaultSender;
+  /** Says who else can be paid. Unset if the operator does not screen anything. */
+  payeeScreener?: PayeeScreener;
   pool: Pick<RelayPublisherPool, 'attempts'>;
   /** Takes the state of the last L1 block, and of the last final one. */
   getL1State: () => Promise<CanonicalL1State>;
@@ -79,7 +89,7 @@ export class SettlementWorker implements RelayerComponent {
   constructor(private readonly deps: SettlementWorkerDeps) {}
 
   public async start(deployment: RelayDeployment): Promise<void> {
-    const { tracker, settlements, sender, payee, config, log, pollIntervalMs } = this.deps;
+    const { tracker, settlements, sender, payeeScreener, payee, config, log, pollIntervalMs } = this.deps;
     this.stopping = new AbortController();
     this.l1 = undefined;
     this.balances = [];
@@ -91,6 +101,7 @@ export class SettlementWorker implements RelayerComponent {
     const payees = await tracker.requests.getPayees();
     this.beneficiaries = [...payees, ...config.proverIds.filter(id => !payees.some(other => other.equals(id)))];
     settlements.start(payees);
+    payeeScreener?.start();
     sender.start(deployment);
     this.running = new RunningPromise(() => this.runPass(), log, pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS);
     this.running.start();
@@ -99,6 +110,7 @@ export class SettlementWorker implements RelayerComponent {
   public async stop(): Promise<void> {
     this.stopping.abort();
     await this.running?.stop();
+    await this.deps.payeeScreener?.stop();
     this.owed = undefined;
   }
 
@@ -279,11 +291,20 @@ export class SettlementWorker implements RelayerComponent {
     );
   }
 
+  /** Returns whether a request can be settled, by who else gets its payment. */
+  private getPayeeStatus({ payments }: ReadySettlement): PayeeStatus {
+    const { settlements, payeeScreener } = this.deps;
+    const payee = findOtherPayee(payments, settlements.isOurs);
+    return payee && payeeScreener ? payeeScreener.getStatus(payee) : 'accepted';
+  }
+
   /** Returns whether to try again on the same L1 block. */
   private async settle(state: CanonicalL1State, getFinalState: () => Promise<CanonicalL1State>): Promise<boolean> {
-    const { settlements, sender, vault, config, log } = this.deps;
+    const { settlements, sender, payeeScreener, vault, config, log } = this.deps;
     const isTimeFor = (ready: ReadySettlement[]) => this.isTimeToSettle(ready, state);
-    if (state.block.number < this.nextBatchBlock || !isTimeFor(settlements.getReady())) {
+    // Those that are held back must not make it time to settle the others.
+    const getPossible = () => settlements.getReady().filter(item => this.getPayeeStatus(item) !== 'held-back');
+    if (state.block.number < this.nextBatchBlock || !isTimeFor(getPossible())) {
       return false;
     }
     const slot = await sender.openSlot(SETTLEMENT_TASK, state, config.maxGasPrice);
@@ -294,22 +315,32 @@ export class SettlementWorker implements RelayerComponent {
       return slot === 'busy';
     }
 
-    const getCandidates = () => getWorthwhile(settlements.getReady(), slot.gasPrice, state.ethPerFeeAsset);
-    if (!isTimeFor(getCandidates())) {
+    const getWorthIt = () => getWorthwhile(getPossible(), slot.gasPrice, state.ethPerFeeAsset);
+    if (!isTimeFor(getWorthIt())) {
       return false;
+    }
+    const { isOurs } = settlements;
+    const unknown = getWorthIt().filter(item => this.getPayeeStatus(item) === 'unknown');
+    payeeScreener?.check(compactArray(selectBatch(unknown).map(({ payments }) => findOtherPayee(payments, isOurs))));
+    const isChecking = payeeScreener?.isChecking ?? false;
+
+    // What is owed to the operator does not wait for the answers about others.
+    const getCandidates = () => getWorthIt().filter(item => this.getPayeeStatus(item) === 'accepted');
+    if (!isTimeFor(getCandidates())) {
+      return isChecking;
     }
     // Others may have settled some of them since they were checked.
     const selected = await settlements.refresh(selectBatch(getCandidates()), state, getFinalState);
     if (!isTimeFor(getCandidates())) {
-      return false;
+      return isChecking;
     }
-    const { isOurs } = settlements;
     const onRefused = ({ id }: ReadySettlement) => settlements.postpone(id);
     const batch = await buildSettlementBatch(selected, {
       simulate: data => sender.simulate(slot, data),
       ethPerFeeAsset: state.ethPerFeeAsset,
       vault,
       isOurs,
+      canPay: address => !payeeScreener || payeeScreener.getStatus(address) === 'accepted',
       onRefused,
     });
     if (!batch) {
@@ -324,7 +355,7 @@ export class SettlementWorker implements RelayerComponent {
       const { items, income, call } = batch;
       log.info(`Settling ${items.length} relay requests`, { ids: items.map(({ id }) => id), income, cost: call.cost });
     }
-    return !isSigned;
+    return !isSigned || isChecking;
   }
 
   /** Makes the tips of a batch as old as their requests, so that they do not wait again once the vault has them. */

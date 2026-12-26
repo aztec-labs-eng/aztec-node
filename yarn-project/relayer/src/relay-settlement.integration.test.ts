@@ -3,6 +3,7 @@ import { OutboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import type { IL1AttemptStore, L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
 import { type RecordingRpcServer, describeWithAnvil, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
 import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import { SecretValue } from '@aztec-labs/foundation/config';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -44,6 +45,7 @@ import {
 } from 'viem';
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
+import { createScreening } from './factory.js';
 import { CanonicalL1State } from './l1-state.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
 import { SettlementMetrics } from './metrics.js';
@@ -52,9 +54,11 @@ import { RelayPublisherPool } from './publisher-pool.js';
 import { MempoolTransport } from './relay-transport.js';
 import { type ExecutionHistory, RequestReservations } from './request-reservations.js';
 import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } from './request-store.js';
+import type { RelayScreeningConfig } from './screening-config.js';
 import type { RelaySettlementConfig } from './settlement-config.js';
 import { SettlementTracker } from './settlement-tracker.js';
 import { SettlementWorker } from './settlement-worker.js';
+import { FakeScreeningService } from './test/fake_screening_service.js';
 import { TestL2Chain } from './test/l2_chain.js';
 import { type RelayL1, getTokens, setVaultFunds, startRelayL1 } from './test/relay_l1.js';
 import { makeCapturedRequest, makeExecutionPayload, makeRelayCore } from './test/requests.js';
@@ -98,7 +102,12 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
   let dataDirectory: string;
   let chain: TestL2Chain;
   let metrics: InMemoryMetrics;
-  let options: RelaySettlementConfig & { accounts: number; payee: EthAddress; executionAuthorityIds: number[] };
+  let options: RelaySettlementConfig & {
+    accounts: number;
+    payee: EthAddress;
+    executionAuthorityIds: number[];
+    screening?: RelayScreeningConfig;
+  };
   let stack: Stack;
 
   /** All that was signed, even if it was not sent. */
@@ -253,6 +262,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       settlements,
       recorder,
       sender,
+      payeeScreener: options.screening && createScreening(options.screening, { dateProvider, log }).payees,
       pool,
       getL1State: () => CanonicalL1State.latest(client, contracts, SLOT_S),
       getFinalL1State: () => CanonicalL1State.finalized(client, contracts, SLOT_S),
@@ -916,6 +926,129 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       });
       return event;
     };
+  });
+
+  describe('with screening', () => {
+    const stranger = EthAddress.random();
+    let service: FakeScreeningService;
+
+    beforeEach(async () => {
+      service = await FakeScreeningService.start();
+    });
+
+    afterEach(async () => {
+      await service.stop();
+    });
+
+    const useScreening = ({ denylist, hasService = true }: { denylist?: EthAddress[]; hasService?: boolean } = {}) =>
+      restart({
+        screening: {
+          maxAddresses: 20,
+          denylist: denylist && new Set(denylist.map(String)),
+          service: hasService ? { url: new SecretValue(service.url) } : undefined,
+        },
+      });
+
+    /** Adds a request that someone else executed, with a tip that our prover wins. */
+    const addOfOthers = async (forPayee = stranger) => {
+      const request = await addRequest('execution', { latencyTip: 500n * AZTEC });
+      await execute(request, forPayee);
+      return request;
+    };
+
+    /** Leaves the requests ready to be settled, with the tips won for good. */
+    const proveAndPass = async (seconds = HOUR_S) => {
+      await prove();
+      await sendFromOthers(l1.contracts.vault.toString(), RECORD_PROOF);
+      await passTime(seconds);
+    };
+
+    /** Gives time to the service to answer, and to the relayer to use what it said. */
+    const mineUntil = (condition: () => Promise<boolean>) =>
+      retryFastUntil(async () => {
+        await mine();
+        return await condition();
+      }, 'the relayer to settle');
+
+    it('leaves out the requests of others whose payee is refused, and settles the rest', async () => {
+      await useScreening();
+      const refused = EthAddress.random();
+      service.refused.add(refused.toString());
+      const [own, accepted, left] = [await addExecuted(), await addOfOthers(), await addOfOthers(refused)];
+      await proveAndPass();
+      await mineUntil(async () => (await isSettled(own)) && (await isSettled(accepted)));
+      await mine(10);
+      await expect(isSettled(left)).resolves.toBe(false);
+      await expect(getTokens(l1, refused)).resolves.toEqual(0n);
+      // Neither the payees of the operator nor any address twice.
+      expect(new Set(service.asked)).toEqual(new Set([stranger.toString(), refused.toString()]));
+      expect(service.asked).toHaveLength(2);
+      expect(stack.worker.getHealth().isWorking).toBe(true);
+
+      // Anyone can settle it, and then the operator collects its tip.
+      await settleFromOthers(left);
+      await mineUntil(async () => (await getTokens(l1, prover)) === 1_000n * AZTEC);
+    });
+
+    it('sends no address anywhere with only a list', async () => {
+      await useScreening({ denylist: [stranger], hasService: false });
+      const other = EthAddress.random();
+      const [listed, accepted] = [await addOfOthers(), await addOfOthers(other)];
+      await proveAndPass();
+      await mine(3);
+      await expect(isSettled(accepted)).resolves.toBe(true);
+      await expect(isSettled(listed)).resolves.toBe(false);
+      expect(service.requests).toEqual([]);
+    });
+
+    it('does not tell the service about a payee in the list', async () => {
+      await useScreening({ denylist: [stranger] });
+      const listed = await addOfOthers();
+      await proveAndPass();
+      await mine(5);
+      await expect(isSettled(listed)).resolves.toBe(false);
+      expect(service.requests).toEqual([]);
+    });
+
+    it('settles what is owed to the operator while the service does not answer', async () => {
+      await useScreening();
+      service.respond = () => {};
+      const [own, ofOthers] = [await addExecuted(), await addOfOthers()];
+      await proveAndPass();
+      await mine(2);
+      await expect(isSettled(own)).resolves.toBe(true);
+      await expect(isSettled(ofOthers)).resolves.toBe(false);
+      expect(stack.worker.getHealth().isWorking).toBe(true);
+    });
+
+    it('asks again a service that failed after some time, and not in every block', async () => {
+      await useScreening();
+      service.respond = res => res.writeHead(400).end();
+      const ofOthers = await addOfOthers();
+      await proveAndPass();
+      await retryFastUntil(() => service.requests.length > 0, 'the first question');
+      await mine(10);
+      expect(service.requests).toHaveLength(1);
+      expect(stack.worker.getHealth()).toMatchObject({ isWorking: true, lastError: undefined });
+
+      service.respond = undefined;
+      await passTime(HOUR_S);
+      await mineUntil(() => isSettled(ofOthers));
+      expect(service.requests).toHaveLength(2);
+    });
+
+    it('does not settle the others early because of an old request that is held back', async () => {
+      await useScreening({ denylist: [stranger], hasService: false });
+      await restart({ minAmountWei: 10n ** 30n });
+      const listed = await addOfOthers();
+      await proveAndPass(WEEK_S);
+      const own = await addExecuted();
+      await prove();
+      await mine(5);
+      expect(getSent()).toEqual([]);
+      await expect(isSettled(own)).resolves.toBe(false);
+      await expect(isSettled(listed)).resolves.toBe(false);
+    });
   });
 
   describe('of the accounts', () => {

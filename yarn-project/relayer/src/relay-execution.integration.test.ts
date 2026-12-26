@@ -65,7 +65,7 @@ import { ArgsLookups } from './args-lookups.js';
 import { RelayCallAssembler } from './call-assembler.js';
 import { RelayCallSimulator } from './call-simulator.js';
 import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
-import { createCallScreener } from './factory.js';
+import { createScreening } from './factory.js';
 import { HttpHandler } from './http-handler.js';
 import { L1RelaySender, type RelaySpendLimit } from './l1-relay-sender.js';
 import { CanonicalL1State } from './l1-state.js';
@@ -333,7 +333,9 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         sender,
         assembler: new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup }),
         lookups: new ArgsLookups(handlers, dateProvider),
-        simulator: new RelayCallSimulator(options.screening && createCallScreener(options.screening, dateProvider)),
+        simulator: new RelayCallSimulator(
+          options.screening && createScreening(options.screening, { dateProvider, log }).calls,
+        ),
         blockSource: { getL2Tips, getBlockData: (query: BlockQuery) => chain.getBlockData(query) },
         getL1State,
         config: resolveRelayWorkerConfig(),

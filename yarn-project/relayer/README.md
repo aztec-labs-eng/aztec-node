@@ -33,7 +33,7 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.relayerSettlementMaxGasPriceGwei` | | Most to pay per gas for that, however long it takes, and to record proofs. 10 by default |
 | `RELAYER_PROVER_IDS` | `--relayer.relayerProverIds` | | Comma-separated IDs of the provers whose latency tips the relayer settles and collects. The prover of the node by default, if it has one |
 | `RELAYER_RECORD_PROOFS` | `--relayer.relayerRecordProofs` | | Whether to pay to [record proofs](#latency-tips) for those tips. By default, only if the node proves for one of those provers |
-| `RELAYER_SCREENING_LIST_FILE` | `--relayer.relayerScreeningListFile` | | File with the L1 addresses that no executed call can have. Not set by default. See [Screening](#screening) |
+| `RELAYER_SCREENING_LIST_FILE` | `--relayer.relayerScreeningListFile` | | File with the L1 addresses that no executed call can have, and that no settlement can pay. Not set by default. See [Screening](#screening) |
 | `RELAYER_SCREENING_URL` | `--relayer.relayerScreeningUrl` | | URL of a service that has to clear every address of a call. Not set by default |
 | `RELAYER_SCREENING_API_KEY`, `RELAYER_SCREENING_CHAIN`, `RELAYER_SCREENING_VERIFICATION_HASH` | `--relayer.relayerScreeningApiKey`, `--relayer.relayerScreeningChain`, `--relayer.relayerScreeningVerificationHash` | | What to send to that service besides the address. Rejected without its URL |
 | `RELAYER_SCREENING_METHOD` | `--relayer.relayerScreeningMethod` | | How to find the addresses: `simulateV1`, the default, or `trace` |
@@ -323,7 +323,7 @@ Calls are code of strangers, who can want to use up the quota of the service or 
 - **Per call**: 12 seconds, with 4 addresses at once.
 - **Per request**: 16 times `RELAYER_SCREENING_MAX_ADDRESSES` answers in all. The request is not tried again after that.
 - **Per L1 block**, there is no limit for the service alone. The [work of the worker](#limits) allows for 32 calls, with up to `RELAYER_SCREENING_MAX_ADDRESSES` new addresses each. That is 2,048 with the default, if every call offers enough and one of its addresses is refused last.
-- **Answers are used again for 5 minutes**, also in other calls. So the service can take that long to have an effect on an address that it had cleared. Failures are not remembered.
+- **Answers are used again for 5 minutes**, also in other calls, and up to one more for a settlement. So the service can take that long to have an effect on an address that it had cleared. Failures are not remembered.
 
 ### What a trace costs
 
@@ -335,12 +335,23 @@ Calls are code of strangers, who can want to use up the quota of the service or 
 
 For an RPC without JavaScript tracers, `RELAYER_SCREENING_TRACE_MAX_GAS` replaces that check with a limit on the gas of the transaction, and **the operator accepts what a trace with that gas can take**. In geth, a target took 0.3 GB with 50,000 gas, 0.9 GB with 100,000 and 2.6 GB with 200,000. The limit counts the whole transaction, with what the executor and the proofs of its messages take. So one that is low enough to be safe refuses most honest calls, for good.
 
+### Screening of settlements
+
+A [settlement](#getting-paid) can pay the relayer of someone else: a prover of the operator won the latency tip of a request that the other relayer executed, and both are paid when it is settled. So the same list and service also check that payee. This does not depend on `RELAYER_SCREENING_METHOD`, and also applies with the route `none`.
+
+- **A request whose payee is refused, or without a clear answer, is left out**, and the others are settled. The payees in a batch are checked again in the events of its last simulation, right before it is signed.
+- **What pays only the operator does not wait for the service**, which is asked in the background and only when the request would be settled otherwise. The payees of the operator are never checked.
+- After a refusal or a failure, the relayer asks again after 5 minutes, then 10, up to 6 hours. A payee in the list is out until the node restarts with another list. None of this changes the state of the relayer.
+- **The operator gives up the latency tip meanwhile.** It stays in the vault, and anyone else can settle the request. The relayer then collects the tip as usual. Until that, `aztec.relayer.settlement.owed` includes it and `is_done` stays at 0.
+
+A stranger can make the relayer ask about new payees, but only with requests whose tip was won by a prover of the operator and is worth more than half of the gas to settle them. It asks about 20 payees at a time, 4 at once. These answers do not count for the limit of any execution.
+
 ### What it does not promise
 
 - **The block can be different from the check.** Other transactions can come first, and a target can tell a simulation from a real block. The transaction that is mined can then reach addresses that nobody looked at. A `private` route makes this less likely, not impossible.
 - With `simulateV1`, an address that is called and leaves no log is not seen, if it is not in a transfer either. Nor is the one whose code runs in an account that delegates to it with EIP-7702.
 - Neither method sees addresses that are only in the arguments or in the storage of a contract, or tokens that do not emit the standard events.
-- **Only executions are screened.** The transactions that [settle, collect and record proofs](#getting-paid) are not. A batch of settlements can pay the relayer of someone else, if a prover of the operator won a latency tip of a request that the other relayer executed.
+- Of the [settlements](#screening-of-settlements), only who else they pay is screened. A settlement can also give credit back to an app on L2, and count tips and fees as balances of others in the vault, which it does not send. The transactions that collect and record proofs are not screened, since they pay the operator or nobody.
 - The servers that give [arguments](#arguments-from-elsewhere) are asked before the call exists, and so before it is screened.
 
 ## Execution
@@ -563,7 +574,7 @@ While the relayer cannot read L1 or the store, all of them except `is_done` keep
 1. Set `RELAYER_EXECUTION_ROUTE` to `none` and restart the node, so that it does not execute more requests. If it collects the tips of a prover, stop that prover too.
 2. Leave the relayer on, with its accounts and its data directory, until `aztec.relayer.settlement.is_done` has been 1 for an hour. A tip only counts once the proof that won it is final on L1, which takes about 15 minutes.
 
-What costs more gas than it is worth is not settled or collected, so `is_done` can stay at 0. In that case `pending_count` is equal to `open_count`, and `owed` is what you give up if you stop. Tips worth less than 40,000 gas do not count, so do not stop the relayer while gas is much more expensive than usual.
+What costs more gas than it is worth is not settled or collected, nor is what the [screening](#screening-of-settlements) leaves out, so `is_done` can stay at 0. In that case `pending_count` is equal to `open_count`, and `owed` is what you give up if you stop. Tips worth less than 40,000 gas do not count, so do not stop the relayer while gas is much more expensive than usual.
 
 ## Adding components
 

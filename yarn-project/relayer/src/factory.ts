@@ -29,6 +29,7 @@ import { CanonicalL1State } from './l1-state.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
 import { RelaySenderMetrics, SettlementMetrics } from './metrics.js';
 import { OxideChain, type OxideChainDeps, type RelayerWorldState } from './oxide-chain.js';
+import { PayeeScreener } from './payee-screener.js';
 import { ProofRecorder } from './proof-recorder.js';
 import { RelayPublisherPool } from './publisher-pool.js';
 import { MempoolTransport, createRelayTransport } from './relay-transport.js';
@@ -139,6 +140,8 @@ export function createRelayer(
     dateProvider,
     log: log.createChild('execution-follower'),
   });
+  const screening =
+    settings.screening && createScreening(settings.screening, { dateProvider, log: log.createChild('screening') });
   const createWorker = (senderConfig: RelaySenderConfig) =>
     new RelayWorker({
       tracker: requestTracker,
@@ -154,7 +157,7 @@ export function createRelayer(
         dateProvider,
         log: log.createChild('outbound'),
       }),
-      simulator: new RelayCallSimulator(settings.screening && createCallScreener(settings.screening, dateProvider)),
+      simulator: new RelayCallSimulator(screening?.calls),
       sender: new L1RelaySender({
         pool: publisherPool,
         tracker: requestTracker,
@@ -201,6 +204,7 @@ export function createRelayer(
     }),
     recorder,
     sender: vaultSender,
+    payeeScreener: screening?.payees,
     pool: publisherPool,
     getL1State,
     getFinalL1State,
@@ -236,16 +240,17 @@ export function createRelayer(
   return new RelayerService({ settings, checkKeyStore, verifyDeployment, components, telemetry, dateProvider, log });
 }
 
-/** Creates the screener that the operator chose. */
-export function createCallScreener(config: RelayScreeningConfig, dateProvider: DateProvider): CallScreener {
-  const { maxAddresses, denylist, service, tracer } = config;
+/** Creates what screens the executions and the settlements, with the list and the service that the operator chose. */
+export function createScreening(
+  { maxAddresses, denylist, service: serviceConfig, tracer }: RelayScreeningConfig,
+  { dateProvider, log }: { dateProvider: DateProvider; log: Logger },
+): { calls: CallScreener; payees: PayeeScreener } {
   const maxAnswersPerRequest = ANSWERS_PER_SCREENED_ADDRESS * maxAddresses;
-  return new CallScreener({
-    maxAddresses,
-    denylist,
-    service: service && new ScreeningService(service, dateProvider, { maxAnswersPerRequest }),
-    tracer: tracer && new CallTracer(tracer),
-  });
+  const service = serviceConfig && new ScreeningService(serviceConfig, dateProvider, { maxAnswersPerRequest });
+  return {
+    calls: new CallScreener({ maxAddresses, denylist, service, tracer: tracer && new CallTracer(tracer) }),
+    payees: new PayeeScreener({ denylist, service, dateProvider, log }),
+  };
 }
 
 function getPublisherConfig(config: L1TxUtilsConfig) {
