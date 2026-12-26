@@ -111,7 +111,10 @@ describe('RelayWorker', () => {
       tracker,
       reservations,
       sender,
-      assembler: new RelayCallAssembler(chain, EthAddress.random()),
+      assembler: new RelayCallAssembler(chain, EthAddress.random(), {
+        ...deployment,
+        rollupAddress: l1.contracts.rollup,
+      }),
       simulator: new RelayCallSimulator(),
       blockSource,
       getL1State: () => CanonicalL1State.latest(client, l1.contracts, SLOT_S),

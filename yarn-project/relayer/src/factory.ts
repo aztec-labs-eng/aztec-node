@@ -125,7 +125,7 @@ export function createRelayer(
     new RelayWorker({
       tracker: requestTracker,
       reservations,
-      assembler: new RelayCallAssembler(blockSource, settings.payee),
+      assembler: new RelayCallAssembler(blockSource, settings.payee, node),
       simulator: new RelayCallSimulator(),
       sender: new L1RelaySender({
         pool: publisherPool,

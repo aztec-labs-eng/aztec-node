@@ -45,7 +45,8 @@ export const DEFAULT_OUTBOUND_LIMITS: OutboundLimits = {
 };
 
 const HTTPS_PORT = 443;
-const MAX_URL_LENGTH = 16 * 1024;
+/** Longest URL of a request, in characters. */
+export const MAX_URL_LENGTH = 16 * 1024;
 const MAX_HEADER_BYTES = 16 * 1024;
 /** What a connection can receive besides the body: headers, interim responses, and the sizes of the chunks. */
 const MAX_OVERHEAD_BYTES = 2 * MAX_HEADER_BYTES;

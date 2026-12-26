@@ -11,7 +11,7 @@ import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { ExecutionPayload, RelayDeployment, RelayTerms } from '@aztec-labs/relay-lib';
 import { type BlockData, BlockHash, type BlockQuery } from '@aztec-labs/stdlib/block';
-import { getSlotRangeForEpoch } from '@aztec-labs/stdlib/epoch-helpers';
+import { EmptyL1RollupConstants, type L1RollupConstants, getSlotRangeForEpoch } from '@aztec-labs/stdlib/epoch-helpers';
 import {
   type L2ToL1MembershipWitness,
   computeEpochOutHash,
@@ -20,6 +20,7 @@ import {
 import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
 import { BlockHeader, type IndexedTxEffect, TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 
+import type { InclusionSource } from '../lookup-inputs.js';
 import type { MessageSource } from '../message-witnesses.js';
 import type { RelayCandidate } from '../request.js';
 import { makeCapturedRequest } from './requests.js';
@@ -30,7 +31,7 @@ const EPOCH = EpochNumber(3);
  * An L2 chain whose only epoch has a transaction per block and a block per checkpoint. Finds the roots of the epoch in
  * the Outbox, as the node does.
  */
-export class TestL2Chain implements MessageSource {
+export class TestL2Chain implements MessageSource, InclusionSource {
   public provenBlock = 0;
   public finalBlock = 0;
   /** Number of witnesses that were built, each of which costs the node a lot of work. */
@@ -138,7 +139,9 @@ export class TestL2Chain implements MessageSource {
   }
 
   public getBlockData(query: BlockQuery): Promise<BlockData | undefined> {
-    const tx = 'number' in query ? this.txs.at(query.number - 1) : undefined;
+    const tx = this.txs.find(({ l2BlockNumber, l2BlockHash }) =>
+      'hash' in query ? l2BlockHash.equals(query.hash) : 'number' in query && l2BlockNumber === query.number,
+    );
     return Promise.resolve(
       tx && {
         header: BlockHeader.empty(),
@@ -148,6 +151,10 @@ export class TestL2Chain implements MessageSource {
         indexWithinCheckpoint: IndexWithinCheckpoint(0),
       },
     );
+  }
+
+  public getL1Constants(): Promise<L1RollupConstants> {
+    return Promise.resolve({ ...EmptyL1RollupConstants, epochDuration: 2 });
   }
 
   public getBlockHash(blockNumber: number): string | undefined {

@@ -263,7 +263,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         tracker,
         reservations,
         sender,
-        assembler: new RelayCallAssembler(chain, payee),
+        assembler: new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup }),
         simulator: new RelayCallSimulator(),
         blockSource: { getL2Tips, getBlockData: (query: BlockQuery) => chain.getBlockData(query) },
         getL1State,

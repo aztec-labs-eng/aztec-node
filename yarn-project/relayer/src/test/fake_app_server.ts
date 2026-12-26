@@ -4,6 +4,8 @@ import { type Server, createServer } from 'https';
 import type { AddressInfo, Socket } from 'net';
 import type { TLSSocket } from 'tls';
 
+import { type OpenConnection, openConnection } from '../public-connection.js';
+
 /** Certificate of all the servers, for names directly under `one.test`, `two.test` and `three.test`. Signs itself. */
 export const TEST_CERTIFICATE = `-----BEGIN CERTIFICATE-----
 MIIBuDCCAV6gAwIBAgIUfLWN/wImAoA1t/VRlcQ2aisBChcwCgYIKoZIzj0EAwIw
@@ -78,4 +80,14 @@ export class FakeAppServer {
     this.sockets.forEach(socket => socket.destroy());
     await new Promise(resolve => this.server.close(resolve));
   }
+}
+
+/** Returns what takes the connections of an outbound client to a server of a test, instead of the public Internet. */
+export function createTestConnector(getServer: (hostname: string) => FakeAppServer): OpenConnection {
+  return (hostname, _port, signal) =>
+    openConnection(hostname, getServer(hostname).port, signal, {
+      resolve: () => Promise.resolve([{ address: '127.0.0.1', family: 4 }]),
+      isAllowed: address => address === '127.0.0.1',
+      ca: TEST_CERTIFICATE,
+    });
 }

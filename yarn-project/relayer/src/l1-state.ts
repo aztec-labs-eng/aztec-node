@@ -1,3 +1,4 @@
+import { isTransientL1RpcError } from '@aztec-labs/ethereum/client';
 import { OutboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import { isInsufficientFundsRpcError } from '@aztec-labs/ethereum/l1-tx-utils';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
@@ -6,7 +7,17 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { getErrorCause } from '@aztec-labs/foundation/types';
 import { type OutboxWitness, RELAY_EXECUTOR_ABI, RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
-import { type Block, type Hex, type Log, MethodNotFoundRpcError, MethodNotSupportedRpcError, zeroAddress } from 'viem';
+import {
+  type Block,
+  type Hex,
+  type Log,
+  MethodNotFoundRpcError,
+  MethodNotSupportedRpcError,
+  RpcRequestError,
+  isHex,
+  numberToHex,
+  zeroAddress,
+} from 'viem';
 
 import { RelayRejectedError } from './rejection.js';
 
@@ -46,6 +57,9 @@ export type SimulatedTransaction = {
   /** Includes those of contracts that strangers chose, so there can be tens of thousands. Do not keep them. */
   logs: Log[];
 };
+
+/** What a call that only reads returned, or its revert data. */
+export type CallResult = Pick<SimulatedTransaction, 'status' | 'data'>;
 
 /**
  * The state that a block of the L1 chain left, on which calls are assembled and simulated. Its values are from that
@@ -212,6 +226,27 @@ export class CanonicalL1State {
   public async isLatest(): Promise<boolean> {
     const { hash } = await this.client.getBlock({ blockTag: 'latest', includeTransactions: false });
     return hash === this.block.hash;
+  }
+
+  /**
+   * Runs a call that only reads, in the block of this state. Unlike the calls of viem, never follows the lookups of
+   * ERC-3668, which would send requests to servers that the contract chooses.
+   */
+  public async call({ to, data, gasLimit }: SimulatedCall): Promise<CallResult> {
+    try {
+      const result = await this.client.request({
+        method: 'eth_call',
+        params: [{ to, data, gas: numberToHex(gasLimit) }, { blockHash: this.block.hash }],
+      });
+      return { status: 'success', data: result };
+    } catch (err) {
+      // L1 nodes do not agree on the code of a call that reverts or runs out of gas.
+      const answer = getErrorCause(err, RpcRequestError);
+      if (!answer || isTransientL1RpcError(err)) {
+        throw err;
+      }
+      return { status: 'failure', data: isHex(answer.data) ? answer.data : '0x' };
+    }
   }
 
   /**

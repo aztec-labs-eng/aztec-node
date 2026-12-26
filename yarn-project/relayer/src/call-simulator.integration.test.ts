@@ -227,7 +227,7 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
 
   beforeEach(async () => {
     chain = new TestL2Chain(new OutboxContract(client, contracts.outbox));
-    assembler = new RelayCallAssembler(chain, payee);
+    assembler = new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup });
     simulator = new RelayCallSimulator();
     deadline = (await client.getBlock()).timestamp + DAY;
   });

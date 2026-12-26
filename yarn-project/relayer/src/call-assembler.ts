@@ -2,6 +2,7 @@ import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import {
   type ExecutionPayload,
+  type LookupInputs,
   RelayCodecError,
   type RelayErrorReason,
   type RelayTerms,
@@ -13,10 +14,12 @@ import {
   unpackRelayTerms,
 } from '@aztec-labs/relay-lib';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import type { Buffer } from 'buffer';
+import { Buffer } from 'buffer';
 import type { Hex } from 'viem';
 
+import type { NodeDeployment } from './deployment.js';
 import type { CanonicalL1State, OutboxRoot } from './l1-state.js';
+import { type InclusionSource, buildLookupInputs } from './lookup-inputs.js';
 import { type MessageSource, MessageWitnessFinder } from './message-witnesses.js';
 import { RelayRejectedError, type RelayResult, toRelayResult } from './rejection.js';
 import type { IncludedRelayRequest, RelayCandidate } from './request.js';
@@ -54,17 +57,21 @@ export type AssembledRelayCall = Readonly<{
 export class RelayCallAssembler {
   private readonly witnessFinder: MessageWitnessFinder;
 
-  /** @param payee - Receives what the vault pays for the calls. */
+  /**
+   * @param payee - Receives what the vault pays for the calls.
+   * @param deployment - The rollup that the requests come from.
+   */
   constructor(
-    messageSource: MessageSource,
+    private readonly blockSource: MessageSource & InclusionSource,
     private readonly payee: EthAddress,
+    private readonly deployment: Pick<NodeDeployment, 'l1ChainId' | 'rollupVersion' | 'rollupAddress'>,
   ) {
-    this.witnessFinder = new MessageWitnessFinder(messageSource);
+    this.witnessFinder = new MessageWitnessFinder(blockSource);
   }
 
   /**
    * Builds the call of a request, after checking all that can be known without running it. Never throws.
-   * @param resolvedArgs - What a resolver returned. Must be set exactly when the flags of the payload ask for it.
+   * @param resolvedArgs - What the lookup of its arguments returned. Must be set exactly when the flags of the payload ask for it.
    */
   public assemble(
     candidate: RelayCandidate,
@@ -74,25 +81,30 @@ export class RelayCallAssembler {
     return toRelayResult(() => this.tryAssemble(candidate, state, resolvedArgs));
   }
 
+  /**
+   * Collects what the server or the L1 contract of a request needs to return its arguments, after the same checks. So
+   * nothing is asked for a request that could not be executed whatever the answer is. Never throws.
+   */
+  public getLookupInputs(candidate: RelayCandidate, state: CanonicalL1State): Promise<RelayResult<LookupInputs>> {
+    return toRelayResult(async () => {
+      const { request, payload } = candidate;
+      const { terms, executor, found } = await this.checkAndFindWitnesses(candidate, state);
+      const { witnesses, requestWitness } = found;
+      buildCall(request, payload, { witnesses, requestWitness, relayerResolvedArgs: Buffer.alloc(0) });
+      const requestTx = await this.witnessFinder.getRequestTx(request);
+      const context = { terms, executor: EthAddress.fromString(executor), deployment: this.deployment };
+      return buildLookupInputs(candidate, context, requestTx, found, this.blockSource);
+    });
+  }
+
   private async tryAssemble(
-    { request, payload }: RelayCandidate,
+    candidate: RelayCandidate,
     state: CanonicalL1State,
     resolvedArgs: Buffer | undefined,
   ): Promise<AssembledRelayCall> {
-    const terms = unpackRelayTerms(request.core);
-    if (state.nextBlock.timestamp > terms.deadline) {
-      // A reorg can take the time back a little. The store closes the request once its deadline is final.
-      throw new RelayRejectedError(
-        'expired',
-        'new-state',
-        `The deadline ${terms.deadline} is before the next L1 block`,
-      );
-    }
-    const gasLimit = computeGasLimit(terms, payload);
-    const executor = await getExecutor(request.id, terms, payload, state);
-
-    // The witnesses go last, since they are by far the most work.
-    const { witnesses, requestWitness, roots } = await this.witnessFinder.find({ request, payload }, state);
+    const { request, payload } = candidate;
+    const { terms, gasLimit, executor, found } = await this.checkAndFindWitnesses(candidate, state);
+    const { witnesses, requestWitness, roots } = found;
     const inputs = { witnesses, requestWitness, relayerResolvedArgs: resolvedArgs };
     const data = encodeExecuteCalldata(buildCall(request, payload, inputs), this.payee);
     const netRelayTip = await computeNetRelayTip(terms, state);
@@ -109,6 +121,24 @@ export class RelayCallAssembler {
       roots: Object.freeze(roots),
       state,
     });
+  }
+
+  private async checkAndFindWitnesses({ request, payload }: RelayCandidate, state: CanonicalL1State) {
+    const terms = unpackRelayTerms(request.core);
+    if (state.nextBlock.timestamp > terms.deadline) {
+      // A reorg can take the time back a little. The store closes the request once its deadline is final.
+      throw new RelayRejectedError(
+        'expired',
+        'new-state',
+        `The deadline ${terms.deadline} is before the next L1 block`,
+      );
+    }
+    const gasLimit = computeGasLimit(terms, payload);
+    const executor = await getExecutor(request.id, terms, payload, state);
+
+    // The witnesses go last, since they are by far the most work.
+    const found = await this.witnessFinder.find({ request, payload }, state);
+    return { terms, gasLimit, executor, found };
   }
 }
 

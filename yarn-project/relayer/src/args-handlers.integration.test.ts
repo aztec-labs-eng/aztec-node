@@ -1,0 +1,448 @@
+import { OutboxContract } from '@aztec-labs/ethereum/contracts';
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { hexToBuffer } from '@aztec-labs/foundation/string';
+import { RelayResolverMockAbi, RelayResolverMockBytecode } from '@aztec-labs/l1-contracts.js';
+import {
+  type ExecutionPayload,
+  type LookupInputs,
+  type MessageReference,
+  RelayFlag,
+  RelayPayloadType,
+  encodeResolverCalldata,
+  encodeServerRequest,
+} from '@aztec-labs/relay-lib';
+import { jest } from '@jest/globals';
+import { Buffer } from 'buffer';
+import type { RequestListener } from 'http';
+import { type Hex, decodeAbiParameters, encodeAbiParameters, encodeErrorResult, parseAbiParameters } from 'viem';
+
+import type { ArgsHandler } from './args-handler.js';
+import { RelayCallAssembler } from './call-assembler.js';
+import { HttpHandler } from './http-handler.js';
+import { CanonicalL1State } from './l1-state.js';
+import { DEFAULT_OUTBOUND_LIMITS, OutboundClient } from './outbound-client.js';
+import { RelayRejectedError, type RelayResult } from './rejection.js';
+import type { RelayCandidate } from './request.js';
+import { L1ResolverHandler } from './resolver-handler.js';
+import { FakeAppServer, createTestConnector } from './test/fake_app_server.js';
+import { TestL2Chain } from './test/l2_chain.js';
+import { makeLongContract, makeRawContract } from './test/raw_contract.js';
+import { type RelayL1, startRelayL1 } from './test/relay_l1.js';
+import { makeExecutionPayload } from './test/requests.js';
+
+const DAY = 24n * 3600n;
+const URL = 'https://app.one.test/quote?pair=a%2Fb';
+
+describe('handlers of arguments', () => {
+  let l1: RelayL1;
+  let snapshot: Hex;
+  let resolver: EthAddress;
+  let chain: TestL2Chain;
+  let assembler: RelayCallAssembler;
+  let deadline: bigint;
+
+  let server: FakeAppServer;
+  let attempts: number;
+  let client: OutboundClient;
+  let stopping: AbortController;
+
+  const getState = () => CanonicalL1State.latest(l1.publicClient, l1.contracts, 12);
+
+  const makePayload = (overrides: Partial<ExecutionPayload> = {}): ExecutionPayload => ({
+    ...makeExecutionPayload(),
+    payloadType: RelayPayloadType.L1_RESOLVER,
+    flags: RelayFlag.RESOLVED_ARGS,
+    handlerData: resolver.toBuffer(),
+    ...overrides,
+  });
+
+  const makeHttpPayload = (url = URL) =>
+    makePayload({ payloadType: RelayPayloadType.PLAIN_HTTP, handlerData: Buffer.from(url) });
+
+  const addRequest = (payload = makePayload(), messages: Fr[] = [], maxArgsLen = 4096) =>
+    chain.addRequest(l1.deployment, payload, { deadline, maxArgsLen, maxTotalGasLimit: 900_000 }, messages);
+
+  const getInputs = async (candidate: RelayCandidate): Promise<LookupInputs> =>
+    getValue(await assembler.getLookupInputs(candidate, await getState()));
+
+  const getValue = <T>(result: RelayResult<T>): T => {
+    if (result.status === 'rejected') {
+      throw new Error(`Rejected: ${JSON.stringify(result.rejection)}`);
+    }
+    return result.value;
+  };
+
+  const lookUp = async (payload: ExecutionPayload, handler: ArgsHandler): Promise<Buffer> => {
+    const candidate = addRequest(payload);
+    const state = await getState();
+    const inputs = getValue(await assembler.getLookupInputs(candidate, state));
+    return handler.lookUp({ request: candidate.request, inputs, state, signal: stopping.signal });
+  };
+  const askServer = (url?: string) => lookUp(makeHttpPayload(url), new HttpHandler(client));
+  const askResolver = (overrides?: Partial<ExecutionPayload>) =>
+    lookUp(makePayload(overrides), new L1ResolverHandler(client));
+
+  const getFailure = async (result: Promise<Buffer>): Promise<RelayRejectedError> => {
+    const err = await result.then(
+      () => undefined,
+      err => err,
+    );
+    expect(err).toBeInstanceOf(RelayRejectedError);
+    return err;
+  };
+
+  const respondWith =
+    (body: string, status = 200, headers: Record<string, string> = { 'content-type': 'application/json' }) =>
+    (_: unknown, res: Parameters<RequestListener>[1]) =>
+      res.writeHead(status, headers).end(body);
+
+  const setGateways = async (urls: string[], lookups = 1) => {
+    const hash = await l1.client.writeContract({
+      address: resolver.toString(),
+      abi: RelayResolverMockAbi,
+      functionName: 'setGateways',
+      args: [urls, BigInt(lookups)],
+    });
+    await l1.client.waitForTransactionReceipt({ hash });
+  };
+
+  /** Replaces the resolver with one that answers every call with the same data. */
+  const setResolverCode = (code: Hex) => l1.cheatCodes.etch(resolver, code);
+
+  /** Makes the resolver ask for data in a way that depends on the calldata that it is going to get. */
+  const askWithLookup = async (
+    makeLookup: (query: Hex) => { sender?: Hex; urls?: string[]; callData?: Hex },
+    handler: ArgsHandler = new L1ResolverHandler(client),
+  ) => {
+    const candidate = addRequest();
+    const inputs = await getInputs(candidate);
+    const query = encodeResolverCalldata(inputs);
+    const { sender = resolver.toString(), urls = [URL], callData = query } = makeLookup(query);
+    const error = encodeErrorResult({
+      abi: RelayResolverMockAbi,
+      errorName: 'OffchainLookup',
+      args: [sender, urls, callData, '0x11223344', '0x'],
+    });
+    await setResolverCode(makeRawContract('failure', error));
+    const { request } = candidate;
+    return handler.lookUp({ request, inputs, state: await getState(), signal: stopping.signal });
+  };
+
+  const decodeResponses = (result: Buffer) =>
+    decodeAbiParameters(parseAbiParameters('uint256 blockNumber, bytes responses'), result);
+
+  beforeAll(async () => {
+    l1 = await startRelayL1();
+    server = await FakeAppServer.start();
+  });
+
+  beforeEach(async () => {
+    snapshot = await l1.cheatCodes.rpcCall<Hex>('evm_snapshot', []);
+    const hash = await l1.client.deployContract({ abi: RelayResolverMockAbi, bytecode: RelayResolverMockBytecode });
+    const { contractAddress } = await l1.client.waitForTransactionReceipt({ hash });
+    resolver = EthAddress.fromString(contractAddress!);
+    chain = new TestL2Chain(new OutboxContract(l1.client, l1.contracts.outbox));
+    const { deployment, contracts } = l1;
+    assembler = new RelayCallAssembler(chain, EthAddress.random(), { ...deployment, rollupAddress: contracts.rollup });
+    deadline = (await l1.client.getBlock()).timestamp + DAY;
+
+    server.requests.length = 0;
+    server.respond = respondWith('{"data":"0xabcd"}');
+    attempts = 0;
+    stopping = new AbortController();
+    client = new OutboundClient({
+      tracker: {
+        requests: {
+          recordLookupAttempt: (_, limit) => Promise.resolve(attempts < limit ? ++attempts : undefined),
+        },
+      },
+      limits: { ...DEFAULT_OUTBOUND_LIMITS, destinationBurst: 100 },
+      connect: createTestConnector(() => server),
+    });
+  });
+
+  afterEach(async () => {
+    await l1.cheatCodes.rpcCall('evm_revert', [snapshot]);
+  });
+
+  afterAll(async () => {
+    await server?.stop();
+    await l1?.anvil.stop();
+  });
+
+  describe('inputs', () => {
+    it('say where the request and its messages are', async () => {
+      const [own, other] = [Fr.random(), Fr.random()].map(hash => new Fr(hash.toBigInt() >> 8n));
+      const otherTx = chain.addTx([new Fr(1), other]);
+      const messages: MessageReference[] = [{ hash: own }, { hash: other, txHash: otherTx.data.txHash }];
+      const flags = RelayFlag.RESOLVED_ARGS | RelayFlag.WITNESSES | RelayFlag.REQUIRE_PROVEN;
+      const candidate = addRequest(makePayload({ flags, messages }), [new Fr(2), own]);
+      await chain.prove(l1.rollupCheatCodes);
+      await l1.cheatCodes.evmMine();
+
+      const { request, payload } = candidate;
+      const { context, ...inputs } = await getInputs(candidate);
+      const requestTx = {
+        txHash: request.txHash,
+        txIndexInBlock: 0,
+        blockHash: (await chain.getTxEffect(request.txHash))!.l2BlockHash,
+        blockNumber: 2,
+        checkpointNumber: 2,
+        slot: 2n,
+        epoch: 1n,
+      };
+      expect(context).toEqual({
+        relayRequestId: request.id,
+        app: request.core.app,
+        salt: request.core.salt,
+        deadline,
+        maxArgsLen: 4096,
+        l1ChainId: BigInt(l1.deployment.l1ChainId),
+        rollup: l1.contracts.rollup,
+        rollupVersion: l1.deployment.rollupVersion,
+        executor: EthAddress.fromString(l1.executor),
+        requestTx,
+      });
+      const blockHash = otherTx.l2BlockHash;
+      const sourceTx = { txHash: otherTx.data.txHash, blockHash, blockNumber: 1, checkpointNumber: 1 };
+      expect(inputs.payload).toEqual(payload);
+      // The first message of the transaction of the request is the one of the ledger.
+      expect(inputs.messages).toMatchObject([
+        { sourceTx: requestTx, messageIndexInTx: 2, witness: { epoch: 3n, numCheckpointsInEpoch: 2n } },
+        { sourceTx: { ...sourceTx, txIndexInBlock: 0, slot: 1n, epoch: 0n }, messageIndexInTx: 1 },
+      ]);
+    });
+
+    it('wait for the blocks that they need', async () => {
+      const candidate = addRequest();
+      chain.reincludeTx(candidate.request.txHash);
+      const result = await assembler.getLookupInputs(candidate, await getState());
+      expect(result).toMatchObject({ rejection: { code: 'stale', retry: 'new-state' } });
+
+      const message = new Fr(7);
+      const flags = RelayFlag.RESOLVED_ARGS | RelayFlag.WITNESSES;
+      const unproven = addRequest(makePayload({ flags, messages: [{ hash: message }] }), [message]);
+      expect(await assembler.getLookupInputs(unproven, await getState())).toMatchObject({
+        rejection: { code: 'not-proven', retry: 'when-proven' },
+      });
+    });
+
+    it('are not collected if not even empty arguments fit with the witnesses', async () => {
+      const message = new Fr(7);
+      const flags = RelayFlag.RESOLVED_ARGS | RelayFlag.WITNESSES;
+      // Enough for a witness of the least depth, but the one of this message is deeper.
+      const candidate = addRequest(makePayload({ flags, messages: [{ hash: message }] }), [message], 32 * 16);
+      for (let i = 0; i < 20; i++) {
+        chain.addTx([new Fr(100 + i)]);
+      }
+      await chain.prove(l1.rollupCheatCodes);
+      await l1.cheatCodes.evmMine();
+      const result = await assembler.getLookupInputs(candidate, await getState());
+      expect(result).toMatchObject({ rejection: { code: 'invalid-request', reason: 'args_too_long' } });
+    });
+  });
+
+  describe('of a server', () => {
+    it('sends the inputs once and returns the bytes of the response', async () => {
+      const candidate = addRequest(makeHttpPayload());
+      const inputs = await getInputs(candidate);
+      const lookup = { request: candidate.request, inputs, state: await getState(), signal: stopping.signal };
+      await expect(new HttpHandler(client).lookUp(lookup)).resolves.toEqual(Buffer.from('abcd', 'hex'));
+      expect(server.requests).toMatchObject([
+        { method: 'POST', url: '/quote?pair=a%2Fb', body: encodeServerRequest(inputs) },
+      ]);
+      expect(server.requests[0].headers['content-type']).toBe('application/json');
+    });
+
+    it('accepts empty arguments and parameters in the content type', async () => {
+      server.respond = respondWith('{"data":"0x"}', 200, { 'content-type': 'Application/JSON; charset=utf-8' });
+      await expect(askServer()).resolves.toHaveLength(0);
+    });
+
+    it.each([
+      ['a status other than 200', respondWith('{"data":"0x"}', 201)],
+      ['no content type', respondWith('{"data":"0x"}', 200, {})],
+      ['another content type', respondWith('{"data":"0x"}', 200, { 'content-type': 'text/html' })],
+      ['a similar content type', respondWith('{"data":"0x"}', 200, { 'content-type': 'application/jsonp' })],
+      ['something that is not JSON', respondWith('0xabcd')],
+      ['half a byte', respondWith('{"data":"0xabc"}')],
+      ['a redirect', respondWith('', 307, { location: 'https://app.two.test/' })],
+      ['a client error', respondWith('{"data":"0x"}', 404)],
+      ['too much', respondWith(`{"data":"0x${'00'.repeat(200_000)}"}`)],
+    ])('gives up after %s', async (_, respond) => {
+      server.respond = respond;
+      expect(await getFailure(askServer())).toMatchObject({ code: 'lookup-failed', retry: 'never' });
+      expect(server.requests).toHaveLength(1);
+    });
+
+    it('waits for a server that does not work', async () => {
+      server.respond = respondWith('', 503, { 'retry-after': '60' });
+      expect(await getFailure(askServer())).toMatchObject({
+        code: 'lookup-failed',
+        retry: 'after-error',
+        details: { retryAfterMs: 60_000 },
+      });
+    });
+  });
+
+  describe('of a resolver', () => {
+    it('returns what the contract returns, for the block of the state', async () => {
+      const candidate = addRequest();
+      const state = await getState();
+      const inputs = await getInputs(candidate);
+      await l1.cheatCodes.evmMine();
+      const { request } = candidate;
+      const result = await new L1ResolverHandler(client).lookUp({ request, inputs, state, signal: stopping.signal });
+      const types = parseAbiParameters('uint256, bytes32, bytes32, bytes, uint256');
+      expect(decodeAbiParameters(types, result)).toEqual([
+        state.block.number,
+        request.id.toString(),
+        request.inclusion.blockHash,
+        resolver.toString().toLowerCase(),
+        0n,
+      ]);
+      expect(server.requests).toHaveLength(0);
+    });
+
+    it('makes all the calls of a resolution on the same block', async () => {
+      await setGateways([URL], 4);
+      server.respond = (req, res) => {
+        void l1.cheatCodes.evmMine().then(() => respondWith(`{"data":"0x0${server.requests.length}"}`)(req, res));
+      };
+      const blockNumber = await l1.client.getBlockNumber({ cacheTime: 0 });
+      expect(decodeResponses(await askResolver())).toEqual([blockNumber, '0x01020304']);
+      expect(await l1.client.getBlockNumber({ cacheTime: 0 })).toBe(blockNumber + 4n);
+
+      // Every gateway gets the calldata of the first call.
+      const { data, sender } = JSON.parse(server.requests[0].body);
+      expect(data).toMatch(/^0x56a6691e/);
+      expect(sender).toBe(resolver.toString());
+      expect(server.requests.map(({ body }) => JSON.parse(body))).toEqual(Array(4).fill({ data, sender }));
+      expect(server.requests[0]).toMatchObject({ method: 'POST', headers: { 'content-type': 'application/json' } });
+    });
+
+    it('does not ask for data more than four times', async () => {
+      await setGateways([URL], 5);
+      expect(await getFailure(askResolver())).toMatchObject({ code: 'lookup-failed', retry: 'new-state' });
+      expect(server.requests).toHaveLength(4);
+    });
+
+    it('puts the data in the URL if it has a place for it', async () => {
+      await setGateways(['https://app.one.test/{sender}/{data}']);
+      expect(decodeResponses(await askResolver())[1]).toBe('0xabcd');
+      const [{ method, url, body }] = server.requests;
+      expect(method).toBe('GET');
+      expect(url.startsWith(`/${resolver}/0x56a6691e`)).toBe(true);
+      expect(body).toBe('');
+    });
+
+    it('goes on with the next gateway after an error of the server', async () => {
+      await setGateways(['https://app.one.test/1', 'http://not-https.one.test', 'https://app.one.test/2']);
+      server.respond = (req, res) =>
+        req.url === '/1' ? respondWith('', 500)(req, res) : respondWith('{"data":"0x02"}')(req, res);
+      expect(decodeResponses(await askResolver())[1]).toBe('0x02');
+    });
+
+    it('goes on with the next gateway after a response that is not valid', async () => {
+      await setGateways(['https://app.one.test/1', 'https://app.one.test/2', 'https://app.one.test/3']);
+      server.respond = (req, res) =>
+        ({
+          '/1': respondWith('{"data":"0xabc"}'),
+          '/2': respondWith('{"data":"0x02"}', 200, { 'content-type': 'text/plain' }),
+          '/3': respondWith('{"data":"0x03"}'),
+        })[req.url!]!(req, res);
+      expect(decodeResponses(await askResolver())[1]).toBe('0x03');
+    });
+
+    it('stops after a client error of a gateway', async () => {
+      await setGateways(['https://app.one.test/1', 'https://app.one.test/2']);
+      server.respond = respondWith('{"message":"no"}', 400);
+      expect(await getFailure(askResolver())).toMatchObject({ code: 'lookup-failed', retry: 'new-state' });
+      expect(server.requests).toHaveLength(1);
+    });
+
+    it('waits as long as the gateways ask for', async () => {
+      await setGateways([URL]);
+      server.respond = respondWith('', 503, { 'retry-after': '60' });
+      expect(await getFailure(askResolver())).toMatchObject({
+        retry: 'after-error',
+        details: { retryAfterMs: 60_000 },
+      });
+    });
+
+    it('stops for good without attempts left, also between gateways', async () => {
+      await setGateways(Array(8).fill(URL));
+      attempts = DEFAULT_OUTBOUND_LIMITS.maxAttempts - 2;
+      server.respond = respondWith('', 500);
+      expect(await getFailure(askResolver())).toMatchObject({ code: 'lookup-failed', retry: 'never' });
+      expect(server.requests).toHaveLength(2);
+    });
+
+    it('sends nothing to the gateway of a lookup that is not for its call', async () => {
+      const wrongSender = await getFailure(askWithLookup(() => ({ sender: EthAddress.fromNumber(1).toString() })));
+      expect(wrongSender).toMatchObject({ code: 'lookup-failed', details: { reason: 'lookup_mismatch' } });
+      const longer = await getFailure(askWithLookup(query => ({ callData: `${query}00` })));
+      expect(longer).toMatchObject({ code: 'lookup-failed', details: { reason: 'lookup_mismatch' } });
+      const changed = await getFailure(askWithLookup(query => ({ callData: `0x00${query.slice(4)}` })));
+      expect(changed).toMatchObject({ code: 'lookup-failed', details: { reason: 'lookup_mismatch' } });
+      expect(server.requests).toHaveLength(0);
+    });
+
+    it('sends nothing to gateways without a client for them', async () => {
+      await setGateways([URL]);
+      const handler = new L1ResolverHandler(undefined);
+      expect(await getFailure(lookUp(makePayload(), handler))).toMatchObject({
+        code: 'lookup-failed',
+        retry: 'new-state',
+      });
+      await setGateways([], 0);
+      await expect(lookUp(makePayload(), handler)).resolves.not.toHaveLength(0);
+    });
+
+    it.each<[string, Hex]>([
+      ['has no code', '0x'],
+      ['returns nothing', makeRawContract('success', '0x')],
+      ['returns something else', makeRawContract('success', '0x1234')],
+      ['returns too much', makeLongContract('success', 300_000)],
+      ['reverts', makeRawContract('failure', '0x08c379a0')],
+      ['reverts with nothing', makeRawContract('failure', '0x')],
+      ['reverts with too much', makeLongContract('failure', 300_000)],
+      ['reverts with half a lookup', makeRawContract('failure', '0x556f1830')],
+      // JUMPDEST, PUSH0, JUMP.
+      ['uses all the gas', '0x5b5f56'],
+    ])('fails if the contract %s', async (_, code) => {
+      await setResolverCode(code);
+      expect(await getFailure(askResolver())).toMatchObject({ code: 'lookup-failed', retry: 'new-state' });
+      expect(server.requests).toHaveLength(0);
+    });
+
+    it('takes empty arguments', async () => {
+      await setResolverCode(makeRawContract('success', encodeAbiParameters(parseAbiParameters('bytes'), ['0x'])));
+      await expect(askResolver()).resolves.toEqual(hexToBuffer('0x'));
+    });
+
+    it('stops between calls if the relayer stops', async () => {
+      await setGateways([URL], 2);
+      server.respond = (req, res) => {
+        stopping.abort();
+        respondWith('{"data":"0x01"}')(req, res);
+      };
+      await expect(askResolver()).rejects.toThrow('aborted');
+      expect(server.requests).toHaveLength(1);
+    });
+
+    it('does not blame the contract if L1 does not work', async () => {
+      const candidate = addRequest();
+      const inputs = await getInputs(candidate);
+      const state = await getState();
+      const request = jest.spyOn(l1.publicClient, 'request').mockRejectedValue(new Error('L1 is down'));
+      try {
+        const lookup = { request: candidate.request, inputs, state, signal: stopping.signal };
+        await expect(new L1ResolverHandler(client).lookUp(lookup)).rejects.toThrow('L1 is down');
+      } finally {
+        request.mockRestore();
+      }
+    });
+  });
+});

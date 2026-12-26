@@ -27,10 +27,15 @@ export type MessageSource = Pick<L2BlockSource, 'getTxEffect' | 'getL2ToL1Member
 /** The L1 state that has the roots. */
 type RootSource = Pick<CanonicalL1State, 'getOutboxRoot'>;
 
+/** The transaction that sent a message, and the index of the message in it. */
+export type MessageLocation = { tx: IndexedTxEffect; index: number };
+
 /** Proofs of the messages of a request, against roots that are on L1. */
 export type RelayWitnesses = {
   /** Witnesses of the messages that the request references, in their order. */
   witnesses: OutboxWitness[];
+  /** Where each of those messages is. */
+  locations: MessageLocation[];
   /** Witness of the message with which the ledger issued the request. Only set if the executor has to check it. */
   requestWitness?: OutboxWitness;
   /** The roots that the witnesses are for, without repetitions. */
@@ -53,17 +58,20 @@ export class MessageWitnessFinder {
   public async find({ request, payload }: RelayCandidate, state: RootSource): Promise<RelayWitnesses> {
     const needsRequestWitness = hasFlag(payload.flags, RelayFlag.REQUIRE_PROVEN);
     if (payload.messages.length === 0 && !needsRequestWitness) {
-      return { witnesses: [], roots: [] };
+      return { witnesses: [], locations: [], roots: [] };
     }
     const requestTx = await this.getRequestTx(request);
 
     const found: L2ToL1MembershipWitness[] = [];
+    const locations: MessageLocation[] = [];
     // One at a time, since the node loads a whole epoch for each.
     for (const reference of payload.messages) {
-      found.push(await this.findWitness(reference, requestTx, state));
+      const { witness, location } = await this.findWitness(reference, requestTx, state);
+      found.push(witness);
+      locations.push(location);
     }
     const requestWitness = needsRequestWitness
-      ? await this.findWitness(getPaymentMessage(request), requestTx, state)
+      ? (await this.findWitness(getPaymentMessage(request), requestTx, state)).witness
       : undefined;
 
     const roots = new Map<string, OutboxRoot>();
@@ -75,6 +83,7 @@ export class MessageWitnessFinder {
     }
     return {
       witnesses: found.map(toOutboxWitness),
+      locations,
       requestWitness: requestWitness && toOutboxWitness(requestWitness),
       roots: [...roots.values()],
     };
@@ -87,10 +96,15 @@ export class MessageWitnessFinder {
    */
   public async findPaymentWitness(request: IncludedRelayRequest, state: RootSource): Promise<OutboxWitness> {
     const requestTx = await this.getRequestTx(request);
-    return toOutboxWitness(await this.findWitness(getPaymentMessage(request), requestTx, state));
+    const { witness } = await this.findWitness(getPaymentMessage(request), requestTx, state);
+    return toOutboxWitness(witness);
   }
 
-  private async getRequestTx({ txHash, inclusion }: IncludedRelayRequest): Promise<IndexedTxEffect> {
+  /**
+   * Returns the transaction of a request.
+   * @throws RelayRejectedError if it is not in the block that the store says.
+   */
+  public async getRequestTx({ txHash, inclusion }: IncludedRelayRequest): Promise<IndexedTxEffect> {
     const requestTx = await this.source.getTxEffect(txHash);
     if (requestTx?.l2BlockHash.toString() !== inclusion.blockHash) {
       throw new RelayRejectedError('stale', 'new-state', `Transaction ${txHash} is no longer in the same block`);
@@ -102,12 +116,13 @@ export class MessageWitnessFinder {
     reference: MessageReference,
     requestTx: IndexedTxEffect,
     state: RootSource,
-  ): Promise<L2ToL1MembershipWitness> {
+  ): Promise<{ witness: L2ToL1MembershipWitness; location: MessageLocation }> {
     const { hash, index, txHash, tx } = await this.locate(reference, requestTx);
+    const location = { tx, index };
     const key = `${tx.l2BlockHash}:${txHash}:${index}`;
     const cached = this.cache.get(key);
     if (cached && (await getRoot(cached, state)).equals(cached.root)) {
-      return cached;
+      return { witness: cached, location };
     }
 
     const provenBlock = await this.source.getBlockNumber({ tag: 'proven' });
@@ -134,7 +149,7 @@ export class MessageWitnessFinder {
       );
     }
     this.cache.set(key, witness);
-    return witness;
+    return { witness, location };
   }
 
   /** Finds where a message is. What a transaction has can only change if its block is not final. */

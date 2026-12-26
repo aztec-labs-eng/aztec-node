@@ -25,6 +25,7 @@ export type RelayRetry = 'never' | 'when-proven' | 'new-state' | 'after-error';
  * - `message-not-found`: a message of another transaction is not there, at least for now.
  * - `not-proven`: L1 has no root that covers one of its messages, or the node or this state has not seen it.
  * - `root-mismatch`: L1 has another root than the one that the node just found there.
+ * - `lookup-failed`: the server or the L1 contract that has some of its arguments did not give them.
  * - `fee-cap-too-low`: the next L1 block cannot include a transaction with these fees.
  * - `insufficient-funds`: the sender cannot pay for the transaction.
  * - `target-reverted`: the target of the request rejected the call. `revertData` has the start of what it returned.
@@ -45,6 +46,7 @@ export type RelayRejectionCode =
   | 'message-not-found'
   | 'not-proven'
   | 'root-mismatch'
+  | 'lookup-failed'
   | 'fee-cap-too-low'
   | 'insufficient-funds'
   | 'target-reverted'
@@ -60,6 +62,8 @@ type RejectionDetails = {
   reason?: RelayErrorReason;
   /** The L2 block that has to be proven. */
   awaitedBlock?: BlockNumber;
+  /** Least time to wait, whatever the relayer would wait after an error. */
+  retryAfterMs?: number;
   /** The next L1 block would need a base fee as low as this for another result, unless something else changes. */
   maxBaseFee?: bigint;
   /** At most 256 bytes, chosen by the target. */
