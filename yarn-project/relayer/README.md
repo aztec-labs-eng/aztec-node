@@ -15,7 +15,7 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | Environment variable | CLI flag | Keystore field | Notes |
 |---|---|---|---|
 | `RELAYER_ENABLED` | `--relayer-enabled` | | `false` by default |
-| `RELAYER_VAULT_ADDRESS` | `--relayer.relayerVaultAddress` | | Required |
+| `RELAYER_VAULT_ADDRESS` | `--relayer.relayerVaultAddress` | | Required. See [Which vault](#which-vault) |
 | `RELAYER_PAYEE_ADDRESS` | `--relayer.relayerPayeeAddress` | `relayer.payee` | Required. L1 address that receives what the relayer earns |
 | `RELAYER_PUBLISHER_PRIVATE_KEYS` | `--relayer.relayerPublisherPrivateKeys` | `relayer.publisher` | Comma-separated |
 | `RELAYER_PUBLISHER_ADDRESSES` | `--relayer.relayerPublisherAddresses` | `relayer.publisher` | Comma-separated. Sign with `WEB3_SIGNER_URL` |
@@ -45,6 +45,12 @@ If `KEY_STORE_DIRECTORY` is set, the accounts and the payee come from the keysto
 The relayer needs `DATA_DIRECTORY`, since it records its L1 transactions and the requests there. See [L1 accounts](#l1-accounts) and [Requests](#requests).
 
 The publishers have to be dedicated: the relayer never borrows an account from another role, and the node does not start if a validator, the prover, the slasher or the funding account of its keystore uses one of them. This includes the attesters of validators that have their own publishers.
+
+## Which vault
+
+**The operator always names the vault**, also if `@aztec-labs/relay-lib` knows only one for the rollup of the node, since the relayer spends ETH that only that vault pays back. Check it first with [`aztec relay-contracts verify`](../../l1-contracts/README.md#deploying-the-relay-contracts), which compares its code with the release. The relayer only checks that it belongs to the deployment of the node.
+
+A rollup can have several vaults, as each release of the relay contracts has its own, and apps keep their balances in the one that they started with. A relayer works with one of them. When it starts, it logs a warning with the others that `@aztec-labs/relay-lib` knows for its rollup.
 
 ## Failures
 

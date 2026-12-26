@@ -6,6 +6,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { type KeyStore, KeystoreManager } from '@aztec-labs/node-keystore';
+import { makeRelayManifest } from '@aztec-labs/relay-lib/test';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { DATABASE_VERSION_FILE_NAME } from '@aztec-labs/stdlib/database-version/manager';
 import type { RelayerState } from '@aztec-labs/stdlib/interfaces/server';
@@ -17,7 +18,7 @@ import { createPublicClient, padHex } from 'viem';
 import { foundry } from 'viem/chains';
 
 import { relayerConfigMappings } from './config.js';
-import type { NodeDeployment } from './deployment.js';
+import { type NodeDeployment, verifyRelayVault } from './deployment.js';
 import { createRelayer } from './factory.js';
 import type { RelayerService } from './relayer-service.js';
 import type { RelayerSettings } from './settings.js';
@@ -215,6 +216,30 @@ describe('relayer deployment', () => {
     const warnings = warn.mock.calls.map(([message]) => message.toLowerCase());
     expect(warnings).toEqual([expect.stringContaining(governance.toString())]);
     expect(warnings[0]).toContain(node.governanceAddress.toString());
+  });
+
+  it('keeps the configured vault if others are known, and warns about those of the same rollup', async () => {
+    l1.setContract(vault, bindings);
+    const sameRollup = { l1ChainId: node.l1ChainId, rollup: node.rollupAddress, rollupVersion: node.rollupVersion };
+    const other = await makeRelayManifest({ ...sameRollup, release: '6.4.0' });
+    const unrelated = [
+      await makeRelayManifest({ ...sameRollup, vault }),
+      await makeRelayManifest({ ...sameRollup, l1ChainId: node.l1ChainId + 1 }),
+      await makeRelayManifest({ ...sameRollup, rollup: EthAddress.random() }),
+      await makeRelayManifest({ ...sameRollup, rollupVersion: node.rollupVersion + 1 }),
+    ];
+    const warn = jest.spyOn(log, 'warn').mockImplementation(() => {});
+
+    const withoutOthers = await verifyRelayVault(l1Client, vault, node, log, unrelated);
+    expect(warn).not.toHaveBeenCalled();
+    expect(await verifyRelayVault(l1Client, vault, node, log, [...unrelated, other])).toEqual(withoutOthers);
+    expect(withoutOthers.vault).toEqual(vault);
+    const warnings = warn.mock.calls.map(([message]) => message);
+    warn.mockRestore();
+    expect(warnings).toEqual([expect.stringContaining(`${other.vault} of release 6.4.0`)]);
+    for (const { vault: unrelatedVault } of unrelated.slice(1)) {
+      expect(warnings[0]).not.toContain(unrelatedVault.toString());
+    }
   });
 
   it('reports a contract without a governance, which is not a vault', async () => {

@@ -49,7 +49,7 @@ A node can now run a relayer, which finds the relay requests of the L2 chain and
 | Environment variable | CLI flag | Value |
 |---|---|---|
 | `RELAYER_ENABLED` | `--relayer-enabled` | Whether to run the relayer. Defaults to `false`. |
-| `RELAYER_VAULT_ADDRESS` | `--relayer.relayerVaultAddress` | L1 address of the relay vault. Required. |
+| `RELAYER_VAULT_ADDRESS` | `--relayer.relayerVaultAddress` | L1 address of the relay vault. Required: the node never picks one, and warns if it knows others for its rollup. Check it first with `aztec relay-contracts verify`. |
 | `RELAYER_PAYEE_ADDRESS` | `--relayer.relayerPayeeAddress` | L1 address that receives what the relayer earns. Required unless the keystore sets it. |
 | `RELAYER_PUBLISHER_PRIVATE_KEYS` | `--relayer.relayerPublisherPrivateKeys` | Private keys of its L1 accounts, comma-separated. |
 | `RELAYER_PUBLISHER_ADDRESSES` | `--relayer.relayerPublisherAddresses` | Its L1 accounts if they sign with `WEB3_SIGNER_URL`, comma-separated. |

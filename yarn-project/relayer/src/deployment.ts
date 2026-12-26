@@ -9,7 +9,7 @@ import {
   parseLedger,
   readVaultBindings,
 } from '@aztec-labs/relay-deployment';
-import type { RelayDeployment } from '@aztec-labs/relay-lib';
+import { RELAY_DEPLOYMENTS, type RelayDeployment, type RelayManifest } from '@aztec-labs/relay-lib';
 
 /** The deployment that a node works with, which the vault of its relayer has to belong to. */
 export type NodeDeployment = { l1ChainId: number; rollupVersion: number } & Pick<
@@ -32,7 +32,8 @@ export class RelayVaultMismatchError extends Error {
 
 /**
  * Checks that the vault belongs to the deployment of the node, and reads its ledger. Only warns if the vault has another
- * governance.
+ * governance, or if other vaults are known for the same rollup.
+ * @param knownDeployments - Where to look for other vaults. They are never used instead of the configured one.
  * @throws RelayVaultMismatchError if it does not. Any other error means that L1 could not be read.
  */
 export async function verifyRelayVault(
@@ -40,6 +41,7 @@ export async function verifyRelayVault(
   vaultAddress: EthAddress,
   node: NodeDeployment,
   log: Logger,
+  knownDeployments: readonly RelayManifest[] = RELAY_DEPLOYMENTS,
 ): Promise<RelayDeployment> {
   const address = vaultAddress.toString();
   const code = await client.getCode({ address });
@@ -77,6 +79,21 @@ export async function verifyRelayVault(
     log.warn(
       `The governance of the vault at ${address} is ${bindings.governance}, but the current one is ` +
         `${node.governanceAddress}. The governance of the vault controls which executors it accepts.`,
+    );
+  }
+
+  const others = knownDeployments.filter(
+    ({ l1ChainId, rollup, rollupVersion, vault }) =>
+      l1ChainId === node.l1ChainId &&
+      rollup.equals(node.rollupAddress) &&
+      rollupVersion === node.rollupVersion &&
+      !vault.equals(vaultAddress),
+  );
+  if (others.length > 0) {
+    const vaults = others.map(({ vault, release }) => `${vault} of release ${release}`).join(', ');
+    log.warn(
+      `The relayer only works with the vault at ${address}, but there are others for the same rollup: ${vaults}. It ` +
+        `does not execute or settle the requests of those.`,
     );
   }
 
