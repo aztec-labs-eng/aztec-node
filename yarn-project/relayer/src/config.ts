@@ -61,7 +61,7 @@ export type RelayerConfig = {
   relayerL1ResolversEnabled: boolean;
   /** Whether to send requests to the servers that have the arguments of some requests, which their apps choose. */
   relayerAppServersEnabled: boolean;
-  /** Most to pay per gas to settle requests and collect, in gwei. */
+  /** Most to pay per gas to settle requests, collect and record proofs, in gwei. */
   relayerSettlementMaxGasPriceGwei: number;
   /** How long the vault can owe something before the relayer settles or collects it, in seconds. */
   relayerSettlementMaxAgeS: number;
@@ -192,7 +192,7 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   },
   relayerSettlementMaxGasPriceGwei: {
     env: 'RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI',
-    description: 'Most to pay per gas to settle requests and collect what the relayer is owed, in gwei.',
+    description: 'Most to pay per gas to settle requests, collect what the relayer is owed and record proofs, in gwei.',
     ...floatConfigHelper(DEFAULT_RELAY_SETTLEMENT_CONFIG.maxGasPriceGwei),
   },
   relayerSettlementMaxAgeS: {

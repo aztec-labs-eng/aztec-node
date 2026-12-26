@@ -6,7 +6,7 @@ import { RelayerConfigError } from './errors.js';
 
 /** When the relayer settles requests and collects from the vault, and for whom. */
 export type RelaySettlementConfig = {
-  /** Most to pay per gas, in wei. */
+  /** Most to pay per gas, in wei. Also to record proofs. */
   maxGasPrice: bigint;
   /** Time after which the vault owes something for too long, in seconds. */
   maxAgeS: number;

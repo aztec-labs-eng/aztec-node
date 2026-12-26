@@ -55,7 +55,7 @@ A node can now run a relayer, which finds the relay requests of the L2 chain and
 | `RELAYER_APP_SERVERS_ENABLED` | `--relayer.relayerAppServersEnabled` | Whether to execute the requests whose arguments come from a server that their app chooses, or from a gateway that such an L1 contract chooses. Those servers see the IP address of the node and which requests it is about to execute. Defaults to `false`. |
 | `RELAYER_SETTLEMENT_MAX_AGE_S` | `--relayer.relayerSettlementMaxAgeS` | How long the relayer can be owed something before it settles or collects it, in seconds. Defaults to `604800`. |
 | `RELAYER_SETTLEMENT_AMOUNT_WEI` | `--relayer.relayerSettlementAmountWei` | Settles or collects earlier once it is owed this much, in wei. Defaults to `100000000000000000`, which is 0.1 ETH. |
-| `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.relayerSettlementMaxGasPriceGwei` | Most to pay per gas for that, in gwei. It waits while gas costs more. Defaults to `10`. |
+| `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.relayerSettlementMaxGasPriceGwei` | Most to pay per gas for that and to record proofs, in gwei. It waits while gas costs more. Defaults to `10`. |
 | `RELAYER_PROVER_IDS` | `--relayer.relayerProverIds` | IDs of the provers whose latency tips it settles and collects, comma-separated. Defaults to the prover of the node, if it has one. |
 | `RELAYER_RECORD_PROOFS` | `--relayer.relayerRecordProofs` | Whether to pay to record proofs in the vault when a latency tip of those provers depends on it. Without it, those tips are usually lost. Defaults to `false`. |
 

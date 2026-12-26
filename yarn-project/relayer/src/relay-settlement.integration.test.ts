@@ -98,7 +98,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
   let dataDirectory: string;
   let chain: TestL2Chain;
   let metrics: InMemoryMetrics;
-  let options: RelaySettlementConfig & { accounts: number; payee: EthAddress };
+  let options: RelaySettlementConfig & { accounts: number; payee: EthAddress; executionAuthorityIds: number[] };
   let stack: Stack;
 
   /** All that was signed, even if it was not sent. */
@@ -142,6 +142,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     options = {
       accounts: 1,
       payee,
+      executionAuthorityIds: [0],
       maxGasPrice: parseGwei('100'),
       maxAgeS: WEEK_S,
       minAmountWei: 0n,
@@ -233,8 +234,10 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       executions: { isWaitingForAccount: () => isExecutionWaiting, getHeldAccounts: () => heldAccounts },
       log,
     });
-    const { proverIds } = options;
-    const recorder = options.recordProofs ? new ProofRecorder({ sender, vault, proverIds, dateProvider }) : undefined;
+    const { proverIds, maxGasPrice, executionAuthorityIds } = options;
+    const recorder = options.recordProofs
+      ? new ProofRecorder({ sender, vault, proverIds, maxGasPrice, executionAuthorityIds, dateProvider })
+      : undefined;
     const settlements = new SettlementTracker({
       tracker,
       reservations: { getHistories: () => new Map([...reservations.getHistories(), ...histories]) },
@@ -1181,6 +1184,12 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
   describe('with proofs to record', () => {
     beforeEach(() => restart({ recordProofs: true, minAmountWei: 10n ** 30n }));
 
+    const countRecordSimulations = () => {
+      const selector = toFunctionSelector('recordProvenCheckpoint(uint8)');
+      const simulations = rpc.requests.filter(({ method }) => method === 'eth_simulateV1');
+      return simulations.filter(({ params }) => JSON.stringify(params).includes(selector)).length;
+    };
+
     it('records a proof that earns a tip, once', async () => {
       const request = await addRequest('proof-only');
       await prove();
@@ -1239,12 +1248,58 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       expect([...recorded.values()].at(-1)!.sender.equals(sender)).toBe(false);
     });
 
-    it('does not record a proof that someone else recorded', async () => {
+    it('does not record a proof that someone else recorded, nor look at it on every block', async () => {
       await addRequest('proof-only');
       await prove();
       await sendFromOthers(l1.contracts.vault.toString(), RECORD_PROOF);
+      await mine(2);
+      const count = countRecordSimulations();
       await mine(4);
+      expect(countRecordSimulations()).toEqual(count);
       expect(recorded.size).toEqual(0);
+    });
+
+    it('waits for cheap gas, and records the proof if it is still in time', async () => {
+      await restart({ maxGasPrice: parseGwei('5') });
+      await addRequest('proof-only');
+      await prove();
+      await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('6'));
+      await mine();
+      expect(recorded.size).toEqual(0);
+      await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('1'));
+      await mine(2);
+      expect(countItems()).toEqual(['recordProvenCheckpoint']);
+      expect(getSent()[0].maxFeePerGas).toBeLessThanOrEqual(parseGwei('5'));
+    });
+
+    it('tries again on the next L1 block after a simulation that failed', async () => {
+      await addRequest('proof-only');
+      await prove();
+      failsWithFinalGas = () => true;
+      await mine(3);
+      expect(recorded.size).toEqual(0);
+      failsWithFinalGas = undefined;
+      await mine(2);
+      expect(countItems()).toEqual(['recordProvenCheckpoint']);
+    });
+
+    it.each<[string, number[], number]>([
+      ['records a proof for a request whose executor the operator uses', [0, 2], 1],
+      ['does not record a proof for a request whose executor the operator does not use', [0], 0],
+    ])('%s', async (_, executionAuthorityIds, count) => {
+      await restart({ executionAuthorityIds });
+      await addRequest('execution', { latencyTip: 1_000n * AZTEC, executionAuthorityId: 2 });
+      await prove();
+      await mine(3);
+      expect(recorded.size).toEqual(count);
+    });
+
+    it('records a proof for a request without an execution, whatever executors the operator uses', async () => {
+      await restart({ executionAuthorityIds: [2] });
+      await addRequest('proof-only');
+      await prove();
+      await mine(3);
+      expect(recorded.size).toEqual(1);
     });
   });
 });

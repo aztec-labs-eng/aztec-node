@@ -153,7 +153,8 @@ export function createRelayer(
     });
   const worker: RelayWorker | undefined = settings.sender && createWorker(settings.sender);
 
-  const { proverIds, recordProofs } = settings.settlement;
+  const { proverIds, recordProofs, maxGasPrice } = settings.settlement;
+  const { executionAuthorityIds } = settings.worker;
   const { vault } = settings;
   const vaultSender = new VaultSender({
     pool: publisherPool,
@@ -164,7 +165,7 @@ export function createRelayer(
     log: log.createChild('vault-sender'),
   });
   const recorder = recordProofs
-    ? new ProofRecorder({ sender: vaultSender, vault, proverIds, dateProvider })
+    ? new ProofRecorder({ sender: vaultSender, vault, proverIds, maxGasPrice, executionAuthorityIds, dateProvider })
     : undefined;
   const settlementWorker: SettlementWorker = new SettlementWorker({
     tracker: requestTracker,

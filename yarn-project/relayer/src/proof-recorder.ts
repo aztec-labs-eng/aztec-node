@@ -31,6 +31,10 @@ export type ProofRecorderDeps = {
   sender: Pick<VaultSender, 'openSlot' | 'simulate' | 'send'>;
   vault: EthAddress;
   proverIds: EthAddress[];
+  /** Most to pay per gas, in wei. */
+  maxGasPrice: bigint;
+  /** IDs of the executors in the vault that the operator uses. */
+  executionAuthorityIds: number[];
   dateProvider: DateProvider;
 };
 
@@ -53,7 +57,7 @@ export class ProofRecorder {
       ? unpackRelayTerms(request.core)
       : { latencyTip: 0n, latencyDeadline: 0n };
     const isOpen = amount > 0n && deadline * 1000n >= BigInt(this.deps.dateProvider.now());
-    if (request && isIncluded(request) && isOpen) {
+    if (request && isIncluded(request) && isOpen && this.canSettle(request)) {
       this.tips.set(id.toString(), { checkpoint: request.inclusion.checkpointNumber, amount, deadline, checkAtMs: 0 });
     } else {
       this.tips.delete(id.toString());
@@ -65,7 +69,7 @@ export class ProofRecorder {
    * @returns Whether to try again on the same L1 block, because no account was free.
    */
   public async run(state: CanonicalL1State, signal: AbortSignal): Promise<boolean> {
-    const { sender, vault, dateProvider } = this.deps;
+    const { sender, vault, maxGasPrice, dateProvider } = this.deps;
     const { ethPerFeeAsset, nextBlock } = state;
     const tips = await this.findWonTips(state);
     const total = sumBigint(tips.map(({ amount }) => amount));
@@ -74,7 +78,7 @@ export class ProofRecorder {
     }
 
     const { checkpoint, rootCount } = await state.getProvenTip();
-    const slot = await sender.openSlot(getProofRecordTask(checkpoint), state);
+    const slot = await sender.openSlot(getProofRecordTask(checkpoint), state, maxGasPrice);
     if (typeof slot === 'string') {
       return slot === 'busy';
     }
@@ -85,6 +89,10 @@ export class ProofRecorder {
       args: [rootCount],
     });
     const call = await sender.simulate(slot, data);
+    if (!call) {
+      // That says nothing about the tips, and they may not last until a later check.
+      return false;
+    }
     const isEarnedBy = (logs: Log[]) => {
       const events = parseEventLogs({
         abi: RELAY_VAULT_ABI,
@@ -94,10 +102,10 @@ export class ProofRecorder {
       return ({ checkpoint }: OpenTip) =>
         events.some(({ args }) => args.firstNewCheckpoint <= checkpoint && checkpoint <= args.lastNewCheckpoint);
     };
-    const earned = call ? tips.filter(isEarnedBy(call.logs)) : [];
+    const earned = tips.filter(isEarnedBy(call.logs));
     // Someone recorded the others, or nobody can any more.
     tips.filter(tip => !earned.includes(tip)).forEach(tip => (tip.checkAtMs = dateProvider.now() + RECHECK_MS));
-    if (!call || earned.length === 0) {
+    if (earned.length === 0) {
       return false;
     }
     const net = await Promise.all(earned.map(({ amount, deadline }) => computeNetTip(amount, deadline, state)));
@@ -105,6 +113,15 @@ export class ProofRecorder {
       return false;
     }
     return !(await sender.send(slot, call, signal));
+  }
+
+  /**
+   * Whether an executor cannot keep the tip of a request from being paid. The vault asks the one that the request names if
+   * it executed it, and one that the operator does not know could make every settlement fail.
+   */
+  private canSettle({ core }: RelayRequest): boolean {
+    const { executionAuthorityId } = unpackRelayTerms(core);
+    return core.payloadHash.isZero() || this.deps.executionAuthorityIds.includes(executionAuthorityId);
   }
 
   /** Returns the tips that a prover of the operator won if the vault sees its proof in the next L1 block. */
