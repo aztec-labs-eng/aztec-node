@@ -309,7 +309,14 @@ export class CanonicalL1State {
     // An RPC can ignore the option, and then the answer is the one of a call without transfers. So another transaction
     // that has one goes after it, where the first cannot see it.
     const transfer = { account: sender, to: zeroAddress, value: 1n, gas: ETH_TRANSFER_GAS };
-    const [result, { logs }] = await this.simulateBlock([call, transfer], { traceTransfers });
+    const [result, { status, logs }] = await this.simulateBlock([call, transfer], { traceTransfers });
+    if (status === 'failure') {
+      throw new RelayRejectedError(
+        'insufficient-funds',
+        'new-state',
+        'The sender has no ETH left after the transaction',
+      );
+    }
     const participants = new CallParticipants(2);
     logs.forEach(log => participants.addLog(log));
     if (!participants.has(sender) || !participants.has(zeroAddress)) {

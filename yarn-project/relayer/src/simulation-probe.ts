@@ -35,7 +35,7 @@ export const SIMULATION_PROBE = {
   gasLimit: 1_000_000n,
   /** Gives the sender its ETH and the contract its code, since neither exists on L1. */
   stateOverrides: [
-    { address: PROBE_SENDER, balance: 10n ** 18n },
+    { address: PROBE_SENDER, balance: 10n ** 24n },
     { address: PROBE_CONTRACT, code: PROBE_CODE },
   ] satisfies StateOverride,
   ethRecipient: ETH_RECIPIENT,

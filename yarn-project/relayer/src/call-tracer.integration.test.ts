@@ -370,6 +370,18 @@ describeAcrossL1Forks('addresses that take part in an L1 call', () => {
       expect(countTraces(target)).toEqual(1);
     });
 
+    it('come from the RPC that worked, without asking again one that did not', async () => {
+      const target = await deploy(callCode(alice));
+      const state = await getState();
+      const url = await startDebugRpc(() => Promise.reject(new Error('no traces')));
+      const tracer = makeTracer({ rpcUrls: [url, rpcUrl] });
+      await tracer.check(state);
+      const { length } = debugRpc!.requests;
+      const { participants } = await tracer.trace(makeTx(target), state, MAX);
+      expect(participants.has(alice)).toBe(true);
+      expect(debugRpc!.requests).toHaveLength(length);
+    });
+
     it('are not taken from the trace of another transaction', async () => {
       const [target, other] = [await deploy(callCode(alice)), await deploy('0x00')];
       const state = await getState();

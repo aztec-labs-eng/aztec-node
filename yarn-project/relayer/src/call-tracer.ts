@@ -1,3 +1,4 @@
+import { partition } from '@aztec-labs/foundation/collection';
 import { Semaphore } from '@aztec-labs/foundation/queue';
 import {
   type Hex,
@@ -55,8 +56,11 @@ const CREATIONS: ReadonlySet<unknown> = new Set(['CREATE', 'CREATE2']);
 /** A call of a trace, with the calls that it made. */
 type Frame = { type?: unknown; from?: unknown; to?: unknown; error?: unknown; calls?: unknown; logs?: unknown };
 
+/** The call itself is why there is no trace of it, and not the L1 RPC. Another RPC would say the same. */
+export abstract class UntraceableCallError extends Error {}
+
 /** The gas of a call lets its trace take too much. Never depends on the state of L1. */
-export class TraceGasLimitError extends Error {
+export class TraceGasLimitError extends UntraceableCallError {
   constructor(gasLimit: bigint, max: bigint) {
     super(`The gas limit ${gasLimit} of the transaction is above the ${max} that can be traced`);
     this.name = 'TraceGasLimitError';
@@ -64,10 +68,21 @@ export class TraceGasLimitError extends Error {
 }
 
 /** The calls of a transaction are too many or too long to trace them, in the current state of L1. */
-export class TraceTooLargeError extends Error {
+export class TraceTooLargeError extends UntraceableCallError {
   constructor() {
     super('The calls of the transaction are too long to trace them');
     this.name = 'TraceTooLargeError';
+  }
+}
+
+/**
+ * The transaction failed in its trace. If it works in a simulation on the same block, its target can tell one from the
+ * other, for example by a field of the block that nobody sets.
+ */
+export class TraceFailedError extends UntraceableCallError {
+  constructor() {
+    super('The transaction fails in its trace');
+    this.name = 'TraceFailedError';
   }
 }
 
@@ -131,7 +146,7 @@ export class CallTracer {
   /**
    * Returns the addresses of all the calls of a transaction, and those in their logs.
    * @param maxParticipants - It stops adding addresses once there are more.
-   * @throws TraceGasLimitError or TraceTooLargeError if it is not safe to trace it, and TraceError if no RPC can.
+   * @throws UntraceableCallError if it is not safe to trace it or it fails there, and TraceError if no RPC can trace it.
    */
   public trace(
     tx: RelayTransaction,
@@ -146,8 +161,10 @@ export class CallTracer {
     return this.withRpc(state, signal, async (url, signal) => {
       const root = await this.traceWith(url, tx, state, signal);
       const participants = collectParticipants(root, maxParticipants);
-      if (!isAddress(root.from, tx.sender) || !isAddress(root.to, tx.to) || root.error !== undefined) {
-        throw new TraceError('The trace is not the one of the transaction, or it failed there');
+      if (!isAddress(root.from, tx.sender) || !isAddress(root.to, tx.to)) {
+        throw new TraceError('The trace is not the one of the transaction');
+      } else if (root.error !== undefined) {
+        throw new TraceFailedError();
       }
       return {
         participants,
@@ -168,7 +185,9 @@ export class CallTracer {
     await this.slot.acquire();
     try {
       let lastError: unknown;
-      for (const url of this.config.rpcUrls) {
+      // First those that worked, so that one that does not is not checked again for each call.
+      const [checked, others] = partition([...this.config.rpcUrls], url => this.checked.has(url));
+      for (const url of [...checked, ...others]) {
         if (signal.aborted) {
           break;
         }
@@ -179,7 +198,7 @@ export class CallTracer {
           }
           return await run(url, signal);
         } catch (err) {
-          if (err instanceof TraceTooLargeError) {
+          if (err instanceof UntraceableCallError) {
             throw err;
           }
           lastError = err;
