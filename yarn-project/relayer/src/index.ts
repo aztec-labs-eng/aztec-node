@@ -8,6 +8,8 @@ export * from './execution-follower.js';
 export * from './l1-relay-sender.js';
 export * from './l1-state.js';
 export * from './message-witnesses.js';
+export * from './outbound-client.js';
+export * from './outbound-error.js';
 export * from './prepared-call.js';
 export * from './proof-recorder.js';
 export * from './publisher-lease.js';

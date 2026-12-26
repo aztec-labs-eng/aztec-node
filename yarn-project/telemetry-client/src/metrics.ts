@@ -2009,6 +2009,11 @@ export const RELAYER_REQUEST_STORE_PAYLOAD_SIZE: MetricDefinition = {
   unit: 'By',
   valueType: ValueType.INT,
 };
+export const RELAYER_OUTBOUND_REQUEST_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.outbound.request_count',
+  description: 'Requests of the relayer to the servers of apps, by result',
+  valueType: ValueType.INT,
+};
 export const RELAYER_EXECUTION_QUEUE_COUNT: MetricDefinition = {
   name: 'aztec.relayer.execution.queue_count',
   description: 'Relay requests that the relayer may still execute, including those that wait for something',

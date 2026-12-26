@@ -2060,6 +2060,7 @@ __metadata:
     ts-node: "npm:^10.9.1"
     tslib: "npm:^2.4.0"
     typescript: "npm:^5.3.3"
+    undici: "npm:^6.29.0"
     viem: "npm:2.57.1"
     zod: "npm:~4.6.7"
   languageName: unknown

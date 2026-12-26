@@ -160,6 +160,40 @@ Only `CanonicalL1State.latest` throws, if it cannot read the block or its prices
 
 The L1 RPC needs `eth_simulateV1` with overrides of the time and the base fee. Without them, all calls are rejected with `simulation-unsupported`.
 
+## Requests to servers of apps
+
+Some requests need arguments from a server, and the app chooses its URL, directly or through an L1 contract. **All those HTTPS requests go through one `OutboundClient`**, which trusts neither the URL nor the server. Nothing uses it yet, since the relayer cannot resolve arguments. The L1 RPC, the private endpoint and the remote signer of the operator never go through it, and it does not have their URLs or credentials.
+
+`send` makes one request for a relay request, and returns the response if its status is a success. `createFetch` returns a function like `fetch`, for a library that takes one. Each request has its own connection.
+
+| What | Rule |
+|---|---|
+| URL | HTTPS with a host name and the default port, without user or password. IP addresses are rejected in all their forms. `parseServerUrl` in `relay-lib` has the rule, so the builders for apps reject other URLs too. The client also rejects a URL over 16 KiB |
+| Address | Every address that DNS gives for the name has to be a unicast one of the public Internet. They are checked as the socket takes them, so a name cannot change in between. IPv6 addresses that contain an IPv4 one, such as those of NAT64, are rejected, so **on a network that only has IPv6 and uses NAT64, servers without IPv6 cannot be reached** |
+| Redirects | Never followed |
+| Headers | A fixed `user-agent` and `accept-encoding`, and from the handler only `content-type` and `x-oxide-tee`. There are no cookies, credentials or proxies |
+| Certificate | Always verified, also with `NODE_TLS_REJECT_UNAUTHORIZED=0` |
+| Time | 5 seconds from the DNS lookup to the last byte of the response |
+| Size | 256 KiB for the body to send, 256 KiB for the one of the response, also if it is an error, and 16 KiB for its headers. The connection closes if it receives 32 KiB more than the body can have. Compressed responses are rejected: they are small, and there is nothing to gain from decompressing what a stranger sends |
+
+**Attempts.** A relay request has 8 in its whole life, over all its servers, retries and callbacks. The store records each before the request leaves, so neither a crash nor a reorg gives more. A lookup before the relay request can be executed leaves one for later. The record goes away with the relay request, so one that the store dropped because it was full starts again if another block includes it.
+
+**Limits for all apps together.** There are 32 requests at a time at most, 4 for the same app and 8 to the same destination, and each destination gets 2 per second after a burst of 10. The client never waits: a request over a limit fails with `busy`, says when to come back, and does not use up an attempt. A destination is the last two labels of the host name, since whoever has a domain can make any number of names under it. So the names under a shared suffix, such as `co.uk` or the domain of a hosting provider, share their limits.
+
+**Errors.** An `OutboundError` has a `reason`, and `retryAfterMs` if the same request can have another result later: after a timeout, a failure of the connection, or a status of 408, 425, 429 or 5xx. That is 5 seconds after the first attempt and three times as long after each one, up to an hour, with a random part. A longer `Retry-After` of the server counts, up to an hour too. Whoever calls decides if it tries again. Error messages have nothing that the app or the server chose.
+
+| Metric | What it counts |
+|---|---|
+| `aztec.relayer.outbound.request_count` | Requests to the servers of apps, with `ok` or the reason of the error in `aztec.status` |
+
+An attacker can still:
+
+- Use up the slots with many apps and domains, each with slow servers. An attempt takes one for 5 seconds at most, and each 8 attempts cost a relay request.
+- Slow down the lookups of other apps at the same destination, by making requests to it.
+- Make the relayer open connections to port 443 of any public address, including those of the operator. It only sends something after it verifies a certificate for the name in the URL.
+- Send useless TLS records for the 5 seconds of an attempt, since the limits of size count what is in them. They take bandwidth, and no memory.
+- Learn the IP address of the relayer, and which requests it is trying to execute.
+
 ## Execution
 
 The `RelayWorker` decides which requests to execute, when, and when to try again. It polls every second and does this:

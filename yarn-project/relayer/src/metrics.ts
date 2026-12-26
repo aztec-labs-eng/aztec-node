@@ -14,6 +14,7 @@ import {
 } from '@aztec-labs/telemetry-client';
 import { formatEther } from 'viem';
 
+import { OUTBOUND_ERROR_REASONS, type OutboundErrorReason } from './outbound-error.js';
 import { VAULT_ACTIONS, type VaultAction } from './work-keys.js';
 
 /** Telemetry of the relayer. Reads the state when metrics are exported. */
@@ -100,6 +101,21 @@ export class RelayWorkerMetrics {
   /** @param code - Why the request could not be executed. */
   public recordRejected(code: string): void {
     this.rejected.add(1, { [Attributes.ERROR_TYPE]: code });
+  }
+}
+
+/** Telemetry of the requests to the servers of apps. Has nothing that an app chooses. */
+export class OutboundMetrics {
+  private readonly requests: UpDownCounter;
+
+  constructor(client: TelemetryClient) {
+    this.requests = createUpDownCounterWithDefault(client.getMeter('Relayer'), Metrics.RELAYER_OUTBOUND_REQUEST_COUNT, {
+      [Attributes.STATUS]: ['ok', ...OUTBOUND_ERROR_REASONS],
+    });
+  }
+
+  public recordRequest(result: 'ok' | OutboundErrorReason): void {
+    this.requests.add(1, { [Attributes.STATUS]: result });
   }
 }
 
