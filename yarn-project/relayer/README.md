@@ -424,9 +424,9 @@ Settling is not free, and `RELAYER_MIN_PROFIT_WEI` does not include it. Without 
 
 ### Latency tips
 
-A request can have a tip for the prover that first proves its block. The vault gives it to that prover if it saw the proof before the deadline of the tip, and it only sees a proof when someone settles a request of the epoch or calls `recordProvenCheckpoint`.
+A request can have a tip for the prover that first proves its block. The vault gives it to that prover if it saw the proof before the deadline of the tip, and it only sees a proof when someone settles a request of the epoch or calls `recordProvenCheckpoint`. **That has to happen before the rollup has a proof of a later epoch.** Otherwise nobody can earn the tip any more, unless the vault already saw another proof of the same epoch. Such a tip goes back to the app as soon as someone settles the request, so it does not delay the payment of the execution.
 
-With `RELAYER_RECORD_PROOFS`, the relayer makes that call when a prover of `RELAYER_PROVER_IDS` was first and the tips that depend on it are worth more than the gas. It does not wait for `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`, since the tip has a deadline, but `L1_GAS_PRICE_MAX` applies. It is off by default because it spends ETH now for tips that are collected later. **Without it, a tip is usually lost**, unless someone else records the proof or settles a request of the epoch in time: tips have to be observed within a day, and the relayer settles after a week.
+With `RELAYER_RECORD_PROOFS`, the relayer makes that call when a prover of `RELAYER_PROVER_IDS` was first and the tips that depend on it are worth more than the gas. It does not wait for `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`, since the tip has a deadline, but `L1_GAS_PRICE_MAX` applies. It is off by default because it spends ETH now for tips that are collected later. **Without it, a tip is usually lost**, unless someone else records the proof or settles a request of the epoch in time: the next epoch can be proven a few minutes later, and the relayer settles after a week.
 
 If you change the ID of your prover, list the old one too in `RELAYER_PROVER_IDS` until its tips are collected.
 

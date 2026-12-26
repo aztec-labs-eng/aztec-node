@@ -29,7 +29,6 @@ const MAX_ITEM_GAS = 2_000_000n;
 /** Errors that a settlement can end with if nothing is wrong. */
 const EXPECTED_ERRORS_ABI = parseAbi([
   'error RelayVault__OutcomePending(bytes32 requestId, uint40 deadline)',
-  'error ProofObservation__Unresolved(uint256 epoch, uint256 index)',
   'error Outbox__AlreadyNullified(uint256 epoch, uint256 leafId)',
   'error Outbox__NothingToConsumeAtEpoch(uint256 epoch)',
 ]);

@@ -32,7 +32,8 @@ export type RelayRequestState = {
   execution: 'none' | 'pending' | 'executed' | 'expired';
   /**
    * - `none`: the request has no reward for a fast proof.
-   * - `pending`: a proof can still earn the tip, or did and the vault has not seen it.
+   * - `pending`: a proof can still earn the tip, or did and the vault has not seen it. The facts do not tell if it is lost
+   *   already: nobody can earn it once the rollup has a proof of a later epoch and the vault saw none of this one.
    * - `earned`: the vault saw the proof in time. Until the settlement, this assumes that the proof names a prover that can
    *   collect the tip. If it does not, the app gets it back.
    * - `expired`: nobody earned it, so the app gets it back.

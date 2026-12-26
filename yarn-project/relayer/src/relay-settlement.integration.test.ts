@@ -20,6 +20,7 @@ import {
   encodeExecuteCalldata,
   encodeSettle,
   toOutboxWitness,
+  unpackRelayTerms,
 } from '@aztec-labs/relay-lib';
 import { BlockHash, GENESIS_CHECKPOINT_HEADER_HASH, L2Block } from '@aztec-labs/stdlib/block';
 import { Attributes } from '@aztec-labs/telemetry-client';
@@ -115,8 +116,6 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
   let failsWithFinalGas: ((data: Hex) => boolean) | undefined;
   /** Runs before each simulation. */
   let onSimulate: (() => Promise<void>) | undefined;
-  /** If set, simulated blocks have this time, although the answer says otherwise. */
-  let simulatedTime: bigint | undefined;
 
   beforeAll(async () => {
     l1 = await startRelayL1({ dateProvider });
@@ -157,7 +156,6 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     dropsTransactions = false;
     failsWithFinalGas = undefined;
     onSimulate = undefined;
-    simulatedTime = undefined;
     stack = await start();
   });
 
@@ -183,7 +181,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
         { blockStateCalls: { calls: { data: Hex; gas: Hex; maxFeePerGas?: Hex }[] }[] },
       ];
       const [{ data, gas, maxFeePerGas }] = blockStateCalls[0].calls;
-      const result = await (simulatedTime === undefined ? forward() : simulateAt(simulatedTime));
+      const result = await forward();
       if (maxFeePerGas && BigInt(gas) < MAX_OUTER_GAS_LIMIT && failsWithFinalGas?.(data)) {
         const [block] = result as { calls: object[] }[];
         return [{ ...block, calls: [{ ...block.calls[0], status: '0x0', logs: [] }] }];
@@ -194,23 +192,6 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       return keccak256(rpc.requests.at(-1)!.params[0] as Hex);
     }
     return forward();
-  };
-
-  /** Runs the last simulation in a block with another time, and hides that from whoever asked for it. */
-  const simulateAt = async (time: bigint) => {
-    type Simulation = { blockStateCalls: { blockOverrides: { time: Hex } }[] };
-    const { params } = rpc.requests.filter(({ method }) => method === 'eth_simulateV1').at(-1)!;
-    const [simulation, block] = structuredClone(params) as [Simulation, Hex];
-    const { blockOverrides } = simulation.blockStateCalls[0];
-    const askedTime = blockOverrides.time;
-    blockOverrides.time = numberToHex(time);
-    const response = await fetch(l1.rpcUrl, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_simulateV1', params: [simulation, block] }),
-    });
-    const { result } = (await response.json()) as { result: object[] };
-    return [{ ...result[0], timestamp: askedTime }];
   };
 
   /** Builds the part of the relayer that settles from what is on disk, as `createRelayer` does. */
@@ -375,12 +356,17 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     await mineOnly();
   };
 
-  /** Leaves a won tip that nobody can observe any more, although its deadline has not passed. */
+  /** Makes the proven tip leave the epoch of the last proof. */
+  const proveLater = async () => {
+    await chain.proveLaterEpoch(l1.rollupCheatCodes, rollup);
+    await mineOnly();
+  };
+
+  /** Leaves an executed request with a tip that nobody can earn any more, although its deadline has not passed. */
   const addUnobservableTip = async () => {
     const request = await addExecuted({ latencyTip: 500n * AZTEC });
     await prove();
-    await chain.proveLaterEpoch(l1.rollupCheatCodes, rollup);
-    await mineOnly();
+    await proveLater();
     return request;
   };
 
@@ -647,29 +633,35 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
   });
 
   describe('of a latency tip', () => {
-    it('waits until the deadline if the vault does not resolve the tip before', async () => {
-      const other = await addExecuted();
+    it('does not wait for a tip that nobody can earn any more to get paid for the execution', async () => {
       const request = await addUnobservableTip();
       await mine(3);
-      await expect(isSettled(other)).resolves.toBe(true);
-      await passTime(6 * HOUR_S);
-      await expect(isSettled(request)).resolves.toBe(false);
-      expect(countItems()).toEqual([1]);
-
-      await passTime(6 * HOUR_S + 60);
       await expect(isSettled(request)).resolves.toBe(true);
+      expect(countItems()).toEqual([1]);
+      await expect(getTokens(l1, payee)).resolves.toBeGreaterThan(0n);
       await expect(getClaimable(prover)).resolves.toEqual(0n);
+      expect(BigInt(await getL1Time())).toBeLessThan(unpackRelayTerms(request.core).latencyDeadline);
     });
 
-    it('settles it at once if the vault does', async () => {
-      const request = await addUnobservableTip();
-      const { timestamp } = await l1.publicClient.getBlock();
-      const later = timestamp + BigInt(DAY_S);
-      simulatedTime = later;
-      await act();
-      expect(countItems()).toEqual([1]);
-      await l1.cheatCodes.warp(later, { silent: true, resetBlockInterval: true });
+    it('forgets a tip that nobody can earn any more, and does not pay to return it', async () => {
+      const request = await addRequest('proof-only');
+      await prove();
+      await proveLater();
+      await passTime(60);
+      await passTime(60);
+      await expect(isStored(request)).resolves.toBe(false);
+      expect(recorded.size).toEqual(0);
+      expect(BigInt(await getL1Time())).toBeLessThan(unpackRelayTerms(request.core).latencyDeadline);
+    });
+
+    it('wins a tip by settling it while the proof is the last one', async () => {
+      const request = await addRequest('proof-only');
+      await prove();
+      await passTime(60);
+      await proveLater();
+      await passTime(60);
       await expect(isSettled(request)).resolves.toBe(true);
+      await expect(getTokens(l1, prover)).resolves.toEqual(1_000n * AZTEC);
     });
 
     it('does not settle the tips of other provers', async () => {
@@ -725,7 +717,9 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     });
 
     it('counts a request that the vault refuses for now', async () => {
-      await addUnobservableTip();
+      const request = await addRequest('execution');
+      await stack.store.retain(request.id);
+      await prove();
       await mine(3);
       await expect(getReport()).resolves.toMatchObject({ open: 1, ready: 0, isDone: false });
       await restart();
