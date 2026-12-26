@@ -1792,6 +1792,28 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@aztec-labs/oxide-relay@workspace:oxide-relay":
+  version: 0.0.0-use.local
+  resolution: "@aztec-labs/oxide-relay@workspace:oxide-relay"
+  dependencies:
+    "@aztec-labs/blob-lib": "workspace:^"
+    "@aztec-labs/constants": "workspace:^"
+    "@aztec-labs/foundation": "workspace:^"
+    "@aztec-labs/stdlib": "workspace:^"
+    "@hpke/core": "npm:1.9.0"
+    "@jest/globals": "npm:^30.0.0"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^22.15.17"
+    "@typescript/native-preview": "npm:7.0.0-dev.20260113.1"
+    jest: "npm:^30.0.0"
+    ts-node: "npm:^10.9.1"
+    tslib: "npm:^2.4.0"
+    typescript: "npm:^5.3.3"
+    viem: "npm:2.57.1"
+    zod: "npm:~4.6.7"
+  languageName: unknown
+  linkType: soft
+
 "@aztec-labs/p2p-bootstrap@workspace:p2p-bootstrap":
   version: 0.0.0-use.local
   resolution: "@aztec-labs/p2p-bootstrap@workspace:p2p-bootstrap"
@@ -4060,6 +4082,22 @@ __metadata:
   peerDependencies:
     hono: ^4
   checksum: 10/3b895ebd085504721a31dab0c05dad11a3ad4d23db6a348e60f86deb03cf6967ea67a9258a77a0f38dd445d7e7bc3069e7c24169510a83d3a6b0420112938e36
+  languageName: node
+  linkType: hard
+
+"@hpke/common@npm:^1.10.0":
+  version: 1.10.1
+  resolution: "@hpke/common@npm:1.10.1"
+  checksum: 10/5279be394dbab880bbb5635de493e2bcd688bb16789026257a8a101c309432af03b202f9748c568467be9e0d5f2342cd7f8c80511374bab4ef098fd5dfd20922
+  languageName: node
+  linkType: hard
+
+"@hpke/core@npm:1.9.0":
+  version: 1.9.0
+  resolution: "@hpke/core@npm:1.9.0"
+  dependencies:
+    "@hpke/common": "npm:^1.10.0"
+  checksum: 10/e859c8a41ee2b92968415184dd42be305fdbba315b2b60c930e3c1f764bee6fbb819a1ef5a3e6541173233afe44beb59806f0c3ccccb89aa6dc0c2e2cd84ac02
   languageName: node
   linkType: hard
 
