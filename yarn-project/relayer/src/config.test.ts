@@ -80,6 +80,12 @@ describe('relayer configuration', () => {
     expect(resolveFromEnv(config, { schemaVersion: 1, prover: key })).toBeUndefined();
   });
 
+  it('sends nothing to the servers of apps unless the operator says so', () => {
+    const config = makeConfig({ relayerPublisherPrivateKeys: [new SecretValue(randomKey())] });
+    expect(resolveFromEnv(config)!.lookups.appServers).toBe(false);
+    expect(resolveFromEnv({ ...config, relayerAppServersEnabled: true })!.lookups.appServers).toBe(true);
+  });
+
   it('needs a data directory', () => {
     const config = makeConfig({
       dataDirectory: undefined,

@@ -1,4 +1,5 @@
 export * from './args-handler.js';
+export * from './args-lookups.js';
 export * from './call-assembler.js';
 export * from './call-price.js';
 export * from './call-simulator.js';

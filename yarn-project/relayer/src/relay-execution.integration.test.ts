@@ -12,24 +12,46 @@ import { createLogger } from '@aztec-labs/foundation/log';
 import { type PromiseWithResolvers, promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
+import { hexToBuffer } from '@aztec-labs/foundation/string';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
-import { RelayExecutorAbi, RelayTargetMockAbi, RelayTargetMockBytecode } from '@aztec-labs/l1-contracts.js';
+import {
+  RelayExecutorAbi,
+  RelayResolverMockAbi,
+  RelayResolverMockBytecode,
+  RelayTargetMockAbi,
+  RelayTargetMockBytecode,
+} from '@aztec-labs/l1-contracts.js';
 import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
 import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
-import { RelayFlag, type RelayTerms, computeMaxTotalGasLimit } from '@aztec-labs/relay-lib';
+import {
+  type ExecutionPayload,
+  RelayFlag,
+  RelayPayloadType,
+  type RelayTerms,
+  computeMaxTotalGasLimit,
+  encodeSettle,
+  toOutboxWitness,
+} from '@aztec-labs/relay-lib';
 import { BlockHash, type BlockQuery, GENESIS_CHECKPOINT_HEADER_HASH, L2Block } from '@aztec-labs/stdlib/block';
 import { Attributes } from '@aztec-labs/telemetry-client';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 import { jest } from '@jest/globals';
+import { Buffer } from 'buffer';
 import { mkdtemp, rm } from 'fs/promises';
+import type { RequestListener } from 'http';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
   type Hex,
   type TransactionSerializedEIP1559,
+  bytesToBigInt,
   bytesToHex,
+  decodeAbiParameters,
   keccak256,
+  numberToHex,
+  parseAbiParameters,
+  parseEventLogs,
   parseGwei,
   parseTransaction,
   recoverTransactionAddress,
@@ -37,20 +59,25 @@ import {
 import { mnemonicToAccount } from 'viem/accounts';
 import { foundry, mainnet } from 'viem/chains';
 
+import { ArgsLookups } from './args-lookups.js';
 import { RelayCallAssembler } from './call-assembler.js';
 import { RelayCallSimulator } from './call-simulator.js';
 import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
+import { HttpHandler } from './http-handler.js';
 import { L1RelaySender, type RelaySpendLimit } from './l1-relay-sender.js';
 import { CanonicalL1State } from './l1-state.js';
 import { RelaySenderMetrics } from './metrics.js';
+import { OutboundClient } from './outbound-client.js';
 import { RelayPublisherPool } from './publisher-pool.js';
 import { type RelayTransport, createRelayTransport } from './relay-transport.js';
 import { RelayWorker } from './relay-worker.js';
 import { RequestReservations } from './request-reservations.js';
 import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } from './request-store.js';
+import { L1ResolverHandler } from './resolver-handler.js';
+import { FakeAppServer, createTestConnector } from './test/fake_app_server.js';
 import { FakePrivateEndpoint } from './test/fake_private_endpoint.js';
 import { TestL2Chain } from './test/l2_chain.js';
-import { type RelayL1, startRelayL1 } from './test/relay_l1.js';
+import { type RelayL1, getTokens, setVaultFunds, startRelayL1 } from './test/relay_l1.js';
 import { makeCapturedRequest, makeExecutionPayload } from './test/requests.js';
 import { SETTLEMENT_TASK, getExecutionWorkKey } from './work-keys.js';
 import { resolveRelayWorkerConfig } from './worker-config.js';
@@ -87,6 +114,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
 
   const log = createLogger('relayer:test:execution');
   const genesisHash = BlockHash.random();
+  const payee = EthAddress.fromNumber(0xfee);
   const keys = [2, 3].map(addressIndex =>
     bytesToHex(mnemonicToAccount(MNEMONIC, { addressIndex }).getHdKey().privateKey!),
   ) as EthPrivateKey[];
@@ -98,6 +126,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     const dateProvider = new ManualDateProvider();
     let l1: RelayL1;
     let target: EthAddress;
+    let resolver: EthAddress;
     let snapshot: Hex;
 
     /** The RPC of the node, which is public. */
@@ -108,6 +137,9 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     let publicBehavior: Behavior;
     let publicAnswer: PromiseWithResolvers<void>;
     let publicReceived: PromiseWithResolvers<void>;
+
+    /** Has the arguments of some requests. It is also the gateway of the resolver. */
+    let appServer: FakeAppServer;
 
     let dataDirectory: string;
     let chain: TestL2Chain;
@@ -131,9 +163,14 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     beforeAll(async () => {
       l1 = await startRelayL1({ chainId, dateProvider });
       const { client } = l1;
-      const hash = await client.deployContract({ abi: RelayTargetMockAbi, bytecode: RelayTargetMockBytecode });
-      const { contractAddress } = await client.waitForTransactionReceipt({ hash });
-      target = EthAddress.fromString(contractAddress!);
+      const getContract = async (hash: Hex) =>
+        EthAddress.fromString((await client.waitForTransactionReceipt({ hash })).contractAddress!);
+      target = await getContract(
+        await client.deployContract({ abi: RelayTargetMockAbi, bytecode: RelayTargetMockBytecode }),
+      );
+      resolver = await getContract(
+        await client.deployContract({ abi: RelayResolverMockAbi, bytecode: RelayResolverMockBytecode }),
+      );
       await l1.cheatCodes.setAutomine(false);
       snapshot = await l1.cheatCodes.rpcCall<Hex>('evm_snapshot', []);
     });
@@ -154,6 +191,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       publicAnswer = promiseWithResolvers<void>();
       publicReceived = promiseWithResolvers<void>();
       rpc = await startRecordingRpcServer({ forwardTo: l1.rpcUrl, answer: answerPublicly });
+      appServer = await FakeAppServer.start();
       dataDirectory = await mkdtemp(join(tmpdir(), 'relay-execution-test-'));
       chain = new TestL2Chain(new OutboxContract(l1.publicClient, l1.contracts.outbox));
       metrics = new InMemoryMetrics();
@@ -170,6 +208,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       await stack.stop();
       await metrics.stop();
       await endpoint.stop();
+      await appServer.stop();
       await rpc.close();
       await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
       await l1.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
@@ -207,7 +246,6 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     const start = async (): Promise<Stack> => {
       const { deployment, contracts } = l1;
       const client = getPublicClient({ l1RpcUrls: [rpc.url], l1ChainId: chainId, viemPollingIntervalMS: 20 });
-      const payee = EthAddress.fromNumber(0xfee);
       const keyStore = new KeystoreManager({
         schemaVersion: 1,
         relayer: { payee, publisher: keys.slice(0, options.accounts) },
@@ -259,11 +297,17 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         dateProvider,
         log,
       });
+      const outboundClient = new OutboundClient({ tracker, connect: createTestConnector(() => appServer) });
+      const handlers = {
+        [RelayPayloadType.L1_RESOLVER]: new L1ResolverHandler(outboundClient),
+        [RelayPayloadType.PLAIN_HTTP]: new HttpHandler(outboundClient),
+      };
       const worker: RelayWorker = new RelayWorker({
         tracker,
         reservations,
         sender,
         assembler: new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup }),
+        lookups: new ArgsLookups(handlers, dateProvider),
         simulator: new RelayCallSimulator(),
         blockSource: { getL2Tips, getBlockData: (query: BlockQuery) => chain.getBlockData(query) },
         getL1State,
@@ -325,9 +369,13 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     });
 
     /** @param hashes - Messages of the transaction of the request, all of which it needs. */
-    const addRequest = async (terms: Partial<RelayTerms> = {}, hashes: Fr[] = []): Promise<CapturedRequest> => {
+    const addRequest = async (
+      terms: Partial<RelayTerms> = {},
+      hashes: Fr[] = [],
+      overrides: Partial<ExecutionPayload> = {},
+    ): Promise<CapturedRequest> => {
       const needsMessages = { flags: RelayFlag.WITNESSES, messages: hashes.map(hash => ({ hash })) };
-      const payload = { ...makeExecutionPayload(), target, ...(hashes.length > 0 ? needsMessages : {}) };
+      const payload = { ...makeExecutionPayload(), target, ...(hashes.length > 0 ? needsMessages : {}), ...overrides };
       const maxArgsLen = 4096;
       const { flags, fixedArgs, messages } = payload;
       const params = { maxArgsLen, fixedArgsLength: fixedArgs.length, flags, messageCount: messages.length };
@@ -345,10 +393,16 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
           ...terms,
         },
       });
+      await include(request, hashes);
+      return request;
+    };
+
+    /** Adds an L2 block with a request, whose transaction also sends some messages. */
+    const include = async (request: CapturedRequest, hashes: Fr[] = []) => {
+      const timestamp = BigInt(Math.floor(dateProvider.now() / 1000));
       const block = await L2Block.random(BlockNumber(chain.length + 1), { txsPerBlock: 0, timestamp });
       chain.addTx([request.messageHash, ...hashes], request.txHash, await block.hash());
       await stack.store.addBlock(block, [request]);
-      return request;
     };
 
     /** Lets the relayer act on the last L1 block. */
@@ -954,6 +1008,185 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         await expectFinished(request);
         const [{ maxFeePerGas }] = await getSentCalls();
         expect(maxFeePerGas).toBeLessThanOrEqual(parseGwei('30'));
+      });
+    });
+
+    describe('with arguments from elsewhere', () => {
+      const addLookup = (payloadType: RelayPayloadType, handlerData: Buffer) =>
+        addRequest({ maxTotalGasLimit: 900_000 }, [], { payloadType, flags: RelayFlag.RESOLVED_ARGS, handlerData });
+      const addServerRequest = (path = '/quote') =>
+        addLookup(RelayPayloadType.PLAIN_HTTP, Buffer.from(`https://app.one.test${path}`));
+      const addResolverRequest = () => addLookup(RelayPayloadType.L1_RESOLVER, resolver.toBuffer());
+
+      const respondWith =
+        (data: Hex): RequestListener =>
+        (_, res) =>
+          res.setHeader('content-type', 'application/json').end(JSON.stringify({ data }));
+
+      const setGateways = async (urls: string[], lookups: number) => {
+        await l1.client.writeContract({
+          address: resolver.toString(),
+          abi: RelayResolverMockAbi,
+          functionName: 'setGateways',
+          args: [urls, BigInt(lookups)],
+        });
+        await mine();
+      };
+
+      /** Lets the relayer act on the same L1 block until it has sent a number of transactions. */
+      const actUntilSent = (count: number) =>
+        retryFastUntil(async () => {
+          await act();
+          return getSent().length >= count;
+        }, `${count} transactions sent`);
+
+      /** Returns the arguments that the target of a request got from the relayer. */
+      const getResolvedArgs = async ({ id }: { id: Fr }): Promise<Buffer> => {
+        const [hash] = await getExecutions({ id });
+        const { logs } = await l1.publicClient.getTransactionReceipt({ hash });
+        const [{ args }] = parseEventLogs({ abi: RelayTargetMockAbi, logs });
+        const { fixedArgs } = makeExecutionPayload();
+        // They come after the selector and the fixed arguments, with their length first.
+        const tail = hexToBuffer(args.data).subarray(4 + fixedArgs.length);
+        return tail.subarray(32, 32 + Number(bytesToBigInt(tail.subarray(0, 32))));
+      };
+
+      /** Settles a request from another account, and returns what the relayer gets for it. */
+      const settle = async ({ core, txHash, messageHash }: CapturedRequest): Promise<bigint> => {
+        await setVaultFunds(l1, 1_000_000n * AZTEC);
+        await chain.prove(l1.rollupCheatCodes);
+        await l1.cheatCodes.evmMine();
+        const witness = await chain.getL2ToL1MembershipWitness(txHash, messageHash, 0);
+        const before = await getTokens(l1, payee);
+        const data = encodeSettle([{ core, witness: toOutboxWitness(witness!) }]);
+        const hash = await l1.client.sendTransaction({ to: l1.contracts.vault.toString(), data, gas: 1_000_000n });
+        await l1.cheatCodes.evmMine();
+        await expect(l1.publicClient.getTransactionReceipt({ hash })).resolves.toMatchObject({ status: 'success' });
+        return (await getTokens(l1, payee)) - before;
+      };
+
+      it('executes a request with the response of its server, and gets paid for it', async () => {
+        appServer.respond = respondWith('0xabcd');
+        const request = await addServerRequest();
+        await actUntilSent(1);
+        await expectFinished(request);
+        await expect(getResolvedArgs(request)).resolves.toEqual(Buffer.from('abcd', 'hex'));
+        expect(appServer.requests).toHaveLength(1);
+        expect(JSON.parse(appServer.requests[0].body).context.relayRequestId).toBe(request.id.toString());
+        await expect(settle(request)).resolves.toBeGreaterThan(10n * AZTEC);
+      });
+
+      it('executes a request with what its resolver returns, and gets paid for it', async () => {
+        const request = await addResolverRequest();
+        const { number } = await l1.publicClient.getBlock();
+        await actUntilSent(1);
+        await expectFinished(request);
+        const types = parseAbiParameters('uint256 blockNumber, bytes32 requestId, bytes32, bytes, uint256');
+        const [blockNumber, requestId] = decodeAbiParameters(types, await getResolvedArgs(request));
+        expect([blockNumber, requestId]).toEqual([number, request.id.toString()]);
+        expect(appServer.requests).toEqual([]);
+        await expect(settle(request)).resolves.toBeGreaterThan(10n * AZTEC);
+      });
+
+      it('executes a request with what its resolver returns for the data of a gateway, and gets paid for it', async () => {
+        await setGateways(['https://gateway.two.test/{sender}'], 2);
+        appServer.respond = respondWith('0xabcd');
+        const request = await addResolverRequest();
+        await actUntilSent(1);
+        await expectFinished(request);
+        const types = parseAbiParameters('uint256 blockNumber, bytes responses');
+        const [, responses] = decodeAbiParameters(types, await getResolvedArgs(request));
+        expect(responses).toBe('0xabcdabcd');
+        await expect(settle(request)).resolves.toBeGreaterThan(10n * AZTEC);
+      });
+
+      it('sends nothing for a request without a valid response', async () => {
+        await setGateways(['https://gateway.two.test'], 1);
+        appServer.respond = (_, res) => res.end('<html>');
+        const requests = [await addServerRequest(), await addResolverRequest()];
+        await act();
+        await retryFastUntil(() => appServer.requests.length >= 2, 'the requests');
+        await mine(10);
+        expect(getSent()).toEqual([]);
+        expect(recorded.size).toBe(0);
+        for (const request of requests) {
+          await expect(stack.store.get(request.id)).resolves.toMatchObject({ retained: false });
+        }
+        expect(stack.worker.getHealth()).toEqual({ isWorking: true });
+      });
+
+      it('asks again after a restart, with the attempts that are left', async () => {
+        appServer.respond = respondWith('0x01');
+        const request = await addServerRequest();
+        await act();
+        await retryFastUntil(() => appServer.requests.length === 1, 'the first request');
+        await restart();
+        expect(getSent()).toEqual([]);
+
+        appServer.respond = respondWith('0x02');
+        await actUntilSent(1);
+        await expect(stack.store.recordLookupAttempt(request.id, 8)).resolves.toBe(3);
+        await expectFinished(request);
+        await expect(getResolvedArgs(request)).resolves.toEqual(Buffer.from([2]));
+        expect(appServer.requests).toHaveLength(2);
+      });
+
+      it('stops asking once it has no attempts left, also after a restart', async () => {
+        const request = await addServerRequest();
+        for (let i = 0; i < 8; i++) {
+          await expect(stack.store.recordLookupAttempt(request.id, 8)).resolves.toBe(i + 1);
+        }
+        await restart();
+        await mine(3);
+        expect(appServer.requests).toEqual([]);
+        expect(getSent()).toEqual([]);
+      });
+
+      it('executes other requests while a server does not answer', async () => {
+        const slowAnswer = promiseWithResolvers<void>();
+        appServer.respond = (req, res) =>
+          void (req.url === '/slow' ? slowAnswer.promise : Promise.resolve()).then(() => respondWith('0x01')(req, res));
+        const slow = await addServerRequest('/slow');
+        const others = [await addServerRequest('/fast'), await addRequest()];
+        await actUntilSent(2);
+        await mine();
+        await expect(Promise.all(others.map(getExecutions))).resolves.toEqual([
+          [expect.anything()],
+          [expect.anything()],
+        ]);
+        await expect(getExecutions(slow)).resolves.toEqual([]);
+
+        slowAnswer.resolve();
+        await actUntilSent(3);
+        await expectFinished(slow, ...others);
+      });
+
+      it('throws away a response if the request moved to another block in the meantime', async () => {
+        const firstAnswer = promiseWithResolvers<void>();
+        appServer.respond = (req, res) => {
+          const { blockNumber } = JSON.parse(appServer.requests.at(-1)!.body).context.requestTx;
+          const answer = respondWith(numberToHex(blockNumber, { size: 1 }));
+          void (blockNumber === 1 ? firstAnswer.promise : Promise.resolve()).then(() => answer(req, res));
+        };
+        const request = await addServerRequest();
+        await act();
+        await retryFastUntil(() => appServer.requests.length === 1, 'the first request');
+
+        chain.prune(0);
+        const genesis = { number: BlockNumber(0), hash: genesisHash.toString() };
+        const tip = {
+          block: genesis,
+          checkpoint: { number: CheckpointNumber(0), hash: GENESIS_CHECKPOINT_HEADER_HASH.toString() },
+        };
+        await stack.store.prune({ type: 'chain-pruned', block: genesis, checkpointed: tip, proven: tip });
+        chain.addTx([]);
+        const empty = await L2Block.random(BlockNumber(1), { txsPerBlock: 0 });
+        await stack.store.addBlock(empty, []);
+        await include(request);
+        firstAnswer.resolve();
+        await actUntilSent(1);
+        await expectFinished(request);
+        await expect(getResolvedArgs(request)).resolves.toEqual(Buffer.from([2]));
       });
     });
 

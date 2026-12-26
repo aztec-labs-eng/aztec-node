@@ -26,6 +26,8 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_MONITORING_WINDOW_S` | `--relayer.relayerMonitoringWindowS` | | How long to try a request. 24 hours by default |
 | `RELAYER_RETRY_INITIAL_DELAY_MS`, `RELAYER_RETRY_MAX_DELAY_MS` | `--relayer.relayerRetryInitialDelayMs`, `--relayer.relayerRetryMaxDelayMs` | | Wait after a failure of L1 or of the node: 1 second, which doubles up to 15 minutes |
 | `RELAYER_EXECUTION_AUTHORITY_IDS` | `--relayer.relayerExecutionAuthorityIds` | | Comma-separated IDs of the executors to use. `0` by default |
+| `RELAYER_L1_RESOLVERS_ENABLED` | `--relayer.relayerL1ResolversEnabled` | | Whether to execute the requests whose arguments come from an L1 contract. `true` by default. See [Arguments from elsewhere](#arguments-from-elsewhere) |
+| `RELAYER_APP_SERVERS_ENABLED` | `--relayer.relayerAppServersEnabled` | | Whether to send requests to the servers that apps choose, to get arguments. They see the IP address of the node. `false` by default |
 | `RELAYER_SETTLEMENT_MAX_AGE_S` | `--relayer.relayerSettlementMaxAgeS` | | How long the relayer can be owed something before it settles or collects it. A week by default. See [Getting paid](#getting-paid) |
 | `RELAYER_SETTLEMENT_AMOUNT_WEI` | `--relayer.relayerSettlementAmountWei` | | Settles or collects earlier once it is owed this much, in wei. 0.1 ETH by default |
 | `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.relayerSettlementMaxGasPriceGwei` | | Most to pay per gas for that, however long it takes. 10 by default |
@@ -160,9 +162,48 @@ Only `CanonicalL1State.latest` throws, if it cannot read the block or its prices
 
 The L1 RPC needs `eth_simulateV1` with overrides of the time and the base fee. Without them, all calls are rejected with `simulation-unsupported`.
 
+## Arguments from elsewhere
+
+Some requests leave part of the arguments of their call to the relayer, such as a price or a proof, and say where to get them. A handler for each payload type does that:
+
+| Payload type | Handler | Option |
+|---|---|---|
+| Plain HTTP | `HttpHandler` sends one POST with the request as JSON to the URL in the payload, and takes the hex string in `data` of a JSON response with status 200 | `RELAYER_APP_SERVERS_ENABLED`, off by default |
+| L1 resolver | `L1ResolverHandler` calls `resolve` in the L1 contract in the payload, and follows its lookups in gateways ([ERC-3668](https://eips.ethereum.org/EIPS/eip-3668)) | `RELAYER_L1_RESOLVERS_ENABLED`, on by default. Gateways need `RELAYER_APP_SERVERS_ENABLED` too |
+
+Calls to resolvers only go to the L1 RPC of the node, which executes them without a transaction. Requests to servers tell strangers the IP address of the node and what it is about to execute, so the operator has to turn them on. A payload type that is off is left alone. A resolver that asks for a gateway while servers are off fails without any request.
+
+**The inputs are the same for all handlers.** `RelayCallAssembler.getLookupInputs` makes them from the blocks where the node has the request and each of its messages, once L1 has the roots that they need. Before that, it does all the checks of a call that do not need the arguments, including that the longest ones fit. `relay-lib` encodes the inputs as JSON or for the contract.
+
+**All the calls of a lookup in L1 are pinned to one block**, by its hash. A resolver can ask for gateways four times. The relayer checks that each lookup is of that contract and for the data that it was called with before it sends anything. It tries the gateways in order, up to 8. A status of 4xx ends the lookup, and after another error comes the next one. Each call has a limit of 16 million gas, and up to 256 KiB of result.
+
+`ArgsLookups` runs the lookups in the background, up to 32 at once and 30 seconds each. They hold no account, no reservation and no turn to execute, so **a slow server delays only its own request**, until all 32 are busy. Then other requests that need a lookup wait, and the rest go on.
+
+**The result is only for the inputs that it was asked with.** When it arrives, the worker makes the inputs again and compares them. If the request or a message moved to another block, or a witness changed, it looks up again. If not, it assembles, simulates and sends the call with that result, and what it simulates is what it sends.
+
+| What happens | The result |
+|---|---|
+| The transaction misses its block, or the simulation fails | Is used again until a minute after the lookup started. Later attempts look up again |
+| The account speeds up a transaction | Is the same, since the transaction has the same data |
+| The relayer restarts | Is lost, since it is only in memory. The request has the attempts that it had left |
+
+A lookup that fails never leads to a transaction. All failures have the code `lookup-failed`:
+
+| Failure | `retry` |
+|---|---|
+| Server: timeout, connection, busy, or status 408, 425, 429 or 5xx | `after-error`, and not before the server or the client say |
+| Server: any other status, a redirect, an address that is not allowed, or a response that is malformed or too large | `never` |
+| Resolver: it reverts, or returns something malformed or too large, or its lookup is not valid | `new-state` |
+| Gateways: none gave a response, and one can later | `after-error` |
+| Gateways: none gave a response, and none can later | `new-state` |
+| No attempts left | `never` |
+| The lookup took over 30 seconds | `after-error` |
+
+To add a handler, implement `ArgsHandler` and register it by payload type in `createRelayer`. `lookUp` gets the request, the inputs, the L1 block and a signal, and returns the arguments or throws a `RelayRejectedError`. If it sends anything to a server of an app, it has to be through the `OutboundClient` of the relayer.
+
 ## Requests to servers of apps
 
-Some requests need arguments from a server, and the app chooses its URL, directly or through an L1 contract. **All those HTTPS requests go through one `OutboundClient`**, which trusts neither the URL nor the server. Nothing uses it yet, since the relayer cannot resolve arguments. The L1 RPC, the private endpoint and the remote signer of the operator never go through it, and it does not have their URLs or credentials.
+Some requests need arguments from a server, and the app chooses its URL, directly or through an L1 contract. **All those HTTPS requests go through one `OutboundClient`**, which trusts neither the URL nor the server. The [handlers](#arguments-from-elsewhere) share it, and it only exists if `RELAYER_APP_SERVERS_ENABLED` is set. The L1 RPC, the private endpoint and the remote signer of the operator never go through it, and it does not have their URLs or credentials.
 
 `send` makes one request for a relay request, and returns the response if its status is a success. `createFetch` returns a function like `fetch`, for a library that takes one. Each request has its own connection.
 
@@ -199,7 +240,7 @@ An attacker can still:
 The `RelayWorker` decides which requests to execute, when, and when to try again. It polls every second and does this:
 
 1. Updates its queue with the requests that changed in the store, and looks at the tips of the L2 chain of the node.
-2. If an account is free, takes the requests that are due, one at a time. If a request can pay enough, assembles its call.
+2. If an account is free, takes the requests that are due, one at a time. If a request can pay enough, assembles its call. If the request leaves arguments to the relayer, looks them up in the background first, and takes the request again when they are there.
 3. Simulates each call and gives it to the sender, in the background. There are at most 4 of these at once.
 
 The worker runs apart from the sync of the node, sequencing and proving, and none of them waits for it.
@@ -254,7 +295,7 @@ By default, only requests for the executor with ID 0 in the vault are executed. 
 | `when-proven` | When the block is proven, or after a prune |
 | `new-state`, or a transaction that missed its block | After 1 L1 block, then 2, then 3, up to 50, counted from the block that the last try was based on. A change of L1 block in the middle is forgiven once |
 | `unprofitable`, which is a `new-state` | The same, or as soon as the base fee of the next L1 block is low enough for what the request pays. If no base fee is, only the same |
-| `after-error` | After 1 second, then 2, then 4, up to 15 minutes |
+| `after-error` | After 1 second, then 2, then 4, up to 15 minutes, or longer if a server asks for it |
 | `never` | Only if another transaction or block includes the request |
 | L1 or a store does not answer, or the node does not say where its chain is | The whole worker waits, up to 64 seconds, and reports it in the status of the relayer. The requests are not penalized |
 
@@ -262,14 +303,14 @@ By default, only requests for the executor with ID 0 in the vault are executed. 
 
 Requests come from strangers, and one that fails costs them only an L2 transaction. So the work does not grow with the number of requests:
 
-- **Per L1 block**, the worker does 32 units of work. Trying a request that pays enough is one, and each message to prove is one more, including its own if it needs that proof. If the relayer tried to execute it before, looking up what happened is one more. The last request that starts can go over the limit.
+- **Per L1 block**, the worker does 32 units of work. Trying a request that pays enough is one, and each message to prove is one more, including its own if it needs that proof. If the relayer tried to execute it before, looking up what happened is one more. Starting a lookup of arguments is one more too, and the request counts again when it has them. The last request that starts can go over the limit.
 - **Without enough payment**, a request is rejected before the worker looks for its messages. It is not work, unless only the fee of the protocol makes the payment too low, since that takes a read of L1 and counts as one. Nor does the worker notice then if someone else executed the request, unless the relayer had tried to. The store keeps it until it pays enough or its deadline passes. What a request pays is an upper bound here, so one can still pay too little in its simulation.
 - **While it waits for a proof**, a request is not work either.
 - **Per poll**, it looks at 32 requests, including those that turn out to wait for a proof or to pay too little. A flood of new requests can delay others by the time that it takes to look at each once.
 - **Per request**, the wait after each failure is longer than the last.
 - **Without a free account**, it does not read L1 or assemble calls.
 
-Requests take turns in four orders: the highest relay tip, the earliest deadline, the longest wait, and the longest wait among those that failed before. The first three are only for requests that never failed. So requests with high tips or short deadlines cannot keep the others waiting for good, and requests that fail get at most one turn in four while there are others. The queue is in memory, and a restart tries again the requests that were waiting.
+Requests take turns in five orders: the highest relay tip, the earliest deadline, the longest wait, the longest wait among those that failed before, and the longest wait among those whose [arguments](#arguments-from-elsewhere) just arrived. The first three are only for requests that never failed. So requests with high tips or short deadlines cannot keep the others waiting for good, and requests that fail get at most one turn in four while there are others. The queue is in memory, and a restart tries again the requests that were waiting.
 
 ## Sending
 

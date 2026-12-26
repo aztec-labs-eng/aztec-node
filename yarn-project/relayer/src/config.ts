@@ -57,6 +57,10 @@ export type RelayerConfig = {
   relayerRetryMaxDelayMs: number;
   /** IDs of the executors in the vault that the relayer uses. */
   relayerExecutionAuthorityIds: number[];
+  /** Whether to call the L1 contracts that have the arguments of some requests. */
+  relayerL1ResolversEnabled: boolean;
+  /** Whether to send requests to the servers that have the arguments of some requests, which their apps choose. */
+  relayerAppServersEnabled: boolean;
   /** Most to pay per gas to settle requests and collect, in gwei. */
   relayerSettlementMaxGasPriceGwei: number;
   /** How long the vault can owe something before the relayer settles or collects it, in seconds. */
@@ -171,6 +175,20 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     description: 'IDs of the executors in the vault that the relayer uses. It ignores the requests for others.',
     parseEnv: (val: string) => val.split(',').map(parseExecutionAuthorityId),
     defaultValue: DEFAULT_RELAY_WORKER_CONFIG.executionAuthorityIds,
+  },
+  relayerL1ResolversEnabled: {
+    env: 'RELAYER_L1_RESOLVERS_ENABLED',
+    description:
+      'Whether to execute the requests whose arguments come from an L1 contract, which the relayer calls through the L1 ' +
+      'RPC of the node.',
+    ...booleanConfigHelper(true),
+  },
+  relayerAppServersEnabled: {
+    env: 'RELAYER_APP_SERVERS_ENABLED',
+    description:
+      'Whether to execute the requests whose arguments come from a server that their app chooses, or from a gateway that ' +
+      'an L1 contract chooses. Those servers see the IP address of the node and which requests it is about to execute.',
+    ...booleanConfigHelper(false),
   },
   relayerSettlementMaxGasPriceGwei: {
     env: 'RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI',

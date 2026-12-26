@@ -9,7 +9,10 @@ import { DateProvider } from '@aztec-labs/foundation/timer';
 import { type ExecutionPayload, RelayFlag, type RelayTerms, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockId, L2BlockSource, L2Tips } from '@aztec-labs/stdlib/block';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
+import type { Buffer } from 'buffer';
 
+import type { ArgsLookup } from './args-handler.js';
+import type { ArgsLookups } from './args-lookups.js';
 import { type AssembledRelayCall, type RelayCallAssembler, computeNetRelayTip } from './call-assembler.js';
 import type { RelayCallSimulator } from './call-simulator.js';
 import { describeError } from './errors.js';
@@ -20,7 +23,7 @@ import type { RelaySendResult, RelaySendSlot, RelaySender } from './relay-sender
 import type { RelayerComponent, RelayerComponentHealth } from './relayer-service.js';
 import type { ExecutionHistory, RequestReservation, RequestReservations } from './request-reservations.js';
 import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
-import { type IncludedRelayRequest, isIncluded } from './request.js';
+import { type IncludedRelayRequest, type RelayCandidate, isIncluded } from './request.js';
 import { type L2View, type WorkItem, WorkQueue, getInclusionKey } from './work-queue.js';
 import type { RelayWorkerConfig } from './worker-config.js';
 
@@ -29,6 +32,8 @@ const DEFAULT_POLL_INTERVAL_MS = 1000;
 const MAX_REQUESTS_PER_POLL = 32;
 /** Most calls to simulate and send at once, however many accounts there are. */
 const MAX_EXECUTIONS = 4;
+/** How long a request waits if there are too many lookups of arguments. */
+const LOOKUP_WAIT_MS = 1000;
 /** How long to trust that an L1 block is the last one. */
 const L1_HEAD_MAX_AGE_MS = 1000;
 
@@ -36,7 +41,9 @@ export type RelayWorkerDeps = {
   /** Has the store of requests that is open at each moment. */
   tracker: { readonly requests: RelayRequestStore };
   reservations: RequestReservations;
-  assembler: Pick<RelayCallAssembler, 'assemble'>;
+  assembler: Pick<RelayCallAssembler, 'assemble' | 'getLookupInputs'>;
+  /** Finds the arguments of the requests that leave some to the relayer. */
+  lookups: ArgsLookups;
   simulator: Pick<RelayCallSimulator, 'simulate'>;
   sender: RelaySender;
   /** The L2 chain of the node. */
@@ -59,6 +66,9 @@ export type RelayWorkerDeps = {
  *
  * Requests are assembled one at a time, only while there is a free account, and up to a limit per L1 block. So the reads
  * from the node and from L1 do not depend on how many requests there are.
+ *
+ * A request that leaves arguments to the relayer is assembled twice: once to look them up in the background, and again
+ * with them. What is simulated then is what is sent.
  */
 export class RelayWorker implements RelayerComponent {
   public readonly name = 'worker';
@@ -75,6 +85,8 @@ export class RelayWorker implements RelayerComponent {
   private stopping = new AbortController();
   /** Calls that are being simulated or sent. These promises never reject. */
   private readonly executions = new Set<Promise<void>>();
+  /** Lookups of arguments. They have no account and no reservation. These promises never reject. */
+  private readonly pendingLookups = new Set<Promise<void>>();
 
   private l1: { state: CanonicalL1State; checkedAt: number } | undefined;
   private lastL2Block: L2BlockId | undefined;
@@ -116,11 +128,11 @@ export class RelayWorker implements RelayerComponent {
     return Promise.resolve();
   }
 
-  /** Waits for the calls that are being sent, since the journal of L1 attempts closes after this. */
+  /** Waits for the calls that are being sent, since the journal of L1 attempts closes after this. Stops the lookups. */
   public async stop(): Promise<void> {
     this.stopping.abort();
     await this.running?.stop();
-    await Promise.all(this.executions);
+    await Promise.all([...this.executions, ...this.pendingLookups]);
   }
 
   public getHealth(): RelayerComponentHealth {
@@ -362,7 +374,7 @@ export class RelayWorker implements RelayerComponent {
     history: ExecutionHistory | undefined,
   ): Promise<{ call: AssembledRelayCall; slot: RelaySendSlot } | undefined> {
     const { queue } = this;
-    const { tracker, assembler, sender } = this.deps;
+    const { tracker, assembler, sender, lookups } = this.deps;
     const candidate = await tracker.requests.getExecutable(item.id);
     if (!candidate || getInclusionKey(candidate.request) !== item.inclusionKey) {
       // The store has reported a change that is not in the queue yet.
@@ -372,14 +384,24 @@ export class RelayWorker implements RelayerComponent {
 
     const { request, payload } = candidate;
     const { blockNumber } = request.inclusion;
-    if (hasFlag(payload.flags, RelayFlag.RESOLVED_ARGS)) {
-      this.log.verbose(`Relay request ${item.id} needs arguments that this relayer cannot resolve`, { id: item.id });
+    const { payloadType } = payload;
+    const needsLookup = hasFlag(payload.flags, RelayFlag.RESOLVED_ARGS);
+    if (needsLookup && !lookups.canHandle(payloadType)) {
+      this.log.verbose(`Relay request ${item.id} needs arguments that this relayer does not look up`, {
+        id: item.id,
+        payloadType,
+      });
       queue.stop(item);
       return undefined;
     }
     // Most exits wait here, so this does not read L1 and does not count as work.
     if (blockNumber > provenBlock && needsProofOfOwnBlock(payload)) {
       queue.waitForProof(item, blockNumber);
+      return undefined;
+    }
+
+    if (needsLookup && lookups.isBusyFor(item.id)) {
+      queue.waitUntil(item, this.dateProvider.now() + LOOKUP_WAIT_MS);
       return undefined;
     }
 
@@ -399,7 +421,11 @@ export class RelayWorker implements RelayerComponent {
       return undefined;
     }
     this.work.done += payload.messages.length + (hasFlag(payload.flags, RelayFlag.REQUIRE_PROVEN) ? 1 : 0);
-    const assembled = await assembler.assemble(candidate, state);
+    const args = needsLookup ? await this.findArgs(item, candidate, state) : undefined;
+    if (needsLookup && !args) {
+      return undefined;
+    }
+    const assembled = await assembler.assemble(candidate, state, args);
     if (assembled.status === 'rejected') {
       await this.handleRejection(item, assembled.rejection, state);
       return undefined;
@@ -418,6 +444,54 @@ export class RelayWorker implements RelayerComponent {
       return undefined;
     }
     return { call, slot: reserved.value };
+  }
+
+  /**
+   * Returns the arguments that a request leaves to the relayer, if they were found. If not, looks them up in the
+   * background, so that a slow server only delays its own request, which is tried again when they are there.
+   */
+  private async findArgs(
+    item: WorkItem,
+    candidate: RelayCandidate,
+    state: CanonicalL1State,
+  ): Promise<Buffer | undefined> {
+    const { assembler, lookups } = this.deps;
+    const inputs = await assembler.getLookupInputs(candidate, state);
+    if (inputs.status === 'rejected') {
+      await this.handleRejection(item, inputs.rejection, state);
+      return undefined;
+    }
+    const args = lookups.getArgs(item.id, inputs.value);
+    if (!args && !this.isStopping) {
+      this.work.done++;
+      this.queue.waitForLookup(item);
+      const { signal } = this.stopping;
+      const lookup = this.lookUp(item, { request: candidate.request, inputs: inputs.value, state, signal }).finally(
+        () => this.pendingLookups.delete(lookup),
+      );
+      this.pendingLookups.add(lookup);
+    }
+    return args;
+  }
+
+  /** Looks up the arguments of a request, and decides when to try it again. Never throws. */
+  private async lookUp(item: WorkItem, lookup: ArgsLookup): Promise<void> {
+    const result = await this.deps.lookups.run(lookup);
+    if (this.isStopping) {
+      return;
+    }
+    if (result.status === 'ok') {
+      this.queue.endLookup(item);
+      return;
+    }
+    try {
+      // The lookup can last for more than a block.
+      await this.handleRejection(item, result.rejection, this.l1?.state ?? lookup.state);
+    } catch (err) {
+      // It is still waiting for the lookup.
+      this.queue.waitAfterError(item, this.dateProvider.now());
+      this.recordFailure(err);
+    }
   }
 
   /**
@@ -556,7 +630,7 @@ export class RelayWorker implements RelayerComponent {
 
   /** Decides when to try again a request that cannot be executed now. Throws if it is L1 that does not work. */
   private async handleRejection(item: WorkItem, rejection: RelayRejection, state: CanonicalL1State): Promise<void> {
-    const { code, retry, message, awaitedBlock, maxBaseFee } = rejection;
+    const { code, retry, message, awaitedBlock, maxBaseFee, retryAfterMs } = rejection;
     this.log.verbose(`Cannot execute relay request ${item.id} now: ${message}`, { id: item.id, code, retry });
     this.metrics.recordRejected(code);
     switch (retry) {
@@ -573,10 +647,10 @@ export class RelayWorker implements RelayerComponent {
         if (code === 'simulation-unsupported') {
           this.cannotSimulate = true;
           this.lastError = { message: `Cannot execute relay requests: ${message}`, timestamp: this.dateProvider.now() };
-        } else {
+        } else if (code !== 'lookup-failed') {
           await state.isLatest();
         }
-        return this.queue.waitAfterError(item, this.dateProvider.now());
+        return this.queue.waitAfterError(item, this.dateProvider.now(), retryAfterMs);
       default: {
         const _: never = retry;
         return;

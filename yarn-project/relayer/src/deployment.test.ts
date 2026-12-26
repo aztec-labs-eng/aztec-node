@@ -88,6 +88,7 @@ describe('relayer deployment', () => {
       publishers: [publisher],
       worker: resolveRelayWorkerConfig(),
       sender: { route: { type: 'ordinary' }, minProfitWei: 0n },
+      lookups: { l1Resolvers: true, appServers: true },
       settlement: resolveRelaySettlementConfig(getDefaultConfig(relayerConfigMappings)),
       ...overrides,
     };

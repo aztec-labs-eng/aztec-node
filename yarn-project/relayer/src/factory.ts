@@ -16,6 +16,7 @@ import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
+import { createArgsLookups } from './args-lookups.js';
 import { RelayCallAssembler } from './call-assembler.js';
 import { RelayCallSimulator } from './call-simulator.js';
 import type { RelayerAccountSourceConfig, RelayerAccountsConfig } from './config.js';
@@ -126,6 +127,13 @@ export function createRelayer(
       tracker: requestTracker,
       reservations,
       assembler: new RelayCallAssembler(blockSource, settings.payee, node),
+      // Has the only client for the servers of apps, since its limits are for all the requests to them together.
+      lookups: createArgsLookups(settings.lookups, {
+        tracker: requestTracker,
+        telemetry,
+        dateProvider,
+        log: log.createChild('outbound'),
+      }),
       simulator: new RelayCallSimulator(),
       sender: new L1RelaySender({
         pool: publisherPool,

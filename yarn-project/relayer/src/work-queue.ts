@@ -18,6 +18,8 @@ type Wait =
   /** Or an earlier block, if its base fee is not above the one given. */
   | { until: 'l1-block'; number: bigint; maxBaseFee?: bigint }
   | { until: 'time'; ms: number }
+  /** The end of the lookup of its arguments. */
+  | { until: 'lookup' }
   /** Only another L2 block with the request can change the result. */
   | { until: 'new-inclusion' };
 
@@ -37,6 +39,8 @@ export type WorkItem = {
   errors: number;
   /** Whether it had to be tried again through no fault of its own. Only counts as a try from the second time on. */
   wasUnlucky: boolean;
+  /** Whether its arguments were found since it was last looked at. */
+  hasNewArgs: boolean;
   /** Order in which the requests were last looked at. */
   turn: number;
 };
@@ -92,6 +96,7 @@ export class WorkQueue {
       tries,
       errors: 0,
       wasUnlucky: false,
+      hasNewArgs: false,
       turn: ++this.lastTurn,
     });
   }
@@ -122,6 +127,7 @@ export class WorkQueue {
           return wait.blockNumber <= provenBlock;
         case 'time':
           return wait.ms <= nowMs;
+        case 'lookup':
         case 'new-inclusion':
           return false;
         default:
@@ -142,17 +148,20 @@ export class WorkQueue {
   }
 
   /**
-   * Iterates over the requests to try first. Takes turns between four orders, so that no kind of request can keep the
+   * Iterates over the requests to try first. Takes turns between five orders, so that no kind of request can keep the
    * others waiting, however many there are: highest tip, earliest deadline and longest without a look, for those that
-   * never failed, and longest without a look for the rest. The turns go on where the last iteration ended.
+   * never failed, and longest without a look for the rest. Those with new arguments have an order of their own, since
+   * their arguments get old. The turns go on where the last iteration ended.
    */
   public *take(items: WorkItem[], limit: number): Generator<WorkItem> {
-    const [failed, fresh] = partition(items, ({ tries, errors }) => tries > 0 || errors > 0);
+    const [withNewArgs, others] = partition(items, ({ hasNewArgs }) => hasNewArgs);
+    const [failed, fresh] = partition(others, ({ tries, errors }) => tries > 0 || errors > 0);
     const orders = [
       firstBy(fresh, limit, (a, b) => a.relayTip > b.relayTip),
       firstBy(fresh, limit, (a, b) => a.endsAt < b.endsAt),
       firstBy(fresh, limit, (a, b) => a.turn < b.turn),
       firstBy(failed, limit, (a, b) => a.turn < b.turn),
+      firstBy(withNewArgs, limit, (a, b) => a.turn < b.turn),
     ];
     const taken = new Set<WorkItem>();
     let emptyOrders = 0;
@@ -166,6 +175,7 @@ export class WorkQueue {
       emptyOrders = 0;
       taken.add(item);
       item.turn = ++this.lastTurn;
+      item.hasNewArgs = false;
       yield item;
     }
   }
@@ -210,12 +220,31 @@ export class WorkQueue {
     };
   }
 
-  /** Waits for some time after an error, twice as long as after the previous one. */
-  public waitAfterError(item: WorkItem, nowMs: number): void {
+  /**
+   * Waits for some time after an error, twice as long as after the previous one.
+   * @param minDelayMs - Least time to wait, whatever the configuration says.
+   */
+  public waitAfterError(item: WorkItem, nowMs: number, minDelayMs = 0): void {
     const { initialRetryDelayMs, maxRetryDelayMs } = this.config;
-    const delayMs = Math.min(initialRetryDelayMs * 2 ** item.errors, maxRetryDelayMs);
+    const delayMs = Math.max(Math.min(initialRetryDelayMs * 2 ** item.errors, maxRetryDelayMs), minDelayMs);
     item.errors++;
-    item.wait = { until: 'time', ms: nowMs + delayMs };
+    this.waitUntil(item, nowMs + delayMs);
+  }
+
+  /** Waits until some time, through no fault of the request. */
+  public waitUntil(item: WorkItem, ms: number): void {
+    item.wait = { until: 'time', ms };
+  }
+
+  /** Waits until {@link endLookup} says that its arguments were found, or something else changes its wait. */
+  public waitForLookup(item: WorkItem): void {
+    item.wait = { until: 'lookup' };
+  }
+
+  /** Tries a request again now that its arguments were found. */
+  public endLookup(item: WorkItem): void {
+    item.wait = undefined;
+    item.hasNewArgs = true;
   }
 
   /** Does not try a request again unless another transaction or block includes it. */

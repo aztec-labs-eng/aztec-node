@@ -24,11 +24,19 @@ export type RelayerAccounts = {
   publishers: EthAddress[];
 };
 
+/** Where the relayer looks for the arguments that some requests leave to it. */
+export type RelayLookupConfig = {
+  l1Resolvers: boolean;
+  /** Includes the gateways of L1 resolvers. */
+  appServers: boolean;
+};
+
 /** Settings of an enabled relayer, once checked. */
 export type RelayerSettings = RelayerAccounts & {
   worker: RelayWorkerConfig;
   /** Unset if the relayer does not execute requests. */
   sender?: RelaySenderConfig;
+  lookups: RelayLookupConfig;
   settlement: RelaySettlementConfig;
 };
 
@@ -63,7 +71,8 @@ export function resolveRelayerSettings(
     executionAuthorityIds: config.relayerExecutionAuthorityIds,
   });
   const settlement = resolveRelaySettlementConfig(config, getNodeProverId(config.proverId, keyStoreManager));
-  return { ...accounts, worker, sender: resolveRelaySenderConfig(config), settlement };
+  const lookups = { l1Resolvers: config.relayerL1ResolversEnabled, appServers: config.relayerAppServersEnabled };
+  return { ...accounts, worker, sender: resolveRelaySenderConfig(config), lookups, settlement };
 }
 
 /** Returns the ID with which the prover of the node proves, or undefined if the node has no prover. */

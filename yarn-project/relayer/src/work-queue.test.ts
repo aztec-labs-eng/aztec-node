@@ -1,4 +1,4 @@
-import { BlockNumber, CheckpointNumber, IndexWithinCheckpoint } from '@aztec-labs/foundation/branded-types';
+import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { RelayDeployment, RelayTerms } from '@aztec-labs/relay-lib';
@@ -6,8 +6,7 @@ import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 
 import { RelayerConfigError } from './config.js';
-import type { IncludedRelayRequest } from './request.js';
-import { makeCapturedRequest } from './test/requests.js';
+import { makeIncludedRequest } from './test/requests.js';
 import { type L1View, type WorkItem, WorkQueue } from './work-queue.js';
 import { resolveRelayWorkerConfig } from './worker-config.js';
 
@@ -34,29 +33,12 @@ describe('WorkQueue', () => {
     provenBlock = 0;
   });
 
-  const makeRequest = (terms: Partial<RelayTerms> = {}, blockNumber = 1): IncludedRelayRequest => {
-    const { id, core, txHash, messageHash } = makeCapturedRequest(deployment, {
+  const makeRequest = (terms: Partial<RelayTerms> = {}, blockNumber = 1) =>
+    makeIncludedRequest(deployment, {
       terms: { deadline: BigInt(NOW + 12 * HOUR), relayTip: 10n, ...terms },
+      blockNumber,
+      timestamp: BigInt(NOW),
     });
-    return {
-      id,
-      core,
-      messageHash,
-      txHash,
-      inclusion: {
-        blockNumber: BlockNumber(blockNumber),
-        blockHash: TxHash.random().toString(),
-        blockTimestamp: BigInt(NOW),
-        checkpointNumber: CheckpointNumber.fromBlockNumber(BlockNumber(blockNumber)),
-        indexWithinCheckpoint: IndexWithinCheckpoint(0),
-        txIndexInBlock: 0,
-        messageIndexInTx: 0,
-      },
-      payload: { status: 'available', size: 1 },
-      retained: false,
-      expired: false,
-    };
-  };
 
   const add = (terms?: Partial<RelayTerms>, blockNumber?: number) => {
     const request = makeRequest(terms, blockNumber);
@@ -76,6 +58,26 @@ describe('WorkQueue', () => {
     }
     return Number(l1.blockNumber - blockNumber);
   };
+
+  it('goes soon to a request with new arguments, however many others there are', () => {
+    const request = add();
+    const [item] = take(1);
+    queue.waitForLookup(item);
+    times(100, () => add({ relayTip: 1000n, deadline: BigInt(NOW + HOUR) }));
+    expect(takeIds(101)).not.toContain(request.id.toString());
+    queue.endLookup(item);
+    expect(takeIds(5)).toContain(request.id.toString());
+  });
+
+  it('waits after an error for as long as it is told, if that is longer', () => {
+    add();
+    const [item] = take(1);
+    queue.waitAfterError(item, nowMs, 5000);
+    nowMs += 4999;
+    expect(getDue()).toEqual([]);
+    nowMs++;
+    expect(getDue()).toEqual([item]);
+  });
 
   it('tries again a request that was too expensive as soon as the base fee is lower', () => {
     add();

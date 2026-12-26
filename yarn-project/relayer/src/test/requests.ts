@@ -1,3 +1,4 @@
+import { BlockNumber, CheckpointNumber, IndexWithinCheckpoint } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import {
@@ -17,6 +18,7 @@ import { TxHash } from '@aztec-labs/stdlib/tx';
 import { Buffer } from 'buffer';
 
 import type { CapturedRequest } from '../request-store.js';
+import type { IncludedRelayRequest } from '../request.js';
 
 /** Returns a vanilla call with fixed arguments of the given length. */
 export function makeExecutionPayload(fixedArgsLength = 32): ExecutionPayload {
@@ -82,5 +84,35 @@ export function makeCapturedRequest(
     messageIndexInTx: 0,
     payload: { status: 'available', fields: encodeExecutionPayload(payload) },
     ...overrides,
+  };
+}
+
+/** Returns a request that the store has in an L2 block. */
+export function makeIncludedRequest(
+  deployment: RelayDeployment,
+  {
+    terms,
+    blockNumber = 1,
+    timestamp = 1000n,
+  }: { terms?: Partial<RelayTerms>; blockNumber?: number; timestamp?: bigint } = {},
+): IncludedRelayRequest {
+  const { id, core, txHash, messageHash } = makeCapturedRequest(deployment, { terms });
+  return {
+    id,
+    core,
+    messageHash,
+    txHash,
+    inclusion: {
+      blockNumber: BlockNumber(blockNumber),
+      blockHash: TxHash.random().toString(),
+      blockTimestamp: timestamp,
+      checkpointNumber: CheckpointNumber.fromBlockNumber(BlockNumber(blockNumber)),
+      indexWithinCheckpoint: IndexWithinCheckpoint(0),
+      txIndexInBlock: 0,
+      messageIndexInTx: 0,
+    },
+    payload: { status: 'available', size: 1 },
+    retained: false,
+    expired: false,
   };
 }

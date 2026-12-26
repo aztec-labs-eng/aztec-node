@@ -4,6 +4,7 @@ import { times } from '@aztec-labs/foundation/collection';
 import { sha256ToField } from '@aztec-labs/foundation/crypto/sha256';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { type PromiseWithResolvers, promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
 import {
@@ -23,15 +24,19 @@ import {
   type L2TipId,
 } from '@aztec-labs/stdlib/block';
 import { TxHash } from '@aztec-labs/stdlib/tx';
+import { Buffer } from 'buffer';
 import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { setImmediate } from 'timers/promises';
 import type { Hex } from 'viem';
 
+import type { ArgsHandler, ArgsLookup } from './args-handler.js';
+import { ArgsLookups } from './args-lookups.js';
 import { RelayCallAssembler } from './call-assembler.js';
 import { RelayCallSimulator } from './call-simulator.js';
 import { CanonicalL1State } from './l1-state.js';
+import { RelayRejectedError, type RelayRetry } from './rejection.js';
 import { RelayWorker } from './relay-worker.js';
 import { RequestReservations } from './request-reservations.js';
 import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } from './request-store.js';
@@ -71,6 +76,7 @@ describe('RelayWorker', () => {
   let reservations: RequestReservations;
   let worker: RelayWorker;
   let stopped: (() => Promise<void>)[];
+  let argsHandler: FakeArgsHandler;
 
   const getTimestamp = () => BigInt(Math.floor(dateProvider.now() / 1000));
 
@@ -115,6 +121,7 @@ describe('RelayWorker', () => {
         ...deployment,
         rollupAddress: l1.contracts.rollup,
       }),
+      lookups: new ArgsLookups({ [RelayPayloadType.L1_RESOLVER]: argsHandler }, dateProvider),
       simulator: new RelayCallSimulator(),
       blockSource,
       getL1State: () => CanonicalL1State.latest(client, l1.contracts, SLOT_S),
@@ -140,6 +147,7 @@ describe('RelayWorker', () => {
     checkpointedBlock = 0;
     attemptStore = new MemoryAttemptStore();
     stopped = [];
+    argsHandler = new FakeArgsHandler();
     await start();
   });
 
@@ -344,8 +352,8 @@ describe('RelayWorker', () => {
 
     it('does not work on requests that this relayer cannot execute', async () => {
       await addRequest({ executionAuthorityId: 5 });
-      const handlerData = EthAddress.random().toBuffer();
-      const resolved = { payloadType: RelayPayloadType.L1_RESOLVER, flags: RelayFlag.RESOLVED_ARGS, handlerData };
+      const handlerData = Buffer.from('https://app.one.test');
+      const resolved = { payloadType: RelayPayloadType.PLAIN_HTTP, flags: RelayFlag.RESOLVED_ARGS, handlerData };
       await addRequest({}, makePayload(resolved));
       await mine();
       const { requestCount } = l1;
@@ -852,7 +860,220 @@ describe('RelayWorker', () => {
       expect(getSimulations(bad)).toBeGreaterThan(15);
     });
   });
+
+  describe('arguments to look up', () => {
+    const makeResolverPayload = () =>
+      makePayload({
+        payloadType: RelayPayloadType.L1_RESOLVER,
+        flags: RelayFlag.RESOLVED_ARGS,
+        handlerData: EthAddress.random().toBuffer(),
+      });
+    const addLookup = (terms?: Partial<RelayTerms>) => addRequest(terms, makeResolverPayload());
+
+    /** Lets the lookups with an answer end, and the worker act on them in the same L1 block. */
+    const finishLookups = async () => {
+      await setImmediate();
+      await worker.sync();
+    };
+
+    /** Makes the lookups wait for the answers that this returns, in order. */
+    const holdLookups = () => {
+      const answers: PromiseWithResolvers<Buffer>[] = [];
+      argsHandler.respond = () => {
+        answers.push(promiseWithResolvers<Buffer>());
+        return answers.at(-1)!.promise;
+      };
+      return answers;
+    };
+
+    const failLookups = (retry: RelayRetry, retryAfterMs?: number) => {
+      argsHandler.respond = () =>
+        Promise.reject(new RelayRejectedError('lookup-failed', retry, 'No arguments', { retryAfterMs }));
+    };
+
+    it('executes a request once it has its arguments, in the same L1 block', async () => {
+      const request = await addLookup();
+      await mine();
+      expect(argsHandler.lookups).toHaveLength(1);
+      expect(sender.calls).toEqual([]);
+      await finishLookups();
+      expect(getSends(request)).toHaveLength(1);
+      await mine(FINALITY_BLOCKS * 3);
+      expectExecutedOnce(request);
+      expect(argsHandler.lookups).toHaveLength(1);
+    });
+
+    it('does not hold back other requests while one waits for its arguments', async () => {
+      const answers = holdLookups();
+      const slow = await addLookup({ relayTip: 1000n });
+      await mine();
+      const healthy = await addRequest();
+      await mine();
+      expect(argsHandler.lookups).toHaveLength(1);
+      expect(getSends(healthy)).toHaveLength(1);
+      await mine(3);
+      expect(getSends(slow)).toEqual([]);
+
+      answers[0].resolve(Buffer.alloc(32));
+      await finishLookups();
+      expect(getSends(slow)).toHaveLength(1);
+    });
+
+    it('never executes a request without its arguments, nor blames L1 for it', async () => {
+      failLookups('never');
+      const request = await addLookup();
+      await mine();
+      await finishLookups();
+      await mine(60);
+      expect(argsHandler.lookups).toHaveLength(1);
+      expect(getSends(request)).toEqual([]);
+      expect(l1.simulatedTargets).toEqual([]);
+      expect(worker.getHealth()).toEqual({ isWorking: true });
+    });
+
+    it('waits at least as long as the server asks for', async () => {
+      failLookups('after-error', 600_000);
+      const request = await addLookup();
+      await mine();
+      await finishLookups();
+      argsHandler.respond = () => Promise.resolve(Buffer.alloc(0));
+      await mine(600 / SLOT_S - 1);
+      expect(argsHandler.lookups).toHaveLength(1);
+      await mine();
+      await finishLookups();
+      expect(getSends(request)).toHaveLength(1);
+      expect(worker.getHealth()).toEqual({ isWorking: true });
+    });
+
+    it('does not use the arguments that it asked for when the request was in another block', async () => {
+      const answers = holdLookups();
+      const request = await addLookup();
+      await mine();
+      const [{ inputs: first }] = argsHandler.lookups;
+
+      await pruneTo(0);
+      await include([]);
+      await include([{ ...request, txHash: TxHash.random() }]);
+      await mine();
+      expect(argsHandler.lookups[0].signal.aborted).toBe(true);
+      answers[0].resolve(Buffer.alloc(32, 1));
+      await finishLookups();
+      expect(sender.calls).toEqual([]);
+
+      const { inputs: second } = argsHandler.lookups[1];
+      expect(second.context.requestTx.blockNumber).toBe(2);
+      expect(second.context.requestTx.blockHash).not.toEqual(first.context.requestTx.blockHash);
+      answers[1].resolve(Buffer.alloc(32, 2));
+      await finishLookups();
+      expect(getSends(request)).toHaveLength(1);
+      expect(argsHandler.lookups).toHaveLength(2);
+    });
+
+    it('asks again if the request moves to another block after the lookup', async () => {
+      const request = await addLookup();
+      await mine();
+      await setImmediate();
+      const [{ inputs: first }] = argsHandler.lookups;
+      await pruneTo(0);
+      await include([request]);
+      await worker.sync();
+      expect(sender.calls).toEqual([]);
+      expect(argsHandler.lookups).toHaveLength(2);
+      const { inputs: second } = argsHandler.lookups[1];
+      expect(second.context.requestTx.blockHash).not.toEqual(first.context.requestTx.blockHash);
+      await finishLookups();
+      expect(getSends(request)).toHaveLength(1);
+    });
+
+    it('uses the same arguments again only for a minute', async () => {
+      sender.behavior = 'misses';
+      const request = await addLookup();
+      await mine();
+      await finishLookups();
+      expect(getSends(request)).toHaveLength(1);
+      dateProvider.advanceTime(30 - SLOT_S);
+      await mine();
+      expect(getSends(request)).toHaveLength(2);
+      expect(argsHandler.lookups).toHaveLength(1);
+      dateProvider.advanceTime(30);
+      await mine(2);
+      await finishLookups();
+      expect(getSends(request)).toHaveLength(3);
+      expect(argsHandler.lookups).toHaveLength(2);
+    });
+
+    it('asks again after a restart', async () => {
+      const request = await addLookup();
+      await mine();
+      await setImmediate();
+      await start();
+      await worker.sync();
+      expect(argsHandler.lookups).toHaveLength(2);
+      await finishLookups();
+      expect(getSends(request)).toHaveLength(1);
+    });
+
+    it('runs a limited number of lookups, and still executes other requests', async () => {
+      holdLookups();
+      for (let i = 0; i < 40; i++) {
+        await addLookup({ relayTip: 1000n });
+      }
+      await mine(5);
+      expect(argsHandler.lookups).toHaveLength(32);
+      const healthy = await addRequest({ relayTip: 1n });
+      await mine();
+      expect(getSends(healthy)).toHaveLength(1);
+    });
+
+    it('goes on with the requests that waited for others once these end', async () => {
+      const answers = holdLookups();
+      for (let i = 0; i < 40; i++) {
+        await addLookup();
+      }
+      await mine(3);
+      answers.forEach(({ reject }) => reject(new RelayRejectedError('lookup-failed', 'never', 'No arguments')));
+      await finishLookups();
+      await mine(2);
+      expect(argsHandler.lookups).toHaveLength(40);
+    });
+
+    it('stops without waiting for a lookup', async () => {
+      holdLookups();
+      await addLookup();
+      await mine();
+      await worker.stop();
+      expect(argsHandler.lookups[0].signal.aborted).toBe(true);
+    });
+
+    it('stops for a while if L1 goes down during a lookup, and then tries again', async () => {
+      const answers = holdLookups();
+      const request = await addLookup();
+      await mine();
+      l1.isDown = true;
+      answers[0].reject(new Error('L1 is down'));
+      await finishLookups();
+      expect(worker.getHealth()).toMatchObject({ isWorking: false });
+
+      l1.isDown = false;
+      argsHandler.respond = () => Promise.resolve(Buffer.alloc(0));
+      await mine(2);
+      await finishLookups();
+      expect(getSends(request)).toHaveLength(1);
+      expect(worker.getHealth()).toMatchObject({ isWorking: true });
+    });
+  });
 });
+
+/** Gives empty arguments to every request, unless a test says something else. */
+class FakeArgsHandler implements ArgsHandler {
+  public readonly lookups: ArgsLookup[] = [];
+  public respond: () => Promise<Buffer> = () => Promise.resolve(Buffer.alloc(0));
+
+  public lookUp(lookup: ArgsLookup): Promise<Buffer> {
+    this.lookups.push(lookup);
+    return this.respond();
+  }
+}
 
 /** Keeps attempts as a disk does. */
 class MemoryAttemptStore implements IL1AttemptStore {

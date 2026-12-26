@@ -51,6 +51,8 @@ A node can now run a relayer, which finds the relay requests of the L2 chain and
 | `RELAYER_RETRY_INITIAL_DELAY_MS` | `--relayer.relayerRetryInitialDelayMs` | Wait after the first failure of L1 or of the node, in milliseconds. Doubles with each one. Defaults to `1000`. |
 | `RELAYER_RETRY_MAX_DELAY_MS` | `--relayer.relayerRetryMaxDelayMs` | Longest of those waits. Defaults to `900000`. |
 | `RELAYER_EXECUTION_AUTHORITY_IDS` | `--relayer.relayerExecutionAuthorityIds` | IDs of the executors in the vault to use, comma-separated. Defaults to `0`. |
+| `RELAYER_L1_RESOLVERS_ENABLED` | `--relayer.relayerL1ResolversEnabled` | Whether to execute the requests whose arguments come from an L1 contract. It is called through `ETHEREUM_HOSTS`, without a transaction. Defaults to `true`. |
+| `RELAYER_APP_SERVERS_ENABLED` | `--relayer.relayerAppServersEnabled` | Whether to execute the requests whose arguments come from a server that their app chooses, or from a gateway that such an L1 contract chooses. Those servers see the IP address of the node and which requests it is about to execute. Defaults to `false`. |
 | `RELAYER_SETTLEMENT_MAX_AGE_S` | `--relayer.relayerSettlementMaxAgeS` | How long the relayer can be owed something before it settles or collects it, in seconds. Defaults to `604800`. |
 | `RELAYER_SETTLEMENT_AMOUNT_WEI` | `--relayer.relayerSettlementAmountWei` | Settles or collects earlier once it is owed this much, in wei. Defaults to `100000000000000000`, which is 0.1 ETH. |
 | `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.relayerSettlementMaxGasPriceGwei` | Most to pay per gas for that, in gwei. It waits while gas costs more. Defaults to `10`. |

@@ -1656,6 +1656,7 @@ describe('aztec node', () => {
               publishers: [],
               worker: resolveRelayWorkerConfig(),
               sender: { route: { type: 'ordinary' }, minProfitWei: 0n },
+              lookups: { l1Resolvers: true, appServers: false },
               settlement: resolveRelaySettlementConfig(getDefaultConfig(relayerConfigMappings)),
             },
             { ...nodeConfig, l1ChainId: 1, rollupVersion: 1 },
