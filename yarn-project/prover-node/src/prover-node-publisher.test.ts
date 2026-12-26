@@ -465,6 +465,33 @@ describe('prover-node-publisher', () => {
         expect.anything(),
       );
     });
+
+    it('sends to a relay proof forwarder with the gas limit estimated for it, also after running out of gas', async () => {
+      const target = EthAddress.random();
+      publisher = new ProverNodePublisher(config, {
+        rollupContract: rollup,
+        l1TxUtils: l1Utils,
+        relayProofForwarder: target,
+      });
+      l1Utils.getSenderAddress.mockReturnValue(EthAddress.random());
+      l1Utils.estimateGas.mockResolvedValueOnce(1_000_000n).mockResolvedValueOnce(1_500_000n);
+      l1Utils.sendAndMonitorTransaction.mockImplementation((_request, gasConfig) =>
+        Promise.resolve({
+          state: mock<L1TxState>({ gasLimit: gasConfig!.gasLimit }),
+          receipt: mock<TransactionReceipt>({ status: 'reverted' }),
+        }),
+      );
+      l1Utils.estimateGas.mockRejectedValue(new Error('Rollup__InvalidProof'));
+
+      await expect(publisher.submitEpochProof(setupPublishData(65, 32, 33, 64))).resolves.toEqual('failed');
+      const sent = l1Utils.sendAndMonitorTransaction.mock.calls;
+      expect(sent.map(([{ to }, gasConfig]) => [to, gasConfig?.gasLimit])).toEqual([
+        [target.toString(), 1_000_000n],
+        [target.toString(), 1_500_000n],
+      ]);
+      const estimated = l1Utils.estimateGas.mock.calls.slice(0, 2).map(([, request]) => request);
+      expect(estimated).toEqual(sent.map(([{ to, data }]) => ({ to, data })));
+    });
   });
 
   it.each([32, 40, 64])('estimates compact calldata without sending when proven is %i', async proven => {

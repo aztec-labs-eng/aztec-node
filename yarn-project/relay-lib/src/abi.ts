@@ -56,6 +56,16 @@ export const RELAY_VAULT_ABI = parseAbi([
   'function GOVERNANCE() external view returns (address)',
 ]);
 
+/**
+ * Interface of the L1 contract that submits a proof and records it in the vault. It also has `submitEpochRootProof`, which
+ * is the same as the one of the rollup.
+ */
+export const RELAY_PROOF_FORWARDER_ABI = parseAbi([
+  'event ProofNotRecorded(uint256 indexed start, uint256 indexed end)',
+  'function ROLLUP() external view returns (address)',
+  'function VAULT() external view returns (address)',
+]);
+
 /** Interface of the L1 contract through which requests withdraw from Oxide. */
 export const OXIDE_ADAPTER_ABI = parseAbi([
   'struct WithdrawalInitiation { address portal; address executor; uint128 amount; uint128 proverTip; bytes32 randomness; bytes32 signatureR; bytes32 signatureS; bytes userPayload; bytes relayerPayload; }',

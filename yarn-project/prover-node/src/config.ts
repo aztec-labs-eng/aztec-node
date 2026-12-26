@@ -52,6 +52,7 @@ export type SpecificProverNodeConfig = {
   txGatheringBatchSize: number;
   txGatheringMaxParallelRequestsPerNode: number;
   proofSubmissionTargetAddress?: EthAddress;
+  relayProofForwarderAddress?: EthAddress;
 };
 
 export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProverNodeConfig> = {
@@ -124,6 +125,15 @@ export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProver
     description:
       'Optional L1 address the submitEpochRootProof tx is sent to. Must expose the identical submitEpochRootProof ABI ' +
       'and forward to the rollup. Defaults to the rollup address.',
+    parseEnv: (val: string) => EthAddress.fromString(val),
+    defaultValue: undefined,
+  },
+  relayProofForwarderAddress: {
+    env: 'PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS',
+    description:
+      'Optional L1 address of the proof forwarder of a relay vault, which records each proof in the vault in the ' +
+      'transaction that submits it. Proofs go straight to the rollup while the forwarder cannot be used. Ignored if ' +
+      'PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS is set.',
     parseEnv: (val: string) => EthAddress.fromString(val),
     defaultValue: undefined,
   },

@@ -97,7 +97,7 @@ Read everything from the chain, and compare it with values from another source t
 
 ## Deploying the proof forwarder
 
-The vault pays the tip for a fast proof only if it knows about the proof in time. `RelayProofForwarder` submits a proof to the rollup and records it in the vault, in one transaction. A prover node uses it if it is the target of its proofs: see the README of `yarn-project/prover-node`.
+The vault pays the tip for a fast proof only if it knows about the proof in time. `RelayProofForwarder` submits a proof to the rollup and records it in the vault, in one transaction. A prover node uses it if `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` has its address: see the README of `yarn-project/prover-node`.
 
 It belongs to a vault, and takes the rollup from it. It has no owner, state or funds, and anyone can use it, so one per vault is enough. Anyone can deploy it once the vault exists, from any account:
 

@@ -32,6 +32,16 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` records proofs in a relay vault in the transaction that submits them
+
+A relay vault pays latency tips to a prover only if it learns of its proof in time. Until now, that took another transaction, such as the one that a relayer sends with `RELAYER_RECORD_PROOFS`. A prover node can now do both in one, with this new variable, or `--proverNode.relayProofForwarderAddress`, set to the address of the `RelayProofForwarder` of the vault. It adds about 65,000 gas to a proof, or 155,000 with the gas costs of Amsterdam. The gas limit goes up by about 455,000, so the publisher accounts need ETH for 4,000,000 gas instead of 3,500,000 for a proof to be recorded. With less, the proof is sent without recording it.
+
+The node checks the forwarder when it starts. If there is no contract, or if it is for another rollup or for another vault than `RELAYER_VAULT_ADDRESS`, the node logs an error, sends proofs straight to the rollup, and checks again every minute. It also sends a proof straight to the rollup if it cannot go through the forwarder. Keep `RELAYER_RECORD_PROOFS` as it is: the relayer does not pay for proofs that are already recorded.
+
+`PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS`, which the Oxide sidecar uses, works as before. If both are set, it wins, and proofs are not recorded.
+
+**Migration**: none. Nothing changes unless `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` is set.
+
 ### `RELAYER_ENABLED` adds an optional relayer role to the node, which executes L1 calls that L2 contracts pay for
 
 A node can now run a relayer, which finds the relay requests of the L2 chain and sends an L1 transaction for each one that earns enough. The role is off by default, and works on any full node, with or without a validator or prover. **It spends the ETH of its accounts, and collects the AZTEC that the vault owes it later**, when it is worth 0.1 ETH or after a week, so keep the relayer and its data directory until it has collected everything.

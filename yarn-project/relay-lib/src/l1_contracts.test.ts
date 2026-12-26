@@ -13,6 +13,7 @@ import {
   IRelayResolverAbi,
   IRelayVaultAbi,
   OxideWithdrawalAdapterAbi,
+  RelayProofForwarderAbi,
   RelayRequestHarnessAbi,
   RelayRequestHarnessBytecode,
 } from '@aztec-labs/l1-contracts.js';
@@ -36,6 +37,7 @@ import {
   OXIDE_ADAPTER_ABI,
   RELAY_EXECUTOR_ABI,
   RELAY_EXECUTOR_METADATA_ABI,
+  RELAY_PROOF_FORWARDER_ABI,
   RELAY_RESOLVER_ABI,
   RELAY_VAULT_ABI,
 } from './abi.js';
@@ -107,6 +109,12 @@ describe('L1 contracts', () => {
 
   it('have the ABI that the codec uses for the adapter for Oxide', () => {
     expect(normalizeAbi(OxideWithdrawalAdapterAbi)).toEqual(normalizeAbi(OXIDE_ADAPTER_ABI));
+  });
+
+  it('have the ABI that the codec uses for the proof forwarder, and submit proofs as the rollup does', () => {
+    const submit = RollupAbi.filter(item => item.type === 'function' && item.name === 'submitEpochRootProof');
+    expect(submit).toHaveLength(1);
+    expect(normalizeAbi(RelayProofForwarderAbi)).toEqual(normalizeAbi([...RELAY_PROOF_FORWARDER_ABI, ...submit]));
   });
 
   it('have the errors that the codec knows for the executor', () => {

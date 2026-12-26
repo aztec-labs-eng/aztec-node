@@ -18,7 +18,7 @@ Codec for version 1 of relay requests, by which an L2 contract pays for an L1 ca
 | `quotes` | What a request can cost to its app, what it costs once it ends, and the gas to settle it |
 | `record`, `state`, `retry` | What to keep of a request, how each of its parts is, and another request for the same call |
 | `settlement`, `credits` | The calls to the vault that settle requests and send credits, and the credits that it sent |
-| `abi` | Interfaces of the L1 executor, with its metadata, and of the vault and resolver |
+| `abi` | Interfaces of the L1 executor, with its metadata, and of the vault, resolver and proof forwarder |
 
 Every rejection is a `RelayCodecError` with a `reason` to branch on.
 

@@ -545,6 +545,8 @@ A request can have a tip for the prover that first proves its block. The vault g
 
 If it records proofs, the relayer makes that call when a prover of `RELAYER_PROVER_IDS` was first and the tips that depend on it are worth more than the gas. It never pays more per gas than `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`, so tips can be lost while gas costs more. It ignores the tips of requests for executors that are not in `RELAYER_EXECUTION_AUTHORITY_IDS`, since such an executor could keep the vault from ever paying them. **Without that call, a tip is usually lost**, unless someone else records the proof or settles a request of the epoch in time: the next epoch can be proven a few minutes later, and the relayer settles after a week.
 
+A prover node can also record its proofs itself, in the transaction that submits them, which costs less and cannot be late: see [its README](../prover-node/README.md#recording-proofs-in-a-relay-vault). The relayer then finds that the vault knows about the proof, and does not send anything. It only pays for the proofs that were not recorded.
+
 It spends ETH now for tips that are collected later, so who does it depends on `RELAYER_RECORD_PROOFS`:
 
 | `RELAYER_RECORD_PROOFS` | Records proofs |

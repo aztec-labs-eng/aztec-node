@@ -6,6 +6,7 @@ import { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
 import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { pick } from '@aztec-labs/foundation/collection';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { KeystoreManager } from '@aztec-labs/node-keystore';
@@ -58,7 +59,10 @@ export async function createProverNode(
     ProverConfig &
     ProverClientUserConfig &
     ProverPublisherConfig &
-    ProverTxSenderConfig,
+    ProverTxSenderConfig & {
+      /** Vault of the relayer of this node, if it has one. */
+      relayerVaultAddress?: EthAddress;
+    },
   deps: ProverNodeDeps,
 ) {
   const config = { ...userConfig };
@@ -122,6 +126,8 @@ export async function createProverNode(
     new ProverPublisherFactory(config, {
       rollupContract,
       proofSubmissionTarget: config.proofSubmissionTargetAddress,
+      relayProofForwarder: config.relayProofForwarderAddress,
+      relayVault: config.relayerVaultAddress,
       publisherManager: new PublisherManager(l1TxUtils, getPublisherConfigFromProverConfig(config), {
         bindings: log.getBindings(),
         funder: funderL1TxUtils,
@@ -145,6 +151,7 @@ export async function createProverNode(
     txGatheringBatchSize: config.txGatheringBatchSize,
     txGatheringMaxParallelRequestsPerNode: config.txGatheringMaxParallelRequestsPerNode,
     proofSubmissionTargetAddress: config.proofSubmissionTargetAddress,
+    relayProofForwarderAddress: config.relayProofForwarderAddress,
   } satisfies Record<keyof SpecificProverNodeConfig, unknown> & SpecificProverNodeConfig;
 
   const proverNodeConfig = {

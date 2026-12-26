@@ -163,6 +163,31 @@ Among the proofs of one epoch whose predecessor block is proven, the service pub
 highest block. A full proof is published even when the proven tip is already past it, because L1 rewards it. A
 partial proof in that position is `superseded`.
 
+### Recording proofs in a relay vault
+
+A relay vault pays a tip for proving a request early, if it learns of the proof in time. The rollup does not tell it. With
+`PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` set to the `RelayProofForwarder` of the vault, the proof transaction goes to
+that contract. It passes the proof on to the rollup, and then records it in the vault. The README of `l1-contracts` says
+how to deploy one. The node does not need the relayer role for this.
+
+The proof comes first, so nothing about recording can stop it:
+
+- When it starts, the node checks that the contract exists, that its rollup is the one of the node, and that its vault is
+  `RELAYER_VAULT_ADDRESS` if that is set. If not, it logs an error, and checks again every minute. Until the forwarder
+  passes, proofs go straight to the rollup.
+- The node estimates the transaction through the forwarder before it sends anything. If that fails, it sends the proof to
+  the rollup. It never does so after sending the first transaction, since both could land.
+- The gas limit is higher by about 455,000, since the forwarder sets gas aside for the vault. An account needs ETH for it,
+  although most of it is not spent. If no account has enough, but one can pay for the proof alone, the proof goes to the
+  rollup.
+- If the vault does not record a proof that the rollup accepted, the node logs a warning, and does not send it again.
+
+The errors of the rollup are the same through the forwarder, and so are the rewards, which belong to the prover ID in the
+proof. If a proof goes to the rollup, a relayer with `RELAYER_RECORD_PROOFS` can still record it with another transaction.
+
+`PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` is for other contracts, which the node uses without checking them. If both
+are set, that one wins and proofs are not recorded, with a warning when the node starts.
+
 ## When things do not go to plan
 
 ### A checkpoint is pruned
@@ -354,6 +379,7 @@ before their checkpoint lands.
 | `PROVER_NODE_DISABLE_FULL_EPOCH_PROVING` | false | Prove only the epochs requested through `startProof` |
 | `PROVER_NODE_EARLY_BLOCK_PROVING` | false | Start block-level proving when a block is proposed |
 | `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` | rollup address | L1 address the proof transaction is sent to |
+| `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` | unset | Contract that also records each proof in a relay vault. See [Recording proofs in a relay vault](#recording-proofs-in-a-relay-vault) |
 | `PROVER_NODE_TX_GATHERING_INTERVAL_MS`, `_BATCH_SIZE`, `_MAX_PARALLEL_REQUESTS_PER_NODE` | 1000, 10, 100 | Not read. Fetching from peers is set by the p2p `TX_COLLECTION_*` variables |
 | `PROVER_CANCEL_JOBS_ON_STOP` | false | Abort the block-level jobs of a prover when it is removed |
 
@@ -373,6 +399,7 @@ to start without them.
 | `prover-node:epoch-session` | One session's progress |
 | `prover-node:proof-publishing-service` | Proofs queued, published, expired |
 | `prover-node:l1-tx-publisher` | The L1 transaction |
+| `prover-node:publisher-factory` | Whether proofs go through the relay proof forwarder, and why not |
 | `prover-node:epoch-proof-status` | Failed reads of this prover's proof registration |
 | `prover-node:epoch-expiry-sweep` | Expired epochs |
 | `prover-node:failure-uploader` | Uploads |
