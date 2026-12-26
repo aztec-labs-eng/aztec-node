@@ -13,6 +13,9 @@ import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { DateProvider } from '@aztec-labs/foundation/timer';
+import { Buffer } from 'buffer';
+import { type Server, createServer } from 'http';
+import type { AddressInfo } from 'net';
 import { type Hex, concat, numberToHex, padHex, parseGwei } from 'viem';
 import { foundry } from 'viem/chains';
 
@@ -124,6 +127,7 @@ describeAcrossL1Forks('addresses that take part in an L1 call', () => {
   const [alice, bob, carol, dave] = times(4, randomAddress);
   const one = numberToHex(1, { size: 32 });
   const [aliceWord, bobWord, carolWord] = [alice, bob, carol].map(toWord);
+  const delegateTo = (address: Hex) => concat(['0xef0100', address]);
   const erc20 = logCode([TRANSFER_TOPIC, aliceWord, bobWord], [one]);
 
   const scenarios: Scenario[] = [
@@ -292,13 +296,14 @@ describeAcrossL1Forks('addresses that take part in an L1 call', () => {
       debugRpc = await startRecordingRpcServer({
         answer: () => {
           const { params, method } = debugRpc!.requests.at(-1)!;
-          return change(params as TraceParams, () => cheatCodes.rpcCall(method, params));
+          const forward = () => cheatCodes.rpcCall(method, params);
+          return method === 'debug_traceCall' ? change(params as TraceParams, forward) : forward();
         },
       });
       return `${debugRpc.url}/${API_KEY}`;
     };
 
-    const isTrace = ([, , { tracer }]: TraceParams) => tracer === 'callTracer';
+    const isTrace = ([, , options]: TraceParams | [Hex, unknown, undefined?]) => options?.tracer === 'callTracer';
     const countTraces = (to: Hex) =>
       debugRpc!.requests.filter(({ params }) => isTrace(params as TraceParams) && (params as TraceParams)[0].to === to)
         .length;
@@ -390,6 +395,141 @@ describeAcrossL1Forks('addresses that take part in an L1 call', () => {
         return forward();
       });
       await expect(makeTracer({ rpcUrls: [url] }).trace(makeTx(target), state, MAX)).rejects.toThrow(TraceError);
+    });
+
+    it('include the one whose code runs in an account that delegates to it, however it is called', async () => {
+      const [first, second, third] = [await deploy('0x00'), await deploy(callCode(alice)), await deploy(callCode(bob))];
+      const [byFirst, bySecond, byThird] = [
+        await deploy(delegateTo(first)),
+        await deploy(delegateTo(second)),
+        await deploy(delegateTo(third)),
+      ];
+      const middle = await deploy(delegateCallCode(byThird));
+      const target = await deploy(concat([callCode(byFirst), callCode(bySecond), callCode(middle)]));
+      const state = await getState();
+      const { participants } = await makeTracer().trace(makeTx(target), state, MAX);
+      expect([first, second, third, alice, bob].filter(address => !participants.has(address))).toEqual([]);
+
+      // The one that the transaction calls can be one too.
+      const direct = await makeTracer().trace(makeTx(bySecond), state, MAX);
+      expect(direct.participants.has(second)).toBe(true);
+    });
+
+    it('do not include the end of a chain of delegations, whose code does not run', async () => {
+      const implementation = await deploy(callCode(alice));
+      const account = await deploy(delegateTo(implementation));
+      const target = await deploy(callCode(await deploy(delegateTo(account))));
+      const { participants } = await makeTracer().trace(makeTx(target), await getState(), MAX);
+      expect(participants.has(account)).toBe(true);
+      expect(participants.has(alice)).toBe(false);
+      expect(participants.has(implementation)).toBe(false);
+    });
+
+    it('include those of delegations in their limit', async () => {
+      const target = await deploy(callCode(await deploy(delegateTo(alice))));
+      const state = await getState();
+      // The sender, the target, the account and whom it delegates to.
+      for (const [max, isOverLimit] of [
+        [3, true],
+        [4, false],
+      ] as const) {
+        const { participants } = await makeTracer().trace(makeTx(target), state, max);
+        expect(participants.isOverLimit).toBe(isOverLimit);
+      }
+    });
+
+    it.each<[string, (params: [Hex, unknown], forward: () => Promise<unknown>) => unknown]>([
+      ['does not give the code of accounts', () => Promise.reject(new Error('no code'))],
+      ['gives something else', () => 1],
+      ['never finds code', () => '0x'],
+      [
+        'gives the code of another block',
+        (params, forward) => {
+          params[1] = 'latest';
+          return forward();
+        },
+      ],
+    ])('are not taken from an RPC that %s', async (_, changeCode) => {
+      const target = await deploy('0x00');
+      const state = await getState();
+      debugRpc = await startRecordingRpcServer({
+        answer: () => {
+          const { params, method } = debugRpc!.requests.at(-1)!;
+          const forward = () => cheatCodes.rpcCall(method, params);
+          return method === 'eth_getCode' ? changeCode(params as [Hex, unknown], forward) : forward();
+        },
+      });
+      const tracer = makeTracer({ rpcUrls: [debugRpc.url] });
+      await expect(tracer.trace(makeTx(target), state, MAX)).rejects.toThrow(TraceError);
+    });
+
+    it.each([
+      ['before the others', (calls: unknown[]) => [null, ...calls]],
+      ['after the others', (calls: unknown[]) => [...calls, null]],
+    ])('are not taken from a trace with a call that is not one, %s', async (_, change) => {
+      const helper = await deploy(callCode(alice));
+      const target = await deploy(callCode(helper));
+      const state = await getState();
+      const url = await startDebugRpc(async (params, forward) => {
+        const result = (await forward()) as { calls: { calls: unknown[] }[] };
+        if (params[0].to !== target || !isTrace(params)) {
+          return result;
+        }
+        const [call] = result.calls;
+        return { ...result, calls: [{ ...call, calls: change(call.calls) }] };
+      });
+      await expect(makeTracer({ rpcUrls: [url] }).trace(makeTx(target), state, MAX)).rejects.toThrow(TraceError);
+    });
+
+    describe('from a server that changes what anvil answers', () => {
+      type Reply = { status: number; body: { id: unknown; result?: unknown; error?: unknown } };
+      let server: Server;
+      let change: (reply: Reply) => Reply;
+
+      beforeEach(async () => {
+        server = createServer((req, res) => {
+          void (async () => {
+            const chunks: Buffer[] = await req.toArray();
+            const headers = { 'content-type': 'application/json' };
+            const response = await fetch(rpcUrl, { method: 'POST', headers, body: Buffer.concat(chunks) });
+            const { status, body } = change({ status: response.status, body: await response.json() });
+            res.writeHead(status, headers).end(JSON.stringify(body));
+          })();
+        });
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      });
+
+      afterEach(async () => {
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+      });
+
+      const trace = async (target: Hex, changeTrace: typeof change) => {
+        const state = await getState();
+        const { port } = server.address() as AddressInfo;
+        const tracer = makeTracer({ rpcUrls: [`http://127.0.0.1:${port}`] });
+        change = reply => reply;
+        await tracer.check(state);
+        change = changeTrace;
+        return tracer.trace(makeTx(target), state, MAX);
+      };
+
+      it.each<[string, typeof change]>([
+        ['with an HTTP status of failure', reply => ({ ...reply, status: 500 })],
+        ['for another request', ({ status, body }) => ({ status, body: { ...body, id: 'other' } })],
+        ['without a request', ({ status, body }) => ({ status, body: { ...body, id: undefined } })],
+      ])('are not taken from a result %s', async (_, changeTrace) => {
+        const target = await deploy(callCode(alice));
+        await expect(trace(target, changeTrace)).rejects.toThrow(TraceError);
+      });
+
+      it('are not looked for if an error with any HTTP status says that the calls are too long', async () => {
+        const target = await deploy('0x00');
+        const error = { code: -32000, message: 'RELAY_TRACE_TOO_LARGE' };
+        await expect(trace(target, ({ body: { id } }) => ({ status: 400, body: { id, error } }))).rejects.toThrow(
+          TraceTooLargeError,
+        );
+      });
     });
 
     it('are not taken from a block that L1 does not have', async () => {

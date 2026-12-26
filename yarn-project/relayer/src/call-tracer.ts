@@ -1,12 +1,16 @@
-import { partition } from '@aztec-labs/foundation/collection';
+import { asyncPool } from '@aztec-labs/foundation/async-pool';
+import { compactArray, partition } from '@aztec-labs/foundation/collection';
 import { Semaphore } from '@aztec-labs/foundation/queue';
 import {
   type Hex,
   type StateOverride,
   decodeAbiParameters,
   isAddressEqual,
+  isHex,
   numberToHex,
   parseAbiParameters,
+  size,
+  slice,
 } from 'viem';
 
 import { CallParticipants, type RawLog } from './call-participants.js';
@@ -24,6 +28,12 @@ const TRACE_TIMEOUT_MS = 25_000;
 /** An answer has twice the bytes that {@link MAX_TRACE_SIZE} lets through, and some 5 MB of logs. */
 const MAX_ANSWER_BYTES = 32 * 1024 * 1024;
 const MAX_CHECK_BYTES = 64 * 1024;
+/** Several times what the longest code takes, with two characters per byte. */
+const MAX_CODE_ANSWER_BYTES = 1024 * 1024;
+const MAX_CONCURRENT_CODE_REQUESTS = 8;
+
+/** Start of the code of an account that delegates to another one, whose address comes next (EIP-7702). */
+const DELEGATION_PREFIX = '0xef0100';
 
 /**
  * Most that a trace can take, as {@link TRACE_SIZE_TRACER} counts it. With this, the calls that were made up to be as
@@ -128,6 +138,7 @@ export class CallTracer {
   private readonly slot = new Semaphore(1);
   /** The RPCs that have shown that they can trace. */
   private readonly checked = new Set<string>();
+  private lastRequestId = 0;
 
   constructor(
     private readonly config: CallTracerConfig,
@@ -144,7 +155,9 @@ export class CallTracer {
   }
 
   /**
-   * Returns the addresses of all the calls of a transaction, and those in their logs.
+   * Returns the addresses of all the calls of a transaction, those in their logs, and those whose code runs in an account
+   * that delegates to them, which the trace does not show.
+   * @param tx - Has to call a contract.
    * @param maxParticipants - It stops adding addresses once there are more.
    * @throws UntraceableCallError if it is not safe to trace it or it fails there, and TraceError if no RPC can trace it.
    */
@@ -160,11 +173,16 @@ export class CallTracer {
     }
     return this.withRpc(state, signal, async (url, signal) => {
       const root = await this.traceWith(url, tx, state, signal);
-      const participants = collectParticipants(root, maxParticipants);
+      const { participants, callees } = collectParticipants(root, maxParticipants);
       if (!isAddress(root.from, tx.sender) || !isAddress(root.to, tx.to)) {
         throw new TraceError('The trace is not the one of the transaction');
       } else if (root.error !== undefined) {
         throw new TraceFailedError();
+      }
+      // With too many, more of them would make no difference.
+      if (!participants.isOverLimit) {
+        const delegates = await this.findDelegates(url, tx.to, callees.toArray(), state, signal);
+        delegates.forEach(address => participants.add(address));
       }
       return {
         participants,
@@ -172,6 +190,37 @@ export class CallTracer {
         callees: asArray<Frame>(root.calls).map(({ to }) => String(to).toLowerCase()),
       };
     });
+  }
+
+  /**
+   * Returns the addresses that some accounts delegate to. A transaction without authorizations cannot change that, so it
+   * is enough to look before it. Clients do not follow a second delegation, so neither does this.
+   * @param contract - One of the accounts that has code for sure, to notice an RPC that does not find any.
+   */
+  private async findDelegates(
+    url: string,
+    contract: Hex,
+    accounts: Hex[],
+    state: TraceBlock,
+    signal: AbortSignal,
+  ): Promise<Hex[]> {
+    const delegates = await asyncPool(MAX_CONCURRENT_CODE_REQUESTS, accounts, async account => {
+      const code = await this.getCode(url, account, state, signal);
+      if (code === '0x' && isAddressEqual(account, contract)) {
+        throw new TraceError('The L1 RPC does not find the code of the contract that the transaction calls');
+      }
+      return code.toLowerCase().startsWith(DELEGATION_PREFIX) && size(code) === 23 ? slice(code, 3) : undefined;
+    });
+    return compactArray(delegates);
+  }
+
+  private async getCode(url: string, address: Hex, { block }: TraceBlock, signal: AbortSignal): Promise<Hex> {
+    const params = [address, { blockHash: block.hash }];
+    const answer = await this.request(url, 'eth_getCode', params, MAX_CODE_ANSWER_BYTES, signal);
+    if (answer.status === 'error' || !isHex(answer.result)) {
+      throw new TraceError('The L1 RPC did not return the code of an account' + describeAnswer(answer));
+    }
+    return answer.result;
   }
 
   /** Runs something with the first RPC that works. Each one is only tried once. */
@@ -220,7 +269,7 @@ export class CallTracer {
     const fees = { maxFeePerGas: nextBlock.baseFee, maxPriorityFeePerGas: 0n };
     const probe: TracedTransaction = { ...tx, ...fees, to: contract, data: '0x' };
     const root = await this.traceWith(url, probe, state, signal);
-    const participants = collectParticipants(root, 100);
+    const { participants } = collectParticipants(root, 100);
     if (![ethRecipient, silentCallee, tokenSender, tokenRecipient].every(address => participants.has(address))) {
       throw new TraceError('debug_traceCall of the L1 RPC does not return all the calls and logs');
     }
@@ -234,15 +283,21 @@ export class CallTracer {
 
     // One that ignored the hash would use its last block, which can be the same one by chance.
     const otherBlock = { ...state, block: { ...block, hash: numberToHex(BigInt(block.hash) ^ 1n, { size: 32 }) } };
-    const other = await this.request(url, probe, otherBlock, 'callTracer', MAX_CHECK_BYTES, signal);
+    const other = await this.requestTrace(url, probe, otherBlock, 'callTracer', MAX_CHECK_BYTES, signal);
     if (other.status === 'ok') {
       throw new TraceError('debug_traceCall of the L1 RPC ignores the hash of the block');
+    }
+    await this.getCode(url, contract, state, signal);
+    const otherParams = [contract, { blockHash: otherBlock.block.hash }];
+    const otherCode = await this.request(url, 'eth_getCode', otherParams, MAX_CODE_ANSWER_BYTES, signal);
+    if (otherCode.status === 'ok') {
+      throw new TraceError('eth_getCode of the L1 RPC ignores the hash of the block');
     }
   }
 
   private async traceWith(url: string, tx: TracedTransaction, state: TraceBlock, signal: AbortSignal): Promise<Frame> {
     if (this.config.maxGas === undefined) {
-      const answer = await this.request(url, tx, state, TRACE_SIZE_TRACER, MAX_CHECK_BYTES, signal);
+      const answer = await this.requestTrace(url, tx, state, TRACE_SIZE_TRACER, MAX_CHECK_BYTES, signal);
       const size = answer.status === 'ok' ? answer.result : undefined;
       // Some clients go on to the end whatever the tracer throws.
       if ((answer.status === 'error' && answer.message.includes(TOO_LARGE)) || Number(size) > MAX_TRACE_SIZE) {
@@ -254,14 +309,14 @@ export class CallTracer {
         );
       }
     }
-    const answer = await this.request(url, tx, state, 'callTracer', MAX_ANSWER_BYTES, signal);
+    const answer = await this.requestTrace(url, tx, state, 'callTracer', MAX_ANSWER_BYTES, signal);
     if (answer.status === 'error' || !isObject(answer.result)) {
       throw new TraceError('The L1 RPC did not return the trace of the call' + describeAnswer(answer));
     }
     return answer.result;
   }
 
-  private async request(
+  private requestTrace(
     url: string,
     {
       sender,
@@ -298,13 +353,23 @@ export class CallTracer {
       },
       ...(stateOverrides.length > 0 ? { stateOverrides: formatOverrides(stateOverrides) } : {}),
     };
-    const params = [tx, { blockHash: block.hash }, options];
-    const body = { jsonrpc: '2.0', id: 1, method: 'debug_traceCall', params };
+    return this.request(url, 'debug_traceCall', [tx, { blockHash: block.hash }, options], maxBytes, signal);
+  }
+
+  private async request(
+    url: string,
+    method: 'debug_traceCall' | 'eth_getCode',
+    params: unknown[],
+    maxBytes: number,
+    signal: AbortSignal,
+  ): Promise<RpcAnswer> {
+    const id = ++this.lastRequestId;
+    const body = { jsonrpc: '2.0', id, method, params };
     try {
       const answer = await postJson(url, body, { timeoutMs: REQUEST_TIMEOUT_MS, maxBytes, signal });
-      return parseAnswer(answer.body, answer.status);
+      return parseAnswer(answer, method, id);
     } catch (err) {
-      throw err instanceof HttpPostError ? new TraceError(`The L1 RPC did not trace the call: ${err.message}`) : err;
+      throw err instanceof HttpPostError ? new TraceError(`The L1 RPC did not answer ${method}: ${err.message}`) : err;
     }
   }
 }
@@ -320,18 +385,20 @@ function formatOverrides(overrides: StateOverride) {
 
 type RpcAnswer = { status: 'ok'; result: unknown } | { status: 'error'; code: number; message: string };
 
-function parseAnswer(body: string, status: number): RpcAnswer {
+/** Some servers send their errors with an HTTP status of failure, or without an ID, but a result needs both right. */
+function parseAnswer({ status, body }: { status: number; body: string }, method: string, id: number): RpcAnswer {
   let answer: unknown;
   try {
     answer = JSON.parse(body);
   } catch {
-    throw new TraceError(`The L1 RPC did not answer debug_traceCall with JSON (HTTP status ${status})`);
+    throw new TraceError(`The L1 RPC did not answer ${method} with JSON (HTTP status ${status})`);
   }
-  if (isObject(answer) && isObject(answer.error)) {
+  if (isObject(answer) && isObject(answer.error) && (answer.id ?? id) === id) {
     return { status: 'error', code: Number(answer.error.code), message: String(answer.error.message) };
   }
-  if (!isObject(answer) || answer.result === undefined || answer.result === null) {
-    throw new TraceError(`The L1 RPC did not give a valid answer to debug_traceCall (HTTP status ${status})`);
+  const isSuccess = status >= 200 && status <= 299;
+  if (!isSuccess || !isObject(answer) || answer.id !== id || answer.result === undefined || answer.result === null) {
+    throw new TraceError(`The L1 RPC did not give a valid answer to ${method} (HTTP status ${status})`);
   }
   return { status: 'ok', result: answer.result };
 }
@@ -341,11 +408,15 @@ function describeAnswer(answer: RpcAnswer): string {
   return answer.status === 'error' ? ` (JSON-RPC error ${answer.code})` : '';
 }
 
-/** Walks a trace without recursion, since a target can make a thousand calls one inside the other. */
-function collectParticipants(root: Frame, max: number): CallParticipants {
-  const participants = new CallParticipants(max);
-  const pending: Frame[] = [root];
-  for (let frame = pending.pop(); frame; frame = pending.pop()) {
+/**
+ * Returns who takes part in a trace, and which of them it calls, up to a limit. Walks it without recursion, since a target
+ * can make a thousand calls one inside the other.
+ */
+function collectParticipants(root: Frame, max: number): { participants: CallParticipants; callees: CallParticipants } {
+  const [participants, callees] = [new CallParticipants(max), new CallParticipants(max)];
+  const pending: unknown[] = [root];
+  while (pending.length > 0) {
+    const frame = pending.pop();
     if (!isObject(frame) || typeof frame.type !== 'string') {
       throw new TraceError('The L1 RPC returned something that is not a trace');
     }
@@ -353,15 +424,16 @@ function collectParticipants(root: Frame, max: number): CallParticipants {
     participants.add(from);
     if (to !== undefined || error === undefined || !CREATIONS.has(type)) {
       participants.add(to);
+      callees.add(to);
     }
     asArray<RawLog>(frame.logs).forEach(log => participants.addLog(log));
-    asArray<Frame>(frame.calls).forEach(call => pending.push(call));
+    asArray(frame.calls).forEach(call => pending.push(call));
   }
-  return participants;
+  return { participants, callees };
 }
 
 /** Returns a list of a trace, which clients leave out if it is empty. Its items are not checked. */
-function asArray<T>(value: unknown): T[] {
+function asArray<T = unknown>(value: unknown): T[] {
   if (value === undefined || value === null) {
     return [];
   }

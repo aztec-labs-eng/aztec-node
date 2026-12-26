@@ -827,6 +827,19 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
         });
       });
 
+      it('finds the address whose code runs in an account only with a trace', async () => {
+        const implementation = await deployCode(callCode(alice));
+        const target = await deployCode(concatHex(['0xef0100', implementation.toString()]));
+        await cheatCodes.evmMine();
+        const candidate = addRequest(makePayload({ target }));
+        const denylist = [implementation.toString()];
+        expect((await screen(makeScreener('simulateV1', { denylist }), candidate)).status).toEqual('ok');
+        expect(getRejection(await screen(makeScreener('trace', { denylist }), candidate))).toMatchObject({
+          code: 'screened-out',
+          retry: 'new-state',
+        });
+      });
+
       it('does not use the addresses of the simulation if there are no traces', async () => {
         const candidate = await addTransfer();
         const node = await startRecordingRpcServer();
@@ -856,8 +869,11 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
         const node = await startRecordingRpcServer({
           answer: async () => {
             const { method, params } = node.requests.at(-1)!;
-            const [{ to }, , { tracer }] = params as [{ to: Hex }, unknown, { tracer: string }];
             const result = await cheatCodes.rpcCall<object>(method, params);
+            if (method !== 'debug_traceCall') {
+              return result;
+            }
+            const [{ to }, , { tracer }] = params as [{ to: Hex }, unknown, { tracer: string }];
             const isTraceOfCall = tracer === 'callTracer' && isAddressEqual(to, executor);
             return isTraceOfCall ? { ...result, error: 'execution reverted' } : result;
           },
