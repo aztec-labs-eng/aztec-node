@@ -5,7 +5,7 @@ import {IAztecOutbox} from "@aztec-node/relay/interfaces/IAztecOutbox.sol";
 import {IAztecRollup} from "@aztec-node/relay/interfaces/IAztecRollup.sol";
 import {IOutbox} from "@aztec/core/interfaces/messagebridge/IOutbox.sol";
 import {Constants} from "@aztec/core/libraries/ConstantsGen.sol";
-import {Test} from "forge-std/Test.sol";
+import {RollupArtifacts} from "./RollupArtifacts.sol";
 import {RollupDouble} from "./RollupDouble.sol";
 
 /**
@@ -13,8 +13,7 @@ import {RollupDouble} from "./RollupDouble.sol";
  * @dev The constructor of the rollup is skipped, so its immutables are zero. The functions that read checkpoints and
  * their provers do not use them, but the getters of the version and of other contracts do.
  */
-abstract contract RollupFixture is Test {
-  string internal constant ARTIFACTS = "../yarn-project/node_modules/@aztec-foundation/l1-artifacts/l1-contracts/out/";
+abstract contract RollupFixture is RollupArtifacts {
   uint256 internal constant ROLLUP_VERSION = 6;
 
   uint256 internal constant SLOT_DURATION = 72;
@@ -33,7 +32,13 @@ abstract contract RollupFixture is Test {
   function deployRollup() internal {
     outbox =
       IAztecOutbox(deployCode(string.concat(ARTIFACTS, "Outbox.sol/Outbox.json"), abi.encode(rollup, ROLLUP_VERSION)));
-    rollupCode = linkRollupCode();
+    string[] memory libraries = new string[](5);
+    libraries[0] = "AttesterExitExtLib";
+    libraries[1] = "EpochProofExtLib";
+    libraries[2] = "RewardExtLib";
+    libraries[3] = "RollupOperationsExtLib";
+    libraries[4] = "ValidatorOperationsExtLib";
+    rollupCode = linkRollupCode(".deployedBytecode.object", libraries);
     doubleCode = address(new RollupDouble(IOutbox(address(outbox)))).code;
     genesisTime = block.timestamp;
     driver().initialize(SLOT_DURATION, EPOCH_DURATION, PROOF_SUBMISSION_EPOCHS);
@@ -76,28 +81,5 @@ abstract contract RollupFixture is Test {
   function driver() private returns (RollupDouble) {
     vm.etch(address(rollup), doubleCode);
     return RollupDouble(address(rollup));
-  }
-
-  function linkRollupCode() private returns (bytes memory) {
-    string memory code =
-      vm.parseJsonString(vm.readFile(string.concat(ARTIFACTS, "Rollup.sol/Rollup.json")), ".deployedBytecode.object");
-    string[5] memory libraries =
-      ["AttesterExitExtLib", "EpochProofExtLib", "RewardExtLib", "RollupOperationsExtLib", "ValidatorOperationsExtLib"];
-    for (uint256 i = 0; i < libraries.length; i++) {
-      string memory name = libraries[i];
-      string memory path = string.concat("src/core/libraries/rollup/", name, ".sol:", name);
-      bytes memory digest = bytes(vm.toString(keccak256(bytes(path))));
-      bytes memory placeholder = new bytes(40);
-      for (uint256 j = 0; j < 34; j++) {
-        placeholder[3 + j] = digest[2 + j];
-      }
-      (placeholder[0], placeholder[1], placeholder[2]) = ("_", "_", "$");
-      (placeholder[37], placeholder[38], placeholder[39]) = ("$", "_", "_");
-
-      address deployed = deployCode(string.concat(ARTIFACTS, name, ".sol/", name, ".json"));
-      string memory linked = vm.replace(vm.toString(deployed), "0x", "");
-      code = vm.replace(code, string(placeholder), linked);
-    }
-    return vm.parseBytes(code);
   }
 }

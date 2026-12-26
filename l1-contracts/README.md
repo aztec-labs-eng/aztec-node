@@ -45,7 +45,7 @@ The sources of the protocol contracts, OpenZeppelin and forge-std come from the 
 
 - Call deployed protocol contracts through the narrow interfaces `IAztecRollup`, `IAztecInbox` and `IAztecOutbox`. A test in `yarn-project/relay-lib` checks them against the ABIs of the pinned release.
 - In tests, deploy protocol contracts from the artifacts in the package, with `deployCode`, and not with `new`. The latter would compile them with the settings of this project, so their gas and bytecode could differ from the deployed ones. Compiler profiles do not prevent it, since `new` uses the profile of the test.
-- Tests that need a rollup extend `RollupFixture`. It has the published code of the rollup, and moves the chain by writing its storage, without proofs or attestations.
+- Tests that need a rollup extend `RollupFixture`. It has the published code of the rollup, and moves the chain by writing its storage, without proofs or attestations. Tests that submit proofs extend `DeployedRollupFixture` instead. It deploys the rollup with its constructor, and sends it real proposals and proofs, with the mock verifier and no committee.
 
 ## Deploying the relay contracts
 
@@ -94,6 +94,23 @@ Read everything from the chain, and compare it with values from another source t
 - [ ] The address of its instance is `LEDGER`, and its `immutables_hash` is the address of the vault.
 - [ ] Its original and current classes are the one built from the release commit. Its initialization hash is zero, and its public keys are the default ones.
 - [ ] Once it is deployed, a small deposit becomes the balance of an app, a request of that app is executed and settled, and a withdrawal brings back the rest.
+
+## Deploying the proof forwarder
+
+The vault pays the tip for a fast proof only if it knows about the proof in time. `RelayProofForwarder` submits a proof to the rollup and records it in the vault, in one transaction. A prover node uses it if it is the target of its proofs: see the README of `yarn-project/prover-node`.
+
+It belongs to a vault, and takes the rollup from it. It has no owner, state or funds, and anyone can use it, so one per vault is enough. Anyone can deploy it once the vault exists, from any account:
+
+```bash
+forge create src/relay/RelayProofForwarder.sol:RelayProofForwarder \
+  --rpc-url <url> --private-key <key> --broadcast --constructor-args <vault>
+```
+
+The output has its address, as `Deployed to`. Check that its code is the `deployedBytecode` of the release, other than the immutable values, and that its `VAULT` and `ROLLUP` are the intended ones.
+
+- **The proof comes first.** If the rollup rejects a proof, the transaction fails with the same error. If the vault fails to record it, the proof stays, and the forwarder emits `ProofNotRecorded`. Anyone can then call `recordProvenCheckpoint` of the vault.
+- **The prover is the one in the proof.** The rollup never looks at who calls it, so the forwarder changes nothing about rewards.
+- **Gas.** It sets aside about 370,000 gas for the vault before it calls the rollup, so a transaction needs a limit that is higher by about 380,000. There is no limit at which the proof succeeds and there is too little gas to record it, so gas estimates are safe. What it does not use is not paid for. The first record of an epoch adds about 65,000 gas to a proof before Amsterdam, and about 155,000 with its rules.
 
 ## Deploying the adapter for Oxide
 

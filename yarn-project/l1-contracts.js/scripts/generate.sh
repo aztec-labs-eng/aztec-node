@@ -19,6 +19,7 @@ contracts=(
   RelayDeployer
   RelayExecutor
   RelayPortalMock
+  RelayProofForwarder
   RelayRequestHarness
   RelayResolverMock
   RelayRollupMock
