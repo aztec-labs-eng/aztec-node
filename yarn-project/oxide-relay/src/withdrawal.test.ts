@@ -3,13 +3,19 @@ import { flipSignature } from '@aztec-labs/foundation/crypto/secp256k1-signer';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { BlockHash } from '@aztec-labs/stdlib/block';
 import { PrivateLog } from '@aztec-labs/stdlib/logs';
 import { type IndexedTxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 import { Buffer } from 'buffer';
 
-import { EnclaveRejected, PermanentError } from './errors.js';
+import { EnclaveRejected, PermanentError, PortalError } from './errors.js';
 import { FakeEnclave, FixtureChain, getFixtureDomain, getFixtureWithdrawal, readOxideFixtures } from './test/index.js';
-import { type WithdrawalFinalizationOutput, type WithdrawalInTx, withdrawalFinalizationOutputSchema } from './types.js';
+import {
+  TEEMetadata,
+  type WithdrawalFinalizationOutput,
+  type WithdrawalInTx,
+  withdrawalFinalizationOutputSchema,
+} from './types.js';
 import { buildWithdrawalFinalizationInput, verifyWithdrawalFinalization, verifyWithdrawalInTx } from './withdrawal.js';
 
 describe('withdrawal', () => {
@@ -89,6 +95,16 @@ describe('withdrawal', () => {
     const verified = await verifyWithdrawalInTx(domain, withdrawal, effect);
     const build = buildWithdrawalFinalizationInput(new FixtureChain(fixture), verified, new Fr(1));
     await expect(build).rejects.toThrow('is not in archive');
+    await expect(build).rejects.toThrow(PortalError);
+  });
+
+  it('needs to be built on a block of the chain', async () => {
+    const verified = await verifyWithdrawalInTx(domain, withdrawal, effect);
+    const { pubKeyXHi, pubKeyXLo, pubKeyYHi, pubKeyYLo, registrationLeafIndex } = verified.metadata;
+    const other = BlockHash.random();
+    const metadata = new TEEMetadata(pubKeyXHi, pubKeyXLo, pubKeyYHi, pubKeyYLo, other, registrationLeafIndex);
+    const build = buildWithdrawalFinalizationInput(new FixtureChain(fixture), { ...verified, metadata }, archiveRoot);
+    await expect(build).rejects.toThrow(PermanentError);
   });
 
   it('needs an enclave that was registered', async () => {

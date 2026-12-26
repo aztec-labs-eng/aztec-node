@@ -9,7 +9,7 @@ import type { IndexedTxEffect } from '@aztec-labs/stdlib/tx';
 
 import type { ChainDataSource } from './chain_data_source.js';
 import { extractMetadata, extractWithdrawalMessageHashes } from './da_extractors.js';
-import { EnclaveRejected, PermanentError } from './errors.js';
+import { EnclaveRejected, PermanentError, PortalError } from './errors.js';
 import {
   computeFinalDigest,
   computeSignerRegistrationMessageHash,
@@ -70,6 +70,8 @@ export async function verifyWithdrawalInTx(
  * Collects what an enclave needs to sign the finalization of a withdrawal.
  * @param archiveRoot - Archive after the last block of a proven checkpoint, which includes the transaction. The portal
  * only takes the signature with the number of that checkpoint.
+ * @throws PortalError if the archive does not have the transaction, which one of a later checkpoint can have.
+ * @throws PermanentError if no archive leads to a signature. Any other error is of the source.
  */
 export async function buildWithdrawalFinalizationInput(
   chain: ChainDataSource,
@@ -92,7 +94,7 @@ export async function buildWithdrawalFinalizationInput(
   const [archiveMembershipWitness, anchorBlockHashMembershipWitness, signerRegistrationWitness, txEffect] =
     await Promise.all([
       getArchiveWitness(chain, archiveRoot, txBlockHash),
-      getArchiveWitness(chain, archiveRoot, metadata.anchorBlockHash),
+      getAnchorWitness(chain, archiveRoot, metadata.anchorBlockHash),
       getSignerRegistrationWitness(chain, withdrawal, txBlockHash, txBlockHeader),
       toTxEffectHintData(effect.data),
     ]);
@@ -139,7 +141,16 @@ export function verifyWithdrawalFinalization(
 async function getArchiveWitness(chain: ChainDataSource, archiveRoot: Fr, blockHash: BlockHash) {
   const witness = await chain.getBlockHashMembershipWitness(archiveRoot, blockHash);
   if (!witness) {
-    throw new Error(`Block ${blockHash} is not in archive ${archiveRoot}`);
+    throw new PortalError(`Block ${blockHash} is not in archive ${archiveRoot}`);
+  }
+  return witness;
+}
+
+/** Returns the witness of the block that the operation was built on, which comes before the one of the transaction. */
+async function getAnchorWitness(chain: ChainDataSource, archiveRoot: Fr, blockHash: BlockHash) {
+  const witness = await chain.getBlockHashMembershipWitness(archiveRoot, blockHash);
+  if (!witness) {
+    throw new PermanentError(`The operation was built on block ${blockHash}, which is not in the chain`);
   }
   return witness;
 }

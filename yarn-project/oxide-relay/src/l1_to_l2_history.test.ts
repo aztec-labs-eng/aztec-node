@@ -7,6 +7,7 @@ import { MembershipWitness, SiblingPath } from '@aztec-labs/foundation/trees';
 import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
 import { BlockHeader, StateReference } from '@aztec-labs/stdlib/tx';
 
+import { PermanentError } from './errors.js';
 import { fetchHistoricalL1ToL2MessageWitness } from './l1_to_l2_history.js';
 
 describe('history of messages from L1', () => {
@@ -80,11 +81,19 @@ describe('history of messages from L1', () => {
     const chain = makeChain(await buildTree(messages));
     const past = await buildTree(messages.slice(0, 7));
     const header = makeHeader(past[L1_TO_L2_MSG_TREE_HEIGHT][0], 7);
-    await expect(fetchHistoricalL1ToL2MessageWitness(chain, messages[7], header)).rejects.toThrow('newer');
-    await expect(fetchHistoricalL1ToL2MessageWitness(chain, new Fr(1), header)).rejects.toThrow('does not have');
-    await expect(fetchHistoricalL1ToL2MessageWitness(chain, messages[0], makeHeader(Fr.ZERO, 0))).rejects.toThrow(
-      'no message',
-    );
+    await expect(fetchHistoricalL1ToL2MessageWitness(chain, messages[7], header)).rejects.toThrow(PermanentError);
+    await expect(fetchHistoricalL1ToL2MessageWitness(chain, new Fr(1), header)).rejects.toThrow(PermanentError);
+    const empty = makeHeader(Fr.ZERO, 0);
+    await expect(fetchHistoricalL1ToL2MessageWitness(chain, messages[0], empty)).rejects.toThrow(PermanentError);
+  });
+
+  it('can have a message that the chain does not know yet', async () => {
+    const past = await buildTree(messages.slice(0, 7));
+    const header = makeHeader(past[L1_TO_L2_MSG_TREE_HEIGHT][0], 7);
+    const chain = makeChain(await buildTree(messages.slice(0, 5)));
+    const failure = await fetchHistoricalL1ToL2MessageWitness(chain, messages[0], header).catch(err => err);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(PermanentError);
   });
 
   it('rejects a chain with other messages', async () => {

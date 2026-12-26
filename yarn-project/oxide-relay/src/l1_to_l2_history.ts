@@ -7,6 +7,7 @@ import { MembershipWitness, SiblingPath } from '@aztec-labs/foundation/trees';
 import type { BlockHeader } from '@aztec-labs/stdlib/tx';
 
 import type { ChainDataSource } from './chain_data_source.js';
+import { PermanentError } from './errors.js';
 
 type L1ToL2MessageWitness = MembershipWitness<typeof L1_TO_L2_MSG_TREE_HEIGHT>;
 
@@ -15,6 +16,7 @@ let emptySubtreeHashes: Promise<Fr[]> | undefined;
 /**
  * Returns the witness that a message from L1 had in the tree of a past block, from the one that it has now. Nodes only
  * keep the trees of recent blocks.
+ * @throws PermanentError if the block did not have the message.
  * @throws if the result does not lead to the root in the header of the block, so it never
  * returns what a wrong answer of the source leads to.
  */
@@ -25,16 +27,22 @@ export async function fetchHistoricalL1ToL2MessageWitness(
 ): Promise<L1ToL2MessageWitness> {
   const { root, nextAvailableLeafIndex } = header.state.l1ToL2MessageTree;
   const size = BigInt(nextAvailableLeafIndex);
-  const lastLeaf = size > 0n ? await chain.getL1ToL2MessageHash(size - 1n) : undefined;
+  if (size === 0n) {
+    throw new PermanentError('The block had no messages from L1');
+  }
+  const lastLeaf = await chain.getL1ToL2MessageHash(size - 1n);
   if (!lastLeaf) {
-    throw new Error(`There is no message from L1 before index ${size}`);
+    throw new Error(`There is no message from L1 at index ${size - 1n}`);
   }
   const [current, last] = await Promise.all([
     chain.getL1ToL2MessageMembershipWitness(messageHash),
     chain.getL1ToL2MessageMembershipWitness(lastLeaf),
   ]);
-  if (!current || last?.leafIndex !== size - 1n) {
-    throw new Error(`The current tree does not have the messages from L1 ${messageHash} and ${lastLeaf}`);
+  if (last?.leafIndex !== size - 1n) {
+    throw new Error(`The current tree does not have the message from L1 ${lastLeaf}`);
+  }
+  if (!current || current.leafIndex > last.leafIndex) {
+    throw new PermanentError(`The block did not have the message from L1 ${messageHash}`);
   }
   const siblings = await rebuildSiblings(current, last, lastLeaf);
   const witness = MembershipWitness.fromSiblingPath(
@@ -58,9 +66,6 @@ export async function fetchHistoricalL1ToL2MessageWitness(
  * has empty subtrees to its right.
  */
 async function rebuildSiblings(leaf: L1ToL2MessageWitness, last: L1ToL2MessageWitness, lastLeaf: Fr): Promise<Fr[]> {
-  if (leaf.leafIndex > last.leafIndex) {
-    throw new Error(`The message from L1 at index ${leaf.leafIndex} is newer than the block`);
-  }
   const empty = await getEmptySubtreeHashes();
   const siblings: Fr[] = [];
   let lastAncestor = lastLeaf;

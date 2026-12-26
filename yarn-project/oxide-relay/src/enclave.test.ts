@@ -1,3 +1,4 @@
+import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { Buffer } from 'buffer';
@@ -10,7 +11,7 @@ import {
   getStepAfterFailure,
   sealWithdrawalFinalization,
 } from './enclave.js';
-import { EnclaveRejected, EnclaveUnavailable } from './errors.js';
+import { EnclaveRejected, EnclaveUnavailable, PortalError } from './errors.js';
 import { frame } from './framing.js';
 import { FakeEnclave, FixtureChain, getFixtureDomain, getFixtureWithdrawal, readOxideFixtures } from './test/index.js';
 import type { WithdrawalFinalizationInput } from './types.js';
@@ -47,6 +48,12 @@ describe('enclave', () => {
     expect(sealed.headers[TEE_ID_HEADER]).toEqual(enclave.address.toString());
     const output = await sealed.openResponse(await enclave.handle(sealed.body));
     expect(await sealed.openResponse(await enclave.handle(sealed.body))).toEqual(output);
+  });
+
+  it('gets nothing if its key is not on the curve, although a registry can have any', async () => {
+    const keys = { ...enclave.keys, encPubKeyX: Buffer32.ZERO, encPubKeyY: Buffer32.ZERO };
+    const { address } = enclave;
+    await expect(sealWithdrawalFinalization({ address, keys }, domain, input)).rejects.toThrow(PortalError);
   });
 
   it('cannot read the request to another one', async () => {

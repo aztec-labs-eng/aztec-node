@@ -3,6 +3,8 @@ import type { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { Aes128Gcm, CipherSuite, DhkemP256HkdfSha256, HkdfSha256 } from '@hpke/core';
 import { Buffer } from 'buffer';
 
+import { PortalError } from './errors.js';
+
 const REQUEST_AAD = Buffer.from('oxide-tee/v1/req');
 const RESPONSE_EXPORT_LABEL = Buffer.from('oxide-tee/v1/response');
 const RESPONSE_AAD = Buffer.from('oxide-tee/v1/resp');
@@ -26,14 +28,22 @@ export type SealedRequest = {
   readonly openResponse: (ciphertext: Buffer) => Promise<Buffer>;
 };
 
-/** Encrypts a request to the P-256 key of an enclave with HPKE (RFC 9180). */
+/**
+ * Encrypts a request to the P-256 key of an enclave with HPKE (RFC 9180).
+ * @throws PortalError if the key is not a point of the curve. Registries of strangers can have any.
+ */
 export async function sealRequest(publicKey: { x: Buffer32; y: Buffer32 }, plaintext: Buffer): Promise<SealedRequest> {
   const point = Buffer.concat([
     Buffer.from([SEC1_UNCOMPRESSED_PREFIX]),
     publicKey.x.toBuffer(),
     publicKey.y.toBuffer(),
   ]);
-  const recipientPublicKey = await suite.kem.deserializePublicKey(toArrayBuffer(point));
+  let recipientPublicKey;
+  try {
+    recipientPublicKey = await suite.kem.deserializePublicKey(toArrayBuffer(point));
+  } catch (err) {
+    throw new PortalError('The encryption key of the enclave is not valid', { cause: err });
+  }
   const sender = await suite.createSenderContext({ recipientPublicKey });
   const ciphertext = await sender.seal(toArrayBuffer(plaintext), toArrayBuffer(REQUEST_AAD));
   const responseKey = await sender.export(toArrayBuffer(RESPONSE_EXPORT_LABEL), RESPONSE_KEY_BYTES);
