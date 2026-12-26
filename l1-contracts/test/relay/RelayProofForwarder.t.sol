@@ -92,21 +92,12 @@ contract RelayProofForwarderTest is DeployedRollupFixture {
       new RelayDeployer(IAztecRollup(address(rollup)), bytes32(uint256(3)), address(this), predicted);
     vault = IRelayVault(deployer.VAULT());
     forwarder = new RelayProofForwarder(vault);
-    accounts = [
-      address(forwarder),
-      address(vault),
-      address(rollup),
-      address(rollup.getOutbox()),
-      address(rollup.getInbox()),
-      address(rollup.getFeeAssetPortal()),
-      address(token),
-      verifier
-    ];
 
     propose(0, 1, 31);
     rollup.submitEpochRootProof(makeProof(1, 31, makeAddr("first prover")));
     propose(1, 0, 32);
     vm.warp(slotTime(2 * EPOCH_DURATION));
+    accounts = findAccessedAccounts();
   }
 
   function test_IsForTheRollupOfTheVault() external {
@@ -364,6 +355,18 @@ contract RelayProofForwarderTest is DeployedRollupFixture {
     bytes memory data = abi.encodeCall(IRollupCore.submitEpochRootProof, (_args));
     cool();
     (success,) = _to.call{gas: _gas}(data);
+  }
+
+  function findAccessedAccounts() private returns (address[] memory accessed) {
+    uint256 snapshot = vm.snapshotState();
+    vm.startStateDiffRecording();
+    forward(makeProof(FIRST, LAST, prover));
+    VmSafe.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
+    vm.revertToState(snapshot);
+    accessed = new address[](accesses.length);
+    for (uint256 i = 0; i < accesses.length; i++) {
+      accessed[i] = accesses[i].account;
+    }
   }
 
   /// @dev Makes the next call cost what it costs in a transaction of its own
