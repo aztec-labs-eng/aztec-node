@@ -55,6 +55,7 @@ import {
   unpackRelayTerms,
 } from './core.js';
 import { decodeDebitArgs, encodeDebitArgs } from './debit_call.js';
+import { OXIDE_WITHDRAWAL_ADAPTER_ADDRESS } from './deployment.js';
 import { RelayCodecError } from './errors.js';
 import { type RelayerInputs, buildRelayCall, encodeExecuteCalldata } from './executor.js';
 import { RelayFlag, hasFlag } from './flags.js';
@@ -72,6 +73,7 @@ import {
   decodeResolverResult,
   encodeLookupCallback,
 } from './lookup_results.js';
+import { decodeOxideWithdrawal } from './oxide.js';
 import {
   type ExecutionPayload,
   RelayPayloadType,
@@ -332,10 +334,23 @@ function buildFromCase({ deployment, request: { app, salt, terms: termsJson, pay
     [RelayPayloadType.L1_RESOLVER]: () =>
       buildResolverRequest(context, { ...call, resolver: new EthAddress(handlerData) }, terms),
     [RelayPayloadType.PLAIN_HTTP]: () => buildHttpRequest(context, { ...call, url: handlerData.toString() }, terms),
-    [RelayPayloadType.OXIDE_WITHDRAWAL]: () =>
-      buildOxideRequest(context, { ...call, fleetUrl: handlerData.toString() }, terms),
+    [RelayPayloadType.OXIDE_WITHDRAWAL]: () => buildOxideFromPayload(context, parsePayload(json), terms),
   };
   return builders[payloadType]();
+}
+
+/** Builds the request of a payload from its withdrawal, if it is for the adapter. The older vectors have another target. */
+function buildOxideFromPayload(
+  context: RelayRequestContext,
+  payload: ExecutionPayload,
+  terms: RelayTerms,
+): BuiltRelayRequest {
+  if (!payload.target.equals(OXIDE_WITHDRAWAL_ADAPTER_ADDRESS)) {
+    return buildExecutionRequest(context, payload, terms);
+  }
+  const { messages, handlerData } = payload;
+  const withdrawal = decodeOxideWithdrawal(payload);
+  return buildOxideRequest(context, { withdrawal, message: messages[0], fleetUrl: handlerData.toString() }, terms);
 }
 
 function computeWithdrawal({ deployment: deploymentJson, withdrawal }: WithdrawalCase) {

@@ -119,6 +119,14 @@ export function splitTargetCalldata(flags: number, calldata: Buffer): { selector
   return { selector: calldata.readUInt32BE(0), fixedArgs: calldata.subarray(SELECTOR_LENGTH, fixedArgsEnd) };
 }
 
+/** Returns the calldata that {@link splitTargetCalldata} splits into some fixed arguments. */
+export function joinTargetCalldata(payload: { selector: number; flags: number; fixedArgs: Buffer }): Buffer {
+  const selector = Buffer.alloc(SELECTOR_LENGTH);
+  selector.writeUInt32BE(payload.selector);
+  const placeholder = encodeAppendedTail(payload.flags, { witnesses: [], relayerResolvedArgs: Buffer.alloc(0) });
+  return Buffer.concat([selector, payload.fixedArgs, placeholder]);
+}
+
 /** Encodes the last argument on its own and drops its offset, which is the first word. */
 function encodeAppendedTail(flags: number, appended: AppendedArgs): Buffer {
   const encoded = encodeAppendedArg(flags, appended);

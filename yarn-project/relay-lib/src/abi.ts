@@ -56,6 +56,14 @@ export const RELAY_VAULT_ABI = parseAbi([
   'function GOVERNANCE() external view returns (address)',
 ]);
 
+/** Interface of the L1 contract through which requests withdraw from Oxide. */
+export const OXIDE_ADAPTER_ABI = parseAbi([
+  'struct WithdrawalInitiation { address portal; address executor; uint128 amount; uint128 proverTip; bytes32 randomness; bytes32 signatureR; bytes32 signatureS; bytes userPayload; bytes relayerPayload; }',
+  'struct OutboxWitness { uint256 epoch; uint256 numCheckpointsInEpoch; uint256 leafIndex; bytes32[] path; }',
+  'struct RelayInputs { OutboxWitness[] witnesses; bytes relayerResolvedArgs; }',
+  'function withdraw(WithdrawalInitiation initiation, RelayInputs inputs) external',
+]);
+
 /** The two kinds of tip in the vault's `ProtocolFeeAccrued` event. */
 export enum RelayTipKind {
   RELAY = 0,

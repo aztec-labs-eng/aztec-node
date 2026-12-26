@@ -12,6 +12,7 @@ import {
   IRelayExecutorMetadataAbi,
   IRelayResolverAbi,
   IRelayVaultAbi,
+  OxideWithdrawalAdapterAbi,
   RelayRequestHarnessAbi,
   RelayRequestHarnessBytecode,
 } from '@aztec-labs/l1-contracts.js';
@@ -31,7 +32,13 @@ import {
 } from 'viem';
 import { formatAbiItem } from 'viem/utils';
 
-import { RELAY_EXECUTOR_ABI, RELAY_EXECUTOR_METADATA_ABI, RELAY_RESOLVER_ABI, RELAY_VAULT_ABI } from './abi.js';
+import {
+  OXIDE_ADAPTER_ABI,
+  RELAY_EXECUTOR_ABI,
+  RELAY_EXECUTOR_METADATA_ABI,
+  RELAY_RESOLVER_ABI,
+  RELAY_VAULT_ABI,
+} from './abi.js';
 import { type RelayDeployment, computeRelayDomain, computeRelayRequestId } from './commitments.js';
 import { type RelayCore, type RelayTerms, packRelayTerms, relayCoreToAbi } from './core.js';
 
@@ -96,6 +103,10 @@ describe('L1 contracts', () => {
       .filter(entry => entry.contract === contract)
       .map(entry => [entry.signature, entry.selector]);
     expect(Object.fromEntries(actualSelectors)).toEqual(Object.fromEntries(expectedSelectors));
+  });
+
+  it('have the ABI that the codec uses for the adapter for Oxide', () => {
+    expect(normalizeAbi(OxideWithdrawalAdapterAbi)).toEqual(normalizeAbi(OXIDE_ADAPTER_ABI));
   });
 
   it('have the errors that the codec knows for the executor', () => {

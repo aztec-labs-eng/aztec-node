@@ -11,7 +11,6 @@ import {
   type RelayRequestContext,
   buildFinalizeWithdrawalRequest,
   buildHttpRequest,
-  buildOxideRequest,
   buildProofRequest,
   buildResolverRequest,
   buildVanillaRequest,
@@ -28,11 +27,9 @@ const DAY = 24n * HOUR;
 
 const ABI = parseAbi([
   'struct OutboxWitness { uint256 epoch; uint256 numCheckpointsInEpoch; uint256 leafIndex; bytes32[] path; }',
-  'struct RelayInputs { OutboxWitness[] witnesses; bytes relayerResolvedArgs; }',
   'function ping(uint256 value)',
   'function consume(uint256 value, OutboxWitness[] witnesses)',
   'function swap(uint256 value, bytes resolved)',
-  'function run(uint256 value, RelayInputs inputs)',
 ]);
 
 const expectReason = (fn: () => unknown, reason: RelayErrorReason) =>
@@ -68,15 +65,6 @@ describe('request builders', () => {
     messages,
   };
   const swap = { target, calldata: encodeFunctionData({ abi: ABI, functionName: 'swap', args: [7n, '0x'] }) };
-  const run = {
-    target,
-    calldata: encodeFunctionData({
-      abi: ABI,
-      functionName: 'run',
-      args: [7n, { witnesses: [], relayerResolvedArgs: '0x' }],
-    }),
-    messages,
-  };
 
   it('gives the target the gas that the app asks for', () => {
     for (const call of [ping, consume]) {
@@ -182,7 +170,6 @@ describe('request builders', () => {
     'rejects a URL that is not an absolute HTTPS one: "%s"',
     url => {
       expectReason(() => buildHttpRequest(context, { ...swap, url }, resolvedTerms), 'invalid_handler_data');
-      expectReason(() => buildOxideRequest(context, { ...run, fleetUrl: url }, resolvedTerms), 'invalid_handler_data');
     },
   );
 
@@ -199,7 +186,6 @@ describe('request builders', () => {
     'https://[2606:4700::1111]/v1',
   ])('rejects a URL that relayers do not send requests to: "%s"', url => {
     expectReason(() => buildHttpRequest(context, { ...swap, url }, resolvedTerms), 'invalid_handler_data');
-    expectReason(() => buildOxideRequest(context, { ...run, fleetUrl: url }, resolvedTerms), 'invalid_handler_data');
   });
 
   it.each(['https://example.org', 'https://example.org:443/v1', 'https://1.example.org/a@b?c=d@e#f', 'https://7.org1'])(
@@ -209,19 +195,6 @@ describe('request builders', () => {
       expect(payload!.handlerData.toString()).toBe(url);
     },
   );
-
-  it('commits to the URL of the fleet as it is', () => {
-    const build = (fleetUrl: string) => buildOxideRequest(context, { ...run, fleetUrl }, resolvedTerms);
-    const urls = ['https://example.org/v1?a=1&b=2', 'https://example.org/v1?b=2&a=1', 'https://EXAMPLE.org/v1?a=1&b=2'];
-    const requests = urls.map(build);
-    expect(requests.map(({ payload }) => payload!.handlerData.toString())).toEqual(urls);
-    expect(new Set(requests.map(({ id }) => id.toString())).size).toBe(urls.length);
-  });
-
-  it('needs a message for an Oxide withdrawal', () => {
-    const call = { ...swap, fleetUrl: 'https://example.org' };
-    expectReason(() => buildOxideRequest(context, call, resolvedTerms), 'invalid_handler_flags');
-  });
 
   describe('withdrawals', () => {
     const withdrawal = { app: context.app, salt: new Fr(6), amount: 100n, recipient: EthAddress.fromNumber(11) };

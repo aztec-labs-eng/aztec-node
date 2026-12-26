@@ -13,9 +13,11 @@ import {
   computeRelayRequestId,
 } from './commitments.js';
 import { MAX_TARGET_ARGS_LENGTH, type RelayCore, type RelayTerms, getRelayMode, packRelayTerms } from './core.js';
+import { OXIDE_WITHDRAWAL_ADAPTER_ADDRESS } from './deployment.js';
 import { RelayCodecError } from './errors.js';
 import { RelayFlag, hasFlag } from './flags.js';
 import { type OverheadParams, assertOuterGasLimit, computeMaxTotalGasLimit, computeRequiredGasLimit } from './gas.js';
+import { OXIDE_RESOLVED_ARGS_LENGTH, type OxideWithdrawal, encodeOxideWithdrawal } from './oxide.js';
 import { type ExecutionPayload, RelayPayloadType, computePayloadHash, validateDispatch } from './payload.js';
 import { encodeExecutionPayload } from './payload_stream.js';
 import { type MessageReference, assertOwnMessageCount } from './references.js';
@@ -55,7 +57,7 @@ export type ExecutionTerms = Pick<RelayTerms, 'maxAztecPerGas' | 'maxPriorityAzt
   Partial<LatencyTerms> & {
     /**
      * Limit on the encoded arguments of the target call, in bytes. By default, the longest ones that the call can have, up
-     * to the 65,536 that relayers take. It has no default if the relayer resolves some of them.
+     * to the 65,536 that relayers take. It has no default if a resolver or a server gives some of them.
      */
     maxArgsLen?: number;
   } & ({ targetGas: number } | Pick<RelayTerms, 'maxTotalGasLimit' | 'executionAuthorityId'>);
@@ -128,18 +130,39 @@ export function buildHttpRequest(
   return buildExecutionRequest(context, buildPayload(RelayPayloadType.PLAIN_HTTP, call, Buffer.from(call.url)), terms);
 }
 
+/** A withdrawal from Oxide to finalize on L1. */
+export type OxideWithdrawalCall = {
+  withdrawal: OxideWithdrawal;
+  /**
+   * The message with which the L2 token tells the portal about the withdrawal. It can be in the transaction of the
+   * request, or in an earlier one.
+   */
+  message: MessageReference;
+  /**
+   * The absolute HTTPS URL of the fleet of enclaves of that portal. The request commits to it byte by byte. It needs a
+   * host name and the default port, and cannot have a user or password.
+   */
+  fleetUrl: string;
+};
+
 /**
- * Builds a request for an Oxide withdrawal, which takes the witnesses of its messages and a signature of the fleet.
- * @param call - The call, with the absolute HTTPS URL of the fleet. The request commits to it byte by byte. It needs a
- * host name and the default port, and cannot have a user or password.
+ * Builds a request that finalizes a withdrawal from Oxide, with any portal. The relayer gets a signature from the fleet
+ * once the message is proven. Nothing here checks that the message is the one of the withdrawal, or that the fleet is
+ * the one of the portal. With others, nobody can execute the request, and its funds are locked until the deadline.
  */
 export function buildOxideRequest(
   context: RelayRequestContext,
-  call: TargetCall & { fleetUrl: string },
-  terms: ResolvedExecutionTerms,
+  { withdrawal, message, fleetUrl }: OxideWithdrawalCall,
+  terms: ExecutionTerms,
 ): BuiltRelayRequest {
-  const payload = buildPayload(RelayPayloadType.OXIDE_WITHDRAWAL, call, Buffer.from(call.fleetUrl));
-  return buildExecutionRequest(context, payload, terms);
+  const call = {
+    target: OXIDE_WITHDRAWAL_ADAPTER_ADDRESS,
+    calldata: encodeOxideWithdrawal(withdrawal),
+    messages: [message],
+  };
+  const payload = buildPayload(RelayPayloadType.OXIDE_WITHDRAWAL, call, Buffer.from(fleetUrl));
+  const { maxArgsLen = computeMaxArgsLength(payload, OXIDE_RESOLVED_ARGS_LENGTH) } = terms;
+  return buildExecutionRequest(context, payload, { ...terms, maxArgsLen });
 }
 
 /** Builds a request that only rewards a fast proof of its transaction. */
@@ -269,18 +292,23 @@ function computeGasTerms(
   return { maxTotalGasLimit, executionAuthorityId };
 }
 
-function computeDefaultMaxArgsLength({ flags, fixedArgs, messages }: ExecutionPayload): number {
-  if (hasFlag(flags, RelayFlag.RESOLVED_ARGS)) {
+function computeDefaultMaxArgsLength(payload: ExecutionPayload): number {
+  if (hasFlag(payload.flags, RelayFlag.RESOLVED_ARGS)) {
     throw new RelayCodecError(
       'max_args_len_out_of_range',
       'A request with arguments to resolve needs a limit on their length',
     );
   }
+  return computeMaxArgsLength(payload, 0);
+}
+
+/** Returns the length of the longest arguments that a call can have, up to the limit of the protocol. */
+function computeMaxArgsLength({ flags, fixedArgs, messages }: ExecutionPayload, resolvedArgsLength: number): number {
   const length = computeTargetArgsLength({
     flags,
     fixedArgsLength: fixedArgs.length,
     pathLengths: times(messages.length, () => MAX_WITNESS_PATH_LENGTH),
-    resolvedArgsLength: 0,
+    resolvedArgsLength,
   });
   return Math.min(length, MAX_TARGET_ARGS_LENGTH);
 }

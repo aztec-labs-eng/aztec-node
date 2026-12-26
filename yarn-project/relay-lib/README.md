@@ -31,7 +31,8 @@ There is a builder for each kind of request. It returns the core, the payload an
 | Builder | Request |
 |---|---|
 | `buildVanillaRequest` | A call that takes at most the witnesses of its messages |
-| `buildResolverRequest`, `buildHttpRequest`, `buildOxideRequest` | A call with arguments that the relayer gets from an L1 contract, a server or an Oxide fleet |
+| `buildResolverRequest`, `buildHttpRequest` | A call with arguments that the relayer gets from an L1 contract or a server |
+| `buildOxideRequest` | The call that finalizes a withdrawal from Oxide, for which the relayer gets a signature from the fleet of its portal |
 | `buildProofRequest` | Only a reward for a fast proof |
 | `buildFinalizeWithdrawalRequest` | The call that pays a withdrawal from the ledger |
 | `buildExecutionRequest` | Any of the calls, from its payload |
