@@ -69,6 +69,8 @@ import {
 } from './aztec-node/config.js';
 import { AdmissionMinFeesProvider, NextBlockFeeCache, NextBlockPredictor } from './aztec-node/next_block/index.js';
 import { AztecNodeService } from './aztec-node/server.js';
+import { NodeWorldStateQueries } from './modules/node_world_state_queries.js';
+import { UnseenBlockHoldOff } from './modules/unseen_block_hold_off.js';
 import { createSentinel } from './sentinel/factory.js';
 
 /** Dependencies that can be injected when creating a node, mostly to override defaults in tests. */
@@ -749,6 +751,14 @@ export async function createAztecNodeService(
           l1Client: publicClient,
           keyStoreManager: keyStoreManager!,
           blockSource: archiver,
+          messageSource: archiver,
+          worldState: new NodeWorldStateQueries({
+            worldStateSynchronizer,
+            blockSource: archiver,
+            l1ToL2MessageSource: archiver,
+            holdOff: new UnseenBlockHoldOff(archiver, { byNumberWaitMs: 0, byHashWaitMs: 0 }),
+            log: log.createChild('relayer-world-state'),
+          }),
           txSource: p2pClient,
           waitForInitialSync: () => archiver.waitForInitialSync(),
           telemetry,

@@ -2,7 +2,7 @@ import { isTransientL1RpcError } from '@aztec-labs/ethereum/client';
 import { OutboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import { isInsufficientFundsRpcError } from '@aztec-labs/ethereum/l1-tx-utils';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
-import { type CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
+import { CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { getErrorCause } from '@aztec-labs/foundation/types';
@@ -73,6 +73,7 @@ export class CanonicalL1State {
   private readonly balances = new Map<Hex, Promise<bigint>>();
   private readonly tipFees = new Map<bigint, Promise<number>>();
   private readonly provers = new Map<CheckpointNumber, Promise<EthAddress | undefined>>();
+  private readonly archives = new Map<CheckpointNumber, Promise<Fr>>();
 
   private constructor(
     private readonly client: ViemPublicClient,
@@ -197,6 +198,21 @@ export class CanonicalL1State {
     const epoch = await rollup.getEpochNumberForCheckpoint(checkpoint);
     const roots = await new OutboxContract(this.client, this.contracts.outbox).getRoots(epoch, options);
     return { checkpoint, rootCount: roots.findLastIndex(root => !root.isZero()) + 1 };
+  }
+
+  /** Returns the last proven checkpoint. */
+  public getProvenCheckpoint(): Promise<CheckpointNumber> {
+    const rollup = new RollupContract(this.client, this.contracts.rollup.toString());
+    return rollup.getProvenCheckpointNumber({ blockHash: this.block.hash });
+  }
+
+  /** Returns the root of the archive after a checkpoint, or zero if the rollup does not have it. */
+  public getArchiveRoot(checkpoint: CheckpointNumber): Promise<Fr> {
+    return remember(this.archives, checkpoint, () =>
+      new RollupContract(this.client, this.contracts.rollup.toString()).archiveAt(checkpoint, {
+        blockHash: this.block.hash,
+      }),
+    );
   }
 
   /** Returns whether the message of a witness was consumed, which for the payment of a request means that it is settled. */

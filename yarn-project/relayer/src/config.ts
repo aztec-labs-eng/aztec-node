@@ -15,6 +15,7 @@ import type { EthPrivateKey, KeyStore } from '@aztec-labs/node-keystore/types';
 import { privateKeyToAddress } from 'viem/accounts';
 
 import { RelayerConfigError } from './errors.js';
+import { DEFAULT_OXIDE_LOOKUP_CONFIG, MAX_OXIDE_LOOKUP_CONFIG } from './oxide-config.js';
 import { DEFAULT_RELAY_SETTLEMENT_CONFIG } from './settlement-config.js';
 import { DEFAULT_RELAY_WORKER_CONFIG, RELAY_TIMINGS, type RelayTiming } from './worker-config.js';
 
@@ -61,6 +62,12 @@ export type RelayerConfig = {
   relayerL1ResolversEnabled: boolean;
   /** Whether to send requests to the servers that have the arguments of some requests, which their apps choose. */
   relayerAppServersEnabled: boolean;
+  /** Whether to finalize withdrawals from Oxide, with the enclaves at the URL that each request has. */
+  relayerOxideEnabled: boolean;
+  /** Time to get the keys of an enclave of Oxide, in milliseconds. */
+  relayerOxideAttestationTimeoutMs: number;
+  /** Time for an enclave of Oxide to sign the finalization of a withdrawal, in milliseconds. */
+  relayerOxideFinalizationTimeoutMs: number;
   /** Most to pay per gas to settle requests, collect and record proofs, in gwei. */
   relayerSettlementMaxGasPriceGwei: number;
   /** How long the vault can owe something before the relayer settles or collects it, in seconds. */
@@ -195,6 +202,25 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
       'Whether to execute the requests whose arguments come from a server that their app chooses, or from a gateway that ' +
       'an L1 contract chooses. Those servers see the IP address of the node and which requests it is about to execute.',
     ...booleanConfigHelper(false),
+  },
+  relayerOxideEnabled: {
+    env: 'RELAYER_OXIDE_ENABLED',
+    description:
+      'Whether to execute the requests that finalize withdrawals from Oxide, which need a signature of an enclave at a URL ' +
+      'that their app chooses. That server sees the IP address of the node and which withdrawals it is about to finalize.',
+    ...booleanConfigHelper(false),
+  },
+  relayerOxideAttestationTimeoutMs: {
+    env: 'RELAYER_OXIDE_ATTESTATION_TIMEOUT_MS',
+    description: `Time to get the keys of an enclave of Oxide, in milliseconds. At most ${MAX_OXIDE_LOOKUP_CONFIG.attestationTimeoutMs}.`,
+    ...numberConfigHelper(DEFAULT_OXIDE_LOOKUP_CONFIG.attestationTimeoutMs),
+  },
+  relayerOxideFinalizationTimeoutMs: {
+    env: 'RELAYER_OXIDE_FINALIZATION_TIMEOUT_MS',
+    description:
+      'Time for an enclave of Oxide to sign the finalization of a withdrawal, in milliseconds. At most ' +
+      `${MAX_OXIDE_LOOKUP_CONFIG.finalizationTimeoutMs}.`,
+    ...numberConfigHelper(DEFAULT_OXIDE_LOOKUP_CONFIG.finalizationTimeoutMs),
   },
   relayerSettlementMaxGasPriceGwei: {
     env: 'RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI',

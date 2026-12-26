@@ -1,9 +1,11 @@
 import { createEthereumChain } from '@aztec-labs/ethereum/chain';
 import { createExtendedL1Client, getPublicClient } from '@aztec-labs/ethereum/client';
 import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
+import { RollupContract } from '@aztec-labs/ethereum/contracts';
 import { deployAztecL1Contracts } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
 import { type Anvil, EthCheatCodes, RollupCheatCodes, startAnvil } from '@aztec-labs/ethereum/test';
 import type { ExtendedViemWalletClient, ViemPublicClient } from '@aztec-labs/ethereum/types';
+import type { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { DateProvider } from '@aztec-labs/foundation/timer';
@@ -90,6 +92,20 @@ export async function setVaultFunds({ publicClient, cheatCodes, contracts }: Rel
   const token = await publicClient.readContract({ address: vault, abi: RELAY_VAULT_ABI, functionName: 'AZTEC' });
   // The balances are the first thing in the storage of the token.
   await cheatCodes.store(EthAddress.fromString(token), cheatCodes.keccak256(0n, BigInt(vault)), amount);
+}
+
+/** Replaces the root of the archive that the rollup has after a checkpoint. */
+export async function setArchiveRoot(
+  { publicClient, cheatCodes, contracts }: RelayL1,
+  checkpoint: CheckpointNumber,
+  root: Fr,
+): Promise<void> {
+  const rollup = new RollupContract(publicClient, contracts.rollup.toString());
+  for (const { stateDiff = [] } of rollup.makeArchiveOverride(checkpoint, root)) {
+    for (const { slot, value } of stateDiff) {
+      await cheatCodes.store(contracts.rollup, BigInt(slot), BigInt(value));
+    }
+  }
 }
 
 /** Returns the AZTEC of an address, apart from what it can collect. */

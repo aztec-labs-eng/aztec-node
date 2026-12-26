@@ -746,9 +746,9 @@ export class RollupContract {
     return CheckpointNumber.fromBigInt(await this.rollup.read.getPendingCheckpointNumber(options));
   }
 
-  async getProvenCheckpointNumber(options?: { blockNumber?: bigint }): Promise<CheckpointNumber> {
-    await checkBlockTag(options?.blockNumber, this.client);
-    return CheckpointNumber.fromBigInt(await this.rollup.read.getProvenCheckpointNumber(options));
+  async getProvenCheckpointNumber(options?: L1ReadPin): Promise<CheckpointNumber> {
+    const block = await toBlockParams(options, this.client);
+    return CheckpointNumber.fromBigInt(await this.rollup.read.getProvenCheckpointNumber(block));
   }
 
   async getSlotNumber(options?: { blockNumber?: bigint }): Promise<SlotNumber> {
@@ -1454,9 +1454,9 @@ export class RollupContract {
     return Fr.fromString(await this.rollup.read.archive());
   }
 
-  async archiveAt(checkpointNumber: CheckpointNumber, options?: { blockNumber?: bigint }): Promise<Fr> {
-    await checkBlockTag(options?.blockNumber, this.client);
-    return Fr.fromString(await this.rollup.read.archiveAt([BigInt(checkpointNumber)], options));
+  async archiveAt(checkpointNumber: CheckpointNumber, options?: L1ReadPin): Promise<Fr> {
+    const block = await toBlockParams(options, this.client);
+    return Fr.fromString(await this.rollup.read.archiveAt([BigInt(checkpointNumber)], block));
   }
 
   getSequencerRewards(address: Hex | EthAddress): Promise<bigint> {

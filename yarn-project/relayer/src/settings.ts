@@ -12,6 +12,7 @@ import {
   type RelayerStorageConfig,
 } from './config.js';
 import { describeError } from './errors.js';
+import { type OxideLookupConfig, resolveOxideLookupConfig } from './oxide-config.js';
 import { type RelaySenderConfig, resolveRelaySenderConfig } from './sender-config.js';
 import { type RelaySettlementConfig, resolveRelaySettlementConfig } from './settlement-config.js';
 import { type RelayWorkerConfig, resolveRelayWorkerConfig } from './worker-config.js';
@@ -30,6 +31,8 @@ export type RelayLookupConfig = {
   l1Resolvers: boolean;
   /** Includes the gateways of L1 resolvers. */
   appServers: boolean;
+  /** Unset if the relayer does not finalize withdrawals from Oxide. */
+  oxide?: OxideLookupConfig;
 };
 
 /** Settings of an enabled relayer, once checked. */
@@ -70,7 +73,16 @@ export function resolveRelayerSettings(
   });
   const nodeProverId = getNodeProverId(config.proverId, keyStoreManager);
   const settlement = resolveRelaySettlementConfig(config, nodeProverId, config.enableProverNode);
-  const lookups = { l1Resolvers: config.relayerL1ResolversEnabled, appServers: config.relayerAppServersEnabled };
+  const lookups = {
+    l1Resolvers: config.relayerL1ResolversEnabled,
+    appServers: config.relayerAppServersEnabled,
+    oxide: config.relayerOxideEnabled
+      ? resolveOxideLookupConfig({
+          attestationTimeoutMs: config.relayerOxideAttestationTimeoutMs,
+          finalizationTimeoutMs: config.relayerOxideFinalizationTimeoutMs,
+        })
+      : undefined,
+  };
   return { ...accounts, worker, sender: resolveRelaySenderConfig(config), lookups, settlement };
 }
 

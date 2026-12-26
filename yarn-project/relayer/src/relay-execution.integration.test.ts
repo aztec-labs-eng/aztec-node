@@ -3,7 +3,7 @@ import { OutboxContract } from '@aztec-labs/ethereum/contracts';
 import type { IL1AttemptStore, L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
 import { type RecordingRpcServer, describeWithAnvil, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
 import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
-import { times } from '@aztec-labs/foundation/collection';
+import { times, timesAsync } from '@aztec-labs/foundation/collection';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { sha256ToField } from '@aztec-labs/foundation/crypto/sha256';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
@@ -16,6 +16,7 @@ import { hexToBuffer } from '@aztec-labs/foundation/string';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
 import {
+  OxidePortalMockAbi,
   RelayExecutorAbi,
   RelayResolverMockAbi,
   RelayResolverMockBytecode,
@@ -68,6 +69,8 @@ import { L1RelaySender, type RelaySpendLimit } from './l1-relay-sender.js';
 import { CanonicalL1State } from './l1-state.js';
 import { RelaySenderMetrics } from './metrics.js';
 import { OutboundClient } from './outbound-client.js';
+import { DEFAULT_OXIDE_LOOKUP_CONFIG } from './oxide-config.js';
+import { OxideHandler } from './oxide-handler.js';
 import { RelayPublisherPool } from './publisher-pool.js';
 import { type RelayTransport, createRelayTransport } from './relay-transport.js';
 import { RelayWorker } from './relay-worker.js';
@@ -77,6 +80,7 @@ import { L1ResolverHandler } from './resolver-handler.js';
 import { FakeAppServer, createTestConnector } from './test/fake_app_server.js';
 import { FakePrivateEndpoint } from './test/fake_private_endpoint.js';
 import { TestL2Chain } from './test/l2_chain.js';
+import { TestOxideChain, TestOxideDeployment, deployOxideAdapter } from './test/oxide_deployment.js';
 import { type RelayL1, getTokens, setVaultFunds, startRelayL1 } from './test/relay_l1.js';
 import { makeCapturedRequest, makeExecutionPayload } from './test/requests.js';
 import { SETTLEMENT_TASK, getExecutionWorkKey } from './work-keys.js';
@@ -140,9 +144,12 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
 
     /** Has the arguments of some requests. It is also the gateway of the resolver. */
     let appServer: FakeAppServer;
+    /** The servers of other hosts. */
+    let servers: Record<string, FakeAppServer>;
 
     let dataDirectory: string;
     let chain: TestL2Chain;
+    let oxideChain: TestOxideChain;
     let metrics: InMemoryMetrics;
     let options: {
       accounts: number;
@@ -192,8 +199,10 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       publicReceived = promiseWithResolvers<void>();
       rpc = await startRecordingRpcServer({ forwardTo: l1.rpcUrl, answer: answerPublicly });
       appServer = await FakeAppServer.start();
+      servers = {};
       dataDirectory = await mkdtemp(join(tmpdir(), 'relay-execution-test-'));
       chain = new TestL2Chain(new OutboxContract(l1.publicClient, l1.contracts.outbox));
+      oxideChain = new TestOxideChain(chain);
       metrics = new InMemoryMetrics();
       options = { accounts: 2, minProfitWei: 0n };
       recorded = new Map();
@@ -208,7 +217,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       await stack.stop();
       await metrics.stop();
       await endpoint.stop();
-      await appServer.stop();
+      await Promise.all([appServer, ...Object.values(servers)].map(server => server.stop()));
       await rpc.close();
       await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
       await l1.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
@@ -297,10 +306,20 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         dateProvider,
         log,
       });
-      const outboundClient = new OutboundClient({ tracker, connect: createTestConnector(() => appServer) });
+      const outboundClient = new OutboundClient({
+        tracker,
+        connect: createTestConnector(hostname => servers[hostname] ?? appServer),
+      });
       const handlers = {
         [RelayPayloadType.L1_RESOLVER]: new L1ResolverHandler(outboundClient),
         [RelayPayloadType.PLAIN_HTTP]: new HttpHandler(outboundClient),
+        [RelayPayloadType.OXIDE_WITHDRAWAL]: new OxideHandler({
+          client: outboundClient,
+          chain: oxideChain,
+          outbox: contracts.outbox,
+          getL1State,
+          config: DEFAULT_OXIDE_LOOKUP_CONFIG,
+        }),
       };
       const worker: RelayWorker = new RelayWorker({
         tracker,
@@ -1098,6 +1117,85 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         const [, responses] = decodeAbiParameters(types, await getResolvedArgs(request));
         expect(responses).toBe('0xabcdabcd');
         await expect(settle(request)).resolves.toBeGreaterThan(10n * AZTEC);
+      });
+
+      describe('of the enclaves of Oxide', () => {
+        const hosts = ['fleet.one.test', 'fleet.two.test'];
+        let deployments: TestOxideDeployment[];
+
+        const addWithdrawal = async (deployment: TestOxideDeployment, host: string) => {
+          const { messageHash, payload } = deployment.makeWithdrawal(`https://${host}/`);
+          const request = await addRequest({ maxTotalGasLimit: 2_000_000 }, [messageHash], payload);
+          await deployment.authorize(chain, request.txHash, messageHash);
+          return request;
+        };
+
+        /** Returns the payments of a portal. */
+        const getWithdrawals = ({ domain }: TestOxideDeployment) =>
+          l1.publicClient.getContractEvents({
+            address: domain.l1Portal.toString(),
+            abi: OxidePortalMockAbi,
+            eventName: 'Withdrawn',
+            fromBlock: 0n,
+          });
+
+        beforeEach(async () => {
+          await deployOxideAdapter(l1);
+          deployments = await timesAsync(2, () => TestOxideDeployment.deploy(l1));
+          for (const [i, host] of hosts.entries()) {
+            servers[host] = await FakeAppServer.start();
+            servers[host].respond = deployments[i].createResponder(servers[host]);
+          }
+        });
+
+        it('executes withdrawals from portals that it does not know, each with its own fleet', async () => {
+          const requests = [
+            await addWithdrawal(deployments[0], hosts[0]),
+            await addWithdrawal(deployments[1], hosts[1]),
+          ];
+          await act();
+          expect(getSent()).toEqual([]);
+          await oxideChain.prove(l1);
+          await mineOnly();
+          await actUntilSent(2);
+          await expectFinished(...requests);
+          for (const deployment of deployments) {
+            await expect(getWithdrawals(deployment)).resolves.toHaveLength(1);
+          }
+          expect(hosts.map(host => servers[host].requests.length)).toEqual([2, 2]);
+        });
+
+        it('sends nothing with the fleet of another portal, and executes the others', async () => {
+          const wrong = await addWithdrawal(deployments[0], hosts[1]);
+          const good = await addWithdrawal(deployments[1], hosts[1]);
+          await oxideChain.prove(l1);
+          await mineOnly();
+          await actUntilSent(1);
+          await expectFinished(good);
+          await expect(getExecutions(wrong)).resolves.toEqual([]);
+          await expect(getWithdrawals(deployments[0])).resolves.toEqual([]);
+        });
+
+        it('asks for another signature if the archive changes before it is used', async () => {
+          const server = servers[hosts[0]];
+          const { respond } = server;
+          let isReplaced = false;
+          server.respond = (req, res) => {
+            const isFirstSignature = server.requests.length === 2 && !isReplaced;
+            isReplaced ||= isFirstSignature;
+            const replace = async () => {
+              await oxideChain.replaceArchive(l1);
+              await mineOnly();
+            };
+            void (isFirstSignature ? replace() : Promise.resolve()).then(() => respond(req, res));
+          };
+          const request = await addWithdrawal(deployments[0], hosts[0]);
+          await oxideChain.prove(l1);
+          await mineOnly();
+          await actUntilSent(1);
+          await expectFinished(request);
+          expect(server.requests).toHaveLength(3);
+        });
       });
 
       it('sends nothing for a request without a valid response', async () => {

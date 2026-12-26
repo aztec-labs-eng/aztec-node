@@ -91,6 +91,28 @@ describe('relayer configuration', () => {
     expect(resolveFromEnv({ ...config, relayerAppServersEnabled: true })!.lookups.appServers).toBe(true);
   });
 
+  it('does not finalize withdrawals from Oxide unless the operator says so', () => {
+    const config = makeConfig({ relayerPublisherPrivateKeys: [new SecretValue(randomKey())] });
+    expect(resolveFromEnv(config)!.lookups.oxide).toBeUndefined();
+    expect(resolveFromEnv({ ...config, relayerAppServersEnabled: true })!.lookups.oxide).toBeUndefined();
+    const times = { relayerOxideAttestationTimeoutMs: 2000, relayerOxideFinalizationTimeoutMs: 3000 };
+    expect(resolveFromEnv({ ...config, ...times, relayerOxideEnabled: true })!.lookups).toMatchObject({
+      appServers: false,
+      oxide: { attestationTimeoutMs: 2000, finalizationTimeoutMs: 3000 },
+    });
+  });
+
+  it.each([
+    ['ATTESTATION', { relayerOxideAttestationTimeoutMs: 3600_000 }],
+    ['ATTESTATION', { relayerOxideAttestationTimeoutMs: 0 }],
+    ['FINALIZATION', { relayerOxideFinalizationTimeoutMs: 3600_000 }],
+    ['FINALIZATION', { relayerOxideFinalizationTimeoutMs: NaN }],
+  ])('does not wait for the enclaves of Oxide for any time: %s %o', (name, overrides) => {
+    const config = makeConfig({ relayerPublisherPrivateKeys: [new SecretValue(randomKey())], ...overrides });
+    expect(() => resolveFromEnv({ ...config, relayerOxideEnabled: true })).toThrow(`RELAYER_OXIDE_${name}_TIMEOUT_MS`);
+    expect(resolveFromEnv(config)!.lookups.oxide).toBeUndefined();
+  });
+
   it('needs a data directory', () => {
     const config = makeConfig({
       dataDirectory: undefined,

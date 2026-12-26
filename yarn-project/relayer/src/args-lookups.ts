@@ -10,6 +10,7 @@ import type { ArgsHandler, ArgsHandlerLimits, ArgsLookup, FoundArgs } from './ar
 import { HttpHandler } from './http-handler.js';
 import type { CanonicalL1State } from './l1-state.js';
 import { OutboundClient, type OutboundClientDeps } from './outbound-client.js';
+import { OxideHandler, type OxideHandlerDeps } from './oxide-handler.js';
 import { RelayRejectedError, type RelayResult, toRelayResult } from './rejection.js';
 import { L1ResolverHandler } from './resolver-handler.js';
 import type { RelayLookupConfig } from './settings.js';
@@ -129,13 +130,16 @@ export class ArgsLookups {
  * exist if none of them needs it.
  */
 export function createArgsLookups(
-  { l1Resolvers, appServers }: RelayLookupConfig,
-  deps: OutboundClientDeps,
+  { l1Resolvers, appServers, oxide }: RelayLookupConfig,
+  deps: OutboundClientDeps & Pick<OxideHandlerDeps, 'chain' | 'outbox' | 'getL1State'>,
 ): ArgsLookups {
-  const client = appServers ? new OutboundClient(deps) : undefined;
+  const client = appServers || oxide ? new OutboundClient(deps) : undefined;
+  const appClient = appServers ? client : undefined;
   const handlers = {
-    [RelayPayloadType.L1_RESOLVER]: l1Resolvers ? new L1ResolverHandler(client) : undefined,
-    [RelayPayloadType.PLAIN_HTTP]: client && new HttpHandler(client),
+    [RelayPayloadType.L1_RESOLVER]: l1Resolvers ? new L1ResolverHandler(appClient) : undefined,
+    [RelayPayloadType.PLAIN_HTTP]: appClient && new HttpHandler(appClient),
+    [RelayPayloadType.OXIDE_WITHDRAWAL]:
+      client && oxide ? new OxideHandler({ ...deps, client, config: oxide }) : undefined,
   };
   return new ArgsLookups(handlers, deps.dateProvider);
 }

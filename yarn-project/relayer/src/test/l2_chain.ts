@@ -133,6 +133,11 @@ export class TestL2Chain implements MessageSource, InclusionSource {
     return Promise.resolve(this.txs.find(tx => tx.data.txHash.equals(txHash)));
   }
 
+  /** Returns the transaction of a block. */
+  public getTx(blockNumber: BlockNumber): IndexedTxEffect {
+    return this.txs[blockNumber - 1];
+  }
+
   /** Number of the last block. */
   public get length(): number {
     return this.txs.length;

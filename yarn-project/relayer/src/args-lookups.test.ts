@@ -3,6 +3,7 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
+import { FixtureChain, readOxideFixtures } from '@aztec-labs/oxide-relay/test';
 import { type LookupInputs, type RelayDeployment, RelayPayloadType } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { BlockHash } from '@aztec-labs/stdlib/block';
@@ -13,6 +14,7 @@ import { Buffer } from 'buffer';
 import type { ArgsHandlerLimits, ArgsLookup, FoundArgs } from './args-handler.js';
 import { ArgsLookups, createArgsLookups } from './args-lookups.js';
 import { CanonicalL1State } from './l1-state.js';
+import { DEFAULT_OXIDE_LOOKUP_CONFIG } from './oxide-config.js';
 import { FakeL1 } from './test/fake_l1.js';
 import { makeExecutionPayload, makeIncludedRequest } from './test/requests.js';
 
@@ -193,16 +195,21 @@ describe('ArgsLookups', () => {
     });
   });
 
+  const oxide = DEFAULT_OXIDE_LOOKUP_CONFIG;
   it.each([
     { l1Resolvers: true, appServers: false },
     { l1Resolvers: false, appServers: true },
-    { l1Resolvers: false, appServers: false },
+    { l1Resolvers: false, appServers: false, oxide },
   ])('only handles what the operator allows: %o', config => {
     const lookups = createArgsLookups(config, {
       tracker: { requests: { recordLookupAttempt: () => Promise.reject() } },
+      chain: new FixtureChain(readOxideFixtures().withdrawals[0]),
+      outbox: EthAddress.random(),
+      getL1State: () => Promise.resolve(state),
     });
     expect(lookups.canHandle(RelayPayloadType.L1_RESOLVER)).toBe(config.l1Resolvers);
     expect(lookups.canHandle(RelayPayloadType.PLAIN_HTTP)).toBe(config.appServers);
+    expect(lookups.canHandle(RelayPayloadType.OXIDE_WITHDRAWAL)).toBe(config.oxide !== undefined);
     expect(lookups.canHandle(RelayPayloadType.VANILLA)).toBe(false);
   });
 });

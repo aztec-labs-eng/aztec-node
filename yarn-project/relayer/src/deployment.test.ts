@@ -96,6 +96,11 @@ describe('relayer deployment', () => {
       l1Client,
       keyStoreManager: new KeystoreManager(keyStore),
       blockSource: new MockL2BlockSource(),
+      messageSource: { getL1ToL2MessagesBetweenLeafCounts: () => Promise.resolve([]) },
+      worldState: {
+        getBlockHashMembershipWitnessAtArchive: () => Promise.resolve(undefined),
+        getL1ToL2MessageMembershipWitness: () => Promise.resolve(undefined),
+      },
       txSource: { getTxByHashFromPool: () => Promise.resolve(undefined), hasTxsInPool: () => Promise.resolve([]) },
       waitForInitialSync: () => Promise.resolve(),
       log,

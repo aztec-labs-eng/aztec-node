@@ -32,6 +32,7 @@ import type { ProverNode } from '@aztec-labs/prover-node';
 import {
   RelayerConfigError,
   RelayerService,
+  type RelayerWorldState,
   createRelayer,
   relayerConfigMappings,
   resolveRelaySettlementConfig,
@@ -1664,6 +1665,8 @@ describe('aztec node', () => {
               l1Client: mock<ViemPublicClient>(),
               keyStoreManager: mock<KeystoreManager>(),
               blockSource: l2BlockSource,
+              messageSource: l1ToL2MessageSource,
+              worldState: mock<RelayerWorldState>(),
               txSource: p2p,
               waitForInitialSync: () => Promise.resolve(),
             },

@@ -26,6 +26,7 @@ import { L1RelaySender } from './l1-relay-sender.js';
 import { CanonicalL1State } from './l1-state.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
 import { RelaySenderMetrics, SettlementMetrics } from './metrics.js';
+import { OxideChain, type OxideChainDeps, type RelayerWorldState } from './oxide-chain.js';
 import { ProofRecorder } from './proof-recorder.js';
 import { RelayPublisherPool } from './publisher-pool.js';
 import { MempoolTransport, createRelayTransport } from './relay-transport.js';
@@ -46,6 +47,10 @@ export type RelayerDeps = {
   keyStoreManager: KeystoreManager;
   /** The L2 chain of the node. */
   blockSource: L2BlockSource;
+  /** The messages from L1 that the node knows. */
+  messageSource: OxideChainDeps['messageSource'];
+  /** The state trees of the node. */
+  worldState: RelayerWorldState;
   /** The transaction pool of the node. */
   txSource: FullTxSource;
   /** Resolves once the block source has the chain that was on L1 when the node started. */
@@ -73,6 +78,8 @@ export function createRelayer(
     l1Client,
     keyStoreManager,
     blockSource,
+    messageSource,
+    worldState,
     txSource,
     waitForInitialSync,
     telemetry = getTelemetryClient(),
@@ -130,6 +137,9 @@ export function createRelayer(
       // Has the only client for the servers of apps, since its limits are for all the requests to them together.
       lookups: createArgsLookups(settings.lookups, {
         tracker: requestTracker,
+        chain: new OxideChain({ blockSource, worldState, messageSource }),
+        outbox: node.outboxAddress,
+        getL1State,
         telemetry,
         dateProvider,
         log: log.createChild('outbound'),

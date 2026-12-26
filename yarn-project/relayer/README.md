@@ -170,6 +170,7 @@ Some requests leave part of the arguments of their call to the relayer, such as 
 |---|---|---|
 | Plain HTTP | `HttpHandler` sends one POST with the request as JSON to the URL in the payload, and takes the hex string in `data` of a JSON response with status 200 | `RELAYER_APP_SERVERS_ENABLED`, off by default |
 | L1 resolver | `L1ResolverHandler` calls `resolveRelayRequestExtraArgs` in the L1 contract in the payload, and follows its lookups in gateways ([ERC-3668](https://eips.ethereum.org/EIPS/eip-3668)) | `RELAYER_L1_RESOLVERS_ENABLED`, on by default. Gateways need `RELAYER_APP_SERVERS_ENABLED` too |
+| Oxide withdrawal | `OxideHandler` has an enclave of the fleet at the URL in the payload sign the finalization of the withdrawal. See [below](#withdrawals-from-oxide) | `RELAYER_OXIDE_ENABLED`, off by default |
 
 Calls to resolvers only go to the L1 RPC of the node, which executes them without a transaction. Requests to servers tell strangers the IP address of the node and what it is about to execute, so the operator has to turn them on. A payload type that is off is left alone. A resolver that asks for a gateway while servers are off fails without any request.
 
@@ -203,9 +204,34 @@ If L1 itself fails during a lookup, the code is `unavailable` as for any other c
 
 To add a handler, implement `ArgsHandler` and register it by payload type in `createArgsLookups`. `lookUp` gets the request, the inputs, the L1 block and a signal, and returns the arguments, with an optional check that they are still valid, or throws a `RelayRejectedError`. It has to check their length with `assertArgsFit`. If it sends anything to a server of an app, it has to be through the `OutboundClient` of the relayer.
 
+### Withdrawals from Oxide
+
+An Oxide portal pays a withdrawal with a signature of an enclave that its registry on L1 has. The request calls `OxideWithdrawalAdapter`, and the relayer adds the witness of the message and the signature. The [client](../oxide-relay/README.md) has the protocol of the enclaves.
+
+**Any portal works, without a list of them in the node.** The request, the portal, its registry and its fleet are all of strangers, so the handler checks everything itself on one L1 block, in this order:
+
+1. The call is to the adapter that the relayer knows and to its only function, and the arguments fit.
+2. The portal is of the rollup, the version and the Outbox of the node, and has not paid the withdrawal. If it is frozen, the message is from before that.
+3. The L2 token of the portal authorized that withdrawal in the transaction of the message, and that message is the one of the request.
+4. The node has the witnesses that the enclave needs, for the archive after the last proven checkpoint, or the one where the portal was frozen.
+5. The signing and encryption keys that the fleet returns are the ones in the registry of the portal. A fleet of another portal does not get further, and until here it has received nothing about the withdrawal.
+6. What the enclave signs is that withdrawal and archive, and the signature is of that enclave.
+
+A signature has no deadline. It is valid while L1 has the same archive after the checkpoint and the registry has the enclave, so the relayer uses it again for all the attempts of the next hour, and checks both on the block of each one. While it waits for an enclave, it looks at the archive every 12 seconds. If L1 replaces it, the request to the enclave ends, and the next lookup asks for a signature of the new one.
+
+| Limit | Value |
+|---|---|
+| Time for the keys | `RELAYER_OXIDE_ATTESTATION_TIMEOUT_MS`, 15 seconds by default and 30 at most |
+| Time for the signature | `RELAYER_OXIDE_FINALIZATION_TIMEOUT_MS`, 90 seconds by default and 180 at most |
+| Requests at a time | 8, with 2 for the same app and 2 to the same destination. They also count for the limits of all apps |
+| Size of a request | 1 MiB. Only the effects of the L2 transaction change it. With the most that one can have, it is under a quarter of that |
+| Attempts | The 8 of the relay request. A lookup needs two at most: one for the keys and one for the signature. An early lookup leaves two |
+
+The keys of an enclave are remembered for 5 minutes, for the same portal, registry and exact URL, and compared with the registry before each use. After a failure, the next lookup tries the same enclave once more, and then asks the fleet for another. If the fleet says that it no longer has that enclave, or if the enclave refuses or signs something else, it asks at once. All those failures are `after-error`, with a wait of at least a minute if the fleet has no enclaves or its answer is not valid.
+
 ## Requests to servers of apps
 
-Some requests need arguments from a server, and the app chooses its URL, directly or through an L1 contract. **All those HTTPS requests go through one `OutboundClient`**, which trusts neither the URL nor the server. The [handlers](#arguments-from-elsewhere) share it, and it only exists if `RELAYER_APP_SERVERS_ENABLED` is set. The L1 RPC, the private endpoint and the remote signer of the operator never go through it, and it does not have their URLs or credentials.
+Some requests need arguments from a server, and the app chooses its URL, directly or through an L1 contract. **All those HTTPS requests go through one `OutboundClient`**, which trusts neither the URL nor the server. The [handlers](#arguments-from-elsewhere) share it, and it only exists if `RELAYER_APP_SERVERS_ENABLED` or `RELAYER_OXIDE_ENABLED` is set. The L1 RPC, the private endpoint and the remote signer of the operator never go through it, and it does not have their URLs or credentials.
 
 `send` makes one request for a relay request, and returns the response if its status is a success. `createFetch` returns a function like `fetch`, for a library that takes one. Each request has its own connection.
 
@@ -240,7 +266,7 @@ The list is the one in the pinned version of `tldts`, and the relayer never down
 
 An attacker can still:
 
-- Use up the slots with many apps and domains, each with slow servers. The names that hosting and dynamic DNS providers in the list give away count as domains. An attempt takes one for 5 seconds at most, and each 8 attempts cost a relay request.
+- Use up the slots with many apps and domains, each with slow servers. The names that hosting and dynamic DNS providers in the list give away count as domains. An attempt takes one for 5 seconds at most, and each 8 attempts cost a relay request. Withdrawals from Oxide take one for much longer, but only 8 of the 32.
 - Slow down the lookups of other apps at the same destination, by making requests to it.
 - Make the relayer open connections to port 443 of any public address, including those of the operator. It only sends something after it verifies a certificate for the name in the URL.
 - Send useless TLS records for the 5 seconds of an attempt, since the limits of size count what is in them. They take bandwidth, and no memory.
