@@ -70,6 +70,11 @@ export const RELAY_ERROR_REASONS = [
   'duplicate_request',
   // Records
   'invalid_record',
+  // Deployments
+  'invalid_manifest',
+  'unknown_deployment',
+  'rollup_version_mismatch',
+  'ambiguous_deployment',
   // Gas
   'total_gas_limit_too_low',
   'outer_gas_limit_too_high',

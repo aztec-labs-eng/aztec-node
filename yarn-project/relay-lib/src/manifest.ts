@@ -1,0 +1,189 @@
+import { unique } from '@aztec-labs/foundation/collection';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
+import { type ZodFor, optional, schemas } from '@aztec-labs/foundation/schemas';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import {
+  type ContractInstancePreimage,
+  ContractInstancePreimageSchema,
+  type ContractInstanceWithAddress,
+  computeContractAddressFromInstance,
+} from '@aztec-labs/stdlib/contract';
+import type { Hex } from 'viem';
+import { z } from 'zod';
+
+import type { RelayDeployment } from './commitments.js';
+import { computeRelayContractAddresses } from './deployment.js';
+import { RelayCodecError } from './errors.js';
+
+/** An executor that the vault pays for its executions. */
+export type RelayExecutorEntry = {
+  authorityId: number;
+  address: EthAddress;
+};
+
+/** The transaction that deployed the L1 contracts. */
+export type RelayDeploymentTransaction = {
+  hash: Hex;
+  blockNumber: number;
+};
+
+/**
+ * Where the relay contracts of a rollup are, and all that is needed to deploy them, to check them, and to register the
+ * ledger in a wallet. None of it is secret. It is made before the first transaction, so having one does not mean that
+ * the contracts exist.
+ */
+export type RelayManifest = {
+  /** Aztec release that the contracts were built from, such as `6.3.0`. */
+  release: string;
+  l1ChainId: number;
+  rollup: EthAddress;
+  rollupVersion: number;
+  /** The account or contract that can change the fees of the vault and add executors. */
+  governance: EthAddress;
+  /** The account that deploys the L1 contracts. It has no rights over them. */
+  account: EthAddress;
+  /** The nonce of the transaction that deploys them. The addresses of all the contracts depend on it. */
+  nonce: number;
+  /** Last L1 block when the manifest was made. The contracts did not exist then. */
+  preparedAtBlock: number;
+  /** Undefined until it is included. Its block can change until it is final. */
+  transaction?: RelayDeploymentTransaction;
+  /** The contract that creates the vault and its first executor. */
+  deployer: EthAddress;
+  vault: EthAddress;
+  /** By authority ID, in ascending order. The one with ID zero is deployed with the vault. */
+  executors: RelayExecutorEntry[];
+  /** The contract with which provers record their proofs in the vault, once it is deployed. */
+  proofForwarder?: EthAddress;
+  /** The contract that finalizes withdrawals from Oxide, if the chain has it. */
+  oxideAdapter?: EthAddress;
+  /** The L2 contract that holds the balances of the apps. */
+  ledger: AztecAddress;
+  /** What the address of the ledger commits to. */
+  ledgerInstance: ContractInstancePreimage;
+};
+
+const MANIFEST_VERSION = 1;
+
+const uint = z.number().int().nonnegative();
+const address = schemas.EthAddress.refine(value => !value.isZero(), 'Address is zero');
+
+const manifestSchema: ZodFor<RelayManifest & { version: number }> = z.strictObject({
+  version: z.literal(MANIFEST_VERSION),
+  release: z.string().regex(/^[0-9A-Za-z][0-9A-Za-z.+-]*$/),
+  l1ChainId: uint.positive(),
+  rollup: address,
+  rollupVersion: uint.max(0xffffffff),
+  governance: address,
+  account: address,
+  nonce: uint,
+  preparedAtBlock: uint,
+  transaction: optional(z.strictObject({ hash: z.custom<Hex>(isHash), blockNumber: uint })),
+  deployer: address,
+  vault: address,
+  executors: z.array(z.strictObject({ authorityId: uint.max(0xffff), address })),
+  proofForwarder: optional(address),
+  oxideAdapter: optional(address),
+  ledger: AztecAddress.schema,
+  ledgerInstance: ContractInstancePreimageSchema,
+});
+
+/** Serializes a manifest as indented JSON, for a file or for the table of deployments. */
+export function serializeRelayManifest(manifest: RelayManifest): string {
+  return `${jsonStringify({ version: MANIFEST_VERSION, ...manifest }, true)}\n`;
+}
+
+/**
+ * Reads a manifest from JSON. Rejects one that is damaged, that this version does not know, or whose addresses do not
+ * result from the account, the nonce and the instance of the ledger that it has. It does not check any chain.
+ */
+export async function parseRelayManifest(json: string): Promise<RelayManifest> {
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    // The error would quote the file, which could be another one, with secrets.
+    throw new RelayCodecError('invalid_manifest', 'The manifest is not JSON');
+  }
+  const manifest = readRelayManifest(value);
+  await assertLedgerAddress(manifest);
+  return manifest;
+}
+
+/** Reads a manifest from the value of its JSON, checking all but the address of the ledger, which takes a promise. */
+export function readRelayManifest(value: unknown): RelayManifest {
+  const { version: _version, ...manifest } = parseSchema(value);
+  assertRelayManifest(manifest);
+  return manifest;
+}
+
+/** Checks that the address of the ledger results from its instance, so that a wallet can register it. */
+export async function assertLedgerAddress({ ledger, ledgerInstance }: RelayManifest): Promise<void> {
+  const computed = await computeContractAddressFromInstance(ledgerInstance);
+  if (!computed.equals(ledger)) {
+    throw invalid(`the ledger is ${ledger}, but the address of its instance is ${computed}`);
+  }
+}
+
+/** Returns what the functions that make and read requests take. */
+export function toRelayDeployment({ l1ChainId, rollupVersion, ledger, vault }: RelayManifest): RelayDeployment {
+  return { l1ChainId, rollupVersion, ledger, vault };
+}
+
+/** Returns what a wallet needs to register the ledger, next to its artifact. The class of a ledger never changes. */
+export function getLedgerInstance({ ledger, ledgerInstance }: RelayManifest): ContractInstanceWithAddress {
+  return {
+    ...ledgerInstance,
+    currentContractClassId: ledgerInstance.originalContractClassId,
+    address: ledger,
+  };
+}
+
+/** Checks that the values of a manifest agree with each other, except for the address of the ledger. */
+export function assertRelayManifest(manifest: RelayManifest): void {
+  const { account, nonce, executors, ledgerInstance, transaction, preparedAtBlock } = manifest;
+  const predicted = computeRelayContractAddresses(account, nonce);
+  for (const name of ['deployer', 'vault'] as const) {
+    if (!manifest[name].equals(predicted[name])) {
+      throw invalid(`the ${name} is ${manifest[name]}, but nonce ${nonce} of ${account} leads to ${predicted[name]}`);
+    }
+  }
+  if (executors[0]?.authorityId !== 0 || !executors[0].address.equals(predicted.executor)) {
+    throw invalid(`its first executor has to be ${predicted.executor}, with authority ID 0`);
+  }
+  if (executors.some(({ authorityId }, index) => index > 0 && authorityId <= executors[index - 1].authorityId)) {
+    throw invalid('its executors are not in ascending order of authority ID');
+  }
+  if (!ledgerInstance.immutablesHash.equals(manifest.vault.toField())) {
+    throw invalid(`the instance of the ledger is not for the vault ${manifest.vault}`);
+  }
+  if (transaction && transaction.blockNumber <= preparedAtBlock) {
+    throw invalid(`the contracts cannot be from block ${transaction.blockNumber}, since they did not exist then`);
+  }
+}
+
+function parseSchema(value: unknown): z.infer<typeof manifestSchema> {
+  let fields: string[] = [];
+  try {
+    const { success, data, error } = manifestSchema.safeParse(value);
+    if (success) {
+      return data;
+    }
+    fields = error.issues.flatMap(issue =>
+      issue.code === 'unrecognized_keys' ? issue.keys : issue.path.length > 0 ? [issue.path.join('.')] : [],
+    );
+  } catch {
+    // Some types throw instead of adding an issue.
+  }
+  // Without the values, for the same reason as if it is not JSON.
+  throw invalid(fields.length > 0 ? `wrong or unknown fields: ${unique(fields).join(', ')}` : 'wrong format');
+}
+
+function isHash(value: unknown): boolean {
+  return typeof value === 'string' && /^0x[0-9a-f]{64}$/i.test(value);
+}
+
+function invalid(message: string): RelayCodecError {
+  return new RelayCodecError('invalid_manifest', `The manifest of the relay deployment is not valid: ${message}`);
+}
