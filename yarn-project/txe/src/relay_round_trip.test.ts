@@ -13,6 +13,7 @@ import { BlockNumber, CheckpointNumber, type EpochNumber, SlotNumber } from '@az
 import { timesAsync } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { hexToBuffer } from '@aztec-labs/foundation/string';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import {
   RelayDeployerAbi,
@@ -20,6 +21,8 @@ import {
   RelayExecutorAbi,
   RelayPortalMockAbi,
   RelayPortalMockBytecode,
+  RelayResolverMockAbi,
+  RelayResolverMockBytecode,
   RelayTargetMockAbi,
   RelayTargetMockBytecode,
   RelayVaultAbi,
@@ -40,6 +43,7 @@ import {
   buildFinalizeWithdrawalRequest,
   buildProofRequest,
   buildRelayCall,
+  buildResolverRequest,
   buildRetryRequest,
   buildSettlementItem,
   buildVanillaRequest,
@@ -52,9 +56,11 @@ import {
   computeWithdrawalMessage,
   createRelayRequestRecord,
   decodeRequestPayload,
+  decodeResolverResult,
   encodeExecuteCalldata,
   encodeFinalizeWithdrawal,
   encodePushCredits,
+  encodeResolverCalldata,
   encodeSettle,
   findDebitCalls,
   findIssuedRequests,
@@ -82,14 +88,19 @@ import { computeEpochOutHash, computeL2ToL1MembershipWitnessFromMessagesInEpoch 
 import type { Tx, TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 import {
+  type Abi,
   type Hex,
   type TransactionReceipt,
   concat,
   createPublicClient,
+  decodeAbiParameters,
   encodeFunctionData,
   getAddress,
   http,
+  numberToHex,
+  parseAbiParameters,
   parseEventLogs,
+  slice,
   toFunctionSelector,
   zeroAddress,
 } from 'viem';
@@ -682,6 +693,63 @@ describeWithAnvil('relay round trip', () => {
 
     await deliverCredit(await pushCredits(), 'private');
     expect(await getAppBalance()).toEqual(deposited - gasPayment - 8000n);
+    await expectBacked();
+  });
+
+  it('executes a call with an argument from an L1 contract, and pays for it', async () => {
+    await fundApp('public');
+    const deploy = async (contract: { abi: Abi; bytecode: Hex }) => {
+      const { contractAddress } = await waitForSuccess(await client.deployContract(contract));
+      return EthAddress.fromString(contractAddress!);
+    };
+    const target = await deploy({ abi: RelayTargetMockAbi, bytecode: RelayTargetMockBytecode });
+    const resolver = await deploy({ abi: RelayResolverMockAbi, bytecode: RelayResolverMockBytecode });
+    // An offset, and an argument without bytes.
+    const calldata = concat(['0x11223344', numberToHex(32, { size: 32 }), numberToHex(0, { size: 32 })]);
+    const terms = { ...(await makeTerms({ targetGas: 400_000 })), maxArgsLen: 1024 };
+    const request = buildResolverRequest(await makeContext(), { target, calldata, resolver }, terms);
+    const tx = await issue(request, 'call_l1_with_resolver', target, resolver);
+    const epoch = await proveEpoch();
+
+    const { core, payload } = await readRequest(tx);
+    const block = (await session['stateMachine'].archiver.getBlock({ number: tx.blockNumber }))!;
+    const requestTx = {
+      txHash: tx.txHash,
+      txIndexInBlock: 0,
+      blockHash: await block.hash(),
+      blockNumber: tx.blockNumber,
+      checkpointNumber: tx.blockNumber,
+      slot: BigInt(block.header.getSlot()),
+      epoch: BigInt(epoch.epochNumber),
+    };
+    const context = {
+      relayRequestId: request.id,
+      app,
+      salt: core.salt,
+      deadline: request.terms.deadline,
+      maxArgsLen: request.terms.maxArgsLen,
+      l1ChainId: BigInt(deployment.l1ChainId),
+      rollup: EthAddress.fromString(rollup.address),
+      rollupVersion: deployment.rollupVersion,
+      executor: EthAddress.fromString(executor),
+      requestTx,
+    };
+    const inputs = { payload: payload!, context, messages: [] };
+    const { data } = await client.call({ to: resolver.toString(), data: encodeResolverCalldata(inputs) });
+    const relayerResolvedArgs = decodeResolverResult(hexToBuffer(data!));
+
+    const call = buildRelayCall(core, payload!, { witnesses: [], relayerResolvedArgs });
+    const params = getOverheadParams(payload!, request.terms.maxArgsLen);
+    const gas = computeRequiredGasLimit(params, request.terms.maxTotalGasLimit);
+    const { logs } = await sendToL1(executor, encodeExecuteCalldata(call, payee), gas);
+    const [{ args }] = parseEventLogs({ abi: RelayTargetMockAbi, logs });
+    const [resolved] = decodeAbiParameters(parseAbiParameters('bytes'), slice(args.data, 4));
+    const types = parseAbiParameters('uint256, bytes32 requestId, bytes32 blockHash, bytes, uint256');
+    const [, requestId, blockHash] = decodeAbiParameters(types, resolved);
+    expect([requestId, blockHash]).toEqual([request.id.toString(), requestTx.blockHash.toString()]);
+
+    const { gasPayment } = await settle(epoch, tx);
+    expect(await getTokens(payee)).toBeGreaterThan(gasPayment);
     await expectBacked();
   });
 

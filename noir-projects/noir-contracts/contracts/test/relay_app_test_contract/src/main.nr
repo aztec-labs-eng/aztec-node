@@ -93,7 +93,10 @@ pub contract RelayAppTest {
     use relay_ledger_contract::RelayLedger;
     use relay_request_lib::{
         ledger::{request_encoded_relay, request_proof, request_relay},
-        payload::{MAX_PAYLOAD_BUCKET, MessageReference, RelayPayload, VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG},
+        payload::{
+            L1_RESOLVER_PAYLOAD_TYPE, MAX_PAYLOAD_BUCKET, MessageReference, RelayPayload, RESOLVED_ARGS_FLAG,
+            VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG,
+        },
         request::RelayDeployment,
         terms::RelayTerms,
         withdrawal::RelayWithdrawal,
@@ -110,6 +113,28 @@ pub contract RelayAppTest {
             fixed_args: arg.to_be_bytes::<32>(),
             messages: [],
             handler_data: [],
+        };
+        request_relay(self.context, ledger, terms, salt, payload)
+    }
+
+    /// Requests a call whose only argument comes from an L1 contract.
+    #[external("private")]
+    fn call_l1_with_resolver(
+        ledger: AztecAddress,
+        terms: RelayTerms,
+        salt: Field,
+        target: EthAddress,
+        resolver: EthAddress,
+    ) -> Field {
+        let payload = RelayPayload {
+            payload_type: L1_RESOLVER_PAYLOAD_TYPE,
+            target,
+            selector: 0x11223344,
+            flags: RESOLVED_ARGS_FLAG,
+            // Offset of the argument.
+            fixed_args: 32.to_be_bytes::<32>(),
+            messages: [],
+            handler_data: resolver.to_be_bytes(),
         };
         request_relay(self.context, ledger, terms, salt, payload)
     }
