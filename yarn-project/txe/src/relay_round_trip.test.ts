@@ -16,8 +16,6 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { hexToBuffer } from '@aztec-labs/foundation/string';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import {
-  RelayDeployerAbi,
-  RelayDeployerBytecode,
   RelayExecutorAbi,
   RelayPortalMockAbi,
   RelayPortalMockBytecode,
@@ -31,6 +29,8 @@ import { RelayLedgerContractArtifact } from '@aztec-labs/noir-contracts.js/Relay
 import { RelayAppTestContractArtifact } from '@aztec-labs/noir-test-contracts.js/RelayAppTest';
 import { ContractStore } from '@aztec-labs/pxe/server';
 import { Option } from '@aztec-labs/pxe/simulator';
+import { getRelayRelease } from '@aztec-labs/relay-deployment/ledger';
+import { deployRelayForTests } from '@aztec-labs/relay-deployment/test';
 import {
   type BuiltRelayRequest,
   type ExecutionTerms,
@@ -49,7 +49,6 @@ import {
   buildVanillaRequest,
   computeCost,
   computeMaxCost,
-  computeRelayContractAddresses,
   computeRelayRequestId,
   computeRequiredGasLimit,
   computeReservation,
@@ -68,6 +67,7 @@ import {
   findSentCredits,
   findSettledRequest,
   getLedgerEvents,
+  getLedgerInstance,
   getOverheadParams,
   getRelayRequestState,
   getSettlementMessage,
@@ -76,6 +76,7 @@ import {
   resolveMessageReferences,
   serializeRelayRequestRecord,
   toOutboxWitness,
+  toRelayDeployment,
   unpackRelayTerms,
 } from '@aztec-labs/relay-lib';
 import { PublicProcessor } from '@aztec-labs/simulator/server';
@@ -603,27 +604,14 @@ describeWithAnvil('relay round trip', () => {
     session = await TXESession.init(contractStore, artifactResolver, '', '');
     l2 = session['oracleHandler'] as TXEOracleTopLevelContext;
 
-    // The address of the ledger depends on the one of the vault, which does not exist yet.
-    const deployer = client.account.address;
-    const nonce = await client.getTransactionCount({ address: deployer });
-    const predicted = computeRelayContractAddresses(EthAddress.fromString(deployer), nonce);
-    ledger = await registerContract(RelayLedgerContractArtifact, predicted.vault.toField());
+    const manifest = await deployRelayForTests(client, { rollup: rollupAddress }, await getRelayRelease());
+    ledger = manifest.ledger;
+    await contractStore.addContractArtifact(RelayLedgerContractArtifact);
+    await contractStore.addContractInstance(getLedgerInstance(manifest));
     await l2.mineDeploymentNullifiers([ledger]);
-    await waitForSuccess(
-      await client.deployContract({
-        abi: RelayDeployerAbi,
-        bytecode: RelayDeployerBytecode,
-        args: [rollupAddress.toString(), ledger.toString(), deployer, predicted.vault.toString()],
-      }),
-    );
-    vault = predicted.vault.toString();
-    executor = predicted.executor.toString();
-    deployment = {
-      l1ChainId: foundry.id,
-      rollupVersion: deployed.rollupVersion,
-      ledger,
-      vault: predicted.vault,
-    };
+    vault = manifest.vault.toString();
+    executor = manifest.executors[0].address.toString();
+    deployment = toRelayDeployment(manifest);
 
     const effectiveAt = (await getL1Time()) + 8n * DAY;
     await sendToL1(

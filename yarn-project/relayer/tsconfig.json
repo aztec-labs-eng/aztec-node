@@ -28,6 +28,9 @@
       "path": "../oxide-relay"
     },
     {
+      "path": "../relay-deployment"
+    },
+    {
       "path": "../relay-lib"
     },
     {

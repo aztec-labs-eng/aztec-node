@@ -21,26 +21,27 @@ import {
 import { retryUntil } from '@aztec-labs/foundation/retry';
 import { bufferToHex } from '@aztec-labs/foundation/string';
 import {
-  RelayDeployerAbi,
-  RelayDeployerBytecode,
   RelayExecutorAbi,
   RelayPortalMockAbi,
   RelayPortalMockBytecode,
   RelayVaultAbi,
 } from '@aztec-labs/l1-contracts.js';
 import { ethPrivateKeySchema } from '@aztec-labs/node-keystore/schemas';
-import { RelayLedgerContract } from '@aztec-labs/noir-contracts.js/RelayLedger';
+import type { RelayLedgerContract } from '@aztec-labs/noir-contracts.js/RelayLedger';
 import { RelayAppTestContract } from '@aztec-labs/noir-test-contracts.js/RelayAppTest';
 import { registerPhantomGossipPeer } from '@aztec-labs/p2p/test-helpers';
+import { deployRelayLedger, getRelayRelease } from '@aztec-labs/relay-deployment/ledger';
+import { deployRelayForTests } from '@aztec-labs/relay-deployment/test';
 import {
   type IssuedRelayRequest,
   type OverheadParams,
   type RelayDeployment,
+  type RelayManifest,
   type RelayTerms,
   computeMaxTotalGasLimit,
-  computeRelayContractAddresses,
   findIssuedRequests,
   relayTermsToNoir,
+  toRelayDeployment,
 } from '@aztec-labs/relay-lib';
 import {
   type ContractInstanceWithAddress,
@@ -97,7 +98,7 @@ export class RelayerTest extends SingleNodeTestContext {
     ethPrivateKeySchema.parse(bufferToHex(getPrivateKeyFromIndex(index)!)),
   );
   private relayerDataDirectory!: string;
-  private ledgerInstance!: ContractInstanceWithAddress;
+  private manifest!: RelayManifest;
   private appInstance!: ContractInstanceWithAddress;
   private depositReceipt!: TransactionReceipt;
   /** Timestamp of the first L2 block on which a request with the last deadline possible pays the protocol fee. */
@@ -142,13 +143,7 @@ export class RelayerTest extends SingleNodeTestContext {
     // The app only has private functions, so it does not have to be deployed.
     await wallet.registerContract(this.appInstance, RelayAppTestContract.artifact);
     this.app = RelayAppTestContract.at(this.appInstance.address, wallet);
-    const { salt, immutablesHash } = this.ledgerInstance;
-    const { contract } = await RelayLedgerContract.deploy(wallet, { salt, immutablesHash, universalDeploy: true }).send(
-      {
-        from: this.user,
-      },
-    );
-    this.ledger = contract;
+    this.ledger = await deployRelayLedger(wallet, this.context.aztecNode, this.manifest, { from: this.user });
     await this.deliverCredit(this.depositReceipt);
   }
 
@@ -314,26 +309,14 @@ export class RelayerTest extends SingleNodeTestContext {
   ): Promise<void> {
     const { rollupAddress, outboxAddress, feeJuiceAddress, feeAssetHandlerAddress } = l1ContractAddresses;
     const owner = l1Client.account.address;
-    const nonce = await l1Client.getTransactionCount({ address: owner });
-    const { vault, executor } = computeRelayContractAddresses(EthAddress.fromString(owner), nonce);
-    this.ledgerInstance = await getContractInstanceFromInstantiationParams(RelayLedgerContract.artifact, {
-      salt: Fr.random(),
-      immutablesHash: vault.toField(),
-    });
+    this.manifest = await deployRelayForTests(l1Client, { rollup: rollupAddress }, await getRelayRelease());
+    this.deployment = toRelayDeployment(this.manifest);
+    this.executor = this.manifest.executors[0].address;
+    const { vault } = this.deployment;
     this.appInstance = await getContractInstanceFromInstantiationParams(RelayAppTestContract.artifact, {
       salt: Fr.random(),
     });
-    const { address: ledger } = this.ledgerInstance;
     const { address: app } = this.appInstance;
-    this.deployment = { l1ChainId: l1Client.chain.id, rollupVersion, ledger, vault };
-    this.executor = executor;
-
-    await deployL1Contract(l1Client, RelayDeployerAbi, RelayDeployerBytecode, [
-      rollupAddress.toString(),
-      ledger.toString(),
-      owner,
-      vault.toString(),
-    ]);
     ({ address: this.portal } = await deployL1Contract(l1Client, RelayPortalMockAbi, RelayPortalMockBytecode, [
       outboxAddress.toString(),
       BigInt(rollupVersion),

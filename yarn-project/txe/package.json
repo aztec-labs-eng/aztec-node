@@ -93,6 +93,7 @@
     "@aztec-labs/l1-contracts.js": "workspace:^",
     "@aztec-labs/noir-contracts.js": "workspace:^",
     "@aztec-labs/noir-test-contracts.js": "workspace:^",
+    "@aztec-labs/relay-deployment": "workspace:^",
     "@aztec-labs/relay-lib": "workspace:^",
     "@jest/globals": "^30.0.0",
     "@types/jest": "^30.0.0",

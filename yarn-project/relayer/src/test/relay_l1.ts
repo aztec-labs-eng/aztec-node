@@ -9,9 +9,8 @@ import type { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { DateProvider } from '@aztec-labs/foundation/timer';
-import { RelayDeployerAbi, RelayDeployerBytecode } from '@aztec-labs/l1-contracts.js';
-import { RELAY_VAULT_ABI, type RelayDeployment, computeRelayContractAddresses } from '@aztec-labs/relay-lib';
-import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { deployRelayForTests } from '@aztec-labs/relay-deployment/test';
+import { RELAY_VAULT_ABI, type RelayDeployment, toRelayDeployment } from '@aztec-labs/relay-lib';
 import { type Hex, erc20Abi } from 'viem';
 import { foundry } from 'viem/chains';
 
@@ -44,7 +43,7 @@ export async function startRelayL1({
   const { anvil, rpcUrl } = await startAnvil({ port: 0 });
   try {
     const cheatCodes = new EthCheatCodes([rpcUrl], dateProvider);
-    const { l1ContractAddresses, rollupVersion } = await deployAztecL1Contracts(rpcUrl, PRIVATE_KEY, foundry.id, {
+    const { l1ContractAddresses } = await deployAztecL1Contracts(rpcUrl, PRIVATE_KEY, foundry.id, {
       ...DefaultL1ContractsConfig,
       vkTreeRoot: Fr.random(),
       protocolContractsHash: Fr.random(),
@@ -56,19 +55,7 @@ export async function startRelayL1({
     await cheatCodes.rpcCall('anvil_setChainId', [chainId]);
     const { chainInfo } = createEthereumChain([rpcUrl], chainId);
     const client = createExtendedL1Client([rpcUrl], PRIVATE_KEY, chainInfo, 100);
-    const deployer = client.account.address;
-    const nonce = await client.getTransactionCount({ address: deployer });
-    const { vault, executor } = computeRelayContractAddresses(EthAddress.fromString(deployer), nonce);
-    const ledger = AztecAddress.fromNumberUnsafe(3);
-    const hash = await client.deployContract({
-      abi: RelayDeployerAbi,
-      bytecode: RelayDeployerBytecode,
-      args: [rollup.toString(), ledger.toString(), deployer, vault.toString()],
-    });
-    const receipt = await client.waitForTransactionReceipt({ hash });
-    if (receipt.status !== 'success') {
-      throw new Error('The relay contracts were not deployed');
-    }
+    const manifest = await deployRelayForTests(client, { rollup });
     return {
       anvil,
       rpcUrl,
@@ -76,9 +63,9 @@ export async function startRelayL1({
       publicClient: getPublicClient({ l1RpcUrls: [rpcUrl], l1ChainId: chainId }),
       cheatCodes,
       rollupCheatCodes: new RollupCheatCodes(cheatCodes, l1ContractAddresses),
-      contracts: { vault, rollup, outbox },
-      deployment: { l1ChainId: chainId, rollupVersion, ledger, vault },
-      executor: executor.toString(),
+      contracts: { vault: manifest.vault, rollup, outbox },
+      deployment: toRelayDeployment(manifest),
+      executor: manifest.executors[0].address.toString(),
     };
   } catch (err) {
     await anvil.stop();

@@ -61,6 +61,7 @@
     "@aztec-labs/node-keystore": "workspace:^",
     "@aztec-labs/node-lib": "workspace:^",
     "@aztec-labs/oxide-relay": "workspace:^",
+    "@aztec-labs/relay-deployment": "workspace:^",
     "@aztec-labs/relay-lib": "workspace:^",
     "@aztec-labs/stdlib": "workspace:^",
     "@aztec-labs/telemetry-client": "workspace:^",

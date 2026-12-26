@@ -24,14 +24,9 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { retryUntil } from '@aztec-labs/foundation/retry';
 import { TestDateProvider } from '@aztec-labs/foundation/timer';
-import {
-  RelayDeployerAbi,
-  RelayDeployerBytecode,
-  RelayProofForwarderAbi,
-  RelayProofForwarderBytecode,
-} from '@aztec-labs/l1-contracts.js';
-import { RELAY_PROOF_FORWARDER_ABI, RELAY_VAULT_ABI, computeRelayContractAddresses } from '@aztec-labs/relay-lib';
-import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { deployProofForwarder } from '@aztec-labs/relay-deployment';
+import { TEST_RELEASE, deployRelayForTests } from '@aztec-labs/relay-deployment/test';
+import { RELAY_PROOF_FORWARDER_ABI, RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
 import { CommitteeAttestationsAndSigners, Signature } from '@aztec-labs/stdlib/block';
 import { GasFees } from '@aztec-labs/stdlib/gas';
 import { Proof } from '@aztec-labs/stdlib/proofs';
@@ -309,24 +304,14 @@ describe('relay proof forwarder', () => {
       await client.readContract({ address: rollup.address, abi: RollupAbi, functionName: 'getEpochProofVerifier' }),
     );
 
-    const deployer = client.account.address;
-    const nonce = await client.getTransactionCount({ address: deployer });
-    ({ vault, executor } = computeRelayContractAddresses(EthAddress.fromString(deployer), nonce));
-    await waitFor(
-      await client.deployContract({
-        abi: RelayDeployerAbi,
-        bytecode: RelayDeployerBytecode,
-        args: [rollup.address, AztecAddress.fromNumberUnsafe(3).toString(), deployer, vault.toString()],
-      }),
+    const manifest = await deployProofForwarder(
+      client,
+      await deployRelayForTests(client, { rollup: rollupAddress }),
+      TEST_RELEASE,
     );
-    const { contractAddress } = await waitFor(
-      await client.deployContract({
-        abi: RelayProofForwarderAbi,
-        bytecode: RelayProofForwarderBytecode,
-        args: [vault.toString()],
-      }),
-    );
-    forwarder = EthAddress.fromString(contractAddress!);
+    vault = manifest.vault;
+    executor = manifest.executors[0].address;
+    forwarder = manifest.proofForwarder!;
 
     const slot = await rollup.getSlotNumber();
     for (let i = 1; i <= CHECKPOINTS; i++) {

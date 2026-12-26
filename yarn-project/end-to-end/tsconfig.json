@@ -86,6 +86,9 @@
       "path": "../pxe"
     },
     {
+      "path": "../relay-deployment"
+    },
+    {
       "path": "../relay-lib"
     },
     {

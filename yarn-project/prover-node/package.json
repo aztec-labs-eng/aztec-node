@@ -81,6 +81,7 @@
   },
   "devDependencies": {
     "@aztec-labs/l1-contracts.js": "workspace:^",
+    "@aztec-labs/relay-deployment": "workspace:^",
     "@jest/globals": "^30.0.0",
     "@types/jest": "^30.0.0",
     "@types/node": "^22.15.17",
