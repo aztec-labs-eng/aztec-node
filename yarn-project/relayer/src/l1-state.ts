@@ -14,12 +14,15 @@ import {
   MethodNotFoundRpcError,
   MethodNotSupportedRpcError,
   RpcRequestError,
+  type StateOverride,
   isHex,
   numberToHex,
   zeroAddress,
 } from 'viem';
 
+import { CallParticipants } from './call-participants.js';
 import { RelayRejectedError } from './rejection.js';
+import { SIMULATION_PROBE } from './simulation-probe.js';
 
 /** The L1 contracts that a relayer reads. */
 export type RelayL1Contracts = { vault: EthAddress; rollup: EthAddress; outbox: EthAddress };
@@ -47,6 +50,11 @@ export type RelayTransaction = Readonly<L1Fees & { sender: Hex; to: Hex; data: H
 
 /** A call that is only simulated, so nobody has to pay for it. */
 export type SimulatedCall = Readonly<{ to: Hex; data: Hex; gasLimit: bigint }>;
+
+type SimulatedBlockCall = { to: Hex; data?: Hex; gas: bigint; account?: Hex; value?: bigint } & Partial<L1Fees>;
+
+/** Gas for a transfer of ETH, whatever the rules of the L1 fork say. */
+const ETH_TRANSFER_GAS = 100_000n;
 
 /** What a simulated transaction did. */
 export type SimulatedTransaction = {
@@ -286,11 +294,53 @@ export class CanonicalL1State {
 
   /**
    * Runs a transaction in the next block, on top of this state.
+   * @param traceTransfers - Whether to include logs for the transfers of ETH.
    * @throws RelayRejectedError if L1 cannot run it, or ran it in another block.
    */
-  public async simulate({ sender, gasLimit, ...tx }: RelayTransaction): Promise<SimulatedTransaction> {
-    const [result] = await this.simulateBlock([{ ...tx, account: sender, gas: gasLimit }]);
+  public async simulate(
+    { sender, gasLimit, ...tx }: RelayTransaction,
+    { traceTransfers = false }: { traceTransfers?: boolean } = {},
+  ): Promise<SimulatedTransaction> {
+    const call = { ...tx, account: sender, gas: gasLimit };
+    if (!traceTransfers) {
+      const [result] = await this.simulateBlock([call]);
+      return result;
+    }
+    // An RPC can ignore the option, and then the answer is the one of a call without transfers. So another transaction
+    // that has one goes after it, where the first cannot see it.
+    const transfer = { account: sender, to: zeroAddress, value: 1n, gas: ETH_TRANSFER_GAS };
+    const [result, { logs }] = await this.simulateBlock([call, transfer], { traceTransfers });
+    const participants = new CallParticipants(2);
+    logs.forEach(log => participants.addLog(log));
+    if (!participants.has(sender) || !participants.has(zeroAddress)) {
+      throw withoutTransfers();
+    }
     return result;
+  }
+
+  /**
+   * Checks that L1 can simulate transactions, with one that is only for that.
+   * @param traceTransfers - Whether it also has to show the transfers of ETH between contracts.
+   * @throws RelayRejectedError if it cannot.
+   */
+  public async checkSimulation({ traceTransfers }: { traceTransfers: boolean }): Promise<void> {
+    const { sender, contract, value, gasLimit, stateOverrides } = SIMULATION_PROBE;
+    const [{ status, logs }] = await this.simulateBlock([{ account: sender, to: contract, value, gas: gasLimit }], {
+      traceTransfers,
+      stateOverrides,
+    });
+    const participants = new CallParticipants(logs.length * 3);
+    logs.forEach(log => participants.addLog(log));
+    if (status === 'failure' || !participants.has(SIMULATION_PROBE.tokenRecipient)) {
+      throw new RelayRejectedError(
+        'simulation-unsupported',
+        'after-error',
+        'The L1 RPC does not return the logs of a simulation',
+      );
+    }
+    if (traceTransfers && !participants.has(SIMULATION_PROBE.ethRecipient)) {
+      throw withoutTransfers();
+    }
   }
 
   /**
@@ -302,7 +352,8 @@ export class CanonicalL1State {
   }
 
   private async simulateBlock(
-    calls: ({ to: Hex; data: Hex; gas: bigint; account?: Hex } & Partial<L1Fees>)[],
+    calls: SimulatedBlockCall[],
+    { traceTransfers = false, stateOverrides }: { traceTransfers?: boolean; stateOverrides?: StateOverride } = {},
   ): Promise<SimulatedTransaction[]> {
     const { timestamp, baseFee } = this.nextBlock;
     const [block] = await this.client
@@ -310,7 +361,8 @@ export class CanonicalL1State {
         blockNumber: this.block.number,
         // Validation would also check the nonce, which is not known until the transaction is signed.
         validation: false,
-        blocks: [{ blockOverrides: { time: timestamp, baseFeePerGas: baseFee }, calls }],
+        ...(traceTransfers ? { traceTransfers } : {}),
+        blocks: [{ blockOverrides: { time: timestamp, baseFeePerGas: baseFee }, stateOverrides, calls }],
       })
       .catch(err => {
         throw toSimulationError(err);
@@ -329,6 +381,9 @@ export class CanonicalL1State {
     }
     if (block.calls.length !== calls.length) {
       throw new Error(`The L1 RPC simulated ${block.calls.length} calls out of ${calls.length}`);
+    }
+    if (traceTransfers && block.calls.some(({ status, logs }) => status === 'success' && !logs)) {
+      throw withoutTransfers();
     }
     return block.calls.map(({ status, gasUsed, data, logs = [] }) => ({ status, gasUsed, data, logs }));
   }
@@ -361,6 +416,14 @@ export function computeNextBaseFee(block: Pick<Block, 'baseFeePerGas' | 'gasUsed
     return baseFee + (increase || 1n);
   }
   return baseFee - (baseFee * (gasTarget - gasUsed)) / gasTarget / 8n;
+}
+
+function withoutTransfers(): RelayRejectedError {
+  return new RelayRejectedError(
+    'simulation-unsupported',
+    'after-error',
+    'The L1 RPC does not show the transfers of ETH of a simulation, so its calls cannot be screened with it',
+  );
 }
 
 function toSimulationError(err: unknown): unknown {
