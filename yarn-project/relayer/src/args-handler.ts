@@ -16,16 +16,34 @@ export type ArgsLookup = {
   signal: AbortSignal;
 };
 
+/** The arguments of a request. */
+export type FoundArgs = {
+  /** As the target takes them, once {@link assertArgsFit} says that the call can have them. */
+  args: Buffer;
+  /** Returns whether they can be used on a later L1 state. If it is not set, they always can. */
+  isValidOn?: (state: CanonicalL1State) => Promise<boolean>;
+};
+
+/** How much a handler can do. */
+export type ArgsHandlerLimits = {
+  /** Time for a whole lookup, which can take several requests. */
+  timeoutMs: number;
+  /** How long arguments can be used after they were asked for, even if nothing else changes. */
+  maxArgsAgeMs: number;
+  /** Most lookups at once. */
+  maxRunning: number;
+};
+
 /**
  * Gets the arguments that a payload of some type leaves for the relayer to find. Everything that it reads comes from
  * strangers, so it has to bound all its work, and can only reach servers through the `OutboundClient` of the relayer.
  */
 export interface ArgsHandler {
-  /**
-   * Returns the arguments as the target takes them, once {@link assertArgsFit} says that the call can have them.
-   * @throws RelayRejectedError if it cannot get them, or whatever L1 throws if it does not work.
-   */
-  lookUp(lookup: ArgsLookup): Promise<Buffer>;
+  /** Limits of its own, for a handler that is slower than the others. If it is not set, it shares theirs. */
+  readonly limits?: ArgsHandlerLimits;
+
+  /** @throws RelayRejectedError if it cannot get the arguments, or whatever L1 or the node throw if they do not work. */
+  lookUp(lookup: ArgsLookup): Promise<FoundArgs>;
 }
 
 /** Checks that the call of a request can have some arguments, with the witnesses that it also needs. */

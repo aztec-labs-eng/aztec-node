@@ -24,7 +24,7 @@ import {
   parseAbiParameters,
 } from 'viem';
 
-import type { ArgsHandler } from './args-handler.js';
+import type { ArgsHandler, ArgsLookup } from './args-handler.js';
 import { RelayCallAssembler } from './call-assembler.js';
 import { HttpHandler } from './http-handler.js';
 import { CanonicalL1State } from './l1-state.js';
@@ -80,11 +80,14 @@ describe('handlers of arguments', () => {
     return result.value;
   };
 
+  const getArgs = async (handler: ArgsHandler, lookup: ArgsLookup): Promise<Buffer> =>
+    (await handler.lookUp(lookup)).args;
+
   const lookUp = async (payload: ExecutionPayload, handler: ArgsHandler): Promise<Buffer> => {
     const candidate = addRequest(payload);
     const state = await getState();
     const { inputs } = getValue(await assembler.prepareLookup(candidate, state));
-    return handler.lookUp({ request: candidate.request, inputs, state, signal: stopping.signal });
+    return getArgs(handler, { request: candidate.request, inputs, state, signal: stopping.signal });
   };
   const askServer = (url?: string) => lookUp(makeHttpPayload(url), new HttpHandler(client));
   const askResolver = (overrides?: Partial<ExecutionPayload>) =>
@@ -133,7 +136,7 @@ describe('handlers of arguments', () => {
     });
     await setResolverCode(makeRawContract('failure', error));
     const { request } = candidate;
-    return handler.lookUp({ request, inputs, state: await getState(), signal: stopping.signal });
+    return getArgs(handler, { request, inputs, state: await getState(), signal: stopping.signal });
   };
 
   const decodeResponses = (result: Buffer) =>
@@ -269,7 +272,7 @@ describe('handlers of arguments', () => {
       const candidate = addRequest(makeHttpPayload());
       const inputs = await getInputs(candidate);
       const lookup = { request: candidate.request, inputs, state: await getState(), signal: stopping.signal };
-      await expect(new HttpHandler(client).lookUp(lookup)).resolves.toEqual(Buffer.from('abcd', 'hex'));
+      await expect(getArgs(new HttpHandler(client), lookup)).resolves.toEqual(Buffer.from('abcd', 'hex'));
       expect(server.requests).toMatchObject([
         { method: 'POST', url: '/quote?pair=a%2Fb', body: encodeServerRequest(inputs) },
       ]);
@@ -315,7 +318,12 @@ describe('handlers of arguments', () => {
       const inputs = await getInputs(candidate);
       await l1.cheatCodes.evmMine();
       const { request } = candidate;
-      const result = await new L1ResolverHandler(client).lookUp({ request, inputs, state, signal: stopping.signal });
+      const result = await getArgs(new L1ResolverHandler(client), {
+        request,
+        inputs,
+        state,
+        signal: stopping.signal,
+      });
       const types = parseAbiParameters('uint256, bytes32, bytes32, bytes, uint256');
       expect(decodeAbiParameters(types, result)).toEqual([
         state.block.number,

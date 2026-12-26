@@ -177,13 +177,13 @@ Calls to resolvers only go to the L1 RPC of the node, which executes them withou
 
 **All the calls of a lookup in L1 are pinned to one block**, by its hash. A resolver can ask for gateways four times. The relayer checks that each lookup is of that contract and for the data that it was called with before it sends anything. It tries the gateways in order, up to 8. A status of 4xx ends the lookup, and after another error comes the next one. Each call has a limit of 16 million gas, and up to 256 KiB of result.
 
-`ArgsLookups` runs the lookups in the background, up to 32 at once and 30 seconds each. They hold no account, no reservation and no turn to execute, so **a slow server delays only its own request**, until all 32 are busy. Then other requests that need a lookup wait, and the rest go on.
+`ArgsLookups` runs the lookups in the background, up to 32 at once and 30 seconds each. They hold no account, no reservation and no turn to execute, so **a slow server delays only its own request**, until all 32 are busy. Then other requests that need a lookup wait, and the rest go on. A handler can have `limits` of its own, and then its lookups do not take the places of the others.
 
 **The result is only for the inputs that it was asked with.** When it arrives, the worker makes the inputs again and compares them. If the request or a message moved to another block, or a witness changed, it looks up again. If not, it assembles, simulates and sends the call with that result, and what it simulates is what it sends.
 
 | What happens | The result |
 |---|---|
-| The transaction misses its block, or the simulation fails | Is used again until a minute after the lookup started. Later attempts look up again |
+| The transaction misses its block, or the simulation fails | Is used again until a minute after the lookup started. Later attempts look up again. A handler can set another time, and check the result again on each L1 block |
 | The account speeds up a transaction | Is the same, since the transaction has the same data |
 | The relayer restarts | Is lost, since it is only in memory. The request has the attempts that it had left |
 
@@ -197,11 +197,11 @@ A lookup that fails never leads to a transaction. All failures have the code `lo
 | Gateways: none gave a response, and one can later | `after-error` |
 | Gateways: none gave a response, and none can later | `new-state` |
 | No attempts left | `never` |
-| The lookup took over 30 seconds | `after-error` |
+| The lookup took over 30 seconds, or the time of its handler | `after-error` |
 
 If L1 itself fails during a lookup, the code is `unavailable` as for any other call, and the resolver is not to blame.
 
-To add a handler, implement `ArgsHandler` and register it by payload type in `createArgsLookups`. `lookUp` gets the request, the inputs, the L1 block and a signal, and returns the arguments or throws a `RelayRejectedError`. It has to check their length with `assertArgsFit`. If it sends anything to a server of an app, it has to be through the `OutboundClient` of the relayer.
+To add a handler, implement `ArgsHandler` and register it by payload type in `createArgsLookups`. `lookUp` gets the request, the inputs, the L1 block and a signal, and returns the arguments, with an optional check that they are still valid, or throws a `RelayRejectedError`. It has to check their length with `assertArgsFit`. If it sends anything to a server of an app, it has to be through the `OutboundClient` of the relayer.
 
 ## Requests to servers of apps
 
@@ -219,7 +219,7 @@ Some requests need arguments from a server, and the app chooses its URL, directl
 | Time | 5 seconds from the DNS lookup to the last byte of the response |
 | Size | 256 KiB for the body to send, 256 KiB for the one of the response, also if it is an error, and 16 KiB for its headers. The connection closes if it receives 32 KiB more than the body can have. Compressed responses are rejected: they are small, and there is nothing to gain from decompressing what a stranger sends |
 
-**Attempts.** A relay request has 8 in its whole life, over all its servers, retries and callbacks. The store records each before the request leaves, so neither a crash nor a reorg gives more. A lookup before the relay request can be executed leaves one for later. The record goes away with the relay request, so one that the store dropped because it was full starts again if another block includes it.
+**Attempts.** A relay request has 8 in its whole life, over all its servers, retries and callbacks. The store records each before the request leaves, so neither a crash nor a reorg gives more. A lookup before the relay request can be executed leaves one for later. A handler can send its requests with a profile that has another time, size and number of attempts to leave, and places of its own among the 32. The record goes away with the relay request, so one that the store dropped because it was full starts again if another block includes it.
 
 **Limits for all apps together.** There are 32 requests at a time at most, 4 for the same app and 8 to the same destination, and each destination gets 2 per second after a burst of 10. The client never waits: a request over a limit fails with `busy`, says when to come back, and does not use up an attempt. A destination is a registrable domain, since whoever has a domain can make any number of names under it. It comes from the public suffix list, with its private suffixes too:
 

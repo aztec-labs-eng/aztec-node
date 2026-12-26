@@ -31,7 +31,7 @@ import { join } from 'path';
 import { setImmediate } from 'timers/promises';
 import type { Hex } from 'viem';
 
-import type { ArgsHandler, ArgsLookup } from './args-handler.js';
+import type { ArgsHandler, ArgsLookup, FoundArgs } from './args-handler.js';
 import { ArgsLookups } from './args-lookups.js';
 import { RelayCallAssembler } from './call-assembler.js';
 import { RelayCallSimulator } from './call-simulator.js';
@@ -1072,9 +1072,9 @@ class FakeArgsHandler implements ArgsHandler {
   public readonly lookups: ArgsLookup[] = [];
   public respond: () => Promise<Buffer> = () => Promise.resolve(Buffer.alloc(0));
 
-  public lookUp(lookup: ArgsLookup): Promise<Buffer> {
+  public async lookUp(lookup: ArgsLookup): Promise<FoundArgs> {
     this.lookups.push(lookup);
-    return this.respond();
+    return { args: await this.respond() };
   }
 }
 

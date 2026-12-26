@@ -16,6 +16,7 @@ import type { Buffer } from 'buffer';
 import {
   type ArgsHandler,
   type ArgsLookup,
+  type FoundArgs,
   JSON_HEADERS,
   assertArgsFit,
   isJson,
@@ -45,7 +46,7 @@ export class L1ResolverHandler implements ArgsHandler {
   /** @param client - Reaches the gateways. If it is not set, the contracts that ask for one fail. */
   constructor(private readonly client: Pick<OutboundClient, 'send'> | undefined) {}
 
-  public async lookUp(lookup: ArgsLookup): Promise<Buffer> {
+  public async lookUp(lookup: ArgsLookup): Promise<FoundArgs> {
     const { inputs, state, signal } = lookup;
     const resolver = new EthAddress(inputs.payload.handlerData);
     const query = encodeResolverCalldata(inputs);
@@ -61,7 +62,7 @@ export class L1ResolverHandler implements ArgsHandler {
         if (result.status === 'success') {
           const args = decodeResolverResult(returned);
           assertArgsFit(args, inputs);
-          return args;
+          return { args };
         }
         const offchainLookup = decodeOffchainLookup(returned, MAX_GATEWAYS);
         if (!offchainLookup) {

@@ -6,26 +6,22 @@ import { DateProvider, execWithSignal } from '@aztec-labs/foundation/timer';
 import { type LookupInputs, RelayPayloadType } from '@aztec-labs/relay-lib';
 import { Buffer } from 'buffer';
 
-import type { ArgsHandler, ArgsLookup } from './args-handler.js';
+import type { ArgsHandler, ArgsHandlerLimits, ArgsLookup, FoundArgs } from './args-handler.js';
 import { HttpHandler } from './http-handler.js';
+import type { CanonicalL1State } from './l1-state.js';
 import { OutboundClient, type OutboundClientDeps } from './outbound-client.js';
 import { RelayRejectedError, type RelayResult, toRelayResult } from './rejection.js';
 import { L1ResolverHandler } from './resolver-handler.js';
 import type { RelayLookupConfig } from './settings.js';
 
-/** Most lookups at once. */
-const MAX_RUNNING = 32;
-
-/** Time for a whole lookup, which can take several requests. */
-const LOOKUP_TIMEOUT_MS = 30_000;
-
-/** How long arguments can be used after they were asked for, even if nothing else changes, since a quote gets old. */
-const MAX_ARGS_AGE_MS = 60_000;
+/** Limits that the handlers without their own ones share. A quote gets old in a minute, even if nothing else changes. */
+const SHARED_LIMITS: ArgsHandlerLimits = { timeoutMs: 30_000, maxArgsAgeMs: 60_000, maxRunning: 32 };
 
 /** Each result can have up to 256 KiB. */
 const MAX_RESULTS = 128;
 
-type LookupOutcome = { inputsHash: string; args: Buffer; endsAt: number };
+type RunningLookup = { controller: AbortController; limits: ArgsHandlerLimits };
+type LookupOutcome = { inputsHash: string; found: FoundArgs; endsAt: number };
 
 /**
  * Runs the lookups of arguments, and remembers what they return for a while. The results are only for the inputs that
@@ -33,7 +29,7 @@ type LookupOutcome = { inputsHash: string; args: Buffer; endsAt: number };
  * memory, so a restart asks again, with the attempts that the request has left.
  */
 export class ArgsLookups {
-  private readonly running = new Map<string, AbortController>();
+  private readonly running = new Map<string, RunningLookup>();
   private readonly outcomes = new LruMap<string, LookupOutcome>(MAX_RESULTS);
 
   /** @param handlers - By the type of the payloads that each one handles. */
@@ -47,14 +43,25 @@ export class ArgsLookups {
   }
 
   /** Returns whether a lookup for a request has to wait until others end. */
-  public isBusyFor(id: Fr): boolean {
-    return this.running.size >= MAX_RUNNING && !this.getCurrent(id);
+  public isBusyFor(id: Fr, payloadType: number): boolean {
+    const limits = this.getLimits(payloadType);
+    const running = [...this.running.values()].filter(lookup => lookup.limits === limits);
+    return running.length >= limits.maxRunning && !this.getCurrent(id);
   }
 
-  /** Returns the arguments of a request if they were asked for with the same inputs not long ago. */
-  public getArgs(id: Fr, inputs: LookupInputs): Buffer | undefined {
-    const outcome = this.getCurrent(id);
-    return outcome && outcome.inputsHash === hashInputs(inputs) ? outcome.args : undefined;
+  /**
+   * Returns the arguments of a request if they were asked for with the same inputs not long ago, and they can still be
+   * used on an L1 state. Never throws.
+   */
+  public getArgs(id: Fr, inputs: LookupInputs, state: CanonicalL1State): Promise<RelayResult<Buffer | undefined>> {
+    return toRelayResult(async () => {
+      const outcome = this.getCurrent(id);
+      if (!outcome || outcome.inputsHash !== hashInputs(inputs)) {
+        return undefined;
+      }
+      const { args, isValidOn } = outcome.found;
+      return !isValidOn || (await isValidOn(state)) ? args : undefined;
+    });
   }
 
   /**
@@ -66,18 +73,20 @@ export class ArgsLookups {
     const id = request.id.toString();
     const startedAt = this.dateProvider.now();
     const controller = new AbortController();
-    this.running.get(id)?.abort();
-    this.running.set(id, controller);
+    const limits = this.getLimits(inputs.payload.payloadType);
+    this.running.get(id)?.controller.abort();
+    this.running.set(id, { controller, limits });
     this.outcomes.delete(id);
     try {
       return await toRelayResult(async () => {
-        const args = await this.callHandler(lookup, controller.signal);
+        const found = await this.callHandler(lookup, controller.signal, limits.timeoutMs);
         if (!controller.signal.aborted) {
-          this.outcomes.set(id, { inputsHash: hashInputs(inputs), args, endsAt: startedAt + MAX_ARGS_AGE_MS });
+          const endsAt = startedAt + limits.maxArgsAgeMs;
+          this.outcomes.set(id, { inputsHash: hashInputs(inputs), found, endsAt });
         }
       });
     } finally {
-      if (this.running.get(id) === controller) {
+      if (this.running.get(id)?.controller === controller) {
         this.running.delete(id);
       }
     }
@@ -88,13 +97,17 @@ export class ArgsLookups {
     return outcome && this.dateProvider.now() < outcome.endsAt ? outcome : undefined;
   }
 
-  private async callHandler(lookup: ArgsLookup, replaced: AbortSignal): Promise<Buffer> {
+  private getLimits(payloadType: number): ArgsHandlerLimits {
+    return this.handlers[payloadType]?.limits ?? SHARED_LIMITS;
+  }
+
+  private async callHandler(lookup: ArgsLookup, replaced: AbortSignal, timeoutMs: number): Promise<FoundArgs> {
     const { payloadType } = lookup.inputs.payload;
     const handler = this.handlers[payloadType];
     if (!handler) {
       throw new RelayRejectedError('lookup-failed', 'never', `No handler for payloads of type ${payloadType}`);
     }
-    const timeout = AbortSignal.timeout(LOOKUP_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(timeoutMs);
     const signal = AbortSignal.any([lookup.signal, replaced, timeout]);
     try {
       // The calls to L1 do not notice the signal.
@@ -111,7 +124,10 @@ export class ArgsLookups {
   }
 }
 
-/** Creates the handlers that the operator wants, which share a client for the servers of apps. */
+/**
+ * Creates the handlers that the operator wants. They share a client for the servers that strangers choose, which does not
+ * exist if none of them needs it.
+ */
 export function createArgsLookups(
   { l1Resolvers, appServers }: RelayLookupConfig,
   deps: OutboundClientDeps,

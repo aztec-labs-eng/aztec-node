@@ -10,7 +10,7 @@ import { TxHash } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
 
-import type { ArgsLookup } from './args-handler.js';
+import type { ArgsHandlerLimits, ArgsLookup, FoundArgs } from './args-handler.js';
 import { ArgsLookups, createArgsLookups } from './args-lookups.js';
 import { CanonicalL1State } from './l1-state.js';
 import { FakeL1 } from './test/fake_l1.js';
@@ -29,14 +29,14 @@ describe('ArgsLookups', () => {
   let state: CanonicalL1State;
   let dateProvider: ManualDateProvider;
   let lookups: ArgsLookups;
-  let lookUp: (lookup: ArgsLookup) => Promise<Buffer>;
+  let lookUp: (lookup: ArgsLookup) => Promise<FoundArgs>;
   let stopping: AbortController;
 
   beforeEach(async () => {
     const l1 = new FakeL1(deployment, 1_800_000_000n);
     state = await CanonicalL1State.latest(l1.client, l1.contracts, 12);
     dateProvider = new ManualDateProvider();
-    lookUp = () => Promise.resolve(Buffer.from([1]));
+    lookUp = () => Promise.resolve({ args: Buffer.from([1]) });
     lookups = new ArgsLookups({ [TYPE]: { lookUp: lookup => lookUp(lookup) } }, dateProvider);
     stopping = new AbortController();
   });
@@ -77,18 +77,23 @@ describe('ArgsLookups', () => {
     signal: stopping.signal,
   });
 
+  const getArgs = async (id: Fr, inputs: LookupInputs) => {
+    const result = await lookups.getArgs(id, inputs, state);
+    return result.status === 'ok' ? result.value : result.rejection;
+  };
+
   it('only returns arguments for the inputs that they were asked with', async () => {
     const lookup = makeLookup();
     const { request, inputs } = lookup;
     await expect(lookups.run(lookup)).resolves.toMatchObject({ status: 'ok' });
-    expect(lookups.getArgs(request.id, copyInputs(inputs))).toEqual(Buffer.from([1]));
+    expect(await getArgs(request.id, copyInputs(inputs))).toEqual(Buffer.from([1]));
 
     const moved = copyInputs(inputs);
     moved.context.requestTx.blockHash = BlockHash.random();
-    expect(lookups.getArgs(request.id, moved)).toBeUndefined();
+    expect(await getArgs(request.id, moved)).toBeUndefined();
     const other = { ...inputs, payload: { ...inputs.payload, fixedArgs: Buffer.alloc(64, 7) } };
-    expect(lookups.getArgs(request.id, other)).toBeUndefined();
-    expect(lookups.getArgs(Fr.random(), inputs)).toBeUndefined();
+    expect(await getArgs(request.id, other)).toBeUndefined();
+    expect(await getArgs(Fr.random(), inputs)).toBeUndefined();
   });
 
   it('forgets the arguments of a request when it asks for them again', async () => {
@@ -96,22 +101,22 @@ describe('ArgsLookups', () => {
     await lookups.run(lookup);
     lookUp = () => Promise.reject(new Error('down'));
     await expect(lookups.run(lookup)).resolves.toMatchObject({ status: 'rejected' });
-    expect(lookups.getArgs(lookup.request.id, lookup.inputs)).toBeUndefined();
+    expect(await getArgs(lookup.request.id, lookup.inputs)).toBeUndefined();
   });
 
   it('does not blame L1 for a lookup that another one replaced, nor keeps its result', async () => {
     const first = makeLookup();
-    const answers = times(2, () => promiseWithResolvers<Buffer>());
+    const answers = times(2, () => promiseWithResolvers<FoundArgs>());
     const waiting = [...answers];
     lookUp = () => waiting.shift()!.promise;
     const firstResult = lookups.run(first);
     // It ends just when the other one starts.
-    answers[0].resolve(Buffer.from([1]));
+    answers[0].resolve({ args: Buffer.from([1]) });
     const second = { ...first, inputs: makeInputs() };
     const secondResult = lookups.run(second);
-    answers[1].resolve(Buffer.from([2]));
+    answers[1].resolve({ args: Buffer.from([2]) });
     await Promise.all([firstResult, secondResult]);
-    expect(lookups.getArgs(first.request.id, second.inputs)).toEqual(Buffer.from([2]));
+    expect(await getArgs(first.request.id, second.inputs)).toEqual(Buffer.from([2]));
 
     lookUp = () => new Promise(() => {});
     const replaced = lookups.run(first);
@@ -124,17 +129,74 @@ describe('ArgsLookups', () => {
     jest.spyOn(AbortSignal, 'timeout').mockReturnValue(timeout.signal);
     lookUp = () => new Promise(() => {});
     const pending = times(32, () => lookups.run(makeLookup()));
-    expect(lookups.isBusyFor(Fr.random())).toBe(true);
+    expect(lookups.isBusyFor(Fr.random(), TYPE)).toBe(true);
     timeout.abort();
     for (const result of await Promise.all(pending)) {
       expect(result).toMatchObject({ rejection: { code: 'lookup-failed', retry: 'after-error' } });
     }
-    expect(lookups.isBusyFor(Fr.random())).toBe(false);
+    expect(lookups.isBusyFor(Fr.random(), TYPE)).toBe(false);
+  });
+
+  it('only returns arguments that are valid on the state of the call', async () => {
+    const lookup = makeLookup();
+    const { request, inputs } = lookup;
+    let isValid = true;
+    lookUp = () => Promise.resolve({ args: Buffer.from([1]), isValidOn: () => Promise.resolve(isValid) });
+    await lookups.run(lookup);
+    expect(await getArgs(request.id, inputs)).toEqual(Buffer.from([1]));
+    isValid = false;
+    expect(await getArgs(request.id, inputs)).toBeUndefined();
+  });
+
+  it('only fails the request whose arguments cannot be checked', async () => {
+    const lookup = makeLookup();
+    lookUp = () => Promise.resolve({ args: Buffer.from([1]), isValidOn: () => Promise.reject(new Error('down')) });
+    await lookups.run(lookup);
+    expect(await getArgs(lookup.request.id, lookup.inputs)).toMatchObject({ code: 'unavailable' });
+  });
+
+  describe('with a slow handler', () => {
+    const SLOW_TYPE = RelayPayloadType.OXIDE_WITHDRAWAL;
+    const limits: ArgsHandlerLimits = { timeoutMs: 100_000, maxArgsAgeMs: 3600_000, maxRunning: 2 };
+
+    const makeSlowLookup = () => {
+      const inputs = makeInputs();
+      return makeLookup({ ...inputs, payload: { ...inputs.payload, payloadType: SLOW_TYPE } });
+    };
+
+    beforeEach(() => {
+      const handler = { lookUp: (lookup: ArgsLookup) => lookUp(lookup) };
+      lookups = new ArgsLookups({ [TYPE]: handler, [SLOW_TYPE]: { ...handler, limits } }, dateProvider);
+    });
+
+    it('keeps the lookups of each one apart', async () => {
+      const answer = promiseWithResolvers<FoundArgs>();
+      lookUp = () => answer.promise;
+      const slow = times(2, () => lookups.run(makeSlowLookup()));
+      expect(lookups.isBusyFor(Fr.random(), SLOW_TYPE)).toBe(true);
+      expect(lookups.isBusyFor(Fr.random(), TYPE)).toBe(false);
+      const others = times(32, () => lookups.run(makeLookup()));
+      expect(lookups.isBusyFor(Fr.random(), TYPE)).toBe(true);
+      answer.resolve({ args: Buffer.from([1]) });
+      await Promise.all([...slow, ...others]);
+      expect(lookups.isBusyFor(Fr.random(), SLOW_TYPE)).toBe(false);
+    });
+
+    it('uses its arguments for as long as it says', async () => {
+      const [slow, other] = [makeSlowLookup(), makeLookup()];
+      await Promise.all([lookups.run(slow), lookups.run(other)]);
+      dateProvider.advanceTimeMs(limits.maxArgsAgeMs - 1);
+      expect(await getArgs(slow.request.id, slow.inputs)).toEqual(Buffer.from([1]));
+      expect(await getArgs(other.request.id, other.inputs)).toBeUndefined();
+      dateProvider.advanceTimeMs(1);
+      expect(await getArgs(slow.request.id, slow.inputs)).toBeUndefined();
+    });
   });
 
   it.each([
     { l1Resolvers: true, appServers: false },
     { l1Resolvers: false, appServers: true },
+    { l1Resolvers: false, appServers: false },
   ])('only handles what the operator allows: %o', config => {
     const lookups = createArgsLookups(config, {
       tracker: { requests: { recordLookupAttempt: () => Promise.reject() } },

@@ -399,7 +399,7 @@ export class RelayWorker implements RelayerComponent {
       return undefined;
     }
 
-    if (needsLookup && lookups.isBusyFor(item.id)) {
+    if (needsLookup && lookups.isBusyFor(item.id, payloadType)) {
       queue.waitUntil(item, this.dateProvider.now() + LOOKUP_WAIT_MS);
       return undefined;
     }
@@ -461,9 +461,12 @@ export class RelayWorker implements RelayerComponent {
       return prepared;
     }
     const { inputs, assemble } = prepared.value;
-    const args = lookups.getArgs(item.id, inputs);
-    if (args) {
-      return assemble(args);
+    const args = await lookups.getArgs(item.id, inputs, state);
+    if (args.status === 'rejected') {
+      return args;
+    }
+    if (args.value) {
+      return assemble(args.value);
     }
     if (!this.isStopping) {
       this.work.done++;

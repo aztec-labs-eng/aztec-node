@@ -1,9 +1,9 @@
 import { RelayCodecError, decodeLookupResponse, encodeServerRequest } from '@aztec-labs/relay-lib';
-import type { Buffer } from 'buffer';
 
 import {
   type ArgsHandler,
   type ArgsLookup,
+  type FoundArgs,
   JSON_HEADERS,
   assertArgsFit,
   isJson,
@@ -17,7 +17,7 @@ import { RelayRejectedError } from './rejection.js';
 export class HttpHandler implements ArgsHandler {
   constructor(private readonly client: Pick<OutboundClient, 'send'>) {}
 
-  public async lookUp({ request, inputs, signal }: ArgsLookup): Promise<Buffer> {
+  public async lookUp({ request, inputs, signal }: ArgsLookup): Promise<FoundArgs> {
     const body = encodeServerRequest(inputs);
     const url = inputs.payload.handlerData.toString('utf8');
     try {
@@ -30,7 +30,7 @@ export class HttpHandler implements ArgsHandler {
       }
       const args = decodeLookupResponse(response.body);
       assertArgsFit(args, inputs);
-      return args;
+      return { args };
     } catch (err) {
       if (err instanceof OutboundError) {
         throw toLookupRejection(err);

@@ -3,6 +3,7 @@ import { times, timesAsync } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { inspect } from '@aztec-labs/foundation/inspect';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { DateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
 import type { RelayDeployment } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -23,9 +24,11 @@ import {
   type LookupContext,
   OutboundClient,
   type OutboundLimits,
+  type OutboundProfile,
   type OutboundRequest,
 } from './outbound-client.js';
 import type { OutboundError } from './outbound-error.js';
+import { OutboundLimiter } from './outbound-limiter.js';
 import { isPublicAddress } from './public-address.js';
 import { type OpenConnection, type OutboundNetwork, openConnection } from './public-connection.js';
 import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } from './request-store.js';
@@ -522,6 +525,48 @@ describe('OutboundClient', () => {
     }
   });
 
+  describe('with a profile', () => {
+    const makeProfile = (overrides: Partial<OutboundProfile> = {}): OutboundProfile => ({
+      timeoutMs: 5000,
+      maxRequestBytes: 10,
+      reservedAttempts: 1,
+      limiter: new OutboundLimiter({ ...DEFAULT_OUTBOUND_LIMITS, maxConcurrent: 1 }, new DateProvider()),
+      ...overrides,
+    });
+
+    it('uses its limits', async () => {
+      makeClient({ maxAttempts: 3, maxRequestBytes: 5, timeoutMs: 5000 });
+      const profile = makeProfile({ reservedAttempts: 2 });
+      await send({ body: Buffer.alloc(10) }, { ...context, profile, isExecutable: false });
+      expect((await fail({ body: Buffer.alloc(11) }, { ...context, profile })).reason).toBe('request-too-large');
+      expect((await fail({ body: Buffer.alloc(6) })).reason).toBe('request-too-large');
+      expect((await fail({}, { ...context, profile, isExecutable: false })).reason).toBe('no-attempts-left');
+
+      server.respond = () => {};
+      expect((await fail({}, { ...context, profile: makeProfile({ timeoutMs: 100 }) })).reason).toBe('timeout');
+    });
+
+    it('takes a place of its own and a shared one', async () => {
+      makeClient({ maxConcurrentPerApp: 100, maxConcurrentPerDestination: 100, maxConcurrent: 2 });
+      const profile = makeProfile();
+      server.respond = () => {};
+      const controller = new AbortController();
+      const { signal } = controller;
+      const slow = fail({ signal }, { ...context, profile });
+      await retryFastUntil(() => server.requests.length === 1, 'the first request');
+      expect((await fail({}, { ...(await addRequest()), profile })).reason).toBe('busy');
+
+      const ordinary = fail({ signal }, await addRequest());
+      await retryFastUntil(() => server.requests.length === 2, 'the second request');
+      expect((await fail({}, { ...(await addRequest()), profile: makeProfile() })).reason).toBe('busy');
+      controller.abort();
+      await Promise.all([slow, ordinary]);
+
+      server.respond = (_, res) => res.end();
+      await send({}, { ...context, profile });
+    });
+  });
+
   describe('error statuses', () => {
     const respondWith = (status: number, headers = {}) => {
       server.respond = (_, res) => res.writeHead(status, headers).end('details');
@@ -591,7 +636,7 @@ describe('OutboundClient', () => {
       const response = await client.createFetch(context)(url, { method: 'POST', headers, body });
       expect(response.ok).toBe(true);
       expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([0, 1, 255]));
-      expect(server.requests).toEqual([
+      expect(server.requests).toMatchObject([
         { method: 'POST', url: '/lookup?id=1', body: 'frame', headers: expect.objectContaining(headers) },
       ]);
     });

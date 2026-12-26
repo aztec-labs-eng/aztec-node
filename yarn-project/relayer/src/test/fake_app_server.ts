@@ -1,4 +1,5 @@
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { Buffer } from 'buffer';
 import type { IncomingHttpHeaders, RequestListener } from 'http';
 import { type Server, createServer } from 'https';
 import type { AddressInfo, Socket } from 'net';
@@ -32,6 +33,8 @@ export type ReceivedRequest = {
   url: string;
   headers: IncomingHttpHeaders;
   body: string;
+  /** The same as the body, which can also be binary. */
+  bytes: Buffer;
 };
 
 /** HTTPS server of an app on the loopback interface. By default, it answers all requests with `{"data":"0x"}`. */
@@ -52,10 +55,12 @@ export class FakeAppServer {
       })
       .on('secureConnection', socket => this.greet(socket))
       .on('request', (req, res) => {
-        let body = '';
-        req.on('data', chunk => (body += chunk));
+        const chunks: Buffer[] = [];
+        req.on('data', chunk => chunks.push(chunk));
         req.on('end', () => {
-          this.requests.push({ method: req.method!, url: req.url!, headers: req.headers, body });
+          const bytes = Buffer.concat(chunks);
+          const { method = '', url = '', headers } = req;
+          this.requests.push({ method, url, headers, body: bytes.toString(), bytes });
           this.respond(req, res);
         });
       });

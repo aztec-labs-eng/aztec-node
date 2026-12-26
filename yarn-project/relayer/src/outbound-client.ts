@@ -1,6 +1,7 @@
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { DateProvider, execWithSignal } from '@aztec-labs/foundation/timer';
 import { parseServerUrl } from '@aztec-labs/relay-lib';
+import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { Buffer } from 'buffer';
 import { Client, type Dispatcher, type buildConnector } from 'undici';
@@ -36,12 +37,21 @@ export const DEFAULT_OUTBOUND_LIMITS: OutboundLimits = {
   // All the tries take about an hour and a half, so that a server can come back in the meantime.
   initialRetryDelayMs: 5000,
   maxRetryDelayMs: 3600 * 1000,
-  // Up to 16 MiB of requests and responses in memory.
+  // Up to 16 MiB of requests and responses in memory, without those that have other limits.
   maxConcurrent: 32,
   maxConcurrentPerApp: 4,
   maxConcurrentPerDestination: 8,
   destinationIntervalMs: 500,
   destinationBurst: 10,
+};
+
+/**
+ * Limits of a kind of request that needs others. It has places of its own, so that it cannot take all the shared ones, and
+ * each request also needs a shared one.
+ */
+export type OutboundProfile = Pick<OutboundLimits, 'timeoutMs' | 'maxRequestBytes' | 'reservedAttempts'> & {
+  /** Counts the requests in the places of the profile. Those with the same limiter share them. */
+  limiter: OutboundLimiter;
 };
 
 const HTTPS_PORT = 443;
@@ -87,7 +97,11 @@ export type OutboundClientDeps = {
 };
 
 /** Which relay request the lookup is for, and whether it could be executed now with the result. */
-export type LookupContext = { request: Pick<RelayRequest, 'id' | 'core'>; isExecutable: boolean };
+export type LookupContext = {
+  request: Pick<RelayRequest, 'id' | 'core'>;
+  isExecutable: boolean;
+  profile?: OutboundProfile;
+};
 
 /**
  * Makes the HTTPS requests to servers that apps choose, for the arguments of their relay requests. **Trusts neither the
@@ -159,8 +173,11 @@ export class OutboundClient {
     };
   }
 
-  private async trySend({ request: { id, core }, isExecutable }: LookupContext, request: OutboundRequest) {
-    const { limits, limiter, deps } = this;
+  private async trySend(context: LookupContext, request: OutboundRequest) {
+    const { limiter, deps } = this;
+    const { isExecutable, profile } = context;
+    const { id, core } = context.request;
+    const limits = { ...this.limits, ...profile };
     const { signal } = request;
     const url = parseServerUrl(request.url);
     if (!url || url.href.length > MAX_URL_LENGTH) {
@@ -173,11 +190,8 @@ export class OutboundClient {
     const headers = { ...getAllowedHeaders(request.headers), ...FIXED_HEADERS };
     signal?.throwIfAborted();
 
-    const admission = limiter.tryAcquire(core.app.toString(), url.hostname);
-    if (admission.status === 'busy') {
-      throw new OutboundError('busy', { retryAfterMs: admission.retryAfterMs });
-    }
-    using _ = admission.slot;
+    using _profileSlot = profile && acquireSlot(profile.limiter, core.app, url);
+    using _slot = acquireSlot(limiter, core.app, url);
     const maxAttempts = limits.maxAttempts - (isExecutable ? 0 : limits.reservedAttempts);
     const attempt = await deps.tracker.requests.recordLookupAttempt(id, maxAttempts);
     if (attempt === undefined) {
@@ -258,6 +272,14 @@ export class OutboundClient {
       : new Date(retryAfter).getTime() - this.dateProvider.now();
     return askedMs > delayMs ? Math.min(askedMs, maxRetryDelayMs) : delayMs;
   }
+}
+
+function acquireSlot(limiter: OutboundLimiter, app: AztecAddress, { hostname }: URL): Disposable {
+  const admission = limiter.tryAcquire(app.toString(), hostname);
+  if (admission.status === 'busy') {
+    throw new OutboundError('busy', { retryAfterMs: admission.retryAfterMs });
+  }
+  return admission.slot;
 }
 
 async function exchange(client: Client, options: Dispatcher.RequestOptions): Promise<OutboundResponse> {
