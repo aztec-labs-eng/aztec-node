@@ -310,6 +310,8 @@ export function getPublicClient(config: Config): ViemPublicClient {
     chain: chain.chainInfo,
     transport: makeL1HttpTransport(config.l1RpcUrls, { timeout: config.l1HttpTimeoutMS }),
     pollingInterval: config.viemPollingIntervalMS,
+    // With it, a contract could make the node send requests to any URL, by reverting with the error of ERC-3668.
+    ccipRead: false,
   });
 }
 
