@@ -7,7 +7,7 @@ import {
   type ViemCommitteeAttestations,
   computeAttestationsHash,
 } from '@aztec-labs/ethereum/contracts';
-import type { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
+import { type L1TxUtils, computeSendCost } from '@aztec-labs/ethereum/l1-tx-utils';
 import { CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { areArraysEqual } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
@@ -59,6 +59,9 @@ type SubmissionRoute = { to: Hex; gasLimit?: bigint };
 
 /** Maximum number of times one epoch proof is sent to L1, counting resends after it ran out of gas. */
 const MAX_SUBMIT_EPOCH_PROOF_ATTEMPTS = 3;
+
+/** Balance needed to use the relay proof forwarder, over its cost, since fees can rise before the transaction is sent. */
+const FORWARDER_FEE_MARGIN_PERCENTAGE = 125n;
 
 export class ProverNodePublisher {
   private metrics: ProverNodePublisherMetrics;
@@ -354,8 +357,8 @@ export class ProverNodePublisher {
   }
 
   /**
-   * Chooses the relay proof forwarder only if the proof can go through it. This has to be known before sending anything,
-   * since a second transaction could land together with the first one.
+   * Chooses the relay proof forwarder only if the proof can go through it, and this account can pay for that. This has to
+   * be known before sending anything, since a second transaction could land together with the first one.
    */
   private async selectRoute(data: Hex, ctx: object): Promise<SubmissionRoute> {
     const direct = { to: this.proofSubmissionTarget };
@@ -364,9 +367,21 @@ export class ProverNodePublisher {
       return direct;
     }
     try {
-      return { to, gasLimit: await this.l1TxUtils.estimateGas(this.getSenderAddress().toString(), { to, data }) };
+      const gasLimit = await this.l1TxUtils.estimateGas(this.getSenderAddress().toString(), { to, data });
+      const [fees, balance] = await Promise.all([this.l1TxUtils.getFeesPerGas(), this.l1TxUtils.getSenderBalance()]);
+      const required = (computeSendCost(fees, { gasLimit, blobCount: 0 }) * FORWARDER_FEE_MARGIN_PERCENTAGE) / 100n;
+      if (balance >= required) {
+        return { to, gasLimit };
+      }
+      this.log.warn(`Not recording epoch proof in the relay vault, since the publisher needs more ETH for that`, {
+        ...ctx,
+        publisher: this.getSenderAddress(),
+        balance: formatEther(balance),
+        required: formatEther(required),
+      });
+      return direct;
     } catch (err) {
-      this.log.warn(`Cannot submit epoch proof through the relay proof forwarder. Sending it to the rollup.`, {
+      this.log.warn(`Not using the relay proof forwarder for this epoch proof, since estimating its cost failed`, {
         ...ctx,
         forwarder: to,
         err,

@@ -474,6 +474,8 @@ describe('prover-node-publisher', () => {
         relayProofForwarder: target,
       });
       l1Utils.getSenderAddress.mockReturnValue(EthAddress.random());
+      l1Utils.getFeesPerGas.mockResolvedValue({ maxFeePerGas: 1n, maxPriorityFeePerGas: 1n });
+      l1Utils.getSenderBalance.mockResolvedValue(10n ** 18n);
       l1Utils.estimateGas.mockResolvedValueOnce(1_000_000n).mockResolvedValueOnce(1_500_000n);
       l1Utils.sendAndMonitorTransaction.mockImplementation((_request, gasConfig) =>
         Promise.resolve({

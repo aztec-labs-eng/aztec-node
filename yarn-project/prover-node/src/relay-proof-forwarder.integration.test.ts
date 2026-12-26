@@ -13,7 +13,7 @@ import { createExtendedL1Client } from '@aztec-labs/ethereum/client';
 import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
 import { RollupContract } from '@aztec-labs/ethereum/contracts';
 import { deployAztecL1Contracts } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
-import { type L1TxUtils, createL1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
+import { type L1TxUtils, TxUtilsState, createL1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
 import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import { type Anvil, EthCheatCodes, startAnvil } from '@aztec-labs/ethereum/test';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
@@ -70,6 +70,7 @@ describe('relay proof forwarder', () => {
   let rollup: RollupContract;
   let rollupAddress: EthAddress;
   let vault: EthAddress;
+  let executor: EthAddress;
   let forwarder: EthAddress;
   let verifier: EthAddress;
   let constants: EpochConstantData;
@@ -168,10 +169,17 @@ describe('relay proof forwarder', () => {
   };
 
   /** Starts a factory as the node does. */
-  const startFactory = async (options: { forwarder?: EthAddress; target?: EthAddress; vault?: EthAddress }) => {
+  const startFactory = async (options: {
+    forwarder?: EthAddress;
+    target?: EthAddress;
+    vault?: EthAddress;
+    others?: L1TxUtils[];
+  }) => {
     factory = new ProverPublisherFactory(getProverNodeConfigFromEnv(), {
       rollupContract: rollup,
-      publisherManager: new PublisherManager([l1TxUtils], {}),
+      publisherManager: new PublisherManager([l1TxUtils, ...(options.others ?? [])], {
+        publisherAllowInvalidStates: true,
+      }),
       proofSubmissionTarget: options.target,
       relayProofForwarder: options.forwarder,
       relayVault: options.vault,
@@ -289,7 +297,7 @@ describe('relay proof forwarder', () => {
 
     const deployer = client.account.address;
     const nonce = await client.getTransactionCount({ address: deployer });
-    ({ vault } = computeRelayContractAddresses(EthAddress.fromString(deployer), nonce));
+    ({ vault, executor } = computeRelayContractAddresses(EthAddress.fromString(deployer), nonce));
     await waitFor(
       await client.deployContract({
         abi: RelayDeployerAbi,
@@ -447,12 +455,30 @@ describe('relay proof forwarder', () => {
       await expect(getPending()).resolves.toEqual([]);
     });
 
-    it('sends the proof to the rollup if no account can afford the gas that recording needs', async () => {
+    it('sends the proof to the rollup if the account cannot afford the gas that recording needs', async () => {
       const { maxFeePerGas } = await l1TxUtils.getFeesPerGas();
-      await cheatCodes.setBalance(sender, (SUBMIT_EPOCH_PROOF_GAS + 100_000n) * maxFeePerGas);
+      await cheatCodes.setBalance(sender, SUBMIT_EPOCH_PROOF_GAS * 2n * maxFeePerGas);
+      const estimateGas = l1TxUtils.estimateGas.bind(l1TxUtils);
+      jest.spyOn(l1TxUtils, 'estimateGas').mockImplementation(async (...args) => {
+        const isForwarded = args[1].to === forwarder.toString();
+        return isForwarded ? SUBMIT_EPOCH_PROOF_GAS * 2n + 1n : await estimateGas(...args);
+      });
       await expect(submit()).resolves.toEqual('published');
       await expectPublished(rollupAddress);
     });
+  });
+
+  it('does not record a proof with a busy account if an idle one can send it', async () => {
+    const { maxFeePerGas } = await l1TxUtils.getFeesPerGas();
+    await cheatCodes.setBalance(sender, (SUBMIT_EPOCH_PROOF_GAS + 100_000n) * maxFeePerGas);
+    const busy = createL1TxUtils(createExtendedL1Client([rpcUrl], generatePrivateKey(), foundry, 100), {
+      dateProvider,
+    });
+    await cheatCodes.setBalance(busy.getSenderAddress(), parseEther('10'));
+    await startFactory({ forwarder, vault, others: [busy] });
+    jest.spyOn(busy, 'state', 'get').mockReturnValue(TxUtilsState.SENT);
+    await expect(submit()).resolves.toEqual('published');
+    await expect(getSent()).resolves.toHaveLength(1);
   });
 
   describe('with other configurations', () => {
@@ -482,6 +508,7 @@ describe('relay proof forwarder', () => {
     it.each<[string, () => EthAddress | Promise<EthAddress>]>([
       ['there is no contract', () => EthAddress.random()],
       ['the contract is something else', () => verifier],
+      ['it is the executor of the same vault', () => executor],
       ['it is for another rollup', () => makeForwarderFor(rollupAddress, EthAddress.random())],
       ['it is for another vault', () => makeForwarderFor(vault, EthAddress.random())],
     ])('sends the proof to the rollup if %s', async (_, getForwarder) => {
@@ -499,6 +526,16 @@ describe('relay proof forwarder', () => {
         getCode.mockRestore();
       }
       await expectPublished(rollupAddress);
+    });
+
+    it.each<[string, () => EthAddress]>([
+      ['an address without a contract', () => EthAddress.random()],
+      ['the executor of the same vault', () => executor],
+    ])('does not accept %s as a forwarder', async (_, getAddress) => {
+      const expected = { rollup: rollupAddress, vault };
+      const checker = new RelayProofForwarderChecker(rollup.client, getAddress(), expected, logger);
+      await checker.check();
+      expect(checker.getVerified()).toBeUndefined();
     });
 
     it('uses a forwarder that is deployed after the node starts', async () => {

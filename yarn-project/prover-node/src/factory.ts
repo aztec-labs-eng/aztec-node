@@ -60,7 +60,7 @@ export async function createProverNode(
     ProverClientUserConfig &
     ProverPublisherConfig &
     ProverTxSenderConfig & {
-      /** Vault of the relayer of this node, if it has one. */
+      /** Relay vault that the node is configured with, if any. */
       relayerVaultAddress?: EthAddress;
     },
   deps: ProverNodeDeps,

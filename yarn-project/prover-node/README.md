@@ -172,14 +172,14 @@ how to deploy one. The node does not need the relayer role for this.
 
 The proof comes first, so nothing about recording can stop it:
 
-- When it starts, the node checks that the contract exists, that its rollup is the one of the node, and that its vault is
+- When it starts, the node checks that the contract exists and submits proofs, that its rollup is the one of the node, and that its vault is
   `RELAYER_VAULT_ADDRESS` if that is set. If not, it logs an error, and checks again every minute. Until the forwarder
   passes, proofs go straight to the rollup.
 - The node estimates the transaction through the forwarder before it sends anything. If that fails, it sends the proof to
   the rollup. It never does so after sending the first transaction, since both could land.
-- The gas limit is higher by about 455,000, since the forwarder sets gas aside for the vault. An account needs ETH for it,
-  although most of it is not spent. If no account has enough, but one can pay for the proof alone, the proof goes to the
-  rollup.
+- The gas limit is higher by about 455,000 with the default `L1_GAS_LIMIT_BUFFER_PERCENTAGE`, since the forwarder sets gas
+  aside for the vault. The account needs ETH for it, although most of it is not spent. The node chooses the account as it
+  does without a forwarder, and sends the proof to the rollup if that account does not have 25% more than the cost.
 - If the vault does not record a proof that the rollup accepted, the node logs a warning, and does not send it again.
 
 The errors of the rollup are the same through the forwarder, and so are the rewards, which belong to the prover ID in the

@@ -1,9 +1,13 @@
+import { RollupAbi } from '@aztec-foundation/l1-artifacts';
+
 import type { ViemClient } from '@aztec-labs/ethereum/types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { RELAY_PROOF_FORWARDER_ABI } from '@aztec-labs/relay-lib';
-import { getContract } from 'viem';
+import { getAbiItem, getContract, toFunctionSelector } from 'viem';
+
+const SUBMIT_PROOF_SELECTOR = toFunctionSelector(getAbiItem({ abi: RollupAbi, name: 'submitEpochRootProof' })).slice(2);
 
 /** How long to wait before checking again a forwarder that cannot be used. */
 const CHECK_INTERVAL_MS = 60_000;
@@ -31,7 +35,9 @@ export class RelayProofForwarderChecker {
   /** Checks the forwarder, and goes on doing so in the background if it cannot be used. Never throws. */
   public async start(): Promise<void> {
     await this.check();
-    this.checks.start();
+    if (!this.isVerified) {
+      this.checks.start();
+    }
   }
 
   public async stop(): Promise<void> {
@@ -66,6 +72,10 @@ export class RelayProofForwarderChecker {
     const code = await this.client.getCode({ address });
     if (!code || code === '0x') {
       return 'there is no contract';
+    }
+    // The executors of the vault also say which rollup and vault they are for.
+    if (!code.includes(SUBMIT_PROOF_SELECTOR)) {
+      return 'the contract does not submit proofs';
     }
     const { read } = getContract({ address, abi: RELAY_PROOF_FORWARDER_ABI, client: this.client });
     const [rollup, vault] = await Promise.all([read.ROLLUP(), read.VAULT()]);
