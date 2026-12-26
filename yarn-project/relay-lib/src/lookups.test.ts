@@ -90,6 +90,12 @@ describe('inputs of lookups', () => {
     expect(() => encodeServerRequest({ ...inputs, payload })).toThrow(name);
   });
 
+  it('reject a selector that does not fit', () => {
+    const { payload } = makeInputs();
+    const inputs = makeInputs({ payload: { ...payload, selector: 2 ** 32 } });
+    expect(() => encodeResolverCalldata(inputs)).toThrow(expect.objectContaining({ reason: 'value_out_of_range' }));
+  });
+
   it('reject messages that the payload does not have', () => {
     const witness = {
       epoch: 1n,
@@ -144,6 +150,15 @@ describe('results of lookups', () => {
     ]);
     const lookup = decodeOffchainLookup(hexToBuffer(revertData), 2);
     expect(lookup?.urls).toEqual([url.toString(), url.toString()]);
+  });
+
+  it('rejects a list of URLs that is cut after those asked for', () => {
+    const word = (value: number) => numberToHex(value, { size: 32 });
+    const [urls, emptyBytes] = [6 * 32, 5 * 32];
+    // Says that it has 3 URLs, and only has room for 2.
+    const heads = [1, urls, emptyBytes, 0, emptyBytes, 0, 3, 0, 0];
+    const revertData = hexToBuffer(concat([OFFCHAIN_LOOKUP_SELECTOR, ...heads.map(word)]));
+    expect(() => decodeOffchainLookup(revertData, 2)).toThrow('The data ends before the offsets of 3 URLs');
   });
 
   describe('check of the lookup', () => {

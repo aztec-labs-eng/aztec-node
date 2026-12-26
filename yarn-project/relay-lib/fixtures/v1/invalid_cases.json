@@ -2131,6 +2131,15 @@
       "reason": "invalid_lookup_response"
     },
     {
+      "name": "response_upper_case_prefix",
+      "description": "A prefix that is not 0x",
+      "operation": "decodeLookupResponse",
+      "input": {
+        "body": "0x7b2264617461223a22305864656164227d"
+      },
+      "reason": "invalid_lookup_response"
+    },
+    {
       "name": "response_array",
       "description": "An array around the object",
       "operation": "decodeLookupResponse",

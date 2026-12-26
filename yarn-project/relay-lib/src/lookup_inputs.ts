@@ -116,6 +116,7 @@ function toAbi({ payload, context, messages }: LookupInputs, payloadType: number
       `Got ${messages.length} messages for the ${payload.messages.length} of the payload`,
     );
   }
+  assertUint(payload.selector, 32, 'selector');
   assertUint(context.deadline, 40, 'deadline');
   assertUint(context.maxArgsLen, 32, 'maxArgsLen');
   assertUint(context.l1ChainId, 256, 'l1ChainId');

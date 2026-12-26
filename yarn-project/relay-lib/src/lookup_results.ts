@@ -38,7 +38,7 @@ export type GatewayRequest = { url: string; body?: string };
 export function decodeLookupResponse(body: Buffer): Buffer {
   const { data } = parseResponse(body);
   // A single expression for whole bytes would overflow the stack of the engine if the response is long.
-  if (!/^0x[0-9a-f]*$/i.test(data) || data.length % 2 !== 0) {
+  if (!/^0x[0-9a-fA-F]*$/.test(data) || data.length % 2 !== 0) {
     throw new RelayCodecError('invalid_lookup_response', 'The data of the response is not a string of bytes in hex');
   }
   return hexToBuffer(data);
@@ -70,6 +70,9 @@ export function decodeOffchainLookup(revertData: Buffer, maxUrls: number): Offch
   const urlCount = readOffset(args, urlsOffset);
   // The offsets of the URLs are from the first one of them.
   const urls = args.subarray(urlsOffset + WORD);
+  if (urlCount * WORD > urls.length) {
+    throw new RelayCodecError('invalid_return_data', `The data ends before the offsets of ${urlCount} URLs`);
+  }
   return {
     sender: new EthAddress(Buffer.from(sender.subarray(12))),
     urls: times(Math.min(urlCount, maxUrls), i => readBytes(urls, readOffset(urls, i * WORD)).toString('utf8')),
