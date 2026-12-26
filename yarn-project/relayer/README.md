@@ -227,7 +227,7 @@ A signature has no deadline. It is valid while L1 has the same archive after the
 | Size of a request | 1 MiB. Only the effects of the L2 transaction change it. With the most that one can have, it is under a quarter of that |
 | Attempts | The 8 of the relay request. A lookup needs two at most: one for the keys and one for the signature. An early lookup leaves two |
 
-The keys of an enclave are remembered for 5 minutes, for the same portal, registry and exact URL, and compared with the registry before each use. After a failure, the next lookup tries the same enclave once more, and then asks the fleet for another. If the fleet says that it no longer has that enclave, or if the enclave refuses or signs something else, it asks at once. All those failures are `after-error`, with a wait of at least a minute if the fleet has no enclaves or its answer is not valid.
+The keys of an enclave are remembered for 5 minutes, for the same portal, registry and exact URL, and compared with the registry before each use. After a failure, the next lookup tries the same enclave once more, and then asks the fleet for another. If the fleet says that it no longer has that enclave, or if the enclave refuses or signs something else, it asks at once. All those failures are `after-error`, with a wait of at least a minute if the fleet has no enclaves or its answer is not valid. So is any status or redirect that is not of its router, with a wait of ten minutes, since the attempts of the request are the limit.
 
 ## Requests to servers of apps
 
@@ -266,7 +266,7 @@ The list is the one in the pinned version of `tldts`, and the relayer never down
 
 An attacker can still:
 
-- Use up the slots with many apps and domains, each with slow servers. The names that hosting and dynamic DNS providers in the list give away count as domains. An attempt takes one for 5 seconds at most, and each 8 attempts cost a relay request. Withdrawals from Oxide take one for much longer, but only 8 of the 32.
+- Use up the slots with many apps and domains, each with slow servers. The names that hosting and dynamic DNS providers in the list give away count as domains. An attempt takes one for 5 seconds at most, and each 8 attempts cost a relay request. Withdrawals from Oxide take one for up to 90 seconds by default, but only 8 of the 32. So the slow fleets of four apps can delay all the withdrawals from Oxide, and nothing else.
 - Slow down the lookups of other apps at the same destination, by making requests to it.
 - Make the relayer open connections to port 443 of any public address, including those of the operator. It only sends something after it verifies a certificate for the name in the URL.
 - Send useless TLS records for the 5 seconds of an attempt, since the limits of size count what is in them. They take bandwidth, and no memory.

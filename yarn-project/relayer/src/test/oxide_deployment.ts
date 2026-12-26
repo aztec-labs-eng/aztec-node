@@ -193,8 +193,9 @@ export class TestOxideChain implements ChainDataSource {
   }
 
   public getBlockHashMembershipWitness(archiveRoot: Fr, _blockHash: BlockHash) {
-    const isKnown = this.archives.some(archive => archive.equals(archiveRoot));
-    return Promise.resolve(isKnown ? MembershipWitness.random(ARCHIVE_HEIGHT) : undefined);
+    return this.archives.some(archive => archive.equals(archiveRoot))
+      ? Promise.resolve(MembershipWitness.random(ARCHIVE_HEIGHT))
+      : Promise.reject(new Error(`The node does not have archive ${archiveRoot}`));
   }
 
   public getL1ToL2MessageMembershipWitness(_messageHash: Fr, _blockHash?: BlockHash) {

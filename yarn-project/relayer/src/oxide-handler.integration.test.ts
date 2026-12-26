@@ -1,5 +1,6 @@
 import { OutboxContract } from '@aztec-labs/ethereum/contracts';
 import { BlockNumber } from '@aztec-labs/foundation/branded-types';
+import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { times, timesAsync } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -293,7 +294,7 @@ describe('withdrawals from Oxide', () => {
       const candidate = await addWithdrawal();
       await oxideChain.prove(l1);
       oxideChain.archives.length = 0;
-      await expect(lookUp(candidate)).rejects.toThrow('is not in archive');
+      await expect(lookUp(candidate)).rejects.toThrow('does not have archive');
     });
   });
 
@@ -407,10 +408,7 @@ describe('withdrawals from Oxide', () => {
       const userData = Object.fromEntries(
         Object.entries({ ...oxide.enclave.keys, encPubKeyX, encPubKeyY }).map(([name, key]) => [name, key.toString()]),
       );
-      const body = Buffer.from(jsonStringify({ ok: true, result: { attestation: '', userData } }));
-      const length = Buffer.alloc(4);
-      length.writeUInt32BE(body.length);
-      server.respond = (_, res) => res.end(Buffer.concat([length, body]));
+      server.respond = (_, res) => res.end(frame({ ok: true, result: { attestation: '', userData } }));
       expect(await getFailure(addAndLookUp())).toMatchObject({ code: 'lookup-failed' });
       expect(getMethods()).toEqual(['attest']);
     });
@@ -452,6 +450,43 @@ describe('withdrawals from Oxide', () => {
       expect(message).toMatch(/no\?\?\[31mfunds$/);
     });
 
+    it('ask for its keys each time if they cannot encrypt', async () => {
+      const encPubKeyX = Buffer32.ZERO;
+      const keys = { ...oxide.enclave.keys, encPubKeyX };
+      await oxide.register(keys);
+      const userData = Object.fromEntries(Object.entries(keys).map(([name, key]) => [name, key.toString()]));
+      server.respond = (_, res) => res.end(frame({ ok: true, result: { attestation: '', userData } }));
+      const candidate = await addWithdrawal();
+      await oxideChain.prove(l1);
+      for (let i = 0; i < 2; i++) {
+        expect(await getFailure(lookUp(candidate))).toMatchObject({ code: 'lookup-failed', retry: 'new-state' });
+      }
+      expect(getMethods()).toEqual(['attest', 'attest']);
+    });
+
+    it.each<[string, RequestListener]>([
+      ['a status that is not of its router', (_, res) => res.writeHead(404).end()],
+      ['a redirect', (_, res) => res.writeHead(302, { location: 'https://fleet.two.test/' }).end()],
+      ['a compressed error', (_, res) => res.writeHead(502, { 'content-encoding': 'gzip' }).end('x')],
+    ])('try again later after %s', async (_, respond) => {
+      server.respond = respond;
+      const { retry, details } = await getFailure(addAndLookUp());
+      expect(retry).toBe('after-error');
+      expect(details.retryAfterMs).toBeGreaterThanOrEqual(60_000);
+    });
+
+    it('do nothing else once the lookup ends', async () => {
+      const candidate = await addWithdrawal();
+      await oxideChain.prove(l1);
+      const getL1State = jest.fn(getState);
+      handler = createHandler({ getL1State });
+      const lookup = await prepare(candidate);
+      stopping.abort(new Error('stopped'));
+      await expect(handler.lookUp(lookup)).rejects.toThrow('stopped');
+      expect(getL1State).not.toHaveBeenCalled();
+      expect(server.requests).toEqual([]);
+    });
+
     it('wait at most as long as the operator says', async () => {
       const config = { attestationTimeoutMs: 1000, finalizationTimeoutMs: 1000 };
       handler = createHandler({ config });
@@ -478,12 +513,16 @@ describe('withdrawals from Oxide', () => {
       const fast = await addWithdrawal(other, OTHER_FLEET_URL);
       await oxideChain.prove(l1);
       server.respond = () => {};
-      const waiting = [slow[0], slow[1]].map(candidate => lookUp(candidate).catch(err => err));
+      const lookUpFrom = async (app: number, candidate: RelayCandidate) => {
+        const { request, ...lookup } = await prepare(candidate);
+        const core = { ...request.core, app: AztecAddress.fromNumberUnsafe(app) };
+        return handler.lookUp({ ...lookup, request: { ...request, core } });
+      };
+      const waiting = [slow[0], slow[1]].map((candidate, app) => lookUpFrom(app, candidate).catch(err => err));
       await retryFastUntil(() => server.requests.length === 2, 'the requests');
-      expect(await getFailure(lookUp(slow[2]))).toMatchObject({ message: expect.stringContaining('busy') });
-      const { request, ...lookup } = await prepare(fast);
-      const core = { ...request.core, app: AztecAddress.fromNumberUnsafe(9) };
-      await handler.lookUp({ ...lookup, request: { ...request, core } });
+      const busy = { message: expect.stringContaining('busy'), retry: 'after-error' };
+      expect(await getFailure(lookUpFrom(2, slow[2]))).toMatchObject(busy);
+      await lookUpFrom(2, fast);
       stopping.abort();
       await Promise.all(waiting);
     });
@@ -519,11 +558,11 @@ describe('withdrawals from Oxide', () => {
       expect(getMethods()).toEqual(['attest', 'finalize']);
     });
 
-    it('ask for them for another portal', async () => {
-      server.respond = other.createResponder(server);
+    it('do not forget it because of a portal of a stranger at the same URL', async () => {
       const candidate = await addWithdrawal(other);
       await oxideChain.prove(l1);
-      await lookUp(candidate);
+      expect(await getFailure(lookUp(candidate))).toMatchObject({ code: 'lookup-failed', retry: 'new-state' });
+      await lookUp(next);
       expect(getMethods()).toEqual(['attest', 'finalize']);
     });
 
@@ -584,3 +623,11 @@ describe('withdrawals from Oxide', () => {
     expect(server.requests[1].bytes.length).toBeLessThan(512 * 1024);
   });
 });
+
+/** Encodes a message as fleets do. */
+function frame(message: object): Buffer {
+  const body = Buffer.from(jsonStringify(message));
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(body.length);
+  return Buffer.concat([length, body]);
+}

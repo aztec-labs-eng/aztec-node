@@ -84,6 +84,9 @@ const MAX_PINS = 256;
 /** Least time to wait for a fleet without enclaves, or for another enclave after one that does not work. */
 const FLEET_RETRY_MS = 60_000;
 
+/** Wait after an answer that neither a fleet nor its router gives, such as while its server is replaced. */
+const UNEXPECTED_ANSWER_RETRY_MS = 10 * 60_000;
+
 /** How often to look if L1 still has the archive that an enclave is signing. */
 const ARCHIVE_CHECK_INTERVAL_MS = 12_000;
 
@@ -162,6 +165,8 @@ export class OxideHandler implements ArgsHandler {
       const anchor = await getAnchor(state, freeze);
       // Before anything is sent, since the node may not have what it takes.
       const input = await buildWithdrawalFinalizationInput(this.deps.chain, withdrawal, anchor.archiveRoot);
+      // Nothing until here notices the signal.
+      lookup.signal.throwIfAborted();
       const { enclave, output } = await this.requestSignature(lookup, withdrawal, anchor, input);
       const { r, s, v } = output.signature;
       const args = encodeOxideResolvedArgs({
@@ -270,7 +275,8 @@ export class OxideHandler implements ArgsHandler {
       return { enclave, output };
     } catch (err) {
       if (saysSomethingOfEnclave(err)) {
-        const canStay = !(err instanceof EnclaveRejected) && getNextStep(err, pin.hasFailed) === 'resend';
+        const isBroken = err instanceof EnclaveRejected || err instanceof PortalError;
+        const canStay = !isBroken && getNextStep(err, pin.hasFailed) === 'resend';
         pin.hasFailed = true;
         if (!canStay && this.pins.get(pinKey) === pin) {
           this.pins.delete(pinKey);
@@ -377,7 +383,7 @@ function toL1Call(state: Pick<CanonicalL1State, 'call'>): L1Call {
 function saysSomethingOfEnclave(err: unknown): boolean {
   return err instanceof OutboundError
     ? !LOCAL_FAILURES.includes(err.reason)
-    : err instanceof EnclaveRejected || err instanceof EnclaveUnavailable;
+    : err instanceof EnclaveRejected || err instanceof EnclaveUnavailable || err instanceof PortalError;
 }
 
 function getNextStep(err: unknown, isResent: boolean): ReturnType<typeof getStepAfterFailure> {
@@ -391,17 +397,20 @@ function getRouterError(err: unknown): string | null {
 /** Decides when to try again. What fails in L1 or in the node is thrown as it is. */
 function toOxideRejection(err: unknown): unknown {
   if (err instanceof OutboundError) {
-    // The router answers with a status of 404 for an enclave that is gone, but the fleet can have others.
+    if (LOCAL_FAILURES.includes(err.reason)) {
+      return toLookupRejection(err);
+    }
+    // Any other answer can be of something in front of the fleet, for a while. The attempts of the request are the limit.
     const isOfRouter = getRouterError(err) !== null;
-    const retryAfterMs = err.retryAfterMs ?? 0;
+    const retryAfterMs = err.retryAfterMs ?? (isOfRouter ? 0 : UNEXPECTED_ANSWER_RETRY_MS);
     const minDelayMs = getNextStep(err, false) === 'stop' ? FLEET_RETRY_MS : 0;
-    return isOfRouter ? retryAfter(Math.max(retryAfterMs, minDelayMs), err.message) : toLookupRejection(err);
+    return retryAfter(Math.max(retryAfterMs, minDelayMs), err.message);
   }
   if (err instanceof EnclaveUnavailable) {
     return retryAfter(FLEET_RETRY_MS, 'The fleet did not return a valid response');
   }
   if (err instanceof EnclaveRejected) {
-    // Everything that it checks was checked before, so the enclave is more likely to be wrong than the withdrawal.
+    // Of what it checks, only the signature with which the withdrawal was authorized on L2 was not checked before.
     return retryAfter(FLEET_RETRY_MS, toPrintable(err.message));
   }
   if (err instanceof PermanentError) {
