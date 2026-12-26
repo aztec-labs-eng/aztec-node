@@ -1,4 +1,4 @@
-import { RollupAbi } from '@aztec-foundation/l1-artifacts';
+import { ErrorsAbi, RollupAbi } from '@aztec-foundation/l1-artifacts';
 
 import { BatchedBlob, getEthBlobEvaluationInputs } from '@aztec-labs/blob-lib';
 import { MAX_CHECKPOINTS_PER_EPOCH } from '@aztec-labs/constants';
@@ -8,6 +8,7 @@ import {
   computeAttestationsHash,
 } from '@aztec-labs/ethereum/contracts';
 import { type L1TxUtils, computeSendCost } from '@aztec-labs/ethereum/l1-tx-utils';
+import { describeErrorWithoutUrls, getNestedErrorData, tryDecodeRevertReason } from '@aztec-labs/ethereum/utils';
 import { CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { areArraysEqual } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
@@ -384,7 +385,7 @@ export class ProverNodePublisher {
       this.log.error(`Not using the relay proof forwarder for this epoch proof, since estimating its cost failed`, {
         ...ctx,
         forwarder: to,
-        err,
+        reason: tryDecodeRevertReason(getNestedErrorData(err), ErrorsAbi) ?? describeErrorWithoutUrls(err),
       });
       return direct;
     }

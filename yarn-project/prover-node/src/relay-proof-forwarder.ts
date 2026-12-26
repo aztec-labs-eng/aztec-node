@@ -1,6 +1,7 @@
 import { RollupAbi } from '@aztec-foundation/l1-artifacts';
 
 import type { ViemClient } from '@aztec-labs/ethereum/types';
+import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
@@ -29,7 +30,7 @@ export class RelayProofForwarderChecker {
     private readonly expected: { rollup: EthAddress; vault?: EthAddress },
     private readonly log: Logger,
   ) {
-    this.checks = new RunningPromise(() => this.check(), log, CHECK_INTERVAL_MS);
+    this.checks = new RunningPromise(() => this.checkAgain(), log, CHECK_INTERVAL_MS);
   }
 
   /** Checks the forwarder, and goes on doing so in the background if it cannot be used. Never throws. */
@@ -54,7 +55,7 @@ export class RelayProofForwarderChecker {
     if (this.isVerified) {
       return;
     }
-    const problem = await this.findProblem().catch(err => `it could not be read: ${err}`);
+    const problem = await this.findProblem().catch(err => `it could not be read: ${describeErrorWithoutUrls(err)}`);
     if (problem === undefined) {
       this.isVerified = true;
       this.log.info(`Sending proofs through the relay proof forwarder at ${this.forwarder}`);
@@ -64,6 +65,14 @@ export class RelayProofForwarderChecker {
         `Cannot use the relay proof forwarder at ${this.forwarder}, since ${problem}. Proofs go to the rollup without ` +
           `being recorded in the relay vault. Check PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS.`,
       );
+    }
+  }
+
+  private async checkAgain(): Promise<void> {
+    await this.check();
+    if (this.isVerified) {
+      // Not awaited, since it waits for this same function to end.
+      void this.checks.stop();
     }
   }
 

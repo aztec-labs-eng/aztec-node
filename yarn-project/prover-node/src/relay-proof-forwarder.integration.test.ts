@@ -21,7 +21,7 @@ import { makeTuple } from '@aztec-labs/foundation/array';
 import { CheckpointNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { createLogger } from '@aztec-labs/foundation/log';
+import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { retryUntil } from '@aztec-labs/foundation/retry';
 import { TestDateProvider } from '@aztec-labs/foundation/timer';
 import {
@@ -37,7 +37,21 @@ import { GasFees } from '@aztec-labs/stdlib/gas';
 import { Proof } from '@aztec-labs/stdlib/proofs';
 import { CheckpointHeader, EpochConstantData, FeeRecipient, RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 import { jest } from '@jest/globals';
-import { type Hex, encodeFunctionData, parseEther, parseEventLogs, parseGwei } from 'viem';
+import { type MockProxy, mock } from 'jest-mock-extended';
+import { formatWithOptions } from 'util';
+import {
+  type Hex,
+  type HttpTransport,
+  createPublicClient,
+  encodeFunctionData,
+  fallback,
+  getAbiItem,
+  http,
+  parseEther,
+  parseEventLogs,
+  parseGwei,
+  toFunctionSelector,
+} from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
@@ -479,6 +493,63 @@ describe('relay proof forwarder', () => {
     jest.spyOn(busy, 'state', 'get').mockReturnValue(TxUtilsState.SENT);
     await expect(submit()).resolves.toEqual('published');
     await expect(getSent()).resolves.toHaveLength(1);
+  });
+
+  describe('what it logs', () => {
+    /** URL that nothing listens on, with a key as RPC providers have it. */
+    const urlWithKey = 'http://127.0.0.1:1/v2/SECRETKEY';
+    let log: MockProxy<Logger>;
+
+    beforeEach(() => {
+      log = mock<Logger>();
+    });
+
+    const format = (calls: unknown) => formatWithOptions({ depth: Infinity, maxStringLength: Infinity }, calls);
+
+    const getErrors = () => format(log.error.mock.calls);
+
+    const getAll = () =>
+      format(
+        [log.fatal, log.error, log.warn, log.info, log.verbose, log.debug, log.trace].map(({ mock }) => mock.calls),
+      );
+
+    /** Makes a publisher that logs to the mock. */
+    const makePublisher = async () => {
+      const publisher = await factory!.create();
+      Reflect.set(publisher, 'log', log);
+      return publisher;
+    };
+
+    it('does not have the URL of an L1 node that the forwarder cannot be read from', async () => {
+      const transports: HttpTransport[] = [http(urlWithKey, { retryCount: 0 })];
+      const unreachable = createPublicClient({ chain: foundry, transport: fallback(transports) });
+      const checker = new RelayProofForwarderChecker(unreachable, forwarder, { rollup: rollupAddress }, log);
+      await checker.check();
+      expect(getErrors()).toContain('it could not be read');
+      expect(getAll()).not.toContain('SECRETKEY');
+    });
+
+    it('does not have the URL of an L1 node that fails to estimate a proof, or the proof', async () => {
+      const unreachable = createL1TxUtils(createExtendedL1Client([urlWithKey], generatePrivateKey(), foundry, 100), {
+        dateProvider,
+      });
+      await startFactory({ forwarder, vault });
+      const publisher = await makePublisher();
+      jest.spyOn(l1TxUtils, 'estimateGas').mockImplementation((...args) => unreachable.estimateGas(...args));
+      await expect(publisher.analyzeEpochProofSubmission(await makeProof())).rejects.toThrow('Estimate Gas Arguments');
+      expect(getErrors()).toContain('Not using the relay proof forwarder');
+      expect(getAll()).not.toContain('SECRETKEY');
+      expect(getAll()).not.toContain(toFunctionSelector(getAbiItem({ abi: RollupAbi, name: 'submitEpochRootProof' })));
+    });
+
+    it('has the name of the error of the rollup', async () => {
+      await cheatCodes.etch(verifier, RETURN_FALSE);
+      await startFactory({ forwarder, vault });
+      const publisher = await makePublisher();
+      await expect(publisher.analyzeEpochProofSubmission(await makeProof())).rejects.toThrow();
+      expect(getErrors()).toContain('Rollup__InvalidProof');
+      expect(getAll()).not.toContain(toFunctionSelector(getAbiItem({ abi: RollupAbi, name: 'submitEpochRootProof' })));
+    });
   });
 
   describe('with other configurations', () => {
