@@ -301,14 +301,17 @@ describe('handlers of arguments', () => {
       expect(server.requests).toHaveLength(1);
     });
 
-    it('waits for a server that does not work', async () => {
-      server.respond = respondWith('', 503, { 'retry-after': '60' });
-      expect(await getFailure(askServer())).toMatchObject({
-        code: 'lookup-failed',
-        retry: 'after-error',
-        details: { retryAfterMs: 60_000 },
-      });
-    });
+    it.each<Record<string, string>>([{}, { 'content-encoding': 'gzip' }])(
+      'waits for a server that does not work, with headers %o',
+      async headers => {
+        server.respond = respondWith('', 503, { ...headers, 'retry-after': '60' });
+        expect(await getFailure(askServer())).toMatchObject({
+          code: 'lookup-failed',
+          retry: 'after-error',
+          details: { retryAfterMs: 60_000 },
+        });
+      },
+    );
   });
 
   describe('of a resolver', () => {
@@ -405,14 +408,17 @@ describe('handlers of arguments', () => {
       expect(server.requests).toHaveLength(1);
     });
 
-    it('waits as long as the gateways ask for', async () => {
-      await setGateways([URL]);
-      server.respond = respondWith('', 503, { 'retry-after': '60' });
-      expect(await getFailure(askResolver())).toMatchObject({
-        retry: 'after-error',
-        details: { retryAfterMs: 60_000 },
-      });
-    });
+    it.each<Record<string, string>>([{}, { 'content-encoding': 'gzip' }])(
+      'waits as long as the gateways ask for, with headers %o',
+      async headers => {
+        await setGateways([URL]);
+        server.respond = respondWith('', 503, { ...headers, 'retry-after': '60' });
+        expect(await getFailure(askResolver())).toMatchObject({
+          retry: 'after-error',
+          details: { retryAfterMs: 60_000 },
+        });
+      },
+    );
 
     it('stops for good without attempts left, also between gateways', async () => {
       await setGateways(Array(8).fill(URL));

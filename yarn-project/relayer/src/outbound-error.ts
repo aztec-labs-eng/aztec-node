@@ -23,8 +23,8 @@ export const OUTBOUND_ERROR_REASONS = [
  * - `timeout`: the response was not complete in time.
  * - `no-response`: DNS, the connection, its certificate or the response is not valid. `code` says more.
  * - `redirect`: the server answered with a redirect, which is never followed.
- * - `http-status`: any other status that is not a success. `response` has it.
- * - `unsupported-encoding`: the response is compressed, although the request does not accept it.
+ * - `http-status`: any other status that is not a success. `response` has it, without its body if that is compressed.
+ * - `unsupported-encoding`: a success is compressed, although the request does not accept it.
  * - `response-too-large`: the response or its headers are over the limit.
  */
 export type OutboundErrorReason = (typeof OUTBOUND_ERROR_REASONS)[number];

@@ -294,10 +294,13 @@ async function exchange(client: Client, options: Dispatcher.RequestOptions): Pro
   if (status >= 300 && status < 400) {
     throw new OutboundError('redirect');
   }
-  if ((response.headers['content-encoding'] ?? 'identity') !== 'identity') {
-    throw new OutboundError('unsupported-encoding');
-  }
   const headers = toHeaders(response.headers);
+  if ((response.headers['content-encoding'] ?? 'identity') !== 'identity') {
+    // Proxies compress their errors even if nobody asks for it, and the status says enough.
+    throw status >= 400
+      ? new OutboundError('http-status', { response: { status, headers, body: Buffer.alloc(0) } })
+      : new OutboundError('unsupported-encoding');
+  }
   const result = { status, headers, body: Buffer.from(await response.body.arrayBuffer()) };
   if (status >= 400) {
     throw new OutboundError('http-status', { response: result });

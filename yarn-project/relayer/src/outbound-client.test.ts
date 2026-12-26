@@ -585,6 +585,16 @@ describe('OutboundClient', () => {
       expect(await fail()).toMatchObject({ reason: 'http-status', retryAfterMs: undefined });
     });
 
+    it.each([429, 502, 503])('says when to try again after a compressed %s, without reading it', async status => {
+      // The rest of the body never arrives, so reading it would take until the time is over.
+      server.respond = (_, res) =>
+        res.writeHead(status, { 'content-encoding': 'gzip', 'retry-after': '60' }).write(gzipSync('details'));
+      const error = await fail();
+      expect(error).toMatchObject({ reason: 'http-status', retryAfterMs: 60_000, response: { status } });
+      expect(error.response!.body).toHaveLength(0);
+      await server.waitUntilUnused();
+    });
+
     it('waits for longer after each failure, up to a limit', async () => {
       makeClient({ initialRetryDelayMs: 100, maxRetryDelayMs: 2000 });
       respondWith(500);

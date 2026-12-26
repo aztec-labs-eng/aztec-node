@@ -217,7 +217,7 @@ Some requests need arguments from a server, and the app chooses its URL, directl
 | Headers | A fixed `user-agent` and `accept-encoding`, and from the handler only `content-type` and `x-oxide-tee`. There are no cookies, credentials or proxies |
 | Certificate | Always verified, also with `NODE_TLS_REJECT_UNAUTHORIZED=0` |
 | Time | 5 seconds from the DNS lookup to the last byte of the response |
-| Size | 256 KiB for the body to send, 256 KiB for the one of the response, also if it is an error, and 16 KiB for its headers. The connection closes if it receives 32 KiB more than the body can have. Compressed responses are rejected: they are small, and there is nothing to gain from decompressing what a stranger sends |
+| Size | 256 KiB for the body to send, 256 KiB for the one of the response, also if it is an error, and 16 KiB for its headers. The connection closes if it receives 32 KiB more than the body can have. Compressed bodies are never read, so a compressed success is rejected, and a compressed error only has its status and headers. Responses are small, and there is nothing to gain from decompressing what a stranger sends |
 
 **Attempts.** A relay request has 8 in its whole life, over all its servers, retries and callbacks. The store records each before the request leaves, so neither a crash nor a reorg gives more. A lookup before the relay request can be executed leaves one for later. A handler can send its requests with a profile that has another time, size and number of attempts to leave, and places of its own among the 32. The record goes away with the relay request, so one that the store dropped because it was full starts again if another block includes it.
 
