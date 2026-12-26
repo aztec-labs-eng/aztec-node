@@ -1418,6 +1418,29 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         expect(stack.worker.getHealth().isWorking).toBe(true);
       });
 
+      it('does not ask the service about a call that does not earn enough', async () => {
+        const state = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
+        options.minProfitWei = (1000n * AZTEC * state.ethPerFeeAsset) / 10n ** 12n;
+        await useScreening('simulateV1', []);
+        // Would be enough if it used all the gas that it pays for, so only its simulation rules it out.
+        const { fees } = await stack.pool.getFeeMarket();
+        const gasPrice = state.nextBlock.baseFee + fees.maxPriorityFeePerGas;
+        const missing = (150_000n * gasPrice * 10n ** 12n) / state.ethPerFeeAsset;
+        const low = await addRequest({ relayTip: 1000n * AZTEC - missing });
+        await act();
+        await mine(3);
+        await expect(getExecutions(low)).resolves.toEqual([]);
+        const executor = l1.executor.toLowerCase();
+        const simulations = rpc.requests.filter(({ method }) => method === 'eth_simulateV1');
+        expect(simulations.some(({ params }) => JSON.stringify(params).toLowerCase().includes(executor))).toBe(true);
+        expect(service.requests).toEqual([]);
+
+        const high = await addRequest({ relayTip: 1000n * AZTEC });
+        await act();
+        await expectFinished(high);
+        expect(service.requests.length).toBeGreaterThan(0);
+      });
+
       it('signs nothing for a target that is in the list, and does not tell the service', async () => {
         await useScreening('simulateV1', [target.toString()]);
         await addRequest();

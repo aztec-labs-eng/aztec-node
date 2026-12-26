@@ -306,22 +306,23 @@ A log counts as a transfer if it has the shape of one, so a contract can add add
 
 | Reason | Next try |
 |---|---|
-| The target itself is refused, or the call needs more gas than `RELAYER_SCREENING_TRACE_MAX_GAS` | None, unless another block includes the request or the node restarts |
-| Another address is refused, there are too many, or the trace is too large | In a later L1 block, since the call can do something else then. Waits longer after each one |
+| The target itself is refused, the call needs more gas than `RELAYER_SCREENING_TRACE_MAX_GAS`, or the request used up its answers of the service | None, unless another block includes the request or the node restarts |
+| Another address is refused, there are too many, the trace is too large, or the call works in the simulation and fails in the trace | In a later L1 block, since the call can do something else then. Waits longer after each one |
 | The service or the trace failed | After 1 second, then 2, up to 15 minutes. While the last call could not be screened, the state of the relayer is `retrying` and `lastError` says why |
 
-The failure only holds back the request that found it: L1 counts as working, the other requests go on, and so do the settlements, the sync of the node and its other roles. The metric `aztec.relayer.execution.rejected_count` has the refusals as `screened-out` and the failures as `screening-failed`.
+A target can cause such a failure, for example with so many addresses that a slow service does not answer about all of them in time. The failure only holds back the request that found it: L1 counts as working, the other requests go on, and so do the settlements, the sync of the node and its other roles. The metric `aztec.relayer.execution.rejected_count` has the refusals as `screened-out` and the failures as `screening-failed`.
 
 The relayer does not ask the service anything at startup, so a wrong URL or key only shows with the first call.
 
-### Limits
+### Screening limits
 
-Calls are code of strangers, who can want to use up the quota of the service or the time of the others:
+Calls are code of strangers, who can want to use up the quota of the service or the time of the others. So a call is only traced and screened if it earns enough in its simulation, and there are these limits:
 
 - **Addresses per call**: `RELAYER_SCREENING_MAX_ADDRESSES`. A call with more is not sent, and the service is not asked about it.
 - **Per address**: 5 seconds, and one more try if the service could not be reached, took too long, or answered 429 or 5xx. Up to 64 KiB of answer.
 - **Per call**: 12 seconds, with 4 addresses at once.
 - **Per request**: 16 times `RELAYER_SCREENING_MAX_ADDRESSES` answers in all. The request is not tried again after that.
+- **Per L1 block**, there is no limit for the service alone. The [work of the worker](#limits) allows for 32 calls, with up to `RELAYER_SCREENING_MAX_ADDRESSES` new addresses each. That is 2,048 with the default, if every call offers enough and one of its addresses is refused last.
 - **Answers are used again for 5 minutes**, also in other calls. So the service can take that long to have an effect on an address that it had cleared. Failures are not remembered.
 
 ### What a trace costs

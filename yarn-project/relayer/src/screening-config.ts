@@ -61,6 +61,11 @@ export function resolveRelayScreeningConfig(
   const { relayerScreeningListFile: listFile, relayerScreeningMaxAddresses: maxAddresses } = config;
   const tracer = resolveTracer(config);
   const service = resolveService(config);
+  if (!(Number.isInteger(maxAddresses) && maxAddresses > 0 && maxAddresses <= MAX_SCREENED_ADDRESSES)) {
+    throw new RelayerConfigError(
+      `RELAYER_SCREENING_MAX_ADDRESSES has to be an integer between 1 and ${MAX_SCREENED_ADDRESSES}.`,
+    );
+  }
   if (listFile === undefined && !service) {
     if (tracer) {
       throw new RelayerConfigError(
@@ -69,11 +74,6 @@ export function resolveRelayScreeningConfig(
       );
     }
     return undefined;
-  }
-  if (!(Number.isInteger(maxAddresses) && maxAddresses > 0 && maxAddresses <= MAX_SCREENED_ADDRESSES)) {
-    throw new RelayerConfigError(
-      `RELAYER_SCREENING_MAX_ADDRESSES has to be an integer between 1 and ${MAX_SCREENED_ADDRESSES}.`,
-    );
   }
   return { maxAddresses, denylist: listFile === undefined ? undefined : readList(listFile), service, tracer };
 }
