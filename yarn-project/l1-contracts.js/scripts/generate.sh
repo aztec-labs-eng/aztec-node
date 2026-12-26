@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Writes to src/ the ABI of each contract below, and its bytecode unless it is an interface.
+# Writes to src/ the ABI of each contract below, and its bytecode unless it is an interface. For those that
+# live networks have, it also writes the code that they get there, to check it.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -24,6 +25,14 @@ contracts=(
   RelayResolverMock
   RelayRollupMock
   RelayTargetMock
+  RelayVault
+)
+
+deployed_contracts=(
+  OxideWithdrawalAdapter
+  RelayDeployer
+  RelayExecutor
+  RelayProofForwarder
   RelayVault
 )
 
@@ -55,4 +64,14 @@ for name in "${contracts[@]}"; do
     } > "src/${name}Bytecode.ts"
     echo "export * from './${name}Bytecode.js';" >> src/index.ts
   fi
+done
+
+for name in "${deployed_contracts[@]}"; do
+  {
+    echo "$header"
+    echo "/** Code of the contract once it is deployed, with zeros in the place of its immutable values, and where they go. */"
+    echo "export const ${name}DeployedCode = $(jq '.deployedBytecode
+      | { code: .object, immutableReferences: [.immutableReferences // {} | .[]] }' "$out/$name.sol/$name.json") as const;"
+  } > "src/${name}DeployedCode.ts"
+  echo "export * from './${name}DeployedCode.js';" >> src/index.ts
 done
