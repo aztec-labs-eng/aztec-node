@@ -85,6 +85,12 @@ export class RelayProofForwarderChecker {
     if (this.expected.vault && !this.expected.vault.equals(EthAddress.fromString(vault))) {
       return `its vault is ${vault} and not ${this.expected.vault}`;
     }
+    if (!this.expected.vault) {
+      this.log.info(
+        `The relay proof forwarder at ${address} records proofs in the vault at ${vault}. The node cannot check that ` +
+          `this is the right vault, since RELAYER_VAULT_ADDRESS is not set.`,
+      );
+    }
     return undefined;
   }
 }

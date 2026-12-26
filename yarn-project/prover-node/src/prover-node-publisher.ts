@@ -381,7 +381,7 @@ export class ProverNodePublisher {
       });
       return direct;
     } catch (err) {
-      this.log.warn(`Not using the relay proof forwarder for this epoch proof, since estimating its cost failed`, {
+      this.log.error(`Not using the relay proof forwarder for this epoch proof, since estimating its cost failed`, {
         ...ctx,
         forwarder: to,
         err,
