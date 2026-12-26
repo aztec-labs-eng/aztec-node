@@ -10,6 +10,8 @@ import type { ScreeningService } from './screening-service.js';
 const MINUTE_MS = 60_000;
 /** Time to settle after an answer that accepts a payee. Short, since the service can take the answer from its memory. */
 const ACCEPTED_MS = MINUTE_MS;
+/** Time to sign what was chosen with such an answer. Without it, answers would get too old in the middle of a pass. */
+const SIGNING_MS = MINUTE_MS;
 /** How long to leave out a payee after an answer that refuses it, or none. Doubles each time. */
 const MIN_HOLD_MS = 5 * MINUTE_MS;
 const MAX_HOLD_MS = 6 * 60 * MINUTE_MS;
@@ -31,7 +33,7 @@ export type PayeeScreenerDeps = {
   /** Addresses that cannot be paid, in lower case. */
   denylist?: ReadonlySet<string>;
   /** Has to clear every payee. The same one as for the executions, so that they share its answers. */
-  service?: Pick<ScreeningService, 'screen'>;
+  service?: Pick<ScreeningService, 'screen' | 'isRefused'>;
   dateProvider: DateProvider;
   log: Logger;
 };
@@ -63,15 +65,25 @@ export class PayeeScreener {
     return this.running !== undefined;
   }
 
+  /** Whether a transaction that was prepared while a payee was accepted can still pay it. */
+  public canStillPay(payee: EthAddress): boolean {
+    return this.getStatusAt(payee, this.deps.dateProvider.now() - SIGNING_MS) === 'accepted';
+  }
+
   public getStatus(payee: EthAddress): PayeeStatus {
-    const { denylist, service, dateProvider } = this.deps;
-    if (denylist?.has(payee.toString())) {
+    return this.getStatusAt(payee, this.deps.dateProvider.now());
+  }
+
+  private getStatusAt(payee: EthAddress, now: number): PayeeStatus {
+    const { denylist, service } = this.deps;
+    // An execution can have learnt of a refusal after this did of the opposite.
+    if (denylist?.has(payee.toString()) || service?.isRefused(payee.toString())) {
       return 'held-back';
     } else if (!service) {
       return 'accepted';
     }
     const answer = this.answers.get(payee.toString());
-    if (!answer || answer.expiresAt <= dateProvider.now()) {
+    if (!answer || answer.expiresAt <= now) {
       return 'unknown';
     }
     return answer.isAccepted ? 'accepted' : 'held-back';

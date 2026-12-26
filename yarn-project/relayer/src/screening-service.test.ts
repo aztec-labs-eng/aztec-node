@@ -187,6 +187,17 @@ describe('ScreeningService', () => {
     expect(await service.screen('a', randomAddresses(10))).toEqual({ status: 'accepted' });
   });
 
+  it('tells what it refused, while the answer is good', async () => {
+    const service = makeService();
+    const [refused, accepted, unknown] = randomAddresses(3);
+    server.refused.add(refused);
+    await service.screen('a', [accepted]);
+    await service.screen('a', [refused]);
+    expect([refused, accepted, unknown].map(address => service.isRefused(address))).toEqual([true, false, false]);
+    dateProvider.advanceTime(3600);
+    expect(service.isRefused(refused)).toBe(false);
+  });
+
   it('does not remember a failure', async () => {
     const [address] = randomAddresses(1);
     const service = makeService();

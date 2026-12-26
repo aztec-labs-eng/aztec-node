@@ -34,7 +34,7 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_PROVER_IDS` | `--relayer.relayerProverIds` | | Comma-separated IDs of the provers whose latency tips the relayer settles and collects. The prover of the node by default, if it has one |
 | `RELAYER_RECORD_PROOFS` | `--relayer.relayerRecordProofs` | | Whether to pay to [record proofs](#latency-tips) for those tips. By default, only if the node proves for one of those provers |
 | `RELAYER_SCREENING_LIST_FILE` | `--relayer.relayerScreeningListFile` | | File with the L1 addresses that no executed call can have, and that no settlement can pay. Not set by default. See [Screening](#screening) |
-| `RELAYER_SCREENING_URL` | `--relayer.relayerScreeningUrl` | | URL of a service that has to clear every address of a call. Not set by default |
+| `RELAYER_SCREENING_URL` | `--relayer.relayerScreeningUrl` | | URL of a service that has to clear every address of a call, and every [payee of another relayer](#screening-of-settlements). Not set by default |
 | `RELAYER_SCREENING_API_KEY`, `RELAYER_SCREENING_CHAIN`, `RELAYER_SCREENING_VERIFICATION_HASH` | `--relayer.relayerScreeningApiKey`, `--relayer.relayerScreeningChain`, `--relayer.relayerScreeningVerificationHash` | | What to send to that service besides the address. Rejected without its URL |
 | `RELAYER_SCREENING_METHOD` | `--relayer.relayerScreeningMethod` | | How to find the addresses: `simulateV1`, the default, or `trace` |
 | `RELAYER_SCREENING_MAX_ADDRESSES` | `--relayer.relayerScreeningMaxAddresses` | | Most addresses that a call can have. 64 by default, and up to 256 |
@@ -323,7 +323,7 @@ Calls are code of strangers, who can want to use up the quota of the service or 
 - **Per call**: 12 seconds, with 4 addresses at once.
 - **Per request**: 16 times `RELAYER_SCREENING_MAX_ADDRESSES` answers in all. The request is not tried again after that.
 - **Per L1 block**, there is no limit for the service alone. The [work of the worker](#limits) allows for 32 calls, with up to `RELAYER_SCREENING_MAX_ADDRESSES` new addresses each. That is 2,048 with the default, if every call offers enough and one of its addresses is refused last.
-- **Answers are used again for 5 minutes**, also in other calls, and up to one more for a settlement. So the service can take that long to have an effect on an address that it had cleared. Failures are not remembered.
+- **Answers are used again for 5 minutes**, also in other calls, and up to 2 more for a settlement. So the service can take that long to have an effect on an address that it had cleared. Failures are not remembered.
 
 ### What a trace costs
 

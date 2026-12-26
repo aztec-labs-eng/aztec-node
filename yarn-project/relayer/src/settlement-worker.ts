@@ -26,6 +26,7 @@ import {
 } from './settlement-batch.js';
 import type { RelaySettlementConfig } from './settlement-config.js';
 import type { SettlementTracker } from './settlement-tracker.js';
+import { getPayments } from './settlement.js';
 import type { VaultSender } from './vault-sender.js';
 import { SETTLEMENT_TASK, getCollectionTask, getVaultAction } from './work-keys.js';
 
@@ -334,22 +335,37 @@ export class SettlementWorker implements RelayerComponent {
     if (!isTimeFor(getCandidates())) {
       return isChecking;
     }
+    const canStillPay = (address: EthAddress) => !payeeScreener || payeeScreener.canStillPay(address);
+    let hasLeftOut = false;
+    const canPay = (address: EthAddress) => {
+      const isAccepted = canStillPay(address);
+      hasLeftOut ||= !isAccepted;
+      return isAccepted;
+    };
     const onRefused = ({ id }: ReadySettlement) => settlements.postpone(id);
     const batch = await buildSettlementBatch(selected, {
       simulate: data => sender.simulate(slot, data),
       ethPerFeeAsset: state.ethPerFeeAsset,
       vault,
       isOurs,
-      canPay: address => !payeeScreener || payeeScreener.getStatus(address) === 'accepted',
+      canPay,
       onRefused,
     });
+    if (hasLeftOut && !(batch && isTimeFor(batch.items))) {
+      // It can be time for others, which did not fit.
+      return true;
+    }
     if (!batch) {
       this.nextBatchBlock = state.block.number + FAILED_BATCH_WAIT_BLOCKS;
       return false;
     }
 
     await this.saveCollectionTimes(batch.items);
-    const isSigned = await sender.send(slot, batch.call, this.stopping.signal);
+    const payees = getPayments(batch.call.logs, batch.items, vault).filter(
+      ({ role, beneficiary }) => role === 'payee' && !isOurs(beneficiary),
+    );
+    const canSign = () => payees.every(({ beneficiary }) => canStillPay(beneficiary));
+    const isSigned = await sender.send(slot, batch.call, this.stopping.signal, canSign);
     if (isSigned) {
       this.hasWarnedGasPrice = false;
       const { items, income, call } = batch;

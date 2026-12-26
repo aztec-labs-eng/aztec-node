@@ -41,7 +41,7 @@ export type RelayerSettings = RelayerAccounts & {
   worker: RelayWorkerConfig;
   /** Unset if the relayer does not execute requests. */
   sender?: RelaySenderConfig;
-  /** Unset if the relayer does not look at the addresses that take part in the calls that it executes. */
+  /** Unset if the relayer does not look at the addresses that take part in its calls, nor at who else it pays. */
   screening?: RelayScreeningConfig;
   lookups: RelayLookupConfig;
   settlement: RelaySettlementConfig;

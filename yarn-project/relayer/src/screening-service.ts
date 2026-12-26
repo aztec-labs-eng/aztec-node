@@ -116,6 +116,12 @@ export class ScreeningService {
     return address ? { status: 'refused', address } : { status: 'accepted' };
   }
 
+  /** Whether the last answer about an address, if it is not too old, did not clear it. Does not ask. */
+  public isRefused(address: Hex): boolean {
+    const known = this.answers.get(address);
+    return known !== undefined && !known.isCompliant && known.expiresAt > this.dateProvider.now();
+  }
+
   private getAnswerCount(requestId: string): number {
     return this.answerCounts.get(requestId) ?? 0;
   }

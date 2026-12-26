@@ -141,9 +141,15 @@ export class VaultSender {
 
   /**
    * Signs and sends the transaction of a simulation for the slot.
+   * @param canSign - Asked right before it is signed.
    * @returns Whether it was signed. It is not if an execution needs the account or L1 has another block.
    */
-  public async send(slot: VaultSlot, { tx }: SimulatedVaultCall, signal: AbortSignal): Promise<boolean> {
+  public async send(
+    slot: VaultSlot,
+    { tx }: SimulatedVaultCall,
+    signal: AbortSignal,
+    canSign: () => boolean = () => true,
+  ): Promise<boolean> {
     const { task, account, state } = slot;
     const { pool, log } = this.deps;
     const { sender: _, ...unsigned } = tx;
@@ -159,7 +165,7 @@ export class VaultSender {
     }
     // The leased one is not free any more.
     const free = pool.getFreeAccounts().length + 1;
-    if (this.isWaiting(state) || this.isHeld(account, state) || free < this.getMinFreeAccounts()) {
+    if (this.isWaiting(state) || this.isHeld(account, state) || free < this.getMinFreeAccounts() || !canSign()) {
       return false;
     }
     const work = [{ key: getVaultWorkKey(task, account) }];

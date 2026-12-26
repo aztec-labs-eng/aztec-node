@@ -87,7 +87,7 @@ export type RelayerConfig = {
    * of those provers does.
    */
   relayerRecordProofs?: boolean;
-  /** File with the addresses that cannot take part in the calls that the relayer executes. */
+  /** File with the addresses that cannot take part in the calls that the relayer executes, nor be paid by it. */
   relayerScreeningListFile?: string;
   /** URL of the service that has to clear all of those addresses. Can hold credentials. */
   relayerScreeningUrl?: SecretValue<string>;

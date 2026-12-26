@@ -1037,6 +1037,76 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       expect(service.requests).toHaveLength(2);
     });
 
+    describe('when an answer gets too old during a pass', () => {
+      /** Runs something after a simulation of a transaction for the vault. */
+      const afterSimulation = async (run: () => void) => {
+        let count = 0;
+        onSimulate = () => {
+          if (JSON.stringify(rpc.requests.at(-1)!.params).includes('maxFeePerGas')) {
+            count++;
+            run();
+          }
+          return Promise.resolve();
+        };
+        await retryFastUntil(async () => {
+          await act();
+          return count > 0;
+        }, 'a simulation');
+        onSimulate = undefined;
+      };
+
+      beforeEach(async () => {
+        await useScreening();
+        await restart({ minAmountWei: 10n ** 30n });
+        isExecutionWaiting = true;
+      });
+
+      it('does not settle early what was in the same batch', async () => {
+        const old = await addOfOthers();
+        await proveAndPass(WEEK_S);
+        const own = await addExecuted();
+        await prove();
+        isExecutionWaiting = false;
+        await afterSimulation(() => dateProvider.advanceTime(HOUR_S));
+        expect(getSent()).toEqual([]);
+
+        await mineUntil(async () => (await isSettled(old)) && (await isSettled(own)));
+        expect(countItems()[0]).toEqual(2);
+      });
+
+      it('does not sign if that happens after the last simulation', async () => {
+        const request = await addOfOthers();
+        await proveAndPass(WEEK_S);
+        isExecutionWaiting = false;
+        // The last thing that it asks L1 is whether there is another block.
+        let isSimulated = false;
+        isFailing = ({ method, params }) => {
+          isSimulated ||= method === 'eth_simulateV1' && JSON.stringify(params).includes('maxFeePerGas');
+          if (isSimulated && method === 'eth_getBlockByNumber') {
+            dateProvider.advanceTime(HOUR_S);
+          }
+          return false;
+        };
+        await retryFastUntil(async () => {
+          await act();
+          return isSimulated;
+        }, 'a simulation');
+        expect(getSent()).toEqual([]);
+        isFailing = () => false;
+        await mineUntil(() => isSettled(request));
+      });
+
+      it('does not wait as if the vault had refused the batch', async () => {
+        const request = await addOfOthers();
+        await proveAndPass(WEEK_S);
+        isExecutionWaiting = false;
+        await afterSimulation(() => dateProvider.advanceTime(HOUR_S));
+        expect(getSent()).toEqual([]);
+        await mine(5);
+        await expect(isSettled(request)).resolves.toBe(true);
+      });
+    });
+
     it('does not settle the others early because of an old request that is held back', async () => {
       await useScreening({ denylist: [stranger], hasService: false });
       await restart({ minAmountWei: 10n ** 30n });

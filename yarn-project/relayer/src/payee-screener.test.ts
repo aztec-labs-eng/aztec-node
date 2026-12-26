@@ -15,11 +15,13 @@ describe('PayeeScreener', () => {
   const dateProvider = new ManualDateProvider();
 
   let asked: Hex[];
+  let refusedElsewhere: Set<string>;
   let answer: (address: Hex, signal?: AbortSignal) => Promise<ServiceVerdict>;
   let screener: PayeeScreener;
 
   beforeEach(() => {
     asked = [];
+    refusedElsewhere = new Set();
     answer = () => Promise.resolve({ status: 'accepted' });
     screener = new PayeeScreener({
       service: {
@@ -27,6 +29,7 @@ describe('PayeeScreener', () => {
           asked.push(address);
           return answer(address, signal);
         },
+        isRefused: address => refusedElsewhere.has(address),
       },
       dateProvider,
       log: createLogger('relayer:test:payee-screener'),
@@ -50,6 +53,24 @@ describe('PayeeScreener', () => {
     expect(asked).toEqual([payee.toString()]);
     dateProvider.advanceTime(HOUR_S);
     expect(screener.getStatus(payee)).toEqual('unknown');
+  });
+
+  it('leaves some time to sign what was chosen while the payee was accepted', async () => {
+    expect(screener.canStillPay(payee)).toBe(false);
+    await check(payee);
+    while (screener.getStatus(payee) === 'accepted') {
+      dateProvider.advanceTime(1);
+    }
+    expect(screener.canStillPay(payee)).toBe(true);
+    dateProvider.advanceTime(HOUR_S);
+    expect(screener.canStillPay(payee)).toBe(false);
+  });
+
+  it('stops paying as soon as the service refuses the payee to an execution', async () => {
+    await check(payee);
+    refusedElsewhere.add(payee.toString());
+    expect(screener.getStatus(payee)).toEqual('held-back');
+    expect(screener.canStillPay(payee)).toBe(false);
   });
 
   it.each<[string, typeof answer]>([
