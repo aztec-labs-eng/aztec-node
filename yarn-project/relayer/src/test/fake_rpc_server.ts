@@ -6,12 +6,17 @@ import { type ServerResponse, createServer } from 'http';
 import type { AddressInfo } from 'net';
 import { type Hex, numberToHex, padHex, toFunctionSelector } from 'viem';
 
+import { isSimulationProbe, makeProbeAnswer } from './probe_answer.js';
+
 const BINDINGS = ['ROLLUP', 'VERSION', 'LEDGER', 'INBOX', 'OUTBOX', 'AZTEC', 'GOVERNANCE'] as const;
 
 /** What each getter of a vault returns: data, a revert, or nothing if undefined. */
 export type VaultBindings = Record<(typeof BINDINGS)[number], Hex | 'revert' | undefined>;
 
-type RpcRequest = { id: number; method: string; params?: [{ to: Hex; data: Hex }] | [Hex] };
+type SimulationParams = {
+  blockStateCalls: [{ blockOverrides: { time: Hex; baseFeePerGas: Hex }; calls: { to?: Hex }[] }];
+};
+type RpcRequest = { id: number; method: string; params?: [{ to: Hex; data: Hex }] | [SimulationParams] | [Hex] };
 type RpcResponse = { result: unknown } | { error: { code: number; message: string } };
 
 /** JSON-RPC server that answers the calls that a relayer makes to L1 and to its remote signer. */
@@ -25,6 +30,8 @@ export class FakeRpcServer {
   public failing = false;
   /** Does not answer. */
   public hanging = false;
+  /** Whether it has `eth_simulateV1`. */
+  public canSimulate = true;
 
   private readonly contracts = new Map<string, VaultBindings>();
   private requestCount = 0;
@@ -86,14 +93,32 @@ export class FakeRpcServer {
     } else if (method === 'eth_getTransactionCount' || method === 'eth_getBalance') {
       return { result: '0x0' };
     }
-    if (method === 'eth_accounts') {
+    if (method === 'eth_simulateV1' && this.canSimulate) {
+      return { result: [this.simulateProbe(params![0] as SimulationParams)] };
+    } else if (method === 'eth_accounts') {
       return { result: this.accounts };
     } else if (method === 'eth_getCode' && typeof param === 'string') {
       return { result: this.contracts.has(param.toLowerCase()) ? '0x01' : '0x' };
-    } else if (method === 'eth_call' && typeof param === 'object') {
+    } else if (method === 'eth_call' && typeof param === 'object' && 'to' in param) {
       return this.call(this.contracts.get(param.to.toLowerCase()), param.data);
     }
     return { error: { code: -32601, message: `Method ${method} not found` } };
+  }
+
+  /** Simulates the call with which the relayer checks this, and no other. */
+  private simulateProbe({ blockStateCalls: [{ blockOverrides, calls }] }: SimulationParams) {
+    if (!isSimulationProbe(calls[0])) {
+      throw new Error('Cannot simulate anything else');
+    }
+    return {
+      number: '0x2',
+      hash: padHex('0xb2'),
+      parentHash: padHex('0xb1'),
+      timestamp: blockOverrides.time,
+      baseFeePerGas: blockOverrides.baseFeePerGas,
+      transactions: [],
+      calls: [makeProbeAnswer()],
+    };
   }
 
   private call(contract: VaultBindings | undefined, data: Hex): RpcResponse {

@@ -43,7 +43,7 @@ export type RelayWorkerDeps = {
   assembler: Pick<RelayCallAssembler, 'assemble' | 'prepareLookup'>;
   /** Finds the arguments of the requests that leave some to the relayer. */
   lookups: ArgsLookups;
-  simulator: Pick<RelayCallSimulator, 'simulate'>;
+  simulator: Pick<RelayCallSimulator, 'check' | 'simulate'>;
   sender: RelaySender;
   /** The L2 chain of the node. */
   blockSource: Pick<L2BlockSource, 'getL2Tips' | 'getBlockData'>;
@@ -96,7 +96,10 @@ export class RelayWorker implements RelayerComponent {
 
   private failure: { retryAt: number } | undefined;
   private backoff: Generator<number> = backoffGenerator();
-  /** Whether the L1 RPC cannot simulate calls. */
+  /** What the check of the L1 RPC found. No request is tried before it works. */
+  private support: { status: 'unknown' | 'ok' } | { status: 'failed'; retryAt: number } = { status: 'unknown' };
+  private supportBackoff: Generator<number> = backoffGenerator();
+  /** Whether the L1 RPC could not simulate the last call. */
   private cannotSimulate = false;
   /** The last request whose call could not be screened, if no other has been since. */
   private unscreenedId: string | undefined;
@@ -118,6 +121,8 @@ export class RelayWorker implements RelayerComponent {
     this.l2 = undefined;
     this.failure = undefined;
     this.backoff = backoffGenerator();
+    this.support = { status: 'unknown' };
+    this.supportBackoff = backoffGenerator();
     this.cannotSimulate = false;
     this.unscreenedId = undefined;
     this.stopping = new AbortController();
@@ -140,7 +145,8 @@ export class RelayWorker implements RelayerComponent {
   public getHealth(): RelayerComponentHealth {
     const now = BigInt(Math.floor(this.dateProvider.now() / 1000));
     const cannotScreen = this.unscreenedId !== undefined && this.queue.canRetry(this.unscreenedId, now);
-    const isWorking = this.failure === undefined && !this.cannotSimulate && !cannotScreen;
+    const cannotSimulate = this.cannotSimulate || this.support.status === 'failed';
+    const isWorking = this.failure === undefined && !cannotSimulate && !cannotScreen;
     return { isWorking, lastError: this.lastError };
   }
 
@@ -149,6 +155,9 @@ export class RelayWorker implements RelayerComponent {
    * already being sent has its account. Once the work of the block is done, no other request can use one in it.
    */
   public isWaitingForAccount({ block, nextBlock }: Pick<CanonicalL1State, 'block' | 'nextBlock'>): boolean {
+    if (this.support.status === 'failed') {
+      return false;
+    }
     if (!this.isLoaded || !this.l2 || this.changed.size > 0 || this.failure) {
       return true;
     }
@@ -195,7 +204,10 @@ export class RelayWorker implements RelayerComponent {
     }
     try {
       await this.readChanges();
-      await this.tryRequests(await this.followL2());
+      const tips = await this.followL2();
+      if (await this.checkSupport()) {
+        await this.tryRequests(tips);
+      }
       // A call that is being sent can fail in the meantime.
       if (failure && this.failure === failure) {
         this.failure = undefined;
@@ -219,6 +231,44 @@ export class RelayWorker implements RelayerComponent {
     }
     this.failure = { retryAt: timestamp + this.backoff.next().value * 1000 };
     this.lastError = { message, timestamp };
+  }
+
+  /**
+   * Returns whether the L1 RPC can simulate and screen calls, which it checks until it can. Nothing else waits for that.
+   * Throws if L1 does not work at all.
+   */
+  private async checkSupport(): Promise<boolean> {
+    if (this.support.status === 'ok') {
+      return true;
+    } else if (this.support.status === 'failed' && this.dateProvider.now() < this.support.retryAt) {
+      return false;
+    }
+    const state = await this.getL1State();
+    const result = await this.deps.simulator.check(state, this.stopping.signal);
+    if (this.isStopping) {
+      return false;
+    }
+    if (result.status === 'ok') {
+      if (this.support.status === 'failed') {
+        this.log.info('The L1 RPC can now simulate and screen relay calls');
+      }
+      this.support = { status: 'ok' };
+      this.supportBackoff = backoffGenerator();
+      return true;
+    }
+    const { code, message } = result.rejection;
+    if (code === 'stale') {
+      return false;
+    }
+    await state.isLatest();
+    const timestamp = this.dateProvider.now();
+    this.support = { status: 'failed', retryAt: timestamp + this.supportBackoff.next().value * 1000 };
+    const reason = `Cannot execute relay requests: ${message}`;
+    if (this.lastError?.message !== reason) {
+      this.log.error(`Will keep trying. ${reason}`);
+    }
+    this.lastError = { message: reason, timestamp };
+    return false;
   }
 
   /** Updates the queue with what changed in the store, or with all of it the first time. */

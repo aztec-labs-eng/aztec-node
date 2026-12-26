@@ -34,6 +34,7 @@ export * from './request-reservations.js';
 export * from './request-store.js';
 export * from './request-tracker.js';
 export * from './resolver-handler.js';
+export * from './screening-config.js';
 export * from './screening-service.js';
 export * from './sender-config.js';
 export * from './settings.js';

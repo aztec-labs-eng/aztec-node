@@ -16,6 +16,12 @@ import { privateKeyToAddress } from 'viem/accounts';
 
 import { RelayerConfigError } from './errors.js';
 import { DEFAULT_OXIDE_LOOKUP_CONFIG, MAX_OXIDE_LOOKUP_CONFIG } from './oxide-config.js';
+import {
+  DEFAULT_RELAY_SCREENING_CONFIG,
+  MAX_SCREENED_ADDRESSES,
+  SCREENING_METHODS,
+  type ScreeningMethod,
+} from './screening-config.js';
 import { DEFAULT_RELAY_SETTLEMENT_CONFIG } from './settlement-config.js';
 import { DEFAULT_RELAY_WORKER_CONFIG, RELAY_TIMINGS, type RelayTiming } from './worker-config.js';
 
@@ -81,6 +87,22 @@ export type RelayerConfig = {
    * of those provers does.
    */
   relayerRecordProofs?: boolean;
+  /** File with the addresses that cannot take part in the calls that the relayer executes. */
+  relayerScreeningListFile?: string;
+  /** URL of the service that has to clear all of those addresses. Can hold credentials. */
+  relayerScreeningUrl?: SecretValue<string>;
+  /** Key for the service. */
+  relayerScreeningApiKey?: SecretValue<string>;
+  /** Chain to name in the requests to the service. */
+  relayerScreeningChain?: string;
+  /** Hash that identifies the policy of the operator in the service. */
+  relayerScreeningVerificationHash?: string;
+  /** How to find the addresses of a call. */
+  relayerScreeningMethod: ScreeningMethod;
+  /** Most addresses that a call can have. */
+  relayerScreeningMaxAddresses: number;
+  /** Most gas of a transaction to trace, for L1 RPCs that do not run JavaScript tracers. */
+  relayerScreeningTraceMaxGas?: number;
 };
 
 /** The settings that say which contract and accounts the relayer uses. */
@@ -97,7 +119,7 @@ export type RelayerAccountsConfig = Pick<
 export type RelayerAccountSourceConfig = { keyStoreDirectory?: string; web3SignerUrl?: string };
 
 /** Settings of the node that say which L1 chain it uses, and how it reaches it. */
-export type RelayerL1Config = { l1ChainId: number; l1RpcUrls: string[] };
+export type RelayerL1Config = { l1ChainId: number; l1RpcUrls: string[]; l1DebugRpcUrls?: string[] };
 
 /** Settings of the node that say if it proves, and with which ID. */
 export type RelayerProverConfig = { enableProverNode?: boolean; proverId?: EthAddress };
@@ -252,6 +274,57 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
       'depend on it. Defaults to true if the node also runs a prover node and its prover is one of them, and to false if not.',
     parseEnv: booleanConfigHelper().parseEnv,
     isBoolean: true,
+  },
+  relayerScreeningListFile: {
+    env: 'RELAYER_SCREENING_LIST_FILE',
+    description:
+      'File with L1 addresses, one per line. The relayer does not execute a request if any of them takes part in its ' +
+      'call. Read when the node starts.',
+  },
+  relayerScreeningUrl: {
+    env: 'RELAYER_SCREENING_URL',
+    description:
+      'URL of a service that has to clear each address that takes part in a call before the relayer executes it. Used as ' +
+      'it is, with one POST request per address. If RELAYER_SCREENING_LIST_FILE is also set, both have to accept a call, ' +
+      'and the list goes first.',
+    ...secretStringConfigHelper(),
+  },
+  relayerScreeningApiKey: {
+    env: 'RELAYER_SCREENING_API_KEY',
+    description: 'Key for RELAYER_SCREENING_URL, sent in the x-api-key header.',
+    ...secretStringConfigHelper(),
+  },
+  relayerScreeningChain: {
+    env: 'RELAYER_SCREENING_CHAIN',
+    description: "Value of 'chain' in the requests to RELAYER_SCREENING_URL. They do not have it if it is not set.",
+  },
+  relayerScreeningVerificationHash: {
+    env: 'RELAYER_SCREENING_VERIFICATION_HASH',
+    description:
+      "Value of 'verification_hash' in the requests to RELAYER_SCREENING_URL. They do not have it if it is not set.",
+  },
+  relayerScreeningMethod: {
+    env: 'RELAYER_SCREENING_METHOD',
+    description:
+      "How to find the addresses to screen: 'simulateV1' for the target, the contracts that emit logs and those in " +
+      "transfers of ETH and tokens, or 'trace' for also every other address that is called, which needs debug_traceCall " +
+      'on ETHEREUM_DEBUG_HOSTS, or on ETHEREUM_HOSTS if that is not set.',
+    ...enumConfigHelper([...SCREENING_METHODS], DEFAULT_RELAY_SCREENING_CONFIG.method),
+  },
+  relayerScreeningMaxAddresses: {
+    env: 'RELAYER_SCREENING_MAX_ADDRESSES',
+    description:
+      'Most addresses that can take part in a call. The relayer does not execute one with more. At most ' +
+      `${MAX_SCREENED_ADDRESSES}.`,
+    ...numberConfigHelper(DEFAULT_RELAY_SCREENING_CONFIG.maxAddresses),
+  },
+  relayerScreeningTraceMaxGas: {
+    env: 'RELAYER_SCREENING_TRACE_MAX_GAS',
+    description:
+      'Only for an L1 RPC that does not run JavaScript tracers, which the relayer needs to measure a call before it traces ' +
+      'it. Traces without measuring them the transactions with this gas limit or less, and does not send the others. A ' +
+      'call can make a trace take several GB of memory in the L1 client from 300000 gas on.',
+    parseEnv: numberConfigHelper(0).parseEnv,
   },
 };
 

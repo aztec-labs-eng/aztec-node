@@ -503,6 +503,22 @@ describe('RelayWorker', () => {
       expect(getSends(failing)).toHaveLength(1);
     });
 
+    it('tries nothing until L1 can simulate, and lets others use the accounts in the meantime', async () => {
+      l1.canSimulate = false;
+      await start();
+      const request = await addRequest();
+      await mine(3);
+      expect(sender.calls).toEqual([]);
+      expect(worker.getHealth()).toMatchObject({ isWorking: false, lastError: expect.anything() });
+      const state = await CanonicalL1State.latest(l1.client, l1.contracts, SLOT_S);
+      expect(worker.isWaitingForAccount(state)).toBe(false);
+
+      l1.canSimulate = true;
+      await mine(3);
+      expectExecutedOnce(request);
+      expect(worker.getHealth().isWorking).toBe(true);
+    });
+
     it('only holds back the requests that it cannot screen, and reports it without blaming L1', async () => {
       const payload = makePayload();
       const isUnclear = (call: AssembledRelayCall) => call.target.equals(payload.target);

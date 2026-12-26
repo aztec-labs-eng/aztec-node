@@ -109,11 +109,15 @@ describe('relayer deployment', () => {
     return relayer;
   };
 
-  const waitForState = (relayer: RelayerService, state: RelayerState) =>
-    retryFastUntil(async () => {
-      const status = await relayer.getStatus();
-      return status.state === state ? status : undefined;
-    }, `relayer ${state}`);
+  const waitForState = (relayer: RelayerService, state: RelayerState, timeoutS = 10) =>
+    retryFastUntil(
+      async () => {
+        const status = await relayer.getStatus();
+        return status.state === state ? status : undefined;
+      },
+      `relayer ${state}`,
+      timeoutS,
+    );
 
   it('runs with a vault that belongs to the deployment of the node', async () => {
     l1.setContract(vault, bindings);
@@ -129,6 +133,37 @@ describe('relayer deployment', () => {
   it('runs without executing requests', async () => {
     l1.setContract(vault, bindings);
     await waitForState(startRelayer({ sender: undefined }), 'running');
+  });
+
+  it('reports an L1 RPC that cannot simulate before there is any request, and recovers once it can', async () => {
+    l1.setContract(vault, bindings);
+    l1.canSimulate = false;
+    const status = await waitForState(startRelayer(), 'retrying');
+    expect(status.lastError!.message).toMatch(/eth_simulateV1/);
+
+    l1.canSimulate = true;
+    await waitForState(relayer!, 'running');
+  });
+
+  it('does not simulate if it does not execute requests', async () => {
+    l1.setContract(vault, bindings);
+    l1.canSimulate = false;
+    await waitForState(startRelayer({ sender: undefined }), 'running');
+    await expect(waitForState(relayer!, 'retrying', 2)).rejects.toThrow();
+  });
+
+  it('reports a debug RPC without traces, although the L1 RPC can simulate, and does not show its URL', async () => {
+    l1.setContract(vault, bindings);
+    const debugRpc = await FakeRpcServer.start();
+    try {
+      const denylist = new Set([EthAddress.random().toString()]);
+      const screening = { maxAddresses: 10, denylist, tracer: { rpcUrls: [debugRpc.url] } };
+      const status = await waitForState(startRelayer({ screening }), 'retrying');
+      expect(status.lastError!.message).toMatch(/Cannot screen calls/);
+      expect(JSON.stringify(status)).not.toContain(FakeRpcServer.API_KEY);
+    } finally {
+      await debugRpc.stop();
+    }
   });
 
   it.each([

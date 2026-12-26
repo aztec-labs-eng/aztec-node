@@ -5,7 +5,7 @@ import type { AssembledRelayCall } from './call-assembler.js';
 import type { CallParticipants } from './call-participants.js';
 import type { RelayCallScreener, ScreeningVerdict } from './call-simulator.js';
 import { type CallTrace, type CallTracer, TraceError, TraceGasLimitError, TraceTooLargeError } from './call-tracer.js';
-import type { RelayTransaction } from './l1-state.js';
+import type { CanonicalL1State, RelayTransaction } from './l1-state.js';
 import type { ScreeningService } from './screening-service.js';
 
 export type CallScreenerDeps = {
@@ -16,7 +16,7 @@ export type CallScreenerDeps = {
   /** Has to clear all the addresses of a call. */
   service?: Pick<ScreeningService, 'screen'>;
   /** Finds the addresses. If it is not set, they come from the simulation. */
-  tracer?: Pick<CallTracer, 'trace'>;
+  tracer?: Pick<CallTracer, 'check' | 'trace'>;
 };
 
 /**
@@ -31,6 +31,11 @@ export class CallScreener implements RelayCallScreener {
 
   constructor(private readonly deps: CallScreenerDeps) {
     this.maxSimulatedAddresses = deps.tracer ? undefined : deps.maxAddresses;
+  }
+
+  /** Does not ask the service, which can only say something about an address. */
+  public async check(state: CanonicalL1State, signal?: AbortSignal): Promise<void> {
+    await this.deps.tracer?.check(state, signal);
   }
 
   public async screen(

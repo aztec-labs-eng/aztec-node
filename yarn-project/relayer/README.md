@@ -33,6 +33,12 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.relayerSettlementMaxGasPriceGwei` | | Most to pay per gas for that, however long it takes, and to record proofs. 10 by default |
 | `RELAYER_PROVER_IDS` | `--relayer.relayerProverIds` | | Comma-separated IDs of the provers whose latency tips the relayer settles and collects. The prover of the node by default, if it has one |
 | `RELAYER_RECORD_PROOFS` | `--relayer.relayerRecordProofs` | | Whether to pay to [record proofs](#latency-tips) for those tips. By default, only if the node proves for one of those provers |
+| `RELAYER_SCREENING_LIST_FILE` | `--relayer.relayerScreeningListFile` | | File with the L1 addresses that no executed call can have. Not set by default. See [Screening](#screening) |
+| `RELAYER_SCREENING_URL` | `--relayer.relayerScreeningUrl` | | URL of a service that has to clear every address of a call. Not set by default |
+| `RELAYER_SCREENING_API_KEY`, `RELAYER_SCREENING_CHAIN`, `RELAYER_SCREENING_VERIFICATION_HASH` | `--relayer.relayerScreeningApiKey`, `--relayer.relayerScreeningChain`, `--relayer.relayerScreeningVerificationHash` | | What to send to that service besides the address. Rejected without its URL |
+| `RELAYER_SCREENING_METHOD` | `--relayer.relayerScreeningMethod` | | How to find the addresses: `simulateV1`, the default, or `trace` |
+| `RELAYER_SCREENING_MAX_ADDRESSES` | `--relayer.relayerScreeningMaxAddresses` | | Most addresses that a call can have. 64 by default, and up to 256 |
+| `RELAYER_SCREENING_TRACE_MAX_GAS` | `--relayer.relayerScreeningTraceMaxGas` | | Only for an L1 RPC [without JavaScript tracers](#what-a-trace-costs) |
 
 If `KEY_STORE_DIRECTORY` is set, the accounts and the payee come from the keystore. The publisher variables are then rejected, and `RELAYER_PAYEE_ADDRESS` can only repeat the payee of the keystore. See an [example keystore](../node-keystore/examples/v1/simple-relayer.json).
 
@@ -160,7 +166,7 @@ Only `CanonicalL1State.latest` throws, if it cannot read the block or its prices
 | `new-state` | A later L1 block can change it, such as when the target reverts. A request past its deadline is here too, until the store closes it |
 | `after-error` | L1, the node or the screener failed. Wait longer after each failure |
 
-The L1 RPC needs `eth_simulateV1` with overrides of the time and the base fee. Without them, all calls are rejected with `simulation-unsupported`.
+The L1 RPC needs `eth_simulateV1` with overrides of the time and the base fee. The worker checks that with a harmless call before it tries any request, and so does it check what the [screening](#screening) needs. If something is missing, it executes nothing, the state of the relayer is `retrying`, and it checks again after 1 second, then 2, up to 64. The settlements do not wait for that. If the RPC loses the method later, calls are rejected with `simulation-unsupported`.
 
 ## Arguments from elsewhere
 
@@ -271,6 +277,66 @@ An attacker can still:
 - Make the relayer open connections to port 443 of any public address, including those of the operator. It only sends something after it verifies a certificate for the name in the URL.
 - Send useless TLS records for the 5 seconds of an attempt, since the limits of size count what is in them. They take bandwidth, and no memory.
 - Learn the IP address of the relayer, and which requests it is trying to execute.
+
+## Screening
+
+An operator can have the relayer look at the L1 addresses that take part in each call before it executes it. This is off by default, and there is no list or service by default. **If a check that is on does not give a clear answer, the call is not sent.** The relayer never skips a check, and never changes to another method.
+
+| Who checks | Setting | How |
+|---|---|---|
+| List | `RELAYER_SCREENING_LIST_FILE` | A file with one address per line. Empty lines and what follows a `#` are ignored. The node reads it when it starts, and does not start if it cannot read it, if it has no addresses or if one is wrong. To change the list, restart the node |
+| Service | `RELAYER_SCREENING_URL` | One `POST` per address, with the body `{ "from": "0x...", "chain": ..., "verification_hash": ... }`. The last two are only there if they are set. The key goes in the `x-api-key` header |
+
+With both, the two have to accept the call. The list goes first, and the service learns nothing about a call that the list refuses. With only the list, no address leaves the node.
+
+The service clears an address with an HTTP status 2xx and a JSON object that has `is_compliant: true`. With `false` it refuses it, and anything else is a failure, including redirects. Its URL is used as it is, can be on a private network, and does not need `https`. The relayer does not show the URL or the key in its logs, errors, metrics or status.
+
+### Which addresses
+
+| `RELAYER_SCREENING_METHOD` | Finds | Needs |
+|---|---|---|
+| `simulateV1` (default) | The target, the contracts that emit logs, and who sends and receives ETH and ERC-20, ERC-721 and ERC-1155 tokens | `eth_simulateV1` with `traceTransfers` on `ETHEREUM_HOSTS` |
+| `trace` | All of those, and every other address that is called, created or delegated to, even if it leaves no log | `debug_traceCall` with `callTracer` and JavaScript tracers on `ETHEREUM_DEBUG_HOSTS`, or on `ETHEREUM_HOSTS` if that is not set |
+
+The addresses are those of the exact transaction: same sender, gas, fees and L1 block as in the simulation that decides whether to send it. They include contracts that take part in all calls, such as the executor, so the service has to clear those too. When the relayer prepares a call again, it looks for its addresses again.
+
+A log counts as a transfer if it has the shape of one, so a contract can add addresses that did not receive anything. It cannot remove any.
+
+### What happens to a refused call
+
+| Reason | Next try |
+|---|---|
+| The target itself is refused, or the call needs more gas than `RELAYER_SCREENING_TRACE_MAX_GAS` | None, unless another block includes the request or the node restarts |
+| Another address is refused, there are too many, or the trace is too large | In a later L1 block, since the call can do something else then. Waits longer after each one |
+| The service or the trace failed | After 1 second, then 2, up to 15 minutes. While the last call could not be screened, the state of the relayer is `retrying` and `lastError` says why |
+
+The failure only holds back the request that found it: L1 counts as working, the other requests go on, and so do the settlements, the sync of the node and its other roles. The metric `aztec.relayer.execution.rejected_count` has the refusals as `screened-out` and the failures as `screening-failed`.
+
+The relayer does not ask the service anything at startup, so a wrong URL or key only shows with the first call.
+
+### Limits
+
+Calls are code of strangers, who can want to use up the quota of the service or the time of the others:
+
+- **Addresses per call**: `RELAYER_SCREENING_MAX_ADDRESSES`. A call with more is not sent, and the service is not asked about it.
+- **Per address**: 5 seconds, and one more try if the service could not be reached, took too long, or answered 429 or 5xx. Up to 64 KiB of answer.
+- **Per call**: 12 seconds, with 4 addresses at once.
+- **Per request**: 16 times `RELAYER_SCREENING_MAX_ADDRESSES` answers in all. The request is not tried again after that.
+- **Answers are used again for 5 minutes**, also in other calls. So the service can take that long to have an effect on an address that it had cleared. Failures are not remembered.
+
+### What a trace costs
+
+`callTracer` copies the input and the output of each call, so a target can make a trace take much more memory than its gas suggests. In geth 1.16, a target with 300,000 gas needed more than 4 GB, and the timeout of geth did not prevent it. So the relayer first runs a small JavaScript tracer, which adds up what the trace would copy and keeps nothing, and only asks for the trace if that is below 24 MiB. With that, the most expensive calls that we tried took 0.2 GB of memory and 0.4 seconds. There is one trace at a time.
+
+Some L1 clients and providers do not run JavaScript tracers. For those, `RELAYER_SCREENING_TRACE_MAX_GAS` replaces that check with a limit on the gas of the transaction, and **the operator accepts what a trace with that gas can take**. In geth, a target took 0.3 GB with 50,000 gas, 0.9 GB with 100,000 and 2.6 GB with 200,000. Many honest calls need more gas than that, and would not be executed. Use a separate RPC in `ETHEREUM_DEBUG_HOSTS`, so that the node does not depend on the one that traces.
+
+### What it does not promise
+
+- **The block can be different from the check.** Other transactions can come first, and a target can tell a simulation from a real block. The transaction that is mined can then reach addresses that nobody looked at. A `private` route makes this less likely, not impossible.
+- With `simulateV1`, an address that is called and leaves no log is not seen, if it is not in a transfer either.
+- Neither method sees addresses that are only in the arguments or in the storage of a contract, or tokens that do not emit the standard events.
+- **Only executions are screened.** The transactions that [settle, collect and record proofs](#getting-paid) are not. A batch of settlements can pay the relayer of someone else, if a prover of the operator won a latency tip of a request that the other relayer executed.
+- The servers that give [arguments](#arguments-from-elsewhere) are asked before the call exists, and so before it is screened.
 
 ## Execution
 

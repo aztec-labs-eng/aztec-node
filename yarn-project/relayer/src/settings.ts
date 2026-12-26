@@ -13,6 +13,7 @@ import {
 } from './config.js';
 import { describeError } from './errors.js';
 import { type OxideLookupConfig, resolveOxideLookupConfig } from './oxide-config.js';
+import { type RelayScreeningConfig, resolveRelayScreeningConfig } from './screening-config.js';
 import { type RelaySenderConfig, resolveRelaySenderConfig } from './sender-config.js';
 import { type RelaySettlementConfig, resolveRelaySettlementConfig } from './settlement-config.js';
 import { type RelayWorkerConfig, resolveRelayWorkerConfig } from './worker-config.js';
@@ -40,6 +41,8 @@ export type RelayerSettings = RelayerAccounts & {
   worker: RelayWorkerConfig;
   /** Unset if the relayer does not execute requests. */
   sender?: RelaySenderConfig;
+  /** Unset if the relayer does not look at the addresses that take part in the calls that it executes. */
+  screening?: RelayScreeningConfig;
   lookups: RelayLookupConfig;
   settlement: RelaySettlementConfig;
 };
@@ -83,7 +86,8 @@ export function resolveRelayerSettings(
         })
       : undefined,
   };
-  return { ...accounts, worker, sender: resolveRelaySenderConfig(config), lookups, settlement };
+  const sender = resolveRelaySenderConfig(config);
+  return { ...accounts, worker, sender, screening: resolveRelayScreeningConfig(config), lookups, settlement };
 }
 
 /** Returns the ID with which the prover in the accounts of the node proves, or undefined if they have none. */

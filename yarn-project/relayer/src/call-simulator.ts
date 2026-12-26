@@ -7,7 +7,7 @@ import type { AssembledRelayCall } from './call-assembler.js';
 import { CallParticipants } from './call-participants.js';
 import { priceRelayCall } from './call-price.js';
 import { describeError } from './errors.js';
-import type { L1Fees, RelayTransaction } from './l1-state.js';
+import type { CanonicalL1State, L1Fees, RelayTransaction } from './l1-state.js';
 import { PreparedRelayCall } from './prepared-call.js';
 import { RelayRejectedError, type RelayResult, toRelayResult } from './rejection.js';
 
@@ -31,6 +31,9 @@ export interface RelayCallScreener {
   /** Most addresses that it needs from the simulation. Unset if it does not need any. */
   readonly maxSimulatedAddresses?: number;
 
+  /** Checks that it can look at the calls that are simulated on some state. Throws if not. */
+  check?(state: CanonicalL1State, signal?: AbortSignal): Promise<void>;
+
   /**
    * Looks at a call whose simulation succeeded. If it throws, the call is not used.
    * @param tx - The transaction that will be signed. It has no nonce yet.
@@ -49,6 +52,18 @@ export class RelayCallSimulator {
   private readonly slots = new Semaphore(MAX_CONCURRENT_SIMULATIONS);
 
   constructor(private readonly screener?: RelayCallScreener) {}
+
+  /** Checks that L1 can do all that the calls need, without any of them. Never throws. */
+  public check(state: CanonicalL1State, signal?: AbortSignal): Promise<RelayResult<void>> {
+    return toRelayResult(async () => {
+      await state.checkSimulation({ traceTransfers: this.screener?.maxSimulatedAddresses !== undefined });
+      try {
+        await this.screener?.check?.(state, signal);
+      } catch (err) {
+        throw new RelayRejectedError('screening-failed', 'after-error', `Cannot screen calls: ${describeError(err)}`);
+      }
+    });
+  }
 
   /**
    * Simulates a call in the next L1 block, with all that its transaction will have except for the nonce. Never throws.

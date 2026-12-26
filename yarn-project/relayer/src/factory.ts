@@ -18,7 +18,9 @@ import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-
 
 import { createArgsLookups } from './args-lookups.js';
 import { RelayCallAssembler } from './call-assembler.js';
+import { CallScreener } from './call-screener.js';
 import { RelayCallSimulator } from './call-simulator.js';
+import { CallTracer } from './call-tracer.js';
 import type { RelayerAccountSourceConfig, RelayerAccountsConfig } from './config.js';
 import { type NodeDeployment, verifyRelayVault } from './deployment.js';
 import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
@@ -35,11 +37,19 @@ import { type RelayerComponent, RelayerService } from './relayer-service.js';
 import { RequestReservations } from './request-reservations.js';
 import { getRelayRequestLimits, openRelayRequestDatabase } from './request-store.js';
 import { type FullTxSource, RelayRequestTracker } from './request-tracker.js';
+import type { RelayScreeningConfig } from './screening-config.js';
+import { ScreeningService } from './screening-service.js';
 import type { RelaySenderConfig } from './sender-config.js';
 import { type RelayerSettings, resolveRelayerAccounts } from './settings.js';
 import { SettlementTracker } from './settlement-tracker.js';
 import { SettlementWorker } from './settlement-worker.js';
 import { VaultSender } from './vault-sender.js';
+
+/**
+ * How many times the screening service can be asked about all the addresses of a relay request. Its answers last for some
+ * minutes and the tries of a request that is not executed are more and more apart, so few need that many.
+ */
+const ANSWERS_PER_SCREENED_ADDRESS = 16;
 
 export type RelayerDeps = {
   /** The L1 public client of the node. */
@@ -144,7 +154,7 @@ export function createRelayer(
         dateProvider,
         log: log.createChild('outbound'),
       }),
-      simulator: new RelayCallSimulator(),
+      simulator: new RelayCallSimulator(settings.screening && createCallScreener(settings.screening, dateProvider)),
       sender: new L1RelaySender({
         pool: publisherPool,
         tracker: requestTracker,
@@ -224,6 +234,18 @@ export function createRelayer(
   };
 
   return new RelayerService({ settings, checkKeyStore, verifyDeployment, components, telemetry, dateProvider, log });
+}
+
+/** Creates the screener that the operator chose. */
+export function createCallScreener(config: RelayScreeningConfig, dateProvider: DateProvider): CallScreener {
+  const { maxAddresses, denylist, service, tracer } = config;
+  const maxAnswersPerRequest = ANSWERS_PER_SCREENED_ADDRESS * maxAddresses;
+  return new CallScreener({
+    maxAddresses,
+    denylist,
+    service: service && new ScreeningService(service, dateProvider, { maxAnswersPerRequest }),
+    tracer: tracer && new CallTracer(tracer),
+  });
 }
 
 function getPublisherConfig(config: L1TxUtilsConfig) {

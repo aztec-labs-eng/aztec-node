@@ -30,6 +30,7 @@ import {
 import { foundry } from 'viem/chains';
 
 import type { RelayL1Contracts } from '../l1-state.js';
+import { isSimulationProbe, makeProbeAnswer } from './probe_answer.js';
 
 const SLOT_DURATION = 12n;
 const PAYEE = EthAddress.fromNumber(0xbeef).toString();
@@ -64,6 +65,8 @@ export class FakeL1 {
   public readonly revertingTargets = new Set<string>();
   public readonly failingTargets = new Set<string>();
   public isDown = false;
+  /** Whether it has `eth_simulateV1`. */
+  public canSimulate = true;
   public finalizedNumber = 0n;
   /** What the vault takes from tips, in hundredths of a percent. */
   public tipFeeBps = 0;
@@ -145,8 +148,10 @@ export class FakeL1 {
       case 'eth_call':
         return this.call(params[0], this.getChain(params[1]), this.getBlock(params[1]));
       case 'eth_simulateV1':
-        await this.onSimulate?.();
-        return [this.simulate(params[0].blockStateCalls[0], this.getBlock(params[1]))];
+        if (!this.canSimulate) {
+          throw new Error('No simulations');
+        }
+        return [await this.simulate(params[0].blockStateCalls[0], this.getBlock(params[1]))];
       default:
         throw new Error(`Unexpected method ${method}`);
     }
@@ -229,7 +234,18 @@ export class FakeL1 {
     }
   }
 
-  private simulate({ blockOverrides, calls }: { blockOverrides: any; calls: Call[] }, parent: FakeBlock) {
+  private async simulate({ blockOverrides, calls }: { blockOverrides: any; calls: Call[] }, parent: FakeBlock) {
+    const block = {
+      ...this.formatBlock(parent),
+      number: numberToHex(parent.number + 1n),
+      parentHash: parent.hash,
+      timestamp: blockOverrides.time,
+      baseFeePerGas: blockOverrides.baseFeePerGas,
+    };
+    if (isSimulationProbe(calls[0])) {
+      return { ...block, calls: [makeProbeAnswer()] };
+    }
+    await this.onSimulate?.();
     const { args } = decodeFunctionData({ abi: RELAY_EXECUTOR_ABI, data: (calls[0].data ?? calls[0].input)! });
     if (args?.length !== 2 || typeof args[0] === 'string') {
       throw new Error('Not an execution');
@@ -254,11 +270,7 @@ export class FakeL1 {
       data: encodeAbiParameters(parseAbiParameters('address, uint32, uint96'), [zeroAddress, 100_000, 1000n]),
     };
     return {
-      ...this.formatBlock(parent),
-      number: numberToHex(parent.number + 1n),
-      parentHash: parent.hash,
-      timestamp: blockOverrides.time,
-      baseFeePerGas: blockOverrides.baseFeePerGas,
+      ...block,
       calls: [
         {
           status: reverts ? '0x0' : '0x1',

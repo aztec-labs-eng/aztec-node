@@ -1,4 +1,4 @@
-import type { SecretValue } from '@aztec-labs/foundation/config';
+import type { EnvVar, SecretValue } from '@aztec-labs/foundation/config';
 import { mainnet } from 'viem/chains';
 
 import type { RelayerConfig, RelayerL1Config } from './config.js';
@@ -39,6 +39,21 @@ export function resolveRelaySenderConfig(
   return { route, minProfitWei };
 }
 
+/**
+ * Parses the URL of a server that the operator chose, which can hold credentials in its path or its query.
+ * @throws RelayerConfigError without the URL.
+ */
+export function parseEndpointUrl(setting: EnvVar, url: SecretValue<string>): URL {
+  const parsed = URL.parse(url.getValue());
+  if (!parsed || !['http:', 'https:'].includes(parsed.protocol)) {
+    throw new RelayerConfigError(`${setting} is not an HTTP URL.`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new RelayerConfigError(`${setting} cannot have a user or a password.`);
+  }
+  return parsed;
+}
+
 function resolveRoute({
   relayerExecutionRoute: type,
   relayerPrivateRpcUrl: url,
@@ -69,13 +84,7 @@ function resolveRoute({
   if (!url) {
     throw new RelayerConfigError("RELAYER_EXECUTION_ROUTE is 'private', so set RELAYER_PRIVATE_RPC_URL.");
   }
-  const parsed = URL.parse(url.getValue());
-  if (!parsed || !['http:', 'https:'].includes(parsed.protocol)) {
-    throw new RelayerConfigError('RELAYER_PRIVATE_RPC_URL is not an HTTP URL.');
-  }
-  if (parsed.username || parsed.password) {
-    throw new RelayerConfigError('RELAYER_PRIVATE_RPC_URL cannot have a user or a password.');
-  }
+  const parsed = parseEndpointUrl('RELAYER_PRIVATE_RPC_URL', url);
   if (isMainnet && parsed.protocol !== 'https:') {
     throw new RelayerConfigError('RELAYER_PRIVATE_RPC_URL has to use https on mainnet.');
   }

@@ -9,6 +9,9 @@ import {
   mergeKeystores,
 } from '@aztec-labs/node-keystore';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { mkdtemp, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 import { mainnet, sepolia } from 'viem/chains';
 
@@ -406,6 +409,100 @@ describe('relayer configuration', () => {
       const { parseEnv } = relayerConfigMappings.relayerExecutionAuthorityIds;
       expect(parseEnv!('0, 3')).toEqual([0, 3]);
       expect(() => parseEnv!('0,,1')).toThrow(/entry 2 of RELAYER_EXECUTION_AUTHORITY_IDS/);
+    });
+  });
+
+  describe('screening', () => {
+    const secretUrl = 'http://screening.internal/secret-path?key=secret-key';
+    const listed = EthAddress.random().toString();
+    let directory: string;
+    let listFile: string;
+
+    beforeEach(async () => {
+      directory = await mkdtemp(join(tmpdir(), 'relayer-config-test-'));
+      listFile = join(directory, 'list.txt');
+      await writeFile(listFile, `# Nobody\n${listed}\n`);
+    });
+
+    afterEach(async () => {
+      await rm(directory, { recursive: true, force: true });
+    });
+
+    const resolve = (overrides: Partial<NodeConfig>) =>
+      resolveFromEnv(makeConfig({ relayerPublisherPrivateKeys: [new SecretValue(randomKey())], ...overrides }))!
+        .screening;
+    const relayerScreeningUrl = new SecretValue(secretUrl);
+
+    it('is off by default', () => {
+      expect(resolve({})).toBeUndefined();
+      expect(resolve({ l1DebugRpcUrls: ['http://debug'] })).toBeUndefined();
+    });
+
+    it('uses a list, a service or both', () => {
+      const denylist = new Set([listed]);
+      expect(resolve({ relayerScreeningListFile: listFile })).toMatchObject({ denylist, service: undefined });
+      expect(resolve({ relayerScreeningUrl })).toMatchObject({
+        denylist: undefined,
+        service: { url: relayerScreeningUrl },
+      });
+      const relayerScreeningApiKey = new SecretValue('secret-api-key');
+      const both = resolve({
+        relayerScreeningListFile: listFile,
+        relayerScreeningUrl,
+        relayerScreeningApiKey,
+        relayerScreeningChain: '1',
+        relayerScreeningVerificationHash: 'x-1',
+      });
+      expect(both).toMatchObject({
+        denylist,
+        service: { url: relayerScreeningUrl, apiKey: relayerScreeningApiKey, chain: '1', verificationHash: 'x-1' },
+        tracer: undefined,
+      });
+      expect(`${inspect(both)} ${JSON.stringify(both)}`).not.toMatch(/secret-|screening\.internal/);
+    });
+
+    it('traces with the debug RPC, or with the ordinary one if there is none', () => {
+      const trace = { relayerScreeningUrl, relayerScreeningMethod: 'trace' as const };
+      const l1DebugRpcUrls = ['http://debug-1', 'http://debug-2'];
+      expect(resolve({ ...trace, l1DebugRpcUrls })!.tracer).toEqual({ rpcUrls: l1DebugRpcUrls });
+      expect(resolve({ ...trace, l1DebugRpcUrls: [] })!.tracer).toEqual({ rpcUrls: ['http://l1-node:8545/some-key'] });
+      expect(resolve({ ...trace, relayerScreeningTraceMaxGas: 200_000 })!.tracer!.maxGas).toEqual(200_000n);
+    });
+
+    it.each<[string, Partial<NodeConfig>, RegExp]>([
+      ['a method without anything to screen with', { relayerScreeningMethod: 'trace' }, /RELAYER_SCREENING_METHOD/],
+      ['a key without a service', { relayerScreeningApiKey: new SecretValue('secret-key') }, /API_KEY has no effect/],
+      ['a chain without a service', { relayerScreeningChain: '1' }, /CHAIN has no effect/],
+      ['a hash without a service', { relayerScreeningVerificationHash: 'x' }, /VERIFICATION_HASH has no effect/],
+      ['an empty chain', { relayerScreeningUrl, relayerScreeningChain: '' }, /CHAIN is empty/],
+      ['a service that is not a URL', { relayerScreeningUrl: new SecretValue('secret-key') }, /not an HTTP URL/],
+      ['a service of another protocol', { relayerScreeningUrl: new SecretValue('ftp://a/secret-key') }, /HTTP URL/],
+      ['a service with a password', { relayerScreeningUrl: new SecretValue('http://u:secret-key@a') }, /password/],
+      [
+        'a key that cannot go in a header',
+        { relayerScreeningUrl, relayerScreeningApiKey: new SecretValue('secret-key\n') },
+        /RELAYER_SCREENING_API_KEY/,
+      ],
+      ['no addresses', { relayerScreeningUrl, relayerScreeningMaxAddresses: 0 }, /MAX_ADDRESSES/],
+      ['too many addresses', { relayerScreeningUrl, relayerScreeningMaxAddresses: 100_000 }, /MAX_ADDRESSES/],
+      ['a limit of gas without traces', { relayerScreeningUrl, relayerScreeningTraceMaxGas: 1 }, /TRACE_MAX_GAS/],
+      [
+        'a limit of gas that is not a number',
+        { relayerScreeningUrl, relayerScreeningMethod: 'trace', relayerScreeningTraceMaxGas: NaN },
+        /TRACE_MAX_GAS/,
+      ],
+      ['a file that is not there', { relayerScreeningListFile: '/not/there' }, /RELAYER_SCREENING_LIST_FILE.*ENOENT/],
+    ])('rejects %s', (_, overrides, message) => {
+      expect(() => resolve(overrides)).toThrow(RelayerConfigError);
+      expect(() => resolve(overrides)).toThrow(message);
+      expect(() => resolve(overrides)).not.toThrow(/secret-/);
+    });
+
+    it('rejects a list with a bad entry, even if there is also a service', async () => {
+      await writeFile(listFile, `${listed}\nsecret-entry\n`);
+      const overrides = { relayerScreeningListFile: listFile, relayerScreeningUrl };
+      expect(() => resolve(overrides)).toThrow(/RELAYER_SCREENING_LIST_FILE.*line 2/);
+      expect(() => resolve(overrides)).not.toThrow(/secret-/);
     });
   });
 

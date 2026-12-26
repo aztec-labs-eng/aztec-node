@@ -8,6 +8,7 @@ import { SecretValue } from '@aztec-labs/foundation/config';
 import { sha256ToField } from '@aztec-labs/foundation/crypto/sha256';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { inspect } from '@aztec-labs/foundation/inspect';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { type PromiseWithResolvers, promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
@@ -64,6 +65,7 @@ import { ArgsLookups } from './args-lookups.js';
 import { RelayCallAssembler } from './call-assembler.js';
 import { RelayCallSimulator } from './call-simulator.js';
 import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
+import { createCallScreener } from './factory.js';
 import { HttpHandler } from './http-handler.js';
 import { L1RelaySender, type RelaySpendLimit } from './l1-relay-sender.js';
 import { CanonicalL1State } from './l1-state.js';
@@ -77,8 +79,10 @@ import { RelayWorker } from './relay-worker.js';
 import { RequestReservations } from './request-reservations.js';
 import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } from './request-store.js';
 import { L1ResolverHandler } from './resolver-handler.js';
+import type { RelayScreeningConfig } from './screening-config.js';
 import { FakeAppServer, createTestConnector } from './test/fake_app_server.js';
 import { FakePrivateEndpoint } from './test/fake_private_endpoint.js';
+import { FakeScreeningService } from './test/fake_screening_service.js';
 import { TestL2Chain } from './test/l2_chain.js';
 import { TestOxideChain, TestOxideDeployment, deployOxideAdapter } from './test/oxide_deployment.js';
 import { type RelayL1, getTokens, setVaultFunds, startRelayL1 } from './test/relay_l1.js';
@@ -117,6 +121,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
   jest.setTimeout(120_000);
 
   const log = createLogger('relayer:test:execution');
+  const workerLog = createLogger('relayer:test:execution:worker');
   const genesisHash = BlockHash.random();
   const payee = EthAddress.fromNumber(0xfee);
   const keys = [2, 3].map(addressIndex =>
@@ -157,6 +162,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       spendLimit?: RelaySpendLimit;
       maxGwei?: number;
       signTimeoutMs?: number;
+      screening?: RelayScreeningConfig;
     };
     /** All that was signed, even if it was not sent. */
     let recorded: Map<Hex, L1Attempt>;
@@ -327,12 +333,13 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         sender,
         assembler: new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup }),
         lookups: new ArgsLookups(handlers, dateProvider),
-        simulator: new RelayCallSimulator(),
+        simulator: new RelayCallSimulator(options.screening && createCallScreener(options.screening, dateProvider)),
         blockSource: { getL2Tips, getBlockData: (query: BlockQuery) => chain.getBlockData(query) },
         getL1State,
         config: resolveRelayWorkerConfig(),
         telemetry: metrics,
         dateProvider,
+        log: workerLog,
         pollIntervalMs,
       });
       await pool.start(deployment);
@@ -1344,6 +1351,95 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       await expectFinished(request);
       const [{ gas, maxFeePerGas }] = await getSentCalls();
       expect(spends.at(-1)).toEqual(gas! * maxFeePerGas!);
+    });
+
+    describe('with screening', () => {
+      const { URL_SECRET, API_KEY } = FakeScreeningService;
+      let service: FakeScreeningService;
+      let logged: unknown[];
+
+      beforeEach(async () => {
+        logged = [];
+        for (const level of ['error', 'warn', 'info', 'verbose', 'debug', 'trace'] as const) {
+          jest.spyOn(workerLog, level).mockImplementation((...args: unknown[]) => void logged.push(args));
+        }
+        service = await FakeScreeningService.start();
+      });
+
+      afterEach(async () => {
+        const { host } = new URL(service.url);
+        await service.stop();
+        jest.restoreAllMocks();
+        const exported = JSON.stringify(await metrics.collect());
+        const printed = `${inspect(logged)} ${inspect(options)} ${JSON.stringify(options.screening)}`;
+        expect(logged.length).toBeGreaterThan(0);
+        expect(exported + printed).not.toMatch(new RegExp(`${URL_SECRET}|${API_KEY}|${host}`));
+      });
+
+      const useScreening = async (method: 'simulateV1' | 'trace', denylist: Hex[]) => {
+        options.screening = {
+          maxAddresses: 20,
+          denylist: new Set(denylist),
+          service: { url: new SecretValue(service.url), apiKey: new SecretValue(API_KEY) },
+          tracer: method === 'trace' ? { rpcUrls: [l1.rpcUrl] } : undefined,
+        };
+        await restart();
+      };
+
+      it.each(['simulateV1', 'trace'] as const)(
+        'executes a request that the list and the service accept with %s',
+        async method => {
+          await useScreening(method, [EthAddress.random().toString()]);
+          const request = await addRequest();
+          await act();
+          expect(getSent()).toHaveLength(1);
+          expect(service.asked).toContain(target.toString());
+          await expectFinished(request);
+        },
+      );
+
+      it('signs nothing while the service is broken, goes on with the rest, and recovers', async () => {
+        await useScreening('simulateV1', [EthAddress.random().toString()]);
+        service.respond = res => res.writeHead(503).end(`${service.url} ${API_KEY}`);
+        const request = await addRequest();
+        await act();
+        await mine(3);
+        expect(recorded.size).toEqual(0);
+        expect(service.requests.length).toBeGreaterThan(0);
+        const { isWorking, lastError } = stack.worker.getHealth();
+        expect(isWorking).toBe(false);
+        expect(lastError?.message).toContain('screening service');
+        // The pool follows L1, and the accounts are free for what the vault owes.
+        expect(stack.pool.getHeadNumber()).toEqual(await l1.publicClient.getBlockNumber({ cacheTime: 0 }));
+        expect(stack.pool.getFreeAccounts()).toHaveLength(2);
+
+        service.respond = undefined;
+        await expectFinished(request);
+        expect(stack.worker.getHealth().isWorking).toBe(true);
+      });
+
+      it('signs nothing for a target that is in the list, and does not tell the service', async () => {
+        await useScreening('simulateV1', [target.toString()]);
+        await addRequest();
+        await act();
+        await mine(5);
+        expect(recorded.size).toEqual(0);
+        expect(service.requests).toEqual([]);
+        expect(stack.worker.getHealth().isWorking).toBe(true);
+      });
+
+      it('does not ask again about the same addresses when a transaction misses its block', async () => {
+        await useScreening('simulateV1', []);
+        setBehavior('drops');
+        const request = await addRequest();
+        await act();
+        const { asked } = service;
+        await mine(3);
+        expect(getSent().length).toBeGreaterThan(1);
+        expect(service.asked).toEqual(asked);
+        setBehavior('includes');
+        await expectFinished(request);
+      });
     });
   });
 });
