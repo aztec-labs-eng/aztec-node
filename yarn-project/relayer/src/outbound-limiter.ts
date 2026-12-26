@@ -1,5 +1,5 @@
 import type { DateProvider } from '@aztec-labs/foundation/timer';
-import { getDomain } from 'tldts';
+import { parse } from 'tldts';
 
 export type OutboundRateLimits = {
   /** Most requests at a time. */
@@ -97,9 +97,9 @@ export class OutboundLimiter {
  * provider in the list do not share theirs. A name that is a suffix itself, such as `github.io`, is a destination alone.
  */
 function getDestination(hostname: string): string {
-  const name = hostname.replace(/\.$/, '');
   // Without the validation, it finds the domain of names that are not valid for a host but that a DNS server can still
   // resolve. They would have limits of their own otherwise.
   const options = { allowPrivateDomains: true, extractHostname: false, validateHostname: false };
-  return getDomain(name, options) ?? name;
+  const { domain, publicSuffix } = parse(hostname, options);
+  return domain ?? publicSuffix ?? hostname;
 }

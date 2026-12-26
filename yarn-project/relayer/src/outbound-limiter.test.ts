@@ -63,6 +63,7 @@ describe('OutboundLimiter', () => {
     ['names with characters that are not of a host name', 'a_1.evil.test', '-b!.evil.test'],
     ['names with labels that are too long', `${'a'.repeat(64)}.evil.test`, `${'b'.repeat(64)}.evil.test`],
     ['a suffix and itself', 'github.io', 'github.io'],
+    ['a suffix with more dots around it', 'github.io', '.github.io..'],
     ['a name without dots and itself', 'intranet', 'intranet'],
   ])('takes %s for the same destination', (_, first, second) => {
     const limiter = makeLimiter({ maxConcurrentPerDestination: 1 });

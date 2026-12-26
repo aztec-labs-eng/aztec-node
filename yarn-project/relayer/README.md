@@ -240,7 +240,7 @@ The list is the one in the pinned version of `tldts`, and the relayer never down
 
 An attacker can still:
 
-- Use up the slots with many apps and domains, each with slow servers. Many accounts of a hosting provider in the list count as many domains. An attempt takes one for 5 seconds at most, and each 8 attempts cost a relay request.
+- Use up the slots with many apps and domains, each with slow servers. The names that hosting and dynamic DNS providers in the list give away count as domains. An attempt takes one for 5 seconds at most, and each 8 attempts cost a relay request.
 - Slow down the lookups of other apps at the same destination, by making requests to it.
 - Make the relayer open connections to port 443 of any public address, including those of the operator. It only sends something after it verifies a certificate for the name in the URL.
 - Send useless TLS records for the 5 seconds of an attempt, since the limits of size count what is in them. They take bandwidth, and no memory.
