@@ -57,11 +57,32 @@ describe('OutboundLimiter', () => {
     ['subdomains', 'a.evil.test', 'b.c.evil.test'],
     ['a domain and its subdomains', 'evil.test', 'a.evil.test'],
     ['a name with a dot at the end', 'evil.test', 'evil.test.'],
+    ['names under a domain of a country', 'a.example.co.uk', 'b.example.co.uk'],
+    ['names of a customer of a hosting provider', 'a.alice.github.io', 'alice.github.io'],
+    ['names in another alphabet', 'a.例子.公司.cn', 'b.例子.公司.cn'],
+    ['names with characters that are not of a host name', 'a_1.evil.test', '-b!.evil.test'],
+    ['names with labels that are too long', `${'a'.repeat(64)}.evil.test`, `${'b'.repeat(64)}.evil.test`],
+    ['a suffix and itself', 'github.io', 'github.io'],
+    ['a name without dots and itself', 'intranet', 'intranet'],
   ])('takes %s for the same destination', (_, first, second) => {
     const limiter = makeLimiter({ maxConcurrentPerDestination: 1 });
-    limiter.tryAcquire('app', first);
-    expect(limiter.tryAcquire('app', second).status).toBe('busy');
+    limiter.tryAcquire('app', getHostname(first));
+    expect(limiter.tryAcquire('app', getHostname(second)).status).toBe('busy');
   });
+
+  it.each([
+    ['domains of a country', 'a.example.co.uk', 'a.another.co.uk'],
+    ['customers of a hosting provider', 'alice.github.io', 'bob.github.io'],
+    ['domains in another alphabet', 'a.例子.公司.cn', 'a.例え.公司.cn'],
+    ['a suffix and the names under it', 'github.io', 'alice.github.io'],
+  ])('takes %s for different destinations', (_, first, second) => {
+    const limiter = makeLimiter({ maxConcurrentPerDestination: 1 });
+    limiter.tryAcquire('app', getHostname(first));
+    expect(limiter.tryAcquire('app', getHostname(second)).status).toBe('admitted');
+  });
+
+  /** Returns a name as the client gets it from a URL. */
+  const getHostname = (name: string) => new URL(`https://${name}`).hostname;
 
   it('limits the rate of a destination after a burst, and says when to come back', () => {
     const limiter = makeLimiter({ destinationIntervalMs: 500, destinationBurst: 3 });

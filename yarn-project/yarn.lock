@@ -2057,6 +2057,7 @@ __metadata:
     "@types/node": "npm:^22.15.17"
     "@typescript/native-preview": "npm:7.0.0-dev.20260113.1"
     jest: "npm:^30.0.0"
+    tldts: "npm:7.6.9"
     ts-node: "npm:^10.9.1"
     tslib: "npm:^2.4.0"
     typescript: "npm:^5.3.3"
@@ -22033,6 +22034,24 @@ __metadata:
   version: 3.2.0
   resolution: "tinyrainbow@npm:3.2.0"
   checksum: 10/27089c12ad4b18439fbdd651bf9d076584aad9b2a36da36ba841d6bd31156f5489e15497b2377162478277cb89cf6ea6a323be401fd9d55794a6963b65fe55d4
+  languageName: node
+  linkType: hard
+
+"tldts-core@npm:^7.6.9":
+  version: 7.6.9
+  resolution: "tldts-core@npm:7.6.9"
+  checksum: 10/11647c26ddc98b708412daf1bd331fb0c501973b08c0261d5e124d1152f0c581eb5787b6448a14634aa87fc3b1fcd2dc42d93e81f04bee12f651c99593c88d0b
+  languageName: node
+  linkType: hard
+
+"tldts@npm:7.6.9":
+  version: 7.6.9
+  resolution: "tldts@npm:7.6.9"
+  dependencies:
+    tldts-core: "npm:^7.6.9"
+  bin:
+    tldts: bin/cli.js
+  checksum: 10/cc32f690455193a4cd6965c91b0a7f010da78bcdb97b1a28340ed12cc2474581399868357b857d287bfa37729cd8a029bc95a0055dd3418340aeb1c8f328889e
   languageName: node
   linkType: hard
 

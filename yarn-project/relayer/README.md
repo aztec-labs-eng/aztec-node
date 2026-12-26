@@ -221,7 +221,16 @@ Some requests need arguments from a server, and the app chooses its URL, directl
 
 **Attempts.** A relay request has 8 in its whole life, over all its servers, retries and callbacks. The store records each before the request leaves, so neither a crash nor a reorg gives more. A lookup before the relay request can be executed leaves one for later. The record goes away with the relay request, so one that the store dropped because it was full starts again if another block includes it.
 
-**Limits for all apps together.** There are 32 requests at a time at most, 4 for the same app and 8 to the same destination, and each destination gets 2 per second after a burst of 10. The client never waits: a request over a limit fails with `busy`, says when to come back, and does not use up an attempt. A destination is the last two labels of the host name, since whoever has a domain can make any number of names under it. So the names under a shared suffix, such as `co.uk` or the domain of a hosting provider, share their limits.
+**Limits for all apps together.** There are 32 requests at a time at most, 4 for the same app and 8 to the same destination, and each destination gets 2 per second after a burst of 10. The client never waits: a request over a limit fails with `busy`, says when to come back, and does not use up an attempt. A destination is a registrable domain, since whoever has a domain can make any number of names under it. It comes from the public suffix list, with its private suffixes too:
+
+| Host name | Destination |
+|---|---|
+| `a.example.com`, `b.example.com` | `example.com` |
+| `a.example.co.uk` | `example.co.uk` |
+| `alice.github.io`, `x.alice.github.io` | `alice.github.io` |
+| A suffix itself, such as `github.io` | That name alone, without the names under it |
+
+The list is the one in the pinned version of `tldts`, and the relayer never downloads another. The customers of a provider that is not in it share their limits.
 
 **Errors.** An `OutboundError` has a `reason`, and `retryAfterMs` if the same request can have another result later: after a timeout, a failure of the connection, or a status of 408, 425, 429 or 5xx. That is 5 seconds after the first attempt and three times as long after each one, up to an hour, with a random part. A longer `Retry-After` of the server counts, up to an hour too. Whoever calls decides if it tries again. Error messages have nothing that the app or the server chose.
 
@@ -231,7 +240,7 @@ Some requests need arguments from a server, and the app chooses its URL, directl
 
 An attacker can still:
 
-- Use up the slots with many apps and domains, each with slow servers. An attempt takes one for 5 seconds at most, and each 8 attempts cost a relay request.
+- Use up the slots with many apps and domains, each with slow servers. Many accounts of a hosting provider in the list count as many domains. An attempt takes one for 5 seconds at most, and each 8 attempts cost a relay request.
 - Slow down the lookups of other apps at the same destination, by making requests to it.
 - Make the relayer open connections to port 443 of any public address, including those of the operator. It only sends something after it verifies a certificate for the name in the URL.
 - Send useless TLS records for the 5 seconds of an attempt, since the limits of size count what is in them. They take bandwidth, and no memory.

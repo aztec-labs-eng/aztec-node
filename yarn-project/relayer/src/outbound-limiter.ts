@@ -1,4 +1,5 @@
 import type { DateProvider } from '@aztec-labs/foundation/timer';
+import { getDomain } from 'tldts';
 
 export type OutboundRateLimits = {
   /** Most requests at a time. */
@@ -91,9 +92,14 @@ export class OutboundLimiter {
 }
 
 /**
- * Returns what shares the limits of a destination: the last two labels of the name, since whoever has a domain can make
- * any number of names under it. Names of different owners under a suffix such as `co.uk` share them too.
+ * Returns what shares the limits of a destination: the registrable domain of the name, since whoever has a domain can make
+ * any number of names under it. It comes from the public suffix list, with its private part, so the customers of a hosting
+ * provider in the list do not share theirs. A name that is a suffix itself, such as `github.io`, is a destination alone.
  */
 function getDestination(hostname: string): string {
-  return hostname.replace(/\.$/, '').split('.').slice(-2).join('.');
+  const name = hostname.replace(/\.$/, '');
+  // Without the validation, it finds the domain of names that are not valid for a host but that a DNS server can still
+  // resolve. They would have limits of their own otherwise.
+  const options = { allowPrivateDomains: true, extractHostname: false, validateHostname: false };
+  return getDomain(name, options) ?? name;
 }

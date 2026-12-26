@@ -62,6 +62,7 @@
     "@aztec-labs/relay-lib": "workspace:^",
     "@aztec-labs/stdlib": "workspace:^",
     "@aztec-labs/telemetry-client": "workspace:^",
+    "tldts": "7.6.9",
     "tslib": "^2.4.0",
     "undici": "^6.29.0",
     "viem": "2.57.1",
