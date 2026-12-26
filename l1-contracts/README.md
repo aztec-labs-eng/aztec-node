@@ -49,20 +49,52 @@ The sources of the protocol contracts, OpenZeppelin and forge-std come from the 
 
 ## Deploying the relay contracts
 
-`RelayDeployer` creates a `RelayVault` and its first `RelayExecutor` from its constructor. Neither can be upgraded, and the ledger on L2, the vault and the executor know each other for good. So the order matters:
+`RelayDeployer` creates a `RelayVault` and its first `RelayExecutor` from its constructor. Neither can be upgraded, and the ledger on L2, the vault and the executor know each other for good. So the order matters, and `aztec relay-contracts` follows it:
 
-1. Choose an account for this only, without code (no EIP-7702 delegation) or pending transactions. Predict the address of the vault from it and its next nonce. In TypeScript, use `computeRelayContractAddresses` of `@aztec-labs/relay-lib`.
-2. Compute the address that the ledger will have on L2. Its `immutables_hash` is the address of the vault. Keep every other value of the instance too, such as its salt and class: without them, nobody can deploy the ledger at that address.
-3. Check the rollup, the token, the governance and the instance of the ledger with the lists below, since a mistake in any of them needs a new deployment.
-4. Deploy `RelayDeployer` with the rollup, the ledger, the governance and the predicted vault. The account has to send the transaction itself, without a recipient: a factory or a multisig leads to other addresses. A failed transaction uses the nonce too, so go back to the first step.
-5. Wait until the transaction is finalized, and go through the whole checklist.
-6. Only then deploy the ledger. Go through its list before anyone deposits real funds.
+1. Choose an account for this only, without code (no EIP-7702 delegation) or pending transactions. The addresses depend on it and on its next nonce.
+2. **Prepare.** This computes all the addresses, and saves them in a manifest with everything that the ledger needs. It sends nothing.
 
-The deployment takes about 5M gas before Amsterdam, and about 35M with its rules, nearly all of it for the size of the code. Simulate it with the rules of the chain, and set a gas limit with some margin: some tools estimate with older rules, and some nodes and wallets limit the gas of a transaction.
+   ```bash
+   aztec relay-contracts prepare --l1-rpc-urls <urls> --l1-chain-id <id> --account <address> \
+     --rollup <address> --rollup-version <version> --governance <address> --registry-address <address> \
+     --manifest relay.json
+   ```
+
+3. Check the rollup, the token and the governance of the manifest with the lists below, since a mistake in any of them needs a new deployment. **Keep a copy of the manifest**: without it, it is hard to deploy the ledger that the vault is for.
+4. **Deploy on L1.** The account sends one transaction by itself, without a recipient: a factory or a multisig leads to other addresses. Its key goes in `PRIVATE_KEY` or `MNEMONIC`, or in the options with the same names.
+
+   ```bash
+   aztec relay-contracts deploy --l1-rpc-urls <urls> --manifest relay.json
+   ```
+
+   If it stops, run it again with the same manifest: it never deploys twice. If the transaction fails, its nonce is used too, and the command says to prepare another manifest.
+5. **Verify** once the transaction is final, and do the rest of the checklist by hand. The command says what is left.
+
+   ```bash
+   aztec relay-contracts verify --new --l1-rpc-urls <urls> --registry-address <address> --manifest relay.json
+   ```
+
+6. **Deploy the ledger on L2.** The command verifies the L1 contracts again, and refuses if anything is wrong. Any L2 account with Fee Juice can pay. Its key goes in `SECRET_KEY`, or in `--secret-key`.
+
+   ```bash
+   aztec relay-contracts deploy-ledger --l1-rpc-urls <urls> --node-url <url> --registry-address <address> --manifest relay.json
+   ```
+
+7. Go through the list of the ledger before anyone deposits real funds. Then add the manifest to the table of `@aztec-labs/relay-lib`, where apps find it.
+
+Anyone can check a deployment, with its manifest or only with the address of its vault, using the release that deployed it:
+
+```bash
+aztec relay-contracts verify --l1-rpc-urls <urls> --node-url <url> --registry-address <address> --vault <address> --from-block <block>
+```
+
+The deployment takes about 5M gas before Amsterdam, and about 35M with its rules, nearly all of it for the size of the code. The command simulates it with the rules of the chain, so the RPC has to support `eth_simulateV1` with that gas.
+
+The address of the ledger depends on its class, and so on the exact bytecode that the compiler made. `deploy` and `deploy-ledger` refuse a manifest with another class than the one of the release, so do every step with the same release.
 
 ### Checklist
 
-Read everything from the chain, and compare it with values from another source than the deployment script.
+`aztec relay-contracts verify` checks everything here, other than what is marked as *by hand*. For those, read from the chain, and compare with values from another source than the manifest.
 
 **Code**
 
@@ -75,7 +107,7 @@ Read everything from the chain, and compare it with values from another source t
 
 - [ ] `ROLLUP` is the canonical rollup of the network, and `VERSION`, `INBOX`, `OUTBOX` and `AZTEC` are what that rollup returns.
 - [ ] `LEDGER` is the computed address of the ledger.
-- [ ] `GOVERNANCE` is the intended account, exists on this chain, and can make calls. It can never be changed.
+- [ ] *By hand:* `GOVERNANCE` is the intended account, exists on this chain, and can make calls. It can never be changed.
 - [ ] `DOMAIN` and `WITHDRAWAL_DOMAIN` are the values that `computeRelayDomain` and `computeWithdrawalDomain` of `relay-lib` return for this deployment.
 - [ ] `getExecutionAuthority(0)` is the executor. The vault has no other `ExecutionAuthorityRegistered` event up to the latest block.
 - [ ] `getFeePolicy` returns zeros for the largest `uint40`, which also covers the fees that are already scheduled. The vault has no `FeePolicyScheduled` event up to the latest block.
@@ -83,30 +115,29 @@ Read everything from the chain, and compare it with values from another source t
 **Executor**
 
 - [ ] `ROLLUP`, `VERSION`, `OUTBOX`, `LEDGER` and `DOMAIN` are the same as in the vault, `VAULT` is the vault, and `AUTHORITY_ID` is zero.
-- [ ] No contract or account of this deployment, the protocol or its governance gives it funds, allowances or permissions, and none ever will. It makes any call that anyone asks for, so anyone could use them. Tokens that a stranger sends to it do no harm.
+- [ ] *By hand:* No contract or account of this deployment, the protocol or its governance gives it funds, allowances or permissions, and none ever will. It makes any call that anyone asks for, so anyone could use them. Tokens that a stranger sends to it do no harm.
 
 **AZTEC token**
 
-- [ ] Its code, and the code behind it if it is a proxy, transfers exact amounts. It has no pause, no fees, no hooks, and no restrictions on senders or recipients. Nobody can add them later.
+- [ ] *By hand:* Its code, and the code behind it if it is a proxy, transfers exact amounts. It has no pause, no fees, no hooks, and no restrictions on senders or recipients. Nobody can add them later.
 
 **Ledger**
 
 - [ ] The address of its instance is `LEDGER`, and its `immutables_hash` is the address of the vault.
 - [ ] Its original and current classes are the one built from the release commit. Its initialization hash is zero, and its public keys are the default ones.
-- [ ] Once it is deployed, a small deposit becomes the balance of an app, a request of that app is executed and settled, and a withdrawal brings back the rest.
+- [ ] *By hand:* Once it is deployed, a small deposit becomes the balance of an app, a request of that app is executed and settled, and a withdrawal brings back the rest.
 
 ## Deploying the proof forwarder
 
 The vault pays the tip for a fast proof only if it knows about the proof in time. `RelayProofForwarder` submits a proof to the rollup and records it in the vault, in one transaction. A prover node uses it if `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` has its address: see the README of `yarn-project/prover-node`.
 
-It belongs to a vault, and takes the rollup from it. It has no owner, state or funds, and anyone can use it, so one per vault is enough. Anyone can deploy it once the vault exists, from any account:
+It belongs to a vault, and takes the rollup from it. It has no owner, state or funds, and anyone can use it, so one per vault is enough. Anyone can deploy it once the vault exists, from any account, with its key in `PRIVATE_KEY` or `MNEMONIC`:
 
 ```bash
-forge create src/relay/RelayProofForwarder.sol:RelayProofForwarder \
-  --rpc-url <url> --private-key <key> --broadcast --constructor-args <vault>
+aztec relay-contracts deploy-forwarder --l1-rpc-urls <urls> --manifest relay.json
 ```
 
-The output has its address, as `Deployed to`. Check that its code is the `deployedBytecode` of the release, other than the immutable values, and that its `VAULT` and `ROLLUP` are the intended ones.
+It prints the address, and adds it to the manifest. The address comes from the bytecode and the vault, through the [deterministic deployment proxy](https://github.com/Arachnid/deterministic-deployment-proxy), so running it again finds the same contract. `aztec relay-contracts verify` then checks its code, its vault and its rollup too.
 
 - **The proof comes first.** If the rollup rejects a proof, the transaction fails with the same error. If the vault fails to record it, the proof stays, and the forwarder emits `ProofNotRecorded`. Anyone can then call `recordProvenCheckpoint` of the vault.
 - **The prover is the one in the proof.** The rollup never looks at who calls it, so the forwarder changes nothing about rewards.
