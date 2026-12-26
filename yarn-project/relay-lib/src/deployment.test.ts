@@ -1,6 +1,7 @@
 import { type Anvil, startAnvil } from '@aztec-labs/ethereum/test';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import {
+  OxideWithdrawalAdapterBytecode,
   RelayDeployerAbi,
   RelayDeployerBytecode,
   RelayExecutorAbi,
@@ -9,16 +10,30 @@ import {
   RelayVaultAbi,
 } from '@aztec-labs/l1-contracts.js';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { type Hex, createTestClient, http, publicActions, toFunctionSelector, walletActions } from 'viem';
+import {
+  type Hex,
+  concat,
+  createTestClient,
+  http,
+  publicActions,
+  toFunctionSelector,
+  walletActions,
+  zeroHash,
+} from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
 import { computeRelayDomain, computeWithdrawalDomain } from './commitments.js';
-import { type RelayContractAddresses, computeRelayContractAddresses } from './deployment.js';
+import {
+  OXIDE_WITHDRAWAL_ADAPTER_ADDRESS,
+  type RelayContractAddresses,
+  computeRelayContractAddresses,
+} from './deployment.js';
 import { RelayCodecError } from './errors.js';
 
 const PRIVATE_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
 const OTHER_PRIVATE_KEY = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
+const DETERMINISTIC_DEPLOYMENT_PROXY = '0x4e59b44847b379578588920ca78fbf26c0b4956c';
 const ROLLUP_VERSION = 6;
 const LEDGER = AztecAddress.fromNumberUnsafe(0x1ed6e4);
 const GOVERNANCE = EthAddress.fromNumber(0x90f);
@@ -91,6 +106,15 @@ describe.each(['prague', 'amsterdam'])('relay deployment with the rules of %s', 
     const { contractAddress } = await deploy(addresses.vault);
     expect(EthAddress.fromString(contractAddress!)).toEqual(addresses.deployer);
     await checkDeployed(addresses);
+  });
+
+  it('knows the address of the adapter for Oxide', async () => {
+    const address = OXIDE_WITHDRAWAL_ADAPTER_ADDRESS.toString();
+    expect(await client.getCode({ address })).toBeUndefined();
+    const data = concat([zeroHash, OxideWithdrawalAdapterBytecode]);
+    const hash = await client.sendTransaction({ to: DETERMINISTIC_DEPLOYMENT_PROXY, data });
+    await client.waitForTransactionReceipt({ hash });
+    expect(await client.getCode({ address })).toBeDefined();
   });
 
   it('needs new addresses after a failed deployment', async () => {

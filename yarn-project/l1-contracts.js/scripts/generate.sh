@@ -8,10 +8,14 @@ contracts=(
   IAztecInbox
   IAztecOutbox
   IAztecRollup
+  IOxidePortal
   IRelayExecutor
   IRelayExecutorMetadata
   IRelayResolver
   IRelayVault
+  OxidePortalMock
+  OxideTeeRegistryMock
+  OxideWithdrawalAdapter
   RelayDeployer
   RelayExecutor
   RelayPortalMock

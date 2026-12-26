@@ -13,6 +13,12 @@ export type RelayContractAddresses = {
 };
 
 /**
+ * Address of `OxideWithdrawalAdapter` on every chain, which is the target of requests that withdraw from Oxide. It
+ * comes from the bytecode of the contract, the deterministic deployment proxy and a salt of zero.
+ */
+export const OXIDE_WITHDRAWAL_ADAPTER_ADDRESS = EthAddress.fromString('0x92ccB410B8d715Cf5ac9f51a67776Fc8f55557f6');
+
+/**
  * Predicts the addresses of the contracts that an account deploys with `RelayDeployer`, in a transaction without a
  * recipient. The address of the ledger on L2 depends on the one of the vault, so it has to be known in advance.
  * @param account - The account that sends the transaction.

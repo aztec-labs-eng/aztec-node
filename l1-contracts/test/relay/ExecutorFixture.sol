@@ -14,12 +14,6 @@ import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {RollupFixture} from "./RollupFixture.sol";
 
-/// @notice The last argument of a target that takes both witnesses and resolved arguments
-struct RelayInputs {
-  OutboxWitness[] witnesses;
-  bytes relayerResolvedArgs;
-}
-
 /// @notice Deploys the executor on a rollup, and builds requests for it
 abstract contract ExecutorFixture is RollupFixture {
   bytes32 internal constant LEDGER = bytes32(uint256(0x1ed6e4));
@@ -229,6 +223,13 @@ abstract contract ExecutorFixture is RollupFixture {
     witness = OutboxWitness({epoch: 17, numCheckpointsInEpoch: 8, leafIndex: 3, path: new bytes32[](_pathLength)});
     for (uint256 i = 0; i < _pathLength; i++) {
       witness.path[i] = keccak256(abi.encode("sibling", i));
+    }
+  }
+
+  function slice(bytes memory _data, uint256 _start, uint256 _end) internal pure returns (bytes memory result) {
+    result = new bytes(_end - _start);
+    for (uint256 i = 0; i < result.length; i++) {
+      result[i] = _data[_start + i];
     }
   }
 }

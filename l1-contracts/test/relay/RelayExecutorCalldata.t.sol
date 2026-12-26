@@ -6,8 +6,8 @@ import {IRelayExecutor, RelayCall} from "@aztec-node/relay/interfaces/IRelayExec
 import {RelayCallLib} from "@aztec-node/relay/libraries/RelayCallLib.sol";
 import {RelayGasLib} from "@aztec-node/relay/libraries/RelayGasLib.sol";
 import {RelayRequestLib, RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
-import {OutboxWitness, RelayRequest} from "@aztec-node/relay/RelayTypes.sol";
-import {ExecutorFixture, RelayInputs} from "./ExecutorFixture.sol";
+import {OutboxWitness, RelayInputs, RelayRequest} from "@aztec-node/relay/RelayTypes.sol";
+import {ExecutorFixture} from "./ExecutorFixture.sol";
 import {RelayFixtures} from "./RelayFixtures.sol";
 
 interface ITargets {
@@ -417,13 +417,6 @@ contract RelayExecutorCalldataTest is ExecutorFixture, RelayFixtures {
 
   function decodeExecute(bytes memory _data) private pure returns (RelayCall memory, address) {
     return abi.decode(slice(_data, 4, _data.length), (RelayCall, address));
-  }
-
-  function slice(bytes memory _data, uint256 _start, uint256 _end) private pure returns (bytes memory result) {
-    result = new bytes(_end - _start);
-    for (uint256 i = 0; i < result.length; i++) {
-      result[i] = _data[_start + i];
-    }
   }
 
   function truncate(bytes memory _data, uint256 _length) private pure returns (bytes memory result) {

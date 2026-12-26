@@ -53,3 +53,13 @@ struct OutboxWitness {
   uint256 leafIndex;
   bytes32[] path;
 }
+
+/**
+ * @notice What the executor appends to a call whose target takes both the witnesses and the resolved arguments
+ * @param witnesses - The witnesses of the messages of the request, in order
+ * @param relayerResolvedArgs - The arguments that the relayer resolved. The request does not commit to them.
+ */
+struct RelayInputs {
+  OutboxWitness[] witnesses;
+  bytes relayerResolvedArgs;
+}

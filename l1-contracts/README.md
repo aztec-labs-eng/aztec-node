@@ -4,7 +4,7 @@ Solidity contracts that belong to this repository. The ones of the protocol, suc
 
 | Path | What it holds |
 |---|---|
-| `src/relay` | The contracts that execute and settle relay requests, and the one that deploys them |
+| `src/relay` | The contracts that execute and settle relay requests, the one that deploys them, and the target of requests that withdraw from Oxide |
 | `src/mock` | Contracts that only tests deploy, in Solidity or TypeScript |
 | `test` | Forge tests |
 
@@ -94,6 +94,19 @@ Read everything from the chain, and compare it with values from another source t
 - [ ] The address of its instance is `LEDGER`, and its `immutables_hash` is the address of the vault.
 - [ ] Its original and current classes are the one built from the release commit. Its initialization hash is zero, and its public keys are the default ones.
 - [ ] Once it is deployed, a small deposit becomes the balance of an app, a request of that app is executed and settled, and a withdrawal brings back the rest.
+
+## Deploying the adapter for Oxide
+
+Relay requests withdraw from Oxide portals through `OxideWithdrawalAdapter`. It has no constructor arguments, state or permissions, so one contract serves all the portals and executors of a chain, and it has the same address on all chains: `OXIDE_WITHDRAWAL_ADAPTER_ADDRESS` of `@aztec-labs/relay-lib`. Relayers only know that address, so a request for another copy of the contract is never executed.
+
+Anyone can deploy it, before or after the relay contracts, by sending its creation code to the [deterministic deployment proxy](https://github.com/Arachnid/deterministic-deployment-proxy) with a salt of zero:
+
+```bash
+cast send 0x4e59b44847b379578588920ca78fbf26c0b4956c \
+  "$(cast concat-hex "$(cast to-bytes32 0)" "$(forge inspect OxideWithdrawalAdapter bytecode)")"
+```
+
+The address depends on the bytecode, so any change to the contract or to the settings of the compiler moves it, and a test in `yarn-project/relay-lib` then fails. A new address needs a new deployment on every chain, and a release of the node. Requests for the old one are no longer executed after that release.
 
 ## TypeScript
 
