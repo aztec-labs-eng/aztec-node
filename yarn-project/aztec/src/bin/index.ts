@@ -7,6 +7,7 @@ import { enrichEnvironmentWithNetworkConfig } from '@aztec-labs/cli/config/netwo
 import { injectCommands as injectInfrastructureCommands } from '@aztec-labs/cli/infrastructure';
 import { injectCommands as injectL1Commands } from '@aztec-labs/cli/l1';
 import { injectCommands as injectMiscCommands } from '@aztec-labs/cli/misc';
+import { injectCommands as injectRelayCommands } from '@aztec-labs/cli/relay';
 import { injectCommands as injectValidatorKeysCommands } from '@aztec-labs/cli/validator_keys';
 import { getActiveNetworkName } from '@aztec-labs/foundation/config';
 import { createConsoleLogger, createLogger } from '@aztec-labs/foundation/log';
@@ -53,6 +54,7 @@ async function main() {
   program = injectBuilderCommands(program);
   program = injectInfrastructureCommands(program, userLog);
   program = injectL1Commands(program, userLog, debugLogger);
+  program = injectRelayCommands(program, userLog, debugLogger);
   program = injectAztecNodeCommands(program, userLog, debugLogger);
   program = injectMiscCommands(program, userLog);
   program = injectValidatorKeysCommands(program, userLog);

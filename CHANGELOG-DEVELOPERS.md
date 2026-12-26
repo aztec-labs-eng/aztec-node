@@ -423,6 +423,7 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### New features
 
+- **`aztec relay-contracts` deploys the contracts by which L2 contracts pay for L1 calls, and checks deployments.** `prepare` computes the addresses and saves them in a manifest, `deploy`, `deploy-forwarder` and `deploy-ledger` deploy the contracts on both chains and can be run again after a failure, and `verify` checks a deployment from its manifest or from the address of its vault. `verify` only reads, so anyone can use it before depositing funds. The README of `l1-contracts` has the steps.
 - **`aztec-wallet` passes a JSON array to a utility function that takes an `EphemeralArray`.** `aztec-wallet simulate f --args '[1, 2, 3]'` passes the array to `f(values: EphemeralArray<Field>)`, and each element is parsed as the array's element type, so an array of structs takes JSON objects. Values inside an array or struct argument can now be arrays or structs too, such as `'[[1, 2], [3, 4]]'` for a `[[Field; 2]; 2]`: they failed to parse before.
 
 #### Breaking changes

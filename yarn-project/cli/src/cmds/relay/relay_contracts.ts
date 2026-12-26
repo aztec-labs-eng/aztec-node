@@ -1,0 +1,128 @@
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import type { LogFn, Logger } from '@aztec-labs/foundation/log';
+import {
+  RelayDeploymentError,
+  deployProofForwarder,
+  deployRelayContracts,
+  findKnownDeployment,
+  prepareRelayDeployment,
+  readRelayDeployment,
+  verifyRelayDeployment,
+} from '@aztec-labs/relay-deployment';
+import { getRelayRelease } from '@aztec-labs/relay-deployment/ledger';
+import { serializeRelayManifest } from '@aztec-labs/relay-lib';
+import { createAztecNodeClient } from '@aztec-labs/stdlib/interfaces/client';
+
+import {
+  type SignerOptions,
+  createManifestFile,
+  getReadingClient,
+  getSigningClient,
+  readManifestFile,
+  reportChecks,
+  updateManifestFile,
+  withSafeErrors,
+} from './shared.js';
+
+type PrepareOptions = {
+  l1RpcUrls: string[];
+  chainId: number;
+  account: EthAddress;
+  rollup: EthAddress;
+  rollupVersion?: number;
+  governance: EthAddress;
+  registry?: EthAddress;
+  manifest: string;
+  log: LogFn;
+};
+
+/** Computes the addresses of a deployment and saves its manifest. */
+export function prepare({ l1RpcUrls, chainId, manifest: path, log, ...target }: PrepareOptions): Promise<void> {
+  return withSafeErrors(async () => {
+    const client = await getReadingClient(l1RpcUrls, chainId);
+    const actualChainId = await client.getChainId();
+    if (actualChainId !== chainId) {
+      throw new RelayDeploymentError('wrong_manifest', `The RPC is for L1 chain ${actualChainId} and not ${chainId}.`);
+    }
+    const manifest = await prepareRelayDeployment(client, target, await getRelayRelease());
+    await createManifestFile(path, manifest);
+    log(serializeRelayManifest(manifest));
+    log(
+      `Saved to ${path}. Nothing is deployed yet. Check the rollup and the governance, since they can never be changed, ` +
+        `and keep a copy of the file. Then run \`aztec relay-contracts deploy\` with it.`,
+    );
+  });
+}
+
+type DeployOptions = SignerOptions & {
+  l1RpcUrls: string[];
+  manifest: string;
+  log: LogFn;
+  debugLogger: Logger;
+};
+
+/** Deploys the L1 contracts of a manifest, or goes on with their deployment. */
+export function deploy({ l1RpcUrls, manifest: path, log, debugLogger, ...signer }: DeployOptions): Promise<void> {
+  return withSafeErrors(async () => {
+    const manifest = await readManifestFile(path);
+    const client = getSigningClient(l1RpcUrls, manifest.l1ChainId, signer);
+    const deployed = await deployRelayContracts(client, manifest, await getRelayRelease(), { log: debugLogger });
+    await updateManifestFile(path, manifest, deployed);
+    log(serializeRelayManifest(deployed));
+    log(
+      `The L1 contracts are deployed, and ${path} has their transaction. Once it is final, run \`aztec relay-contracts ` +
+        `verify --new\`, and do what it lists. Do not send any funds before the ledger is deployed too.`,
+    );
+  });
+}
+
+/** Deploys the proof forwarder of a manifest, if it is not there. */
+export function deployForwarder({ l1RpcUrls, manifest: path, log, debugLogger, ...signer }: DeployOptions) {
+  return withSafeErrors(async () => {
+    const manifest = await readManifestFile(path);
+    const client = getSigningClient(l1RpcUrls, manifest.l1ChainId, signer);
+    const deployed = await deployProofForwarder(client, manifest, await getRelayRelease(), { log: debugLogger });
+    await updateManifestFile(path, manifest, deployed);
+    log(`The proof forwarder is ${deployed.proofForwarder}. It is in ${path} too.`);
+  });
+}
+
+type VerifyOptions = {
+  l1RpcUrls: string[];
+  nodeUrl?: string;
+  registry?: EthAddress;
+  manifest?: string;
+  vault?: EthAddress;
+  fromBlock?: bigint;
+  isNew?: boolean;
+  json?: boolean;
+  log: LogFn;
+};
+
+/** Checks a deployment, given its manifest or its vault. */
+export function verify({ l1RpcUrls, nodeUrl, manifest: path, vault, fromBlock, log, json, ...options }: VerifyOptions) {
+  return withSafeErrors(async () => {
+    const client = await getReadingClient(l1RpcUrls);
+    const release = await getRelayRelease();
+    let manifest = path !== undefined ? await readManifestFile(path) : undefined;
+    let isManifestFromChain = false;
+    if (!manifest) {
+      if (!vault) {
+        throw new Error('Pass the manifest of the deployment, or the address of its vault.');
+      }
+      manifest = findKnownDeployment(await client.getChainId(), vault);
+      if (!manifest) {
+        if (fromBlock === undefined) {
+          throw new Error(
+            `This release does not know the vault ${vault}. Pass an L1 block from before its deployment.`,
+          );
+        }
+        isManifestFromChain = true;
+        manifest = await readRelayDeployment(client, vault, release, fromBlock);
+      }
+    }
+    const node = nodeUrl ? createAztecNodeClient(nodeUrl) : undefined;
+    const checks = await verifyRelayDeployment(client, manifest, release, { ...options, node, isManifestFromChain });
+    reportChecks(checks, log, json);
+  });
+}

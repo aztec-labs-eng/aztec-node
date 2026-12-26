@@ -8,10 +8,13 @@ async function getSponsoredFPCContract() {
   return SponsoredFPCContract;
 }
 
+/** Returns what a wallet needs to register the sponsored FPC. */
+export async function getSponsoredFPC() {
+  const { artifact } = await getSponsoredFPCContract();
+  const instance = await getContractInstanceFromInstantiationParams(artifact, { salt: new Fr(SPONSORED_FPC_SALT) });
+  return { instance, artifact };
+}
+
 export async function getSponsoredFPCAddress(): Promise<AztecAddress> {
-  const SponsoredFPCContract = await getSponsoredFPCContract();
-  const sponsoredFPCInstance = await getContractInstanceFromInstantiationParams(SponsoredFPCContract.artifact, {
-    salt: new Fr(SPONSORED_FPC_SALT),
-  });
-  return sponsoredFPCInstance.address;
+  return (await getSponsoredFPC()).instance.address;
 }
