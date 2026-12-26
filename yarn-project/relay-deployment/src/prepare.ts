@@ -4,8 +4,9 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import {
   OXIDE_WITHDRAWAL_ADAPTER_ADDRESS,
   type RelayManifest,
-  assertRelayManifest,
   computeRelayContractAddresses,
+  parseRelayManifest,
+  serializeRelayManifest,
 } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { type ContractInstancePreimage, computeContractAddressFromInstance } from '@aztec-labs/stdlib/contract';
@@ -64,8 +65,8 @@ export async function prepareRelayDeployment(
     ledger: await computeContractAddressFromInstance(ledgerInstance),
     ledgerInstance,
   };
-  assertRelayManifest(manifest);
-  return manifest;
+  // What is saved has to be readable later, when the contracts are there already.
+  return parseRelayManifest(serializeRelayManifest(manifest));
 }
 
 /**

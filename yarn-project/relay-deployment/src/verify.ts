@@ -2,6 +2,7 @@ import type { ViemClient } from '@aztec-labs/ethereum/types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { RelayDeployerAbi, RelayExecutorAbi, RelayProofForwarderAbi, RelayVaultAbi } from '@aztec-labs/l1-contracts.js';
 import {
+  OXIDE_WITHDRAWAL_ADAPTER_ADDRESS,
   type RelayManifest,
   computeRelayDomain,
   computeWithdrawalDomain,
@@ -140,7 +141,13 @@ class RelayVerifier {
       await this.checkContract('proof forwarder values', () => this.checkForwarder(manifest.proofForwarder!));
     }
     if (manifest.oxideAdapter) {
-      await this.checkCode('Oxide adapter code', manifest.oxideAdapter, 'oxideAdapter');
+      await this.checkCode(
+        'Oxide adapter code',
+        manifest.oxideAdapter,
+        'oxideAdapter',
+        !manifest.oxideAdapter.equals(OXIDE_WITHDRAWAL_ADAPTER_ADDRESS) &&
+          `it is ${manifest.oxideAdapter}, but relayers only use ${OXIDE_WITHDRAWAL_ADAPTER_ADDRESS}`,
+      );
     }
     await this.checkLedgerOnL2();
     this.listManualChecks();
@@ -185,10 +192,19 @@ class RelayVerifier {
     return BigInt(blockNumber);
   }
 
-  private async checkCode(name: RelayCheckName, address: EthAddress, contract: keyof typeof RELEASE_CODE) {
+  private async checkCode(
+    name: RelayCheckName,
+    address: EthAddress,
+    contract: keyof typeof RELEASE_CODE,
+    otherProblem?: Problem,
+  ) {
     const code = await this.client.getCode({ address: address.toString() });
     const mismatch = findCodeMismatch(code, RELEASE_CODE[contract]);
-    this.report(name, [mismatch && `at ${address}, ${mismatch}`], `${address} has the code of this release`);
+    this.report(
+      name,
+      [mismatch && `at ${address}, ${mismatch}`, otherProblem],
+      `${address} has the code of this release`,
+    );
   }
 
   private async checkDeployer() {
@@ -306,7 +322,11 @@ class RelayVerifier {
     const { executors, vault } = this.manifest;
     const events = await this.readVaultEvents('ExecutionAuthorityRegistered', deployedAt);
     const { read } = getContract({ address: vault.toString(), abi: RelayVaultAbi, client: this.client });
-    const problems: Problem[] = [];
+    const problems: Problem[] = [
+      this.options.isNew &&
+        (executors.length > 1 || events.some(({ args }) => args.id !== 0)) &&
+        'a new vault should only have executor 0',
+    ];
     for (const { authorityId, address } of executors) {
       problems.push(
         differs(`executor ${authorityId}`, await read.getExecutionAuthority([authorityId]), address),

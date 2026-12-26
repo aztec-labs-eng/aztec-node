@@ -1,12 +1,13 @@
 import { DEPLOYER_ADDRESS } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
 import { getExpectedAddress } from '@aztec-labs/ethereum/deploy-l1-contract';
 import type { ExtendedViemWalletClient, ViemClient } from '@aztec-labs/ethereum/types';
+import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { Timer } from '@aztec-labs/foundation/timer';
 import { RelayProofForwarderAbi, RelayProofForwarderBytecode } from '@aztec-labs/l1-contracts.js';
 import type { RelayManifest } from '@aztec-labs/relay-lib';
-import { type Hex, concatHex, zeroHash } from 'viem';
+import { type Hex, concatHex, keccak256, zeroHash } from 'viem';
 
 import { RELEASE_CODE, findCodeMismatch } from './code.js';
 import { DEFAULT_TIMEOUT_MS, type DeployRelayOptions, assertChain } from './deploy.js';
@@ -58,9 +59,20 @@ export async function deployProofForwarder(
     const nonce = await client.getTransactionCount({ address: client.account.address, blockTag: 'pending' });
     const data = concatHex([paddedSalt, calldata]);
     const { serializedTransaction } = await signTransaction(client, { to: DEPLOYER_ADDRESS, data, nonce });
-    const hash = await client.sendRawTransaction({ serializedTransaction });
+    const hash = keccak256(serializedTransaction);
+    try {
+      await client.sendRawTransaction({ serializedTransaction });
+    } catch (err) {
+      // The RPC may have accepted it even if it did not answer.
+      if (!(await client.getTransaction({ hash }).catch(() => undefined))) {
+        throw new RelayDeploymentError(
+          'not_included',
+          `Could not send the deployment: ${describeErrorWithoutUrls(err)} Run this again to continue.`,
+        );
+      }
+    }
     log?.info(`Sent the deployment of the proof forwarder`, { hash });
-    await waitUntilIncluded(client, hash, timeoutMs);
+    await waitUntilDeployed(client, proofForwarder, hash, timeoutMs);
   }
   const forwarderMismatch = findCodeMismatch(await client.getCode({ address }), RELEASE_CODE.forwarder);
   if (forwarderMismatch) {
@@ -73,14 +85,20 @@ export async function deployProofForwarder(
 }
 
 /**
- * Waits for the receipt of a transaction. The function of viem for this only asks again when there is a new block, and
- * misses the ones that come while it looks for a replacement of the transaction.
+ * Waits until the forwarder is deployed, by this transaction or by any other. It does not use the function of viem that
+ * waits for a receipt, which only asks again when there is a new block, and misses the ones that come while it looks for
+ * a replacement of the transaction.
  */
-async function waitUntilIncluded(client: ViemClient, hash: Hex, timeoutMs: number): Promise<void> {
+async function waitUntilDeployed(client: ViemClient, forwarder: EthAddress, hash: Hex, timeoutMs: number) {
   const timer = new Timer();
   while (timer.ms() < timeoutMs) {
-    if (await client.getTransactionReceipt({ hash }).catch(() => undefined)) {
+    // It has been sent, so a failure of the RPC is no reason to stop.
+    const receipt = await client.getTransactionReceipt({ hash }).catch(() => undefined);
+    if (await hasCode(client, forwarder).catch(() => false)) {
       return;
+    }
+    if (receipt?.status === 'reverted') {
+      throw new RelayDeploymentError('not_deployed', `The transaction ${hash} failed. Run this again to continue.`);
     }
     await sleep(client.pollingInterval);
   }

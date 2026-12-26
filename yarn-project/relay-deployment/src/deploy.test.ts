@@ -10,10 +10,11 @@ import { RelayRollupMockAbi, RelayRollupMockBytecode, RelayVaultAbi } from '@azt
 import { type RelayManifest, parseRelayManifest, serializeRelayManifest } from '@aztec-labs/relay-lib';
 import { computeContractAddressFromInstance } from '@aztec-labs/stdlib/contract';
 import { jest } from '@jest/globals';
-import { type Hex, encodeDeployData } from 'viem';
+import { type Hex, encodeDeployData, keccak256 } from 'viem';
 import { generatePrivateKey } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
+import { isSameHex } from './bindings.js';
 import { RELEASE_CODE } from './code.js';
 import { deployRelayContracts } from './deploy.js';
 import { computeProofForwarderAddress, deployProofForwarder } from './forwarder.js';
@@ -199,6 +200,41 @@ describe.each(['osaka', 'amsterdam'])('relay deployment with the rules of %s', h
       expect((await deployment).proofForwarder).toEqual(computeProofForwarderAddress(manifest.vault));
     });
 
+    it('finds the forwarder if the RPC takes its transaction but does not answer', async () => {
+      const manifest = await deploy(await prepare());
+      const send = client.sendRawTransaction;
+      jest.spyOn(client, 'sendRawTransaction').mockImplementationOnce(async args => {
+        await send(args);
+        throw new Error('No answer');
+      });
+      const { proofForwarder } = await deployProofForwarder(client, manifest, TEST_RELEASE, { timeoutMs: 5_000 });
+      expect(proofForwarder).toEqual(computeProofForwarderAddress(manifest.vault));
+    });
+
+    it('finds the forwarder if another account deploys it, and its own transaction is lost', async () => {
+      const manifest = await deploy(await prepare());
+      jest.spyOn(client, 'sendRawTransaction').mockImplementationOnce(async ({ serializedTransaction }) => {
+        await deployProofForwarder(owner, manifest, TEST_RELEASE);
+        return keccak256(serializedTransaction);
+      });
+      const { proofForwarder } = await deployProofForwarder(client, manifest, TEST_RELEASE, { timeoutMs: 2_000 });
+      expect(proofForwarder).toEqual(computeProofForwarderAddress(manifest.vault));
+    });
+
+    it('waits for the RPC if it has the receipt of the forwarder before its code', async () => {
+      const manifest = await deploy(await prepare());
+      const forwarder = computeProofForwarderAddress(manifest.vault).toString();
+      const getCode = client.getCode.bind(client);
+      let missing = 4;
+      jest
+        .spyOn(client, 'getCode')
+        .mockImplementation(args =>
+          isSameHex(args.address, forwarder) && missing-- > 0 ? Promise.resolve(undefined) : getCode(args),
+        );
+      const { proofForwarder } = await deployProofForwarder(client, manifest, TEST_RELEASE, { timeoutMs: 5_000 });
+      expect(proofForwarder?.toString()).toEqual(forwarder);
+    });
+
     it('finds the forwarder, no matter who deployed it', async () => {
       const manifest = await deploy(await prepare());
       const deployed = await deployProofForwarder(client, manifest, TEST_RELEASE);
@@ -210,6 +246,10 @@ describe.each(['osaka', 'amsterdam'])('relay deployment with the rules of %s', h
   });
 
   describe('refuses', () => {
+    it('to prepare a manifest that could not be read later', async () => {
+      await expect(prepare({ governance: EthAddress.ZERO })).rejects.toThrow(/wrong or unknown fields: governance/);
+    });
+
     it('an account with code', async () => {
       const manifest = await prepare();
       // As an EIP-7702 delegation leaves it.

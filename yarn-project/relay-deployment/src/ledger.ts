@@ -31,17 +31,9 @@ export async function deployRelayLedger(
   await assertLedgerAddress(manifest);
   assertManifestOfRelease(manifest, await getRelayRelease());
 
-  const { l1ChainId, rollup, rollupVersion, ledger, ledgerInstance } = manifest;
-  const info = await node.getNodeInfo();
-  const nodeRollup = info.l1ContractAddresses.rollupAddress;
-  if (info.l1ChainId !== l1ChainId || !nodeRollup.equals(rollup) || info.rollupVersion !== rollupVersion) {
-    throw new RelayDeploymentError(
-      'wrong_rollup',
-      `The node is for rollup ${nodeRollup} with version ${info.rollupVersion} on L1 chain ${info.l1ChainId}, and the ` +
-        `manifest for ${rollup} with version ${rollupVersion} on ${l1ChainId}.`,
-    );
-  }
+  await assertNodeOfRollup(node, manifest);
 
+  const { ledger, ledgerInstance } = manifest;
   if (await node.getContract(ledger)) {
     await wallet.registerContract(getLedgerInstance(manifest), RelayLedgerContractArtifact);
     return RelayLedgerContract.at(ledger, wallet);
@@ -57,4 +49,20 @@ export async function deployRelayLedger(
   }
   const { contract } = await deployment.send(options);
   return contract;
+}
+
+/** Fails if a node is not for the rollup of a manifest. */
+export async function assertNodeOfRollup(
+  node: Pick<AztecNode, 'getNodeInfo'>,
+  { l1ChainId, rollup, rollupVersion }: RelayManifest,
+): Promise<void> {
+  const info = await node.getNodeInfo();
+  const nodeRollup = info.l1ContractAddresses.rollupAddress;
+  if (info.l1ChainId !== l1ChainId || !nodeRollup.equals(rollup) || info.rollupVersion !== rollupVersion) {
+    throw new RelayDeploymentError(
+      'wrong_rollup',
+      `The node is for rollup ${nodeRollup} with version ${info.rollupVersion} on L1 chain ${info.l1ChainId}, and the ` +
+        `manifest for ${rollup} with version ${rollupVersion} on ${l1ChainId}.`,
+    );
+  }
 }

@@ -236,6 +236,22 @@ describe('relay deployment check', () => {
     expect(failures[0].detail).toMatch(/executor 3 is 0x0{40}/);
   });
 
+  it('fails for a new deployment that already has another executor', async () => {
+    await deployExecutor(3);
+    const found = await readRelayDeployment(client, manifest.vault, TEST_RELEASE, 1n);
+    expect(await findFailures(found, { isNew: true })).toEqual([
+      { name: 'executors', status: 'failed', detail: expect.stringMatching(/only have executor 0/) },
+    ]);
+  });
+
+  it('fails for an adapter for Oxide that is not where relayers look for it', async () => {
+    const oxideAdapter = EthAddress.random();
+    await cheatCodes.etch(oxideAdapter, RELEASE_CODE.oxideAdapter.code);
+    expect(await findFailures({ oxideAdapter })).toEqual([
+      { name: 'Oxide adapter code', status: 'failed', detail: expect.stringMatching(/relayers only use/) },
+    ]);
+  });
+
   it('fails for the forwarder of another vault', async () => {
     const failures = await findFailures({ proofForwarder: other.proofForwarder });
     expect(failures.map(({ name }) => name)).toEqual(['proof forwarder values']);
