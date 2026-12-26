@@ -5,7 +5,7 @@ import { type Hex, type Log, decodeErrorResult, isAddressEqual, parseAbi, parseE
 
 import type { AssembledRelayCall } from './call-assembler.js';
 import { CallParticipants } from './call-participants.js';
-import { priceRelayCall } from './call-price.js';
+import { type RelayPrice, priceRelayCall } from './call-price.js';
 import { describeError } from './errors.js';
 import type { CanonicalL1State, L1Fees, RelayTransaction } from './l1-state.js';
 import { PreparedRelayCall } from './prepared-call.js';
@@ -47,6 +47,13 @@ export interface RelayCallScreener {
   ): Promise<ScreeningVerdict>;
 }
 
+export type SimulateOptions = {
+  /** Throws a RelayRejectedError if the call earns too little. Called before the screener, which can cost more. */
+  assertWorthIt?: (price: RelayPrice, call: AssembledRelayCall) => void;
+  /** Stops the screener. */
+  signal?: AbortSignal;
+};
+
 /** Runs assembled calls as they would be mined, and returns the ones that can be sent. */
 export class RelayCallSimulator {
   private readonly slots = new Semaphore(MAX_CONCURRENT_SIMULATIONS);
@@ -68,22 +75,21 @@ export class RelayCallSimulator {
   /**
    * Simulates a call in the next L1 block, with all that its transaction will have except for the nonce. Never throws.
    * @param sender - The account that will sign it.
-   * @param signal - Stops the screener.
    */
   public simulate(
     call: AssembledRelayCall,
     sender: EthAddress,
     fees: L1Fees,
-    signal?: AbortSignal,
+    options: SimulateOptions = {},
   ): Promise<RelayResult<PreparedRelayCall>> {
-    return toRelayResult(() => this.trySimulate(call, sender, fees, signal));
+    return toRelayResult(() => this.trySimulate(call, sender, fees, options));
   }
 
   private async trySimulate(
     call: AssembledRelayCall,
     sender: EthAddress,
     fees: L1Fees,
-    signal?: AbortSignal,
+    { assertWorthIt, signal }: SimulateOptions,
   ): Promise<PreparedRelayCall> {
     const { executor: to, data, gasLimit, state } = call;
     const { maxFeePerGas, maxPriorityFeePerGas } = fees;
@@ -101,6 +107,7 @@ export class RelayCallSimulator {
       throw new RelayRejectedError('insufficient-funds', 'new-state', 'The sender cannot pay for the transaction');
     }
     const price = priceRelayCall(call, fees, execution);
+    assertWorthIt?.(price, call);
 
     const verdict = await this.screen(call, tx, participants, signal);
     if (verdict?.status === 'refused') {

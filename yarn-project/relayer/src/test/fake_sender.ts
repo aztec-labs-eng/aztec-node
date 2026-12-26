@@ -100,6 +100,7 @@ export class FakeSender implements RelaySender {
     const slot: RelaySendSlot = {
       account,
       fees: FEES,
+      assertWorthIt: () => {},
       send: (call, signal) => this.send(call, account, signal),
       [Symbol.dispose]: () => this.leased.delete(account.toString()),
     };

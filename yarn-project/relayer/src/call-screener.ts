@@ -4,7 +4,13 @@ import { type Hex, encodeEventTopics, isAddressEqual } from 'viem';
 import type { AssembledRelayCall } from './call-assembler.js';
 import type { CallParticipants } from './call-participants.js';
 import type { RelayCallScreener, ScreeningVerdict } from './call-simulator.js';
-import { type CallTrace, type CallTracer, TraceError, TraceGasLimitError, TraceTooLargeError } from './call-tracer.js';
+import {
+  type CallTrace,
+  type CallTracer,
+  TraceError,
+  TraceGasLimitError,
+  UntraceableCallError,
+} from './call-tracer.js';
 import type { CanonicalL1State, RelayTransaction } from './l1-state.js';
 import type { ScreeningService } from './screening-service.js';
 
@@ -55,11 +61,12 @@ export class CallScreener implements RelayCallScreener {
       throw new Error('The simulation did not look for the addresses of the call');
     } else if ('status' in participants) {
       return participants;
-    } else if (participants.isOverLimit) {
-      return { status: 'refused', reason: `More than ${maxAddresses} addresses take part in the call`, isFinal: false };
     }
     // The simulation only shows the target if it does something that leaves a log.
     participants.add(target);
+    if (participants.isOverLimit) {
+      return { status: 'refused', reason: `More than ${maxAddresses} addresses take part in the call`, isFinal: false };
+    }
 
     const addresses = participants.toArray();
     const listed = addresses.find(address => denylist?.has(address));
@@ -85,7 +92,7 @@ export class CallScreener implements RelayCallScreener {
       assertIsExecution(trace, call);
       return trace.participants;
     } catch (err) {
-      if (err instanceof TraceGasLimitError || err instanceof TraceTooLargeError) {
+      if (err instanceof UntraceableCallError) {
         return { status: 'refused', reason: err.message, isFinal: err instanceof TraceGasLimitError };
       }
       throw err;

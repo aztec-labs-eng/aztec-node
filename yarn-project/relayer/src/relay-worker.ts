@@ -618,7 +618,13 @@ export class RelayWorker implements RelayerComponent {
     if (signal.aborted) {
       return undefined;
     }
-    const simulated = await this.deps.simulator.simulate(call, slot.account, slot.fees, signal);
+    const simulated = await this.deps.simulator.simulate(call, slot.account, slot.fees, {
+      assertWorthIt: (price, call) => slot.assertWorthIt(price, call),
+      signal,
+    });
+    if (signal.aborted) {
+      return undefined;
+    }
     if (simulated.status === 'ok' || simulated.rejection.retry !== 'after-error') {
       this.cannotSimulate = false;
     }
@@ -627,9 +633,6 @@ export class RelayWorker implements RelayerComponent {
     }
     if (simulated.status === 'rejected') {
       return simulated;
-    }
-    if (signal.aborted) {
-      return undefined;
     }
 
     const request = await reservation.mark();

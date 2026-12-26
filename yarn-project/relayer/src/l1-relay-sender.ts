@@ -101,6 +101,7 @@ export class L1RelaySender implements RelaySender {
       return {
         account: lease.address,
         fees,
+        assertWorthIt: (price, { state }) => this.assertProfit(price, price.gasUsed, state),
         send: (prepared, signal) => this.send(lease, prepared, signal),
         [Symbol.dispose]: () => lease[Symbol.dispose](),
       };

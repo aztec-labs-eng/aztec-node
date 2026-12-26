@@ -41,6 +41,7 @@ import {
   concatHex,
   encodeFunctionData,
   hexToNumber,
+  isAddressEqual,
   parseEventLogs,
   parseGwei,
   size,
@@ -685,6 +686,7 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
       });
 
       afterEach(async () => {
+        jest.restoreAllMocks();
         await service.stop();
       });
 
@@ -837,6 +839,55 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
         } finally {
           await node.close();
         }
+      });
+
+      it('counts the target in the limit of addresses, although it left no log', async () => {
+        const candidate = addRequest(makePayload({ target: await deployCode('0x00') }));
+        // The executor is the other one.
+        const refused = await screen(makeScreener('simulateV1', { hasService: true, maxAddresses: 1 }), candidate);
+        expect(getRejection(refused)).toMatchObject({ code: 'screened-out', retry: 'new-state' });
+        expect(service.requests).toEqual([]);
+        const accepted = await screen(makeScreener('simulateV1', { hasService: true, maxAddresses: 2 }), candidate);
+        expect(accepted.status).toEqual('ok');
+      });
+
+      it('blames the call, and not the RPC, if it works in the simulation and fails in the trace', async () => {
+        const candidate = await addTransfer();
+        const node = await startRecordingRpcServer({
+          answer: async () => {
+            const { method, params } = node.requests.at(-1)!;
+            const [{ to }, , { tracer }] = params as [{ to: Hex }, unknown, { tracer: string }];
+            const result = await cheatCodes.rpcCall<object>(method, params);
+            const isTraceOfCall = tracer === 'callTracer' && isAddressEqual(to, executor);
+            return isTraceOfCall ? { ...result, error: 'execution reverted' } : result;
+          },
+        });
+        try {
+          const screener = makeScreener('trace', { hasService: true }, [node.url, rpcUrl]);
+          expect(getRejection(await screen(screener, candidate))).toMatchObject({
+            code: 'screened-out',
+            retry: 'new-state',
+          });
+          expect(service.requests).toEqual([]);
+        } finally {
+          await node.close();
+        }
+      });
+
+      it('blames the sender, and not the RPC, if it has nothing left after the call', async () => {
+        const call = await assemble(await addTransfer());
+        const simulateBlocks = publicClient.simulateBlocks.bind(publicClient);
+        // As a client that runs a call from a sender that cannot pay for it.
+        jest.spyOn(publicClient, 'simulateBlocks').mockImplementation(async params => {
+          const blocks = await simulateBlocks(params);
+          Object.assign(blocks[0].calls[1], { status: 'failure', logs: [] });
+          return blocks;
+        });
+        simulator = new RelayCallSimulator(makeScreener('simulateV1', { hasService: true }));
+        expect(getRejection(await simulator.simulate(call, sender, FEES))).toMatchObject({
+          code: 'insufficient-funds',
+          retry: 'new-state',
+        });
       });
 
       it('refuses for good a request with too much gas for a trace, and for now one with calls that are too long', async () => {

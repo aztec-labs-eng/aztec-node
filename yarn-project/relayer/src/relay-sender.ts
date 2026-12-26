@@ -1,7 +1,7 @@
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 
 import type { AssembledRelayCall } from './call-assembler.js';
-import type { RelayPayment } from './call-price.js';
+import type { RelayPayment, RelayPrice } from './call-price.js';
 import type { L1Fees } from './l1-state.js';
 import type { PreparedRelayCall } from './prepared-call.js';
 import type { RelayRejection, RelayResult } from './rejection.js';
@@ -18,6 +18,13 @@ export interface RelaySendSlot extends Disposable {
   readonly account: EthAddress;
   /** What the transaction has to pay per gas. The call is simulated with these fees. */
   readonly fees: L1Fees;
+
+  /**
+   * Called with what the simulation of the call says, before it is screened, since that can cost more. Does not replace
+   * the checks of `send`.
+   * @throws RelayRejectedError if the call is not worth it.
+   */
+  assertWorthIt(price: RelayPrice, call: AssembledRelayCall): void;
 
   /**
    * Decides whether a call is worth it, and signs and sends its transaction if so. The store holds the request by then.
