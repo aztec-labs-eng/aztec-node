@@ -15,6 +15,7 @@ import {
   MethodNotSupportedRpcError,
   RpcRequestError,
   type StateOverride,
+  erc20Abi,
   isHex,
   numberToHex,
   zeroAddress,
@@ -78,7 +79,7 @@ export class CanonicalL1State {
   public readonly type = 'canonical';
   private readonly executors = new Map<number, Promise<Hex | undefined>>();
   private readonly roots = new Map<string, Promise<Fr>>();
-  private readonly balances = new Map<Hex, Promise<bigint>>();
+  private readonly balances = new Map<Hex | 'vault-funds', Promise<bigint>>();
   private readonly tipFees = new Map<bigint, Promise<number>>();
   private readonly provers = new Map<CheckpointNumber, Promise<EthAddress | undefined>>();
   private readonly archives = new Map<CheckpointNumber, Promise<Fr>>();
@@ -214,6 +215,11 @@ export class CanonicalL1State {
     return rollup.getProvenCheckpointNumber({ blockHash: this.block.hash });
   }
 
+  /** Returns the epoch of a checkpoint that the rollup has, on the last L1 block. */
+  public getEpoch(checkpoint: CheckpointNumber): Promise<EpochNumber> {
+    return new RollupContract(this.client, this.contracts.rollup.toString()).getEpochNumberForCheckpoint(checkpoint);
+  }
+
   /** Returns the root of the archive after a checkpoint, or zero if the rollup does not have it. */
   public getArchiveRoot(checkpoint: CheckpointNumber): Promise<Fr> {
     return remember(this.archives, checkpoint, () =>
@@ -238,6 +244,26 @@ export class CanonicalL1State {
       functionName: 'claimable',
       args: [beneficiary.toString()],
       blockHash: this.block.hash,
+    });
+  }
+
+  /** Returns all the AZTEC in the vault, whoever it is for. */
+  public getVaultFunds(): Promise<bigint> {
+    return remember(this.balances, 'vault-funds', async () => {
+      const options = { blockHash: this.block.hash };
+      const token = await this.client.readContract({
+        address: this.contracts.vault.toString(),
+        abi: RELAY_VAULT_ABI,
+        functionName: 'AZTEC',
+        ...options,
+      });
+      return this.client.readContract({
+        address: token,
+        abi: erc20Abi,
+        functionName: 'balanceOf',
+        args: [this.contracts.vault.toString()],
+        ...options,
+      });
     });
   }
 

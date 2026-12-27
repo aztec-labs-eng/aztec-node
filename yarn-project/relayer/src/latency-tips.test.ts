@@ -1,0 +1,97 @@
+import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { ManualDateProvider } from '@aztec-labs/foundation/timer';
+import type { RelayDeployment, RelayTerms } from '@aztec-labs/relay-lib';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+
+import { LatencyTips } from './latency-tips.js';
+import type { RelayRequest } from './request.js';
+import { makeExecutionPayload, makeIncludedRequest, makeRelayCore } from './test/requests.js';
+
+const NOW_S = 1_000_000;
+
+describe('LatencyTips', () => {
+  const deployment: RelayDeployment = {
+    l1ChainId: 31337,
+    rollupVersion: 7,
+    ledger: AztecAddress.fromNumberUnsafe(3),
+    vault: EthAddress.random(),
+  };
+  let dateProvider: ManualDateProvider;
+  let store: Map<string, RelayRequest>;
+  let isBroken: boolean;
+  let tips: LatencyTips;
+
+  beforeEach(() => {
+    dateProvider = new ManualDateProvider(NOW_S * 1000);
+    store = new Map();
+    isBroken = false;
+    const requests = {
+      getAll: async function* () {
+        yield* await Promise.resolve([...store.values()]);
+      },
+      get: (id: Fr) => (isBroken ? Promise.reject(new Error('Closed')) : Promise.resolve(store.get(id.toString()))),
+    };
+    tips = new LatencyTips({ tracker: { requests }, executionAuthorityIds: [0, 1], dateProvider });
+  });
+
+  const put = (kind: 'execution' | 'proof-only', checkpoint: number | undefined, terms: Partial<RelayTerms> = {}) => {
+    const included = makeIncludedRequest(deployment, { blockNumber: checkpoint });
+    const request: RelayRequest = {
+      ...included,
+      core: makeRelayCore(kind === 'execution' ? makeExecutionPayload() : undefined, {
+        latencyTip: 5n,
+        latencyDeadline: BigInt(NOW_S + 100),
+        ...terms,
+      }),
+      inclusion: checkpoint === undefined ? undefined : included.inclusion,
+    };
+    store.set(request.id.toString(), request);
+    return request;
+  };
+  const update = async () => {
+    await tips.update(new AbortController().signal);
+    return tips.getOpen(BigInt(NOW_S)).map(({ checkpoint, amount }) => [checkpoint, amount]);
+  };
+
+  it('has the tips of the requests in the chain, until their deadline', async () => {
+    put('proof-only', 3);
+    put('execution', 4, { latencyTip: 7n });
+    put('execution', 5, { latencyTip: 0n });
+    put('proof-only', undefined);
+    expect(await update()).toEqual([
+      [3, 5n],
+      [4, 7n],
+    ]);
+    expect(tips.getOpen(BigInt(NOW_S + 100))).toHaveLength(2);
+    expect(tips.getOpen(BigInt(NOW_S + 101))).toEqual([]);
+    expect(tips.getOpen(BigInt(NOW_S))).toHaveLength(2);
+    dateProvider.setTime((NOW_S + 101) * 1000);
+    expect(tips.getOpen(BigInt(NOW_S + 101))).toEqual([]);
+  });
+
+  it('ignores the requests that wait for another executor', async () => {
+    put('execution', 3, { executionAuthorityId: 1 });
+    put('execution', 3, { executionAuthorityId: 9 });
+    put('proof-only', 4, { executionAuthorityId: 9 });
+    expect(await update()).toEqual([[4, 5n]]);
+  });
+
+  it('follows the changes of the store, also after it fails', async () => {
+    const [moved, removed] = [put('proof-only', 3), put('proof-only', 4)];
+    await update();
+    store.set(moved.id.toString(), {
+      ...moved,
+      inclusion: { ...moved.inclusion!, checkpointNumber: CheckpointNumber(6) },
+    });
+    store.delete(removed.id.toString());
+    tips.onRequestsChanged({ updated: [moved.id], removed: [removed.id] });
+    isBroken = true;
+    await expect(update()).rejects.toThrow('Closed');
+    expect(tips.hasChanges).toBe(true);
+    isBroken = false;
+    expect(await update()).toEqual([[6, 5n]]);
+    expect(tips.hasChanges).toBe(false);
+  });
+});
