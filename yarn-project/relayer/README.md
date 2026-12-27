@@ -711,7 +711,7 @@ The executions and the calls to the vault use the same accounts. With one that i
 | 3 | New executions | Whenever they are due |
 | 4 | Settlements and collections | When no execution can use the account |
 
-**What is older than `RELAYER_SETTLEMENT_MAX_AGE_S` does not wait forever.** Once a settlement or a collection is that old and has to wait for an account, it waits for 10 more executions, or for 25 L1 blocks if there are fewer. After that it goes before the new ones, once. Those that were already sent keep their account until their block, so each of these can take an L1 block more.
+**What is older than `RELAYER_SETTLEMENT_MAX_AGE_S` does not wait forever.** Once a settlement or a collection is that old and has to wait for an account, it waits for 10 more executions, or for 25 L1 blocks if there are fewer. After that it goes before the new ones, once. If it cannot be sent then for another reason, such as an error of the L1 RPC, it waits as long again. Those that were already sent keep their account until their block, so each of these can take an L1 block more.
 
 With two accounts or more, settlements and collections never take the last one that is free, unless the relayer does not execute requests or it is their turn as above. An execution prefers an account without a settlement in the mempool, and otherwise pays more than it. Have at least two accounts: with a single one, a settlement that missed its block can still be mined instead of the execution that uses its nonce. The execution is then tried again.
 

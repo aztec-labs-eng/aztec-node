@@ -1,3 +1,4 @@
+import { compactArray } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 
 import type { VaultTask } from './work-keys.js';
@@ -40,8 +41,14 @@ export class AccountClaims {
    * @param free - The accounts that can sign now.
    */
   public canExecuteWith(account: EthAddress, free: EthAddress[]): boolean {
-    return [...this.claims.values()].every(({ account: only, isHeld }) =>
-      only ? !only.equals(account) : free.some(other => !other.equals(account) && !isHeld(other)),
+    const claims = [...this.claims.values()];
+    const taken = [account, ...compactArray(claims.map(claim => claim.account))];
+    const left = free.filter(other => !taken.some(address => address.equals(other)));
+    const anyAccount = claims.filter(claim => !claim.account);
+    return (
+      claims.every(claim => !claim.account?.equals(account)) &&
+      // All of these can use the same accounts, so it is enough to count them.
+      anyAccount.every(({ isHeld }) => left.filter(other => !isHeld(other)).length >= anyAccount.length)
     );
   }
 }
