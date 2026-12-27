@@ -27,6 +27,7 @@
     "./l1-tx-utils-with-blobs": "./dest/l1_tx_utils/index-blobs.js",
     "./l1-tx-utils/config": "./dest/l1_tx_utils/config.js",
     "./l1-types": "./dest/l1_types.js",
+    "./private-bundles": "./dest/private_bundles/index.js",
     "./publisher-manager": "./dest/publisher_manager.js",
     "./queries": "./dest/queries.js",
     "./test": "./dest/test/index.js",

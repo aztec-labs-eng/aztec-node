@@ -1,6 +1,6 @@
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type ZodFor, optional, schemas } from '@aztec-labs/foundation/schemas';
-import { type Hex, isHash } from 'viem';
+import { type Hex, type TransactionReceipt, isHash } from 'viem';
 import { z } from 'zod';
 
 /** What the work of an attempt belongs to. Work keys are only compared within one deployment. */
@@ -72,6 +72,8 @@ export type L1Attempt = {
   deployment: L1AttemptDeployment;
   route: L1AttemptRoute;
   target: L1AttemptTarget;
+  /** IDs of the bundles that it was signed or offered for, oldest first. An `L1BundleJournal` has the bundles. */
+  bundleIds?: string[];
   /** What the transaction is for. */
   role: string;
   work: L1AttemptWork[];
@@ -91,18 +93,28 @@ export function isIrreversibleAttempt(attempt: L1Attempt): boolean {
   return 'irreversible' in attempt.state && attempt.state.irreversible;
 }
 
-// Checking the length also keeps signed bytes out of the journal if they are ever passed instead of the hash.
-const hashSchema = z.custom<Hex>(value => typeof value === 'string' && isHash(value), 'Not a valid 32-byte hash');
+/** Returns the outcome that a receipt describes. */
+export function toL1AttemptOutcome(receipt: TransactionReceipt): L1AttemptOutcome {
+  const { blockNumber, blockHash, status, gasUsed, effectiveGasPrice, blobGasUsed = 0n, blobGasPrice = 0n } = receipt;
+  return { blockNumber, blockHash, status, cost: gasUsed * effectiveGasPrice + blobGasUsed * blobGasPrice };
+}
 
-const outcomeFields = {
+/** Accepts only 32-byte hashes, which also keeps signed bytes out of a journal if they are passed instead of the hash. */
+export const L1HashSchema = z.custom<Hex>(
+  value => typeof value === 'string' && isHash(value),
+  'Not a valid 32-byte hash',
+);
+
+/** Fields of an {@link L1AttemptOutcome}. */
+export const l1AttemptOutcomeFields = {
   blockNumber: schemas.BigInt,
-  blockHash: hashSchema,
+  blockHash: L1HashSchema,
   status: z.enum(['success', 'reverted']),
   cost: schemas.BigInt,
 };
 
 export const L1AttemptSchema: ZodFor<L1Attempt> = z.object({
-  hash: hashSchema,
+  hash: L1HashSchema,
   generation: z.number().int().positive(),
   l1ChainId: z.number().int(),
   deployment: z.object({ rollupVersion: z.number().int(), ledger: z.string(), vault: schemas.EthAddress }),
@@ -110,7 +122,8 @@ export const L1AttemptSchema: ZodFor<L1Attempt> = z.object({
     z.object({ type: z.literal('ordinary'), kind: z.enum(['initial', 'speed-up', 'cancellation']) }),
     z.object({ type: z.literal('private'), provider: z.string() }),
   ]),
-  target: z.object({ blockNumber: schemas.BigInt, parentHash: optional(hashSchema) }),
+  target: z.object({ blockNumber: schemas.BigInt, parentHash: optional(L1HashSchema) }),
+  bundleIds: optional(z.array(z.string())),
   role: z.string(),
   work: z.array(z.object({ key: z.string(), sourceRef: optional(z.string()), retired: z.boolean() })),
   payee: schemas.EthAddress,
@@ -122,8 +135,8 @@ export const L1AttemptSchema: ZodFor<L1Attempt> = z.object({
   maxSpend: schemas.BigInt,
   state: z.discriminatedUnion('type', [
     z.object({ type: z.literal('live') }),
-    z.object({ type: z.literal('missed'), targetBlockHash: hashSchema }),
-    z.object({ type: z.literal('mined'), irreversible: z.boolean(), ...outcomeFields }),
-    z.object({ type: z.literal('displaced'), irreversible: z.boolean(), winner: hashSchema }),
+    z.object({ type: z.literal('missed'), targetBlockHash: L1HashSchema }),
+    z.object({ type: z.literal('mined'), irreversible: z.boolean(), ...l1AttemptOutcomeFields }),
+    z.object({ type: z.literal('displaced'), irreversible: z.boolean(), winner: L1HashSchema }),
   ]),
 });

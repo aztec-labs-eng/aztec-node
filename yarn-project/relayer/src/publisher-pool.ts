@@ -50,7 +50,13 @@ export type L1FeeMarket = { fees: FeesPerGas; maxFeePerGas: bigint };
 /** The parts of the journal for the components that decide what to send. */
 export type RelayAttempts = Pick<
   L1AttemptJournal,
-  'getAttempts' | 'getSenderStatus' | 'getWorkHold' | 'getUnresolvedSpend' | 'retireWork' | 'forget'
+  | 'getAttempts'
+  | 'getSenderStatus'
+  | 'getWorkHold'
+  | 'getUnresolvedSpend'
+  | 'hasBundledAttempt'
+  | 'retireWork'
+  | 'forget'
 >;
 
 /** What exists while the pool runs. */

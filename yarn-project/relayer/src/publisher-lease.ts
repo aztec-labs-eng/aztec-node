@@ -25,6 +25,8 @@ export type UnsentTransaction = RelayPurpose & {
 export type PrivateTransaction = UnsentTransaction & {
   /** Name of the endpoint for logs. Not its URL, which can hold credentials. */
   provider: string;
+  /** ID of the bundle that it will be offered in, if any. */
+  bundleId?: string;
 };
 
 /** A signed transaction, once it is in the journal. */
@@ -59,8 +61,8 @@ export class RelayPublisherLease implements Disposable {
    * give them only to the endpoint, and keep them out of logs, storage and errors: `redactFromError` removes them from
    * the errors of viem. The account is not used again before the target passes.
    */
-  public signPrivate({ provider, ...tx }: PrivateTransaction): Promise<SignedTransaction> {
-    return this.sign(tx, { type: 'private', provider });
+  public signPrivate({ provider, bundleId, ...tx }: PrivateTransaction): Promise<SignedTransaction> {
+    return this.sign(tx, { type: 'private', provider }, bundleId);
   }
 
   /**
@@ -99,7 +101,7 @@ export class RelayPublisherLease implements Disposable {
     this.lease[Symbol.dispose]();
   }
 
-  private async sign(tx: UnsentTransaction, route: L1AttemptRoute): Promise<SignedTransaction> {
+  private async sign(tx: UnsentTransaction, route: L1AttemptRoute, bundleId?: string): Promise<SignedTransaction> {
     this.lease.startSigning();
     try {
       const fees = pick(tx, 'gasLimit', 'maxFeePerGas', 'maxPriorityFeePerGas');
@@ -113,6 +115,7 @@ export class RelayPublisherLease implements Disposable {
         nonce,
         sender: this.address,
         route,
+        bundleId,
       });
       return { attempt, serializedTransaction };
     } finally {

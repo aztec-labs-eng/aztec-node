@@ -1,10 +1,10 @@
 import { maxBigint, sumBigint } from '@aztec-labs/foundation/bigint';
-import { uniqueBy } from '@aztec-labs/foundation/collection';
+import { compactArray, unique, uniqueBy } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { jsonParseWithSchema, jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { SerialQueue } from '@aztec-labs/foundation/queue';
-import { type Hex, type TransactionReceipt, isHash } from 'viem';
+import { type Hex, isHash } from 'viem';
 
 import {
   type L1Attempt,
@@ -14,6 +14,7 @@ import {
   type L1AttemptState,
   type L1AttemptWork,
   isIrreversibleAttempt,
+  toL1AttemptOutcome,
 } from './attempt.js';
 import { CanonicalL1View, type L1AttemptClient, type L1BlockRef } from './canonical_view.js';
 import type { IL1AttemptStore } from './store.js';
@@ -36,6 +37,8 @@ export type NewL1Attempt = Pick<
   work: Omit<L1AttemptWork, 'retired'>[];
   /** Wei that the transaction sends. */
   value?: bigint;
+  /** ID of the bundle that it will be offered in, if any. */
+  bundleId?: string;
 };
 
 /**
@@ -188,6 +191,16 @@ export class L1AttemptJournal {
   /** Returns the recorded attempts, including those with an irreversible outcome that were not forgotten. */
   public getAttempts(): L1Attempt[] {
     return [...this.attempts.values()];
+  }
+
+  /** Returns whether a transaction is recorded for a bundle, and no other can be signed before the target of the bundle. */
+  public hasBundledAttempt(expected: { hash: Hex; bundleId: string; targetBlockNumber: bigint }): boolean {
+    const attempt = this.attempts.get(expected.hash);
+    return (
+      attempt?.state.type === 'live' &&
+      attempt.target.blockNumber === expected.targetBlockNumber &&
+      attempt.bundleIds?.at(-1) === expected.bundleId
+    );
   }
 
   /**
@@ -367,11 +380,11 @@ export class L1AttemptJournal {
     }
     const receipts = await Promise.all(group.map(({ hash }) => view.getReceipt(hash)));
     const index = receipts.findIndex(receipt => receipt !== undefined);
-    return index === -1 ? undefined : { hash: group[index].hash, outcome: toOutcome(receipts[index]!) };
+    return index === -1 ? undefined : { hash: group[index].hash, outcome: toL1AttemptOutcome(receipts[index]!) };
   }
 
   /** Checks that sending the attempt is safe, and returns what to record. */
-  private checkNewAttempt({ value = 0n, work, ...attempt }: NewL1Attempt): L1Attempt {
+  private checkNewAttempt({ value = 0n, work, bundleId, ...attempt }: NewL1Attempt): L1Attempt {
     const { hash, sender, nonce, target, deployment } = attempt;
     const reject = (reason: L1AttemptRejection, message: string) => {
       throw new L1AttemptRejectedError(
@@ -425,11 +438,18 @@ export class L1AttemptJournal {
         [...work.map(({ key, sourceRef }) => ({ key, sourceRef, retired: false })), ...(previous?.work ?? [])],
         ({ key }) => key,
       ),
+      bundleIds: this.mergeBundleIds(previous, bundleId),
       maxSpend: attempt.gasLimit * attempt.maxFeePerGas + value,
       state: { type: 'live' },
     };
     // Drops anything else that the caller passed, such as signed bytes, which must not be kept or logged.
     return jsonParseWithSchema(jsonStringify(recorded), L1AttemptSchema);
+  }
+
+  /** Keeps the bundles that the same transaction was offered in before, since any of them can still explain where it is. */
+  private mergeBundleIds(previous: L1Attempt | undefined, bundleId: string | undefined): string[] | undefined {
+    const bundleIds = unique([...(previous?.bundleIds ?? []), ...compactArray([bundleId])]);
+    return bundleIds.length > 0 ? bundleIds : undefined;
   }
 
   /**
@@ -522,11 +542,6 @@ function groupByNonce(attempts: L1Attempt[]): L1Attempt[][] {
     groups.set(key, [...(groups.get(key) ?? []), attempt]);
   }
   return [...groups.values()];
-}
-
-function toOutcome(receipt: TransactionReceipt): L1AttemptOutcome {
-  const { blockNumber, blockHash, status, gasUsed, effectiveGasPrice, blobGasUsed = 0n, blobGasPrice = 0n } = receipt;
-  return { blockNumber, blockHash, status, cost: gasUsed * effectiveGasPrice + blobGasUsed * blobGasPrice };
 }
 
 function toLogContext({ hash, generation, sender, nonce, role, route, target, state }: L1Attempt) {

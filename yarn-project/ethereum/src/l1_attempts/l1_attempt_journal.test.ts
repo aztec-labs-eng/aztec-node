@@ -4,11 +4,11 @@ import { jsonParseWithSchema, jsonStringify } from '@aztec-labs/foundation/json-
 import { createLogger } from '@aztec-labs/foundation/log';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { jest } from '@jest/globals';
-import { type Hex, createPublicClient, custom, numberToHex } from 'viem';
+import { type Hex, numberToHex } from 'viem';
 import { foundry } from 'viem/chains';
 
+import { FakeL1, type FakeTransaction } from '../test/fake_l1.js';
 import { type L1Attempt, L1AttemptSchema } from './attempt.js';
-import type { L1AttemptClient, L1BlockRef } from './canonical_view.js';
 import { L1AttemptJournal, type L1AttemptRejection, type NewL1Attempt } from './l1_attempt_journal.js';
 import type { IL1AttemptStore } from './store.js';
 
@@ -484,6 +484,31 @@ describe('L1AttemptJournal', () => {
     });
   });
 
+  describe('bundles', () => {
+    const target = () => ({ blockNumber: l1.head.number + 1n });
+    const isRecorded = ({ hash }: L1Attempt, bundleId: string, targetBlockNumber = l1.head.number + 1n) =>
+      journal.hasBundledAttempt({ hash, bundleId, targetBlockNumber });
+
+    it('keeps every bundle of a transaction that is offered again, also after a restart', async () => {
+      const attempt = makeAttempt({ bundleId: 'first', target: target() }, 'r1');
+      const recorded = await journal.record(attempt);
+      expect(isRecorded(recorded, 'first')).toBe(true);
+      expect(isRecorded(recorded, 'second')).toBe(false);
+      expect(isRecorded(recorded, 'first', l1.head.number + 2n)).toBe(false);
+
+      await mineAndReconcile();
+      expect(isRecorded(recorded, 'first', l1.head.number)).toBe(false);
+      await journal.record({ ...attempt, bundleId: 'second', target: target() });
+      await restart();
+      expect(isRecorded(recorded, 'second')).toBe(true);
+      expect(isRecorded(recorded, 'first')).toBe(false);
+
+      await mineAndReconcile();
+      await journal.record({ ...attempt, bundleId: undefined, target: target() });
+      expect(journal.getAttempts()).toMatchObject([{ generation: 3, bundleIds: ['first', 'second'] }]);
+    });
+  });
+
   describe('work', () => {
     it('does not move displaced work to another account or nonce before finality', async () => {
       const first = await record({}, 'r1');
@@ -615,124 +640,6 @@ describe('L1AttemptJournal', () => {
     );
   });
 });
-
-type FakeTransaction = { sender: EthAddress; nonce: number; hash: Hex; status?: 'success' | 'reverted'; cost?: bigint };
-type FakeBlock = L1BlockRef & { counts: Map<string, number>; transactions: FakeTransaction[] };
-
-/** An L1 chain that answers the JSON-RPC requests of the journal. */
-class FakeL1 {
-  public readonly client: L1AttemptClient = createPublicClient({
-    chain: foundry,
-    transport: custom({ request: ({ method, params }) => this.respond(method, params) }, { retryCount: 0 }),
-  });
-  public supportsBlockHash = true;
-  /** Transactions whose receipts are not served. */
-  public readonly hiddenReceipts = new Set<Hex>();
-  /** Receipts are served once this resolves. */
-  public receiptGate: Promise<void> | undefined;
-  /** Runs once, before the next receipt is read. */
-  public onReceiptRead: (() => void) | undefined;
-
-  /** Blocks that are not served by number. */
-  public readonly missingBlocks = new Set<bigint>();
-  /** Answers the reads of transaction counts. */
-  public transactionCountNode: FakeL1 | undefined;
-
-  private blocks: FakeBlock[] = [];
-  private finalizedHash: Hex | undefined;
-  private blockCount = 0;
-  private finalized = 0n;
-
-  constructor(private readonly seed = 0xb10c0000) {
-    this.mine();
-  }
-
-  public get head(): L1BlockRef {
-    const { number, hash } = this.blocks.at(-1)!;
-    return { number, hash };
-  }
-
-  public setTransactionCount(sender: EthAddress, count: number): void {
-    this.blocks.at(-1)!.counts.set(sender.toString(), count);
-  }
-
-  public getTransactionCountAt(sender: EthAddress, block = this.blocks.at(-1)!): number {
-    return block.counts.get(sender.toString()) ?? 0;
-  }
-
-  public mine(...transactions: FakeTransaction[]): void {
-    const counts = new Map(this.blocks.at(-1)?.counts);
-    transactions.forEach(({ sender, nonce }) => counts.set(sender.toString(), nonce + 1));
-    const number = BigInt(this.blocks.length);
-    this.blocks.push({ number, hash: numberToHex(this.seed + ++this.blockCount, { size: 32 }), counts, transactions });
-  }
-
-  /** Drops the blocks after the given one. */
-  public reorgTo(blockNumber: bigint): void {
-    this.blocks = this.blocks.slice(0, Number(blockNumber) + 1);
-  }
-
-  public finalize(hash = this.head.hash): void {
-    this.finalized = this.head.number;
-    this.finalizedHash = hash;
-  }
-
-  private async respond(method: string, params: unknown[]): Promise<unknown> {
-    const [param, blockParam] = params;
-    if (method === 'eth_getBlockByNumber') {
-      if (param === 'finalized') {
-        const hash = this.finalizedHash ?? this.blocks[0].hash;
-        return { number: numberToHex(this.finalized), hash, transactions: [] };
-      }
-      const block = this.blocks[Number(param)];
-      return block && !this.missingBlocks.has(block.number)
-        ? { number: numberToHex(block.number), hash: block.hash, transactions: [] }
-        : null;
-    } else if (method === 'eth_getTransactionCount') {
-      const node = this.transactionCountNode ?? this;
-      return numberToHex(node.getTransactionCountAt(EthAddress.fromString(String(param)), node.findBlock(blockParam)));
-    } else if (method === 'eth_getTransactionReceipt') {
-      await this.receiptGate;
-      this.onReceiptRead?.();
-      this.onReceiptRead = undefined;
-      return this.getReceipt(String(param));
-    }
-    throw new Error(`Method ${method} not found`);
-  }
-
-  private findBlock(param: unknown): FakeBlock {
-    if (typeof param === 'string') {
-      return this.blocks[Number(param)];
-    }
-    if (!this.supportsBlockHash) {
-      throw Object.assign(new Error('invalid argument 1: cannot unmarshal object'), { code: -32602 });
-    }
-    const block = this.blocks.find(({ hash }) => jsonStringify(param) === jsonStringify(pinTo(hash)));
-    if (!block) {
-      throw new Error('header for hash not found');
-    }
-    return block;
-  }
-
-  private getReceipt(transactionHash: string) {
-    const block = this.blocks.find(({ transactions }) => transactions.some(({ hash }) => hash === transactionHash));
-    const transaction = block?.transactions.find(({ hash }) => hash === transactionHash);
-    if (!block || !transaction || this.hiddenReceipts.has(transaction.hash)) {
-      return null;
-    }
-    return {
-      transactionHash,
-      blockNumber: numberToHex(block.number),
-      blockHash: block.hash,
-      status: transaction.status === 'reverted' ? '0x0' : '0x1',
-      gasUsed: '0x1',
-      effectiveGasPrice: numberToHex(transaction.cost ?? 1n),
-      logs: [],
-    };
-  }
-}
-
-const pinTo = (blockHash: Hex) => ({ blockHash, requireCanonical: true });
 
 /** Keeps the attempts serialized, as a store on disk does. */
 class MemoryStore implements IL1AttemptStore {
