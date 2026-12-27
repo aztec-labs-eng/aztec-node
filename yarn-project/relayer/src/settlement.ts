@@ -10,6 +10,8 @@ export type SettlementPayment = {
   readonly role: 'payee' | 'prover';
   readonly beneficiary: EthAddress;
   readonly amount: bigint;
+  /** Part of the amount that is a tip, without the fee of the protocol. The rest only returns gas. */
+  readonly tip: bigint;
 };
 
 /** What the vault does with a request in the next L1 block. */
@@ -85,8 +87,14 @@ export function getPayments(logs: Log[], items: Pick<SettlementItem, 'id'>[], va
                 role: 'payee',
                 beneficiary: EthAddress.fromString(args.payee),
                 amount: args.gasPayment + args.netRelayTip,
+                tip: args.netRelayTip,
               }
-            : { role: 'prover', beneficiary: EthAddress.fromString(args.prover), amount: args.netTip },
+            : {
+                role: 'prover',
+                beneficiary: EthAddress.fromString(args.prover),
+                amount: args.netTip,
+                tip: args.netTip,
+              },
       )
       .filter(({ amount }) => amount > 0n);
   });

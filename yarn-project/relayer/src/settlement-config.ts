@@ -10,7 +10,7 @@ export type RelaySettlementConfig = {
   maxGasPrice: bigint;
   /** Time after which the vault owes something for too long, in seconds. */
   maxAgeS: number;
-  /** Amount that is worth a transaction before that, in wei. */
+  /** Tips that are worth a transaction before that, in wei. */
   minAmountWei: bigint;
   /** IDs of the provers whose latency tips belong to the operator. */
   proverIds: EthAddress[];

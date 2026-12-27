@@ -658,6 +658,33 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       expect(countItems()).toEqual([3]);
     });
 
+    it('does not settle earlier what only returns the gas of an execution, which counts as owed', async () => {
+      await restart({ minAmountWei: 1n });
+      const maxAztecPerGas = AZTEC / 50n;
+      const onlyGas = await addRequest('execution', {
+        maxAztecPerGas,
+        maxPriorityAztecPerGas: maxAztecPerGas,
+        relayTip: 0n,
+      });
+      // Worth more than its settlement, which gets cheaper later.
+      await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('100'));
+      await execute(onlyGas);
+      await markExecuted(onlyGas);
+      await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('1'));
+      await prove();
+      await mine(3);
+      expect(recorded.size).toEqual(0);
+      const { 'aztec.relayer.settlement.owed': owed } = await metrics.collect();
+      expect(owed[0].value).toBeGreaterThan(0);
+
+      await passTime(WEEK_S);
+      await expect(isSettled(onlyGas)).resolves.toBe(true);
+      const withTip = await addExecuted();
+      await prove();
+      await mine(3);
+      await expect(isSettled(withTip)).resolves.toBe(true);
+    });
+
     it('waits for cheap gas however old the requests are', async () => {
       await restart({ maxGasPrice: parseGwei('5') });
       const request = await addExecuted();

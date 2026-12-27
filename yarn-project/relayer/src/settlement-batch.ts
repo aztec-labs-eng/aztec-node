@@ -117,6 +117,11 @@ export function sumIncome(payments: SettlementPayment[], isOurs: (address: EthAd
   return sumBigint(payments.filter(({ beneficiary }) => isOurs(beneficiary)).map(({ amount }) => amount));
 }
 
+/** Sums the tips that some payments give to the operator, without what only returns the gas of its executions. */
+export function sumTips(payments: SettlementPayment[], isOurs: (address: EthAddress) => boolean): bigint {
+  return sumBigint(payments.filter(({ beneficiary }) => isOurs(beneficiary)).map(({ tip }) => tip));
+}
+
 /**
  * Returns who gets the payment of an execution, if it is not the operator. Then all that the operator gets is a latency
  * tip. The tips of other provers do not count, since a settlement does not send them.

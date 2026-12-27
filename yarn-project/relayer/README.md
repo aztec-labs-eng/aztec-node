@@ -31,7 +31,7 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_L1_RESOLVERS_ENABLED` | `--relayer.relayerL1ResolversEnabled` | | Whether to execute the requests whose arguments come from an L1 contract. `true` by default. See [Arguments from elsewhere](#arguments-from-elsewhere) |
 | `RELAYER_APP_SERVERS_ENABLED` | `--relayer.relayerAppServersEnabled` | | Whether to send requests to the servers that apps choose, to get arguments. They see the IP address of the node. `false` by default |
 | `RELAYER_SETTLEMENT_MAX_AGE_S` | `--relayer.relayerSettlementMaxAgeS` | | How long the relayer can be owed something before it settles or collects it. A week by default. See [Getting paid](#getting-paid) |
-| `RELAYER_SETTLEMENT_AMOUNT_WEI` | `--relayer.relayerSettlementAmountWei` | | Settles or collects earlier once it is owed this much, in wei. 0.1 ETH by default |
+| `RELAYER_SETTLEMENT_AMOUNT_WEI` | `--relayer.relayerSettlementAmountWei` | | Settles or collects earlier once the tips that it is owed are worth this much, in wei. 0.1 ETH by default |
 | `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.relayerSettlementMaxGasPriceGwei` | | Most to pay per gas for that, however long it takes, and to record proofs. 10 by default |
 | `RELAYER_PROVER_IDS` | `--relayer.relayerProverIds` | | Comma-separated IDs of the provers whose latency tips the relayer settles and collects. The prover of the node by default, if it has one |
 | `RELAYER_RECORD_PROOFS` | `--relayer.relayerRecordProofs` | | Whether to pay to [record proofs](#latency-tips) for those tips. By default, only if the node proves for one of those provers |
@@ -649,7 +649,7 @@ It needs neither the payload of a request nor its L2 transaction, so it also wor
 
 It looks at each new L1 block, and sends a batch when gas costs less than `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` and one of these is true:
 
-- What it is owed, settled or not, is worth `RELAYER_SETTLEMENT_AMOUNT_WEI`.
+- The tips that it is owed, settled or not and without the fee of the protocol, are worth `RELAYER_SETTLEMENT_AMOUNT_WEI`. What only returns the gas of its executions does not count here, so it waits for its age or for the tips, but it is in `aztec.relayer.settlement.owed`.
 - The L2 block of one of its requests is older than `RELAYER_SETTLEMENT_MAX_AGE_S`.
 
 Payments do not expire, so nothing is lost if gas is expensive for long. The relayer logs a warning when it starts to wait for that. The ages come from what is on disk, so restarts do not reset them.
