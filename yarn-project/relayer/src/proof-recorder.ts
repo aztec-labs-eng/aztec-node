@@ -115,7 +115,7 @@ export class ProofRecorder {
     if (earned.length === 0) {
       return false;
     }
-    const settlementCost = VAULT_GAS.settle.most * slot.gasPrice;
+    const settlementCost = VAULT_GAS.settle.marginal * slot.gasPrice;
     const incomes = await Promise.all(
       earned.map(async ({ amount, deadline, isExecuted }) => {
         const income = aztecToWei(await computeNetTip(amount, deadline, state), ethPerFeeAsset);

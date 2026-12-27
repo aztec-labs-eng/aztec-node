@@ -276,7 +276,7 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       const { relayTip: high, maxTotalGasLimit } = unpackRelayTerms(core);
       // A quarter over the cost of some gas in the next block, without the share of the protocol.
       const getTip = (gas: bigint) => (gas * maxFeePerGas * 10n ** 12n * 10n * 5n) / (ethPerFeeAsset * 9n * 4n);
-      const settlementGas = VAULT_GAS.settle.most;
+      const settlementGas = VAULT_GAS.settle.marginal;
       const relayTip = getTip(BigInt(maxTotalGasLimit) + settlementGas);
       expect(relayTip).toBeLessThan(high);
       await network.l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('20'));

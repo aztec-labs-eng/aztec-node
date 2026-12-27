@@ -63,6 +63,7 @@ import { TestL2Chain } from './test/l2_chain.js';
 import { deployRecordingForwarder, encodeProofSubmission } from './test/proof_forwarder.js';
 import { type RelayL1, getTokens, setVaultFunds, startRelayL1 } from './test/relay_l1.js';
 import { makeCapturedRequest, makeExecutionPayload, makeRelayCore } from './test/requests.js';
+import { VAULT_GAS } from './vault-costs.js';
 import { VaultSender } from './vault-sender.js';
 import { getVaultAction } from './work-keys.js';
 
@@ -1479,7 +1480,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       const toAztec = (gas: bigint) =>
         (gas * (nextBlock.baseFee + fees.maxPriorityFeePerGas) * 10n ** 12n) / ethPerFeeAsset;
       // More than what a record takes, and less than that and a settlement.
-      const latencyTip = toAztec(350_000n);
+      const latencyTip = toAztec(VAULT_GAS.settle.marginal);
       await addRequest('proof-only', { latencyTip });
       await prove();
       await mine(4);

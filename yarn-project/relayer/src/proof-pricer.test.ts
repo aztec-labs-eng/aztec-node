@@ -82,7 +82,7 @@ describe('ProofPricer', () => {
     ]);
     const proof = 3_000_000n * 5n * GWEI;
     const perGas = 3n * GWEI;
-    const costs = [1n, 2n].map(count => proof + (VAULT_GAS.collect.most + count * VAULT_GAS.settle.most) * perGas);
+    const costs = [1n, 2n].map(count => proof + (VAULT_GAS.collect.most + count * VAULT_GAS.settle.marginal) * perGas);
     expect(offers.map(({ cost }) => cost)).toEqual(costs);
     expect(offers.map(({ profit }) => profit)).toEqual([NET_TIP - costs[0], 2n * NET_TIP - costs[1]]);
   });
@@ -90,7 +90,7 @@ describe('ProofPricer', () => {
   it('does not count the settlement of what the relayer executed, which had to pay for it already', async () => {
     const [other] = (await price([[3, TIP]])).offers;
     const [executed] = (await price([[3, TIP, true]])).offers;
-    expect(other.cost - executed.cost).toBe(VAULT_GAS.settle.most * 3n * GWEI);
+    expect(other.cost - executed.cost).toBe(VAULT_GAS.settle.marginal * 3n * GWEI);
     expect(executed.income).toBe(other.income);
     expect(summarize((await price([[3, 10n, true]])).offers)).toEqual([{ toCheckpoint: 3, income: 9n, tips: 1 }]);
   });
@@ -121,11 +121,11 @@ describe('ProofPricer', () => {
   it('settles at the highest price that the relayer accepts if gas costs more now', async () => {
     baseFee = 50n * GWEI;
     const [{ cost }] = (await price([[3, TIP]])).offers;
-    expect(cost).toBe(15_000_000n * GWEI + (VAULT_GAS.collect.most + VAULT_GAS.settle.most) * 10n * GWEI);
+    expect(cost).toBe(15_000_000n * GWEI + (VAULT_GAS.collect.most + VAULT_GAS.settle.marginal) * 10n * GWEI);
   });
 
   it('ignores the tips that are worth less than their settlement', async () => {
-    const settlement = VAULT_GAS.settle.most * 3n * GWEI;
+    const settlement = VAULT_GAS.settle.marginal * 3n * GWEI;
     const { offers } = await price([
       [3, settlement],
       // Only without the share of the protocol.

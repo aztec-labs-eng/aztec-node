@@ -87,7 +87,7 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
     // What the relayer paid for that is not more than what it had counted.
     await expect(alice.getActions()).resolves.toEqual(['recordProvenCheckpoint', 'settle', 'collect']);
     expect(await getGasUsed('recordProvenCheckpoint')).toBeLessThanOrEqual(VAULT_GAS.record.most);
-    expect(await getGasUsed('settle')).toBeLessThanOrEqual(2n * VAULT_GAS.settle.most);
+    expect(await getGasUsed('settle')).toBeLessThanOrEqual(2n * VAULT_GAS.settle.marginal);
     expect(await getGasUsed('collect')).toBeLessThanOrEqual(VAULT_GAS.collect.most);
     expect(proverNode.requests).toHaveLength(1);
 

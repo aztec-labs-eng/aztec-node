@@ -144,7 +144,7 @@ describe('PartialProofs', () => {
   };
   /** What a proof costs at a gas price if it wins some tips. */
   const getCost = (gasPrice: bigint, tips = 1n) =>
-    (PROOF_GAS + VAULT_GAS.collect.most + tips * VAULT_GAS.settle.most) * gasPrice;
+    (PROOF_GAS + VAULT_GAS.collect.most + tips * VAULT_GAS.settle.marginal) * gasPrice;
   /** The ends of the proofs that the prover was asked for, and of those that are still wanted. */
   const getAsked = () => prover.requests.map(({ toCheckpoint }) => toCheckpoint);
   const getWanted = () => prover.requests.filter(r => !r.isReleased).map(({ toCheckpoint }) => toCheckpoint);
@@ -161,7 +161,7 @@ describe('PartialProofs', () => {
       addTip(2, ETH);
       addTip(5, ETH);
       // Its settlement costs more.
-      addTip(7, (VAULT_GAS.settle.most * GWEI) / 2n);
+      addTip(7, (VAULT_GAS.settle.marginal * GWEI) / 2n);
       await mine();
       expect(getAsked()).toEqual([5]);
       expect(prover.requests[0]).toMatchObject({ epochNumber: EPOCH, endArchiveRoot: chain.getArchiveRoot(5) });
@@ -305,7 +305,7 @@ describe('PartialProofs', () => {
     });
 
     it('a transaction only while its highest cost leaves the minimum profit', async () => {
-      const others = (VAULT_GAS.collect.most + 2n * VAULT_GAS.settle.most) * GWEI;
+      const others = (VAULT_GAS.collect.most + 2n * VAULT_GAS.settle.marginal) * GWEI;
       const highest = (ETH - MIN_PROFIT - others) / PROOF_GAS;
       await expect(approve(highest)).resolves.toBe(true);
       await expect(approve(highest + 1n)).resolves.toBe(false);

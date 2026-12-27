@@ -7,11 +7,13 @@ import type { L1FeeMarket } from './publisher-pool.js';
  * Gas of the transactions to the vault, to decide what is worth it before one can be simulated.
  * - `most` is what the most expensive ones take with the gas prices of Amsterdam, so that nothing looks better than it is.
  *   With those of Prague they take less than half.
+ * - `marginal` is about what one of many takes with those prices. A few take more, and the simulation of the batch then
+ *   decides if they are worth it.
  * - `least` is less than what any of them takes, so whoever does not pay for it is not worth a simulation.
  */
 export const VAULT_GAS = {
-  /** What a request adds to a batch, up to one whose app and payee are new and that is settled alone. */
-  settle: { least: 40_000n, most: 400_000n },
+  /** What a request adds to a batch. */
+  settle: { least: 40_000n, marginal: 200_000n },
   /** To collect a balance, up to one for an address that has no AZTEC. */
   collect: { least: 30_000n, most: 250_000n },
   /** To record a proof in a transaction of its own, even if it has to count the checkpoints of the epoch. */
@@ -42,9 +44,9 @@ export function computeSettlementGasPrice(market: L1FeeMarket, baseFee: bigint, 
   return minBigint(baseFee + market.fees.maxPriorityFeePerGas, market.maxFeePerGas, maxGasPrice);
 }
 
-/** Estimates what one more request adds to what the relayer pays to settle. Never too low for the gas price of now. */
+/** Estimates what one more request adds to what the relayer pays to settle, at the gas price of now. */
 export function estimateSettlementCost(market: L1FeeMarket, baseFee: bigint, maxGasPrice: bigint): SettlementCost {
-  const gas = VAULT_GAS.settle.most;
+  const gas = VAULT_GAS.settle.marginal;
   return Object.freeze({
     gas,
     cost: gas * computeSettlementGasPrice(market, baseFee, maxGasPrice),
