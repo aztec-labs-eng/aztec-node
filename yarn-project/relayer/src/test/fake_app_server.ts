@@ -81,8 +81,13 @@ export class FakeAppServer {
     await retryFastUntil(() => this.sockets.size === 0, 'connections closed', 2);
   }
 
-  public async stop(): Promise<void> {
+  /** Closes all the connections, also those that wait for an answer. */
+  public disconnect(): void {
     this.sockets.forEach(socket => socket.destroy());
+  }
+
+  public async stop(): Promise<void> {
+    this.disconnect();
     await new Promise(resolve => this.server.close(resolve));
   }
 }

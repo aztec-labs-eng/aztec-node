@@ -1,0 +1,339 @@
+import { getPublicClient } from '@aztec-labs/ethereum/client';
+import { type RecordingRpcServer, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { createLogger } from '@aztec-labs/foundation/log';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import type { ManualDateProvider } from '@aztec-labs/foundation/timer';
+import { RelayExecutorAbi, RelayVaultAbi } from '@aztec-labs/l1-contracts.js';
+import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
+import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
+import type { L2BlockSource } from '@aztec-labs/stdlib/block';
+import type { Tx } from '@aztec-labs/stdlib/tx';
+import { getTelemetryClient } from '@aztec-labs/telemetry-client';
+import { mkdtemp, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import {
+  type Hex,
+  type TransactionSerializedEIP1559,
+  decodeFunctionData,
+  keccak256,
+  parseGwei,
+  parseTransaction,
+  recoverTransactionAddress,
+} from 'viem';
+
+import { createArgsLookups } from '../args-lookups.js';
+import { RelayCallAssembler } from '../call-assembler.js';
+import { RelayCallSimulator } from '../call-simulator.js';
+import { ExecutionFollower, getAccountUsage } from '../execution-follower.js';
+import { L1RelaySender } from '../l1-relay-sender.js';
+import { CanonicalL1State } from '../l1-state.js';
+import { MessageWitnessFinder } from '../message-witnesses.js';
+import { RelaySenderMetrics, SettlementMetrics } from '../metrics.js';
+import { DEFAULT_OXIDE_LOOKUP_CONFIG } from '../oxide-config.js';
+import { ProofRecorder } from '../proof-recorder.js';
+import type { OpenConnection } from '../public-connection.js';
+import { RelayPublisherPool } from '../publisher-pool.js';
+import { MempoolTransport, createRelayTransport } from '../relay-transport.js';
+import { RelayWorker } from '../relay-worker.js';
+import type { RelayerComponent } from '../relayer-service.js';
+import { RequestReservations } from '../request-reservations.js';
+import { getRelayRequestLimits, openRelayRequestDatabase } from '../request-store.js';
+import { RelayRequestTracker } from '../request-tracker.js';
+import type { RelaySettlementConfig } from '../settlement-config.js';
+import { SettlementTracker } from '../settlement-tracker.js';
+import { SettlementWorker } from '../settlement-worker.js';
+import { VaultSender } from '../vault-sender.js';
+import { resolveRelayWorkerConfig } from '../worker-config.js';
+import type { TestL2Chain } from './l2_chain.js';
+import type { TestOxideChain } from './oxide_deployment.js';
+import type { RelayL1 } from './relay_l1.js';
+
+const SLOT_S = 12;
+/** Longer than any test, so that the tests say when each part of a relayer acts. */
+const POLL_INTERVAL_MS = 24 * 3600 * 1000;
+
+/** What all the operators of a network see. */
+export type TestNetworkView = {
+  l1: RelayL1;
+  dateProvider: ManualDateProvider;
+  /** The L2 chain without its trees, which `chain` and `oxideChain` have. */
+  blockSource: L2BlockSource;
+  chain: TestL2Chain;
+  oxideChain: TestOxideChain;
+  /** The transactions that their nodes have not pruned. */
+  txs: Map<string, Tx>;
+  connect: OpenConnection;
+};
+
+export type TestOperatorOptions = {
+  name: string;
+  payee: EthAddress;
+  accounts: EthPrivateKey[];
+  settlement?: Partial<RelaySettlementConfig>;
+};
+
+/** A transaction that an operator sent. */
+export type SentTransaction = { hash: Hex; from: Hex; nonce: number; action: string; data: Hex };
+
+type RunningRelayer = {
+  tracker: RelayRequestTracker;
+  pool: RelayPublisherPool;
+  follower: ExecutionFollower;
+  worker: RelayWorker;
+  settlementWorker: SettlementWorker;
+  components: RelayerComponent[];
+};
+
+/**
+ * A relayer with its own accounts, payee, data and L1 RPC. It has all the parts that `createRelayer` puts together, but
+ * they only act when the test says so.
+ */
+export class TestOperator {
+  /** Whether what it sends gets lost on the way to L1. */
+  public dropsTransactions = false;
+  private relayer: RunningRelayer | undefined;
+
+  private constructor(
+    private readonly network: TestNetworkView,
+    private readonly options: TestOperatorOptions,
+    private readonly dataDirectory: string,
+    private readonly getRpc: () => RecordingRpcServer,
+  ) {}
+
+  /** Creates an operator whose relayer is not running yet. */
+  public static async create(network: TestNetworkView, options: TestOperatorOptions): Promise<TestOperator> {
+    const dataDirectory = await mkdtemp(join(tmpdir(), `relay-operator-${options.name}-`));
+    const rpc: RecordingRpcServer = await startRecordingRpcServer({
+      forwardTo: network.l1.rpcUrl,
+      answer: (method, forward) =>
+        method === 'eth_sendRawTransaction' && operator.dropsTransactions
+          ? keccak256(rpc.requests.at(-1)!.params[0] as Hex)
+          : forward(),
+    });
+    const operator: TestOperator = new TestOperator(network, options, dataDirectory, () => rpc);
+    return operator;
+  }
+
+  public get payee(): EthAddress {
+    return this.options.payee;
+  }
+
+  public get isRunning(): boolean {
+    return this.relayer !== undefined;
+  }
+
+  public get requests() {
+    return this.getRelayer().tracker.requests;
+  }
+
+  /** The transactions in the journal of the relayer, whose outcome is not final. */
+  public getAttempts() {
+    return this.getRelayer().pool.attempts.getAttempts();
+  }
+
+  /** Starts the relayer with what it has on disk, and lets it read the L2 chain. */
+  public async start(): Promise<void> {
+    const { l1 } = this.network;
+    const relayer = this.createRelayer();
+    for (const component of relayer.components) {
+      await component.start(l1.deployment);
+    }
+    this.relayer = relayer;
+    // The first passes would otherwise see some of what the test does next, depending on how fast it is.
+    await this.act();
+  }
+
+  public async stop(): Promise<void> {
+    const components = this.relayer?.components ?? [];
+    this.relayer = undefined;
+    for (const component of components.toReversed()) {
+      await component.stop();
+    }
+  }
+
+  public async restart(): Promise<void> {
+    await this.stop();
+    await this.start();
+  }
+
+  /** Stops the relayer and deletes its data. */
+  public async destroy(): Promise<void> {
+    await this.stop();
+    await this.getRpc().close();
+    await rm(this.dataDirectory, { recursive: true, force: true, maxRetries: 3 });
+  }
+
+  /** Lets the relayer act on the last blocks of L1 and L2. */
+  public async act(): Promise<void> {
+    const { tracker, pool, follower, worker, settlementWorker } = this.getRelayer();
+    const { number } = await this.network.l1.publicClient.getBlock();
+    await retryFastUntil(() => (pool.getHeadNumber() ?? 0n) >= number, 'the pool to see the block');
+    await tracker.sync();
+    await follower.sync();
+    await worker.sync();
+    // The second pass does what the first one left for later on the same block.
+    await settlementWorker.sync();
+    await settlementWorker.sync();
+  }
+
+  /** Returns the transactions that it sent, also the ones that got lost. */
+  public getSent(): Promise<SentTransaction[]> {
+    const { vault } = this.network.l1.contracts;
+    const sent = this.getRpc().requests.filter(({ method }) => method === 'eth_sendRawTransaction');
+    return Promise.all(
+      sent.map(async ({ params }) => {
+        const serialized = params[0] as TransactionSerializedEIP1559;
+        const { to, data, nonce = 0 } = parseTransaction(serialized);
+        const abi = vault.toString() === to?.toLowerCase() ? RelayVaultAbi : RelayExecutorAbi;
+        const { functionName: action } = decodeFunctionData({ abi, data: data! });
+        const from = await recoverTransactionAddress({ serializedTransaction: serialized });
+        return { hash: keccak256(serialized), from, nonce, action, data: data! };
+      }),
+    );
+  }
+
+  /** Returns what each of those transactions does. */
+  public async getActions(): Promise<string[]> {
+    return (await this.getSent()).map(({ action }) => action);
+  }
+
+  private getRelayer(): RunningRelayer {
+    if (!this.relayer) {
+      throw new Error(`The relayer of ${this.options.name} is not running`);
+    }
+    return this.relayer;
+  }
+
+  private createRelayer(): RunningRelayer {
+    const { l1, dateProvider, blockSource, chain, oxideChain, txs, connect } = this.network;
+    const { name, payee, accounts, settlement } = this.options;
+    const { deployment, contracts } = l1;
+    const { vault, outbox } = contracts;
+    const log = createLogger(`relayer:test:${name}`);
+    const pollIntervalMs = POLL_INTERVAL_MS;
+    const { l1ChainId } = deployment;
+    const client = getPublicClient({ l1RpcUrls: [this.getRpc().url], l1ChainId, viemPollingIntervalMS: 20 });
+    const keyStore = new KeystoreManager({ schemaVersion: 1, relayer: { payee, publisher: accounts } });
+    const { signers } = keyStore.createRelayerSigners()!;
+    const storeConfig = { dataDirectory: this.dataDirectory, dataStoreMapSizeKb: 10_000 };
+
+    const telemetry = getTelemetryClient();
+    const senderMetrics: RelaySenderMetrics = new RelaySenderMetrics(telemetry, () => getAccountUsage(pool));
+    const pool: RelayPublisherPool = new RelayPublisherPool({
+      client,
+      signers,
+      payee,
+      config: { ethereumSlotDuration: SLOT_S },
+      openAttemptStore: () => createL1AttemptStore(storeConfig),
+      openTxStore: () => createRelayerL1TxStore(storeConfig, log),
+      balanceMetrics: senderMetrics,
+      dateProvider,
+      log,
+    });
+    const tracker = new RelayRequestTracker({
+      blockSource,
+      txSource: {
+        getTxByHashFromPool: txHash => Promise.resolve(txs.get(txHash.toString())),
+        hasTxsInPool: txHashes => Promise.resolve(txHashes.map(txHash => txs.has(txHash.toString()))),
+      },
+      openDatabase: () => openRelayRequestDatabase(storeConfig),
+      limits: getRelayRequestLimits(storeConfig),
+      onChange: changes => {
+        worker.onRequestsChanged(changes);
+        settlementWorker.onRequestsChanged(changes);
+      },
+      dateProvider,
+      log,
+      pollIntervalMs,
+    });
+    const getL1State = () => CanonicalL1State.latest(client, contracts, SLOT_S);
+    const reservations = new RequestReservations(tracker, pool);
+    const follower = new ExecutionFollower({
+      pool,
+      reservations,
+      tracker,
+      getL1State,
+      metrics: senderMetrics,
+      dateProvider,
+      log,
+      pollIntervalMs,
+    });
+    const workerConfig = resolveRelayWorkerConfig();
+    const worker: RelayWorker = new RelayWorker({
+      tracker,
+      reservations,
+      assembler: new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup }),
+      lookups: createArgsLookups(
+        { l1Resolvers: true, appServers: true, oxide: DEFAULT_OXIDE_LOOKUP_CONFIG },
+        { tracker, chain: oxideChain, outbox, getL1State, connect, dateProvider, log },
+      ),
+      simulator: new RelayCallSimulator(),
+      sender: new L1RelaySender({
+        pool,
+        tracker,
+        transport: createRelayTransport({ type: 'ordinary' }, client),
+        minProfitWei: 0n,
+        metrics: senderMetrics,
+        dateProvider,
+        log,
+      }),
+      blockSource,
+      getL1State,
+      config: workerConfig,
+      dateProvider,
+      log,
+      pollIntervalMs,
+    });
+
+    const settlementConfig: RelaySettlementConfig = {
+      maxGasPrice: parseGwei('100'),
+      maxAgeS: 0,
+      minAmountWei: 0n,
+      proverIds: [],
+      recordProofs: false,
+      ...settlement,
+    };
+    const { proverIds, recordProofs, maxGasPrice } = settlementConfig;
+    const { executionAuthorityIds } = workerConfig;
+    const vaultSender = new VaultSender({
+      pool,
+      accounts: signers.map(({ address }) => address),
+      transport: new MempoolTransport(client),
+      vault,
+      executions: worker,
+      log,
+    });
+    const recorder = recordProofs
+      ? new ProofRecorder({ sender: vaultSender, vault, proverIds, maxGasPrice, executionAuthorityIds, dateProvider })
+      : undefined;
+    const settlementWorker: SettlementWorker = new SettlementWorker({
+      tracker,
+      settlements: new SettlementTracker({
+        tracker,
+        reservations,
+        witnessFinder: new MessageWitnessFinder(chain),
+        recorder,
+        vault,
+        proverIds,
+        dateProvider,
+        log,
+      }),
+      recorder,
+      sender: vaultSender,
+      pool,
+      getL1State,
+      getFinalL1State: () => CanonicalL1State.finalized(client, contracts, SLOT_S),
+      vault,
+      payee,
+      config: settlementConfig,
+      metrics: new SettlementMetrics(telemetry, () => settlementWorker.getOwed()),
+      dateProvider,
+      log,
+      pollIntervalMs,
+    });
+    const components = [tracker, pool, follower, worker, settlementWorker];
+    return { tracker, pool, follower, worker, settlementWorker, components };
+  }
+}
