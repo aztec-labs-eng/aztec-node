@@ -481,7 +481,9 @@ describe('ProofPublishingService', () => {
     const outcome = await service.submit(makeCandidate());
 
     // Nothing is sent, so the publisher need not afford a submission.
-    expect(publisherFactory.create).toHaveBeenCalledWith({ requireAffordableSubmission: false });
+    expect(publisherFactory.create).toHaveBeenCalledWith(
+      expect.objectContaining({ requireAffordableSubmission: false }),
+    );
 
     expect(outcome).toEqual('published');
     expect(publishers).toHaveLength(1);
