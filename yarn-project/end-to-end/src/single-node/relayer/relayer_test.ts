@@ -68,6 +68,7 @@ import { privateKeyToAddress } from 'viem/accounts';
 
 import { L1_DIRECT_WRITE_ACCOUNT_INDEX, MNEMONIC, PIPELINING_SETUP_OPTS } from '../../fixtures/fixtures.js';
 import { getPrivateKeyFromIndex } from '../../fixtures/utils.js';
+import { waitForProvenBlock } from '../../fixtures/wait_helpers.js';
 import { NO_REORG_SUBMISSION_EPOCHS } from '../setup.js';
 import {
   type ProverNodeTestOpts,
@@ -252,6 +253,57 @@ export class RelayerTest extends SingleNodeTestContext {
       fetch: makeFetch([], true),
     });
     return await client.getStatus();
+  }
+
+  /**
+   * Pauses the sequencer, and waits until all blocks have a checkpoint and their state is in some other nodes, which
+   * would otherwise reject the transactions built on them.
+   * @returns The last block.
+   */
+  public async pauseSequencer(nodes: AztecNodeService[] = []): Promise<BlockNumber> {
+    const { aztecNode, aztecNodeService } = this.context;
+    await this.sequencer.pause();
+    const last = await retryUntil(
+      async () => {
+        // The node drops a block whose checkpoint is late, and gets it back once it sees that checkpoint on L1.
+        const onL1 = await this.rollup.getCheckpointNumber();
+        const [proposed, checkpointed, checkpoint] = await Promise.all([
+          aztecNode.getBlockNumber(),
+          aztecNode.getBlockNumber('checkpointed'),
+          aztecNode.getCheckpointNumber('checkpointed'),
+        ]);
+        return proposed === checkpointed && checkpoint === onL1 ? checkpointed : undefined;
+      },
+      'node has all the checkpoints',
+      120,
+      0.25,
+    );
+    await this.waitForLastBlock([aztecNodeService, ...nodes], last);
+    return last;
+  }
+
+  /** Waits until a block is the last one in the state of some nodes, whether they have to go forward or back to it. */
+  public async waitForLastBlock(nodes: AztecNodeService[], last: BlockNumber): Promise<void> {
+    await retryUntil(
+      async () => {
+        const statuses = await Promise.all(nodes.map(node => node.getWorldStateSyncStatus()));
+        return statuses.every(({ latestBlockNumber }) => latestBlockNumber === last);
+      },
+      `nodes are at block ${last}`,
+      120,
+      0.25,
+    );
+  }
+
+  /**
+   * Pauses the sequencer and makes L1 take all blocks as proven, without any proof. No prune can remove them any more.
+   * @returns The last block.
+   */
+  public async skipProofs(nodes: AztecNodeService[] = []): Promise<BlockNumber> {
+    const last = await this.pauseSequencer(nodes);
+    await this.context.cheatCodes.rollup.markAsProven();
+    await Promise.all([this.context.aztecNode, ...nodes].map(node => waitForProvenBlock(node, last)));
+    return last;
   }
 
   /** Returns the timestamp of the last block that a new transaction can be built on. */

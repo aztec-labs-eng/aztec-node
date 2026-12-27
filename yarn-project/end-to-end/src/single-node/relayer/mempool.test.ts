@@ -76,18 +76,6 @@ describe('single-node/relayer/mempool', () => {
     expect(await getExposure()).toEqual(expected);
   };
 
-  /** Pauses the sequencer once the node of the relayer has all its blocks, without which it rejects transactions. */
-  const pauseSequencer = async () => {
-    await t.sequencer.pause();
-    const last = await t.context.aztecNode.getBlockNumber();
-    await retryUntil(
-      async () => (await relayerNode.getWorldStateSyncStatus()).latestBlockNumber >= last,
-      `node of the relayer has block ${last}`,
-      120,
-      0.25,
-    );
-  };
-
   /**
    * Sends a transaction with a request while the sequencer is paused, waits until L1 has the execution in a final
    * block, and checks that it costs what the relayer says that it can lose.
@@ -111,7 +99,7 @@ describe('single-node/relayer/mempool', () => {
     const reserved = computeReservation(terms);
     const arg = Fr.random();
 
-    await pauseSequencer();
+    await t.pauseSequencer([relayerNode]);
     const { txHash, request, receipt, gasPayment } = await executeWhilePending(callL1(terms, arg));
     const [call] = parseEventLogs({ abi: RelayTargetMockAbi, logs: receipt.logs, eventName: 'Called' });
     expect(getAddress(call.address)).toEqual(getAddress(target.toString()));
@@ -162,7 +150,7 @@ describe('single-node/relayer/mempool', () => {
 
     // The transaction with the request also delivers a credit. Another one that pays more delivers the same credit, so
     // no block can ever have the first.
-    await pauseSequencer();
+    await t.pauseSequencer([relayerNode]);
     const { txHash, request, cost } = await executeWhilePending(
       new BatchCall(t.context.wallet, [deliver(), callL1(terms, Fr.random())]),
     );
@@ -177,19 +165,7 @@ describe('single-node/relayer/mempool', () => {
 
     // The relayer gives up once a final block says that no other can have the request, a day after its deadline. That
     // is longer than a block can wait for its proof, so all are proven first.
-    await t.sequencer.pause();
-    const last = await retryUntil(
-      async () => {
-        const [proposed, checkpointed] = await Promise.all([
-          node.getBlockNumber(),
-          node.getBlockNumber('checkpointed'),
-        ]);
-        return proposed === checkpointed ? checkpointed : undefined;
-      },
-      'node has all the checkpoints',
-      120,
-      0.25,
-    );
+    const last = await t.pauseSequencer();
     await t.endEpochOf(last, { leadSlots: 0 });
     await waitForProvenBlock(node, last, { timeout: 240 });
     const lastInclusion = terms.deadline + 24n * HOUR;
