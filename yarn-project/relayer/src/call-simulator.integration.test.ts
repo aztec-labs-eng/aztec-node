@@ -394,14 +394,15 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
       const candidate = await addExit();
       const prepared = getValue(await simulateAfter(candidate));
       current = { ...candidate.request, retained: false };
-      expect(getRejection(await prepared.getTransactionToSign(sender, requests, 1000n))).toMatchObject({
+      expect(getRejection(await prepared.getTransactionToSign(sender, requests))).toMatchObject({
         code: 'stale',
       });
       current = candidate.request;
-      const { target } = getValue(await prepared.getTransactionToSign(sender, requests, 1000n));
-      expect(target).toEqual({ blockNumber: 1000n });
+      const { target } = getValue(await prepared.getTransactionToSign(sender, requests));
+      const { number, hash } = prepared.projected.call.state.block;
+      expect(target).toEqual({ blockNumber: number + 1n, parentHash: hash });
       await cheatCodes.evmMine();
-      expect(getRejection(await prepared.getTransactionToSign(sender, requests, 1000n))).toMatchObject({
+      expect(getRejection(await prepared.getTransactionToSign(sender, requests))).toMatchObject({
         code: 'stale',
       });
     });

@@ -1,8 +1,11 @@
 import { isTransientL1RpcError } from '@aztec-labs/ethereum/client';
 import { OutboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import { isInsufficientFundsRpcError } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { BundleTarget } from '@aztec-labs/ethereum/private-bundles';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
+import { maxBigint } from '@aztec-labs/foundation/bigint';
 import { CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
+import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { getErrorCause } from '@aztec-labs/foundation/types';
@@ -77,20 +80,18 @@ export type CallResult = Pick<SimulatedTransaction, 'status' | 'data'>;
  */
 export class CanonicalL1State {
   public readonly type = 'canonical';
-  private readonly executors = new Map<number, Promise<Hex | undefined>>();
-  private readonly roots = new Map<string, Promise<Fr>>();
-  private readonly balances = new Map<Hex | 'vault-funds', Promise<bigint>>();
-  private readonly tipFees = new Map<bigint, Promise<number>>();
-  private readonly provers = new Map<CheckpointNumber, Promise<EthAddress | undefined>>();
-  private readonly archives = new Map<CheckpointNumber, Promise<Fr>>();
 
   private constructor(
     private readonly client: ViemPublicClient,
     private readonly contracts: RelayL1Contracts,
     public readonly block: Readonly<L1BlockId>,
+    /** The block that transactions are assembled and simulated for. */
     public readonly nextBlock: Readonly<NextL1Block>,
     /** Price of the fee asset in ETH that executors use, with 12 decimals. */
     public readonly ethPerFeeAsset: bigint,
+    /** Times of the empty blocks between the two, if they are not one after the other. */
+    private readonly gapTimestamps: readonly bigint[] = [],
+    private readonly cache = createCache(),
   ) {}
 
   /** Takes the state of the latest L1 block. */
@@ -138,9 +139,43 @@ export class CanonicalL1State {
     );
   }
 
+  /**
+   * Returns this same state, with what was read of it, for transactions that go in a given block, which can be after the
+   * next one. Nobody knows the blocks in between, so they are simulated empty, and the base fee is still that of the next
+   * one.
+   * @throws RelayRejectedError if this state is older than the parent of the target, or from another chain.
+   */
+  public forTarget({ number, timestamp, parent }: BundleTarget): CanonicalL1State {
+    const { block, nextBlock } = this;
+    const isOnParent = block.number > parent.number || (block.number === parent.number && block.hash === parent.hash);
+    const gaps = Number(number - nextBlock.number);
+    if (!isOnParent || gaps < 0) {
+      throw new RelayRejectedError(
+        'stale',
+        'new-state',
+        `L1 block ${number} cannot follow block ${block.number} with hash ${block.hash}`,
+      );
+    }
+    return new CanonicalL1State(
+      this.client,
+      this.contracts,
+      block,
+      Object.freeze({
+        number,
+        // The blocks since the parent can be later than expected.
+        timestamp: maxBigint(timestamp, nextBlock.timestamp + BigInt(gaps)),
+        baseFee: nextBlock.baseFee,
+      }),
+      this.ethPerFeeAsset,
+      // Any increasing times between the two are valid.
+      times(gaps, i => nextBlock.timestamp + BigInt(i)),
+      this.cache,
+    );
+  }
+
   /** Returns the executor that the vault accepts for an authority ID, or undefined if there is none. */
   public getExecutor(authorityId: number): Promise<Hex | undefined> {
-    return remember(this.executors, authorityId, async () => {
+    return remember(this.cache.executors, authorityId, async () => {
       const executor = await this.client.readContract({
         address: this.contracts.vault.toString(),
         abi: RELAY_VAULT_ABI,
@@ -169,7 +204,7 @@ export class CanonicalL1State {
 
   /** Returns what the vault takes from a tip with the given deadline, in hundredths of a percent. */
   public getTipFeeBps(deadline: bigint): Promise<number> {
-    return remember(this.tipFees, deadline, async () => {
+    return remember(this.cache.tipFees, deadline, async () => {
       const [, bps] = await this.client.readContract({
         address: this.contracts.vault.toString(),
         abi: RELAY_VAULT_ABI,
@@ -183,7 +218,7 @@ export class CanonicalL1State {
 
   /** Returns the root of the Outbox for the first checkpoints of an epoch, or zero if there is none. */
   public getOutboxRoot(epoch: EpochNumber, numCheckpointsInEpoch: number): Promise<Fr> {
-    return remember(this.roots, `${epoch}:${numCheckpointsInEpoch}`, async () => {
+    return remember(this.cache.roots, `${epoch}:${numCheckpointsInEpoch}`, async () => {
       const outbox = new OutboxContract(this.client, this.contracts.outbox);
       return Fr.fromString(await outbox.getRootData(epoch, numCheckpointsInEpoch, { blockHash: this.block.hash }));
     });
@@ -191,7 +226,7 @@ export class CanonicalL1State {
 
   /** Returns the ID of the prover that first proved a checkpoint, or undefined if it is not proven. */
   public getFirstProver(checkpoint: CheckpointNumber): Promise<EthAddress | undefined> {
-    return remember(this.provers, checkpoint, () =>
+    return remember(this.cache.provers, checkpoint, () =>
       new RollupContract(this.client, this.contracts.rollup.toString()).getFirstProvenBy(checkpoint, this.block.hash),
     );
   }
@@ -222,7 +257,7 @@ export class CanonicalL1State {
 
   /** Returns the root of the archive after a checkpoint, or zero if the rollup does not have it. */
   public getArchiveRoot(checkpoint: CheckpointNumber): Promise<Fr> {
-    return remember(this.archives, checkpoint, () =>
+    return remember(this.cache.archives, checkpoint, () =>
       new RollupContract(this.client, this.contracts.rollup.toString()).archiveAt(checkpoint, {
         blockHash: this.block.hash,
       }),
@@ -249,7 +284,7 @@ export class CanonicalL1State {
 
   /** Returns all the AZTEC in the vault, whoever it is for. */
   public getVaultFunds(): Promise<bigint> {
-    return remember(this.balances, 'vault-funds', async () => {
+    return remember(this.cache.balances, 'vault-funds', async () => {
       const options = { blockHash: this.block.hash };
       const token = await this.client.readContract({
         address: this.contracts.vault.toString(),
@@ -269,7 +304,9 @@ export class CanonicalL1State {
 
   /** Returns the ETH of an account, in wei. */
   public getBalance(address: Hex): Promise<bigint> {
-    return remember(this.balances, address, () => this.client.getBalance({ address, blockHash: this.block.hash }));
+    return remember(this.cache.balances, address, () =>
+      this.client.getBalance({ address, blockHash: this.block.hash }),
+    );
   }
 
   /**
@@ -327,7 +364,7 @@ export class CanonicalL1State {
   }
 
   /**
-   * Runs a transaction in the next block, on top of this state.
+   * Runs a transaction in the block that this state is for.
    * @param traceTransfers - Whether to include logs for the transfers of ETH.
    * @param proof - A transaction with a proof that goes right before it in the same block, if any.
    * @throws RelayRejectedError if L1 cannot run it, or ran it in another block, or if the proof would fail.
@@ -402,7 +439,8 @@ export class CanonicalL1State {
   }
 
   /**
-   * Runs calls that nobody pays for, one after the other in the next block. Each one sees what the ones before it did.
+   * Runs calls that nobody pays for, one after the other in the block that this state is for. Each one sees what the ones
+   * before it did.
    * @throws RelayRejectedError if L1 cannot run them, or ran them in another block.
    */
   public simulateCalls(calls: SimulatedCall[]): Promise<SimulatedTransaction[]> {
@@ -413,28 +451,30 @@ export class CanonicalL1State {
     calls: SimulatedBlockCall[],
     { traceTransfers = false, stateOverrides }: { traceTransfers?: boolean; stateOverrides?: StateOverride } = {},
   ): Promise<SimulatedTransaction[]> {
-    const { timestamp, baseFee } = this.nextBlock;
-    const [block] = await this.client
+    const { number, timestamp, baseFee } = this.nextBlock;
+    const gaps = this.gapTimestamps.map(time => ({ blockOverrides: { time, baseFeePerGas: baseFee }, calls: [] }));
+    const blocks = await this.client
       .simulateBlocks({
         blockNumber: this.block.number,
         // Validation would also check the nonce, which is not known until the transaction is signed.
         validation: false,
         ...(traceTransfers ? { traceTransfers } : {}),
-        blocks: [{ blockOverrides: { time: timestamp, baseFeePerGas: baseFee }, stateOverrides, calls }],
+        blocks: [...gaps, { blockOverrides: { time: timestamp, baseFeePerGas: baseFee }, stateOverrides, calls }],
       })
       .catch(err => {
         throw toSimulationError(err);
       });
 
     // The request can only name the block by its number, and a reorg can put another one there.
-    if (block.parentHash !== this.block.hash) {
+    if (blocks[0]?.parentHash !== this.block.hash) {
       throw new RelayRejectedError('stale', 'new-state', `L1 block ${this.block.number} was replaced`);
     }
-    if (block.timestamp !== timestamp || block.baseFeePerGas !== baseFee) {
+    const block = blocks[blocks.length - 1];
+    if (block.number !== number || block.timestamp !== timestamp || block.baseFeePerGas !== baseFee) {
       throw new RelayRejectedError(
         'simulation-unsupported',
         'after-error',
-        'The L1 RPC ignores the time or the base fee of simulated blocks',
+        'The L1 RPC ignores the number, the time or the base fee of simulated blocks',
       );
     }
     if (block.calls.length !== calls.length) {
@@ -460,6 +500,18 @@ export class CanonicalL1State {
     });
     return payee === zeroAddress ? undefined : gasPayment;
   }
+}
+
+/** What several requests can share of the state of a block. */
+function createCache() {
+  return {
+    executors: new Map<number, Promise<Hex | undefined>>(),
+    roots: new Map<string, Promise<Fr>>(),
+    balances: new Map<Hex | 'vault-funds', Promise<bigint>>(),
+    tipFees: new Map<bigint, Promise<number>>(),
+    provers: new Map<CheckpointNumber, Promise<EthAddress | undefined>>(),
+    archives: new Map<CheckpointNumber, Promise<Fr>>(),
+  };
 }
 
 /** Computes the base fee of the block that follows another one, by the rules of EIP-1559. */

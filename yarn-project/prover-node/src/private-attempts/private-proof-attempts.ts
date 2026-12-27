@@ -1,5 +1,6 @@
 import type { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
 import {
+  type BundleTarget,
   type BundledTransactionState,
   type ExitPlanner,
   type IL1BundleStore,
@@ -269,18 +270,14 @@ export class PrivateProofAttempts {
     }
 
     const target = this.chooseTarget(await this.sync());
+    const targetTimeMs = Number(target.timestamp) * 1000;
     const id = crypto.randomUUID();
     const fees = { maxFeePerGas, maxPriorityFeePerGas };
     const sender = l1TxUtils.getSenderAddress();
     const endArchiveRoot = publicInputs.endArchiveRoot;
     const exits = await this.planExits(
       { epoch, fromCheckpoint, toCheckpoint, endArchiveRoot, sender, to, data, gasLimit, ...fees },
-      {
-        id,
-        provider: transport.provider,
-        targetBlockNumber: target.blockNumber,
-        targetTimestamp: BigInt(Math.floor(target.timeMs / 1000)),
-      },
+      { id, provider: transport.provider, target },
       signal,
     );
     if (signal.aborted) {
@@ -295,7 +292,7 @@ export class PrivateProofAttempts {
       { nonce, gasLimit, ...fees },
     );
     const { number } = await this.sync();
-    if (signal.aborted || number >= target.blockNumber || this.deps.dateProvider.now() >= target.timeMs) {
+    if (signal.aborted || number >= target.number || this.deps.dateProvider.now() >= targetTimeMs) {
       return { type: 'not-sent', reason: 'there was no time left before the target block' };
     }
     const attempt: PrivateProofAttempt = {
@@ -311,7 +308,7 @@ export class PrivateProofAttempts {
       nonce,
       hash,
       ...fees,
-      targetBlockNumber: target.blockNumber,
+      targetBlockNumber: target.number,
       deadlineMs: deadline.getTime(),
     };
     await attemptStore.save(attempt);
@@ -322,7 +319,7 @@ export class PrivateProofAttempts {
       recorded = await bundles.record({
         id,
         provider: transport.provider,
-        targetBlockNumber: target.blockNumber,
+        targetBlockNumber: target.number,
         proof: { serializedTransaction, isRecorded: expected => this.isRecorded(expected) },
         exits,
       });
@@ -337,20 +334,20 @@ export class PrivateProofAttempts {
       return { type: 'missed', reason: 'not-recorded' };
     }
     this.tieAccounts();
-    const delivery = await transport.submit(recorded, { targetTimeMs: target.timeMs, signal });
+    const delivery = await transport.submit(recorded, { targetTimeMs, signal });
     this.log.info(`Offered the proof of epoch ${epoch} to ${transport.provider}: ${delivery.status}`, {
       ...context,
       ...delivery,
       id,
       hash,
       nonce,
-      targetBlockNumber: target.blockNumber,
+      targetBlockNumber: target.number,
     });
     if (delivery.status === 'refused') {
       return { type: 'missed', reason: signal.aborted ? 'abandoned' : 'refused' };
     }
 
-    const state = await this.waitForTarget(attempt, target.timeMs, signal);
+    const state = await this.waitForTarget(attempt, targetTimeMs, signal);
     if (state?.type !== 'mined') {
       return { type: 'missed', reason: signal.aborted ? 'abandoned' : 'not-included' };
     }
@@ -385,16 +382,16 @@ export class PrivateProofAttempts {
     }
   }
 
-  /** Chooses the first block that there is time for, and returns the earliest time that it can have. */
-  private chooseTarget({ number, timestamp }: L1Head): { blockNumber: bigint; timeMs: number } {
-    const slotMs = this.deps.config.ethereumSlotDuration * 1000;
-    const headMs = Number(timestamp) * 1000;
-    const elapsedMs = Math.max(0, this.deps.dateProvider.now() - headMs);
-    const slots = Math.floor(elapsedMs / slotMs) + 1;
-    const nextSlotMs = headMs + slots * slotMs;
-    return nextSlotMs - headMs - elapsedMs >= MIN_LEAD_TIME_MS
-      ? { blockNumber: number + 1n, timeMs: nextSlotMs }
-      : { blockNumber: number + 2n, timeMs: nextSlotMs + slotMs };
+  /** Chooses the first block that there is time for. */
+  private chooseTarget({ number, hash, timestamp }: L1Head): BundleTarget {
+    const parent = { number, hash };
+    const slot = BigInt(this.deps.config.ethereumSlotDuration);
+    const elapsedMs = Math.max(0, this.deps.dateProvider.now() - Number(timestamp) * 1000);
+    const next = timestamp + slot * (BigInt(Math.floor(elapsedMs / (Number(slot) * 1000))) + 1n);
+    const leadTimeMs = Number(next - timestamp) * 1000 - elapsedMs;
+    return leadTimeMs >= MIN_LEAD_TIME_MS
+      ? { number: number + 1n, timestamp: next, parent }
+      : { number: number + 2n, timestamp: next + slot, parent };
   }
 
   /** Follows an attempt until its transaction is mined, or until the target block passes, or its slot without a block. */

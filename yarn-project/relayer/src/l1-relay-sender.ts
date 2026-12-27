@@ -171,20 +171,13 @@ export class L1RelaySender implements RelaySender {
     if (this.isSigning(call.request.id)) {
       return undefined;
     }
-    if (call.terms.deadline < bundle.targetTimestamp) {
-      throw new RelayRejectedError(
-        'expired',
-        'new-state',
-        `The deadline is before L1 block ${bundle.targetBlockNumber}`,
-      );
-    }
     const lease = await this.tryLease(call, account);
     if (!lease) {
       return undefined;
     }
     try {
       const { block, nextBlock } = call.state;
-      const blocksAhead = Number(bundle.targetBlockNumber - nextBlock.number);
+      const blocksAhead = Number(nextBlock.number - block.number) - 1;
       const replaced = getReplaceableAttempts(this.deps.pool.attempts.getAttempts(), lease.address, block.number);
       const market = await this.getMarket(block.hash);
       const fees = computeFeesAfterProof(market, nextBlock.baseFee, blocksAhead, proof, replaced);
@@ -221,16 +214,14 @@ export class L1RelaySender implements RelaySender {
   private async signForBundle(
     lease: RelayPublisherLease,
     prepared: PreparedBundledCall,
-    { id: bundleId, provider, targetBlockNumber }: PlannedBundle,
+    { id: bundleId, provider }: PlannedBundle,
     signal: AbortSignal,
   ): Promise<SignedBundleTransaction> {
     const { tracker, pool, claims } = this.deps;
     const { call } = prepared.projected;
     await this.confirmRequest(call);
     this.checkBeforeSigning(call);
-    const tx = unwrapRelayResult(
-      await prepared.getTransactionToSign(lease.address, tracker.requests, targetBlockNumber),
-    );
+    const tx = unwrapRelayResult(await prepared.getTransactionToSign(lease.address, tracker.requests));
     const nonce = await this.reserveSpend(call, lease.address, prepared.maxSpend);
     const work = [{ key: getExecutionWorkKey(call.request.id) }];
     const { serializedTransaction } = await this.dispatcher.signForBundle(

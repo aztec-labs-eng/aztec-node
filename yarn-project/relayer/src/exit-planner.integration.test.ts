@@ -6,7 +6,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { RelayFlag, RelayPayloadType, type RelayTerms, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
-import { type Hex, keccak256, parseGwei, parseTransaction } from 'viem';
+import { type Hex, keccak256, numberToHex, parseGwei, parseTransaction } from 'viem';
 
 import { CanonicalL1State } from './l1-state.js';
 import { FakeAppServer } from './test/fake_app_server.js';
@@ -58,12 +58,15 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
   };
 
   const getBundle = async (blocksAhead = 1): Promise<PlannedBundle> => {
-    const { number, timestamp } = await network.l1.publicClient.getBlock();
+    const { number, hash, timestamp } = await network.l1.publicClient.getBlock();
     return {
       id: `bundle-${++bundleCount}`,
       provider: 'test',
-      targetBlockNumber: number + BigInt(blocksAhead),
-      targetTimestamp: timestamp + BigInt(blocksAhead * SLOT_S),
+      target: {
+        number: number + BigInt(blocksAhead),
+        timestamp: timestamp + BigInt(blocksAhead * SLOT_S),
+        parent: { number, hash },
+      },
     };
   };
 
@@ -99,7 +102,7 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
     const exits = await plan(proof, bundle);
     expect(exits).toHaveLength(1);
     const { serializedTransaction, isRecorded } = exits[0];
-    const { targetBlockNumber } = bundle;
+    const { number: targetBlockNumber } = bundle.target;
     const hash = keccak256(serializedTransaction);
     expect(await isRecorded({ hash, bundleId: bundle.id, targetBlockNumber })).toBe(true);
     expect(await isRecorded({ hash, bundleId: 'other', targetBlockNumber })).toBe(false);
@@ -231,6 +234,43 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
     expect(operator.getAttempts().filter(isFor(added))).toHaveLength(1);
   });
 
+  describe('with a target that depends on its block', () => {
+    /** Adds an exit whose target only works in blocks where an opcode returns a value. */
+    const addExitThatNeeds = async (opcode: 'number' | 'timestamp', value: bigint) => {
+      const target = EthAddress.random();
+      const read = { number: '43', timestamp: '42' }[opcode];
+      const check = `${read}7f${value.toString(16).padStart(64, '0')}14602957`;
+      await network.l1.cheatCodes.etch(target, `0x${check}5f5ffd5b00`);
+      const request = network.makeRequest('execution', {}, { flags: RelayFlag.REQUIRE_PROVEN, target });
+      await network.addBlock([request]);
+      await network.checkpoint();
+      await network.act();
+    };
+
+    it.each(['number', 'timestamp'] as const)('is simulated with the %s of the block of the bundle', async opcode => {
+      const { number, timestamp } = await network.l1.publicClient.getBlock();
+      // The checkpoint takes an L1 block.
+      const value = opcode === 'number' ? number + 3n : timestamp + 3n * BigInt(SLOT_S);
+      await addExitThatNeeds(opcode, value);
+      const near = await getBundle(1);
+      const far = await getBundle(2);
+      expect(far.target[opcode]).toEqual(value);
+      await expect(plan(makeProof(), near)).resolves.toEqual([]);
+      await expect(plan(makeProof(), far)).resolves.toHaveLength(1);
+      expect(operator.getAttempts()).toMatchObject([{ target: { blockNumber: far.target.number } }]);
+    });
+
+    it('is simulated at the time of the next block if L1 missed slots', async () => {
+      const { timestamp } = await network.l1.publicClient.getBlock();
+      const value = timestamp + 4n * BigInt(SLOT_S);
+      await addExitThatNeeds('timestamp', value);
+      await expect(plan(makeProof(), await getBundle(1))).resolves.toEqual([]);
+      const bundle = await getBundle(1);
+      const late = { ...bundle, target: { ...bundle.target, timestamp: value } };
+      await expect(plan(makeProof(), late)).resolves.toHaveLength(1);
+    });
+  });
+
   describe('is not there', () => {
     const expectNothing = async (exits: Promise<SignedBundleTransaction[]>) => {
       await expect(exits).resolves.toEqual([]);
@@ -297,9 +337,12 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       await expectNothing(plan(makeProof({ maxPriorityFeePerGas: 0n })));
     });
 
-    it('if its target block has passed, or nobody waits for it any more', async () => {
+    it('if its target block has passed or is of another chain, or nobody waits for it any more', async () => {
       await addExits({});
       await expectNothing(plan(makeProof(), await getBundle(0)));
+      const { target, ...bundle } = await getBundle();
+      const parent = { ...target.parent, hash: numberToHex(1, { size: 32 }) };
+      await expectNothing(plan(makeProof(), { ...bundle, target: { ...target, parent } }));
       await expectNothing(plan(makeProof(), undefined, AbortSignal.abort()));
     });
 

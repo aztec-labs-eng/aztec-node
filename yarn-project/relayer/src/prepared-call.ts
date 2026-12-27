@@ -81,17 +81,21 @@ export class PreparedBundledCall {
 
   /**
    * Returns the simulated transaction, to sign it at once for a bundle with the proof, if L1 has no other block since and
-   * the request is still the same. Never throws.
-   * @param targetBlockNumber - The block of the bundle.
+   * the request is still the same. Its target is the block of the simulation. Never throws.
    */
   public getTransactionToSign(
     sender: EthAddress,
     requests: Pick<RelayRequestStore, 'get'>,
-    targetBlockNumber: bigint,
   ): Promise<RelayResult<TransactionToSign>> {
     return toRelayResult(async () => {
       const tx = await getCurrentTransaction(this.projected.call, this.#tx, sender, requests);
-      return { ...tx, value: 0n, target: { blockNumber: targetBlockNumber } };
+      const { block, nextBlock } = this.projected.call.state;
+      const isNext = nextBlock.number === block.number + 1n;
+      return {
+        ...tx,
+        value: 0n,
+        target: { blockNumber: nextBlock.number, ...(isNext ? { parentHash: block.hash } : {}) },
+      };
     });
   }
 }

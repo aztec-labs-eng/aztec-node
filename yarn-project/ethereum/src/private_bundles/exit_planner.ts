@@ -20,14 +20,21 @@ export type PlannedProof = {
   maxPriorityFeePerGas: bigint;
 };
 
+/** The L1 block that a bundle is for, which does not exist yet. */
+export type BundleTarget = {
+  number: bigint;
+  /** Earliest time that it can have, in seconds. */
+  timestamp: bigint;
+  /** The last L1 block when it was chosen. There can be others between the two, which nobody knows yet. */
+  parent: { number: bigint; hash: Hex };
+};
+
 /** The bundle that a proof is about to go in. */
 export type PlannedBundle = {
   id: string;
   /** Name of the endpoint. */
   provider: string;
-  targetBlockNumber: bigint;
-  /** Earliest time that the target block can have, in seconds. */
-  targetTimestamp: bigint;
+  target: BundleTarget;
 };
 
 /** Prepares the exits that go right after a proof. It never sends anything, and nothing waits for it for long. */

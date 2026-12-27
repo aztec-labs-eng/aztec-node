@@ -396,7 +396,7 @@ describe('private attempts of proofs', () => {
     it('replaces it without waiting for other slots if the one of the target block has no block', async () => {
       const { outcome } = await submit();
       await waitForBundle();
-      const targetMs = Number(planner.planned[0].bundle.targetTimestamp) * 1000;
+      const targetMs = Number(planner.planned[0].bundle.target.timestamp) * 1000;
       chain.dateProvider.setTime(targetMs + SLOT_SECONDS * 1000);
       await expectReplacement();
       await mine();

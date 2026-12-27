@@ -72,7 +72,7 @@ type Plan = {
 
 /**
  * Prepares an exit that goes in the same block as the proof that it waits for. Only takes requests that the worker would
- * execute after that proof, with the same checks: they are simulated right after it, on the last L1 block.
+ * execute after that proof, with the same checks: they are simulated right after it, in the block of the bundle.
  *
  * Never sends anything. What it signs is only valid for the bundle, and the journal ties the request to the account and
  * nonce that signed it. If the bundle misses its block, the worker executes the request after the proof, as any other.
@@ -150,10 +150,10 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       return [];
     }
     const exits: SignedBundleTransaction[] = [];
-    let state = await this.deps.getL1State();
+    let state = await this.getStateForBundle(bundle);
     let wasRefreshed = false;
     for (let i = 0; i < candidates.length && exits.length < MAX_EXITS; ) {
-      if (signal.aborted || plan.simulations >= MAX_SIMULATIONS || state.nextBlock.number > bundle.targetBlockNumber) {
+      if (!state || signal.aborted || plan.simulations >= MAX_SIMULATIONS) {
         break;
       }
       const result = await this.tryExit(candidates[i], state, plan);
@@ -163,8 +163,8 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
         this.logRejection(candidates[i], result.rejection);
         if (result.rejection.code === 'stale' && !wasRefreshed) {
           const { hash } = state.block;
-          state = await this.deps.getL1State();
-          wasRefreshed = state.block.hash !== hash;
+          state = await this.getStateForBundle(bundle);
+          wasRefreshed = state?.block.hash !== hash;
           if (wasRefreshed) {
             continue;
           }
@@ -173,6 +173,17 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       i++;
     }
     return exits;
+  }
+
+  /** Returns the state of the last L1 block for the target of a bundle, or undefined if that cannot come after it. */
+  private async getStateForBundle({ id, target }: PlannedBundle): Promise<CanonicalL1State | undefined> {
+    const state = await this.deps.getL1State();
+    const result = await toRelayResult(() => Promise.resolve(state.forTarget(target)));
+    if (result.status === 'ok') {
+      return result.value;
+    }
+    this.log.verbose(`Cannot prepare an exit for a proof: ${result.rejection.message}`, { bundleId: id });
+    return undefined;
   }
 
   /** Prepares and signs the exit of a request, which nobody else can execute in the meantime. Never throws. */
@@ -254,7 +265,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       id: item.id,
       account,
       bundleId: bundle.id,
-      targetBlockNumber: bundle.targetBlockNumber,
+      targetBlockNumber: bundle.target.number,
     });
     return exit;
   }
