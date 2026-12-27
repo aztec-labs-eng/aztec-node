@@ -87,25 +87,30 @@ export class ProverPublisherFactory {
    * @param opts.requireAffordableSubmission - Only select a publisher that can afford submitting an epoch proof, and
    *   throw NoAffordablePublisherError if none can.
    * @param opts.account - The only account to use. Throws if it is busy.
-   * @param opts.preferredAccount - Account to use if it is idle, even if it has a transaction in a private channel.
+   * @param opts.preferredAccounts - Accounts with a transaction in a private channel that the new one should replace. Uses
+   *   the first one that is free, even if its last transaction timed out, and can pay.
    * @returns A new ProverNodePublisher instance.
    */
   public async create(opts?: {
     requireAffordableSubmission?: boolean;
     account?: EthAddress;
-    preferredAccount?: EthAddress;
+    preferredAccounts?: EthAddress[];
   }): Promise<ProverNodePublisher> {
     const { publisherManager } = this.deps;
     const requirement = opts?.requireAffordableSubmission ? SUBMIT_EPOCH_PROOF_REQUIREMENT : undefined;
-    const { account, preferredAccount } = opts ?? {};
+    const { account, preferredAccounts = [] } = opts ?? {};
     if (account) {
       const isAccount = (publisher: L1TxUtils) => publisher.getSenderAddress().equals(account);
       return this.createWith(await publisherManager.getAvailablePublisher(isAccount, { requirement }));
     }
-    if (preferredAccount) {
+    for (const preferredAccount of preferredAccounts) {
       const isPreferred = (publisher: L1TxUtils) =>
-        publisher.getSenderAddress().equals(preferredAccount) && publisherManager.isLeasable(publisher);
+        publisher.getSenderAddress().equals(preferredAccount) &&
+        !publisher.isMonitoring &&
+        publisherManager.isLeasable(publisher);
       try {
+        // Can be used again, since the new transaction replaces the private one and any other with the same nonce.
+        await this.findAccountByAddress(preferredAccount)?.settleTimedOutTransaction();
         return this.createWith(await publisherManager.getAvailablePublisher(isPreferred, { requirement }));
       } catch (err) {
         const reason = describeErrorWithoutUrls(err);

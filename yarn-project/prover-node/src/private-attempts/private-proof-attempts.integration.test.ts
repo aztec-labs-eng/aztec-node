@@ -515,6 +515,79 @@ describe('private attempts of proofs', () => {
     await expect(next.outcome).resolves.toEqual('published');
   });
 
+  describe('when the account of an abandoned attempt cannot be used at once', () => {
+    beforeEach(async () => {
+      keys.push(generatePrivateKey(), generatePrivateKey());
+      await fund();
+      await startNode();
+    });
+
+    /** Offers a proof privately, and lets the window of its epoch close without its ordinary transaction. */
+    const missWindow = async (cancelTxOnTimeout: boolean) => {
+      deadline = new Date(chain.dateProvider.now() + TEST_SUBMISSION_WINDOW_MS / 3);
+      const { outcome } = await submit();
+      await waitForBundle();
+      getPlannedAccount().updateConfig({ cancelTxOnTimeout });
+      await mine();
+      await expectReplacement();
+      await chain.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
+      await chain.cheatCodes.warp(Math.ceil(deadline.getTime() / 1000), { silent: true });
+      await expect(outcome).resolves.toEqual('failed');
+      deadline = new Date(chain.dateProvider.now() + TEST_SUBMISSION_WINDOW_MS);
+    };
+
+    it('uses it once its transaction timed out, and then makes attempts again', async () => {
+      await missWindow(false);
+      expect(getPlannedAccount().isMonitoring).toBe(false);
+      const next = await submitOfEpoch(1);
+      await expectReplacement();
+      await mine();
+      await expect(next.outcome).resolves.toEqual('published');
+      await waitForNoPending();
+
+      await submitOfEpoch(2);
+      await retryFastUntil(() => builder.bundles.length > 1, 'another attempt', 30);
+    });
+
+    it('uses another one while the cancellation of its transaction is on its way', async () => {
+      await missWindow(true);
+      const cancellation = await waitForOrdinary(getPlannedAccount());
+      expect(cancellation.input).toEqual('0x');
+      const next = await submitOfEpoch(1);
+      const others = node!.accounts.filter(account => account !== getPlannedAccount());
+      await retryFastUntil(async () => {
+        const pools = await Promise.all(others.map(account => getPool(account.getSenderAddress())));
+        return pools.flat().length === 1;
+      }, 'the ordinary transaction');
+      await expect(getPool(getPlannedAccount().getSenderAddress())).resolves.toEqual([cancellation]);
+      await mine();
+      await expect(next.outcome).resolves.toEqual('published');
+    });
+
+    it('uses the one of the next abandoned attempt if the first one cannot pay', async () => {
+      for (const epoch of [1, 2]) {
+        const { outcome, candidate } = await submitOfEpoch(epoch);
+        await retryFastUntil(() => builder.bundles.length === epoch, 'a bundle', 30);
+        node!.service.withdraw(candidate.id);
+        await mine();
+        await expect(outcome).resolves.toEqual('withdrawn');
+      }
+      const data = await chain.encodeProofOfOthers(CHECKPOINTS);
+      await chain.client.sendTransaction({ to: chain.rollup.address, data, gas: 5_000_000n });
+      await mine();
+      const [first, second] = planner.planned.map(({ proof }) => proof.sender);
+      await chain.cheatCodes.setBalance(first, 0n);
+
+      const next = await submitOfEpoch(3);
+      const ordinary = await waitForOrdinary(node!.accounts.find(a => a.getSenderAddress().equals(second)));
+      expect(Number(ordinary.nonce)).toEqual(0);
+      await mine();
+      await expect(next.outcome).resolves.toEqual('published');
+      await retryFastUntil(() => node!.attempts.getPending().length === 1, 'the nonce to be used');
+      expect(node!.attempts.getPending()[0].sender).toEqual(first);
+    });
+  });
+
   describe('when another mandatory proof can go', () => {
     /** Checks that the ordinary transaction has the proof of a prover. */
     const expectOrdinaryOf = async ({ publicInputs }: PublishCandidate) => {

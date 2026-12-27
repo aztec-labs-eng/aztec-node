@@ -436,8 +436,9 @@ to use its nonce.** Until something uses it:
 
 - The account sends no discretionary proofs, and has no other attempts. If the attempt was of a discretionary proof, no other
   one of its epoch goes, not even the same one.
-- The next mandatory proof goes the ordinary way, without an attempt, from that account if it is idle and can pay. If not, it
-  goes from any other account.
+- The next mandatory proof goes the ordinary way, without an attempt, from that account if it can pay and nothing that it
+  sent is still being followed. If there are several such accounts, the one of the oldest epoch goes first. If none can be
+  used, the proof goes from any other account.
 
 The record of the attempt is deleted once the window of its epoch closes and its bundle is settled, which means that all of
 its nonces were used in final blocks.
@@ -455,6 +456,8 @@ its nonces were used in final blocks.
   Discretionary proofs need two accounts, with or without attempts.
 - **The account of an abandoned attempt cannot pay for a replacement**, whose fees depend on those of the attempt. The
   mandatory proof goes from another account. If none can pay, it waits until one can or its deadline.
+- **The transaction that replaced an abandoned attempt times out.** Once the node stops following it, and its cancellation if
+  there was one, the next mandatory proof replaces both with the same nonce.
 - **An abandoned attempt leaves discretionary proofs without an account**, if the node only has two. They wait until the next
   mandatory proof is mined, which can take an epoch. A third account avoids that.
 - **Attempts are turned off while one is pending.** The node makes no new ones, but it still opens the stores if they exist,
