@@ -91,13 +91,13 @@ export async function buildWithdrawalFinalizationInput(
     throw new Error(`The effects of transaction ${txHash} are not in block ${effect.l2BlockNumber}`);
   }
   const txBlockHash = await txBlockHeader.hash();
-  const [archiveMembershipWitness, anchorBlockHashMembershipWitness, signerRegistrationWitness, txEffect] =
-    await Promise.all([
-      getArchiveWitness(chain, archiveRoot, txBlockHash),
-      getAnchorWitness(chain, archiveRoot, metadata.anchorBlockHash),
-      getSignerRegistrationWitness(chain, withdrawal, txBlockHash, txBlockHeader),
-      toTxEffectHintData(effect.data),
-    ]);
+  // Before the anchor, which can only be missing for good if the archive goes as far as the transaction.
+  const archiveMembershipWitness = await getArchiveWitness(chain, archiveRoot, txBlockHash);
+  const [anchorBlockHashMembershipWitness, signerRegistrationWitness, txEffect] = await Promise.all([
+    getAnchorWitness(chain, archiveRoot, metadata.anchorBlockHash),
+    getSignerRegistrationWitness(chain, withdrawal, txBlockHash, txBlockHeader),
+    toTxEffectHintData(effect.data),
+  ]);
   return {
     archiveRoot,
     hints: {

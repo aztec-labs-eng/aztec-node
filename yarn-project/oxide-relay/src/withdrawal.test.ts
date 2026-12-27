@@ -2,6 +2,7 @@ import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { flipSignature } from '@aztec-labs/foundation/crypto/secp256k1-signer';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { sleep } from '@aztec-labs/foundation/sleep';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { BlockHash } from '@aztec-labs/stdlib/block';
 import { PrivateLog } from '@aztec-labs/stdlib/logs';
@@ -96,6 +97,19 @@ describe('withdrawal', () => {
     const build = buildWithdrawalFinalizationInput(new FixtureChain(fixture), verified, new Fr(1));
     await expect(build).rejects.toThrow('is not in archive');
     await expect(build).rejects.toThrow(PortalError);
+  });
+
+  it('needs a later archive if this one has neither of its blocks, whichever is looked up first', async () => {
+    const verified = await verifyWithdrawalInTx(domain, withdrawal, effect);
+    const { anchorBlockHash } = verified.metadata;
+    const chain = new FixtureChain(fixture);
+    chain.getBlockHashMembershipWitness = async (_, blockHash) => {
+      if (!blockHash.equals(anchorBlockHash)) {
+        await sleep(50);
+      }
+      return undefined;
+    };
+    await expect(buildWithdrawalFinalizationInput(chain, verified, new Fr(1))).rejects.toThrow(PortalError);
   });
 
   it('needs to be built on a block of the chain', async () => {
