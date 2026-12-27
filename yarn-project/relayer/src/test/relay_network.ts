@@ -21,6 +21,7 @@ import {
   RelayFlag,
   type RelayTerms,
   computeLedgerMessageLeaf,
+  computeMaxGasPayment,
   computeMaxTotalGasLimit,
   computeRelayRequestId,
   computeReservation,
@@ -429,6 +430,10 @@ export class TestRelayNetwork {
       throw new Error(`Request ${id} was executed ${others.length + (execution ? 1 : 0)} times`);
     }
     const terms = unpackRelayTerms(core);
+    const maxGasPayment = computeMaxGasPayment(terms);
+    if (execution.gasPayment <= 0n || execution.gasPayment > maxGasPayment) {
+      throw new Error(`Request ${id} pays ${execution.gasPayment} for gas, and it reserved ${maxGasPayment}`);
+    }
     const { fee, net } = splitTip(terms.relayTip);
     const spent = execution.gasPayment + terms.relayTip;
     return { fee, payment: execution.gasPayment + net, credit: computeReservation(terms) - spent };

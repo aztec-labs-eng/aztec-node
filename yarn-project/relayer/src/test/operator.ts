@@ -1,5 +1,6 @@
 import { getPublicClient } from '@aztec-labs/ethereum/client';
 import { type RecordingRpcServer, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
+import { compactArray } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
@@ -51,7 +52,7 @@ import type { TestOxideChain } from './oxide_deployment.js';
 import type { RelayL1 } from './relay_l1.js';
 
 const SLOT_S = 12;
-/** Longer than any test, so that the tests say when each part of a relayer acts. */
+/** Longer than any test, so that the tests say when a relayer acts. Only its pool follows L1 by itself. */
 const POLL_INTERVAL_MS = 24 * 3600 * 1000;
 
 /** What all the operators of a network see. */
@@ -72,6 +73,8 @@ export type TestOperatorOptions = {
   payee: EthAddress;
   accounts: EthPrivateKey[];
   settlement?: Partial<RelaySettlementConfig>;
+  /** Whether it executes requests, which is the default. Otherwise it only settles and records proofs. */
+  isExecuting?: boolean;
 };
 
 /** A transaction that an operator sent. */
@@ -81,7 +84,7 @@ type RunningRelayer = {
   tracker: RelayRequestTracker;
   pool: RelayPublisherPool;
   follower: ExecutionFollower;
-  worker: RelayWorker;
+  worker: RelayWorker | undefined;
   settlementWorker: SettlementWorker;
   components: RelayerComponent[];
 };
@@ -172,7 +175,7 @@ export class TestOperator {
     await retryFastUntil(() => (pool.getHeadNumber() ?? 0n) >= number, 'the pool to see the block');
     await tracker.sync();
     await follower.sync();
-    await worker.sync();
+    await worker?.sync();
     // The second pass does what the first one left for later on the same block.
     await settlementWorker.sync();
     await settlementWorker.sync();
@@ -208,7 +211,7 @@ export class TestOperator {
 
   private createRelayer(): RunningRelayer {
     const { l1, dateProvider, blockSource, chain, oxideChain, txs, connect } = this.network;
-    const { name, payee, accounts, settlement } = this.options;
+    const { name, payee, accounts, settlement, isExecuting = true } = this.options;
     const { deployment, contracts } = l1;
     const { vault, outbox } = contracts;
     const log = createLogger(`relayer:test:${name}`);
@@ -241,7 +244,7 @@ export class TestOperator {
       openDatabase: () => openRelayRequestDatabase(storeConfig),
       limits: getRelayRequestLimits(storeConfig),
       onChange: changes => {
-        worker.onRequestsChanged(changes);
+        worker?.onRequestsChanged(changes);
         settlementWorker.onRequestsChanged(changes);
       },
       dateProvider,
@@ -261,31 +264,33 @@ export class TestOperator {
       pollIntervalMs,
     });
     const workerConfig = resolveRelayWorkerConfig();
-    const worker: RelayWorker = new RelayWorker({
-      tracker,
-      reservations,
-      assembler: new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup }),
-      lookups: createArgsLookups(
-        { l1Resolvers: true, appServers: true, oxide: DEFAULT_OXIDE_LOOKUP_CONFIG },
-        { tracker, chain: oxideChain, outbox, getL1State, connect, dateProvider, log },
-      ),
-      simulator: new RelayCallSimulator(),
-      sender: new L1RelaySender({
-        pool,
+    const createWorker = () =>
+      new RelayWorker({
         tracker,
-        transport: createRelayTransport({ type: 'ordinary' }, client),
-        minProfitWei: 0n,
-        metrics: senderMetrics,
+        reservations,
+        assembler: new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup }),
+        lookups: createArgsLookups(
+          { l1Resolvers: true, appServers: true, oxide: DEFAULT_OXIDE_LOOKUP_CONFIG },
+          { tracker, chain: oxideChain, outbox, getL1State, connect, dateProvider, log },
+        ),
+        simulator: new RelayCallSimulator(),
+        sender: new L1RelaySender({
+          pool,
+          tracker,
+          transport: createRelayTransport({ type: 'ordinary' }, client),
+          minProfitWei: 0n,
+          metrics: senderMetrics,
+          dateProvider,
+          log,
+        }),
+        blockSource,
+        getL1State,
+        config: workerConfig,
         dateProvider,
         log,
-      }),
-      blockSource,
-      getL1State,
-      config: workerConfig,
-      dateProvider,
-      log,
-      pollIntervalMs,
-    });
+        pollIntervalMs,
+      });
+    const worker: RelayWorker | undefined = isExecuting ? createWorker() : undefined;
 
     const settlementConfig: RelaySettlementConfig = {
       maxGasPrice: parseGwei('100'),
@@ -333,7 +338,7 @@ export class TestOperator {
       log,
       pollIntervalMs,
     });
-    const components = [tracker, pool, follower, worker, settlementWorker];
+    const components = compactArray([tracker, pool, follower, worker, settlementWorker]);
     return { tracker, pool, follower, worker, settlementWorker, components };
   }
 }
