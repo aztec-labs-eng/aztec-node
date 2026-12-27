@@ -1,5 +1,5 @@
 import { isAlreadyKnownTxError } from '@aztec-labs/ethereum/client';
-import { redactEndpointUrl, redactSignedBytes, signEndpointRequest } from '@aztec-labs/ethereum/private-endpoint';
+import { signEndpointRequest } from '@aztec-labs/ethereum/private-endpoint';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { redactFromError } from '@aztec-labs/ethereum/utils';
 import type { SecretValue } from '@aztec-labs/foundation/config';
@@ -15,6 +15,12 @@ import type { RelayRoute } from './sender-config.js';
 
 /** Short enough for the relayer to stop in time, and for the transaction to reach the next block. */
 const DELIVERY_TIMEOUT_MS = 3000;
+const MAX_REASON_LENGTH = 200;
+/** Shorter parts of a URL are words like `v2` or `fast`. */
+const MIN_CREDENTIAL_LENGTH = 6;
+
+/** Longer than a hash, so it could be part of a signed transaction. */
+const LONG_HEX = /(0x)?[0-9a-f]{65,}/gi;
 
 /**
  * What the endpoint said about a transaction. Only for logs and metrics, since **none of these says whether it will be
@@ -126,11 +132,21 @@ export class PrivateTransport implements RelayTransport {
     const answer = privateAnswerSchema.safeParse(await response.json().catch(() => undefined));
     if (answer.success && 'error' in answer.data) {
       const { code, message } = answer.data.error;
-      throw new PrivateEndpointError(code, redactEndpointUrl(message, this.url.getValue()));
+      throw new PrivateEndpointError(code, this.redactUrl(message));
     }
     if (!response.ok || !answer.success) {
       throw new Error(`The endpoint did not give a valid answer (HTTP status ${response.status})`);
     }
+  }
+
+  /** Leaves out an answer that repeats any part of the URL, since each can be a credential. */
+  private redactUrl(message: string): string {
+    const { hostname, pathname, search } = new URL(this.url.getValue());
+    const parts = [hostname, ...pathname.split('/'), ...search.slice(1).split(/[&=]/)];
+    const hasPart = parts.some(
+      part => part.length >= MIN_CREDENTIAL_LENGTH && message.toLowerCase().includes(part.toLowerCase()),
+    );
+    return hasPart ? '[redacted]' : message;
   }
 }
 
@@ -153,7 +169,7 @@ async function toDelivery(
     return { status: 'accepted' };
   } catch (err) {
     redactFromError(err, serializedTransaction);
-    const reason = redactSignedBytes(describeError(err));
+    const reason = describeError(err).replace(LONG_HEX, '[redacted]').slice(0, MAX_REASON_LENGTH);
     const isAnswer = err instanceof PrivateEndpointError || getErrorCause(err, RpcRequestError) !== undefined;
     return { status: isAnswer ? 'refused' : 'unknown', reason };
   }

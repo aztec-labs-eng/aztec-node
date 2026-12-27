@@ -1,4 +1,3 @@
-export * from './buildernet_transport.js';
 export * from './bundle.js';
 export {
   L1BundleJournal,

@@ -8,8 +8,7 @@ A bundle has the L1 transaction with the proof of an epoch and the exits that ne
 |---|---|
 | `L1BundleJournal` | Keeps each bundle that may have been sent, and follows its transactions |
 | `PrivateBundleTransport` | Offers a recorded bundle to an endpoint, for one block |
-| `BuilderNetTransport` | Does it with `eth_sendBundle`, as [BuilderNet documents it](https://buildernet.org/docs/api) |
-| `createPrivateBundleTransport` | Checks the settings of the endpoint before the node starts |
+| `createPrivateBundleTransport` | Checks the settings of the endpoint, and returns a transport that uses `eth_sendBundle` as [BuilderNet documents it](https://buildernet.org/docs/api) |
 
 ## Rules
 
@@ -57,12 +56,12 @@ It does not store the signed transactions, so a bundle cannot be sent after a re
 | The bundle is mined later | The journals find it. The same accounts cannot do the same work again |
 | Only the proof is mined | The exit is still pending, and its account can sign it again with the same nonce |
 | The exit is mined before the proof | It fails, and its account pays for the gas once. The proof is not affected |
-| A new transaction with the same nonce was mined first | The old one can never be mined. The journal says `replaced` |
+| A new transaction with the same nonce was mined first | The old one cannot be mined, unless a reorg takes the new one out. The journal says `replaced` |
 | A reorg removes the block | The transactions are pending again |
-| The node stops before `record` ends | The bundle was not sent. The account of the exit is free after the target block |
+| The node stops before `record` ends | The bundle was not sent, even if the journal has it. The account of the exit is free after the target block |
 | The node stops after `record` | The bundle may have been sent. The journal follows it from the next start |
 
-The journal keeps the whole bundle until the nonce of each of its transactions is used in a final block. `forget` rejects a bundle before that.
+The journal keeps the whole bundle until the nonce of each of its transactions is used in a final block. `forget` rejects a bundle before that. An RPC can lack the receipt of a transaction for a while, which looks the same as another transaction with its nonce. So `replaced` is only irreversible once the block where the journal first saw it is final, and changes to `mined` if the receipt shows up.
 
 ## Endpoint
 
@@ -77,4 +76,4 @@ An endpoint that ignores `droppingTxHashes` cannot be told apart from its answer
 
 The endpoint sees the address of the key that signs the requests. BuilderNet pays its refunds to that address, so keep the key.
 
-Errors and logs never have the signed transactions, the URL or the signature of a request.
+Errors and logs never have the signed transactions, the URL or the signature of a request. For that reason they only have the code and the HTTP status of an error of the endpoint, and not its message.

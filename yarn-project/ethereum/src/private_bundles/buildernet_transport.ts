@@ -1,4 +1,5 @@
 import type { SecretValue } from '@aztec-labs/foundation/config';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { HttpPostError, postJson } from '@aztec-labs/foundation/http-post';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { Buffer } from 'buffer';
@@ -6,7 +7,7 @@ import { type Hex, isHash, numberToHex } from 'viem';
 import { type PrivateKeyAccount, privateKeyToAccount } from 'viem/accounts';
 import { z } from 'zod';
 
-import { redactEndpointUrl, redactSignedBytes, signEndpointRequest } from '../private_endpoint.js';
+import { signEndpointRequest } from '../private_endpoint.js';
 import type { RecordedL1Bundle } from './l1_bundle_journal.js';
 import type { BundleDelivery, PrivateBundleTransport } from './transport.js';
 
@@ -24,7 +25,6 @@ const MAX_ANSWER_BYTES = 16 * 1024;
 const REFUSAL_CODES = [-32700, -32600, -32601, -32602];
 /** The endpoint uses this code for faults of its own too. Only the HTTP status tells them apart. */
 const INTERNAL_ERROR_CODE = -32603;
-const REFUSAL_STATUSES = [400, 403];
 
 const answerSchema = z.object({
   id: z.unknown().optional(),
@@ -32,7 +32,8 @@ const answerSchema = z.object({
   error: z.unknown().optional(),
 });
 const resultSchema = z.object({ bundleHash: z.custom<Hex>(value => typeof value === 'string' && isHash(value)) });
-const errorSchema = z.object({ code: z.number().int(), message: z.string().optional() });
+/** Without its message, which could repeat the signed transactions or the URL in any form. */
+const errorSchema = z.object({ code: z.number().int() });
 
 /**
  * Sends bundles with `eth_sendBundle` as BuilderNet documents it. Not for endpoints without `droppingTxHashes`, such as
@@ -83,6 +84,11 @@ export class BuilderNetTransport implements PrivateBundleTransport {
       return notSent('the target block is too close');
     }
 
+    const authAddress = EthAddress.fromString(this.identity.address);
+    if (recorded.bundle.transactions.some(({ sender }) => sender.equals(authAddress))) {
+      return notSent('the key that signs the requests is the one of an account in it');
+    }
+
     const id = ++this.requestCount;
     let body: object;
     let headers: Record<string, string>;
@@ -99,8 +105,12 @@ export class BuilderNetTransport implements PrivateBundleTransport {
       return notSent('the request could not be signed');
     }
 
+    const timeoutMs = getTimeout();
+    if (timeoutMs < MIN_REQUEST_MS) {
+      return notSent('the target block is too close');
+    }
     try {
-      const limits = { timeoutMs: Math.max(1, getTimeout()), maxBytes: MAX_ANSWER_BYTES, signal };
+      const limits = { timeoutMs, maxBytes: MAX_ANSWER_BYTES, signal };
       return this.readAnswer(id, await postJson(this.url.getValue(), body, limits, headers));
     } catch (err) {
       return { status: 'unknown', reason: err instanceof HttpPostError ? err.message : 'the request was interrupted' };
@@ -148,12 +158,13 @@ export class BuilderNetTransport implements PrivateBundleTransport {
     if (!parsed.success) {
       return unknown('the error in the answer is not valid');
     }
-    const { code, message = '' } = parsed.data;
+    const { code } = parsed.data;
     const isRefusal =
-      (REFUSAL_CODES.includes(code) && status < 500) ||
-      (code === INTERNAL_ERROR_CODE && REFUSAL_STATUSES.includes(status));
-    const reason = `error ${code}: ${redactSignedBytes(redactEndpointUrl(message, this.url.getValue()))}`;
-    return isRefusal ? { status: 'refused', reason: `${reason} (HTTP status ${status})` } : unknown(reason);
+      (REFUSAL_CODES.includes(code) && [200, 400, 404].includes(status)) ||
+      (code === INTERNAL_ERROR_CODE && [400, 403].includes(status));
+    return isRefusal
+      ? { status: 'refused', reason: `error ${code} (HTTP status ${status})` }
+      : unknown(`error ${code}`);
   }
 }
 

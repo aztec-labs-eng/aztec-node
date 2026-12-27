@@ -37,6 +37,7 @@ describe('createPrivateBundleTransport', () => {
     ['a URL with a password', { url: `https://user:${API_KEY}@builder.example` }],
     ['a URL without encryption on mainnet', { url: `http://builder.example/${API_KEY}` }],
     ['the server of the public RPC', { url: `https://rpc.example/${API_KEY}` }],
+    ['the server of the public RPC in another form', { url: `https://RPC.example.:443/${API_KEY}` }],
     ['the relay of Flashbots', { url: `https://relay.flashbots.net/${API_KEY}` }],
     ['the relay of Flashbots in another form', { url: `https://RELAY-sepolia.Flashbots.net./${API_KEY}` }],
     ['a key that is not valid', { authKey: `${authKey}00` }],

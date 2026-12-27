@@ -1,10 +1,11 @@
 import { getPublicClient } from '@aztec-labs/ethereum/client';
 import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
 import {
-  BuilderNetTransport,
   type BundleDelivery,
   L1BundleJournal,
+  type PrivateBundleTransport,
   type RecordedL1Bundle,
+  createPrivateBundleTransport,
 } from '@aztec-labs/ethereum/private-bundles';
 import {
   type Anvil,
@@ -83,7 +84,7 @@ describeWithAnvil('private bundles of a proof and an exit', () => {
   let pool: RelayPublisherPool;
   let bundles: L1BundleJournal;
   let closeBundles: () => Promise<void>;
-  let transport: BuilderNetTransport;
+  let transport: PrivateBundleTransport;
   /** What the prover node would have in its own journal, on disk. */
   let proofJournal: Set<string>;
   let exits: Signed[];
@@ -147,9 +148,12 @@ describeWithAnvil('private bundles of a proof and an exit', () => {
       await store.close();
     };
     await reconcile();
-    transport = new BuilderNetTransport({
+    transport = createPrivateBundleTransport({
       url: new SecretValue(builder.url),
       authKey: new SecretValue(generatePrivateKey()),
+      accounts: [relayer, EthAddress.fromString(prover.address)],
+      l1ChainId: foundry.id,
+      l1RpcUrls: [rpc.url],
     });
   };
 

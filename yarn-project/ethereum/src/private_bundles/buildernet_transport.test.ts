@@ -15,7 +15,8 @@ const NOW_MS = 1_700_000_000_000;
 
 describe('BuilderNetTransport', () => {
   const authKey = generatePrivateKey();
-  const accounts = [1, 2, 3].map(() => privateKeyToAccount(generatePrivateKey()));
+  const accountKeys = [1, 2, 3].map(() => generatePrivateKey());
+  const accounts = accountKeys.map(key => privateKeyToAccount(key));
 
   let builder: FakeBundleBuilder;
   let transport: BuilderNetTransport;
@@ -124,6 +125,7 @@ describe('BuilderNetTransport', () => {
     ['has a fault without its status', error(-32603, 200)],
     ['fails behind a proxy that repeats an error', error(-32602, 502)],
     ['has an error of its own', error(-32000, 200)],
+    ['has too many requests and repeats an error', error(-32602, 429)],
     ['has too many requests', { status: 429, body: 'slow down' }],
     ['is not found', { status: 404, body: '<html>' }],
     ['answers for another request', { body: { id: 1000, result: { bundleHash } } }],
@@ -179,6 +181,26 @@ describe('BuilderNetTransport', () => {
     expect(builder.requests).toEqual([]);
   });
 
+  it('does not send a bundle if the key that signs requests is of one of its accounts, or signing takes too long', async () => {
+    const own = new BuilderNetTransport({
+      url: new SecretValue(builder.url),
+      authKey: new SecretValue(accountKeys[1]),
+    });
+    const late = { targetTimeMs: Date.now() + 12_000 };
+    await expect(own.submit(makeBundle(), late)).resolves.toMatchObject({ status: 'refused' });
+
+    const dateProvider = new ManualDateProvider(NOW_MS);
+    const slow = new BuilderNetTransport({
+      url: new SecretValue(builder.url),
+      authKey: new SecretValue(authKey),
+      dateProvider,
+    });
+    const submitting = slow.submit(makeBundle(), { targetTimeMs: NOW_MS + 12_000 });
+    dateProvider.setTime(NOW_MS + 11_900);
+    await expect(submitting).resolves.toMatchObject({ status: 'refused' });
+    expect(builder.requests).toEqual([]);
+  });
+
   it('offers a bundle only once, and never says that a second offer was refused', async () => {
     builder.answer = () => undefined;
     const bundle = makeBundle();
@@ -208,6 +230,14 @@ describe('BuilderNetTransport', () => {
       ({ headers }) => String(headers['x-flashbots-signature']),
       () => `cannot POST ${new URL(builder.url).pathname.toUpperCase()}`,
       () => builder.url,
+      // In parts, or in another form.
+      ({ params }) =>
+        params[0].txs[1]
+          .slice(2)
+          .match(/.{1,40}/g)!
+          .join(' '),
+      ({ headers }) => String(headers['x-flashbots-signature']).split(':')[1].slice(2, 66),
+      () => FakeBundleBuilder.API_KEY.replaceAll('-', '%2D'),
     ];
     for (const echo of echoes) {
       for (const status of [400, 500]) {
@@ -218,9 +248,10 @@ describe('BuilderNetTransport', () => {
         const shown = inspect([await submit(), transport]).toLowerCase();
         const { headers } = builder.requests.at(-1)!;
         const secrets = [
-          ...signed.map(tx => tx.serializedTransaction.slice(2, 100)),
-          String(headers['x-flashbots-signature']).split(':')[1].slice(2),
+          ...signed.map(tx => tx.serializedTransaction.slice(2, 40)),
+          String(headers['x-flashbots-signature']).split(':')[1].slice(2, 40),
           FakeBundleBuilder.API_KEY,
+          FakeBundleBuilder.API_KEY.replaceAll('-', '%2D'),
           authKey.slice(2),
           '127.0.0.1',
         ];
