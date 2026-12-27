@@ -66,7 +66,7 @@ describe('single-node/relayer/ledger', () => {
     expect(effect.l2ToL1Msgs).toHaveLength(messageCount + 1);
   };
 
-  /** Returns an exit with two messages, and what its request reserves. No relayer runs, so its price is not relevant. */
+  /** Returns an exit with two messages, and what its request reserves. No relayer runs, so any price is fine. */
   const makeExit = async (app: RelayAppTestContract, relayTip: bigint) => {
     const terms: RelayTerms = {
       maxTotalGasLimit: 500_000,
