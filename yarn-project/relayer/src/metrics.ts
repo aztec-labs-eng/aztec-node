@@ -37,7 +37,13 @@ export class RelayerMetrics {
 }
 
 /** What the store of requests takes. */
-export type RequestStoreSize = { requests: number; payloadBytes: number; database: StoreSize };
+export type RequestStoreSize = {
+  requests: number;
+  payloadBytes: number;
+  /** Share of the store that has requests to settle. */
+  retainedRatio: number;
+  database: StoreSize;
+};
 
 /** Telemetry of the requests that the relayer finds and keeps. */
 export class RequestTrackerMetrics {
@@ -46,6 +52,7 @@ export class RequestTrackerMetrics {
   private readonly rejected: UpDownCounter;
   private readonly storedRequests: ObservableGauge;
   private readonly storedPayloads: ObservableGauge;
+  private readonly retainedRatio: ObservableGauge;
 
   /** @param getSize - Returns undefined while the store is closed. */
   constructor(
@@ -58,7 +65,8 @@ export class RequestTrackerMetrics {
     this.rejected = createUpDownCounterWithDefault(meter, Metrics.RELAYER_REQUEST_REJECTED_COUNT, []);
     this.storedRequests = meter.createObservableGauge(Metrics.RELAYER_REQUEST_STORE_COUNT);
     this.storedPayloads = meter.createObservableGauge(Metrics.RELAYER_REQUEST_STORE_PAYLOAD_SIZE);
-    meter.addBatchObservableCallback(this.observeSize, [this.storedRequests, this.storedPayloads]);
+    this.retainedRatio = meter.createObservableGauge(Metrics.RELAYER_REQUEST_STORE_RETAINED_RATIO);
+    meter.addBatchObservableCallback(this.observeSize, [this.storedRequests, this.storedPayloads, this.retainedRatio]);
     new LmdbMetrics(meter, { [Attributes.DB_DATA_TYPE]: 'relay-requests' }, async () => {
       const size = await this.getSize();
       return size?.database ?? { mappingSize: 0, physicalFileSize: 0, actualSize: 0, numItems: 0 };
@@ -84,6 +92,7 @@ export class RequestTrackerMetrics {
     if (size) {
       observer.observe(this.storedRequests, size.requests);
       observer.observe(this.storedPayloads, size.payloadBytes);
+      observer.observe(this.retainedRatio, size.retainedRatio);
     }
   };
 }

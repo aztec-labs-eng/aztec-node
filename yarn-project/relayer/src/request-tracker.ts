@@ -97,6 +97,8 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
 
   /** Set from an error until a whole pass of the stream works. */
   private failure: { retryAt: number; isRetrying: boolean } | undefined;
+  /** Set while the store has no room for new executions. */
+  private fullError: RelayerComponentHealth['lastError'];
   private lastError: RelayerComponentHealth['lastError'];
   /** Block at which to continue looking for full transactions. */
   private nextRetryBlock: BlockNumber | undefined;
@@ -113,6 +115,7 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
   public async start(deployment: RelayDeployment): Promise<void> {
     this.isStopping = false;
     this.failure = undefined;
+    this.fullError = undefined;
     this.nextRetryBlock = undefined;
     this.resources = new AsyncDisposableStack();
     this.starting = this.openTracker(deployment);
@@ -128,6 +131,9 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
   }
 
   public getHealth(): RelayerComponentHealth {
+    if (this.fullError && !this.failure) {
+      return { isWorking: false, lastError: this.fullError };
+    }
     return { isWorking: this.failure === undefined, lastError: this.lastError };
   }
 
@@ -152,10 +158,15 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
       deployment,
       initialBlockHash: blockSource.getGenesisBlockHash(),
       limits,
-      onChange,
+      onChange: changes => {
+        this.checkRoom(store);
+        onChange?.(changes);
+      },
       log: this.log.createChild('store'),
     });
     this.resources.defer(() => store.close());
+    await store.load();
+    this.checkRoom(store);
 
     const [saved, { finalized }] = await Promise.all([store.getL2Tips(), blockSource.getL2Tips()]);
     if (saved.proposed.number === 0) {
@@ -241,6 +252,23 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
     }
     this.failure = { retryAt: timestamp + retryDelayMs, isRetrying: false };
     this.lastError = { message, timestamp };
+  }
+
+  /** Reports when the store has no room for new executions, and when it has again. */
+  private checkRoom(store: RelayRequestStore): void {
+    if (store.isFull === (this.fullError !== undefined)) {
+      return;
+    }
+    if (store.isFull) {
+      const message =
+        'The store of relay requests is full of requests to settle, so no new ones are executed until then';
+      this.log.warn(message, this.deps.limits);
+      this.fullError = { message, timestamp: this.dateProvider.now() };
+      this.lastError = this.fullError;
+    } else {
+      this.fullError = undefined;
+      this.log.info('The store of relay requests has room for new executions again');
+    }
   }
 
   private throwIfStopping(): void {

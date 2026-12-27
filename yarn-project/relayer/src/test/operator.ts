@@ -57,7 +57,7 @@ import { MempoolTransport, createRelayTransport } from '../relay-transport.js';
 import { RelayWorker } from '../relay-worker.js';
 import type { RelayerComponent } from '../relayer-service.js';
 import { RequestReservations } from '../request-reservations.js';
-import { getRelayRequestLimits, openRelayRequestDatabase } from '../request-store.js';
+import { type RelayRequestLimits, getRelayRequestLimits, openRelayRequestDatabase } from '../request-store.js';
 import { RelayRequestTracker } from '../request-tracker.js';
 import type { RelaySettlementConfig } from '../settlement-config.js';
 import { SettlementTracker } from '../settlement-tracker.js';
@@ -100,6 +100,8 @@ export type TestOperatorOptions = {
   timing?: RelayTiming;
   /** What it can lose. By default, there is no limit. The timing `mempool` needs one. */
   exposure?: ExposureLedgerOptions;
+  /** What its store of requests can hold. */
+  requestLimits?: RelayRequestLimits;
   /** Whether it executes requests, which is the default. Otherwise it only settles and records proofs. */
   isExecuting?: boolean;
 };
@@ -161,6 +163,11 @@ export class TestOperator {
 
   public get requests() {
     return this.getRelayer().tracker.requests;
+  }
+
+  /** Whether it follows the L2 chain and has room for what it finds. */
+  public getTrackerHealth() {
+    return this.getRelayer().tracker.getHealth();
   }
 
   /** What it has at risk, what it lost for good and what is left. Undefined if nothing limits it. */
@@ -308,7 +315,7 @@ export class TestOperator {
         hasTxsInPool: txHashes => Promise.resolve(txHashes.map(txHash => txs.has(txHash.toString()))),
       },
       openDatabase: () => openRelayRequestDatabase(storeConfig),
-      limits: getRelayRequestLimits(storeConfig),
+      limits: this.options.requestLimits ?? getRelayRequestLimits(storeConfig),
       onChange: changes => {
         worker?.onRequestsChanged(changes);
         settlementWorker.onRequestsChanged(changes);
@@ -373,7 +380,7 @@ export class TestOperator {
               txSource: pendingTxSource,
               blockSource,
               executionAuthorityIds: workerConfig.executionAuthorityIds,
-              canRisk: () => (exposure?.getTotals()?.free ?? 0n) > 0n,
+              canExecuteNew: () => (exposure?.getTotals()?.free ?? 0n) > 0n && !tracker.requests.isFull,
               isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
               dateProvider,
               log,

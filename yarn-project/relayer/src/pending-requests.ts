@@ -86,8 +86,8 @@ export type PendingRequestsDeps = {
   blockSource: Pick<L2BlockSource, 'getL2Tips'>;
   /** IDs of the executors in the vault that the relayer uses. */
   executionAuthorityIds: number[];
-  /** Whether the relayer can risk anything now. If not, nothing is simulated. */
-  canRisk: () => boolean;
+  /** Whether what the relayer has at risk and to settle leaves room for new executions. If not, nothing is simulated. */
+  canExecuteNew: () => boolean;
   /** Whether a request could pay enough for its execution at the current prices. */
   isWorthIt: (core: RelayCore) => Promise<boolean>;
   dateProvider: DateProvider;
@@ -207,7 +207,7 @@ export class PendingRequests implements RelayerComponent {
       if (this.stopping.signal.aborted) {
         return;
       }
-      if (!this.deps.canRisk() || !this.takeWork('loads', MAX_LOADS_PER_SLOT)) {
+      if (!this.deps.canExecuteNew() || !this.takeWork('loads', MAX_LOADS_PER_SLOT)) {
         break;
       }
       const tx = await this.deps.txSource.getTxByHashFromPool(hash, { includeProof: false });
@@ -226,7 +226,7 @@ export class PendingRequests implements RelayerComponent {
 
   /** Simulates transactions that were not simulated yet, while there is work left for this slot. */
   private async checkNew(): Promise<void> {
-    while (!this.stopping.signal.aborted && this.deps.canRisk()) {
+    while (!this.stopping.signal.aborted && this.deps.canExecuteNew()) {
       const waiting = [...this.transactions.values()].filter(({ checked }) => !checked);
       const next = maxBy(waiting, ({ relayTip, order }) => (this.isTurnOfOldest ? -order : relayTip));
       if (!next || !this.takeWork('simulations', MAX_SIMULATIONS_PER_SLOT - RESERVED_SIMULATIONS)) {

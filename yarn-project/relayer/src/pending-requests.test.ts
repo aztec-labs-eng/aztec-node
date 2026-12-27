@@ -38,7 +38,7 @@ describe('PendingRequests', () => {
   /** Hashes of the transactions that were simulated, in order. */
   let simulated: string[];
   let simulate: PendingTxSource['simulate'];
-  let canRisk: boolean;
+  let canExecuteNew: boolean;
   let pending: PendingRequests;
 
   beforeEach(async () => {
@@ -49,7 +49,7 @@ describe('PendingRequests', () => {
     loads = 0;
     simulated = [];
     simulate = tx => Promise.resolve({ revertReason: undefined, txEffect: pool.get(tx.txHash.toString())!.effects });
-    canRisk = true;
+    canExecuteNew = true;
     pending = await start();
   });
 
@@ -80,7 +80,7 @@ describe('PendingRequests', () => {
           >,
       },
       executionAuthorityIds: [0],
-      canRisk: () => canRisk,
+      canExecuteNew: () => canExecuteNew,
       isWorthIt: () => Promise.resolve(true),
       dateProvider,
       log: createLogger('relayer:test:pending-requests'),
@@ -158,11 +158,11 @@ describe('PendingRequests', () => {
   });
 
   it('does not simulate anything while the relayer can risk nothing', async () => {
-    canRisk = false;
+    canExecuteNew = false;
     const { id } = await addTx();
     await pending.sync();
     expect([loads, simulated]).toEqual([0, []]);
-    canRisk = true;
+    canExecuteNew = true;
     await pending.sync();
     expect(getIds()).toEqual([id]);
   });

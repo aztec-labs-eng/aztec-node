@@ -34,6 +34,8 @@ export type WorkItem = {
   /** The transaction with the request, if no block has it. */
   readonly pendingTx?: TxHash;
   readonly relayTip: bigint;
+  /** Whether the store keeps it already, so that executing it takes no more room. */
+  isRetained: boolean;
   /** Last time at which it can be executed, in seconds. */
   readonly endsAt: bigint;
   wait?: Wait;
@@ -90,7 +92,10 @@ export class WorkQueue {
   public put(request: IncludedRelayRequest | PendingRelayRequest, tries = 0): void {
     const key = request.id.toString();
     const inclusionKey = getInclusionKey(request);
-    if (this.items.get(key)?.inclusionKey === inclusionKey) {
+    const isRetained = 'retained' in request && request.retained;
+    const current = this.items.get(key);
+    if (current?.inclusionKey === inclusionKey) {
+      current.isRetained = isRetained;
       return;
     }
     const { relayTip, deadline } = unpackRelayTerms(request.core);
@@ -102,6 +107,7 @@ export class WorkQueue {
       inclusionKey,
       ...(inclusion ? { blockNumber: inclusion.blockNumber } : { pendingTx: txHash }),
       relayTip,
+      isRetained,
       endsAt: deadline < windowEnd ? deadline : windowEnd,
       tries,
       errors: 0,

@@ -195,8 +195,13 @@ export class RelayWorker implements RelayerComponent {
 
   /** Returns the requests that will be tried once there is a proof on L1 that the relayer has not seen yet. */
   public getWaitingForProof(): Readonly<WorkItem>[] {
-    const nowMs = this.dateProvider.now();
-    return this.l2 ? this.queue.getWaitingForProof({ nowMs, provenBlock: this.l2.provenBlock }) : [];
+    if (!this.l2) {
+      return [];
+    }
+    const histories = this.deps.reservations.getHistories();
+    return this.queue
+      .getWaitingForProof({ nowMs: this.dateProvider.now(), provenBlock: this.l2.provenBlock })
+      .filter(item => this.hasRoomFor(item, histories));
   }
 
   /** Has to be called after each change to the store of requests. */
@@ -398,11 +403,17 @@ export class RelayWorker implements RelayerComponent {
   private getTriable(l2: Pick<L2View, 'provenBlock' | 'lastBlock'>, accounts: EthAddress[]): WorkItem[] {
     const { reservations } = this.deps;
     const histories = reservations.getHistories();
-    return this.queue.getReady({ nowMs: this.dateProvider.now(), ...l2 }).filter(({ id }) => {
+    return this.queue.getReady({ nowMs: this.dateProvider.now(), ...l2 }).filter(item => {
+      const { id } = item;
       const { isPending = false, account } = histories.get(id.toString()) ?? {};
       const hasAccount = !account || accounts.some(free => free.equals(account));
-      return !isPending && hasAccount && !reservations.isReserved(id);
+      return !isPending && hasAccount && !reservations.isReserved(id) && this.hasRoomFor(item, histories);
     });
+  }
+
+  /** Whether the store can keep a request until it is settled, which it has to do before the request is executed. */
+  private hasRoomFor({ id, isRetained }: WorkItem, histories: Map<string, ExecutionHistory>): boolean {
+    return isRetained || histories.has(id.toString()) || !this.deps.tracker.requests.isFull;
   }
 
   /** Returns the state of the last L1 block, which is the same object until there is another one. */

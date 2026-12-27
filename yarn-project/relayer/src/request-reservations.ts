@@ -88,13 +88,13 @@ export class RequestReservation {
   /**
    * Marks in the store that the relayer may sign a transaction for the request. Call it right before that.
    * @param pending - The request, if its transaction is still in the mempool, since the store does not have it then.
-   * @returns The request as it is now, or undefined if it is no longer there, or if an earlier transaction is pending or
-   * was mined for good.
+   * @returns The request as it is now, or undefined if it is no longer there, if the store has no room to keep it, or
+   * if an earlier transaction is pending or was mined for good.
    */
   public async mark(pending?: CapturedPendingRequest): Promise<RelayRequest | undefined> {
     const { requests } = this.tracker;
     this.isMarked = true;
-    const request = await (pending ? requests.retainPending(pending) : requests.retain(this.id));
+    const request = await (pending ? requests.retainPending(pending) : requests.retain(this.id, { needsRoom: true }));
     const history = this.getHistory();
     return history?.isPending || history?.wasMined ? undefined : request;
   }

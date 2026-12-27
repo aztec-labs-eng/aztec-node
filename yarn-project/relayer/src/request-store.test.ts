@@ -644,6 +644,37 @@ describe('RelayRequestStore', () => {
       await expect(store.getSize()).resolves.toMatchObject({ requests: 2, payloadBytes: 0 });
     });
 
+    it.each([
+      ['requests', { maxRequests: 2, maxPayloadBytes: 1_000_000 }],
+      ['payloads', { maxRequests: 100, maxPayloadBytes: 1 }],
+    ])('does not keep more %s to execute them once the ones to settle fill it', async (kind, limits) => {
+      const requests = times(4, () => makeRequest());
+      await addBlock(1, requests);
+      const [first, second, third, won] = requests.map(({ id }) => id);
+      makeStore({ limits });
+      await expect(store.retain(first, { needsRoom: true })).resolves.toMatchObject({ retained: true });
+      if (kind === 'requests') {
+        expect(store.isFull).toBe(false);
+        await store.retain(second, { needsRoom: true });
+      }
+      expect(store.isFull).toBe(true);
+      await expect(store.retain(third, { needsRoom: true })).resolves.toBeUndefined();
+      const { txIndexInBlock: _, messageIndexInTx: __, ...pending } = makeRequest();
+      await expect(store.retainPending(pending)).resolves.toBeUndefined();
+      await expect(store.get(pending.id)).resolves.toBeUndefined();
+
+      // What it has already and what it earned otherwise are not new executions.
+      await expect(store.retain(first, { needsRoom: true })).resolves.toMatchObject({ retained: true });
+      await expect(store.retain(won)).resolves.toMatchObject({ retained: true });
+
+      makeStore({ limits });
+      await store.load();
+      expect(store.isFull).toBe(true);
+      await store.forget([first, second, won]);
+      expect(store.isFull).toBe(false);
+      await expect(store.retain(third, { needsRoom: true })).resolves.toMatchObject({ retained: true });
+    });
+
     it('keeps working when more arrives than fits in its database', async () => {
       const dataStoreMapSizeKb = 32 * 1024;
       await open(dataStoreMapSizeKb);

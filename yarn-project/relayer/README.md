@@ -69,7 +69,7 @@ A mistake that can be found by looking at the configuration alone stops the node
 | State | Meaning |
 |---|---|
 | `starting` | Checking the vault and the remote signers, waiting for the node to sync with L1, or starting components |
-| `retrying` | L1, a remote signer or a component failed, before or after it started. Tries again later |
+| `retrying` | L1, a remote signer or a component failed, before or after it started, or the store is [full of requests to settle](#a-store-full-of-requests-to-settle). Tries again later |
 | `misconfigured` | The vault belongs to another deployment, is not a vault, or does not exist. Tries again only in the last two cases |
 | `running` | The vault and the accounts are usable, and every component has started and works |
 | `failed` | A component failed to start and then did not stop. Needs a restart of the node |
@@ -128,6 +128,7 @@ If the tracker cannot save a block, it stays at the one before and tries again e
 | `aztec.relayer.request.without_payload_count` | Those that this node cannot execute, with the reason in `aztec.error_type`. `not_seen` means that the node never had the full transaction |
 | `aztec.relayer.request.rejected_count` | Events of the ledger that are not a request, with the reason in `aztec.error_type`. Expected to be 0 |
 | `aztec.relayer.request.store_count`, `aztec.relayer.request.store_payload_size` | Requests and bytes of payloads in the store |
+| `aztec.relayer.request.store_retained_ratio` | Share of the limits of the store that requests to settle take, from 0. From 1 on, the relayer executes [nothing new](#a-store-full-of-requests-to-settle) |
 
 The `RelayRequestStore` keeps the requests in the `relayer-requests` directory, together with the last block that it took them from. **Do not delete that directory**, or the relayer forgets the requests of the blocks that are already final. It has two parts for each request:
 
@@ -140,11 +141,17 @@ A payload can be missing, for example because the node never got the transaction
 
 Whoever uses the requests reports what the store cannot know:
 
-- **`retain`** before executing a request. It returns the request as it is at that moment, to check that it can still be executed. From then on, nothing but `forget` removes it. `release` undoes it.
+- **`retain`** before executing a request. It returns the request as it is at that moment, to check that it can still be executed, or nothing if the store [has no room](#a-store-full-of-requests-to-settle) for it. From then on, nothing but `forget` removes it. `release` undoes it.
 - **`closeExecution`** when nobody can execute a request any more, such as when someone else already did.
 - **`forget`** once a request is settled in a final L1 block.
 
 Anyone can send many requests with large payloads for the fee of an L2 transaction, so the store has limits: 1 GiB of payloads and 100,000 requests, or less with a low `DATA_STORE_MAP_SIZE_KB`. When it is full, it first drops requests that are past all their deadlines or whose block was pruned, and then the ones with the lowest tips that can still be earned. If the payloads still do not fit, it drops the ones with the lowest relay tip for their size and keeps their requests. It never drops what is retained.
+
+#### A store full of requests to settle
+
+**When what is retained reaches one of the limits by itself, the relayer executes nothing new**, neither from blocks nor from the mempool, until some of it is settled in a final L1 block. Otherwise the store would grow without a limit, since it cannot drop those requests without losing what they pay. The rest goes on: executions that missed their block are tried again, and the relayer settles, collects and records proofs as usual.
+
+The state of the relayer is `retrying` meanwhile, `lastError` says why, and there is a warning in the log. `aztec.relayer.request.store_retained_ratio` says how close it is. That can only happen with many executions whose epochs are not proven, or if settlements have waited for long, such as for a lower gas price. The new requests that arrive meanwhile may be dropped, as in any store that is full.
 
 Each change is saved whole or not at all. If the disk is full or the store fails, it stays at the last block that it saved, and can go on from there. If it cannot be opened, the relayer does not run.
 

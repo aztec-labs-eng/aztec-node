@@ -201,6 +201,19 @@ describe('RelayerService', () => {
     await expect(service.getStatus()).resolves.toMatchObject({ state: 'stopped' });
   });
 
+  it('reports why it does not work, even if a component that works had a later error', async () => {
+    const lastError = { message: 'store full', timestamp: 1000 };
+    const health = { isWorking: false, lastError };
+    const later = { isWorking: true, lastError: { message: 'timeout', timestamp: 2000 } };
+    const service = makeService({
+      components: [makeComponent('a', { getHealth: () => health }), makeComponent('b', { getHealth: () => later })],
+    });
+    service.start();
+    await expect(waitForState(service, 'retrying')).resolves.toMatchObject({ lastError });
+    health.isWorking = true;
+    await expect(service.getStatus()).resolves.toMatchObject({ state: 'running', lastError: later.lastError });
+  });
+
   it('does not start again if a component does not stop after an error', async () => {
     const service = makeService({
       components: [

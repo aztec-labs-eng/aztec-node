@@ -106,14 +106,18 @@ describe('RelayWorker', () => {
     getBlockData: (query: BlockQuery) => chain.getBlockData(query),
   };
 
+  /** Requests that the store can hold. */
+  let maxRequests: number;
+
   /** Starts a worker with what is on disk, and leaves behind the one that was running, as a crash does. */
   const start = async (config: Partial<RelayWorkerConfig> = {}, accounts = [accountA]) => {
     store = new RelayRequestStore(database, {
       deployment,
       initialBlockHash: genesisHash,
-      limits: { maxRequests: 10_000, maxPayloadBytes: 50_000_000 },
+      limits: { maxRequests, maxPayloadBytes: 50_000_000 },
       onChange: changes => worker?.onRequestsChanged(changes),
     });
+    await store.load();
     const client = l1.client;
     journal = await L1AttemptJournal.open({ client, store: attemptStore, l1ChainId: 31337, senders: accounts });
     await journal.reconcile(l1.head);
@@ -150,6 +154,7 @@ describe('RelayWorker', () => {
   };
 
   beforeEach(async () => {
+    maxRequests = 10_000;
     dataDirectory = await mkdtemp(join(tmpdir(), 'relay-worker-test-'));
     database = await openRelayRequestDatabase({ dataDirectory, dataStoreMapSizeKb: 100_000 });
     dateProvider = new ManualDateProvider();
@@ -832,6 +837,22 @@ describe('RelayWorker', () => {
       expect(getSends(request)).toHaveLength(1);
       expectExecutedOnce(request);
     });
+
+    it.each(['hangs-before-signing', 'hangs-after-signing'] as const)(
+      'goes on with a request that %s if the store has no room for others',
+      async behavior => {
+        maxRequests = 1;
+        const request = await addRequest();
+        const other = await addRequest();
+        await crash(behavior);
+        l1.pending = [];
+        expect(store.isFull).toBe(true);
+        await mine(4);
+        expect(getSends(other)).toEqual([]);
+        expect(getSends(request)).toHaveLength(1);
+        expectExecutedOnce(request);
+      },
+    );
 
     it('takes back the mark of a request that it did not sign if it cannot be executed any more', async () => {
       const payload = makePayload();

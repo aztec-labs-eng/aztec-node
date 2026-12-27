@@ -2015,6 +2015,12 @@ export const RELAYER_REQUEST_STORE_PAYLOAD_SIZE: MetricDefinition = {
   unit: 'By',
   valueType: ValueType.INT,
 };
+export const RELAYER_REQUEST_STORE_RETAINED_RATIO: MetricDefinition = {
+  name: 'aztec.relayer.request.store_retained_ratio',
+  description:
+    'Share of the store of the relayer that has requests to settle, from 0 to 1. It takes no new executions from 1 on',
+  valueType: ValueType.DOUBLE,
+};
 export const RELAYER_OUTBOUND_REQUEST_COUNT: MetricDefinition = {
   name: 'aztec.relayer.outbound.request_count',
   description: 'Requests of the relayer to the servers of apps, by result',

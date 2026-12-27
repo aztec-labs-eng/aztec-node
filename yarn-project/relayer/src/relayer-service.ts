@@ -127,7 +127,12 @@ export class RelayerService implements RelayerApi {
   }
 
   public getStatus(): Promise<RelayerStatus> {
-    const errors = compactArray([this.lastError, ...this.getHealth().map(({ lastError }) => lastError)]);
+    const health = this.getHealth();
+    const failing = this.state === 'running' ? health.filter(({ isWorking }) => !isWorking) : [];
+    const errors = compactArray((failing.length > 0 ? failing : health).map(({ lastError }) => lastError));
+    if (this.lastError && failing.length === 0) {
+      errors.push(this.lastError);
+    }
     return Promise.resolve({
       state: this.getState(),
       lastError: maxBy(errors, ({ timestamp }) => timestamp),

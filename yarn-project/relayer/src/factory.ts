@@ -222,7 +222,7 @@ export function createRelayer(
             txSource: pendingTxSource,
             blockSource,
             executionAuthorityIds: settings.worker.executionAuthorityIds,
-            canRisk: () => (exposure?.getTotals()?.free ?? 0n) > 0n,
+            canExecuteNew: () => (exposure?.getTotals()?.free ?? 0n) > 0n && !requestTracker.requests.isFull,
             isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
             dateProvider,
             log: log.createChild('pending-requests'),

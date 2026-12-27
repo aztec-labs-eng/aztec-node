@@ -43,7 +43,10 @@ const REQUEST_STORE_SCHEMA_VERSION = 1;
 /** Requests that a transaction changes, or a query reads, at a time. */
 const BATCH_SIZE = 200;
 
-/** What the store can hold. Requests that the relayer has to settle count, but are never dropped. */
+/**
+ * What the store can hold. Requests that the relayer has to settle count, but are never dropped. If they fill one of
+ * the limits by themselves, no other can be retained to execute it.
+ */
 export type RelayRequestLimits = {
   maxRequests: number;
   maxPayloadBytes: number;
@@ -90,7 +93,15 @@ type RequestIndex = {
   getRank: (request: RelayRequest) => number | string | undefined;
 };
 
-type Totals = { requests: number; payloadBytes: number };
+type Totals = {
+  requests: number;
+  payloadBytes: number;
+  /** Those of them that are retained. */
+  retainedRequests: number;
+  retainedPayloadBytes: number;
+};
+
+const EMPTY_TOTALS: Totals = { requests: 0, payloadBytes: 0, retainedRequests: 0, retainedPayloadBytes: 0 };
 
 /** Whether each request that changed was in the store before the change, and whether it is there after it. */
 type ChangedIds = Map<string, { before: boolean; after: boolean }>;
@@ -135,6 +146,7 @@ export function getRelayRequestLimits({
  * - If the store is full, it drops first what is past all its deadlines or no longer in the chain. Then go the requests
  *   with the lowest tips that can still be earned, and the payloads with the lowest relay tip for their size. An attacker
  *   can only push a request out by filling the store with others that lock more in tips.
+ * - If what it cannot drop is enough to fill it, `isFull` says so, and nothing else can be retained to execute it.
  */
 export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   private readonly limits: RelayRequestLimits;
@@ -155,6 +167,8 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   private readonly byValue: RequestIndex;
   private readonly byPayloadValue: RequestIndex;
   private readonly indexes: RequestIndex[];
+
+  private lastTotals = EMPTY_TOTALS;
 
   constructor(
     private readonly store: AztecAsyncKVStore,
@@ -192,6 +206,16 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     this.byValue = openIndex('by_value', getRequestRank);
     this.byPayloadValue = openIndex('by_payload_value', getPayloadRank);
     this.indexes = [...Object.values(this.byBlock), this.byDeadline, this.byValue, this.byPayloadValue];
+  }
+
+  /** Has to be called before anything else, for `isFull` to know what is there. */
+  public async load(): Promise<void> {
+    this.lastTotals = await this.getTotals();
+  }
+
+  /** Whether the requests that the relayer has to settle leave no room to execute others, as of the last change. */
+  public get isFull(): boolean {
+    return this.getRetainedRatio(this.lastTotals) >= 1;
   }
 
   /** Closes the database. A change in progress is not saved. */
@@ -333,20 +357,27 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
 
   /**
    * Keeps a request until it is forgotten, even if the store is full or its block is pruned. Call it before execution.
-   * @returns The request as it is now, or undefined if it is no longer here. Do not execute it if it is not included any
-   * more, or if its payload is not available.
+   * @param opts.needsRoom - Does nothing if the store is full of requests like this and it is not one of them yet.
+   * @returns The request as it is now, or undefined if it is no longer here or there is no room. Do not execute it if it
+   * is not included any more, or if its payload is not available.
    */
-  public retain(id: Fr): Promise<RelayRequest | undefined> {
-    return this.commit(changes => this.setRetained(id, true, changes));
+  public retain(id: Fr, { needsRoom = false } = {}): Promise<RelayRequest | undefined> {
+    return this.commit(async changes =>
+      needsRoom && !(await this.canRetain(id)) ? undefined : await this.setRetained(id, true, changes),
+    );
   }
 
   /**
    * Does the same for a request whose transaction is still in the mempool, which is saved as if its block had been
    * pruned. Whoever settles it needs that once a block has it, also after a restart.
-   * @returns The request as it is now. Do not execute it if a block has it already, or if its payload is not available.
+   * @returns The request as it is now, or undefined if the store is full of requests like this and it is not one of
+   * them yet. Do not execute it if a block has it already, or if its payload is not available.
    */
   public retainPending({ payload, ...request }: CapturedPendingRequest): Promise<RelayRequest | undefined> {
     return this.commit(async changes => {
+      if (!(await this.canRetain(request.id))) {
+        return undefined;
+      }
       const finalTimestamp = await this.getFinalTimestamp();
       const retained = await this.update(
         request.id.toString(),
@@ -466,9 +497,9 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   }
 
   /** Returns how much the store has of this deployment, and the size of the whole database. */
-  public async getSize(): Promise<Totals & { database: StoreSize }> {
+  public async getSize(): Promise<Totals & { retainedRatio: number; database: StoreSize }> {
     const [totals, database] = await Promise.all([this.getTotals(), this.store.estimateSize()]);
-    return { ...totals, database };
+    return { ...totals, retainedRatio: this.getRetainedRatio(totals), database };
   }
 
   /** Returns the time of the last final L2 block, in seconds, or zero if there is none. */
@@ -503,7 +534,10 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   /** Runs a change in a transaction, and reports it once it is saved. */
   private async commit<T>(change: (changes: ChangedIds) => Promise<T>): Promise<T> {
     const changes: ChangedIds = new Map();
-    const result = await this.store.transactionAsync(() => change(changes));
+    const [result, totals] = await this.store.transactionAsync(
+      async () => [await change(changes), await this.getTotals()] as const,
+    );
+    this.lastTotals = totals;
     const updated = [...changes].filter(([, { after }]) => after).map(([id]) => Fr.fromString(id));
     const removed = [...changes].filter(([, { before, after }]) => before && !after).map(([id]) => Fr.fromString(id));
     if (updated.length > 0 || removed.length > 0) {
@@ -569,6 +603,11 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     await this.totals.set({
       requests: totals.requests + (next ? 1 : 0) - (current ? 1 : 0),
       payloadBytes: totals.payloadBytes + getPayloadSize(next) - getPayloadSize(current),
+      retainedRequests: totals.retainedRequests + (next?.retained ? 1 : 0) - (current?.retained ? 1 : 0),
+      retainedPayloadBytes:
+        totals.retainedPayloadBytes +
+        (next?.retained ? getPayloadSize(next) : 0) -
+        (current?.retained ? getPayloadSize(current) : 0),
     });
 
     changes.set(id, { before: changes.get(id)?.before ?? current !== undefined, after: next !== undefined });
@@ -659,7 +698,18 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   }
 
   private async getTotals(): Promise<Totals> {
-    return (await this.totals.getAsync()) ?? { requests: 0, payloadBytes: 0 };
+    return (await this.totals.getAsync()) ?? EMPTY_TOTALS;
+  }
+
+  /** Whether a request is retained already or there is room for it. */
+  private async canRetain(id: Fr): Promise<boolean> {
+    return this.getRetainedRatio(await this.getTotals()) < 1 || ((await this.get(id))?.retained ?? false);
+  }
+
+  /** Returns how much of the limit that is closest the retained requests take. From 1 on, there is no room for more. */
+  private getRetainedRatio({ retainedRequests, retainedPayloadBytes }: Totals): number {
+    const { maxRequests, maxPayloadBytes } = this.limits;
+    return Math.max(retainedRequests / maxRequests, retainedPayloadBytes / maxPayloadBytes);
   }
 }
 
