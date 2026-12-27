@@ -796,6 +796,20 @@ describe('RelayWorker', () => {
       await expect(isWaiting()).resolves.toBe(false);
     });
 
+    it('keeps the account until it knows whether the request can be tried again', async () => {
+      sender.behavior = 'misses';
+      await addRequest();
+      await mineAndPoll();
+      l1.mine();
+      l1.mine();
+      await journal.reconcile(l1.head);
+      const state = await CanonicalL1State.latest(l1.client, l1.contracts, SLOT_S);
+      await worker.stop();
+      const starting = worker.start();
+      expect(worker.getHeldAccounts(state, { onlyForNextBlock: true })).toHaveLength(1);
+      await starting;
+    });
+
     it('does not keep the account from what cannot wait if the request cannot be in the next block', async () => {
       const payload = makePayload();
       sender.behavior = 'misses';

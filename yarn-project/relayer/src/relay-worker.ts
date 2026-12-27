@@ -201,7 +201,8 @@ export class RelayWorker implements RelayerComponent {
     return compactArray(
       histories.map(([id, { account }]) =>
         account &&
-        this.queue.canRetry(id, state.nextBlock.timestamp) &&
+        // The queue does not know yet what changed.
+        (!this.isLoaded || this.changed.has(id) || this.queue.canRetry(id, state.nextBlock.timestamp)) &&
         (!onlyForNextBlock || this.canTryForNextBlock(id, state))
           ? account
           : undefined,
