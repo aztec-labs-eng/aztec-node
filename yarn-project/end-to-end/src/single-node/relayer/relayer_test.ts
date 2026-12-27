@@ -1,6 +1,6 @@
 import { TestERC20Abi } from '@aztec-foundation/l1-artifacts';
 
-import { AztecNodeService, registerAztecNodeRpcHandlers } from '@aztec-labs/aztec-node';
+import { type AztecNodeConfig, AztecNodeService, registerAztecNodeRpcHandlers } from '@aztec-labs/aztec-node';
 import { AztecAddress, EthAddress } from '@aztec-labs/aztec.js/addresses';
 import { type ContractFunctionInteraction, NO_WAIT } from '@aztec-labs/aztec.js/contracts';
 import { L1TokenManager } from '@aztec-labs/aztec.js/ethereum';
@@ -15,7 +15,7 @@ import { deployL1Contract } from '@aztec-labs/ethereum/deploy-l1-contract';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { asyncPool } from '@aztec-labs/foundation/async-pool';
 import { sumBigint } from '@aztec-labs/foundation/bigint';
-import { type BlockNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
+import { type BlockNumber, type CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { sum, times } from '@aztec-labs/foundation/collection';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { randomBytes } from '@aztec-labs/foundation/crypto/random';
@@ -219,26 +219,22 @@ export class RelayerTest extends SingleNodeTestContext {
   }
 
   /** Starts a node with a relayer, or starts it again if it was stopped, and waits until the relayer runs. */
-  public async startRelayer(
-    overrides: ProverNodeTestOpts = {},
-    { keys, payee, proverId, dataDirectory } = this.operator,
-  ): Promise<AztecNodeService> {
-    const node = await this.createProverNode({
-      dataDirectory,
-      proverId,
-      relayerEnabled: true,
-      relayerVaultAddress: this.deployment.vault,
-      relayerPayeeAddress: payee,
-      relayerPublisherPrivateKeys: keys.map(key => new SecretValue(ethPrivateKeySchema.parse(key))),
-      relayerExecutionRoute: 'ordinary',
-      relayerMinProfitWei: 10n ** 12n,
-      ...overrides,
-    });
-    await retryUntil(async () => (await node.getRelayer()!.getStatus()).state === 'running', 'relayer runs', 60, 0.5);
-    return node;
+  public async startRelayer(overrides: ProverNodeTestOpts = {}, operator = this.operator): Promise<AztecNodeService> {
+    const { dataDirectory, proverId } = operator;
+    const config = { ...this.getRelayerConfig(operator), dataDirectory, proverId };
+    return await waitUntilRelayerRuns(await this.createProverNode({ ...config, ...overrides }));
   }
 
-  /** Stops the node with a relayer. The next prover node takes the L1 account of its prover. */
+  /** Starts a node with a relayer and without a prover, and waits until the relayer runs. It cannot start again. */
+  public async startStandaloneRelayer(overrides: Partial<AztecNodeConfig> = {}): Promise<AztecNodeService> {
+    const config = this.getRelayerConfig(this.operator);
+    return await waitUntilRelayerRuns(await this.createNonValidatorNode({ ...config, ...overrides }));
+  }
+
+  /**
+   * Stops the node with a relayer. If it was the last one created, the next prover node takes the L1 account of its
+   * prover. Otherwise do not create more, since they would take the account of another.
+   */
   public async stopRelayer(node: AztecNodeService): Promise<void> {
     await node.stop();
     this.proverNodes = this.proverNodes.filter(other => other !== node);
@@ -411,6 +407,25 @@ export class RelayerTest extends SingleNodeTestContext {
     });
   }
 
+  /** Waits until the vault learns that a checkpoint is proven, and returns the event. */
+  public waitForProofObservation(checkpoint: CheckpointNumber) {
+    return retryUntil(
+      async () => {
+        const events = await this.l1Client.getContractEvents({
+          address: this.deployment.vault.toString(),
+          abi: RelayVaultAbi,
+          eventName: 'ProofObserved',
+          fromBlock: 0n,
+          strict: true,
+        });
+        return events.find(({ args }) => args.firstNewCheckpoint <= checkpoint && checkpoint <= args.lastNewCheckpoint);
+      },
+      `proof of checkpoint ${checkpoint} is observed`,
+      300,
+      0.5,
+    );
+  }
+
   /** Waits until a request is executed on L1, and returns the event. */
   public waitForExecution(request: RequestId) {
     return retryUntil(async () => (await this.getExecutions(request)).at(0), 'request is executed', 240, 0.5);
@@ -476,6 +491,17 @@ export class RelayerTest extends SingleNodeTestContext {
     return this.tokens.getL1TokenBalance(owner.toString());
   }
 
+  private getRelayerConfig({ keys, payee }: RelayerOperator): Partial<AztecNodeConfig> {
+    return {
+      relayerEnabled: true,
+      relayerVaultAddress: this.deployment.vault,
+      relayerPayeeAddress: payee,
+      relayerPublisherPrivateKeys: keys.map(key => new SecretValue(ethPrivateKeySchema.parse(key))),
+      relayerExecutionRoute: 'ordinary',
+      relayerMinProfitWei: 10n ** 12n,
+    };
+  }
+
   /** Deploys the relay contracts and the portal of the app, schedules the protocol fee, and deposits for the app. */
   private async setupL1(
     l1Client: ExtendedViemWalletClient,
@@ -538,4 +564,9 @@ function createAppInstance(): Promise<ContractInstanceWithAddress> {
 
 function getAccounts({ keys }: RelayerOperator): EthAddress[] {
   return keys.map(key => EthAddress.fromString(privateKeyToAddress(key)));
+}
+
+async function waitUntilRelayerRuns(node: AztecNodeService): Promise<AztecNodeService> {
+  await retryUntil(async () => (await node.getRelayer()!.getStatus()).state === 'running', 'relayer runs', 60, 0.5);
+  return node;
 }
