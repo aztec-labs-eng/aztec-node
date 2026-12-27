@@ -20,7 +20,7 @@ import { createForwarderL1TxUtilsFromSigners, createL1TxUtilsFromSigners } from 
 import { type P2PClientDeps, createP2PClient } from '@aztec-labs/p2p';
 import { type ProverNode, type ProverNodeDeps, createProverNode } from '@aztec-labs/prover-node';
 import { createKeyStoreForProver } from '@aztec-labs/prover-node/config';
-import { type RelayerService, createRelayer, resolveRelayerSettings } from '@aztec-labs/relayer';
+import { type PendingTxSource, type RelayerService, createRelayer, resolveRelayerSettings } from '@aztec-labs/relayer';
 import { createKeyStoreForRelayer } from '@aztec-labs/relayer/config';
 import {
   type CheckpointProposalJobTestHooks,
@@ -68,6 +68,7 @@ import {
   resolveNodeWorldStateHistoryRetention,
 } from './aztec-node/config.js';
 import { AdmissionMinFeesProvider, NextBlockFeeCache, NextBlockPredictor } from './aztec-node/next_block/index.js';
+import { NodePublicCallsSimulator } from './aztec-node/node_public_calls_simulator.js';
 import { AztecNodeService } from './aztec-node/server.js';
 import { NodeWorldStateQueries } from './modules/node_world_state_queries.js';
 import { UnseenBlockHoldOff } from './modules/unseen_block_hold_off.js';
@@ -744,6 +745,27 @@ export async function createAztecNodeService(
 
     let relayer: RelayerService | undefined;
     if (relayerSettings) {
+      const createPendingTxSource = (): PendingTxSource => {
+        const simulator = new NodePublicCallsSimulator({
+          worldStateSynchronizer,
+          blockSource: archiver,
+          l1ToL2MessageSource: archiver,
+          contractDataSource: archiver,
+          predictor: nextBlockPredictor,
+          epochCache,
+          config,
+          avmSimulator,
+          telemetry,
+          log: log.createChild('relayer-public-calls-simulator'),
+        });
+        return {
+          getPendingTxHashes: () => p2pClient.getPendingTxHashes(),
+          getTxStatus: txHash => p2pClient.getTxStatus(txHash),
+          getTxByHashFromPool: (txHash, options) => p2pClient.getTxByHashFromPool(txHash, options),
+          simulate: tx => simulator.simulate(tx),
+          getSlotNow: () => epochCache.getSlotNow(),
+        };
+      };
       relayer = createRelayer(
         config,
         relayerSettings,
@@ -761,6 +783,7 @@ export async function createAztecNodeService(
             log: log.createChild('relayer-world-state'),
           }),
           txSource: p2pClient,
+          pendingTxSource: relayerSettings.exposure && createPendingTxSource(),
           provingJobs: proverNode,
           prover: proverNode,
           waitForInitialSync: () => archiver.waitForInitialSync(),

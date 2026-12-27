@@ -27,13 +27,22 @@ import { type NodeDeployment, verifyRelayVault } from './deployment.js';
 import { EarlyLookups } from './early-lookups.js';
 import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
 import { RelayExitPlanner } from './exit-planner.js';
+import { openExposureDatabase } from './exposure-ledger.js';
+import { ExposureTracker } from './exposure-tracker.js';
 import { L1RelaySender } from './l1-relay-sender.js';
 import { CanonicalL1State } from './l1-state.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
-import { PartialProofMetrics, ProofLatencyMetrics, RelaySenderMetrics, SettlementMetrics } from './metrics.js';
+import {
+  ExposureMetrics,
+  PartialProofMetrics,
+  ProofLatencyMetrics,
+  RelaySenderMetrics,
+  SettlementMetrics,
+} from './metrics.js';
 import { OxideChain, type OxideChainDeps, type RelayerWorldState } from './oxide-chain.js';
 import { PartialProofs } from './partial-proofs.js';
 import { PayeeScreener } from './payee-screener.js';
+import { PendingRequests, type PendingTxSource, createWorthCheck } from './pending-requests.js';
 import { ProjectedWitnessFinder } from './projected-witnesses.js';
 import { ProofLatency } from './proof-latency.js';
 import { ProofPricer } from './proof-pricer.js';
@@ -71,6 +80,8 @@ export type RelayerDeps = {
   worldState: RelayerWorldState;
   /** The transaction pool of the node. */
   txSource: FullTxSource;
+  /** The transactions that no block has. Needed if the settings accept to lose something on them. */
+  pendingTxSource?: PendingTxSource;
   /**
    * The jobs of the prover of the node, if it has one, to look up arguments while they run. Without it, requests are only
    * prepared once their proof is on L1.
@@ -106,6 +117,7 @@ export function createRelayer(
     messageSource,
     worldState,
     txSource,
+    pendingTxSource,
     provingJobs,
     prover,
     waitForInitialSync,
@@ -148,10 +160,30 @@ export function createRelayer(
   const getL1State = () => CanonicalL1State.latest(l1Client, contracts, publisherConfig.ethereumSlotDuration);
   const getFinalL1State = () => CanonicalL1State.finalized(l1Client, contracts, publisherConfig.ethereumSlotDuration);
   const reservations = new RequestReservations(requestTracker, publisherPool);
+  if (settings.exposure && !pendingTxSource) {
+    throw new Error('The relayer needs the mempool of the node to execute requests from it');
+  }
+  const exposure: ExposureTracker | undefined =
+    settings.exposure &&
+    new ExposureTracker({
+      openDatabase: () => openExposureDatabase(config, log.getBindings()),
+      options: settings.exposure,
+      reservations,
+      pool: publisherPool,
+      tracker: requestTracker,
+      witnessFinder: new MessageWitnessFinder(blockSource),
+      blockSource,
+      getFinalL1State,
+      isSigning: (id): boolean => execution?.sender.isSigning(id) ?? false,
+      metrics: new ExposureMetrics(telemetry, () => exposure?.getTotals()),
+      dateProvider,
+      log: log.createChild('exposure-tracker'),
+    });
   const follower = new ExecutionFollower({
     pool: publisherPool,
     reservations,
     tracker: requestTracker,
+    exposure,
     getL1State,
     metrics: senderMetrics,
     latency:
@@ -183,9 +215,23 @@ export function createRelayer(
       log: log.createChild('outbound'),
     });
     const assembler = new RelayCallAssembler(blockSource, settings.payee, node);
-    const sender = new L1RelaySender({
+    const pending: PendingRequests | undefined =
+      exposure &&
+      pendingTxSource &&
+      new PendingRequests({
+        txSource: pendingTxSource,
+        blockSource,
+        executionAuthorityIds: settings.worker.executionAuthorityIds,
+        canRisk: () => (exposure.getTotals()?.free ?? 0n) > 0n,
+        isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
+        dateProvider,
+        log: log.createChild('pending-requests'),
+      });
+    const sender: L1RelaySender = new L1RelaySender({
       pool: publisherPool,
       tracker: requestTracker,
+      spendLimit: exposure,
+      pending,
       transport: createRelayTransport(senderConfig.route, l1Client),
       minProfitWei: senderConfig.minProfitWei,
       metrics: senderMetrics,
@@ -199,6 +245,7 @@ export function createRelayer(
       assembler,
       lookups,
       simulator,
+      pending,
       sender,
       blockSource,
       getL1State,
@@ -232,13 +279,14 @@ export function createRelayer(
         witnessFinder,
         lookups,
         simulator,
+        exposure,
         sender,
         blockSource,
         getL1State,
         telemetry,
         log: log.createChild('exit-planner'),
       });
-    return { worker, earlyLookups, exitPlanner };
+    return { sender, pending, worker, earlyLookups, exitPlanner };
   };
   const execution = settings.sender && createWorker(settings.sender);
   const worker: RelayWorker | undefined = execution?.worker;
@@ -263,6 +311,7 @@ export function createRelayer(
       tracker: requestTracker,
       reservations,
       witnessFinder: new MessageWitnessFinder(blockSource),
+      exposure,
       recorder,
       vault,
       proverIds,
@@ -273,6 +322,7 @@ export function createRelayer(
     sender: vaultSender,
     payeeScreener: screening?.payees,
     pool: publisherPool,
+    exposure,
     getL1State,
     getFinalL1State,
     vault,
@@ -310,8 +360,9 @@ export function createRelayer(
   const components: RelayerComponent[] = [
     requestTracker,
     publisherPool,
+    ...compactArray([exposure]),
     follower,
-    ...compactArray([execution?.worker, execution?.earlyLookups, execution?.exitPlanner]),
+    ...compactArray([execution?.pending, execution?.worker, execution?.earlyLookups, execution?.exitPlanner]),
     settlementWorker,
     ...compactArray([partialProofs]),
   ];

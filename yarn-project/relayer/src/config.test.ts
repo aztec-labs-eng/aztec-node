@@ -471,6 +471,14 @@ describe('relayer configuration', () => {
       expect(resolve(privateRoute('http://localhost:1234')).sender!.route.type).toEqual('private');
     });
 
+    it('can only lose something if the operator accepts it', () => {
+      expect(resolve({}).exposure).toBeUndefined();
+      const limits = { relayerMaxExposureWei: 5n, relayerExposureRefillId: 'a' };
+      const { exposure, worker } = resolve({ relayerExecutionTiming: 'mempool', ...limits });
+      expect(exposure).toEqual({ maxExposureWei: 5n, refillId: 'a' });
+      expect(worker.timing).toEqual('mempool');
+    });
+
     it.each<[string, Partial<NodeConfig>, RegExp]>([
       ['no route', { relayerExecutionRoute: undefined }, /RELAYER_EXECUTION_ROUTE/],
       ['no route on mainnet', { l1ChainId: mainnet.id, relayerExecutionRoute: undefined }, /RELAYER_PRIVATE_RPC_URL/],
@@ -488,7 +496,24 @@ describe('relayer configuration', () => {
       ['the L1 RPC as the private endpoint', privateRoute('http://l1-node:8545/secret-key'), /ETHEREUM_HOSTS/],
       ['no minimum profit', { relayerMinProfitWei: undefined }, /RELAYER_MIN_PROFIT_WEI/],
       ['a negative minimum profit', { relayerMinProfitWei: -1n }, /RELAYER_MIN_PROFIT_WEI/],
-      ['a timing that is not available', { relayerExecutionTiming: 'mempool' }, /mempool/],
+      ['the mempool without a limit', { relayerExecutionTiming: 'mempool' }, /RELAYER_MAX_EXPOSURE_WEI/],
+      [
+        'the mempool with a limit of nothing',
+        { relayerExecutionTiming: 'mempool', relayerMaxExposureWei: 0n },
+        /RELAYER_MAX_EXPOSURE_WEI/,
+      ],
+      [
+        'the mempool without a route',
+        {
+          relayerExecutionTiming: 'mempool',
+          relayerMaxExposureWei: 1n,
+          relayerExecutionRoute: 'none',
+          relayerMinProfitWei: undefined,
+        },
+        /RELAYER_EXECUTION_ROUTE/,
+      ],
+      ['a limit that is not used', { relayerMaxExposureWei: 1n }, /RELAYER_MAX_EXPOSURE_WEI has no effect/],
+      ['a refill that is not used', { relayerExposureRefillId: 'a' }, /RELAYER_EXPOSURE_REFILL_ID has no effect/],
       ['a window that is too long', { relayerMonitoringWindowS: 30 * 24 * 3600 }, /monitoring window/],
       ['a first delay above the longest', { relayerRetryInitialDelayMs: 2, relayerRetryMaxDelayMs: 1 }, /retry delay/],
       ['no executors', { relayerExecutionAuthorityIds: [] }, /authority IDs/],

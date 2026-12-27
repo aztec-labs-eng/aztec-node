@@ -2,7 +2,7 @@ import { RelayerConfigError } from './errors.js';
 
 /**
  * When the relayer can execute a request:
- * - `mempool`: before any block has it. Not available yet.
+ * - `mempool`: before any block has it, or after. Can lose money, up to the limit of the operator.
  * - `l2-block`: once an L2 block has it, even if that block is not on L1.
  * - `l1-checkpoint`: once its block is in a checkpoint that was mined on L1.
  *
@@ -49,13 +49,7 @@ export const DEFAULT_RELAY_WORKER_CONFIG: RelayWorkerConfig = {
  */
 export function resolveRelayWorkerConfig(overrides: Partial<RelayWorkerConfig> = {}): RelayWorkerConfig {
   const config = { ...DEFAULT_RELAY_WORKER_CONFIG, ...overrides };
-  const { timing, monitoringWindowS, initialRetryDelayMs, maxRetryDelayMs, executionAuthorityIds, maxWorkPerL1Block } =
-    config;
-  if (timing === 'mempool') {
-    throw new RelayerConfigError(
-      "executing requests from the mempool is not available yet. Set the execution timing to 'l2-block' or 'l1-checkpoint'.",
-    );
-  }
+  const { monitoringWindowS, initialRetryDelayMs, maxRetryDelayMs, executionAuthorityIds, maxWorkPerL1Block } = config;
   if (!(monitoringWindowS > 0 && monitoringWindowS <= MAX_MONITORING_WINDOW_S)) {
     throw new RelayerConfigError(
       `the monitoring window has to be between 1 and ${MAX_MONITORING_WINDOW_S} seconds, the longest that a request can last.`,

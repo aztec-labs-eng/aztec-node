@@ -8,6 +8,7 @@ import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { RelayFlag, type RelayTerms, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockId, L2BlockSource, L2Tips } from '@aztec-labs/stdlib/block';
+import type { TxHash } from '@aztec-labs/stdlib/tx';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
 import type { ArgsLookup } from './args-handler.js';
@@ -17,12 +18,20 @@ import type { RelayCallSimulator } from './call-simulator.js';
 import { describeError } from './errors.js';
 import type { CanonicalL1State } from './l1-state.js';
 import { RelayWorkerMetrics } from './metrics.js';
+import type { PendingRequests } from './pending-requests.js';
 import { type RelayRejection, type RelayResult, toRelayResult } from './rejection.js';
 import type { RelaySendResult, RelaySendSlot, RelaySender } from './relay-sender.js';
 import type { RelayerComponent, RelayerComponentHealth } from './relayer-service.js';
 import type { ExecutionHistory, RequestReservation, RequestReservations } from './request-reservations.js';
-import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
-import { type IncludedRelayRequest, type RelayCandidate, isIncluded, needsProofOfOwnBlock } from './request.js';
+import type { CapturedPendingRequest, RelayRequestChanges, RelayRequestStore } from './request-store.js';
+import {
+  type AnyRelayCandidate,
+  type IncludedRelayRequest,
+  type RelayCandidate,
+  type RelayRequest,
+  isIncluded,
+  needsProofOfOwnBlock,
+} from './request.js';
 import { type L2View, type WorkItem, WorkQueue, getInclusionKey } from './work-queue.js';
 import type { RelayWorkerConfig } from './worker-config.js';
 
@@ -44,6 +53,8 @@ export type RelayWorkerDeps = {
   /** Finds the arguments of the requests that leave some to the relayer. */
   lookups: ArgsLookups;
   simulator: Pick<RelayCallSimulator, 'check' | 'simulate'>;
+  /** Finds the requests that no block has yet. Unset if the relayer does not execute them. */
+  pending?: Pick<PendingRequests, 'getRequests' | 'getRequest'>;
   sender: RelaySender;
   /** The L2 chain of the node. */
   blockSource: Pick<L2BlockSource, 'getL2Tips' | 'getBlockData'>;
@@ -210,6 +221,7 @@ export class RelayWorker implements RelayerComponent {
     }
     try {
       await this.readChanges();
+      this.readPending();
       const tips = await this.followL2();
       if (await this.checkSupport()) {
         await this.tryRequests(tips);
@@ -302,12 +314,22 @@ export class RelayWorker implements RelayerComponent {
         if (request && isIncluded(request) && request.payload.status === 'available') {
           this.addToQueue(request, histories);
         } else {
-          this.queue.delete(id);
+          this.queue.deleteIncluded(id);
         }
       } catch (err) {
         this.changed.set(key, id);
         throw err;
       }
+    }
+  }
+
+  /** Updates the queue with the requests that are in the mempool now. */
+  private readPending(): void {
+    const { pending, reservations } = this.deps;
+    if (pending && !this.isStopping) {
+      const histories = reservations.getHistories();
+      const requests = pending.getRequests().map(({ request }) => request);
+      this.queue.setPending(requests, id => histories.get(id.toString())?.attempts);
     }
   }
 
@@ -435,7 +457,10 @@ export class RelayWorker implements RelayerComponent {
     history: ExecutionHistory | undefined,
   ): Promise<{ call: AssembledRelayCall; slot: RelaySendSlot } | undefined> {
     const { queue } = this;
-    const { tracker, assembler, sender, lookups } = this.deps;
+    const { tracker, assembler, lookups } = this.deps;
+    if (item.pendingTx) {
+      return this.preparePending(item, item.pendingTx, state, history);
+    }
     const candidate = await tracker.requests.getExecutable(item.id);
     if (!candidate || getInclusionKey(candidate.request) !== item.inclusionKey) {
       // The store has reported a change that is not in the queue yet.
@@ -470,24 +495,74 @@ export class RelayWorker implements RelayerComponent {
       queue.waitForL1Block(item, state.block.number, { isUnlucky: true });
       return undefined;
     }
-    if (request.retained || history) {
+    if (!(await this.checkBeforeAssembly(item, candidate, request.retained, history, state))) {
+      return undefined;
+    }
+    const assembled = needsLookup
+      ? await this.assembleWithLookup(item, candidate, state)
+      : await assembler.assemble(candidate, state);
+    return assembled && this.reserveSlot(item, assembled, state, history);
+  }
+
+  /** Does the same for a request whose transaction is in the mempool. */
+  private async preparePending(
+    item: WorkItem,
+    txHash: TxHash,
+    state: CanonicalL1State,
+    history: ExecutionHistory | undefined,
+  ): Promise<{ call: AssembledRelayCall; slot: RelaySendSlot } | undefined> {
+    const { queue } = this;
+    const { tracker, assembler, pending } = this.deps;
+    const candidate = pending?.getRequest(item.id, txHash);
+    const stored = await tracker.requests.get(item.id);
+    if (!candidate || (stored && isIncluded(stored))) {
+      // A block has it, or the mempool does not.
+      queue.delete(item.id);
+      return undefined;
+    }
+    const { flags } = candidate.payload;
+    const isClosed = stored?.payload.status === 'unavailable' && stored.payload.reason === 'closed';
+    if (isClosed || needsProofOfOwnBlock(candidate.payload) || hasFlag(flags, RelayFlag.RESOLVED_ARGS)) {
+      queue.stop(item);
+      return undefined;
+    }
+    if (!(await this.checkBeforeAssembly(item, candidate, stored?.retained ?? false, history, state))) {
+      return undefined;
+    }
+    return this.reserveSlot(item, await assembler.assemble(candidate, state), state, history);
+  }
+
+  /** Checks what does not need the call of a request. If it cannot be executed, says when to try again. */
+  private async checkBeforeAssembly(
+    item: WorkItem,
+    { request, payload }: AnyRelayCandidate,
+    isRetained: boolean,
+    history: ExecutionHistory | undefined,
+    state: CanonicalL1State,
+  ): Promise<boolean> {
+    if (isRetained || history) {
       this.work.done++;
       if (!(await this.canRetry(item, request, history, state))) {
-        return undefined;
+        return false;
       }
     }
     const payment = await this.checkPayment(unpackRelayTerms(request.core), state, history?.account);
     if (payment.status === 'rejected') {
       await this.handleRejection(item, payment.rejection, state);
-      return undefined;
+      return false;
     }
     this.work.done += payload.messages.length + (hasFlag(payload.flags, RelayFlag.REQUIRE_PROVEN) ? 1 : 0);
-    const assembled = needsLookup
-      ? await this.assembleWithLookup(item, candidate, state)
-      : await assembler.assemble(candidate, state);
-    if (!assembled) {
-      return undefined;
-    }
+    return true;
+  }
+
+  /** Reserves an account for the call of a request. */
+  private async reserveSlot(
+    item: WorkItem,
+    assembled: RelayResult<AssembledRelayCall>,
+    state: CanonicalL1State,
+    history: ExecutionHistory | undefined,
+  ): Promise<{ call: AssembledRelayCall; slot: RelaySendSlot } | undefined> {
+    const { queue } = this;
     if (assembled.status === 'rejected') {
       await this.handleRejection(item, assembled.rejection, state);
       return undefined;
@@ -497,7 +572,7 @@ export class RelayWorker implements RelayerComponent {
     }
 
     const call = assembled.value;
-    const reserved = await sender.tryReserve(call, history?.account);
+    const reserved = await this.deps.sender.tryReserve(call, history?.account);
     if (reserved.status === 'busy') {
       queue.waitForL1Block(item, state.block.number, { isUnlucky: true });
       return undefined;
@@ -651,13 +726,11 @@ export class RelayWorker implements RelayerComponent {
       return simulated;
     }
 
-    const request = await reservation.mark();
+    const pending = item.pendingTx && this.getCaptured(item.id, item.pendingTx);
+    const request = item.pendingTx && !pending ? undefined : await reservation.mark(pending);
     const canExecute =
-      request &&
-      isIncluded(request) &&
-      request.payload.status === 'available' &&
-      getInclusionKey(request) === item.inclusionKey;
-    if (!canExecute || !(await this.isInChain(request))) {
+      request && request.payload.status === 'available' && getInclusionKey(request) === item.inclusionKey;
+    if (!canExecute || (isIncluded(request) && !(await this.isInChain(request)))) {
       const message = 'The request changed during its simulation, or it is already being executed';
       return { status: 'rejected', rejection: { code: 'stale', retry: 'new-state', message } };
     }
@@ -679,6 +752,16 @@ export class RelayWorker implements RelayerComponent {
     }
   }
 
+  /** Returns a request of the mempool as the store keeps it, or undefined if it is not there any more. */
+  private getCaptured(id: Fr, txHash: TxHash): CapturedPendingRequest | undefined {
+    const found = this.deps.pending?.getRequest(id, txHash);
+    if (!found) {
+      return undefined;
+    }
+    const { core, messageHash, anchorTimestamp } = found.request;
+    return { id, core, messageHash, txHash, anchorTimestamp, payload: found.captured };
+  }
+
   /**
    * Looks at a request that the relayer may have executed before, according to its mark in the store. Takes the mark away
    * if the relayer stopped before it signed anything.
@@ -686,7 +769,7 @@ export class RelayWorker implements RelayerComponent {
    */
   private async canRetry(
     item: WorkItem,
-    request: IncludedRelayRequest,
+    request: Pick<RelayRequest, 'core'>,
     history: ExecutionHistory | undefined,
     state: CanonicalL1State,
   ): Promise<boolean> {
@@ -724,7 +807,7 @@ export class RelayWorker implements RelayerComponent {
         }
         return this.queue.stop(item);
       case 'when-proven':
-        return this.queue.waitForProof(item, awaitedBlock ?? item.blockNumber);
+        return this.waitForProof(item, awaitedBlock ?? item.blockNumber);
       case 'new-state':
         return this.queue.waitForL1Block(item, state.block.number, { isUnlucky: code === 'stale', maxBaseFee });
       case 'after-error':
@@ -744,6 +827,15 @@ export class RelayWorker implements RelayerComponent {
         const _: never = retry;
         return;
       }
+    }
+  }
+
+  private waitForProof(item: WorkItem, blockNumber: BlockNumber | undefined): void {
+    if (blockNumber === undefined) {
+      // It needs the proof of a block that does not exist yet.
+      this.queue.stop(item);
+    } else {
+      this.queue.waitForProof(item, blockNumber);
     }
   }
 

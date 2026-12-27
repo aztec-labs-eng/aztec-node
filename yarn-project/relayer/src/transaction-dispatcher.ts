@@ -1,6 +1,7 @@
 import type { Logger } from '@aztec-labs/foundation/log';
 import { execWithSignal, executeTimeout } from '@aztec-labs/foundation/timer';
 
+import { describeError } from './errors.js';
 import type { CanonicalL1State } from './l1-state.js';
 import type {
   PrivateTransaction,
@@ -15,7 +16,8 @@ const SIGN_TIMEOUT_MS = 5000;
 
 /**
  * Signs transactions that were just simulated, and offers each one once. Nothing is sent if there is another L1 block by
- * the time it is signed. Whatever happens after the signature, the journal of L1 attempts has the transaction.
+ * the time it is signed, or if anything else that it depends on changed. Whatever happens after the signature, the
+ * journal of L1 attempts has the transaction.
  */
 export class TransactionDispatcher {
   /** Work that a signer has, even after the dispatcher gave up on it. */
@@ -36,18 +38,28 @@ export class TransactionDispatcher {
    * Signs a transaction, records it and sends it.
    * @param state - The one on which it was simulated.
    * @param signal - Aborted when the relayer stops. Nothing is sent after that.
-   * @returns What the endpoint said, or undefined if it was not sent because there is another L1 block.
+   * @param confirm - Throws if something else that the transaction depends on changed while it was signed.
+   * @returns What the endpoint said, or undefined if it was not sent because something changed.
    */
   public async dispatch(
     lease: RelayPublisherLease,
     tx: UnsentTransaction,
     state: Pick<CanonicalL1State, 'isLatest'>,
     signal: AbortSignal,
+    confirm?: () => Promise<void>,
   ): Promise<Delivery | undefined> {
     const signed = await this.sign(tx, () => this.transport.sign(lease, tx), signal);
     const { hash } = signed.attempt;
     const context = { hash, work: tx.work.map(({ key }) => key) };
     // The signer may have been slow. The transaction is tried again after its target, since the journal has it.
+    try {
+      await execWithSignal(() => confirm?.() ?? Promise.resolve(), signal);
+    } catch (err) {
+      signal.throwIfAborted();
+      const reason = describeError(err);
+      this.log.info(`Not sending L1 transaction ${hash}, since it could not be confirmed`, { ...context, reason });
+      return undefined;
+    }
     if (!(await execWithSignal(() => state.isLatest(), signal))) {
       this.log.info(`Not sending L1 transaction ${hash}, since there was a new L1 block while it was signed`, context);
       return undefined;

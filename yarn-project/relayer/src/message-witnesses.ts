@@ -15,7 +15,7 @@ import { describeError } from './errors.js';
 import type { CanonicalL1State, OutboxRoot } from './l1-state.js';
 import { type LocatedMessage, type LocationSource, type MessageLocation, MessageLocator } from './message-locator.js';
 import { RelayRejectedError } from './rejection.js';
-import type { IncludedRelayRequest, RelayCandidate } from './request.js';
+import { type AnyRelayCandidate, type IncludedRelayRequest, isIncluded } from './request.js';
 
 /** Each one takes a few KB at most. */
 const MAX_CACHED_WITNESSES = 1000;
@@ -57,12 +57,12 @@ export class MessageWitnessFinder {
    * Returns the witnesses that a request needs, all of them for roots of the given state.
    * @throws RelayRejectedError if a message is not there or not proven yet, or RelayCodecError if it never will be.
    */
-  public async find({ request, payload }: RelayCandidate, state: RootSource): Promise<RelayWitnesses> {
+  public async find({ request, payload }: AnyRelayCandidate, state: RootSource): Promise<RelayWitnesses> {
     const needsRequestWitness = hasFlag(payload.flags, RelayFlag.REQUIRE_PROVEN);
     if (payload.messages.length === 0 && !needsRequestWitness) {
       return { type: 'canonical', witnesses: [], locations: [], roots: [] };
     }
-    const requestTx = await this.locator.getRequestTx(request);
+    const requestTx = isIncluded(request) ? await this.locator.getRequestTx(request) : request.txHash;
 
     const found: L2ToL1MembershipWitness[] = [];
     const locations: MessageLocation[] = [];
@@ -72,9 +72,13 @@ export class MessageWitnessFinder {
       found.push(await this.findWitness(message, state));
       locations.push({ tx: message.tx, index: message.index });
     }
-    const requestWitness = needsRequestWitness
-      ? await this.findWitness(await this.locator.locate(getPaymentMessage(request), requestTx), state)
-      : undefined;
+    if (needsRequestWitness && !isIncluded(request)) {
+      throw new RelayRejectedError('not-proven', 'when-proven', `Transaction ${request.txHash} is not in a block`);
+    }
+    const requestWitness =
+      needsRequestWitness && isIncluded(request)
+        ? await this.findWitness(await this.locator.locate(getPaymentMessage(request), requestTx), state)
+        : undefined;
 
     const roots = new Map<string, OutboxRoot>();
     for (const { epochNumber: epoch, numCheckpointsInEpoch, root } of [

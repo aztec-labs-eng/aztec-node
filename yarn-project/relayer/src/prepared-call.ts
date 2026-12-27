@@ -7,7 +7,6 @@ import type { RelayPrice } from './call-price.js';
 import type { L1Fees, RelayTransaction } from './l1-state.js';
 import { RelayRejectedError, type RelayResult, toRelayResult } from './rejection.js';
 import type { RelayRequestStore } from './request-store.js';
-import { isIncluded } from './request.js';
 
 /** A transaction as `RelayPublisherLease.signPrivate` takes it. */
 export type TransactionToSign = L1Fees & {
@@ -110,9 +109,8 @@ async function getCurrentTransaction(
   const current = await requests.get(request.id);
   const isSameRequest =
     current !== undefined &&
-    isIncluded(current) &&
     current.txHash.equals(request.txHash) &&
-    current.inclusion.blockHash === request.inclusion?.blockHash &&
+    current.inclusion?.blockHash === request.inclusion?.blockHash &&
     current.payload.status === 'available' &&
     current.retained;
   if (!isSameRequest) {

@@ -4,7 +4,7 @@ import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 
 import type { RelayAttempts } from './publisher-pool.js';
-import type { RelayRequestStore } from './request-store.js';
+import type { CapturedPendingRequest, RelayRequestStore } from './request-store.js';
 import type { RelayRequest } from './request.js';
 import { getExecutedRequestId } from './work-keys.js';
 
@@ -33,7 +33,7 @@ export class RequestReservations {
   private readonly reserved = new Set<string>();
 
   constructor(
-    private readonly tracker: { readonly requests: Pick<RelayRequestStore, 'retain' | 'release'> },
+    private readonly tracker: { readonly requests: Pick<RelayRequestStore, 'retain' | 'retainPending' | 'release'> },
     private readonly pool: { readonly attempts: Pick<RelayAttempts, 'getAttempts'> },
   ) {}
 
@@ -79,7 +79,7 @@ export class RequestReservation {
 
   constructor(
     public readonly id: Fr,
-    private readonly tracker: { readonly requests: Pick<RelayRequestStore, 'retain' | 'release'> },
+    private readonly tracker: { readonly requests: Pick<RelayRequestStore, 'retain' | 'retainPending' | 'release'> },
     /** Returns what the journal knows about the request now. */
     public readonly getHistory: () => ExecutionHistory | undefined,
     private readonly onEnd: () => void,
@@ -87,12 +87,14 @@ export class RequestReservation {
 
   /**
    * Marks in the store that the relayer may sign a transaction for the request. Call it right before that.
+   * @param pending - The request, if its transaction is still in the mempool, since the store does not have it then.
    * @returns The request as it is now, or undefined if it is no longer there, or if an earlier transaction is pending or
    * was mined for good.
    */
-  public async mark(): Promise<RelayRequest | undefined> {
+  public async mark(pending?: CapturedPendingRequest): Promise<RelayRequest | undefined> {
+    const { requests } = this.tracker;
     this.isMarked = true;
-    const request = await this.tracker.requests.retain(this.id);
+    const request = await (pending ? requests.retainPending(pending) : requests.retain(this.id));
     const history = this.getHistory();
     return history?.isPending || history?.wasMined ? undefined : request;
   }

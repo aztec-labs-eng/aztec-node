@@ -115,6 +115,21 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
     await expect(operator.getActions()).resolves.not.toContain('execute');
   });
 
+  it('is left for the worker if the relayer may have executed it from the mempool', async () => {
+    const mempool = await network.addOperator('bob', { provingJobs: jobs, exposure: { maxExposureWei: 10n ** 18n } });
+    await addExits({});
+    const wasFromMempool = jest.spyOn(mempool.exposureTracker, 'wasFromMempool').mockReturnValue(true);
+    const { signal } = new AbortController();
+    await expect(mempool.exitPlanner.planExits(makeProof(), await getBundle(), signal)).resolves.toEqual([]);
+    // It is executed while the planner prepares the exits.
+    wasFromMempool.mockReturnValueOnce(false);
+    await expect(mempool.exitPlanner.planExits(makeProof(), await getBundle(), signal)).resolves.toEqual([]);
+    expect(mempool.getExposure()!.open).toEqual(0n);
+    wasFromMempool.mockRestore();
+    await expect(mempool.exitPlanner.planExits(makeProof(), await getBundle(), signal)).resolves.toHaveLength(1);
+    expect(mempool.getExposure()!.open).toBeGreaterThan(0n);
+  });
+
   it.each([false, true])(
     'is tried again with its account and nonce after a miss (with a restart: %s)',
     async restarts => {

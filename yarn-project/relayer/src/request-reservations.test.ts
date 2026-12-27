@@ -35,7 +35,11 @@ describe('RequestReservations', () => {
       request = { ...request, retained };
       return Promise.resolve(request);
     };
-    const requests = { retain: () => setRetained(true), release: () => setRetained(false).then(() => {}) };
+    const requests = {
+      retain: () => setRetained(true),
+      retainPending: () => setRetained(true),
+      release: () => setRetained(false).then(() => {}),
+    };
     const getAttempts = () => {
       if (!isJournalOpen) {
         throw new Error('The journal is closed');

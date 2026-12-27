@@ -454,6 +454,42 @@ describe('RelayRequestStore', () => {
     await expect(store.getSize()).resolves.toMatchObject({ requests: 0, payloadBytes: 0 });
   });
 
+  describe('with a request whose transaction is in the mempool', () => {
+    const toPending = ({ id, core, messageHash, txHash, payload, anchorTimestamp }: CapturedRequest) => {
+      if (anchorTimestamp === undefined) {
+        throw new Error('The block that the transaction was built on is not known');
+      }
+      return { id, core, messageHash, txHash, payload, anchorTimestamp };
+    };
+
+    it('keeps it until a block has it, also after a restart', async () => {
+      const payload = makeExecutionPayload();
+      const request = { ...makeRequest({ payload }), anchorTimestamp: 900n };
+      await addBlock(1);
+      const retained = await store.retainPending(toPending(request));
+      expect(retained).toMatchObject({ id: request.id, retained: true, payload: { status: 'available' } });
+      await expectPruned(request.id);
+      await expect(store.getExecutable(request.id)).resolves.toBeUndefined();
+
+      await open();
+      await expectPruned(request.id);
+      // The pool may no longer have the transaction when the block arrives.
+      await addBlock(2, [{ ...request, payload: awaiting }]);
+      await expect(store.getExecutable(request.id)).resolves.toMatchObject({
+        payload,
+        request: { retained: true, inclusion: { blockNumber: 2 } },
+      });
+    });
+
+    it('does not touch one that a block has', async () => {
+      const request = { ...makeRequest(), anchorTimestamp: 900n };
+      await addBlock(1, [request]);
+      const before = await store.get(request.id);
+      await expect(store.retainPending(toPending(request))).resolves.toEqual(before);
+      await expect(store.get(request.id)).resolves.toEqual(before);
+    });
+  });
+
   it('does not retain a request that it does not have', async () => {
     const request = makeRequest();
     await expect(store.retain(request.id)).resolves.toBeUndefined();

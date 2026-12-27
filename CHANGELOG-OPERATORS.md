@@ -32,6 +32,22 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `RELAYER_EXECUTION_TIMING=mempool` executes relay requests before an L2 block has them, up to `RELAYER_MAX_EXPOSURE_WEI`
+
+The relayer can now execute requests whose L2 transaction is still in the mempool of the node. **This can lose money by design**: the L2 transaction may never be in a block, or do something else there, and then nobody pays for the L1 transaction. Anyone can do that on purpose, with new accounts and apps each time. The timing is `l2-block` by default, as before.
+
+| Environment variable | CLI flag | Value |
+|---|---|---|
+| `RELAYER_EXECUTION_TIMING` | `--relayer.relayerExecutionTiming` | Now takes `mempool` too, which was rejected before. |
+| `RELAYER_MAX_EXPOSURE_WEI` | `--relayer.relayerMaxExposureWei` | Most that the relayer can lose on executions that are not paid, in wei. **Set it to an amount that you can lose in full.** Required with `mempool`, and rejected with the other timings. |
+| `RELAYER_EXPOSURE_REFILL_ID` | `--relayer.relayerExposureRefillId` | A value that was not used before, such as the date, forgives once what the limit has lost so far, when the node starts. Not set by default. |
+
+The limit counts the most that each transaction can cost, from before it is signed until a final L1 block uses its nonce. After that it counts what the transaction did cost, until its payment is proven in a final L1 block. A transaction that is never mined is not a loss. In this mode it also counts executions of requests in L2 blocks that are not proven. What is lost never comes back by itself, not after a restart either. When the limit is reached, requests wait for their proof. The record is in a new directory of `DATA_DIRECTORY`, `relayer-exposure`. Do not delete it nor restore it from an old copy, because the limit then forgets what was spent. It is for one L1 chain, and the relayer does not start with the record of another one. The limit is per data directory, so two nodes with the same accounts have one each. The simulation of L2 transactions has only been tested with a fake one so far.
+
+The metrics `aztec.relayer.exposure.amount` and `aztec.relayer.exposure.outcome_count` say how it goes. The [README of the relayer](./yarn-project/relayer/README.md#executions-from-the-mempool) has the risks and what counts as lost.
+
+**Migration**: none. Nothing changes unless `RELAYER_EXECUTION_TIMING` is `mempool`.
+
 ### `RELAYER_PROOF_BUNDLES_ENABLED` offers each proof to a builder with a relay request that waits for it (experimental)
 
 A node that runs both a relayer and a prover can now try to put a proof and one execution that needs it in the same L1 block, instead of one block apart. It offers both transactions once to an endpoint of BuilderNet, as a private bundle. If they do not land, the prover sends the proof as usual, with the same account and nonce, and the relayer executes the request afterwards. It is off by default, and then the prover and the relayer work as before. **It was never tried with a real builder.**

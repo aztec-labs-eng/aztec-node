@@ -6,6 +6,7 @@ import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 
 import { RelayerConfigError } from './config.js';
+import type { PendingRelayRequest } from './request.js';
 import { makeIncludedRequest } from './test/requests.js';
 import { type L1View, type WorkItem, WorkQueue } from './work-queue.js';
 import { resolveRelayWorkerConfig } from './worker-config.js';
@@ -47,6 +48,7 @@ describe('WorkQueue', () => {
   };
 
   const getDue = () => queue.getDue(queue.getReady({ nowMs, provenBlock: BlockNumber(provenBlock) }), l1);
+  const getDueIds = () => getDue().map(({ id }) => id);
   const take = (limit: number): WorkItem[] => [...queue.take(getDue(), limit)];
   const takeIds = (limit: number) => take(limit).map(({ id }) => id.toString());
 
@@ -220,6 +222,47 @@ describe('WorkQueue', () => {
     expect(getDue()).toEqual([]);
   });
 
+  describe('with requests in the mempool', () => {
+    const makePending = (): PendingRelayRequest => {
+      const { inclusion, ...request } = makeRequest();
+      return { ...request, anchorTimestamp: inclusion.blockTimestamp };
+    };
+    const setPending = (...requests: PendingRelayRequest[]) => queue.setPending(requests, () => undefined);
+
+    it('has the ones that are there now', () => {
+      const [first, second] = [makePending(), makePending()];
+      setPending(first, second);
+      expect(getDue()).toHaveLength(2);
+      setPending(second);
+      expect(getDueIds()).toEqual([second.id]);
+      queue.deleteIncluded(second.id);
+      expect(getDueIds()).toEqual([second.id]);
+    });
+
+    it('goes on with the block once there is one, and does not go back by itself', () => {
+      const included = { ...makeRequest(), anchorTimestamp: BigInt(NOW) };
+      const { inclusion: _, ...pending } = included;
+      setPending(pending);
+      queue.put(included);
+      setPending(pending);
+      setPending();
+      expect(getDueIds()).toEqual([included.id]);
+      queue.deleteIncluded(included.id);
+      expect(getDue()).toEqual([]);
+    });
+
+    it('does not try again one that was given up, until a block has it', () => {
+      const included = { ...makeRequest(), anchorTimestamp: BigInt(NOW) };
+      const { inclusion: _, ...pending } = included;
+      setPending(pending);
+      queue.stop(take(1)[0]);
+      setPending(pending);
+      expect(getDue()).toEqual([]);
+      queue.put(included);
+      expect(getDueIds()).toEqual([included.id]);
+    });
+  });
+
   it('counts the window from the block that the transaction was built on, if it is known', () => {
     queue.put({ ...makeRequest(), anchorTimestamp: BigInt(NOW - 24 * HOUR - 1) });
     expect(getDue()).toEqual([]);
@@ -227,10 +270,6 @@ describe('WorkQueue', () => {
 });
 
 describe('resolveRelayWorkerConfig', () => {
-  it('rejects the mempool, which is not available yet, with the options that are', () => {
-    expect(() => resolveRelayWorkerConfig({ timing: 'mempool' })).toThrow(/mempool.*l2-block.*l1-checkpoint/);
-  });
-
   it.each([
     { monitoringWindowS: 0 },
     { monitoringWindowS: 30 * 24 * HOUR },

@@ -12,6 +12,8 @@ import {
   type RelayerStorageConfig,
 } from './config.js';
 import { describeError } from './errors.js';
+import { resolveExposureConfig } from './exposure-config.js';
+import type { ExposureLedgerOptions } from './exposure-ledger.js';
 import { type OxideLookupConfig, resolveOxideLookupConfig } from './oxide-config.js';
 import { type PartialProofsConfig, resolvePartialProofsConfig } from './partial-proofs-config.js';
 import { type ProofBundlesConfig, resolveProofBundlesConfig } from './proof-bundles-config.js';
@@ -43,6 +45,8 @@ export type RelayerSettings = RelayerAccounts & {
   worker: RelayWorkerConfig;
   /** Unset if the relayer does not execute requests. */
   sender?: RelaySenderConfig;
+  /** What the relayer can lose on executions from the mempool. Unset if it waits for a block with each request. */
+  exposure?: ExposureLedgerOptions;
   /** Unset if the relayer does not look at the addresses that take part in its calls, nor at who else it pays. */
   screening?: RelayScreeningConfig;
   lookups: RelayLookupConfig;
@@ -93,6 +97,7 @@ export function resolveRelayerSettings(
       : undefined,
   };
   const sender = resolveRelaySenderConfig(config);
+  const exposure = resolveExposureConfig(config);
   const partialProofs = resolvePartialProofsConfig(config, settlement.proverIds, {
     id: nodeProverId,
     isProving: config.enableProverNode ?? false,
@@ -104,7 +109,7 @@ export function resolveRelayerSettings(
     [...accounts.publishers, ...otherAccounts],
     screening !== undefined,
   );
-  return { ...accounts, worker, sender, screening, lookups, settlement, partialProofs, proofBundles };
+  return { ...accounts, worker, sender, exposure, screening, lookups, settlement, partialProofs, proofBundles };
 }
 
 /** Returns the ID with which the prover in the accounts of the node proves, or undefined if they have none. */

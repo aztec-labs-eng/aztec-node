@@ -31,7 +31,7 @@ import { MessageLocator } from './message-locator.js';
 import { type MessageSource, MessageWitnessFinder, type RelayWitnesses } from './message-witnesses.js';
 import type { ProjectedWitnesses } from './projected-witnesses.js';
 import { RelayRejectedError, type RelayResult, toRelayResult, unwrapRelayResult } from './rejection.js';
-import type { IncludedRelayRequest, RelayCandidate, RelayRequestInclusion } from './request.js';
+import type { AnyRelayCandidate, IncludedRelayRequest, RelayCandidate, RelayRequestInclusion } from './request.js';
 
 const MAX_BPS = 10_000n;
 
@@ -110,7 +110,7 @@ export class RelayCallAssembler {
    * @param resolvedArgs - What the lookup of its arguments returned. Must be set exactly when the flags of the payload ask for it.
    */
   public assemble(
-    candidate: RelayCandidate,
+    candidate: AnyRelayCandidate,
     state: CanonicalL1State,
     resolvedArgs?: Buffer,
   ): Promise<RelayResult<AssembledRelayCall>> {
@@ -198,7 +198,7 @@ export class RelayCallAssembler {
   }
 
   private async buildAssembledCall(
-    candidate: RelayCandidate,
+    candidate: AnyRelayCandidate,
     state: CanonicalL1State,
     { found, ...checked }: CheckedRequest,
     resolvedArgs: Buffer | undefined,
@@ -208,7 +208,7 @@ export class RelayCallAssembler {
   }
 
   private async buildCall(
-    { request, payload }: RelayCandidate,
+    { request, payload }: AnyRelayCandidate,
     state: CanonicalL1State,
     { terms, gasLimit, executor }: Omit<CheckedRequest, 'found'>,
     { witnesses, requestWitness }: Pick<RelayWitnesses, 'witnesses' | 'requestWitness'>,
@@ -220,7 +220,12 @@ export class RelayCallAssembler {
 
     const { id, txHash, inclusion, core } = request;
     return {
-      request: Object.freeze({ id, txHash, app: core.app, inclusion: pick(inclusion, 'blockNumber', 'blockHash') }),
+      request: Object.freeze({
+        id,
+        txHash,
+        app: core.app,
+        inclusion: inclusion && pick(inclusion, 'blockNumber', 'blockHash'),
+      }),
       terms: Object.freeze(terms),
       target: payload.target,
       executor,
@@ -231,7 +236,7 @@ export class RelayCallAssembler {
     };
   }
 
-  private async checkAndFindWitnesses(candidate: RelayCandidate, state: CanonicalL1State): Promise<CheckedRequest> {
+  private async checkAndFindWitnesses(candidate: AnyRelayCandidate, state: CanonicalL1State): Promise<CheckedRequest> {
     const checked = await this.checkRequest(candidate, state);
     // The witnesses go last, since they are by far the most work.
     return { ...checked, found: await this.witnessFinder.find(candidate, state) };
@@ -239,7 +244,7 @@ export class RelayCallAssembler {
 
   /** Checks what does not depend on the messages of a request. */
   private async checkRequest(
-    { request, payload }: RelayCandidate,
+    { request, payload }: AnyRelayCandidate,
     state: CanonicalL1State,
   ): Promise<Omit<CheckedRequest, 'found'>> {
     const terms = unpackRelayTerms(request.core);
@@ -303,7 +308,7 @@ async function getExecutor(id: Fr, terms: RelayTerms, payload: ExecutionPayload,
   return executor;
 }
 
-function buildCall({ core }: IncludedRelayRequest, payload: ExecutionPayload, inputs: RelayerInputs) {
+function buildCall({ core }: Pick<IncludedRelayRequest, 'core'>, payload: ExecutionPayload, inputs: RelayerInputs) {
   try {
     return buildRelayCall(core, payload, inputs);
   } catch (err) {

@@ -31,13 +31,22 @@ import { RelayCallSimulator } from '../call-simulator.js';
 import { EarlyLookups } from '../early-lookups.js';
 import { ExecutionFollower, getAccountUsage } from '../execution-follower.js';
 import { RelayExitPlanner } from '../exit-planner.js';
+import { type ExposureLedgerOptions, openExposureDatabase } from '../exposure-ledger.js';
+import { ExposureTracker } from '../exposure-tracker.js';
 import { L1RelaySender } from '../l1-relay-sender.js';
 import { CanonicalL1State } from '../l1-state.js';
 import { MessageWitnessFinder } from '../message-witnesses.js';
-import { PartialProofMetrics, ProofLatencyMetrics, RelaySenderMetrics, SettlementMetrics } from '../metrics.js';
+import {
+  ExposureMetrics,
+  PartialProofMetrics,
+  ProofLatencyMetrics,
+  RelaySenderMetrics,
+  SettlementMetrics,
+} from '../metrics.js';
 import { DEFAULT_OXIDE_LOOKUP_CONFIG } from '../oxide-config.js';
 import type { PartialProofsConfig } from '../partial-proofs-config.js';
 import { PartialProofs } from '../partial-proofs.js';
+import { PendingRequests, type PendingTxSource, createWorthCheck } from '../pending-requests.js';
 import { ProjectedWitnessFinder } from '../projected-witnesses.js';
 import { ProofLatency } from '../proof-latency.js';
 import { ProofPricer } from '../proof-pricer.js';
@@ -73,6 +82,8 @@ export type TestNetworkView = {
   oxideChain: TestOxideChain;
   /** The transactions that their nodes have not pruned. */
   txs: Map<string, Tx>;
+  /** The transactions that no block has. */
+  pendingTxSource: PendingTxSource;
   connect: OpenConnection;
 };
 
@@ -85,6 +96,8 @@ export type TestOperatorOptions = {
   provingJobs?: EpochProvingJobSource;
   /** Proves part of an epoch if tips pay for it, with that prover. */
   partialProofs?: { prover: DiscretionaryProofSource; config: PartialProofsConfig };
+  /** What it can lose on requests that no block has yet. By default, it waits for a block with each request. */
+  exposure?: ExposureLedgerOptions;
   /** Whether it executes requests, which is the default. Otherwise it only settles and records proofs. */
   isExecuting?: boolean;
 };
@@ -96,6 +109,8 @@ type RunningRelayer = {
   tracker: RelayRequestTracker;
   pool: RelayPublisherPool;
   follower: ExecutionFollower;
+  exposure: ExposureTracker | undefined;
+  pending: PendingRequests | undefined;
   worker: RelayWorker | undefined;
   earlyLookups: EarlyLookups | undefined;
   exitPlanner: RelayExitPlanner | undefined;
@@ -146,6 +161,21 @@ export class TestOperator {
     return this.getRelayer().tracker.requests;
   }
 
+  /** What it has at risk, what it lost for good and what is left. Undefined if it only executes requests in blocks. */
+  public getExposure() {
+    return this.getRelayer().exposure?.getTotals();
+  }
+
+  /** Knows what it has at risk. */
+  public get exposureTracker(): ExposureTracker {
+    return this.getRelayer().exposure!;
+  }
+
+  /** Lets the relayer start with other settings the next time. */
+  public setExposure(exposure: ExposureLedgerOptions | undefined): void {
+    this.options.exposure = exposure;
+  }
+
   /** The transactions in the journal of the relayer, whose outcome is not final. */
   public getAttempts() {
     return this.getRelayer().pool.attempts.getAttempts();
@@ -190,11 +220,14 @@ export class TestOperator {
 
   /** Lets the relayer act on the last blocks of L1 and L2. */
   public async act(): Promise<void> {
-    const { tracker, pool, follower, worker, earlyLookups, settlementWorker, partialProofs } = this.getRelayer();
+    const { tracker, pool, follower, exposure, pending, worker, earlyLookups, settlementWorker, partialProofs } =
+      this.getRelayer();
     const { number } = await this.network.l1.publicClient.getBlock();
     await retryFastUntil(() => (pool.getHeadNumber() ?? 0n) >= number, 'the pool to see the block');
     await tracker.sync();
     await follower.sync();
+    await exposure?.sync();
+    await pending?.sync();
     await worker?.sync();
     await earlyLookups?.sync();
     // The second pass does what the first one left for later on the same block.
@@ -234,6 +267,7 @@ export class TestOperator {
   private createRelayer(): RunningRelayer {
     const { l1, dateProvider, blockSource, chain, oxideChain, txs, connect } = this.network;
     const { name, payee, accounts, settlement, provingJobs, partialProofs: partial, isExecuting = true } = this.options;
+    const { pendingTxSource } = this.network;
     const { deployment, contracts } = l1;
     const { vault, outbox } = contracts;
     const log = createLogger(`relayer:test:${name}`);
@@ -275,11 +309,30 @@ export class TestOperator {
       pollIntervalMs,
     });
     const getL1State = () => CanonicalL1State.latest(client, contracts, SLOT_S);
+    const getFinalL1State = () => CanonicalL1State.finalized(client, contracts, SLOT_S);
     const reservations = new RequestReservations(tracker, pool);
+    const exposure: ExposureTracker | undefined =
+      this.options.exposure &&
+      new ExposureTracker({
+        openDatabase: () => openExposureDatabase(storeConfig),
+        options: this.options.exposure,
+        reservations,
+        pool,
+        tracker,
+        witnessFinder: new MessageWitnessFinder(chain),
+        blockSource,
+        getFinalL1State,
+        isSigning: (id): boolean => execution?.sender.isSigning(id) ?? false,
+        metrics: new ExposureMetrics(telemetry, () => exposure?.getTotals()),
+        dateProvider,
+        log,
+        pollIntervalMs,
+      });
     const follower = new ExecutionFollower({
       pool,
       reservations,
       tracker,
+      exposure,
       getL1State,
       metrics: senderMetrics,
       latency:
@@ -295,7 +348,7 @@ export class TestOperator {
       log,
       pollIntervalMs,
     });
-    const workerConfig = resolveRelayWorkerConfig();
+    const workerConfig = resolveRelayWorkerConfig(this.options.exposure && { timing: 'mempool' });
     const createWorker = () => {
       const hasEarlyLookups = provingJobs !== undefined;
       const lookups = createArgsLookups(
@@ -303,9 +356,23 @@ export class TestOperator {
         { tracker, chain: oxideChain, outbox, getL1State, hasEarlyLookups, connect, dateProvider, log },
       );
       const assembler = new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup });
-      const sender = new L1RelaySender({
+      const pending: PendingRequests | undefined =
+        exposure &&
+        new PendingRequests({
+          txSource: pendingTxSource,
+          blockSource,
+          executionAuthorityIds: workerConfig.executionAuthorityIds,
+          canRisk: () => (exposure.getTotals()?.free ?? 0n) > 0n,
+          isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
+          dateProvider,
+          log,
+          pollIntervalMs,
+        });
+      const sender: L1RelaySender = new L1RelaySender({
         pool,
         tracker,
+        spendLimit: exposure,
+        pending,
         transport: createRelayTransport({ type: 'ordinary' }, client),
         minProfitWei: 0n,
         metrics: senderMetrics,
@@ -319,6 +386,7 @@ export class TestOperator {
         assembler,
         lookups,
         simulator,
+        pending,
         sender,
         blockSource,
         getL1State,
@@ -351,15 +419,17 @@ export class TestOperator {
         witnessFinder,
         lookups,
         simulator,
+        exposure,
         sender,
         blockSource: chain,
         getL1State,
         log,
       });
-      return { worker, earlyLookups, exitPlanner };
+      return { sender, pending, worker, earlyLookups, exitPlanner };
     };
     const execution = isExecuting ? createWorker() : undefined;
     const worker: RelayWorker | undefined = execution?.worker;
+    const pending: PendingRequests | undefined = execution?.pending;
     const earlyLookups = execution?.earlyLookups;
     const exitPlanner = execution?.exitPlanner;
 
@@ -390,6 +460,7 @@ export class TestOperator {
         tracker,
         reservations,
         witnessFinder: new MessageWitnessFinder(chain),
+        exposure,
         recorder,
         vault,
         proverIds,
@@ -399,8 +470,9 @@ export class TestOperator {
       recorder,
       sender: vaultSender,
       pool,
+      exposure,
       getL1State,
-      getFinalL1State: () => CanonicalL1State.finalized(client, contracts, SLOT_S),
+      getFinalL1State,
       vault,
       payee,
       config: settlementConfig,
@@ -426,8 +498,20 @@ export class TestOperator {
             pollIntervalMs,
           })
         : undefined;
-    const execute = [worker, earlyLookups, exitPlanner];
-    const components = compactArray([tracker, pool, follower, ...execute, settlementWorker, partialProofs]);
-    return { tracker, pool, follower, worker, earlyLookups, exitPlanner, settlementWorker, partialProofs, components };
+    const execute = [pending, worker, earlyLookups, exitPlanner];
+    const components = compactArray([tracker, pool, exposure, follower, ...execute, settlementWorker, partialProofs]);
+    return {
+      tracker,
+      pool,
+      follower,
+      exposure,
+      pending,
+      worker,
+      earlyLookups,
+      exitPlanner,
+      settlementWorker,
+      partialProofs,
+      components,
+    };
   }
 }

@@ -93,6 +93,9 @@ export type PendingRelayRequest = Pick<RelayRequest, 'id' | 'core' | 'messageHas
 /** A request that could be executed before a block has it, with its payload. */
 export type PendingCandidate = { request: PendingRelayRequest; payload: ExecutionPayload };
 
+/** A request that can be executed, whether or not a block has it. */
+export type AnyRelayCandidate = RelayCandidate | PendingCandidate;
+
 /** A transaction can be included in an L2 block up to this long after the block that it was built on. */
 const MAX_INCLUSION_DELAY_S = 24n * 3600n;
 
@@ -111,7 +114,7 @@ export function needsProofOfOwnBlock({ flags, messages }: ExecutionPayload): boo
 }
 
 /** Returns whether the L2 chain has the request. */
-export function isIncluded(request: RelayRequest): request is IncludedRelayRequest {
+export function isIncluded(request: RelayRequest | PendingRelayRequest): request is IncludedRelayRequest {
   return request.inclusion !== undefined;
 }
 

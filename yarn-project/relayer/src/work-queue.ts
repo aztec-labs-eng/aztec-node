@@ -2,8 +2,9 @@ import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { partition } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { unpackRelayTerms } from '@aztec-labs/relay-lib';
+import type { TxHash } from '@aztec-labs/stdlib/tx';
 
-import type { IncludedRelayRequest } from './request.js';
+import type { IncludedRelayRequest, PendingRelayRequest } from './request.js';
 import type { RelayWorkerConfig } from './worker-config.js';
 
 /** Most L1 blocks between two tries of a request that L1 rejects. */
@@ -28,7 +29,10 @@ export type WorkItem = {
   readonly id: Fr;
   /** Changes if another transaction or block includes the request. */
   readonly inclusionKey: string;
-  readonly blockNumber: BlockNumber;
+  /** Unset if its transaction is still in the mempool. */
+  readonly blockNumber?: BlockNumber;
+  /** The transaction with the request, if no block has it. */
+  readonly pendingTx?: TxHash;
   readonly relayTip: bigint;
   /** Last time at which it can be executed, in seconds. */
   readonly endsAt: bigint;
@@ -58,9 +62,12 @@ export type L2View = {
 /** The last L1 block, and the time and base fee of the next one, in seconds and in wei. */
 export type L1View = { blockNumber: bigint; nextTimestamp: bigint; nextBaseFee: bigint };
 
-/** Returns what identifies the transaction and the block that include a request. */
-export function getInclusionKey({ txHash, inclusion }: IncludedRelayRequest): string {
-  return `${txHash}:${inclusion.blockHash}`;
+/** Returns what identifies the transaction and the block that include a request, if there is a block. */
+export function getInclusionKey({
+  txHash,
+  inclusion,
+}: Pick<IncludedRelayRequest | PendingRelayRequest, 'txHash' | 'inclusion'>): string {
+  return `${txHash}:${inclusion?.blockHash ?? 'pending'}`;
 }
 
 /**
@@ -80,19 +87,20 @@ export class WorkQueue {
    * Adds a request. If it is already there, it only starts over if its transaction or its block are others.
    * @param tries - Times that it was tried before the queue existed.
    */
-  public put(request: IncludedRelayRequest, tries = 0): void {
+  public put(request: IncludedRelayRequest | PendingRelayRequest, tries = 0): void {
     const key = request.id.toString();
     const inclusionKey = getInclusionKey(request);
     if (this.items.get(key)?.inclusionKey === inclusionKey) {
       return;
     }
     const { relayTip, deadline } = unpackRelayTerms(request.core);
-    const { blockNumber, blockTimestamp } = request.inclusion;
-    const windowEnd = (request.anchorTimestamp ?? blockTimestamp) + BigInt(this.config.monitoringWindowS);
+    const { inclusion, txHash } = request;
+    const startsAt = inclusion ? (request.anchorTimestamp ?? inclusion.blockTimestamp) : request.anchorTimestamp;
+    const windowEnd = startsAt + BigInt(this.config.monitoringWindowS);
     this.items.set(key, {
       id: request.id,
       inclusionKey,
-      blockNumber,
+      ...(inclusion ? { blockNumber: inclusion.blockNumber } : { pendingTx: txHash }),
       relayTip,
       endsAt: deadline < windowEnd ? deadline : windowEnd,
       tries,
@@ -104,6 +112,23 @@ export class WorkQueue {
     });
   }
 
+  /**
+   * Replaces the requests whose transactions are in the mempool. Those that are already there go on as they were, and a
+   * request that is in a block does not change.
+   * @param getTries - Returns the times that a request was tried before the queue existed.
+   */
+  public setPending(requests: PendingRelayRequest[], getTries: (id: Fr) => number | undefined): void {
+    const keys = new Set(requests.map(getInclusionKey));
+    [...this.items.values()]
+      .filter(({ pendingTx, inclusionKey }) => pendingTx && !keys.has(inclusionKey))
+      .forEach(({ id }) => this.delete(id));
+    for (const request of requests) {
+      if (!this.items.has(request.id.toString())) {
+        this.put(request, getTries(request.id));
+      }
+    }
+  }
+
   /** Number of requests in the queue. */
   public get size(): number {
     return this.items.size;
@@ -111,6 +136,13 @@ export class WorkQueue {
 
   public delete(id: Fr): void {
     this.items.delete(id.toString());
+  }
+
+  /** Removes a request that is not in a block any more, unless it is there because of its transaction in the mempool. */
+  public deleteIncluded(id: Fr): void {
+    if (!this.items.get(id.toString())?.pendingTx) {
+      this.delete(id);
+    }
   }
 
   /** Returns whether a request may be tried again, in an L1 block with some timestamp or later. */
@@ -122,7 +154,7 @@ export class WorkQueue {
   /** Returns the requests that nothing on L2 holds back. L1 can still do. */
   public getReady({ nowMs, provenBlock, lastBlock }: L2View): WorkItem[] {
     return [...this.items.values()].filter(({ wait, blockNumber }) => {
-      if (lastBlock !== undefined && blockNumber > lastBlock) {
+      if (lastBlock !== undefined && (blockNumber === undefined || blockNumber > lastBlock)) {
         return false;
       }
       switch (wait?.until) {
@@ -139,10 +171,11 @@ export class WorkQueue {
     });
   }
 
-  /** Returns the requests that wait for a proof, which L1 can still take after it. */
+  /** Returns the requests in blocks that wait for a proof, which L1 can still take after it. */
   public getWaitingForProof({ nowMs, provenBlock }: Pick<L2View, 'nowMs' | 'provenBlock'>): WorkItem[] {
     return [...this.items.values()].filter(
-      ({ wait, endsAt }) => wait?.until === 'proof' && wait.blockNumber > provenBlock && nowMs <= Number(endsAt) * 1000,
+      ({ wait, endsAt, pendingTx }) =>
+        !pendingTx && wait?.until === 'proof' && wait.blockNumber > provenBlock && nowMs <= Number(endsAt) * 1000,
     );
   }
 

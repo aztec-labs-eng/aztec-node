@@ -1,4 +1,5 @@
 import type { PlannedBundle, PlannedProof, SignedBundleTransaction } from '@aztec-labs/ethereum/private-bundles';
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
@@ -15,6 +16,7 @@ import {
 } from './call-price.js';
 import type { L1Fees } from './l1-state.js';
 import type { RelaySenderMetrics } from './metrics.js';
+import type { PendingRequests } from './pending-requests.js';
 import type { PreparedBundledCall, PreparedRelayCall } from './prepared-call.js';
 import type { RelayPublisherLease } from './publisher-lease.js';
 import type { L1FeeMarket, RelayPublisherPool } from './publisher-pool.js';
@@ -76,7 +78,10 @@ export type L1RelaySenderDeps = {
   transport: RelayTransport;
   /** Least that an execution has to earn, in wei. */
   minProfitWei: bigint;
+  /** Unset if nothing limits what the relayer can lose. */
   spendLimit?: RelaySpendLimit;
+  /** Checks the transactions that are still in the mempool of L2. Their requests are not executed without this. */
+  pending?: Pick<PendingRequests, 'confirm'>;
   metrics: Pick<RelaySenderMetrics, 'recordSent'>;
   dateProvider: DateProvider;
   log: Logger;
@@ -143,7 +148,7 @@ export class L1RelaySender implements RelaySender {
     bundle: PlannedBundle,
     account?: EthAddress,
   ): Promise<RelayBundleSlot | undefined> {
-    if (this.dispatcher.isSigning(getExecutionWorkKey(call.request.id))) {
+    if (this.isSigning(call.request.id)) {
       return undefined;
     }
     if (call.terms.deadline < bundle.targetTimestamp) {
@@ -207,7 +212,7 @@ export class L1RelaySender implements RelaySender {
   }
 
   private async reserve(call: AssembledRelayCall, account?: EthAddress): Promise<RelaySendSlot | undefined> {
-    if (this.dispatcher.isSigning(getExecutionWorkKey(call.request.id))) {
+    if (this.isSigning(call.request.id)) {
       return undefined;
     }
     const lease = await this.tryLease(call, account);
@@ -312,6 +317,7 @@ export class L1RelaySender implements RelaySender {
       { ...tx.value, role: 'execution', work },
       prepared.call.state,
       signal,
+      () => this.confirmPending(prepared.call),
     );
     if (delivery) {
       metrics.recordSent(delivery.status);
@@ -322,10 +328,29 @@ export class L1RelaySender implements RelaySender {
   /** Checks a call for the last time. What it returns has to be signed at once. */
   private async getTransactionToSign(lease: RelayPublisherLease, prepared: PreparedRelayCall) {
     const { call, price, maxSpend } = prepared;
+    // Can take a while, so it goes before the rest.
+    await this.confirmPending(call);
     this.checkBeforeSigning(call, price);
     // Reads L1, so that the prices above are still those of the last block.
     const tx = unwrapRelayResult(await prepared.getTransactionToSign(lease.address, this.deps.tracker.requests));
     return { ...tx, nonce: await this.reserveSpend(call, lease.address, maxSpend) };
+  }
+
+  /** Returns whether a signer works on a transaction for a request, even if the relayer gave up on it. */
+  public isSigning(id: Fr): boolean {
+    return this.dispatcher.isSigning(getExecutionWorkKey(id));
+  }
+
+  /** Checks again the L2 transaction of a request, if no block has it. Throws a RelayRejectedError if it changed. */
+  private async confirmPending({ request: { id, txHash, inclusion } }: RelayCall): Promise<void> {
+    if (inclusion) {
+      return;
+    }
+    const { pending, spendLimit } = this.deps;
+    if (!pending || !spendLimit) {
+      throw new RelayRejectedError('invalid-request', 'when-proven', `Transaction ${txHash} is not in a block`);
+    }
+    await pending.confirm(id, txHash);
   }
 
   private async checkSpend(call: RelayCall, sender: EthAddress, { maxFeePerGas }: L1Fees): Promise<void> {

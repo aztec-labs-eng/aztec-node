@@ -5,7 +5,7 @@ import {
   resolveMessageReferences,
 } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
-import type { IndexedTxEffect } from '@aztec-labs/stdlib/tx';
+import type { IndexedTxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 
 import { RelayRejectedError } from './rejection.js';
 import type { IncludedRelayRequest } from './request.js';
@@ -37,13 +37,14 @@ export class MessageLocator {
 
   /**
    * Finds where a message is. What a transaction has can only change if its block is not final.
+   * @param requestTx - The transaction of the request, or its hash if no block has it. It has no messages then.
    * @throws RelayRejectedError if the message is not there yet, or RelayCodecError if it never will be.
    */
-  public async locate(reference: MessageReference, requestTx: IndexedTxEffect): Promise<LocatedMessage> {
-    const requestTxHash = requestTx.data.txHash;
+  public async locate(reference: MessageReference, requestTx: IndexedTxEffect | TxHash): Promise<LocatedMessage> {
+    const requestTxHash = 'data' in requestTx ? requestTx.data.txHash : requestTx;
     const txHash = reference.txHash ?? requestTxHash;
     const isOther = !txHash.equals(requestTxHash);
-    const tx = isOther ? await this.source.getTxEffect(txHash) : requestTx;
+    const tx = isOther ? await this.source.getTxEffect(txHash) : 'data' in requestTx ? requestTx : undefined;
     if (!tx) {
       const reason = 'source_transaction_not_found';
       throw new RelayRejectedError('message-not-found', 'new-state', `Transaction ${txHash} is not there`, { reason });

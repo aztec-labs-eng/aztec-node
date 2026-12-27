@@ -56,6 +56,14 @@ export type CapturedPayload = MissingPayload | { status: 'available'; /** As in 
 export type CapturedRequest = Pick<RelayRequest, 'id' | 'core' | 'messageHash' | 'txHash' | 'anchorTimestamp'> &
   Pick<RelayRequestInclusion, 'txIndexInBlock' | 'messageIndexInTx'> & { payload: CapturedPayload };
 
+/** A request found in a transaction of the mempool. */
+export type CapturedPendingRequest = Pick<
+  RelayRequest,
+  'id' | 'core' | 'messageHash' | 'txHash' | 'anchorTimestamp'
+> & {
+  payload: CapturedPayload;
+};
+
 /** IDs of the requests that a change to the store added or updated, and of those that it removed. */
 export type RelayRequestChanges = { updated: Fr[]; removed: Fr[] };
 
@@ -221,13 +229,12 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
           current => {
             // Another transaction can refer to other messages with the same request, so its payload is another one. But
             // what closes a request does so for all transactions.
-            const isClosed = current?.payload.status === 'unavailable' && current.payload.reason === 'closed';
             const next = current?.txHash.equals(request.txHash)
               ? { ...addCaptured(current, { ...request, payload }), inclusion }
               : {
                   ...request,
                   inclusion,
-                  payload: isClosed ? current.payload : getPayloadState(payload),
+                  payload: current && isClosed(current) ? current.payload : getPayloadState(payload),
                   retained: current?.retained ?? false,
                   expired: false,
                 };
@@ -331,6 +338,31 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
    */
   public retain(id: Fr): Promise<RelayRequest | undefined> {
     return this.commit(changes => this.setRetained(id, true, changes));
+  }
+
+  /**
+   * Does the same for a request whose transaction is still in the mempool, which is saved as if its block had been
+   * pruned. Whoever settles it needs that once a block has it, also after a restart.
+   * @returns The request as it is now. Do not execute it if a block has it already, or if its payload is not available.
+   */
+  public retainPending({ payload, ...request }: CapturedPendingRequest): Promise<RelayRequest | undefined> {
+    return this.commit(async changes => {
+      const finalTimestamp = await this.getFinalTimestamp();
+      const retained = await this.update(
+        request.id.toString(),
+        current => {
+          if (current && (current.inclusion || isClosed(current))) {
+            return current;
+          }
+          const next = { ...request, payload: getPayloadState(payload), retained: true, expired: false };
+          return applyDeadlines(next, finalTimestamp);
+        },
+        changes,
+        payload,
+      );
+      await this.enforceLimits(changes);
+      return retained;
+    });
   }
 
   /** Undoes `retain`, once it is certain that the relayer did not execute the request. */
@@ -675,6 +707,10 @@ function addCaptured(
     anchorTimestamp: current.anchorTimestamp ?? anchorTimestamp,
     payload: canChange ? getPayloadState(payload) : current.payload,
   };
+}
+
+function isClosed({ payload }: RelayRequest): boolean {
+  return payload.status === 'unavailable' && payload.reason === 'closed';
 }
 
 function closePayload(payload: PayloadState): PayloadState {

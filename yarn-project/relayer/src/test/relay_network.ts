@@ -22,16 +22,18 @@ import {
   computeReservation,
   encodeExecutionPayload,
   encodeSettle,
+  findDebitCalls,
   toOutboxWitness,
   unpackRelayTerms,
 } from '@aztec-labs/relay-lib';
 import { makeRelayTx } from '@aztec-labs/relay-lib/test';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { Body, L2Block } from '@aztec-labs/stdlib/block';
-import { BlockHeader, type Tx, type TxHash } from '@aztec-labs/stdlib/tx';
+import { BlockHeader, type Tx, type TxEffect, type TxHash } from '@aztec-labs/stdlib/tx';
 import { type Hex, bytesToHex, parseGwei } from 'viem';
 import { mnemonicToAccount } from 'viem/accounts';
 
+import type { PendingTxSource } from '../pending-requests.js';
 import { type FakeAppServer, createTestConnector } from './fake_app_server.js';
 import { TestL2Chain } from './l2_chain.js';
 import { TestOperator, type TestOperatorOptions } from './operator.js';
@@ -42,6 +44,7 @@ import { makeExecutionPayload, makeRelayCore } from './requests.js';
 const MNEMONIC = 'test test test test test test test test test test test junk';
 const ACCOUNTS_PER_OPERATOR = 2;
 const SLOT_S = 12;
+const L2_SLOT_S = 72;
 const HOUR_S = 3600;
 const DAY_S = 24 * HOUR_S;
 const AZTEC = 10n ** 18n;
@@ -145,9 +148,28 @@ export class TestRelayNetwork {
   public readonly chain: TestL2Chain;
   public readonly oxideChain: TestOxideChain;
   public readonly txs = new Map<string, Tx>();
+  /** The transactions that no block has, and what they do in the next one, which a test can change. */
+  public readonly pendingTxs = new Map<string, { tx: Tx; effects: TxEffect }>();
+  /** The transactions that the operators simulated, in order. */
+  public readonly simulatedTxs: TxHash[] = [];
+  public readonly pendingTxSource: PendingTxSource = {
+    getPendingTxHashes: () => Promise.resolve([...this.pendingTxs.values()].map(({ tx }) => tx.txHash)),
+    getTxStatus: txHash => Promise.resolve(this.getTxStatus(txHash)),
+    getTxByHashFromPool: txHash => Promise.resolve(this.pendingTxs.get(txHash.toString())?.tx),
+    simulate: ({ txHash }) => {
+      this.simulatedTxs.push(txHash);
+      const pending = this.pendingTxs.get(txHash.toString());
+      return pending
+        ? Promise.resolve({ revertReason: undefined, txEffect: pending.effects })
+        : Promise.reject(new Error('A nullifier of the transaction is already used'));
+    },
+    getSlotNow: () => Math.floor(this.getTime() / L2_SLOT_S),
+  };
   /** The servers that operators can reach, by their host. */
   public readonly servers: Record<string, FakeAppServer> = {};
   public readonly connect = createTestConnector(host => this.servers[host]);
+  /** What the transactions that were in a block do. */
+  private readonly includedEffects = new Map<string, TxEffect>();
   private readonly operators: TestOperator[] = [];
   private readonly parties = new Map<string, EthAddress>();
   private readonly apps = new Map<string, AztecAddress>();
@@ -252,6 +274,16 @@ export class TestRelayNetwork {
     requests: Pick<TestRequest, 'core' | 'payload'>[],
     messages: Fr[] = [],
   ): Promise<TestRequest[]> {
+    const issued = await this.addPendingTx(requests, messages);
+    await this.includeTx(issued[0].txHash);
+    return issued;
+  }
+
+  /** Adds a transaction that makes some requests to the mempool of the operators. */
+  public async addPendingTx(
+    requests: Pick<TestRequest, 'core' | 'payload'>[],
+    messages: Fr[] = [],
+  ): Promise<TestRequest[]> {
     const { deployment } = this.l1;
     const timestamp = BigInt(this.getTime());
     const issued = requests.map(({ core, payload }) => {
@@ -265,8 +297,16 @@ export class TestRelayNetwork {
     const l2ToL1Msgs = [...issued.map(({ messageHash }) => messageHash), ...messages];
     const anchorBlockHeader = BlockHeader.random({ timestamp });
     const { tx, effects } = await makeRelayTx(deployment, calls, { anchorBlockHeader, l2ToL1Msgs });
-    this.txs.set(tx.txHash.toString(), tx);
+    this.pendingTxs.set(tx.txHash.toString(), { tx, effects });
+    return issued.map(request => ({ ...request, txHash: tx.txHash }));
+  }
 
+  /** Adds an L2 block with a transaction of the mempool, and gives the vault what its requests reserve. */
+  public async includeTx(txHash: TxHash): Promise<void> {
+    const { tx, effects } = this.pendingTxs.get(txHash.toString())!;
+    this.pendingTxs.delete(txHash.toString());
+    this.txs.set(txHash.toString(), tx);
+    const timestamp = BigInt(this.getTime());
     const number = BlockNumber(this.chain.length + 1);
     const previous = await this.blockSource.getBlockData({ number: BlockNumber(number - 1) });
     const { archive, header, checkpointNumber, indexWithinCheckpoint } = await L2Block.random(number, {
@@ -276,16 +316,43 @@ export class TestRelayNetwork {
     });
     const block = new L2Block(archive, header, new Body([effects]), checkpointNumber, indexWithinCheckpoint);
     this.blockSource.addProposedBlocks([block]);
-    this.chain.addTx(l2ToL1Msgs, tx.txHash, await block.hash());
+    this.chain.addTx(effects.l2ToL1Msgs, txHash, await block.hash());
 
-    await this.fundVault(sumBigint(requests.map(({ core }) => computeReservation(unpackRelayTerms(core)))));
-    return issued.map(request => ({ ...request, txHash: tx.txHash }));
+    if (this.includedEffects.has(txHash.toString())) {
+      return;
+    }
+    this.includedEffects.set(txHash.toString(), effects);
+    const cores = [...findDebitCalls(tx, effects, this.l1.deployment.ledger)].map(({ core }) => core);
+    await this.fundVault(sumBigint(cores.map(core => computeReservation(unpackRelayTerms(core)))));
+  }
+
+  /** Removes the L2 blocks after one, whose transactions go back to the mempool. */
+  public prune(blockNumber: number): void {
+    const removed = times(this.chain.length - blockNumber, i => this.chain.getTx(BlockNumber(blockNumber + i + 1)));
+    for (const { data } of removed) {
+      const key = data.txHash.toString();
+      this.pendingTxs.set(key, { tx: this.txs.get(key)!, effects: this.includedEffects.get(key)! });
+      this.txs.delete(key);
+    }
+    this.chain.prune(blockNumber);
+    this.blockSource.removeBlocks(removed.length);
+  }
+
+  /** Adds a transaction with only a request to the mempool. */
+  public async addPendingRequest(...args: Parameters<TestRelayNetwork['makeRequest']>): Promise<TestRequest> {
+    const [request] = await this.addPendingTx([this.makeRequest(...args)]);
+    return request;
   }
 
   /** Adds an L2 block with only a request. */
   public async addRequest(...args: Parameters<TestRelayNetwork['makeRequest']>): Promise<TestRequest> {
     const [request] = await this.addBlock([this.makeRequest(...args)]);
     return request;
+  }
+
+  private getTxStatus(txHash: TxHash): 'pending' | 'mined' | undefined {
+    const key = txHash.toString();
+    return this.pendingTxs.has(key) ? 'pending' : this.txs.has(key) ? 'mined' : undefined;
   }
 
   /** Gives AZTEC to the vault, as a deposit does. */

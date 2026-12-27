@@ -4,6 +4,7 @@ import type {
   PlannedProof,
   SignedBundleTransaction,
 } from '@aztec-labs/ethereum/private-bundles';
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { RelayFlag, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
@@ -49,6 +50,8 @@ export type RelayExitPlannerDeps = {
   /** The ones of the worker, which have what was looked up while the proof was being made. */
   lookups: Pick<ArgsLookups, 'hasFound' | 'getArgsAfterProof'>;
   simulator: Pick<RelayCallSimulator, 'simulateAfterProof'>;
+  /** Knows the requests that may have been executed from the mempool, which are not for this. Unset if none can. */
+  exposure?: { wasFromMempool(id: Fr): boolean };
   sender: Pick<L1RelaySender, 'checkPayment' | 'tryReserveForBundle'>;
   /** The L2 chain of the node. */
   blockSource: Pick<L2BlockSource, 'getBlockData' | 'getCheckpointData'>;
@@ -126,6 +129,11 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     return plan;
   }
 
+  private canTake(id: Fr): boolean {
+    const { reservations, exposure } = this.deps;
+    return !reservations.isReserved(id) && !exposure?.wasFromMempool(id);
+  }
+
   private async findExits(plan: Plan): Promise<SignedBundleTransaction[]> {
     const { proof, bundle, signal } = plan;
     const lastCheckpoint = await this.deps.blockSource.getCheckpointData({ number: proof.toCheckpoint });
@@ -135,7 +143,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     const endBlock = lastCheckpoint.startBlock + lastCheckpoint.blockCount - 1;
     const candidates = this.deps.worker
       .getWaitingForProof()
-      .filter(({ id, blockNumber }) => blockNumber <= endBlock && !this.deps.reservations.isReserved(id))
+      .filter(({ id, blockNumber }) => blockNumber !== undefined && blockNumber <= endBlock && this.canTake(id))
       .toSorted((a, b) => (a.relayTip === b.relayTip ? 0 : a.relayTip > b.relayTip ? -1 : 1))
       .slice(0, MAX_CANDIDATES);
     if (candidates.length === 0) {
@@ -197,6 +205,9 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     const history = reservation.getHistory();
     if (history?.isPending || history?.wasMined) {
       throw stale('An earlier transaction for the request can still count');
+    }
+    if (this.deps.exposure?.wasFromMempool(item.id)) {
+      throw stale('The request may have been executed from the mempool in the meantime');
     }
     const candidate = await tracker.requests.getExecutable(item.id);
     if (!candidate || getInclusionKey(candidate.request) !== item.inclusionKey) {
