@@ -55,6 +55,8 @@ export type RelayerConfig = {
   relayerExecutionRoute?: RelayRouteType;
   /** URL of the private endpoint. Can hold credentials. */
   relayerPrivateRpcUrl?: SecretValue<string>;
+  /** Whether the private endpoint can share the transactions with more builders and searchers. */
+  relayerPrivateRpcFast: boolean;
   /** Least that the relayer has to earn with an execution, in wei. */
   relayerMinProfitWei?: bigint;
   /** When the relayer can execute a request. */
@@ -196,6 +198,13 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     env: 'RELAYER_PRIVATE_RPC_URL',
     description: 'URL of a private endpoint with eth_sendPrivateTransaction. Required for the private route.',
     ...secretStringConfigHelper(),
+  },
+  relayerPrivateRpcFast: {
+    env: 'RELAYER_PRIVATE_RPC_FAST',
+    description:
+      'Whether to ask the private endpoint for the fast mode of Flashbots Protect, which shares each transaction ' +
+      'with all registered builders and with searchers in secure enclaves.',
+    ...booleanConfigHelper(false),
   },
   relayerMinProfitWei: {
     env: 'RELAYER_MIN_PROFIT_WEI',

@@ -316,7 +316,10 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         pollIntervalMs,
       });
       const url = new SecretValue(endpoint.url);
-      const transport = createRelayTransport(route === 'private' ? { type: route, url } : { type: route }, client);
+      const transport = createRelayTransport(
+        route === 'private' ? { type: route, url, fast: false } : { type: route },
+        client,
+      );
       const blockSource = { getL2Tips, getBlockData: (query: BlockQuery) => chain.getBlockData(query) };
       const sender = new L1RelaySender({
         pool,

@@ -21,6 +21,7 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_PUBLISHER_ADDRESSES` | `--relayer.relayerPublisherAddresses` | `relayer.publisher` | Comma-separated. Sign with `WEB3_SIGNER_URL` |
 | `RELAYER_EXECUTION_ROUTE` | `--relayer.relayerExecutionRoute` | | Required. `private`, `ordinary` or `none`. Cannot be `ordinary` on mainnet. See [Routes](#routes) |
 | `RELAYER_PRIVATE_RPC_URL` | `--relayer.relayerPrivateRpcUrl` | | Required for the `private` route, and rejected for the others |
+| `RELAYER_PRIVATE_RPC_FAST` | `--relayer.relayerPrivateRpcFast` | | `true` for the fast mode of Flashbots Protect, which [shares the transactions with more](#fast-mode). `false` by default, and rejected for the other routes |
 | `RELAYER_MIN_PROFIT_WEI` | `--relayer.relayerMinProfitWei` | | Required, except with the route `none`. Least that an execution has to earn after its gas and that of its settlement, in wei. See [What is worth it](#what-is-worth-it) |
 | `RELAYER_EXECUTION_TIMING` | `--relayer.relayerExecutionTiming` | | `l1-checkpoint` by default. `l2-block` and `mempool` execute earlier, and others can then make the relayer lose money. See [When a request is executed](#when-a-request-is-executed) |
 | `RELAYER_MAX_EXPOSURE_WEI` | `--relayer.relayerMaxExposureWei` | | Required with the timings `l2-block` and `mempool`, and advisable with `l1-checkpoint`, which has no limit without it. Most that the relayer can lose on executions that are not paid, in wei. See [What the relayer can lose](#what-the-relayer-can-lose) |
@@ -487,9 +488,20 @@ The `L1RelaySender` chooses the account and the fees, decides if a call is worth
 | `ordinary` | To the L1 RPC of the node, where everyone can see them. Not available on mainnet, since anyone can copy the call, be first and earn the payment |
 | `none` | The relayer does not execute requests. It still settles and collects what it is owed, for which it needs its accounts |
 
-The private endpoint gets each transaction with `eth_sendPrivateTransaction`, never with `eth_sendRawTransaction`. An ordinary RPC does not have the first method, so a wrong URL makes the request fail instead of showing the transaction to everyone. For the same reason, the URL cannot have the host and port of one of the `ETHEREUM_HOSTS`. On mainnet it has to use `https`. The request asks to include the transaction only in the next block, to share it with all builders, and to show nothing but its hash to others.
+The private endpoint gets each transaction with `eth_sendPrivateTransaction`, never with `eth_sendRawTransaction`. An ordinary RPC does not have the first method, so a wrong URL makes the request fail instead of showing the transaction to everyone. For the same reason, the URL cannot have the host and port of one of the `ETHEREUM_HOSTS`. On mainnet it has to use `https`. The request asks to include the transaction only in the next block, and to show nothing but its hash to searchers.
 
 Each request is signed with a key that the relayer creates when it starts, because Flashbots demands an identity. Flashbots pays gas fee refunds to that identity, so **those refunds are lost**.
+
+#### Fast mode
+
+Whoever sees the call before it is mined can copy it and earn the payment. `RELAYER_PRIVATE_RPC_FAST` changes who that is, as [Flashbots says](https://docs.flashbots.net/flashbots-protect/settings-guide#fast):
+
+| `RELAYER_PRIVATE_RPC_FAST` | Who sees the call | Who sees only its hash |
+|---|---|---|
+| `false`, the default | Flashbots and its block builder | Searchers |
+| `true` | Flashbots, **all the builders that it has registered**, and searchers that run in secure enclaves (TEEs). These searchers see everything but the signature, also of the transactions that failed | The other searchers |
+
+The fast mode reaches more blocks, since the transaction can be in the block of any of those builders. You then trust all of them not to copy the call or show it to others. Without it, a transaction only gets mined when Flashbots builds the block, so it can take more tries. An endpoint of someone else decides what this setting does, if anything.
 
 ### What is worth it
 
@@ -785,7 +797,7 @@ While the relayer cannot read L1 or the store, all of them except `is_done` keep
 
 ### How to retire a relayer
 
-1. Set `RELAYER_EXECUTION_ROUTE` to `none` and restart the node, so that it does not execute more requests. Remove the settings that only matter for executions, which it rejects then: `RELAYER_PRIVATE_RPC_URL`, `RELAYER_MAX_EXPOSURE_WEI`, `RELAYER_EXPOSURE_REFILL_ID` and `RELAYER_EXECUTION_TIMING`. If it collects the tips of a prover, stop that prover too.
+1. Set `RELAYER_EXECUTION_ROUTE` to `none` and restart the node, so that it does not execute more requests. Remove the settings that only matter for executions, which it rejects then: `RELAYER_PRIVATE_RPC_URL`, `RELAYER_PRIVATE_RPC_FAST`, `RELAYER_MAX_EXPOSURE_WEI`, `RELAYER_EXPOSURE_REFILL_ID` and `RELAYER_EXECUTION_TIMING`. If it collects the tips of a prover, stop that prover too.
 2. Leave the relayer on, with its accounts and its data directory, until `aztec.relayer.settlement.is_done` has been 1 for an hour. A tip only counts once the proof that won it is final on L1, which takes about 15 minutes.
 
 What costs more gas than it is worth is not settled or collected, nor is what the [screening](#screening-of-settlements) leaves out, so `is_done` can stay at 0. In that case `pending_count` is equal to `open_count`, and `owed` is what you give up if you stop. Tips worth less than 40,000 gas do not count, so do not stop the relayer while gas is much more expensive than usual.

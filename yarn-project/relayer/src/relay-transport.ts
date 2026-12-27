@@ -2,7 +2,6 @@ import { isAlreadyKnownTxError } from '@aztec-labs/ethereum/client';
 import { signEndpointRequest } from '@aztec-labs/ethereum/private-endpoint';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { redactFromError } from '@aztec-labs/ethereum/utils';
-import type { SecretValue } from '@aztec-labs/foundation/config';
 import { execWithSignal, executeTimeout } from '@aztec-labs/foundation/timer';
 import { getErrorCause } from '@aztec-labs/foundation/types';
 import { type Hex, RpcRequestError, numberToHex } from 'viem';
@@ -47,7 +46,7 @@ export interface RelayTransport {
 
 /** Creates the transport of a route. */
 export function createRelayTransport(route: RelayRoute, client: ViemPublicClient): RelayTransport {
-  return route.type === 'private' ? new PrivateTransport(route.url) : new MempoolTransport(client);
+  return route.type === 'private' ? new PrivateTransport(route) : new MempoolTransport(client);
 }
 
 /** Sends through the L1 RPC of the node, where everyone can see the transactions. Cannot sign executions for mainnet. */
@@ -93,7 +92,7 @@ export class PrivateTransport implements RelayTransport {
   private readonly identity = privateKeyToAccount(generatePrivateKey());
 
   constructor(
-    private readonly url: SecretValue<string>,
+    private readonly endpoint: Omit<Extract<RelayRoute, { type: 'private' }>, 'type'>,
     private readonly timeoutMs = DELIVERY_TIMEOUT_MS,
   ) {}
 
@@ -105,8 +104,8 @@ export class PrivateTransport implements RelayTransport {
     const params = {
       tx: serializedTransaction,
       maxBlockNumber: numberToHex(attempt.target.blockNumber),
-      // Shares it with all builders, and only its hash with others, who could otherwise copy the call.
-      preferences: { fast: true, privacy: { hints: ['hash'] } },
+      // The endpoint has defaults for both, and its default hints show parts of the call.
+      preferences: { fast: this.endpoint.fast, privacy: { hints: ['hash'] } },
     };
     return toDelivery(
       serializedTransaction,
@@ -118,7 +117,7 @@ export class PrivateTransport implements RelayTransport {
 
   private async request(method: string, params: unknown[], signal: AbortSignal): Promise<void> {
     const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params });
-    const response = await fetch(this.url.getValue(), {
+    const response = await fetch(this.endpoint.url.getValue(), {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -141,7 +140,7 @@ export class PrivateTransport implements RelayTransport {
 
   /** Leaves out an answer that repeats any part of the URL, since each can be a credential. */
   private redactUrl(message: string): string {
-    const { hostname, pathname, search } = new URL(this.url.getValue());
+    const { hostname, pathname, search } = new URL(this.endpoint.url.getValue());
     const parts = [hostname, ...pathname.split('/'), ...search.slice(1).split(/[&=]/)];
     const hasPart = parts.some(
       part => part.length >= MIN_CREDENTIAL_LENGTH && message.toLowerCase().includes(part.toLowerCase()),

@@ -6,7 +6,10 @@ import type { RelayerConfig, RelayerL1Config } from './config.js';
 import { RelayerConfigError } from './errors.js';
 
 /** Where the transactions that execute requests go, and nowhere else. */
-export type RelayRoute = { type: 'ordinary' } | { type: 'private'; url: SecretValue<string> };
+export type RelayRoute =
+  | { type: 'ordinary' }
+  /** With `fast`, the endpoint can share the transactions with more builders and searchers. */
+  | { type: 'private'; url: SecretValue<string>; fast: boolean };
 
 /** How the relayer sends executions, and which ones are worth it. */
 export type RelaySenderConfig = {
@@ -15,14 +18,19 @@ export type RelaySenderConfig = {
   minProfitWei: bigint;
 };
 
+type RelayRouteConfig = Pick<
+  RelayerConfig,
+  'relayerExecutionRoute' | 'relayerPrivateRpcUrl' | 'relayerPrivateRpcFast'
+> &
+  RelayerL1Config;
+
 /**
  * Checks the settings of the sender.
  * @returns Undefined if the relayer does not execute requests.
  * @throws RelayerConfigError with the setting to fix. It never has the URL, which can hold credentials.
  */
 export function resolveRelaySenderConfig(
-  config: Pick<RelayerConfig, 'relayerExecutionRoute' | 'relayerPrivateRpcUrl' | 'relayerMinProfitWei'> &
-    RelayerL1Config,
+  config: RelayRouteConfig & Pick<RelayerConfig, 'relayerMinProfitWei'>,
 ): RelaySenderConfig | undefined {
   const { relayerMinProfitWei: minProfitWei } = config;
   const route = resolveRoute(config);
@@ -55,9 +63,10 @@ export function parseEndpointUrl(setting: EnvVar, url: SecretValue<string>): URL
 function resolveRoute({
   relayerExecutionRoute: type,
   relayerPrivateRpcUrl: url,
+  relayerPrivateRpcFast: fast,
   l1ChainId,
   l1RpcUrls,
-}: Pick<RelayerConfig, 'relayerExecutionRoute' | 'relayerPrivateRpcUrl'> & RelayerL1Config): RelayRoute | undefined {
+}: RelayRouteConfig): RelayRoute | undefined {
   const isMainnet = l1ChainId === mainnet.id;
   if (type === undefined) {
     throw new RelayerConfigError(
@@ -73,8 +82,9 @@ function resolveRoute({
     );
   }
   if (type !== 'private') {
-    if (url) {
-      throw new RelayerConfigError(`RELAYER_PRIVATE_RPC_URL has no effect if RELAYER_EXECUTION_ROUTE is '${type}'.`);
+    const unused = url ? 'RELAYER_PRIVATE_RPC_URL' : fast ? 'RELAYER_PRIVATE_RPC_FAST' : undefined;
+    if (unused) {
+      throw new RelayerConfigError(`${unused} has no effect if RELAYER_EXECUTION_ROUTE is '${type}'.`);
     }
     return type === 'none' ? undefined : { type };
   }
@@ -86,5 +96,5 @@ function resolveRoute({
   if (problem) {
     throw new RelayerConfigError(`RELAYER_PRIVATE_RPC_URL ${problem}`);
   }
-  return { type, url };
+  return { type, url, fast };
 }

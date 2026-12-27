@@ -462,8 +462,14 @@ describe('relayer configuration', () => {
 
     it('sends only to the private endpoint on mainnet', () => {
       const { sender } = resolve({ l1ChainId: mainnet.id, relayerMinProfitWei: 5n, ...privateRoute(privateUrl) });
-      expect(sender).toEqual({ route: { type: 'private', url: new SecretValue(privateUrl) }, minProfitWei: 5n });
+      const route = { type: 'private', url: new SecretValue(privateUrl), fast: false };
+      expect(sender).toEqual({ route, minProfitWei: 5n });
       expect(`${inspect(sender)} ${JSON.stringify(sender!.route)}`).not.toContain('secret-key');
+    });
+
+    it('only shares more with others if the operator says so', () => {
+      const { sender } = resolve({ relayerPrivateRpcFast: true, ...privateRoute(privateUrl) });
+      expect(sender!.route).toMatchObject({ type: 'private', fast: true });
     });
 
     it('sends as the operator says on other networks', () => {
@@ -498,6 +504,7 @@ describe('relayer configuration', () => {
       ],
       ['a private route without an endpoint', { relayerExecutionRoute: 'private' }, /RELAYER_PRIVATE_RPC_URL/],
       ['an endpoint that is not used', { relayerPrivateRpcUrl: new SecretValue(privateUrl) }, /no effect/],
+      ['the fast mode of an endpoint that is not used', { relayerPrivateRpcFast: true }, /RPC_FAST has no effect/],
       ['an endpoint that is not a URL', privateRoute('secret-key'), /not an HTTP URL/],
       ['an endpoint with a password', privateRoute('https://user:secret-key@private.example'), /password/],
       ['an insecure endpoint on mainnet', { l1ChainId: mainnet.id, ...privateRoute('http://a/secret-key') }, /https/],

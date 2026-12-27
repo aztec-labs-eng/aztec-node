@@ -38,12 +38,15 @@ describe('PrivateTransport', () => {
 
   beforeEach(async () => {
     endpoint = await FakePrivateEndpoint.start();
-    transport = new PrivateTransport(new SecretValue(endpoint.url), 300);
+    transport = makeTransport();
   });
 
   afterEach(() => endpoint.stop());
 
-  it('asks for one block and hides the call from everyone but the builders', async () => {
+  const makeTransport = (fast = false) => new PrivateTransport({ url: new SecretValue(endpoint.url), fast }, 300);
+
+  it.each([false, true])('asks for one block and shows only the hash, with the fast mode set to %s', async fast => {
+    transport = makeTransport(fast);
     await expect(transport.deliver(signed, signal)).resolves.toEqual({ status: 'accepted' });
     expect(endpoint.requests).toMatchObject([
       {
@@ -52,7 +55,7 @@ describe('PrivateTransport', () => {
           {
             tx: serializedTransaction,
             maxBlockNumber: numberToHex(1234),
-            preferences: { fast: true, privacy: { hints: ['hash'] } },
+            preferences: { fast, privacy: { hints: ['hash'] } },
           },
         ],
       },
