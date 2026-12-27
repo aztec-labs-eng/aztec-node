@@ -13,27 +13,34 @@ import { describeError } from './errors.js';
 import type { CanonicalL1State } from './l1-state.js';
 import type { AccountUsage, ExecutionOutcome, RelaySenderMetrics } from './metrics.js';
 import type { ProofLatency } from './proof-latency.js';
-import type { RelayPublisherPool } from './publisher-pool.js';
+import type { RelayAttempts, RelayPublisherPool } from './publisher-pool.js';
 import type { RelayerComponent, RelayerComponentHealth } from './relayer-service.js';
-import type { RequestReservations } from './request-reservations.js';
+import type { RequestReservation, RequestReservations } from './request-reservations.js';
 import type { RelayRequestStore } from './request-store.js';
-import type { RelayRequest } from './request.js';
+import type { RelayCandidate, RelayRequest } from './request.js';
 
 const DEFAULT_POLL_INTERVAL_MS = 1000;
 /** About 10 minutes. */
 const OLD_ATTEMPT_BLOCKS = 50n;
 const NO_FREE_ACCOUNT_WARNING_MS = 5 * 60 * 1000;
 
+/** What the follower needs from the pool. */
+type FollowedPool = Pick<RelayPublisherPool, 'getFreeAccounts' | 'getHeadNumber'> & {
+  readonly attempts: Pick<RelayAttempts, 'getAttempts' | 'forget'>;
+};
+
 export type ExecutionFollowerDeps = {
-  pool: Pick<RelayPublisherPool, 'attempts' | 'getFreeAccounts' | 'getHeadNumber'>;
-  reservations: Pick<RequestReservations, 'tryReserve' | 'getAttemptsById'>;
+  pool: FollowedPool;
+  reservations: Pick<RequestReservations, 'getAttemptsById'> & {
+    tryReserve: (id: Fr) => Pick<RequestReservation, 'end'> | undefined;
+  };
   /** Has the store of requests that is open at each moment. */
   tracker: { readonly requests: Pick<RelayRequestStore, 'get' | 'getExecutable' | 'closeExecution'> };
   /** Takes the state of the last L1 block. */
   getL1State: () => Promise<CanonicalL1State>;
   metrics: Pick<RelaySenderMetrics, 'recordOutcome'>;
-  /** Measures the executions after a proof. Unset if nobody wants that. */
-  latency?: Pick<ProofLatency, 'measure'>;
+  /** Measures the executions after a proof, in the background. Unset if nobody wants that. */
+  latency?: Pick<ProofLatency, 'start' | 'stop' | 'add'>;
   dateProvider: DateProvider;
   log: Logger;
   pollIntervalMs?: number;
@@ -69,7 +76,8 @@ export class ExecutionFollower implements RelayerComponent {
   constructor(private readonly deps: ExecutionFollowerDeps) {}
 
   public start(): Promise<void> {
-    const { pool, dateProvider, log, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS } = this.deps;
+    const { pool, latency, dateProvider, log, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS } = this.deps;
+    latency?.start();
     // The metrics start at zero with the process. What failed for good before is not counted twice, but a failure that
     // became final while the node was down is not counted at all.
     pool.attempts
@@ -90,6 +98,7 @@ export class ExecutionFollower implements RelayerComponent {
 
   public async stop(): Promise<void> {
     await this.running?.stop();
+    await this.deps.latency?.stop();
   }
 
   public getHealth(): RelayerComponentHealth {
@@ -147,7 +156,7 @@ export class ExecutionFollower implements RelayerComponent {
 
       // The store forgets what the request needed once it is closed.
       const executed = pending.find(attempt => getMinedStatus(attempt) === 'success');
-      const candidate = latency && executed && (await tracker.requests.getExecutable(id));
+      const candidate = latency && executed && (await this.getCandidate(id));
 
       // Before the report, so that all of it is tried again if the store fails.
       if (execution.status === 'final') {
@@ -172,10 +181,20 @@ export class ExecutionFollower implements RelayerComponent {
       }
       forgotten.forEach(hash => this.reported.delete(hash));
       if (candidate) {
-        await latency.measure(candidate, executed.hash);
+        latency.add(candidate, executed.hash);
       }
     } finally {
       await reservation.end();
+    }
+  }
+
+  /** Returns what a request needed. It is only for the metrics, so an error does not stop the rest. */
+  private async getCandidate(id: Fr): Promise<RelayCandidate | undefined> {
+    try {
+      return await this.deps.tracker.requests.getExecutable(id);
+    } catch (err) {
+      this.deps.log.verbose(`Could not read relay request ${id} to measure it: ${describeError(err)}`, { id });
+      return undefined;
     }
   }
 
@@ -233,7 +252,7 @@ export function getAccountUsage(
 
 /** Returns the transactions whose nonce is unused, or none while the last L1 block is not known. */
 function getUnresolvedAttempts(
-  pool: Pick<RelayPublisherPool, 'attempts' | 'getHeadNumber'>,
+  pool: Pick<FollowedPool, 'attempts' | 'getHeadNumber'>,
 ): { attempt: L1Attempt; age: bigint }[] {
   const head = pool.getHeadNumber();
   if (head === undefined) {

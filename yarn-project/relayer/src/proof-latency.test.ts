@@ -3,6 +3,7 @@ import { sha256ToField } from '@aztec-labs/foundation/crypto/sha256';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { type MessageReference, type RelayDeployment, RelayFlag } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
@@ -37,6 +38,7 @@ describe('ProofLatency', () => {
   /** The proofs on L1, and the execution. */
   let proofs: { checkpoint: number; l1Block: number }[];
   let executionL1Block: number;
+  let isStuck: boolean;
   let requests: string[];
   let chain: TestL2Chain;
   let metrics: InMemoryMetrics;
@@ -46,10 +48,14 @@ describe('ProofLatency', () => {
     proofs = [];
     executionL1Block = 100;
     requests = [];
+    isStuck = false;
     chain = new TestL2Chain({ getRoots: () => Promise.resolve([]) });
     metrics = new InMemoryMetrics();
     const request = ({ method, params }: { method: string; params: [{ fromBlock: Hex; toBlock: Hex }] }) => {
       requests.push(method);
+      if (isStuck) {
+        return new Promise(() => {});
+      }
       return Promise.resolve(method === 'eth_getLogs' ? getLogs(params[0]) : receipt());
     };
     latency = new ProofLatency({
@@ -138,6 +144,25 @@ describe('ProofLatency', () => {
     await latency.measure(addRequest([], [], 0), EXECUTION);
     expect(requests).toEqual([]);
     expect(await getSums()).toEqual([undefined, undefined]);
+  });
+
+  it('measures in the background, and does not wait for a slow RPC to stop', async () => {
+    const hash = randomMessage();
+    const candidate = addRequest([{ hash }], [hash]);
+    proofs = [{ checkpoint: 1, l1Block: 90 }];
+    latency.start();
+    latency.add(candidate, EXECUTION);
+    latency.add(candidate, EXECUTION);
+    await retryFastUntil(async () => (await getSums())[1]?.[0] === 20, 'both');
+
+    isStuck = true;
+    latency.add(candidate, EXECUTION);
+    latency.add(candidate, EXECUTION);
+    await retryFastUntil(() => requests.length === 5, 'request');
+    await latency.stop();
+    latency.add(candidate, EXECUTION);
+    expect(requests).toHaveLength(5);
+    expect((await getSums())[1]).toEqual([20]);
   });
 
   it('records nothing if it cannot tell', async () => {

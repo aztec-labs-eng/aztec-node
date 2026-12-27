@@ -515,7 +515,7 @@ The `ExecutionFollower` reports the outcome of each transaction once it is in a 
 | `aztec.relayer.account.unresolved_age` | L1 blocks since the target of the oldest transaction whose nonce is not used, or 0 if there is none |
 | `aztec.l1_publisher.balance`, `aztec.l1_publisher.sends_affordable` | Funds of each account, with `relayer` in `aztec.l1_tx.scope` |
 
-The first three are only there in a node with a prover. The two histograms only count final executions of this relayer, and a log for each one has the exact L1 blocks and the positions in them.
+The first three only have values in a node with a prover. The two histograms only count final executions of this relayer, and a log for each one has the exact L1 blocks and the positions in them.
 
 A transaction that failed for good while the node was down is not in the outcomes. The relayer logs a warning when an execution fails, when no account has been free for 5 minutes, and when a nonce has had a transaction that was not mined for 50 L1 blocks. It logs an error when none of its accounts can pay for a transaction of 1,000,000 gas.
 
