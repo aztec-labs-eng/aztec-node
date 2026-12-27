@@ -172,6 +172,8 @@ EXCLUDED_VARS_ARRAY=(
     "PUBLISHER_KEY_INDEX_START"
     "VALIDATOR_PUBLISHERS_PER_REPLICA"
     "PUBLISHERS_PER_PROVER"
+    "RELAYER_KEY_INDEX_START"
+    "RELAYER_PUBLISHER_COUNT"
 
     # PostgreSQL system variable (used in aztec-postgres chart, not an Aztec app var)
     "PGDATA"

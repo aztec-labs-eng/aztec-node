@@ -1,0 +1,179 @@
+{{/*
+Checks the settings of the relayer and of the scheduler of partial proofs, and that they do not contradict those of the
+Oxide sidecar. Runs whether they are on or off. Its context is the `node` subchart.
+*/}}
+{{- define "prover.relayer.validate" -}}
+{{- $r := .Values.node.relayer | default dict -}}
+{{- $partialProofs := $r.partialProofs | default dict -}}
+{{- $scheduler := $partialProofs.enabled -}}
+{{- $sidecar := .Values.node.oxideSidecar.enabled -}}
+{{- $env := mergeOverwrite (dict) .Values.global.aztecEnv .Values.node.env -}}
+
+{{- $known := list "enabled" "vaultAddress" "payeeAddress" "executionRoute" "minProfitWei" "publisherKeyIndexStart" "publisherCount" "recordProofs" "proofForwarderAddress" "partialProofs" "env" -}}
+{{- range $key := keys $r | sortAlpha -}}
+{{- if not (has $key $known) -}}{{- fail (printf "relayer.%s is not a setting. Use one of %s, or relayer.env for other RELAYER_* variables" $key (join ", " $known)) -}}{{- end -}}
+{{- end -}}
+{{- $knownPartial := list "enabled" "minProfitWei" "provingTimeSeconds" -}}
+{{- range $key := keys $partialProofs | sortAlpha -}}
+{{- if not (has $key $knownPartial) -}}{{- fail (printf "relayer.partialProofs.%s is not a setting. Use one of %s" $key (join ", " $knownPartial)) -}}{{- end -}}
+{{- end -}}
+{{- range $name, $value := dict "enabled" $r.enabled "recordProofs" $r.recordProofs "partialProofs.enabled" $scheduler -}}
+{{- if not (or (kindIs "invalid" $value) (kindIs "bool" $value)) -}}{{- fail (printf "relayer.%s must be true or false, without quotes" $name) -}}{{- end -}}
+{{- end -}}
+{{- range $key := keys $env | sortAlpha -}}
+{{- if hasPrefix "RELAYER_" $key -}}{{- fail (printf "set %s through node.relayer, not through node.env or global.aztecEnv, which the chart does not check" $key) -}}{{- end -}}
+{{- end -}}
+
+{{- if and $scheduler $sidecar -}}
+{{- fail "oxideSidecar.enabled and relayer.partialProofs.enabled are both true, and only one of them can ask for proofs of part of an epoch. Set oxideSidecar.enabled to false to use the scheduler of the node, or relayer.partialProofs.enabled to false to keep the sidecar" -}}
+{{- end -}}
+{{- if and $scheduler (not $r.enabled) -}}
+{{- fail "relayer.partialProofs.enabled needs the relayer. Set relayer.enabled to true, or relayer.partialProofs.enabled to false" -}}
+{{- end -}}
+{{- if and $sidecar (or $r.proofForwarderAddress $env.PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS) -}}
+{{- fail "oxideSidecar sends the proofs to its own contract, so a proof forwarder would have no effect. Set oxideSidecar.enabled to false, or remove the forwarder" -}}
+{{- end -}}
+{{- if and (or $scheduler $r.proofForwarderAddress) $env.PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS -}}
+{{- fail "PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS cannot be set with relayer.partialProofs.enabled or relayer.proofForwarderAddress. Remove it from node.env and global.aztecEnv. Proofs then go to the rollup, or to relayer.proofForwarderAddress if it is set" -}}
+{{- end -}}
+
+{{- if $r.enabled -}}
+{{- if or (ne .Values.nodeType "prover-node") (ne (int .Values.replicaCount) 1) (not .Values.statefulSet.enabled) -}}
+{{- fail "relayer requires a singleton prover-node StatefulSet, since only one node can use its accounts. Set replicaCount to 1 and statefulSet.enabled to true" -}}
+{{- end -}}
+{{- $hasClaim := false -}}
+{{- range .Values.statefulSet.volumeClaimTemplates -}}
+{{- if eq .metadata.name "data" -}}{{- $hasClaim = true -}}{{- end -}}
+{{- end -}}
+{{- if not (and .Values.persistence.enabled (or .Values.persistence.existingClaim $hasClaim)) -}}
+{{- fail "relayer requires persistent data storage, since it records its L1 transactions there. Set persistence.enabled and either persistence.existingClaim or a data volumeClaimTemplate" -}}
+{{- end -}}
+{{- if not .Values.node.configMap.envEnabled -}}
+{{- fail "relayer requires node.configMap.envEnabled, since its settings are in that ConfigMap" -}}
+{{- end -}}
+{{- if not (and .Values.node.secret.envEnabled .Values.node.secret.mnemonic) -}}
+{{- fail "relayer requires node.secret.envEnabled and node.secret.mnemonic, to derive its L1 accounts" -}}
+{{- end -}}
+{{- if kindIs "invalid" $scheduler -}}
+{{- fail "relayer.partialProofs.enabled is required with the relayer. Set it to true to prove part of an epoch when tips pay for it, or to false to only prove whole epochs" -}}
+{{- end -}}
+
+{{- range $name, $address := dict "vaultAddress" $r.vaultAddress "payeeAddress" $r.payeeAddress -}}
+{{- if not $address -}}{{- fail (printf "relayer.%s is required" $name) -}}{{- end -}}
+{{- end -}}
+{{- range $name, $address := dict "vaultAddress" $r.vaultAddress "payeeAddress" $r.payeeAddress "proofForwarderAddress" $r.proofForwarderAddress -}}
+{{- if and $address (or (not (regexMatch "^0x[0-9a-fA-F]{40}$" (toString $address))) (eq $address "0x0000000000000000000000000000000000000000")) -}}
+{{- fail (printf "relayer.%s must be a nonzero Ethereum address, in quotes" $name) -}}
+{{- end -}}
+{{- end -}}
+{{- if eq (lower $r.payeeAddress) (lower $r.vaultAddress) -}}{{- fail "relayer.payeeAddress is the vault, which cannot be paid. Set another address" -}}{{- end -}}
+{{- $routes := list "private" "ordinary" "none" -}}
+{{- if not (has $r.executionRoute $routes) -}}{{- fail (printf "relayer.executionRoute is required, and has to be one of %s" (join ", " $routes)) -}}{{- end -}}
+{{- if and (eq $r.executionRoute "private") (not .Values.node.envFrom.secrets) -}}
+{{- fail "relayer.executionRoute private requires RELAYER_PRIVATE_RPC_URL from a Kubernetes Secret. Add the name of that Secret to node.envFrom.secrets" -}}
+{{- end -}}
+
+{{- $amounts := dict -}}
+{{- if or (ne $r.executionRoute "none") (not (kindIs "invalid" $r.minProfitWei)) -}}{{- $_ := set $amounts "minProfitWei" $r.minProfitWei -}}{{- end -}}
+{{- if or $scheduler (not (kindIs "invalid" $partialProofs.minProfitWei)) -}}{{- $_ := set $amounts "partialProofs.minProfitWei" $partialProofs.minProfitWei -}}{{- end -}}
+{{- if not (kindIs "invalid" $partialProofs.provingTimeSeconds) -}}{{- $_ := set $amounts "partialProofs.provingTimeSeconds" $partialProofs.provingTimeSeconds -}}{{- end -}}
+{{- $_ := set $amounts "publisherKeyIndexStart" $r.publisherKeyIndexStart -}}
+{{- $_ := set $amounts "publisherCount" $r.publisherCount -}}
+{{- range $name, $amount := $amounts -}}
+{{- if not (regexMatch "^[0-9]+$" (toString $amount)) -}}{{- fail (printf "relayer.%s requires an explicit nonnegative integer (use quoted strings)" $name) -}}{{- end -}}
+{{- end -}}
+
+{{- $first := int $r.publisherKeyIndexStart -}}
+{{- $last := sub (add $first (int $r.publisherCount)) 1 -}}
+{{- if lt (int $r.publisherCount) 1 -}}{{- fail "relayer.publisherCount must be at least 1. Use 2 or more, so that settlements do not wait for executions" -}}{{- end -}}
+{{- $proverPublishers := int ($env.PUBLISHERS_PER_PROVER | default 1) -}}
+{{- if hasKey $env "PUBLISHER_KEY_INDEX_START" -}}
+{{- $firstProver := int $env.PUBLISHER_KEY_INDEX_START -}}
+{{- $lastProver := sub (add $firstProver $proverPublishers) 1 -}}
+{{- if and (le $first $lastProver) (ge $last $firstProver) -}}
+{{- fail (printf "the relayer needs its own L1 accounts, but its key indices %d to %d include some of the publishers of the prover, %d to %d. Change relayer.publisherKeyIndexStart" $first $last $firstProver $lastProver) -}}
+{{- end -}}
+{{- end -}}
+{{- $proverId := ternary $env.KEY_INDEX_START .Values.node.secret.mnemonicIndex (hasKey $env "KEY_INDEX_START") -}}
+{{- if not (kindIs "invalid" $proverId) -}}
+{{- if and (le $first (int $proverId)) (ge $last (int $proverId)) -}}
+{{- fail (printf "the relayer needs its own L1 accounts, but its key indices %d to %d include that of the prover ID, %d. Change relayer.publisherKeyIndexStart" $first $last (int $proverId)) -}}
+{{- end -}}
+{{- end -}}
+
+{{- $secrets := list "RELAYER_PUBLISHER_PRIVATE_KEYS" "RELAYER_PRIVATE_RPC_URL" "RELAYER_SCREENING_URL" "RELAYER_SCREENING_API_KEY" -}}
+{{- $settings := include "prover.relayer.env" (dict "relayer" (omit $r "env")) | fromYaml -}}
+{{- $managed := list "RELAYER_PAYEE_ADDRESS" "RELAYER_PUBLISHER_ADDRESSES" "RELAYER_MIN_PROFIT_WEI" "RELAYER_RECORD_PROOFS" "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI" "RELAYER_PARTIAL_PROOFS_PROVING_TIME_S" -}}
+{{- range $key := keys ($r.env | default dict) | sortAlpha -}}
+{{- if not (hasPrefix "RELAYER_" $key) -}}{{- fail (printf "relayer.env.%s is not a setting of the relayer. Set it in node.env" $key) -}}{{- end -}}
+{{- if has $key $secrets -}}{{- fail (printf "relayer.env.%s can hold a secret. Put it in a Kubernetes Secret, and add the name of that Secret to node.envFrom.secrets" $key) -}}{{- end -}}
+{{- if or (hasKey $settings $key) (has $key $managed) -}}{{- fail (printf "relayer.env.%s has its own setting in relayer. Use that one, which the chart checks" $key) -}}{{- end -}}
+{{- end -}}
+
+{{- if $scheduler -}}
+{{- if lt $proverPublishers 2 -}}
+{{- fail "relayer.partialProofs.enabled needs two publisher accounts or more for the prover, since one stays free for the proofs of whole epochs. Set PUBLISHERS_PER_PROVER to 2 or more in node.env, and fund them" -}}
+{{- end -}}
+{{- if and (eq (toString $r.recordProofs) "false") (not $r.proofForwarderAddress) -}}
+{{- fail "relayer.partialProofs.enabled needs something that records the proofs in the vault, or their tips are lost. Set relayer.proofForwarderAddress, or remove relayer.recordProofs" -}}
+{{- end -}}
+{{- if has (lower (toString $env.PROVER_NODE_DISABLE_PROOF_PUBLISH)) (list "1" "true") -}}
+{{- fail "relayer.partialProofs.enabled needs a prover node that publishes its proofs. Set PROVER_NODE_DISABLE_PROOF_PUBLISH to false" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Environment of the relayer, for the ConfigMap of the prover node. Empty if it is off. Takes the settings in `relayer`.
+*/}}
+{{- define "prover.relayer.env" -}}
+{{- $r := .relayer | default dict -}}
+{{- if $r.enabled -}}
+{{- $env := dict "RELAYER_ENABLED" "true" "RELAYER_VAULT_ADDRESS" $r.vaultAddress "RELAYER_EXECUTION_ROUTE" $r.executionRoute "RELAYER_PARTIAL_PROOFS_ENABLED" $r.partialProofs.enabled -}}
+{{- $optional := dict "RELAYER_MIN_PROFIT_WEI" $r.minProfitWei "RELAYER_RECORD_PROOFS" $r.recordProofs "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI" $r.partialProofs.minProfitWei "RELAYER_PARTIAL_PROOFS_PROVING_TIME_S" $r.partialProofs.provingTimeSeconds -}}
+{{- range $key, $value := $optional -}}
+{{- if not (kindIs "invalid" $value) -}}{{- $_ := set $env $key $value -}}{{- end -}}
+{{- end -}}
+{{- if $r.proofForwarderAddress -}}{{- $_ := set $env "PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS" $r.proofForwarderAddress -}}{{- end -}}
+{{- range $key, $value := mergeOverwrite $env ($r.env | default dict) }}
+{{ $key }}: {{ $value | quote }}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Writes the L1 accounts of the relayer to the keystore directory that the prover node reads.
+*/}}
+{{- define "prover.relayer.initContainer" -}}
+{{- $r := .Values.node.relayer | default dict -}}
+{{- if $r.enabled }}
+- name: setup-relayer-keystore
+  image: {{ printf "%s:%s" (.Values.node.image.repository | default .Values.global.aztecImage.repository) (.Values.node.image.tag | default .Values.global.aztecImage.tag) | quote }}
+  imagePullPolicy: {{ .Values.global.aztecImage.pullPolicy }}
+  command:
+    - /bin/bash
+    - -c
+    - |
+      {{- .Files.Get "files/setup-relayer-keystore.sh" | nindent 6 }}
+  env:
+    - name: MNEMONIC
+      valueFrom:
+        secretKeyRef:
+          name: {{ include "chart.fullname" . }}-env
+          key: MNEMONIC
+    - name: RELAYER_KEY_INDEX_START
+      value: {{ $r.publisherKeyIndexStart | quote }}
+    - name: RELAYER_PUBLISHER_COUNT
+      value: {{ $r.publisherCount | quote }}
+    - name: RELAYER_PAYEE_ADDRESS
+      value: {{ $r.payeeAddress | quote }}
+    - name: WEB3_SIGNER_URL
+      value: {{ ternary .Values.node.env.WEB3_SIGNER_URL .Values.web3signerUrl (hasKey .Values.node.env "WEB3_SIGNER_URL") | default "" | quote }}
+    - name: KEY_STORE_DIRECTORY
+      value: /shared/config/keys
+  volumeMounts:
+    - name: shared
+      mountPath: /shared
+{{- end }}
+{{- end -}}

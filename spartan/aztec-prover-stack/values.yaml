@@ -39,6 +39,25 @@ node:
       # Derivation for publisher addresses when using web3signer
       PUBLISHERS_PER_PROVER: "1"
       PUBLISHER_KEY_INDEX_START: "8000"
+    # Relayer of the prover node, and its scheduler of proofs of part of an epoch. Off if unset. See README.md.
+    # There are no defaults here because the pod has a hash of its values, and any new one restarts every prover node.
+    # relayer:
+    #   enabled: true
+    #   vaultAddress: ""
+    #   payeeAddress: ""
+    #   executionRoute: "" # private, ordinary or none
+    #   minProfitWei: ""
+    #   publisherKeyIndexStart: 0
+    #   publisherCount: 2
+    #   partialProofs:
+    #     enabled: true
+    #     minProfitWei: ""
+    #     provingTimeSeconds: 1800 # Optional
+    #   proofForwarderAddress: "" # Optional
+    #   recordProofs: true # Optional
+    #   env: {} # Optional
+
+    # Deprecated. The scheduler of the relayer above replaces it. Only one of them can be on.
     oxideSidecar:
       enabled: false
       image: ""
