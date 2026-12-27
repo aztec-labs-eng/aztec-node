@@ -4,7 +4,7 @@ import type { DateProvider } from '@aztec-labs/foundation/timer';
 import { unpackRelayTerms } from '@aztec-labs/relay-lib';
 
 import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
-import { type RelayRequest, isIncluded } from './request.js';
+import { type RelayRequest, isExecutedByRelayer, isIncluded } from './request.js';
 
 /** The executor that every vault has. It never keeps the vault from settling a request. */
 const DEFAULT_EXECUTION_AUTHORITY_ID = 0;
@@ -16,6 +16,8 @@ export type LatencyTip = Readonly<{
   amount: bigint;
   /** In seconds. */
   deadline: bigint;
+  /** Whether the relayer executes the same request, or did, and then settles it for that anyway. */
+  isExecuted: boolean;
 }>;
 
 export type LatencyTipsDeps = {
@@ -116,7 +118,7 @@ export class LatencyTips {
       (executionAuthorityId === DEFAULT_EXECUTION_AUTHORITY_ID &&
         this.deps.executionAuthorityIds.includes(executionAuthorityId));
     return amount > 0n && isPayable && isIncluded(request)
-      ? { checkpoint: request.inclusion.checkpointNumber, amount, deadline }
+      ? { checkpoint: request.inclusion.checkpointNumber, amount, deadline, isExecuted: isExecutedByRelayer(request) }
       : undefined;
   }
 }

@@ -21,7 +21,7 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_PUBLISHER_ADDRESSES` | `--relayer.relayerPublisherAddresses` | `relayer.publisher` | Comma-separated. Sign with `WEB3_SIGNER_URL` |
 | `RELAYER_EXECUTION_ROUTE` | `--relayer.relayerExecutionRoute` | | Required. `private`, `ordinary` or `none`. Cannot be `ordinary` on mainnet. See [Routes](#routes) |
 | `RELAYER_PRIVATE_RPC_URL` | `--relayer.relayerPrivateRpcUrl` | | Required for the `private` route, and rejected for the others |
-| `RELAYER_MIN_PROFIT_WEI` | `--relayer.relayerMinProfitWei` | | Required, except with the route `none`. Least that an execution has to earn, in wei. See [What is worth it](#what-is-worth-it) |
+| `RELAYER_MIN_PROFIT_WEI` | `--relayer.relayerMinProfitWei` | | Required, except with the route `none`. Least that an execution has to earn after its gas and that of its settlement, in wei. See [What is worth it](#what-is-worth-it) |
 | `RELAYER_EXECUTION_TIMING` | `--relayer.relayerExecutionTiming` | | `l1-checkpoint` by default. `l2-block` and `mempool` execute earlier, and others can then make the relayer lose money. See [When a request is executed](#when-a-request-is-executed) |
 | `RELAYER_MAX_EXPOSURE_WEI` | `--relayer.relayerMaxExposureWei` | | Required with the timings `l2-block` and `mempool`, and advisable with `l1-checkpoint`, which has no limit without it. Most that the relayer can lose on executions that are not paid, in wei. See [What the relayer can lose](#what-the-relayer-can-lose) |
 | `RELAYER_EXPOSURE_REFILL_ID` | `--relayer.relayerExposureRefillId` | | A value that was not used before forgives, once, what that limit has lost so far. Not set by default |
@@ -493,9 +493,11 @@ Each request is signed with a key that the relayer creates when it starts, becau
 
 ### What is worth it
 
-An execution earns the gas payment of the executor and the relay tip, without the fee of the protocol, at the price of AZTEC in the rollup. It costs the gas of the transaction. The difference has to be at least `RELAYER_MIN_PROFIT_WEI`, both with the gas of the simulation and with all the gas that the request pays for, which is its `maxTotalGasLimit`. It does not include what it costs to [settle the request](#what-it-costs) later, nor what the relayer loses when a transaction reverts, so set it above both.
+An execution earns the gas payment of the executor and the relay tip, without the fee of the protocol, at the price of AZTEC in the rollup. It costs the gas of the transaction, and later that of its [settlement](#what-it-costs). What is left has to be at least `RELAYER_MIN_PROFIT_WEI`, both with the gas of the simulation and with all the gas that the request pays for, which is its `maxTotalGasLimit`. It does not include what the relayer loses when a transaction reverts, so set it above that.
 
-**The target decides how much gas it uses.** It can use little in the simulation and all of it in the block, for example if it looks at `block.coinbase`, or at something that another transaction changes first. The request pays for all of it, but only up to its own price caps. So if they are under the price of the transaction, the relayer loses the difference for each unit of gas. A tip can make up for that, but it has to be enough for all the gas of the request.
+**The settlement counts as 400,000 gas**, which is more than what a request takes when it is settled alone, at the expected gas price of the next L1 block. That is never more than `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`, since the relayer waits for that price to settle. The gas payment only pays for the execution, so **a request without a tip is almost never worth it**, even with a minimum of 0.
+
+**The target decides how much gas it uses.** It can use little in the simulation and all of it in the block, for example if it looks at `block.coinbase`, or at something that another transaction changes first. The request pays for all of it, but only up to its own price caps. So if they are under the price of the transaction, the relayer loses the difference for each unit of gas. A tip can make up for that, but it has to be enough for all the gas of the request and for the settlement.
 
 That is the worst case for a call that works. The executor never pays more per unit of gas than the transaction, so with less gas the relayer earns the same or more. What the executor cannot measure does not change that, since it charges an allowance that covers it, nor do the gas refunds of L1, which only make the transaction cheaper.
 
@@ -691,13 +693,13 @@ An L1 reorg can undo a settlement. The request is still in the store, so the wor
 
 ### What it costs
 
-Settling is not free, and `RELAYER_MIN_PROFIT_WEI` does not include it. Without counting the calldata, one more request in a batch takes about 62,000 gas when others have the same app and payee, and about 95,000 when it is alone. With the gas prices of the Glamsterdam upgrade of L1, it takes about 151,000 and 207,000, and up to 374,000 for a new app and payee. Multiply that by the gas price at which you expect to settle. A request that does not pay for its share waits for cheaper gas.
+Each execution already had to earn enough for [its settlement](#what-is-worth-it), counted as if it was alone. Batches cost less. Without counting the calldata, one more request in a batch takes about 62,000 gas when others have the same app and payee, and about 95,000 when it is alone. With the gas prices of the Glamsterdam upgrade of L1, it takes about 151,000 and 207,000, and up to 374,000 for a new app and payee. The simulation of the batch decides what is worth settling, with the gas that it takes: a request that does not pay for its share waits for cheaper gas.
 
 ### Latency tips
 
 A request can have a tip for the prover that first proves its block. The vault gives it to that prover if it saw the proof before the deadline of the tip, and it only sees a proof when someone settles a request of the epoch or calls `recordProvenCheckpoint`. **That has to happen before the rollup has a proof of a later epoch.** Otherwise nobody can earn the tip any more, unless the vault already saw another proof of the same epoch. Such a tip goes back to the app as soon as someone settles the request, so it does not delay the payment of the execution.
 
-If it records proofs, the relayer makes that call when a prover of `RELAYER_PROVER_IDS` was first and the tips that depend on it are worth more than the gas. It never pays more per gas than `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`, so tips can be lost while gas costs more. It ignores the tips of requests for executors that are not in `RELAYER_EXECUTION_AUTHORITY_IDS`, since such an executor could keep the vault from ever paying them. **Without that call, a tip is usually lost**, unless someone else records the proof or settles a request of the epoch in time: the next epoch can be proven a few minutes later, and the relayer settles after a week.
+If it records proofs, the relayer makes that call when a prover of `RELAYER_PROVER_IDS` was first and the tips that depend on it are worth more than the gas, also after [settling](#what-it-costs) each of their requests. The settlement of a request that the relayer executes does not count again there, since the execution had to pay for it. It never pays more per gas than `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`, so tips can be lost while gas costs more. It ignores the tips of requests for executors that are not in `RELAYER_EXECUTION_AUTHORITY_IDS`, since such an executor could keep the vault from ever paying them. **Without that call, a tip is usually lost**, unless someone else records the proof or settles a request of the epoch in time: the next epoch can be proven a few minutes later, and the relayer settles after a week.
 
 A prover node can also record its proofs itself, in the transaction that submits them, which costs less and cannot be late: see [its README](../prover-node/README.md#recording-proofs-in-a-relay-vault). The relayer then finds that the vault knows about the proof, and does not send anything. It only pays for the proofs that were not recorded.
 
@@ -730,7 +732,7 @@ At each L1 block, `PartialProofs` compares the proofs that end at each checkpoin
 | + | The latency tips of the checkpoints that the proof is the first to prove, without the fee of the protocol, at the price of AZTEC in the rollup | The requests in the store, and the vault |
 | - | The most that the transaction with the proof can cost: its gas limit at its highest fee | The prover node: the exact transaction before it is signed. Until then, the gas limit of the last proof that it sent, or its default for a proof, and the fees of now |
 | - | The record, unless that same transaction makes it | 350,000 gas |
-| - | A settlement for each tip | 400,000 gas each |
+| - | A settlement for each tip, unless the relayer executed the request, which had to [earn enough](#what-is-worth-it) for it already | 400,000 gas each |
 | - | A collection | 250,000 gas |
 
 The last three are more than what those transactions take with the gas costs of Amsterdam, and several times what they take with those of Prague. They are priced at the gas price of now, and the settlements and the collection at `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` if that is lower, since they can wait.

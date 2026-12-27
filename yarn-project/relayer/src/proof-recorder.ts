@@ -1,4 +1,4 @@
-import { sumBigint } from '@aztec-labs/foundation/bigint';
+import { maxBigint, sumBigint } from '@aztec-labs/foundation/bigint';
 import type { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -9,12 +9,11 @@ import { type Log, encodeFunctionData, isAddressEqual, parseEventLogs } from 'vi
 import { computeNetTip } from './call-assembler.js';
 import { aztecToWei } from './call-price.js';
 import type { CanonicalL1State } from './l1-state.js';
-import { type RelayRequest, isIncluded } from './request.js';
+import { type RelayRequest, isExecutedByRelayer, isIncluded } from './request.js';
+import { VAULT_GAS } from './vault-costs.js';
 import type { VaultSender } from './vault-sender.js';
 import { getProofRecordTask } from './work-keys.js';
 
-/** Less than what a transaction that records a proof takes. */
-const MIN_RECORD_GAS = 40_000n;
 /** How long to leave out a tip that a proof would not earn now. An L1 reorg can change that. */
 const RECHECK_MS = 10 * 60_000;
 
@@ -24,6 +23,8 @@ type OpenTip = {
   readonly amount: bigint;
   /** In seconds. */
   readonly deadline: bigint;
+  /** Whether the relayer executes the same request, or did, and then settles it for that anyway. */
+  readonly isExecuted: boolean;
   checkAtMs: number;
 };
 
@@ -58,14 +59,20 @@ export class ProofRecorder {
       : { latencyTip: 0n, latencyDeadline: 0n };
     const isOpen = amount > 0n && deadline * 1000n >= BigInt(this.deps.dateProvider.now());
     if (request && isIncluded(request) && isOpen && this.canSettle(request)) {
-      this.tips.set(id.toString(), { checkpoint: request.inclusion.checkpointNumber, amount, deadline, checkAtMs: 0 });
+      this.tips.set(id.toString(), {
+        checkpoint: request.inclusion.checkpointNumber,
+        amount,
+        deadline,
+        isExecuted: isExecutedByRelayer(request),
+        checkAtMs: 0,
+      });
     } else {
       this.tips.delete(id.toString());
     }
   }
 
   /**
-   * Records the last proof if that earns more than it costs.
+   * Records the last proof if that earns more than it costs, once the tips are settled.
    * @returns Whether to try again on the same L1 block, because no account was free.
    */
   public async run(state: CanonicalL1State, signal: AbortSignal): Promise<boolean> {
@@ -73,7 +80,7 @@ export class ProofRecorder {
     const { ethPerFeeAsset, nextBlock } = state;
     const tips = await this.findWonTips(state);
     const total = sumBigint(tips.map(({ amount }) => amount));
-    if (aztecToWei(total, ethPerFeeAsset) <= MIN_RECORD_GAS * nextBlock.baseFee) {
+    if (aztecToWei(total, ethPerFeeAsset) <= VAULT_GAS.record.least * nextBlock.baseFee) {
       return false;
     }
 
@@ -108,8 +115,14 @@ export class ProofRecorder {
     if (earned.length === 0) {
       return false;
     }
-    const net = await Promise.all(earned.map(({ amount, deadline }) => computeNetTip(amount, deadline, state)));
-    if (aztecToWei(sumBigint(net), ethPerFeeAsset) <= call.cost) {
+    const settlementCost = VAULT_GAS.settle.most * slot.gasPrice;
+    const incomes = await Promise.all(
+      earned.map(async ({ amount, deadline, isExecuted }) => {
+        const income = aztecToWei(await computeNetTip(amount, deadline, state), ethPerFeeAsset);
+        return isExecuted ? income : maxBigint(income - settlementCost, 0n);
+      }),
+    );
+    if (sumBigint(incomes) <= call.cost) {
       return false;
     }
     return !(await sender.send(slot, call, signal));

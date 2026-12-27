@@ -4,10 +4,10 @@ import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 import { jest } from '@jest/globals';
 
-import { VAULT_GAS } from './proof-pricer.js';
 import type { TestOperator } from './test/operator.js';
 import { TestProverJobs } from './test/prover_jobs.js';
 import { TestNetworkL1, type TestRelayNetwork, type TestRequest, splitTip } from './test/relay_network.js';
+import { VAULT_GAS } from './vault-costs.js';
 
 const AZTEC = 10n ** 18n;
 const TIP = 10_000n * AZTEC;
@@ -86,9 +86,9 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
 
     // What the relayer paid for that is not more than what it had counted.
     await expect(alice.getActions()).resolves.toEqual(['recordProvenCheckpoint', 'settle', 'collect']);
-    expect(await getGasUsed('recordProvenCheckpoint')).toBeLessThanOrEqual(VAULT_GAS.record);
-    expect(await getGasUsed('settle')).toBeLessThanOrEqual(2n * VAULT_GAS.settle);
-    expect(await getGasUsed('collect')).toBeLessThanOrEqual(VAULT_GAS.collect);
+    expect(await getGasUsed('recordProvenCheckpoint')).toBeLessThanOrEqual(VAULT_GAS.record.most);
+    expect(await getGasUsed('settle')).toBeLessThanOrEqual(2n * VAULT_GAS.settle.most);
+    expect(await getGasUsed('collect')).toBeLessThanOrEqual(VAULT_GAS.collect.most);
     expect(proverNode.requests).toHaveLength(1);
 
     await addTip();

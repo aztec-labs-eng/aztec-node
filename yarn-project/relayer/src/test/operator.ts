@@ -269,6 +269,14 @@ export class TestOperator {
   private createRelayer(): RunningRelayer {
     const { l1, dateProvider, blockSource, chain, oxideChain, txs, connect } = this.network;
     const { name, payee, accounts, settlement, provingJobs, partialProofs: partial, isExecuting = true } = this.options;
+    const settlementConfig: RelaySettlementConfig = {
+      maxGasPrice: parseGwei('100'),
+      maxAgeS: 0,
+      minAmountWei: 0n,
+      proverIds: [],
+      recordProofs: false,
+      ...settlement,
+    };
     const { pendingTxSource } = this.network;
     const { deployment, contracts } = l1;
     const { vault, outbox } = contracts;
@@ -380,6 +388,7 @@ export class TestOperator {
         checkpoints: timing === 'l1-checkpoint' ? blockSource : undefined,
         transport: createRelayTransport({ type: 'ordinary' }, client),
         minProfitWei: 0n,
+        maxSettlementGasPrice: settlementConfig.maxGasPrice,
         metrics: senderMetrics,
         dateProvider,
         log,
@@ -438,14 +447,6 @@ export class TestOperator {
     const earlyLookups = execution?.earlyLookups;
     const exitPlanner = execution?.exitPlanner;
 
-    const settlementConfig: RelaySettlementConfig = {
-      maxGasPrice: parseGwei('100'),
-      maxAgeS: 0,
-      minAmountWei: 0n,
-      proverIds: [],
-      recordProofs: false,
-      ...settlement,
-    };
     const { proverIds, recordProofs, maxGasPrice } = settlementConfig;
     const { executionAuthorityIds } = workerConfig;
     const vaultSender = new VaultSender({

@@ -113,6 +113,11 @@ export function needsProofOfOwnBlock({ flags, messages }: ExecutionPayload): boo
   return hasFlag(flags, RelayFlag.REQUIRE_PROVEN) || messages.some(({ txHash }) => txHash === undefined);
 }
 
+/** Whether the relayer executes a request, or did, as far as its mark in the store says. */
+export function isExecutedByRelayer({ core, retained }: Pick<RelayRequest, 'core' | 'retained'>): boolean {
+  return retained && !core.payloadHash.isZero();
+}
+
 /** Returns whether the L2 chain has the request. */
 export function isIncluded(request: RelayRequest | PendingRelayRequest): request is IncludedRelayRequest {
   return request.inclusion !== undefined;

@@ -18,6 +18,7 @@ import type { RelayRequestChanges, RelayRequestStore } from './request-store.js'
 import { type RelayRequest, getLastInclusionTime, isIncluded } from './request.js';
 import { type ReadySettlement, sumIncome } from './settlement-batch.js';
 import { evaluateSettlements } from './settlement.js';
+import { VAULT_GAS } from './vault-costs.js';
 
 /** Most requests to look at in a pass. The node reads a whole epoch to prove the message of a new one. */
 const MAX_CHECKS_PER_PASS = 50;
@@ -31,9 +32,6 @@ const MIN_RETRY_MS = 5 * MINUTE_MS;
 const MAX_RETRY_MS = 6 * 60 * MINUTE_MS;
 /** Added to the deadlines of a request, so that the L1 state to look at is after them. */
 const DEADLINE_MARGIN_S = 60n;
-
-/** Less than what one more request takes in any batch. A tip that does not pay for it is not worth a look. */
-const MIN_SETTLEMENT_GAS = 40_000n;
 
 /** A request that the relayer may have to settle. */
 type TrackedRequest = {
@@ -251,7 +249,7 @@ export class SettlementTracker {
         }
         tip.isWon = true;
       }
-      if (aztecToWei(amount, state.ethPerFeeAsset) >= MIN_SETTLEMENT_GAS * state.nextBlock.baseFee) {
+      if (aztecToWei(amount, state.ethPerFeeAsset) >= VAULT_GAS.settle.least * state.nextBlock.baseFee) {
         this.requests.set(id.toString(), { id, createdAt, checkAtMs: 0, tries: 0 });
         this.tips.delete(id.toString());
       }

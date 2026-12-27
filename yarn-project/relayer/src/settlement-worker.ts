@@ -28,6 +28,7 @@ import {
 import type { RelaySettlementConfig } from './settlement-config.js';
 import type { SettlementTracker } from './settlement-tracker.js';
 import { getPayments } from './settlement.js';
+import { VAULT_GAS } from './vault-costs.js';
 import type { VaultSender } from './vault-sender.js';
 import { SETTLEMENT_TASK, getCollectionTask, getVaultAction } from './work-keys.js';
 
@@ -35,8 +36,6 @@ import { SETTLEMENT_TASK, getCollectionTask, getVaultAction } from './work-keys.
 const DEFAULT_POLL_INTERVAL_MS = 4000;
 /** How long to wait after a batch that does not work or does not pay for its cost, in L1 blocks. */
 const FAILED_BATCH_WAIT_BLOCKS = 25n;
-/** Less than what a transaction that collects takes. */
-const MIN_COLLECTION_GAS = 30_000n;
 
 export type SettlementWorkerDeps = {
   /** Has the store of requests that is open at each moment. */
@@ -428,7 +427,7 @@ export class SettlementWorker implements RelayerComponent {
     if (typeof slot === 'string') {
       return slot === 'busy';
     }
-    if (value <= MIN_COLLECTION_GAS * slot.gasPrice) {
+    if (value <= VAULT_GAS.collect.least * slot.gasPrice) {
       return false;
     }
     const args = [beneficiary.toString()] as const;

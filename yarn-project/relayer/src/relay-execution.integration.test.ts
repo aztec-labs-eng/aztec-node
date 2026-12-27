@@ -34,6 +34,7 @@ import {
   computeMaxTotalGasLimit,
   encodeSettle,
   toOutboxWitness,
+  unpackRelayTerms,
 } from '@aztec-labs/relay-lib';
 import { BlockHash, type BlockQuery, GENESIS_CHECKPOINT_HEADER_HASH, L2Block } from '@aztec-labs/stdlib/block';
 import { Attributes } from '@aztec-labs/telemetry-client';
@@ -168,6 +169,8 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     let options: {
       accounts: number;
       minProfitWei: bigint;
+      /** Settlements cost nothing unless a test sets it. */
+      maxSettlementGasPrice?: bigint;
       spendLimit?: RelaySpendLimit;
       maxGwei?: number;
       signTimeoutMs?: number;
@@ -322,6 +325,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         transport: hookSigner(transport),
         signTimeoutMs: options.signTimeoutMs,
         minProfitWei: options.minProfitWei,
+        maxSettlementGasPrice: options.maxSettlementGasPrice ?? 0n,
         spendLimit: options.spendLimit,
         metrics: senderMetrics,
         dateProvider,
@@ -1041,17 +1045,23 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       describe('and a request that only pays a tip', () => {
         const BASE_FEE = parseGwei('20');
 
-        /** Adds a request whose tip is worth its gas at a price, for some part of the gas that it pays for. */
-        const addTipOnly = async (gasPrice: bigint, percent: bigint) => {
-          const { ethPerFeeAsset } = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
-          const wei = (gasPrice * BigInt(DEFAULT_GAS_LIMIT) * percent) / 100n;
+        /**
+         * Adds a request whose tip is worth some gas in the next L1 block.
+         * @param percent - Part of the gas that the request pays for.
+         * @param extraGas - Added to that.
+         */
+        const addTipOnly = async (percent: bigint, extraGas = 0n) => {
+          const { ethPerFeeAsset, nextBlock } = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
+          const { fees } = await stack.pool.getFeeMarket();
+          const gasPrice = nextBlock.baseFee + fees.maxPriorityFeePerGas;
+          const wei = gasPrice * ((BigInt(DEFAULT_GAS_LIMIT) * percent) / 100n + extraGas);
           const relayTip = (wei * 10n ** 12n) / ethPerFeeAsset;
           return addRequest({ maxAztecPerGas: 0n, maxPriorityAztecPerGas: 0n, relayTip });
         };
 
         it('waits while its tip only pays for the gas of the simulation', async () => {
           await setBaseFee(BASE_FEE);
-          const request = await addTipOnly(BASE_FEE, 80n);
+          const request = await addTipOnly(80n);
           await act();
           expect(recorded.size).toEqual(0);
           const { 'aztec.relayer.execution.rejected_count': rejected } = await metrics.collect();
@@ -1067,7 +1077,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
 
         it('loses nothing if the target uses all its gas once the transaction is signed', async () => {
           await setBaseFee(BASE_FEE);
-          const request = await addTipOnly(BASE_FEE, 120n);
+          const request = await addTipOnly(101n);
           await act();
           expect(recorded.size).toEqual(1);
           await l1.cheatCodes.rpcCall('anvil_setCode', [target.toString(), burnGasCode(10_000)]);
@@ -1075,7 +1085,33 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
           const [hash] = await getExecutions(request);
           const { gasUsed, effectiveGasPrice } = await l1.publicClient.getTransactionReceipt({ hash });
           expect(gasUsed).toBeGreaterThan(280_000n);
-          expect(gasUsed * effectiveGasPrice).toBeLessThan((BASE_FEE * BigInt(DEFAULT_GAS_LIMIT) * 120n) / 100n);
+          const { ethPerFeeAsset } = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
+          const { relayTip } = unpackRelayTerms(request.core);
+          expect(gasUsed * effectiveGasPrice).toBeLessThan((relayTip * ethPerFeeAsset) / 10n ** 12n);
+        });
+
+        it('waits while its tip pays for the execution but not for its settlement', async () => {
+          options.maxSettlementGasPrice = parseGwei('100');
+          await restart();
+          await setBaseFee(BASE_FEE);
+          const request = await addTipOnly(101n, 30_000n);
+          await act();
+          expect(recorded.size).toEqual(0);
+          await setBaseFee(BASE_FEE / 4n);
+          await act();
+          expect(recorded.size).toEqual(1);
+          await expectFinished(request);
+        });
+
+        it('counts the settlement at no more than what the operator pays for it', async () => {
+          await setBaseFee(BASE_FEE);
+          // About a tenth of the gas price of now, for the most that a settlement takes.
+          options.maxSettlementGasPrice = parseGwei('2');
+          await restart();
+          const request = await addTipOnly(101n, 50_000n);
+          await act();
+          expect(recorded.size).toEqual(1);
+          await expectFinished(request);
         });
       });
 

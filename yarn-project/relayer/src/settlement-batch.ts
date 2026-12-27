@@ -5,6 +5,7 @@ import type { Hex } from 'viem';
 
 import { aztecToWei } from './call-price.js';
 import { type SettlementPayment, getPayments } from './settlement.js';
+import { computeLeastBatchShare } from './vault-costs.js';
 import type { SimulatedVaultCall } from './vault-sender.js';
 
 /** Its calldata stays well below the size at which the mempool rejects a transaction. */
@@ -28,8 +29,9 @@ export type SettlementBatch = { items: ReadySettlement[]; income: bigint; call: 
 
 /** Returns the requests that may be worth their share of a batch. The simulation of the batch has the last word. */
 export function getWorthwhile(items: ReadySettlement[], gasPrice: bigint, ethPerFeeAsset: bigint): ReadySettlement[] {
-  // In a batch, a request takes from a half to all the gas that it takes alone.
-  return items.filter(({ income, gasUsed }) => aztecToWei(income, ethPerFeeAsset) > (gasPrice * gasUsed) / 2n);
+  return items.filter(
+    ({ income, gasUsed }) => aztecToWei(income, ethPerFeeAsset) > gasPrice * computeLeastBatchShare(gasUsed),
+  );
 }
 
 /** Chooses the requests that pay the most for their gas, up to what fits in a transaction. */

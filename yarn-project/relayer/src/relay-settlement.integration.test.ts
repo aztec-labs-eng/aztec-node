@@ -1446,6 +1446,24 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       expect(recorded.size).toEqual(0);
     });
 
+    it('only records a proof for tips that also pay for their settlement, unless an execution does', async () => {
+      const { ethPerFeeAsset, nextBlock } = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
+      const { fees } = await stack.pool.getFeeMarket();
+      const toAztec = (gas: bigint) =>
+        (gas * (nextBlock.baseFee + fees.maxPriorityFeePerGas) * 10n ** 12n) / ethPerFeeAsset;
+      // More than what a record takes, and less than that and a settlement.
+      const latencyTip = toAztec(350_000n);
+      await addRequest('proof-only', { latencyTip });
+      await prove();
+      await mine(4);
+      expect(recorded.size).toEqual(0);
+
+      await addExecuted({ latencyTip });
+      await prove();
+      await mine(4);
+      expect(countItems()).toEqual(['recordProvenCheckpoint']);
+    });
+
     it('replaces a transaction that no block has with the one for a later proof', async () => {
       await restart({ accounts: 2 });
       await retryFastUntil(() => stack.pool.getFreeAccounts().length === 2, 'the accounts');

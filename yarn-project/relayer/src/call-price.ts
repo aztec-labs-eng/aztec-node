@@ -1,8 +1,10 @@
+import { minBigint } from '@aztec-labs/foundation/bigint';
 import { computeGasPayment } from '@aztec-labs/relay-lib';
 import { ETH_PER_FEE_ASSET_PRECISION } from '@aztec-labs/stdlib/gas';
 
 import type { RelayCall } from './call-assembler.js';
 import type { CanonicalL1State, L1BlockId, L1Fees } from './l1-state.js';
+import type { SettlementCost } from './vault-costs.js';
 
 /** Gas of an L1 transaction that does nothing. */
 export const MIN_TRANSACTION_GAS = 21_000n;
@@ -68,9 +70,12 @@ export function priceRelayCall(
   });
 }
 
-/** Returns what a call earns to the relayer after its cost, in wei. Negative if it loses. */
-export function computeProfit({ gasPayment, relayTip, gasPrice, gasUsed }: RelayPrice): bigint {
-  return gasPayment.wei + relayTip.wei - gasUsed * gasPrice;
+/** Returns what a call earns to the relayer after its cost and that of its settlement, in wei. Negative if it loses. */
+export function computeProfit(
+  { gasPayment, relayTip, gasPrice, gasUsed }: RelayPrice,
+  settlement: Pick<SettlementCost, 'cost'>,
+): bigint {
+  return gasPayment.wei + relayTip.wei - gasUsed * gasPrice - settlement.cost;
 }
 
 /**
@@ -80,13 +85,28 @@ export function computeProfit({ gasPayment, relayTip, gasPrice, gasUsed }: Relay
  * @param missing - What the profit lacks at the current base fee, in wei.
  * @param gas - What the transaction uses.
  */
-export function computeMaxBaseFee(baseFee: bigint, missing: bigint, gas: bigint): bigint {
-  return baseFee - (missing + gas - 1n) / gas;
+export function computeMaxBaseFee(
+  baseFee: bigint,
+  missing: bigint,
+  gas: bigint,
+  settlement: Pick<SettlementCost, 'gas' | 'maxBaseFee'>,
+): bigint {
+  // Above some base fee, the settlement costs the same, so only the transaction gets cheaper.
+  const withoutSettlement = baseFee - divideUp(missing, gas);
+  const start = minBigint(baseFee, settlement.maxBaseFee);
+  if (withoutSettlement >= start) {
+    return withoutSettlement;
+  }
+  return start - divideUp(missing - (baseFee - start) * gas, gas + settlement.gas);
 }
 
 /** Converts AZTEC base units to wei, rounding down. */
 export function aztecToWei(aztec: bigint, ethPerFeeAsset: bigint): bigint {
   return (aztec * ethPerFeeAsset) / ETH_PER_FEE_ASSET_PRECISION;
+}
+
+function divideUp(value: bigint, divisor: bigint): bigint {
+  return (value + divisor - 1n) / divisor;
 }
 
 function computeGasPrice({ maxFeePerGas, maxPriorityFeePerGas }: L1Fees, baseFee: bigint): bigint {

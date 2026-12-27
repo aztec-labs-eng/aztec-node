@@ -11,7 +11,7 @@ export type RelayRoute = { type: 'ordinary' } | { type: 'private'; url: SecretVa
 /** How the relayer sends executions, and which ones are worth it. */
 export type RelaySenderConfig = {
   route: RelayRoute;
-  /** Least that an execution has to earn, in wei. */
+  /** Least that an execution has to earn after its cost and that of its settlement, in wei. */
   minProfitWei: bigint;
 };
 
@@ -31,7 +31,7 @@ export function resolveRelaySenderConfig(
   }
   if (minProfitWei === undefined) {
     throw new RelayerConfigError(
-      'set RELAYER_MIN_PROFIT_WEI to the least that an execution has to earn. With 0, it only has to cover its cost.',
+      'set RELAYER_MIN_PROFIT_WEI to the least that an execution has to earn. With 0, it only has to cover its costs.',
     );
   }
   if (minProfitWei < 0n) {

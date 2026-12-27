@@ -37,7 +37,7 @@ describe('single-node/relayer/standalone', () => {
     const terms: RelayTerms = {
       ...(await t.makeTerms({ fixedArgsLength: 32, flags: 0, messageCount: 0 }, 100_000)),
       deadline,
-      latencyTip: 10n ** 20n,
+      latencyTip: 10n ** 21n,
       latencyDeadline: deadline,
     };
     const reserved = computeReservation(terms);

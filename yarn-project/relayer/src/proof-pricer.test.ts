@@ -5,7 +5,8 @@ import { ETH_PER_FEE_ASSET_PRECISION } from '@aztec-labs/stdlib/gas';
 import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 
 import type { LatencyTip } from './latency-tips.js';
-import { type ProofOffer, ProofPricer, type ProofPricingState, VAULT_GAS, projectProvenTip } from './proof-pricer.js';
+import { type ProofOffer, ProofPricer, type ProofPricingState, projectProvenTip } from './proof-pricer.js';
+import { VAULT_GAS } from './vault-costs.js';
 
 const GWEI = 10n ** 9n;
 /** AZTEC and ETH are worth the same here, and the protocol takes a tenth of each tip. */
@@ -26,7 +27,7 @@ describe('ProofPricer', () => {
   });
 
   const price = (
-    tips: [checkpoint: number, amount: bigint][],
+    tips: [checkpoint: number, amount: bigint, isExecuted?: boolean][],
     { provenTip = 2, recordProofs = false, cost = submission, maxFeePerGas = 100n * GWEI } = {},
   ) => {
     const pricer = new ProofPricer({
@@ -46,7 +47,12 @@ describe('ProofPricer', () => {
       getTipFeeBps: () => Promise.resolve(1000),
     };
     const open = tips.map(
-      ([checkpoint, amount]): LatencyTip => ({ checkpoint: CheckpointNumber(checkpoint), amount, deadline: 100n }),
+      ([checkpoint, amount, isExecuted = false]): LatencyTip => ({
+        checkpoint: CheckpointNumber(checkpoint),
+        amount,
+        deadline: 100n,
+        isExecuted,
+      }),
     );
     return pricer.price(open, CheckpointNumber(provenTip), cost, state);
   };
@@ -76,16 +82,24 @@ describe('ProofPricer', () => {
     ]);
     const proof = 3_000_000n * 5n * GWEI;
     const perGas = 3n * GWEI;
-    const costs = [1n, 2n].map(count => proof + (VAULT_GAS.collect + count * VAULT_GAS.settle) * perGas);
+    const costs = [1n, 2n].map(count => proof + (VAULT_GAS.collect.most + count * VAULT_GAS.settle.most) * perGas);
     expect(offers.map(({ cost }) => cost)).toEqual(costs);
     expect(offers.map(({ profit }) => profit)).toEqual([NET_TIP - costs[0], 2n * NET_TIP - costs[1]]);
+  });
+
+  it('does not count the settlement of what the relayer executed, which had to pay for it already', async () => {
+    const [other] = (await price([[3, TIP]])).offers;
+    const [executed] = (await price([[3, TIP, true]])).offers;
+    expect(other.cost - executed.cost).toBe(VAULT_GAS.settle.most * 3n * GWEI);
+    expect(executed.income).toBe(other.income);
+    expect(summarize((await price([[3, 10n, true]])).offers)).toEqual([{ toCheckpoint: 3, income: 9n, tips: 1 }]);
   });
 
   it('counts the record if the transaction with the proof does not make it', async () => {
     const [recorded] = (await price([[3, TIP]], { recordProofs: true })).offers;
     const cost = { ...submission, recordsProof: false };
     const [apart] = (await price([[3, TIP]], { recordProofs: true, cost })).offers;
-    expect(apart.cost - recorded.cost).toBe(VAULT_GAS.record * 3n * GWEI);
+    expect(apart.cost - recorded.cost).toBe(VAULT_GAS.record.most * 3n * GWEI);
   });
 
   it('counts nothing if nobody records the proof', async () => {
@@ -107,11 +121,11 @@ describe('ProofPricer', () => {
   it('settles at the highest price that the relayer accepts if gas costs more now', async () => {
     baseFee = 50n * GWEI;
     const [{ cost }] = (await price([[3, TIP]])).offers;
-    expect(cost).toBe(15_000_000n * GWEI + (VAULT_GAS.collect + VAULT_GAS.settle) * 10n * GWEI);
+    expect(cost).toBe(15_000_000n * GWEI + (VAULT_GAS.collect.most + VAULT_GAS.settle.most) * 10n * GWEI);
   });
 
   it('ignores the tips that are worth less than their settlement', async () => {
-    const settlement = VAULT_GAS.settle * 3n * GWEI;
+    const settlement = VAULT_GAS.settle.most * 3n * GWEI;
     const { offers } = await price([
       [3, settlement],
       // Only without the share of the protocol.

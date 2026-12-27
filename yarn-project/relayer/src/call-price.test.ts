@@ -5,6 +5,7 @@ import { parseGwei } from 'viem';
 
 import { computeMaxBaseFee, computeProfit, estimateRelayPrice, priceRelayCall } from './call-price.js';
 import { makeExecutionPayload, makeRelayCore } from './test/requests.js';
+import { estimateSettlementCost } from './vault-costs.js';
 
 const PRIORITY_FEE = parseGwei('1');
 const CURRENT = parseGwei('100');
@@ -24,7 +25,7 @@ describe('estimateRelayPrice', () => {
     const state = { block: { number: 1n, hash: '0x01' as const }, nextBlock, ethPerFeeAsset };
     const payment = { terms, netRelayTip: terms.relayTip, state };
     const fees = { maxFeePerGas: CURRENT + PRIORITY_FEE, maxPriorityFeePerGas: PRIORITY_FEE };
-    const least = computeProfit(estimateRelayPrice(payment, fees));
+    const least = computeProfit(estimateRelayPrice(payment, fees), { cost: 0n });
     for (const gas of [21_000, 100_001, 299_999, 300_000]) {
       const gasPayment = computeGasPayment({
         ...terms,
@@ -35,7 +36,8 @@ describe('estimateRelayPrice', () => {
       });
       const gasUsed = BigInt(gas);
       // Rounding can take away one unit of AZTEC, which is worth less than a wei.
-      expect(computeProfit(priceRelayCall(payment, fees, { gasUsed, gasPayment }))).toBeGreaterThanOrEqual(least - 1n);
+      const profit = computeProfit(priceRelayCall(payment, fees, { gasUsed, gasPayment }), { cost: 0n });
+      expect(profit).toBeGreaterThanOrEqual(least - 1n);
     }
   });
 });
@@ -44,7 +46,12 @@ describe('computeMaxBaseFee', () => {
   const GAS = 300_000n;
 
   /** Returns the least that a request can earn with a base fee. */
-  const getProfit = (terms: Partial<RelayTerms>, baseFee: bigint, maxGasPrice = parseGwei('1000')) => {
+  const getProfit = (
+    terms: Partial<RelayTerms>,
+    baseFee: bigint,
+    maxGasPrice = parseGwei('1000'),
+    maxSettlementGasPrice = 0n,
+  ) => {
     const state = {
       block: { number: 1n, hash: '0x01' as const },
       nextBlock: { number: 2n, timestamp: 1000n, baseFee },
@@ -54,11 +61,23 @@ describe('computeMaxBaseFee', () => {
     const unpacked = unpackRelayTerms(core);
     const fees = { maxFeePerGas: minBigint(baseFee + PRIORITY_FEE, maxGasPrice), maxPriorityFeePerGas: PRIORITY_FEE };
     const price = estimateRelayPrice({ terms: unpacked, netRelayTip: unpacked.relayTip, state }, fees);
-    return computeProfit(price);
+    return computeProfit(price, estimateSettlement(baseFee, maxSettlementGasPrice));
   };
 
-  const getMaxBaseFee = (terms: Partial<RelayTerms>, minProfit: bigint) =>
-    computeMaxBaseFee(CURRENT, minProfit - getProfit(terms, CURRENT), GAS);
+  const estimateSettlement = (baseFee: bigint, maxGasPrice: bigint) =>
+    estimateSettlementCost(
+      { fees: { maxFeePerGas: 0n, maxPriorityFeePerGas: PRIORITY_FEE }, maxFeePerGas: parseGwei('1000') },
+      baseFee,
+      maxGasPrice,
+    );
+
+  const getMaxBaseFee = (terms: Partial<RelayTerms>, minProfit: bigint, maxSettlementGasPrice = 0n) =>
+    computeMaxBaseFee(
+      CURRENT,
+      minProfit - getProfit(terms, CURRENT, undefined, maxSettlementGasPrice),
+      GAS,
+      estimateSettlement(CURRENT, maxSettlementGasPrice),
+    );
 
   const lowPrice = { maxAztecPerGas: parseGwei('2'), maxPriorityAztecPerGas: parseGwei('2'), relayTip: 0n };
   const onlyTip = { maxAztecPerGas: 0n, maxPriorityAztecPerGas: 0n, relayTip: GAS * parseGwei('40') + 1n };
@@ -75,11 +94,24 @@ describe('computeMaxBaseFee', () => {
     expect(getProfit(terms, maxBaseFee + 1n)).toBeLessThan(minProfit);
   });
 
+  it.each([
+    ['which is always at its highest price', '10'],
+    ['which gets cheaper too at some point', '60'],
+    ['which gets cheaper at once', '1000'],
+  ])('counts the settlement, %s', (_, maxGasPrice) => {
+    const limit = parseGwei(maxGasPrice);
+    const maxBaseFee = getMaxBaseFee(onlyTip, 0n, limit);
+    expect(maxBaseFee).toBeGreaterThan(0n);
+    expect(maxBaseFee).toBeLessThan(getMaxBaseFee(onlyTip, 0n));
+    expect(getProfit(onlyTip, maxBaseFee, undefined, limit)).toBeGreaterThanOrEqual(0n);
+    expect(getProfit(onlyTip, maxBaseFee + 1n, undefined, limit)).toBeLessThan(0n);
+  });
+
   it('is not below a base fee that is low enough if the operator limits the gas price', () => {
     const limit = CURRENT + PRIORITY_FEE / 2n;
     const terms = { ...onlyTip, relayTip: GAS * parseGwei('100.2') };
     const missing = -getProfit(terms, CURRENT, limit);
-    const maxBaseFee = computeMaxBaseFee(CURRENT, missing, GAS);
+    const maxBaseFee = computeMaxBaseFee(CURRENT, missing, GAS, estimateSettlement(CURRENT, 0n));
     const enough = times(1000, i => (CURRENT * BigInt(i)) / 1000n).filter(fee => getProfit(terms, fee, limit) >= 0n);
     expect(enough.length).toBeGreaterThan(0);
     expect(maxBaseFee).toBeGreaterThanOrEqual(enough.at(-1)!);

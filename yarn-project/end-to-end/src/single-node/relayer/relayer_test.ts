@@ -87,6 +87,9 @@ const MAX_EXECUTION_WINDOW_S = 7n * 24n * 3600n;
 /** More than what fits in the balance of an app. */
 const TEST_TOKENS = 2n ** 130n;
 
+/** Enough for all the requests of a test file, whatever L1 gas costs. */
+const APP_DEPOSIT = 100_000n * 10n ** 18n;
+
 /** Who runs a relayer. */
 export type RelayerOperator = {
   /** Private keys of the L1 accounts of the relayer. */
@@ -313,7 +316,8 @@ export class RelayerTest extends SingleNodeTestContext {
   }
 
   /**
-   * Returns terms that pay for a call at up to four times the current L1 fees. Their deadline is the last one that the
+   * Returns terms that pay for a call, and later for its settlement, at up to four times the current L1 fees. Their
+   * deadline is the last one that the
    * ledger accepts, and waits until the protocol fee applies to it.
    */
   public async makeTerms(params: Omit<OverheadParams, 'maxArgsLen'>, targetGas: number): Promise<RelayTerms> {
@@ -338,7 +342,7 @@ export class RelayerTest extends SingleNodeTestContext {
       maxAztecPerGas,
       maxPriorityAztecPerGas: maxAztecPerGas,
       executionAuthorityId: 0,
-      relayTip: 10n ** 19n,
+      relayTip: 400_000n * maxAztecPerGas,
       deadline: anchorTimestamp + MAX_EXECUTION_WINDOW_S,
       latencyTip: 0n,
       latencyDeadline: 0n,
@@ -589,12 +593,16 @@ export class RelayerTest extends SingleNodeTestContext {
 
     // The deployer of the token can still mint any amount.
     const anyone = privateKeyToAddress(bufferToHex(getPrivateKeyFromIndex(L1_DIRECT_WRITE_ACCOUNT_INDEX)!));
-    const data = encodeFunctionData({ abi: TestERC20Abi, functionName: 'mint', args: [anyone, TEST_TOKENS] });
-    await this.waitForSuccess(l1Client, await l1Client.sendTransaction({ to: feeJuiceAddress.toString(), data }));
+    this.deposited = APP_DEPOSIT;
+    for (const [to, amount] of [
+      [anyone, TEST_TOKENS],
+      [owner, this.deposited],
+    ] as const) {
+      const data = encodeFunctionData({ abi: TestERC20Abi, functionName: 'mint', args: [to, amount] });
+      await this.waitForSuccess(l1Client, await l1Client.sendTransaction({ to: feeJuiceAddress.toString(), data }));
+    }
 
     const tokens = new L1TokenManager(feeJuiceAddress, feeAssetHandlerAddress, l1Client, logger);
-    this.deposited = await tokens.getMintAmount();
-    await tokens.mint(owner);
     await tokens.approve(this.deposited, vault.toString(), 'relay vault');
     this.depositReceipt = await callVault(
       encodeFunctionData({ abi: RelayVaultAbi, functionName: 'deposit', args: [app.toString(), this.deposited] }),

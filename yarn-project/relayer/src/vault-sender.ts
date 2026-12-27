@@ -11,16 +11,12 @@ import type { RelayPublisherPool } from './publisher-pool.js';
 import { computeRelayFees, getReplaceableAttempts } from './relay-fees.js';
 import type { RelayTransport } from './relay-transport.js';
 import { TransactionDispatcher } from './transaction-dispatcher.js';
+import { computeVaultGasLimit } from './vault-costs.js';
 import { type VaultTask, getVaultAction, getVaultTask, getVaultWorkKey } from './work-keys.js';
 
 /** Longest wait before a transaction that was not mined is replaced, in L1 blocks. */
 const MAX_BLOCKS_BETWEEN_TRIES = 16n;
 const LEASE_EXPIRY_MS = 60_000;
-/**
- * The vault looks for a cheaper way to record a proof only if it has this much gas left, and transactions need more gas
- * than what they are charged for, since the refunds come at the end.
- */
-const SPARE_GAS = 350_000n;
 
 /** A transaction from the account of a slot and with its fees, and what it did in a simulation of the next L1 block. */
 export type SimulatedVaultCall = { tx: RelayTransaction; /** In wei. */ cost: bigint; logs: Log[] };
@@ -129,7 +125,7 @@ export class VaultSender {
       return undefined;
     }
 
-    const gasLimit = minBigint((first.gasUsed * 13n) / 10n + SPARE_GAS, MAX_OUTER_GAS_LIMIT);
+    const gasLimit = computeVaultGasLimit(first.gasUsed);
     assertOuterGasLimit(gasLimit);
     if (gasLimit > affordable) {
       throw cannotPay();

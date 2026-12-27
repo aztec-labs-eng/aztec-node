@@ -200,8 +200,8 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   relayerMinProfitWei: {
     env: 'RELAYER_MIN_PROFIT_WEI',
     description:
-      'Least that an execution has to earn at current prices, in wei, for the relayer to send it. Required to execute ' +
-      'requests.',
+      'Least that an execution has to earn at current prices, in wei, after its cost and that of its settlement, for ' +
+      'the relayer to send it. Required to execute requests.',
     parseEnv: bigintConfigHelper(0n).parseEnv,
   },
   relayerExecutionTiming: {

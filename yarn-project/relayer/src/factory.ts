@@ -236,6 +236,7 @@ export function createRelayer(
       checkpoints: timing === 'l1-checkpoint' ? blockSource : undefined,
       transport: createRelayTransport(senderConfig.route, l1Client),
       minProfitWei: senderConfig.minProfitWei,
+      maxSettlementGasPrice: settings.settlement.maxGasPrice,
       metrics: senderMetrics,
       dateProvider,
       log: log.createChild('sender'),

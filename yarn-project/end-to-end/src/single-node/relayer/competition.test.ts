@@ -40,7 +40,7 @@ describe('single-node/relayer/competition', () => {
     const terms: RelayTerms = {
       ...(await t.makeTerms({ fixedArgsLength: 96, flags: RelayFlag.WITNESSES, messageCount: 2 }, 300_000)),
       deadline,
-      latencyTip: 10n ** 20n,
+      latencyTip: 10n ** 21n,
       latencyDeadline: deadline,
     };
     const reserved = computeReservation(terms);

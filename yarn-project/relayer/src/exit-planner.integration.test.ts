@@ -13,6 +13,7 @@ import { FakeAppServer } from './test/fake_app_server.js';
 import type { TestOperator } from './test/operator.js';
 import { TestProverJobs } from './test/prover_jobs.js';
 import { TestNetworkL1, type TestRelayNetwork, type TestRequest } from './test/relay_network.js';
+import { VAULT_GAS } from './vault-costs.js';
 import { getExecutionWorkKey } from './work-keys.js';
 
 const AZTEC = 10n ** 18n;
@@ -275,11 +276,15 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       const { relayTip: high, maxTotalGasLimit } = unpackRelayTerms(core);
       // A quarter over the cost of some gas in the next block, without the share of the protocol.
       const getTip = (gas: bigint) => (gas * maxFeePerGas * 10n ** 12n * 10n * 5n) / (ethPerFeeAsset * 9n * 4n);
-      const relayTip = getTip(BigInt(maxTotalGasLimit));
+      const settlementGas = VAULT_GAS.settle.most;
+      const relayTip = getTip(BigInt(maxTotalGasLimit) + settlementGas);
       expect(relayTip).toBeLessThan(high);
       await network.l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('20'));
-      // It only pays for the gas of the simulation.
-      await addExits({ ...onlyTip, relayTip: getTip(gasUsed) });
+      // One only pays for the gas of the simulation, and the other does not pay for its settlement.
+      await addExits(
+        { ...onlyTip, relayTip: getTip(gasUsed + settlementGas) },
+        { ...onlyTip, relayTip: getTip(BigInt(maxTotalGasLimit)) },
+      );
       await expectNothing(plan(makeProof(), await getBundle(1)));
       await network.l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('20'));
       await addExits({ ...onlyTip, relayTip });
