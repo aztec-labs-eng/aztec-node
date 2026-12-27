@@ -10,13 +10,7 @@ import { createLogger } from '@aztec-labs/foundation/log';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
-import {
-  RelayProofForwarderAbi,
-  RelayProofForwarderBytecode,
-  RelayTargetMockAbi,
-  RelayTargetMockBytecode,
-  RelayVaultAbi,
-} from '@aztec-labs/l1-contracts.js';
+import { RelayTargetMockAbi, RelayTargetMockBytecode, RelayVaultAbi } from '@aztec-labs/l1-contracts.js';
 import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
 import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
 import {
@@ -66,6 +60,7 @@ import { SettlementTracker } from './settlement-tracker.js';
 import { SettlementWorker } from './settlement-worker.js';
 import { FakeScreeningService } from './test/fake_screening_service.js';
 import { TestL2Chain } from './test/l2_chain.js';
+import { deployRecordingForwarder, encodeProofSubmission } from './test/proof_forwarder.js';
 import { type RelayL1, getTokens, setVaultFunds, startRelayL1 } from './test/relay_l1.js';
 import { makeCapturedRequest, makeExecutionPayload, makeRelayCore } from './test/requests.js';
 import { VaultSender } from './vault-sender.js';
@@ -1469,21 +1464,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     });
 
     it('does not pay to record a proof that the proof forwarder recorded', async () => {
-      const hash = await l1.client.deployContract({
-        abi: RelayProofForwarderAbi,
-        bytecode: RelayProofForwarderBytecode,
-        args: [l1.contracts.vault.toString()],
-      });
-      await mineOnly();
-      const { contractAddress } = await l1.publicClient.getTransactionReceipt({ hash });
-      const forwarder = EthAddress.fromString(contractAddress!);
-      // The rollup has the proof without having verified it, so the forwarder sends it to an account without code.
-      const code = await l1.cheatCodes.getBytecode(forwarder);
-      const rollupAddress = l1.contracts.rollup.toString().slice(2);
-      const changed = code.replaceAll(rollupAddress, EthAddress.random().toString().slice(2)) as Hex;
-      expect(changed).not.toEqual(code);
-      await l1.cheatCodes.etch(forwarder, changed);
-
+      const forwarder = await deployRecordingForwarder(l1);
       const request = await addRequest('proof-only');
       await prove();
       const { proven } = await rollup.getTips();
@@ -1543,31 +1524,3 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
 
 /** Calldata of `recordProvenCheckpoint()`. */
 const RECORD_PROOF = keccak256(new TextEncoder().encode('recordProvenCheckpoint()')).slice(0, 10) as Hex;
-
-/** Encodes the submission of a proof of the first checkpoints that has nothing but its range. */
-function encodeProofSubmission(end: CheckpointNumber): Hex {
-  const zero = numberToHex(0, { size: 32 });
-  return encodeFunctionData({
-    abi: RelayProofForwarderAbi,
-    functionName: 'submitEpochRootProof',
-    args: [
-      {
-        start: 1n,
-        end: BigInt(end),
-        args: {
-          previousArchive: zero,
-          endArchive: zero,
-          outHash: zero,
-          previousInboxRollingHash: zero,
-          endInboxRollingHash: zero,
-          proverId: EthAddress.ZERO.toString(),
-        },
-        provenCheckpointFees: [],
-        headers: [],
-        attestations: { signatureIndices: '0x', signaturesOrAddresses: '0x' },
-        blobInputs: '0x',
-        proof: '0x',
-      },
-    ],
-  });
-}
