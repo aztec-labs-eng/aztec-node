@@ -19,5 +19,5 @@ export function assertUint(value: number | bigint, bits: number, name: string): 
 
 /** Reads a 32-byte word, or returns undefined if the string is anything else. */
 export function parseWord(word: Hex): bigint | undefined {
-  return /^0x[0-9a-f]{64}$/i.test(word) ? hexToBigInt(word) : undefined;
+  return /^0x[0-9a-fA-F]{64}$/.test(word) ? hexToBigInt(word) : undefined;
 }

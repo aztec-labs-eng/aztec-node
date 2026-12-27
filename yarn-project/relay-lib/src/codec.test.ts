@@ -219,6 +219,7 @@ describe('relay codec', () => {
     { epoch: 1n << 32n },
     { path: times(5, () => `0x${'zz'.repeat(32)}` as const) },
     { path: times(5, () => `0x${'1'.repeat(63)}` as const) },
+    { path: times(5, () => `0X${'1'.repeat(64)}` as Hex) },
   ])('does not encode a malformed witness: %p', overrides => {
     const path = times(5, i => new Fr(i).toString());
     const witness = { epoch: 17n, numCheckpointsInEpoch: 8n, leafIndex: 3n, path, ...overrides };
