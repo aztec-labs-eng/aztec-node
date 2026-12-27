@@ -31,7 +31,24 @@ export type SendAndMonitorOpts = {
    * ignored: the tx is already sent, so its fate is still decided by the monitor.
    */
   onTxSent?: (txHash: Hex) => Promise<void>;
+  /** Decides on what the tx may spend. Without one, it is sent and replaced as the config says. */
+  spendingControl?: L1TxSpendingControl;
 };
+
+/** What a signed transaction can cost at most. */
+export type L1TxCost = { gasLimit: bigint; feesPerGas: FeesPerGas };
+
+/** Decides whether a transaction that is only worth sending at some prices is signed, replaced and kept. */
+export interface L1TxSpendingControl {
+  /**
+   * Awaited before each signature of the transaction. If it does not approve a replacement, it is asked again for the
+   * cost of the transaction that is pending, which is cancelled if that is not approved either. It must answer in a
+   * short time. Cancellations, which cost 21,000 gas, do not need approval.
+   */
+  approve(cost: L1TxCost): Promise<boolean>;
+  /** Read while the transaction is pending. Once it returns true, the transaction is cancelled. */
+  isAbandoned(): boolean;
+}
 
 export interface L1BlobInputs {
   blobs: Uint8Array[];
@@ -87,6 +104,8 @@ export type L1TxState = {
   lastSentAtL1Ts: Date;
   receipt?: TransactionReceipt;
   blobInputs: L1BlobInputs | undefined;
+  /** Whether it was sent under a spending control, which does not survive a restart. Nothing approves it then. */
+  hasSpendingControl?: boolean;
 };
 
 export type SigningCallback = (
@@ -122,6 +141,14 @@ export class L1ReplacementFeeCapError extends Error {
   ) {
     super(`Cannot replace L1 transaction: minimum ${fee} ${minimum} wei exceeds configured limit ${limit} wei`);
     this.name = 'L1ReplacementFeeCapError';
+  }
+}
+
+/** The spending control of a transaction did not approve its cost, or gave it up. If it was sent, it is being cancelled. */
+export class L1TxNotApprovedError extends Error {
+  constructor(public readonly wasSent: boolean) {
+    super(wasSent ? 'L1 transaction was given up after sending it' : 'The cost of the L1 transaction was not approved');
+    this.name = 'L1TxNotApprovedError';
   }
 }
 

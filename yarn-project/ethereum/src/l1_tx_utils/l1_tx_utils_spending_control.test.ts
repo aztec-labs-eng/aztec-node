@@ -1,0 +1,264 @@
+import { createLogger } from '@aztec-labs/foundation/log';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { DateProvider } from '@aztec-labs/foundation/timer';
+import { type Hex, parseTransaction } from 'viem';
+import { type PrivateKeyAccount, privateKeyToAccount } from 'viem/accounts';
+import { foundry } from 'viem/chains';
+
+import { createExtendedL1Client } from '../client.js';
+import {
+  type Anvil,
+  EthCheatCodes,
+  type RecordingRpcServer,
+  describeWithAnvil,
+  startAnvil,
+  startRecordingRpcServer,
+} from '../test/index.js';
+import {
+  type IL1TxStore,
+  type L1TxCost,
+  L1TxNotApprovedError,
+  type L1TxSpendingControl,
+  type L1TxState,
+  type L1TxUtils,
+  type L1TxUtilsConfig,
+  TxUtilsState,
+  createL1TxUtils,
+} from './index.js';
+
+/** The first account of anvil's default mnemonic. */
+const FUNDED_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
+
+describeWithAnvil('L1TxUtils with a spending control', () => {
+  const request = { to: '0x0000000000000000000000000000000000001234' as Hex, data: '0xabcdef' as Hex, value: 1n };
+  const logger = createLogger('ethereum:test:l1_tx_utils_spending_control');
+
+  let anvil: Anvil;
+  let rpc: RecordingRpcServer;
+  let account: PrivateKeyAccount;
+  let cheatCodes: EthCheatCodes;
+  let store: MemoryStore;
+  let control: FakeControl;
+  let utils: L1TxUtils;
+  /** Runs before the RPC gets each transaction. */
+  let beforeSend: () => Promise<unknown>;
+
+  beforeEach(async () => {
+    const started = await startAnvil({ port: 0 });
+    anvil = started.anvil;
+    rpc = await startRecordingRpcServer({
+      forwardTo: started.rpcUrl,
+      answer: async (method, forward) => {
+        if (method === 'eth_sendRawTransaction') {
+          await beforeSend();
+        }
+        return forward();
+      },
+    });
+    beforeSend = () => Promise.resolve();
+    account = privateKeyToAccount(FUNDED_KEY);
+    cheatCodes = new EthCheatCodes([started.rpcUrl], new DateProvider());
+    await cheatCodes.setAutomine(false);
+    await cheatCodes.mine();
+    store = new MemoryStore();
+    control = new FakeControl(() => getSent().length);
+    utils = makeUtils();
+  });
+
+  afterEach(async () => {
+    utils.interrupt();
+    await utils.waitMonitoringStopped(5);
+    await rpc.close();
+    await anvil.stop();
+  });
+
+  const makeUtils = (config: L1TxUtilsConfig = {}) =>
+    createL1TxUtils(
+      createExtendedL1Client([rpc.url], account, foundry),
+      { logger, store },
+      { checkIntervalMs: 50, stallTimeMs: 12_000, txTimeoutMs: 600_000, cancelTxOnTimeout: true, ...config },
+    );
+
+  const getSent = () =>
+    rpc.requests
+      .filter(({ method }) => method === 'eth_sendRawTransaction')
+      .map(({ params }) => parseTransaction(String(params[0]) as Hex));
+
+  const isCancellation = (tx: ReturnType<typeof getSent>[number]) =>
+    tx.to?.toLowerCase() === account.address.toLowerCase() && tx.gas === 21_000n;
+
+  /** Makes time pass without mining what is pending, since it does not fit in the block. */
+  const stall = async (seconds: number) => {
+    await cheatCodes.setBlockGasLimit(1n);
+    await cheatCodes.warp((await cheatCodes.lastBlockTimestamp()) + seconds);
+    await cheatCodes.setBlockGasLimit(30_000_000n);
+  };
+
+  it('signs nothing if the first cost is not approved', async () => {
+    control.isApproved = () => false;
+    await expect(utils.sendAndMonitorTransaction(request, {}, undefined, { spendingControl: control })).rejects.toThrow(
+      expect.objectContaining({ name: 'L1TxNotApprovedError', wasSent: false }),
+    );
+    expect(getSent()).toEqual([]);
+    expect(utils.state).toBe(TxUtilsState.IDLE);
+  });
+
+  it('signs nothing if the control fails', async () => {
+    control.isApproved = () => {
+      throw new Error('No prices');
+    };
+    await expect(utils.sendAndMonitorTransaction(request, {}, undefined, { spendingControl: control })).rejects.toThrow(
+      'No prices',
+    );
+    expect(getSent()).toEqual([]);
+  });
+
+  it('asks before each signature, with what that signature can cost', async () => {
+    const sending = utils.sendAndMonitorTransaction(request, {}, undefined, { spendingControl: control });
+    await retryFastUntil(() => getSent().length === 1, 'first send');
+    await stall(20);
+    await retryFastUntil(() => getSent().length === 2, 'replacement');
+    await cheatCodes.mine();
+    await sending;
+
+    expect(control.asked).toMatchObject(
+      getSent().map(({ gas, maxFeePerGas, maxPriorityFeePerGas }, sentBefore) => ({
+        cost: { gasLimit: gas, feesPerGas: { maxFeePerGas, maxPriorityFeePerGas } },
+        sentBefore,
+      })),
+    );
+  });
+
+  it('leaves the pending transaction as it is if only its replacement costs too much', async () => {
+    const sending = utils.sendAndMonitorTransaction(request, {}, undefined, { spendingControl: control });
+    await retryFastUntil(() => getSent().length === 1, 'first send');
+    const paid = getSent()[0].maxFeePerGas!;
+    control.isApproved = ({ feesPerGas }) => feesPerGas.maxFeePerGas <= paid;
+    await stall(20);
+    await retryFastUntil(() => control.asked.length === 3, 'both costs to be asked for');
+    await cheatCodes.mine();
+
+    expect((await sending).receipt.status).toBe('success');
+    expect(getSent()).toHaveLength(1);
+  });
+
+  it('cancels the transaction if neither its replacement nor itself are approved', async () => {
+    const sending = utils.sendAndMonitorTransaction(request, {}, undefined, { spendingControl: control });
+    const failure = expect(sending).rejects.toThrow(
+      expect.objectContaining({ name: 'L1TxNotApprovedError', wasSent: true }),
+    );
+    await retryFastUntil(() => getSent().length === 1, 'first send');
+    control.isApproved = () => false;
+    await stall(20);
+    await failure;
+    await retryFastUntil(() => getSent().length === 2, 'cancellation');
+    expect(getSent().map(isCancellation)).toEqual([false, true]);
+  });
+
+  it('cancels the transaction as soon as it is abandoned', async () => {
+    const sending = utils.sendAndMonitorTransaction(request, {}, undefined, { spendingControl: control });
+    const failure = expect(sending).rejects.toThrow(L1TxNotApprovedError);
+    await retryFastUntil(() => getSent().length === 1, 'first send');
+    control.isGivenUp = true;
+    await failure;
+    await retryFastUntil(() => getSent().length === 2, 'cancellation');
+    expect(getSent().map(isCancellation)).toEqual([false, true]);
+
+    await cheatCodes.mine();
+    await retryFastUntil(() => utils.state === TxUtilsState.MINED, 'the account to be free');
+  });
+
+  it('leaves the account free if the abandoned transaction lands before its cancellation', async () => {
+    const sending = utils.sendAndMonitorTransaction(request, {}, undefined, { spendingControl: control });
+    const failure = expect(sending).rejects.toThrow(L1TxNotApprovedError);
+    await retryFastUntil(() => getSent().length === 1, 'first send');
+    beforeSend = () => cheatCodes.mine();
+    control.isGivenUp = true;
+    await failure;
+    await retryFastUntil(() => utils.state === TxUtilsState.MINED, 'the account to be free');
+  });
+
+  it('cancels a transaction of before a restart that has no replacements left', async () => {
+    await utils.sendTransaction(request, {}, undefined, TxUtilsState.SENT, control);
+    utils.interrupt();
+
+    utils = makeUtils({ maxSpeedUpAttempts: 0, stallTimeMs: 1_000 });
+    await utils.loadStateAndResumeMonitoring();
+    await retryFastUntil(() => getSent().length === 2, 'cancellation');
+    expect(getSent().map(isCancellation)).toEqual([false, true]);
+  });
+
+  it('replaces no transaction of before a restart, and cancels it if it does not land', async () => {
+    const { state } = await utils.sendTransaction(request, {}, undefined, TxUtilsState.SENT, control);
+    expect(state.hasSpendingControl).toBe(true);
+    utils.interrupt();
+
+    utils = makeUtils();
+    await utils.loadStateAndResumeMonitoring();
+    await stall(20);
+    await retryFastUntil(() => getSent().length === 2, 'cancellation');
+    expect(getSent().map(isCancellation)).toEqual([false, true]);
+  });
+});
+
+class FakeControl implements L1TxSpendingControl {
+  public readonly asked: { cost: L1TxCost; sentBefore: number }[] = [];
+  public isApproved: (cost: L1TxCost) => boolean = () => true;
+  public isGivenUp = false;
+
+  constructor(private readonly countSent: () => number) {}
+
+  public approve(cost: L1TxCost): Promise<boolean> {
+    this.asked.push({ cost, sentBefore: this.countSent() });
+    return Promise.resolve().then(() => this.isApproved(cost));
+  }
+
+  public isAbandoned(): boolean {
+    return this.isGivenUp;
+  }
+}
+
+/** Keeps the states of the only account of the test. */
+class MemoryStore implements IL1TxStore {
+  private readonly states = new Map<number, L1TxState>();
+  private lastId = 0;
+
+  public consumeNextStateId(): Promise<number> {
+    return Promise.resolve(++this.lastId);
+  }
+
+  public saveState(_account: string, state: L1TxState): Promise<L1TxState> {
+    this.states.set(state.id, structuredClone(state));
+    return Promise.resolve(state);
+  }
+
+  public saveBlobs(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  public loadStates(): Promise<L1TxState[]> {
+    return Promise.resolve([...this.states.values()]);
+  }
+
+  public loadState(_account: string, id: number): Promise<L1TxState | undefined> {
+    return Promise.resolve(this.states.get(id));
+  }
+
+  public deleteState(_account: string, ...ids: number[]): Promise<void> {
+    ids.forEach(id => this.states.delete(id));
+    return Promise.resolve();
+  }
+
+  public clearStates(): Promise<void> {
+    this.states.clear();
+    return Promise.resolve();
+  }
+
+  public getAllAccounts(): Promise<string[]> {
+    return Promise.resolve([]);
+  }
+
+  public close(): Promise<void> {
+    return Promise.resolve();
+  }
+}

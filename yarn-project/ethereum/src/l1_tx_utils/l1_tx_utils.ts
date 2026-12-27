@@ -39,7 +39,9 @@ import {
   type L1BlobInputs,
   L1ReplacementFeeCapError,
   type L1TxConfig,
+  L1TxNotApprovedError,
   type L1TxRequest,
+  type L1TxSpendingControl,
   type L1TxState,
   L1TxTimeoutError,
   type SendAndMonitorOpts,
@@ -288,7 +290,8 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     });
 
     for (const state of pendingStates) {
-      void this.monitorTransaction(state).catch(err => {
+      const spendingControl = state.hasSpendingControl ? this.makeControlAfterRestart(state) : undefined;
+      void this.monitorTransaction(state, spendingControl).catch(err => {
         this.logger.error(
           `Error monitoring rehydrated tx with nonce ${state.nonce} for account ${account}`,
           formatViemError(err),
@@ -296,6 +299,13 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
         );
       });
     }
+  }
+
+  /** For a transaction whose control was lost in a restart: it is not replaced, and is cancelled if it gets stuck. */
+  private makeControlAfterRestart(state: L1TxState): L1TxSpendingControl {
+    const { stallTimeMs } = merge(this.config, state.txConfigOverrides);
+    const giveUpAt = this.dateProvider.now() + stallTimeMs!;
+    return { approve: () => Promise.resolve(false), isAbandoned: () => this.dateProvider.now() >= giveUpAt };
   }
 
   private async signTransaction(txRequest: TransactionSerializable): Promise<`0x${string}`> {
@@ -427,6 +437,7 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     gasConfigOverrides?: L1TxConfig,
     blobInputs?: L1BlobInputs,
     stateChange: TxUtilsState = TxUtilsState.SENT,
+    spendingControl?: L1TxSpendingControl,
   ): Promise<{ txHash: Hex; state: L1TxState }> {
     try {
       const gasConfig = merge(this.config, gasConfigOverrides);
@@ -453,6 +464,9 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
       this.logger.trace(`Computed gas limit ${gasLimit}`, { gasLimit, ...request });
 
       const feesPerGas = await this.getFeesPerGas(gasConfig, !!blobInputs);
+      if (spendingControl && !(await spendingControl.approve({ gasLimit, feesPerGas }))) {
+        throw new L1TxNotApprovedError(false);
+      }
 
       const now = await this.checkInterruptedOrTimedOut(gasConfig);
 
@@ -487,6 +501,7 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
         sentAtL1Ts: now,
         lastSentAtL1Ts: now,
         feesPerGasHistory: [baseState.feesPerGas],
+        ...(spendingControl && { hasSpendingControl: true }),
       };
 
       // And persist it
@@ -518,6 +533,9 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
 
       return { txHash, state: l1TxState };
     } catch (err: any) {
+      if (err instanceof L1TxNotApprovedError) {
+        throw err;
+      }
       if (isInsufficientFundsRpcError(err) || getErrorCause(err, InsufficientFundsError)) {
         await this.recordInsufficientFunds();
       }
@@ -652,9 +670,10 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
   /**
    * Monitors a transaction until completion, handling speed-ups if needed
    */
-  protected async monitorTransaction(state: L1TxState): Promise<TransactionReceipt> {
+  protected async monitorTransaction(state: L1TxState, control?: L1TxSpendingControl): Promise<TransactionReceipt> {
     const { nonce, gasLimit, blobInputs, txConfigOverrides: gasConfigOverrides } = state;
     const isCancelTx = state.cancelTxHashes.length > 0;
+    const spendingControl = isCancelTx ? undefined : control;
     const gasConfig = {
       ...merge(this.config, gasConfigOverrides),
       ...(isCancelTx && CANCELLATION_FEE_OVERRIDES),
@@ -668,6 +687,10 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     let currentTxHash = txHashes.at(-1)!;
     let l1Timestamp = 0;
     let speedUpBlockedByFeeCap = false;
+    /** Whether to cancel the transaction since nothing approves its cost any more. */
+    let isGivenUp = false;
+    /** Until when the pending transaction is left as it is, after a replacement that was not approved. */
+    let keepUntil = 0;
     // Accepted by the guard, if any, but maybe not sent. A send that fails without an answer can still have arrived.
     const guardedHashes: Hex[] = [];
 
@@ -747,10 +770,29 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
           break;
         }
 
+        if (spendingControl?.isAbandoned()) {
+          isGivenUp = true;
+          break;
+        }
+
         // Speed up the transaction if it appears to be stuck (exceeded stall time and still have retry attempts)
         const attempts = txHashes.length;
-        if (!speedUpBlockedByFeeCap && timePassed >= stallTimeMs && attempts <= maxSpeedUpAttempts) {
+        if (
+          !speedUpBlockedByFeeCap &&
+          timePassed >= stallTimeMs &&
+          attempts <= maxSpeedUpAttempts &&
+          l1Timestamp >= keepUntil
+        ) {
           const newFeesPerGas = await this.getFeesPerGas(gasConfig, isBlobTx, attempts, state.feesPerGas);
+
+          if (spendingControl && !(await spendingControl.approve({ gasLimit, feesPerGas: newFeesPerGas }))) {
+            if (!(await spendingControl.approve({ gasLimit, feesPerGas: state.feesPerGas }))) {
+              isGivenUp = true;
+              break;
+            }
+            keepUntil = l1Timestamp + stallTimeMs;
+            continue;
+          }
 
           this.logger.debug(
             `Tx ${currentTxHash} with nonce ${nonce} from ${account} appears stuck. ` +
@@ -855,12 +897,17 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     }
 
     // Oh no, the transaction has timed out!
-    if (isCancelTx || !gasConfig.cancelTxOnTimeout) {
+    if (isCancelTx || !(isGivenUp || gasConfig.cancelTxOnTimeout)) {
       await this.updateState(state, TxUtilsState.NOT_MINED);
     } else {
       // Otherwise we fire the cancellation without awaiting to avoid blocking the caller,
       // and monitor it in the background so we can speed it up as needed.
       void this.attemptTxCancellation(state).catch(async err => {
+        // A transaction that is given up can land right before its cancellation, and then its account is free.
+        if (isGivenUp && (await this.isNonceUsed(nonce))) {
+          await this.updateState(state, TxUtilsState.MINED);
+          return;
+        }
         await this.updateState(state, TxUtilsState.NOT_MINED);
         this.logger.error(`Failed to send cancellation for timed out tx ${initialTxHash} with nonce ${nonce}`, err, {
           account,
@@ -868,6 +915,11 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
           initialTxHash,
         });
       });
+    }
+
+    if (isGivenUp) {
+      this.logger.warn(`Giving up L1 transaction ${currentTxHash} from ${account}`, { currentTxHash, nonce, account });
+      throw new L1TxNotApprovedError(true);
     }
 
     const what = isCancelTx ? 'Cancellation L1' : 'L1';
@@ -943,7 +995,13 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     blobInputs?: L1BlobInputs,
     opts: SendAndMonitorOpts = {},
   ): Promise<{ receipt: TransactionReceipt; state: L1TxState }> {
-    const { txHash, state } = await this.sendTransaction(request, gasConfig, blobInputs);
+    const { txHash, state } = await this.sendTransaction(
+      request,
+      gasConfig,
+      blobInputs,
+      TxUtilsState.SENT,
+      opts.spendingControl,
+    );
     if (opts.onTxSent) {
       try {
         await opts.onTxSent(txHash);
@@ -952,7 +1010,7 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
       }
     }
     try {
-      const receipt = await this.monitorTransaction(state);
+      const receipt = await this.monitorTransaction(state, opts.spendingControl);
       return { receipt, state };
     } catch (err) {
       if (err instanceof TimeoutError) {
@@ -1095,6 +1153,12 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
         cancelTxHash,
       });
     });
+  }
+
+  private async isNonceUsed(nonce: number): Promise<boolean> {
+    const address = this.getSenderAddress().toString();
+    const count = await this.client.getTransactionCount({ address, blockTag: 'latest' }).catch(() => 0);
+    return count > nonce;
   }
 
   /** Returns L1 timestamps in milliseconds */
