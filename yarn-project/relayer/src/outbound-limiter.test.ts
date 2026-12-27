@@ -104,6 +104,59 @@ describe('OutboundLimiter', () => {
     expect(send('busy.test')).toBeGreaterThan(0);
   });
 
+  describe('with requests that nobody waits for', () => {
+    let preempted: string[];
+
+    beforeEach(() => {
+      preempted = [];
+    });
+
+    const acquireEarly = (limiter: OutboundLimiter, name: string, app = name, canPreempt = () => true) =>
+      limiter.tryAcquire(app, `${name}.test`, { canPreempt, preempt: () => preempted.push(name) });
+
+    it('gives the place of the last one to another request, in each limit that is full', () => {
+      const limiter = makeLimiter({ maxConcurrent: 3, maxConcurrentPerApp: 1, maxConcurrentPerDestination: 1 });
+      const admissions = ['a', 'b', 'c'].map(name => acquireEarly(limiter, name));
+      expect(limiter.tryAcquire('a', 'b.test').status).toBe('admitted');
+      expect(preempted).toEqual(['a', 'b']);
+      expect(limiter.tryAcquire('d', 'd.test').status).toBe('admitted');
+      expect(limiter.tryAcquire('e', 'e.test').status).toBe('admitted');
+      expect(preempted).toEqual(['a', 'b', 'c']);
+      // They end later than their places, which others have by now.
+      admissions.forEach(release);
+      expect(limiter.tryAcquire('f', 'f.test').status).toBe('busy');
+    });
+
+    it('stops none of them if that is not enough', () => {
+      const limiter = makeLimiter({ maxConcurrentPerApp: 1, maxConcurrentPerDestination: 1 });
+      acquireEarly(limiter, 'early', 'app');
+      limiter.tryAcquire('another', 'full.test');
+      expect(limiter.tryAcquire('app', 'full.test').status).toBe('busy');
+      const slow = makeLimiter({ maxConcurrent: 1, destinationIntervalMs: 500, destinationBurst: 1 });
+      release(slow.tryAcquire('app', 'busy.test'));
+      acquireEarly(slow, 'early');
+      expect(slow.tryAcquire('app', 'busy.test').status).toBe('busy');
+      expect(preempted).toEqual([]);
+    });
+
+    it('does not take the place of one that is needed by now, nor gives one the place of another', () => {
+      const limiter = makeLimiter({ maxConcurrent: 1 });
+      let isNeeded = false;
+      acquireEarly(limiter, 'first', 'first', () => !isNeeded);
+      expect(acquireEarly(limiter, 'second').status).toBe('busy');
+      isNeeded = true;
+      expect(limiter.tryAcquire('app', 'host.test').status).toBe('busy');
+      expect(preempted).toEqual([]);
+    });
+
+    it('leaves half of the burst of a destination to the others', () => {
+      const limiter = makeLimiter({ destinationIntervalMs: 500, destinationBurst: 4 });
+      const getStatuses = (count: number, acquire: () => OutboundAdmission) => times(count, () => acquire().status);
+      expect(getStatuses(3, () => acquireEarly(limiter, 'a'))).toEqual(['admitted', 'admitted', 'busy']);
+      expect(getStatuses(3, () => limiter.tryAcquire('a', 'a.test'))).toEqual(['admitted', 'admitted', 'busy']);
+    });
+  });
+
   it('forgets the destinations and apps that no longer count', () => {
     const limiter = makeLimiter({ destinationIntervalMs: 1000 });
     for (let i = 0; i < 100; i++) {

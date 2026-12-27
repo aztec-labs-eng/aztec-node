@@ -3,6 +3,7 @@ export const OUTBOUND_ERROR_REASONS = [
   'request-too-large',
   'busy',
   'no-attempts-left',
+  'preempted',
   'blocked-address',
   'timeout',
   'no-response',
@@ -19,6 +20,7 @@ export const OUTBOUND_ERROR_REASONS = [
  * - `busy`: there are too many requests at the moment, in total or for this app or destination.
  * - `no-attempts-left`: the relay request used up its attempts, or is no longer in the store. An early lookup leaves some
  *   for when the request can be executed.
+ * - `preempted`: it was for an early lookup, and gave its place to one for a request that can be executed.
  * - `blocked-address`: some address of the host is not on the public Internet.
  * - `timeout`: the response was not complete in time.
  * - `no-response`: DNS, the connection, its certificate or the response is not valid. `code` says more.

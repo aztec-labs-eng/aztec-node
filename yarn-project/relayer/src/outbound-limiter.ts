@@ -22,8 +22,18 @@ export type OutboundAdmission =
   | { status: 'admitted'; /** Ends when the request does. */ slot: Disposable }
   | { status: 'busy'; retryAfterMs: number };
 
+/** How a request that nobody waits for gives its place to one that somebody does. */
+export type Preemption = {
+  /** Whether it still can. */
+  canPreempt: () => boolean;
+  /** Stops the request, whose place is no longer its own. */
+  preempt: () => void;
+};
+
+type Place = { app: string; destination: Destination; preemption?: Preemption };
+
 /** Wait for a slot, which can take as long as another request. */
-const SLOT_RETRY_MS = 1000;
+export const SLOT_RETRY_MS = 1000;
 
 /**
  * Limits the requests of all apps together, so that a slow server only delays those that use it. It never waits: a
@@ -33,6 +43,7 @@ export class OutboundLimiter {
   private active = 0;
   private readonly activeByApp = new Map<string, number>();
   private readonly destinations = new Map<string, Destination>();
+  private readonly places = new Set<Place>();
 
   constructor(
     private readonly limits: OutboundRateLimits,
@@ -44,7 +55,12 @@ export class OutboundLimiter {
     return this.destinations.size + this.activeByApp.size;
   }
 
-  public tryAcquire(app: string, hostname: string): OutboundAdmission {
+  /**
+   * Admits a request, or says when to come back.
+   * @param preemption - If it is set, the request never takes the place of another, only uses half of the burst of its
+   * destination, and loses its place as soon as a request without this needs it.
+   */
+  public tryAcquire(app: string, hostname: string, preemption?: Preemption): OutboundAdmission {
     const now = this.dateProvider.now();
     const { maxConcurrent, maxConcurrentPerApp, maxConcurrentPerDestination } = this.limits;
     const { destinationIntervalMs, destinationBurst } = this.limits;
@@ -57,29 +73,60 @@ export class OutboundLimiter {
 
     const key = getDestination(hostname);
     const destination = this.destinations.get(key) ?? { active: 0, busyUntil: now };
-    const activeOfApp = this.activeByApp.get(app) ?? 0;
-    if (
-      this.active >= maxConcurrent ||
-      activeOfApp >= maxConcurrentPerApp ||
-      destination.active >= maxConcurrentPerDestination
-    ) {
+    // The one with all of them goes last, since a place in any other is also in it.
+    const fullGroups: ((place: Place) => boolean)[] = [
+      ...((this.activeByApp.get(app) ?? 0) >= maxConcurrentPerApp ? [(place: Place) => place.app === app] : []),
+      ...(destination.active >= maxConcurrentPerDestination
+        ? [(place: Place) => place.destination === destination]
+        : []),
+      ...(this.active >= maxConcurrent ? [() => true] : []),
+    ];
+    const preempted = preemption ? undefined : this.findPreemptible(fullGroups);
+    if (fullGroups.length > 0 && !preempted) {
       return { status: 'busy', retryAfterMs: SLOT_RETRY_MS };
     }
     const busyUntil = Math.max(destination.busyUntil, now) + destinationIntervalMs;
-    const excessMs = busyUntil - now - destinationIntervalMs * destinationBurst;
+    const burst = preemption ? Math.ceil(destinationBurst / 2) : destinationBurst;
+    const excessMs = busyUntil - now - destinationIntervalMs * burst;
     if (excessMs > 0) {
       return { status: 'busy', retryAfterMs: excessMs };
     }
 
+    for (const place of preempted ?? []) {
+      this.release(place);
+      place.preemption?.preempt();
+    }
+    const place = { app, destination, preemption };
+    this.places.add(place);
     this.active++;
-    this.activeByApp.set(app, activeOfApp + 1);
+    this.activeByApp.set(app, (this.activeByApp.get(app) ?? 0) + 1);
     destination.active++;
     destination.busyUntil = busyUntil;
     this.destinations.set(key, destination);
-    return { status: 'admitted', slot: { [Symbol.dispose]: () => this.release(app, destination) } };
+    return { status: 'admitted', slot: { [Symbol.dispose]: () => this.release(place) } };
   }
 
-  private release(app: string, destination: Destination): void {
+  /** Returns requests that leave a place in each of the groups that are full, or undefined if there are not enough. */
+  private findPreemptible(fullGroups: ((place: Place) => boolean)[]): Place[] | undefined {
+    const found: Place[] = [];
+    for (const isInGroup of fullGroups) {
+      if (found.some(isInGroup)) {
+        continue;
+      }
+      const place = [...this.places].findLast(place => isInGroup(place) && place.preemption?.canPreempt());
+      if (!place) {
+        return undefined;
+      }
+      found.push(place);
+    }
+    return found;
+  }
+
+  private release(place: Place): void {
+    if (!this.places.delete(place)) {
+      return;
+    }
+    const { app, destination } = place;
     this.active--;
     destination.active--;
     const activeOfApp = this.activeByApp.get(app)! - 1;

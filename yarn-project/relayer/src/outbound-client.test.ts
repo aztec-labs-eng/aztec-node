@@ -468,6 +468,21 @@ describe('OutboundClient', () => {
       expect((await fail()).reason).toBe('no-attempts-left');
     });
 
+    it('give the place of an early lookup to a request that needs it, unless somebody waits for it', async () => {
+      makeClient({ maxConcurrent: 1 });
+      const respond = server.respond;
+      server.respond = () => {};
+      let isNeeded = true;
+      const early = { ...context, isExecutable: false, isNeeded: () => isNeeded };
+      const stopped = fail({}, early);
+      await retryFastUntil(() => server.requests.length > 0, 'request');
+      expect((await fail({}, await addRequest())).reason).toBe('busy');
+      isNeeded = false;
+      server.respond = respond;
+      await send({}, await addRequest());
+      expect(await stopped).toMatchObject({ reason: 'preempted', retryAfterMs: expect.any(Number) });
+    });
+
     it('are not used while there are too many requests', async () => {
       makeClient({ maxAttempts: 1, maxConcurrentPerDestination: 1 });
       server.respond = () => {};

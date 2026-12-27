@@ -8,7 +8,7 @@ import { Client, type Dispatcher, type buildConnector } from 'undici';
 
 import { OutboundMetrics } from './metrics.js';
 import { OutboundError, type OutboundResponse } from './outbound-error.js';
-import { OutboundLimiter, type OutboundRateLimits } from './outbound-limiter.js';
+import { OutboundLimiter, type OutboundRateLimits, type Preemption, SLOT_RETRY_MS } from './outbound-limiter.js';
 import { type OpenConnection, openPublicConnection } from './public-connection.js';
 import type { RelayRequestStore } from './request-store.js';
 import type { RelayRequest } from './request.js';
@@ -100,6 +100,11 @@ export type OutboundClientDeps = {
 export type LookupContext = {
   request: Pick<RelayRequest, 'id' | 'core'>;
   isExecutable: boolean;
+  /**
+   * Only for a lookup without a request that can be executed: whether one that can waits for it by now. Until then, it
+   * loses its place to any request that needs it.
+   */
+  isNeeded?: () => boolean;
   profile?: OutboundProfile;
 };
 
@@ -178,7 +183,10 @@ export class OutboundClient {
     const { isExecutable, profile } = context;
     const { id, core } = context.request;
     const limits = { ...this.limits, ...profile };
-    const { signal } = request;
+    const preempted = new AbortController();
+    const signal = isExecutable
+      ? request.signal
+      : AbortSignal.any([...(request.signal ? [request.signal] : []), preempted.signal]);
     const url = parseServerUrl(request.url);
     if (!url || url.href.length > MAX_URL_LENGTH) {
       throw new OutboundError('invalid-url');
@@ -190,8 +198,14 @@ export class OutboundClient {
     const headers = { ...getAllowedHeaders(request.headers), ...FIXED_HEADERS };
     signal?.throwIfAborted();
 
-    using _profileSlot = profile && acquireSlot(profile.limiter, core.app, url);
-    using _slot = acquireSlot(limiter, core.app, url);
+    const preemption: Preemption | undefined = isExecutable
+      ? undefined
+      : {
+          canPreempt: () => !context.isNeeded?.(),
+          preempt: () => preempted.abort(new OutboundError('preempted', { retryAfterMs: SLOT_RETRY_MS })),
+        };
+    using _profileSlot = profile && acquireSlot(profile.limiter, core.app, url, preemption);
+    using _slot = acquireSlot(limiter, core.app, url, preemption);
     const maxAttempts = limits.maxAttempts - (isExecutable ? 0 : limits.reservedAttempts);
     const attempt = await deps.tracker.requests.recordLookupAttempt(id, maxAttempts);
     if (attempt === undefined) {
@@ -274,8 +288,13 @@ export class OutboundClient {
   }
 }
 
-function acquireSlot(limiter: OutboundLimiter, app: AztecAddress, { hostname }: URL): Disposable {
-  const admission = limiter.tryAcquire(app.toString(), hostname);
+function acquireSlot(
+  limiter: OutboundLimiter,
+  app: AztecAddress,
+  { hostname }: URL,
+  preemption: Preemption | undefined,
+): Disposable {
+  const admission = limiter.tryAcquire(app.toString(), hostname, preemption);
   if (admission.status === 'busy') {
     throw new OutboundError('busy', { retryAfterMs: admission.retryAfterMs });
   }
