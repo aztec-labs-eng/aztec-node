@@ -12,7 +12,7 @@ export const TEST_EXIT_DATA: Hex = '0xabcdef01';
 
 /** Signs a transaction for a bundle. */
 export async function signBundleTransaction(
-  account: PrivateKeyAccount,
+  account: Pick<PrivateKeyAccount, 'signTransaction'>,
   overrides: { data: Hex; nonce: number } & Partial<Parameters<PrivateKeyAccount['signTransaction']>[0]>,
 ): Promise<{ hash: Hex; serializedTransaction: Hex }> {
   const serializedTransaction = await account.signTransaction({

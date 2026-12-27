@@ -77,6 +77,11 @@ export class RecordedL1Bundle {
     this.#signedTransactions = signedTransactions;
   }
 
+  /** Whether something took the signed transactions, so an endpoint may have them. */
+  public get wasOffered(): boolean {
+    return this.#signedTransactions === undefined;
+  }
+
   /** Returns the signed transactions in order, only once, since a bundle is offered to one endpoint one time. */
   public takeSignedTransactions(): Hex[] {
     const signedTransactions = this.#signedTransactions;
