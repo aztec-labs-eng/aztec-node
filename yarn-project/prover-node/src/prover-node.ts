@@ -12,7 +12,9 @@ import type { ChainConfig } from '@aztec-labs/stdlib/config';
 import type { ContractDataSource } from '@aztec-labs/stdlib/contract';
 import {
   type EpochProverManager,
-  type EpochProvingJobState,
+  type EpochProvingJob,
+  type EpochProvingJobEvent,
+  type EpochProvingJobSource,
   EpochProvingJobTerminalState,
   type ITxProvider,
   type ProverNodeApi,
@@ -37,6 +39,7 @@ import { EarlyBlockProver } from './early-block-prover.js';
 import { EpochExpirySweep } from './epoch-expiry-sweep.js';
 import { EpochProofStatus } from './epoch-proof-status.js';
 import { FailureUploader } from './failure-uploader.js';
+import { JobListeners } from './job-listeners.js';
 import type { CheckpointProver, CheckpointProverTestHooks } from './job/checkpoint-prover.js';
 import type { EpochSessionHooks } from './job/epoch-session.js';
 import { ProverNodeJobMetrics, ProverNodeRewardsMetrics } from './metrics.js';
@@ -68,7 +71,7 @@ const PUBLISHING_SERVICE_STOP_TIMEOUT_MS = 30_000;
  * - `FailureUploader` uploads the data of failed proving attempts.
  * - `EarlyBlockProver`, when enabled, starts proving blocks before their checkpoint lands.
  */
-export class ProverNode implements ProverNodeApi, Traceable {
+export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Traceable {
   private log = createLogger('prover-node');
 
   protected readonly checkpointStore: CheckpointStore;
@@ -82,6 +85,7 @@ export class ProverNode implements ProverNodeApi, Traceable {
   protected sessionManager: SessionManager | undefined;
   protected publishingService: ProofPublishingService | undefined;
 
+  private readonly jobListeners = new JobListeners(this.log);
   private readonly config: ProverNodeOptions;
   private readonly jobMetrics: ProverNodeJobMetrics;
   private readonly rewardsMetrics: ProverNodeRewardsMetrics;
@@ -262,8 +266,17 @@ export class ProverNode implements ProverNodeApi, Traceable {
   }
 
   /** Lists the proving sessions the node holds, with their state. */
-  public getJobs(): Promise<{ uuid: string; status: EpochProvingJobState; epochNumber: EpochNumber }[]> {
+  public getJobs(): Promise<EpochProvingJob[]> {
     return Promise.resolve(this.sessionManager?.getJobs() ?? []);
+  }
+
+  /** Follows the proving sessions of the node, also from before it starts. See {@link EpochProvingJobSource}. */
+  public watchJobs(listener: (event: EpochProvingJobEvent) => void | Promise<void>): {
+    jobs: EpochProvingJob[];
+    stop: () => void;
+  } {
+    const stop = this.jobListeners.add(listener);
+    return { jobs: this.sessionManager?.getJobs() ?? [], stop };
   }
 
   /**
@@ -362,6 +375,7 @@ export class ProverNode implements ProverNodeApi, Traceable {
       onSessionFailed: async session => {
         await this.tryUploadEpochFailure(session.getId(), session.getCheckpoints());
       },
+      onJobEvent: event => this.jobListeners.notify(event),
       bindings: this.log.getBindings(),
     });
   }

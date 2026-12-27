@@ -120,7 +120,8 @@ export class EpochSession implements Traceable {
   public readonly tracer: Tracer;
   private readonly uuid: string;
   private readonly log: Logger;
-  protected state: EpochProvingJobState = 'initialized';
+  private currentState: EpochProvingJobState = 'initialized';
+  private stateListener: (() => void) | undefined;
   private deadlineTimeoutHandler: NodeJS.Timeout | undefined;
 
   private topTreeJob: TopTreeJob | undefined;
@@ -155,6 +156,24 @@ export class EpochSession implements Traceable {
       checkpointCount: this.checkpoints.length,
       checkpointIds: this.checkpoints.map(c => c.id),
     });
+  }
+
+  protected get state(): EpochProvingJobState {
+    return this.currentState;
+  }
+
+  /** Every change of the state goes through here, so that the listener does not miss any. */
+  protected set state(state: EpochProvingJobState) {
+    const hasChanged = state !== this.currentState;
+    this.currentState = state;
+    if (hasChanged) {
+      this.stateListener?.();
+    }
+  }
+
+  /** Sets what to call right after each change of the state, which must not throw. */
+  public setStateListener(listener: () => void): void {
+    this.stateListener = listener;
   }
 
   public getId(): string {

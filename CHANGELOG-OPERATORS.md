@@ -32,6 +32,12 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `prover_getJobs` returns the range of checkpoints that each job proves
+
+Each job in the answer of the `prover_getJobs` admin JSON-RPC method can now also have `kind`, which is `full` or `partial`, `fromCheckpoint`, `toCheckpoint` and `endArchiveRoot`, the root of the archive after the last of those checkpoints. They are optional, and `aztec prover get-jobs` prints them too.
+
+**Migration**: none. Clients of earlier versions ignore the new fields, and the new client accepts answers without them.
+
 ### `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` records proofs in a relay vault in the transaction that submits them
 
 A relay vault pays latency tips to a prover only if it learns of its proof in time. Until now, that took another transaction, such as the one that a relayer sends with `RELAYER_RECORD_PROOFS`. A prover node can now do both in one, with this new variable, or `--proverNode.relayProofForwarderAddress`, set to the address of the `RelayProofForwarder` of the vault. It adds about 65,000 gas to a proof, or 155,000 with the gas costs of Amsterdam. The gas limit goes up by about 455,000 with the default `L1_GAS_LIMIT_BUFFER_PERCENTAGE`, so keep more ETH in the publisher accounts: for a proof to be recorded, its account needs 25% more than that limit can cost. With less, the proof is sent without recording it.

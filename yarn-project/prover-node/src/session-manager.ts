@@ -14,7 +14,7 @@ import {
   getProofSubmissionDeadlineTimestamp,
   getSlotRangeForEpoch,
 } from '@aztec-labs/stdlib/epoch-helpers';
-import type { EpochProvingJobState } from '@aztec-labs/stdlib/interfaces/server';
+import type { EpochProvingJob, EpochProvingJobEvent } from '@aztec-labs/stdlib/interfaces/server';
 
 import type { CheckpointStore } from './checkpoint-store.js';
 import type { EpochProofStatus } from './epoch-proof-status.js';
@@ -90,6 +90,8 @@ export type SessionManagerDeps = {
    * `stopped` session (a prover under it failed — possibly a prune), which is recovered on re-add instead.
    */
   onSessionFailed?: (session: EpochSession) => Promise<void>;
+  /** Called with everything that happens to the sessions. Must neither throw nor take long. */
+  onJobEvent?: (event: EpochProvingJobEvent) => void;
   bindings?: LoggerBindings;
 };
 
@@ -162,12 +164,8 @@ export class SessionManager {
   }
 
   /** Observability summary used by the prover-node API. */
-  public getJobs(): { uuid: string; status: EpochProvingJobState; epochNumber: EpochNumber }[] {
-    return this.allSessions().map(s => ({
-      uuid: s.getId(),
-      status: s.getState(),
-      epochNumber: s.getEpochNumber(),
-    }));
+  public getJobs(): EpochProvingJob[] {
+    return this.allSessions().map(describeSession);
   }
 
   // ---------------- event entry points ----------------
@@ -320,6 +318,7 @@ export class SessionManager {
       if (verdict === 'replace') {
         const replacement = this.constructSession(session.getSpec(), current);
         sessions.set(key, replacement);
+        this.announceSession(replacement, session.getId());
         void this.runSession(replacement);
       }
     }
@@ -371,6 +370,7 @@ export class SessionManager {
     }
     const session = this.constructSession(result.spec, result.checkpoints);
     this.fullSessions.set(epoch, session);
+    this.announceSession(session);
     void this.runSession(session);
   }
 
@@ -466,6 +466,7 @@ export class SessionManager {
     }
     const session = this.constructSession(spec, canonical);
     this.partialSessions.set(specKey(spec), session);
+    this.announceSession(session);
     void this.runSession(session);
     return session;
   }
@@ -509,6 +510,23 @@ export class SessionManager {
     }
     const ts = getProofSubmissionDeadlineTimestamp(epochNumber, this.cachedL1Constants);
     return new Date(Number(ts) * 1000);
+  }
+
+  /** Tells the listener about a new session, and then about each change of its state until it ends. */
+  private announceSession(session: EpochSession, replaces?: string): void {
+    const { onJobEvent } = this.deps;
+    if (!onJobEvent) {
+      return;
+    }
+    let hasEnded = false;
+    session.setStateListener(() => {
+      // The state of a session that is over can still go from cancelled to timed out.
+      if (!hasEnded) {
+        hasEnded = session.isTerminal();
+        onJobEvent({ type: hasEnded ? 'ended' : 'updated', job: describeSession(session) });
+      }
+    });
+    onJobEvent({ type: 'created', job: describeSession(session), ...(replaces ? { replaces } : {}) });
   }
 
   private async runSession(session: EpochSession): Promise<void> {
@@ -695,6 +713,23 @@ export class SessionManager {
     }
     return this.cachedL1Constants;
   }
+}
+
+/** Describes a session as a job. Leaves its range out if its checkpoints are not consecutive. */
+function describeSession(session: EpochSession): EpochProvingJob {
+  const job = {
+    uuid: session.getId(),
+    status: session.getState(),
+    epochNumber: session.getEpochNumber(),
+    kind: session.getKind(),
+  };
+  const checkpoints = session.getCheckpoints().map(({ checkpoint }) => checkpoint);
+  const [first] = checkpoints;
+  const last = checkpoints[checkpoints.length - 1];
+  if (!checkpoints.every(({ number }, i) => number === first.number + i)) {
+    return job;
+  }
+  return { ...job, fromCheckpoint: first.number, toCheckpoint: last.number, endArchiveRoot: last.archive.root };
 }
 
 /** Thrown by `startProof` when `minCheckpoint` is not a non-negative safe integer. */

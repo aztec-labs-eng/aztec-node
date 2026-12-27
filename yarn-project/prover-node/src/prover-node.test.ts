@@ -755,6 +755,14 @@ describe('ProverNode', () => {
     expect(jobs).toEqual([{ uuid: 'a', status: 'awaiting-checkpoints', epochNumber: EpochNumber(3) }]);
   });
 
+  it('watchJobs returns the jobs of now, and none before the session manager exists', () => {
+    const jobs = [{ uuid: 'a', status: 'awaiting-checkpoints' as const, epochNumber: EpochNumber(3) }];
+    sessionManager.getJobs.mockReturnValue(jobs);
+    expect(proverNode.watchJobs(() => {}).jobs).toEqual(jobs);
+    proverNode.clearSessionManager();
+    expect(proverNode.watchJobs(() => {}).jobs).toEqual([]);
+  });
+
   it('startProof throws when the session manager has not been constructed yet', async () => {
     proverNode.clearSessionManager();
     await expect(proverNode.startProof(EpochNumber(5))).rejects.toThrow(/not started/);

@@ -60,6 +60,7 @@ type and a hash of its inputs, so a job requested twice is proved once.
 | `TopTreeJob` | `job/top-tree-job.ts` | One top-tree proving run |
 | `ProofPublishingService` | `proof-publishing-service.ts` | The queue of finished proofs waiting to go to L1 |
 | `ProverNodePublisher` | `prover-node-publisher.ts` | One L1 submission |
+| `JobListeners` | `job-listeners.ts` | Calls to the code in the same process that follows the sessions |
 | `EpochProofStatus` | `epoch-proof-status.ts` | Reads of what L1 has proven |
 | `EpochExpirySweep` | `epoch-expiry-sweep.ts` | Removal of expired epochs |
 | `FailureUploader` | `failure-uploader.ts` | Uploads of failed proving data |
@@ -323,6 +324,14 @@ returns a session id at once and does not wait for the proof.
 - A full session that ended `completed` or `failed` stays listed until its checkpoints change or expire.
 - Any other finished session, and every finished partial session, leaves the list on the next reconcile, which is
   at most one tick later. A caller that polls `getJobs()` for the outcome of `startProof` can therefore miss it.
+- Each job has the range of checkpoints that it proves and the root of the archive after the last one. The range is
+  missing if the checkpoints are not consecutive, and in the answers of nodes from before these fields existed.
+
+Code in the same process can use `watchJobs(listener)` instead of polling. It returns the jobs at that moment, and calls
+the listener when a session is created, changes state or ends. Each session ends once, and the event of a session that
+replaces another has the ID of the old one. `JobListeners` calls the listeners in a later microtask, ignores their
+result and logs their errors, so that they cannot delay a proof or make it fail. The interface is
+`EpochProvingJobSource`, in `stdlib`.
 
 `PROVER_NODE_DISABLE_FULL_EPOCH_PROVING` stops the node from opening full sessions on its own, so only `startProof`
 produces epoch proofs. Checkpoints are still registered, and their block-level proving still starts as they land.
