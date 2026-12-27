@@ -13,6 +13,7 @@ import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { ExecutionPayload, RelayDeployment, RelayTerms } from '@aztec-labs/relay-lib';
 import { type BlockData, BlockHash, type BlockQuery, Body } from '@aztec-labs/stdlib/block';
+import { type CheckpointData, L1PublishedData } from '@aztec-labs/stdlib/checkpoint';
 import { EmptyL1RollupConstants, type L1RollupConstants, getSlotRangeForEpoch } from '@aztec-labs/stdlib/epoch-helpers';
 import {
   type L2ToL1MembershipWitness,
@@ -20,6 +21,7 @@ import {
   computeEpochOutHash,
   computeL2ToL1MembershipWitnessFromMessagesInEpoch,
 } from '@aztec-labs/stdlib/messaging';
+import { CheckpointHeader } from '@aztec-labs/stdlib/rollup';
 import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
 import { BlockHeader, type IndexedTxEffect, TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 
@@ -193,6 +195,21 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
         startBlock: l2BlockNumber,
         blockCount: 1,
       })),
+    );
+  }
+
+  /** Each checkpoint is in the L1 block with ten times its number. */
+  public async getCheckpointData({ number }: { number: CheckpointNumber }): Promise<CheckpointData | undefined> {
+    const checkpoint = (await this.getCheckpointsData({ epoch: EPOCH })).find(c => c.checkpointNumber === number);
+    return (
+      checkpoint && {
+        ...checkpoint,
+        header: CheckpointHeader.empty(checkpoint.header),
+        feeAssetPriceModifier: 0n,
+        attestations: [],
+        verbatimAttestations: { signatureIndices: '0x', signaturesOrAddresses: '0x' },
+        l1: new L1PublishedData(BigInt(number) * 10n, 0n, BlockHash.ZERO.toString()),
+      }
     );
   }
 

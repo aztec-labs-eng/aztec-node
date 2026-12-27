@@ -29,10 +29,11 @@ import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
 import { L1RelaySender } from './l1-relay-sender.js';
 import { CanonicalL1State } from './l1-state.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
-import { RelaySenderMetrics, SettlementMetrics } from './metrics.js';
+import { ProofLatencyMetrics, RelaySenderMetrics, SettlementMetrics } from './metrics.js';
 import { OxideChain, type OxideChainDeps, type RelayerWorldState } from './oxide-chain.js';
 import { PayeeScreener } from './payee-screener.js';
 import { ProjectedWitnessFinder } from './projected-witnesses.js';
+import { ProofLatency } from './proof-latency.js';
 import { ProofRecorder } from './proof-recorder.js';
 import { RelayPublisherPool } from './publisher-pool.js';
 import { MempoolTransport, createRelayTransport } from './relay-transport.js';
@@ -146,6 +147,15 @@ export function createRelayer(
     tracker: requestTracker,
     getL1State,
     metrics: senderMetrics,
+    latency:
+      provingJobs &&
+      new ProofLatency({
+        l1Client,
+        rollup: node.rollupAddress,
+        blockSource,
+        metrics: new ProofLatencyMetrics(telemetry),
+        log: log.createChild('proof-latency'),
+      }),
     dateProvider,
     log: log.createChild('execution-follower'),
   });

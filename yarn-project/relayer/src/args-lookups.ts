@@ -11,6 +11,7 @@ import type { ArgsHandler, ArgsHandlerLimits, ArgsLookup, EarlyLookupTiming, Fou
 import type { ExpectedProof } from './expected-proofs.js';
 import { HttpHandler } from './http-handler.js';
 import type { CanonicalL1State } from './l1-state.js';
+import type { EarlyLookupStatus } from './metrics.js';
 import { OutboundClient, type OutboundClientDeps } from './outbound-client.js';
 import { OxideHandler, type OxideHandlerDeps } from './oxide-handler.js';
 import { RelayRejectedError, type RelayResult, toRelayResult } from './rejection.js';
@@ -49,6 +50,7 @@ type LookupOutcome = { inputsHash: string; found: FoundArgs; endsAt: number };
  */
 export class ArgsLookups {
   private readonly running = new Map<string, RunningLookup>();
+  private readonly hasEarlyLookups: boolean;
   private readonly outcomes: LruMap<string, LookupOutcome>;
   private readonly earlyRunning = new Map<string, RunningEarlyLookup>();
   private readonly earlyOutcomes = new LruMap<string, LookupOutcome>(MAX_EARLY_RESULTS);
@@ -62,6 +64,7 @@ export class ArgsLookups {
     private readonly dateProvider = new DateProvider(),
     { hasEarlyLookups = false }: { hasEarlyLookups?: boolean } = {},
   ) {
+    this.hasEarlyLookups = hasEarlyLookups;
     this.outcomes = new LruMap(MAX_RESULTS - (hasEarlyLookups ? MAX_EARLY_RESULTS : 0));
   }
 
@@ -71,7 +74,15 @@ export class ArgsLookups {
 
   /** Returns when the early lookups for a type of payload can start, or undefined if it has none. */
   public getEarlyTiming(payloadType: number): EarlyLookupTiming | undefined {
-    return this.handlers[payloadType]?.earlyTiming;
+    return this.hasEarlyLookups ? this.handlers[payloadType]?.earlyTiming : undefined;
+  }
+
+  /** Returns whether an early lookup for a request and some inputs found its arguments, or still can. */
+  public getEarlyStatus(id: Fr, inputs: LookupInputs): EarlyLookupStatus {
+    if (!this.hasEarly(id, inputs)) {
+      return 'missing';
+    }
+    return this.earlyRunning.has(id.toString()) ? 'running' : 'ready';
   }
 
   /** Returns whether a lookup for a request has to wait until others end. */

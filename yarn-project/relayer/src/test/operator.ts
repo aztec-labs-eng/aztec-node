@@ -33,9 +33,10 @@ import { ExecutionFollower, getAccountUsage } from '../execution-follower.js';
 import { L1RelaySender } from '../l1-relay-sender.js';
 import { CanonicalL1State } from '../l1-state.js';
 import { MessageWitnessFinder } from '../message-witnesses.js';
-import { RelaySenderMetrics, SettlementMetrics } from '../metrics.js';
+import { ProofLatencyMetrics, RelaySenderMetrics, SettlementMetrics } from '../metrics.js';
 import { DEFAULT_OXIDE_LOOKUP_CONFIG } from '../oxide-config.js';
 import { ProjectedWitnessFinder } from '../projected-witnesses.js';
+import { ProofLatency } from '../proof-latency.js';
 import { ProofRecorder } from '../proof-recorder.js';
 import type { OpenConnection } from '../public-connection.js';
 import { RelayPublisherPool } from '../publisher-pool.js';
@@ -266,6 +267,15 @@ export class TestOperator {
       tracker,
       getL1State,
       metrics: senderMetrics,
+      latency:
+        provingJobs &&
+        new ProofLatency({
+          l1Client: client,
+          rollup: contracts.rollup,
+          blockSource: chain,
+          metrics: new ProofLatencyMetrics(telemetry),
+          log,
+        }),
       dateProvider,
       log,
       pollIntervalMs,

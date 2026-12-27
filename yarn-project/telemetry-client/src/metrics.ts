@@ -2014,6 +2014,26 @@ export const RELAYER_OUTBOUND_REQUEST_COUNT: MetricDefinition = {
   description: 'Requests of the relayer to the servers of apps, by result',
   valueType: ValueType.INT,
 };
+export const RELAYER_LOOKUP_AT_PROOF_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.lookup.at_proof_count',
+  description:
+    'Relay requests that waited for a proof and need arguments that can be looked up before it, by how that lookup was ' +
+    'when the relayer first looked at them after the proof: ready, running or missing',
+  valueType: ValueType.INT,
+};
+export const RELAYER_PROOF_WAIT: MetricDefinition = {
+  name: 'aztec.relayer.proof.wait',
+  description:
+    'L1 blocks between the checkpoint with what an execution of the relayer needed and the first proof that covers it',
+  unit: 'blocks',
+  valueType: ValueType.INT,
+};
+export const RELAYER_EXECUTION_PROOF_DELAY: MetricDefinition = {
+  name: 'aztec.relayer.execution.proof_delay',
+  description: 'L1 blocks between a proof and the execution of the relayer that needed it, or 0 if they share a block',
+  unit: 'blocks',
+  valueType: ValueType.INT,
+};
 export const RELAYER_EXECUTION_QUEUE_COUNT: MetricDefinition = {
   name: 'aztec.relayer.execution.queue_count',
   description: 'Relay requests that the relayer may still execute, including those that wait for something',

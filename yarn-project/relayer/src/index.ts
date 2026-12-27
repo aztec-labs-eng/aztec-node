@@ -25,6 +25,7 @@ export * from './oxide-config.js';
 export * from './oxide-handler.js';
 export * from './prepared-call.js';
 export * from './projected-witnesses.js';
+export * from './proof-latency.js';
 export * from './proof-recorder.js';
 export * from './publisher-lease.js';
 export * from './publisher-pool.js';

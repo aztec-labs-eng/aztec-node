@@ -41,6 +41,8 @@ export type WorkItem = {
   wasUnlucky: boolean;
   /** Whether its arguments were found since it was last looked at. */
   hasNewArgs: boolean;
+  /** Whether it had to wait for a proof, until something counts it. */
+  waitedForProof: boolean;
   /** Order in which the requests were last looked at. */
   turn: number;
 };
@@ -97,6 +99,7 @@ export class WorkQueue {
       errors: 0,
       wasUnlucky: false,
       hasNewArgs: false,
+      waitedForProof: false,
       turn: ++this.lastTurn,
     });
   }
@@ -191,6 +194,7 @@ export class WorkQueue {
   public waitForProof(item: WorkItem, blockNumber: BlockNumber): void {
     item.errors = 0;
     item.wait = { until: 'proof', blockNumber };
+    item.waitedForProof = true;
   }
 
   /** Tries again the requests that wait for a proof, since their messages may be in earlier blocks now. */

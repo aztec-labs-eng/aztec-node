@@ -4,6 +4,7 @@ import { type RelayerState, RelayerStates } from '@aztec-labs/stdlib/interfaces/
 import {
   Attributes,
   type BatchObservableResult,
+  type Histogram,
   LmdbMetrics,
   Metrics,
   type ObservableGauge,
@@ -86,21 +87,61 @@ export class RequestTrackerMetrics {
   };
 }
 
+const EARLY_LOOKUP_STATUSES = ['ready', 'running', 'missing'] as const;
+
+/** How the early lookup of a request is: it found the arguments, it still can, or neither. */
+export type EarlyLookupStatus = (typeof EARLY_LOOKUP_STATUSES)[number];
+
 /** Telemetry of the requests that the relayer tries to execute. */
 export class RelayWorkerMetrics {
   private readonly rejected: UpDownCounter;
+  private readonly lookupsAtProof: UpDownCounter;
 
   constructor(client: TelemetryClient, getQueueSize: () => number) {
     const meter = client.getMeter('Relayer');
     this.rejected = createUpDownCounterWithDefault(meter, Metrics.RELAYER_EXECUTION_REJECTED_COUNT, []);
+    this.lookupsAtProof = createUpDownCounterWithDefault(meter, Metrics.RELAYER_LOOKUP_AT_PROOF_COUNT, {
+      [Attributes.STATUS]: [...EARLY_LOOKUP_STATUSES],
+    });
     meter
       .createObservableGauge(Metrics.RELAYER_EXECUTION_QUEUE_COUNT)
       .addCallback(observer => observer.observe(getQueueSize()));
   }
 
+  /** @param status - How the lookup of a request was when its proof landed. */
+  public recordLookupAtProof(status: EarlyLookupStatus): void {
+    this.lookupsAtProof.add(1, { [Attributes.STATUS]: status });
+  }
+
   /** @param code - Why the request could not be executed. */
   public recordRejected(code: string): void {
     this.rejected.add(1, { [Attributes.ERROR_TYPE]: code });
+  }
+}
+
+/** Bounds for the L1 blocks that something takes, from the same block to several epochs. */
+const BLOCK_COUNT_BUCKETS = [0, 1, 2, 3, 5, 10, 20, 50, 100, 200, 500];
+
+/** Telemetry of the time between a checkpoint, its proof and the executions that needed it. */
+export class ProofLatencyMetrics {
+  private readonly proofWait: Histogram;
+  private readonly executionDelay: Histogram;
+
+  constructor(client: TelemetryClient) {
+    const meter = client.getMeter('Relayer');
+    const options = { advice: { explicitBucketBoundaries: BLOCK_COUNT_BUCKETS } };
+    this.proofWait = meter.createHistogram(Metrics.RELAYER_PROOF_WAIT, options);
+    this.executionDelay = meter.createHistogram(Metrics.RELAYER_EXECUTION_PROOF_DELAY, options);
+  }
+
+  /**
+   * Records an execution, with both times in L1 blocks.
+   * @param proofWait - From the checkpoint to its proof.
+   * @param executionDelay - From the proof to the execution.
+   */
+  public record(proofWait: number, executionDelay: number): void {
+    this.proofWait.record(proofWait);
+    this.executionDelay.record(executionDelay);
   }
 }
 

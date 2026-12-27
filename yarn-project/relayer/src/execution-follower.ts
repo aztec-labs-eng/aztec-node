@@ -12,6 +12,7 @@ import { aztecToWei } from './call-price.js';
 import { describeError } from './errors.js';
 import type { CanonicalL1State } from './l1-state.js';
 import type { AccountUsage, ExecutionOutcome, RelaySenderMetrics } from './metrics.js';
+import type { ProofLatency } from './proof-latency.js';
 import type { RelayPublisherPool } from './publisher-pool.js';
 import type { RelayerComponent, RelayerComponentHealth } from './relayer-service.js';
 import type { RequestReservations } from './request-reservations.js';
@@ -27,10 +28,12 @@ export type ExecutionFollowerDeps = {
   pool: Pick<RelayPublisherPool, 'attempts' | 'getFreeAccounts' | 'getHeadNumber'>;
   reservations: Pick<RequestReservations, 'tryReserve' | 'getAttemptsById'>;
   /** Has the store of requests that is open at each moment. */
-  tracker: { readonly requests: Pick<RelayRequestStore, 'get' | 'closeExecution'> };
+  tracker: { readonly requests: Pick<RelayRequestStore, 'get' | 'getExecutable' | 'closeExecution'> };
   /** Takes the state of the last L1 block. */
   getL1State: () => Promise<CanonicalL1State>;
   metrics: Pick<RelaySenderMetrics, 'recordOutcome'>;
+  /** Measures the executions after a proof. Unset if nobody wants that. */
+  latency?: Pick<ProofLatency, 'measure'>;
   dateProvider: DateProvider;
   log: Logger;
   pollIntervalMs?: number;
@@ -116,7 +119,7 @@ export class ExecutionFollower implements RelayerComponent {
 
   /** Reports the final outcomes of the transactions of a request, and forgets the ones that nobody needs. */
   private async finish(id: Fr, attempts: L1Attempt[], getState: () => Promise<CanonicalL1State>): Promise<void> {
-    const { pool, reservations, tracker, metrics, log } = this.deps;
+    const { pool, reservations, tracker, metrics, latency, log } = this.deps;
     // The worker counts the transactions of a request while it sends another one.
     const reservation = reservations.tryReserve(id);
     if (!reservation) {
@@ -142,6 +145,10 @@ export class ExecutionFollower implements RelayerComponent {
         return;
       }
 
+      // The store forgets what the request needed once it is closed.
+      const executed = pending.find(attempt => getMinedStatus(attempt) === 'success');
+      const candidate = latency && executed && (await tracker.requests.getExecutable(id));
+
       // Before the report, so that all of it is tried again if the store fails.
       if (execution.status === 'final') {
         await tracker.requests.closeExecution([id]);
@@ -164,6 +171,9 @@ export class ExecutionFollower implements RelayerComponent {
         }
       }
       forgotten.forEach(hash => this.reported.delete(hash));
+      if (candidate) {
+        await latency.measure(candidate, executed.hash);
+      }
     } finally {
       await reservation.end();
     }

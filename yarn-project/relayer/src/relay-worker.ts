@@ -523,7 +523,13 @@ export class RelayWorker implements RelayerComponent {
       return prepared;
     }
     const { inputs, assemble } = prepared.value;
+    const status = lookups.getEarlyStatus(item.id, inputs);
     const args = await lookups.getArgs(item.id, inputs, state);
+    if (item.waitedForProof && lookups.getEarlyTiming(inputs.payload.payloadType)) {
+      const hasArgs = args.status === 'ok' && args.value !== undefined;
+      this.metrics.recordLookupAtProof(status === 'ready' && !hasArgs ? 'missing' : status);
+    }
+    item.waitedForProof = false;
     if (args.status === 'rejected') {
       return args;
     }
