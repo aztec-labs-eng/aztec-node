@@ -80,7 +80,7 @@ export type RelayerDeps = {
   worldState: RelayerWorldState;
   /** The transaction pool of the node. */
   txSource: FullTxSource;
-  /** The transactions that no block has. Needed if the settings accept to lose something on them. */
+  /** The transactions that no block has. Needed if the settings say to execute their requests, and not used otherwise. */
   pendingTxSource?: PendingTxSource;
   /**
    * The jobs of the prover of the node, if it has one, to look up arguments while they run. Without it, requests are only
@@ -160,8 +160,9 @@ export function createRelayer(
   const getL1State = () => CanonicalL1State.latest(l1Client, contracts, publisherConfig.ethereumSlotDuration);
   const getFinalL1State = () => CanonicalL1State.finalized(l1Client, contracts, publisherConfig.ethereumSlotDuration);
   const reservations = new RequestReservations(requestTracker, publisherPool);
-  if (settings.exposure && !pendingTxSource) {
-    throw new Error('The relayer needs the mempool of the node to execute requests from it');
+  const { timing } = settings.worker;
+  if (timing === 'mempool' && !(pendingTxSource && settings.exposure)) {
+    throw new Error('The relayer needs the mempool of the node and a limit to execute requests from it');
   }
   const exposure: ExposureTracker | undefined =
     settings.exposure &&
@@ -216,22 +217,23 @@ export function createRelayer(
     });
     const assembler = new RelayCallAssembler(blockSource, settings.payee, node);
     const pending: PendingRequests | undefined =
-      exposure &&
-      pendingTxSource &&
-      new PendingRequests({
-        txSource: pendingTxSource,
-        blockSource,
-        executionAuthorityIds: settings.worker.executionAuthorityIds,
-        canRisk: () => (exposure.getTotals()?.free ?? 0n) > 0n,
-        isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
-        dateProvider,
-        log: log.createChild('pending-requests'),
-      });
+      timing === 'mempool' && pendingTxSource
+        ? new PendingRequests({
+            txSource: pendingTxSource,
+            blockSource,
+            executionAuthorityIds: settings.worker.executionAuthorityIds,
+            canRisk: () => (exposure?.getTotals()?.free ?? 0n) > 0n,
+            isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
+            dateProvider,
+            log: log.createChild('pending-requests'),
+          })
+        : undefined;
     const sender: L1RelaySender = new L1RelaySender({
       pool: publisherPool,
       tracker: requestTracker,
       spendLimit: exposure,
       pending,
+      checkpoints: timing === 'l1-checkpoint' ? blockSource : undefined,
       transport: createRelayTransport(senderConfig.route, l1Client),
       minProfitWei: senderConfig.minProfitWei,
       metrics: senderMetrics,

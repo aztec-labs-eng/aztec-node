@@ -155,6 +155,8 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
 
     let dataDirectory: string;
     let chain: TestL2Chain;
+    /** Last L2 block whose checkpoint is on L1. Unset if all are. */
+    let checkpointedBlock: number | undefined;
     let oxideChain: TestOxideChain;
     let metrics: InMemoryMetrics;
     let options: {
@@ -171,6 +173,8 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     let signerGate: Promise<void> | undefined;
     /** Number of transactions that the signer was asked for. */
     let signCount: number;
+    /** Called after each simulation. */
+    let onSimulated: (() => void) | undefined;
     let onSave: ((attempts: L1Attempt[], save: () => Promise<void>) => Promise<void>) | undefined;
     let stack: Stack;
 
@@ -209,10 +213,12 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       servers = {};
       dataDirectory = await mkdtemp(join(tmpdir(), 'relay-execution-test-'));
       chain = new TestL2Chain(new OutboxContract(l1.publicClient, l1.contracts.outbox));
+      checkpointedBlock = undefined;
       oxideChain = new TestOxideChain(chain);
       metrics = new InMemoryMetrics();
       options = { accounts: 2, minProfitWei: 0n };
       recorded = new Map();
+      onSimulated = undefined;
       onSave = undefined;
       signerGate = undefined;
       signCount = 0;
@@ -302,9 +308,11 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       });
       const url = new SecretValue(endpoint.url);
       const transport = createRelayTransport(route === 'private' ? { type: route, url } : { type: route }, client);
+      const blockSource = { getL2Tips, getBlockData: (query: BlockQuery) => chain.getBlockData(query) };
       const sender = new L1RelaySender({
         pool,
         tracker,
+        checkpoints: blockSource,
         transport: hookSigner(transport),
         signTimeoutMs: options.signTimeoutMs,
         minProfitWei: options.minProfitWei,
@@ -328,16 +336,24 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
           config: DEFAULT_OXIDE_LOOKUP_CONFIG,
         }),
       };
+      const simulator = new RelayCallSimulator(
+        options.screening && createScreening(options.screening, { dateProvider, log }).calls,
+      );
       const worker: RelayWorker = new RelayWorker({
         tracker,
         reservations,
         sender,
         assembler: new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup }),
         lookups: new ArgsLookups(handlers, dateProvider),
-        simulator: new RelayCallSimulator(
-          options.screening && createScreening(options.screening, { dateProvider, log }).calls,
-        ),
-        blockSource: { getL2Tips, getBlockData: (query: BlockQuery) => chain.getBlockData(query) },
+        simulator: {
+          check: (...args) => simulator.check(...args),
+          simulate: async (...args) => {
+            const result = await simulator.simulate(...args);
+            onSimulated?.();
+            return result;
+          },
+        },
+        blockSource,
         getL1State,
         config: resolveRelayWorkerConfig(),
         telemetry: metrics,
@@ -369,7 +385,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       });
       return Promise.resolve({
         proposed: getTip(chain.length).block,
-        checkpointed: getTip(chain.length),
+        checkpointed: getTip(checkpointedBlock ?? chain.length),
         proven: getTip(chain.provenBlock),
         finalized: getTip(0),
       });
@@ -797,6 +813,35 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       expect(recorded.size).toEqual(1);
       expect(getSent()).toEqual([]);
       await expectFinished(request);
+    });
+
+    describe('if the block of the request leaves the checkpoints on L1', () => {
+      const changes: [string, (request: CapturedRequest) => void][] = [
+        ['its checkpoint is pruned and its block is only proposed', () => (checkpointedBlock = 0)],
+        ['its transaction is in another block', ({ txHash }) => chain.reincludeTx(txHash)],
+      ];
+
+      it.each(changes)('signs nothing if %s after the simulation', async (_, change) => {
+        const request = await addRequest();
+        onSimulated = () => change(request);
+        await act();
+        expect(signCount).toEqual(0);
+        expect(getSent()).toEqual([]);
+      });
+
+      it.each(changes)('sends nothing if %s while it is signed', async (_, change) => {
+        const gate = promiseWithResolvers<void>();
+        signerGate = gate.promise;
+        const request = await addRequest();
+        const acting = act();
+        await retryFastUntil(() => signCount === 1, 'the signer');
+        change(request);
+        gate.resolve();
+        signerGate = undefined;
+        await acting;
+        expect(recorded.size).toEqual(1);
+        expect(getSent()).toEqual([]);
+      });
     });
 
     it('sends nothing if it stops while the signer is working', async () => {

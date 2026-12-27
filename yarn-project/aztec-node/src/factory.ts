@@ -782,7 +782,7 @@ export async function createAztecNodeService(
             log: log.createChild('relayer-world-state'),
           }),
           txSource: p2pClient,
-          pendingTxSource: relayerSettings.exposure && createPendingTxSource(),
+          pendingTxSource: relayerSettings.worker.timing === 'mempool' ? createPendingTxSource() : undefined,
           provingJobs: proverNode,
           prover: proverNode,
           waitForInitialSync: () => archiver.waitForInitialSync(),

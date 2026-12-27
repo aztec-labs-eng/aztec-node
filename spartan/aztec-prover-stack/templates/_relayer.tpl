@@ -92,6 +92,12 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- fail "relayer.executionRoute private requires RELAYER_PRIVATE_RPC_URL from a Kubernetes Secret. Add the name of that Secret to node.envFrom.secrets" -}}
 {{- end -}}
 
+{{- $relayerEnv := $r.env | default dict -}}
+{{- $timing := $relayerEnv.RELAYER_EXECUTION_TIMING | default "l1-checkpoint" -}}
+{{- if and (ne $timing "l1-checkpoint") (not $relayerEnv.RELAYER_MAX_EXPOSURE_WEI) -}}
+{{- fail (printf "RELAYER_EXECUTION_TIMING %s can lose what the executions cost. Set RELAYER_MAX_EXPOSURE_WEI in relayer.env to the most that you accept to lose, or remove RELAYER_EXECUTION_TIMING" $timing) -}}
+{{- end -}}
+
 {{- $amounts := dict -}}
 {{- if or (ne $r.executionRoute "none") (not (kindIs "invalid" $r.minProfitWei)) -}}{{- $_ := set $amounts "minProfitWei" $r.minProfitWei -}}{{- end -}}
 {{- if or $scheduler (not (kindIs "invalid" $partialProofs.minProfitWei)) -}}{{- $_ := set $amounts "partialProofs.minProfitWei" $partialProofs.minProfitWei -}}{{- end -}}

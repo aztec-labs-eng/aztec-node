@@ -666,7 +666,7 @@ describe('ExposureTracker', () => {
     passLastInclusion();
     await tracker.sync();
     expect(tracker.isOpen(request.id)).toBe(false);
-    expect(outcomes).toEqual(['not-executed']);
+    expect(outcomes).toEqual(['not-executed', 'not-executed']);
   });
 
   it('reports that it cannot read L1, and counts everything until it can', async () => {

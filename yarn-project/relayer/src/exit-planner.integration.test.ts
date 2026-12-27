@@ -116,7 +116,11 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
   });
 
   it('is left for the worker if the relayer may have executed it from the mempool', async () => {
-    const mempool = await network.addOperator('bob', { provingJobs: jobs, exposure: { maxExposureWei: 10n ** 18n } });
+    const mempool = await network.addOperator('bob', {
+      provingJobs: jobs,
+      timing: 'mempool',
+      exposure: { maxExposureWei: 10n ** 18n },
+    });
     await addExits({});
     const wasFromMempool = jest.spyOn(mempool.exposureTracker, 'wasFromMempool').mockReturnValue(true);
     const { signal } = new AbortController();

@@ -59,7 +59,7 @@ export type RelayerConfig = {
   relayerMinProfitWei?: bigint;
   /** When the relayer can execute a request. */
   relayerExecutionTiming: RelayTiming;
-  /** Most that the relayer can lose on executions that are not paid, in wei. Only with the timing `mempool`. */
+  /** Most that the relayer can lose on executions that are not paid, in wei. Optional with the timing `l1-checkpoint`. */
   relayerMaxExposureWei?: bigint;
   /** A value that was not used before forgives, once, what the relayer has lost so far from that limit. */
   relayerExposureRefillId?: string;
@@ -207,16 +207,16 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   relayerExecutionTiming: {
     env: 'RELAYER_EXECUTION_TIMING',
     description:
-      "When to execute a request: 'l2-block' for once an L2 block has it, 'l1-checkpoint' for once its block is in a " +
-      "checkpoint that was mined on L1, or 'mempool' for before any block has it, which can lose up to " +
-      'RELAYER_MAX_EXPOSURE_WEI.',
+      "When to execute a request: 'l1-checkpoint' for once its block is in a checkpoint that was mined on L1, " +
+      "'l2-block' for once an L2 block has it, or 'mempool' for before any block has it. With the last two, others can " +
+      'make the relayer lose up to RELAYER_MAX_EXPOSURE_WEI.',
     ...enumConfigHelper([...RELAY_TIMINGS], DEFAULT_RELAY_WORKER_CONFIG.timing),
   },
   relayerMaxExposureWei: {
     env: 'RELAYER_MAX_EXPOSURE_WEI',
     description:
-      "Most that the relayer can lose on executions that are not paid, in wei. Required with the timing 'mempool', in " +
-      'which anyone can make the relayer lose it. What is lost only comes back with RELAYER_EXPOSURE_REFILL_ID.',
+      "Most that the relayer can lose on executions that are not paid, in wei. Required with the timings 'l2-block' and " +
+      "'mempool', and there is no limit without it. What is lost only comes back with RELAYER_EXPOSURE_REFILL_ID.",
     parseEnv: bigintConfigHelper(0n).parseEnv,
   },
   relayerExposureRefillId: {

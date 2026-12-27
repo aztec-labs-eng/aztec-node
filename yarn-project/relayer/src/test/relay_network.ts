@@ -363,6 +363,7 @@ export class TestRelayNetwork {
   /** Mines an L1 block with the checkpoints of all the L2 blocks, which have no proof yet. */
   public async checkpoint(): Promise<void> {
     await this.chain.checkpoint(this.l1.rollupCheatCodes, this.rollup);
+    this.blockSource.setCheckpointedBlockNumber(this.chain.length);
     await this.replaceArchive(this.chain.getArchiveRoot(this.chain.length));
     await this.mineOnly();
   }

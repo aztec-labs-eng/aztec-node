@@ -169,7 +169,8 @@ describeWithAnvil('createAztecNodeService on a node without validator or prover'
   });
 
   it.each<Partial<AztecNodeConfig>>([
-    { relayerExecutionTiming: 'l2-block' },
+    { relayerExecutionTiming: 'l1-checkpoint' },
+    { relayerExecutionTiming: 'l1-checkpoint', relayerMaxExposureWei: 1n },
     { relayerExecutionTiming: 'mempool', relayerMaxExposureWei: 1n },
   ])('works while its relayer reports that there is no vault, with $relayerExecutionTiming', async timing => {
     const publisher = randomKey();

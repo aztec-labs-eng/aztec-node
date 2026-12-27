@@ -32,21 +32,24 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
-### `RELAYER_EXECUTION_TIMING=mempool` executes relay requests before an L2 block has them, up to `RELAYER_MAX_EXPOSURE_WEI`
+### `RELAYER_EXECUTION_TIMING` executes relay requests before their checkpoint is on L1, up to `RELAYER_MAX_EXPOSURE_WEI`
 
-The relayer can now execute requests whose L2 transaction is still in the mempool of the node. **This can lose money by design**: the L2 transaction may never be in a block, or do something else there, and then nobody pays for the L1 transaction. Anyone can do that on purpose, with new accounts and apps each time. The timing is `l2-block` by default, as before.
+By default, the relayer executes a request that needs no proof once its L2 block is in a checkpoint on L1. It can do so earlier, and then **others can make it lose money**:
+
+- With `l2-block`, once an L2 block has the request. A proposer can send a block with a request for its own call to the other nodes, and never publish its checkpoint.
+- With `mempool`, also while its L2 transaction is in the mempool. The transaction may never be in a block, or do something else there. Anyone can do that on purpose, with new accounts and apps each time.
 
 | Environment variable | CLI flag | Value |
 |---|---|---|
-| `RELAYER_EXECUTION_TIMING` | `--relayer.relayerExecutionTiming` | Now takes `mempool` too, which was rejected before. |
-| `RELAYER_MAX_EXPOSURE_WEI` | `--relayer.relayerMaxExposureWei` | Most that the relayer can lose on executions that are not paid, in wei. **Set it to an amount that you can lose in full.** Required with `mempool`, and rejected with the other timings. |
+| `RELAYER_EXECUTION_TIMING` | `--relayer.relayerExecutionTiming` | `l1-checkpoint`, `l2-block` or `mempool`. Defaults to `l1-checkpoint`. |
+| `RELAYER_MAX_EXPOSURE_WEI` | `--relayer.relayerMaxExposureWei` | Most that the relayer can lose on executions that are not paid, in wei. **Set it to an amount that you can lose in full.** Required with `l2-block` and `mempool`. Optional with `l1-checkpoint`, which has no limit without it. |
 | `RELAYER_EXPOSURE_REFILL_ID` | `--relayer.relayerExposureRefillId` | A value that was not used before, such as the date, forgives once what the limit has lost so far, when the node starts. Not set by default. |
 
-The limit counts the most that each transaction can cost, from before it is signed until a final L1 block uses its nonce. After that it counts what the transaction did cost, until its payment is proven in a final L1 block. A transaction that is never mined is not a loss. In this mode it also counts executions of requests in L2 blocks that are not proven. What is lost never comes back by itself, not after a restart either. When the limit is reached, requests wait for their proof. The record is in a new directory of `DATA_DIRECTORY`, `relayer-exposure`. Do not delete it nor restore it from an old copy, because the limit then forgets what was spent. It is for one L1 chain, and the relayer does not start with the record of another one. The limit is per data directory, so two nodes with the same accounts have one each.
+The limit counts the most that each transaction can cost, from before it is signed until a final L1 block uses its nonce. After that it counts what the transaction did cost, until its payment is proven in a final L1 block. A transaction that is never mined is not a loss. No timing makes the payment certain before the proof: if an epoch is not proven in time, all its executions lose their payment at once. So a limit is advisable with `l1-checkpoint` too. What is lost never comes back by itself, not after a restart either. When the limit is reached, requests wait for their proof. The record is in a new directory of `DATA_DIRECTORY`, `relayer-exposure`. Do not delete it nor restore it from an old copy, because the limit then forgets what was spent. It is for one L1 chain, and the relayer does not start with the record of another one. The limit is per data directory, so two nodes with the same accounts have one each.
 
-The metrics `aztec.relayer.exposure.amount` and `aztec.relayer.exposure.outcome_count` say how it goes. The [README of the relayer](./yarn-project/relayer/README.md#executions-from-the-mempool) has the risks and what counts as lost.
+The metrics `aztec.relayer.exposure.amount` and `aztec.relayer.exposure.outcome_count` say how it goes. The [README of the relayer](./yarn-project/relayer/README.md#what-the-relayer-can-lose) has the risks and what counts as lost.
 
-**Migration**: none. Nothing changes unless `RELAYER_EXECUTION_TIMING` is `mempool`.
+**Migration**: none. Nothing changes unless `RELAYER_ENABLED` is set.
 
 ### `RELAYER_PROOF_BUNDLES_ENABLED` offers each proof to a builder with a relay request that waits for it (experimental)
 
@@ -127,7 +130,7 @@ A node can now run a relayer, which finds the relay requests of the L2 chain and
 | `RELAYER_EXECUTION_ROUTE` | `--relayer.relayerExecutionRoute` | `private` to send executions only to `RELAYER_PRIVATE_RPC_URL`, `ordinary` to send them through `ETHEREUM_HOSTS`, or `none` to only collect what the relayer is owed. Required, and cannot be `ordinary` on mainnet. |
 | `RELAYER_PRIVATE_RPC_URL` | `--relayer.relayerPrivateRpcUrl` | Endpoint with `eth_sendPrivateTransaction`, such as the Flashbots relay. Required for the `private` route, and rejected for the others. Cannot be one of the `ETHEREUM_HOSTS` or have a user or password, and has to use `https` on mainnet. |
 | `RELAYER_MIN_PROFIT_WEI` | `--relayer.relayerMinProfitWei` | Least that an execution has to earn after its gas, in wei. Does not include the gas to settle it later. Required, except with the route `none`. |
-| `RELAYER_EXECUTION_TIMING` | `--relayer.relayerExecutionTiming` | `l2-block` to execute a request once an L2 block has it, or `l1-checkpoint` to wait until its checkpoint is on L1. Defaults to `l2-block`. |
+| `RELAYER_EXECUTION_TIMING` | `--relayer.relayerExecutionTiming` | When to execute a request. Defaults to `l1-checkpoint`, once its L2 block is in a checkpoint on L1. See the entry of this setting for the others, which can lose money and need `RELAYER_MAX_EXPOSURE_WEI`. |
 | `RELAYER_MONITORING_WINDOW_S` | `--relayer.relayerMonitoringWindowS` | How long to try to execute a request, in seconds. Defaults to `86400`, and can be up to `604800`. |
 | `RELAYER_RETRY_INITIAL_DELAY_MS` | `--relayer.relayerRetryInitialDelayMs` | Wait after the first failure of L1 or of the node, in milliseconds. Doubles with each one. Defaults to `1000`. |
 | `RELAYER_RETRY_MAX_DELAY_MS` | `--relayer.relayerRetryMaxDelayMs` | Longest of those waits. Defaults to `900000`. |
@@ -159,7 +162,7 @@ With `KEY_STORE_DIRECTORY`, set the accounts in the new `relayer` field of the k
 
 The relayer also needs `DATA_DIRECTORY`: it records there the L1 transactions that it sends, so that it does not repeat them after a restart, and the relay requests. The node does not start without it if the relayer is enabled. Keep the `l1-attempt-journal`, `relayer-l1-tx-utils` and `relayer-requests` directories when you move or resync the node. If the relayer cannot read them, it does not run, and the rest of the node does.
 
-The L1 RPC has to support `eth_simulateV1` with overrides of the time and the base fee, since the relayer only signs what works and earns enough in a simulation on the last L1 block. It pays at most `L1_GAS_PRICE_MAX` per gas. With `l2-block`, it can pay for the execution of a request whose L2 block never reaches L1, and then it is not paid. Whatever the timing, it pays for transactions that revert because someone else executed the request first. Flashbots pays gas fee refunds to an identity that the relayer creates on each start, so they are lost.
+The L1 RPC has to support `eth_simulateV1` with overrides of the time and the base fee, since the relayer only signs what works and earns enough in a simulation on the last L1 block. It pays at most `L1_GAS_PRICE_MAX` per gas. It can execute a request whose L2 block is never proven, and then it is not paid. It also pays for transactions that revert because someone else executed the request first. Flashbots pays gas fee refunds to an identity that the relayer creates on each start, so they are lost.
 
 The relayer checks `eth_simulateV1` before it tries any request, and its state is `retrying` while the RPC does not have it. Screening with `simulateV1` also needs its `traceTransfers` option. With `trace`, it needs `debug_traceCall` with `callTracer` and JavaScript tracers, and `eth_getCode`, on `ETHEREUM_DEBUG_HOSTS`, or on `ETHEREUM_HOSTS` if that is not set. Hosted RPCs usually do not have those tracers, so use a separate node of your own. If a check cannot give a clear answer, the call is not sent and the relayer tries again later. Settlements that also pay another relayer are screened for its payee. If it is not accepted, the operator does not get the latency tip of that request until someone else settles it. The transactions that collect or record proofs are not screened, and the state of L1 can still change between the check and the block.
 

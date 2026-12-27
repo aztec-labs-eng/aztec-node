@@ -355,9 +355,7 @@ export class ExposureTracker implements RelayerComponent, RelaySpendLimit {
     } else {
       log.warn(`Lost ${amount} wei of the exposure limit with relay request ${id}`, context);
     }
-    if (fromMempool) {
-      metrics.recordOutcome(outcome);
-    }
+    metrics.recordOutcome(outcome);
   }
 
   /** Returns undefined if a request can still be paid, but is not in a final L1 block. */

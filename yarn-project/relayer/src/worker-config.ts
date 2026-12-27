@@ -2,11 +2,11 @@ import { RelayerConfigError } from './errors.js';
 
 /**
  * When the relayer can execute a request:
- * - `mempool`: before any block has it, or after. Can lose money, up to the limit of the operator.
- * - `l2-block`: once an L2 block has it, even if that block is not on L1.
+ * - `mempool`: before any block has it, or after. Anyone can make the relayer lose what an execution costs.
+ * - `l2-block`: once an L2 block has it, even if that block is not on L1. A proposer can make the relayer lose the same.
  * - `l1-checkpoint`: once its block is in a checkpoint that was mined on L1.
  *
- * Whatever the timing, a request that needs a proof waits for it.
+ * Whatever the timing, a request that needs a proof waits for it. The others are only paid once their block is proven.
  */
 export type RelayTiming = (typeof RELAY_TIMINGS)[number];
 
@@ -35,7 +35,7 @@ const MAX_MONITORING_WINDOW_S = 7 * 24 * 3600;
 const MAX_EXECUTION_AUTHORITY_ID = 0xffff;
 
 export const DEFAULT_RELAY_WORKER_CONFIG: RelayWorkerConfig = {
-  timing: 'l2-block',
+  timing: 'l1-checkpoint',
   monitoringWindowS: 24 * 3600,
   initialRetryDelayMs: 1000,
   maxRetryDelayMs: 15 * 60 * 1000,

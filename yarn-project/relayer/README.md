@@ -22,8 +22,8 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_EXECUTION_ROUTE` | `--relayer.relayerExecutionRoute` | | Required. `private`, `ordinary` or `none`. Cannot be `ordinary` on mainnet. See [Routes](#routes) |
 | `RELAYER_PRIVATE_RPC_URL` | `--relayer.relayerPrivateRpcUrl` | | Required for the `private` route, and rejected for the others |
 | `RELAYER_MIN_PROFIT_WEI` | `--relayer.relayerMinProfitWei` | | Required, except with the route `none`. Least that an execution has to earn, in wei. See [What is worth it](#what-is-worth-it) |
-| `RELAYER_EXECUTION_TIMING` | `--relayer.relayerExecutionTiming` | | `l2-block` by default. See [When a request is executed](#when-a-request-is-executed) |
-| `RELAYER_MAX_EXPOSURE_WEI` | `--relayer.relayerMaxExposureWei` | | Required with the timing `mempool`, and rejected with the others. Most that the relayer can lose on executions that are not paid, in wei. See [Executions from the mempool](#executions-from-the-mempool) |
+| `RELAYER_EXECUTION_TIMING` | `--relayer.relayerExecutionTiming` | | `l1-checkpoint` by default. `l2-block` and `mempool` execute earlier, and others can then make the relayer lose money. See [When a request is executed](#when-a-request-is-executed) |
+| `RELAYER_MAX_EXPOSURE_WEI` | `--relayer.relayerMaxExposureWei` | | Required with the timings `l2-block` and `mempool`, and advisable with `l1-checkpoint`, which has no limit without it. Most that the relayer can lose on executions that are not paid, in wei. See [What the relayer can lose](#what-the-relayer-can-lose) |
 | `RELAYER_EXPOSURE_REFILL_ID` | `--relayer.relayerExposureRefillId` | | A value that was not used before forgives, once, what that limit has lost so far. Not set by default |
 | `RELAYER_MONITORING_WINDOW_S` | `--relayer.relayerMonitoringWindowS` | | How long to try a request. 24 hours by default |
 | `RELAYER_RETRY_INITIAL_DELAY_MS`, `RELAYER_RETRY_MAX_DELAY_MS` | `--relayer.relayerRetryInitialDelayMs`, `--relayer.relayerRetryMaxDelayMs` | | Wait after a failure of L1 or of the node: 1 second, which doubles up to 15 minutes |
@@ -434,11 +434,13 @@ If a transaction for a request reverts in a final block, the worker does not try
 
 | `timing` | A request can be executed once |
 |---|---|
-| `l2-block` (default) | An L2 block of the node has it |
-| `l1-checkpoint` | Its block is in a checkpoint that was mined on L1 |
-| `mempool` | Its L2 transaction is in the mempool of the node, or an L2 block has it. **It can lose money by design**, up to a limit that you have to set. See [Executions from the mempool](#executions-from-the-mempool) |
+| `l1-checkpoint` (default) | Its block is in a checkpoint that was mined on L1. The sender checks that again right before it signs and right before it sends, by the hash of the block |
+| `l2-block` | An L2 block of the node has it, even if it is not on L1. **Any proposer can make the relayer lose money**, up to a limit that you have to set |
+| `mempool` | Its L2 transaction is in the mempool of the node, or an L2 block has it. **Anyone can make the relayer lose money**, up to a limit that you have to set. See [Executions from the mempool](#executions-from-the-mempool) |
 
-**With `l2-block`, the relayer can pay for the execution of a request that never reaches L1.** Then it is not paid, because the L2 block was not in a checkpoint or was pruned. `l1-checkpoint` lowers that risk, but it is slower, and an L1 reorg can still remove the checkpoint.
+**With `l2-block`, a proposer can get L1 calls for free.** It sends the other nodes a block with a request for a call of its own, waits until a relayer executes it, and never publishes the checkpoint. The block is gone, and nobody pays the relayer. It can do that again each time that it is its turn. With `l1-checkpoint`, it has to publish the checkpoint first, with the attestations of the committee.
+
+**No timing makes the payment certain before the proof.** If an epoch is not proven in time, or an L1 reorg removes a checkpoint, all the executions of its requests that did not wait for the proof lose their payment at once. Their transactions can go in later blocks, but nothing forces that. So a [limit](#what-the-relayer-can-lose) is advisable with `l1-checkpoint` too.
 
 Whatever the timing, a request that needs a proof waits for it. This does not use L1, and the worker looks at the request again as soon as the node sees the proof or prunes a block.
 
@@ -541,41 +543,7 @@ With `RELAYER_EXECUTION_TIMING` set to `mempool`, the relayer also executes requ
 - **It may do something else in its block.** Public calls can depend on what comes before them, so the transaction can revert, or issue a request with other terms. That request has another ID, and the receipt of the relayer is not for it.
 - **The L1 call comes before the L2 transaction.** An app that expects the opposite order can break.
 
-So an app can get L1 calls for free. New apps and accounts cost nothing, so a limit per app would not help. What limits the loss is `RELAYER_MAX_EXPOSURE_WEI`, which is required. **Set it to an amount that you can lose in full**, because someone can make the relayer lose it on purpose.
-
-#### What the limit counts
-
-Before the relayer signs an execution whose payment is not proven on L1, it reserves the most that the transaction can cost: its gas limit at its highest fee. It saves that to disk first, and does not sign if the total would go over the limit. In this mode that includes requests that are already in an L2 block, since that block may never be proven, and exits in the block of their proof.
-
-Once a transaction is in a final L1 block, only what it did cost counts. A reservation is for one request ID, one account and one nonce, and this is what becomes of it:
-
-| State | What counts | Until |
-|---|---|---|
-| Reserved, but nothing was signed, because of an error or a crash | The most that it can cost | The payment of the request is proven in a final L1 block, the request can no longer be in an L2 block, or something else uses the nonce for good. Then it ends without a loss |
-| Signed, and its nonce is not used in a final L1 block. It does not matter if it missed its block, if the L2 transaction was dropped or if the request was paid | The most that it can cost | A final L1 block uses the nonce |
-| Another transaction used the nonce in a final L1 block | Nothing | |
-| It worked, in a final L1 block | What it cost | A final L1 block has the proof of the payment message of that exact ID. Then it ends without a loss |
-| **Lost**: it reverted, in a final L1 block | What it cost | The operator refills the limit |
-| **Lost**: it worked, but no L2 block can include the request any more, 24 hours after its last deadline in a final L2 block | What it cost | The operator refills the limit |
-| **Lost**: nobody knows what became of it, and the payment is proven or can no longer be | The most that it could cost | The operator refills the limit |
-
-Reservations with the same account and nonce count once, at the highest, since only one of their transactions can be mined. All others add up. An unknown one that is lost counts by itself.
-
-So a transaction that is never mined costs nothing in the end, but it takes its part of the limit until the account uses that nonce for something else. A request that is included with other terms has another ID, so what was spent on the first one is lost. The relayer only fails to know what became of a transaction if it ran without this mode in between, if you removed its account, or if you sent a transaction from the account yourself right then.
-
-**What is lost never comes back by itself**, not after a restart either. To use that part of the limit again, set `RELAYER_EXPOSURE_REFILL_ID` to a value that you did not use before, such as the date, and restart the node. The relayer then forgives what is lost at that moment, once per value, so it is safe to leave it set. What is still open stays. A higher `RELAYER_MAX_EXPOSURE_WEI` also gives more room.
-
-When the limit is reached, requests in the mempool wait for a block, and those in a block for its proof. After the proof they need no reservation.
-
-**The most that this mode can lose is the limit, plus what each refill forgave.** This is not in it:
-
-- Executions that were signed once the payment was proven on L1. They can still revert if someone else is first, as in any other mode. The relayer does not wait for the block of the proof to be final, so an L1 reorg can also undo a proof that it already trusted, and with it the payment.
-- The gas to [settle the requests](#what-it-costs), and changes in the price of AZTEC.
-- What was spent before the data directory was deleted or restored from an old copy. **Do not do either**, since the record of what was spent is there.
-- Other nodes or data directories with the same accounts. Each has a limit of its own.
-- What a remote signer sends by itself. If it answers too late, the relayer throws away what it signed and counts it as not signed.
-
-The record is for one L1 chain. With another one in the same data directory, the relayer does not start, and the error says so. Use a data directory for each chain.
+So an app can get L1 calls for free. New apps and accounts cost nothing, so a limit per app would not help. What limits the loss is `RELAYER_MAX_EXPOSURE_WEI`, which is required.
 
 #### What it checks
 
@@ -591,6 +559,44 @@ The node simulates one of these transactions at a time, and at most 16 per L2 sl
 
 The request is saved before anything is signed, as if its block had been pruned. When a block includes it, it goes on as any other, and is settled the same way. If the L1 transaction misses its block, the relayer tries again with the same account while the L2 transaction is pending, or once a block includes it.
 
+### What the relayer can lose
+
+An execution that does not wait for the proof of its L2 block spends ETH before the vault owes anything for it. `RELAYER_MAX_EXPOSURE_WEI` limits what all of them together can cost without being paid, for all the accounts of the relayer. With `l2-block` and `mempool` it is required, since others can make the relayer lose it on purpose. **Set it to an amount that you can lose in full.** With `l1-checkpoint` it is optional, and without it nothing limits what the relayer has at risk when an epoch is not proven. It has to have room for all the executions of the epochs that are not proven yet, or requests wait for their proof.
+
+#### What the limit counts
+
+Before the relayer signs an execution whose payment is not proven on L1, it reserves the most that the transaction can cost: its gas limit at its highest fee. It saves that to disk first, and does not sign if the total would go over the limit. That includes exits in the block of their proof. The limit never makes an execution earlier than the [timing](#when-a-request-is-executed) says.
+
+Once a transaction is in a final L1 block, only what it did cost counts. A reservation is for one request ID, one account and one nonce, and this is what becomes of it:
+
+| State | What counts | Until |
+|---|---|---|
+| Reserved, but nothing was signed, because of an error or a crash | The most that it can cost | The payment of the request is proven in a final L1 block, the request can no longer be in an L2 block, or something else uses the nonce for good. Then it ends without a loss |
+| Signed, and its nonce is not used in a final L1 block. It does not matter if it missed its block, if the L2 transaction was dropped or if the request was paid | The most that it can cost | A final L1 block uses the nonce |
+| Another transaction used the nonce in a final L1 block | Nothing | |
+| It worked, in a final L1 block | What it cost | A final L1 block has the proof of the payment message of that exact ID. Then it ends without a loss |
+| **Lost**: it reverted, in a final L1 block | What it cost | The operator refills the limit |
+| **Lost**: it worked, but no L2 block can include the request any more, 24 hours after its last deadline in a final L2 block | What it cost | The operator refills the limit |
+| **Lost**: nobody knows what became of it, and the payment is proven or can no longer be | The most that it could cost | The operator refills the limit |
+
+Reservations with the same account and nonce count once, at the highest, since only one of their transactions can be mined. All others add up. An unknown one that is lost counts by itself.
+
+So a transaction that is never mined costs nothing in the end, but it takes its part of the limit until the account uses that nonce for something else. A request that is included with other terms has another ID, so what was spent on the first one is lost. The relayer only fails to know what became of a transaction if it ran without a limit in between, if you removed its account, or if you sent a transaction from the account yourself right then.
+
+**What is lost never comes back by itself**, not after a restart either. To use that part of the limit again, set `RELAYER_EXPOSURE_REFILL_ID` to a value that you did not use before, such as the date, and restart the node. The relayer then forgives what is lost at that moment, once per value, so it is safe to leave it set. What is still open stays. A higher `RELAYER_MAX_EXPOSURE_WEI` also gives more room.
+
+When the limit is reached, requests in the mempool wait for a block, and those in a block for its proof. After the proof they need no reservation.
+
+**The most that unpaid executions can cost is the limit, plus what each refill forgave.** This is not in it:
+
+- Executions that were signed once the payment was proven on L1. They can still revert if someone else is first. The relayer does not wait for the block of the proof to be final, so an L1 reorg can also undo a proof that it already trusted, and with it the payment.
+- The gas to [settle the requests](#what-it-costs), and changes in the price of AZTEC.
+- What was spent before the data directory was deleted or restored from an old copy. **Do not do either**, since the record of what was spent is there.
+- Other nodes or data directories with the same accounts. Each has a limit of its own.
+- What a remote signer sends by itself. If it answers too late, the relayer throws away what it signed and counts it as not signed.
+
+The record is for one L1 chain. With another one in the same data directory, the relayer does not start, and the error says so. Use a data directory for each chain.
+
 ### Metrics and alerts
 
 | Metric | What it says |
@@ -604,8 +610,8 @@ The request is saved before anything is signed, as if its block had been pruned.
 | `aztec.relayer.execution.outcome_count` | Final outcomes, in `aztec.status`: `included`, `reverted`, `lost` if someone else executed the request, or `missed` if another transaction used the nonce |
 | `aztec.relayer.execution.cost` | ETH paid in fees, by outcome |
 | `aztec.relayer.execution.income` | What the vault owes for the executions, in ETH |
-| `aztec.relayer.exposure.amount` | With the timing `mempool`: what the [limit](#what-the-limit-counts) has, in ETH, by `aztec.status`: `open` for what is at risk now, `lost` for what was spent and will not be paid, with the unknown ones at the most that they could cost, until the operator refills it, and `free`. An alert on `lost` says that someone is not paying, and with `free` near 0 the relayer executes nothing before a proof |
-| `aztec.relayer.exposure.outcome_count` | Final outcomes of the executions from the mempool, in `aztec.status`: `paid`, `unpaid`, `reverted`, `not-executed` or `unknown` |
+| `aztec.relayer.exposure.amount` | With `RELAYER_MAX_EXPOSURE_WEI`: what the [limit](#what-the-limit-counts) has, in ETH, by `aztec.status`: `open` for what is at risk now, `lost` for what was spent and will not be paid, with the unknown ones at the most that they could cost, until the operator refills it, and `free`. An alert on `lost` says that someone is not paying, and with `free` near 0 the relayer executes nothing before a proof |
+| `aztec.relayer.exposure.outcome_count` | Final outcomes of the executions that the limit counted, in `aztec.status`: `paid`, `unpaid`, `reverted`, `not-executed` or `unknown` |
 | `aztec.relayer.account.free_count` | Accounts that can sign now |
 | `aztec.relayer.account.unresolved_age` | L1 blocks since the target of the oldest transaction whose nonce is not used, or 0 if there is none |
 | `aztec.l1_publisher.balance`, `aztec.l1_publisher.sends_affordable` | Funds of each account, with `relayer` in `aztec.l1_tx.scope` |
@@ -765,7 +771,7 @@ While the relayer cannot read L1 or the store, all of them except `is_done` keep
 
 ### How to retire a relayer
 
-1. Set `RELAYER_EXECUTION_ROUTE` to `none` and restart the node, so that it does not execute more requests. If it collects the tips of a prover, stop that prover too.
+1. Set `RELAYER_EXECUTION_ROUTE` to `none` and restart the node, so that it does not execute more requests. Remove the settings that only matter for executions, which it rejects then: `RELAYER_PRIVATE_RPC_URL`, `RELAYER_MAX_EXPOSURE_WEI`, `RELAYER_EXPOSURE_REFILL_ID` and `RELAYER_EXECUTION_TIMING`. If it collects the tips of a prover, stop that prover too.
 2. Leave the relayer on, with its accounts and its data directory, until `aztec.relayer.settlement.is_done` has been 1 for an hour. A tip only counts once the proof that won it is final on L1, which takes about 15 minutes.
 
 What costs more gas than it is worth is not settled or collected, nor is what the [screening](#screening-of-settlements) leaves out, so `is_done` can stay at 0. In that case `pending_count` is equal to `open_count`, and `owed` is what you give up if you stop. Tips worth less than 40,000 gas do not count, so do not stop the relayer while gas is much more expensive than usual.

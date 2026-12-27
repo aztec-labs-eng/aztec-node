@@ -471,13 +471,21 @@ describe('relayer configuration', () => {
       expect(resolve(privateRoute('http://localhost:1234')).sender!.route.type).toEqual('private');
     });
 
-    it('can only lose something if the operator accepts it', () => {
-      expect(resolve({}).exposure).toBeUndefined();
-      const limits = { relayerMaxExposureWei: 5n, relayerExposureRefillId: 'a' };
-      const { exposure, worker } = resolve({ relayerExecutionTiming: 'mempool', ...limits });
-      expect(exposure).toEqual({ maxExposureWei: 5n, refillId: 'a' });
-      expect(worker.timing).toEqual('mempool');
+    it('waits for the checkpoint, without a limit, unless the operator says otherwise', () => {
+      const { exposure, worker } = resolve({});
+      expect(exposure).toBeUndefined();
+      expect(worker.timing).toEqual('l1-checkpoint');
     });
+
+    it.each(['l1-checkpoint', 'l2-block', 'mempool'] as const)(
+      'limits what it can lose with the timing %s, which stays as it is',
+      relayerExecutionTiming => {
+        const limits = { relayerMaxExposureWei: 5n, relayerExposureRefillId: 'a' };
+        const { exposure, worker } = resolve({ relayerExecutionTiming, ...limits });
+        expect(exposure).toEqual({ maxExposureWei: 5n, refillId: 'a' });
+        expect(worker.timing).toEqual(relayerExecutionTiming);
+      },
+    );
 
     it.each<[string, Partial<NodeConfig>, RegExp]>([
       ['no route', { relayerExecutionRoute: undefined }, /RELAYER_EXECUTION_ROUTE/],
@@ -497,6 +505,7 @@ describe('relayer configuration', () => {
       ['no minimum profit', { relayerMinProfitWei: undefined }, /RELAYER_MIN_PROFIT_WEI/],
       ['a negative minimum profit', { relayerMinProfitWei: -1n }, /RELAYER_MIN_PROFIT_WEI/],
       ['the mempool without a limit', { relayerExecutionTiming: 'mempool' }, /RELAYER_MAX_EXPOSURE_WEI/],
+      ['any L2 block without a limit', { relayerExecutionTiming: 'l2-block' }, /RELAYER_MAX_EXPOSURE_WEI/],
       [
         'the mempool with a limit of nothing',
         { relayerExecutionTiming: 'mempool', relayerMaxExposureWei: 0n },
@@ -512,8 +521,13 @@ describe('relayer configuration', () => {
         },
         /RELAYER_EXECUTION_ROUTE/,
       ],
-      ['a limit that is not used', { relayerMaxExposureWei: 1n }, /RELAYER_MAX_EXPOSURE_WEI has no effect/],
-      ['a refill that is not used', { relayerExposureRefillId: 'a' }, /RELAYER_EXPOSURE_REFILL_ID has no effect/],
+      ['a limit of nothing', { relayerMaxExposureWei: 0n }, /RELAYER_MAX_EXPOSURE_WEI/],
+      [
+        'a limit without a route',
+        { relayerMaxExposureWei: 1n, relayerExecutionRoute: 'none', relayerMinProfitWei: undefined },
+        /RELAYER_MAX_EXPOSURE_WEI has no effect/,
+      ],
+      ['a refill without a limit', { relayerExposureRefillId: 'a' }, /RELAYER_EXPOSURE_REFILL_ID has no effect/],
       ['a window that is too long', { relayerMonitoringWindowS: 30 * 24 * 3600 }, /monitoring window/],
       ['a first delay above the longest', { relayerRetryInitialDelayMs: 2, relayerRetryMaxDelayMs: 1 }, /retry delay/],
       ['no executors', { relayerExecutionAuthorityIds: [] }, /authority IDs/],

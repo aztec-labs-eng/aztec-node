@@ -63,7 +63,7 @@ import type { RelaySettlementConfig } from '../settlement-config.js';
 import { SettlementTracker } from '../settlement-tracker.js';
 import { SettlementWorker } from '../settlement-worker.js';
 import { VaultSender } from '../vault-sender.js';
-import { resolveRelayWorkerConfig } from '../worker-config.js';
+import { type RelayTiming, resolveRelayWorkerConfig } from '../worker-config.js';
 import type { TestL2Chain } from './l2_chain.js';
 import type { TestOxideChain } from './oxide_deployment.js';
 import type { RelayL1 } from './relay_l1.js';
@@ -96,7 +96,9 @@ export type TestOperatorOptions = {
   provingJobs?: EpochProvingJobSource;
   /** Proves part of an epoch if tips pay for it, with that prover. */
   partialProofs?: { prover: DiscretionaryProofSource; config: PartialProofsConfig };
-  /** What it can lose on requests that no block has yet. By default, it waits for a block with each request. */
+  /** When it executes requests. By default, once a block has them. */
+  timing?: RelayTiming;
+  /** What it can lose. By default, there is no limit. The timing `mempool` needs one. */
   exposure?: ExposureLedgerOptions;
   /** Whether it executes requests, which is the default. Otherwise it only settles and records proofs. */
   isExecuting?: boolean;
@@ -161,7 +163,7 @@ export class TestOperator {
     return this.getRelayer().tracker.requests;
   }
 
-  /** What it has at risk, what it lost for good and what is left. Undefined if it only executes requests in blocks. */
+  /** What it has at risk, what it lost for good and what is left. Undefined if nothing limits it. */
   public getExposure() {
     return this.getRelayer().exposure?.getTotals();
   }
@@ -348,7 +350,7 @@ export class TestOperator {
       log,
       pollIntervalMs,
     });
-    const workerConfig = resolveRelayWorkerConfig(this.options.exposure && { timing: 'mempool' });
+    const workerConfig = resolveRelayWorkerConfig({ timing: this.options.timing ?? 'l2-block' });
     const createWorker = () => {
       const hasEarlyLookups = provingJobs !== undefined;
       const lookups = createArgsLookups(
@@ -356,23 +358,26 @@ export class TestOperator {
         { tracker, chain: oxideChain, outbox, getL1State, hasEarlyLookups, connect, dateProvider, log },
       );
       const assembler = new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup });
+      const { timing } = workerConfig;
       const pending: PendingRequests | undefined =
-        exposure &&
-        new PendingRequests({
-          txSource: pendingTxSource,
-          blockSource,
-          executionAuthorityIds: workerConfig.executionAuthorityIds,
-          canRisk: () => (exposure.getTotals()?.free ?? 0n) > 0n,
-          isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
-          dateProvider,
-          log,
-          pollIntervalMs,
-        });
+        timing === 'mempool'
+          ? new PendingRequests({
+              txSource: pendingTxSource,
+              blockSource,
+              executionAuthorityIds: workerConfig.executionAuthorityIds,
+              canRisk: () => (exposure?.getTotals()?.free ?? 0n) > 0n,
+              isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
+              dateProvider,
+              log,
+              pollIntervalMs,
+            })
+          : undefined;
       const sender: L1RelaySender = new L1RelaySender({
         pool,
         tracker,
         spendLimit: exposure,
         pending,
+        checkpoints: timing === 'l1-checkpoint' ? blockSource : undefined,
         transport: createRelayTransport({ type: 'ordinary' }, client),
         minProfitWei: 0n,
         metrics: senderMetrics,

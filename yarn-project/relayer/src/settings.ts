@@ -45,7 +45,7 @@ export type RelayerSettings = RelayerAccounts & {
   worker: RelayWorkerConfig;
   /** Unset if the relayer does not execute requests. */
   sender?: RelaySenderConfig;
-  /** What the relayer can lose on executions from the mempool. Unset if it waits for a block with each request. */
+  /** What the relayer can lose on executions that are not paid. Unset if nothing limits it. */
   exposure?: ExposureLedgerOptions;
   /** Unset if the relayer does not look at the addresses that take part in its calls, nor at who else it pays. */
   screening?: RelayScreeningConfig;

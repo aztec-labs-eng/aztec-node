@@ -4,6 +4,7 @@ import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import { assertOuterGasLimit } from '@aztec-labs/relay-lib';
+import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 
 import type { AssembledRelayCall, RelayCall } from './call-assembler.js';
 import {
@@ -25,6 +26,7 @@ import { computeFeesAfterProof, computeRelayFees, getReplaceableAttempts } from 
 import type { RelaySendResult, RelaySendSlot, RelaySender } from './relay-sender.js';
 import type { RelayTransport } from './relay-transport.js';
 import type { RelayRequestStore } from './request-store.js';
+import type { RelayRequestInclusion } from './request.js';
 import { TransactionDispatcher } from './transaction-dispatcher.js';
 import { getExecutionWorkKey } from './work-keys.js';
 
@@ -82,6 +84,8 @@ export type L1RelaySenderDeps = {
   spendLimit?: RelaySpendLimit;
   /** Checks the transactions that are still in the mempool of L2. Their requests are not executed without this. */
   pending?: Pick<PendingRequests, 'confirm'>;
+  /** The L2 chain of the node, if requests can only be executed while their blocks are in checkpoints on L1. */
+  checkpoints?: Pick<L2BlockSource, 'getL2Tips' | 'getBlockData'>;
   metrics: Pick<RelaySenderMetrics, 'recordSent'>;
   dateProvider: DateProvider;
   log: Logger;
@@ -197,6 +201,7 @@ export class L1RelaySender implements RelaySender {
   ): Promise<SignedBundleTransaction> {
     const { tracker, pool } = this.deps;
     const { call } = prepared.projected;
+    await this.confirmRequest(call);
     this.checkBeforeSigning(call, prepared.price);
     const tx = unwrapRelayResult(
       await prepared.getTransactionToSign(lease.address, tracker.requests, targetBlockNumber),
@@ -317,7 +322,7 @@ export class L1RelaySender implements RelaySender {
       { ...tx.value, role: 'execution', work },
       prepared.call.state,
       signal,
-      () => this.confirmPending(prepared.call),
+      () => this.confirmRequest(prepared.call),
     );
     if (delivery) {
       metrics.recordSent(delivery.status);
@@ -329,7 +334,7 @@ export class L1RelaySender implements RelaySender {
   private async getTransactionToSign(lease: RelayPublisherLease, prepared: PreparedRelayCall) {
     const { call, price, maxSpend } = prepared;
     // Can take a while, so it goes before the rest.
-    await this.confirmPending(call);
+    await this.confirmRequest(call);
     this.checkBeforeSigning(call, price);
     // Reads L1, so that the prices above are still those of the last block.
     const tx = unwrapRelayResult(await prepared.getTransactionToSign(lease.address, this.deps.tracker.requests));
@@ -341,16 +346,36 @@ export class L1RelaySender implements RelaySender {
     return this.dispatcher.isSigning(getExecutionWorkKey(id));
   }
 
-  /** Checks again the L2 transaction of a request, if no block has it. Throws a RelayRejectedError if it changed. */
-  private async confirmPending({ request: { id, txHash, inclusion } }: RelayCall): Promise<void> {
-    if (inclusion) {
-      return;
-    }
+  /**
+   * Checks again that the L2 chain has a request where the timing of the operator needs it.
+   * @throws RelayRejectedError if it does not any more.
+   */
+  private async confirmRequest({ request: { id, txHash, inclusion } }: RelayCall): Promise<void> {
     const { pending, spendLimit } = this.deps;
+    if (inclusion) {
+      return this.confirmCheckpoint(inclusion);
+    }
     if (!pending || !spendLimit) {
       throw new RelayRejectedError('invalid-request', 'when-proven', `Transaction ${txHash} is not in a block`);
     }
     await pending.confirm(id, txHash);
+  }
+
+  /** Checks that the last checkpoints on L1 have the block of a request, unless the operator does not wait for them. */
+  private async confirmCheckpoint({
+    blockNumber,
+    blockHash,
+  }: Pick<RelayRequestInclusion, 'blockNumber' | 'blockHash'>): Promise<void> {
+    const { checkpoints } = this.deps;
+    if (!checkpoints) {
+      return;
+    }
+    // The block goes last, since what replaces a checkpoint that was pruned can have as many blocks but not this one.
+    const { checkpointed } = await checkpoints.getL2Tips();
+    const block = await checkpoints.getBlockData({ number: blockNumber });
+    if (blockNumber > checkpointed.block.number || block?.blockHash.toString() !== blockHash) {
+      throw new RelayRejectedError('stale', 'new-state', `No checkpoint on L1 has L2 block ${blockNumber} any more`);
+    }
   }
 
   private async checkSpend(call: RelayCall, sender: EthAddress, { maxFeePerGas }: L1Fees): Promise<void> {

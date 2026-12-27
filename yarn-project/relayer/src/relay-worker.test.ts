@@ -135,7 +135,7 @@ describe('RelayWorker', () => {
       simulator: new RelayCallSimulator(screen && { screen: (...params) => screen!(...params) }),
       blockSource,
       getL1State: () => CanonicalL1State.latest(client, l1.contracts, SLOT_S),
-      config: resolveRelayWorkerConfig(config),
+      config: resolveRelayWorkerConfig({ timing: 'l2-block', ...config }),
       telemetry,
       dateProvider,
       // The tests say when to look for work.
@@ -264,8 +264,8 @@ describe('RelayWorker', () => {
       });
     });
 
-    it('waits for the checkpoint to be on L1 if the operator prefers so', async () => {
-      await start({ timing: 'l1-checkpoint' });
+    it('waits for the checkpoint to be on L1 unless the operator says otherwise', async () => {
+      await start({ timing: resolveRelayWorkerConfig().timing });
       const [first, second] = [await addRequest(), await addRequest()];
       await mine();
       expect(sender.calls).toEqual([]);

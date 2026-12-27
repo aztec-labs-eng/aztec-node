@@ -48,7 +48,7 @@ export type SettlementWorkerDeps = {
   /** Says who else can be paid. Unset if the operator does not screen anything. */
   payeeScreener?: PayeeScreener;
   pool: Pick<RelayPublisherPool, 'attempts'>;
-  /** Has to know what used a nonce before the journal forgets it. Unset if nothing is executed from the mempool. */
+  /** Has to know what used a nonce before the journal forgets it. Unset if nothing limits what the relayer can lose. */
   exposure?: Pick<ExposureTracker, 'recordOutcomes'>;
   /** Takes the state of the last L1 block, and of the last final one. */
   getL1State: () => Promise<CanonicalL1State>;

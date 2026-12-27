@@ -40,7 +40,7 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
   });
 
   const start = async (maxExposureWei = LIMIT) =>
-    (alice = await network.addOperator('alice', { exposure: { maxExposureWei } }));
+    (alice = await network.addOperator('alice', { timing: 'mempool', exposure: { maxExposureWei } }));
 
   const getExecutionsSent = async (operator = alice) =>
     (await operator.getSent()).filter(({ action }) => action === 'execute');
@@ -113,6 +113,30 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
       reserved: 0n,
     });
   });
+
+  it.each(['l2-block', 'l1-checkpoint'] as const)(
+    'does not execute one earlier than the timing %s because of a limit',
+    async timing => {
+      alice = await network.addOperator('alice', { timing, exposure: { maxExposureWei: LIMIT } });
+      const request = await network.addPendingRequest('execution');
+      await network.mine(2);
+      expect(network.simulatedTxs).toEqual([]);
+      await expect(alice.getSent()).resolves.toEqual([]);
+
+      await network.includeTx(request.txHash);
+      if (timing === 'l1-checkpoint') {
+        await network.mine(2);
+        await expect(alice.getSent()).resolves.toEqual([]);
+        await network.checkpoint();
+      }
+      await network.act();
+      await expect(getExecutionsSent()).resolves.toHaveLength(1);
+      expect(alice.getExposure()!.open).toBeGreaterThan(0n);
+      await network.mineUntil(() => network.isExecuted(request), 'the execution');
+      await settle(request);
+      expect(alice.getExposure()).toEqual({ open: 0n, lost: 0n, free: LIMIT });
+    },
+  );
 
   it('loses for good what one that is never paid costs, until the operator forgives it', async () => {
     await start();
@@ -272,7 +296,7 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
     await alice.destroy();
 
     const limit = (cost * 3n) / 2n;
-    alice = await network.addOperator('alice again', { exposure: { maxExposureWei: limit } });
+    alice = await network.addOperator('alice again', { timing: 'mempool', exposure: { maxExposureWei: limit } });
     const requests = await Promise.all(times(4, () => network.addPendingRequest('execution')));
     await network.act();
     await expect(getExecutionsSent()).resolves.toHaveLength(1);
@@ -295,7 +319,7 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
 
   it('pays one of two relayers that try at once, and both know what they lost', async () => {
     await start();
-    const bob = await network.addOperator('bob', { exposure: { maxExposureWei: LIMIT } });
+    const bob = await network.addOperator('bob', { timing: 'mempool', exposure: { maxExposureWei: LIMIT } });
     const request = await network.addPendingRequest('execution');
     await network.act();
     await expect(getExecutionsSent(alice)).resolves.toHaveLength(1);
