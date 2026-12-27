@@ -32,6 +32,14 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### A relayer in a node that also proves looks up arguments before the proof lands
+
+Relay requests whose arguments come from a server or from an Oxide enclave now have them ready when their proof is on L1, if the prover is in the same node. Nothing is executed before the proof. The servers get the same number of requests as before at most, and some of them earlier. A relayer without a prover in its node does not change.
+
+New metrics: `aztec.relayer.lookup.at_proof_count` says how many lookups were `ready`, `running` or `missing` when the proof landed, and the histograms `aztec.relayer.proof.wait` and `aztec.relayer.execution.proof_delay` have the L1 blocks from a checkpoint to its proof and from there to the execution. `aztec.relayer.outbound.request_count` has a new `aztec.status`, `preempted`, for early requests that gave their place to another.
+
+**Migration**: none. There is no setting for this.
+
 ### `prover_getJobs` returns the range of checkpoints that each job proves
 
 Each job in the answer of the `prover_getJobs` admin JSON-RPC method can now also have `kind`, which is `full` or `partial`, `fromCheckpoint`, `toCheckpoint` and `endArchiveRoot`, the root of the archive after the last of those checkpoints. They are optional, and `aztec prover get-jobs` prints them too.

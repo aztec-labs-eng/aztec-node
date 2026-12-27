@@ -186,7 +186,7 @@ Some requests leave part of the arguments of their call to the relayer, such as 
 
 Calls to resolvers only go to the L1 RPC of the node, which executes them without a transaction. Requests to servers tell strangers the IP address of the node and what it is about to execute, so the operator has to turn them on. A payload type that is off is left alone. A resolver that asks for a gateway while servers are off fails without any request.
 
-**The inputs are the same for all handlers.** `RelayCallAssembler.prepareLookup` makes them from the blocks where the node has the request and each of its messages, once L1 has the roots that they need. Before that, it does all the checks of a call that do not need the arguments, including that the longest ones fit. `relay-lib` encodes the inputs as JSON or for the contract.
+**The inputs are the same for all handlers.** `RelayCallAssembler.prepareLookup` makes them from the blocks where the node has the request and each of its messages, once L1 has the roots that they need. [In a prover node](#lookups-before-the-proof), a lookup can also start earlier. Before it makes them, it does all the checks of a call that do not need the arguments, including that the longest ones fit. `relay-lib` encodes the inputs as JSON or for the contract.
 
 **All the calls of a lookup in L1 are pinned to one block**, by its hash. A resolver can ask for gateways four times. The relayer checks that each lookup is of that contract and for the data that it was called with before it sends anything. It tries the gateways in order, up to 8. A status of 4xx ends the lookup, and after another error comes the next one. Each call has a limit of 16 million gas, and up to 256 KiB of result.
 
@@ -216,6 +216,30 @@ If L1 itself fails during a lookup, the code is `unavailable` as for any other c
 
 To add a handler, implement `ArgsHandler` and register it by payload type in `createArgsLookups`. `lookUp` gets the request, the inputs, the L1 block and a signal, and returns the arguments, with an optional check that they are still valid, or throws a `RelayRejectedError`. It has to check their length with `assertArgsFit`. If it sends anything to a server of an app, it has to be through the `OutboundClient` of the relayer.
 
+### Lookups before the proof
+
+A request that needs a proof can wait for it for a long time, and its lookup would only start once the proof is on L1. **If the node also runs a prover, the relayer looks up the arguments while the proof is being made**, so that the request can be executed as soon as it lands. There is no setting for this. A relayer without a prover in the same process works as if it did not exist: it does not ask other provers for their jobs, although the answer of `prover_getJobs` has all that it would need for that.
+
+`EarlyLookups` follows the jobs of the prover. For each request that waits, it takes the job that ends first among those that cover the last message that is not proven yet, or the request itself if it needs that. It computes the witnesses for exactly the checkpoints of that job, and only if they are on L1, their last archive is the one of the job, and their root is the one in the header of the last checkpoint.
+
+**None of this can reach a transaction.** These `ProjectedWitnesses` have a type that nothing that builds a call takes, and they only go into the inputs of the lookup. After the proof, the worker prepares the request from the start, with the root that is on L1. It uses what was looked up only if its inputs are the same, and if the handler still accepts it on that L1 block. If a shorter or a longer proof lands first, or a reorg changes any block, the inputs are others and the worker looks up again.
+
+| Handler | Can start |
+|---|---|
+| Oxide withdrawal | Once the checkpoints of the job are on L1. An enclave signs for any archive, and the portal only takes one that is proven |
+| Plain HTTP | Once the prover has the proof and is sending it, since the result can only be used for a minute |
+| L1 resolver | Never. Its contract may read the roots, and they are not there before the proof |
+
+An early lookup does the same checks as any other first, and never takes something from the requests that can be executed:
+
+- **Attempts.** There are up to 2 early lookups for a request, and they always leave the reserved ones. All of them count in the 8 of the request.
+- **Lookups at once.** They only start in places that nobody uses, up to half of those of the handler. If the worker needs a place, it stops one of them. If it needs the same lookup, it waits for the one that is running, and starts another only if that one fails.
+- **Requests to servers.** They lose their place in the limits as soon as another request needs it, and only use half of the burst of a destination.
+- **Results.** They have 32 of the 128 places in memory.
+- **Work.** Up to about 32 units per L1 block, apart from those of the worker, and 32 requests per second to look at.
+
+So the worst that someone can do with them is to delay the requests to one destination by the 2.5 seconds that 5 requests take from its rate, or their own request by the time limit of a lookup, if their server does not answer.
+
 ### Withdrawals from Oxide
 
 An Oxide portal pays a withdrawal with a signature of an enclave that its registry on L1 has. The request calls `OxideWithdrawalAdapter`, and the relayer adds the witness of the message and the signature. The [client](../oxide-relay/README.md) has the protocol of the enclaves.
@@ -225,11 +249,11 @@ An Oxide portal pays a withdrawal with a signature of an enclave that its regist
 1. The call is to the adapter that the relayer knows and to its only function, and the arguments fit.
 2. The portal is of the rollup, the version and the Outbox of the node, and has not paid the withdrawal. If it is frozen, the message is from before that.
 3. The L2 token of the portal authorized that withdrawal in the transaction of the message, and that message is the one of the request.
-4. The node has the witnesses that the enclave needs, for the archive after the last proven checkpoint, or the one where the portal was frozen.
+4. The node has the witnesses that the enclave needs, for the archive after the last proven checkpoint, or the one where the portal was frozen. Before a proof, it is the archive after the last checkpoint of that proof, and L1 has to have it already.
 5. The signing and encryption keys that the fleet returns are the ones in the registry of the portal. A fleet of another portal does not get further, and until here it has received nothing about the withdrawal.
 6. What the enclave signs is that withdrawal and archive, and the signature is of that enclave.
 
-A signature has no deadline. It is valid while L1 has the same archive after the checkpoint and the registry has the enclave, so the relayer uses it again for all the attempts of the next hour, and checks both on the block of each one. While it waits for an enclave, it looks at the archive every 12 seconds. If L1 replaces it, the request to the enclave ends, and the next lookup asks for a signature of the new one.
+A signature has no deadline. It is valid while L1 has the same archive after the checkpoint and the registry has the enclave, so the relayer uses it again for all the attempts of the next hour, and checks both on the block of each one, and that the checkpoint is proven. While it waits for an enclave, it looks at the archive every 12 seconds. If L1 replaces it, the request to the enclave ends, and the next lookup asks for a signature of the new one.
 
 | Limit | Value |
 |---|---|
@@ -257,7 +281,7 @@ Some requests need arguments from a server, and the app chooses its URL, directl
 | Time | 5 seconds from the DNS lookup to the last byte of the response |
 | Size | 256 KiB for the body to send, 256 KiB for the one of the response, also if it is an error, and 16 KiB for its headers. The connection closes if it receives 32 KiB more than the body can have. Compressed bodies are never read, so a compressed success is rejected, and a compressed error only has its status and headers. Responses are small, and there is nothing to gain from decompressing what a stranger sends |
 
-**Attempts.** A relay request has 8 in its whole life, over all its servers, retries and callbacks. The store records each before the request leaves, so neither a crash nor a reorg gives more. A lookup before the relay request can be executed leaves one for later. A handler can send its requests with a profile that has another time, size and number of attempts to leave, and places of its own among the 32. The record goes away with the relay request, so one that the store dropped because it was full starts again if another block includes it.
+**Attempts.** A relay request has 8 in its whole life, over all its servers, retries and callbacks. The store records each before the request leaves, so neither a crash nor a reorg gives more. A lookup [before the proof](#lookups-before-the-proof) of the relay request leaves one for later. A handler can send its requests with a profile that has another time, size and number of attempts to leave, and places of its own among the 32. The record goes away with the relay request, so one that the store dropped because it was full starts again if another block includes it.
 
 **Limits for all apps together.** There are 32 requests at a time at most, 4 for the same app and 8 to the same destination, and each destination gets 2 per second after a burst of 10. The client never waits: a request over a limit fails with `busy`, says when to come back, and does not use up an attempt. A destination is a registrable domain, since whoever has a domain can make any number of names under it. It comes from the public suffix list, with its private suffixes too:
 
@@ -430,7 +454,7 @@ Requests come from strangers, and one that fails costs them only an L2 transacti
 
 - **Per L1 block**, the worker does 32 units of work. Trying a request that pays enough is one, and each message to prove is one more, including its own if it needs that proof. If the relayer tried to execute it before, looking up what happened is one more. Starting a lookup of arguments is one more too, and the request counts again when it has them. The last request that starts can go over the limit.
 - **Without enough payment**, a request is rejected before the worker looks for its messages. It is not work, unless only the fee of the protocol makes the payment too low, since that takes a read of L1 and counts as one. Nor does the worker notice then if someone else executed the request, unless the relayer had tried to. The store keeps it until it pays enough or its deadline passes. What a request pays is an upper bound here, so one can still pay too little in its simulation.
-- **While it waits for a proof**, a request is not work either.
+- **While it waits for a proof**, a request is not work either. [Lookups before the proof](#lookups-before-the-proof) have a limit of their own.
 - **Per poll**, it looks at 32 requests, including those that turn out to wait for a proof or to pay too little. A flood of new requests can delay others by the time that it takes to look at each once.
 - **Per request**, the wait after each failure is longer than the last.
 - **Without a free account**, it does not read L1 or assemble calls.
@@ -478,6 +502,9 @@ The `ExecutionFollower` reports the outcome of each transaction once it is in a 
 
 | Metric | What it says |
 |---|---|
+| `aztec.relayer.lookup.at_proof_count` | Requests that waited for a proof and could have a [lookup before it](#lookups-before-the-proof), with how it was after the proof in `aztec.status`: `ready`, `running` or `missing` |
+| `aztec.relayer.proof.wait` | Histogram of the L1 blocks from the checkpoint that an execution needed to the first proof that covers it |
+| `aztec.relayer.execution.proof_delay` | Histogram of the L1 blocks from that proof to the execution. 0 if they are in the same block |
 | `aztec.relayer.execution.queue_count` | Requests that may still be executed |
 | `aztec.relayer.execution.rejected_count` | Times that a request could not be executed, with the code in `aztec.error_type`, such as `unprofitable` |
 | `aztec.relayer.execution.sent_count` | Transactions sent, with what the endpoint said in `aztec.status`: `accepted`, `refused` or `unknown` |
@@ -487,6 +514,8 @@ The `ExecutionFollower` reports the outcome of each transaction once it is in a 
 | `aztec.relayer.account.free_count` | Accounts that can sign now |
 | `aztec.relayer.account.unresolved_age` | L1 blocks since the target of the oldest transaction whose nonce is not used, or 0 if there is none |
 | `aztec.l1_publisher.balance`, `aztec.l1_publisher.sends_affordable` | Funds of each account, with `relayer` in `aztec.l1_tx.scope` |
+
+The first three are only there in a node with a prover. The two histograms only count final executions of this relayer, and a log for each one has the exact L1 blocks and the positions in them.
 
 A transaction that failed for good while the node was down is not in the outcomes. The relayer logs a warning when an execution fails, when no account has been free for 5 minutes, and when a nonce has had a transaction that was not mined for 50 L1 blocks. It logs an error when none of its accounts can pay for a transaction of 1,000,000 gas.
 
