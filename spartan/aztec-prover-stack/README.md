@@ -78,7 +78,7 @@ You need the relay vault of the network, and a node version with `RELAYER_PARTIA
 
 ### Go back
 
-1. In one commit, set `enabled` to `true` in `PROVER_OXIDE_SIDECAR`, `partial_proofs.enabled` to `false` and `execution_route` to `none` in `PROVER_RELAYER`, and remove `proof_forwarder_address`, and also `RELAYER_EXECUTION_TIMING`, `RELAYER_MAX_EXPOSURE_WEI` and `RELAYER_EXPOSURE_REFILL_ID` from `env`, which the node rejects with that route. If you used the route `private`, also remove `secret_name`, or name another Secret without `RELAYER_PRIVATE_RPC_URL`, because the node rejects that variable with another route. Do not edit the Secret in place, since the node that still runs needs it if it restarts. Then deploy.
+1. In one commit, set `enabled` to `true` in `PROVER_OXIDE_SIDECAR`, `partial_proofs.enabled` to `false` and `execution_route` to `none` in `PROVER_RELAYER`, and remove `proof_forwarder_address`, and also `RELAYER_EXECUTION_TIMING`, `RELAYER_MAX_EXPOSURE_WEI`, `RELAYER_EXPOSURE_REFILL_ID` and `RELAYER_PRIVATE_RPC_FAST` from `env`, which the node rejects with that route. If you used the route `private`, also remove `secret_name`, or name another Secret without `RELAYER_PRIVATE_RPC_URL`, because the node rejects that variable with another route. Do not edit the Secret in place, since the node that still runs needs it if it restarts. Then deploy.
 2. The relayer stays on without its scheduler, to collect what it is owed. This works together with the sidecar.
 3. Turn the relayer off once `aztec.relayer.settlement.is_done` has been 1 for an hour. See [how to retire a relayer](../../yarn-project/relayer/README.md#how-to-retire-a-relayer).
 
