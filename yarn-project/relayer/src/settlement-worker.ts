@@ -10,6 +10,7 @@ import { type Hex, encodeFunctionData, isAddressEqual, parseEventLogs } from 'vi
 
 import { aztecToWei } from './call-price.js';
 import { describeError } from './errors.js';
+import type { ExposureTracker } from './exposure-tracker.js';
 import type { CanonicalL1State } from './l1-state.js';
 import type { OwedSummary, SettlementMetrics, VaultTransactionOutcome } from './metrics.js';
 import type { PayeeScreener, PayeeStatus } from './payee-screener.js';
@@ -47,6 +48,8 @@ export type SettlementWorkerDeps = {
   /** Says who else can be paid. Unset if the operator does not screen anything. */
   payeeScreener?: PayeeScreener;
   pool: Pick<RelayPublisherPool, 'attempts'>;
+  /** Has to know what used a nonce before the journal forgets it. Unset if nothing is executed from the mempool. */
+  exposure?: Pick<ExposureTracker, 'recordOutcomes'>;
   /** Takes the state of the last L1 block, and of the last final one. */
   getL1State: () => Promise<CanonicalL1State>;
   getFinalL1State: () => Promise<CanonicalL1State>;
@@ -211,7 +214,7 @@ export class SettlementWorker implements RelayerComponent {
 
   /** Reports the transactions to the vault with a final outcome, which nobody needs any more. */
   private async followAttempts(): Promise<void> {
-    const { pool, settlements, metrics, log } = this.deps;
+    const { pool, exposure, settlements, metrics, log } = this.deps;
     const attempts = pool.attempts.getAttempts().flatMap(attempt => {
       const action = attempt.work.map(({ key }) => getVaultAction(key)).find(action => action !== undefined);
       return action ? [{ attempt, action }] : [];
@@ -227,6 +230,10 @@ export class SettlementWorker implements RelayerComponent {
     }
 
     const final = attempts.filter(({ attempt }) => isIrreversibleAttempt(attempt));
+    await exposure?.recordOutcomes(
+      undefined,
+      final.map(({ attempt }) => attempt),
+    );
     await pool.attempts.forget(final.map(({ attempt }) => attempt.hash));
     for (const { attempt, action } of final) {
       const { hash } = attempt;

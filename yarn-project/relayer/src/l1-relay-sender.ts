@@ -29,13 +29,28 @@ import { getExecutionWorkKey } from './work-keys.js';
 /** Time to simulate a call once it has an account, before the account goes back to the others. */
 const LEASE_EXPIRY_MS = 60_000;
 
-/** Limits what the relayer can lose at once, on top of the profit that each execution needs. */
+/** What an execution puts at risk. */
+export type RiskedTransaction = {
+  sender: EthAddress;
+  nonce: number;
+  /** The most that it can cost, in wei. */
+  maxSpend: bigint;
+};
+
+/** Limits what the relayer can lose in total, on top of the profit that each execution needs. */
 export interface RelaySpendLimit {
   /**
-   * Returns whether the relayer can risk an execution, which is signed right after.
-   * @param maxSpend - The most that its transaction can cost, in wei.
+   * Checks whether the relayer could risk an execution now, before it is simulated. Reserves nothing.
+   * @throws RelayRejectedError if it could not.
    */
-  canSpend(call: RelayCall, maxSpend: bigint): boolean;
+  check(call: RelayCall, tx: RiskedTransaction): Promise<void>;
+
+  /**
+   * Reserves the cost of an execution, which is signed right after. The reservation has to be on disk by the time that
+   * this resolves. It stays if nothing is signed in the end, since nobody could tell after a crash.
+   * @throws RelayRejectedError if the relayer cannot risk it.
+   */
+  reserve(call: RelayCall, tx: RiskedTransaction): Promise<void>;
 }
 
 /** An L1 account that is reserved to sign one call for a bundle. Free again when this is disposed, if it was not used. */
@@ -149,6 +164,7 @@ export class L1RelaySender implements RelaySender {
       const market = await this.getMarket(block.hash);
       const fees = computeFeesAfterProof(market, nextBlock.baseFee, blocksAhead, proof, replaced);
       this.assertCanEarnEnough(call, fees);
+      await this.checkSpend(call, lease.address, fees);
       const assertWorthIt = (price: RelayPrice) =>
         this.assertProfit({ ...price, gasPrice: fees.maxFeePerGas }, price.gasUsed, call.state);
       return {
@@ -176,14 +192,15 @@ export class L1RelaySender implements RelaySender {
   ): Promise<SignedBundleTransaction> {
     const { tracker, pool } = this.deps;
     const { call } = prepared.projected;
-    this.checkBeforeSigning(call, prepared);
+    this.checkBeforeSigning(call, prepared.price);
     const tx = unwrapRelayResult(
       await prepared.getTransactionToSign(lease.address, tracker.requests, targetBlockNumber),
     );
+    const nonce = await this.reserveSpend(call, lease.address, prepared.maxSpend);
     const work = [{ key: getExecutionWorkKey(call.request.id) }];
     const { serializedTransaction } = await this.dispatcher.signForBundle(
       lease,
-      { ...tx, role: 'execution', work, provider, bundleId },
+      { ...tx, nonce, role: 'execution', work, provider, bundleId },
       signal,
     );
     return { serializedTransaction, isRecorded: expected => pool.attempts.hasBundledAttempt(expected) };
@@ -200,6 +217,7 @@ export class L1RelaySender implements RelaySender {
     try {
       const fees = await this.getFees(call.state, lease.address);
       this.assertCanEarnEnough(call, fees);
+      await this.checkSpend(call, lease.address, fees);
       return {
         account: lease.address,
         fees,
@@ -281,11 +299,9 @@ export class L1RelaySender implements RelaySender {
     prepared: PreparedRelayCall,
     signal: AbortSignal,
   ): Promise<RelaySendResult> {
-    const { tracker, metrics } = this.deps;
+    const { metrics } = this.deps;
     const { id } = prepared.call.request;
-    // The last one reads L1, so that the prices of the first are still those of the last block.
-    const checked = await toRelayResult(() => Promise.resolve(this.checkBeforeSigning(prepared.call, prepared)));
-    const tx = checked.status === 'ok' ? await prepared.getTransactionToSign(lease.address, tracker.requests) : checked;
+    const tx = await toRelayResult(() => this.getTransactionToSign(lease, prepared));
     if (tx.status === 'rejected') {
       return tx;
     }
@@ -303,17 +319,49 @@ export class L1RelaySender implements RelaySender {
     return { status: 'sent' };
   }
 
-  private checkBeforeSigning(call: RelayCall, { price, maxSpend }: { price: RelayPrice; maxSpend: bigint }): void {
-    const { spendLimit, dateProvider } = this.deps;
+  /** Checks a call for the last time. What it returns has to be signed at once. */
+  private async getTransactionToSign(lease: RelayPublisherLease, prepared: PreparedRelayCall) {
+    const { call, price, maxSpend } = prepared;
+    this.checkBeforeSigning(call, price);
+    // Reads L1, so that the prices above are still those of the last block.
+    const tx = unwrapRelayResult(await prepared.getTransactionToSign(lease.address, this.deps.tracker.requests));
+    return { ...tx, nonce: await this.reserveSpend(call, lease.address, maxSpend) };
+  }
+
+  private async checkSpend(call: RelayCall, sender: EthAddress, { maxFeePerGas }: L1Fees): Promise<void> {
+    const { spendLimit } = this.deps;
+    if (spendLimit) {
+      await spendLimit.check(call, { sender, nonce: this.getNonce(sender), maxSpend: call.gasLimit * maxFeePerGas });
+    }
+  }
+
+  /** @returns The only nonce that the transaction can have, or undefined if there is no limit. */
+  private async reserveSpend(call: RelayCall, sender: EthAddress, maxSpend: bigint): Promise<number | undefined> {
+    const { spendLimit } = this.deps;
+    if (!spendLimit) {
+      return undefined;
+    }
+    const nonce = this.getNonce(sender);
+    await spendLimit.reserve(call, { sender, nonce, maxSpend });
+    return nonce;
+  }
+
+  private getNonce(sender: EthAddress): number {
+    const status = this.deps.pool.attempts.getSenderStatus(sender);
+    if (status.type !== 'available') {
+      throw new RelayRejectedError('stale', 'new-state', `Account ${sender} cannot sign now (${status.reason})`);
+    }
+    return status.nonce;
+  }
+
+  private checkBeforeSigning(call: RelayCall, price: RelayPrice): void {
+    const { dateProvider } = this.deps;
     const { gasLimit, terms, state } = call;
     assertOuterGasLimit(gasLimit);
     this.assertProfit(price, price.gasUsed, state);
     // The next block can be later than expected, if slots were missed.
     if (terms.deadline < BigInt(Math.floor(dateProvider.now() / 1000))) {
       throw new RelayRejectedError('expired', 'new-state', `The deadline ${terms.deadline} has passed`);
-    }
-    if (spendLimit && !spendLimit.canSpend(call, maxSpend)) {
-      throw new RelayRejectedError('spend-limit', 'new-state', 'The relayer cannot risk the cost of the transaction');
     }
   }
 }

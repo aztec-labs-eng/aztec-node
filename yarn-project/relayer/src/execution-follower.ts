@@ -38,6 +38,8 @@ export type ExecutionFollowerDeps = {
   tracker: { readonly requests: Pick<RelayRequestStore, 'get' | 'getExecutable' | 'closeExecution'> };
   /** Takes the state of the last L1 block. */
   getL1State: () => Promise<CanonicalL1State>;
+  /** Needs to know what became of the transactions. Unset if nothing limits what the relayer can lose. */
+  exposure?: { recordOutcomes(id: Fr, attempts: L1Attempt[]): Promise<void> };
   metrics: Pick<RelaySenderMetrics, 'recordOutcome'>;
   /** Measures the executions after a proof, in the background. Unset if nobody wants that. */
   latency?: Pick<ProofLatency, 'start' | 'stop' | 'add'>;
@@ -128,7 +130,7 @@ export class ExecutionFollower implements RelayerComponent {
 
   /** Reports the final outcomes of the transactions of a request, and forgets the ones that nobody needs. */
   private async finish(id: Fr, attempts: L1Attempt[], getState: () => Promise<CanonicalL1State>): Promise<void> {
-    const { pool, reservations, tracker, metrics, latency, log } = this.deps;
+    const { pool, reservations, tracker, exposure, metrics, latency, log } = this.deps;
     // The worker counts the transactions of a request while it sends another one.
     const reservation = reservations.tryReserve(id);
     if (!reservation) {
@@ -164,6 +166,7 @@ export class ExecutionFollower implements RelayerComponent {
       }
       const canForget = isOver || execution.status === 'final';
       const forgotten = attempts.filter(attempt => canForget || !hasFailed(attempt)).map(({ hash }) => hash);
+      await exposure?.recordOutcomes(id, attempts);
       await pool.attempts.forget(forgotten);
 
       for (const attempt of pending) {

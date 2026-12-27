@@ -14,7 +14,7 @@ import type { ProofRecorder } from './proof-recorder.js';
 import { RelayRejectedError } from './rejection.js';
 import type { RequestReservations } from './request-reservations.js';
 import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
-import { type RelayRequest, isIncluded } from './request.js';
+import { type RelayRequest, getLastInclusionTime, isIncluded } from './request.js';
 import { type ReadySettlement, sumIncome } from './settlement-batch.js';
 import { evaluateSettlements } from './settlement.js';
 
@@ -33,9 +33,6 @@ const DEADLINE_MARGIN_S = 60n;
 
 /** Less than what one more request takes in any batch. A tip that does not pay for it is not worth a look. */
 const MIN_SETTLEMENT_GAS = 40_000n;
-
-/** A transaction can be included in an L2 block up to this long after the block that it was built on. */
-const MAX_INCLUSION_DELAY_S = 24n * 3600n;
 
 /** A request that the relayer may have to settle. */
 type TrackedRequest = {
@@ -68,6 +65,8 @@ export type SettlementTrackerDeps = {
   /** Says which requests have transactions of the relayer. */
   reservations: Pick<RequestReservations, 'getHistories'>;
   witnessFinder: Pick<MessageWitnessFinder, 'findPaymentWitness'>;
+  /** Needs a request until it knows if it was paid. Unset if nothing limits what the relayer can lose. */
+  exposure?: { isOpen(id: Fr): boolean };
   /** Needs to know the same requests. */
   recorder?: Pick<ProofRecorder, 'reset' | 'track'>;
   vault: EthAddress;
@@ -245,7 +244,7 @@ export class SettlementTracker {
     state: CanonicalL1State,
     getFinalState: () => Promise<CanonicalL1State>,
   ): Promise<void> {
-    const { tracker, reservations, vault, dateProvider, log } = this.deps;
+    const { tracker, reservations, exposure, vault, dateProvider, log } = this.deps;
     const histories = reservations.getHistories();
     const found: { entry: TrackedRequest; request: RelayRequest; item: SettlementItem; createdAt: bigint }[] = [];
     const forgettable: Fr[] = [];
@@ -319,7 +318,7 @@ export class SettlementTracker {
     }
     // Reads the journal again, since it can have something new by now.
     const recent = reservations.getHistories();
-    const forgotten = forgettable.filter(id => !recent.has(id.toString()));
+    const forgotten = forgettable.filter(id => !recent.has(id.toString()) && !exposure?.isOpen(id));
     if (forgotten.length > 0) {
       await tracker.requests.forget(forgotten);
       log.verbose(`Forgot ${forgotten.length} relay requests that owe nothing more`, { ids: forgotten });
@@ -358,10 +357,7 @@ export class SettlementTracker {
 
   /** Whether no L2 block has a request and none can any more, so that the vault will never have its funds. */
   private async isGone({ core }: RelayRequest): Promise<boolean> {
-    const { deadline, latencyDeadline } = unpackRelayTerms(core);
-    // The ledger compares the deadlines with the block that the transaction was built on.
-    const lastInclusion = (deadline > latencyDeadline ? deadline : latencyDeadline) + MAX_INCLUSION_DELAY_S;
-    return lastInclusion < (await this.deps.tracker.requests.getFinalTimestamp());
+    return getLastInclusionTime(unpackRelayTerms(core)) < (await this.deps.tracker.requests.getFinalTimestamp());
   }
 
   /** Waits longer after each try, but not past the next deadline of the request, since that can change the answer. */

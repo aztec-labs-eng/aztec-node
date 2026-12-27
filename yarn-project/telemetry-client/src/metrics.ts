@@ -2083,6 +2083,21 @@ export const RELAYER_EXECUTION_INCOME: MetricDefinition = {
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };
+export const RELAYER_EXPOSURE_AMOUNT: MetricDefinition = {
+  name: 'aztec.relayer.exposure.amount',
+  description:
+    'What the relayer can lose on executions signed before their payment is proven on L1: open if it may still be ' +
+    'paid or never spent, lost if it was spent and will not be paid, and free for what is left of the limit',
+  unit: 'eth',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_EXPOSURE_OUTCOME_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.exposure.outcome_count',
+  description:
+    'Executions signed while their request was in the mempool, once it is final what became of them: paid, unpaid, ' +
+    'reverted, not-executed or unknown',
+  valueType: ValueType.INT,
+};
 export const RELAYER_SETTLEMENT_IS_DONE: MetricDefinition = {
   name: 'aztec.relayer.settlement.is_done',
   description:

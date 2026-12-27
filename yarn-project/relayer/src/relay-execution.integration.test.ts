@@ -67,13 +67,14 @@ import { RelayCallSimulator } from './call-simulator.js';
 import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
 import { createScreening } from './factory.js';
 import { HttpHandler } from './http-handler.js';
-import { L1RelaySender, type RelaySpendLimit } from './l1-relay-sender.js';
+import { L1RelaySender, type RelaySpendLimit, type RiskedTransaction } from './l1-relay-sender.js';
 import { CanonicalL1State } from './l1-state.js';
 import { RelaySenderMetrics } from './metrics.js';
 import { OutboundClient } from './outbound-client.js';
 import { DEFAULT_OXIDE_LOOKUP_CONFIG } from './oxide-config.js';
 import { OxideHandler } from './oxide-handler.js';
 import { RelayPublisherPool } from './publisher-pool.js';
+import { RelayRejectedError } from './rejection.js';
 import { type RelayTransport, createRelayTransport } from './relay-transport.js';
 import { RelayWorker } from './relay-worker.js';
 import { RequestReservations } from './request-reservations.js';
@@ -1336,12 +1337,20 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     });
 
     it('signs only what the spend limit allows', async () => {
-      const spends: bigint[] = [];
+      const reserved: RiskedTransaction[] = [];
       let isAllowed = false;
+      const checkLimit = () => {
+        if (!isAllowed) {
+          throw new RelayRejectedError('spend-limit', 'new-state', 'Too much');
+        }
+      };
       options.spendLimit = {
-        canSpend: (_, maxSpend) => {
-          spends.push(maxSpend);
-          return isAllowed;
+        check: () => Promise.resolve(),
+        reserve: async (_, tx) => {
+          expect(recorded.size).toEqual(0);
+          await sleep(1);
+          checkLimit();
+          reserved.push(tx);
         },
       };
       await restart();
@@ -1352,7 +1361,8 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       isAllowed = true;
       await expectFinished(request);
       const [{ gas, maxFeePerGas }] = await getSentCalls();
-      expect(spends.at(-1)).toEqual(gas! * maxFeePerGas!);
+      const [{ sender, nonce }] = [...recorded.values()];
+      expect(reserved).toEqual([{ sender, nonce, maxSpend: gas! * maxFeePerGas! }]);
     });
 
     describe('with screening', () => {

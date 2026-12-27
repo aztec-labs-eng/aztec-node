@@ -15,6 +15,7 @@ import {
 } from '@aztec-labs/telemetry-client';
 import { formatEther } from 'viem';
 
+import type { ExposureTotals } from './exposure-ledger.js';
 import { OUTBOUND_ERROR_REASONS, type OutboundErrorReason } from './outbound-error.js';
 import { VAULT_ACTIONS, type VaultAction } from './work-keys.js';
 
@@ -262,6 +263,40 @@ export class RelaySenderMetrics implements IPublisherManagerMetrics {
 
   public recordBalanceSnapshot(snapshot: PublisherBalanceSnapshot | undefined): void {
     this.balances = snapshot;
+  }
+}
+
+const EXPOSURE_OUTCOMES = ['paid', 'unpaid', 'reverted', 'not-executed', 'unknown'] as const;
+
+/**
+ * What became of an execution that was signed before a block had its request, once it is final:
+ * - `paid`, `unpaid`: it executed the request, and the vault can pay for it or never will.
+ * - `reverted`: it was mined and failed.
+ * - `not-executed`: it was not mined.
+ * - `unknown`: nobody remembers it, because the relayer ran without the record of what it can lose.
+ */
+export type ExposureOutcome = (typeof EXPOSURE_OUTCOMES)[number];
+
+/** Telemetry of what the relayer can lose on executions that are signed before their payment is proven. */
+export class ExposureMetrics {
+  private readonly outcomes: UpDownCounter;
+
+  /** @param getTotals - Returns undefined while it is not known. */
+  constructor(client: TelemetryClient, getTotals: () => ExposureTotals | undefined) {
+    const meter = client.getMeter('Relayer');
+    this.outcomes = createUpDownCounterWithDefault(meter, Metrics.RELAYER_EXPOSURE_OUTCOME_COUNT, {
+      [Attributes.STATUS]: [...EXPOSURE_OUTCOMES],
+    });
+    const amount = meter.createObservableGauge(Metrics.RELAYER_EXPOSURE_AMOUNT);
+    amount.addCallback(observer => {
+      for (const [status, value] of Object.entries(getTotals() ?? {})) {
+        observer.observe(toEth(value), { [Attributes.STATUS]: status });
+      }
+    });
+  }
+
+  public recordOutcome(outcome: ExposureOutcome): void {
+    this.outcomes.add(1, { [Attributes.STATUS]: outcome });
   }
 }
 

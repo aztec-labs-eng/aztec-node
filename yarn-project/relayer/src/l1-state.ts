@@ -272,6 +272,14 @@ export class CanonicalL1State {
     return remember(this.balances, address, () => this.client.getBalance({ address, blockHash: this.block.hash }));
   }
 
+  /**
+   * Returns the first nonce of an account that is not used. Only for a final block, since it is read by number, as not
+   * every RPC takes a hash here.
+   */
+  public getTransactionCount(address: EthAddress): Promise<number> {
+    return this.client.getTransactionCount({ address: address.toString(), blockNumber: this.block.number });
+  }
+
   /** Returns whether the block of this state is still the last one. */
   public async isLatest(): Promise<boolean> {
     const { hash } = await this.client.getBlock({ blockTag: 'latest', includeTransactions: false });

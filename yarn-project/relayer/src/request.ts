@@ -1,3 +1,4 @@
+import { maxBigint } from '@aztec-labs/foundation/bigint';
 import {
   type BlockNumber,
   BlockNumberSchema,
@@ -13,6 +14,7 @@ import {
   RELAY_ERROR_REASONS,
   type RelayCore,
   type RelayErrorReason,
+  type RelayTerms,
   relayCoreFromFields,
   relayCoreToFields,
 } from '@aztec-labs/relay-lib';
@@ -79,6 +81,18 @@ export type IncludedRelayRequest = RelayRequest & { inclusion: RelayRequestInclu
 
 /** A request that can be executed, with its payload. */
 export type RelayCandidate = { request: IncludedRelayRequest; payload: ExecutionPayload };
+
+/** A transaction can be included in an L2 block up to this long after the block that it was built on. */
+const MAX_INCLUSION_DELAY_S = 24n * 3600n;
+
+/** Returns the last time at which an L2 block can include a request with some terms, in seconds. */
+export function getLastInclusionTime({
+  deadline,
+  latencyDeadline,
+}: Pick<RelayTerms, 'deadline' | 'latencyDeadline'>): bigint {
+  // The ledger compares the deadlines with the block that the transaction was built on.
+  return maxBigint(deadline, latencyDeadline) + MAX_INCLUSION_DELAY_S;
+}
 
 /** Returns whether the L2 chain has the request. */
 export function isIncluded(request: RelayRequest): request is IncludedRelayRequest {

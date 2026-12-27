@@ -67,4 +67,28 @@ describe('ExecutionFollower', () => {
     expect(follower.getHealth()).toMatchObject({ isWorking: true });
     await follower.stop();
   });
+
+  it('forgets a transaction only once what became of it is saved', async () => {
+    let isFull = true;
+    const saved: Hex[] = [];
+    const exposure = {
+      recordOutcomes: (_: Fr, final: L1Attempt[]) => {
+        if (isFull) {
+          return Promise.reject(new Error('disk full'));
+        }
+        saved.push(...final.map(({ hash }) => hash));
+        return Promise.resolve();
+      },
+    };
+    const follower = makeFollower({ exposure });
+    await follower.start();
+    await follower.sync();
+    expect(attempts).toHaveLength(1);
+    isFull = false;
+    await follower.sync();
+    expect(saved).toEqual([hash]);
+    expect(attempts).toEqual([]);
+    expect(outcomes).toEqual(['included']);
+    await follower.stop();
+  });
 });

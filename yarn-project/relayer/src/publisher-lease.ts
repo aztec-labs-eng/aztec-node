@@ -19,6 +19,8 @@ export type UnsentTransaction = RelayPurpose & {
   maxPriorityFeePerGas: bigint;
   /** Last block that it is meant to land in. */
   target: L1AttemptTarget;
+  /** The only nonce that it can have, if something else depends on it. If unset, it gets the next one of the account. */
+  nonce?: number;
 };
 
 /** A transaction to send through a private endpoint, which is asked to include it no later than the target. */
@@ -106,6 +108,9 @@ export class RelayPublisherLease implements Disposable {
     try {
       const fees = pick(tx, 'gasLimit', 'maxFeePerGas', 'maxPriorityFeePerGas');
       const nonce = this.publisher.getNextNonce();
+      if (tx.nonce !== undefined && tx.nonce !== nonce) {
+        throw new Error(`The next nonce of ${this.address} is ${nonce}, and the transaction is for ${tx.nonce}`);
+      }
       const { hash, serializedTransaction } = await this.lease.publisher.signWithoutSending(tx, { nonce, ...fees });
       const attempt = await this.publisher.journal.record({
         ...fees,

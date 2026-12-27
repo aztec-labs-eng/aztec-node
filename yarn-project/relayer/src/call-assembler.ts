@@ -1,3 +1,4 @@
+import { pick } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import {
@@ -30,7 +31,7 @@ import { MessageLocator } from './message-locator.js';
 import { type MessageSource, MessageWitnessFinder, type RelayWitnesses } from './message-witnesses.js';
 import type { ProjectedWitnesses } from './projected-witnesses.js';
 import { RelayRejectedError, type RelayResult, toRelayResult, unwrapRelayResult } from './rejection.js';
-import type { IncludedRelayRequest, RelayCandidate } from './request.js';
+import type { IncludedRelayRequest, RelayCandidate, RelayRequestInclusion } from './request.js';
 
 const MAX_BPS = 10_000n;
 
@@ -47,7 +48,13 @@ const INPUT_REASONS: ReadonlySet<RelayErrorReason> = new Set([
 
 /** The L1 call that executes a request, for the state that it was assembled on and no other. */
 export type AssembledRelayCall = Readonly<{
-  request: Readonly<Pick<IncludedRelayRequest, 'id' | 'txHash'> & { app: AztecAddress; blockHash: string }>;
+  request: Readonly<
+    Pick<IncludedRelayRequest, 'id' | 'txHash'> & {
+      app: AztecAddress;
+      /** The L2 block that has the request. Unset if its transaction is still in the mempool. */
+      inclusion?: Readonly<Pick<RelayRequestInclusion, 'blockNumber' | 'blockHash'>>;
+    }
+  >;
   terms: Readonly<RelayTerms>;
   target: EthAddress;
   executor: Hex;
@@ -213,7 +220,7 @@ export class RelayCallAssembler {
 
     const { id, txHash, inclusion, core } = request;
     return {
-      request: Object.freeze({ id, txHash, app: core.app, blockHash: inclusion.blockHash }),
+      request: Object.freeze({ id, txHash, app: core.app, inclusion: pick(inclusion, 'blockNumber', 'blockHash') }),
       terms: Object.freeze(terms),
       target: payload.target,
       executor,

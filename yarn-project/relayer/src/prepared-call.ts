@@ -112,7 +112,7 @@ async function getCurrentTransaction(
     current !== undefined &&
     isIncluded(current) &&
     current.txHash.equals(request.txHash) &&
-    current.inclusion.blockHash === request.blockHash &&
+    current.inclusion.blockHash === request.inclusion?.blockHash &&
     current.payload.status === 'available' &&
     current.retained;
   if (!isSameRequest) {
