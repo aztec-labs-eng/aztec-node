@@ -71,9 +71,9 @@ describeWithAnvil('who gets what relay requests reserve', () => {
         const settlement = { maxAgeS: DAY_S, minAmountWei: 10n ** 30n };
         const relayer = await network.addOperator('relayer', { settlement });
         const proverNode = await network.addOperator('node of the prover', {
+          isExecuting: false,
           settlement: { ...settlement, proverIds: [prover], recordProofs: true },
         });
-        proverNode.dropsTransactions = true;
 
         const relayed = await network.addRequest('execution', { latencyTip });
         const proofOnly = await network.addRequest('proof-only', { latencyTip });
@@ -81,7 +81,6 @@ describeWithAnvil('who gets what relay requests reserve', () => {
         await network.mine(6);
         const [execution] = await network.getExecutions(relayed);
         expect(execution.payee.equals(relayer.payee)).toBe(true);
-        proverNode.dropsTransactions = false;
 
         await network.proveInNextBlock(prover);
         if (forwarder) {
@@ -111,8 +110,8 @@ describeWithAnvil('who gets what relay requests reserve', () => {
           reserved: 0n,
         });
         await expect(network.getClaimable(prover)).resolves.toEqual(0n);
-        const actions = await proverNode.getActions();
-        expect(actions.includes('recordProvenCheckpoint')).toBe(!isForwarded);
+        const records = (await proverNode.getActions()).filter(action => action === 'recordProvenCheckpoint');
+        expect(records).toHaveLength(isForwarded ? 0 : 1);
       },
     );
   });
@@ -229,7 +228,6 @@ describeWithAnvil('who gets what relay requests reserve', () => {
     }
 
     await network.passTime(2 * HOUR_S);
-    const count = (await alice.getSent()).length;
     alice.dropsTransactions = false;
     await network.prove(prover);
     // The calls worked before the deadline, and now nobody can send them.
@@ -237,7 +235,7 @@ describeWithAnvil('who gets what relay requests reserve', () => {
       await expect(network.sendFromOthers(executor, data)).resolves.toBe(false);
     }
     await network.mine(2);
-    const actions = (await alice.getActions()).slice(count);
+    const actions = (await alice.getActions()).slice(1 + lost.length);
     expect(actions).toContain('recordProvenCheckpoint');
     expect(actions).not.toContain('execute');
 
@@ -246,6 +244,7 @@ describeWithAnvil('who gets what relay requests reserve', () => {
     // Its operator does not pay to give everything back to the app, but the app can do it.
     await expect(network.isSettled(provenLate)).resolves.toBe(false);
     await expect(network.settle(provenLate)).resolves.toBe(true);
+    await expect(network.getClaimable(prover)).resolves.toEqual(0n);
     const { fee, payment, credit } = await network.getShares(executed);
     await expect(network.getBalances()).resolves.toEqual({
       earned: { alice: payment, prover: netLatencyTip, protocol: fee + latencyFee },
