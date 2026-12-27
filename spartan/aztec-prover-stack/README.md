@@ -1,0 +1,95 @@
+# Aztec Prover Stack Chart
+
+Deploys a prover: a prover node, a broker and its agents. Each is the [aztec-node](../aztec-node/README.md) chart with its own values.
+
+A prover node can also prove part of an epoch, when users pay latency tips to have their messages on L1 sooner. **Something has to ask for those proofs, and only one thing can**:
+
+| | Asks for them | Sends the proofs to | Set with |
+|---|---|---|---|
+| Neither, the default | Nobody. Only whole epochs are proven | The rollup | |
+| Scheduler of the node | The relayer in the prover node | The rollup, or the `RelayProofForwarder` of the vault, which records them in the same transaction | `node.node.relayer`, or `PROVER_RELAYER` in an environment file |
+| Oxide sidecar, **deprecated** | The `oxide-relayer` container next to the prover node | Its own contract | `node.node.oxideSidecar`, or `PROVER_OXIDE_SIDECAR` in an environment file |
+
+The chart does not render if both are on, or if a setting contradicts another. The error says what to change.
+
+## Relayer and scheduler
+
+The [README of the relayer](../../yarn-project/relayer/README.md#settings) explains each setting. None of these has a default for a network: whoever operates it has to choose the amounts and the accounts.
+
+| `node.node.relayer` | In `PROVER_RELAYER` | What |
+|---|---|---|
+| `enabled` | `enabled` | Whether the prover node has a relayer. Off if unset |
+| `vaultAddress` | `vault_address` | L1 address of the relay vault of the network |
+| `payeeAddress` | `payee_address` | L1 address that receives what the relayer earns |
+| `executionRoute` | `execution_route` | `private`, `ordinary` or `none`, which only settles and collects |
+| `minProfitWei` | `min_profit_wei` | Least that an execution has to earn. Not needed with the route `none` |
+| `publisherKeyIndexStart` | `publisher_mnemonic_start_index` | Mnemonic index of the first L1 account of the relayer. No other role can use these accounts |
+| `publisherCount` | `publishers` | How many accounts. Two or more, so that settlements do not wait for executions |
+| `partialProofs.enabled` | `partial_proofs.enabled` | Whether the scheduler is on. Has to be `true` or `false` if there is a relayer |
+| `partialProofs.minProfitWei` | `partial_proofs.min_profit_wei` | Least that a proof of part of an epoch has to earn. Does not include the work of the prover |
+| `partialProofs.provingTimeSeconds` | `partial_proofs.proving_time_seconds` | Optional. Time that this prover takes for such a proof |
+| `proofForwarderAddress` | `proof_forwarder_address` | Optional. The `RelayProofForwarder` of the vault. Without it, proofs go straight to the rollup, and the relayer records them in another transaction |
+| `recordProofs` | `record_proofs` | Optional. Whether the relayer records proofs. Leave it unset unless you know that something else does |
+| `env` | `env` | Optional. Other `RELAYER_*` variables without secrets |
+
+Write the amounts in wei as strings. Put the variables that can hold a secret, such as `RELAYER_PRIVATE_RPC_URL` for the route `private`, in a Kubernetes Secret, and its name in `node.node.envFrom.secrets`, or in `secret_name` of `PROVER_RELAYER`. The Secret has to exist before the deployment.
+
+The L1 accounts come from the mnemonic of the prover node. An init container, `setup-relayer-keystore`, writes them next to those of the prover. If the prover node signs with a Web3Signer, the signer needs the keys of the relayer too, and **the `aztec-keystore` chart does not load them**.
+
+The scheduler also needs `PUBLISHERS_PER_PROVER` to be 2 or more, since one account always stays free for the proofs of whole epochs.
+
+## Switch from the Oxide sidecar to the scheduler
+
+You need the relay vault of the network, and a node version with `RELAYER_PARTIAL_PROOFS_ENABLED`, which 5.x does not have. The names below are those of the files in `spartan/environments`.
+
+1. Check that the node that runs now is the version to use. Do not upgrade it in the same deployment.
+2. Make all these changes in **one** commit to the environment file:
+
+   - In `PROVER_OXIDE_SIDECAR`, set `enabled` to `false`, or remove the variable. That also removes the proof submission target.
+   - Set `PUBLISHERS_PER_PROVER` to 2 or more.
+   - Add `PROVER_RELAYER`, with a value of your own for each `<...>`:
+
+     ```bash
+     PROVER_RELAYER='{
+       "enabled": true,
+       "vault_address": "<relay vault>",
+       "payee_address": "<who gets the earnings>",
+       "execution_route": "<private, ordinary or none>",
+       "min_profit_wei": "<wei>",
+       "publisher_mnemonic_start_index": <first index that nothing else uses>,
+       "publishers": 2,
+       "proof_forwarder_address": "<RelayProofForwarder, or remove this line>",
+       "partial_proofs": { "enabled": true, "min_profit_wei": "<wei>" }
+     }'
+     ```
+
+3. Fund the new accounts before the deployment. `spartan/scripts/calculate_publisher_indices.sh <environment>` lists their mnemonic indices with all the others, and `ensure_funded_environment.sh` funds that list.
+4. Deploy as usual. A contradiction between these values stops the deployment before it changes the prover.
+
+### What you see
+
+- **One restart of the prover node pod.** The broker and the agents go on. A whole epoch that was being proven starts again, and takes the finished jobs from the broker.
+- The `oxide-relayer` container is gone, and so are the `*-oxide-startup` ConfigMap and the `*-oxide-rpc` Secret. There is a new init container, `setup-relayer-keystore`, which logs the addresses of the accounts of the relayer.
+- New proofs go to the rollup or to the forwarder, not to the contract of Oxide. The metrics `aztec.relayer.partial_proof.*` count those of part of an epoch.
+- **The pending jobs of the sidecar are not migrated, on purpose.** The scheduler only looks at the requests in the relay vault, and the sidecar only at those of Oxide. A request that waits for the sidecar during the switch may get no early proof: it waits for the proof of the whole epoch, and its tip may expire.
+- The database of the sidecar stays in the volume of the prover node, in `/data/oxide-relayer`, and nothing reads it. Delete it once you will not go back.
+
+### Go back
+
+1. In one commit, set `enabled` to `true` in `PROVER_OXIDE_SIDECAR`, `partial_proofs.enabled` to `false` and `execution_route` to `none` in `PROVER_RELAYER`, and remove `proof_forwarder_address`. If you used the route `private`, also take `RELAYER_PRIVATE_RPC_URL` out of the Secret, because the node rejects it with another route. Then deploy.
+2. The relayer stays on without its scheduler, to collect what it is owed. This works together with the sidecar.
+3. Turn the relayer off once `aztec.relayer.settlement.is_done` has been 1 for an hour. See [how to retire a relayer](../../yarn-project/relayer/README.md#how-to-retire-a-relayer).
+
+## Remove the sidecar
+
+The sidecar can go from this chart, from `terraform/deploy-aztec-infra` and from `aztec-node/scripts` once no environment turns it on. That takes a relay vault on each network that uses it, which today are `testnet` and `testnet-v5`, and the switch above on each. `testnet-v5` runs 5.x, so it either stays with the sidecar until it is shut down, or moves to a later version first.
+
+Renaming the templates that `chartExtensions` in `values.yaml` includes restarts every prover node, because the pod has a hash of its values.
+
+## Checks
+
+`spartan/scripts/prover_relayer_chart.test.sh` renders the chart with each combination, and compares what the prover node gets with a fixture that a test of `yarn-project/aztec-node` reads with the config code of the node. After a change to these settings, run it with `--update`, and then:
+
+```bash
+yarn workspace @aztec-labs/aztec-node test src/aztec-node/prover_relayer_chart.test.ts
+```

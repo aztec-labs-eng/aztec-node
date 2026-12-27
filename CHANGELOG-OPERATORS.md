@@ -32,6 +32,14 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `node.node.relayer` runs the relayer in the `aztec-prover-stack` chart, and `node.node.oxideSidecar` is deprecated
+
+The Helm chart of the prover can now turn on the relayer of the prover node and `RELAYER_PARTIAL_PROOFS_ENABLED`, with the L1 accounts of the relayer from the mnemonic of the prover node. In the Terraform module, the variable is `PROVER_RELAYER`. Both are off by default, and then the chart renders what it did before.
+
+The scheduler of the relayer replaces the Oxide sidecar, which still works and will be removed in a later release. **Only one of them can be on**: the chart does not render with both, nor with the scheduler and `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS`. It also rejects `RELAYER_*` variables in `node.node.env`, since it cannot check them there.
+
+**Migration**: none unless you use `node.node.oxideSidecar` or set `RELAYER_*` variables in `node.node.env` of this chart. Move those variables to `node.node.relayer`. To replace the sidecar, turn it off and set `node.node.relayer` in the same change, once your network has a relay vault. The pending jobs of the sidecar are not migrated. The [README of the chart](./spartan/aztec-prover-stack/README.md#switch-from-the-oxide-sidecar-to-the-scheduler) has the steps.
+
 ### `RELAYER_PARTIAL_PROOFS_ENABLED` proves part of an epoch when latency tips pay for it
 
 A node that runs both a relayer and a prover can now prove the first checkpoints of an epoch before the epoch ends, when the latency tips of relay requests are worth more than the L1 transactions. It is off by default, and then the prover works as before. The proofs of whole epochs and those of `prover_startProof` always go first, for the agents and for the L1 accounts.
