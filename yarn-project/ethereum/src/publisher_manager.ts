@@ -1,4 +1,5 @@
 import { maxBy, pick } from '@aztec-labs/foundation/collection';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { DateProvider } from '@aztec-labs/foundation/timer';
@@ -418,6 +419,16 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
    */
   public isLeasable(publisher: UtilsType): boolean {
     return !busyStates.includes(publisher.state) && !this.isLeased(publisher);
+  }
+
+  /** Returns the publisher with an address, whatever its state, or undefined if this manager does not have it. */
+  public findPublisher(address: EthAddress): UtilsType | undefined {
+    return this.publishers.find(publisher => publisher.getSenderAddress().equals(address));
+  }
+
+  /** Returns the addresses of all the publishers. */
+  public getAddresses(): EthAddress[] {
+    return this.publishers.map(publisher => publisher.getSenderAddress());
   }
 
   private isLeased(publisher: UtilsType): boolean {

@@ -194,6 +194,8 @@ An `L1TxUtils` normally chooses its nonces and assumes that nobody else sends fr
 
 `signWithoutSending` signs a tx with a given nonce for another channel. `L1TxUtils` does not send, store or monitor it.
 
+An account without a guard can also have one tx in a private channel at a time. `getIdleNonce` returns the nonce for it, if nothing else is on its way. Whoever signs it calls `setPrivateTransaction` with its nonce and fees, and again after a restart, before anything is sent. While that nonce is free, the next tx takes it, with fees that replace the private one. So only one of them can be mined.
+
 ## API
 
 - `sendTransaction`: Sends an L1 tx and returns the tx hash. Returns when the tx has been sent. Consumes a nonce from the nonce manager.

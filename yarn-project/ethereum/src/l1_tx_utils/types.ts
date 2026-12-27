@@ -62,6 +62,9 @@ export interface FeesPerGas {
   maxFeePerBlobGas?: bigint;
 }
 
+/** The nonce and fees of a transaction that was signed for a private channel, which can be mined at any time. */
+export type L1PrivateTransaction = { nonce: number; feesPerGas: FeesPerGas };
+
 export type TransactionStats = {
   /** Address of the sender. */
   sender: string;

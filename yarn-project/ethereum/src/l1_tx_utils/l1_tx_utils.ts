@@ -36,7 +36,9 @@ import { Delayer, createDelayer, wrapClientWithDelayer } from './tx_delayer.js';
 import {
   DisplacedTransactionError,
   DroppedTransactionError,
+  type FeesPerGas,
   type L1BlobInputs,
+  type L1PrivateTransaction,
   L1ReplacementFeeCapError,
   type L1TxConfig,
   L1TxNotApprovedError,
@@ -75,6 +77,8 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
   private lastSentNonce: number | undefined;
   /** Mutex to prevent concurrent sendTransaction calls from racing on the same nonce. */
   private readonly sendMutex = new Semaphore(1);
+  /** Held while something takes the nonce of the private transaction, so that whatever comes next goes after it. */
+  private readonly replacementMutex = new Semaphore(1);
   /** Tx delayer for testing. Only set when enableDelayer config is true. */
   public delayer?: Delayer;
   /** KZG instance for blob operations. */
@@ -84,6 +88,7 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
    * the recorded one or the backoff expires.
    */
   private insufficientFunds: { balance: bigint; atMs: number } | undefined;
+  private privateTransaction: L1PrivateTransaction | undefined;
 
   constructor(
     public override client: ViemClient,
@@ -185,6 +190,31 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
    */
   public resetNonce(): void {
     this.lastSentNonce = undefined;
+  }
+
+  /**
+   * Sets the transaction that someone may still mine although this account did not send it. While its nonce is free, the
+   * next transaction takes that nonce, with fees that replace it, so that only one of the two can be mined. It does not
+   * survive a restart, so its owner has to set it again before anything is sent.
+   */
+  public setPrivateTransaction(transaction: L1PrivateTransaction | undefined): void {
+    this.privateTransaction = transaction;
+  }
+
+  /** Returns the transaction that the next one would replace, if any. */
+  public getPrivateTransaction(): L1PrivateTransaction | undefined {
+    return this.privateTransaction;
+  }
+
+  /** Returns the next nonce if nothing that this account sent is on its way, or undefined if something is. */
+  public async getIdleNonce(): Promise<number | undefined> {
+    const address = this.getSenderAddress().toString();
+    const [mined, pending] = await Promise.all([
+      this.client.getTransactionCount({ address, blockTag: 'latest' }),
+      this.client.getTransactionCount({ address, blockTag: 'pending' }),
+    ]);
+    const isLastUnused = this.lastSentNonce !== undefined && this.lastSentNonce >= mined;
+    return mined === pending && !this.isMonitoring && !isLastUnused ? mined : undefined;
   }
 
   public getSenderAddress() {
@@ -439,6 +469,24 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     stateChange: TxUtilsState = TxUtilsState.SENT,
     spendingControl?: L1TxSpendingControl,
   ): Promise<{ txHash: Hex; state: L1TxState }> {
+    if (!this.privateTransaction) {
+      return await this.sendNewTransaction(request, gasConfigOverrides, blobInputs, stateChange, spendingControl);
+    }
+    await this.replacementMutex.acquire();
+    try {
+      return await this.sendNewTransaction(request, gasConfigOverrides, blobInputs, stateChange, spendingControl);
+    } finally {
+      this.replacementMutex.release();
+    }
+  }
+
+  private async sendNewTransaction(
+    request: L1TxRequest,
+    gasConfigOverrides: L1TxConfig | undefined,
+    blobInputs: L1BlobInputs | undefined,
+    stateChange: TxUtilsState,
+    spendingControl: L1TxSpendingControl | undefined,
+  ): Promise<{ txHash: Hex; state: L1TxState }> {
     try {
       const gasConfig = merge(this.config, gasConfigOverrides);
       const account = this.getSenderAddress().toString();
@@ -463,7 +511,8 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
       }
       this.logger.trace(`Computed gas limit ${gasLimit}`, { gasLimit, ...request });
 
-      const feesPerGas = await this.getFeesPerGas(gasConfig, !!blobInputs);
+      const replaced = await this.findPrivateTransactionToReplace(account);
+      const feesPerGas = await this.getInitialFees(gasConfig, !!blobInputs, replaced);
       if (spendingControl && !(await spendingControl.approve({ gasLimit, feesPerGas }))) {
         throw new L1TxNotApprovedError(false);
       }
@@ -476,7 +525,7 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
 
       await this.sendMutex.acquire();
       try {
-        nonce = this.guard ? this.guard.getNextNonce() : await this.chooseNonce(account);
+        nonce = this.guard ? this.guard.getNextNonce() : (replaced?.nonce ?? (await this.chooseNonce(account)));
 
         baseState = { request, gasLimit, blobInputs, feesPerGas, nonce };
         const txData = this.makeTxData(baseState, { isCancelTx: false });
@@ -552,6 +601,59 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     // If a fallback RPC node returns a stale count (lower than what we last sent), use our
     // local lower bound to avoid sending a duplicate of an already-pending transaction.
     return this.lastSentNonce !== undefined && chainNonce <= this.lastSentNonce ? this.lastSentNonce + 1 : chainNonce;
+  }
+
+  /** Returns the private transaction that the next one has to replace, with the highest fees seen for its nonce. */
+  private async findPrivateTransactionToReplace(account: Hex): Promise<L1PrivateTransaction | undefined> {
+    if (!this.privateTransaction) {
+      return undefined;
+    }
+    const { nonce } = this.privateTransaction;
+    const sent = this.txs.filter(tx => tx.nonce === nonce);
+    if (sent.some(tx => !TerminalTxUtilsState.includes(tx.status))) {
+      // It is being replaced already, so this one goes after.
+      return undefined;
+    }
+    const [mined, pending] = await Promise.all([
+      this.client.getTransactionCount({ address: account, blockTag: 'latest' }),
+      this.client.getTransactionCount({ address: account, blockTag: 'pending' }),
+    ]);
+    if (mined > nonce) {
+      return undefined;
+    }
+    const fees = [this.privateTransaction, ...sent].map(({ feesPerGas }) => feesPerGas);
+    return {
+      // An L1 reorg can take back earlier transactions too, and then nothing is mined until their nonces are used.
+      nonce: Math.min(nonce, pending),
+      feesPerGas: {
+        maxFeePerGas: maxBigint(...fees.map(({ maxFeePerGas }) => maxFeePerGas)),
+        maxPriorityFeePerGas: maxBigint(...fees.map(({ maxPriorityFeePerGas }) => maxPriorityFeePerGas)),
+      },
+    };
+  }
+
+  private async getInitialFees(
+    gasConfig: L1TxConfig,
+    isBlobTx: boolean,
+    replaced: L1PrivateTransaction | undefined,
+  ): Promise<FeesPerGas> {
+    if (replaced) {
+      try {
+        return await this.getFeesPerGas(gasConfig, isBlobTx, 1, replaced.feesPerGas);
+      } catch (err) {
+        if (!(err instanceof L1ReplacementFeeCapError)) {
+          throw err;
+        }
+        // Nodes only need higher fees if they have the other transaction, which was sent to none of them.
+        this.logger.warn(`The fee cap does not allow to replace the private transaction with nonce ${replaced.nonce}`, {
+          account: this.getSenderAddress(),
+          nonce: replaced.nonce,
+          minimum: err.minimum,
+          limit: err.limit,
+        });
+      }
+    }
+    return await this.getFeesPerGas(gasConfig, isBlobTx);
   }
 
   /** Returns the L1 time in ms until a transaction that is not a cancellation times out, or undefined if it never does. */
