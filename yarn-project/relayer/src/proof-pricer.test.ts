@@ -27,7 +27,7 @@ describe('ProofPricer', () => {
 
   const price = (
     tips: [checkpoint: number, amount: bigint][],
-    { provenTip = 2, recordProofs = false, cost = submission } = {},
+    { provenTip = 2, recordProofs = false, cost = submission, maxFeePerGas = 100n * GWEI } = {},
   ) => {
     const pricer = new ProofPricer({
       proverId,
@@ -35,7 +35,7 @@ describe('ProofPricer', () => {
       maxGasPrice: 10n * GWEI,
       pool: {
         getFeeMarket: () =>
-          Promise.resolve({ fees: { maxFeePerGas: 9n * GWEI, maxPriorityFeePerGas: GWEI }, maxFeePerGas: 100n * GWEI }),
+          Promise.resolve({ fees: { maxFeePerGas: 9n * GWEI, maxPriorityFeePerGas: GWEI }, maxFeePerGas }),
       },
     });
     const state: ProofPricingState = {
@@ -95,6 +95,13 @@ describe('ProofPricer', () => {
     baseFee = 10n * GWEI;
     expect((await price([[3, TIP]], { cost, recordProofs: true })).offers).toEqual([]);
     expect((await price([[3, TIP]])).offers).toHaveLength(1);
+  });
+
+  it('counts nothing if a record would cost more per gas than any transaction can', async () => {
+    const cost = { ...submission, recordsProof: false };
+    const limits = { cost, recordProofs: true };
+    expect((await price([[3, TIP]], { ...limits, maxFeePerGas: 3n * GWEI })).offers).toHaveLength(1);
+    expect((await price([[3, TIP]], { ...limits, maxFeePerGas: 2n * GWEI })).offers).toEqual([]);
   });
 
   it('settles at the highest price that the relayer accepts if gas costs more now', async () => {

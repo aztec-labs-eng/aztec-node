@@ -35,6 +35,8 @@ export class LatencyTips {
   /** Requests that changed in the store since the last update. */
   private readonly changed = new Map<string, Fr>();
   private isLoaded = false;
+  /** Ends once nothing is reading the store. Never rejects. */
+  private reading: Promise<void> = Promise.resolve();
 
   constructor(private readonly deps: LatencyTipsDeps) {}
 
@@ -53,8 +55,28 @@ export class LatencyTips {
     return !this.isLoaded || this.changed.size > 0;
   }
 
-  /** Reads what changed in the store. */
-  public async update(signal: AbortSignal): Promise<void> {
+  /** Reads what changed in the store, also what another call is still reading. */
+  public update(signal: AbortSignal): Promise<void> {
+    const update = this.reading.then(() => this.read(signal));
+    this.reading = update.catch(() => {});
+    return update;
+  }
+
+  /** Returns the tips that a proof can still win if the vault sees it by some time, in seconds. */
+  public getOpen(time: bigint): LatencyTip[] {
+    const now = BigInt(Math.floor(this.deps.dateProvider.now() / 1000));
+    const open: LatencyTip[] = [];
+    for (const [key, tip] of this.tips) {
+      if (tip.deadline < now && tip.deadline < time) {
+        this.tips.delete(key);
+      } else if (tip.deadline >= time) {
+        open.push(tip);
+      }
+    }
+    return open;
+  }
+
+  private async read(signal: AbortSignal): Promise<void> {
     const { requests } = this.deps.tracker;
     if (!this.isLoaded) {
       for await (const request of requests.getAll()) {
@@ -74,20 +96,6 @@ export class LatencyTips {
         throw err;
       }
     }
-  }
-
-  /** Returns the tips that a proof can still win if the vault sees it by some time, in seconds. */
-  public getOpen(time: bigint): LatencyTip[] {
-    const now = BigInt(Math.floor(this.deps.dateProvider.now() / 1000));
-    const open: LatencyTip[] = [];
-    for (const [key, tip] of this.tips) {
-      if (tip.deadline < now && tip.deadline < time) {
-        this.tips.delete(key);
-      } else if (tip.deadline >= time) {
-        open.push(tip);
-      }
-    }
-    return open;
   }
 
   private track(id: Fr, request: RelayRequest | undefined): void {

@@ -20,8 +20,8 @@ export const VAULT_GAS = {
   settle: 400_000n,
   /** To collect a balance for an address that has no AZTEC. */
   collect: 250_000n,
-  /** To record a proof in a transaction of its own. */
-  record: 250_000n,
+  /** To record a proof in a transaction of its own, even if it has to count the checkpoints of the epoch. */
+  record: 350_000n,
 } as const;
 
 /** Most tips to count at a time, since each one can need a read of L1. The highest ones go first. */
@@ -85,12 +85,12 @@ export class ProofPricer {
     state: ProofPricingState,
   ): Promise<ProofPrices> {
     const { recordProofs, maxGasPrice, pool } = this.deps;
-    const { fees } = await pool.getFeeMarket();
+    const { fees, maxFeePerGas } = await pool.getFeeMarket();
     const gasPrice = state.nextBlock.baseFee + fees.maxPriorityFeePerGas;
     // The relayer waits for this price to settle, however long it takes.
     const settlementGasPrice = minBigint(gasPrice, maxGasPrice);
     // A record cannot wait, so without it the vault never knows about the proof.
-    const isRecorded = submission.recordsProof || (recordProofs && gasPrice <= maxGasPrice);
+    const isRecorded = submission.recordsProof || (recordProofs && gasPrice <= minBigint(maxGasPrice, maxFeePerGas));
     const settlementCost = VAULT_GAS.settle * settlementGasPrice;
     const collectible = isRecorded
       ? await this.findCollectible(

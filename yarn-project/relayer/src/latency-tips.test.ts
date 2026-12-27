@@ -1,6 +1,8 @@
 import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { sleep } from '@aztec-labs/foundation/sleep';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { RelayDeployment, RelayTerms } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -21,17 +23,25 @@ describe('LatencyTips', () => {
   let dateProvider: ManualDateProvider;
   let store: Map<string, RelayRequest>;
   let isBroken: boolean;
+  let reading: Promise<void>;
   let tips: LatencyTips;
 
   beforeEach(() => {
     dateProvider = new ManualDateProvider(NOW_S * 1000);
     store = new Map();
     isBroken = false;
+    reading = Promise.resolve();
     const requests = {
       getAll: async function* () {
         yield* await Promise.resolve([...store.values()]);
       },
-      get: (id: Fr) => (isBroken ? Promise.reject(new Error('Closed')) : Promise.resolve(store.get(id.toString()))),
+      get: async (id: Fr) => {
+        await reading;
+        if (isBroken) {
+          throw new Error('Closed');
+        }
+        return store.get(id.toString());
+      },
     };
     tips = new LatencyTips({ tracker: { requests }, executionAuthorityIds: [0, 1], dateProvider });
   });
@@ -76,6 +86,19 @@ describe('LatencyTips', () => {
     put('execution', 3, { executionAuthorityId: 9 });
     put('proof-only', 4, { executionAuthorityId: 9 });
     expect(await update()).toEqual([[4, 5n]]);
+  });
+
+  it('waits for an update that is still reading a change', async () => {
+    const removed = put('proof-only', 3);
+    await update();
+    store.delete(removed.id.toString());
+    tips.onRequestsChanged({ updated: [], removed: [removed.id] });
+    const { promise, resolve } = promiseWithResolvers<void>();
+    reading = promise;
+    const updates = [update(), update()];
+    await sleep(10);
+    resolve();
+    expect(await Promise.all(updates)).toEqual([[], []]);
   });
 
   it('follows the changes of the store, also after it fails', async () => {
