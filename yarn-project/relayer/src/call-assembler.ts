@@ -20,6 +20,7 @@ import type { Hex } from 'viem';
 import type { NodeDeployment } from './deployment.js';
 import type { CanonicalL1State, OutboxRoot } from './l1-state.js';
 import { type InclusionSource, buildLookupInputs } from './lookup-inputs.js';
+import { MessageLocator } from './message-locator.js';
 import { type MessageSource, MessageWitnessFinder, type RelayWitnesses } from './message-witnesses.js';
 import { RelayRejectedError, type RelayResult, toRelayResult } from './rejection.js';
 import type { IncludedRelayRequest, RelayCandidate } from './request.js';
@@ -65,6 +66,7 @@ export type PreparedLookup = {
 
 /** Turns requests into the calls that execute them. Does not decide whether they are worth it. */
 export class RelayCallAssembler {
+  private readonly locator: MessageLocator;
   private readonly witnessFinder: MessageWitnessFinder;
 
   /**
@@ -76,6 +78,7 @@ export class RelayCallAssembler {
     private readonly payee: EthAddress,
     private readonly deployment: Pick<NodeDeployment, 'l1ChainId' | 'rollupVersion' | 'rollupAddress'>,
   ) {
+    this.locator = new MessageLocator(blockSource);
     this.witnessFinder = new MessageWitnessFinder(blockSource);
   }
 
@@ -104,7 +107,7 @@ export class RelayCallAssembler {
       const { terms, executor, found } = checked;
       const { witnesses, requestWitness } = found;
       buildCall(request, payload, { witnesses, requestWitness, relayerResolvedArgs: Buffer.alloc(0) });
-      const requestTx = await this.witnessFinder.getRequestTx(request);
+      const requestTx = await this.locator.getRequestTx(request);
       const context = { terms, executor: EthAddress.fromString(executor), deployment: this.deployment };
       return {
         inputs: await buildLookupInputs(candidate, context, requestTx, found, this.blockSource),

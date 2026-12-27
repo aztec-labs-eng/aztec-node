@@ -14,6 +14,7 @@ export * from './http-handler.js';
 export * from './l1-relay-sender.js';
 export * from './l1-state.js';
 export * from './lookup-inputs.js';
+export * from './message-locator.js';
 export * from './message-witnesses.js';
 export * from './outbound-client.js';
 export * from './outbound-error.js';
