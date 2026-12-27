@@ -413,7 +413,10 @@ export class SingleNodeTestContext {
     return accountManager.address;
   }
 
-  /** @param opts - Config overrides. Pass the data directory of a stopped node to start it again. */
+  /**
+   * @param opts - Config overrides. Pass the data directory of a stopped node to start it again. The prover has an
+   * L1 account of its own, and any others in `proverPublisherPrivateKeys`.
+   */
   public async createProverNode(opts: ProverNodeTestOpts = {}) {
     this.logger.warn('Creating and syncing a simulated prover node...');
     const { proverNodeDeps, telemetry, ...configOverrides } = opts;
