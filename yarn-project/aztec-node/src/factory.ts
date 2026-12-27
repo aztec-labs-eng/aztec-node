@@ -761,6 +761,7 @@ export async function createAztecNodeService(
           }),
           txSource: p2pClient,
           provingJobs: proverNode,
+          prover: proverNode,
           waitForInitialSync: () => archiver.waitForInitialSync(),
           telemetry,
           dateProvider,

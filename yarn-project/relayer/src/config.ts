@@ -16,6 +16,7 @@ import { privateKeyToAddress } from 'viem/accounts';
 
 import { RelayerConfigError } from './errors.js';
 import { DEFAULT_OXIDE_LOOKUP_CONFIG, MAX_OXIDE_LOOKUP_CONFIG } from './oxide-config.js';
+import { DEFAULT_PARTIAL_PROOFS_PROVING_TIME_S } from './partial-proofs-config.js';
 import {
   DEFAULT_RELAY_SCREENING_CONFIG,
   MAX_SCREENED_ADDRESSES,
@@ -87,6 +88,12 @@ export type RelayerConfig = {
    * of those provers does.
    */
   relayerRecordProofs?: boolean;
+  /** Whether to ask the prover of the node to prove part of an epoch when latency tips pay for it. */
+  relayerPartialProofsEnabled: boolean;
+  /** Least that the operator has to earn with such a proof, in wei. */
+  relayerPartialProofsMinProfitWei?: bigint;
+  /** Time that the prover takes to prove part of an epoch, in seconds. */
+  relayerPartialProofsProvingTimeS: number;
   /** File with the addresses that cannot take part in the calls that the relayer executes, nor be paid by it. */
   relayerScreeningListFile?: string;
   /** URL of the service that has to clear all of those addresses. Can hold credentials. */
@@ -274,6 +281,27 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
       'depend on it. Defaults to true if the node also runs a prover node and its prover is one of them, and to false if not.',
     parseEnv: booleanConfigHelper().parseEnv,
     isBoolean: true,
+  },
+  relayerPartialProofsEnabled: {
+    env: 'RELAYER_PARTIAL_PROOFS_ENABLED',
+    description:
+      'Whether the prover of this node also proves part of an epoch when the latency tips of relay requests pay for the ' +
+      'L1 transactions. Needs a prover node in the same node, with two publisher accounts or more.',
+    ...booleanConfigHelper(false),
+  },
+  relayerPartialProofsMinProfitWei: {
+    env: 'RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI',
+    description:
+      'Least that a proof of part of an epoch has to earn after the most that its L1 transactions can cost, in wei. Does ' +
+      'not include the work of the prover. Required with RELAYER_PARTIAL_PROOFS_ENABLED.',
+    parseEnv: bigintConfigHelper(0n).parseEnv,
+  },
+  relayerPartialProofsProvingTimeS: {
+    env: 'RELAYER_PARTIAL_PROOFS_PROVING_TIME_S',
+    description:
+      'Time that the prover takes to prove part of an epoch, in seconds. The relayer only counts the latency tips whose ' +
+      'deadline is after that.',
+    ...numberConfigHelper(DEFAULT_PARTIAL_PROOFS_PROVING_TIME_S),
   },
   relayerScreeningListFile: {
     env: 'RELAYER_SCREENING_LIST_FILE',

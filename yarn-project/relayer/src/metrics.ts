@@ -309,6 +309,52 @@ export class SettlementMetrics {
   }
 }
 
+const PARTIAL_PROOF_OUTCOMES = ['published', 'tips', 'gas', 'superseded', 'replaced', 'failed'] as const;
+
+/**
+ * What became of a proof of part of an epoch:
+ * - `published`: the prover sent it.
+ * - `tips`: the relayer gave it up because the tips that it could win were not enough any more.
+ * - `gas`: the relayer gave it up because gas cost too much for too long.
+ * - `superseded`: the prover did not need it, because of another proof.
+ * - `replaced`: its checkpoints changed, or the prover had to prove the same ones anyway.
+ * - `failed`: the prover could not make it or send it.
+ */
+export type PartialProofOutcome = (typeof PARTIAL_PROOF_OUTCOMES)[number];
+
+/** Telemetry of the proofs that the relayer asks for. */
+export class PartialProofMetrics {
+  private readonly started: UpDownCounter;
+  private readonly ended: UpDownCounter;
+  private readonly expectedIncome: UpDownCounter;
+  private readonly income: UpDownCounter;
+
+  constructor(client: TelemetryClient) {
+    const meter = client.getMeter('Relayer');
+    this.started = createUpDownCounterWithDefault(meter, Metrics.RELAYER_PARTIAL_PROOF_STARTED_COUNT);
+    this.ended = createUpDownCounterWithDefault(meter, Metrics.RELAYER_PARTIAL_PROOF_ENDED_COUNT, {
+      [Attributes.STATUS]: [...PARTIAL_PROOF_OUTCOMES],
+    });
+    this.expectedIncome = createUpDownCounterWithDefault(meter, Metrics.RELAYER_PARTIAL_PROOF_EXPECTED_INCOME);
+    this.income = createUpDownCounterWithDefault(meter, Metrics.RELAYER_PARTIAL_PROOF_INCOME);
+  }
+
+  public recordStarted(): void {
+    this.started.add(1);
+  }
+
+  /** @param expectedIncome - What the tips that it was sent for are worth, in wei. */
+  public recordEnded(outcome: PartialProofOutcome, expectedIncome = 0n): void {
+    this.ended.add(1, { [Attributes.STATUS]: outcome });
+    this.expectedIncome.add(toEth(expectedIncome));
+  }
+
+  /** @param income - What the tips that a published proof won are worth, in wei. */
+  public recordIncome(income: bigint): void {
+    this.income.add(toEth(income));
+  }
+}
+
 function toEth(wei: bigint): number {
   return parseFloat(formatEther(wei));
 }

@@ -62,6 +62,15 @@ describe('ExpectedProofs', () => {
     expect(new Set(expected.getProofs().map(({ key }) => key)).size).toBe(2);
   });
 
+  it('can leave out the proofs that the prover may give up', () => {
+    expected.start();
+    jobs.prove(2, { isDiscretionary: true });
+    jobs.prove(3, { isDiscretionary: true });
+    jobs.prove(3);
+    expect(getRanges()).toHaveLength(2);
+    expect(expected.getProofs({ isMandatory: true }).map(({ toCheckpoint }) => toCheckpoint)).toEqual([3]);
+  });
+
   it('starts over after a restart, and does not listen while it is stopped', () => {
     expected.start();
     jobs.prove(4);

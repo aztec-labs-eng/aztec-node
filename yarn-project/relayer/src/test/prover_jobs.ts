@@ -1,15 +1,24 @@
 import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import type {
+  DiscretionaryProofRefusal,
+  DiscretionaryProofRequest,
+  DiscretionaryProofSource,
   EpochProvingJob,
   EpochProvingJobEvent,
   EpochProvingJobSource,
   EpochProvingJobState,
+  ProofSubmissionCost,
 } from '@aztec-labs/stdlib/interfaces/server';
 
 import type { TestL2Chain } from './l2_chain.js';
 
-/** The jobs of a prover node, which tells its listeners right away. */
-export class TestProverJobs implements EpochProvingJobSource {
+/** The jobs of a prover node, which tells its listeners right away. The tests say when each job makes progress. */
+export class TestProverJobs implements EpochProvingJobSource, DiscretionaryProofSource {
+  /** What a transaction with a proof can cost, or undefined if the prover has no account for it. */
+  public cost: ProofSubmissionCost | undefined;
+  public refusal: DiscretionaryProofRefusal | undefined;
+  /** The proofs that it was asked for, whether or not somebody still wants them. */
+  public readonly requests: (DiscretionaryProofRequest & { jobId: string; isReleased: boolean })[] = [];
   private readonly jobs = new Map<string, EpochProvingJob>();
   private readonly listeners = new Set<(event: EpochProvingJobEvent) => void | Promise<void>>();
   private count = 0;
@@ -24,6 +33,29 @@ export class TestProverJobs implements EpochProvingJobSource {
   /** Number of listeners. */
   public get listenerCount(): number {
     return this.listeners.size;
+  }
+
+  public estimateDiscretionaryProofCost(): Promise<ProofSubmissionCost | undefined> {
+    return Promise.resolve(this.cost);
+  }
+
+  public requestDiscretionaryProof(
+    request: DiscretionaryProofRequest,
+  ): Promise<{ jobId: string; release: () => void } | { refusal: DiscretionaryProofRefusal }> {
+    if (this.refusal) {
+      return Promise.resolve({ refusal: this.refusal });
+    }
+    const { epochNumber, toCheckpoint, endArchiveRoot } = request;
+    const jobId = this.prove(toCheckpoint, { epochNumber, endArchiveRoot, isDiscretionary: true });
+    const entry = { ...request, jobId, isReleased: false };
+    this.requests.push(entry);
+    const release = () => {
+      entry.isReleased = true;
+      if (this.jobs.has(jobId)) {
+        this.end(jobId, 'cancelled');
+      }
+    };
+    return Promise.resolve({ jobId, release });
   }
 
   /** Starts to prove the first blocks of the epoch, as they are now. Returns the ID of the job. */

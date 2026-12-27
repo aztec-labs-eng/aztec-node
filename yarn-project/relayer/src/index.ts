@@ -24,6 +24,8 @@ export * from './outbound-error.js';
 export * from './oxide-chain.js';
 export * from './oxide-config.js';
 export * from './oxide-handler.js';
+export * from './partial-proofs.js';
+export * from './partial-proofs-config.js';
 export * from './prepared-call.js';
 export * from './projected-witnesses.js';
 export * from './proof-latency.js';

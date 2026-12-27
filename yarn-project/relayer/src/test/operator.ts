@@ -9,7 +9,7 @@ import { RelayExecutorAbi, RelayVaultAbi } from '@aztec-labs/l1-contracts.js';
 import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
 import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
-import type { EpochProvingJobSource } from '@aztec-labs/stdlib/interfaces/server';
+import type { DiscretionaryProofSource, EpochProvingJobSource } from '@aztec-labs/stdlib/interfaces/server';
 import type { Tx } from '@aztec-labs/stdlib/tx';
 import { getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { mkdtemp, rm } from 'fs/promises';
@@ -33,10 +33,13 @@ import { ExecutionFollower, getAccountUsage } from '../execution-follower.js';
 import { L1RelaySender } from '../l1-relay-sender.js';
 import { CanonicalL1State } from '../l1-state.js';
 import { MessageWitnessFinder } from '../message-witnesses.js';
-import { ProofLatencyMetrics, RelaySenderMetrics, SettlementMetrics } from '../metrics.js';
+import { PartialProofMetrics, ProofLatencyMetrics, RelaySenderMetrics, SettlementMetrics } from '../metrics.js';
 import { DEFAULT_OXIDE_LOOKUP_CONFIG } from '../oxide-config.js';
+import type { PartialProofsConfig } from '../partial-proofs-config.js';
+import { PartialProofs } from '../partial-proofs.js';
 import { ProjectedWitnessFinder } from '../projected-witnesses.js';
 import { ProofLatency } from '../proof-latency.js';
+import { ProofPricer } from '../proof-pricer.js';
 import { ProofRecorder } from '../proof-recorder.js';
 import type { OpenConnection } from '../public-connection.js';
 import { RelayPublisherPool } from '../publisher-pool.js';
@@ -79,6 +82,8 @@ export type TestOperatorOptions = {
   settlement?: Partial<RelaySettlementConfig>;
   /** The jobs of the prover of its node, if it has one. */
   provingJobs?: EpochProvingJobSource;
+  /** Proves part of an epoch if tips pay for it, with that prover. */
+  partialProofs?: { prover: DiscretionaryProofSource; config: PartialProofsConfig };
   /** Whether it executes requests, which is the default. Otherwise it only settles and records proofs. */
   isExecuting?: boolean;
 };
@@ -93,6 +98,7 @@ type RunningRelayer = {
   worker: RelayWorker | undefined;
   earlyLookups: EarlyLookups | undefined;
   settlementWorker: SettlementWorker;
+  partialProofs: PartialProofs | undefined;
   components: RelayerComponent[];
 };
 
@@ -177,7 +183,7 @@ export class TestOperator {
 
   /** Lets the relayer act on the last blocks of L1 and L2. */
   public async act(): Promise<void> {
-    const { tracker, pool, follower, worker, earlyLookups, settlementWorker } = this.getRelayer();
+    const { tracker, pool, follower, worker, earlyLookups, settlementWorker, partialProofs } = this.getRelayer();
     const { number } = await this.network.l1.publicClient.getBlock();
     await retryFastUntil(() => (pool.getHeadNumber() ?? 0n) >= number, 'the pool to see the block');
     await tracker.sync();
@@ -187,6 +193,7 @@ export class TestOperator {
     // The second pass does what the first one left for later on the same block.
     await settlementWorker.sync();
     await settlementWorker.sync();
+    await partialProofs?.sync();
   }
 
   /** Returns the transactions that it sent, also the ones that got lost. */
@@ -219,7 +226,7 @@ export class TestOperator {
 
   private createRelayer(): RunningRelayer {
     const { l1, dateProvider, blockSource, chain, oxideChain, txs, connect } = this.network;
-    const { name, payee, accounts, settlement, provingJobs, isExecuting = true } = this.options;
+    const { name, payee, accounts, settlement, provingJobs, partialProofs: partial, isExecuting = true } = this.options;
     const { deployment, contracts } = l1;
     const { vault, outbox } = contracts;
     const log = createLogger(`relayer:test:${name}`);
@@ -254,6 +261,7 @@ export class TestOperator {
       onChange: changes => {
         worker?.onRequestsChanged(changes);
         settlementWorker.onRequestsChanged(changes);
+        partialProofs?.onRequestsChanged(changes);
       },
       dateProvider,
       log,
@@ -378,7 +386,24 @@ export class TestOperator {
       log,
       pollIntervalMs,
     });
-    const components = compactArray([tracker, pool, follower, worker, earlyLookups, settlementWorker]);
-    return { tracker, pool, follower, worker, earlyLookups, settlementWorker, components };
+    const partialProofs: PartialProofs | undefined =
+      partial && provingJobs
+        ? new PartialProofs({
+            tracker,
+            executionAuthorityIds,
+            provingJobs,
+            prover: partial.prover,
+            pricer: new ProofPricer({ proverId: partial.config.proverId, recordProofs, maxGasPrice, pool }),
+            blockSource: chain,
+            getL1State,
+            config: partial.config,
+            metrics: new PartialProofMetrics(telemetry),
+            dateProvider,
+            log,
+            pollIntervalMs,
+          })
+        : undefined;
+    const components = compactArray([tracker, pool, follower, worker, earlyLookups, settlementWorker, partialProofs]);
+    return { tracker, pool, follower, worker, earlyLookups, settlementWorker, partialProofs, components };
   }
 }

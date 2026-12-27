@@ -13,7 +13,7 @@ import type { KeystoreManager } from '@aztec-labs/node-keystore';
 import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
 import { L1TxMetrics } from '@aztec-labs/node-lib/metrics';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
-import type { EpochProvingJobSource } from '@aztec-labs/stdlib/interfaces/server';
+import type { DiscretionaryProofSource, EpochProvingJobSource } from '@aztec-labs/stdlib/interfaces/server';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
@@ -29,11 +29,13 @@ import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
 import { L1RelaySender } from './l1-relay-sender.js';
 import { CanonicalL1State } from './l1-state.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
-import { ProofLatencyMetrics, RelaySenderMetrics, SettlementMetrics } from './metrics.js';
+import { PartialProofMetrics, ProofLatencyMetrics, RelaySenderMetrics, SettlementMetrics } from './metrics.js';
 import { OxideChain, type OxideChainDeps, type RelayerWorldState } from './oxide-chain.js';
+import { PartialProofs } from './partial-proofs.js';
 import { PayeeScreener } from './payee-screener.js';
 import { ProjectedWitnessFinder } from './projected-witnesses.js';
 import { ProofLatency } from './proof-latency.js';
+import { ProofPricer } from './proof-pricer.js';
 import { ProofRecorder } from './proof-recorder.js';
 import { RelayPublisherPool } from './publisher-pool.js';
 import { MempoolTransport, createRelayTransport } from './relay-transport.js';
@@ -73,6 +75,8 @@ export type RelayerDeps = {
    * prepared once their proof is on L1.
    */
   provingJobs?: EpochProvingJobSource;
+  /** The same prover, to ask it for proofs of part of an epoch. Needed if the settings say so. */
+  prover?: DiscretionaryProofSource;
   /** Resolves once the block source has the chain that was on L1 when the node started. */
   waitForInitialSync: () => Promise<void>;
   telemetry?: TelemetryClient;
@@ -102,6 +106,7 @@ export function createRelayer(
     worldState,
     txSource,
     provingJobs,
+    prover,
     waitForInitialSync,
     telemetry = getTelemetryClient(),
     dateProvider = new DateProvider(),
@@ -132,6 +137,7 @@ export function createRelayer(
     onChange: changes => {
       worker?.onRequestsChanged(changes);
       settlementWorker.onRequestsChanged(changes);
+      partialProofs?.onRequestsChanged(changes);
     },
     telemetry,
     dateProvider,
@@ -258,6 +264,28 @@ export function createRelayer(
     log: log.createChild('settlement-worker'),
   });
 
+  const partialProofs: PartialProofs | undefined =
+    settings.partialProofs && provingJobs && prover
+      ? new PartialProofs({
+          tracker: requestTracker,
+          executionAuthorityIds,
+          provingJobs,
+          prover,
+          pricer: new ProofPricer({
+            proverId: settings.partialProofs.proverId,
+            recordProofs,
+            maxGasPrice,
+            pool: publisherPool,
+          }),
+          blockSource,
+          getL1State,
+          config: settings.partialProofs,
+          metrics: new PartialProofMetrics(telemetry),
+          dateProvider,
+          log: log.createChild('partial-proofs'),
+        })
+      : undefined;
+
   // Stopped in reverse, so that each one stops before what it uses.
   const components: RelayerComponent[] = [
     requestTracker,
@@ -265,6 +293,7 @@ export function createRelayer(
     follower,
     ...compactArray([execution?.worker, execution?.earlyLookups]),
     settlementWorker,
+    ...compactArray([partialProofs]),
   ];
 
   const verifyDeployment = async () => {

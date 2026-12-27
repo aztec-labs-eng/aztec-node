@@ -2118,6 +2118,30 @@ export const RELAYER_SETTLEMENT_COST: MetricDefinition = {
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };
+export const RELAYER_PARTIAL_PROOF_STARTED_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.partial_proof.started_count',
+  description: 'Proofs of part of an epoch that the relayer asked the prover for, because latency tips paid for them',
+  valueType: ValueType.INT,
+};
+export const RELAYER_PARTIAL_PROOF_ENDED_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.partial_proof.ended_count',
+  description:
+    'Proofs of part of an epoch that the relayer asked for and that are over, by outcome: published, given up because ' +
+    'of the tips or of the gas, superseded, replaced or failed',
+  valueType: ValueType.INT,
+};
+export const RELAYER_PARTIAL_PROOF_EXPECTED_INCOME: MetricDefinition = {
+  name: 'aztec.relayer.partial_proof.expected_income',
+  description: 'Value in ETH of the latency tips that the published proofs of part of an epoch were sent for',
+  unit: 'eth',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_PARTIAL_PROOF_INCOME: MetricDefinition = {
+  name: 'aztec.relayer.partial_proof.income',
+  description: 'Value in ETH of those tips whose checkpoints the prover was the first to prove',
+  unit: 'eth',
+  valueType: ValueType.DOUBLE,
+};
 export const RELAYER_ACCOUNT_FREE_COUNT: MetricDefinition = {
   name: 'aztec.relayer.account.free_count',
   description: 'L1 accounts of the relayer that can sign a transaction now, whether or not they can afford it',

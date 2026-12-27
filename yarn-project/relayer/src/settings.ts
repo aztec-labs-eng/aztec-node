@@ -13,6 +13,7 @@ import {
 } from './config.js';
 import { describeError } from './errors.js';
 import { type OxideLookupConfig, resolveOxideLookupConfig } from './oxide-config.js';
+import { type PartialProofsConfig, resolvePartialProofsConfig } from './partial-proofs-config.js';
 import { type RelayScreeningConfig, resolveRelayScreeningConfig } from './screening-config.js';
 import { type RelaySenderConfig, resolveRelaySenderConfig } from './sender-config.js';
 import { type RelaySettlementConfig, resolveRelaySettlementConfig } from './settlement-config.js';
@@ -45,6 +46,8 @@ export type RelayerSettings = RelayerAccounts & {
   screening?: RelayScreeningConfig;
   lookups: RelayLookupConfig;
   settlement: RelaySettlementConfig;
+  /** Unset if the relayer does not ask for proofs. */
+  partialProofs?: PartialProofsConfig;
 };
 
 /**
@@ -87,7 +90,12 @@ export function resolveRelayerSettings(
       : undefined,
   };
   const sender = resolveRelaySenderConfig(config);
-  return { ...accounts, worker, sender, screening: resolveRelayScreeningConfig(config), lookups, settlement };
+  const partialProofs = resolvePartialProofsConfig(config, settlement.proverIds, {
+    id: nodeProverId,
+    isProving: config.enableProverNode ?? false,
+  });
+  const screening = resolveRelayScreeningConfig(config);
+  return { ...accounts, worker, sender, screening, lookups, settlement, partialProofs };
 }
 
 /** Returns the ID with which the prover in the accounts of the node proves, or undefined if they have none. */

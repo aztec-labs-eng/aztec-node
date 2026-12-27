@@ -349,6 +349,39 @@ describe('relayer configuration', () => {
     });
   });
 
+  describe('proofs of part of an epoch', () => {
+    const relayer = { payee, publisher: randomKey() };
+    const [id, otherId] = [EthAddress.random(), EthAddress.random()];
+    const enabled = { enableProverNode: true, relayerPartialProofsEnabled: true, relayerPartialProofsMinProfitWei: 5n };
+    const resolve = (overrides: Partial<NodeConfig>, prover: KeyStore['prover'] = { id, publisher: randomKey() }) =>
+      resolveFromFiles(overrides, { schemaVersion: 1, prover, relayer })!.partialProofs;
+
+    it('are off unless the operator says so', () => {
+      expect(resolve({ enableProverNode: true })).toBeUndefined();
+    });
+
+    it('are for the prover of the node', () => {
+      expect(resolve({ ...enabled, relayerPartialProofsProvingTimeS: 60 })).toEqual({
+        proverId: id,
+        minProfitWei: 5n,
+        provingTimeS: 60,
+      });
+      expect(resolve({ ...enabled, relayerProverIds: [otherId, id] })!.proverId).toEqual(id);
+    });
+
+    it.each<[string, Partial<NodeConfig>, RegExp]>([
+      ['a node that does not prove', { enableProverNode: false }, /RELAYER_PARTIAL_PROOFS_ENABLED/],
+      ['a prover whose tips are not collected', { relayerProverIds: [otherId] }, /RELAYER_PROVER_IDS/],
+      ['no minimum profit', { relayerPartialProofsMinProfitWei: undefined }, /MIN_PROFIT_WEI/],
+      ['a minimum loss', { relayerPartialProofsMinProfitWei: -1n }, /MIN_PROFIT_WEI/],
+      ['a negative time', { relayerPartialProofsProvingTimeS: -1 }, /PROVING_TIME_S/],
+      ['a time that is not a number', { relayerPartialProofsProvingTimeS: NaN }, /PROVING_TIME_S/],
+    ])('reject %s', (_, overrides, message) => {
+      expect(() => resolve({ ...enabled, ...overrides })).toThrow(RelayerConfigError);
+      expect(() => resolve({ ...enabled, ...overrides })).toThrow(message);
+    });
+  });
+
   describe('execution', () => {
     const key = randomKey();
     const privateUrl = 'https://private.example/secret-key';

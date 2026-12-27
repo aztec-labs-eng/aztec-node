@@ -29,7 +29,11 @@ export class ExpectedProofs {
   private readonly jobs = new Map<string, EpochProvingJob>();
   private stopWatching: (() => void) | undefined;
 
-  constructor(private readonly source: EpochProvingJobSource) {}
+  /** @param onChange - Called with each job as it is at the start, and after everything that happens to it. */
+  constructor(
+    private readonly source: EpochProvingJobSource,
+    private readonly onChange: (job: Readonly<EpochProvingJob>) => void = () => {},
+  ) {}
 
   /** Starts with the jobs that already run. */
   public start(): void {
@@ -48,10 +52,11 @@ export class ExpectedProofs {
   /**
    * Returns the proofs of the jobs that are not over and know their exact range, without repetitions. The ones that end
    * at an earlier checkpoint go first.
+   * @param isMandatory - Whether to leave out the proofs that the prover can give up at any time.
    */
-  public getProofs(): ExpectedProof[] {
+  public getProofs({ isMandatory = false } = {}): ExpectedProof[] {
     const proofs = new Map<string, ExpectedProof>();
-    for (const job of this.jobs.values()) {
+    for (const job of [...this.jobs.values()].filter(job => !isMandatory || !job.isDiscretionary)) {
       const proof = toExpectedProof(job);
       if (proof && !proofs.get(proof.key)?.isPublishing) {
         proofs.set(proof.key, proof);
@@ -70,6 +75,7 @@ export class ExpectedProofs {
     } else {
       this.jobs.set(job.uuid, job);
     }
+    this.onChange(job);
   }
 }
 
