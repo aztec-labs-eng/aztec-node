@@ -198,6 +198,8 @@ export class ProofPublishingService {
   private inFlight: InFlightCandidate | undefined;
   /** The private attempt that the drain waits for. */
   private mandatoryAttempt: MandatoryAttempt | undefined;
+  /** How many times L1 proved more, to notice it during a read of the proven block. */
+  private provenChanges = 0;
   /** Mandatory candidates that landed in a private attempt, by its ID, in case an L1 reorg takes them back. */
   private readonly landedPrivately = new Map<string, PublishCandidate>();
   /** Whether the drain is publishing, or getting an account for it. */
@@ -292,6 +294,7 @@ export class ProofPublishingService {
    * The value is only used to end the wait of a private attempt, after which the drain reads it again.
    */
   public onChainProven(provenBlock: BlockNumber): void {
+    this.provenChanges++;
     if (this.mandatoryAttempt) {
       this.mandatoryAttempt.proven = provenBlock;
       this.endAttemptIfAnotherCanGo();
@@ -373,7 +376,7 @@ export class ProofPublishingService {
     this.isMandatoryHeldBack = false;
     for (;;) {
       // Read again for each choice, so that it is consistent with the publish that follows it.
-      const proven = await this.readProvenBlockNumber();
+      const proven = await this.readLatestProvenBlockNumber();
       const ready = this.stopped ? [] : this.getReadyWinners(proven).filter(({ id }) => !heldBack.has(id));
       if (ready.length === 0) {
         return proven;
@@ -993,6 +996,20 @@ export class ProofPublishingService {
         this.resolveCandidate(bucket, candidateId, 'expired');
         this.scheduleDrain();
         return;
+      }
+    }
+  }
+
+  /**
+   * Reads it again if L1 proves more in the meantime. Otherwise the drain could start to wait for a private attempt
+   * without knowing that another candidate can go, since {@link onChainProven} has nothing to stop yet.
+   */
+  private async readLatestProvenBlockNumber(): Promise<BlockNumber> {
+    for (;;) {
+      const changes = this.provenChanges;
+      const proven = await this.readProvenBlockNumber();
+      if (changes === this.provenChanges) {
+        return proven;
       }
     }
   }

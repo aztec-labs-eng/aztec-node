@@ -67,9 +67,15 @@ describe('private attempts of proofs', () => {
   let deadline: Date;
   /** What the archiver says that L1 has proven, if it is behind. */
   let syncedCheckpoint: CheckpointNumber | undefined;
+  /** Runs once the archiver has read what L1 has proven, and before the node gets it. */
+  let onSyncedRead: (() => void) | undefined;
 
   const startNode = async (overrides?: Partial<PrivateProofAttemptsDeps>) => {
-    const getSyncedProvenCheckpoint = async () => syncedCheckpoint ?? (await getProven());
+    const getSyncedProvenCheckpoint = async () => {
+      const proven = syncedCheckpoint ?? (await getProven());
+      onSyncedRead?.();
+      return proven;
+    };
     const options = { chain, builder, planner, keys, dataDirectory, overrides, getSyncedProvenCheckpoint };
     return (node = await TestProofPublisher.start(options));
   };
@@ -168,6 +174,7 @@ describe('private attempts of proofs', () => {
     planner = new TestPlanner();
     prover = EthAddress.random();
     syncedCheckpoint = undefined;
+    onSyncedRead = undefined;
     keys = [generatePrivateKey()];
     await cheatCodes.setBalance(EthAddress.fromString(planner.account.address), parseEther('10'));
     dateProvider.setTime(Number((await client.getBlock()).timestamp) * 1000);
@@ -510,6 +517,28 @@ describe('private attempts of proofs', () => {
     beforeEach(async () => {
       builder.answer = () => undefined;
       await startNode();
+    });
+
+    it('does not wait if L1 proves what the other one needs right before', async () => {
+      syncedCheckpoint = CheckpointNumber(0);
+      const blocked = await submitOfEpoch(2, { startBlock: BlockNumber(2) });
+      const first = await makeOfEpoch(1);
+      let reads = 0;
+      onSyncedRead = () => {
+        // The first read of the drain is only for what L1 reorgs took back.
+        if (++reads === 2) {
+          syncedCheckpoint = CheckpointNumber(1);
+          node!.service.onChainProven(BlockNumber(1));
+        }
+      };
+      const outcome = node!.service.submit(first);
+      await expectOrdinaryOf(first);
+      expect(builder.bundles).toEqual([]);
+      onSyncedRead = undefined;
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      node!.service.withdraw(blocked.candidate.id);
+      await expect(blocked.outcome).resolves.toEqual('withdrawn');
     });
 
     it('stops waiting for a builder that never answers, and sends first the one with less time', async () => {
