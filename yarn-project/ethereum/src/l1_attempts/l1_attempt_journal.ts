@@ -193,11 +193,15 @@ export class L1AttemptJournal {
     return [...this.attempts.values()];
   }
 
-  /** Returns whether a transaction is recorded for a bundle, and no other can be signed before the target of the bundle. */
+  /**
+   * Returns whether a transaction is recorded for a bundle, only for a private endpoint, and no other can be signed before
+   * the target of the bundle.
+   */
   public hasBundledAttempt(expected: { hash: Hex; bundleId: string; targetBlockNumber: bigint }): boolean {
     const attempt = this.attempts.get(expected.hash);
     return (
       attempt?.state.type === 'live' &&
+      attempt.route.type === 'private' &&
       attempt.target.blockNumber === expected.targetBlockNumber &&
       attempt.bundleIds?.at(-1) === expected.bundleId
     );

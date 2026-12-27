@@ -31,6 +31,8 @@ export class FakeL1 {
 
   /** Blocks that are not served by number. */
   public readonly missingBlocks = new Set<bigint>();
+  /** Hashes of blocks whose state is not served. */
+  public readonly prunedStates = new Set<Hex>();
   /** Answers the reads of transaction counts. */
   public transactionCountNode: FakeL1 | undefined;
 
@@ -106,6 +108,9 @@ export class FakeL1 {
     const block = this.blocks.find(({ hash }) => jsonStringify(param) === jsonStringify(pinTo(hash)));
     if (!block) {
       throw new Error('header for hash not found');
+    }
+    if (this.prunedStates.has(block.hash)) {
+      throw new Error('missing trie node');
     }
     return block;
   }

@@ -489,6 +489,12 @@ describe('L1AttemptJournal', () => {
     const isRecorded = ({ hash }: L1Attempt, bundleId: string, targetBlockNumber = l1.head.number + 1n) =>
       journal.hasBundledAttempt({ hash, bundleId, targetBlockNumber });
 
+    it('does not count a transaction that goes to the public RPC as one of a bundle', async () => {
+      const route = { type: 'ordinary', kind: 'initial' } as const;
+      const recorded = await journal.record(makeAttempt({ bundleId: 'first', target: target(), route }, 'r1'));
+      expect(isRecorded(recorded, 'first')).toBe(false);
+    });
+
     it('keeps every bundle of a transaction that is offered again, also after a restart', async () => {
       const attempt = makeAttempt({ bundleId: 'first', target: target() }, 'r1');
       const recorded = await journal.record(attempt);

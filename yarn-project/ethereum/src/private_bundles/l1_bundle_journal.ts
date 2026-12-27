@@ -211,16 +211,17 @@ export class L1BundleJournal {
       }
 
       const view = new CanonicalL1View(this.client, block, this.log);
-      const finalized = await this.getFinalizedView(view);
+      const finalizedBlockNumber = await view.getFinalizedBlockNumber();
       const updated = await Promise.all(
-        this.getBundles()
-          .filter(bundle => !isSettledBundle(bundle))
-          .map(async bundle => ({
-            ...bundle,
-            transactions: await Promise.all(
-              bundle.transactions.map(async tx => ({ ...tx, state: await this.resolveState(tx, view, finalized) })),
-            ),
-          })),
+        this.getBundles().map(async bundle => ({
+          ...bundle,
+          transactions: await Promise.all(
+            bundle.transactions.map(async tx => ({
+              ...tx,
+              state: await this.resolveState(tx, view, finalizedBlockNumber),
+            })),
+          ),
+        })),
       );
       await view.assertCanonical();
 
@@ -236,29 +237,28 @@ export class L1BundleJournal {
   private async resolveState(
     { hash, sender, nonce, state }: BundledTransaction,
     view: CanonicalL1View,
-    finalized: CanonicalL1View | undefined,
+    finalizedBlockNumber = -1n,
   ): Promise<BundledTransactionState> {
-    if (state.type !== 'pending' && state.irreversible) {
+    if (state.type === 'mined' && state.irreversible) {
       return state;
     }
-    if ((await view.getTransactionCount(sender)) <= nonce) {
+    const isUsedForGood = state.type === 'replaced' && state.irreversible;
+    if (!isUsedForGood && (await view.getTransactionCount(sender)) <= nonce) {
       return { type: 'pending' };
     }
     const receipt = await view.getReceipt(hash);
     if (receipt) {
-      const irreversible = finalized !== undefined && receipt.blockNumber <= finalized.block.number;
+      const irreversible = receipt.blockNumber <= finalizedBlockNumber;
       return { type: 'mined', irreversible, ...toL1AttemptOutcome(receipt) };
     }
-    const irreversible = finalized !== undefined && (await finalized.getTransactionCount(sender)) > nonce;
-    return { type: 'replaced', irreversible };
-  }
-
-  /** Returns the last finalized block of the chain, or undefined if it is not known. */
-  private async getFinalizedView(view: CanonicalL1View): Promise<CanonicalL1View | undefined> {
-    const number = await view.getFinalizedBlockNumber();
-    return number === undefined
-      ? undefined
-      : new CanonicalL1View(this.client, { number, hash: await view.getBlockHash(number) }, this.log);
+    if (isUsedForGood) {
+      return state;
+    }
+    const isSameChain = state.type === 'replaced' && (await view.getBlockHash(state.blockNumber)) === state.blockHash;
+    const { blockNumber, blockHash } = isSameChain
+      ? state
+      : { blockNumber: view.block.number, blockHash: view.block.hash };
+    return { type: 'replaced', irreversible: blockNumber <= finalizedBlockNumber, blockNumber, blockHash };
   }
 
   /** Reads a transaction from its signed bytes, so that the journal does not depend on what the caller says about it. */
@@ -320,19 +320,20 @@ export class L1BundleJournal {
         );
       }
       const used = earlier.transactions.find(
-        ({ hash, state }) => state.type !== 'pending' && transactions.some(tx => tx.hash === hash),
+        ({ sender, nonce, state }) =>
+          state.type !== 'pending' && transactions.some(tx => tx.sender.equals(sender) && tx.nonce <= nonce),
       );
       if (used) {
-        throw new L1BundleRejectedError('nonce-used', `the nonce of ${used.hash} was used`);
+        throw new L1BundleRejectedError('nonce-used', `nonce ${used.nonce} of ${used.sender} was used`);
       }
     }
   }
 
   private getLastSeenBlockNumber(): bigint {
-    const minedIn = this.getBundles().flatMap(({ transactions }) =>
-      transactions.flatMap(({ state }) => (state.type === 'mined' ? [state.blockNumber] : [])),
+    const seenIn = this.getBundles().flatMap(({ transactions }) =>
+      transactions.flatMap(({ state }) => (state.type === 'pending' ? [] : [state.blockNumber])),
     );
-    return maxBigint(this.lastBlock?.number ?? 0n, ...minedIn);
+    return maxBigint(this.lastBlock?.number ?? 0n, ...seenIn);
   }
 
   /** Writes the bundles, and only then uses them. */

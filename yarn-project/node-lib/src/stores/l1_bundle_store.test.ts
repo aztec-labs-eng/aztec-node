@@ -59,7 +59,10 @@ describe('L1BundleStore', () => {
     const updated: L1Bundle = {
       ...first,
       transactions: [
-        { ...first.transactions[0], state: { type: 'replaced', irreversible: true } },
+        {
+          ...first.transactions[0],
+          state: { type: 'replaced', irreversible: true, blockNumber: 5n, blockHash: numberToHex(5, { size: 32 }) },
+        },
         { ...first.transactions[1], state: { type: 'mined', irreversible: false, ...outcome } },
       ],
     };

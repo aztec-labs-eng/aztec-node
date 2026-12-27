@@ -223,7 +223,7 @@ describe('L1BundleJournal', () => {
       expect(getStates('a')).toEqual(['replaced', 'pending']);
       l1.finalize();
       await reconcile();
-      expect(journal.getBundles()[0].transactions[0].state).toEqual({ type: 'replaced', irreversible: true });
+      expect(journal.getBundles()[0].transactions[0].state).toMatchObject({ type: 'replaced', irreversible: true });
       await expect(journal.forget(['a'])).rejects.toThrow(/could still be mined/);
 
       await mine({ tx: exit });
@@ -233,6 +233,60 @@ describe('L1BundleJournal', () => {
       await journal.forget(['a']);
       await restart();
       expect(journal.getBundles()).toEqual([]);
+    });
+
+    it('finds a transaction whose receipt was missing, also if its nonce was already final', async () => {
+      l1.hiddenReceipts.add(proof.hash);
+      l1.mine({ hash: proof.hash, sender: proverAddress, nonce: 5 });
+      l1.mine();
+      l1.finalize();
+      l1.mine();
+      // The first look at a long gap, as after being down.
+      await restart();
+      expect(getStates('a')).toEqual(['replaced', 'pending']);
+      expect(journal.getBundles()[0].transactions[0].state).toMatchObject({ irreversible: false });
+
+      l1.finalize();
+      await reconcile();
+      l1.hiddenReceipts.clear();
+      await reconcile();
+      expect(getStates('a')).toEqual(['mined', 'pending']);
+    });
+
+    it('starts to count again if a reorg replaces the block where the nonce was seen used', async () => {
+      const replacement = await signBundleTransaction(prover, { data: TEST_PROOF_DATA, nonce: 5, gas: 1n });
+      await mine({ tx: replacement });
+      l1.reorgTo(l1.head.number - 1n);
+      l1.mine();
+      l1.finalize();
+      await mine({ tx: replacement });
+      expect(journal.getBundles()[0].transactions[0].state).toMatchObject({ type: 'replaced', irreversible: false });
+    });
+
+    it('does not need the state of the final block, which L1 nodes may not have', async () => {
+      l1.finalize();
+      const { hash } = l1.head;
+      const replacement = await signBundleTransaction(prover, { data: TEST_PROOF_DATA, nonce: 5, gas: 1n });
+      l1.prunedStates.add(hash);
+      await mine({ tx: replacement });
+      expect(getStates('a')).toEqual(['replaced', 'pending']);
+    });
+
+    it('does not go back after a restart with an RPC that is behind', async () => {
+      const replacement = await signBundleTransaction(prover, { data: TEST_PROOF_DATA, nonce: 5, gas: 1n });
+      await mine({ tx: replacement });
+      l1.reorgTo(l1.head.number - 1n);
+      await journal.stop();
+      journal = await open();
+      await expect(reconcile()).resolves.toMatchObject({ applied: false });
+      expect(getStates('a')).toEqual(['replaced', 'pending']);
+      await expectRejection(makeBundle('b'), 'not-reconciled');
+    });
+
+    it('rejects another transaction for a nonce that one of a bundle used', async () => {
+      await mine({ tx: proof }, { tx: exit });
+      const again = await signBundleTransaction(prover, { data: TEST_PROOF_DATA, nonce: 5, gas: 1n });
+      await expectRejection(makeBundle('b', { proof: again, exits: [] }), 'nonce-used');
     });
 
     it('changes nothing if L1 cannot be read or changes meanwhile', async () => {

@@ -9,14 +9,16 @@ import { type L1AttemptOutcome, L1HashSchema, l1AttemptOutcomeFields } from '../
  * What is known about a transaction of a bundle at the last reconciled block:
  * - `pending`: nothing used its nonce. It can still be mined, in the target of the bundle or in any later block.
  * - `mined`: it used the nonce, whether or not it reverted.
- * - `replaced`: another transaction used the nonce.
+ * - `replaced`: the nonce was used, and L1 has no receipt of this transaction, so another one used it. An RPC can lack a
+ *   receipt for a while, so it has the first block where this was seen, and is only irreversible once that block is final.
+ *   It still becomes `mined` if the receipt shows up.
  *
  * The last two can be undone by an L1 reorg until they are irreversible.
  */
 export type BundledTransactionState =
   | { type: 'pending' }
   | ({ type: 'mined'; irreversible: boolean } & L1AttemptOutcome)
-  | { type: 'replaced'; irreversible: boolean };
+  | { type: 'replaced'; irreversible: boolean; blockNumber: bigint; blockHash: Hex };
 
 /** A signed transaction of a bundle. Has no signed bytes, since whoever reads them could send the transaction. */
 export type BundledTransaction = {
@@ -68,7 +70,12 @@ export const L1BundleSchema: ZodFor<L1Bundle> = z.object({
       state: z.discriminatedUnion('type', [
         z.object({ type: z.literal('pending') }),
         z.object({ type: z.literal('mined'), irreversible: z.boolean(), ...l1AttemptOutcomeFields }),
-        z.object({ type: z.literal('replaced'), irreversible: z.boolean() }),
+        z.object({
+          type: z.literal('replaced'),
+          irreversible: z.boolean(),
+          blockNumber: l1AttemptOutcomeFields.blockNumber,
+          blockHash: l1AttemptOutcomeFields.blockHash,
+        }),
       ]),
     }),
   ),
