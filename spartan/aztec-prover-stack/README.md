@@ -32,7 +32,7 @@ The [README of the relayer](../../yarn-project/relayer/README.md#settings) expla
 | `recordProofs` | `record_proofs` | Optional. Whether the relayer records proofs. Leave it unset unless you know that something else does |
 | `env` | `env` | Optional. Other `RELAYER_*` variables without secrets |
 
-Write the amounts in wei as strings. Put the variables that can hold a secret, such as `RELAYER_PRIVATE_RPC_URL` for the route `private`, in a Kubernetes Secret, and its name in `node.node.envFrom.secrets`, or in `secret_name` of `PROVER_RELAYER`. The Secret has to exist before the deployment.
+Write the amounts in wei as strings. Put the variables that can hold a secret, such as `RELAYER_PRIVATE_RPC_URL` for the route `private`, in a Kubernetes Secret that exists before the deployment. Then add `- name: <Secret>` to `node.node.envFrom.secrets`, or set `secret_name` in `PROVER_RELAYER`. The chart cannot check what is in it.
 
 The L1 accounts come from the mnemonic of the prover node. An init container, `setup-relayer-keystore`, writes them next to those of the prover. If the prover node signs with a Web3Signer, the signer needs the keys of the relayer too, and **the `aztec-keystore` chart does not load them**.
 
@@ -63,6 +63,8 @@ You need the relay vault of the network, and a node version with `RELAYER_PARTIA
      }'
      ```
 
+     The route `private` also needs `"secret_name"`, with a Secret that has `RELAYER_PRIVATE_RPC_URL`. On mainnet, `ordinary` is not available.
+
 3. Fund the new accounts before the deployment. `spartan/scripts/calculate_publisher_indices.sh <environment>` lists their mnemonic indices with all the others, and `ensure_funded_environment.sh` funds that list.
 4. Deploy as usual. A contradiction between these values stops the deployment before it changes the prover.
 
@@ -76,7 +78,7 @@ You need the relay vault of the network, and a node version with `RELAYER_PARTIA
 
 ### Go back
 
-1. In one commit, set `enabled` to `true` in `PROVER_OXIDE_SIDECAR`, `partial_proofs.enabled` to `false` and `execution_route` to `none` in `PROVER_RELAYER`, and remove `proof_forwarder_address`. If you used the route `private`, also take `RELAYER_PRIVATE_RPC_URL` out of the Secret, because the node rejects it with another route. Then deploy.
+1. In one commit, set `enabled` to `true` in `PROVER_OXIDE_SIDECAR`, `partial_proofs.enabled` to `false` and `execution_route` to `none` in `PROVER_RELAYER`, and remove `proof_forwarder_address`. If you used the route `private`, also remove `secret_name`, or name another Secret without `RELAYER_PRIVATE_RPC_URL`, because the node rejects that variable with another route. Do not edit the Secret in place, since the node that still runs needs it if it restarts. Then deploy.
 2. The relayer stays on without its scheduler, to collect what it is owed. This works together with the sidecar.
 3. Turn the relayer off once `aztec.relayer.settlement.is_done` has been 1 for an hour. See [how to retire a relayer](../../yarn-project/relayer/README.md#how-to-retire-a-relayer).
 
