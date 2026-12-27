@@ -1,7 +1,13 @@
 import { EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { sleep } from '@aztec-labs/foundation/sleep';
-import type { ProofUri, ProvingJob, ProvingJobId, ProvingJobStatus } from '@aztec-labs/stdlib/interfaces/server';
+import {
+  type ProofUri,
+  type ProvingJob,
+  type ProvingJobId,
+  type ProvingJobStatus,
+  SPARE_CAPACITY_SLOT,
+} from '@aztec-labs/stdlib/interfaces/server';
 import { ProvingRequestType } from '@aztec-labs/stdlib/proofs';
 import { jest } from '@jest/globals';
 import { mkdtemp } from 'fs/promises';
@@ -727,6 +733,58 @@ describe.each([
         const other = await enqueue(ProvingRequestType.PRIVATE_TX_BASE_ROLLUP, 7);
 
         expect([beforeRevived, ...(await nextJobIds(3))]).toEqual([undefined, other, id, undefined]);
+      });
+
+      it('gives the jobs for spare capacity after all the others, also of later epochs', async () => {
+        const spare = await enqueue(ProvingRequestType.ROOT_ROLLUP, SPARE_CAPACITY_SLOT);
+        const sameEpoch = await enqueue(ProvingRequestType.PRIVATE_TX_BASE_ROLLUP, 9);
+        const laterEpoch = makeRandomProvingJobId(EpochNumber(2));
+        await broker.enqueueProvingJob({
+          id: laterEpoch,
+          type: ProvingRequestType.PRIVATE_TX_BASE_ROLLUP,
+          epochNumber: EpochNumber(2),
+          inputsUri: makeInputsUri(),
+        });
+
+        expect(await nextJobIds(4)).toEqual([sameEpoch, laterEpoch, spare, undefined]);
+      });
+
+      it('takes a job out of spare capacity once a proof that cannot wait needs it, also after a restart', async () => {
+        const shared = await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, SPARE_CAPACITY_SLOT);
+        await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 5, shared);
+        const later = await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 6);
+        await restartBroker();
+
+        expect(await nextJobIds(3)).toEqual([shared, later, undefined]);
+      });
+
+      it('takes a job out of spare capacity while it is being saved', async () => {
+        const id = makeRandomProvingJobId();
+        const saving = enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, SPARE_CAPACITY_SLOT, id);
+        const again = enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 5, id);
+        await Promise.all([saving, again]);
+        const later = await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 6);
+
+        expect(await nextJobIds(3)).toEqual([id, later, undefined]);
+      });
+
+      it('takes a job out of spare capacity while its revival is being saved', async () => {
+        const id = await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 9);
+        await broker.cancelProvingJob(id);
+        const reviving = enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, SPARE_CAPACITY_SLOT, id);
+        const again = enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 5, id);
+        await Promise.all([reviving, again]);
+        const later = await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 6);
+
+        expect(await nextJobIds(3)).toEqual([id, later, undefined]);
+      });
+
+      it('does not leave a job to spare capacity once it has a slot', async () => {
+        const id = await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 5);
+        await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, SPARE_CAPACITY_SLOT, id);
+        const later = await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 6);
+
+        expect(await nextJobIds(3)).toEqual([id, later, undefined]);
       });
 
       it('hands the slot to the agent with the job', async () => {

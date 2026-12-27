@@ -4,7 +4,11 @@ import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { withTimeout } from '@aztec-labs/foundation/timer';
 import { ProvingError } from '@aztec-labs/stdlib/errors';
-import { type ProvingJobStatus, makePublicInputsAndRecursiveProof } from '@aztec-labs/stdlib/interfaces/server';
+import {
+  type ProvingJobStatus,
+  SPARE_CAPACITY_SLOT,
+  makePublicInputsAndRecursiveProof,
+} from '@aztec-labs/stdlib/interfaces/server';
 import { makeRecursiveProof } from '@aztec-labs/stdlib/proofs';
 import { makeInboxParityPrivateInputs, makeParityPublicInputs } from '@aztec-labs/stdlib/testing';
 import { VerificationKeyData } from '@aztec-labs/stdlib/vks';
@@ -177,6 +181,81 @@ describe('BrokerCircuitProverFacade', () => {
     expect(await Promise.all(requests)).toEqual([result, result, result]);
     expect(sentSlots).toEqual([SlotNumber(6)]);
   });
+
+  it('asks the broker again for a job that waits for spare capacity once a proof cannot wait for it', async () => {
+    const inputs = makeInboxParityPrivateInputs();
+    const sentSlots: (SlotNumber | undefined)[] = [];
+    const enqueue = broker.enqueueProvingJob.bind(broker);
+    jest.spyOn(broker, 'enqueueProvingJob').mockImplementation(job => {
+      sentSlots.push(job.prioritySlot);
+      return enqueue(job);
+    });
+    const proof = promiseWithResolvers<InboxParityProof>();
+    jest.spyOn(prover, 'getInboxParityProof').mockReturnValue(proof.promise);
+    const request = (slot: SlotNumber) => facade.getInboxParityProof(inputs, undefined, EpochNumber(42), slot);
+
+    const requests = [request(SPARE_CAPACITY_SLOT)];
+    await retryFastUntil(() => sentSlots.length >= 1, 'the job reaches the broker');
+    requests.push(request(SlotNumber(6)), request(SlotNumber(5)), request(SPARE_CAPACITY_SLOT));
+    const result = makePublicInputsAndRecursiveProof(
+      makeParityPublicInputs(),
+      makeRecursiveProof(RECURSIVE_PROOF_LENGTH),
+      VerificationKeyData.makeFakeHonk(),
+    );
+    proof.resolve(result);
+
+    expect(await Promise.all(requests)).toEqual([result, result, result, result]);
+    expect(sentSlots).toEqual([SPARE_CAPACITY_SLOT, SlotNumber(6)]);
+  });
+
+  it('gives a proof to who needs it even if the request with spare capacity does not reach the broker', async () => {
+    const inputs = makeInboxParityPrivateInputs();
+    const failure = promiseWithResolvers<never>();
+    jest.spyOn(broker, 'enqueueProvingJob').mockReturnValueOnce(failure.promise);
+    const request = (slot: SlotNumber) => facade.getInboxParityProof(inputs, undefined, EpochNumber(42), slot);
+    const requests = [request(SPARE_CAPACITY_SLOT)];
+    await retryFastUntil(() => jest.mocked(broker.enqueueProvingJob).mock.calls.length === 1, 'the first request');
+    requests.push(request(SlotNumber(6)));
+    failure.reject(new Error('No broker'));
+    await expect(requests[1]).resolves.toBeDefined();
+  }, 20_000);
+
+  it('tries again to raise a job that waits for spare capacity', async () => {
+    const inputs = makeInboxParityPrivateInputs();
+    const sentSlots: (SlotNumber | undefined)[] = [];
+    let isBroken = false;
+    const enqueue = broker.enqueueProvingJob.bind(broker);
+    jest.spyOn(broker, 'enqueueProvingJob').mockImplementation(job => {
+      if (isBroken) {
+        isBroken = false;
+        return Promise.reject(new Error('No broker'));
+      }
+      sentSlots.push(job.prioritySlot);
+      return enqueue(job);
+    });
+    const proof = promiseWithResolvers<InboxParityProof>();
+    jest.spyOn(prover, 'getInboxParityProof').mockReturnValue(proof.promise);
+    const request = (slot: SlotNumber) => facade.getInboxParityProof(inputs, undefined, EpochNumber(42), slot);
+    const requests = [request(SPARE_CAPACITY_SLOT)];
+    await retryFastUntil(() => sentSlots.length === 1, 'the job reaches the broker');
+    isBroken = true;
+    requests.push(request(SlotNumber(6)));
+    await retryFastUntil(() => sentSlots.length === 2, 'the job is raised');
+    expect(sentSlots).toEqual([SPARE_CAPACITY_SLOT, SlotNumber(6)]);
+    proof.resolve(await new MockProver().getInboxParityProof(inputs));
+    await Promise.all(requests);
+  }, 20_000);
+
+  it('forgets the jobs that waited for spare capacity until the broker dropped them', async () => {
+    const inputs = makeInboxParityPrivateInputs();
+    jest.spyOn(broker, 'enqueueProvingJob').mockResolvedValue({ status: 'not-found' });
+    const result = facade.getInboxParityProof(inputs, undefined, EpochNumber(42), SPARE_CAPACITY_SLOT);
+    const failure = expect(result).rejects.toThrow('dropped');
+    await retryFastUntil(() => jest.mocked(broker.enqueueProvingJob).mock.calls.length === 1, 'the job to be sent');
+    const now = Date.now();
+    jest.spyOn(Date, 'now').mockReturnValue(now + 60_000);
+    await failure;
+  }, 20_000);
 
   it('handles proof errors', async () => {
     const inputs = makeInboxParityPrivateInputs();

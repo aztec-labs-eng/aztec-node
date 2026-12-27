@@ -8,6 +8,7 @@ import { EpochNumber, type SlotNumber } from '@aztec-labs/foundation/branded-typ
 import { chunk, compactArray } from '@aztec-labs/foundation/collection';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import { type PromiseWithResolvers, RunningPromise, promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { makeBackoff, retry } from '@aztec-labs/foundation/retry';
 import { truncate } from '@aztec-labs/foundation/string';
 import type { AvmCircuitInputs } from '@aztec-labs/stdlib/avm';
 import {
@@ -18,6 +19,7 @@ import {
   type ProvingJobResultsMap,
   type ProvingJobStatus,
   type PublicInputsAndRecursiveProof,
+  SPARE_CAPACITY_SLOT,
   type ServerCircuitProver,
   makeProvingJobId,
 } from '@aztec-labs/stdlib/interfaces/server';
@@ -60,6 +62,11 @@ type ProvingJob = {
   deferred: PromiseWithResolvers<any>;
   abortFn: () => void;
   signal?: AbortSignal;
+  prioritySlot?: SlotNumber;
+  /** Whether the broker has it. */
+  isAccepted?: boolean;
+  /** Why its first request did not reach the broker, while another one that needs it sooner is still trying. */
+  enqueueError?: unknown;
 };
 
 export class BrokerCircuitProverFacade implements ServerCircuitProver {
@@ -89,6 +96,7 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
     id: ProvingJobId,
     type: T,
     signal?: AbortSignal,
+    prioritySlot?: SlotNumber,
   ): { job: ProvingJob; isEnqueued: boolean } {
     // Check if there is already a promise for this job
     const existingJob = this.jobs.get(id);
@@ -121,6 +129,7 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
       deferred: promise,
       abortFn,
       signal,
+      prioritySlot,
     };
 
     this.jobs.set(id, job);
@@ -135,9 +144,13 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
     signal?: AbortSignal,
     prioritySlot?: SlotNumber,
   ): Promise<ProvingJobResultsMap[T]> {
-    const { job: job, isEnqueued } = this.getOrCreateProvingJob(id, type, signal);
+    const { job: job, isEnqueued } = this.getOrCreateProvingJob(id, type, signal, prioritySlot);
     if (isEnqueued) {
       // The job keeps the slot of its first request, see `ProvingJob.prioritySlot` of the broker interface.
+      if (job.prioritySlot === SPARE_CAPACITY_SLOT && prioritySlot !== SPARE_CAPACITY_SLOT) {
+        job.prioritySlot = prioritySlot;
+        await this.prioritizeSpareCapacityJob(job, inputs, epochNumber);
+      }
       return job.deferred.promise;
     }
 
@@ -154,6 +167,7 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
 
       // Send the job to the broker
       const jobStatus = await this.broker.enqueueProvingJob({ id, type, inputsUri, epochNumber, prioritySlot });
+      job.isAccepted = true;
 
       const jobLogText = `id=${id} type=${ProvingRequestType[type]} epochNumber=${epochNumber}`;
       const jobLogData = {
@@ -192,11 +206,44 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
         }
       }
     } catch (err) {
-      this.jobs.delete(job.id);
-      job.deferred.reject(err);
+      if (job.prioritySlot !== prioritySlot && !job.isAccepted) {
+        // A proof that cannot wait for spare capacity is asking for the same job, and must not fail with this one.
+        job.enqueueError = err;
+      } else if (!job.isAccepted) {
+        this.jobs.delete(job.id);
+        job.deferred.reject(err);
+      }
     }
 
     return job.deferred.promise as Promise<ProvingJobResultsMap[T]>;
+  }
+
+  /** Tells the broker that a job that was waiting for spare capacity is needed now. */
+  private async prioritizeSpareCapacityJob<T extends ProvingRequestType>(
+    job: ProvingJob,
+    inputs: ProvingJobInputsMap[T],
+    epochNumber: EpochNumber,
+  ): Promise<void> {
+    const { id, type, prioritySlot } = job;
+    try {
+      const inputsUri = await this.proofStore.saveProofInput(id, type, inputs);
+      const raise = () => this.broker.enqueueProvingJob({ id, type, inputsUri, epochNumber, prioritySlot });
+      const { status } = await retry(raise, `raising the priority of job ${id}`, makeBackoff([1, 1, 2]), this.log);
+      job.isAccepted = true;
+      if (status === 'fulfilled' || status === 'rejected') {
+        this.jobsToRetrieve.add(id);
+      }
+    } catch (err) {
+      if (job.enqueueError !== undefined) {
+        this.jobs.delete(id);
+        job.deferred.reject(job.enqueueError);
+        return;
+      }
+      job.prioritySlot = SPARE_CAPACITY_SLOT;
+      this.log.error(`Failed to raise the priority of job id=${id}, which waits for spare capacity`, err, {
+        provingJobId: id,
+      });
+    }
   }
 
   public start() {
@@ -256,6 +303,7 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
       this.timeOfLastSnapshotSync = currentTime;
       snapshotSyncIds.push(...this.jobs.keys());
       this.log.trace(`Performing full snapshot sync of completed jobs with ${snapshotSyncIds.length} job(s)`);
+      await this.forgetDroppedJobs();
     } else {
       this.log.trace(`Performing incremental sync of completed jobs`, { snapshotSyncIds });
     }
@@ -278,6 +326,24 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
         `Check for job completion notifications returned 0 jobs, snapshot ids length: ${snapshotIdsLength}, num outstanding jobs: ${this.jobs.size}, total jobs ready: ${this.jobsToRetrieve.size}`,
       );
     }
+  }
+
+  /**
+   * Ends the jobs that waited for spare capacity until the broker dropped them with the rest of their epoch. Nobody aborts
+   * those jobs, and the broker does not tell when it drops one.
+   */
+  private async forgetDroppedJobs(): Promise<void> {
+    const waiting = Array.from(this.jobs.values()).filter(
+      job => job.isAccepted && job.prioritySlot === SPARE_CAPACITY_SLOT,
+    );
+    await asyncPool(MAX_CONCURRENT_JOB_SETTLED_REQUESTS, waiting, async job => {
+      const answer = await this.broker.getProvingJobStatus(job.id).catch(() => undefined);
+      // It can have been raised in the meantime.
+      if (answer?.status === 'not-found' && job.prioritySlot === SPARE_CAPACITY_SLOT) {
+        this.jobs.delete(job.id);
+        job.deferred.reject(new Error('The broker dropped a job that waited for spare capacity'));
+      }
+    });
   }
 
   private async retrieveJobsThatShouldBeReady() {

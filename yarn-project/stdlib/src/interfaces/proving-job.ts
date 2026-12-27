@@ -4,12 +4,7 @@ import {
   NESTED_RECURSIVE_ROLLUP_HONK_PROOF_LENGTH,
   RECURSIVE_PROOF_LENGTH,
 } from '@aztec-labs/constants';
-import {
-  EpochNumber,
-  EpochNumberSchema,
-  type SlotNumber,
-  SlotNumberSchema,
-} from '@aztec-labs/foundation/branded-types';
+import { EpochNumber, EpochNumberSchema, SlotNumber, SlotNumberSchema } from '@aztec-labs/foundation/branded-types';
 import type { ZodFor } from '@aztec-labs/foundation/schemas';
 import { z } from 'zod';
 
@@ -368,10 +363,17 @@ type ProvingJobShape = {
    *   messages share it, and it must not wait behind the slot of a later one.
    *
    * A job requested again under another slot keeps the slot it has. Its slot is the one of the request that
-   * created it, or of the request that brought it back after it was cancelled.
+   * created it, or of the request that brought it back after it was cancelled. The only exception is a job that has
+   * {@link SPARE_CAPACITY_SLOT}, which takes the slot of the next request that asks for it under a real one.
    */
   prioritySlot?: SlotNumber;
 };
+
+/**
+ * Priority slot of the jobs that only run while there is nothing else to prove. They go behind every other job, also
+ * those of later epochs.
+ */
+export const SPARE_CAPACITY_SLOT = SlotNumber(Number.MAX_SAFE_INTEGER);
 
 export const ProvingJob: z.ZodType<ProvingJobShape, any> = z.object({
   id: ProvingJobId,
