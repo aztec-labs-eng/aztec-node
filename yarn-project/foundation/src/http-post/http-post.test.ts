@@ -1,9 +1,9 @@
-import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { type RequestListener, type Server, createServer } from 'http';
 import type { AddressInfo } from 'net';
 import { gzipSync } from 'zlib';
 
-import { HttpPostError, postJson } from './http-post.js';
+import { retryFastUntil } from '../retry/index.js';
+import { HttpPostError, postJson } from './index.js';
 
 const SECRET = 'secret-path-and-key';
 

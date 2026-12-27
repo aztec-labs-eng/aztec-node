@@ -1,10 +1,11 @@
 import { isAlreadyKnownTxError } from '@aztec-labs/ethereum/client';
+import { redactEndpointUrl, redactSignedBytes, signEndpointRequest } from '@aztec-labs/ethereum/private-endpoint';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { redactFromError } from '@aztec-labs/ethereum/utils';
 import type { SecretValue } from '@aztec-labs/foundation/config';
 import { execWithSignal, executeTimeout } from '@aztec-labs/foundation/timer';
 import { getErrorCause } from '@aztec-labs/foundation/types';
-import { type Hex, RpcRequestError, keccak256, numberToHex, stringToHex } from 'viem';
+import { type Hex, RpcRequestError, numberToHex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { z } from 'zod';
 
@@ -14,12 +15,6 @@ import type { RelayRoute } from './sender-config.js';
 
 /** Short enough for the relayer to stop in time, and for the transaction to reach the next block. */
 const DELIVERY_TIMEOUT_MS = 3000;
-const MAX_REASON_LENGTH = 200;
-/** Shorter parts of a URL are words like `v2` or `fast`. */
-const MIN_CREDENTIAL_LENGTH = 6;
-
-/** Longer than a hash, so it could be part of a signed transaction. */
-const LONG_HEX = /(0x)?[0-9a-f]{65,}/gi;
 
 /**
  * What the endpoint said about a transaction. Only for logs and metrics, since **none of these says whether it will be
@@ -117,12 +112,11 @@ export class PrivateTransport implements RelayTransport {
 
   private async request(method: string, params: unknown[], signal: AbortSignal): Promise<void> {
     const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params });
-    const signature = await this.identity.signMessage({ message: keccak256(stringToHex(body)) });
     const response = await fetch(this.url.getValue(), {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-flashbots-signature': `${this.identity.address}:${signature}`,
+        ...(await signEndpointRequest(this.identity, body)),
       },
       body,
       // Following a redirect would give the transaction to another server.
@@ -132,21 +126,11 @@ export class PrivateTransport implements RelayTransport {
     const answer = privateAnswerSchema.safeParse(await response.json().catch(() => undefined));
     if (answer.success && 'error' in answer.data) {
       const { code, message } = answer.data.error;
-      throw new PrivateEndpointError(code, this.redactUrl(message));
+      throw new PrivateEndpointError(code, redactEndpointUrl(message, this.url.getValue()));
     }
     if (!response.ok || !answer.success) {
       throw new Error(`The endpoint did not give a valid answer (HTTP status ${response.status})`);
     }
-  }
-
-  /** Leaves out an answer that repeats any part of the URL, since each can be a credential. */
-  private redactUrl(message: string): string {
-    const { hostname, pathname, search } = new URL(this.url.getValue());
-    const parts = [hostname, ...pathname.split('/'), ...search.slice(1).split(/[&=]/)];
-    const hasPart = parts.some(
-      part => part.length >= MIN_CREDENTIAL_LENGTH && message.toLowerCase().includes(part.toLowerCase()),
-    );
-    return hasPart ? '[redacted]' : message;
   }
 }
 
@@ -169,7 +153,7 @@ async function toDelivery(
     return { status: 'accepted' };
   } catch (err) {
     redactFromError(err, serializedTransaction);
-    const reason = describeError(err).replace(LONG_HEX, '[redacted]').slice(0, MAX_REASON_LENGTH);
+    const reason = redactSignedBytes(describeError(err));
     const isAnswer = err instanceof PrivateEndpointError || getErrorCause(err, RpcRequestError) !== undefined;
     return { status: isAnswer ? 'refused' : 'unknown', reason };
   }

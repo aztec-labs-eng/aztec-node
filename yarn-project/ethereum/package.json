@@ -28,6 +28,7 @@
     "./l1-tx-utils/config": "./dest/l1_tx_utils/config.js",
     "./l1-types": "./dest/l1_types.js",
     "./private-bundles": "./dest/private_bundles/index.js",
+    "./private-endpoint": "./dest/private_endpoint.js",
     "./publisher-manager": "./dest/publisher_manager.js",
     "./queries": "./dest/queries.js",
     "./test": "./dest/test/index.js",

@@ -1,11 +1,10 @@
 import { LruMap, times } from '@aztec-labs/foundation/collection';
 import type { SecretValue } from '@aztec-labs/foundation/config';
+import { HttpPostError, postJson } from '@aztec-labs/foundation/http-post';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import type { Hex } from 'viem';
 import { z } from 'zod';
-
-import { HttpPostError, postJson } from './http-post.js';
 
 /** Where to ask about addresses, and what goes in each request besides the address. */
 export type ScreeningServiceConfig = {

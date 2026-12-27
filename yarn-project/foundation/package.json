@@ -73,6 +73,7 @@
     "./json-rpc/server": "./dest/json-rpc/server/index.js",
     "./json-rpc/undici": "./dest/json-rpc/client/undici.js",
     "./json-rpc/test": "./dest/json-rpc/test/index.js",
+    "./http-post": "./dest/http-post/index.js",
     "./inspect": "./dest/inspect/index.js",
     "./iterable": "./dest/iterable/index.js",
     "./iterator": "./dest/iterator/index.js",

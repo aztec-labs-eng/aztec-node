@@ -1,5 +1,6 @@
 import { asyncPool } from '@aztec-labs/foundation/async-pool';
 import { compactArray, partition } from '@aztec-labs/foundation/collection';
+import { HttpPostError, postJson } from '@aztec-labs/foundation/http-post';
 import { Semaphore } from '@aztec-labs/foundation/queue';
 import {
   type Hex,
@@ -15,7 +16,6 @@ import {
 
 import { CallParticipants, type RawLog } from './call-participants.js';
 import { describeError } from './errors.js';
-import { HttpPostError, postJson } from './http-post.js';
 import type { CanonicalL1State, RelayTransaction } from './l1-state.js';
 import { SIMULATION_PROBE } from './simulation-probe.js';
 
