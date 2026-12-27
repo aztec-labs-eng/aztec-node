@@ -126,7 +126,7 @@ export async function updateManifestFile(
   vault: EthAddress,
   added: Partial<Pick<RelayManifest, 'transaction' | 'proofForwarder' | 'oxideAdapter'>>,
 ): Promise<RelayManifest> {
-  // So that all the links to a file have the same lock.
+  // So that all the symbolic links to a file have the same lock.
   const target = await realpath(path);
   const lockPath = `${target}.lock`;
   const lock = await openLock(lockPath, path);
@@ -140,8 +140,9 @@ export async function updateManifestFile(
     await rename(lockPath, target);
     return manifest;
   } catch (err) {
-    await lock.close();
-    await rm(lockPath, { force: true });
+    // If this fails too, the first error is the one to report, and the next command names the file that is left.
+    await lock.close().catch(() => {});
+    await rm(lockPath, { force: true }).catch(() => {});
     throw err;
   }
 }

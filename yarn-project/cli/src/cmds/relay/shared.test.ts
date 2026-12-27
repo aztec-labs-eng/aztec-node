@@ -31,7 +31,7 @@ describe('manifest file', () => {
     oxideAdapter: OXIDE_WITHDRAWAL_ADAPTER_ADDRESS,
   });
 
-  it('keeps the changes of all the commands that update it at once, by any path', async () => {
+  it('keeps the changes of all the commands that update it at once, also through a symbolic link', async () => {
     const link = join(directory, 'link.json');
     await symlink(path, link);
     for (let round = 0; round < 10; round++) {
