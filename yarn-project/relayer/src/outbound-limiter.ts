@@ -32,6 +32,19 @@ export type Preemption = {
 
 type Place = { app: string; destination: Destination; preemption?: Preemption };
 
+type AdmissionPlan =
+  | { status: 'busy'; retryAfterMs: number }
+  | {
+      status: 'admitted';
+      /** The key of the destination, which may not be in memory yet. */
+      key: string;
+      destination: Destination;
+      /** When the requests to the destination would have ended, with this one. */
+      busyUntil: number;
+      /** Requests that lose their places. */
+      preempted: Place[];
+    };
+
 /** Wait for a slot, which can take as long as another request. */
 export const SLOT_RETRY_MS = 1000;
 
@@ -61,6 +74,33 @@ export class OutboundLimiter {
    * destination, and loses its place as soon as a request without this needs it.
    */
   public tryAcquire(app: string, hostname: string, preemption?: Preemption): OutboundAdmission {
+    const plan = this.plan(app, hostname, preemption);
+    if (plan.status === 'busy') {
+      return plan;
+    }
+    const { key, destination, busyUntil, preempted } = plan;
+    for (const place of preempted) {
+      this.release(place);
+      place.preemption?.preempt();
+    }
+    const place = { app, destination, preemption };
+    this.places.add(place);
+    this.active++;
+    this.activeByApp.set(app, (this.activeByApp.get(app) ?? 0) + 1);
+    destination.active++;
+    destination.busyUntil = busyUntil;
+    this.destinations.set(key, destination);
+    return { status: 'admitted', slot: { [Symbol.dispose]: () => this.release(place) } };
+  }
+
+  /** Returns how long to wait if {@link tryAcquire} would not admit a request now, or undefined if it would. */
+  public getRetryDelay(app: string, hostname: string, preemption?: Preemption): number | undefined {
+    const plan = this.plan(app, hostname, preemption);
+    return plan.status === 'busy' ? plan.retryAfterMs : undefined;
+  }
+
+  /** Decides what to do with a request, without doing it. */
+  private plan(app: string, hostname: string, preemption: Preemption | undefined): AdmissionPlan {
     const now = this.dateProvider.now();
     const { maxConcurrent, maxConcurrentPerApp, maxConcurrentPerDestination } = this.limits;
     const { destinationIntervalMs, destinationBurst } = this.limits;
@@ -81,8 +121,8 @@ export class OutboundLimiter {
         : []),
       ...(this.active >= maxConcurrent ? [() => true] : []),
     ];
-    const preempted = preemption ? undefined : this.findPreemptible(fullGroups);
-    if (fullGroups.length > 0 && !preempted) {
+    const preempted = fullGroups.length === 0 ? [] : preemption ? undefined : this.findPreemptible(fullGroups);
+    if (!preempted) {
       return { status: 'busy', retryAfterMs: SLOT_RETRY_MS };
     }
     const busyUntil = Math.max(destination.busyUntil, now) + destinationIntervalMs;
@@ -91,19 +131,7 @@ export class OutboundLimiter {
     if (excessMs > 0) {
       return { status: 'busy', retryAfterMs: excessMs };
     }
-
-    for (const place of preempted ?? []) {
-      this.release(place);
-      place.preemption?.preempt();
-    }
-    const place = { app, destination, preemption };
-    this.places.add(place);
-    this.active++;
-    this.activeByApp.set(app, (this.activeByApp.get(app) ?? 0) + 1);
-    destination.active++;
-    destination.busyUntil = busyUntil;
-    this.destinations.set(key, destination);
-    return { status: 'admitted', slot: { [Symbol.dispose]: () => this.release(place) } };
+    return { status: 'admitted', key, destination, busyUntil, preempted };
   }
 
   /** Returns requests that leave a place in each of the groups that are full, or undefined if there are not enough. */

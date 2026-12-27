@@ -204,6 +204,11 @@ export class OutboundClient {
           canPreempt: () => !context.isNeeded?.(),
           preempt: () => preempted.abort(new OutboundError('preempted', { retryAfterMs: SLOT_RETRY_MS })),
         };
+    // Before the places of the profile, so that no early lookup stops for a request that cannot leave anyway.
+    const retryAfterMs = profile && limiter.getRetryDelay(core.app.toString(), url.hostname, preemption);
+    if (retryAfterMs !== undefined) {
+      throw new OutboundError('busy', { retryAfterMs });
+    }
     using _profileSlot = profile && acquireSlot(profile.limiter, core.app, url, preemption);
     using _slot = acquireSlot(limiter, core.app, url, preemption);
     const maxAttempts = limits.maxAttempts - (isExecutable ? 0 : limits.reservedAttempts);

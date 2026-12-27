@@ -549,6 +549,20 @@ describe('OutboundClient', () => {
       ...overrides,
     });
 
+    it('does not stop an early lookup if the request has no place anyway', async () => {
+      makeClient({ destinationBurst: 2, destinationIntervalMs: 60_000 });
+      const profile = makeProfile();
+      const answers: ServerResponse[] = [];
+      server.respond = (_, res) => void answers.push(res);
+      const early = send({}, { ...context, profile, isExecutable: false });
+      const other = send({}, await addRequest());
+      await retryFastUntil(() => answers.length === 2, 'requests');
+      expect((await fail({}, { ...(await addRequest()), profile })).reason).toBe('busy');
+      answers.forEach(res => res.end('{}'));
+      expect((await early).status).toBe(200);
+      expect((await other).status).toBe(200);
+    });
+
     it('uses its limits', async () => {
       makeClient({ maxAttempts: 3, maxRequestBytes: 5, timeoutMs: 5000 });
       const profile = makeProfile({ reservedAttempts: 2 });
