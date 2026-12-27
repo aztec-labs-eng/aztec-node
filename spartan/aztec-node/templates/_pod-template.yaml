@@ -347,6 +347,13 @@ spec:
         - name: L1_CONSENSUS_HOST_API_KEY_HEADERS
           value: {{ .Values.global.l1ConsensusHostApiKeyHeaders | quote }}
         {{- end }}
+        {{- with .Values.node.relayer }}
+        {{- if .enabled }}
+        {{- /* Also here, or a Secret in envFrom could turn it on next to something else that asks for these proofs. */}}
+        - name: RELAYER_PARTIAL_PROOFS_ENABLED
+          value: {{ .partialProofs.enabled | quote }}
+        {{- end }}
+        {{- end }}
         - name: DATA_DIRECTORY
           value: "{{ .Values.node.storage.dataDirectory }}/data"
         - name: CRS_PATH

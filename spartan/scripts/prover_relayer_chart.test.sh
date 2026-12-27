@@ -98,6 +98,7 @@ describe_node() {
         containers: ($pod.containers | map(.name)),
         isProver: ($node.command | tostring | contains("--prover-node")),
         relayerSetup: ($pod.initContainers // [] | map(select(.name == "setup-relayer-keystore"))[0]),
+        explicitEnv: ($node.env | map(select(has("value")) | { (.name): .value }) | add),
         env: ($config + ($node.env | map(select(has("value")) | { (.name): .value }) | add))
       }'
 }
@@ -144,15 +145,19 @@ expect_node() {
 }
 
 no_relayer='(.env | keys | any(startswith("RELAYER_") or . == "PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS") | not) and (.initContainers | index("setup-relayer-keystore") | not)'
-no_sidecar='(.containers | index("oxide-relayer") | not) and (.initContainers | any(contains("oxide")) | not)'
+no_sidecar='(.containers | index("oxide-relayer") | not) and (.initContainers | index("derive-prover-identity") | not)'
 
 expect_node "neither is on by default" "$no_relayer and $no_sidecar" <<< '{}'
 expect_node "a relayer that is off leaves nothing" "$no_relayer and $no_sidecar" scheduler <<< 'node: { node: { relayer: { enabled: false, partialProofs: { enabled: false } } } }'
 expect_node "the sidecar works alone" "$no_relayer and (.containers | index(\"oxide-relayer\"))" sidecar <<< '{}'
 expect_node "the scheduler works alone" "$no_sidecar and .env.RELAYER_PARTIAL_PROOFS_ENABLED == \"true\" and (.initContainers | index(\"setup-relayer-keystore\"))" scheduler <<< '{}'
 expect_node "the relayer works with the sidecar if its scheduler is off" \
-  '.env.RELAYER_PARTIAL_PROOFS_ENABLED == "false" and (.containers | index("oxide-relayer"))' \
+  '.env.RELAYER_PARTIAL_PROOFS_ENABLED == "false" and (.containers | index("oxide-relayer")) and (["derive-prover-identity", "setup-relayer-keystore"] - .initContainers == [])' \
   scheduler sidecar <<< 'node: { node: { relayer: { partialProofs: { enabled: false } } } }'
+expect_node "a Secret cannot turn on the scheduler next to the sidecar" '.explicitEnv.RELAYER_PARTIAL_PROOFS_ENABLED == "false"' \
+  scheduler sidecar <<< 'node: { node: { envFrom: { secrets: [{ name: relayer }] }, relayer: { partialProofs: { enabled: false } } } }'
+expect_node "the relayer signs where the prover does" '.relayerSetup.env | any(.name == "WEB3_SIGNER_URL" and .value == "http://signer.invalid:9000")' \
+  scheduler <<< '{ global: { aztecEnv: { WEB3_SIGNER_URL: "http://signer.invalid:9000" } }, node: { node: { env: { WEB3_SIGNER_URL: null } } } }'
 
 expect_failure "sidecar and scheduler" "Set oxideSidecar.enabled to false to use the scheduler of the node" scheduler sidecar <<< '{}'
 expect_failure "sidecar and scheduler, with the relayer off" "oxideSidecar.enabled and relayer.partialProofs.enabled are both true" \
@@ -186,6 +191,18 @@ expect_failure "private route without a secret" "Add the name of that Secret to 
   scheduler <<< 'node: { node: { relayer: { executionRoute: private } } }'
 expect_failure "secret in the values" "relayer.env.RELAYER_SCREENING_API_KEY can hold a secret" \
   scheduler <<< 'node: { node: { relayer: { env: { RELAYER_SCREENING_API_KEY: "abc" } } } }'
+expect_failure "secret in the values, with the relayer off" "relayer.env.RELAYER_PRIVATE_RPC_URL can hold a secret" \
+  scheduler <<< 'node: { node: { relayer: { enabled: false, partialProofs: { enabled: false }, env: { RELAYER_PRIVATE_RPC_URL: "http://private.invalid" } } } }'
+expect_failure "secret without a name" "Add the name of that Secret to node.envFrom.secrets" \
+  scheduler <<< 'node: { node: { envFrom: { secrets: [{ name: "" }] }, relayer: { executionRoute: private } } }'
+expect_failure "ordinary route on mainnet, by its chain" "relayer.executionRoute ordinary is not available on mainnet" \
+  scheduler <<< 'global: { customAztecNetwork: { l1ChainId: 1 } }'
+expect_failure "ordinary route on mainnet, by its name" "relayer.executionRoute ordinary is not available on mainnet" \
+  scheduler <<< 'global: { aztecNetwork: mainnet }'
+expect_failure "key index with zeros before it" "relayer.publisherKeyIndexStart requires an explicit nonnegative integer" \
+  scheduler <<< 'node: { node: { relayer: { publisherKeyIndexStart: "010" } } }'
+expect_failure "forwarder outside the settings of the relayer" "Set relayer.proofForwarderAddress instead of PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS" \
+  scheduler <<< 'node: { node: { env: { PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS: "0x3333333333333333333333333333333333333333" } } }'
 expect_failure "setting of the relayer in node.env" "set RELAYER_PARTIAL_PROOFS_ENABLED through node.relayer" \
   sidecar <<< 'node: { node: { env: { RELAYER_PARTIAL_PROOFS_ENABLED: "true" } } }'
 expect_failure "misspelled setting" "relayer.partialProof is not a setting" \
@@ -203,6 +220,7 @@ inputs() {
   inputs relayerWithSidecar scheduler sidecar <<< 'node: { node: { relayer: { executionRoute: none, minProfitWei: null, partialProofs: { enabled: false, minProfitWei: null } } } }'
   inputs scheduler scheduler <<< '{}'
   inputs schedulerWithForwarder scheduler <<< 'node: { node: { relayer: { recordProofs: false, proofForwarderAddress: "0x3333333333333333333333333333333333333333", partialProofs: { provingTimeSeconds: 900 }, env: { RELAYER_OXIDE_ENABLED: true } } } }'
+  inputs schedulerWithPrivateRoute scheduler <<< 'node: { node: { envFrom: { secrets: [{ name: relayer }] }, relayer: { executionRoute: private } } }'
   inputs schedulerWithWeb3Signer scheduler <<< 'node: { node: { env: { WEB3_SIGNER_URL: "http://signer.invalid:9000" } } }'
 } | jq -S -s 'add' > "$work/fixture.json"
 

@@ -24,6 +24,14 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- if hasPrefix "RELAYER_" $key -}}{{- fail (printf "set %s through node.relayer, not through node.env or global.aztecEnv, which the chart does not check" $key) -}}{{- end -}}
 {{- end -}}
 
+{{- $secrets := list "RELAYER_PUBLISHER_PRIVATE_KEYS" "RELAYER_PRIVATE_RPC_URL" "RELAYER_SCREENING_URL" "RELAYER_SCREENING_API_KEY" -}}
+{{- $managed := list "RELAYER_ENABLED" "RELAYER_VAULT_ADDRESS" "RELAYER_EXECUTION_ROUTE" "RELAYER_PARTIAL_PROOFS_ENABLED" "RELAYER_PAYEE_ADDRESS" "RELAYER_PUBLISHER_ADDRESSES" "RELAYER_MIN_PROFIT_WEI" "RELAYER_RECORD_PROOFS" "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI" "RELAYER_PARTIAL_PROOFS_PROVING_TIME_S" -}}
+{{- range $key := keys ($r.env | default dict) | sortAlpha -}}
+{{- if not (hasPrefix "RELAYER_" $key) -}}{{- fail (printf "relayer.env.%s is not a setting of the relayer. Set it in node.env" $key) -}}{{- end -}}
+{{- if has $key $secrets -}}{{- fail (printf "relayer.env.%s can hold a secret. Put it in a Kubernetes Secret, and add the name of that Secret to node.envFrom.secrets" $key) -}}{{- end -}}
+{{- if has $key $managed -}}{{- fail (printf "relayer.env.%s has its own setting in relayer. Use that one, which the chart checks" $key) -}}{{- end -}}
+{{- end -}}
+
 {{- if and $scheduler $sidecar -}}
 {{- fail "oxideSidecar.enabled and relayer.partialProofs.enabled are both true, and only one of them can ask for proofs of part of an epoch. Set oxideSidecar.enabled to false to use the scheduler of the node, or relayer.partialProofs.enabled to false to keep the sidecar" -}}
 {{- end -}}
@@ -38,6 +46,9 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- end -}}
 
 {{- if $r.enabled -}}
+{{- if $env.PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS -}}
+{{- fail "Set relayer.proofForwarderAddress instead of PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS in node.env or global.aztecEnv, which would win over it" -}}
+{{- end -}}
 {{- if or (ne .Values.nodeType "prover-node") (ne (int .Values.replicaCount) 1) (not .Values.statefulSet.enabled) -}}
 {{- fail "relayer requires a singleton prover-node StatefulSet, since only one node can use its accounts. Set replicaCount to 1 and statefulSet.enabled to true" -}}
 {{- end -}}
@@ -69,7 +80,15 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- if eq (lower $r.payeeAddress) (lower $r.vaultAddress) -}}{{- fail "relayer.payeeAddress is the vault, which cannot be paid. Set another address" -}}{{- end -}}
 {{- $routes := list "private" "ordinary" "none" -}}
 {{- if not (has $r.executionRoute $routes) -}}{{- fail (printf "relayer.executionRoute is required, and has to be one of %s" (join ", " $routes)) -}}{{- end -}}
-{{- if and (eq $r.executionRoute "private") (not .Values.node.envFrom.secrets) -}}
+{{- $chainId := .Values.global.customAztecNetwork.l1ChainId | default $env.L1_CHAIN_ID | toString -}}
+{{- if and (eq $r.executionRoute "ordinary") (or (eq $chainId "1") (eq .Values.global.aztecNetwork "mainnet")) -}}
+{{- fail "relayer.executionRoute ordinary is not available on mainnet, where others would copy the transactions. Set it to private, or to none to only collect" -}}
+{{- end -}}
+{{- $hasSecret := false -}}
+{{- range .Values.node.envFrom.secrets -}}
+{{- if .name -}}{{- $hasSecret = true -}}{{- end -}}
+{{- end -}}
+{{- if and (eq $r.executionRoute "private") (not $hasSecret) -}}
 {{- fail "relayer.executionRoute private requires RELAYER_PRIVATE_RPC_URL from a Kubernetes Secret. Add the name of that Secret to node.envFrom.secrets" -}}
 {{- end -}}
 
@@ -80,7 +99,7 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- $_ := set $amounts "publisherKeyIndexStart" $r.publisherKeyIndexStart -}}
 {{- $_ := set $amounts "publisherCount" $r.publisherCount -}}
 {{- range $name, $amount := $amounts -}}
-{{- if not (regexMatch "^[0-9]+$" (toString $amount)) -}}{{- fail (printf "relayer.%s requires an explicit nonnegative integer (use quoted strings)" $name) -}}{{- end -}}
+{{- if not (regexMatch "^(0|[1-9][0-9]*)$" (toString $amount)) -}}{{- fail (printf "relayer.%s requires an explicit nonnegative integer (use quoted strings)" $name) -}}{{- end -}}
 {{- end -}}
 
 {{- $first := int $r.publisherKeyIndexStart -}}
@@ -99,15 +118,6 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- if and (le $first (int $proverId)) (ge $last (int $proverId)) -}}
 {{- fail (printf "the relayer needs its own L1 accounts, but its key indices %d to %d include that of the prover ID, %d. Change relayer.publisherKeyIndexStart" $first $last (int $proverId)) -}}
 {{- end -}}
-{{- end -}}
-
-{{- $secrets := list "RELAYER_PUBLISHER_PRIVATE_KEYS" "RELAYER_PRIVATE_RPC_URL" "RELAYER_SCREENING_URL" "RELAYER_SCREENING_API_KEY" -}}
-{{- $settings := include "prover.relayer.env" (dict "relayer" (omit $r "env")) | fromYaml -}}
-{{- $managed := list "RELAYER_PAYEE_ADDRESS" "RELAYER_PUBLISHER_ADDRESSES" "RELAYER_MIN_PROFIT_WEI" "RELAYER_RECORD_PROOFS" "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI" "RELAYER_PARTIAL_PROOFS_PROVING_TIME_S" -}}
-{{- range $key := keys ($r.env | default dict) | sortAlpha -}}
-{{- if not (hasPrefix "RELAYER_" $key) -}}{{- fail (printf "relayer.env.%s is not a setting of the relayer. Set it in node.env" $key) -}}{{- end -}}
-{{- if has $key $secrets -}}{{- fail (printf "relayer.env.%s can hold a secret. Put it in a Kubernetes Secret, and add the name of that Secret to node.envFrom.secrets" $key) -}}{{- end -}}
-{{- if or (hasKey $settings $key) (has $key $managed) -}}{{- fail (printf "relayer.env.%s has its own setting in relayer. Use that one, which the chart checks" $key) -}}{{- end -}}
 {{- end -}}
 
 {{- if $scheduler -}}
@@ -148,6 +158,7 @@ Writes the L1 accounts of the relayer to the keystore directory that the prover 
 {{- define "prover.relayer.initContainer" -}}
 {{- $r := .Values.node.relayer | default dict -}}
 {{- if $r.enabled }}
+{{- $env := mergeOverwrite (dict) .Values.global.aztecEnv .Values.node.env }}
 - name: setup-relayer-keystore
   image: {{ printf "%s:%s" (.Values.node.image.repository | default .Values.global.aztecImage.repository) (.Values.node.image.tag | default .Values.global.aztecImage.tag) | quote }}
   imagePullPolicy: {{ .Values.global.aztecImage.pullPolicy }}
@@ -169,7 +180,7 @@ Writes the L1 accounts of the relayer to the keystore directory that the prover 
     - name: RELAYER_PAYEE_ADDRESS
       value: {{ $r.payeeAddress | quote }}
     - name: WEB3_SIGNER_URL
-      value: {{ ternary .Values.node.env.WEB3_SIGNER_URL .Values.web3signerUrl (hasKey .Values.node.env "WEB3_SIGNER_URL") | default "" | quote }}
+      value: {{ ternary $env.WEB3_SIGNER_URL .Values.web3signerUrl (hasKey $env "WEB3_SIGNER_URL") | default "" | quote }}
     - name: KEY_STORE_DIRECTORY
       value: /shared/config/keys
   volumeMounts:

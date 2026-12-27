@@ -31,12 +31,15 @@ describe('options of the prover node that the prover chart renders', () => {
   });
 
   /** Reads the options and the accounts as the node does when it starts. */
-  async function readAsNode(name: string): Promise<{ config: AztecNodeConfig; settings: RelayerSettings | undefined }> {
+  async function readAsNode(
+    name: string,
+    secrets: Record<string, string> = {},
+  ): Promise<{ config: AztecNodeConfig; settings: RelayerSettings | undefined }> {
     const { env, isProver, keystores } = rendered[name];
     for (const [file, content] of Object.entries(keystores)) {
       await writeFile(join(keyStoreDirectory, file), JSON.stringify(content));
     }
-    process.env = { NODE_ENV: 'test', ...env, KEY_STORE_DIRECTORY: keyStoreDirectory };
+    process.env = { NODE_ENV: 'test', ...env, ...secrets, KEY_STORE_DIRECTORY: keyStoreDirectory };
     const config: AztecNodeConfig = { ...getConfigEnvVars(), enableProverNode: isProver };
     const keyStoreManager = new KeystoreManager(mergeKeystores(loadKeystores(keyStoreDirectory)));
     return { config, settings: resolveRelayerSettings(config, keyStoreManager) };
@@ -58,6 +61,14 @@ describe('options of the prover node that the prover chart renders', () => {
       expect(config.proofSubmissionTargetAddress).toBeUndefined();
     },
   );
+
+  it('needs the endpoint from the Secret for the private route', async () => {
+    const url = 'https://private.invalid/';
+    const { settings } = await readAsNode('schedulerWithPrivateRoute', { RELAYER_PRIVATE_RPC_URL: url });
+    expect(settings!.sender).toMatchObject({ route: { type: 'private' } });
+    expect(settings!.partialProofs).toBeDefined();
+    await expect(readAsNode('schedulerWithPrivateRoute')).rejects.toThrow('RELAYER_PRIVATE_RPC_URL');
+  });
 
   it('leaves the partial proofs to the sidecar if its scheduler is off', async () => {
     const { config, settings } = await readAsNode('relayerWithSidecar');
