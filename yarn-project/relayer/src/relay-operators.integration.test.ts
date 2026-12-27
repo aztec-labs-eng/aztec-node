@@ -1,5 +1,5 @@
 import { describeWithAnvil } from '@aztec-labs/ethereum/test';
-import { timesAsync } from '@aztec-labs/foundation/collection';
+import { partition, timesAsync } from '@aztec-labs/foundation/collection';
 import { OxidePortalMockAbi } from '@aztec-labs/l1-contracts.js';
 import { computeReservation, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -217,7 +217,7 @@ describeWithAnvil('several relay operators and Oxide deployments', () => {
 
     const hasSent = (operator: TestOperator) => async () => (await operator.getSent()).length > 0;
 
-    it('sends nothing with the signature of another fleet, and gives back what the request reserved', async () => {
+    it('sends nothing for a withdrawal that names the fleet of another portal, and gives back what it reserved', async () => {
       const alice = await network.addOperator('alice');
       const wrong = await addWithdrawal(0, hosts[1]);
       const right = await addWithdrawal(1);
@@ -227,9 +227,11 @@ describeWithAnvil('several relay operators and Oxide deployments', () => {
       await expect(network.isExecuted(wrong)).resolves.toBe(false);
       await expect(alice.getActions()).resolves.toEqual(['execute', 'settle']);
       await expect(countWithdrawals()).resolves.toEqual([0, 1]);
-      // It asks the fleet for its keys for both, and only sends it the withdrawal of its own portal.
+      // It asks the fleet for its keys for each portal, and only sends it the withdrawal of its own.
       const { requests } = network.servers[hosts[1]];
-      expect(requests.filter(({ bytes }) => !bytes.includes('getAttestation'))).toHaveLength(1);
+      const [ofKeys, ofWithdrawals] = partition(requests, ({ bytes }) => bytes.includes('getAttestation'));
+      expect(ofKeys.length).toBeGreaterThan(1);
+      expect(ofWithdrawals).toHaveLength(1);
 
       const { fee, payment, credit } = await network.getShares(right);
       const earned = { alice: payment, protocol: fee };
@@ -262,10 +264,8 @@ describeWithAnvil('several relay operators and Oxide deployments', () => {
       broken.respond = respondWell;
       broken.disconnect();
       await network.passTime(HOUR_S);
-      await network.actUntil(
-        async () => (await alice.getActions()).filter(a => a === 'execute').length === 3,
-        'the late one',
-      );
+      // The relayer may only see that the connection is closed after that time, and then it waits for some more.
+      await network.mineUntil(() => network.isExecuted(late), 'the late one', 200);
       for (const request of [late, first, second]) {
         await network.mineUntil(() => network.isSettled(request), 'the settlements');
       }
