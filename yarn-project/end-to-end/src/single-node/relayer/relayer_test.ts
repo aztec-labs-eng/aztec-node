@@ -1,17 +1,22 @@
 import { TestERC20Abi } from '@aztec-foundation/l1-artifacts';
 
-import { type AztecNodeConfig, AztecNodeService, registerAztecNodeRpcHandlers } from '@aztec-labs/aztec-node';
+import { AztecNodeService, registerAztecNodeRpcHandlers } from '@aztec-labs/aztec-node';
 import { AztecAddress, EthAddress } from '@aztec-labs/aztec.js/addresses';
+import { type ContractFunctionInteraction, NO_WAIT } from '@aztec-labs/aztec.js/contracts';
 import { L1TokenManager } from '@aztec-labs/aztec.js/ethereum';
 import { Fr } from '@aztec-labs/aztec.js/fields';
 import type { Logger } from '@aztec-labs/aztec.js/log';
 import { waitForL1ToL2MessageReady } from '@aztec-labs/aztec.js/messaging';
+import { waitForTx } from '@aztec-labs/aztec.js/node';
 import type { TxHash, TxReceipt } from '@aztec-labs/aztec.js/tx';
 import { createExtendedL1Client } from '@aztec-labs/ethereum/client';
 import type { DeployAztecL1ContractsReturnType } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
 import { deployL1Contract } from '@aztec-labs/ethereum/deploy-l1-contract';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
-import { sum } from '@aztec-labs/foundation/collection';
+import { asyncPool } from '@aztec-labs/foundation/async-pool';
+import { sumBigint } from '@aztec-labs/foundation/bigint';
+import { type BlockNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
+import { sum, times } from '@aztec-labs/foundation/collection';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { randomBytes } from '@aztec-labs/foundation/crypto/random';
 import { createSafeJsonRpcClient, makeFetch } from '@aztec-labs/foundation/json-rpc/client';
@@ -26,6 +31,8 @@ import {
   RelayExecutorAbi,
   RelayPortalMockAbi,
   RelayPortalMockBytecode,
+  RelayTargetMockAbi,
+  RelayTargetMockBytecode,
   RelayVaultAbi,
 } from '@aztec-labs/l1-contracts.js';
 import { ethPrivateKeySchema } from '@aztec-labs/node-keystore/schemas';
@@ -41,14 +48,19 @@ import {
   type RelayManifest,
   type RelayTerms,
   computeMaxTotalGasLimit,
+  computeRelayRequestId,
+  findDebitCalls,
   findIssuedRequests,
   relayTermsToNoir,
   toRelayDeployment,
 } from '@aztec-labs/relay-lib';
+import type { SequencerClient } from '@aztec-labs/sequencer-client';
+import { RevertCode } from '@aztec-labs/stdlib/avm';
 import {
   type ContractInstanceWithAddress,
   getContractInstanceFromInstantiationParams,
 } from '@aztec-labs/stdlib/contract';
+import { getEpochAtSlot } from '@aztec-labs/stdlib/epoch-helpers';
 import { type RelayerApi, RelayerApiSchema, type RelayerStatus } from '@aztec-labs/stdlib/interfaces/server';
 import { join } from 'path';
 import { type Hex, type TransactionReceipt, encodeFunctionData, parseEventLogs } from 'viem';
@@ -57,16 +69,36 @@ import { privateKeyToAddress } from 'viem/accounts';
 import { L1_DIRECT_WRITE_ACCOUNT_INDEX, MNEMONIC, PIPELINING_SETUP_OPTS } from '../../fixtures/fixtures.js';
 import { getPrivateKeyFromIndex } from '../../fixtures/utils.js';
 import { NO_REORG_SUBMISSION_EPOCHS } from '../setup.js';
-import { SingleNodeTestContext, type SingleNodeTestOpts } from '../single_node_test_context.js';
+import {
+  type ProverNodeTestOpts,
+  SingleNodeTestContext,
+  type SingleNodeTestOpts,
+} from '../single_node_test_context.js';
 
-/** Far from the first ones, which the context gives to the nodes in order. */
-const RELAYER_ACCOUNT_INDEXES = [10, 11];
+/** Index of the first account of a relayer. Far from the first ones, which the context gives to the nodes in order. */
+const FIRST_RELAYER_ACCOUNT_INDEX = 10;
+
+const ACCOUNTS_PER_RELAYER = 2;
 
 /** Longest time between the block that a transaction is built on and the deadline of its relay request. */
 const MAX_EXECUTION_WINDOW_S = 7n * 24n * 3600n;
 
 /** More than what fits in the balance of an app. */
 const TEST_TOKENS = 2n ** 130n;
+
+/** Who runs a relayer. */
+export type RelayerOperator = {
+  /** Private keys of the L1 accounts of the relayer. */
+  readonly keys: Hex[];
+  /** L1 address that receives what the relayer earns for its executions. */
+  readonly payee: EthAddress;
+  /** ID of the prover in the same node, which is also the L1 address that receives its latency tips. */
+  readonly proverId: EthAddress;
+  readonly dataDirectory: string;
+};
+
+/** A relay request, whether or not a block has it. */
+type RequestId = Pick<IssuedRelayRequest, 'id'>;
 
 /** A credit that the vault sent to an app, ready to be delivered. */
 export type RelayCredit = { app: AztecAddress; amount: bigint; leafIndex: Fr };
@@ -77,7 +109,8 @@ export const RELAY_FEE_BPS = 1000n;
 /**
  * A sequencer without a relayer, the relay contracts on both chains, and an app with a balance to pay for requests.
  * Tests start the relayer in a second node, which also proves the epochs, and can stop it and start it again on the
- * same data. That node gets the transactions from the gossip of the first, as any full node does.
+ * same data. That node gets the transactions from the gossip of the first, as any full node does. There can be more
+ * relayers, each in its own node.
  *
  * L1 contracts and the first deposit are in place before the first node starts.
  */
@@ -97,24 +130,35 @@ export class RelayerTest extends SingleNodeTestContext {
   /** Sends L1 transactions that anyone could send. No node uses its account, which has enough AZTEC for any deposit. */
   public anyone!: ExtendedViemWalletClient;
 
-  /** L1 address that receives what the relayer earns. */
-  public readonly payee = EthAddress.random();
   /** L1 address that receives the protocol fee. */
   public readonly feeRecipient = EthAddress.random();
 
-  private readonly relayerKeys = RELAYER_ACCOUNT_INDEXES.map(index =>
-    ethPrivateKeySchema.parse(bufferToHex(getPrivateKeyFromIndex(index)!)),
-  );
-  private relayerDataDirectory!: string;
+  /** The first one is there after the setup. */
+  private readonly operators: RelayerOperator[] = [];
   private manifest!: RelayManifest;
   private appInstance!: ContractInstanceWithAddress;
   private depositReceipt!: TransactionReceipt;
   /** Timestamp of the first L2 block on which a request with the last deadline possible pays the protocol fee. */
   private feeAppliesFrom!: bigint;
 
+  /** Who runs the relayer, if a test does not say otherwise. */
+  public get operator(): RelayerOperator {
+    return this.operators[0];
+  }
+
+  /** L1 address that receives what the relayer earns. */
+  public get payee(): EthAddress {
+    return this.operator.payee;
+  }
+
   /** L1 accounts of the relayer. */
   public get relayerAccounts(): EthAddress[] {
-    return this.relayerKeys.map(key => EthAddress.fromString(privateKeyToAddress(key)));
+    return getAccounts(this.operator);
+  }
+
+  /** The only sequencer. Tests can pause it, so that no block has the transactions that they send. */
+  public get sequencer(): SequencerClient {
+    return this.getSequencers([this.context.aztecNodeService])[0];
   }
 
   public override async setup(opts: SingleNodeTestOpts = {}) {
@@ -137,7 +181,7 @@ export class RelayerTest extends SingleNodeTestContext {
     // The sequencer does not take transactions or propose without peers, and it has none while the relayer is stopped.
     await registerPhantomGossipPeer(this.context.mockGossipSubNetwork!);
     this.user = accounts[0];
-    this.relayerDataDirectory = join(config.dataDirectory!, `relayer-${randomBytes(8).toString('hex')}`);
+    this.addOperator();
     this.anyone = createExtendedL1Client(
       config.l1RpcUrls,
       MNEMONIC,
@@ -161,14 +205,31 @@ export class RelayerTest extends SingleNodeTestContext {
     return RelayAppTestContract.at(app.address, wallet);
   }
 
-  /** Starts the node with the relayer, or starts it again if it was stopped, and waits until the relayer runs. */
-  public async startRelayer(overrides: Partial<AztecNodeConfig> = {}): Promise<AztecNodeService> {
+  /** Returns someone else who can run a relayer, with other accounts. */
+  public addOperator(): RelayerOperator {
+    const firstIndex = FIRST_RELAYER_ACCOUNT_INDEX + this.operators.length * ACCOUNTS_PER_RELAYER;
+    const operator: RelayerOperator = {
+      keys: times(ACCOUNTS_PER_RELAYER, i => bufferToHex(getPrivateKeyFromIndex(firstIndex + i)!)),
+      payee: EthAddress.random(),
+      proverId: EthAddress.random(),
+      dataDirectory: join(this.context.config.dataDirectory!, `relayer-${randomBytes(8).toString('hex')}`),
+    };
+    this.operators.push(operator);
+    return operator;
+  }
+
+  /** Starts a node with a relayer, or starts it again if it was stopped, and waits until the relayer runs. */
+  public async startRelayer(
+    overrides: ProverNodeTestOpts = {},
+    { keys, payee, proverId, dataDirectory } = this.operator,
+  ): Promise<AztecNodeService> {
     const node = await this.createProverNode({
-      dataDirectory: this.relayerDataDirectory,
+      dataDirectory,
+      proverId,
       relayerEnabled: true,
       relayerVaultAddress: this.deployment.vault,
-      relayerPayeeAddress: this.payee,
-      relayerPublisherPrivateKeys: this.relayerKeys.map(key => new SecretValue(key)),
+      relayerPayeeAddress: payee,
+      relayerPublisherPrivateKeys: keys.map(key => new SecretValue(ethPrivateKeySchema.parse(key))),
       relayerExecutionRoute: 'ordinary',
       relayerMinProfitWei: 10n ** 12n,
       ...overrides,
@@ -177,7 +238,7 @@ export class RelayerTest extends SingleNodeTestContext {
     return node;
   }
 
-  /** Stops the node with the relayer. The next prover node takes its L1 account and prover ID. */
+  /** Stops the node with a relayer. The next prover node takes the L1 account of its prover. */
   public async stopRelayer(node: AztecNodeService): Promise<void> {
     await node.stop();
     this.proverNodes = this.proverNodes.filter(other => other !== node);
@@ -254,6 +315,70 @@ export class RelayerTest extends SingleNodeTestContext {
     return requests[0];
   }
 
+  /** Returns the only relay request that a transaction in the mempool would make. */
+  public async getPendingRequest(txHash: TxHash): Promise<RequestId> {
+    const tx = await this.context.aztecNode.getTxByHash(txHash);
+    const calls = tx ? findDebitCalls(tx, { revertCode: RevertCode.OK }, this.deployment.ledger) : [];
+    if (calls.length !== 1) {
+      throw new Error(`Found ${calls.length} requests in pending transaction ${txHash}`);
+    }
+    return { id: computeRelayRequestId(calls[0].core, this.deployment) };
+  }
+
+  /**
+   * Sends a transaction at the start of an epoch, and pauses the sequencer once a checkpoint has it. No later epoch has
+   * blocks until the sequencer starts again, so that no proof can come after the one of this epoch. The vault only
+   * learns of a proof before the next one, so without this a latency tip would depend on how fast the nodes are.
+   */
+  public async sendInLastEpoch(interaction: ContractFunctionInteraction): Promise<TxReceipt> {
+    const { aztecNode } = this.context;
+    await this.sequencer.pause();
+    const { txHash } = await interaction.send({ from: this.user, wait: NO_WAIT });
+    const epoch = EpochNumber(this.epochCache.getEpochAndSlotNow().epoch + 1);
+    await this.warpToEpochStart(epoch, { leadSlots: 0 });
+    await this.sequencer.start();
+    const receipt = await waitForTx(aztecNode, txHash);
+    await this.sequencer.pause();
+
+    const last = await aztecNode.getBlockData(await aztecNode.getBlockNumber());
+    const lastEpoch = getEpochAtSlot(last!.header.globalVariables.slotNumber, this.constants);
+    if (receipt.epochNumber !== lastEpoch) {
+      throw new Error(`Transaction ${txHash} is in epoch ${receipt.epochNumber}, but there are blocks in ${lastEpoch}`);
+    }
+    return receipt;
+  }
+
+  /**
+   * Skips to the end of the epoch of an L2 block, so that it can be proven.
+   * @param opts - Pass `leadSlots: 0` if the sequencer is paused, since then it does not need any time before that.
+   */
+  public async endEpochOf(blockNumber: BlockNumber, opts?: { leadSlots?: number }): Promise<void> {
+    const block = await this.context.aztecNode.getBlockData(blockNumber);
+    const epoch = getEpochAtSlot(block!.header.globalVariables.slotNumber, this.constants);
+    await this.warpToEpochStart(epoch + 1, opts);
+  }
+
+  /** Returns the ETH that the accounts of the relayer have. */
+  public async getRelayerEth(): Promise<bigint> {
+    const balances = await Promise.all(
+      this.relayerAccounts.map(account => this.l1Client.getBalance({ address: account.toString() })),
+    );
+    return sumBigint(balances);
+  }
+
+  /** Returns the receipts of all the L1 transactions of the accounts of a relayer, including those that reverted. */
+  public async getRelayerReceipts(operator: RelayerOperator): Promise<TransactionReceipt[]> {
+    const accounts = getAccounts(operator);
+    const numbers = times(Number(await this.l1Client.getBlockNumber()) + 1, BigInt);
+    const blocks = await asyncPool(10, numbers, blockNumber =>
+      this.l1Client.getBlock({ blockNumber, includeTransactions: true }),
+    );
+    const sent = blocks
+      .flatMap(({ transactions }) => transactions)
+      .filter(({ from }) => accounts.some(account => account.equals(EthAddress.fromString(from))));
+    return await Promise.all(sent.map(({ hash }) => this.l1Client.getTransactionReceipt({ hash })));
+  }
+
   /** Returns how many L1 transactions the accounts of the relayer have in the chain, including those that reverted. */
   public async getRelayerTxCount(): Promise<number> {
     const counts = await Promise.all(
@@ -263,7 +388,7 @@ export class RelayerTest extends SingleNodeTestContext {
   }
 
   /** Returns the executions of a request on L1. */
-  public getExecutions({ id }: IssuedRelayRequest) {
+  public getExecutions({ id }: RequestId) {
     return this.l1Client.getContractEvents({
       address: this.executor.toString(),
       abi: RelayExecutorAbi,
@@ -275,7 +400,7 @@ export class RelayerTest extends SingleNodeTestContext {
   }
 
   /** Returns the settlements of a request on L1. */
-  public getSettlements({ id }: IssuedRelayRequest) {
+  public getSettlements({ id }: RequestId) {
     return this.l1Client.getContractEvents({
       address: this.deployment.vault.toString(),
       abi: RelayVaultAbi,
@@ -284,6 +409,21 @@ export class RelayerTest extends SingleNodeTestContext {
       fromBlock: 0n,
       strict: true,
     });
+  }
+
+  /** Waits until a request is executed on L1, and returns the event. */
+  public waitForExecution(request: RequestId) {
+    return retryUntil(async () => (await this.getExecutions(request)).at(0), 'request is executed', 240, 0.5);
+  }
+
+  /** Waits until a request is settled on L1, and returns the event. */
+  public waitForSettlement(request: RequestId) {
+    return retryUntil(async () => (await this.getSettlements(request)).at(0), 'request is settled', 240, 0.5);
+  }
+
+  /** Deploys an L1 contract that accepts any call, and logs it. */
+  public async deployTarget(): Promise<EthAddress> {
+    return (await deployL1Contract(this.anyone, RelayTargetMockAbi, RelayTargetMockBytecode)).address;
   }
 
   /** Calls the vault from an account that has nothing to do with the app or the relayer. */
@@ -394,4 +534,8 @@ export class RelayerTest extends SingleNodeTestContext {
 
 function createAppInstance(): Promise<ContractInstanceWithAddress> {
   return getContractInstanceFromInstantiationParams(RelayAppTestContract.artifact, { salt: Fr.random() });
+}
+
+function getAccounts({ keys }: RelayerOperator): EthAddress[] {
+  return keys.map(key => EthAddress.fromString(privateKeyToAddress(key)));
 }

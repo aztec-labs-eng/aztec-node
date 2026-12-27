@@ -48,6 +48,7 @@ import {
   getTimestampForSlot,
 } from '@aztec-labs/stdlib/epoch-helpers';
 import { tryStop } from '@aztec-labs/stdlib/interfaces/server';
+import type { TelemetryClient } from '@aztec-labs/telemetry-client';
 import type { SlashingProtectionDatabase } from '@aztec-labs/validator-ha-signer/types';
 import { join } from 'path';
 import type { Hex } from 'viem';
@@ -79,6 +80,14 @@ export const ARCHIVER_POLL_INTERVAL = 50;
  * CI-vs-local cadence asymmetry and cuts every default-cadence single-node suite by a third.
  */
 export const DEFAULT_L1_BLOCK_TIME = 8;
+
+/** How to create a prover node, apart from its config. */
+export type ProverNodeTestOpts = Partial<AztecNodeConfig> & {
+  dontStart?: boolean;
+  proverNodeDeps?: Partial<ProverNodeDeps>;
+  /** Telemetry of the whole node, which stops with it. */
+  telemetry?: TelemetryClient;
+};
 
 export type SingleNodeTestOpts = Partial<SetupOptions> & {
   numberOfAccounts?: number;
@@ -405,11 +414,9 @@ export class SingleNodeTestContext {
   }
 
   /** @param opts - Config overrides. Pass the data directory of a stopped node to start it again. */
-  public async createProverNode(
-    opts: { dontStart?: boolean; proverNodeDeps?: Partial<ProverNodeDeps> } & Partial<AztecNodeConfig> = {},
-  ) {
+  public async createProverNode(opts: ProverNodeTestOpts = {}) {
     this.logger.warn('Creating and syncing a simulated prover node...');
-    const { proverNodeDeps, ...configOverrides } = opts;
+    const { proverNodeDeps, telemetry, ...configOverrides } = opts;
     const proverNodePrivateKey = this.getNextPrivateKey();
     const proverIndex = this.proverNodes.length + 1;
     const { mockGossipSubNetwork } = this.context;
@@ -430,6 +437,7 @@ export class SingleNodeTestContext {
           },
           {
             dateProvider: this.context.dateProvider,
+            telemetry,
             p2pClientDeps: {
               p2pServiceFactory: mockGossipSubNetwork
                 ? getMockPubSubP2PServiceFactory(mockGossipSubNetwork)

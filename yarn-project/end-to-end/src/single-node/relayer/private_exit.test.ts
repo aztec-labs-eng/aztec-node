@@ -1,8 +1,6 @@
 import { Fr } from '@aztec-labs/aztec.js/fields';
-import { retryUntil } from '@aztec-labs/foundation/retry';
 import { RelayPortalMockAbi } from '@aztec-labs/l1-contracts.js';
 import { RelayFlag, computeReservation } from '@aztec-labs/relay-lib';
-import { getEpochAtSlot } from '@aztec-labs/stdlib/epoch-helpers';
 import { jest } from '@jest/globals';
 import { getAddress, parseEventLogs } from 'viem';
 
@@ -49,18 +47,8 @@ describe('single-node/relayer/private_exit', () => {
     expect(await t.getAppBalance()).toEqual(deposited - reserved);
 
     // The messages can be consumed once the epoch is proven.
-    const block = await sequencerNode.getBlockData(receipt.blockNumber!);
-    const epoch = getEpochAtSlot(block!.header.globalVariables.slotNumber, t.constants);
-    await t.warpToEpochStart(epoch + 1);
-    const [execution] = await retryUntil(
-      async () => {
-        const executions = await t.getExecutions(request);
-        return executions.length > 0 ? executions : undefined;
-      },
-      'request is executed',
-      240,
-      0.5,
-    );
+    await t.endEpochOf(receipt.blockNumber!);
+    const execution = await t.waitForExecution(request);
     const { gasPayment } = execution.args;
     expect(gasPayment).toBeGreaterThan(0n);
     expect(execution.args.payee).toEqual(getAddress(payee.toString()));
@@ -85,15 +73,7 @@ describe('single-node/relayer/private_exit', () => {
     // A relayer only settles the requests that its own data says it tried to execute, so this needs what the first one
     // stored.
     await t.startRelayer({ relayerSettlementAmountWei: 0n });
-    const [settlement] = await retryUntil(
-      async () => {
-        const settlements = await t.getSettlements(request);
-        return settlements.length > 0 ? settlements : undefined;
-      },
-      'request is settled',
-      120,
-      0.5,
-    );
+    const settlement = await t.waitForSettlement(request);
     const fee = (terms.relayTip * RELAY_FEE_BPS) / 10_000n;
     const unused = reserved - gasPayment - terms.relayTip;
     expect(settlement.args).toMatchObject({
