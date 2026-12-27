@@ -493,9 +493,22 @@ Each request is signed with a key that the relayer creates when it starts, becau
 
 ### What is worth it
 
-An execution earns the gas payment of the executor and the relay tip, without the fee of the protocol, at the price of AZTEC in the rollup. It costs the gas of the transaction. The difference has to be at least `RELAYER_MIN_PROFIT_WEI`. It does not include what it costs to [settle the request](#what-it-costs) later, nor what the relayer loses when a transaction reverts because someone else was first, so set it above both.
+An execution earns the gas payment of the executor and the relay tip, without the fee of the protocol, at the price of AZTEC in the rollup. It costs the gas of the transaction. The difference has to be at least `RELAYER_MIN_PROFIT_WEI`, both with the gas of the simulation and with all the gas that the request pays for, which is its `maxTotalGasLimit`. It does not include what it costs to [settle the request](#what-it-costs) later, nor what the relayer loses when a transaction reverts, so set it above both.
 
-The sender checks the most that the request can pay before the call is assembled, and again once it has an account, which can have higher fees. Right before signing, it checks what the simulation cost and paid. If there is a [limit on what can be lost](#what-the-limit-counts), it reserves the most that the transaction can cost at that point, and checks an L2 transaction of the mempool [again](#what-it-checks).
+**The target decides how much gas it uses.** It can use little in the simulation and all of it in the block, for example if it looks at `block.coinbase`, or at something that another transaction changes first. The request pays for all of it, but only up to its own price caps. So if they are under the price of the transaction, the relayer loses the difference for each unit of gas. A tip can make up for that, but it has to be enough for all the gas of the request.
+
+That is the worst case for a call that works. The executor never pays more per unit of gas than the transaction, so with less gas the relayer earns the same or more. What the executor cannot measure does not change that, since it charges an allowance that covers it, nor do the gas refunds of L1, which only make the transaction cheaper.
+
+**A target that uses its gas and then reverts costs that gas and pays nothing.** The relayer does not try that request again, but anyone can make others. This is what limits the loss:
+
+| Route | What limits it |
+|---|---|
+| `private` | The [documentation of Flashbots Protect](https://docs.flashbots.net/flashbots-protect/quick-start) says that it only includes transactions that do not revert. L1 does not enforce that, and other endpoints may not do it |
+| `ordinary` | Nothing. Any transaction that reverts can be in a block |
+
+With both, `RELAYER_MAX_EXPOSURE_WEI` [limits](#what-the-relayer-can-lose) what all of them can cost together, with any timing.
+
+The sender checks the case with all the gas before the call is assembled, and again once it has an account, which can have higher fees. After the simulation and right before signing, it checks both. If there is a [limit on what can be lost](#what-the-limit-counts), it reserves the most that the transaction can cost at that point, and checks an L2 transaction of the mempool [again](#what-it-checks).
 
 The fees are for the next L1 block: its base fee, plus the priority fee that the node pays for its own transactions. There is no margin for later blocks, except in replacements on the `ordinary` route. `L1_GAS_PRICE_MAX` is the limit, and the request waits while the base fee is above it.
 
@@ -561,11 +574,11 @@ The request is saved before anything is signed, as if its block had been pruned.
 
 ### What the relayer can lose
 
-An execution that does not wait for the proof of its L2 block spends ETH before the vault owes anything for it. `RELAYER_MAX_EXPOSURE_WEI` limits what all of them together can cost without being paid, for all the accounts of the relayer. With `l2-block` and `mempool` it is required, since others can make the relayer lose it on purpose. **Set it to an amount that you can lose in full.** With `l1-checkpoint` it is optional, and without it nothing limits what the relayer has at risk when an epoch is not proven. It has to have room for all the executions of the epochs that are not proven yet, or requests wait for their proof.
+An execution that does not wait for the proof of its L2 block spends ETH before the vault owes anything for it, and any execution can [revert](#what-is-worth-it) and pay nothing. `RELAYER_MAX_EXPOSURE_WEI` limits what all of them together can cost without being paid, for all the accounts of the relayer. With `l2-block` and `mempool` it is required, since others can make the relayer lose it on purpose. **Set it to an amount that you can lose in full.** With `l1-checkpoint` it is optional, and without it nothing limits what the relayer has at risk when an epoch is not proven. It has to have room for all the executions whose payment is not proven in a final L1 block yet, or requests wait until there is.
 
 #### What the limit counts
 
-Before the relayer signs an execution whose payment is not proven on L1, it reserves the most that the transaction can cost: its gas limit at its highest fee. It saves that to disk first, and does not sign if the total would go over the limit. That includes exits in the block of their proof. The limit never makes an execution earlier than the [timing](#when-a-request-is-executed) says.
+Before the relayer signs an execution, it reserves the most that the transaction can cost: its gas limit at its highest fee. It saves that to disk first, and does not sign if the total would go over the limit. That includes executions after the proof of their payment, which can still revert, and exits in the block of their proof. The limit never makes an execution earlier than the [timing](#when-a-request-is-executed) says.
 
 Once a transaction is in a final L1 block, only what it did cost counts. A reservation is for one request ID, one account and one nonce, and this is what becomes of it:
 
@@ -585,11 +598,10 @@ So a transaction that is never mined costs nothing in the end, but it takes its 
 
 **What is lost never comes back by itself**, not after a restart either. To use that part of the limit again, set `RELAYER_EXPOSURE_REFILL_ID` to a value that you did not use before, such as the date, and restart the node. The relayer then forgives what is lost at that moment, once per value, so it is safe to leave it set. What is still open stays. A higher `RELAYER_MAX_EXPOSURE_WEI` also gives more room.
 
-When the limit is reached, requests in the mempool wait for a block, and those in a block for its proof. After the proof they need no reservation.
+When the limit is reached, requests wait until something that is open ends, whether they are proven or not. **Once all of it is lost, the relayer executes nothing** until you refill it or raise it.
 
 **The most that unpaid executions can cost is the limit, plus what each refill forgave.** This is not in it:
 
-- Executions that were signed once the payment was proven on L1. They can still revert if someone else is first. The relayer does not wait for the block of the proof to be final, so an L1 reorg can also undo a proof that it already trusted, and with it the payment.
 - The gas to [settle the requests](#what-it-costs), and changes in the price of AZTEC.
 - What was spent before the data directory was deleted or restored from an old copy. **Do not do either**, since the record of what was spent is there.
 - Other nodes or data directories with the same accounts. Each has a limit of its own.
@@ -610,7 +622,7 @@ The record is for one L1 chain. With another one in the same data directory, the
 | `aztec.relayer.execution.outcome_count` | Final outcomes, in `aztec.status`: `included`, `reverted`, `lost` if someone else executed the request, or `missed` if another transaction used the nonce |
 | `aztec.relayer.execution.cost` | ETH paid in fees, by outcome |
 | `aztec.relayer.execution.income` | What the vault owes for the executions, in ETH |
-| `aztec.relayer.exposure.amount` | With `RELAYER_MAX_EXPOSURE_WEI`: what the [limit](#what-the-limit-counts) has, in ETH, by `aztec.status`: `open` for what is at risk now, `lost` for what was spent and will not be paid, with the unknown ones at the most that they could cost, until the operator refills it, and `free`. An alert on `lost` says that someone is not paying, and with `free` near 0 the relayer executes nothing before a proof |
+| `aztec.relayer.exposure.amount` | With `RELAYER_MAX_EXPOSURE_WEI`: what the [limit](#what-the-limit-counts) has, in ETH, by `aztec.status`: `open` for what is at risk now, `lost` for what was spent and will not be paid, with the unknown ones at the most that they could cost, until the operator refills it, and `free`. An alert on `lost` says that someone is not paying, and with `free` near 0 the relayer executes nothing |
 | `aztec.relayer.exposure.outcome_count` | Final outcomes of the executions that the limit counted, in `aztec.status`: `paid`, `unpaid`, `reverted`, `not-executed` or `unknown` |
 | `aztec.relayer.account.free_count` | Accounts that can sign now |
 | `aztec.relayer.account.unresolved_age` | L1 blocks since the target of the oldest transaction whose nonce is not used, or 0 if there is none |

@@ -51,7 +51,7 @@ export type ExposureTrackerDeps = {
   tracker: { readonly requests: Pick<RelayRequestStore, 'get' | 'getFinalTimestamp'> };
   witnessFinder: Pick<MessageWitnessFinder, 'findPaymentWitness'>;
   /** The L2 chain of the node. */
-  blockSource: Pick<L2BlockSource, 'getBlockNumber' | 'getBlockData'>;
+  blockSource: Pick<L2BlockSource, 'getBlockNumber'>;
   /** Takes the state of the last final L1 block. */
   getFinalL1State: () => Promise<CanonicalL1State>;
   /** Whether a signer works on a transaction for a request, even if the relayer gave up on it. */
@@ -66,8 +66,8 @@ export type ExposureTrackerDeps = {
 type FinalPayment = 'proven' | 'impossible';
 
 /**
- * Limits what the relayer can lose on executions that are signed before their payment is proven on L1. Reserves the
- * most that each one can cost before it is signed, and finds out later what became of it:
+ * Limits what the relayer can lose on executions. Those that wait for the proof of their payment count too, since they
+ * can still revert. Reserves the most that each one can cost before it is signed. Then it finds out what became of it:
  * - While a transaction can be mined, or taken out of its block by a reorg, all of it counts.
  * - Once a final L1 block has the transaction, what it cost counts until a final L1 block proves the payment of that
  *   exact request. It is lost at once if it reverted, and later if no L2 block can have the request any more.
@@ -149,20 +149,17 @@ export class ExposureTracker implements RelayerComponent, RelaySpendLimit {
       .some(({ fromMempool }) => fromMempool);
   }
 
-  public async check(call: RelayCall, tx: RiskedTransaction): Promise<void> {
+  public check(call: RelayCall, tx: RiskedTransaction): void {
     const result = this.getLedger().checkReserve(toReservation(call, tx));
-    if (result === 'nonce-used' || (result === 'over-limit' && !(await this.isPaymentProven(call)))) {
-      throw createRejection(call, tx, result);
+    if (result !== 'reserved') {
+      throw createRejection(tx, result);
     }
   }
 
   public async reserve(call: RelayCall, tx: RiskedTransaction): Promise<void> {
-    const ledger = this.getLedger();
-    const reservation = toReservation(call, tx);
-    const isProven = await this.isPaymentProven(call);
-    const result = await (isProven ? ledger.raise(reservation) : ledger.reserve(reservation));
+    const result = await this.getLedger().reserve(toReservation(call, tx));
     if (result !== 'reserved') {
-      throw createRejection(call, tx, result);
+      throw createRejection(tx, result);
     }
   }
 
@@ -191,16 +188,6 @@ export class ExposureTracker implements RelayerComponent, RelaySpendLimit {
       throw new Error('The record of what the relayer can lose is not open');
     }
     return this.ledger;
-  }
-
-  /** Whether the vault can already pay for a call, as far as the node knows. */
-  private async isPaymentProven({ request: { inclusion } }: RelayCall): Promise<boolean> {
-    const { blockSource } = this.deps;
-    if (!inclusion || inclusion.blockNumber > ((await blockSource.getBlockNumber({ tag: 'proven' })) ?? 0)) {
-      return false;
-    }
-    const block = await blockSource.getBlockData({ number: inclusion.blockNumber });
-    return block?.blockHash.toString() === inclusion.blockHash;
   }
 
   private async runPass(): Promise<void> {
@@ -411,7 +398,6 @@ function toReservation({ request, terms }: RelayCall, { sender, nonce, maxSpend 
 }
 
 function createRejection(
-  { request: { inclusion } }: RelayCall,
   { sender, nonce }: RiskedTransaction,
   reason: Exclude<ReserveResult, 'reserved'>,
 ): RelayRejectedError {
@@ -420,9 +406,8 @@ function createRejection(
   }
   return new RelayRejectedError(
     'spend-limit',
-    'when-proven',
+    'new-state',
     'The most that the transaction can cost does not fit in what the operator accepts to lose',
-    { awaitedBlock: inclusion?.blockNumber },
   );
 }
 

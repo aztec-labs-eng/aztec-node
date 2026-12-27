@@ -8,7 +8,6 @@ import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
 import { type RelayDeployment, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { BlockHash } from '@aztec-labs/stdlib/block';
 import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -132,10 +131,6 @@ describe('ExposureTracker', () => {
           Promise.resolve(
             BlockNumber(query?.tag === 'finalized' ? finalBlock : provenBlock),
           )) as BlockSource['getBlockNumber'],
-        getBlockData: () =>
-          Promise.resolve({ blockHash: BlockHash.fromString(request.inclusion.blockHash) }) as ReturnType<
-            BlockSource['getBlockData']
-          >,
       },
       getFinalL1State: () =>
         isL1Down
@@ -485,13 +480,9 @@ describe('ExposureTracker', () => {
     await expect(reserve(90n, late)).rejects.toMatchObject({ code: 'stale' });
     const other = makeCall(makeIncludedRequest(deployment));
     await expect(reserve(10n, { call: other, ...late })).rejects.toMatchObject({ code: 'stale' });
-    await expect(tracker.check(other, { sender, nonce: nonce - 1, maxSpend: 1n })).rejects.toMatchObject({
-      code: 'stale',
-    });
-    // Its payment is proven, so the limit does not stop it.
-    provenBlock = BLOCK;
-    await expect(reserve(90n, { call: makeCall(request, false), ...late })).rejects.toMatchObject({ code: 'stale' });
-    expect(tracker.getTotals()).toEqual(used);
+    expect(() => tracker.check(other, { sender, nonce: nonce - 1, maxSpend: 1n })).toThrow(
+      expect.objectContaining({ code: 'stale' }),
+    );
     await reserve(10n, { call: other });
     expect(getUsed().open).toEqual(COST + 10n);
   });
@@ -606,36 +597,30 @@ describe('ExposureTracker', () => {
     expect(getUsed().open).toEqual(40n);
   });
 
-  it('counts requests in blocks that are not proven, which wait for the proof if they do not fit', async () => {
-    const call = makeCall(request, false);
+  it.each([
+    ['a request that no block has', true, 0],
+    ['a request in a block that is not proven', false, 0],
+    ['a request whose payment is proven', false, BLOCK],
+  ])('limits what it can cost to execute %s', async (_, isPending, proven) => {
+    provenBlock = proven;
+    const call = makeCall(request, isPending);
     await reserve(LIMIT, { from: EthAddress.fromNumber(0xa2) });
-    const rejection = { code: 'spend-limit', retry: 'when-proven', details: { awaitedBlock: BLOCK } };
-    await expect(tracker.check(call, { sender, nonce, maxSpend: 1n })).rejects.toMatchObject(rejection);
+    const rejection = { code: 'spend-limit', retry: 'new-state' };
+    expect(() => tracker.check(call, { sender, nonce, maxSpend: 1n })).toThrow(expect.objectContaining(rejection));
     await expect(reserve(1n, { call })).rejects.toMatchObject(rejection);
-    provenBlock = BLOCK;
-    await tracker.check(call, { sender, nonce, maxSpend: 1n });
-    await reserve(1n, { call });
-    expect(getUsed().open).toEqual(LIMIT);
+    expect(tracker.getTotals()).toEqual({ open: LIMIT, lost: 0n, free: 0n });
   });
 
-  it('raises what was reserved for a request whose payment is proven since', async () => {
-    await reserve(LIMIT);
-    provenBlock = BLOCK;
-    await reserve(LIMIT + 5n, { call: makeCall(request, false) });
-    expect(tracker.getTotals()).toEqual({ open: LIMIT + 5n, lost: 0n, free: 0n });
-  });
-
-  it('does not raise what is lost, even for a request whose payment is proven since', async () => {
-    await reserve(40n);
-    passLastInclusion();
-    // The operator removes the account, and adds it again later.
-    isAccountKnown = false;
+  it('loses what a transaction that reverts costs, even if the payment was proven before it was signed', async () => {
+    include();
+    finalizeProof();
+    await reserve(40n, { call: makeCall(request, false) });
+    sign(mined('reverted', false));
     await tracker.sync();
-    isAccountKnown = true;
-    expect(getUsed()).toEqual({ open: 0n, lost: 40n });
-    provenBlock = BLOCK;
-    await reserve(80n, { call: makeCall(request, false) });
-    expect(getUsed()).toEqual({ open: 0n, lost: 40n });
+    expect(getUsed()).toEqual({ open: 40n, lost: 0n });
+    setState(mined('reverted', true));
+    await forgetAttempts();
+    expect(tracker.getTotals()).toEqual({ open: 0n, lost: COST, free: LIMIT - COST });
   });
 
   it('does not reserve what it could not save', async () => {

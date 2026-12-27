@@ -371,6 +371,10 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
       await network.prove(network.addParty('prover'));
       await network.mineUntil(() => network.isExecuted(proven), 'the execution');
       await network.mineUntil(() => network.isExecuted(own), 'the execution');
+      // They could still revert after an L1 reorg.
+      expect(alice.getExposure()!.open).toBeGreaterThan(0n);
+      network.finalize();
+      await network.mineUntil(() => isFinal(alice.getExposure()!), 'the executions to be final');
       expect(alice.getExposure()).toEqual({ open: 0n, lost: 0n, free: LIMIT });
     });
 

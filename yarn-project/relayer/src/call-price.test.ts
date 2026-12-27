@@ -1,35 +1,67 @@
 import { minBigint } from '@aztec-labs/foundation/bigint';
 import { times } from '@aztec-labs/foundation/collection';
-import { type RelayTerms, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { type RelayTerms, computeGasPayment, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import { parseGwei } from 'viem';
 
-import { MIN_TRANSACTION_GAS, computeMaxBaseFee, computeProfit, estimateRelayPrice } from './call-price.js';
+import { computeMaxBaseFee, computeProfit, estimateRelayPrice, priceRelayCall } from './call-price.js';
 import { makeExecutionPayload, makeRelayCore } from './test/requests.js';
 
-describe('computeMaxBaseFee', () => {
-  const PRIORITY_FEE = parseGwei('1');
-  const CURRENT = parseGwei('100');
-  /** One AZTEC is one ETH, so that prices are the same in both. */
-  const ETH_PER_FEE_ASSET = 10n ** 12n;
+const PRIORITY_FEE = parseGwei('1');
+const CURRENT = parseGwei('100');
+/** One AZTEC is one ETH, so that prices are the same in both. */
+const ETH_PER_FEE_ASSET = 10n ** 12n;
 
-  /** Returns the most that a request can earn with a base fee. */
+describe('estimateRelayPrice', () => {
+  it.each([
+    ['high price caps', { maxAztecPerGas: 10n ** 18n, maxPriorityAztecPerGas: 10n ** 18n }],
+    ['a low price cap', { maxAztecPerGas: parseGwei('60'), maxPriorityAztecPerGas: parseGwei('60') }],
+    ['no priority fee', { maxAztecPerGas: 10n ** 18n, maxPriorityAztecPerGas: 0n }],
+    ['only a tip', { maxAztecPerGas: 0n, maxPriorityAztecPerGas: 0n }],
+  ])('is the least that a call can earn, however much gas it uses, with %s', (_, caps) => {
+    const terms = unpackRelayTerms(makeRelayCore(makeExecutionPayload(), { ...caps, relayTip: parseGwei('1000000') }));
+    const ethPerFeeAsset = 7_654_321n;
+    const nextBlock = { number: 2n, timestamp: 1000n, baseFee: CURRENT };
+    const state = { block: { number: 1n, hash: '0x01' as const }, nextBlock, ethPerFeeAsset };
+    const payment = { terms, netRelayTip: terms.relayTip, state };
+    const fees = { maxFeePerGas: CURRENT + PRIORITY_FEE, maxPriorityFeePerGas: PRIORITY_FEE };
+    const least = computeProfit(estimateRelayPrice(payment, fees));
+    for (const gas of [21_000, 100_001, 299_999, 300_000]) {
+      const gasPayment = computeGasPayment({
+        ...terms,
+        reimbursableGas: gas,
+        gasPrice: fees.maxFeePerGas,
+        baseFee: CURRENT,
+        ethPerFeeAsset,
+      });
+      const gasUsed = BigInt(gas);
+      // Rounding can take away one unit of AZTEC, which is worth less than a wei.
+      expect(computeProfit(priceRelayCall(payment, fees, { gasUsed, gasPayment }))).toBeGreaterThanOrEqual(least - 1n);
+    }
+  });
+});
+
+describe('computeMaxBaseFee', () => {
+  const GAS = 300_000n;
+
+  /** Returns the least that a request can earn with a base fee. */
   const getProfit = (terms: Partial<RelayTerms>, baseFee: bigint, maxGasPrice = parseGwei('1000')) => {
     const state = {
       block: { number: 1n, hash: '0x01' as const },
       nextBlock: { number: 2n, timestamp: 1000n, baseFee },
       ethPerFeeAsset: ETH_PER_FEE_ASSET,
     };
-    const unpacked = unpackRelayTerms(makeRelayCore(makeExecutionPayload(), terms));
+    const core = makeRelayCore(makeExecutionPayload(), { ...terms, maxTotalGasLimit: Number(GAS) });
+    const unpacked = unpackRelayTerms(core);
     const fees = { maxFeePerGas: minBigint(baseFee + PRIORITY_FEE, maxGasPrice), maxPriorityFeePerGas: PRIORITY_FEE };
     const price = estimateRelayPrice({ terms: unpacked, netRelayTip: unpacked.relayTip, state }, fees);
-    return computeProfit(price, MIN_TRANSACTION_GAS);
+    return computeProfit(price);
   };
 
   const getMaxBaseFee = (terms: Partial<RelayTerms>, minProfit: bigint) =>
-    computeMaxBaseFee(CURRENT, minProfit - getProfit(terms, CURRENT), MIN_TRANSACTION_GAS);
+    computeMaxBaseFee(CURRENT, minProfit - getProfit(terms, CURRENT), GAS);
 
   const lowPrice = { maxAztecPerGas: parseGwei('2'), maxPriorityAztecPerGas: parseGwei('2'), relayTip: 0n };
-  const onlyTip = { maxAztecPerGas: 0n, maxPriorityAztecPerGas: 0n, relayTip: 21_000n * parseGwei('40') + 1n };
+  const onlyTip = { maxAztecPerGas: 0n, maxPriorityAztecPerGas: 0n, relayTip: GAS * parseGwei('40') + 1n };
 
   it.each([
     ['a price cap that is too low', lowPrice, 0n],
@@ -45,9 +77,9 @@ describe('computeMaxBaseFee', () => {
 
   it('is not below a base fee that is low enough if the operator limits the gas price', () => {
     const limit = CURRENT + PRIORITY_FEE / 2n;
-    const terms = { ...onlyTip, relayTip: MIN_TRANSACTION_GAS * parseGwei('100.2') };
+    const terms = { ...onlyTip, relayTip: GAS * parseGwei('100.2') };
     const missing = -getProfit(terms, CURRENT, limit);
-    const maxBaseFee = computeMaxBaseFee(CURRENT, missing, MIN_TRANSACTION_GAS);
+    const maxBaseFee = computeMaxBaseFee(CURRENT, missing, GAS);
     const enough = times(1000, i => (CURRENT * BigInt(i)) / 1000n).filter(fee => getProfit(terms, fee, limit) >= 0n);
     expect(enough.length).toBeGreaterThan(0);
     expect(maxBaseFee).toBeGreaterThanOrEqual(enough.at(-1)!);

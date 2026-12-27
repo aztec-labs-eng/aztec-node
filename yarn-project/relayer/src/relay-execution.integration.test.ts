@@ -81,6 +81,7 @@ import { RequestReservations } from './request-reservations.js';
 import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } from './request-store.js';
 import { L1ResolverHandler } from './resolver-handler.js';
 import type { RelayScreeningConfig } from './screening-config.js';
+import { burnGasCode } from './test/bytecode.js';
 import { FakeAppServer, createTestConnector } from './test/fake_app_server.js';
 import { FakePrivateEndpoint } from './test/fake_private_endpoint.js';
 import { FakeScreeningService } from './test/fake_screening_service.js';
@@ -96,6 +97,11 @@ const SLOT_S = 12;
 const HOUR_S = 3600;
 const AZTEC = 10n ** 18n;
 const REVERT: Hex = '0x5f5ffd';
+/** What a request without messages pays for if nothing says otherwise. */
+const DEFAULT_GAS_LIMIT = computeMaxTotalGasLimit(
+  { maxArgsLen: 4096, fixedArgsLength: 32, flags: 0, messageCount: 0 },
+  300_000,
+);
 
 /**
  * What becomes of a transaction that is sent on the route of the relayer:
@@ -1032,6 +1038,47 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         await expectFinished(request);
       });
 
+      describe('and a request that only pays a tip', () => {
+        const BASE_FEE = parseGwei('20');
+
+        /** Adds a request whose tip is worth its gas at a price, for some part of the gas that it pays for. */
+        const addTipOnly = async (gasPrice: bigint, percent: bigint) => {
+          const { ethPerFeeAsset } = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
+          const wei = (gasPrice * BigInt(DEFAULT_GAS_LIMIT) * percent) / 100n;
+          const relayTip = (wei * 10n ** 12n) / ethPerFeeAsset;
+          return addRequest({ maxAztecPerGas: 0n, maxPriorityAztecPerGas: 0n, relayTip });
+        };
+
+        it('waits while its tip only pays for the gas of the simulation', async () => {
+          await setBaseFee(BASE_FEE);
+          const request = await addTipOnly(BASE_FEE, 80n);
+          await act();
+          expect(recorded.size).toEqual(0);
+          const { 'aztec.relayer.execution.rejected_count': rejected } = await metrics.collect();
+          expect(rejected.map(({ attributes }) => attributes[Attributes.ERROR_TYPE])).toEqual(['unprofitable']);
+          await setBaseFee(BASE_FEE / 2n);
+          await act();
+          expect(recorded.size).toEqual(1);
+          await expectFinished(request);
+          const [hash] = await getExecutions(request);
+          const { gasUsed } = await l1.publicClient.getTransactionReceipt({ hash });
+          expect(gasUsed).toBeLessThan((BigInt(DEFAULT_GAS_LIMIT) * 80n) / 100n);
+        });
+
+        it('loses nothing if the target uses all its gas once the transaction is signed', async () => {
+          await setBaseFee(BASE_FEE);
+          const request = await addTipOnly(BASE_FEE, 120n);
+          await act();
+          expect(recorded.size).toEqual(1);
+          await l1.cheatCodes.rpcCall('anvil_setCode', [target.toString(), burnGasCode(10_000)]);
+          await mineOnly();
+          const [hash] = await getExecutions(request);
+          const { gasUsed, effectiveGasPrice } = await l1.publicClient.getTransactionReceipt({ hash });
+          expect(gasUsed).toBeGreaterThan(280_000n);
+          expect(gasUsed * effectiveGasPrice).toBeLessThan((BASE_FEE * BigInt(DEFAULT_GAS_LIMIT) * 120n) / 100n);
+        });
+      });
+
       it('does not wait any longer once the base fee is low enough', async () => {
         const { ethPerFeeAsset } = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
         const maxAztecPerGas = (parseGwei('20') * 10n ** 12n) / ethPerFeeAsset;
@@ -1348,7 +1395,6 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       const toWei = (aztec: bigint) => (aztec * ethPerFeeAsset) / 10n ** 12n;
       options.minProfitWei = toWei(1000n * AZTEC);
       await restart();
-      // The first one could be enough with the most gas that it pays for, so only its simulation rules it out.
       const [low, high] = [await addRequest({ relayTip: 400n * AZTEC }), await addRequest({ relayTip: 1000n * AZTEC })];
       await act();
       await expectFinished(high);
@@ -1356,12 +1402,19 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       await expect(getExecutions(low)).resolves.toEqual([]);
     });
 
-    it('counts what the request pays for its gas as profit, without a tip', async () => {
-      options.minProfitWei = parseGwei('1');
-      await restart();
+    it('executes a request that only pays for its gas if the operator asks for no profit', async () => {
       const request = await addRequest({ relayTip: 0n });
       await act();
       await expectFinished(request);
+    });
+
+    it('does not count on what the request pays for gas that may not be left over', async () => {
+      // The simulation leaves more than this, since the executor charges for a bit more gas than what it uses.
+      options.minProfitWei = parseGwei('1');
+      await restart();
+      await addRequest({ relayTip: 0n });
+      await act();
+      expect(recorded.size).toEqual(0);
     });
 
     it('does not let requests with many messages that pay nothing delay one that pays', async () => {
@@ -1390,7 +1443,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         }
       };
       options.spendLimit = {
-        check: () => Promise.resolve(),
+        check: () => {},
         reserve: async (_, tx) => {
           expect(recorded.size).toEqual(0);
           await sleep(1);
@@ -1479,17 +1532,10 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         const state = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
         options.minProfitWei = (1000n * AZTEC * state.ethPerFeeAsset) / 10n ** 12n;
         await useScreening('simulateV1', []);
-        // Would be enough if it used all the gas that it pays for, so only its simulation rules it out.
-        const { fees } = await stack.pool.getFeeMarket();
-        const gasPrice = state.nextBlock.baseFee + fees.maxPriorityFeePerGas;
-        const missing = (150_000n * gasPrice * 10n ** 12n) / state.ethPerFeeAsset;
-        const low = await addRequest({ relayTip: 1000n * AZTEC - missing });
+        const low = await addRequest({ relayTip: 900n * AZTEC });
         await act();
         await mine(3);
         await expect(getExecutions(low)).resolves.toEqual([]);
-        const executor = l1.executor.toLowerCase();
-        const simulations = rpc.requests.filter(({ method }) => method === 'eth_simulateV1');
-        expect(simulations.some(({ params }) => JSON.stringify(params).toLowerCase().includes(executor))).toBe(true);
         expect(service.requests).toEqual([]);
 
         const high = await addRequest({ relayTip: 1000n * AZTEC });

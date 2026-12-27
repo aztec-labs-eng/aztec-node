@@ -272,9 +272,15 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       expect(maxFeePerGas).toBeLessThan((nextBlock.baseFee * 5n) / 4n);
       await network.mine(6);
 
-      // A quarter over the cost in the next block, without the share of the protocol.
-      const relayTip = (gasUsed * maxFeePerGas * 10n ** 12n * 10n * 5n) / (ethPerFeeAsset * 9n * 4n);
-      expect(relayTip).toBeLessThan(unpackRelayTerms(core).relayTip);
+      const { relayTip: high, maxTotalGasLimit } = unpackRelayTerms(core);
+      // A quarter over the cost of some gas in the next block, without the share of the protocol.
+      const getTip = (gas: bigint) => (gas * maxFeePerGas * 10n ** 12n * 10n * 5n) / (ethPerFeeAsset * 9n * 4n);
+      const relayTip = getTip(BigInt(maxTotalGasLimit));
+      expect(relayTip).toBeLessThan(high);
+      await network.l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('20'));
+      // It only pays for the gas of the simulation.
+      await addExits({ ...onlyTip, relayTip: getTip(gasUsed) });
+      await expectNothing(plan(makeProof(), await getBundle(1)));
       await network.l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('20'));
       await addExits({ ...onlyTip, relayTip });
       await expectNothing(plan(makeProof(), await getBundle(5)));

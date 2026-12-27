@@ -41,6 +41,11 @@ export function selfDestructCode(recipient: Hex): Hex {
   return concat([pushAddress(recipient), '0xff']);
 }
 
+/** Uses gas until no more than some is left. Has to be the first piece, since it jumps to its start. */
+export function burnGasCode(gasLeft: number): Hex {
+  return concat(['0x5b63', numberToHex(gasLeft, { size: 4 }), '0x5a115f57']);
+}
+
 /** Emits a log whose data has the given words, plus any number of bytes. */
 export function logCode(topics: Hex[], words: Hex[] = [], extraBytes = 0): Hex {
   const stores = words.map((word, i) => concat([pushWord(word), '0x61', numberToHex(i * 32, { size: 2 }), '0x52']));

@@ -196,20 +196,6 @@ export class ExposureLedger {
     return fits && !next.isLost ? 'reserved' : 'over-limit';
   }
 
-  /** Raises what is reserved for the same request, account and nonce, if anything is. The limit does not stop this. */
-  public raise(added: NewReservation): Promise<Exclude<ReserveResult, 'over-limit'>> {
-    return this.queue.put(async () => {
-      if (this.isNonceUsed(added)) {
-        return 'nonce-used';
-      }
-      const current = this.reservations.get(getKey(added));
-      if (current && !current.isLost) {
-        await this.save([this.combine(added)]);
-      }
-      return 'reserved';
-    });
-  }
-
   /**
    * Records what became of some nonces with transactions for a request, which can no longer change. From then on only
    * what was spent counts: it is lost if the transaction reverted, and the reservation ends if none was mined. Those of

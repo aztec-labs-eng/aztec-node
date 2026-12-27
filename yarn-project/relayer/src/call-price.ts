@@ -68,13 +68,9 @@ export function priceRelayCall(
   });
 }
 
-/**
- * Returns what a call earns to the relayer after its cost, in wei. Negative if it loses.
- * @param gas - What the transaction uses. Executors charge for more than that, by an amount that only a simulation tells.
- *   So for an estimated price, {@link MIN_TRANSACTION_GAS} gives more than what the call can earn.
- */
-export function computeProfit({ gasPayment, relayTip, gasPrice, gasUsed }: RelayPrice, gas = gasUsed): bigint {
-  return gasPayment.wei + relayTip.wei - gas * gasPrice;
+/** Returns what a call earns to the relayer after its cost, in wei. Negative if it loses. */
+export function computeProfit({ gasPayment, relayTip, gasPrice, gasUsed }: RelayPrice): bigint {
+  return gasPayment.wei + relayTip.wei - gasUsed * gasPrice;
 }
 
 /**
