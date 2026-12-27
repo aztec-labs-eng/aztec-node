@@ -58,7 +58,8 @@ describe('single-node/relayer/standalone', () => {
     expect(await t.context.aztecNode.getTxByHash(txHash)).toBeDefined();
 
     // The relayer tells the vault about the proof in time. The vault only settles once nobody can execute the request.
-    await t.createProverNode({ proverId });
+    // This prover starts with several epochs at once, and its broker rejects the jobs of those that are too old.
+    await t.createProverNode({ proverId, proverBrokerMaxEpochsToKeepResultsFor: 10 });
     const { checkpointNumber } = (await relayerNode.getBlockData(blockNumber!))!;
     const { args: observation } = await t.waitForProofObservation(checkpointNumber);
     expect(BigInt(observation.observedAt)).toBeLessThanOrEqual(deadline);
