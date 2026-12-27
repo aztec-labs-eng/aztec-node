@@ -1,9 +1,10 @@
+import type { PlannedBundle, PlannedProof, SignedBundleTransaction } from '@aztec-labs/ethereum/private-bundles';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import { assertOuterGasLimit } from '@aztec-labs/relay-lib';
 
-import type { AssembledRelayCall } from './call-assembler.js';
+import type { AssembledRelayCall, RelayCall } from './call-assembler.js';
 import {
   MIN_TRANSACTION_GAS,
   type RelayPayment,
@@ -14,11 +15,11 @@ import {
 } from './call-price.js';
 import type { L1Fees } from './l1-state.js';
 import type { RelaySenderMetrics } from './metrics.js';
-import type { PreparedRelayCall } from './prepared-call.js';
+import type { PreparedBundledCall, PreparedRelayCall } from './prepared-call.js';
 import type { RelayPublisherLease } from './publisher-lease.js';
 import type { L1FeeMarket, RelayPublisherPool } from './publisher-pool.js';
-import { RelayRejectedError, type RelayResult, toRelayResult } from './rejection.js';
-import { computeRelayFees, getReplaceableAttempts } from './relay-fees.js';
+import { RelayRejectedError, type RelayResult, toRelayResult, unwrapRelayResult } from './rejection.js';
+import { computeFeesAfterProof, computeRelayFees, getReplaceableAttempts } from './relay-fees.js';
 import type { RelaySendResult, RelaySendSlot, RelaySender } from './relay-sender.js';
 import type { RelayTransport } from './relay-transport.js';
 import type { RelayRequestStore } from './request-store.js';
@@ -34,7 +35,23 @@ export interface RelaySpendLimit {
    * Returns whether the relayer can risk an execution, which is signed right after.
    * @param maxSpend - The most that its transaction can cost, in wei.
    */
-  canSpend(call: PreparedRelayCall, maxSpend: bigint): boolean;
+  canSpend(call: RelayCall, maxSpend: bigint): boolean;
+}
+
+/** An L1 account that is reserved to sign one call for a bundle. Free again when this is disposed, if it was not used. */
+export interface RelayBundleSlot extends Disposable {
+  readonly account: EthAddress;
+  /** What the transaction has to pay per gas. The call is simulated with these fees. */
+  readonly fees: L1Fees;
+
+  /** @throws RelayRejectedError if a simulated call is not worth it at the highest price that it can have to pay. */
+  assertWorthIt(price: RelayPrice): void;
+
+  /**
+   * Signs a call and records it in the journal, without sending it. The store retains the request by then.
+   * @param signal - Aborted when nobody wants the transaction any more.
+   */
+  sign(call: PreparedBundledCall, signal: AbortSignal): Promise<RelayResult<SignedBundleTransaction>>;
 }
 
 export type L1RelaySenderDeps = {
@@ -87,6 +104,91 @@ export class L1RelaySender implements RelaySender {
     return result.value ? { status: 'ok', value: result.value } : { status: 'busy' };
   }
 
+  /**
+   * Reserves an account for a call that goes in a bundle right after a proof. Rejects calls that are not worth a
+   * simulation, and returns `busy` if no account can sign it now. Never throws.
+   * @param account - The only account to use, because an earlier transaction for the same request can still be mined.
+   */
+  public async tryReserveForBundle(
+    call: RelayCall,
+    proof: PlannedProof,
+    bundle: PlannedBundle,
+    account?: EthAddress,
+  ): Promise<RelayResult<RelayBundleSlot> | { status: 'busy' }> {
+    const result = await toRelayResult(() => this.reserveForBundle(call, proof, bundle, account));
+    if (result.status === 'rejected') {
+      return result;
+    }
+    return result.value ? { status: 'ok', value: result.value } : { status: 'busy' };
+  }
+
+  private async reserveForBundle(
+    call: RelayCall,
+    proof: PlannedProof,
+    bundle: PlannedBundle,
+    account?: EthAddress,
+  ): Promise<RelayBundleSlot | undefined> {
+    if (this.dispatcher.isSigning(getExecutionWorkKey(call.request.id))) {
+      return undefined;
+    }
+    if (call.terms.deadline < bundle.targetTimestamp) {
+      throw new RelayRejectedError(
+        'expired',
+        'new-state',
+        `The deadline is before L1 block ${bundle.targetBlockNumber}`,
+      );
+    }
+    const lease = await this.tryLease(call, account);
+    if (!lease) {
+      return undefined;
+    }
+    try {
+      const { block, nextBlock } = call.state;
+      const blocksAhead = Number(bundle.targetBlockNumber - nextBlock.number);
+      const replaced = getReplaceableAttempts(this.deps.pool.attempts.getAttempts(), lease.address, block.number);
+      const market = await this.getMarket(block.hash);
+      const fees = computeFeesAfterProof(market, nextBlock.baseFee, blocksAhead, proof, replaced);
+      this.assertCanEarnEnough(call, fees);
+      const assertWorthIt = (price: RelayPrice) =>
+        this.assertProfit({ ...price, gasPrice: fees.maxFeePerGas }, price.gasUsed, call.state);
+      return {
+        account: lease.address,
+        fees,
+        assertWorthIt,
+        sign: (prepared, signal) =>
+          toRelayResult(async () => {
+            assertWorthIt(prepared.price);
+            return await this.signForBundle(lease, prepared, bundle, signal);
+          }),
+        [Symbol.dispose]: () => lease[Symbol.dispose](),
+      };
+    } catch (err) {
+      lease[Symbol.dispose]();
+      throw err;
+    }
+  }
+
+  private async signForBundle(
+    lease: RelayPublisherLease,
+    prepared: PreparedBundledCall,
+    { id: bundleId, provider, targetBlockNumber }: PlannedBundle,
+    signal: AbortSignal,
+  ): Promise<SignedBundleTransaction> {
+    const { tracker, pool } = this.deps;
+    const { call } = prepared.projected;
+    this.checkBeforeSigning(call, prepared);
+    const tx = unwrapRelayResult(
+      await prepared.getTransactionToSign(lease.address, tracker.requests, targetBlockNumber),
+    );
+    const work = [{ key: getExecutionWorkKey(call.request.id) }];
+    const { serializedTransaction } = await this.dispatcher.signForBundle(
+      lease,
+      { ...tx, role: 'execution', work, provider, bundleId },
+      signal,
+    );
+    return { serializedTransaction, isRecorded: expected => pool.attempts.hasBundledAttempt(expected) };
+  }
+
   private async reserve(call: AssembledRelayCall, account?: EthAddress): Promise<RelaySendSlot | undefined> {
     if (this.dispatcher.isSigning(getExecutionWorkKey(call.request.id))) {
       return undefined;
@@ -114,7 +216,7 @@ export class L1RelaySender implements RelaySender {
   /**
    * Leases an account, if possible one without a transaction in the mempool that could be mined instead of the execution.
    */
-  private async tryLease(call: AssembledRelayCall, account?: EthAddress): Promise<RelayPublisherLease | undefined> {
+  private async tryLease(call: RelayCall, account?: EthAddress): Promise<RelayPublisherLease | undefined> {
     const { pool } = this.deps;
     const tryAcquire = (filter: (address: EthAddress) => boolean) =>
       pool.tryAcquireLease({
@@ -136,19 +238,24 @@ export class L1RelaySender implements RelaySender {
    * @param account - Has to pay more than its transactions that may still be in the mempool, if there is one.
    */
   private async getFees({ block, nextBlock }: RelayPayment['state'], account?: EthAddress): Promise<L1Fees> {
-    const { pool } = this.deps;
-    if (this.market?.blockHash !== block.hash) {
-      this.market = { blockHash: block.hash, value: pool.getFeeMarket() };
+    const attempts = this.deps.pool.attempts.getAttempts();
+    const replaced = account ? getReplaceableAttempts(attempts, account, block.number) : [];
+    return computeRelayFees(await this.getMarket(block.hash), nextBlock.baseFee, replaced);
+  }
+
+  private async getMarket(blockHash: string): Promise<L1FeeMarket> {
+    if (this.market?.blockHash !== blockHash) {
+      this.market = { blockHash, value: this.deps.pool.getFeeMarket() };
     }
     const { market } = this;
-    const value = await market.value.catch(err => {
+    try {
+      return await market.value;
+    } catch (err) {
       if (this.market === market) {
         this.market = undefined;
       }
       throw err;
-    });
-    const replaced = account ? getReplaceableAttempts(pool.attempts.getAttempts(), account, block.number) : [];
-    return computeRelayFees(value, nextBlock.baseFee, replaced);
+    }
   }
 
   /** Rejects a call that cannot earn enough, whatever its simulation says. */
@@ -177,7 +284,7 @@ export class L1RelaySender implements RelaySender {
     const { tracker, metrics } = this.deps;
     const { id } = prepared.call.request;
     // The last one reads L1, so that the prices of the first are still those of the last block.
-    const checked = await toRelayResult(() => Promise.resolve(this.checkBeforeSigning(prepared)));
+    const checked = await toRelayResult(() => Promise.resolve(this.checkBeforeSigning(prepared.call, prepared)));
     const tx = checked.status === 'ok' ? await prepared.getTransactionToSign(lease.address, tracker.requests) : checked;
     if (tx.status === 'rejected') {
       return tx;
@@ -196,9 +303,8 @@ export class L1RelaySender implements RelaySender {
     return { status: 'sent' };
   }
 
-  private checkBeforeSigning(prepared: PreparedRelayCall): void {
+  private checkBeforeSigning(call: RelayCall, { price, maxSpend }: { price: RelayPrice; maxSpend: bigint }): void {
     const { spendLimit, dateProvider } = this.deps;
-    const { price, call } = prepared;
     const { gasLimit, terms, state } = call;
     assertOuterGasLimit(gasLimit);
     this.assertProfit(price, price.gasUsed, state);
@@ -206,7 +312,7 @@ export class L1RelaySender implements RelaySender {
     if (terms.deadline < BigInt(Math.floor(dateProvider.now() / 1000))) {
       throw new RelayRejectedError('expired', 'new-state', `The deadline ${terms.deadline} has passed`);
     }
-    if (spendLimit && !spendLimit.canSpend(prepared, prepared.maxSpend)) {
+    if (spendLimit && !spendLimit.canSpend(call, maxSpend)) {
       throw new RelayRejectedError('spend-limit', 'new-state', 'The relayer cannot risk the cost of the transaction');
     }
   }

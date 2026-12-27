@@ -10,7 +10,7 @@ import { describeError } from './errors.js';
 import type { ExpectedProof } from './expected-proofs.js';
 import type { CanonicalL1State } from './l1-state.js';
 import { type LocatedMessage, type LocationSource, type MessageLocation, MessageLocator } from './message-locator.js';
-import type { MessageWitnessFinder } from './message-witnesses.js';
+import { type MessageWitnessFinder, getPaymentMessage } from './message-witnesses.js';
 import { RelayRejectedError } from './rejection.js';
 import type { RelayCandidate } from './request.js';
 
@@ -28,9 +28,9 @@ export type ProjectionSource = LocationSource & {
 };
 
 /**
- * Witnesses of the messages of a request, some of them for the root that L1 will have if a proof lands. They are a guess:
- * they are only for looking up arguments early, and **no transaction can have them**. The canonical ones are found again
- * once there is a proof on L1.
+ * Witnesses of the messages of a request, some of them for the root that L1 will have if a proof lands. They are a guess,
+ * for looking up arguments early. **The only call that can have them is one that is mined right after that proof**, in the
+ * same bundle. For any other, the canonical ones are found again once there is a proof on L1.
  */
 export type ProjectedWitnesses = {
   readonly type: 'projected';
@@ -41,6 +41,8 @@ export type ProjectedWitnesses = {
   witnesses: OutboxWitness[];
   /** Where each of those messages is. */
   locations: MessageLocation[];
+  /** Witness of the message with which the ledger issued the request. Only set by `findForCall`, if the call needs it. */
+  requestWitness?: OutboxWitness;
 };
 
 /**
@@ -63,10 +65,31 @@ export class ProjectedWitnessFinder {
    * @param proofs - The ones that end at an earlier checkpoint go first.
    * @throws RelayRejectedError if there is no such proof, or RelayCodecError if the request can never have them.
    */
-  public async find(
+  public find(
+    candidate: RelayCandidate,
+    proofs: ExpectedProof[],
+    state: Pick<CanonicalL1State, 'getOutboxRoot'>,
+  ): Promise<ProjectedWitnesses> {
+    return this.findAll(candidate, proofs, state, false);
+  }
+
+  /**
+   * Returns all the witnesses that the call of a request needs right after a proof.
+   * @throws The same as {@link find}.
+   */
+  public findForCall(
+    candidate: RelayCandidate,
+    proof: ExpectedProof,
+    state: Pick<CanonicalL1State, 'getOutboxRoot'>,
+  ): Promise<ProjectedWitnesses> {
+    return this.findAll(candidate, [proof], state, hasFlag(candidate.payload.flags, RelayFlag.REQUIRE_PROVEN));
+  }
+
+  private async findAll(
     { request, payload }: RelayCandidate,
     proofs: ExpectedProof[],
     state: Pick<CanonicalL1State, 'getOutboxRoot'>,
+    withRequestWitness: boolean,
   ): Promise<ProjectedWitnesses> {
     const requestTx = await this.locator.getRequestTx(request);
     const messages: LocatedMessage[] = [];
@@ -94,17 +117,18 @@ export class ProjectedWitnessFinder {
     }
 
     const covered = await this.getCoveredCheckpoints(proof);
+    const findWitness = (message: LocatedMessage) =>
+      isMissing(message.tx) ? this.project(message, proof, covered) : this.canonical.findMessageWitness(message, state);
     const witnesses: OutboxWitness[] = [];
     // One at a time, since each one can load the blocks of a checkpoint.
     for (const message of messages) {
-      witnesses.push(
-        isMissing(message.tx)
-          ? await this.project(message, proof, covered)
-          : await this.canonical.findMessageWitness(message, state),
-      );
+      witnesses.push(await findWitness(message));
     }
+    const requestWitness = withRequestWitness
+      ? await findWitness(await this.locator.locate(getPaymentMessage(request), requestTx))
+      : undefined;
     const locations = messages.map(({ tx, index }) => ({ tx, index }));
-    return { type: 'projected', proof, requestTx, witnesses, locations };
+    return { type: 'projected', proof, requestTx, witnesses, locations, requestWitness };
   }
 
   private async getCheckpointNumber(number: BlockNumber): Promise<CheckpointNumber> {

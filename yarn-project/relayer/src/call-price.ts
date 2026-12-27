@@ -1,14 +1,14 @@
 import { computeGasPayment } from '@aztec-labs/relay-lib';
 import { ETH_PER_FEE_ASSET_PRECISION } from '@aztec-labs/stdlib/gas';
 
-import type { AssembledRelayCall } from './call-assembler.js';
+import type { RelayCall } from './call-assembler.js';
 import type { CanonicalL1State, L1BlockId, L1Fees } from './l1-state.js';
 
 /** Gas of an L1 transaction that does nothing. */
 export const MIN_TRANSACTION_GAS = 21_000n;
 
 /** What is needed to price a call. It is known before the call is assembled. */
-export type RelayPayment = Pick<AssembledRelayCall, 'terms' | 'netRelayTip'> & {
+export type RelayPayment = Pick<RelayCall, 'terms' | 'netRelayTip'> & {
   state: Pick<CanonicalL1State, 'block' | 'nextBlock' | 'ethPerFeeAsset'>;
 };
 

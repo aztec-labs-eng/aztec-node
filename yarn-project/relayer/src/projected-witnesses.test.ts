@@ -193,7 +193,7 @@ describe('ProjectedWitnessFinder', () => {
     jobs.prove(1);
     const witnesses = await project(candidate);
     expect(await toRelayResult(() => canonical.find(candidate, state))).toMatchObject({ status: 'rejected' });
-    // @ts-expect-error - Nothing that builds a call can take them.
+    // @ts-expect-error - Nothing that builds a call for L1 as it is can take them.
     const _: RelayWitnesses = { ...witnesses, roots: [] };
   });
 });

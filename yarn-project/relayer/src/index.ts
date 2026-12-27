@@ -11,6 +11,7 @@ export * from './deployment.js';
 export * from './early-lookups.js';
 export * from './factory.js';
 export * from './execution-follower.js';
+export * from './exit-planner.js';
 export * from './expected-proofs.js';
 export * from './http-handler.js';
 export * from './l1-relay-sender.js';

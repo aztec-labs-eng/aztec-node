@@ -164,6 +164,6 @@ function getRoot({ epochNumber, numCheckpointsInEpoch }: L2ToL1MembershipWitness
   return state.getOutboxRoot(epochNumber, numCheckpointsInEpoch);
 }
 
-function getPaymentMessage({ messageHash, inclusion }: IncludedRelayRequest): MessageReference {
+export function getPaymentMessage({ messageHash, inclusion }: IncludedRelayRequest): MessageReference {
   return { hash: messageHash, index: inclusion.messageIndexInTx };
 }

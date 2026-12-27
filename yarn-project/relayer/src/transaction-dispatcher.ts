@@ -2,7 +2,12 @@ import type { Logger } from '@aztec-labs/foundation/log';
 import { execWithSignal, executeTimeout } from '@aztec-labs/foundation/timer';
 
 import type { CanonicalL1State } from './l1-state.js';
-import type { RelayPublisherLease, SignedTransaction, UnsentTransaction } from './publisher-lease.js';
+import type {
+  PrivateTransaction,
+  RelayPublisherLease,
+  SignedTransaction,
+  UnsentTransaction,
+} from './publisher-lease.js';
 import type { Delivery, RelayTransport } from './relay-transport.js';
 
 /** A remote signer could never answer. What it signs after this is not sent, and until then nobody else signs it. */
@@ -39,11 +44,7 @@ export class TransactionDispatcher {
     state: Pick<CanonicalL1State, 'isLatest'>,
     signal: AbortSignal,
   ): Promise<Delivery | undefined> {
-    const signed = await executeTimeout(
-      () => execWithSignal(() => this.sign(lease, tx), signal),
-      this.signTimeoutMs,
-      'signature of a relay transaction',
-    );
+    const signed = await this.sign(tx, () => this.transport.sign(lease, tx), signal);
     const { hash } = signed.attempt;
     const context = { hash, work: tx.work.map(({ key }) => key) };
     // The signer may have been slow. The transaction is tried again after its target, since the journal has it.
@@ -61,13 +62,32 @@ export class TransactionDispatcher {
     return delivery;
   }
 
-  private async sign(lease: RelayPublisherLease, tx: UnsentTransaction): Promise<SignedTransaction> {
-    const keys = tx.work.map(({ key }) => key);
-    keys.forEach(key => this.signing.add(key));
-    try {
-      return await this.transport.sign(lease, tx);
-    } finally {
-      keys.forEach(key => this.signing.delete(key));
-    }
+  /**
+   * Signs a transaction for a bundle and records it, without sending it anywhere.
+   * @param signal - Aborted when nobody wants it any more. What is signed after that is thrown away.
+   */
+  public signForBundle(
+    lease: RelayPublisherLease,
+    tx: PrivateTransaction & { bundleId: string },
+    signal: AbortSignal,
+  ): Promise<SignedTransaction> {
+    return this.sign(tx, () => lease.signPrivate(tx), signal);
+  }
+
+  private sign(
+    { work }: Pick<UnsentTransaction, 'work'>,
+    sign: () => Promise<SignedTransaction>,
+    signal: AbortSignal,
+  ): Promise<SignedTransaction> {
+    const run = async () => {
+      const keys = work.map(({ key }) => key);
+      keys.forEach(key => this.signing.add(key));
+      try {
+        return await sign();
+      } finally {
+        keys.forEach(key => this.signing.delete(key));
+      }
+    };
+    return executeTimeout(() => execWithSignal(run, signal), this.signTimeoutMs, 'signature of a relay transaction');
   }
 }

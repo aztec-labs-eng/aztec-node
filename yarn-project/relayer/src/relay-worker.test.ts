@@ -34,7 +34,7 @@ import type { Hex } from 'viem';
 
 import type { ArgsHandler, ArgsLookup, FoundArgs } from './args-handler.js';
 import { ArgsLookups } from './args-lookups.js';
-import { type AssembledRelayCall, RelayCallAssembler } from './call-assembler.js';
+import { type RelayCall, RelayCallAssembler } from './call-assembler.js';
 import { type RelayCallScreener, RelayCallSimulator } from './call-simulator.js';
 import type { ExpectedProof } from './expected-proofs.js';
 import { CanonicalL1State } from './l1-state.js';
@@ -532,7 +532,7 @@ describe('RelayWorker', () => {
 
     it('only holds back the requests that it cannot screen, and reports it without blaming L1', async () => {
       const payload = makePayload();
-      const isUnclear = (call: AssembledRelayCall) => call.target.equals(payload.target);
+      const isUnclear = (call: RelayCall) => call.target.equals(payload.target);
       screen = call =>
         isUnclear(call)
           ? Promise.reject(new Error('No answer from https://key@example.org'))

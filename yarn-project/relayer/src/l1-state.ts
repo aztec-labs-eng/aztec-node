@@ -321,21 +321,38 @@ export class CanonicalL1State {
   /**
    * Runs a transaction in the next block, on top of this state.
    * @param traceTransfers - Whether to include logs for the transfers of ETH.
-   * @throws RelayRejectedError if L1 cannot run it, or ran it in another block.
+   * @param proof - A transaction with a proof that goes right before it in the same block, if any.
+   * @throws RelayRejectedError if L1 cannot run it, or ran it in another block, or if the proof would fail.
    */
   public async simulate(
-    { sender, gasLimit, ...tx }: RelayTransaction,
-    { traceTransfers = false }: { traceTransfers?: boolean } = {},
+    tx: RelayTransaction,
+    { traceTransfers = false, proof }: { traceTransfers?: boolean; proof?: RelayTransaction } = {},
   ): Promise<SimulatedTransaction> {
-    const call = { ...tx, account: sender, gas: gasLimit };
+    const { sender } = tx;
+    const calls = [...(proof ? [proof] : []), tx].map(({ sender, gasLimit, ...rest }) => ({
+      ...rest,
+      account: sender,
+      gas: gasLimit,
+    }));
+    const run = async (more: SimulatedBlockCall[] = []) => {
+      const results = await this.simulateBlock([...calls, ...more], { traceTransfers });
+      if (proof && results[0].status === 'failure') {
+        throw new RelayRejectedError(
+          'not-proven',
+          'new-state',
+          'The proof that goes before the transaction would fail',
+        );
+      }
+      return results.slice(calls.length - 1);
+    };
     if (!traceTransfers) {
-      const [result] = await this.simulateBlock([call]);
+      const [result] = await run();
       return result;
     }
     // An RPC can ignore the option, and then the answer is the one of a call without transfers. So another transaction
     // that has one goes after it, where the first cannot see it.
     const transfer = { account: sender, to: zeroAddress, value: 1n, gas: ETH_TRANSFER_GAS };
-    const [result, { status, logs }] = await this.simulateBlock([call, transfer], { traceTransfers });
+    const [result, { status, logs }] = await run([transfer]);
     if (status === 'failure') {
       throw new RelayRejectedError(
         'insufficient-funds',

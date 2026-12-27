@@ -39,8 +39,11 @@ export type ArgsLookup = {
 export type FoundArgs = {
   /** As the target takes them, once {@link assertArgsFit} says that the call can have them. */
   args: Buffer;
-  /** Returns whether they can be used on a later L1 state. If it is not set, they always can. */
-  isValidOn?: (state: CanonicalL1State) => Promise<boolean>;
+  /**
+   * Returns whether they can be used on a later L1 state. If it is not set, they always can.
+   * @param proof - One that will be mined between that state and the call, if any.
+   */
+  isValidOn?: (state: CanonicalL1State, proof?: ExpectedProof) => Promise<boolean>;
 };
 
 /** How much a handler can do. */

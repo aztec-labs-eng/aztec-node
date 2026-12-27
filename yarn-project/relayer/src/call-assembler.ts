@@ -5,6 +5,7 @@ import {
   type LookupInputs,
   RelayCodecError,
   type RelayErrorReason,
+  RelayFlag,
   type RelayTerms,
   type RelayerInputs,
   assertOuterGasLimit,
@@ -12,6 +13,7 @@ import {
   buildRelayCall,
   computeRequiredGasLimit,
   encodeExecuteCalldata,
+  hasFlag,
   unpackRelayTerms,
   validateDispatch,
 } from '@aztec-labs/relay-lib';
@@ -27,7 +29,7 @@ import { type InclusionSource, buildLookupInputs } from './lookup-inputs.js';
 import { MessageLocator } from './message-locator.js';
 import { type MessageSource, MessageWitnessFinder, type RelayWitnesses } from './message-witnesses.js';
 import type { ProjectedWitnesses } from './projected-witnesses.js';
-import { RelayRejectedError, type RelayResult, toRelayResult } from './rejection.js';
+import { RelayRejectedError, type RelayResult, toRelayResult, unwrapRelayResult } from './rejection.js';
 import type { IncludedRelayRequest, RelayCandidate } from './request.js';
 
 const MAX_BPS = 10_000n;
@@ -58,6 +60,15 @@ export type AssembledRelayCall = Readonly<{
   roots: readonly OutboxRoot[];
   state: CanonicalL1State;
 }>;
+
+/** A call without the roots that it needs, for what does not depend on them. */
+export type RelayCall = Omit<AssembledRelayCall, 'roots'>;
+
+/**
+ * A call with witnesses for a root that only exists after a proof that is not on L1. It reverts without that proof, so it
+ * can only go right after it in the same bundle, and nothing that sends calls by themselves takes it.
+ */
+export type ProjectedRelayCall = Readonly<{ type: 'projected'; proof: ExpectedProof; call: RelayCall }>;
 
 /** What the call of a request needs, except for the arguments that the relayer has to look up. */
 type CheckedRequest = { terms: RelayTerms; gasLimit: bigint; executor: Hex; found: RelayWitnesses };
@@ -123,7 +134,7 @@ export class RelayCallAssembler {
 
   /**
    * Collects what the server of a request will need if a proof lands, after the checks that do not depend on the proof.
-   * The witnesses only leave this in those inputs, so no call can have them. Never throws.
+   * The witnesses only leave this in those inputs, not in a call. Never throws.
    * @param project - Finds the witnesses for the root that the proof would write to the Outbox.
    */
   public prepareEarlyLookup(
@@ -146,19 +157,62 @@ export class RelayCallAssembler {
     });
   }
 
-  private async buildAssembledCall(
-    { request, payload }: RelayCandidate,
+  /**
+   * Builds the call that a request can have right after a proof that is not on L1. Never throws.
+   * @param project - Finds the witnesses for the root that the proof would write to the Outbox.
+   * @param getArgs - Returns the arguments that the relayer already found for some inputs, if the payload leaves any to it.
+   */
+  public assembleAfterProof(
+    candidate: RelayCandidate,
     state: CanonicalL1State,
-    { terms, gasLimit, executor, found }: CheckedRequest,
+    project: () => Promise<ProjectedWitnesses>,
+    getArgs: (inputs: LookupInputs) => Promise<RelayResult<Buffer | undefined>>,
+  ): Promise<RelayResult<ProjectedRelayCall>> {
+    return toRelayResult(async () => {
+      const checked = await this.checkRequest(candidate, state);
+      const projected = await project();
+      const { proof, requestTx } = projected;
+      let resolvedArgs: Buffer | undefined;
+      if (hasFlag(candidate.payload.flags, RelayFlag.RESOLVED_ARGS)) {
+        const context = {
+          terms: checked.terms,
+          executor: EthAddress.fromString(checked.executor),
+          deployment: this.deployment,
+        };
+        const inputs = await buildLookupInputs(candidate, context, requestTx, projected, this.blockSource);
+        resolvedArgs = unwrapRelayResult(await getArgs(inputs));
+        if (!resolvedArgs) {
+          throw new RelayRejectedError('lookup-failed', 'after-error', 'Its arguments were not found before the proof');
+        }
+      }
+      const call = await this.buildCall(candidate, state, checked, projected, resolvedArgs);
+      return Object.freeze({ type: 'projected' as const, proof, call: Object.freeze(call) });
+    });
+  }
+
+  private async buildAssembledCall(
+    candidate: RelayCandidate,
+    state: CanonicalL1State,
+    { found, ...checked }: CheckedRequest,
     resolvedArgs: Buffer | undefined,
   ): Promise<AssembledRelayCall> {
-    const { witnesses, requestWitness, roots } = found;
+    const call = await this.buildCall(candidate, state, checked, found, resolvedArgs);
+    return Object.freeze({ ...call, roots: Object.freeze(found.roots) });
+  }
+
+  private async buildCall(
+    { request, payload }: RelayCandidate,
+    state: CanonicalL1State,
+    { terms, gasLimit, executor }: Omit<CheckedRequest, 'found'>,
+    { witnesses, requestWitness }: Pick<RelayWitnesses, 'witnesses' | 'requestWitness'>,
+    resolvedArgs: Buffer | undefined,
+  ): Promise<RelayCall> {
     const inputs = { witnesses, requestWitness, relayerResolvedArgs: resolvedArgs };
     const data = encodeExecuteCalldata(buildCall(request, payload, inputs), this.payee);
     const netRelayTip = await computeNetRelayTip(terms, state);
 
     const { id, txHash, inclusion, core } = request;
-    return Object.freeze({
+    return {
       request: Object.freeze({ id, txHash, app: core.app, blockHash: inclusion.blockHash }),
       terms: Object.freeze(terms),
       target: payload.target,
@@ -166,9 +220,8 @@ export class RelayCallAssembler {
       data,
       gasLimit,
       netRelayTip,
-      roots: Object.freeze(roots),
       state,
-    });
+    };
   }
 
   private async checkAndFindWitnesses(candidate: RelayCandidate, state: CanonicalL1State): Promise<CheckedRequest> {

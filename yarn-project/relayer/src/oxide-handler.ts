@@ -186,7 +186,7 @@ export class OxideHandler implements ArgsHandler {
         withdrawalId: output.withdrawalId,
         signature: { r, s, yParity: v - 27 },
       });
-      return { args, isValidOn: later => isSignatureValid(later, domain, anchor, enclave) };
+      return { args, isValidOn: (later, proof) => isSignatureValid(later, domain, anchor, enclave, proof) };
     } catch (err) {
       throw toOxideRejection(err);
     }
@@ -350,15 +350,19 @@ async function getAnchor(
   return { checkpoint, archiveRoot };
 }
 
-/** Returns whether a portal takes a signature on some L1 state, as far as the archive and the enclave are concerned. */
+/**
+ * Returns whether a portal takes a signature on some L1 state, as far as the archive and the enclave are concerned.
+ * @param proof - One that will be mined right before the call, if any.
+ */
 async function isSignatureValid(
   state: CanonicalL1State,
   domain: PortalDomain,
   { checkpoint, archiveRoot }: Anchor,
   enclave: RegisteredEnclave,
+  proof?: ExpectedProof,
 ): Promise<boolean> {
   // It may have been signed before the proof, and an L1 reorg can undo that proof.
-  if (checkpoint > (await state.getProvenCheckpoint())) {
+  if (checkpoint > (proof?.toCheckpoint ?? (await state.getProvenCheckpoint()))) {
     return false;
   }
   if (!(await state.getArchiveRoot(checkpoint)).equals(archiveRoot)) {

@@ -55,8 +55,11 @@ import { estimateRelayPrice } from './call-price.js';
 import { CallScreener } from './call-screener.js';
 import { type RelayCallScreener, RelayCallSimulator } from './call-simulator.js';
 import { CallTracer } from './call-tracer.js';
+import { createExpectedProof } from './expected-proofs.js';
 import { CanonicalL1State, type RelayL1Contracts, type RelayTransaction } from './l1-state.js';
-import type { PreparedRelayCall } from './prepared-call.js';
+import { MessageWitnessFinder } from './message-witnesses.js';
+import type { PreparedBundledCall, PreparedRelayCall } from './prepared-call.js';
+import { ProjectedWitnessFinder } from './projected-witnesses.js';
 import type { RelayRejection, RelayResult } from './rejection.js';
 import type { RelayCandidate, RelayRequest } from './request.js';
 import { ScreeningService } from './screening-service.js';
@@ -318,6 +321,116 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
       expect(missing).toMatchObject({ code: 'invalid-request', retry: 'new-state', reason: 'missing_resolved_args' });
       const tooLong = getRejection(await assembler.assemble(candidate, short.call.state, Buffer.alloc(5000)));
       expect(tooLong).toMatchObject({ code: 'invalid-request', retry: 'new-state', reason: 'args_too_long' });
+    });
+  });
+
+  describe('of a call right after a proof', () => {
+    const makeProof = (root?: Fr) => chain.makeProofTransaction(contracts, root);
+
+    beforeEach(async () => {
+      await cheatCodes.setBalance(contracts.rollup, 10n ** 18n);
+      await cheatCodes.evmMine();
+    });
+
+    const assembleAfter = async (candidate: RelayCandidate, proof = makeProof(), resolvedArgs?: Buffer) => {
+      const state = await getState();
+      const finder = new ProjectedWitnessFinder(chain, new MessageWitnessFinder(chain));
+      const expected = createExpectedProof({ ...proof, isPublishing: true });
+      return getValue(
+        await assembler.assembleAfterProof(
+          candidate,
+          state,
+          () => finder.findForCall(candidate, expected, state),
+          () => Promise.resolve({ status: 'ok', value: resolvedArgs }),
+        ),
+      );
+    };
+
+    const simulateAfter = async (
+      candidate: RelayCandidate,
+      proof = makeProof(),
+    ): Promise<RelayResult<PreparedBundledCall>> =>
+      simulator.simulateAfterProof(
+        await assembleAfter(candidate),
+        { ...proof, sender: proof.sender.toString() },
+        sender,
+        FEES,
+      );
+
+    it.each(['consumes messages', 'proves its request'])(
+      'costs what it does once L1 has the proof, if it %s',
+      async kind => {
+        const candidate =
+          kind === 'consumes messages' ? await addExit() : addRequest(makePayload({ flags: RelayFlag.REQUIRE_PROVEN }));
+        expect(getRejection(await assembler.assemble(candidate, await getState()))).toMatchObject({
+          code: 'not-proven',
+        });
+        const { price } = getValue(await simulateAfter(candidate));
+
+        await proveOnL1();
+        const later = getValue(await simulate(candidate));
+        expect(later.price.gasUsed).toEqual(price.gasUsed);
+        await send(later);
+      },
+    );
+
+    it('gives the same call as with the canonical witnesses', async () => {
+      const candidate = await addExit();
+      const { call } = await assembleAfter(candidate);
+      await proveOnL1();
+      expect((await assemble(candidate)).data).toEqual(call.data);
+    });
+
+    it('rejects it if the proof fails, or if it leaves another root', async () => {
+      const candidate = await addExit();
+      const notRollup = { ...makeProof(), sender };
+      expect(getRejection(await simulateAfter(candidate, notRollup))).toMatchObject({ code: 'not-proven' });
+      expect(getRejection(await simulateAfter(candidate, makeProof(Fr.random())))).toMatchObject({
+        code: 'target-reverted',
+      });
+    });
+
+    it('is only signed for the block of the bundle, and while L1 has no other block', async () => {
+      const candidate = await addExit();
+      const prepared = getValue(await simulateAfter(candidate));
+      current = { ...candidate.request, retained: false };
+      expect(getRejection(await prepared.getTransactionToSign(sender, requests, 1000n))).toMatchObject({
+        code: 'stale',
+      });
+      current = candidate.request;
+      const { target } = getValue(await prepared.getTransactionToSign(sender, requests, 1000n));
+      expect(target).toEqual({ blockNumber: 1000n });
+      await cheatCodes.evmMine();
+      expect(getRejection(await prepared.getTransactionToSign(sender, requests, 1000n))).toMatchObject({
+        code: 'stale',
+      });
+    });
+
+    it('needs the arguments that the relayer has to find', async () => {
+      const payload = {
+        payloadType: RelayPayloadType.PLAIN_HTTP,
+        flags: RelayFlag.RESOLVED_ARGS | RelayFlag.REQUIRE_PROVEN,
+        handlerData: Buffer.from('https://example.org/q'),
+      };
+      const candidate = addRequest(makePayload(payload));
+      await expect(assembleAfter(candidate)).rejects.toThrow('lookup-failed');
+      const call = await assembleAfter(candidate, makeProof(), Buffer.alloc(32, 1));
+      const proof = makeProof();
+      const tx = { ...proof, sender: proof.sender.toString() };
+      expect((await simulator.simulateAfterProof(call, tx, sender, FEES)).status).toEqual('ok');
+    });
+
+    it('screens it with the addresses of the simulation, and never without them', async () => {
+      const candidate = await addExit();
+      const { target } = candidate.payload;
+      const makeScreener = (denylist: EthAddress[], tracer?: CallTracer) =>
+        new CallScreener({ maxAddresses: 20, denylist: new Set(denylist.map(a => a.toString())), tracer });
+      simulator = new RelayCallSimulator(makeScreener([EthAddress.random()]));
+      expect((await simulateAfter(candidate)).status).toEqual('ok');
+      simulator = new RelayCallSimulator(makeScreener([target]));
+      expect(getRejection(await simulateAfter(candidate))).toMatchObject({ code: 'screened-out' });
+      simulator = new RelayCallSimulator(makeScreener([], new CallTracer({ rpcUrls: [rpcUrl] })));
+      expect(getRejection(await simulateAfter(candidate))).toMatchObject({ code: 'screening-failed' });
     });
   });
 

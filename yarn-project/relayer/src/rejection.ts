@@ -107,6 +107,15 @@ export async function toRelayResult<T>(step: () => Promise<T>): Promise<RelayRes
   }
 }
 
+/** Returns the value of a step that worked. If it did not, ends the step that called this, for the same reason. */
+export function unwrapRelayResult<T>(result: RelayResult<T>): T {
+  if (result.status === 'rejected') {
+    const { code, retry, message, ...details } = result.rejection;
+    throw new RelayRejectedError(code, retry, message, details);
+  }
+  return result.value;
+}
+
 function toRejection(err: unknown): RelayRejection {
   const message = describeError(err).slice(0, MAX_MESSAGE_LENGTH);
   if (err instanceof RelayRejectedError) {

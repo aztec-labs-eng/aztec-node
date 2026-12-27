@@ -3,12 +3,12 @@ import { Semaphore } from '@aztec-labs/foundation/queue';
 import { RELAY_EXECUTOR_ABI } from '@aztec-labs/relay-lib';
 import { type Hex, type Log, decodeErrorResult, isAddressEqual, parseAbi, parseEventLogs, size, slice } from 'viem';
 
-import type { AssembledRelayCall } from './call-assembler.js';
+import type { AssembledRelayCall, ProjectedRelayCall, RelayCall } from './call-assembler.js';
 import { CallParticipants } from './call-participants.js';
 import { type RelayPrice, priceRelayCall } from './call-price.js';
 import { describeError } from './errors.js';
 import type { CanonicalL1State, L1Fees, RelayTransaction } from './l1-state.js';
-import { PreparedRelayCall } from './prepared-call.js';
+import { PreparedBundledCall, PreparedRelayCall } from './prepared-call.js';
 import { RelayRejectedError, type RelayResult, toRelayResult } from './rejection.js';
 
 /** The answer to a simulation takes some 15 MB if the target fills it with logs, so few can be in memory at once. */
@@ -40,7 +40,7 @@ export interface RelayCallScreener {
    * @param participants - The addresses in the simulation, if it needs them.
    */
   screen(
-    call: AssembledRelayCall,
+    call: RelayCall,
     tx: RelayTransaction,
     participants: CallParticipants | undefined,
     signal?: AbortSignal,
@@ -85,12 +85,55 @@ export class RelayCallSimulator {
     return toRelayResult(() => this.trySimulate(call, sender, fees, options));
   }
 
+  /**
+   * Simulates a call in the next L1 block right after the transaction with the proof that it needs. If the screener looks
+   * at calls by itself, it cannot see that state, so this rejects the call. Never throws.
+   * @param options.assertWorthIt - Throws a RelayRejectedError if the call earns too little.
+   */
+  public simulateAfterProof(
+    projected: ProjectedRelayCall,
+    proof: RelayTransaction,
+    sender: EthAddress,
+    fees: L1Fees,
+    { assertWorthIt, signal }: { assertWorthIt?: (price: RelayPrice) => void; signal?: AbortSignal } = {},
+  ): Promise<RelayResult<PreparedBundledCall>> {
+    return toRelayResult(async () => {
+      if (this.screener && this.screener.maxSimulatedAddresses === undefined) {
+        throw new RelayRejectedError('screening-failed', 'new-state', 'Traces cannot show a call after a proof');
+      }
+      const { tx, price } = await this.simulateAndScreen(projected.call, sender, fees, {
+        assertWorthIt,
+        signal,
+        proof,
+      });
+      return new PreparedBundledCall(projected, tx, price);
+    });
+  }
+
   private async trySimulate(
     call: AssembledRelayCall,
     sender: EthAddress,
     fees: L1Fees,
     { assertWorthIt, signal }: SimulateOptions,
   ): Promise<PreparedRelayCall> {
+    const { tx, price } = await this.simulateAndScreen(call, sender, fees, {
+      assertWorthIt: price => assertWorthIt?.(price, call),
+      signal,
+    });
+    return new PreparedRelayCall(call, tx, price);
+  }
+
+  /** Runs, prices and screens a call. Throws a RelayRejectedError if it cannot be sent. */
+  private async simulateAndScreen(
+    call: RelayCall,
+    sender: EthAddress,
+    fees: L1Fees,
+    {
+      assertWorthIt,
+      signal,
+      proof,
+    }: { assertWorthIt?: (price: RelayPrice) => void; signal?: AbortSignal; proof?: RelayTransaction },
+  ): Promise<{ tx: RelayTransaction; price: RelayPrice }> {
     const { executor: to, data, gasLimit, state } = call;
     const { maxFeePerGas, maxPriorityFeePerGas } = fees;
     if (maxFeePerGas < state.nextBlock.baseFee || maxFeePerGas < maxPriorityFeePerGas) {
@@ -101,19 +144,19 @@ export class RelayCallSimulator {
       );
     }
     const tx = Object.freeze({ sender: sender.toString(), to, data, gasLimit, maxFeePerGas, maxPriorityFeePerGas });
-    const { participants, ...execution } = await this.run(call, tx);
+    const { participants, ...execution } = await this.run(call, tx, proof);
     // Not all clients check this in a simulation. Last, because the simulation is what notices a reorg.
     if ((await state.getBalance(tx.sender)) < gasLimit * maxFeePerGas) {
       throw new RelayRejectedError('insufficient-funds', 'new-state', 'The sender cannot pay for the transaction');
     }
     const price = priceRelayCall(call, fees, execution);
-    assertWorthIt?.(price, call);
+    assertWorthIt?.(price);
 
     const verdict = await this.screen(call, tx, participants, signal);
     if (verdict?.status === 'refused') {
       throw new RelayRejectedError('screened-out', verdict.isFinal ? 'never' : 'new-state', verdict.reason);
     }
-    return new PreparedRelayCall(call, tx, price);
+    return { tx, price };
   }
 
   private async screen(...params: Parameters<RelayCallScreener['screen']>): Promise<ScreeningVerdict | undefined> {
@@ -126,14 +169,15 @@ export class RelayCallSimulator {
 
   /** Returns numbers and a few addresses, so that nothing else that the target produced stays in memory. */
   private async run(
-    call: AssembledRelayCall,
+    call: RelayCall,
     tx: RelayTransaction,
+    proof?: RelayTransaction,
   ): Promise<{ gasUsed: bigint; gasPayment: bigint; participants?: CallParticipants }> {
     const maxAddresses = this.screener?.maxSimulatedAddresses;
     const traceTransfers = maxAddresses !== undefined;
     await this.slots.acquire();
     try {
-      const { status, gasUsed, data, logs } = await call.state.simulate(tx, { traceTransfers });
+      const { status, gasUsed, data, logs } = await call.state.simulate(tx, { traceTransfers, proof });
       if (status === 'failure') {
         throw toExecutionError(data);
       }
@@ -147,7 +191,7 @@ export class RelayCallSimulator {
 }
 
 /** Finds what the executor charged. The target can emit the same event, but not from the address of the executor. */
-function findGasPayment({ executor, request }: AssembledRelayCall, logs: Log[]): bigint {
+function findGasPayment({ executor, request }: RelayCall, logs: Log[]): bigint {
   const [event] = parseEventLogs({
     abi: RELAY_EXECUTOR_ABI,
     eventName: 'CallExecuted',

@@ -30,6 +30,7 @@ import { RelayCallAssembler } from '../call-assembler.js';
 import { RelayCallSimulator } from '../call-simulator.js';
 import { EarlyLookups } from '../early-lookups.js';
 import { ExecutionFollower, getAccountUsage } from '../execution-follower.js';
+import { RelayExitPlanner } from '../exit-planner.js';
 import { L1RelaySender } from '../l1-relay-sender.js';
 import { CanonicalL1State } from '../l1-state.js';
 import { MessageWitnessFinder } from '../message-witnesses.js';
@@ -97,6 +98,7 @@ type RunningRelayer = {
   follower: ExecutionFollower;
   worker: RelayWorker | undefined;
   earlyLookups: EarlyLookups | undefined;
+  exitPlanner: RelayExitPlanner | undefined;
   settlementWorker: SettlementWorker;
   partialProofs: PartialProofs | undefined;
   components: RelayerComponent[];
@@ -147,6 +149,11 @@ export class TestOperator {
   /** The transactions in the journal of the relayer, whose outcome is not final. */
   public getAttempts() {
     return this.getRelayer().pool.attempts.getAttempts();
+  }
+
+  /** Prepares the exits that go right after a proof. */
+  public get exitPlanner(): RelayExitPlanner {
+    return this.getRelayer().exitPlanner!;
   }
 
   /** Starts the relayer with what it has on disk, and lets it read the L2 chain. */
@@ -305,12 +312,13 @@ export class TestOperator {
         dateProvider,
         log,
       });
+      const simulator = new RelayCallSimulator();
       const worker = new RelayWorker({
         tracker,
         reservations,
         assembler,
         lookups,
-        simulator: new RelayCallSimulator(),
+        simulator,
         sender,
         blockSource,
         getL1State,
@@ -319,6 +327,7 @@ export class TestOperator {
         log,
         pollIntervalMs,
       });
+      const witnessFinder = new ProjectedWitnessFinder(chain, new MessageWitnessFinder(chain));
       const earlyLookups =
         provingJobs &&
         new EarlyLookups({
@@ -326,7 +335,7 @@ export class TestOperator {
           provingJobs,
           worker,
           assembler,
-          witnessFinder: new ProjectedWitnessFinder(chain, new MessageWitnessFinder(chain)),
+          witnessFinder,
           lookups,
           sender,
           getL1State,
@@ -334,11 +343,25 @@ export class TestOperator {
           log,
           pollIntervalMs,
         });
-      return { worker, earlyLookups };
+      const exitPlanner = new RelayExitPlanner({
+        tracker,
+        reservations,
+        worker,
+        assembler,
+        witnessFinder,
+        lookups,
+        simulator,
+        sender,
+        blockSource: chain,
+        getL1State,
+        log,
+      });
+      return { worker, earlyLookups, exitPlanner };
     };
     const execution = isExecuting ? createWorker() : undefined;
     const worker: RelayWorker | undefined = execution?.worker;
     const earlyLookups = execution?.earlyLookups;
+    const exitPlanner = execution?.exitPlanner;
 
     const settlementConfig: RelaySettlementConfig = {
       maxGasPrice: parseGwei('100'),
@@ -403,7 +426,8 @@ export class TestOperator {
             pollIntervalMs,
           })
         : undefined;
-    const components = compactArray([tracker, pool, follower, worker, earlyLookups, settlementWorker, partialProofs]);
-    return { tracker, pool, follower, worker, earlyLookups, settlementWorker, partialProofs, components };
+    const execute = [worker, earlyLookups, exitPlanner];
+    const components = compactArray([tracker, pool, follower, ...execute, settlementWorker, partialProofs]);
+    return { tracker, pool, follower, worker, earlyLookups, exitPlanner, settlementWorker, partialProofs, components };
   }
 }

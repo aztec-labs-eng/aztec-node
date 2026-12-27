@@ -20,7 +20,7 @@ import { type Hex, concat, numberToHex } from 'viem';
 
 import type { ArgsLookup, FoundArgs } from './args-handler.js';
 import { RelayCallAssembler } from './call-assembler.js';
-import type { ExpectedProof } from './expected-proofs.js';
+import { createExpectedProof } from './expected-proofs.js';
 import { CanonicalL1State } from './l1-state.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
 import { DEFAULT_OUTBOUND_LIMITS, OutboundClient } from './outbound-client.js';
@@ -373,19 +373,21 @@ describe('withdrawals from Oxide', () => {
   describe('before their proof', () => {
     let candidate: RelayCandidate;
 
-    /** Puts the checkpoints of all the blocks on L1, and looks up a signature for when they are proven. */
-    const lookUpEarly = async (endArchiveRoot = chain.getArchiveRoot(chain.length)): Promise<FoundArgs> => {
-      const rollup = new RollupContract(l1.publicClient, l1.contracts.rollup.toString());
-      await chain.checkpoint(l1.rollupCheatCodes, rollup);
-      await oxideChain.replaceArchive(l1, endArchiveRoot);
-      const proof: ExpectedProof = {
-        key: 'proof',
+    const makeProof = () =>
+      createExpectedProof({
         epoch: EpochNumber(Number(EPOCH)),
         fromCheckpoint: CheckpointNumber(1),
         toCheckpoint: CheckpointNumber(chain.length),
         endArchiveRoot: chain.getArchiveRoot(chain.length),
         isPublishing: false,
-      };
+      });
+
+    /** Puts the checkpoints of all the blocks on L1, and looks up a signature for when they are proven. */
+    const lookUpEarly = async (endArchiveRoot = chain.getArchiveRoot(chain.length)): Promise<FoundArgs> => {
+      const rollup = new RollupContract(l1.publicClient, l1.contracts.rollup.toString());
+      await chain.checkpoint(l1.rollupCheatCodes, rollup);
+      await oxideChain.replaceArchive(l1, endArchiveRoot);
+      const proof = makeProof();
       const state = await getState();
       const finder = new ProjectedWitnessFinder(chain, new MessageWitnessFinder(chain));
       const result = await assembler.prepareEarlyLookup(candidate, state, () => finder.find(candidate, [proof], state));
@@ -404,6 +406,8 @@ describe('withdrawals from Oxide', () => {
     it('get a signature that the portal only takes after it', async () => {
       const { args, isValidOn } = await lookUpEarly();
       await expect(isValidOn!(await getState())).resolves.toBe(false);
+      // A call right after the proof can use it, without waiting for L1 to have it.
+      await expect(isValidOn!(await getState(), makeProof())).resolves.toBe(true);
       await oxideChain.prove(l1, chain.getArchiveRoot(chain.length));
       await expect(isValidOn!(await getState())).resolves.toBe(true);
       await withdraw(candidate, args);

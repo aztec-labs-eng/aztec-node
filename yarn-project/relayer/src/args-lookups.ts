@@ -136,6 +136,30 @@ export class ArgsLookups {
     });
   }
 
+  /** Returns whether there are arguments for a request, whatever the inputs that they were found with. */
+  public hasFound(id: Fr): boolean {
+    return (this.getCurrent(this.earlyOutcomes, id) ?? this.getCurrent(this.outcomes, id)) !== undefined;
+  }
+
+  /**
+   * Returns the arguments that were already found for the inputs that a request will have right after a proof, if they can
+   * be used then. Asks nobody, and leaves them for whoever executes the request later. Never throws.
+   */
+  public getArgsAfterProof(
+    id: Fr,
+    inputs: LookupInputs,
+    state: CanonicalL1State,
+    proof: ExpectedProof,
+  ): Promise<RelayResult<Buffer | undefined>> {
+    return toRelayResult(async () => {
+      const inputsHash = hashInputs(inputs);
+      const found = [this.earlyOutcomes, this.outcomes]
+        .map(outcomes => this.getCurrent(outcomes, id))
+        .find(outcome => outcome?.inputsHash === inputsHash)?.found;
+      return found && (!found.isValidOn || (await found.isValidOn(state, proof))) ? found.args : undefined;
+    });
+  }
+
   /**
    * Looks up the arguments of a request, for {@link getArgs} to return them. If there is another lookup for the same
    * request, which can only be for other inputs, stops it. If there is an early one for the same inputs, waits for it,

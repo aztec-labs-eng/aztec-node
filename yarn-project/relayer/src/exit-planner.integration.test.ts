@@ -1,0 +1,315 @@
+import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
+import type { PlannedBundle, PlannedProof, SignedBundleTransaction } from '@aztec-labs/ethereum/private-bundles';
+import { describeWithAnvil } from '@aztec-labs/ethereum/test';
+import { times } from '@aztec-labs/foundation/collection';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { RelayFlag, RelayPayloadType, type RelayTerms, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { jest } from '@jest/globals';
+import { Buffer } from 'buffer';
+import { type Hex, keccak256, parseGwei, parseTransaction } from 'viem';
+
+import { CanonicalL1State } from './l1-state.js';
+import { FakeAppServer } from './test/fake_app_server.js';
+import type { TestOperator } from './test/operator.js';
+import { TestProverJobs } from './test/prover_jobs.js';
+import { TestNetworkL1, type TestRelayNetwork, type TestRequest } from './test/relay_network.js';
+import { getExecutionWorkKey } from './work-keys.js';
+
+const AZTEC = 10n ** 18n;
+const SLOT_S = 12;
+
+describeWithAnvil('exits that go in the same block as their proof', () => {
+  jest.setTimeout(120_000);
+
+  let host: TestNetworkL1;
+  let network: TestRelayNetwork;
+  let jobs: TestProverJobs;
+  let operator: TestOperator;
+  let bundleCount: number;
+
+  beforeAll(async () => {
+    host = await TestNetworkL1.start();
+  });
+
+  afterAll(async () => {
+    await host?.stop();
+  });
+
+  beforeEach(async () => {
+    network = await host.createNetwork();
+    jobs = new TestProverJobs(network.chain);
+    operator = await network.addOperator('alice', { provingJobs: jobs });
+    await network.l1.cheatCodes.setBalance(network.l1.contracts.rollup, 10n ** 18n);
+    bundleCount = 0;
+  });
+
+  afterEach(async () => {
+    await host.reset();
+  });
+
+  /** Adds some requests that need a proof, whose checkpoints are on L1. */
+  const addExits = async (...terms: Partial<RelayTerms>[]): Promise<TestRequest[]> => {
+    const requests = terms.map(terms => network.makeRequest('execution', terms, { flags: RelayFlag.REQUIRE_PROVEN }));
+    const added = await network.addBlock(requests);
+    await network.checkpoint();
+    await network.act();
+    return added;
+  };
+
+  const getBundle = async (blocksAhead = 1): Promise<PlannedBundle> => {
+    const { number, timestamp } = await network.l1.publicClient.getBlock();
+    return {
+      id: `bundle-${++bundleCount}`,
+      provider: 'test',
+      targetBlockNumber: number + BigInt(blocksAhead),
+      targetTimestamp: timestamp + BigInt(blocksAhead * SLOT_S),
+    };
+  };
+
+  const makeProof = (overrides: Partial<PlannedProof> = {}): PlannedProof => ({
+    ...network.chain.makeProofTransaction(network.l1.contracts),
+    ...overrides,
+  });
+
+  const plan = async (proof = makeProof(), bundle?: PlannedBundle, signal = new AbortController().signal) =>
+    operator.exitPlanner.planExits(proof, bundle ?? (await getBundle()), signal);
+
+  const isFor =
+    ({ id }: TestRequest) =>
+    ({ work }: L1Attempt) =>
+      work.some(({ key }) => key === getExecutionWorkKey(id));
+
+  /** Mines a block with the proof and then the exits, as a builder does. */
+  const mineWithProof = async (exits: SignedBundleTransaction[]) => {
+    await network.proveInNextBlock(network.addParty('prover'));
+    const { publicClient } = network.l1;
+    const hashes: Hex[] = [];
+    for (const { serializedTransaction } of exits) {
+      hashes.push(await publicClient.sendRawTransaction({ serializedTransaction }));
+    }
+    await network.mineOnly();
+    return Promise.all(hashes.map(hash => publicClient.getTransactionReceipt({ hash })));
+  };
+
+  it('works in the block of the proof, and nothing sends it before', async () => {
+    const [request] = await addExits({});
+    const bundle = await getBundle();
+    const proof = makeProof();
+    const exits = await plan(proof, bundle);
+    expect(exits).toHaveLength(1);
+    const { serializedTransaction, isRecorded } = exits[0];
+    const { targetBlockNumber } = bundle;
+    const hash = keccak256(serializedTransaction);
+    expect(await isRecorded({ hash, bundleId: bundle.id, targetBlockNumber })).toBe(true);
+    expect(await isRecorded({ hash, bundleId: 'other', targetBlockNumber })).toBe(false);
+    const { maxPriorityFeePerGas } = parseTransaction(serializedTransaction);
+    expect(maxPriorityFeePerGas).toBeLessThan(proof.maxPriorityFeePerGas);
+    expect(operator.getAttempts().filter(isFor(request))).toMatchObject([{ state: { type: 'live' } }]);
+    await network.act();
+    await expect(operator.getSent()).resolves.toEqual([]);
+
+    const [{ status, blockNumber }] = await mineWithProof(exits);
+    expect([status, blockNumber]).toEqual(['success', targetBlockNumber]);
+    await network.mine(6);
+    await expect(network.getExecutions(request)).resolves.toHaveLength(1);
+    await expect(operator.getActions()).resolves.not.toContain('execute');
+  });
+
+  it.each([false, true])(
+    'is tried again with its account and nonce after a miss (with a restart: %s)',
+    async restarts => {
+      const [request] = await addExits({});
+      const [exit] = await plan();
+      const { nonce } = parseTransaction(exit.serializedTransaction);
+      const [{ sender }] = operator.getAttempts();
+      await network.mineOnly();
+      if (restarts) {
+        await operator.restart();
+      }
+      await network.act();
+      await expect(operator.getSent()).resolves.toEqual([]);
+
+      await network.prove(network.addParty('prover'));
+      await network.act();
+      const [sent, ...others] = await operator.getSent();
+      expect(others).toEqual([]);
+      expect(sent).toMatchObject({
+        action: 'execute',
+        nonce,
+        from: expect.stringMatching(new RegExp(`^${sender}$`, 'i')),
+      });
+      await network.mine(6);
+      await expect(network.getExecutions(request)).resolves.toHaveLength(1);
+    },
+  );
+
+  it('is the one with the highest tip among those that work', async () => {
+    const [low, high, higher] = await addExits(
+      { relayTip: 1000n * AZTEC },
+      { relayTip: 2000n * AZTEC },
+      { relayTip: 3000n * AZTEC },
+    );
+    const exits = await plan();
+    expect(exits).toHaveLength(1);
+    expect(operator.getAttempts().filter(isFor(higher))).toHaveLength(1);
+    // The next bundle for the same proof cannot have the same request, nor use its account.
+    await plan();
+    expect(operator.getAttempts().filter(isFor(high))).toHaveLength(1);
+    expect(operator.getAttempts().filter(isFor(low))).toHaveLength(0);
+    const [first, second] = operator.getAttempts();
+    expect(first.sender.equals(second.sender)).toBe(false);
+    // There are no more accounts.
+    await expect(plan()).resolves.toEqual([]);
+  });
+
+  it('is found among many requests with higher tips that wait for a later proof', async () => {
+    const [request] = await addExits({});
+    const proof = makeProof();
+    for (let i = 0; i < 3; i++) {
+      await addExits(...times(6, () => ({ relayTip: 5000n * AZTEC })));
+    }
+    await expect(plan(proof)).resolves.toHaveLength(1);
+    expect(operator.getAttempts().filter(isFor(request))).toHaveLength(1);
+  });
+
+  it('skips the requests whose call fails', async () => {
+    const failing = network.makeRequest(
+      'execution',
+      { relayTip: 5000n * AZTEC },
+      { flags: RelayFlag.REQUIRE_PROVEN, target: EthAddress.random() },
+    );
+    const good = network.makeRequest('execution', {}, { flags: RelayFlag.REQUIRE_PROVEN });
+    const [, added] = await network.addBlock([failing, good]);
+    await network.checkpoint();
+    await network.act();
+    await expect(plan()).resolves.toHaveLength(1);
+    expect(operator.getAttempts()).toHaveLength(1);
+    expect(operator.getAttempts().filter(isFor(added))).toHaveLength(1);
+  });
+
+  it('has its arguments if they were found while the proof was being made, and is left out if not', async () => {
+    const appHost = 'app.one.test';
+    network.servers[appHost] = await FakeAppServer.start();
+    const request = network.makeRequest(
+      'execution',
+      {},
+      {
+        payloadType: RelayPayloadType.PLAIN_HTTP,
+        flags: RelayFlag.REQUIRE_PROVEN | RelayFlag.RESOLVED_ARGS,
+        handlerData: Buffer.from(`https://${appHost}/`),
+      },
+    );
+    const [added] = await network.addBlock([request]);
+    await network.checkpoint();
+    await network.act();
+    await expect(plan()).resolves.toEqual([]);
+    expect(network.servers[appHost].requests).toEqual([]);
+
+    jobs.prove(network.chain.length, { status: 'publishing-proof' });
+    await network.actUntil(async () => (await plan()).length > 0, 'the arguments');
+    expect(network.servers[appHost].requests).toHaveLength(1);
+    expect(operator.getAttempts().filter(isFor(added))).toHaveLength(1);
+  });
+
+  describe('is not there', () => {
+    const expectNothing = async (exits: Promise<SignedBundleTransaction[]>) => {
+      await expect(exits).resolves.toEqual([]);
+      expect(operator.getAttempts()).toEqual([]);
+      for await (const { retained } of operator.requests.getRequests('executable')) {
+        expect(retained).toBe(false);
+      }
+    };
+
+    it('if no request waits for a proof', async () => {
+      await network.addRequest('proof-only');
+      await network.checkpoint();
+      await network.act();
+      await expectNothing(plan());
+    });
+
+    it('if its deadline is before the block of the bundle', async () => {
+      // The checkpoint takes an L1 block.
+      const deadline = BigInt(network.getTime() + 2 * SLOT_S + SLOT_S / 2);
+      await addExits({ deadline });
+      await expectNothing(plan(makeProof(), await getBundle(2)));
+      await expect(plan(makeProof(), await getBundle(1))).resolves.toHaveLength(1);
+    });
+
+    it('if the proof fails, or has another archive', async () => {
+      await addExits({});
+      await expectNothing(plan(makeProof({ sender: network.l1.contracts.vault })));
+      await expectNothing(plan(makeProof({ endArchiveRoot: network.chain.getArchiveRoot(0) })));
+    });
+
+    it('if it would lose at the highest base fee that its block can have, although not at the next one', async () => {
+      await network.l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('20'));
+      const onlyTip = { maxAztecPerGas: 0n, maxPriorityAztecPerGas: 0n };
+      const [{ core }] = await addExits({ ...onlyTip, relayTip: 10n ** 6n * AZTEC });
+      const { publicClient, contracts } = network.l1;
+      const { nextBlock, ethPerFeeAsset } = await CanonicalL1State.latest(publicClient, contracts, 12);
+      const [exit] = await plan();
+      const { maxFeePerGas = 0n } = parseTransaction(exit.serializedTransaction);
+      const [{ gasUsed }] = await mineWithProof([exit]);
+      expect(maxFeePerGas).toBeLessThan((nextBlock.baseFee * 5n) / 4n);
+      await network.mine(6);
+
+      // A quarter over the cost in the next block, without the share of the protocol.
+      const relayTip = (gasUsed * maxFeePerGas * 10n ** 12n * 10n * 5n) / (ethPerFeeAsset * 9n * 4n);
+      expect(relayTip).toBeLessThan(unpackRelayTerms(core).relayTip);
+      await network.l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('20'));
+      await addExits({ ...onlyTip, relayTip });
+      await expectNothing(plan(makeProof(), await getBundle(5)));
+      await expect(plan(makeProof(), await getBundle(1))).resolves.toHaveLength(1);
+    });
+
+    it('if the proof offers no priority fee, since the exit could then go first', async () => {
+      await addExits({});
+      await expectNothing(plan(makeProof({ maxPriorityFeePerGas: 0n })));
+    });
+
+    it('if its target block has passed, or nobody waits for it any more', async () => {
+      await addExits({});
+      await expectNothing(plan(makeProof(), await getBundle(0)));
+      await expectNothing(plan(makeProof(), undefined, AbortSignal.abort()));
+    });
+
+    it('while the relayer does not run', async () => {
+      await addExits({});
+      const { exitPlanner } = operator;
+      await operator.stop();
+      await expect(
+        exitPlanner.planExits(makeProof(), await getBundle(), new AbortController().signal),
+      ).resolves.toEqual([]);
+      await operator.start();
+      expect(operator.getAttempts()).toEqual([]);
+    });
+  });
+
+  it('can pay for the block after the next one, whatever its base fee is', async () => {
+    await addExits({});
+    const near = await plan(makeProof(), await getBundle(1));
+    await network.mine(1);
+    const { baseFeePerGas } = await network.l1.publicClient.getBlock();
+    const [far] = await plan(makeProof(), await getBundle(2));
+    expect(near).toHaveLength(1);
+    const { maxFeePerGas = 0n } = parseTransaction(far.serializedTransaction);
+    // Two blocks that are full.
+    expect(maxFeePerGas).toBeGreaterThan((baseFeePerGas! * 81n) / 64n);
+    expect(maxFeePerGas).toBeLessThan(parseGwei('100'));
+  });
+
+  it('looks at a few requests at most, however many wait for the proof', async () => {
+    const failing = times(6, i =>
+      network.makeRequest(
+        'execution',
+        { relayTip: BigInt(1000 + i) * AZTEC },
+        { flags: RelayFlag.REQUIRE_PROVEN, target: EthAddress.random() },
+      ),
+    );
+    const good = network.makeRequest('execution', { relayTip: 500n * AZTEC }, { flags: RelayFlag.REQUIRE_PROVEN });
+    await network.addBlock([...failing, good]);
+    await network.checkpoint();
+    await network.act();
+    await expect(plan()).resolves.toEqual([]);
+  });
+});

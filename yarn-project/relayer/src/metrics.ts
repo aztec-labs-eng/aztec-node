@@ -119,6 +119,24 @@ export class RelayWorkerMetrics {
   }
 }
 
+const EXIT_PLAN_RESULTS = ['signed', 'none', 'failed'] as const;
+
+/** Telemetry of the exits that the relayer prepares to go in the same block as a proof. */
+export class ExitPlannerMetrics {
+  private readonly plans: UpDownCounter;
+
+  constructor(client: TelemetryClient) {
+    this.plans = createUpDownCounterWithDefault(client.getMeter('Relayer'), Metrics.RELAYER_EXIT_PLAN_COUNT, {
+      [Attributes.STATUS]: [...EXIT_PLAN_RESULTS],
+    });
+  }
+
+  /** @param result - Whether there was an exit for a proof, or an error that is not of any request. */
+  public recordPlan(result: (typeof EXIT_PLAN_RESULTS)[number]): void {
+    this.plans.add(1, { [Attributes.STATUS]: result });
+  }
+}
+
 /** Bounds for the L1 blocks that something takes, from the same block to several epochs. */
 const BLOCK_COUNT_BUCKETS = [0, 1, 2, 3, 5, 10, 20, 50, 100, 200, 500];
 

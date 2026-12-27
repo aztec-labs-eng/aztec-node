@@ -218,6 +218,28 @@ describe('ArgsLookups', () => {
       expect(await getArgs(lookup.request.id, lookup.inputs)).toEqual(Buffer.from([2]));
     });
 
+    it('returns them for a call right after the proof if they are valid then, and keeps them for later', async () => {
+      const lookup = makeLookup();
+      const { request, inputs } = lookup;
+      const getAfter = async (inputs: LookupInputs) => {
+        const result = await lookups.getArgsAfterProof(request.id, inputs, state, proof);
+        return result.status === 'ok' ? result.value : result.rejection;
+      };
+      expect(lookups.hasFound(request.id)).toBe(false);
+      const early = lookups.runEarly(lookup, proof);
+      expect(lookups.hasFound(request.id)).toBe(false);
+      let isValid = true;
+      answers[0].resolve({ ...found(1), isValidOn: (_, after) => Promise.resolve(isValid && after === proof) });
+      await early;
+      expect(lookups.hasFound(request.id)).toBe(true);
+      expect(await getAfter(makeInputs())).toBeUndefined();
+      expect(await getAfter(copyInputs(inputs))).toEqual(Buffer.from([1]));
+      expect(lookups.getEarlyStatus(request.id, inputs)).toEqual('ready');
+      isValid = false;
+      expect(await getAfter(inputs)).toBeUndefined();
+      expect(received).toHaveLength(1);
+    });
+
     it('waits for one with the same inputs instead of asking twice', async () => {
       const lookup = makeLookup();
       const early = lookups.runEarly(lookup, proof);

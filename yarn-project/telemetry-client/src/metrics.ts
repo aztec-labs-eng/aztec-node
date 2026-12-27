@@ -2027,6 +2027,12 @@ export const RELAYER_LOOKUP_AT_PROOF_COUNT: MetricDefinition = {
     'when the relayer first looked at them after the proof: ready, running or missing',
   valueType: ValueType.INT,
 };
+export const RELAYER_EXIT_PLAN_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.exit_plan.count',
+  description:
+    'Proofs that the relayer was asked for an exit for, to go in the same private bundle, by result: signed, none or failed',
+  valueType: ValueType.INT,
+};
 export const RELAYER_PROOF_WAIT: MetricDefinition = {
   name: 'aztec.relayer.proof.wait',
   description:

@@ -2,7 +2,7 @@ import type { L1AttemptTarget } from '@aztec-labs/ethereum/l1-attempts';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Hex } from 'viem';
 
-import type { AssembledRelayCall } from './call-assembler.js';
+import type { AssembledRelayCall, ProjectedRelayCall, RelayCall } from './call-assembler.js';
 import type { RelayPrice } from './call-price.js';
 import type { L1Fees, RelayTransaction } from './l1-state.js';
 import { RelayRejectedError, type RelayResult, toRelayResult } from './rejection.js';
@@ -52,30 +52,77 @@ export class PreparedRelayCall {
     requests: Pick<RelayRequestStore, 'get'>,
   ): Promise<RelayResult<TransactionToSign>> {
     return toRelayResult(async () => {
-      const { request, state } = this.call;
-      const { sender: simulatedSender, ...tx } = this.#tx;
-      if (sender.toString() !== simulatedSender) {
-        throw stale(`The simulation was for sender ${simulatedSender}`);
-      }
-      const current = await requests.get(request.id);
-      const isSameRequest =
-        current !== undefined &&
-        isIncluded(current) &&
-        current.txHash.equals(request.txHash) &&
-        current.inclusion.blockHash === request.blockHash &&
-        current.payload.status === 'available' &&
-        current.retained;
-      if (!isSameRequest) {
-        throw stale('The L2 chain or the store no longer has the request as it was simulated, or it is not retained');
-      }
-      // Last, so that as little time as possible passes until it is signed.
-      if (!(await state.isLatest())) {
-        throw stale(`L1 block ${state.block.number} is not the last one any more`);
-      }
+      const { state } = this.call;
+      const tx = await getCurrentTransaction(this.call, this.#tx, sender, requests);
       const target = { blockNumber: state.nextBlock.number, parentHash: state.block.hash };
       return { ...tx, value: 0n, target };
     });
   }
+}
+
+/**
+ * A call that succeeded in a simulation right after a proof. It is another class so that nothing that sends calls by
+ * themselves takes it.
+ */
+export class PreparedBundledCall {
+  readonly #tx: RelayTransaction;
+
+  constructor(
+    public readonly projected: ProjectedRelayCall,
+    tx: RelayTransaction,
+    public readonly price: RelayPrice,
+  ) {
+    this.#tx = tx;
+  }
+
+  /** The most that the transaction can cost, in wei. */
+  public get maxSpend(): bigint {
+    return this.#tx.gasLimit * this.#tx.maxFeePerGas;
+  }
+
+  /**
+   * Returns the simulated transaction, to sign it at once for a bundle with the proof, if L1 has no other block since and
+   * the request is still the same. Never throws.
+   * @param targetBlockNumber - The block of the bundle.
+   */
+  public getTransactionToSign(
+    sender: EthAddress,
+    requests: Pick<RelayRequestStore, 'get'>,
+    targetBlockNumber: bigint,
+  ): Promise<RelayResult<TransactionToSign>> {
+    return toRelayResult(async () => {
+      const tx = await getCurrentTransaction(this.projected.call, this.#tx, sender, requests);
+      return { ...tx, value: 0n, target: { blockNumber: targetBlockNumber } };
+    });
+  }
+}
+
+/** Returns a simulated transaction if its simulation still holds. Throws a RelayRejectedError if not. */
+async function getCurrentTransaction(
+  { request, state }: RelayCall,
+  { sender: simulatedSender, ...tx }: RelayTransaction,
+  sender: EthAddress,
+  requests: Pick<RelayRequestStore, 'get'>,
+): Promise<Omit<RelayTransaction, 'sender'>> {
+  if (sender.toString() !== simulatedSender) {
+    throw stale(`The simulation was for sender ${simulatedSender}`);
+  }
+  const current = await requests.get(request.id);
+  const isSameRequest =
+    current !== undefined &&
+    isIncluded(current) &&
+    current.txHash.equals(request.txHash) &&
+    current.inclusion.blockHash === request.blockHash &&
+    current.payload.status === 'available' &&
+    current.retained;
+  if (!isSameRequest) {
+    throw stale('The L2 chain or the store no longer has the request as it was simulated, or it is not retained');
+  }
+  // Last, so that as little time as possible passes until it is signed.
+  if (!(await state.isLatest())) {
+    throw stale(`L1 block ${state.block.number} is not the last one any more`);
+  }
+  return tx;
 }
 
 function stale(message: string): RelayRejectedError {

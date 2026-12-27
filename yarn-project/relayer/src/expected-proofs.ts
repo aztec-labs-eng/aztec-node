@@ -89,12 +89,19 @@ function toExpectedProof({
   if (fromCheckpoint === undefined || toCheckpoint === undefined || endArchiveRoot === undefined) {
     return undefined;
   }
-  return Object.freeze({
-    key: `${epochNumber}:${fromCheckpoint}-${toCheckpoint}:${endArchiveRoot}`,
+  const isPublishing = status === 'publishing-proof';
+  return createExpectedProof({
     epoch: EpochNumber(epochNumber),
     fromCheckpoint,
     toCheckpoint,
     endArchiveRoot,
-    isPublishing: status === 'publishing-proof',
+    isPublishing,
   });
+}
+
+/** Creates a proof with the key that identifies what it proves. */
+export function createExpectedProof(proof: Omit<ExpectedProof, 'key'>): ExpectedProof {
+  const { epoch, fromCheckpoint, toCheckpoint, endArchiveRoot, isPublishing } = proof;
+  const key = `${epoch}:${fromCheckpoint}-${toCheckpoint}:${endArchiveRoot}`;
+  return Object.freeze({ key, epoch, fromCheckpoint, toCheckpoint, endArchiveRoot, isPublishing });
 }

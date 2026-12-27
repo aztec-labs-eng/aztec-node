@@ -1,7 +1,7 @@
 import { RELAY_EXECUTOR_ABI } from '@aztec-labs/relay-lib';
 import { type Hex, encodeEventTopics, isAddressEqual } from 'viem';
 
-import type { AssembledRelayCall } from './call-assembler.js';
+import type { RelayCall } from './call-assembler.js';
 import type { CallParticipants } from './call-participants.js';
 import type { RelayCallScreener, ScreeningVerdict } from './call-simulator.js';
 import {
@@ -45,7 +45,7 @@ export class CallScreener implements RelayCallScreener {
   }
 
   public async screen(
-    call: AssembledRelayCall,
+    call: RelayCall,
     tx: RelayTransaction,
     simulated: CallParticipants | undefined,
     signal?: AbortSignal,
@@ -83,7 +83,7 @@ export class CallScreener implements RelayCallScreener {
   }
 
   private async trace(
-    call: AssembledRelayCall,
+    call: RelayCall,
     tx: RelayTransaction,
     signal?: AbortSignal,
   ): Promise<CallParticipants | ScreeningVerdict> {
@@ -111,7 +111,7 @@ function refuseAddress(address: Hex, target: Hex, by: string): ScreeningVerdict 
 }
 
 /** Checks that a trace shows the execution of the request. The simulation that came before it did. */
-function assertIsExecution({ logs, callees }: CallTrace, { executor, target, request }: AssembledRelayCall): void {
+function assertIsExecution({ logs, callees }: CallTrace, { executor, target, request }: RelayCall): void {
   const args = { requestId: request.id.toString() };
   const [event, requestId] = encodeEventTopics({ abi: RELAY_EXECUTOR_ABI, eventName: 'CallExecuted', args });
   const wasExecuted = logs.some(

@@ -1,4 +1,5 @@
 import type { OutboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
+import type { PlannedProof } from '@aztec-labs/ethereum/private-bundles';
 import type { RollupCheatCodes } from '@aztec-labs/ethereum/test';
 import {
   BlockNumber,
@@ -24,7 +25,9 @@ import {
 import { CheckpointHeader } from '@aztec-labs/stdlib/rollup';
 import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
 import { BlockHeader, type IndexedTxEffect, TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
+import { encodeFunctionData, parseAbi, parseGwei } from 'viem';
 
+import type { RelayL1Contracts } from '../l1-state.js';
 import type { InclusionSource } from '../lookup-inputs.js';
 import type { MessageSource } from '../message-witnesses.js';
 import type { ProjectionSource } from '../projected-witnesses.js';
@@ -99,6 +102,28 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
   /** Returns the root that a proof of all the blocks has. */
   public getRoot(): Fr {
     return computeEpochOutHash(this.getMessages());
+  }
+
+  /**
+   * Returns a transaction that writes the root of all the blocks to the Outbox, as one with a proof does. It is of the
+   * rollup itself, so L1 only takes it in simulations.
+   */
+  public makeProofTransaction({ rollup, outbox }: RelayL1Contracts, root = this.getRoot()): PlannedProof {
+    return {
+      epoch: EPOCH,
+      fromCheckpoint: CheckpointNumber(1),
+      toCheckpoint: CheckpointNumber(this.length),
+      endArchiveRoot: this.getArchiveRoot(this.length),
+      sender: rollup,
+      to: outbox.toString(),
+      data: encodeFunctionData({
+        abi: parseAbi(['function insert(uint256 epoch, uint256 numCheckpointsInEpoch, bytes32 root)']),
+        args: [BigInt(EPOCH), BigInt(this.length), root.toString()],
+      }),
+      gasLimit: 1_000_000n,
+      maxFeePerGas: parseGwei('100'),
+      maxPriorityFeePerGas: parseGwei('2'),
+    };
   }
 
   /** Writes the root of all the blocks to the Outbox. The block of L1 that has it is the next one. */

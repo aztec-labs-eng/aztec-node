@@ -7,6 +7,9 @@ import type { L1Fees } from './l1-state.js';
 import type { L1FeeMarket } from './publisher-pool.js';
 import { RelayRejectedError } from './rejection.js';
 
+/** The base fee goes up by an eighth from a block to the next one at most. */
+const MAX_BASE_FEE_CHANGE = 8n;
+
 /**
  * After this many blocks, the mempool has dropped a transaction that was not mined. Nodes keep them for about 3 hours. If
  * one is still there, it refuses a replacement that does not pay enough, which is harmless.
@@ -59,4 +62,37 @@ export function computeRelayFees(
     limit,
   );
   return { maxFeePerGas, maxPriorityFeePerGas: minBigint(priorityFee, maxFeePerGas) };
+}
+
+/**
+ * Computes what a transaction that goes right after a proof in the same block has to offer. It can pay the highest base
+ * fee that its block can have. It always offers less per gas than the proof, so that a builder that orders the two by what
+ * they pay also puts the proof first.
+ * @param baseFee - The one of the next block.
+ * @param blocksAhead - How many blocks after the next one the target is.
+ * @throws RelayRejectedError if the operator does not accept the fees, or if they cannot be under those of the proof.
+ */
+export function computeFeesAfterProof(
+  market: L1FeeMarket,
+  baseFee: bigint,
+  blocksAhead: number,
+  proof: Pick<L1Fees, 'maxPriorityFeePerGas'>,
+  replaced: L1Fees[],
+): L1Fees {
+  let maxBaseFee = baseFee;
+  for (let i = 0; i < blocksAhead; i++) {
+    maxBaseFee += maxBaseFee / MAX_BASE_FEE_CHANGE + 1n;
+  }
+  const limit = proof.maxPriorityFeePerGas - 1n;
+  const priorityFee = minBigint(market.fees.maxPriorityFeePerGas, limit);
+  const fees = { ...market.fees, maxPriorityFeePerGas: maxBigint(priorityFee, 0n) };
+  const result = computeRelayFees({ ...market, fees }, maxBaseFee, replaced);
+  if (result.maxPriorityFeePerGas > limit) {
+    throw new RelayRejectedError(
+      'fee-cap-too-low',
+      'new-state',
+      `It would offer ${result.maxPriorityFeePerGas} wei of priority fee, as much as the proof before it`,
+    );
+  }
+  return result;
 }
