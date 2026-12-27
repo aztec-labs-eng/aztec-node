@@ -140,9 +140,9 @@ export class CanonicalL1State {
   }
 
   /**
-   * Returns this same state, with what was read of it, for transactions that go in a given block, which can be after the
-   * next one. Nobody knows the blocks in between, so they are simulated empty, and the base fee is still that of the next
-   * one.
+   * Returns this same state, with what was read of it, for transactions that go in a given block, which can be after
+   * the next one. Nobody knows the blocks in between, so they are simulated empty, and the base fee is still that of
+   * the next one.
    * @throws RelayRejectedError if this state is older than the parent of the target, or from another chain.
    */
   public forTarget({ number, timestamp, parent }: BundleTarget): CanonicalL1State {
@@ -439,8 +439,8 @@ export class CanonicalL1State {
   }
 
   /**
-   * Runs calls that nobody pays for, one after the other in the block that this state is for. Each one sees what the ones
-   * before it did.
+   * Runs calls that nobody pays for, one after the other in the block that this state is for. Each one sees what the
+   * ones before it did.
    * @throws RelayRejectedError if L1 cannot run them, or ran them in another block.
    */
   public simulateCalls(calls: SimulatedCall[]): Promise<SimulatedTransaction[]> {

@@ -230,8 +230,9 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
   }
 
   /**
-   * Tells the broker that a job that was waiting for spare capacity is needed now, and keeps trying for as long as a proof
-   * that cannot wait needs it. Otherwise that proof could wait for spare capacity until its deadline. Never throws.
+   * Tells the broker that a job that was waiting for spare capacity is needed now, and keeps trying for as long as a
+   * proof that cannot wait needs it. Otherwise that proof could wait for spare capacity until its deadline. Never
+   * throws.
    */
   private async prioritizeSpareCapacityJob<T extends ProvingRequestType>(
     job: ProvingJob,

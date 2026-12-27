@@ -37,7 +37,8 @@ const MIN_LEAD_TIME_MS = PLANNING_TIMEOUT_MS + 2_000;
 
 /**
  * How many L1 slots an attempt can last after it chooses its target: that one is never later than the second, and its
- * block can take the whole slot to be seen. If the slot has no block, the ordinary transaction does not wait for another.
+ * block can take the whole slot to be seen. If the slot has no block, the ordinary transaction does not wait for
+ * another.
  */
 const MAX_ATTEMPT_SLOTS = 3;
 
@@ -212,9 +213,9 @@ export class PrivateProofAttempts {
   }
 
   /**
-   * Offers a proof with an exit for the next L1 block, and waits until L1 shows what happened, or until the signal of the
-   * request. Never throws. The account of the publisher stays tied to the proof afterwards, for as long as the transaction
-   * can be mined.
+   * Offers a proof with an exit for the next L1 block, and waits until L1 shows what happened, or until the signal of
+   * the request. Never throws. The account of the publisher stays tied to the proof afterwards, for as long as the
+   * transaction can be mined.
    */
   public async attempt(request: PrivateProofRequest): Promise<PrivateProofResult> {
     const { epochNumber: epoch, fromCheckpoint, toCheckpoint } = request.submission;
@@ -394,7 +395,9 @@ export class PrivateProofAttempts {
       : { number: number + 2n, timestamp: next + slot, parent };
   }
 
-  /** Follows an attempt until its transaction is mined, or until the target block passes, or its slot without a block. */
+  /**
+   * Follows an attempt until its transaction is mined, or until the target block passes, or its slot without a block.
+   */
   private async waitForTarget(
     { id, targetBlockNumber }: PrivateProofAttempt,
     targetTimeMs: number,

@@ -36,7 +36,9 @@ export function createDurableStore(
   });
 }
 
-/** Returns whether a store was ever opened in the data directory with {@link createDurableStore}. Does not create it. */
+/**
+ * Returns whether a store was ever opened in the data directory with {@link createDurableStore}. Does not create it.
+ */
 export function hasDurableStore(name: string, { dataDirectory }: Pick<DataStoreConfig, 'dataDirectory'>): boolean {
   return dataDirectory !== undefined && existsSync(join(dataDirectory, name));
 }

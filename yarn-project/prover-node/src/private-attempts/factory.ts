@@ -9,8 +9,8 @@ type StoreOpeners = 'openAttemptStore' | 'openBundleStore';
 
 /**
  * Creates the private attempts of a prover node over its data directory. Without offers, they are only created if the
- * directory has journals of earlier ones, whose transactions can still be mined. Otherwise returns undefined, and leaves the
- * directory as it is.
+ * directory has journals of earlier ones, whose transactions can still be mined. Otherwise returns undefined, and
+ * leaves the directory as it is.
  */
 export function createPrivateProofAttempts(
   storeConfig: Omit<DataStoreConfig, 'rollupAddress'>,
