@@ -1,3 +1,5 @@
+import { TestERC20Abi } from '@aztec-foundation/l1-artifacts';
+
 import { type AztecNodeConfig, AztecNodeService, registerAztecNodeRpcHandlers } from '@aztec-labs/aztec-node';
 import { AztecAddress, EthAddress } from '@aztec-labs/aztec.js/addresses';
 import { L1TokenManager } from '@aztec-labs/aztec.js/ethereum';
@@ -63,6 +65,12 @@ const RELAYER_ACCOUNT_INDEXES = [10, 11];
 /** Longest time between the block that a transaction is built on and the deadline of its relay request. */
 const MAX_EXECUTION_WINDOW_S = 7n * 24n * 3600n;
 
+/** More than what fits in the balance of an app. */
+const TEST_TOKENS = 2n ** 130n;
+
+/** A credit that the vault sent to an app, ready to be delivered. */
+export type RelayCredit = { app: AztecAddress; amount: bigint; leafIndex: Fr };
+
 /** Share of the relay tips that goes to the protocol, in basis points. */
 export const RELAY_FEE_BPS = 1000n;
 
@@ -86,7 +94,7 @@ export class RelayerTest extends SingleNodeTestContext {
   public app!: RelayAppTestContract;
   /** Account that sends the L2 transactions. */
   public user!: AztecAddress;
-  /** Sends L1 transactions that anyone could send. No node uses its account. */
+  /** Sends L1 transactions that anyone could send. No node uses its account, which has enough AZTEC for any deposit. */
   public anyone!: ExtendedViemWalletClient;
 
   /** L1 address that receives what the relayer earns. */
@@ -140,11 +148,17 @@ export class RelayerTest extends SingleNodeTestContext {
     const { feeJuiceAddress, feeAssetHandlerAddress } = deployL1ContractsValues.l1ContractAddresses;
     this.tokens = new L1TokenManager(feeJuiceAddress, feeAssetHandlerAddress, this.anyone, this.logger);
 
-    // The app only has private functions, so it does not have to be deployed.
-    await wallet.registerContract(this.appInstance, RelayAppTestContract.artifact);
-    this.app = RelayAppTestContract.at(this.appInstance.address, wallet);
+    this.app = await this.registerApp(this.appInstance);
     this.ledger = await deployRelayLedger(wallet, this.context.aztecNode, this.manifest, { from: this.user });
     await this.deliverCredit(this.depositReceipt);
+  }
+
+  /** Adds an app to the wallet. It only has private functions, so it does not have to be deployed. */
+  public async registerApp(instance?: ContractInstanceWithAddress): Promise<RelayAppTestContract> {
+    const { wallet } = this.context;
+    const app = instance ?? (await createAppInstance());
+    await wallet.registerContract(app, RelayAppTestContract.artifact);
+    return RelayAppTestContract.at(app.address, wallet);
   }
 
   /** Starts the node with the relayer, or starts it again if it was stopped, and waits until the relayer runs. */
@@ -183,6 +197,12 @@ export class RelayerTest extends SingleNodeTestContext {
     return await client.getStatus();
   }
 
+  /** Returns the timestamp of the last block that a new transaction can be built on. */
+  public async getAnchorTimestamp(): Promise<bigint> {
+    const block = await this.context.aztecNode.getBlockData('checkpointed');
+    return block?.header.globalVariables.timestamp ?? 0n;
+  }
+
   /**
    * Returns terms that pay for a call at up to four times the current L1 fees. Their deadline is the last one that the
    * ledger accepts, and waits until the protocol fee applies to it.
@@ -191,8 +211,7 @@ export class RelayerTest extends SingleNodeTestContext {
     const maxArgsLen = 4096;
     const anchorTimestamp = await retryUntil(
       async () => {
-        const block = await this.context.aztecNode.getBlockData('checkpointed');
-        const timestamp = block?.header.globalVariables.timestamp ?? 0n;
+        const timestamp = await this.getAnchorTimestamp();
         return timestamp >= this.feeAppliesFrom ? timestamp : undefined;
       },
       'protocol fee applies',
@@ -277,22 +296,38 @@ export class RelayerTest extends SingleNodeTestContext {
     return this.waitForSuccess(this.anyone, await this.anyone.sendTransaction({ to, data }));
   }
 
-  /** Delivers on L2 the credit that a transaction of the vault sent, as anyone who sees its event can. */
-  public async deliverCredit(receipt: TransactionReceipt): Promise<bigint> {
+  /** Deposits AZTEC in the vault for an app, from an account that has nothing to do with it. */
+  public async deposit(app: AztecAddress, amount: bigint): Promise<TransactionReceipt> {
+    const to = this.deployment.vault.toString();
+    await this.tokens.approve(amount, to, 'relay vault');
+    const data = encodeFunctionData({ abi: RelayVaultAbi, functionName: 'deposit', args: [app.toString(), amount] });
+    return this.waitForSuccess(this.anyone, await this.anyone.sendTransaction({ to, data }));
+  }
+
+  /** Waits until L2 transactions can consume the credit that a transaction of the vault sent. */
+  public async waitForCredit(receipt: TransactionReceipt): Promise<RelayCredit> {
     const [{ args }] = parseEventLogs({ abi: RelayVaultAbi, logs: receipt.logs, eventName: 'CreditSent' });
     await waitForL1ToL2MessageReady(this.context.aztecNode, Fr.fromHexString(args.messageHash), {
       timeoutSeconds: this.L2_SLOT_DURATION_IN_S * 10,
       chainTip: 'checkpointed',
     });
-    await this.ledger.methods
-      .credit_public(AztecAddress.fromStringUnsafe(args.app), args.amount, new Fr(args.messageIndex))
-      .send({ from: this.user });
-    return args.amount;
+    return {
+      app: AztecAddress.fromStringUnsafe(args.app),
+      amount: args.amount,
+      leafIndex: new Fr(args.messageIndex),
+    };
   }
 
-  /** Returns what the app can spend, according to the ledger. */
-  public async getAppBalance(): Promise<bigint> {
-    const { result } = await this.ledger.methods.balance_of(this.app.address).simulate({ from: this.user });
+  /** Delivers on L2 the credit that a transaction of the vault sent, as anyone who sees its event can. */
+  public async deliverCredit(receipt: TransactionReceipt): Promise<bigint> {
+    const { app, amount, leafIndex } = await this.waitForCredit(receipt);
+    await this.ledger.methods.credit_public(app, amount, leafIndex).send({ from: this.user });
+    return amount;
+  }
+
+  /** Returns what an app can spend, according to the ledger. */
+  public async getAppBalance(app = this.app.address): Promise<bigint> {
+    const { result } = await this.ledger.methods.balance_of(app).simulate({ from: this.user });
     return result;
   }
 
@@ -313,9 +348,7 @@ export class RelayerTest extends SingleNodeTestContext {
     this.deployment = toRelayDeployment(this.manifest);
     this.executor = this.manifest.executors[0].address;
     const { vault } = this.deployment;
-    this.appInstance = await getContractInstanceFromInstantiationParams(RelayAppTestContract.artifact, {
-      salt: Fr.random(),
-    });
+    this.appInstance = await createAppInstance();
     const { address: app } = this.appInstance;
     ({ address: this.portal } = await deployL1Contract(l1Client, RelayPortalMockAbi, RelayPortalMockBytecode, [
       outboxAddress.toString(),
@@ -336,6 +369,11 @@ export class RelayerTest extends SingleNodeTestContext {
       }),
     );
 
+    // The deployer of the token can still mint any amount.
+    const anyone = privateKeyToAddress(bufferToHex(getPrivateKeyFromIndex(L1_DIRECT_WRITE_ACCOUNT_INDEX)!));
+    const data = encodeFunctionData({ abi: TestERC20Abi, functionName: 'mint', args: [anyone, TEST_TOKENS] });
+    await this.waitForSuccess(l1Client, await l1Client.sendTransaction({ to: feeJuiceAddress.toString(), data }));
+
     const tokens = new L1TokenManager(feeJuiceAddress, feeAssetHandlerAddress, l1Client, logger);
     this.deposited = await tokens.getMintAmount();
     await tokens.mint(owner);
@@ -352,4 +390,8 @@ export class RelayerTest extends SingleNodeTestContext {
     }
     return receipt;
   }
+}
+
+function createAppInstance(): Promise<ContractInstanceWithAddress> {
+  return getContractInstanceFromInstantiationParams(RelayAppTestContract.artifact, { salt: Fr.random() });
 }
