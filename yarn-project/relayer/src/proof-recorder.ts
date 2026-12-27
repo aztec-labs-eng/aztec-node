@@ -77,18 +77,19 @@ export class ProofRecorder {
    */
   public async run(state: CanonicalL1State, signal: AbortSignal): Promise<boolean> {
     const { sender, vault, maxGasPrice, dateProvider } = this.deps;
-    const { ethPerFeeAsset, nextBlock } = state;
+    const { baseFee } = state.nextBlock;
     const tips = await this.findWonTips(state);
-    const total = sumBigint(tips.map(({ amount }) => amount));
-    if (aztecToWei(total, ethPerFeeAsset) <= VAULT_GAS.record.least * nextBlock.baseFee) {
+    if ((await this.computeIncome(tips, state, baseFee)) <= VAULT_GAS.record.least * baseFee) {
       return false;
     }
 
     const { checkpoint, rootCount } = await state.getProvenTip();
-    const slot = await sender.openSlot(getProofRecordTask(checkpoint), state, maxGasPrice);
-    if (typeof slot === 'string') {
-      return slot === 'busy';
+    // Nobody can record the proof once a later epoch is proven, so it cannot wait for the executions.
+    const opened = await sender.openSlot(getProofRecordTask(checkpoint), state, { maxGasPrice, priority: 'urgent' });
+    if (typeof opened === 'string') {
+      return opened === 'busy';
     }
+    using slot = opened;
     // The vault takes the count as a hint that saves gas, and ignores it if it is wrong.
     const data = encodeFunctionData({
       abi: RELAY_VAULT_ABI,
@@ -115,17 +116,22 @@ export class ProofRecorder {
     if (earned.length === 0) {
       return false;
     }
-    const settlementCost = VAULT_GAS.settle.marginal * slot.gasPrice;
-    const incomes = await Promise.all(
-      earned.map(async ({ amount, deadline, isExecuted }) => {
-        const income = aztecToWei(await computeNetTip(amount, deadline, state), ethPerFeeAsset);
-        return isExecuted ? income : maxBigint(income - settlementCost, 0n);
-      }),
-    );
-    if (sumBigint(incomes) <= call.cost) {
+    if ((await this.computeIncome(earned, state, slot.gasPrice)) <= call.cost) {
       return false;
     }
     return !(await sender.send(slot, call, signal));
+  }
+
+  /** Returns what some tips are worth once they are settled, in wei. */
+  private async computeIncome(tips: OpenTip[], state: CanonicalL1State, gasPrice: bigint): Promise<bigint> {
+    const settlementCost = VAULT_GAS.settle.marginal * gasPrice;
+    const incomes = await Promise.all(
+      tips.map(async ({ amount, deadline, isExecuted }) => {
+        const income = aztecToWei(await computeNetTip(amount, deadline, state), state.ethPerFeeAsset);
+        return isExecuted ? income : maxBigint(income - settlementCost, 0n);
+      }),
+    );
+    return sumBigint(incomes);
   }
 
   /**

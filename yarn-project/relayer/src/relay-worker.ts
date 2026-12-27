@@ -1,6 +1,6 @@
 import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { compactArray } from '@aztec-labs/foundation/collection';
-import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { backoffGenerator } from '@aztec-labs/foundation/retry';
@@ -172,7 +172,7 @@ export class RelayWorker implements RelayerComponent {
     if (!this.isLoaded || !this.l2 || this.changed.size > 0 || this.failure) {
       return true;
     }
-    if (this.work.blockNumber >= block.number && this.work.done >= this.deps.config.maxWorkPerL1Block) {
+    if (this.isWorkDone(block)) {
       return false;
     }
     return this.queue.isAnyDue(this.getTriable(this.l2, this.deps.sender.getFreeAccounts()), {
@@ -182,14 +182,51 @@ export class RelayWorker implements RelayerComponent {
     });
   }
 
+  /** Whether nothing else can be tried on an L1 block. */
+  private isWorkDone({ number }: CanonicalL1State['block']): boolean {
+    return this.work.blockNumber >= number && this.work.done >= this.deps.config.maxWorkPerL1Block;
+  }
+
   /**
    * Returns the accounts whose next nonce has a transaction for a request that missed its block. The request can only be
    * tried again with that account and nonce, so using them for anything else would delay it until that is final.
+   * @param opts.onlyForNextBlock - Leaves out the accounts of requests that cannot be executed in the next L1 block, as
+   *   far as it is known. They would keep the account for as long as their authors want.
    */
-  public getHeldAccounts({ nextBlock }: Pick<CanonicalL1State, 'nextBlock'>): EthAddress[] {
+  public getHeldAccounts(
+    state: Pick<CanonicalL1State, 'block' | 'nextBlock'>,
+    { onlyForNextBlock = false } = {},
+  ): EthAddress[] {
     const histories = [...this.deps.reservations.getHistories()];
     return compactArray(
-      histories.map(([id, { account }]) => (this.queue.canRetry(id, nextBlock.timestamp) ? account : undefined)),
+      histories.map(([id, { account }]) =>
+        account &&
+        this.queue.canRetry(id, state.nextBlock.timestamp) &&
+        (!onlyForNextBlock || this.canTryForNextBlock(id, state))
+          ? account
+          : undefined,
+      ),
+    );
+  }
+
+  /** Whether a request may be executed in the block after an L1 state. If it is not known yet, it may. */
+  private canTryForNextBlock(id: string, { block, nextBlock }: Pick<CanonicalL1State, 'block' | 'nextBlock'>): boolean {
+    const nowMs = Number(nextBlock.timestamp) * 1000;
+    if (this.support.status === 'failed' || (this.failure && this.failure.retryAt > nowMs)) {
+      return false;
+    }
+    if (!this.isLoaded || !this.l2 || this.changed.has(id) || this.deps.reservations.isReserved(Fr.fromHexString(id))) {
+      return true;
+    }
+    return (
+      !this.isWorkDone(block) &&
+      this.queue.canTry(id, {
+        ...this.l2,
+        nowMs,
+        blockNumber: block.number,
+        nextTimestamp: nextBlock.timestamp,
+        nextBaseFee: nextBlock.baseFee,
+      })
     );
   }
 
@@ -371,7 +408,8 @@ export class RelayWorker implements RelayerComponent {
       return;
     }
 
-    const ready = this.getTriable(this.l2, accounts);
+    const canStartNew = sender.canUseAnyAccount();
+    const ready = this.getTriable(this.l2, accounts, canStartNew);
     if (ready.length === 0) {
       return;
     }
@@ -399,14 +437,21 @@ export class RelayWorker implements RelayerComponent {
     }
   }
 
-  /** Returns the requests that L2 does not hold back and that one of some accounts can execute. */
-  private getTriable(l2: Pick<L2View, 'provenBlock' | 'lastBlock'>, accounts: EthAddress[]): WorkItem[] {
+  /**
+   * Returns the requests that L2 does not hold back and that one of some accounts can execute.
+   * @param canStartNew - Whether to include those that no account tried yet.
+   */
+  private getTriable(
+    l2: Pick<L2View, 'provenBlock' | 'lastBlock'>,
+    accounts: EthAddress[],
+    canStartNew = true,
+  ): WorkItem[] {
     const { reservations } = this.deps;
     const histories = reservations.getHistories();
     return this.queue.getReady({ nowMs: this.dateProvider.now(), ...l2 }).filter(item => {
       const { id } = item;
       const { isPending = false, account } = histories.get(id.toString()) ?? {};
-      const hasAccount = !account || accounts.some(free => free.equals(account));
+      const hasAccount = account ? accounts.some(free => free.equals(account)) : canStartNew;
       return !isPending && hasAccount && !reservations.isReserved(id) && this.hasRoomFor(item, histories);
     });
   }

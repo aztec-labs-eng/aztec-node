@@ -43,6 +43,12 @@ export interface RelaySender {
   getFreeAccounts(): EthAddress[];
 
   /**
+   * Whether a request that no account tried yet can use one of the free ones now. If not, they are for something that
+   * cannot wait. It is called often, like the previous one.
+   */
+  canUseAnyAccount(): boolean;
+
+  /**
    * Rejects a payment that is not worth it whatever the call does. This does not count as work of the worker, so what it
    * reads from L1 has to be the same for all the requests of a block.
    * @param account - The only account that can send it, if there is one.

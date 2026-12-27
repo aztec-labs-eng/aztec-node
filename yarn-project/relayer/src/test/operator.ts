@@ -25,6 +25,7 @@ import {
   recoverTransactionAddress,
 } from 'viem';
 
+import { AccountClaims } from '../account-claims.js';
 import { createArgsLookups } from '../args-lookups.js';
 import { RelayCallAssembler } from '../call-assembler.js';
 import { RelayCallSimulator } from '../call-simulator.js';
@@ -107,7 +108,7 @@ export type TestOperatorOptions = {
 };
 
 /** A transaction that an operator sent. */
-export type SentTransaction = { hash: Hex; from: Hex; nonce: number; action: string; data: Hex };
+export type SentTransaction = { hash: Hex; from: Hex; nonce: number; maxFeePerGas: bigint; action: string; data: Hex };
 
 type RunningRelayer = {
   tracker: RelayRequestTracker;
@@ -252,11 +253,11 @@ export class TestOperator {
     return Promise.all(
       sent.map(async ({ params }) => {
         const serialized = params[0] as TransactionSerializedEIP1559;
-        const { to, data, nonce = 0 } = parseTransaction(serialized);
+        const { to, data, nonce = 0, maxFeePerGas = 0n } = parseTransaction(serialized);
         const abi = vault.toString() === to?.toLowerCase() ? RelayVaultAbi : RelayExecutorAbi;
         const { functionName: action } = decodeFunctionData({ abi, data: data! });
         const from = await recoverTransactionAddress({ serializedTransaction: serialized });
-        return { hash: keccak256(serialized), from, nonce, action, data: data! };
+        return { hash: keccak256(serialized), from, nonce, maxFeePerGas, action, data: data! };
       }),
     );
   }
@@ -328,6 +329,7 @@ export class TestOperator {
     const getL1State = () => CanonicalL1State.latest(client, contracts, SLOT_S);
     const getFinalL1State = () => CanonicalL1State.finalized(client, contracts, SLOT_S);
     const reservations = new RequestReservations(tracker, pool);
+    const claims = new AccountClaims();
     const exposure: ExposureTracker | undefined =
       this.options.exposure &&
       new ExposureTracker({
@@ -389,6 +391,7 @@ export class TestOperator {
           : undefined;
       const sender: L1RelaySender = new L1RelaySender({
         pool,
+        claims,
         tracker,
         spendLimit: exposure,
         pending,
@@ -458,6 +461,7 @@ export class TestOperator {
     const { executionAuthorityIds } = workerConfig;
     const vaultSender = new VaultSender({
       pool,
+      claims,
       accounts: signers.map(({ address }) => address),
       transport: new MempoolTransport(client),
       vault,

@@ -17,6 +17,7 @@ import type { DiscretionaryProofSource, EpochProvingJobSource } from '@aztec-lab
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
+import { AccountClaims } from './account-claims.js';
 import { createArgsLookups } from './args-lookups.js';
 import { RelayCallAssembler } from './call-assembler.js';
 import { CallScreener } from './call-screener.js';
@@ -160,6 +161,7 @@ export function createRelayer(
   const getL1State = () => CanonicalL1State.latest(l1Client, contracts, publisherConfig.ethereumSlotDuration);
   const getFinalL1State = () => CanonicalL1State.finalized(l1Client, contracts, publisherConfig.ethereumSlotDuration);
   const reservations = new RequestReservations(requestTracker, publisherPool);
+  const claims = new AccountClaims();
   const { timing } = settings.worker;
   if (timing === 'mempool' && !(pendingTxSource && settings.exposure)) {
     throw new Error('The relayer needs the mempool of the node and a limit to execute requests from it');
@@ -230,6 +232,7 @@ export function createRelayer(
         : undefined;
     const sender: L1RelaySender = new L1RelaySender({
       pool: publisherPool,
+      claims,
       tracker: requestTracker,
       spendLimit: exposure,
       pending,
@@ -299,6 +302,7 @@ export function createRelayer(
   const { vault } = settings;
   const vaultSender = new VaultSender({
     pool: publisherPool,
+    claims,
     accounts: settings.publishers,
     transport: new MempoolTransport(l1Client),
     vault,

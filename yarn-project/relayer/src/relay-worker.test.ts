@@ -728,7 +728,8 @@ describe('RelayWorker', () => {
     const isWaiting = async () =>
       worker.isWaitingForAccount(await CanonicalL1State.latest(l1.client, l1.contracts, SLOT_S));
 
-    const getHeld = async () => worker.getHeldAccounts(await CanonicalL1State.latest(l1.client, l1.contracts, SLOT_S));
+    const getHeld = async (options?: { onlyForNextBlock: boolean }) =>
+      worker.getHeldAccounts(await CanonicalL1State.latest(l1.client, l1.contracts, SLOT_S), options);
 
     /** Lets the worker do all that it can on a new L1 block, for which it needs one poll per try and account. */
     const mineAndPoll = async () => {
@@ -793,6 +794,27 @@ describe('RelayWorker', () => {
       l1.mine();
       l1.mine();
       await expect(isWaiting()).resolves.toBe(false);
+    });
+
+    it('does not keep the account from what cannot wait if the request cannot be in the next block', async () => {
+      const payload = makePayload();
+      sender.behavior = 'misses';
+      await addRequest({}, payload);
+      await mineAndPoll();
+      l1.mine();
+      l1.mine();
+      await journal.reconcile(l1.head);
+      await expect(getHeld()).resolves.toHaveLength(1);
+      await expect(getHeld({ onlyForNextBlock: true })).resolves.toHaveLength(1);
+
+      l1.revertingTargets.add(payload.target.toString());
+      await mineAndPoll();
+      await expect(getHeld()).resolves.toHaveLength(1);
+      await expect(getHeld({ onlyForNextBlock: true })).resolves.toEqual([]);
+      l1.mine();
+      l1.mine();
+      l1.mine();
+      await expect(getHeld({ onlyForNextBlock: true })).resolves.toHaveLength(1);
     });
 
     it('does not keep the account of a request once it is too late to execute it', async () => {

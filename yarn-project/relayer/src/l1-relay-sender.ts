@@ -6,6 +6,7 @@ import type { DateProvider } from '@aztec-labs/foundation/timer';
 import { assertOuterGasLimit } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 
+import type { AccountClaims } from './account-claims.js';
 import type { AssembledRelayCall, RelayCall } from './call-assembler.js';
 import {
   type RelayPayment,
@@ -78,6 +79,8 @@ type ExecutionCosts = { fees: L1Fees; settlement: SettlementCost };
 
 export type L1RelaySenderDeps = {
   pool: Pick<RelayPublisherPool, 'attempts' | 'getFreeAccounts' | 'getFeeMarket' | 'tryAcquireLease'>;
+  /** What the settlement needs the accounts for, which goes before new executions. */
+  claims: AccountClaims;
   /** Has the store of requests that is open at each moment. */
   tracker: { readonly requests: Pick<RelayRequestStore, 'get'> };
   transport: RelayTransport;
@@ -116,6 +119,11 @@ export class L1RelaySender implements RelaySender {
 
   public getFreeAccounts(): EthAddress[] {
     return this.deps.pool.getFreeAccounts();
+  }
+
+  public canUseAnyAccount(): boolean {
+    const free = this.getFreeAccounts();
+    return free.some(account => this.deps.claims.canExecuteWith(account, free));
   }
 
   public checkPayment(payment: RelayPayment, account?: EthAddress): Promise<RelayResult<void>> {
@@ -216,7 +224,7 @@ export class L1RelaySender implements RelaySender {
     { id: bundleId, provider, targetBlockNumber }: PlannedBundle,
     signal: AbortSignal,
   ): Promise<SignedBundleTransaction> {
-    const { tracker, pool } = this.deps;
+    const { tracker, pool, claims } = this.deps;
     const { call } = prepared.projected;
     await this.confirmRequest(call);
     this.checkBeforeSigning(call);
@@ -230,6 +238,7 @@ export class L1RelaySender implements RelaySender {
       { ...tx, nonce, role: 'execution', work, provider, bundleId },
       signal,
     );
+    claims.recordExecution();
     return { serializedTransaction, isRecorded: expected => pool.attempts.hasBundledAttempt(expected) };
   }
 
@@ -261,9 +270,10 @@ export class L1RelaySender implements RelaySender {
 
   /**
    * Leases an account, if possible one without a transaction in the mempool that could be mined instead of the execution.
+   * @param account - The only one to use, which no other work can take.
    */
   private async tryLease(call: RelayCall, account?: EthAddress): Promise<RelayPublisherLease | undefined> {
-    const { pool } = this.deps;
+    const { pool, claims } = this.deps;
     const tryAcquire = (filter: (address: EthAddress) => boolean) =>
       pool.tryAcquireLease({
         requirement: { gasLimit: call.gasLimit, blobCount: 0 },
@@ -275,8 +285,13 @@ export class L1RelaySender implements RelaySender {
     }
     const attempts = pool.attempts.getAttempts();
     const { number } = call.state.block;
-    const lease = await tryAcquire(address => getReplaceableAttempts(attempts, address, number).length === 0);
-    return lease ?? (await tryAcquire(() => true));
+    // The one to lease may not be free any more by the time that this is asked.
+    const isUnclaimed = (address: EthAddress) =>
+      claims.canExecuteWith(address, [...pool.getFreeAccounts().filter(other => !other.equals(address)), address]);
+    const lease = await tryAcquire(
+      address => isUnclaimed(address) && getReplaceableAttempts(attempts, address, number).length === 0,
+    );
+    return lease ?? (await tryAcquire(isUnclaimed));
   }
 
   /**
@@ -341,7 +356,7 @@ export class L1RelaySender implements RelaySender {
     costs: ExecutionCosts,
     signal: AbortSignal,
   ): Promise<RelaySendResult> {
-    const { metrics } = this.deps;
+    const { metrics, claims } = this.deps;
     const { id } = prepared.call.request;
     const tx = await toRelayResult(() => this.getTransactionToSign(lease, prepared, costs));
     if (tx.status === 'rejected') {
@@ -356,6 +371,7 @@ export class L1RelaySender implements RelaySender {
       signal,
       () => this.confirmRequest(prepared.call),
     );
+    claims.recordExecution();
     if (delivery) {
       metrics.recordSent(delivery.status);
     }

@@ -157,24 +157,15 @@ export class WorkQueue {
     return item !== undefined && nextTimestamp <= item.endsAt && item.wait?.until !== 'new-inclusion';
   }
 
+  /** Returns whether nothing that is known now keeps a request from being tried, on L2 or on an L1 block. */
+  public canTry(id: string, view: L2View & L1View): boolean {
+    const item = this.items.get(id);
+    return item !== undefined && isReady(item, view) && isDue(item, view);
+  }
+
   /** Returns the requests that nothing on L2 holds back. L1 can still do. */
-  public getReady({ nowMs, provenBlock, lastBlock }: L2View): WorkItem[] {
-    return [...this.items.values()].filter(({ wait, blockNumber }) => {
-      if (lastBlock !== undefined && (blockNumber === undefined || blockNumber > lastBlock)) {
-        return false;
-      }
-      switch (wait?.until) {
-        case 'proof':
-          return wait.blockNumber <= provenBlock;
-        case 'time':
-          return wait.ms <= nowMs;
-        case 'lookup':
-        case 'new-inclusion':
-          return false;
-        default:
-          return true;
-      }
-    });
+  public getReady(view: L2View): WorkItem[] {
+    return [...this.items.values()].filter(item => isReady(item, view));
   }
 
   /** Returns the requests in blocks that wait for a proof, which L1 can still take after it. */
@@ -300,6 +291,23 @@ export class WorkQueue {
   /** Does not try a request again unless another transaction or block includes it. */
   public stop(item: WorkItem): void {
     item.wait = { until: 'new-inclusion' };
+  }
+}
+
+function isReady({ wait, blockNumber }: WorkItem, { nowMs, provenBlock, lastBlock }: L2View): boolean {
+  if (lastBlock !== undefined && (blockNumber === undefined || blockNumber > lastBlock)) {
+    return false;
+  }
+  switch (wait?.until) {
+    case 'proof':
+      return wait.blockNumber <= provenBlock;
+    case 'time':
+      return wait.ms <= nowMs;
+    case 'lookup':
+    case 'new-inclusion':
+      return false;
+    default:
+      return true;
   }
 }
 

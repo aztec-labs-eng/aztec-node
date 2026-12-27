@@ -78,6 +78,10 @@ export class FakeSender implements RelaySender {
     );
   }
 
+  public canUseAnyAccount(): boolean {
+    return this.getFreeAccounts().length > 0;
+  }
+
   public checkPayment({ netRelayTip }: RelayPayment): ReturnType<RelaySender['checkPayment']> {
     const rejection: RelayRejection = { code: 'unprofitable', retry: 'new-state', message: 'The tip is too low' };
     return Promise.resolve(

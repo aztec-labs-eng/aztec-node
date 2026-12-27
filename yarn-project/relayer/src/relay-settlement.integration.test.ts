@@ -45,6 +45,7 @@ import {
 } from 'viem';
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
+import { AccountClaims } from './account-claims.js';
 import { createScreening } from './factory.js';
 import { CanonicalL1State } from './l1-state.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
@@ -240,6 +241,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     const reservations = new RequestReservations(tracker, pool);
     const sender = new VaultSender({
       pool,
+      claims: new AccountClaims(),
       accounts: accounts.slice(0, options.accounts),
       transport: new MempoolTransport(client),
       vault,
@@ -1188,6 +1190,17 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       expect(recorded.size).toEqual(0);
       isExecutionWaiting = false;
       await mine(2);
+      await expect(isSettled(request)).resolves.toBe(true);
+    });
+
+    it('does not wait forever for executions that are never sent, once it is overdue', async () => {
+      const request = await addExecuted();
+      isExecutionWaiting = true;
+      await prove();
+      await passTime(WEEK_S);
+      await mine(2);
+      expect(recorded.size).toEqual(0);
+      await mine(30);
       await expect(isSettled(request)).resolves.toBe(true);
     });
 

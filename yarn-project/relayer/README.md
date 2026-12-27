@@ -442,7 +442,7 @@ If a transaction for a request reverts in a final block, the worker does not try
 
 | `timing` | A request can be executed once |
 |---|---|
-| `l1-checkpoint` (default) | Its block is in a checkpoint that was mined on L1. The sender checks that again right before it signs and right before it sends, by the hash of the block |
+| `l1-checkpoint` (default) | Its block is in a checkpoint that was mined on L1. The sender checks that again right before it signs and right before it sends, by the hash of the block. It asks the node, which can take some seconds to notice an L1 reorg |
 | `l2-block` | An L2 block of the node has it, even if it is not on L1. **Any proposer can make the relayer lose money**, up to a limit that you have to set |
 | `mempool` | Its L2 transaction is in the mempool of the node, or an L2 block has it. **Anyone can make the relayer lose money**, up to a limit that you have to set. See [Executions from the mempool](#executions-from-the-mempool) |
 
@@ -556,7 +556,7 @@ The prover decides which proof goes, when, and what happens after a miss. `Relay
 
 If there is no execution to add, or anything fails, the proof goes alone as usual. Each epoch has one bundle at most, for one L1 block. A proof that the node has to send only waits for it if there is still time to send it as usual afterwards. The [README of the prover node](../prover-node/README.md#private-attempts) has the rules and what happens after a crash.
 
-**The execution of a bundle never goes to a public RPC as part of it.** Its request stays with its account and nonce until that nonce is final. If the bundle misses its block, the relayer executes the request after the proof, with the same account and nonce, through the route that the operator chose.
+**The execution of a bundle never goes to a public RPC as part of it.** Its request stays with its account and nonce until that nonce is final. If the bundle misses its block, the relayer executes the request after the proof, with the same account and nonce unless [something that cannot wait](#which-work-gets-an-account) used them, through the route that the operator chose.
 
 What it can cost:
 
@@ -698,7 +698,24 @@ If the account cannot go on, because it was removed, something else used its non
 
 These transactions go through the RPC of the node, also on mainnet, because nobody gains by copying them.
 
-**Executions come first.** The worker only takes an account when no request waits for one, and never one with which an execution that missed its block will be tried again. With two accounts or more, it never takes the last one that is free, unless the relayer does not execute requests. An execution prefers an account without a settlement in the mempool, and otherwise pays more than it. Have at least two accounts: with a single one, a settlement that missed its block can still be mined instead of the execution that uses its nonce. The execution is then tried again.
+#### Which work gets an account
+
+The executions and the calls to the vault use the same accounts. With one that is free, this is the order:
+
+| | Work | When it gets the account |
+|---|---|---|
+| 1 | An execution that missed its block | If it is the one that it used and the execution can go in the next L1 block. It can only be tried again with the same account and nonce |
+| 2 | [The record of a proof](#latency-tips), if tips depend on it | Before any new execution. It cannot wait, since nobody can record it once a later epoch is proven |
+| 3 | New executions | Whenever they are due |
+| 4 | Settlements and collections | When no execution can use the account |
+
+**What is older than `RELAYER_SETTLEMENT_MAX_AGE_S` does not wait forever.** Once a settlement or a collection is that old and has to wait for an account, it waits for 10 more executions, or for 25 L1 blocks if there are fewer. After that it goes before the new ones, once. Those that were already sent keep their account until their block, so each of these can take an L1 block more.
+
+With two accounts or more, settlements and collections never take the last one that is free, unless the relayer does not execute requests or it is their turn as above. An execution prefers an account without a settlement in the mempool, and otherwise pays more than it. Have at least two accounts: with a single one, a settlement that missed its block can still be mined instead of the execution that uses its nonce. The execution is then tried again.
+
+**An execution that missed its block and cannot go in the next one does not keep its account from what cannot wait**, such as while gas costs more than the request pays, its call reverts, or it waits for its arguments. If no other account is free, the record of a proof uses its nonce, and so does a settlement or a collection whose turn has come. Those that can wait leave the account alone. A request with a close deadline is no exception, or requests could keep the accounts for themselves.
+
+The old transaction stays in the journal, because its signature is valid until its nonce is used. The one that takes its place pays enough to replace it if it was public, and the [limit on losses](#what-the-relayer-can-lose) counts it until the nonce is used in a final L1 block. Only then is the request tried again, with another nonce, so it is never executed twice.
 
 ### When it forgets a request
 

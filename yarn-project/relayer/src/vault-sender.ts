@@ -5,6 +5,7 @@ import type { Logger } from '@aztec-labs/foundation/log';
 import { MAX_OUTER_GAS_LIMIT, type RelayDeployment, assertOuterGasLimit } from '@aztec-labs/relay-lib';
 import type { Hex, Log } from 'viem';
 
+import type { AccountClaims } from './account-claims.js';
 import { MIN_TRANSACTION_GAS } from './call-price.js';
 import type { CanonicalL1State, L1Fees, RelayTransaction } from './l1-state.js';
 import type { RelayPublisherPool } from './publisher-pool.js';
@@ -17,19 +18,51 @@ import { type VaultTask, getVaultAction, getVaultTask, getVaultWorkKey } from '.
 /** Longest wait before a transaction that was not mined is replaced, in L1 blocks. */
 const MAX_BLOCKS_BETWEEN_TRIES = 16n;
 const LEASE_EXPIRY_MS = 60_000;
+/** Executions that can go before a task that is overdue, once it has to wait for them. */
+const MAX_EXECUTIONS_BEFORE_OVERDUE = 10;
+/** L1 blocks that it waits at most, since executions that wait for an account may never be sent. */
+const MAX_BLOCKS_BEFORE_OVERDUE = 25n;
+
+/**
+ * When a task gets an account:
+ * - `normal`: when no execution can use it.
+ * - `overdue`: the same, but not after more than some executions in a row.
+ * - `urgent`: before any new execution.
+ */
+export type VaultPriority = 'normal' | 'overdue' | 'urgent';
 
 /** A transaction from the account of a slot and with its fees, and what it did in a simulation of the next L1 block. */
 export type SimulatedVaultCall = { tx: RelayTransaction; /** In wei. */ cost: bigint; logs: Log[] };
 
-/** An account that can send a call to the vault in the next L1 block, and what it pays for it. */
+/**
+ * An account that can send a call to the vault in the next L1 block, and what it pays for it. Has to be disposed, since if
+ * the task goes before new executions, they leave the account alone until then.
+ */
 export type VaultSlot = Readonly<{
   task: VaultTask;
+  /** Whether the task goes before new executions. */
+  isFirst: boolean;
   account: EthAddress;
   fees: L1Fees;
   /** What the transaction pays per gas in the next block, in wei. */
   gasPrice: bigint;
   state: CanonicalL1State;
-}>;
+}> &
+  Disposable;
+
+/** An account for a task, or what it claims if it has to wait for one. */
+type FoundAccount = { account?: EthAddress; claimed?: { account?: EthAddress } };
+
+type WaitingTask = {
+  /** How many executions there were before it had to wait. */
+  readonly executionsBefore: number;
+  /** The L1 block in which it started to wait. */
+  readonly startBlock: bigint;
+  /** Whether it asked for an account since the last pass. */
+  isAsking: boolean;
+  /** Whether it got one but could not sign. */
+  hasToRetry: boolean;
+};
 
 export type VaultSenderDeps = {
   pool: Pick<RelayPublisherPool, 'attempts' | 'getFreeAccounts' | 'getFeeMarket' | 'tryAcquireLease'>;
@@ -38,12 +71,14 @@ export type VaultSenderDeps = {
   /** Has to be the public one, on any network. */
   transport: RelayTransport;
   vault: EthAddress;
-  /** Says which accounts the executions need, which come first. Unset if the relayer does not execute requests. */
+  /** Shared with the sender of the executions. */
+  claims: AccountClaims;
+  /** Says which accounts the executions need. Unset if the relayer does not execute requests. */
   executions?: {
     /** Whether one could use any account in the next L1 block. */
     isWaitingForAccount: (state: CanonicalL1State) => boolean;
-    /** Accounts that some can only be tried again with. */
-    getHeldAccounts: (state: CanonicalL1State) => EthAddress[];
+    /** Accounts that some can only be tried again with. If asked, only those that may be in the next L1 block. */
+    getHeldAccounts: (state: CanonicalL1State, options: { onlyForNextBlock: boolean }) => EthAddress[];
   };
   log: Logger;
   signTimeoutMs?: number;
@@ -53,12 +88,16 @@ export type VaultSenderDeps = {
  * Sends the calls to the vault that pay the operator, through the L1 RPC of the node. Everyone can see them, but nobody
  * gains anything by copying them.
  *
- * They only use accounts that no execution needs, and each transaction is only for the next L1 block. If it is not mined
- * there, the account is free again and the caller starts over, with another simulation and higher fees.
+ * Their priority says if they wait for the executions. They leave alone an account that an execution has to use again,
+ * unless they go before new executions and that one cannot be in the next L1 block. Each transaction is only for the next
+ * L1 block. If it is not mined there, the account is free again and the caller starts over, with another simulation and
+ * higher fees.
  */
 export class VaultSender {
   private readonly dispatcher: TransactionDispatcher;
   private deployment: RelayDeployment | undefined;
+  /** The tasks that go before executions, now or after some more of them, and still need an account. */
+  private readonly waiting = new Map<VaultTask, WaitingTask>();
 
   constructor(private readonly deps: VaultSenderDeps) {
     this.dispatcher = new TransactionDispatcher(deps.transport, deps.log, deps.signTimeoutMs);
@@ -69,36 +108,69 @@ export class VaultSender {
     this.deployment = deployment;
   }
 
+  /** Gives all the accounts back to the executions. */
+  public stop(): void {
+    [...this.waiting.keys()].forEach(task => this.forget(task));
+  }
+
   /**
-   * Finds an account for some work, without reserving it.
-   * @param maxGasPrice - Most to pay per gas, in wei, if it is less than what the operator accepts for any transaction.
+   * Gives the accounts back to the executions, except to the tasks that asked for one since the last call and still need
+   * it. Has to be called after each try of all the work.
+   */
+  public endPass(): void {
+    for (const [task, waiting] of this.waiting) {
+      if (!waiting.isAsking) {
+        this.forget(task);
+      }
+      waiting.isAsking = false;
+    }
+  }
+
+  /**
+   * Finds an account for some work, without reserving it. If the work goes before new executions, they leave an account
+   * for it from then on, also if none is free yet.
+   * @param opts.maxGasPrice - Most to pay per gas, in wei.
    * @returns `busy` if the work has to wait for an account or for its last transaction, and `expensive` if it has to wait
    *   for a lower gas price.
    */
   public async openSlot(
     task: VaultTask,
     state: CanonicalL1State,
-    maxGasPrice?: bigint,
+    { maxGasPrice, priority }: { maxGasPrice: bigint; priority: VaultPriority },
   ): Promise<VaultSlot | 'busy' | 'expensive'> {
-    const { pool } = this.deps;
-    if (this.isBusy(task, state)) {
+    const { pool, claims } = this.deps;
+    if (this.isInFlight(task)) {
+      this.forget(task);
+      return 'busy';
+    }
+    const isFirst = this.isFirst(task, priority, state.block.number);
+    if (!isFirst && this.hasToGiveWay(state, pool.getFreeAccounts().length)) {
       return 'busy';
     }
     const market = await pool.getFeeMarket();
-    const limit = minBigint(market.maxFeePerGas, maxGasPrice ?? market.maxFeePerGas);
+    const limit = minBigint(market.maxFeePerGas, maxGasPrice);
     const { baseFee } = state.nextBlock;
     if (baseFee + market.fees.maxPriorityFeePerGas > limit) {
+      claims.delete(task);
       return 'expensive';
     }
     const getFees = (account: EthAddress) =>
       computeRelayFees({ ...market, maxFeePerGas: limit }, baseFee, this.getReplaced(account, state));
-    const account = await this.findAccount(task, state, getFees);
+    const { account, claimed } = await this.findAccount(task, state, isFirst, getFees);
+    if (isFirst && (account || claimed)) {
+      claims.set(task, {
+        account: account ?? claimed?.account,
+        isHeld: address => this.isHeld(address, state, isFirst),
+      });
+    } else {
+      claims.delete(task);
+    }
     if (!account) {
       return 'busy';
     }
     const fees = getFees(account);
     const gasPrice = minBigint(baseFee + fees.maxPriorityFeePerGas, fees.maxFeePerGas);
-    return { task, account, fees, gasPrice, state };
+    return { task, isFirst, account, fees, gasPrice, state, [Symbol.dispose]: () => this.close(task) };
   }
 
   /**
@@ -138,7 +210,8 @@ export class VaultSender {
   /**
    * Signs and sends the transaction of a simulation for the slot.
    * @param canSign - Asked right before it is signed.
-   * @returns Whether it was signed. It is not if an execution needs the account or L1 has another block.
+   * @returns Whether it was signed. It is not if an execution needs the account or L1 has another block. Then the task
+   *   keeps its place before the executions.
    */
   public async send(
     slot: VaultSlot,
@@ -146,7 +219,20 @@ export class VaultSender {
     signal: AbortSignal,
     canSign: () => boolean = () => true,
   ): Promise<boolean> {
-    const { task, account, state } = slot;
+    const isSigned = await this.trySend(slot, tx, signal, canSign);
+    const waiting = this.waiting.get(slot.task);
+    if (waiting) {
+      waiting.hasToRetry = !isSigned;
+    }
+    return isSigned;
+  }
+
+  private async trySend(
+    { task, account, state, isFirst }: VaultSlot,
+    tx: RelayTransaction,
+    signal: AbortSignal,
+    canSign: () => boolean,
+  ): Promise<boolean> {
     const { pool, log } = this.deps;
     const { sender: _, ...unsigned } = tx;
     const { gasLimit, maxFeePerGas, maxPriorityFeePerGas } = unsigned;
@@ -161,7 +247,7 @@ export class VaultSender {
     }
     // The leased one is not free any more.
     const free = pool.getFreeAccounts().length + 1;
-    if (this.isWaiting(state) || this.isHeld(account, state) || free < this.getMinFreeAccounts() || !canSign()) {
+    if ((!isFirst && this.hasToGiveWay(state, free)) || this.isHeld(account, state, isFirst) || !canSign()) {
       return false;
     }
     const work = [{ key: getVaultWorkKey(task, account) }];
@@ -177,27 +263,84 @@ export class VaultSender {
     return true;
   }
 
-  /** Whether a task has to wait, whatever the account. */
-  private isBusy(task: VaultTask, state: CanonicalL1State): boolean {
-    const { pool, accounts } = this.deps;
+  /** Whether a task goes before new executions. If it does not yet, starts to count how long it waits for them. */
+  private isFirst(task: VaultTask, priority: VaultPriority, blockNumber: bigint): boolean {
+    if (priority === 'normal') {
+      this.forget(task);
+      return false;
+    }
+    const { executionCount } = this.deps.claims;
+    const waiting = this.waiting.get(task) ?? {
+      executionsBefore: executionCount,
+      startBlock: blockNumber,
+      isAsking: true,
+      hasToRetry: false,
+    };
+    waiting.isAsking = true;
+    this.waiting.set(task, waiting);
     return (
-      this.isWaiting(state) ||
-      pool.getFreeAccounts().length < this.getMinFreeAccounts() ||
-      accounts.some(account => this.dispatcher.isSigning(getVaultWorkKey(task, account))) ||
+      priority === 'urgent' ||
+      executionCount - waiting.executionsBefore >= MAX_EXECUTIONS_BEFORE_OVERDUE ||
+      blockNumber - waiting.startBlock >= MAX_BLOCKS_BEFORE_OVERDUE
+    );
+  }
+
+  /** Ends the turn of a task, unless it could not send what it wanted to. */
+  private close(task: VaultTask): void {
+    const waiting = this.waiting.get(task);
+    if (waiting?.hasToRetry) {
+      waiting.hasToRetry = false;
+    } else {
+      this.forget(task);
+    }
+  }
+
+  private forget(task: VaultTask): void {
+    this.waiting.delete(task);
+    this.deps.claims.delete(task);
+  }
+
+  /** Whether a task that does not go before the executions has to wait for them, whatever the account. */
+  private hasToGiveWay(state: CanonicalL1State, freeAccounts: number): boolean {
+    // Leaves an account for the executions, if there is more than one.
+    const minFreeAccounts = Math.min(this.getUsableAccounts().length, this.deps.executions ? 2 : 1);
+    return freeAccounts < minFreeAccounts || (this.deps.executions?.isWaitingForAccount(state) ?? false);
+  }
+
+  /** Whether the last transaction for a task may still be mined in its block. */
+  private isInFlight(task: VaultTask): boolean {
+    return (
+      this.deps.accounts.some(account => this.dispatcher.isSigning(getVaultWorkKey(task, account))) ||
       !this.getPending(task).every(({ state }) => state.type === 'missed')
     );
   }
 
   /**
-   * Returns an account that can sign now for a task and that no execution has to use again.
+   * Finds an account that can sign now for a task. If there is none, says if it is because the task has to wait for one to
+   * be free, and for which one if it cannot be any.
+   * @param isFirst - Whether the task can also use an account that an execution has to use again, but not in the next L1
+   *   block. It only does if there is no other.
    * @param getFees - Returns what a transaction of an account has to offer.
    */
   private async findAccount(
     task: VaultTask,
     state: CanonicalL1State,
+    isFirst: boolean,
     getFees: (account: EthAddress) => L1Fees,
-  ): Promise<EthAddress | undefined> {
-    const free = this.deps.pool.getFreeAccounts().filter(account => !this.isHeld(account, state));
+  ): Promise<FoundAccount> {
+    const found = await this.findAccountExcept(account => this.isHeld(account, state, false), task, state, getFees);
+    return found.account || !isFirst
+      ? found
+      : this.findAccountExcept(account => this.isHeld(account, state, true), task, state, getFees);
+  }
+
+  private async findAccountExcept(
+    isHeld: (account: EthAddress) => boolean,
+    task: VaultTask,
+    state: CanonicalL1State,
+    getFees: (account: EthAddress) => L1Fees,
+  ): Promise<FoundAccount> {
+    const free = this.deps.pool.getFreeAccounts().filter(account => !isHeld(account));
     const balances = new Map(
       await Promise.all(free.map(async a => [a.toString(), await state.getBalance(a.toString())] as const)),
     );
@@ -213,9 +356,12 @@ export class VaultSender {
     const pending = this.getPending(task);
     const missed = (account: EthAddress) => pending.filter(({ sender }) => sender.equals(account));
     const holders = this.getUsableAccounts().filter(account => missed(account).length > 0);
-    const holder = holders.find(account => !isTooPoor(account) && !this.isHeld(account, state));
+    const holder = holders.find(account => !isTooPoor(account) && !isHeld(account));
     if (holder) {
-      return isFree(holder) && canReplace(missed(holder), state.nextBlock.number) ? holder : undefined;
+      if (!canReplace(missed(holder), state.nextBlock.number)) {
+        return {};
+      }
+      return isFree(holder) ? { account: holder } : { claimed: { account: holder } };
     }
 
     const isOtherRecord = ({ work }: L1Attempt) => work.some(({ key }) => getVaultAction(key) === 'record-proof');
@@ -226,10 +372,11 @@ export class VaultSender {
         : [];
     const unused = free.filter(account => this.getReplaced(account, state).length === 0);
     const candidates = (holders.length > 0 ? [free] : [replacing, unused, free]).find(list => list.length > 0) ?? [];
-    return candidates.reduce<EthAddress | undefined>(
+    const account = candidates.reduce<EthAddress | undefined>(
       (best, account) => (best && getBalance(best) >= getBalance(account) ? best : account),
       undefined,
     );
+    return account ? { account } : { claimed: {} };
   }
 
   /** Returns the transactions that the next one of an account has to replace in the mempool. */
@@ -270,19 +417,13 @@ export class VaultSender {
     return status.type === 'fenced' && status.reason === 'unknown-winner';
   }
 
-  /** Has to leave an account for the executions, if there is more than one. */
-  private getMinFreeAccounts(): number {
-    return Math.min(this.getUsableAccounts().length, this.deps.executions ? 2 : 1);
-  }
-
-  /** Whether an execution could use any account in the next block. */
-  private isWaiting(state: CanonicalL1State): boolean {
-    return this.deps.executions?.isWaitingForAccount(state) ?? false;
-  }
-
-  /** Whether an execution can only be tried again with an account. */
-  private isHeld(account: EthAddress, state: CanonicalL1State): boolean {
-    return this.deps.executions?.getHeldAccounts(state).some(held => held.equals(account)) ?? false;
+  /**
+   * Whether an execution that can only be tried again with an account goes before a task.
+   * @param isFirst - Whether the task goes before new executions, and so also before those that cannot go now.
+   */
+  private isHeld(account: EthAddress, state: CanonicalL1State, isFirst: boolean): boolean {
+    const held = this.deps.executions?.getHeldAccounts(state, { onlyForNextBlock: isFirst }) ?? [];
+    return held.some(other => other.equals(account));
   }
 
   private toTransaction(account: EthAddress, fees: L1Fees, data: Hex, gasLimit: bigint): RelayTransaction {

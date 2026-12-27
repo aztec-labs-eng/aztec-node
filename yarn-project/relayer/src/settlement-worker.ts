@@ -115,6 +115,7 @@ export class SettlementWorker implements RelayerComponent {
     this.stopping.abort();
     await this.running?.stop();
     await this.deps.payeeScreener?.stop();
+    this.deps.sender.stop();
     this.owed = undefined;
   }
 
@@ -142,7 +143,7 @@ export class SettlementWorker implements RelayerComponent {
     await this.runStep('follow the transactions to the vault', () => this.followAttempts());
     const hasState = await this.runStep('read L1', () => this.updateState());
     const { l1 } = this;
-    const { settlements, recorder } = this.deps;
+    const { settlements, recorder, sender } = this.deps;
     if (!hasState) {
       this.owed = undefined;
     }
@@ -179,6 +180,7 @@ export class SettlementWorker implements RelayerComponent {
     }
     await run('settle requests', () => this.settle(state, getFinalState));
     await run('collect from the vault', () => this.collect(state));
+    sender.endPass();
     l1.isDone = !hasMore;
   }
 
@@ -310,6 +312,14 @@ export class SettlementWorker implements RelayerComponent {
     );
   }
 
+  /** Whether some requests waited for too long, and can be settled and pay for that at the current base fee. */
+  private isOverdue(ready: ReadySettlement[], state: CanonicalL1State): boolean {
+    const { maxAgeS } = this.deps.config;
+    return getWorthwhile(ready, state.nextBlock.baseFee, state.ethPerFeeAsset).some(
+      item => getAge(item.createdAt, state) >= maxAgeS && this.getPayeeStatus(item) === 'accepted',
+    );
+  }
+
   /** Returns whether a request can be settled, by who else gets its payment. */
   private getPayeeStatus({ payments }: ReadySettlement): PayeeStatus {
     const { settlements, payeeScreener } = this.deps;
@@ -326,13 +336,16 @@ export class SettlementWorker implements RelayerComponent {
     if (state.block.number < this.nextBatchBlock || !isTimeFor(getPossible())) {
       return false;
     }
-    const slot = await sender.openSlot(SETTLEMENT_TASK, state, config.maxGasPrice);
-    if (typeof slot === 'string') {
-      if (slot === 'expensive') {
+    const { maxGasPrice } = config;
+    const priority = this.isOverdue(getPossible(), state) ? 'overdue' : 'normal';
+    const opened = await sender.openSlot(SETTLEMENT_TASK, state, { maxGasPrice, priority });
+    if (typeof opened === 'string') {
+      if (opened === 'expensive') {
         this.warnGasPrice(state);
       }
-      return slot === 'busy';
+      return opened === 'busy';
     }
+    using slot = opened;
 
     const getWorthIt = () => getWorthwhile(getPossible(), slot.gasPrice, state.ethPerFeeAsset);
     if (!isTimeFor(getWorthIt())) {
@@ -435,10 +448,15 @@ export class SettlementWorker implements RelayerComponent {
     }
 
     const value = aztecToWei(amount, state.ethPerFeeAsset);
-    const slot = await sender.openSlot(getCollectionTask(beneficiary), state, config.maxGasPrice);
-    if (typeof slot === 'string') {
-      return slot === 'busy';
+    const isWorthALook = value > VAULT_GAS.collect.least * state.nextBlock.baseFee;
+    const opened = await sender.openSlot(getCollectionTask(beneficiary), state, {
+      maxGasPrice: config.maxGasPrice,
+      priority: isOld && isWorthALook ? 'overdue' : 'normal',
+    });
+    if (typeof opened === 'string') {
+      return opened === 'busy';
     }
+    using slot = opened;
     if (value <= VAULT_GAS.collect.least * slot.gasPrice) {
       return false;
     }
