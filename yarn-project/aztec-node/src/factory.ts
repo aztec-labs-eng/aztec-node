@@ -169,8 +169,7 @@ export async function createAztecNodeService(
 
   // If we are a validator, verify our configuration before doing too much more.
   if (!config.disableValidator) {
-    const hasOnlyRelayerAccounts = keyStoreManager?.getValidatorCount() === 0 && !keyStoreManager.getProverConfig();
-    if (keyStoreManager === undefined || hasOnlyRelayerAccounts) {
+    if (keyStoreManager === undefined || keyStoreManager.hasOnlyRelayer()) {
       throw new Error('Failed to create key store, a requirement for running a validator');
     }
     if (!keyStoreProvided && getEnv().NODE_ENV !== 'test') {

@@ -9,7 +9,7 @@ import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import type { EthPrivateKey } from '@aztec-labs/node-keystore';
 import { getVKTreeRoot } from '@aztec-labs/noir-protocol-circuits-types/vk-tree';
 import { DEFAULT_GENESIS_DATA, protocolContractsHash } from '@aztec-labs/protocol-contracts';
-import { mkdtemp, readdir, rm } from 'fs/promises';
+import { mkdtemp, readdir, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
@@ -23,6 +23,46 @@ import { createAztecNodeService } from './factory.js';
 const ANVIL_FUNDED_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
 
 const randomKey = () => generatePrivateKey() as EthPrivateKey;
+
+describe('createAztecNodeService for a validator with a keystore that has no validators', () => {
+  const baseConfig: AztecNodeConfig = {
+    ...getConfigEnvVars(),
+    l1RpcUrls: ['http://127.0.0.1:1'],
+    // The node does not know a chain without an ID, so it fails on that if it does not fail before.
+    l1ChainId: 0,
+    disableValidator: false,
+  };
+  const relayer = { payee: EthAddress.random().toString(), publisher: randomKey() };
+  const missingValidator = /requirement for running a validator/;
+  let keyStoreDirectory: string;
+
+  beforeEach(async () => {
+    keyStoreDirectory = await mkdtemp(join(tmpdir(), 'aztec-node-keystore-test-'));
+  });
+
+  afterEach(async () => {
+    await rm(keyStoreDirectory, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  const start = async (keyStore: object) => {
+    await writeFile(join(keyStoreDirectory, 'keystore.json'), JSON.stringify({ schemaVersion: 1, ...keyStore }));
+    return createAztecNodeService({ ...baseConfig, keyStoreDirectory });
+  };
+
+  it.each<[string, object]>([
+    ['an empty list of validators', { validators: [] }],
+    ['a slasher', { validators: [], slasher: randomKey() }],
+    ['a funding account and a relayer', { fundingAccount: randomKey(), relayer }],
+    ['a slasher and a relayer', { slasher: randomKey(), relayer }],
+  ])('goes on with only %s', async (_, keyStore) => {
+    // It passes the check of the keystore and fails on the next one, which needs no L1 either.
+    await expect(start(keyStore)).rejects.toThrow(/chain id/);
+  });
+
+  it('does not start with only a relayer', async () => {
+    await expect(start({ relayer })).rejects.toThrow(missingValidator);
+  });
+});
 
 describe('createAztecNodeService with an invalid relayer configuration', () => {
   // Nothing listens at this URL, so these fail only on the configuration if they do so before reading L1.
