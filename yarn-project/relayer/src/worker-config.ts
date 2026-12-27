@@ -3,7 +3,7 @@ import { RelayerConfigError } from './errors.js';
 /**
  * When the relayer can execute a request:
  * - `mempool`: before any block has it, or after. Anyone can make the relayer lose what an execution costs.
- * - `l2-block`: once an L2 block has it, even if that block is not on L1. A proposer can make the relayer lose the same.
+ * - `l2-block`: once an L2 block has it, even if the block is not on L1. A proposer can make the relayer lose the same.
  * - `l1-checkpoint`: once its block is in a checkpoint that was mined on L1.
  *
  * Whatever the timing, a request that needs a proof waits for it. The others are only paid once their block is proven.
