@@ -382,6 +382,74 @@ describe('relayer configuration', () => {
     });
   });
 
+  describe('bundles with a proof and an exit', () => {
+    const [publisher, proverKey, authKey] = [randomKey(), randomKey(), randomKey()];
+    const url = 'https://builder.example/secret-path';
+    const enabled: Partial<NodeConfig> = {
+      enableProverNode: true,
+      relayerProofBundlesEnabled: true,
+      relayerProofBundlesUrl: new SecretValue(url),
+      relayerProofBundlesAuthKey: new SecretValue(authKey),
+    };
+    const insecureOnMainnet: Partial<NodeConfig> = {
+      l1ChainId: mainnet.id,
+      relayerExecutionRoute: 'private',
+      relayerPrivateRpcUrl: new SecretValue('https://private.example'),
+      relayerProofBundlesUrl: new SecretValue('http://builder.example/secret-path'),
+    };
+    const validator = { attester: randomKey(), feeRecipient: AztecAddress.fromNumberUnsafe(1) };
+    const resolve = (overrides: Partial<NodeConfig>) =>
+      resolveFromEnv(
+        makeConfig({ relayerPublisherPrivateKeys: [new SecretValue(publisher)], ...overrides }),
+        { schemaVersion: 1, prover: proverKey },
+        { schemaVersion: 1, validators: [validator] },
+      )!;
+
+    it('are off unless the operator says so', () => {
+      expect(resolve({ enableProverNode: true }).proofBundles).toBeUndefined();
+    });
+
+    it('go to the endpoint of the operator', () => {
+      const { transport, minWindowShare } = resolve({
+        ...enabled,
+        relayerProofBundlesMinWindowShare: 0.5,
+      }).proofBundles!;
+      expect(minWindowShare).toEqual(0.5);
+      expect(transport.provider).not.toContain('secret-path');
+    });
+
+    it.each<[string, Partial<NodeConfig>, RegExp]>([
+      ['a node that does not prove', { enableProverNode: false }, /prover node/],
+      ['a prover that does not publish', { proverNodeDisableProofPublish: true }, /prover node/],
+      ['a relayer that does not execute', { relayerExecutionRoute: 'none' }, /RELAYER_EXECUTION_ROUTE/],
+      ['no endpoint', { relayerProofBundlesUrl: undefined }, /RELAYER_PROOF_BUNDLES_URL/],
+      ['no key', { relayerProofBundlesAuthKey: undefined }, /RELAYER_PROOF_BUNDLES_AUTH_KEY/],
+      ['more than the whole window', { relayerProofBundlesMinWindowShare: 1.1 }, /MIN_WINDOW_SHARE/],
+      ['a share that is not a number', { relayerProofBundlesMinWindowShare: NaN }, /MIN_WINDOW_SHARE/],
+      ['an insecure endpoint on mainnet', insecureOnMainnet, /https/],
+      [
+        'the relay of Flashbots',
+        { relayerProofBundlesUrl: new SecretValue('https://relay.flashbots.net') },
+        /Flashbots/,
+      ],
+      ['the L1 RPC', { relayerProofBundlesUrl: new SecretValue('http://l1-node:8545/secret-path') }, /URL/],
+      ['the key of the relayer', { relayerProofBundlesAuthKey: new SecretValue(publisher) }, /new key/],
+      ['the key of the prover', { relayerProofBundlesAuthKey: new SecretValue(proverKey) }, /new key/],
+      ['the key of a validator', { relayerProofBundlesAuthKey: new SecretValue(validator.attester) }, /new key/],
+      ['an endpoint without them', { relayerProofBundlesEnabled: false }, /no effect/],
+      [
+        'screening with traces',
+        { relayerScreeningUrl: new SecretValue('https://screening.example'), relayerScreeningMethod: 'trace' },
+        /RELAYER_SCREENING_METHOD/,
+      ],
+    ])('reject %s, without saying any secret', (_, overrides, message) => {
+      const resolveWrong = () => resolve({ ...enabled, ...overrides });
+      expect(resolveWrong).toThrow(RelayerConfigError);
+      expect(resolveWrong).toThrow(message);
+      expect(resolveWrong).toThrow(/^(?!.*secret-path)/s);
+    });
+  });
+
   describe('execution', () => {
     const key = randomKey();
     const privateUrl = 'https://private.example/secret-key';

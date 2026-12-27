@@ -730,6 +730,7 @@ export async function createAztecNodeService(
         blobClient,
         keyStoreManager,
         avmSimulator,
+        proofBundles: relayerSettings?.proofBundles,
       });
 
       if (!options.dontStartProverNode) {
@@ -768,6 +769,9 @@ export async function createAztecNodeService(
           log: log.createChild('relayer'),
         },
       );
+      if (relayer.exitPlanner) {
+        proverNode?.setExitPlanner(relayer.exitPlanner);
+      }
       relayer.start();
       started.push(relayer);
     }

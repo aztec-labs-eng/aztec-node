@@ -26,6 +26,7 @@ import type { RelayerAccountSourceConfig, RelayerAccountsConfig } from './config
 import { type NodeDeployment, verifyRelayVault } from './deployment.js';
 import { EarlyLookups } from './early-lookups.js';
 import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
+import { RelayExitPlanner } from './exit-planner.js';
 import { L1RelaySender } from './l1-relay-sender.js';
 import { CanonicalL1State } from './l1-state.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
@@ -191,12 +192,13 @@ export function createRelayer(
       dateProvider,
       log: log.createChild('sender'),
     });
+    const simulator = new RelayCallSimulator(screening?.calls);
     const worker = new RelayWorker({
       tracker: requestTracker,
       reservations,
       assembler,
       lookups,
-      simulator: new RelayCallSimulator(screening?.calls),
+      simulator,
       sender,
       blockSource,
       getL1State,
@@ -205,6 +207,7 @@ export function createRelayer(
       dateProvider,
       log: log.createChild('worker'),
     });
+    const witnessFinder = new ProjectedWitnessFinder(blockSource, new MessageWitnessFinder(blockSource));
     const earlyLookups =
       earlySource &&
       new EarlyLookups({
@@ -212,14 +215,30 @@ export function createRelayer(
         provingJobs: earlySource,
         worker,
         assembler,
-        witnessFinder: new ProjectedWitnessFinder(blockSource, new MessageWitnessFinder(blockSource)),
+        witnessFinder,
         lookups,
         sender,
         getL1State,
         dateProvider,
         log: log.createChild('early-lookups'),
       });
-    return { worker, earlyLookups };
+    const exitPlanner =
+      settings.proofBundles &&
+      new RelayExitPlanner({
+        tracker: requestTracker,
+        reservations,
+        worker,
+        assembler,
+        witnessFinder,
+        lookups,
+        simulator,
+        sender,
+        blockSource,
+        getL1State,
+        telemetry,
+        log: log.createChild('exit-planner'),
+      });
+    return { worker, earlyLookups, exitPlanner };
   };
   const execution = settings.sender && createWorker(settings.sender);
   const worker: RelayWorker | undefined = execution?.worker;
@@ -292,7 +311,7 @@ export function createRelayer(
     requestTracker,
     publisherPool,
     follower,
-    ...compactArray([execution?.worker, execution?.earlyLookups]),
+    ...compactArray([execution?.worker, execution?.earlyLookups, execution?.exitPlanner]),
     settlementWorker,
     ...compactArray([partialProofs]),
   ];
@@ -309,7 +328,16 @@ export function createRelayer(
     resolveRelayerAccounts(config, reloaded);
   };
 
-  return new RelayerService({ settings, checkKeyStore, verifyDeployment, components, telemetry, dateProvider, log });
+  return new RelayerService({
+    settings,
+    checkKeyStore,
+    verifyDeployment,
+    components,
+    exitPlanner: execution?.exitPlanner,
+    telemetry,
+    dateProvider,
+    log,
+  });
 }
 
 /** Creates what screens the executions and the settlements, with the list and the service that the operator chose. */

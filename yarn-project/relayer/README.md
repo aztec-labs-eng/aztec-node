@@ -36,6 +36,10 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_PARTIAL_PROOFS_ENABLED` | `--relayer.relayerPartialProofsEnabled` | | Whether the prover of the node also proves part of an epoch when latency tips pay for it. `false` by default. See [Proofs of part of an epoch](#proofs-of-part-of-an-epoch) |
 | `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | `--relayer.relayerPartialProofsMinProfitWei` | | Required with it. Least that such a proof has to earn after its L1 costs, in wei |
 | `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S` | `--relayer.relayerPartialProofsProvingTimeS` | | Time that the prover takes for such a proof, in seconds. 30 minutes by default |
+| `RELAYER_PROOF_BUNDLES_ENABLED` | `--relayer.relayerProofBundlesEnabled` | | **Experimental.** Whether the prover of the node first offers each proof to a builder together with a request that waits for it. `false` by default. See [Exits in the block of the proof](#exits-in-the-block-of-the-proof) |
+| `RELAYER_PROOF_BUNDLES_URL` | `--relayer.relayerProofBundlesUrl` | | Required with it. URL of a BuilderNet endpoint |
+| `RELAYER_PROOF_BUNDLES_AUTH_KEY` | `--relayer.relayerProofBundlesAuthKey` | | Required with it. A new private key, which only signs the requests to that endpoint |
+| `RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE` | `--relayer.relayerProofBundlesMinWindowShare` | | Part of the time that L1 takes proofs of an epoch that has to be left to offer a proof that the node has to send, from 0 to 1. `0.25` by default |
 | `RELAYER_SCREENING_LIST_FILE` | `--relayer.relayerScreeningListFile` | | File with the L1 addresses that no executed call can have, and that no settlement can pay. Not set by default. See [Screening](#screening) |
 | `RELAYER_SCREENING_URL` | `--relayer.relayerScreeningUrl` | | URL of a service that has to clear every address of a call, and every [payee of another relayer](#screening-of-settlements). Not set by default |
 | `RELAYER_SCREENING_API_KEY`, `RELAYER_SCREENING_CHAIN`, `RELAYER_SCREENING_VERIFICATION_HASH` | `--relayer.relayerScreeningApiKey`, `--relayer.relayerScreeningChain`, `--relayer.relayerScreeningVerificationHash` | | What to send to that service besides the address. Rejected without its URL |
@@ -500,6 +504,32 @@ If the signer does not answer in 5 seconds, the relayer goes on without the tran
 **What the endpoint answers is only for logs and metrics.** A transaction that it refused or did not answer about may be mined anyway, so the relayer only believes L1.
 
 The `ExecutionFollower` reports the outcome of each transaction once it is in a final L1 block, closes the requests that were executed, and forgets the transactions that nobody needs. A transaction that failed stays in the journal until the deadline of its request passes in a final L2 block, so that the worker does not try it again.
+
+### Exits in the block of the proof
+
+**Experimental: it was never tried with a real builder.** A request that needs a proof is usually executed one L1 block after it. With `RELAYER_PROOF_BUNDLES_ENABLED`, the prover of the node offers the transaction with its proof and one execution to a builder as a bundle, so that both can be in the same block. It is off by default, and needs:
+
+- **A prover node in the same node** that publishes its proofs, and a route other than `none`.
+- **An endpoint of BuilderNet**, which has to support `droppingTxHashes`. The relay of Flashbots does not, and is rejected.
+- A new key to sign the requests to it. It cannot be the one of an account of the node, needs no ETH, and gets the refunds of BuilderNet, so keep it.
+- The screening method `simulateV1`, if there is screening. A trace cannot show what a call does after a proof that is not on L1.
+
+The prover decides which proof goes, when, and what happens after a miss. `RelayExitPlanner` only gives it a signed execution, within a few seconds. It takes the request with the highest tip among those that wait for that proof, and checks it as any other: what it pays, the screening, and a simulation right after the proof on the last L1 block. The profit has to be at least `RELAYER_MIN_PROFIT_WEI` at the highest fee that the transaction can pay. Arguments from a server have to be there already, from a [lookup before the proof](#lookups-before-the-proof).
+
+If there is no execution to add, or anything fails, the proof goes alone as usual. Each epoch has one bundle at most, for one L1 block. A proof that the node has to send only waits for it if there is still time to send it as usual afterwards. The [README of the prover node](../prover-node/README.md#private-attempts) has the rules and what happens after a crash.
+
+**The execution of a bundle never goes to a public RPC as part of it.** Its request stays with its account and nonce until that nonce is final. If the bundle misses its block, the relayer executes the request after the proof, with the same account and nonce, through the route that the operator chose.
+
+What it can cost:
+
+- **Time**: after a miss, the proof is sent a few L1 blocks later than without bundles, and the executions that wait for it too.
+- **ETH**: a builder can keep a signed transaction and have it mined later. If that is the execution before its proof, it reverts and pays for its gas once. After a miss, the proof pays higher fees, since it has to replace the first transaction.
+- **An account of the relayer**, which can do nothing else until the bundle passes.
+
+| Metric | What it says |
+|---|---|
+| `aztec.prover_node.private_proof_attempt.count` | Proofs that could go in a bundle, by `aztec.status`: `published`, `already-submitted` if L1 had it, `not-sent` if there was no execution or no time, or why it missed: `refused`, `not-included`, `reverted`, `abandoned` or `not-recorded` |
+| `aztec.relayer.exit_plan.count` | Times that the prover asked for an execution, by `aztec.status`: `signed`, `none` or `failed` |
 
 ### Metrics and alerts
 

@@ -29,6 +29,7 @@ export * from './partial-proofs.js';
 export * from './partial-proofs-config.js';
 export * from './prepared-call.js';
 export * from './projected-witnesses.js';
+export * from './proof-bundles-config.js';
 export * from './proof-latency.js';
 export * from './proof-pricer.js';
 export * from './proof-recorder.js';

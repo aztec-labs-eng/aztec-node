@@ -3,12 +3,14 @@ import { createExtendedL1Client, getPublicClient } from '@aztec-labs/ethereum/cl
 import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
 import { RollupContract } from '@aztec-labs/ethereum/contracts';
 import { deployAztecL1Contracts } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
+import type { L1ContractAddresses } from '@aztec-labs/ethereum/l1-contract-addresses';
 import { type Anvil, EthCheatCodes, RollupCheatCodes, startAnvil } from '@aztec-labs/ethereum/test';
 import type { ExtendedViemWalletClient, ViemPublicClient } from '@aztec-labs/ethereum/types';
 import type { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { DateProvider } from '@aztec-labs/foundation/timer';
+import { RelayTargetMockAbi, RelayTargetMockBytecode } from '@aztec-labs/l1-contracts.js';
 import { deployRelayForTests } from '@aztec-labs/relay-deployment/test';
 import { RELAY_VAULT_ABI, type RelayDeployment, toRelayDeployment } from '@aztec-labs/relay-lib';
 import { type Hex, erc20Abi } from 'viem';
@@ -50,27 +52,42 @@ export async function startRelayL1({
       genesisArchiveRoot: Fr.random(),
       realVerifier: false,
     });
-    const { rollupAddress: rollup, outboxAddress: outbox } = l1ContractAddresses;
-
     await cheatCodes.rpcCall('anvil_setChainId', [chainId]);
-    const { chainInfo } = createEthereumChain([rpcUrl], chainId);
-    const client = createExtendedL1Client([rpcUrl], PRIVATE_KEY, chainInfo, 100);
-    const manifest = await deployRelayForTests(client, { rollup });
-    return {
-      anvil,
-      rpcUrl,
-      client,
-      publicClient: getPublicClient({ l1RpcUrls: [rpcUrl], l1ChainId: chainId }),
-      cheatCodes,
-      rollupCheatCodes: new RollupCheatCodes(cheatCodes, l1ContractAddresses),
-      contracts: { vault: manifest.vault, rollup, outbox },
-      deployment: toRelayDeployment(manifest),
-      executor: manifest.executors[0].address.toString(),
-    };
+    return await addRelayToL1({ anvil, rpcUrl, cheatCodes }, l1ContractAddresses, chainId);
   } catch (err) {
     await anvil.stop();
     throw err;
   }
+}
+
+/** Deploys the relay contracts for a rollup that is already on an anvil. */
+export async function addRelayToL1(
+  { anvil, rpcUrl, cheatCodes }: Pick<RelayL1, 'anvil' | 'rpcUrl' | 'cheatCodes'>,
+  addresses: Pick<L1ContractAddresses, 'rollupAddress' | 'outboxAddress'>,
+  chainId: number = foundry.id,
+): Promise<RelayL1> {
+  const { rollupAddress: rollup, outboxAddress: outbox } = addresses;
+  const { chainInfo } = createEthereumChain([rpcUrl], chainId);
+  const client = createExtendedL1Client([rpcUrl], PRIVATE_KEY, chainInfo, 100);
+  const manifest = await deployRelayForTests(client, { rollup });
+  return {
+    anvil,
+    rpcUrl,
+    client,
+    publicClient: getPublicClient({ l1RpcUrls: [rpcUrl], l1ChainId: chainId }),
+    cheatCodes,
+    rollupCheatCodes: new RollupCheatCodes(cheatCodes, addresses),
+    contracts: { vault: manifest.vault, rollup, outbox },
+    deployment: toRelayDeployment(manifest),
+    executor: manifest.executors[0].address.toString(),
+  };
+}
+
+/** Deploys a contract that takes any call. */
+export async function deployRelayTarget(client: ExtendedViemWalletClient): Promise<EthAddress> {
+  const hash = await client.deployContract({ abi: RelayTargetMockAbi, bytecode: RelayTargetMockBytecode });
+  const { contractAddress } = await client.waitForTransactionReceipt({ hash });
+  return EthAddress.fromString(contractAddress!);
 }
 
 /** Gives AZTEC to the vault, as if it had been deposited, so that it can pay what tests make it owe. */

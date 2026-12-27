@@ -1,4 +1,4 @@
-import { times } from '@aztec-labs/foundation/collection';
+import { compactArray, times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { KeystoreManager } from '@aztec-labs/node-keystore';
 
@@ -14,6 +14,7 @@ import {
 import { describeError } from './errors.js';
 import { type OxideLookupConfig, resolveOxideLookupConfig } from './oxide-config.js';
 import { type PartialProofsConfig, resolvePartialProofsConfig } from './partial-proofs-config.js';
+import { type ProofBundlesConfig, resolveProofBundlesConfig } from './proof-bundles-config.js';
 import { type RelayScreeningConfig, resolveRelayScreeningConfig } from './screening-config.js';
 import { type RelaySenderConfig, resolveRelaySenderConfig } from './sender-config.js';
 import { type RelaySettlementConfig, resolveRelaySettlementConfig } from './settlement-config.js';
@@ -48,6 +49,8 @@ export type RelayerSettings = RelayerAccounts & {
   settlement: RelaySettlementConfig;
   /** Unset if the relayer does not ask for proofs. */
   partialProofs?: PartialProofsConfig;
+  /** Unset if the prover does not offer its proofs in bundles with exits. */
+  proofBundles?: ProofBundlesConfig;
 };
 
 /**
@@ -95,7 +98,13 @@ export function resolveRelayerSettings(
     isProving: config.enableProverNode ?? false,
   });
   const screening = resolveRelayScreeningConfig(config);
-  return { ...accounts, worker, sender, screening, lookups, settlement, partialProofs };
+  const otherAccounts = getOtherRoles(keyStoreManager!).flatMap(({ accounts }) => accounts);
+  const proofBundles = resolveProofBundlesConfig(
+    config,
+    [...accounts.publishers, ...otherAccounts],
+    screening !== undefined,
+  );
+  return { ...accounts, worker, sender, screening, lookups, settlement, partialProofs, proofBundles };
 }
 
 /** Returns the ID with which the prover in the accounts of the node proves, or undefined if they have none. */
@@ -189,7 +198,19 @@ function checkPublishersAreDedicated(
     throw new RelayerConfigError(`${setting} has the account ${repeated} more than once.`);
   }
 
-  const otherRoles = [
+  for (const { role, accounts } of getOtherRoles(keyStoreManager)) {
+    const shared = publishers.find(publisher => accounts.some(account => account.equals(publisher)));
+    if (shared) {
+      throw new RelayerConfigError(
+        `${setting} has the account ${shared}, which is also used by ${role}. Give the relayer its own accounts.`,
+      );
+    }
+  }
+}
+
+/** Returns the L1 accounts of the roles of the node other than the relayer. */
+function getOtherRoles(keyStoreManager: KeystoreManager): { role: string; accounts: EthAddress[] }[] {
+  const roles = [
     {
       role: 'a validator',
       signers: createSigners('validators', () =>
@@ -207,14 +228,7 @@ function checkPublishersAreDedicated(
       signers: createSigners('fundingAccount', () => [keyStoreManager.createFundingSigner()]),
     },
   ];
-  for (const { role, signers } of otherRoles) {
-    const shared = publishers.find(publisher => signers?.some(signer => signer?.address.equals(publisher)));
-    if (shared) {
-      throw new RelayerConfigError(
-        `${setting} has the account ${shared}, which is also used by ${role}. Give the relayer its own accounts.`,
-      );
-    }
-  }
+  return roles.map(({ role, signers }) => ({ role, accounts: compactArray(signers ?? []).map(s => s.address) }));
 }
 
 function createSigners<T>(keyStoreField: string, create: () => T): T {

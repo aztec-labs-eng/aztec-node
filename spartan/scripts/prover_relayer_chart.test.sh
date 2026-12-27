@@ -191,6 +191,8 @@ expect_failure "private route without a secret" "Add the name of that Secret to 
   scheduler <<< 'node: { node: { relayer: { executionRoute: private } } }'
 expect_failure "secret in the values" "relayer.env.RELAYER_SCREENING_API_KEY can hold a secret" \
   scheduler <<< 'node: { node: { relayer: { env: { RELAYER_SCREENING_API_KEY: "abc" } } } }'
+expect_failure "key of the proof bundles in the values" "relayer.env.RELAYER_PROOF_BUNDLES_AUTH_KEY can hold a secret" \
+  scheduler <<< 'node: { node: { relayer: { env: { RELAYER_PROOF_BUNDLES_AUTH_KEY: "abc" } } } }'
 expect_failure "secret in the values, with the relayer off" "relayer.env.RELAYER_PRIVATE_RPC_URL can hold a secret" \
   scheduler <<< 'node: { node: { relayer: { enabled: false, partialProofs: { enabled: false }, env: { RELAYER_PRIVATE_RPC_URL: "http://private.invalid" } } } }'
 expect_failure "secret without a name" "Add the name of that Secret to node.envFrom.secrets" \

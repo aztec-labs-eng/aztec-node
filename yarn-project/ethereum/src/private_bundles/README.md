@@ -1,6 +1,6 @@
 # Private bundles
 
-**Experimental. Nothing in the node uses it yet, there is no setting to turn it on, and it was never tried with a real builder.** The tests use a fake builder that follows the public documentation.
+**Experimental, off by default, and never tried with a real builder.** The tests use a fake builder that follows the public documentation. `RELAYER_PROOF_BUNDLES_ENABLED` turns it on: the [prover node](../../../prover-node/README.md#private-attempts) sends the bundles, and the [relayer](../../../relayer/README.md#exits-in-the-block-of-the-proof) prepares the exits and has the settings.
 
 A bundle has the L1 transaction with the proof of an epoch and the exits that need it, in that order. It asks a builder to put all of them in the same block, so that the exits do not wait for the next one. This module writes a bundle down, offers it once, and follows its transactions until L1 decides. It does not choose, price or sign transactions, take nonces, or decide what to do after a miss.
 

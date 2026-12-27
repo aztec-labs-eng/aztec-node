@@ -32,6 +32,23 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `RELAYER_PROOF_BUNDLES_ENABLED` offers each proof to a builder with a relay request that waits for it (experimental)
+
+A node that runs both a relayer and a prover can now try to put a proof and one execution that needs it in the same L1 block, instead of one block apart. It offers both transactions once to an endpoint of BuilderNet, as a private bundle. If they do not land, the prover sends the proof as usual, with the same account and nonce, and the relayer executes the request afterwards. It is off by default, and then the prover and the relayer work as before. **It was never tried with a real builder.**
+
+| Environment variable | CLI flag | Value |
+|---|---|---|
+| `RELAYER_PROOF_BUNDLES_ENABLED` | `--relayer.relayerProofBundlesEnabled` | Whether to offer these bundles. Defaults to `false`. Needs `ENABLE_PROVER_NODE` in the same node, a prover that publishes its proofs, and an execution route other than `none`. Does not work with `RELAYER_SCREENING_METHOD=trace`. |
+| `RELAYER_PROOF_BUNDLES_URL` | `--relayer.relayerProofBundlesUrl` | URL of the endpoint, which has to support `eth_sendBundle` with `droppingTxHashes`. The relay of Flashbots does not. Required if they are enabled. |
+| `RELAYER_PROOF_BUNDLES_AUTH_KEY` | `--relayer.relayerProofBundlesAuthKey` | Private key that signs the requests to the endpoint. Use a new one, which no account of the node has. It needs no ETH. Required if they are enabled. |
+| `RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE` | `--relayer.relayerProofBundlesMinWindowShare` | Part of the proof submission window that has to be left to offer a proof that the node has to send, from 0 to 1. With less time, it is sent as usual at once. Defaults to `0.25`. |
+
+After a miss, the proof is sent a few L1 blocks later than without bundles, and with higher fees. A builder that keeps an execution and mines it before its proof makes the relayer pay for one transaction that reverts. The prover keeps its attempts in two new directories of `DATA_DIRECTORY`, `private-proof-attempts` and `l1-bundle-journal`. Keep them when you move or resync the node.
+
+The metrics `aztec.prover_node.private_proof_attempt.count` and `aztec.relayer.exit_plan.count` say how it goes. In the `aztec-prover-stack` chart, the URL and the key have to be in a Kubernetes Secret.
+
+**Migration**: none. Nothing changes unless `RELAYER_PROOF_BUNDLES_ENABLED` is set.
+
 ### `node.node.relayer` runs the relayer in the `aztec-prover-stack` chart, and `node.node.oxideSidecar` is deprecated
 
 The Helm chart of the prover can now turn on the relayer of the prover node and `RELAYER_PARTIAL_PROOFS_ENABLED`, with the L1 accounts of the relayer from the mnemonic of the prover node. In the Terraform module, the variable is `PROVER_RELAYER`. Both are off by default, and then the chart renders what it did before.

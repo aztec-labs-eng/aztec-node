@@ -1,18 +1,13 @@
 import { MockL2BlockSource } from '@aztec-labs/archiver/test';
 import { OutboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import { sumBigint } from '@aztec-labs/foundation/bigint';
-import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import { BlockNumber, CheckpointNumber, type EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
-import {
-  RelayExecutorAbi,
-  RelayTargetMockAbi,
-  RelayTargetMockBytecode,
-  RelayVaultAbi,
-} from '@aztec-labs/l1-contracts.js';
+import { RelayExecutorAbi, RelayVaultAbi } from '@aztec-labs/l1-contracts.js';
 import type { EthPrivateKey } from '@aztec-labs/node-keystore';
 import {
   type ExecutionPayload,
@@ -41,7 +36,7 @@ import { type FakeAppServer, createTestConnector } from './fake_app_server.js';
 import { TestL2Chain } from './l2_chain.js';
 import { TestOperator, type TestOperatorOptions } from './operator.js';
 import { TestOxideChain } from './oxide_deployment.js';
-import { type RelayL1, getTokens, setArchiveRoot, setVaultFunds, startRelayL1 } from './relay_l1.js';
+import { type RelayL1, deployRelayTarget, getTokens, setArchiveRoot, setVaultFunds, startRelayL1 } from './relay_l1.js';
 import { makeExecutionPayload, makeRelayCore } from './requests.js';
 
 const MNEMONIC = 'test test test test test test test test test test test junk';
@@ -93,8 +88,7 @@ export class TestNetworkL1 {
     const l1 = await startRelayL1({ dateProvider });
     try {
       const { client, cheatCodes, contracts } = l1;
-      const deployHash = await client.deployContract({ abi: RelayTargetMockAbi, bytecode: RelayTargetMockBytecode });
-      const { contractAddress } = await client.waitForTransactionReceipt({ hash: deployHash });
+      const target = await deployRelayTarget(client);
 
       const feeRecipient = EthAddress.random();
       const start = (await cheatCodes.lastBlockTimestamp()) + 8 * DAY_S;
@@ -109,7 +103,7 @@ export class TestNetworkL1 {
       await cheatCodes.warp(start, { silent: true });
       await cheatCodes.mine(3);
       const snapshot = await cheatCodes.rpcCall<Hex>('evm_snapshot', []);
-      return new TestNetworkL1(l1, dateProvider, EthAddress.fromString(contractAddress!), feeRecipient, snapshot);
+      return new TestNetworkL1(l1, dateProvider, target, feeRecipient, snapshot);
     } catch (err) {
       await l1.anvil.stop();
       throw err;
@@ -161,13 +155,17 @@ export class TestRelayNetwork {
   /** The app of the requests that do not name one. */
   public readonly app: AztecAddress;
 
-  /** @param target - Contract that takes any call. */
+  /**
+   * @param target - Contract that takes any call.
+   * @param epoch - The epoch of all the L2 blocks.
+   */
   constructor(
     public readonly l1: RelayL1,
     public readonly dateProvider: ManualDateProvider,
     private readonly target: EthAddress,
+    epoch?: EpochNumber,
   ) {
-    this.chain = new TestL2Chain(new OutboxContract(l1.publicClient, l1.contracts.outbox));
+    this.chain = new TestL2Chain(new OutboxContract(l1.publicClient, l1.contracts.outbox), epoch);
     this.oxideChain = new TestOxideChain(this.chain);
     this.rollup = new RollupContract(l1.publicClient, l1.contracts.rollup);
     this.app = this.addApp('app');

@@ -17,6 +17,7 @@ import { privateKeyToAddress } from 'viem/accounts';
 import { RelayerConfigError } from './errors.js';
 import { DEFAULT_OXIDE_LOOKUP_CONFIG, MAX_OXIDE_LOOKUP_CONFIG } from './oxide-config.js';
 import { DEFAULT_PARTIAL_PROOFS_PROVING_TIME_S } from './partial-proofs-config.js';
+import { DEFAULT_PROOF_BUNDLES_MIN_WINDOW_SHARE } from './proof-bundles-config.js';
 import {
   DEFAULT_RELAY_SCREENING_CONFIG,
   MAX_SCREENED_ADDRESSES,
@@ -94,6 +95,14 @@ export type RelayerConfig = {
   relayerPartialProofsMinProfitWei?: bigint;
   /** Time that the prover takes to prove part of an epoch, in seconds. */
   relayerPartialProofsProvingTimeS: number;
+  /** Whether to offer the proofs of the node to a builder in bundles with an exit. */
+  relayerProofBundlesEnabled: boolean;
+  /** URL of the builder. Can hold credentials. */
+  relayerProofBundlesUrl?: SecretValue<string>;
+  /** Key that signs the requests to the builder, which no account of the node has. */
+  relayerProofBundlesAuthKey?: SecretValue<EthPrivateKey>;
+  /** Part of the submission window that has to be left to offer the proof of a whole epoch. */
+  relayerProofBundlesMinWindowShare: number;
   /** File with the addresses that cannot take part in the calls that the relayer executes, nor be paid by it. */
   relayerScreeningListFile?: string;
   /** URL of the service that has to clear all of those addresses. Can hold credentials. */
@@ -128,8 +137,12 @@ export type RelayerAccountSourceConfig = { keyStoreDirectory?: string; web3Signe
 /** Settings of the node that say which L1 chain it uses, and how it reaches it. */
 export type RelayerL1Config = { l1ChainId: number; l1RpcUrls: string[]; l1DebugRpcUrls?: string[] };
 
-/** Settings of the node that say if it proves, and with which ID. */
-export type RelayerProverConfig = { enableProverNode?: boolean; proverId?: EthAddress };
+/** Settings of the node that say if it proves, with which ID, and if it publishes the proofs. */
+export type RelayerProverConfig = {
+  enableProverNode?: boolean;
+  proverId?: EthAddress;
+  proverNodeDisableProofPublish?: boolean;
+};
 
 /** Setting of the node that says where it stores its data. */
 export type RelayerStorageConfig = { dataDirectory?: string };
@@ -303,6 +316,35 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
       'deadline is after that.',
     ...numberConfigHelper(DEFAULT_PARTIAL_PROOFS_PROVING_TIME_S),
   },
+  relayerProofBundlesEnabled: {
+    env: 'RELAYER_PROOF_BUNDLES_ENABLED',
+    description:
+      'Experimental. Whether the prover of this node first offers each proof to a builder in a private bundle with a relay ' +
+      'request that waits for it, so that both land in the same L1 block. If they do not, the proof is sent as usual. ' +
+      'Needs a prover node in the same node.',
+    ...booleanConfigHelper(false),
+  },
+  relayerProofBundlesUrl: {
+    env: 'RELAYER_PROOF_BUNDLES_URL',
+    description:
+      'URL of a BuilderNet endpoint with eth_sendBundle. Required with RELAYER_PROOF_BUNDLES_ENABLED. The relay of ' +
+      'Flashbots does not work.',
+    ...secretStringConfigHelper(),
+  },
+  relayerProofBundlesAuthKey: {
+    env: 'RELAYER_PROOF_BUNDLES_AUTH_KEY',
+    description:
+      'Private key that signs the requests to RELAYER_PROOF_BUNDLES_URL, and nothing else. It has to be a new one, that no ' +
+      'account of the node uses. Required with RELAYER_PROOF_BUNDLES_ENABLED.',
+    parseEnv: (val: string) => new SecretValue(parsePrivateKey('RELAYER_PROOF_BUNDLES_AUTH_KEY', val)),
+  },
+  relayerProofBundlesMinWindowShare: {
+    env: 'RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE',
+    description:
+      'Part of the time that L1 takes proofs of an epoch that has to be left for the proof of a whole epoch to go in a ' +
+      'bundle first, from 0 to 1. With less time left, it is sent as usual at once.',
+    ...floatConfigHelper(DEFAULT_PROOF_BUNDLES_MIN_WINDOW_SHARE),
+  },
   relayerScreeningListFile: {
     env: 'RELAYER_SCREENING_LIST_FILE',
     description:
@@ -407,7 +449,7 @@ function parseExecutionAuthorityId(value: string, index: number): number {
   return Number(trimmed);
 }
 
-function parsePrivateKey(env: EnvVar, value: string, index: number): EthPrivateKey {
+function parsePrivateKey(env: EnvVar, value: string, index?: number): EthPrivateKey {
   const { success, data } = ethPrivateKeySchema.safeParse(`0x${value.trim().replace(/^0x/, '')}`);
   if (!success || !isOnCurve(data)) {
     throw new RelayerConfigError(`${describeSetting(env, index)} is not a valid private key.`);

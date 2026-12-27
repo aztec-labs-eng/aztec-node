@@ -34,8 +34,6 @@ import type { ProjectionSource } from '../projected-witnesses.js';
 import type { RelayCandidate } from '../request.js';
 import { makeCapturedRequest } from './requests.js';
 
-const EPOCH = EpochNumber(3);
-
 /**
  * An L2 chain whose only epoch has a transaction per block and a block per checkpoint. Finds the roots of the epoch in
  * the Outbox, as the node does.
@@ -49,7 +47,10 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
   public witnessCount = 0;
   private readonly txs: IndexedTxEffect[] = [];
 
-  constructor(private readonly outbox: Pick<OutboxContract, 'getRoots'>) {}
+  constructor(
+    private readonly outbox: Pick<OutboxContract, 'getRoots'>,
+    private readonly epoch = EpochNumber(3),
+  ) {}
 
   /** Adds a block with a transaction that sends some messages. */
   public addTx(l2ToL1Msgs: Fr[], txHash = TxHash.random(), l2BlockHash = BlockHash.random()): IndexedTxEffect {
@@ -110,7 +111,7 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
    */
   public makeProofTransaction({ rollup, outbox }: RelayL1Contracts, root = this.getRoot()): PlannedProof {
     return {
-      epoch: EPOCH,
+      epoch: this.epoch,
       fromCheckpoint: CheckpointNumber(1),
       toCheckpoint: CheckpointNumber(this.length),
       endArchiveRoot: this.getArchiveRoot(this.length),
@@ -118,7 +119,7 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
       to: outbox.toString(),
       data: encodeFunctionData({
         abi: parseAbi(['function insert(uint256 epoch, uint256 numCheckpointsInEpoch, bytes32 root)']),
-        args: [BigInt(EPOCH), BigInt(this.length), root.toString()],
+        args: [BigInt(this.epoch), BigInt(this.length), root.toString()],
       }),
       gasLimit: 1_000_000n,
       maxFeePerGas: parseGwei('100'),
@@ -128,7 +129,7 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
 
   /** Writes the root of all the blocks to the Outbox. The block of L1 that has it is the next one. */
   public async prove(rollupCheatCodes: RollupCheatCodes, root = this.getRoot()): Promise<void> {
-    await rollupCheatCodes.insertOutbox(EPOCH, this.txs.length, root.toBigInt());
+    await rollupCheatCodes.insertOutbox(this.epoch, this.txs.length, root.toBigInt());
     this.provenBlock = this.txs.length;
   }
 
@@ -137,7 +138,7 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
     rollupCheatCodes: RollupCheatCodes,
     rollup: Pick<RollupContract, 'getEthPerFeeAsset'>,
   ): Promise<void> {
-    const [firstSlot] = await getEpochSlots(EPOCH, rollupCheatCodes);
+    const [firstSlot] = await getEpochSlots(this.epoch, rollupCheatCodes);
     for (let i = this.provenBlock; i < this.txs.length; i++) {
       await setPending(CheckpointNumber(i + 1), SlotNumber.add(firstSlot, i), rollupCheatCodes, rollup);
     }
@@ -163,7 +164,7 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
     rollupCheatCodes: RollupCheatCodes,
     rollup: Pick<RollupContract, 'getEthPerFeeAsset'>,
   ): Promise<void> {
-    const [firstSlot] = await getEpochSlots(EpochNumber(Number(EPOCH) + 1), rollupCheatCodes);
+    const [firstSlot] = await getEpochSlots(EpochNumber(Number(this.epoch) + 1), rollupCheatCodes);
     const checkpoint = CheckpointNumber(this.txs.length + 1);
     await setPending(checkpoint, firstSlot, rollupCheatCodes, rollup);
     await rollupCheatCodes.setFirstProvenBy(checkpoint, EthAddress.random());
@@ -210,7 +211,7 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
   }
 
   public getCheckpointsData({ epoch }: { epoch: EpochNumber }) {
-    const txs = epoch === EPOCH ? this.txs.slice(0, this.checkpointedBlock) : [];
+    const txs = epoch === this.epoch ? this.txs.slice(0, this.checkpointedBlock) : [];
     return Promise.resolve(
       txs.map(({ data, l2BlockNumber }) => ({
         checkpointNumber: CheckpointNumber.fromBlockNumber(l2BlockNumber),
@@ -225,7 +226,7 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
 
   /** Each checkpoint is in the L1 block with ten times its number. */
   public async getCheckpointData({ number }: { number: CheckpointNumber }): Promise<CheckpointData | undefined> {
-    const checkpoint = (await this.getCheckpointsData({ epoch: EPOCH })).find(c => c.checkpointNumber === number);
+    const checkpoint = (await this.getCheckpointsData({ epoch: this.epoch })).find(c => c.checkpointNumber === number);
     return (
       checkpoint && {
         ...checkpoint,
@@ -263,7 +264,7 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
   ): Promise<L2ToL1MembershipWitness | undefined> {
     this.witnessCount++;
     const checkpointIndex = this.txs.findIndex(tx => tx.data.txHash.equals(txHash));
-    const roots = await this.outbox.getRoots(EPOCH);
+    const roots = await this.outbox.getRoots(this.epoch);
     const rootIndex = roots.findIndex((root, i) => i >= checkpointIndex && !root.isZero());
     if (rootIndex === -1) {
       return undefined;
@@ -279,7 +280,7 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
     if (!witness.root.equals(roots[rootIndex])) {
       throw new Error('Local epoch out-hash does not match Outbox');
     }
-    return { epochNumber: EPOCH, numCheckpointsInEpoch: rootIndex + 1, ...witness };
+    return { epochNumber: this.epoch, numCheckpointsInEpoch: rootIndex + 1, ...witness };
   }
 
   private getMessages(): Fr[][][][] {

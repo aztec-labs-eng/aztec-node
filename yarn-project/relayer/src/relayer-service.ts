@@ -1,3 +1,4 @@
+import type { ExitPlanner } from '@aztec-labs/ethereum/private-bundles';
 import { compactArray, maxBy } from '@aztec-labs/foundation/collection';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { backoffGenerator } from '@aztec-labs/foundation/retry';
@@ -48,6 +49,8 @@ export type RelayerServiceDeps = {
   verifyDeployment: () => Promise<RelayDeployment>;
   /** Started in order after the deployment is verified, and stopped in reverse. */
   components: RelayerComponent[];
+  /** One of the components, if the prover of the node can use it. */
+  exitPlanner?: ExitPlanner;
   telemetry?: TelemetryClient;
   dateProvider?: DateProvider;
   log?: Logger;
@@ -62,6 +65,8 @@ export type RelayerServiceDeps = {
  * away, errors only show up in the status and in the logs, and `stop` does not wait for longer than its timeout.
  */
 export class RelayerService implements RelayerApi {
+  /** Prepares exits for the prover of the node, if the operator wants that. Has none while the relayer does not run. */
+  public readonly exitPlanner: ExitPlanner | undefined;
   private readonly settings: RelayerAccounts;
   private readonly components: RelayerComponent[];
   private readonly checkKeyStore: RelayerServiceDeps['checkKeyStore'];
@@ -86,6 +91,7 @@ export class RelayerService implements RelayerApi {
   constructor(deps: RelayerServiceDeps) {
     this.settings = deps.settings;
     this.components = deps.components;
+    this.exitPlanner = deps.exitPlanner;
     this.checkKeyStore = deps.checkKeyStore;
     this.verifyDeployment = deps.verifyDeployment;
     this.dateProvider = deps.dateProvider ?? new DateProvider();
