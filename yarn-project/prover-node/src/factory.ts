@@ -3,7 +3,6 @@ import type { BlobClientInterface } from '@aztec-labs/blob-client/client';
 import type { EpochCacheInterface } from '@aztec-labs/epoch-cache';
 import { RollupContract } from '@aztec-labs/ethereum/contracts';
 import { L1TxUtils, defaultL1TxUtilsConfig } from '@aztec-labs/ethereum/l1-tx-utils';
-import type { PrivateBundleTransport } from '@aztec-labs/ethereum/private-bundles';
 import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { pick } from '@aztec-labs/foundation/collection';
@@ -11,7 +10,7 @@ import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { KeystoreManager } from '@aztec-labs/node-keystore';
-import { createL1BundleStore, createL1TxUtilsFromSigners } from '@aztec-labs/node-lib/factories';
+import { createL1TxUtilsFromSigners } from '@aztec-labs/node-lib/factories';
 import { type ProverClientConfig, type ProverClientUserConfig, createProverClient } from '@aztec-labs/prover-client';
 import { createAndStartProvingBroker } from '@aztec-labs/prover-client/broker';
 import {
@@ -32,7 +31,7 @@ import { L1Metrics, type TelemetryClient, getTelemetryClient } from '@aztec-labs
 
 import type { SpecificProverNodeConfig } from './config.js';
 import { SUBMIT_EPOCH_PROOF_REFERENCE_SEND } from './gas_constants.js';
-import { PrivateProofAttempts, createPrivateProofAttemptStore } from './private-attempts/index.js';
+import { type ProofOffers, createPrivateProofAttempts } from './private-attempts/index.js';
 import { ProverNode } from './prover-node.js';
 import { ProverPublisherFactory } from './prover-publisher-factory.js';
 
@@ -54,11 +53,7 @@ export type ProverNodeDeps = {
   /** AVM execution backend (simulator pool + CDB server) for public simulation. */
   avmSimulator: AvmSimulator;
   /** How to offer the proofs to a builder first. Without it, they are only sent the ordinary way. */
-  proofBundles?: {
-    transport: PrivateBundleTransport;
-    /** Part of the submission window that has to be left for the proof of a whole epoch, from 0 to 1. */
-    minWindowShare: number;
-  };
+  proofBundles?: ProofOffers;
 };
 
 /** Creates a new prover node subsystem given a config and dependencies */
@@ -172,16 +167,13 @@ export async function createProverNode(
   // Extract the shared delayer from the first L1TxUtils instance (all instances share the same delayer)
   const delayer = l1TxUtils[0]?.delayer;
 
-  const { proofBundles } = deps;
-  const privateAttempts =
-    proofBundles &&
-    new PrivateProofAttempts({
+  const privateAttempts = createPrivateProofAttempts(
+    config,
+    {
       client: publicClient,
       l1ChainId: config.l1ChainId,
       rollup: config.rollupAddress,
-      openAttemptStore: () => createPrivateProofAttemptStore(config, log.getBindings()),
-      openBundleStore: () => createL1BundleStore(config, log.getBindings()),
-      transport: proofBundles.transport,
+      offers: deps.proofBundles,
       findAccount: address => publisherFactory.findAccountByAddress(address),
       getSubmissionWindowMs: async () => {
         const { proofSubmissionEpochs, epochDuration, slotDuration } = await archiver.getL1Constants();
@@ -189,12 +181,13 @@ export async function createProverNode(
       },
       config: {
         ethereumSlotDuration: config.ethereumSlotDuration ?? defaultL1TxUtilsConfig.ethereumSlotDuration,
-        minWindowShare: proofBundles.minWindowShare,
       },
       dateProvider,
       telemetry,
       log: log.createChild('private-proof-attempts'),
-    });
+    },
+    log.getBindings(),
+  );
 
   return new ProverNode(
     prover,

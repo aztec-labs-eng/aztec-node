@@ -1,5 +1,5 @@
 import type { LoggerBindings } from '@aztec-labs/foundation/log';
-import { createDurableStore } from '@aztec-labs/node-lib/factories';
+import { createDurableStore, hasDurableStore } from '@aztec-labs/node-lib/factories';
 import { JsonRecords } from '@aztec-labs/node-lib/stores';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
 
@@ -55,4 +55,9 @@ export async function createPrivateProofAttemptStore(
     bindings,
   );
   return new PrivateProofAttemptStore(store);
+}
+
+/** Returns whether the data directory has the store. */
+export function hasPrivateProofAttemptStore(config: Pick<DataStoreConfig, 'dataDirectory'>): boolean {
+  return hasDurableStore(STORE_NAME, config);
 }

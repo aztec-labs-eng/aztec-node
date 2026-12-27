@@ -2,6 +2,8 @@ import type { LoggerBindings } from '@aztec-labs/foundation/log';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
 import { createStore } from '@aztec-labs/kv-store/lmdb-v2';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
+import { existsSync } from 'fs';
+import { join } from 'path';
 
 /**
  * Opens a store in the data directory whose contents cannot be recovered from anywhere else. Throws, and leaves the data
@@ -32,4 +34,9 @@ export function createDurableStore(
       return Promise.reject(new Error(`No migration from version ${currentVersion} to ${latestVersion}`));
     },
   });
+}
+
+/** Returns whether a store was ever opened in the data directory with {@link createDurableStore}. Does not create it. */
+export function hasDurableStore(name: string, { dataDirectory }: Pick<DataStoreConfig, 'dataDirectory'>): boolean {
+  return dataDirectory !== undefined && existsSync(join(dataDirectory, name));
 }

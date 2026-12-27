@@ -5,14 +5,13 @@ import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { FakeBundleBuilder } from '@aztec-labs/ethereum/test';
 import { BlockNumber, type CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { SecretValue } from '@aztec-labs/foundation/config';
-import { createL1BundleStore } from '@aztec-labs/node-lib/factories';
 import type { Hex } from 'viem';
 import { generatePrivateKey } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
 import { getProverNodeConfigFromEnv } from '../config.js';
-import { PrivateProofAttempts, type PrivateProofAttemptsDeps } from '../private-attempts/private-proof-attempts.js';
-import { createPrivateProofAttemptStore } from '../private-attempts/store.js';
+import { createPrivateProofAttempts } from '../private-attempts/factory.js';
+import type { PrivateProofAttempts, PrivateProofAttemptsDeps } from '../private-attempts/private-proof-attempts.js';
 import { ProofPublishingService } from '../proof-publishing-service.js';
 import { ProverPublisherFactory } from '../prover-publisher-factory.js';
 import type { RollupWithCheckpoints } from './rollup_with_checkpoints.js';
@@ -24,6 +23,8 @@ export type TestProofPublisherOptions = {
   builder: FakeBundleBuilder;
   /** Without it, there are no private attempts. */
   planner?: ExitPlanner;
+  /** Whether the node makes private attempts. It still follows the earlier ones if not. Defaults to true. */
+  makesAttempts?: boolean;
   /** Keys of the accounts of the prover. */
   keys: Hex[];
   /** Where its journals are. */
@@ -37,7 +38,8 @@ export type TestProofPublisherOptions = {
 export class TestProofPublisher {
   private constructor(
     public readonly accounts: L1TxUtils[],
-    public readonly attempts: PrivateProofAttempts,
+    /** Undefined if the node makes none, and never did. */
+    public readonly privateAttempts: PrivateProofAttempts | undefined,
     public readonly service: ProofPublishingService,
     private readonly factory: ProverPublisherFactory,
   ) {}
@@ -46,6 +48,7 @@ export class TestProofPublisher {
     chain,
     builder,
     planner,
+    makesAttempts = true,
     keys,
     dataDirectory,
     overrides,
@@ -65,31 +68,30 @@ export class TestProofPublisher {
     });
     await factory.start();
     const storeConfig = { dataDirectory, dataStoreMapSizeKb: 10_000 };
-    const attempts = new PrivateProofAttempts({
+    const transport = createPrivateBundleTransport({
+      url: new SecretValue(builder.url),
+      authKey: new SecretValue(generatePrivateKey()),
+      accounts: factory.getAccounts(),
+      l1ChainId: foundry.id,
+      l1RpcUrls: [rpcUrl],
+      dateProvider,
+    });
+    const attempts = createPrivateProofAttempts(storeConfig, {
       client: getPublicClient({ l1RpcUrls: [rpcUrl], l1ChainId: foundry.id }),
       l1ChainId: foundry.id,
       rollup: chain.rollupAddress,
-      openAttemptStore: () => createPrivateProofAttemptStore(storeConfig),
-      openBundleStore: () => createL1BundleStore(storeConfig),
-      transport: createPrivateBundleTransport({
-        url: new SecretValue(builder.url),
-        authKey: new SecretValue(generatePrivateKey()),
-        accounts: factory.getAccounts(),
-        l1ChainId: foundry.id,
-        l1RpcUrls: [rpcUrl],
-        dateProvider,
-      }),
+      offers: makesAttempts ? { transport, minWindowShare: 0.25 } : undefined,
       findAccount: address => factory.findAccountByAddress(address),
       getSubmissionWindowMs: () => Promise.resolve(TEST_SUBMISSION_WINDOW_MS),
-      config: { ethereumSlotDuration: 12, minWindowShare: 0.25 },
+      config: { ethereumSlotDuration: 12 },
       dateProvider,
       pollIntervalMs: 100,
       ...overrides,
     });
     if (planner) {
-      attempts.setExitPlanner(planner);
+      attempts?.setExitPlanner(planner);
     }
-    await attempts.start();
+    await attempts?.start();
     const service = new ProofPublishingService({
       publisherFactory: factory,
       l2BlockSource: {
@@ -104,11 +106,18 @@ export class TestProofPublisher {
     return new TestProofPublisher(accounts, attempts, service, factory);
   }
 
+  public get attempts(): PrivateProofAttempts {
+    if (!this.privateAttempts) {
+      throw new Error('The node has no private attempts');
+    }
+    return this.privateAttempts;
+  }
+
   /** Writes nothing, so this is also a crash. */
   public async stop(): Promise<void> {
     this.accounts.forEach(account => account.interrupt());
     await this.service.stop();
-    await this.attempts.stop();
+    await this.privateAttempts?.stop();
     await this.factory.stop();
   }
 }

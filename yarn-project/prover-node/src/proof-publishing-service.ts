@@ -88,7 +88,7 @@ export type PublisherLike = Pick<
 /** Subset of `PrivateProofAttempts` the service uses. */
 export type PrivateAttemptsLike = Pick<
   PrivateProofAttempts,
-  'canAttempt' | 'attempt' | 'cancel' | 'getPending' | 'wasTakenBack' | 'onChange'
+  'canAttempt' | 'attempt' | 'getPending' | 'wasTakenBack' | 'onChange'
 >;
 
 /** Config for the publishing service. */
@@ -356,7 +356,6 @@ export class ProofPublishingService {
     await this.requeueTakenBack(await this.readProvenBlockNumber());
     const proven = await this.publishMandatory();
     this.startDiscretionary(proven);
-    this.cancelUnwantedAttempts(proven);
 
     // Drop empty buckets
     for (const [key, bucket] of Array.from(this.epochs.entries())) {
@@ -384,14 +383,16 @@ export class ProofPublishingService {
       const winner = ready[0];
       const bucket = this.epochs.get(winner.epoch)!;
       this.supersedeRivals(bucket, winner, proven);
-      const canWait = ready.length === 1 && heldBack.size === 0 && !offered.has(winner.id);
+      const abandoned = this.getAbandonedAttempts(proven);
+      // An ordinary transaction is what frees the account of an abandoned attempt.
+      const canWait = ready.length === 1 && heldBack.size === 0 && abandoned.length === 0 && !offered.has(winner.id);
       this.isPublishingMandatory = true;
       try {
         if (canWait && this.deps.privateAttempts && !this.deps.config.skipSubmitProof) {
           offered.add(winner.id);
           await this.tryPrivately(this.deps.privateAttempts, winner, bucket, proven);
         } else {
-          await this.publishWinner(winner.epoch, winner, bucket);
+          await this.publishWinner(winner.epoch, winner, bucket, abandoned[0]?.sender);
           if (bucket.candidates.has(winner.id)) {
             heldBack.add(winner.id);
           }
@@ -600,23 +601,22 @@ export class ProofPublishingService {
     return this.deps.privateAttempts?.getPending().filter(attempt => attempt.epoch === epoch) ?? [];
   }
 
-  /** Uses the nonces of the attempts that no candidate is going to use, so that their proofs cannot be mined. */
-  private cancelUnwantedAttempts(proven: BlockNumber): void {
+  /**
+   * Returns the attempts that no candidate is going to need, the oldest epochs first. They stay as they are, since a
+   * transaction only to use their nonces costs ETH and proves nothing. The next proof that has to be sent uses them.
+   */
+  private getAbandonedAttempts(proven: BlockNumber): PrivateProofAttempt[] {
     const { privateAttempts, dateProvider } = this.deps;
-    if (!privateAttempts || this.isMandatoryHeldBack || this.stopped) {
-      return;
-    }
-    for (const attempt of privateAttempts.getPending()) {
+    const isWanted = (attempt: PrivateProofAttempt) => {
       const candidates = Array.from(this.epochs.get(attempt.epoch)?.candidates.values() ?? []);
-      const isWanted = attempt.isDiscretionary
+      return attempt.isDiscretionary
         ? this.discretionaryRun?.candidate.epoch === attempt.epoch
         : candidates.some(candidate => !candidate.discretionary) ||
-          this.landedPrivately.has(attempt.id) ||
-          (attempt.endBlock > proven && attempt.deadlineMs > dateProvider.now());
-      if (!isWanted) {
-        void privateAttempts.cancel(attempt);
-      }
-    }
+            this.landedPrivately.has(attempt.id) ||
+            (attempt.endBlock > proven && attempt.deadlineMs > dateProvider.now());
+    };
+    const abandoned = privateAttempts?.getPending().filter(attempt => !isWanted(attempt)) ?? [];
+    return abandoned.sort((a, b) => a.epoch - b.epoch);
   }
 
   // ---------------- discretionary candidates ----------------
@@ -785,7 +785,13 @@ export class ProofPublishingService {
     this.scheduleRetry(retryDelayMs);
   }
 
-  private async publishWinner(epoch: EpochNumber, winner: PublishCandidate, bucket: EpochBucket): Promise<void> {
+  /** @param abandonedAccount - Account of an attempt that nobody wants, whose nonce this proof can use. */
+  private async publishWinner(
+    epoch: EpochNumber,
+    winner: PublishCandidate,
+    bucket: EpochBucket,
+    abandonedAccount: EthAddress | undefined,
+  ): Promise<void> {
     // Only one transaction of an account can be mined with the same nonce. A mandatory proof does not wait for the account
     // of a discretionary one, though.
     const attempt = this.getPendingAttempts(epoch).find(({ isDiscretionary }) => !isDiscretionary);
@@ -793,7 +799,7 @@ export class ProofPublishingService {
     const isLastChance = (winner.deadline?.getTime() ?? Infinity) - this.deps.dateProvider.now() < MIN_ORDINARY_TIME_MS;
     let publisher: PublisherLike;
     try {
-      publisher = await this.createPublisher(attempt?.sender, isLastChance);
+      publisher = await this.createPublisher(attempt?.sender, isLastChance, abandonedAccount);
     } catch (err) {
       if (err instanceof NoAffordablePublisherError) {
         // The candidate may have expired or been withdrawn while the publisher was being acquired.
@@ -873,8 +879,15 @@ export class ProofPublishingService {
     }
   }
 
-  /** Creates a publisher for a mandatory proof, over the given account if there is one, unless another one is better than none. */
-  private async createPublisher(account: EthAddress | undefined, canUseAnother: boolean): Promise<PublisherLike> {
+  /**
+   * Creates a publisher for a mandatory proof, over the given account if there is one, unless another one is better than
+   * none. For a proof that can go from any account, it tries the preferred one first.
+   */
+  private async createPublisher(
+    account: EthAddress | undefined,
+    canUseAnother: boolean,
+    preferredAccount: EthAddress | undefined,
+  ): Promise<PublisherLike> {
     const requireAffordableSubmission = !this.deps.config.skipSubmitProof;
     if (account) {
       try {
@@ -886,7 +899,7 @@ export class ProofPublishingService {
         this.log.warn(`Using another account while the one of a private proof is not available`, { account, err });
       }
     }
-    return await this.deps.publisherFactory.create({ requireAffordableSubmission });
+    return await this.deps.publisherFactory.create({ requireAffordableSubmission, preferredAccount });
   }
 
   private settleWinner(bucket: EpochBucket, winner: PublishCandidate, outcome: PublishOutcome): void {

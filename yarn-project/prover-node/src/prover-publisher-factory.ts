@@ -1,6 +1,7 @@
 import type { RollupContract } from '@aztec-labs/ethereum/contracts';
 import type { L1TxUtils, SendCostRequirement } from '@aztec-labs/ethereum/l1-tx-utils';
 import type { PublisherFilter, PublisherLease, PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
+import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import type { ProverPublisherConfig, ProverTxSenderConfig } from '@aztec-labs/sequencer-client';
@@ -86,18 +87,30 @@ export class ProverPublisherFactory {
    * @param opts.requireAffordableSubmission - Only select a publisher that can afford submitting an epoch proof, and
    *   throw NoAffordablePublisherError if none can.
    * @param opts.account - The only account to use. Throws if it is busy.
+   * @param opts.preferredAccount - Account to use if it is idle, even if it has a transaction in a private channel.
    * @returns A new ProverNodePublisher instance.
    */
   public async create(opts?: {
     requireAffordableSubmission?: boolean;
     account?: EthAddress;
+    preferredAccount?: EthAddress;
   }): Promise<ProverNodePublisher> {
     const { publisherManager } = this.deps;
     const requirement = opts?.requireAffordableSubmission ? SUBMIT_EPOCH_PROOF_REQUIREMENT : undefined;
-    const account = opts?.account;
+    const { account, preferredAccount } = opts ?? {};
     if (account) {
       const isAccount = (publisher: L1TxUtils) => publisher.getSenderAddress().equals(account);
       return this.createWith(await publisherManager.getAvailablePublisher(isAccount, { requirement }));
+    }
+    if (preferredAccount) {
+      const isPreferred = (publisher: L1TxUtils) =>
+        publisher.getSenderAddress().equals(preferredAccount) && publisherManager.isLeasable(publisher);
+      try {
+        return this.createWith(await publisherManager.getAvailablePublisher(isPreferred, { requirement }));
+      } catch (err) {
+        const reason = describeErrorWithoutUrls(err);
+        this.log.verbose(`Not using account ${preferredAccount} to free its nonce`, { preferredAccount, reason });
+      }
     }
     let hasPrivate = false;
     const isUntied = (publisher: L1TxUtils) => {

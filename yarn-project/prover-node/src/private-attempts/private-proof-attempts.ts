@@ -70,22 +70,26 @@ export type PrivateProofRequest = {
   signal: AbortSignal;
 };
 
+/** Where to offer proofs, and when. */
+export type ProofOffers = {
+  transport: PrivateBundleTransport;
+  /** Part of the submission window that has to be left for a mandatory proof to have an attempt, from 0 to 1. */
+  minWindowShare: number;
+};
+
 export type PrivateProofAttemptsDeps = {
   client: ViemPublicClient;
   l1ChainId: number;
   rollup: EthAddress;
   openAttemptStore: () => Promise<IPrivateProofAttemptStore>;
   openBundleStore: () => Promise<IL1BundleStore>;
-  transport: PrivateBundleTransport;
+  /** How to make new attempts. Without it, it only follows the earlier ones. */
+  offers?: ProofOffers;
   /** Returns an account of the prover, or undefined if the node does not have it any more. */
   findAccount: (address: EthAddress) => L1TxUtils | undefined;
   /** Returns the time that L1 takes proofs of an epoch after it ends. */
   getSubmissionWindowMs: () => Promise<number>;
-  config: {
-    ethereumSlotDuration: number;
-    /** Part of the submission window that has to be left for a mandatory proof to have an attempt, from 0 to 1. */
-    minWindowShare: number;
-  };
+  config: { ethereumSlotDuration: number };
   dateProvider: DateProvider;
   telemetry?: TelemetryClient;
   log?: Logger;
@@ -111,7 +115,6 @@ type Journals = {
 export class PrivateProofAttempts {
   private readonly log: Logger;
   private readonly attempts = new Map<string, PrivateProofAttempt>();
-  private readonly cancelling = new Set<string>();
   /** Two at once could offer two proofs of the same epoch, and the transport only takes one bundle at a time. */
   private isAttempting = false;
   /** Keeps the reads of L1 from interleaving. */
@@ -139,7 +142,10 @@ export class PrivateProofAttempts {
     try {
       this.journals = await this.openJournals();
     } catch (err) {
-      this.log.error(`Not making private attempts of proofs, since their journals cannot be read`, err);
+      this.log.error(
+        `Neither making nor following private attempts of proofs, since their journals cannot be read`,
+        err,
+      );
       return;
     }
     this.tieAccounts();
@@ -187,7 +193,7 @@ export class PrivateProofAttempts {
   /** Returns whether a proof can have an attempt, as far as what is known without reading L1. */
   public async canAttempt(submission: EpochProofSubmission): Promise<boolean> {
     const { epochNumber: epoch, deadline, discretionary } = submission;
-    if (!this.journals || !this.planner || !this.head || !deadline || this.isAttempting) {
+    if (!this.deps.offers || !this.journals || !this.planner || !this.head || !deadline || this.isAttempting) {
       return false;
     }
     const obligation = toObligation(submission);
@@ -198,9 +204,9 @@ export class PrivateProofAttempts {
     if (this.getPending().some(attempt => attempt.epoch === epoch)) {
       return false;
     }
-    const { ethereumSlotDuration, minWindowShare } = this.deps.config;
+    const { ethereumSlotDuration } = this.deps.config;
     const attemptTimeMs = PLANNING_TIMEOUT_MS + MAX_ATTEMPT_SLOTS * ethereumSlotDuration * 1000;
-    const shareMs = discretionary ? 0 : minWindowShare * (await this.deps.getSubmissionWindowMs());
+    const shareMs = discretionary ? 0 : this.deps.offers.minWindowShare * (await this.deps.getSubmissionWindowMs());
     return deadline.getTime() - this.deps.dateProvider.now() >= Math.max(shareMs, attemptTimeMs + MIN_ORDINARY_TIME_MS);
   }
 
@@ -229,44 +235,17 @@ export class PrivateProofAttempts {
     return result;
   }
 
-  /**
-   * Uses the nonce of an attempt that nobody wants any more for a transfer, so that its proof cannot be mined. Does nothing
-   * if the account is already sending something. Never throws.
-   */
-  public async cancel({ id, sender, nonce, epoch }: PrivateProofAttempt): Promise<void> {
-    const account = this.deps.findAccount(sender);
-    if (!this.journals || !account || account.isMonitoring || this.cancelling.has(id)) {
-      return;
-    }
-    this.cancelling.add(id);
-    try {
-      await this.sync();
-      if (!this.getPending().some(attempt => attempt.id === id)) {
-        return;
-      }
-      this.log.info(`Giving up the private proof of epoch ${epoch}`, { id, sender, nonce, epoch });
-      const transfer = { to: sender.toString(), data: '0x' as const, value: 0n };
-      // Without the fee caps, as other cancellations: it costs little, and frees the account.
-      await account.sendAndMonitorTransaction(transfer, { gasLimit: 21_000n, maxGwei: 0 });
-      await this.sync();
-    } catch (err) {
-      const reason = describeErrorWithoutUrls(err);
-      this.log.warn(`Could not give up the private proof of epoch ${epoch}`, { id, sender, nonce, reason });
-    } finally {
-      this.cancelling.delete(id);
-    }
-  }
-
   private async tryAttempt(request: PrivateProofRequest, context: object): Promise<PrivateProofResult> {
-    const { transport, client, rollup, l1ChainId } = this.deps;
+    const { offers, client, rollup, l1ChainId } = this.deps;
     const { submission, endBlock, publisher, signal } = request;
     const { epochNumber: epoch, fromCheckpoint, toCheckpoint, deadline, discretionary, publicInputs } = submission;
     const { bundles, attemptStore } = this.journals!;
     const { l1TxUtils } = publisher;
     const timer = new Timer();
-    if (!deadline) {
-      return { type: 'not-sent', reason: 'its epoch has no known deadline' };
+    if (!deadline || !offers) {
+      return { type: 'not-sent', reason: offers ? 'its epoch has no known deadline' : 'new attempts are off' };
     }
+    const { transport } = offers;
 
     const prepared = await publisher.prepareEpochProof(submission);
     if (prepared === 'already-submitted') {

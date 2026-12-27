@@ -10,7 +10,7 @@ import { sleep } from '@aztec-labs/foundation/sleep';
 import { createL1BundleStore } from '@aztec-labs/node-lib/factories';
 import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 import { jest } from '@jest/globals';
-import { mkdtemp, rm } from 'fs/promises';
+import { mkdtemp, readdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { type Hex, keccak256, parseEther } from 'viem';
@@ -149,11 +149,25 @@ describe('private attempts of proofs', () => {
   /** Checks that the ordinary transaction can only be mined instead of the one in the bundle. */
   const expectReplacement = async () => {
     const [{ proof }] = planner.planned;
-    const ordinary = await waitForOrdinary();
+    const ordinary = await waitForOrdinary(getPlannedAccount());
     expect(Number(ordinary.nonce)).toEqual(0);
     expect(BigInt(ordinary.maxFeePerGas!)).toBeGreaterThan(proof.maxFeePerGas);
     expect(BigInt(ordinary.maxPriorityFeePerGas!)).toBeGreaterThan(proof.maxPriorityFeePerGas);
     return ordinary;
+  };
+
+  /** Returns the account of the first attempt. */
+  const getPlannedAccount = () =>
+    node!.accounts.find(account => account.getSenderAddress().equals(planner.planned[0].proof.sender))!;
+
+  /** Checks that no account sends anything after some more L1 blocks. */
+  const expectNothingSent = async () => {
+    for (let i = 0; i < 3; i++) {
+      await sleep(500);
+      const pools = await Promise.all(node!.accounts.map(account => getPool(account.getSenderAddress())));
+      expect(pools.flat()).toEqual([]);
+      await mine();
+    }
   };
 
   beforeAll(async () => {
@@ -446,12 +460,8 @@ describe('private attempts of proofs', () => {
       await chain.client.sendTransaction({ to: chain.rollup.address, data, gas: 5_000_000n });
       await mine();
       await expect(outcome).resolves.toEqual('superseded');
-      // Then nobody wants the private transaction, so its nonce is used for something else.
-      const transfer = await waitForOrdinary();
-      expect(BigInt(transfer.gas)).toEqual(21_000n);
-      expect(Number(transfer.nonce)).toEqual(0);
-      await mine();
-      await waitForNoPending();
+      await expectNothingSent();
+      expect(node!.attempts.getPending()).toHaveLength(1);
     });
 
     it('drops a proof that was withdrawn during the attempt', async () => {
@@ -664,7 +674,9 @@ describe('private attempts of proofs', () => {
       await expect(getPool(node!.accounts[0].getSenderAddress())).resolves.toEqual([]);
     });
 
-    it('gives up the transaction of a proof that nobody needs', async () => {
+    it('uses the nonce of a proof that nobody needs for the next one of another epoch', async () => {
+      keys.push(generatePrivateKey());
+      await fund();
       await startNode();
       await submit();
       await waitForBundle();
@@ -674,10 +686,64 @@ describe('private attempts of proofs', () => {
       await mine();
       await startNode();
       await mine();
-      const transfer = await waitForOrdinary();
-      expect(BigInt(transfer.gas)).toEqual(21_000n);
+      await expectNothingSent();
+
+      const next = await submitOfEpoch(1);
+      await expectReplacement();
       await mine();
+      await expect(next.outcome).resolves.toEqual('published');
       await waitForNoPending();
+      expect(builder.bundles).toHaveLength(1);
+    });
+  });
+
+  describe('without the option', () => {
+    const startWithoutOption = async () => {
+      node = await TestProofPublisher.start({ chain, builder, planner, makesAttempts: false, keys, dataDirectory });
+    };
+
+    it('creates no journals, and sends the proof', async () => {
+      await startWithoutOption();
+      const { outcome } = await submit();
+      await waitForOrdinary();
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      expect(node!.privateAttempts).toBeUndefined();
+      await expect(readdir(dataDirectory)).resolves.toEqual([]);
+    });
+
+    it('replaces the private transaction from before, and offers nothing', async () => {
+      await startNode();
+      await submit();
+      const [proof] = (await waitForBundle()).txs;
+      await node!.stop();
+      keys.push(generatePrivateKey());
+      await fund();
+      await startWithoutOption();
+
+      const again = await submit();
+      await expectReplacement();
+      await mine();
+      await expect(again.outcome).resolves.toEqual('published');
+      await expect(builder.mine(proof)).resolves.toEqual([undefined]);
+      await waitForNoPending();
+      const next = await submitOfEpoch(1);
+      await waitForOrdinary(node!.accounts.find(account => account !== getPlannedAccount())!);
+      await mine();
+      await expect(next.outcome).resolves.toEqual('published');
+      expect(builder.bundles).toHaveLength(1);
+      expect(planner.planned).toHaveLength(1);
+    });
+
+    it('finds the proof that was mined while it was stopped', async () => {
+      await startNode();
+      await submit();
+      const bundle = await waitForBundle();
+      await node!.stop();
+      await builder.mineHonestly(bundle);
+      await startWithoutOption();
+      expect(node!.attempts.wasTakenBack(planner.planned[0].bundle.id)).toEqual(false);
+      expect(node!.attempts.getPending()).toEqual([]);
     });
   });
 
@@ -789,7 +855,6 @@ describe('private attempts of proofs', () => {
         id: 'discretionary',
         discretionary: { approveCost: cost => Promise.resolve(costs.push(cost) > 0 && isApproved) },
       });
-    const getSender = () => node!.accounts.find(a => a.getSenderAddress().equals(planner.planned[0].proof.sender))!;
 
     it('publishes one with an exit, once its own cost is approved', async () => {
       const { outcome } = await submitDiscretionary();
@@ -812,24 +877,60 @@ describe('private attempts of proofs', () => {
       const { outcome } = await submitDiscretionary();
       await waitForBundle();
       await mine();
-      const ordinary = await waitForOrdinary(getSender());
+      const ordinary = await waitForOrdinary(getPlannedAccount());
       expect(Number(ordinary.nonce)).toEqual(0);
       expect(costs.at(-1)!.maxFeePerGas).toBeGreaterThan(costs[0].maxFeePerGas);
       await mine();
       await expect(outcome).resolves.toEqual('published');
     });
 
-    it('uses the nonce for a transfer after a miss, if nobody wants the proof any more', async () => {
-      const { outcome, candidate } = await submitDiscretionary();
-      await waitForBundle();
-      node!.service.withdraw(candidate.id);
-      await expect(outcome).resolves.toEqual('withdrawn');
-      const transfer = await waitForOrdinary(getSender());
-      expect(BigInt(transfer.gas)).toEqual(21_000n);
-      expect(Number(transfer.nonce)).toEqual(0);
-      await mine();
-      await waitForNoPending();
-      await expect(getProven()).resolves.toEqual(0);
+    describe('that nobody wants any more', () => {
+      const submitAnother = () =>
+        submitOfEpoch(1, {
+          id: 'another discretionary',
+          discretionary: { approveCost: cost => Promise.resolve(costs.push(cost) > 0) },
+        });
+
+      beforeEach(async () => {
+        const { outcome, candidate } = await submitDiscretionary();
+        await waitForBundle();
+        node!.service.withdraw(candidate.id);
+        await expect(outcome).resolves.toEqual('withdrawn');
+        costs = [];
+      });
+
+      it('sends nothing, and uses the account for no other discretionary proof', async () => {
+        await submitAnother();
+        await expectNothingSent();
+        expect(costs).toEqual([]);
+        expect(node!.attempts.getPending()).toHaveLength(1);
+      });
+
+      it('uses the nonce for the next mandatory proof, and then the account for discretionary ones', async () => {
+        planner.hasExit = false;
+        const discretionary = await submitAnother();
+        const mandatory = await submitOfEpoch(2);
+        await expectReplacement();
+        await mine();
+        await expect(mandatory.outcome).resolves.toEqual('published');
+        await waitForNoPending();
+        expect(builder.bundles).toHaveLength(1);
+        node!.service.onChainProven(BlockNumber(CHECKPOINTS));
+        await retryFastUntil(() => costs.length > 0, 'the discretionary proof', 30);
+        await retryFastUntil(async () => {
+          await mine();
+          return (await Promise.race([discretionary.outcome, sleep(100)])) === 'published';
+        }, 'the discretionary proof to be published');
+      });
+
+      it('uses another account if the one of the attempt cannot pay', async () => {
+        const account = getPlannedAccount();
+        await chain.cheatCodes.setBalance(account.getSenderAddress(), 0n);
+        const mandatory = await submitOfEpoch(2);
+        await waitForOrdinary(node!.accounts.find(other => other !== account)!);
+        await mine();
+        await expect(mandatory.outcome).resolves.toEqual('published');
+      });
     });
 
     it('does not offer a mandatory proof while it prepares one', async () => {
@@ -838,7 +939,7 @@ describe('private attempts of proofs', () => {
       await submitDiscretionary();
       await retryFastUntil(() => planner.planned.length > 0, 'the exit to be asked for');
       const mandatory = await submit();
-      const other = node!.accounts.find(account => account !== getSender())!;
+      const other = node!.accounts.find(account => account !== getPlannedAccount())!;
       await waitForOrdinary(other);
       expect(planner.planned).toHaveLength(1);
       resolve();
@@ -850,7 +951,7 @@ describe('private attempts of proofs', () => {
       const discretionary = await submitDiscretionary();
       await waitForBundle();
       const mandatory = await submit();
-      const other = node!.accounts.find(account => account !== getSender())!;
+      const other = node!.accounts.find(account => account !== getPlannedAccount())!;
       await waitForOrdinary(other);
       await mine();
       await expect(mandatory.outcome).resolves.toEqual('published');

@@ -2,7 +2,7 @@ import type { LoggerBindings } from '@aztec-labs/foundation/log';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
 
 import { L1BundleStore } from '../stores/l1_bundle_store.js';
-import { createDurableStore } from './durable_store.js';
+import { createDurableStore, hasDurableStore } from './durable_store.js';
 
 const L1_BUNDLE_STORE_NAME = 'l1-bundle-journal';
 
@@ -22,4 +22,9 @@ export async function createL1BundleStore(
     bindings,
   );
   return new L1BundleStore(store);
+}
+
+/** Returns whether the data directory has the store of an L1 bundle journal. */
+export function hasL1BundleStore(config: Pick<DataStoreConfig, 'dataDirectory'>): boolean {
+  return hasDurableStore(L1_BUNDLE_STORE_NAME, config);
 }

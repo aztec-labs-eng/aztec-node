@@ -427,11 +427,16 @@ what the two say together with L1. Neither has the signed transactions, so nothi
 | Reverted | Both, with the block | The nonce was used, but nothing was proven. The proof goes the ordinary way from any account | Same, once the epoch has a proof again |
 | Replaced | Both, with the block | Another transaction used the nonce, so the private one cannot be mined. This is how a miss ends | Nothing is left to do |
 | Taken back by a reorg | Both, with the nonce free again | A mandatory proof goes back to the queue once the archiver sees the reorg too, and goes the ordinary way with the same account and nonce | Same as after a proof that L1 lost: the node proves the epoch again if it still can |
-| Given up | Both, with the nonce free | Nobody wants the proof any more. A transfer of 21,000 gas uses the nonce | The node sends the transfer after it starts |
+| Abandoned | Both, with the nonce free | Nobody wants the proof any more, but it can still be mined. The next mandatory proof, of any epoch, uses the nonce with fees that replace it | Same, with the first mandatory proof after the start |
 
-An attempt is given up if it is of a discretionary proof that is not approved, or if there is no other proof of its epoch in
-the queue and L1 has already proven its range or its window has closed. If a mandatory proof of another epoch has no other
-account, it takes the nonce instead, which has the same effect.
+An attempt is abandoned if it is of a discretionary proof that is not being sent any more, or if there is no other proof of
+its epoch in the queue and L1 has already proven its range or its window has closed. **The node pays for no transaction only
+to use its nonce.** Until something uses it:
+
+- The account sends no discretionary proofs, and has no other attempts. If the attempt was of a discretionary proof, no other
+  one of its epoch goes, not even the same one.
+- The next mandatory proof goes the ordinary way, without an attempt, from that account if it is idle and can pay. If not, it
+  goes from any other account.
 
 The record of the attempt is deleted once the window of its epoch closes and its bundle is settled, which means that all of
 its nonces were used in final blocks.
@@ -447,9 +452,14 @@ its nonces were used in final blocks.
 - **There is only one publisher account.** It works for mandatory proofs, since the attempt and the ordinary transaction
   use the same account one after the other. If a proof of another epoch goes first, it takes the nonce of the attempt.
   Discretionary proofs need two accounts, with or without attempts.
-- **The store cannot be read when the node starts.** The node logs an error, makes no attempts, and sends all proofs the
-  ordinary way. The same happens if attempts are turned off while one is pending. In both cases a private transaction
-  that is mined late can make an ordinary one revert once.
+- **An abandoned attempt leaves discretionary proofs without an account**, if the node only has two. They wait until the next
+  mandatory proof is mined, which can take an epoch. A third account avoids that.
+- **Attempts are turned off while one is pending.** The node makes no new ones, but it still opens the stores if they exist,
+  before it publishes anything. So the rules of the account and the nonce, reorgs and abandoned attempts work the same. A
+  node that never had attempts has no stores, and creates none.
+- **The stores cannot be read when the node starts.** The node logs an error, makes no attempts, and sends all proofs the
+  ordinary way. It knows nothing about the earlier attempts then, as if someone had deleted the stores. So a private
+  transaction that is mined late can make an ordinary one revert once.
 
 ## Proving blocks before their checkpoint lands
 
