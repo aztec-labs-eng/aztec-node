@@ -842,8 +842,9 @@ describe('RelayWorker', () => {
       'goes on with a request that %s if the store has no room for others',
       async behavior => {
         maxRequests = 1;
-        const request = await addRequest();
-        const other = await addRequest();
+        // Without a transaction it loses its mark before it is tried again, and then the store only keeps the highest tip.
+        const request = await addRequest({ relayTip: 2n });
+        const other = await addRequest({ relayTip: 1n });
         await crash(behavior);
         l1.pending = [];
         expect(store.isFull).toBe(true);
