@@ -261,6 +261,8 @@ So the worst that someone can do with them is to delay the requests to one desti
 
 An Oxide portal pays a withdrawal with a signature of an enclave that its registry on L1 has. The request calls `OxideWithdrawalAdapter`, and the relayer adds the witness of the message and the signature. The [client](../oxide-relay/README.md) has the protocol of the enclaves.
 
+**This was only tested with a fake enclave and a fake portal.** The tests of the client compare its messages with those of the original code, but no end-to-end test covers a withdrawal, and none used a real enclave or portal.
+
 **Any portal works, without a list of them in the node.** The request, the portal, its registry and its fleet are all of strangers, so the handler checks everything itself on one L1 block, in this order:
 
 1. The call is to the adapter that the relayer knows and to its only function, and the arguments fit.

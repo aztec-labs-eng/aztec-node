@@ -48,6 +48,8 @@ The signature has no deadline. The portal takes it for as long as the archive ro
 
 `fixtures/withdrawals.json` has withdrawals of a deployment that does not exist, with the requests and responses that the original code exchanges for them. The tests make the same requests, byte by byte, and open the sealed ones of the original. The same script wrote `oxide_withdrawals.json` in `relay-lib`, for the calls to L1.
 
+**Nothing here was tested with a real enclave or portal.** The tests use those fixtures and a fake enclave, and those of the relayer a fake portal too. No end-to-end test covers a withdrawal.
+
 To move the port to another commit of Oxide, compare the files in [NOTICE.md](./NOTICE.md) with that commit, change what is needed, and run the script with a built checkout of it:
 
 ```bash
