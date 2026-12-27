@@ -17,6 +17,7 @@ import { type Hex, keccak256, parseEther } from 'viem';
 import { type PrivateKeyAccount, generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
+import { SUBMIT_EPOCH_PROOF_GAS } from '../gas_constants.js';
 import type { PublishCandidate } from '../proof-publishing-service.js';
 import { TEST_SUBMISSION_WINDOW_MS, TestProofPublisher } from '../test/proof_publisher.js';
 import { RollupWithCheckpoints } from '../test/rollup_with_checkpoints.js';
@@ -891,7 +892,13 @@ describe('private attempts of proofs', () => {
           discretionary: { approveCost: cost => Promise.resolve(costs.push(cost) > 0) },
         });
 
+      const setBaseFee = async (baseFee: bigint) => {
+        await chain.cheatCodes.setNextBlockBaseFeePerGas(baseFee);
+        await mine();
+      };
+
       beforeEach(async () => {
+        await setBaseFee(100n * 10n ** 9n);
         const { outcome, candidate } = await submitDiscretionary();
         await waitForBundle();
         node!.service.withdraw(candidate.id);
@@ -921,6 +928,18 @@ describe('private attempts of proofs', () => {
           await mine();
           return (await Promise.race([discretionary.outcome, sleep(100)])) === 'published';
         }, 'the discretionary proof to be published');
+      });
+
+      it('uses another account if the one of the attempt can pay for a proof but not for a replacement', async () => {
+        const account = getPlannedAccount();
+        await setBaseFee(10n ** 9n);
+        const { maxFeePerGas } = await account.getFeesPerGas();
+        const balance = SUBMIT_EPOCH_PROOF_GAS * maxFeePerGas * 2n;
+        await chain.cheatCodes.setBalance(account.getSenderAddress(), balance);
+        const mandatory = await submitOfEpoch(2);
+        await waitForOrdinary(node!.accounts.find(other => other !== account)!);
+        await mine();
+        await expect(mandatory.outcome).resolves.toEqual('published');
       });
 
       it('uses another account if the one of the attempt cannot pay', async () => {

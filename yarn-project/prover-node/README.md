@@ -452,6 +452,8 @@ its nonces were used in final blocks.
 - **There is only one publisher account.** It works for mandatory proofs, since the attempt and the ordinary transaction
   use the same account one after the other. If a proof of another epoch goes first, it takes the nonce of the attempt.
   Discretionary proofs need two accounts, with or without attempts.
+- **The account of an abandoned attempt cannot pay for a replacement**, whose fees depend on those of the attempt. The
+  mandatory proof goes from another account. If none can pay, it waits until one can or its deadline.
 - **An abandoned attempt leaves discretionary proofs without an account**, if the node only has two. They wait until the next
   mandatory proof is mined, which can take an epoch. A third account avoids that.
 - **Attempts are turned off while one is pending.** The node makes no new ones, but it still opens the stores if they exist,

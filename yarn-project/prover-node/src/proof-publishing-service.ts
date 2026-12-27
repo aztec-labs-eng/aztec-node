@@ -367,7 +367,8 @@ export class ProofPublishingService {
 
   /**
    * Publishes the mandatory candidates that can go, one after the other. Each time it chooses again among all of them,
-   * since others can arrive, and L1 can prove what they need, in the time that one takes. Returns the proven block number.
+   * since others can arrive, and L1 can prove what they need, in the time that one takes. Returns the proven block
+   * number.
    */
   private async publishMandatory(): Promise<BlockNumber> {
     const heldBack = new Set<string>();
@@ -459,7 +460,8 @@ export class ProofPublishingService {
 
   /**
    * Offers a mandatory candidate to the private endpoint, if it can have an attempt, and waits for the result, or until
-   * another one can go. Resolves the candidate if L1 has it. What goes next has to be chosen again anyway. Never throws.
+   * another one can go. Resolves the candidate if L1 has it. What goes next has to be chosen again anyway. Never
+   * throws.
    */
   private async tryPrivately(
     privateAttempts: PrivateAttemptsLike,
@@ -515,7 +517,9 @@ export class ProofPublishingService {
     }
   }
 
-  /** Ends the wait of the drain for a private attempt if there is a candidate that would go before it, or right after. */
+  /**
+   * Ends the wait of the drain for a private attempt if there is a candidate that would go before it, or right after.
+   */
   private endAttemptIfAnotherCanGo(): void {
     if (!this.mandatoryAttempt) {
       return;
@@ -792,59 +796,14 @@ export class ProofPublishingService {
     bucket: EpochBucket,
     abandonedAccount: EthAddress | undefined,
   ): Promise<void> {
-    // Only one transaction of an account can be mined with the same nonce. A mandatory proof does not wait for the account
-    // of a discretionary one, though.
-    const attempt = this.getPendingAttempts(epoch).find(({ isDiscretionary }) => !isDiscretionary);
-    // Close to the end, a transaction that reverts because the private one landed is better than no proof.
-    const isLastChance = (winner.deadline?.getTime() ?? Infinity) - this.deps.dateProvider.now() < MIN_ORDINARY_TIME_MS;
-    let publisher: PublisherLike;
-    try {
-      publisher = await this.createPublisher(attempt?.sender, isLastChance, abandonedAccount);
-    } catch (err) {
-      if (err instanceof NoAffordablePublisherError) {
-        // The candidate may have expired or been withdrawn while the publisher was being acquired.
-        if (!bucket.candidates.has(winner.id)) {
-          return;
-        }
-        // Logged once per candidate: retrying every few seconds until a top-up or the deadline would spam errors.
-        if (!this.unaffordableCandidates.has(winner.id)) {
-          this.unaffordableCandidates.add(winner.id);
-          this.deps.metrics?.recordProofSubmissionUnaffordable();
-          this.log.error(
-            `Holding back the proof for candidate ${winner.id}: no publisher can afford submitting it, ` +
-              `${err.describeFunding()}; retrying`,
-            err,
-            {
-              candidateId: winner.id,
-              epoch: winner.epoch,
-              retryDelayMs: PUBLISHER_UNAFFORDABLE_RETRY_DELAY_MS,
-              ...err.toLogContext(),
-            },
-          );
-        }
-        this.holdBackMandatory(PUBLISHER_UNAFFORDABLE_RETRY_DELAY_MS);
-        return;
-      }
-      // Treat this as transient: the publisher pool may be temporarily exhausted
-      // (every signer busy, funding tx in flight, etc.). Leave the candidate queued and
-      // schedule another drain after a short backoff. If the failure persists past the
-      // candidate's deadline the expiry timer will resolve it as `'expired'`.
-      this.log.warn(`Failed to acquire publisher for candidate ${winner.id}; retrying`, {
-        candidateId: winner.id,
-        epoch: winner.epoch,
-        retryDelayMs: PUBLISHER_ACQUIRE_RETRY_DELAY_MS,
-        err,
-      });
-      this.holdBackMandatory(PUBLISHER_ACQUIRE_RETRY_DELAY_MS);
-      return;
-    }
-
+    const publisher = await this.acquirePublisher(winner, bucket, { preferredAccount: abandonedAccount });
     // The candidate may have been withdrawn or have expired while the publisher was being acquired.
-    if (!bucket.candidates.has(winner.id)) {
+    if (!publisher || !bucket.candidates.has(winner.id)) {
       return;
     }
 
-    this.inFlight = { id: winner.id };
+    const inFlight: InFlightCandidate = { id: winner.id };
+    this.inFlight = inFlight;
     this.log.info(`Publishing candidate ${winner.id}`, {
       candidateId: winner.id,
       epoch: winner.epoch,
@@ -864,12 +823,22 @@ export class ProofPublishingService {
     let outcome = await this.runPublish(winner, publisher);
     if (outcome === 'failed' && (hasTwin || hasPrivate)) {
       // The rollup rejects the second proof of the same checkpoints, so this one reverts if the other one landed right
-      // before, or cannot be mined if the other one used its nonce. The publisher looks for that before it sends anything.
+      // before, or cannot be mined if the other one used its nonce. The publisher looks for that before it sends
+      // anything.
       this.log.warn(`Trying candidate ${winner.id} again, since another transaction could have the same proof`, {
         candidateId: winner.id,
         epoch: winner.epoch,
       });
-      outcome = await this.runPublish(winner, publisher);
+      // The same account may not have enough ETH any more, or not for the fees that replace the other transaction.
+      const another = await this.acquirePublisher(winner, bucket, { previous: publisher });
+      if (!another) {
+        this.inFlight = undefined;
+        if (inFlight.isWithdrawn) {
+          this.resolveCandidate(bucket, winner.id, 'withdrawn');
+        }
+        return;
+      }
+      outcome = await this.runPublish(winner, another);
     }
     this.inFlight = undefined;
     this.settleWinner(bucket, winner, outcome);
@@ -880,8 +849,69 @@ export class ProofPublishingService {
   }
 
   /**
-   * Creates a publisher for a mandatory proof, over the given account if there is one, unless another one is better than
-   * none. For a proof that can go from any account, it tries the preferred one first.
+   * Chooses the account for a mandatory proof. If there is none now, holds the candidate back to try again later, and
+   * returns undefined.
+   * @param opts.preferredAccount - Account to use if it can be, for a proof that can go from any.
+   * @param opts.previous - Publisher that failed to send it, to use again if none is free. Not if none can pay.
+   */
+  private async acquirePublisher(
+    winner: PublishCandidate,
+    bucket: EpochBucket,
+    { preferredAccount, previous }: { preferredAccount?: EthAddress; previous?: PublisherLike },
+  ): Promise<PublisherLike | undefined> {
+    // Only one transaction of an account can be mined with the same nonce. A mandatory proof does not wait for the account
+    // of a discretionary one, though.
+    const attempt = this.getPendingAttempts(winner.epoch).find(({ isDiscretionary }) => !isDiscretionary);
+    // Close to the end, a transaction that reverts because the private one landed is better than no proof.
+    const isLastChance = (winner.deadline?.getTime() ?? Infinity) - this.deps.dateProvider.now() < MIN_ORDINARY_TIME_MS;
+    try {
+      return await this.createPublisher(attempt?.sender, isLastChance, preferredAccount);
+    } catch (err) {
+      if (err instanceof NoAffordablePublisherError) {
+        // The candidate may have expired or been withdrawn while the publisher was being acquired.
+        if (!bucket.candidates.has(winner.id)) {
+          return undefined;
+        }
+        // Logged once per candidate: retrying every few seconds until a top-up or the deadline would spam errors.
+        if (!this.unaffordableCandidates.has(winner.id)) {
+          this.unaffordableCandidates.add(winner.id);
+          this.deps.metrics?.recordProofSubmissionUnaffordable();
+          this.log.error(
+            `Holding back the proof for candidate ${winner.id}: no publisher can afford submitting it, ` +
+              `${err.describeFunding()}; retrying`,
+            err,
+            {
+              candidateId: winner.id,
+              epoch: winner.epoch,
+              retryDelayMs: PUBLISHER_UNAFFORDABLE_RETRY_DELAY_MS,
+              ...err.toLogContext(),
+            },
+          );
+        }
+        this.holdBackMandatory(PUBLISHER_UNAFFORDABLE_RETRY_DELAY_MS);
+        return undefined;
+      }
+      if (previous) {
+        return previous;
+      }
+      // Treat this as transient: the publisher pool may be temporarily exhausted
+      // (every signer busy, funding tx in flight, etc.). Leave the candidate queued and
+      // schedule another drain after a short backoff. If the failure persists past the
+      // candidate's deadline the expiry timer will resolve it as `'expired'`.
+      this.log.warn(`Failed to acquire publisher for candidate ${winner.id}; retrying`, {
+        candidateId: winner.id,
+        epoch: winner.epoch,
+        retryDelayMs: PUBLISHER_ACQUIRE_RETRY_DELAY_MS,
+        err,
+      });
+      this.holdBackMandatory(PUBLISHER_ACQUIRE_RETRY_DELAY_MS);
+      return undefined;
+    }
+  }
+
+  /**
+   * Creates a publisher for a mandatory proof, over the given account if there is one, unless another one is better
+   * than none. For a proof that can go from any account, it tries the preferred one first.
    */
   private async createPublisher(
     account: EthAddress | undefined,
