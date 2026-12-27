@@ -1,0 +1,78 @@
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { KeystoreManager, loadKeystores, mergeKeystores } from '@aztec-labs/node-keystore';
+import { type RelayerSettings, resolveRelayerSettings } from '@aztec-labs/relayer';
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
+import { type AztecNodeConfig, getConfigEnvVars } from './config.js';
+
+/** What the prover chart gives to the node. `spartan/scripts/prover_relayer_chart.test.sh` writes it. */
+type RenderedNode = { isProver: boolean; env: Record<string, string>; keystores: Record<string, object> };
+
+const fixtureUrl = new URL('../../fixtures/prover-relayer-chart.json', import.meta.url);
+
+describe('options of the prover node that the prover chart renders', () => {
+  const originalEnv = process.env;
+  let rendered: Record<string, RenderedNode>;
+  let keyStoreDirectory: string;
+
+  beforeAll(async () => {
+    rendered = JSON.parse(await readFile(fixtureUrl, 'utf-8'));
+  });
+
+  beforeEach(async () => {
+    keyStoreDirectory = await mkdtemp(join(tmpdir(), 'prover-chart-'));
+  });
+
+  afterEach(async () => {
+    process.env = originalEnv;
+    await rm(keyStoreDirectory, { recursive: true, force: true });
+  });
+
+  /** Reads the options and the accounts as the node does when it starts. */
+  async function readAsNode(name: string): Promise<{ config: AztecNodeConfig; settings: RelayerSettings | undefined }> {
+    const { env, isProver, keystores } = rendered[name];
+    for (const [file, content] of Object.entries(keystores)) {
+      await writeFile(join(keyStoreDirectory, file), JSON.stringify(content));
+    }
+    process.env = { NODE_ENV: 'test', ...env, KEY_STORE_DIRECTORY: keyStoreDirectory };
+    const config: AztecNodeConfig = { ...getConfigEnvVars(), enableProverNode: isProver };
+    const keyStoreManager = new KeystoreManager(mergeKeystores(loadKeystores(keyStoreDirectory)));
+    return { config, settings: resolveRelayerSettings(config, keyStoreManager) };
+  }
+
+  it.each(['off', 'sidecar'])('has no relayer with the values of %s', async name => {
+    const { settings } = await readAsNode(name);
+    expect(settings).toBeUndefined();
+  });
+
+  it.each(['scheduler', 'schedulerWithForwarder', 'schedulerWithWeb3Signer'])(
+    'proves parts of an epoch with the values of %s',
+    async name => {
+      const { config, settings } = await readAsNode(name);
+      const { env } = rendered[name];
+      expect(settings!.partialProofs!.minProfitWei).toEqual(BigInt(env.RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI));
+      expect(settings!.vault.toString()).toEqual(env.RELAYER_VAULT_ADDRESS);
+      expect(settings!.publishers).toHaveLength(2);
+      expect(config.proofSubmissionTargetAddress).toBeUndefined();
+    },
+  );
+
+  it('leaves the partial proofs to the sidecar if its scheduler is off', async () => {
+    const { config, settings } = await readAsNode('relayerWithSidecar');
+    expect(settings).toBeDefined();
+    expect(settings!.partialProofs).toBeUndefined();
+    expect(config.proofSubmissionTargetAddress).toBeDefined();
+  });
+
+  it('records the proofs through the forwarder, or else in the relayer', async () => {
+    const withForwarder = await readAsNode('schedulerWithForwarder');
+    expect(withForwarder.config.relayProofForwarderAddress).toBeInstanceOf(EthAddress);
+    expect(withForwarder.settings!.settlement.recordProofs).toBe(false);
+
+    const withoutForwarder = await readAsNode('scheduler');
+    expect(withoutForwarder.config.relayProofForwarderAddress).toBeUndefined();
+    expect(withoutForwarder.settings!.settlement.recordProofs).toBe(true);
+  });
+});

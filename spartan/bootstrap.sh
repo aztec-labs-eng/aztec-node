@@ -27,6 +27,7 @@ function build {
   denoise "terraform fmt -check -recursive ./terraform/"
   denoise ./scripts/check_env_vars.sh
   denoise ./scripts/prover_publisher_count.test.sh
+  denoise ./scripts/prover_relayer_chart.test.sh
 }
 
 function network_shaping {

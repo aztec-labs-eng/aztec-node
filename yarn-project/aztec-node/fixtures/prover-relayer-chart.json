@@ -1,0 +1,230 @@
+{
+  "off": {
+    "env": {
+      "DATA_DIRECTORY": "/data/data",
+      "PROVER_AGENT_COUNT": "0",
+      "PROVER_BROKER_HOST": "http://prover-broker.test.svc.cluster.local:8080",
+      "PROVER_REAL_PROOFS": "true",
+      "PUBLISHERS_PER_PROVER": "2",
+      "PUBLISHER_KEY_INDEX_START": "8000",
+      "WEB3_SIGNER_URL": ""
+    },
+    "isProver": true,
+    "keystores": {
+      "prover.json": {
+        "prover": {
+          "id": "0x7c5FC21681b22b16bf79CEF6d1aDBf5C09044d8A",
+          "publisher": [
+            "0x12036f7376bc8f97d68ff282495e8a683f22f3d550b678bda737393b9a75016f",
+            "0x909d3b06e0b914bd1757d710bf6446fc356a26c0eb86df3bdc3f19fced772be9"
+          ]
+        },
+        "remoteSigner": null,
+        "schemaVersion": 1
+      }
+    }
+  },
+  "relayerWithSidecar": {
+    "env": {
+      "DATA_DIRECTORY": "/data/data",
+      "PROVER_AGENT_COUNT": "0",
+      "PROVER_BROKER_HOST": "http://prover-broker.test.svc.cluster.local:8080",
+      "PROVER_NODE_DISABLE_PROOF_PUBLISH": "false",
+      "PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS": "0x4444444444444444444444444444444444444444",
+      "PROVER_REAL_PROOFS": "true",
+      "PUBLISHERS_PER_PROVER": "2",
+      "PUBLISHER_KEY_INDEX_START": "8000",
+      "RELAYER_ENABLED": "true",
+      "RELAYER_EXECUTION_ROUTE": "none",
+      "RELAYER_PARTIAL_PROOFS_ENABLED": "false",
+      "RELAYER_VAULT_ADDRESS": "0x1111111111111111111111111111111111111111",
+      "WEB3_SIGNER_URL": ""
+    },
+    "isProver": true,
+    "keystores": {
+      "prover.json": {
+        "prover": {
+          "id": "0x7c5FC21681b22b16bf79CEF6d1aDBf5C09044d8A",
+          "publisher": [
+            "0x12036f7376bc8f97d68ff282495e8a683f22f3d550b678bda737393b9a75016f",
+            "0x909d3b06e0b914bd1757d710bf6446fc356a26c0eb86df3bdc3f19fced772be9"
+          ]
+        },
+        "remoteSigner": null,
+        "schemaVersion": 1
+      },
+      "relayer.json": {
+        "relayer": {
+          "payee": "0x2222222222222222222222222222222222222222",
+          "publisher": [
+            "0x69affb505f990d0db6e1cb5983189a83ad56a44faf361747e0022b8f9244eaca",
+            "0xf6de565fccc4f8bd889962a460f6e36921233cff0eaf14ab2e56134f93f8d38e"
+          ]
+        },
+        "schemaVersion": 1
+      }
+    }
+  },
+  "scheduler": {
+    "env": {
+      "DATA_DIRECTORY": "/data/data",
+      "PROVER_AGENT_COUNT": "0",
+      "PROVER_BROKER_HOST": "http://prover-broker.test.svc.cluster.local:8080",
+      "PROVER_REAL_PROOFS": "true",
+      "PUBLISHERS_PER_PROVER": "2",
+      "PUBLISHER_KEY_INDEX_START": "8000",
+      "RELAYER_ENABLED": "true",
+      "RELAYER_EXECUTION_ROUTE": "ordinary",
+      "RELAYER_MIN_PROFIT_WEI": "1000",
+      "RELAYER_PARTIAL_PROOFS_ENABLED": "true",
+      "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI": "2000",
+      "RELAYER_VAULT_ADDRESS": "0x1111111111111111111111111111111111111111",
+      "WEB3_SIGNER_URL": ""
+    },
+    "isProver": true,
+    "keystores": {
+      "prover.json": {
+        "prover": {
+          "id": "0x7c5FC21681b22b16bf79CEF6d1aDBf5C09044d8A",
+          "publisher": [
+            "0x12036f7376bc8f97d68ff282495e8a683f22f3d550b678bda737393b9a75016f",
+            "0x909d3b06e0b914bd1757d710bf6446fc356a26c0eb86df3bdc3f19fced772be9"
+          ]
+        },
+        "remoteSigner": null,
+        "schemaVersion": 1
+      },
+      "relayer.json": {
+        "relayer": {
+          "payee": "0x2222222222222222222222222222222222222222",
+          "publisher": [
+            "0x69affb505f990d0db6e1cb5983189a83ad56a44faf361747e0022b8f9244eaca",
+            "0xf6de565fccc4f8bd889962a460f6e36921233cff0eaf14ab2e56134f93f8d38e"
+          ]
+        },
+        "schemaVersion": 1
+      }
+    }
+  },
+  "schedulerWithForwarder": {
+    "env": {
+      "DATA_DIRECTORY": "/data/data",
+      "PROVER_AGENT_COUNT": "0",
+      "PROVER_BROKER_HOST": "http://prover-broker.test.svc.cluster.local:8080",
+      "PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS": "0x3333333333333333333333333333333333333333",
+      "PROVER_REAL_PROOFS": "true",
+      "PUBLISHERS_PER_PROVER": "2",
+      "PUBLISHER_KEY_INDEX_START": "8000",
+      "RELAYER_ENABLED": "true",
+      "RELAYER_EXECUTION_ROUTE": "ordinary",
+      "RELAYER_MIN_PROFIT_WEI": "1000",
+      "RELAYER_OXIDE_ENABLED": "true",
+      "RELAYER_PARTIAL_PROOFS_ENABLED": "true",
+      "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI": "2000",
+      "RELAYER_PARTIAL_PROOFS_PROVING_TIME_S": "900",
+      "RELAYER_RECORD_PROOFS": "false",
+      "RELAYER_VAULT_ADDRESS": "0x1111111111111111111111111111111111111111",
+      "WEB3_SIGNER_URL": ""
+    },
+    "isProver": true,
+    "keystores": {
+      "prover.json": {
+        "prover": {
+          "id": "0x7c5FC21681b22b16bf79CEF6d1aDBf5C09044d8A",
+          "publisher": [
+            "0x12036f7376bc8f97d68ff282495e8a683f22f3d550b678bda737393b9a75016f",
+            "0x909d3b06e0b914bd1757d710bf6446fc356a26c0eb86df3bdc3f19fced772be9"
+          ]
+        },
+        "remoteSigner": null,
+        "schemaVersion": 1
+      },
+      "relayer.json": {
+        "relayer": {
+          "payee": "0x2222222222222222222222222222222222222222",
+          "publisher": [
+            "0x69affb505f990d0db6e1cb5983189a83ad56a44faf361747e0022b8f9244eaca",
+            "0xf6de565fccc4f8bd889962a460f6e36921233cff0eaf14ab2e56134f93f8d38e"
+          ]
+        },
+        "schemaVersion": 1
+      }
+    }
+  },
+  "schedulerWithWeb3Signer": {
+    "env": {
+      "DATA_DIRECTORY": "/data/data",
+      "PROVER_AGENT_COUNT": "0",
+      "PROVER_BROKER_HOST": "http://prover-broker.test.svc.cluster.local:8080",
+      "PROVER_REAL_PROOFS": "true",
+      "PUBLISHERS_PER_PROVER": "2",
+      "PUBLISHER_KEY_INDEX_START": "8000",
+      "RELAYER_ENABLED": "true",
+      "RELAYER_EXECUTION_ROUTE": "ordinary",
+      "RELAYER_MIN_PROFIT_WEI": "1000",
+      "RELAYER_PARTIAL_PROOFS_ENABLED": "true",
+      "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI": "2000",
+      "RELAYER_VAULT_ADDRESS": "0x1111111111111111111111111111111111111111",
+      "WEB3_SIGNER_URL": "http://signer.invalid:9000"
+    },
+    "isProver": true,
+    "keystores": {
+      "prover.json": {
+        "prover": {
+          "id": "0x7c5FC21681b22b16bf79CEF6d1aDBf5C09044d8A",
+          "publisher": [
+            "0x7e7404101caB70f9547a4cF97535439550F9C2DD",
+            "0x317364023564D6C8220FB4FE6cC1cEA422601bb9"
+          ]
+        },
+        "remoteSigner": {
+          "remoteSignerUrl": "http://signer.invalid:9000"
+        },
+        "schemaVersion": 1
+      },
+      "relayer.json": {
+        "relayer": {
+          "payee": "0x2222222222222222222222222222222222222222",
+          "publisher": [
+            {
+              "address": "0x81CbB27d5BBe2Ac6Ae0e446bc560f2751EfA2bdE",
+              "remoteSignerUrl": "http://signer.invalid:9000"
+            },
+            {
+              "address": "0x9F1A6E7C7273d2F75BCAE13D03b3dDdD2B7811Fc",
+              "remoteSignerUrl": "http://signer.invalid:9000"
+            }
+          ]
+        },
+        "schemaVersion": 1
+      }
+    }
+  },
+  "sidecar": {
+    "env": {
+      "DATA_DIRECTORY": "/data/data",
+      "PROVER_AGENT_COUNT": "0",
+      "PROVER_BROKER_HOST": "http://prover-broker.test.svc.cluster.local:8080",
+      "PROVER_NODE_DISABLE_PROOF_PUBLISH": "false",
+      "PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS": "0x4444444444444444444444444444444444444444",
+      "PROVER_REAL_PROOFS": "true",
+      "PUBLISHERS_PER_PROVER": "2",
+      "PUBLISHER_KEY_INDEX_START": "8000",
+      "WEB3_SIGNER_URL": ""
+    },
+    "isProver": true,
+    "keystores": {
+      "prover.json": {
+        "prover": {
+          "id": "0x7c5FC21681b22b16bf79CEF6d1aDBf5C09044d8A",
+          "publisher": [
+            "0x12036f7376bc8f97d68ff282495e8a683f22f3d550b678bda737393b9a75016f",
+            "0x909d3b06e0b914bd1757d710bf6446fc356a26c0eb86df3bdc3f19fced772be9"
+          ]
+        },
+        "remoteSigner": null,
+        "schemaVersion": 1
+      }
+    }
+  }
+}

@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Renders the prover chart with the relayer and with the Oxide sidecar, and checks what it accepts and rejects, run as:
+#
+#   spartan/scripts/prover_relayer_chart.test.sh            # check
+#   spartan/scripts/prover_relayer_chart.test.sh --update   # write the fixture again after a change to the chart
+#
+# The fixture has the environment and the keystores that the prover node gets. A unit test of the aztec-node package
+# reads it with the config code of the node, so that the chart cannot render options that the node rejects.
+
+spartan="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+fixture="$spartan/../yarn-project/aztec-node/fixtures/prover-relayer-chart.json"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+failures=0
+ok() { echo "ok   - $1"; }
+not_ok() {
+  echo "FAIL - $1" >&2
+  failures=$((failures + 1))
+}
+
+# What a network sets without a relayer. The mnemonic is the public one of the development tools.
+cat > "$work/base.yaml" <<'YAML'
+global:
+  aztecImage: { tag: test }
+  l1ExecutionUrls: ["http://l1.invalid"]
+node:
+  persistence: { enabled: true }
+  statefulSet:
+    volumeClaimTemplates:
+      - metadata: { name: data }
+        spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 1Gi } } }
+  node:
+    env: { KEY_INDEX_START: "7999", PUBLISHER_KEY_INDEX_START: "8000", PUBLISHERS_PER_PROVER: "2" }
+    secret:
+      mnemonic: "test test test test test test test test test test test junk"
+YAML
+
+cat > "$work/scheduler.yaml" <<'YAML'
+node:
+  node:
+    relayer:
+      enabled: true
+      vaultAddress: "0x1111111111111111111111111111111111111111"
+      payeeAddress: "0x2222222222222222222222222222222222222222"
+      executionRoute: ordinary
+      minProfitWei: "1000"
+      publisherKeyIndexStart: 9000
+      publisherCount: 2
+      partialProofs: { enabled: true, minProfitWei: "2000" }
+YAML
+
+cat > "$work/sidecar.yaml" <<'YAML'
+node:
+  node:
+    oxideSidecar:
+      enabled: true
+      image: "oxide:test"
+      manifestUrl: "http://manifest.invalid"
+      portal: "0x5555555555555555555555555555555555555555"
+      proofSubmissionTarget: "0x4444444444444444444444444444444444444444"
+      provingCostPerCheckpoint: "0"
+      minProfit: "0"
+      minProfitMarginBps: "0"
+YAML
+
+# Renders the chart to stdout. Args: names of the values files above. More values come from stdin.
+render() {
+  local name args=(--namespace test -f "$work/base.yaml")
+  for name in "$@"; do args+=(-f "$work/$name.yaml"); done
+  helm template prover "$spartan/aztec-prover-stack" "${args[@]}" -f - 2> "$work/stderr"
+}
+
+# Args: label, text that the error has to include, names of values files. More values come from stdin.
+expect_failure() {
+  local label="$1" expected="$2"
+  shift 2
+  if render "$@" > /dev/null; then
+    not_ok "$label: it rendered"
+  elif grep -qF -- "$expected" "$work/stderr"; then
+    ok "$label"
+  else
+    not_ok "$label: expected an error with '$expected', got: $(grep -v 'found symbolic link' "$work/stderr")"
+  fi
+}
+
+# Prints what the prover node gets from a rendered chart in stdin, as JSON.
+describe_node() {
+  yq -o=json -I0 '.' | jq -s '
+    (map(select(.kind == "StatefulSet" and .metadata.name == "prover-node"))[0].spec.template.spec) as $pod
+    | (map(select(.kind == "ConfigMap" and .metadata.name == "prover-node-env"))[0].data) as $config
+    | ($pod.containers | map(select(.name == "aztec"))[0]) as $node
+    | {
+        initContainers: ($pod.initContainers // [] | map(.name)),
+        containers: ($pod.containers | map(.name)),
+        isProver: ($node.command | tostring | contains("--prover-node")),
+        relayerSetup: ($pod.initContainers // [] | map(select(.name == "setup-relayer-keystore"))[0]),
+        env: ($config + ($node.env | map(select(has("value")) | { (.name): .value }) | add))
+      }'
+}
+
+# Prints the options and the keystores of the prover node, from the output of describe_node in stdin. It runs the
+# scripts of the pod, with its /shared volume in a temporary directory.
+get_node_inputs() {
+  local node shared keystores
+  node=$(cat)
+  shared=$(mktemp -d "$work/shared.XXXXXX")
+  export_env() { jq -r 'to_entries[] | "export \(.key)=\(.value | @sh)"'; }
+  (
+    export MNEMONIC="test test test test test test test test test test test junk"
+    if jq -e '.relayerSetup' <<< "$node" > /dev/null; then
+      eval "$(jq '.relayerSetup.env | map(select(has("value")) | { (.name): .value }) | add' <<< "$node" | export_env)"
+      KEY_STORE_DIRECTORY="${KEY_STORE_DIRECTORY/#\/shared/$shared}" bash -c "$(jq -r '.relayerSetup.command[2]' <<< "$node")"
+    fi
+    eval "$(jq '.env | with_entries(select(.key | test("KEY_INDEX_START$|^PUBLISHERS_PER_PROVER$|^WEB3_SIGNER_URL$")))' <<< "$node" | export_env)"
+    sed "s|/shared|$shared|g" "$spartan/aztec-node/scripts/setup-prover-keystore.sh" | bash
+  ) > "$work/setup.log" 2>&1 || {
+    cat "$work/setup.log" >&2
+    return 1
+  }
+  keystores=$(cd "$shared/config/keys" && jq -n '[inputs | { (input_filename): . }] | add' ./*.json | jq 'with_entries(.key |= ltrimstr("./"))')
+  # Only the variables of the roles in question, so that other changes to the chart do not touch the fixture.
+  jq -S --argjson keystores "$keystores" '{
+    isProver,
+    env: (.env | with_entries(select(.key | test("^(RELAYER_|PROVER_|PUBLISHER|DATA_DIRECTORY$|WEB3_SIGNER_URL$)")) | .value |= tostring)),
+    keystores: $keystores
+  }' <<< "$node"
+}
+
+# Args: label, jq condition on the output of describe_node, names of values files. More values come from stdin.
+expect_node() {
+  local label="$1" condition="$2"
+  shift 2
+  if ! render "$@" > "$work/manifest.yaml"; then
+    not_ok "$label: $(grep -v 'found symbolic link' "$work/stderr")"
+  elif describe_node < "$work/manifest.yaml" | jq -e "$condition" > /dev/null; then
+    ok "$label"
+  else
+    not_ok "$label: the rendered node does not satisfy $condition"
+  fi
+}
+
+no_relayer='(.env | keys | any(startswith("RELAYER_") or . == "PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS") | not) and (.initContainers | index("setup-relayer-keystore") | not)'
+no_sidecar='(.containers | index("oxide-relayer") | not) and (.initContainers | any(contains("oxide")) | not)'
+
+expect_node "neither is on by default" "$no_relayer and $no_sidecar" <<< '{}'
+expect_node "a relayer that is off leaves nothing" "$no_relayer and $no_sidecar" scheduler <<< 'node: { node: { relayer: { enabled: false, partialProofs: { enabled: false } } } }'
+expect_node "the sidecar works alone" "$no_relayer and (.containers | index(\"oxide-relayer\"))" sidecar <<< '{}'
+expect_node "the scheduler works alone" "$no_sidecar and .env.RELAYER_PARTIAL_PROOFS_ENABLED == \"true\" and (.initContainers | index(\"setup-relayer-keystore\"))" scheduler <<< '{}'
+expect_node "the relayer works with the sidecar if its scheduler is off" \
+  '.env.RELAYER_PARTIAL_PROOFS_ENABLED == "false" and (.containers | index("oxide-relayer"))' \
+  scheduler sidecar <<< 'node: { node: { relayer: { partialProofs: { enabled: false } } } }'
+
+expect_failure "sidecar and scheduler" "Set oxideSidecar.enabled to false to use the scheduler of the node" scheduler sidecar <<< '{}'
+expect_failure "sidecar and scheduler, with the relayer off" "oxideSidecar.enabled and relayer.partialProofs.enabled are both true" \
+  scheduler sidecar <<< 'node: { node: { relayer: { enabled: false } } }'
+expect_failure "sidecar and forwarder" "a proof forwarder would have no effect" \
+  scheduler sidecar <<< 'node: { node: { relayer: { proofForwarderAddress: "0x3333333333333333333333333333333333333333", partialProofs: { enabled: false } } } }'
+expect_failure "scheduler and proof submission target" "PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS cannot be set with" \
+  scheduler <<< 'node: { node: { env: { PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS: "0x4444444444444444444444444444444444444444" } } }'
+expect_failure "scheduler without the relayer" "relayer.partialProofs.enabled needs the relayer" \
+  scheduler <<< 'node: { node: { relayer: { enabled: false } } }'
+expect_failure "scheduler that does not say if it is on" "relayer.partialProofs.enabled is required with the relayer" \
+  scheduler <<< 'node: { node: { relayer: { partialProofs: { enabled: null } } } }'
+expect_failure "scheduler that nothing records" "Set relayer.proofForwarderAddress, or remove relayer.recordProofs" \
+  scheduler <<< 'node: { node: { relayer: { recordProofs: false } } }'
+expect_failure "scheduler with one prover publisher" "Set PUBLISHERS_PER_PROVER to 2 or more" \
+  scheduler <<< 'node: { node: { env: { PUBLISHERS_PER_PROVER: "1" }, relayer: { publisherCount: 1 } } }'
+expect_failure "scheduler that does not publish" "Set PROVER_NODE_DISABLE_PROOF_PUBLISH to false" \
+  scheduler <<< 'node: { node: { env: { PROVER_NODE_DISABLE_PROOF_PUBLISH: "true" } } }'
+expect_failure "no minimum profit of a partial proof" "relayer.partialProofs.minProfitWei requires an explicit nonnegative integer" \
+  scheduler <<< 'node: { node: { relayer: { partialProofs: { minProfitWei: null } } } }'
+expect_failure "no minimum profit of an execution" "relayer.minProfitWei requires an explicit nonnegative integer" \
+  scheduler <<< 'node: { node: { relayer: { minProfitWei: null } } }'
+expect_failure "no vault" "relayer.vaultAddress is required" scheduler <<< 'node: { node: { relayer: { vaultAddress: null } } }'
+expect_failure "address that is not one" "relayer.payeeAddress must be a nonzero Ethereum address" \
+  scheduler <<< 'node: { node: { relayer: { payeeAddress: "0x1234" } } }'
+expect_failure "accounts of the prover" "include some of the publishers of the prover, 8000 to 8001" \
+  scheduler <<< 'node: { node: { relayer: { publisherKeyIndexStart: 8001 } } }'
+expect_failure "account of the prover ID" "include that of the prover ID, 7999" \
+  scheduler <<< 'node: { node: { relayer: { publisherKeyIndexStart: 7998 } } }'
+expect_failure "private route without a secret" "Add the name of that Secret to node.envFrom.secrets" \
+  scheduler <<< 'node: { node: { relayer: { executionRoute: private } } }'
+expect_failure "secret in the values" "relayer.env.RELAYER_SCREENING_API_KEY can hold a secret" \
+  scheduler <<< 'node: { node: { relayer: { env: { RELAYER_SCREENING_API_KEY: "abc" } } } }'
+expect_failure "setting of the relayer in node.env" "set RELAYER_PARTIAL_PROOFS_ENABLED through node.relayer" \
+  sidecar <<< 'node: { node: { env: { RELAYER_PARTIAL_PROOFS_ENABLED: "true" } } }'
+expect_failure "misspelled setting" "relayer.partialProof is not a setting" \
+  scheduler <<< 'node: { node: { relayer: { partialProof: { enabled: true } } } }'
+
+inputs() {
+  local name="$1"
+  shift
+  render "$@" > "$work/manifest.yaml"
+  describe_node < "$work/manifest.yaml" | get_node_inputs | jq --arg name "$name" '{ ($name): . }'
+}
+{
+  inputs off <<< '{}'
+  inputs sidecar sidecar <<< '{}'
+  inputs relayerWithSidecar scheduler sidecar <<< 'node: { node: { relayer: { executionRoute: none, minProfitWei: null, partialProofs: { enabled: false, minProfitWei: null } } } }'
+  inputs scheduler scheduler <<< '{}'
+  inputs schedulerWithForwarder scheduler <<< 'node: { node: { relayer: { recordProofs: false, proofForwarderAddress: "0x3333333333333333333333333333333333333333", partialProofs: { provingTimeSeconds: 900 }, env: { RELAYER_OXIDE_ENABLED: true } } } }'
+  inputs schedulerWithWeb3Signer scheduler <<< 'node: { node: { env: { WEB3_SIGNER_URL: "http://signer.invalid:9000" } } }'
+} | jq -S -s 'add' > "$work/fixture.json"
+
+if [[ "${1:-}" == "--update" ]]; then
+  mkdir -p "$(dirname "$fixture")"
+  cp "$work/fixture.json" "$fixture"
+  echo "Wrote $fixture"
+elif diff -u <(jq -S . "$fixture") "$work/fixture.json" >&2; then
+  ok "the fixture that the node is tested with has what the chart renders"
+else
+  not_ok "the chart renders something else than the fixture that the node is tested with. Run this script with --update, and then the test of aztec-node that reads it"
+fi
+
+if (( failures > 0 )); then
+  echo "$failures check(s) failed" >&2
+  exit 1
+fi
+echo "All checks of the relayer in the prover chart passed"
