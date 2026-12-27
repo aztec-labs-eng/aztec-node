@@ -259,10 +259,11 @@ export class L1BundleJournal {
     if (isUsedForGood) {
       return state;
     }
-    const isSameChain = state.type === 'replaced' && (await view.getBlockHash(state.blockNumber)) === state.blockHash;
-    const { blockNumber, blockHash } = isSameChain
-      ? state
-      : { blockNumber: view.block.number, blockHash: view.block.hash };
+    // An RPC can lack a receipt for a while, so a transaction that was mined still is while the chain has its block.
+    if (state.type !== 'pending' && (await view.getBlockHash(state.blockNumber)) === state.blockHash) {
+      return { ...state, irreversible: state.blockNumber <= finalizedBlockNumber };
+    }
+    const { number: blockNumber, hash: blockHash } = view.block;
     return { type: 'replaced', irreversible: blockNumber <= finalizedBlockNumber, blockNumber, blockHash };
   }
 

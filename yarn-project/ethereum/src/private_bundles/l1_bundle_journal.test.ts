@@ -253,6 +253,28 @@ describe('L1BundleJournal', () => {
       expect(getStates('a')).toEqual(['mined', 'pending']);
     });
 
+    it('keeps a transaction as mined while its block is in the chain, even if its receipt goes missing', async () => {
+      await mine({ tx: proof });
+      const { state } = journal.getBundles()[0].transactions[0];
+      l1.hiddenReceipts.add(proof.hash);
+      await mine();
+      await restart();
+      expect(journal.getBundles()[0].transactions[0].state).toEqual(state);
+
+      l1.finalize();
+      await reconcile();
+      expect(journal.getBundles()[0].transactions[0].state).toEqual({ ...state, irreversible: true });
+    });
+
+    it('does not keep a transaction as mined without a receipt once a reorg takes its block', async () => {
+      await mine({ tx: proof });
+      l1.hiddenReceipts.add(proof.hash);
+      l1.reorgTo(l1.head.number - 1n);
+      const replacement = await signBundleTransaction(prover, { data: TEST_PROOF_DATA, nonce: 5, gas: 1n });
+      await mine({ tx: replacement });
+      expect(getStates('a')).toEqual(['replaced', 'pending']);
+    });
+
     it('starts to count again if a reorg replaces the block where the nonce was seen used', async () => {
       const replacement = await signBundleTransaction(prover, { data: TEST_PROOF_DATA, nonce: 5, gas: 1n });
       await mine({ tx: replacement });
