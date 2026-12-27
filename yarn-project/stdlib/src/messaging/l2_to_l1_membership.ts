@@ -266,7 +266,44 @@ export function computeL2ToL1MembershipWitnessFromMessagesInEpoch(
   txIndex: number,
   messageIndexInTx?: number,
 ): { root: Fr; leafIndex: bigint; siblingPath: SiblingPath<number> } {
-  const messagesInTx = messagesInEpoch[checkpointIndex][blockIndex][txIndex];
+  const checkpointOutHashes = messagesInEpoch.map((messagesInCheckpoint, i) =>
+    i === checkpointIndex ? Fr.ZERO : Fr.fromBuffer(buildCheckpointTree(messagesInCheckpoint).getRoot()),
+  );
+  return computeL2ToL1MembershipWitnessFromCheckpoint(
+    messagesInEpoch[checkpointIndex],
+    checkpointOutHashes,
+    message,
+    checkpointIndex,
+    blockIndex,
+    txIndex,
+    messageIndexInTx,
+  );
+}
+
+/**
+ * Computes a membership witness like {@link computeL2ToL1MembershipWitnessFromMessagesInEpoch}, but only from the
+ * messages of the checkpoint that has the message. The caller has to check the root, since it depends on the out hashes.
+ *
+ * @param messagesInCheckpoint - The messages of that checkpoint, organized as blocks → txs → messages.
+ * @param checkpointOutHashes - The out hashes of the checkpoints that the root covers, from the first one of the epoch.
+ *   The one at `checkpointIndex` is not read, but computed from the messages.
+ * @param message - The message hash to prove membership of.
+ * @param checkpointIndex - Index of the checkpoint within the epoch.
+ * @param blockIndex - Index of the block within the checkpoint.
+ * @param txIndex - Index of the transaction within the block.
+ * @param messageIndexInTx - Optional index of the message within the transaction's messages.
+ *   If not provided, the message is found by scanning (throws if duplicates exist within the tx).
+ */
+export function computeL2ToL1MembershipWitnessFromCheckpoint(
+  messagesInCheckpoint: Fr[][][],
+  checkpointOutHashes: Fr[],
+  message: Fr,
+  checkpointIndex: number,
+  blockIndex: number,
+  txIndex: number,
+  messageIndexInTx?: number,
+): { root: Fr; leafIndex: bigint; siblingPath: SiblingPath<number> } {
+  const messagesInTx = messagesInCheckpoint[blockIndex][txIndex];
   const resolvedMessageIndex = resolveMessageIndex(messagesInTx, message, messageIndexInTx);
 
   // Build the tx tree.
@@ -275,31 +312,24 @@ export function computeL2ToL1MembershipWitnessFromMessagesInEpoch(
   const pathToMessageInTxSubtree = txTree.getSiblingPathByLeafIndex(resolvedMessageIndex);
 
   // Build the tree of the block containing the target message.
-  const blockTree = buildBlockTree(messagesInEpoch[checkpointIndex][blockIndex]);
+  const blockTree = buildBlockTree(messagesInCheckpoint[blockIndex]);
   // Get the sibling path of the tx out hash in the block tree.
   const pathToTxOutHashInBlockTree = blockTree.getSiblingPathByLeafIndex(txIndex);
 
   // Build the tree of the checkpoint containing the target message.
-  const checkpointTree = buildCheckpointTree(messagesInEpoch[checkpointIndex]);
+  const checkpointTree = buildCheckpointTree(messagesInCheckpoint);
   // Get the sibling path of the block out hash in the checkpoint tree.
   const pathToBlockOutHashInCheckpointTree = checkpointTree.getSiblingPathByLeafIndex(blockIndex);
 
-  // Compute the out hashes of all checkpoints in the epoch.
-  let checkpointOutHashes = messagesInEpoch.map((messagesInCheckpoint, i) => {
-    if (i === checkpointIndex) {
-      return checkpointTree.getRoot();
-    }
-    return buildCheckpointTree(messagesInCheckpoint).getRoot();
-  });
-  // Pad to OUT_HASH_TREE_LEAF_COUNT with zeros.
-  checkpointOutHashes = checkpointOutHashes.concat(
-    times(OUT_HASH_TREE_LEAF_COUNT - messagesInEpoch.length, () => Buffer.alloc(32)),
-  );
+  // Pad the out hashes of the checkpoints to OUT_HASH_TREE_LEAF_COUNT with zeros.
+  const epochLeaves = checkpointOutHashes
+    .map((outHash, i) => (i === checkpointIndex ? checkpointTree.getRoot() : outHash.toBuffer()))
+    .concat(times(OUT_HASH_TREE_LEAF_COUNT - checkpointOutHashes.length, () => Buffer.alloc(32)));
 
   // Build the epoch tree with all the checkpoint out hashes, including the padded zeros.
   // Note: The epoch tree is actually a balanced tree, but we use an unbalanced tree calculator here to avoid turning
   // this function into async.
-  const epochTree = UnbalancedMerkleTreeCalculator.create(checkpointOutHashes);
+  const epochTree = UnbalancedMerkleTreeCalculator.create(epochLeaves);
   // Get the sibling path of the checkpoint out hash in the epoch tree.
   const pathToCheckpointOutHashInEpochTree = epochTree.getSiblingPathByLeafIndex(checkpointIndex);
 
