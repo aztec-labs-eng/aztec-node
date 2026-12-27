@@ -756,6 +756,7 @@ With `RELAYER_PARTIAL_PROOFS_ENABLED`, the relayer asks the prover of its node t
 - **A prover node in the same node.** One in another process is not supported: its API cannot stop a transaction that does not pay any more.
 - **Two publisher accounts or more for the prover**, with enough ETH for a proof each. One always stays free for the proofs that the node has to send. With a single account, the relayer logs a warning and asks for nothing.
 - Something that records the proofs in the vault: `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS`, which costs less, or `RELAYER_RECORD_PROOFS`.
+- **A proving broker of this version or later**, if it runs apart from the prover node. Update the broker first, and then the prover node. An older broker does not keep the jobs of these proofs behind the mandatory ones, so they can delay the proofs that the node has to send.
 
 The proofs of whole epochs, and those that an operator asks for, do not depend on this and never wait for it. The [README of the prover node](../prover-node/README.md#discretionary-proofs) says how.
 

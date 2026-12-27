@@ -367,7 +367,8 @@ A discretionary proof never delays or replaces a mandatory one:
   it and sends the mandatory one. If that fails, the node tries once more, and finds out if the other one had landed.
 - **Agents.** Its top-tree jobs go behind every other job in the broker, of any epoch. If a mandatory session needs one of
   them, the job gets the priority of that session. An agent does not leave a job that it has started, so a mandatory job
-  can wait for as long as one top-tree job takes. The block-level jobs are the same ones that the whole epoch needs.
+  can wait for as long as one top-tree job takes. The block-level jobs are the same ones that the whole epoch needs. This
+  needs a broker that knows the priority of these jobs, so if it runs apart, update it before the prover node.
 - **Publishing.** The publishing service sends it next to its queue, and only when no mandatory proof is ready. It does
   not count when the service chooses the longest proof of an epoch.
 - **Accounts.** It is only sent if another publisher account is idle and can pay for a mandatory proof. So the node needs

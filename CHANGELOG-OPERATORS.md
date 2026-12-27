@@ -88,9 +88,11 @@ A node that runs both a relayer and a prover can now prove the first checkpoints
 
 **The prover needs two publisher accounts or more**, with enough ETH for a proof each, because one always stays free for the other proofs. With a single account the relayer logs a warning and asks for nothing. It also needs `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` or `RELAYER_RECORD_PROOFS`.
 
+**If the proving broker runs apart from the prover node, update the broker first.** An older one does not keep the jobs of these proofs behind the others, so they can delay the proofs that the node has to send.
+
 A proof that someone else beats in the last moment still pays for its transaction. There are at most 3 of these proofs per epoch. The metrics `aztec.relayer.partial_proof.started_count`, `ended_count`, `expected_income` and `income` say how they go. The jobs of `prover_getJobs` have a new optional field, `isDiscretionary`, which is `true` for them.
 
-**Migration**: none. Nothing changes unless `RELAYER_PARTIAL_PROOFS_ENABLED` is set.
+**Migration**: nothing changes unless `RELAYER_PARTIAL_PROOFS_ENABLED` is set. Before you set it, update the proving broker to this version.
 
 ### A relayer in a node that also proves looks up arguments before the proof lands
 
