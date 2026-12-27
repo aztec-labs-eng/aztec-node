@@ -3,11 +3,9 @@ import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { ETH_PER_FEE_ASSET_PRECISION } from '@aztec-labs/stdlib/gas';
 import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
-import { mock } from 'jest-mock-extended';
 
-import type { CanonicalL1State } from './l1-state.js';
 import type { LatencyTip } from './latency-tips.js';
-import { type ProofOffer, ProofPricer, VAULT_GAS, projectProvenTip } from './proof-pricer.js';
+import { type ProofOffer, ProofPricer, type ProofPricingState, VAULT_GAS, projectProvenTip } from './proof-pricer.js';
 
 const GWEI = 10n ** 9n;
 /** AZTEC and ETH are worth the same here, and the protocol takes a tenth of each tip. */
@@ -40,13 +38,13 @@ describe('ProofPricer', () => {
           Promise.resolve({ fees: { maxFeePerGas: 9n * GWEI, maxPriorityFeePerGas: GWEI }, maxFeePerGas: 100n * GWEI }),
       },
     });
-    const state = mock<CanonicalL1State>({
+    const state: ProofPricingState = {
       nextBlock: { number: 1n, timestamp: 1n, baseFee },
       ethPerFeeAsset: ETH_PER_FEE_ASSET_PRECISION,
-    });
-    state.getVaultFunds.mockResolvedValue(vaultFunds);
-    state.getClaimable.mockImplementation(who => Promise.resolve(who.equals(proverId) ? owedToProver : 0n));
-    state.getTipFeeBps.mockResolvedValue(1000);
+      getVaultFunds: () => Promise.resolve(vaultFunds),
+      getClaimable: who => Promise.resolve(who.equals(proverId) ? owedToProver : 0n),
+      getTipFeeBps: () => Promise.resolve(1000),
+    };
     const open = tips.map(
       ([checkpoint, amount]): LatencyTip => ({ checkpoint: CheckpointNumber(checkpoint), amount, deadline: 100n }),
     );

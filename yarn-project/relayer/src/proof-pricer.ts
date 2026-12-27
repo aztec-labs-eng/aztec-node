@@ -49,6 +49,12 @@ export type ProofPrices = {
   getOffer: (toCheckpoint: CheckpointNumber) => ProofOffer;
 };
 
+/** The state of L1 that the price of a proof depends on. */
+export type ProofPricingState = Pick<
+  CanonicalL1State,
+  'nextBlock' | 'ethPerFeeAsset' | 'getVaultFunds' | 'getClaimable' | 'getTipFeeBps'
+>;
+
 export type ProofPricerDeps = {
   /** ID of the prover that makes the proofs. */
   proverId: EthAddress;
@@ -76,7 +82,7 @@ export class ProofPricer {
     tips: LatencyTip[],
     provenTip: CheckpointNumber,
     submission: ProofSubmissionCost,
-    state: CanonicalL1State,
+    state: ProofPricingState,
   ): Promise<ProofPrices> {
     const { recordProofs, maxGasPrice, pool } = this.deps;
     const { fees } = await pool.getFeeMarket();
@@ -112,7 +118,7 @@ export class ProofPricer {
   private async findCollectible(
     tips: LatencyTip[],
     settlementCost: bigint,
-    state: CanonicalL1State,
+    state: ProofPricingState,
   ): Promise<CollectibleTip[]> {
     const { ethPerFeeAsset } = state;
     const isWorthIt = (amount: bigint) => aztecToWei(amount, ethPerFeeAsset) > settlementCost;
