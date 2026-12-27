@@ -1,0 +1,94 @@
+import { type CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import {
+  type EpochProvingJob,
+  type EpochProvingJobEvent,
+  type EpochProvingJobSource,
+  isEpochProvingJobOver,
+} from '@aztec-labs/stdlib/interfaces/server';
+
+/**
+ * A proof that a prover is making, of the first checkpoints of an epoch. It may never land on L1, or another one may do it
+ * first, so it only helps to prepare what is checked again later.
+ */
+export type ExpectedProof = Readonly<{
+  /** Identifies what it proves. Two proofs of the same checkpoints have the same key. */
+  key: string;
+  epoch: EpochNumber;
+  fromCheckpoint: CheckpointNumber;
+  toCheckpoint: CheckpointNumber;
+  /** Root of the archive after the last checkpoint, which commits to all the blocks of the epoch until then. */
+  endArchiveRoot: Fr;
+  /** Whether the proof is done, and its transaction is next. */
+  isPublishing: boolean;
+}>;
+
+/** Follows the jobs of a prover in the same process, to know which proofs will land. */
+export class ExpectedProofs {
+  /** Jobs that are not over, by their ID. The prover limits how many there can be. */
+  private readonly jobs = new Map<string, EpochProvingJob>();
+  private stopWatching: (() => void) | undefined;
+
+  constructor(private readonly source: EpochProvingJobSource) {}
+
+  /** Starts with the jobs that already run. */
+  public start(): void {
+    this.stop();
+    const { jobs, stop } = this.source.watchJobs(event => this.onEvent(event));
+    jobs.forEach(job => this.update(job));
+    this.stopWatching = stop;
+  }
+
+  public stop(): void {
+    this.stopWatching?.();
+    this.stopWatching = undefined;
+    this.jobs.clear();
+  }
+
+  /**
+   * Returns the proofs of the jobs that are not over and know their exact range, without repetitions. The ones that end
+   * at an earlier checkpoint go first.
+   */
+  public getProofs(): ExpectedProof[] {
+    const proofs = new Map<string, ExpectedProof>();
+    for (const job of this.jobs.values()) {
+      const proof = toExpectedProof(job);
+      if (proof && !proofs.get(proof.key)?.isPublishing) {
+        proofs.set(proof.key, proof);
+      }
+    }
+    return [...proofs.values()].sort((a, b) => a.toCheckpoint - b.toCheckpoint);
+  }
+
+  private onEvent({ job }: EpochProvingJobEvent): void {
+    this.update(job);
+  }
+
+  private update(job: EpochProvingJob): void {
+    if (isEpochProvingJobOver(job)) {
+      this.jobs.delete(job.uuid);
+    } else {
+      this.jobs.set(job.uuid, job);
+    }
+  }
+}
+
+function toExpectedProof({
+  status,
+  epochNumber,
+  fromCheckpoint,
+  toCheckpoint,
+  endArchiveRoot,
+}: EpochProvingJob): ExpectedProof | undefined {
+  if (fromCheckpoint === undefined || toCheckpoint === undefined || endArchiveRoot === undefined) {
+    return undefined;
+  }
+  return Object.freeze({
+    key: `${epochNumber}:${fromCheckpoint}-${toCheckpoint}:${endArchiveRoot}`,
+    epoch: EpochNumber(epochNumber),
+    fromCheckpoint,
+    toCheckpoint,
+    endArchiveRoot,
+    isPublishing: status === 'publishing-proof',
+  });
+}

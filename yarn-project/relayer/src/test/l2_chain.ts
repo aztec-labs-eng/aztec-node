@@ -6,14 +6,17 @@ import {
   EpochNumber,
   IndexWithinCheckpoint,
   SlotNumber,
+  TreeLeafIndex,
 } from '@aztec-labs/foundation/branded-types';
+import { sha256ToField } from '@aztec-labs/foundation/crypto/sha256';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { ExecutionPayload, RelayDeployment, RelayTerms } from '@aztec-labs/relay-lib';
-import { type BlockData, BlockHash, type BlockQuery } from '@aztec-labs/stdlib/block';
+import { type BlockData, BlockHash, type BlockQuery, Body } from '@aztec-labs/stdlib/block';
 import { EmptyL1RollupConstants, type L1RollupConstants, getSlotRangeForEpoch } from '@aztec-labs/stdlib/epoch-helpers';
 import {
   type L2ToL1MembershipWitness,
+  computeCheckpointOutHash,
   computeEpochOutHash,
   computeL2ToL1MembershipWitnessFromMessagesInEpoch,
 } from '@aztec-labs/stdlib/messaging';
@@ -22,6 +25,7 @@ import { BlockHeader, type IndexedTxEffect, TxEffect, TxHash } from '@aztec-labs
 
 import type { InclusionSource } from '../lookup-inputs.js';
 import type { MessageSource } from '../message-witnesses.js';
+import type { ProjectionSource } from '../projected-witnesses.js';
 import type { RelayCandidate } from '../request.js';
 import { makeCapturedRequest } from './requests.js';
 
@@ -31,9 +35,11 @@ const EPOCH = EpochNumber(3);
  * An L2 chain whose only epoch has a transaction per block and a block per checkpoint. Finds the roots of the epoch in
  * the Outbox, as the node does.
  */
-export class TestL2Chain implements MessageSource, InclusionSource {
+export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSource {
   public provenBlock = 0;
   public finalBlock = 0;
+  /** Last block whose checkpoint is on L1. Unset if all are. */
+  public checkpointedBlock: number | undefined;
   /** Number of witnesses that were built, each of which costs the node a lot of work. */
   public witnessCount = 0;
   private readonly txs: IndexedTxEffect[] = [];
@@ -156,6 +162,35 @@ export class TestL2Chain implements MessageSource, InclusionSource {
         indexWithinCheckpoint: IndexWithinCheckpoint(0),
       },
     );
+  }
+
+  /** Returns the root of the archive after a block, which depends on all the blocks until then. */
+  public getArchiveRoot(blockNumber: number): Fr {
+    return sha256ToField(this.txs.slice(0, blockNumber).map(({ l2BlockHash }) => l2BlockHash.toBuffer()));
+  }
+
+  /** Returns the root that a proof of the first blocks has. */
+  public getRootAt(blockNumber: number): Fr {
+    return computeEpochOutHash(this.getMessages().slice(0, blockNumber));
+  }
+
+  public getCheckpointsData({ epoch }: { epoch: EpochNumber }) {
+    const txs = epoch === EPOCH ? this.txs.slice(0, this.checkpointedBlock) : [];
+    return Promise.resolve(
+      txs.map(({ data, l2BlockNumber }) => ({
+        checkpointNumber: CheckpointNumber.fromBlockNumber(l2BlockNumber),
+        header: { epochOutHash: this.getRootAt(l2BlockNumber) },
+        archive: new AppendOnlyTreeSnapshot(this.getArchiveRoot(l2BlockNumber), TreeLeafIndex(l2BlockNumber)),
+        checkpointOutHash: computeCheckpointOutHash([[data.l2ToL1Msgs]]),
+        startBlock: l2BlockNumber,
+        blockCount: 1,
+      })),
+    );
+  }
+
+  public getBlocks({ from, limit }: { from: BlockNumber; limit: number }) {
+    const txs = this.txs.slice(0, this.checkpointedBlock).slice(from - 1, from - 1 + limit);
+    return Promise.resolve(txs.map(({ data }) => ({ body: new Body([data]) })));
   }
 
   public getL1Constants(): Promise<L1RollupConstants> {
