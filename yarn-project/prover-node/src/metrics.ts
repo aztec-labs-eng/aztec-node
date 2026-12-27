@@ -18,6 +18,7 @@ import {
 import { formatEther, formatUnits } from 'viem';
 
 import type { CheckpointStore } from './checkpoint-store.js';
+import type { PrivateProofResult } from './private-attempts/private-proof-attempts.js';
 import type { SessionManager } from './session-manager.js';
 
 export class ProverNodeJobMetrics {
@@ -319,5 +320,31 @@ export class ProverNodePublisherMetrics {
     } catch {
       // ignore
     }
+  }
+}
+
+/** Telemetry of the proofs that are offered to a builder together with an exit. */
+export class PrivateProofAttemptMetrics {
+  private readonly attempts: UpDownCounter;
+
+  constructor(client: TelemetryClient) {
+    const meter = client.getMeter('ProverNodePrivateProofs');
+    this.attempts = createUpDownCounterWithDefault(meter, Metrics.PROVER_NODE_PRIVATE_PROOF_ATTEMPT_COUNT, {
+      [Attributes.STATUS]: [
+        'published',
+        'already-submitted',
+        'not-sent',
+        'refused',
+        'not-included',
+        'reverted',
+        'abandoned',
+        'not-recorded',
+      ],
+    });
+  }
+
+  /** Counts an attempt by its result, or by the reason if it missed. */
+  public recordAttempt(result: PrivateProofResult): void {
+    this.attempts.add(1, { [Attributes.STATUS]: result.type === 'missed' ? result.reason : result.type });
   }
 }

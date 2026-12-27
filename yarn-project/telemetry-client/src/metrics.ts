@@ -1424,6 +1424,12 @@ export const PROVER_NODE_CHECKPOINT_PROVING_DURATION: MetricDefinition = {
   unit: 'ms',
   valueType: ValueType.INT,
 };
+export const PROVER_NODE_PRIVATE_PROOF_ATTEMPT_COUNT: MetricDefinition = {
+  name: 'aztec.prover_node.private_proof_attempt.count',
+  description:
+    'Proofs that could go to a builder with an exit first, by result: published, already-submitted, not-sent, or why it missed',
+  valueType: ValueType.INT,
+};
 export const PROVER_NODE_ACTIVE_CHECKPOINTS: MetricDefinition = {
   name: 'aztec.prover_node.active_checkpoints',
   description: 'Current number of canonical CheckpointProvers in the store (i.e. checkpoints currently being proven)',

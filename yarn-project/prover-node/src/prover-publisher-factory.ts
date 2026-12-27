@@ -1,5 +1,5 @@
 import type { RollupContract } from '@aztec-labs/ethereum/contracts';
-import type { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { L1TxUtils, SendCostRequirement } from '@aztec-labs/ethereum/l1-tx-utils';
 import type { PublisherFilter, PublisherLease, PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
@@ -14,11 +14,24 @@ import { RelayProofForwarderChecker } from './relay-proof-forwarder.js';
 /** Time to start sending a proof from an account after taking it. */
 const SPARE_PUBLISHER_LEASE_MS = 60_000;
 
-/** A publisher for one discretionary proof, over an account that no other proof uses until it is released. */
+/**
+ * Balance that an account needs for a private attempt. Twice that of a proof, since the ordinary transaction that replaces
+ * a private one pays a higher fee.
+ */
+const PRIVATE_ATTEMPT_REQUIREMENT: SendCostRequirement = {
+  ...SUBMIT_EPOCH_PROOF_REQUIREMENT,
+  gasLimit: SUBMIT_EPOCH_PROOF_GAS * 2n,
+};
+
+/** A publisher for one proof, over an account that no other proof uses until it is released. */
 export type SparePublisher = {
   publisher: ProverNodePublisher;
   release: () => void;
 };
+
+function hasPrivateTransaction(publisher: L1TxUtils): boolean {
+  return publisher.getPrivateTransaction() !== undefined;
+}
 
 export class ProverPublisherFactory {
   private readonly forwarderChecker: RelayProofForwarderChecker | undefined;
@@ -68,16 +81,61 @@ export class ProverPublisherFactory {
   }
 
   /**
-   * Creates a new Prover Publisher instance.
+   * Creates a new Prover Publisher instance. An account with a transaction in a private channel is only used if no other
+   * can be, since the new transaction replaces that one.
    * @param opts.requireAffordableSubmission - Only select a publisher that can afford submitting an epoch proof, and
    *   throw NoAffordablePublisherError if none can.
+   * @param opts.account - The only account to use. Throws if it is busy.
    * @returns A new ProverNodePublisher instance.
    */
-  public async create(opts?: { requireAffordableSubmission?: boolean }): Promise<ProverNodePublisher> {
-    const l1Publisher = await this.deps.publisherManager.getAvailablePublisher(undefined, {
-      requirement: opts?.requireAffordableSubmission ? SUBMIT_EPOCH_PROOF_REQUIREMENT : undefined,
+  public async create(opts?: {
+    requireAffordableSubmission?: boolean;
+    account?: EthAddress;
+  }): Promise<ProverNodePublisher> {
+    const { publisherManager } = this.deps;
+    const requirement = opts?.requireAffordableSubmission ? SUBMIT_EPOCH_PROOF_REQUIREMENT : undefined;
+    const account = opts?.account;
+    if (account) {
+      const isAccount = (publisher: L1TxUtils) => publisher.getSenderAddress().equals(account);
+      return this.createWith(await publisherManager.getAvailablePublisher(isAccount, { requirement }));
+    }
+    let hasPrivate = false;
+    const isUntied = (publisher: L1TxUtils) => {
+      const isTied = hasPrivateTransaction(publisher);
+      hasPrivate ||= isTied;
+      return !isTied;
+    };
+    try {
+      return this.createWith(await publisherManager.getAvailablePublisher(isUntied, { requirement }));
+    } catch (err) {
+      if (!hasPrivate) {
+        throw err;
+      }
+      return this.createWith(await publisherManager.getAvailablePublisher(undefined, { requirement }));
+    }
+  }
+
+  /** Returns one of the accounts, or undefined if the node does not have it any more. */
+  public findAccountByAddress(address: EthAddress): L1TxUtils | undefined {
+    return this.deps.publisherManager.findPublisher(address);
+  }
+
+  /** Returns the addresses of the accounts that send proofs. */
+  public getAccounts(): EthAddress[] {
+    return this.deps.publisherManager.getAddresses();
+  }
+
+  /**
+   * Creates a publisher for a private attempt of a mandatory proof, over an account that no other proof uses until it is
+   * released. It can pay for the transaction, and for the ordinary one that replaces it. Returns undefined if there is none.
+   */
+  public async tryCreateForPrivateAttempt(): Promise<SparePublisher | undefined> {
+    const lease = await this.deps.publisherManager.tryAcquireLease({
+      requirement: PRIVATE_ATTEMPT_REQUIREMENT,
+      expiresInMs: SPARE_PUBLISHER_LEASE_MS,
+      filter: publisher => !hasPrivateTransaction(publisher),
     });
-    return this.createWith(l1Publisher);
+    return lease && this.startSpare(lease);
   }
 
   /**
@@ -86,9 +144,10 @@ export class ProverPublisherFactory {
    */
   public async tryCreateSpare(): Promise<SparePublisher | undefined> {
     const lease = await this.tryLeaseSpareAccount();
-    if (!lease) {
-      return undefined;
-    }
+    return lease && this.startSpare(lease);
+  }
+
+  private startSpare(lease: PublisherLease<L1TxUtils>): SparePublisher {
     lease.startSigning();
     return { publisher: this.createWith(lease.publisher), release: () => lease.release() };
   }
@@ -102,7 +161,10 @@ export class ProverPublisherFactory {
     const reserved = await this.findReservedAccount();
     // Without a lease, which would keep a mandatory proof from using the account in the meantime.
     const spare =
-      reserved && (await this.findAccount(account => account !== reserved && publisherManager.isLeasable(account)));
+      reserved &&
+      (await this.findAccount(
+        account => account !== reserved && !hasPrivateTransaction(account) && publisherManager.isLeasable(account),
+      ));
     if (!spare) {
       return undefined;
     }
@@ -118,7 +180,7 @@ export class ProverPublisherFactory {
       (await this.deps.publisherManager.tryAcquireLease({
         requirement: SUBMIT_EPOCH_PROOF_REQUIREMENT,
         expiresInMs: SPARE_PUBLISHER_LEASE_MS,
-        filter: publisher => publisher !== reserved,
+        filter: publisher => publisher !== reserved && !hasPrivateTransaction(publisher),
       }))
     );
   }
@@ -129,7 +191,9 @@ export class ProverPublisherFactory {
     return reserved && this.deps.publisherManager.isLeasable(reserved) ? reserved : undefined;
   }
 
-  private async findAccount(filter?: PublisherFilter<L1TxUtils>): Promise<L1TxUtils | undefined> {
+  private async findAccount(
+    filter: PublisherFilter<L1TxUtils> = account => !hasPrivateTransaction(account),
+  ): Promise<L1TxUtils | undefined> {
     try {
       const requirement = SUBMIT_EPOCH_PROOF_REQUIREMENT;
       return await this.deps.publisherManager.getAvailablePublisher(filter, { requirement });

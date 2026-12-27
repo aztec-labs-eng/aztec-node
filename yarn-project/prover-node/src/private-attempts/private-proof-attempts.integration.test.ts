@@ -1,0 +1,734 @@
+import { getPublicClient } from '@aztec-labs/ethereum/client';
+import type { ExitPlanner, IL1BundleStore, PlannedBundle, PlannedProof } from '@aztec-labs/ethereum/private-bundles';
+import { FakeBundleBuilder, type ReceivedBundle, signBundleTransaction } from '@aztec-labs/ethereum/test';
+import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
+import { BlockNumber, CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { sleep } from '@aztec-labs/foundation/sleep';
+import { createL1BundleStore } from '@aztec-labs/node-lib/factories';
+import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
+import { jest } from '@jest/globals';
+import { mkdtemp, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { type Hex, keccak256, parseEther } from 'viem';
+import { type PrivateKeyAccount, generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { foundry } from 'viem/chains';
+
+import type { PublishCandidate } from '../proof-publishing-service.js';
+import { TEST_SUBMISSION_WINDOW_MS, TestProofPublisher } from '../test/proof_publisher.js';
+import { RollupWithCheckpoints } from '../test/rollup_with_checkpoints.js';
+import type { IPrivateProofAttemptStore } from './attempt.js';
+import type { PrivateProofAttemptsDeps } from './private-proof-attempts.js';
+import { createPrivateProofAttemptStore } from './store.js';
+
+/** Code that returns zero, as a verifier does with a wrong proof. */
+const RETURN_FALSE = '0x60206000f3';
+const CHECKPOINTS = 3;
+const SLOT_SECONDS = 12;
+
+jest.setTimeout(180_000);
+
+/** The exit of a relayer that never fails to plan one, unless a test says so. */
+class TestPlanner implements ExitPlanner {
+  public readonly planned: { proof: PlannedProof; bundle: PlannedBundle }[] = [];
+  public hasExit = true;
+  public overrides: { to?: Hex; data?: Hex; maxPriorityFeePerGas?: bigint } = {};
+  public before: () => Promise<void> | void = () => {};
+  public readonly account: PrivateKeyAccount = privateKeyToAccount(generatePrivateKey());
+
+  public async planExits(proof: PlannedProof, bundle: PlannedBundle) {
+    this.planned.push({ proof, bundle });
+    await this.before();
+    if (!this.hasExit) {
+      return [];
+    }
+    const { maxFeePerGas } = proof;
+    const exit = { data: '0x' as const, nonce: 0, maxFeePerGas, maxPriorityFeePerGas: 0n, ...this.overrides };
+    const { serializedTransaction } = await signBundleTransaction(this.account, exit);
+    return [{ serializedTransaction, isRecorded: () => true }];
+  }
+}
+
+// Uses the real service, publishers, journals and transport, over a real rollup, with stores on disk. Only the builder and
+// the planner are fake. Nothing is mined unless a test does it.
+describe('private attempts of proofs', () => {
+  let chain: RollupWithCheckpoints;
+  let client: ViemPublicClient;
+  let builder: FakeBundleBuilder;
+  let planner: TestPlanner;
+  let snapshot: Hex;
+  let prover: EthAddress;
+  let keys: Hex[];
+  let dataDirectory: string;
+  let node: TestProofPublisher | undefined;
+  let deadline: Date;
+  /** What the archiver says that L1 has proven, if it is behind. */
+  let syncedCheckpoint: CheckpointNumber | undefined;
+
+  const startNode = async (overrides?: Partial<PrivateProofAttemptsDeps>) => {
+    const getSyncedProvenCheckpoint = async () => syncedCheckpoint ?? (await getProven());
+    const options = { chain, builder, planner, keys, dataDirectory, overrides, getSyncedProvenCheckpoint };
+    return (node = await TestProofPublisher.start(options));
+  };
+
+  const restartNode = async (overrides?: Partial<PrivateProofAttemptsDeps>) => {
+    await node!.stop();
+    return await startNode(overrides);
+  };
+
+  const makeCandidate = async (
+    length = CHECKPOINTS,
+    overrides: Partial<PublishCandidate> = {},
+  ): Promise<PublishCandidate> => {
+    const { epochNumber: epoch, ...proof } = await chain.makeProof(length, prover);
+    return {
+      id: `proof-of-${length}`,
+      epoch,
+      startBlock: BlockNumber(1),
+      endBlock: BlockNumber(length),
+      deadline,
+      ...proof,
+      ...overrides,
+    };
+  };
+
+  const submit = async (length?: number, overrides?: Partial<PublishCandidate>) => {
+    const candidate = await makeCandidate(length, overrides);
+    // Not awaited here, since a test has to mine for it to resolve.
+    return { outcome: node!.service.submit(candidate), candidate };
+  };
+
+  const waitForBundle = async (): Promise<ReceivedBundle> => {
+    await retryFastUntil(() => builder.bundles.length > 0, 'a bundle', 30);
+    return builder.bundles[0];
+  };
+
+  const getPool = async (address: EthAddress) =>
+    (await chain.cheatCodes.getTxPoolContents()).filter(({ from }) => EthAddress.fromString(from).equals(address));
+
+  /** Waits for the ordinary transaction, which is in the public pool. */
+  const waitForOrdinary = async (account = node!.accounts[0]) => {
+    const address = account.getSenderAddress();
+    await retryFastUntil(async () => (await getPool(address)).length > 0, 'the ordinary transaction', 60);
+    const [transaction] = await getPool(address);
+    return transaction;
+  };
+
+  const mine = () => chain.cheatCodes.evmMine();
+  const getProven = () => chain.rollup.getProvenCheckpointNumber();
+  const getNonce = (address: EthAddress) =>
+    chain.client.getTransactionCount({ address: address.toString(), blockTag: 'latest' });
+  const getStatus = (transaction: Hex) =>
+    chain.client.getTransactionReceipt({ hash: keccak256(transaction) }).then(
+      ({ status }) => status,
+      () => undefined,
+    );
+  const waitForNoPending = () => retryFastUntil(() => node!.attempts.getPending().length === 0, 'the nonce to be used');
+
+  /** Checks that the ordinary transaction can only be mined instead of the one in the bundle. */
+  const expectReplacement = async () => {
+    const [{ proof }] = planner.planned;
+    const ordinary = await waitForOrdinary();
+    expect(Number(ordinary.nonce)).toEqual(0);
+    expect(BigInt(ordinary.maxFeePerGas!)).toBeGreaterThan(proof.maxFeePerGas);
+    expect(BigInt(ordinary.maxPriorityFeePerGas!)).toBeGreaterThan(proof.maxPriorityFeePerGas);
+    return ordinary;
+  };
+
+  beforeAll(async () => {
+    chain = await RollupWithCheckpoints.start(CHECKPOINTS);
+    client = getPublicClient({ l1RpcUrls: [chain.rpcUrl], l1ChainId: foundry.id });
+  });
+
+  afterAll(async () => {
+    await chain?.stop();
+  });
+
+  beforeEach(async () => {
+    const { cheatCodes, dateProvider } = chain;
+    snapshot = await cheatCodes.rpcCall('evm_snapshot', []);
+    await cheatCodes.setAutomine(false, { silent: true });
+    dataDirectory = await mkdtemp(join(tmpdir(), 'private-attempts-'));
+    builder = await FakeBundleBuilder.start({ client, cheatCodes });
+    planner = new TestPlanner();
+    prover = EthAddress.random();
+    syncedCheckpoint = undefined;
+    keys = [generatePrivateKey()];
+    await cheatCodes.setBalance(EthAddress.fromString(planner.account.address), parseEther('10'));
+    dateProvider.setTime(Number((await client.getBlock()).timestamp) * 1000);
+    deadline = new Date(dateProvider.now() + TEST_SUBMISSION_WINDOW_MS);
+    await fund();
+  });
+
+  afterEach(async () => {
+    await node?.stop();
+    node = undefined;
+    await builder.stop();
+    await rm(dataDirectory, { recursive: true });
+    await chain.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
+    await chain.cheatCodes.setAutomine(true, { silent: true });
+    await chain.cheatCodes.rpcCall('evm_revert', [snapshot]);
+  });
+
+  const fund = async () => {
+    for (const key of keys) {
+      const address = EthAddress.fromString(privateKeyToAccount(key).address);
+      await chain.cheatCodes.setBalance(address, parseEther('10'));
+    }
+  };
+
+  describe('when the block has the proof', () => {
+    beforeEach(() => startNode());
+
+    it('publishes the proof and the exit in one block, and sends nothing else', async () => {
+      const { outcome } = await submit();
+      const bundle = await waitForBundle();
+      await expect(builder.mineHonestly(bundle)).resolves.toHaveLength(2);
+      await expect(outcome).resolves.toEqual('published');
+      await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+      const [proof, exit] = await Promise.all(
+        bundle.txs.map(tx => chain.client.getTransactionReceipt({ hash: keccak256(tx) })),
+      );
+      expect(exit.blockHash).toEqual(proof.blockHash);
+      expect(exit.transactionIndex).toBeGreaterThan(proof.transactionIndex);
+      await expect(getPool(node!.accounts[0].getSenderAddress())).resolves.toEqual([]);
+      expect(node!.attempts.getPending()).toEqual([]);
+      expect(builder.bundles).toHaveLength(1);
+    });
+
+    it('publishes the proof alone if the exit fails', async () => {
+      planner.overrides = { to: chain.rollup.address, data: '0x12345678' };
+      const { outcome } = await submit();
+      const bundle = await waitForBundle();
+      await expect(builder.mineHonestly(bundle)).resolves.toEqual([keccak256(bundle.txs[0])]);
+      await expect(outcome).resolves.toEqual('published');
+      await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+    });
+
+    it('publishes the proof if the exit is mined before it', async () => {
+      planner.overrides = { maxPriorityFeePerGas: 10n ** 9n };
+      const { outcome } = await submit();
+      const [proof, exit] = (await waitForBundle()).txs;
+      await builder.mine(exit);
+      await builder.mine(proof);
+      await expect(outcome).resolves.not.toEqual('failed');
+      await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+      await expect(getNonce(node!.accounts[0].getSenderAddress())).resolves.toEqual(1);
+    });
+
+    it.each([
+      ['answers late', () => sleep(2000).then(() => undefined)],
+      ['never answers', () => undefined],
+      ['answers something else', () => ({ status: 500, body: 'Not now' })],
+    ])('publishes it if the endpoint %s', async (_, answer) => {
+      builder.answer = answer;
+      const { outcome } = await submit();
+      await builder.mineHonestly(await waitForBundle());
+      await expect(outcome).resolves.toEqual('published');
+      await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+    });
+  });
+
+  describe('when there is no attempt', () => {
+    const expectOrdinary = async () => {
+      const { outcome } = await submit();
+      await waitForOrdinary();
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+      expect(builder.requests).toEqual([]);
+    };
+
+    it('sends the proof without an exit, and keeps the attempt for the next one of the epoch', async () => {
+      await startNode();
+      planner.hasExit = false;
+      const first = await submit(1);
+      await waitForOrdinary();
+      await mine();
+      await expect(first.outcome).resolves.toEqual('published');
+      expect(builder.requests).toEqual([]);
+
+      planner.hasExit = true;
+      const second = await submit();
+      await builder.mineHonestly(await waitForBundle());
+      await expect(second.outcome).resolves.toEqual('published');
+    });
+
+    it('sends the proof if nobody prepares exits', async () => {
+      node = await TestProofPublisher.start({ chain, builder, keys, dataDirectory });
+      await expectOrdinary();
+    });
+
+    it('sends the proof if the planner fails', async () => {
+      planner.before = () => Promise.reject(new Error('No exits today'));
+      await startNode();
+      await expectOrdinary();
+    });
+
+    it('sends the proof if the planner takes too long', async () => {
+      planner.before = () => new Promise(() => {});
+      await startNode();
+      await expectOrdinary();
+    });
+
+    it('sends the proof if there is not enough of the window left', async () => {
+      deadline = new Date(chain.dateProvider.now() + TEST_SUBMISSION_WINDOW_MS * 0.2);
+      await startNode();
+      await expectOrdinary();
+      expect(planner.planned).toEqual([]);
+    });
+
+    it.each([
+      ['with the usual gas', 5_000_000n, 20],
+      // Enough for the account to be chosen, and not for the transaction once its gas is known.
+      ['with much more gas than usual', 8_000_000n, 900],
+    ])(
+      'sends the proof if the account cannot pay for the ordinary transaction after the attempt, %s',
+      async (_, affordableGas, gasLimitBufferPercentage) => {
+        await startNode();
+        const [account] = node!.accounts;
+        account.updateConfig({ gasLimitBufferPercentage });
+        const { maxFeePerGas } = await account.getFeesPerGas();
+        await chain.cheatCodes.setBalance(account.getSenderAddress(), affordableGas * maxFeePerGas);
+        await expectOrdinary();
+        expect(planner.planned).toEqual([]);
+      },
+    );
+
+    it('sends the proof if the stores cannot be read', async () => {
+      await startNode({ openBundleStore: () => Promise.reject(new Error('Wrong version')) });
+      await expectOrdinary();
+    });
+
+    it('sends the proof from any account if the bundle cannot be recorded, also after a restart', async () => {
+      const openBundleStore = async (): Promise<IL1BundleStore> => {
+        const store = await createL1BundleStore({ dataDirectory, dataStoreMapSizeKb: 10_000 });
+        store.saveBundles = () => Promise.reject(new Error('Disk full'));
+        return store;
+      };
+      await startNode({ openBundleStore });
+      const { outcome } = await submit(1);
+      await waitForOrdinary();
+      expect(planner.planned).toHaveLength(1);
+
+      await restartNode();
+      await expect(outcome).resolves.not.toEqual('published');
+      expect(node!.attempts.getPending()).toEqual([]);
+      await chain.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
+      await expectOrdinary();
+      expect(planner.planned).toHaveLength(1);
+    });
+
+    it('sends the proof if the attempt cannot be recorded', async () => {
+      const openAttemptStore = async (): Promise<IPrivateProofAttemptStore> => {
+        const store = await createPrivateProofAttemptStore({ dataDirectory, dataStoreMapSizeKb: 10_000 });
+        store.save = () => Promise.reject(new Error('Disk full'));
+        return store;
+      };
+      await startNode({ openAttemptStore });
+      await expectOrdinary();
+    });
+  });
+
+  describe('after a miss', () => {
+    beforeEach(() => startNode());
+
+    it('replaces the private transaction at once if the endpoint refuses the bundle', async () => {
+      builder.answer = ({ id }) => ({ status: 400, body: { jsonrpc: '2.0', id, error: { code: -32602 } } });
+      const { outcome } = await submit();
+      const [proof] = (await waitForBundle()).txs;
+      await expectReplacement();
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      await expect(builder.mine(proof)).resolves.toEqual([undefined]);
+      await waitForNoPending();
+    });
+
+    it('replaces it once the target block passes, and only then', async () => {
+      const { outcome } = await submit();
+      const bundle = await waitForBundle();
+      await expect(getPool(node!.accounts[0].getSenderAddress())).resolves.toEqual([]);
+      await mine();
+      await expectReplacement();
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      await expect(builder.mine(...bundle.txs)).resolves.toEqual([undefined, 'success']);
+      await expect(getNonce(node!.accounts[0].getSenderAddress())).resolves.toEqual(1);
+    });
+
+    it('replaces it without waiting for long if L1 has no blocks', async () => {
+      const { outcome } = await submit();
+      await waitForBundle();
+      chain.dateProvider.setTime(chain.dateProvider.now() + 6 * SLOT_SECONDS * 1000);
+      await expectReplacement();
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+    });
+
+    it('does not send the proof twice if the private transaction is mined instead of the ordinary one', async () => {
+      const { outcome } = await submit();
+      const bundle = await waitForBundle();
+      await mine();
+      await expectReplacement();
+      await chain.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
+      await expect(builder.mine(...bundle.txs)).resolves.toEqual(['success', 'success']);
+      await expect(outcome).resolves.toEqual('already-submitted');
+      await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+      await expect(getNonce(node!.accounts[0].getSenderAddress())).resolves.toEqual(1);
+      await expect(getPool(node!.accounts[0].getSenderAddress())).resolves.toEqual([]);
+    });
+
+    it('sends the proof if only the exit is mined', async () => {
+      const { outcome } = await submit();
+      const [, exit] = (await waitForBundle()).txs;
+      await expect(builder.mine(exit)).resolves.toEqual(['success']);
+      await expectReplacement();
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+    });
+
+    it('sends the proof again with the next nonce if the private transaction reverts', async () => {
+      const verifier = await chain.getVerifier();
+      const { outcome } = await submit();
+      const [proof] = (await waitForBundle()).txs;
+      const code = await chain.client.getCode({ address: verifier.toString() });
+      await chain.cheatCodes.etch(verifier, RETURN_FALSE);
+      const mined = builder.mine(proof);
+      await expect(mined).resolves.toEqual(['reverted']);
+      await chain.cheatCodes.etch(verifier, code!);
+      // The gas estimate of the first try could have seen the wrong verifier.
+      const ordinary = await waitForOrdinary();
+      expect(Number(ordinary.nonce)).toEqual(1);
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+    });
+
+    it('sends a longer proof if there is one by then', async () => {
+      const shorter = await submit(1);
+      await waitForBundle();
+      const longer = await submit(CHECKPOINTS);
+      await mine();
+      await expect(shorter.outcome).resolves.toEqual('superseded');
+      await expectReplacement();
+      await mine();
+      await expect(longer.outcome).resolves.toEqual('published');
+      await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+      expect(builder.bundles).toHaveLength(1);
+    });
+
+    it('sends nothing if another prover has proven the same meanwhile', async () => {
+      const { outcome } = await submit(1);
+      await waitForBundle();
+      const data = await chain.encodeProofOfOthers(CHECKPOINTS);
+      await chain.client.sendTransaction({ to: chain.rollup.address, data, gas: 5_000_000n });
+      await mine();
+      await expect(outcome).resolves.toEqual('superseded');
+      // Then nobody wants the private transaction, so its nonce is used for something else.
+      const transfer = await waitForOrdinary();
+      expect(BigInt(transfer.gas)).toEqual(21_000n);
+      expect(Number(transfer.nonce)).toEqual(0);
+      await mine();
+      await waitForNoPending();
+    });
+
+    it('drops a proof that was withdrawn during the attempt', async () => {
+      const { outcome, candidate } = await submit();
+      await waitForBundle();
+      node!.service.withdraw(candidate.id);
+      await mine();
+      await expect(outcome).resolves.toEqual('withdrawn');
+      await expect(getPool(node!.accounts[0].getSenderAddress())).resolves.toEqual([]);
+      expect(node!.attempts.getPending()).toHaveLength(1);
+
+      const again = await submit(CHECKPOINTS, { id: 'again' });
+      await expectReplacement();
+      await mine();
+      await expect(again.outcome).resolves.toEqual('published');
+      expect(builder.bundles).toHaveLength(1);
+    });
+
+    it('uses any account if the one of the attempt cannot pay and the window is about to close', async () => {
+      await node!.stop();
+      keys.push(generatePrivateKey());
+      await fund();
+      await startNode();
+      const { outcome } = await submit();
+      await waitForBundle();
+      const { sender } = planner.planned[0].proof;
+      const other = node!.accounts.find(account => !account.getSenderAddress().equals(sender))!;
+      await chain.cheatCodes.setBalance(sender, 0n);
+      chain.dateProvider.setTime(deadline.getTime() - 60_000);
+      await mine();
+      await waitForOrdinary(other);
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+    });
+  });
+
+  it('tries a proof of another epoch again if the private transaction took its nonce', async () => {
+    await startNode();
+    const unwanted = await makeCandidate();
+    // The rollup of the test only has one epoch, and takes a proof of the same checkpoints from another prover.
+    prover = EthAddress.random();
+    const next = await makeCandidate(CHECKPOINTS, { id: 'next', epoch: EpochNumber(1), kind: 'full' });
+    const outcomes = [node!.service.submit(unwanted), node!.service.submit(next)];
+    const [proof] = (await waitForBundle()).txs;
+    node!.service.withdraw(unwanted.id);
+    await mine();
+    await expect(outcomes[0]).resolves.toEqual('withdrawn');
+    await waitForOrdinary();
+    await chain.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
+    await expect(builder.mine(proof)).resolves.toEqual(['success']);
+    const again = await waitForOrdinary();
+    expect(Number(again.nonce)).toEqual(1);
+    await mine();
+    await expect(outcomes[1]).resolves.toEqual('published');
+  });
+
+  describe('after a restart', () => {
+    it('replaces a private transaction that can still be mined, and makes no other attempt', async () => {
+      await startNode();
+      const { outcome } = await submit();
+      const bundle = await waitForBundle();
+      await restartNode();
+      await expect(outcome).resolves.toEqual('withdrawn');
+      expect(node!.attempts.getPending()).toHaveLength(1);
+
+      const again = await submit();
+      await expectReplacement();
+      await mine();
+      await expect(again.outcome).resolves.toEqual('published');
+      await expect(builder.mine(bundle.txs[0])).resolves.toEqual([undefined]);
+      expect(builder.bundles).toHaveLength(1);
+    });
+
+    it('replaces it even if L1 could not be read when the node started', async () => {
+      await startNode();
+      await submit();
+      await waitForBundle();
+      let isDown = true;
+      const flaky = new Proxy(client, {
+        get: (target, property) =>
+          property === 'getBlock' && isDown ? () => Promise.reject(new Error('Down')) : Reflect.get(target, property),
+      });
+      await restartNode({ client: flaky });
+      expect(node!.attempts.getPending()).toHaveLength(1);
+      const { outcome } = await submit();
+      await expectReplacement();
+      isDown = false;
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+    });
+
+    it('finds the proof that was mined while it was stopped', async () => {
+      await startNode();
+      await submit();
+      const bundle = await waitForBundle();
+      await node!.stop();
+      await builder.mineHonestly(bundle);
+      await startNode();
+      expect(node!.attempts.getPending()).toEqual([]);
+      const { outcome } = await submit(CHECKPOINTS, { kind: 'partial' });
+      await expect(outcome).resolves.toEqual('superseded');
+      await expect(getPool(node!.accounts[0].getSenderAddress())).resolves.toEqual([]);
+    });
+
+    it('gives up the transaction of a proof that nobody needs', async () => {
+      await startNode();
+      await submit();
+      await waitForBundle();
+      await node!.stop();
+      const data = await chain.encodeProofOfOthers(CHECKPOINTS);
+      await chain.client.sendTransaction({ to: chain.rollup.address, data, gas: 5_000_000n });
+      await mine();
+      await startNode();
+      await mine();
+      const transfer = await waitForOrdinary();
+      expect(BigInt(transfer.gas)).toEqual(21_000n);
+      await mine();
+      await waitForNoPending();
+    });
+  });
+
+  describe('after an L1 reorg', () => {
+    const publish = async () => {
+      const { outcome } = await submit();
+      const bundle = await waitForBundle();
+      await builder.mineHonestly(bundle);
+      await expect(outcome).resolves.toEqual('published');
+      return bundle;
+    };
+    const reorgProof = async () => {
+      await chain.cheatCodes.reorgWithReplacement(1);
+      await chain.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
+      await mine();
+      await expect(getProven()).resolves.toEqual(0);
+    };
+
+    it('sends the proof again with the same nonce', async () => {
+      await startNode();
+      const [proof] = (await publish()).txs;
+      await reorgProof();
+      await expectReplacement();
+      await mine();
+      await retryFastUntil(async () => (await getProven()) === CHECKPOINTS, 'the proof to be on L1 again');
+      await expect(builder.mine(proof)).resolves.toEqual([undefined]);
+      expect(builder.bundles).toHaveLength(1);
+    });
+
+    it('sends a partial proof again even if the archiver sees the reorg later', async () => {
+      await startNode();
+      const { outcome } = await submit(CHECKPOINTS, { kind: 'partial' });
+      await builder.mineHonestly(await waitForBundle());
+      await expect(outcome).resolves.toEqual('published');
+      const { id } = planner.planned[0].bundle;
+      syncedCheckpoint = CheckpointNumber(CHECKPOINTS);
+      await reorgProof();
+      await retryFastUntil(() => node!.attempts.wasTakenBack(id) === true, 'the reorg');
+      await mine();
+      await sleep(1000);
+      await expect(getPool(node!.accounts[0].getSenderAddress())).resolves.toEqual([]);
+
+      syncedCheckpoint = undefined;
+      await mine();
+      await expectReplacement();
+      await mine();
+      await retryFastUntil(async () => (await getProven()) === CHECKPOINTS, 'the proof to be on L1 again');
+    });
+
+    it('sends nothing if the reorg only moves the proof to another block', async () => {
+      await startNode();
+      const { txs } = await publish();
+      await chain.cheatCodes.reorgWithReplacement(1, [txs]);
+      await mine();
+      await retryFastUntil(async () => (await getStatus(txs[0])) === 'success', 'the proof to be in the new block');
+      await sleep(1000);
+      await expect(getPool(node!.accounts[0].getSenderAddress())).resolves.toEqual([]);
+      expect(node!.attempts.getPending()).toEqual([]);
+    });
+
+    it('replaces the private transaction if the reorg is found after a restart', async () => {
+      await startNode();
+      await publish();
+      await node!.stop();
+      await reorgProof();
+      await startNode();
+      expect(node!.attempts.getPending()).toHaveLength(1);
+      const { outcome } = await submit();
+      await expectReplacement();
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      expect(builder.bundles).toHaveLength(1);
+    });
+
+    it('forgets the attempt only once its nonces are final and the window is over', async () => {
+      await startNode();
+      await publish();
+      const readAttempts = async () => {
+        await node!.stop();
+        const store = await createPrivateProofAttemptStore({ dataDirectory, dataStoreMapSizeKb: 10_000 });
+        const stored = await store.load();
+        await store.close();
+        await startNode();
+        return stored;
+      };
+      await chain.cheatCodes.mine(100);
+      await retryFastUntil(() => node!.attempts.wasTakenBack(planner.planned[0].bundle.id) === undefined, 'finality');
+      await expect(readAttempts()).resolves.toHaveLength(1);
+      chain.dateProvider.setTime(deadline.getTime() + 1000);
+      await mine();
+      await retryFastUntil(async () => (await readAttempts()).length === 0, 'the attempt to be deleted', 30);
+    });
+  });
+
+  describe('of discretionary proofs', () => {
+    let costs: ProofSubmissionCost[];
+    let isApproved: boolean;
+
+    beforeEach(async () => {
+      costs = [];
+      isApproved = true;
+      keys.push(generatePrivateKey());
+      await fund();
+      await startNode();
+    });
+
+    const submitDiscretionary = () =>
+      submit(1, {
+        id: 'discretionary',
+        discretionary: { approveCost: cost => Promise.resolve(costs.push(cost) > 0 && isApproved) },
+      });
+    const getSender = () => node!.accounts.find(a => a.getSenderAddress().equals(planner.planned[0].proof.sender))!;
+
+    it('publishes one with an exit, once its own cost is approved', async () => {
+      const { outcome } = await submitDiscretionary();
+      await builder.mineHonestly(await waitForBundle());
+      await expect(outcome).resolves.toEqual('published');
+      const [{ proof }] = planner.planned;
+      expect(costs).toEqual([{ gasLimit: proof.gasLimit, maxFeePerGas: proof.maxFeePerGas, recordsProof: false }]);
+    });
+
+    it('signs nothing if its cost is not approved', async () => {
+      isApproved = false;
+      await submitDiscretionary();
+      await retryFastUntil(() => costs.length > 0, 'the cost to be checked');
+      await mine();
+      expect(planner.planned).toEqual([]);
+      expect(builder.requests).toEqual([]);
+    });
+
+    it('replaces the private transaction after a miss, if the higher cost is approved', async () => {
+      const { outcome } = await submitDiscretionary();
+      await waitForBundle();
+      await mine();
+      const ordinary = await waitForOrdinary(getSender());
+      expect(Number(ordinary.nonce)).toEqual(0);
+      expect(costs.at(-1)!.maxFeePerGas).toBeGreaterThan(costs[0].maxFeePerGas);
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+    });
+
+    it('uses the nonce for a transfer after a miss, if nobody wants the proof any more', async () => {
+      const { outcome, candidate } = await submitDiscretionary();
+      await waitForBundle();
+      node!.service.withdraw(candidate.id);
+      await expect(outcome).resolves.toEqual('withdrawn');
+      const transfer = await waitForOrdinary(getSender());
+      expect(BigInt(transfer.gas)).toEqual(21_000n);
+      expect(Number(transfer.nonce)).toEqual(0);
+      await mine();
+      await waitForNoPending();
+      await expect(getProven()).resolves.toEqual(0);
+    });
+
+    it('does not offer a mandatory proof while it prepares one', async () => {
+      const { promise, resolve } = promiseWithResolvers<void>();
+      planner.before = () => promise;
+      await submitDiscretionary();
+      await retryFastUntil(() => planner.planned.length > 0, 'the exit to be asked for');
+      const mandatory = await submit();
+      const other = node!.accounts.find(account => account !== getSender())!;
+      await waitForOrdinary(other);
+      expect(planner.planned).toHaveLength(1);
+      resolve();
+      await mine();
+      await expect(mandatory.outcome).resolves.toEqual('published');
+    });
+
+    it('sends a mandatory proof of the epoch from another account meanwhile', async () => {
+      const discretionary = await submitDiscretionary();
+      await waitForBundle();
+      const mandatory = await submit();
+      const other = node!.accounts.find(account => account !== getSender())!;
+      await waitForOrdinary(other);
+      await mine();
+      await expect(mandatory.outcome).resolves.toEqual('published');
+      await expect(discretionary.outcome).resolves.toEqual('superseded');
+      expect(builder.bundles).toHaveLength(1);
+    });
+  });
+});

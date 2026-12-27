@@ -13,11 +13,12 @@ This document describes the internal architecture. Paths are relative to `yarn-p
 5. [When things do not go to plan](#when-things-do-not-go-to-plan)
 6. [The `startProof` and `getJobs` API](#the-startproof-and-getjobs-api)
 7. [Discretionary proofs](#discretionary-proofs)
-8. [Proving blocks before their checkpoint lands](#proving-blocks-before-their-checkpoint-lands)
-9. [Configuration](#configuration)
-10. [Logs, metrics and failure uploads](#logs-metrics-and-failure-uploads)
-11. [Design decisions](#design-decisions)
-12. [Known limitations](#known-limitations)
+8. [Private attempts](#private-attempts)
+9. [Proving blocks before their checkpoint lands](#proving-blocks-before-their-checkpoint-lands)
+10. [Configuration](#configuration)
+11. [Logs, metrics and failure uploads](#logs-metrics-and-failure-uploads)
+12. [Design decisions](#design-decisions)
+13. [Known limitations](#known-limitations)
 
 ## Background
 
@@ -374,6 +375,77 @@ A discretionary proof never delays or replaces a mandatory one:
   proof has no account, the node cancels the transaction of the discretionary one.
 
 `getJobs` and `watchJobs` mark these jobs with `isDiscretionary`.
+
+## Private attempts
+
+**Experimental and off by default. It was never tried with a real builder.** `RELAYER_PROOF_BUNDLES_ENABLED` turns it on, and
+needs a relayer in the same node. The [README of the relayer](../relayer/README.md#exits-in-the-block-of-the-proof) has its
+settings. Some L1 transactions, such as the exits of a
+relayer, only work after a proof. A private attempt offers the transaction with the proof and one exit to a builder as a
+bundle, for one L1 block, so that the exit does not wait for the next one. The README of `ethereum/src/private_bundles` has
+the rules of bundles.
+
+`ProofPublishingService` decides which proof goes, when, and what happens after a miss. `PrivateProofAttempts` makes the
+attempt that the service asks for, and follows its transaction. The exit comes from an `ExitPlanner`, which only prepares
+and signs it. If there is no exit in a few seconds, or anything is missing, late or in doubt, the proof goes the ordinary
+way at once.
+
+### Rules
+
+- **One attempt per obligation, for good.** All the mandatory proofs of an epoch are one obligation. Each discretionary
+  proof is one, given by its last checkpoint and its archive. The attempt is on disk before anything is sent, so neither a
+  restart nor another candidate gives a second one.
+- **Same account and nonce until the nonce is used.** Whoever got a signed transaction can have it mined at any time. So
+  while its nonce is free, the proofs for the same obligation only go from that account, with that nonce and with fees that
+  replace the private transaction. Then only one of them can be mined. A mandatory proof does not wait for the account of a
+  discretionary one: it goes from another account, as when there are no attempts.
+- **The ordinary way comes first.** A mandatory proof only gets an attempt if there is time for the attempt to fail: a share
+  of the submission window, and never less than the time for the target block, some missed slots and the ordinary
+  transaction with its retries. Its account has to be idle, and able to pay for the replacement.
+- **One attempt at a time.** While the node prepares one or waits for its block, any other proof goes the ordinary way.
+- **The exit does not pay for the proof.** The transaction with the proof is the one of the ordinary way: same target, data
+  and gas limit. A discretionary proof has to be approved without counting the exit.
+
+### States of an attempt
+
+The attempt has a record in the store of the prover node, and its bundle has another one in `L1BundleJournal`. The state is
+what the two say together with L1. Neither has the signed transactions, so nothing private is sent again after a restart.
+
+| State | On disk | What happens next | After a crash here |
+| --- | --- | --- | --- |
+| Planned | Nothing | The exit is ready, and the proof is about to be signed | The epoch still has its attempt, if there is time |
+| Signed | The attempt | Its bundle is written | It was never sent. The proof goes the ordinary way, from any account |
+| Recorded | The attempt and the bundle | The bundle is offered to the endpoint once | It may have been sent, so it counts as unknown |
+| Refused | Both | The proof goes the ordinary way at once, with the same account and nonce | Same as unknown |
+| Accepted or unknown | Both | The node looks at L1 until the target block passes, for five slots at most | The next proof of the epoch goes the ordinary way, with the same account and nonce, without waiting |
+| Missed | Both, with the nonce free | The service looks at L1 and chooses the proof of the epoch again. It goes the ordinary way with the same account and nonce, unless L1 has a proof that makes it useless | Same, once the epoch has a proof again |
+| Mined | Both, with the block | The proof is `published`, with or without the exit | L1 has the proof. The node does not prove the epoch again if it is the full one |
+| Reverted | Both, with the block | The nonce was used, but nothing was proven. The proof goes the ordinary way from any account | Same, once the epoch has a proof again |
+| Replaced | Both, with the block | Another transaction used the nonce, so the private one cannot be mined. This is how a miss ends | Nothing is left to do |
+| Taken back by a reorg | Both, with the nonce free again | A mandatory proof goes back to the queue once the archiver sees the reorg too, and goes the ordinary way with the same account and nonce | Same as after a proof that L1 lost: the node proves the epoch again if it still can |
+| Given up | Both, with the nonce free | Nobody wants the proof any more. A transfer of 21,000 gas uses the nonce | The node sends the transfer after it starts |
+
+An attempt is given up if it is of a discretionary proof that is not approved, or if there is no other proof of its epoch in
+the queue and L1 has already proven its range or its window has closed. If a mandatory proof of another epoch has no other
+account, it takes the nonce instead, which has the same effect.
+
+The record of the attempt is deleted once the window of its epoch closes and its bundle is settled, which means that all of
+its nonces were used in final blocks.
+
+### What can go wrong
+
+- **The private transaction is mined late**, at the same time as the ordinary one. Only one of them can be. If it is the
+  private one, the ordinary one fails, and the service tries once more, which finds the proof on L1 and sends nothing.
+- **A partial proof lands** in the attempt. The full proof of the epoch goes the ordinary way later, since the epoch had
+  its attempt.
+- **The account cannot pay** for the ordinary transaction any more, or is busy. The proof waits for it, but only while there
+  is time. In the last five minutes it goes from any account. Then both transactions can be mined, and one of them reverts.
+- **There is only one publisher account.** It works for mandatory proofs, since the attempt and the ordinary transaction
+  use the same account one after the other. The proofs of other epochs wait for the attempt, as they do for any proof.
+  Discretionary proofs need two accounts, with or without attempts.
+- **The store cannot be read when the node starts.** The node logs an error, makes no attempts, and sends all proofs the
+  ordinary way. The same happens if attempts are turned off while one is pending. In both cases a private transaction
+  that is mined late can make an ordinary one revert once.
 
 ## Proving blocks before their checkpoint lands
 

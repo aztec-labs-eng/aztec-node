@@ -12,3 +12,6 @@ abstract class TestProverNodeClass extends ProverNode {
 }
 
 export type TestProverNode = TestProverNodeClass;
+
+export * from './proof_publisher.js';
+export * from './rollup_with_checkpoints.js';

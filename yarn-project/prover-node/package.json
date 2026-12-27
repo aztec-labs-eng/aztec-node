@@ -77,7 +77,8 @@
     "@aztec-labs/world-state": "workspace:^",
     "source-map-support": "^0.5.21",
     "tslib": "^2.4.0",
-    "viem": "2.57.1"
+    "viem": "2.57.1",
+    "zod": "~4.6.7"
   },
   "devDependencies": {
     "@aztec-labs/l1-contracts.js": "workspace:^",

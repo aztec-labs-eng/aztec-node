@@ -432,6 +432,9 @@ class FakeL1 {
 
   public makePublisher(account: FakeAccount): PublisherLike {
     return {
+      l1TxUtils: account.utils,
+      prepareEpochProof: () => Promise.reject(new Error('No private attempts')),
+      finishPreparedEpochProof: () => Promise.reject(new Error('No private attempts')),
       analyzeEpochProofSubmission: () => Promise.resolve(),
       submitEpochProof: async ({ fromCheckpoint, toCheckpoint, discretionary }) => {
         if (discretionary && this.failDiscretionary) {

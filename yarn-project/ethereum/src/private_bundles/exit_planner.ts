@@ -1,0 +1,41 @@
+import type { CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import type { Hex } from 'viem';
+
+import type { SignedBundleTransaction } from './l1_bundle_journal.js';
+
+/** The transaction with an epoch proof that is about to be offered in a bundle, exactly as it will be signed. */
+export type PlannedProof = {
+  epoch: EpochNumber;
+  fromCheckpoint: CheckpointNumber;
+  toCheckpoint: CheckpointNumber;
+  /** Root of the archive after the last checkpoint. */
+  endArchiveRoot: Fr;
+  sender: EthAddress;
+  to: Hex;
+  data: Hex;
+  gasLimit: bigint;
+  maxFeePerGas: bigint;
+  maxPriorityFeePerGas: bigint;
+};
+
+/** The bundle that a proof is about to go in. */
+export type PlannedBundle = {
+  id: string;
+  /** Name of the endpoint. */
+  provider: string;
+  targetBlockNumber: bigint;
+  /** Earliest time that the target block can have, in seconds. */
+  targetTimestamp: bigint;
+};
+
+/** Prepares the exits that go right after a proof. It never sends anything, and nothing waits for it for long. */
+export interface ExitPlanner {
+  /**
+   * Returns exits that work right after the proof, signed and recorded for the bundle, or none if there is none ready.
+   * They pay for their own costs. Whoever calls this may still not send them, and does not say so.
+   * @param signal - Aborted when the answer is of no use any more. Nothing must be signed after that.
+   */
+  planExits(proof: PlannedProof, bundle: PlannedBundle, signal: AbortSignal): Promise<SignedBundleTransaction[]>;
+}

@@ -1,5 +1,6 @@
 import type { RollupContract } from '@aztec-labs/ethereum/contracts';
 import type { Delayer } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { ExitPlanner } from '@aztec-labs/ethereum/private-bundles';
 import type { EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { compact, pick } from '@aztec-labs/foundation/collection';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -47,6 +48,7 @@ import { JobListeners } from './job-listeners.js';
 import type { CheckpointProver, CheckpointProverTestHooks } from './job/checkpoint-prover.js';
 import type { EpochSessionHooks } from './job/epoch-session.js';
 import { ProverNodeJobMetrics, ProverNodeRewardsMetrics } from './metrics.js';
+import type { PrivateProofAttempts } from './private-attempts/private-proof-attempts.js';
 import { ProofPublishingService } from './proof-publishing-service.js';
 import type { ProverPublisherFactory } from './prover-publisher-factory.js';
 import { SessionManager } from './session-manager.js';
@@ -113,6 +115,8 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Discret
     protected readonly telemetryClient: TelemetryClient = getTelemetryClient(),
     private delayer?: Delayer,
     private readonly dateProvider: DateProvider = new DateProvider(),
+    /** Set only when private attempts of proofs are enabled. */
+    private readonly privateAttempts?: PrivateProofAttempts,
   ) {
     this.config = {
       proverNodePollingIntervalMs: 1_000,
@@ -233,6 +237,13 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Discret
     });
   }
 
+  /**
+   * Sets who prepares the exits that go in the same bundle as a proof. Without private attempts, nobody asks for them.
+   */
+  public setExitPlanner(planner: ExitPlanner): void {
+    this.privateAttempts?.setExitPlanner(planner);
+  }
+
   public getProverId() {
     return this.prover.getProverId();
   }
@@ -321,12 +332,16 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Discret
     await this.checkpointStore.start();
 
     await this.publisherFactory.start();
+    // Before anything is published, so that the accounts replace the proofs that can still be mined.
+    await this.privateAttempts?.start();
     this.publishingService = new ProofPublishingService({
       publisherFactory: this.publisherFactory,
       l2BlockSource: this.l2BlockSource,
       dateProvider: this.dateProvider,
       config: { skipSubmitProof: !!this.config.proverNodeDisableProofPublish },
       metrics: this.jobMetrics,
+      privateAttempts: this.privateAttempts,
+      getProvenCheckpoint: () => this.rollupContract.getProvenCheckpointNumber(),
       bindings: this.log.getBindings(),
     });
     this.sessionManager = this.createSessionManager(this.publishingService);
@@ -367,6 +382,7 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Discret
         'prover-node publishing-service stop',
       ).catch(err => this.log.warn(`Timed out stopping proof publishing service`, err));
     }
+    await tryStop(this.privateAttempts);
     await this.checkpointStore.stop();
     this.chonkCache.stop();
     await this.prover.stop();

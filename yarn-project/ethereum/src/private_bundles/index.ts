@@ -1,4 +1,5 @@
 export * from './bundle.js';
+export * from './exit_planner.js';
 export {
   L1BundleJournal,
   L1BundleRejectedError,
