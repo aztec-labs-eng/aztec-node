@@ -13,7 +13,7 @@ A bundle has the L1 transaction with the proof of an epoch and the exits that ne
 ## Rules
 
 - **An exit never goes to a public RPC**, whatever the endpoint answers. The transport only knows the private endpoint, does not follow redirects, and never retries. The proof can go to a public RPC.
-- **The proof is required, and an exit can only be left out.** The exits go in `droppingTxHashes`: the builder leaves out one that fails, and its account pays nothing. No transaction goes in `revertingTxHashes`, where one that fails would be mined and paid for.
+- **The proof is required, and an exit can only be left out.** The exits go in `droppingTxHashes`: the builder may leave them out but not let them revert, so the account of one that fails pays nothing ([what builders promise](#endpoint)). No transaction goes in `revertingTxHashes`, where one that fails would be mined and paid for.
 - **A bundle always has a target block.** Builders can take one without it, or with 0, as valid for any block, so the transport does not send it.
 - **Only a recorded bundle can be sent.** The transport takes a `RecordedL1Bundle`, which only the journal should make. It gives its signed transactions once.
 

@@ -182,15 +182,15 @@ describe('BuilderNetTransport', () => {
     expect(builder.requests).toEqual([]);
   });
 
-  it.each([
-    ['0', 0n],
-    ['below 0', -1n],
-    ['missing', null as unknown as bigint],
-  ])('does not send a bundle whose target block is %s, which could be valid for any block', async (_name, target) => {
-    await expect(transport.submit(makeBundle(0, target), { targetTimeMs: NOW_MS + 12_000 })).resolves.toEqual({
-      status: 'refused',
-      reason: 'not sent, since it has no target block',
-    });
+  it('does not send a bundle without a target block, which could be valid for any block', async () => {
+    const missing = makeBundle();
+    Reflect.deleteProperty(missing.bundle, 'targetBlockNumber');
+    for (const bundle of [makeBundle(0, 0n), makeBundle(0, -1n), missing]) {
+      await expect(transport.submit(bundle, { targetTimeMs: NOW_MS + 12_000 })).resolves.toEqual({
+        status: 'refused',
+        reason: 'not sent, since it has no target block',
+      });
+    }
     expect(builder.requests).toEqual([]);
   });
 
