@@ -33,6 +33,9 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.relayerSettlementMaxGasPriceGwei` | | Most to pay per gas for that, however long it takes, and to record proofs. 10 by default |
 | `RELAYER_PROVER_IDS` | `--relayer.relayerProverIds` | | Comma-separated IDs of the provers whose latency tips the relayer settles and collects. The prover of the node by default, if it has one |
 | `RELAYER_RECORD_PROOFS` | `--relayer.relayerRecordProofs` | | Whether to pay to [record proofs](#latency-tips) for those tips. By default, only if the node proves for one of those provers |
+| `RELAYER_PARTIAL_PROOFS_ENABLED` | `--relayer.relayerPartialProofsEnabled` | | Whether the prover of the node also proves part of an epoch when latency tips pay for it. `false` by default. See [Proofs of part of an epoch](#proofs-of-part-of-an-epoch) |
+| `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | `--relayer.relayerPartialProofsMinProfitWei` | | Required with it. Least that such a proof has to earn after its L1 costs, in wei |
+| `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S` | `--relayer.relayerPartialProofsProvingTimeS` | | Time that the prover takes for such a proof, in seconds. 30 minutes by default |
 | `RELAYER_SCREENING_LIST_FILE` | `--relayer.relayerScreeningListFile` | | File with the L1 addresses that no executed call can have, and that no settlement can pay. Not set by default. See [Screening](#screening) |
 | `RELAYER_SCREENING_URL` | `--relayer.relayerScreeningUrl` | | URL of a service that has to clear every address of a call, and every [payee of another relayer](#screening-of-settlements). Not set by default |
 | `RELAYER_SCREENING_API_KEY`, `RELAYER_SCREENING_CHAIN`, `RELAYER_SCREENING_VERIFICATION_HASH` | `--relayer.relayerScreeningApiKey`, `--relayer.relayerScreeningChain`, `--relayer.relayerScreeningVerificationHash` | | What to send to that service besides the address. Rejected without its URL |
@@ -591,6 +594,61 @@ It spends ETH now for tips that are collected later, so who does it depends on `
 | `false` | No |
 
 If you change the ID of your prover, list the old one too in `RELAYER_PROVER_IDS` until its tips are collected.
+
+### Proofs of part of an epoch
+
+With `RELAYER_PARTIAL_PROOFS_ENABLED`, the relayer asks the prover of its node to prove the first checkpoints of an epoch before the epoch ends, if that wins latency tips worth more than it costs. It is off by default, and needs:
+
+- **A prover node in the same node.** One in another process is not supported: its API cannot stop a transaction that does not pay any more.
+- **Two publisher accounts or more for the prover**, with enough ETH for a proof each. One always stays free for the proofs that the node has to send. With a single account, the relayer logs a warning and asks for nothing.
+- Something that records the proofs in the vault: `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS`, which costs less, or `RELAYER_RECORD_PROOFS`.
+
+The proofs of whole epochs, and those that an operator asks for, do not depend on this and never wait for it. The [README of the prover node](../prover-node/README.md#discretionary-proofs) says how.
+
+#### What it counts
+
+At each L1 block, `PartialProofs` compares the proofs that end at each checkpoint with a tip, and asks for the one that earns the most, if that is at least `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI`:
+
+| | What | Where it comes from |
+|---|---|---|
+| + | The latency tips of the checkpoints that the proof is the first to prove, without the fee of the protocol, at the price of AZTEC in the rollup | The requests in the store, and the vault |
+| - | The most that the transaction with the proof can cost: its gas limit at its highest fee | The prover node: the exact transaction before it is signed. Until then, the gas limit of the last proof that it sent, or its default for a proof, and the fees of now |
+| - | The record, unless that same transaction makes it | 250,000 gas |
+| - | A settlement for each tip | 400,000 gas each |
+| - | A collection | 250,000 gas |
+
+The last three are more than what those transactions take with the gas costs of Amsterdam, and several times what they take with those of Prague. They are priced at the gas price of now, and the settlements and the collection at `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` if that is lower, since they can wait.
+
+Everything else counts as zero: the work of the prover, the reward of the rollup, and the executions that the proof makes possible. A tip only counts if the operator can collect it:
+
+- Its deadline leaves time for the proof, by `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S`, plus a minute to land.
+- No proof on L1 has its checkpoint, nor one that the node makes and that lands before.
+- It is worth more than its settlement, and the vault has the AZTEC for it.
+- The request has no execution, or names the executor with ID 0. Another executor could keep the vault from paying.
+- It is one of the 50 highest. The rest would only add to the profit.
+
+#### When it gives up
+
+The relayer looks again at each L1 block, and **the prover asks it right before it signs each transaction**, with what that one can cost. If the relayer says no, fails, or takes more than 5 seconds, the prover signs nothing. The relayer gives the proof up:
+
+- At once, if the tips are not enough any more, such as when someone else proves the checkpoints, a deadline is too close, or an L1 reorg changes the chain. If the transaction is pending, the prover cancels it.
+- After 5 L1 blocks in which only the price of gas is too high.
+
+To start, a proof also has to pay if its transaction costs 25% more, so it does not start and stop when the price of gas goes up and down. After a proof that was given up or failed, the relayer waits 10 minutes. Proving jobs that were done before are not done again.
+
+#### What can be lost
+
+- **ETH**: a proof that someone else beats in the last moment pays for its transaction and wins nothing. That is at most what the relayer approved for that transaction, or what cancelling it costs. A transaction that runs out of gas is tried again up to twice, each time only if the new one pays. **There is one proof at a time, and at most 3 per epoch.**
+- **Work of the prover**: a requester can make tips that look good and then win them with its own proof, or let a reorg remove them. That makes the prover do at most 3 times per epoch the last steps of a proof, from the checkpoints up. The proofs of the blocks are the same that the whole epoch needs. Those steps go behind all the other jobs of the prover.
+
+When a proof covers tips that the proof of the whole epoch would also win in time, it still counts them, since it wins them first. So `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` is also the price of having them earlier.
+
+| Metric | What it says |
+|---|---|
+| `aztec.relayer.partial_proof.started_count` | Proofs that the relayer asked for |
+| `aztec.relayer.partial_proof.ended_count` | Those that are over, by `aztec.status`: `published`, given up because of the `tips` or the `gas`, `superseded` by another proof, `replaced` because the checkpoints changed or the node had to prove the same ones, or `failed` |
+| `aztec.relayer.partial_proof.expected_income` | What the tips were worth when the published proofs were sent, in ETH |
+| `aztec.relayer.partial_proof.income` | What those that the prover was the first to prove are worth, in ETH. Lower than the previous one if others were faster |
 
 ### Settlement metrics
 

@@ -32,6 +32,22 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `RELAYER_PARTIAL_PROOFS_ENABLED` proves part of an epoch when latency tips pay for it
+
+A node that runs both a relayer and a prover can now prove the first checkpoints of an epoch before the epoch ends, when the latency tips of relay requests are worth more than the L1 transactions. It is off by default, and then the prover works as before. The proofs of whole epochs and those of `prover_startProof` always go first, for the agents and for the L1 accounts.
+
+| Environment variable | CLI flag | Value |
+|---|---|---|
+| `RELAYER_PARTIAL_PROOFS_ENABLED` | `--relayer.relayerPartialProofsEnabled` | Whether to ask for these proofs. Defaults to `false`. Needs `ENABLE_PROVER_NODE` in the same node, with its prover in `RELAYER_PROVER_IDS`, as it is by default. |
+| `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | `--relayer.relayerPartialProofsMinProfitWei` | Least that a proof has to earn after the most that its L1 transactions can cost, in wei. Does not include the work of the prover. Required if they are enabled. |
+| `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S` | `--relayer.relayerPartialProofsProvingTimeS` | Time that your prover takes for a proof, in seconds. Tips with an earlier deadline do not count. Defaults to `1800`. |
+
+**The prover needs two publisher accounts or more**, with enough ETH for a proof each, because one always stays free for the other proofs. With a single account the relayer logs a warning and asks for nothing. It also needs `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` or `RELAYER_RECORD_PROOFS`.
+
+A proof that someone else beats in the last moment still pays for its transaction. There are at most 3 of these proofs per epoch. The metrics `aztec.relayer.partial_proof.started_count`, `ended_count`, `expected_income` and `income` say how they go. The jobs of `prover_getJobs` have a new optional field, `isDiscretionary`, which is `true` for them.
+
+**Migration**: none. Nothing changes unless `RELAYER_PARTIAL_PROOFS_ENABLED` is set.
+
 ### A relayer in a node that also proves looks up arguments before the proof lands
 
 Relay requests whose arguments come from a server or from an Oxide enclave now have them ready when their proof is on L1, if the prover is in the same node. Nothing is executed before the proof. The servers get the same number of requests as before at most, and some of them earlier. A relayer without a prover in its node does not change.
