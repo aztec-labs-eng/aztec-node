@@ -613,7 +613,7 @@ At each L1 block, `PartialProofs` compares the proofs that end at each checkpoin
 |---|---|---|
 | + | The latency tips of the checkpoints that the proof is the first to prove, without the fee of the protocol, at the price of AZTEC in the rollup | The requests in the store, and the vault |
 | - | The most that the transaction with the proof can cost: its gas limit at its highest fee | The prover node: the exact transaction before it is signed. Until then, the gas limit of the last proof that it sent, or its default for a proof, and the fees of now |
-| - | The record, unless that same transaction makes it | 250,000 gas |
+| - | The record, unless that same transaction makes it | 350,000 gas |
 | - | A settlement for each tip | 400,000 gas each |
 | - | A collection | 250,000 gas |
 
@@ -625,6 +625,7 @@ Everything else counts as zero: the work of the prover, the reward of the rollup
 - No proof on L1 has its checkpoint, nor one that the node makes and that lands before.
 - It is worth more than its settlement, and the vault has the AZTEC for it.
 - The request has no execution, or names the executor with ID 0. Another executor could keep the vault from paying.
+- With `RELAYER_SCREENING_LIST_FILE` or a screening service, only requests without an execution count. Anyone can execute the others for an address that the operator does not accept, and the relayer never settles those.
 - It is one of the 50 highest. The rest would only add to the profit.
 
 #### When it gives up

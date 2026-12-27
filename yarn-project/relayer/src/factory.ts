@@ -268,7 +268,8 @@ export function createRelayer(
     settings.partialProofs && provingJobs && prover
       ? new PartialProofs({
           tracker: requestTracker,
-          executionAuthorityIds,
+          // Anyone can execute a request for an address that the operator refuses to pay, and then never gets its tip.
+          executionAuthorityIds: screening ? [] : executionAuthorityIds,
           provingJobs,
           prover,
           pricer: new ProofPricer({

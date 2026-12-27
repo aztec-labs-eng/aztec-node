@@ -42,11 +42,13 @@ describe('PartialProofs', () => {
   let prover: TestProverJobs;
   let metrics: InMemoryMetrics;
   let partialProofs: PartialProofs;
+  let firstOfNextEpoch: number;
   let l1: { block: bigint; gasPrice: bigint; provers: EthAddress[]; isDown: boolean };
 
   beforeEach(async () => {
     dateProvider = new ManualDateProvider(START_S * 1000);
     store = new Map();
+    firstOfNextEpoch = Infinity;
     chain = new TestL2Chain({ getRoots: () => Promise.resolve([]) });
     times(8, () => chain.addTx([]));
     prover = new TestProverJobs(chain);
@@ -73,7 +75,10 @@ describe('PartialProofs', () => {
             Promise.resolve({ fees: { maxFeePerGas: l1.gasPrice, maxPriorityFeePerGas: 0n }, maxFeePerGas: ETH }),
         },
       }),
-      blockSource: chain,
+      blockSource: {
+        getCheckpointsData: async ({ epoch }) =>
+          (await chain.getCheckpointsData({ epoch: EPOCH })).filter(c => getEpoch(c.checkpointNumber) === epoch),
+      },
       getL1State: () => (l1.isDown ? Promise.reject(new Error('L1 is down')) : Promise.resolve(getState())),
       config: { proverId, minProfitWei: MIN_PROFIT, provingTimeS: PROVING_TIME_S },
       metrics: new PartialProofMetrics(metrics),
@@ -101,12 +106,13 @@ describe('PartialProofs', () => {
       getProvenCheckpoint: () => Promise.resolve(CheckpointNumber(proven.length)),
       getFirstProver: checkpoint => Promise.resolve(proven[checkpoint - 1]),
       getArchiveRoot: checkpoint => Promise.resolve(roots[checkpoint - 1] ?? Fr.ZERO),
-      getEpoch: () => Promise.resolve(EPOCH),
+      getEpoch: checkpoint => Promise.resolve(getEpoch(checkpoint)),
       getVaultFunds: () => Promise.resolve(10n ** 30n),
       getClaimable: () => Promise.resolve(0n),
       getTipFeeBps: () => Promise.resolve(0),
     };
   };
+  const getEpoch = (checkpoint: number) => (checkpoint < firstOfNextEpoch ? EPOCH : EpochNumber(EPOCH + 1));
   const getTime = () => Math.floor(dateProvider.now() / 1000);
   /** Sets the price of gas for everything. */
   const setGasPrice = (gasPrice: bigint) => {
@@ -377,6 +383,22 @@ describe('PartialProofs', () => {
     expect(await getMetric('income')).toBe(2);
     expect(getAsked()).toEqual([3, 5]);
     expect(await getMetric('started_count')).toBe(2);
+  });
+
+  it('goes on with the next epoch while L1 does not show the last proof yet', async () => {
+    chain.checkpointedBlock = 3;
+    addTip(3, ETH);
+    await mine();
+    prover.end(prover.requests[0].jobId);
+    chain.checkpointedBlock = 8;
+    firstOfNextEpoch = 4;
+    addTip(5, ETH);
+    await mine(3);
+    expect(getWanted()).toEqual([5]);
+    // It signs nothing until L1 has the one before.
+    await expect(prover.requests[1].approveCost(prover.cost!)).resolves.toBe(false);
+    l1.provers = [proverId, proverId, proverId];
+    await expect(prover.requests[1].approveCost(prover.cost!)).resolves.toBe(true);
   });
 
   it('forgets a proof that the prover does not need', async () => {

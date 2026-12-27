@@ -207,11 +207,7 @@ export class PartialProofs implements RelayerComponent {
       return;
     }
     // What the node proves anyway needs no other proof, nor does what it just sent, even if this L1 node is behind.
-    const published = this.published.map(({ offer }) => offer.toCheckpoint);
-    const provenTip = projectProvenTip(
-      CheckpointNumber(Math.max(proven, ...published)),
-      this.proofs.getProofs({ isMandatory: true }),
-    );
+    const provenTip = projectProvenTip(this.withPublished(proven), this.proofs.getProofs({ isMandatory: true }));
     const open = this.tips
       .getOpen(state.nextBlock.timestamp + BigInt(Math.ceil(config.provingTimeS)) + LANDING_TIME_S)
       .filter(({ checkpoint }) => checkpoint > provenTip);
@@ -285,7 +281,7 @@ export class PartialProofs implements RelayerComponent {
     }
     // Unknown while its own transaction uses the account.
     wanted.submission = (await this.deps.prover.estimateDiscretionaryProofCost()) ?? wanted.submission;
-    const offer = await this.getOffer(wanted, wanted.submission, proven, state);
+    const offer = await this.getOffer(wanted, wanted.submission, this.withPublished(proven), state);
     if (this.wanted !== wanted) {
       return;
     }
@@ -353,6 +349,11 @@ export class PartialProofs implements RelayerComponent {
     const inRange = canLand ? open.filter(({ checkpoint }) => checkpoint <= toCheckpoint) : [];
     const { getOffer } = await pricer.price(inRange, provenTip, submission, state);
     return getOffer(toCheckpoint);
+  }
+
+  /** Returns the last proven checkpoint once L1 shows the proofs that were sent. */
+  private withPublished(proven: CheckpointNumber): CheckpointNumber {
+    return CheckpointNumber(Math.max(proven, ...this.published.map(({ offer }) => offer.toCheckpoint)));
   }
 
   private getStatus({ job }: WantedProof): EpochProvingJobState | undefined {
