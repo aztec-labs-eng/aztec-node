@@ -42,13 +42,13 @@ describe('BuilderNetTransport', () => {
     });
 
   /** @param extraBytes - Makes the last transaction longer. */
-  const makeBundle = (extraBytes = 0) =>
+  const makeBundle = (extraBytes = 0, targetBlockNumber = 0x1361bd3n) =>
     new RecordedL1Bundle(
       {
         id: 'bundle',
         l1ChainId: 1,
         provider: 'test',
-        targetBlockNumber: 0x1361bd3n,
+        targetBlockNumber,
         transactions: signed.map(
           ({ hash }, i): BundledTransaction => ({
             role: i === 0 ? 'proof' : 'exit',
@@ -125,8 +125,9 @@ describe('BuilderNetTransport', () => {
     ['has a fault without its status', error(-32603, 200)],
     ['fails behind a proxy that repeats an error', error(-32602, 502)],
     ['has an error of its own', error(-32000, 200)],
+    ['has too many requests', error(-32603, 429)],
     ['has too many requests and repeats an error', error(-32602, 429)],
-    ['has too many requests', { status: 429, body: 'slow down' }],
+    ['has too many requests and answers with text', { status: 429, body: 'slow down' }],
     ['is not found', { status: 404, body: '<html>' }],
     ['answers for another request', { body: { id: 1000, result: { bundleHash } } }],
     ['refuses another request', { body: { id: 1000, error: { code: -32602, message: '' } } }],
@@ -177,6 +178,18 @@ describe('BuilderNetTransport', () => {
     await expect(submit(12_000, AbortSignal.abort())).resolves.toMatchObject({ status: 'refused' });
     await expect(transport.submit(makeBundle(600_000), { targetTimeMs: NOW_MS + 12_000 })).resolves.toMatchObject({
       status: 'refused',
+    });
+    expect(builder.requests).toEqual([]);
+  });
+
+  it.each([
+    ['0', 0n],
+    ['below 0', -1n],
+    ['missing', null as unknown as bigint],
+  ])('does not send a bundle whose target block is %s, which could be valid for any block', async (_name, target) => {
+    await expect(transport.submit(makeBundle(0, target), { targetTimeMs: NOW_MS + 12_000 })).resolves.toEqual({
+      status: 'refused',
+      reason: 'not sent, since it has no target block',
     });
     expect(builder.requests).toEqual([]);
   });

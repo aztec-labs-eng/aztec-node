@@ -14,6 +14,7 @@ A bundle has the L1 transaction with the proof of an epoch and the exits that ne
 
 - **An exit never goes to a public RPC**, whatever the endpoint answers. The transport only knows the private endpoint, does not follow redirects, and never retries. The proof can go to a public RPC.
 - **The proof is required, and an exit can only be left out.** The exits go in `droppingTxHashes`: the builder leaves out one that fails, and its account pays nothing. No transaction goes in `revertingTxHashes`, where one that fails would be mined and paid for.
+- **A bundle always has a target block.** Builders can take one without it, or with 0, as valid for any block, so the transport does not send it.
 - **Only a recorded bundle can be sent.** The transport takes a `RecordedL1Bundle`, which only the journal should make. It gives its signed transactions once.
 
 ## Sending a bundle
@@ -71,6 +72,8 @@ The journal keeps the whole bundle until the nonce of each of its transactions i
 - The URL is on the same server as one of the `ETHEREUM_HOSTS`.
 - The endpoint is the relay of Flashbots. Its documentation does not have `droppingTxHashes`, so one exit that fails would make the whole bundle fail.
 - The key that signs the requests is the one of an account that sends transactions. It has to be a new key.
+
+BuilderNet documents that a transaction in `droppingTxHashes` can be removed but not revert. **It does not say what happens if the transaction would revert**: the builder could leave out only that one, or the whole bundle. In the code of [rbuilder](https://github.com/flashbots/rbuilder), as of December 2026, it leaves out only that one. That is not a promise and can change. Both are safe: no exit reverts on L1, and a proof that misses its block can be sent the ordinary way.
 
 An endpoint that ignores `droppingTxHashes` cannot be told apart from its answer. The `RELAYER_PRIVATE_RPC_URL` of the relayer takes single transactions, and may not take bundles.
 

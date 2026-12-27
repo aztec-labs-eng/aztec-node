@@ -75,6 +75,10 @@ export class BuilderNetTransport implements PrivateBundleTransport {
   }
 
   private async send(recorded: RecordedL1Bundle, targetTimeMs: number, signal?: AbortSignal): Promise<BundleDelivery> {
+    // Builders can take a bundle without a block number, or with 0, as valid for any block.
+    if (!(recorded.bundle.targetBlockNumber > 0n)) {
+      return notSent('it has no target block');
+    }
     const getTimeout = () =>
       Math.min(REQUEST_TIMEOUT_MS, targetTimeMs - TARGET_MARGIN_MS - Math.ceil(this.dateProvider.now()));
     if (signal?.aborted) {
