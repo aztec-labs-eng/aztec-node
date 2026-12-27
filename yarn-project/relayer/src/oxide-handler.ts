@@ -48,8 +48,10 @@ import {
   type ArgsLookup,
   type FoundArgs,
   assertArgsFit,
+  toLookupContext,
   toLookupRejection,
 } from './args-handler.js';
+import type { ExpectedProof } from './expected-proofs.js';
 import type { CanonicalL1State } from './l1-state.js';
 import type { OutboundClient, OutboundProfile } from './outbound-client.js';
 import { OutboundError, type OutboundErrorReason } from './outbound-error.js';
@@ -91,7 +93,13 @@ const UNEXPECTED_ANSWER_RETRY_MS = 10 * 60_000;
 const ARCHIVE_CHECK_INTERVAL_MS = 12_000;
 
 /** Failures of the relayer itself, after which nothing is known about the enclave. */
-const LOCAL_FAILURES: readonly OutboundErrorReason[] = ['busy', 'no-attempts-left', 'invalid-url', 'request-too-large'];
+const LOCAL_FAILURES: readonly OutboundErrorReason[] = [
+  'busy',
+  'preempted',
+  'no-attempts-left',
+  'invalid-url',
+  'request-too-large',
+];
 
 export type OxideHandlerDeps = {
   client: Pick<OutboundClient, 'send'>;
@@ -106,7 +114,7 @@ export type OxideHandlerDeps = {
   dateProvider?: DateProvider;
 };
 
-/** The archive that an enclave signs, after the last block of a proven checkpoint. */
+/** The archive that an enclave signs, after the last block of a checkpoint that is proven, or that will be. */
 type Anchor = { checkpoint: CheckpointNumber; archiveRoot: Fr };
 
 /** An enclave whose keys were in the registry of a portal. */
@@ -119,9 +127,13 @@ type Pin = { enclave: RegisteredEnclave; endsAt: number; /** Whether its last re
  * that the transaction made that withdrawal. Then it verifies what the enclave signs.
  *
  * Each lookup makes at most one request for the keys and one for the signature. The worker decides if there is another.
+ *
+ * An enclave signs any archive, and leaves it to the portal to check that it is proven. So a signature can be asked for
+ * while the proof is made, but only used after it.
  */
 export class OxideHandler implements ArgsHandler {
   public readonly limits: ArgsHandlerLimits;
+  public readonly earlyTiming = 'on-l1';
   private readonly attestationProfile: OutboundProfile;
   private readonly finalizationProfile: OutboundProfile;
   private readonly pins = new LruMap<string, Pin>(MAX_PINS);
@@ -162,7 +174,7 @@ export class OxideHandler implements ArgsHandler {
       if (await isWithdrawalSpent(toL1Call(state), domain.l1Portal, computeId(withdrawal))) {
         throw new RelayRejectedError('lookup-failed', 'new-state', 'The portal has already paid the withdrawal');
       }
-      const anchor = await getAnchor(state, freeze);
+      const anchor = await getAnchor(state, freeze, lookup.early?.proof);
       // Before anything is sent, since the node may not have what it takes.
       const input = await buildWithdrawalFinalizationInput(this.deps.chain, withdrawal, anchor.archiveRoot);
       // Nothing until here notices the signal.
@@ -302,24 +314,35 @@ export class OxideHandler implements ArgsHandler {
   }
 
   private async post(
-    { request, signal }: ArgsLookup,
+    lookup: ArgsLookup,
     url: string,
     { headers, body }: EnclaveRequest,
     profile: OutboundProfile,
   ): Promise<Buffer> {
-    const context = { request, isExecutable: true, profile };
+    const { signal } = lookup;
+    const context = { ...toLookupContext(lookup), profile };
     const response = await this.deps.client.send(context, { url, method: 'POST', headers, body, signal });
     return response.body;
   }
 }
 
-/** Returns the last archive that a portal takes. It is always one that the rollup has. */
-async function getAnchor(state: CanonicalL1State, freeze: PortalFreeze | undefined): Promise<Anchor> {
-  const proven = await state.getProvenCheckpoint();
-  if (freeze && freeze.checkpointNumber > BigInt(proven)) {
+/**
+ * Returns the last archive that a portal takes, or that it will take after a proof. It is always one that the rollup has.
+ * @param expected - The proof that the withdrawal waits for, if any.
+ */
+async function getAnchor(
+  state: CanonicalL1State,
+  freeze: PortalFreeze | undefined,
+  expected: ExpectedProof | undefined,
+): Promise<Anchor> {
+  const last = expected?.toCheckpoint ?? (await state.getProvenCheckpoint());
+  if (freeze && freeze.checkpointNumber > BigInt(last)) {
     throw new PortalError('The portal was frozen at a checkpoint that is not proven');
   }
-  const checkpoint = freeze ? CheckpointNumber.fromBigInt(freeze.checkpointNumber) : proven;
+  if (expected && !(await state.getArchiveRoot(last)).equals(expected.endArchiveRoot)) {
+    throw new RelayRejectedError('stale', 'new-state', `L1 has another archive for checkpoint ${last}`);
+  }
+  const checkpoint = freeze ? CheckpointNumber.fromBigInt(freeze.checkpointNumber) : last;
   const archiveRoot = await state.getArchiveRoot(checkpoint);
   if (freeze && !freeze.archiveRoot.equals(archiveRoot)) {
     throw new PortalError('The portal was frozen with an archive that the rollup does not have');
@@ -334,6 +357,10 @@ async function isSignatureValid(
   { checkpoint, archiveRoot }: Anchor,
   enclave: RegisteredEnclave,
 ): Promise<boolean> {
+  // It may have been signed before the proof, and an L1 reorg can undo that proof.
+  if (checkpoint > (await state.getProvenCheckpoint())) {
+    return false;
+  }
   if (!(await state.getArchiveRoot(checkpoint)).equals(archiveRoot)) {
     return false;
   }

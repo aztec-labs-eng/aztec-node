@@ -47,8 +47,8 @@ export class OxideChain implements ChainDataSource {
   }
 
   public async getL1ToL2MessageMembershipWitness(messageHash: Fr, blockHash?: BlockHash) {
-    // The transactions to prove are in proven blocks, so a tree of the last one has their messages.
-    const block = blockHash ? { hash: blockHash } : 'proven';
+    // The transactions to prove are in blocks that are on L1, so a tree of the last one has their messages.
+    const block = blockHash ? { hash: blockHash } : 'checkpointed';
     const [index, path] = (await this.deps.worldState.getL1ToL2MessageMembershipWitness(block, messageHash)) ?? [];
     return index !== undefined && path ? MembershipWitness.fromSiblingPath(index, path) : undefined;
   }

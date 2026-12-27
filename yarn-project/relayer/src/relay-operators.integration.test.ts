@@ -9,6 +9,7 @@ import type { RequestListener } from 'http';
 import { FakeAppServer } from './test/fake_app_server.js';
 import type { SentTransaction, TestOperator } from './test/operator.js';
 import { TestOxideDeployment, deployOxideAdapter } from './test/oxide_deployment.js';
+import { TestProverJobs } from './test/prover_jobs.js';
 import { TestNetworkL1, type TestRelayNetwork, type TestRequest, splitTip } from './test/relay_network.js';
 
 const AZTEC = 10n ** 18n;
@@ -310,6 +311,70 @@ describeWithAnvil('several relay operators and Oxide deployments', () => {
         earned: { alice: payment, protocol: fee },
         credits: { 'oxide one': credit },
         reserved: 0n,
+      });
+    });
+
+    describe('and a prover in the node', () => {
+      let jobs: TestProverJobs;
+      let alice: TestOperator;
+      let request: TestRequest;
+
+      const countRequests = () => network.servers[hosts[0]].requests.length;
+
+      beforeEach(async () => {
+        jobs = new TestProverJobs(network.chain);
+        alice = await network.addOperator('alice', { provingJobs: jobs });
+        request = await addWithdrawal(0);
+        await network.checkpoint();
+        // The worker sees that the request waits for a proof, and then there is a job for it.
+        await network.act();
+        jobs.prove(network.chain.length);
+        await network.actUntil(() => countRequests() === 2, 'the keys and the signature');
+      });
+
+      const expectPaid = async () => {
+        await network.mineUntil(() => network.isExecuted(request), 'the execution');
+        expect((await countWithdrawals())[0]).toBe(1);
+      };
+
+      it('signs before the proof, and only sends a transaction once it is on L1', async () => {
+        await network.mine(3);
+        await expect(alice.getSent()).resolves.toEqual([]);
+        await network.prove(network.addParty('prover'), network.chain.getArchiveRoot(network.chain.length));
+        await network.actUntil(hasSent(alice), 'the execution');
+        expect(countRequests()).toBe(2);
+        await expectPaid();
+      });
+
+      it('signs again if L1 replaces the archive before the proof', async () => {
+        await network.prove(network.addParty('prover'));
+        await network.actUntil(hasSent(alice), 'the execution');
+        expect(countRequests()).toBe(3);
+        await expectPaid();
+      });
+
+      it('signs again if a longer proof lands first', async () => {
+        await addWithdrawal(1);
+        await network.checkpoint();
+        await network.prove(network.addParty('another prover'), network.chain.getArchiveRoot(network.chain.length));
+        await network.actUntil(() => countRequests() === 3, 'another signature');
+        await expectPaid();
+      });
+
+      it('does not use it after a restart, which asks again with the attempts that are left', async () => {
+        await alice.restart();
+        await network.prove(network.addParty('prover'), network.chain.getArchiveRoot(network.chain.length));
+        await network.actUntil(hasSent(alice), 'the execution');
+        expect(countRequests()).toBe(4);
+        await expectPaid();
+      });
+
+      it('never sends anything if there is no proof', async () => {
+        jobs.end('job-1', 'failed');
+        await network.replaceArchive();
+        await network.mine(5);
+        await expect(alice.getSent()).resolves.toEqual([]);
+        await expect(network.isExecuted(request)).resolves.toBe(false);
       });
     });
 

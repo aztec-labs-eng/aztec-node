@@ -760,6 +760,7 @@ export async function createAztecNodeService(
             log: log.createChild('relayer-world-state'),
           }),
           txSource: p2pClient,
+          provingJobs: proverNode,
           waitForInitialSync: () => archiver.waitForInitialSync(),
           telemetry,
           dateProvider,

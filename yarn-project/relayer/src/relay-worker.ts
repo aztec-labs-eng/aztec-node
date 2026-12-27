@@ -182,6 +182,12 @@ export class RelayWorker implements RelayerComponent {
     );
   }
 
+  /** Returns the requests that will be tried once there is a proof on L1 that the relayer has not seen yet. */
+  public getWaitingForProof(): Readonly<WorkItem>[] {
+    const nowMs = this.dateProvider.now();
+    return this.l2 ? this.queue.getWaitingForProof({ nowMs, provenBlock: this.l2.provenBlock }) : [];
+  }
+
   /** Has to be called after each change to the store of requests. */
   public onRequestsChanged({ updated, removed }: RelayRequestChanges): void {
     [...updated, ...removed].forEach(id => this.changed.set(id.toString(), id));
@@ -524,6 +530,10 @@ export class RelayWorker implements RelayerComponent {
     if (args.value) {
       return assemble(args.value);
     }
+    if (!lookups.canRun(item.id, inputs)) {
+      this.queue.waitUntil(item, this.dateProvider.now() + LOOKUP_WAIT_MS);
+      return undefined;
+    }
     if (!this.isStopping) {
       this.work.done++;
       this.queue.waitForLookup(item);
@@ -537,7 +547,7 @@ export class RelayWorker implements RelayerComponent {
   }
 
   /** Looks up the arguments of a request, and decides when to try it again. Never throws. */
-  private async lookUp(item: WorkItem, lookup: ArgsLookup): Promise<void> {
+  private async lookUp(item: WorkItem, lookup: Omit<ArgsLookup, 'early'>): Promise<void> {
     const result = await this.deps.lookups.run(lookup);
     if (this.isStopping) {
       return;

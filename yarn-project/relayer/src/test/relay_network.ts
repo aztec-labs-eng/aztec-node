@@ -295,17 +295,27 @@ export class TestRelayNetwork {
     await setVaultFunds(this.l1, (await getTokens(this.l1, this.l1.contracts.vault)) + amount);
   }
 
-  /** Proves all the L2 blocks, and mines the L1 block with the proof. */
-  public async prove(prover: EthAddress): Promise<void> {
-    await this.proveInNextBlock(prover);
+  /** Mines an L1 block with the checkpoints of all the L2 blocks, which have no proof yet. */
+  public async checkpoint(): Promise<void> {
+    await this.chain.checkpoint(this.l1.rollupCheatCodes, this.rollup);
+    await this.replaceArchive(this.chain.getArchiveRoot(this.chain.length));
+    await this.mineOnly();
+  }
+
+  /**
+   * Proves all the L2 blocks, and mines the L1 block with the proof.
+   * @param archive - The archive after the last one, which is another one by default.
+   */
+  public async prove(prover: EthAddress, archive?: Fr): Promise<void> {
+    await this.proveInNextBlock(prover, archive);
     await this.mineOnly();
   }
 
   /** Proves all the L2 blocks. The next L1 block has the proof, before any of its transactions. */
-  public async proveInNextBlock(prover: EthAddress): Promise<void> {
+  public async proveInNextBlock(prover: EthAddress, archive?: Fr): Promise<void> {
     await this.chain.proveAs(prover, this.l1.rollupCheatCodes, this.rollup);
     this.blockSource.setProvenBlockNumber(this.chain.length);
-    await this.replaceArchive();
+    await this.replaceArchive(archive);
   }
 
   /** Proves a later epoch, after which nobody can tell the vault that the L2 blocks here are proven. */
@@ -315,8 +325,7 @@ export class TestRelayNetwork {
   }
 
   /** Gives the rollup another archive after the last L2 block, from the next L1 block on. */
-  public async replaceArchive(): Promise<void> {
-    const archive = Fr.random();
+  public async replaceArchive(archive = Fr.random()): Promise<void> {
     this.oxideChain.archives.push(archive);
     await setArchiveRoot(this.l1, CheckpointNumber(this.chain.length), archive);
   }

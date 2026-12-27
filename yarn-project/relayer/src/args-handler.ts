@@ -1,10 +1,27 @@
 import { type LookupInputs, assertTargetArgsLength, computeTargetArgsLength } from '@aztec-labs/relay-lib';
 import type { Buffer } from 'buffer';
 
+import type { ExpectedProof } from './expected-proofs.js';
 import type { CanonicalL1State } from './l1-state.js';
+import type { LookupContext } from './outbound-client.js';
 import type { OutboundError } from './outbound-error.js';
 import { RelayRejectedError } from './rejection.js';
 import type { IncludedRelayRequest } from './request.js';
+
+/** What makes a lookup an early one, whose request still waits for a proof. */
+export type EarlyLookup = {
+  /** The proof that would make the inputs true. */
+  proof: ExpectedProof;
+  /** Returns whether a request that can be executed waits for this lookup by now. */
+  isNeeded: () => boolean;
+};
+
+/**
+ * When the lookups of a handler can start before the proof that their request waits for:
+ * - `on-l1`: as soon as the checkpoints of the proof are on L1.
+ * - `publishing`: once the proof is about to land, for arguments that get old soon.
+ */
+export type EarlyLookupTiming = 'on-l1' | 'publishing';
 
 /** What to look up. */
 export type ArgsLookup = {
@@ -14,6 +31,8 @@ export type ArgsLookup = {
   state: CanonicalL1State;
   /** Aborts if the relayer stops, or if the lookup takes too long. */
   signal: AbortSignal;
+  /** Set if the witnesses of the inputs are for a root that is not on L1. */
+  early?: EarlyLookup;
 };
 
 /** The arguments of a request. */
@@ -42,6 +61,9 @@ export interface ArgsHandler {
   /** Limits of its own, for a handler that is slower than the others. If it is not set, it shares theirs. */
   readonly limits?: ArgsHandlerLimits;
 
+  /** When it can start before a proof. If it is not set, it always waits for the proof. */
+  readonly earlyTiming?: EarlyLookupTiming;
+
   /** @throws RelayRejectedError if it cannot get the arguments, or whatever L1 or the node throw if they do not work. */
   lookUp(lookup: ArgsLookup): Promise<FoundArgs>;
 }
@@ -57,6 +79,11 @@ export function assertArgsFit(args: Buffer, { payload, context, messages }: Look
   assertTargetArgsLength(length, context.maxArgsLen);
 }
 
+/** Returns what the client of the servers has to know about a lookup. */
+export function toLookupContext({ request, early }: ArgsLookup): LookupContext {
+  return { request, isExecutable: !early, isNeeded: early?.isNeeded };
+}
+
 /** Headers of the requests with a JSON body. */
 export const JSON_HEADERS = { 'content-type': 'application/json' };
 
@@ -66,8 +93,8 @@ export function isJson(headers: Headers): boolean {
 }
 
 /** Rejects a request until its server can have another answer, or for good if it would not. */
-export function toLookupRejection({ message, retryAfterMs }: OutboundError): RelayRejectedError {
+export function toLookupRejection({ message, reason, retryAfterMs }: OutboundError): RelayRejectedError {
   return retryAfterMs === undefined
     ? new RelayRejectedError('lookup-failed', 'never', message)
-    : new RelayRejectedError('lookup-failed', 'after-error', message, { retryAfterMs });
+    : new RelayRejectedError('lookup-failed', 'after-error', message, { retryAfterMs, isBusy: reason === 'busy' });
 }

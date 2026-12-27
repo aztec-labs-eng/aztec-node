@@ -66,6 +66,8 @@ type RejectionDetails = {
   awaitedBlock?: BlockNumber;
   /** Least time to wait, whatever the relayer would wait after an error. */
   retryAfterMs?: number;
+  /** Whether nothing was tried, because the relayer has too many requests to servers at the moment. */
+  isBusy?: boolean;
   /** The next L1 block would need a base fee as low as this for another result, unless something else changes. */
   maxBaseFee?: bigint;
   /** At most 256 bytes, chosen by the target. */

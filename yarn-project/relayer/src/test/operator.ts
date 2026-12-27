@@ -9,6 +9,7 @@ import { RelayExecutorAbi, RelayVaultAbi } from '@aztec-labs/l1-contracts.js';
 import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
 import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
+import type { EpochProvingJobSource } from '@aztec-labs/stdlib/interfaces/server';
 import type { Tx } from '@aztec-labs/stdlib/tx';
 import { getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { mkdtemp, rm } from 'fs/promises';
@@ -27,12 +28,14 @@ import {
 import { createArgsLookups } from '../args-lookups.js';
 import { RelayCallAssembler } from '../call-assembler.js';
 import { RelayCallSimulator } from '../call-simulator.js';
+import { EarlyLookups } from '../early-lookups.js';
 import { ExecutionFollower, getAccountUsage } from '../execution-follower.js';
 import { L1RelaySender } from '../l1-relay-sender.js';
 import { CanonicalL1State } from '../l1-state.js';
 import { MessageWitnessFinder } from '../message-witnesses.js';
 import { RelaySenderMetrics, SettlementMetrics } from '../metrics.js';
 import { DEFAULT_OXIDE_LOOKUP_CONFIG } from '../oxide-config.js';
+import { ProjectedWitnessFinder } from '../projected-witnesses.js';
 import { ProofRecorder } from '../proof-recorder.js';
 import type { OpenConnection } from '../public-connection.js';
 import { RelayPublisherPool } from '../publisher-pool.js';
@@ -73,6 +76,8 @@ export type TestOperatorOptions = {
   payee: EthAddress;
   accounts: EthPrivateKey[];
   settlement?: Partial<RelaySettlementConfig>;
+  /** The jobs of the prover of its node, if it has one. */
+  provingJobs?: EpochProvingJobSource;
   /** Whether it executes requests, which is the default. Otherwise it only settles and records proofs. */
   isExecuting?: boolean;
 };
@@ -85,6 +90,7 @@ type RunningRelayer = {
   pool: RelayPublisherPool;
   follower: ExecutionFollower;
   worker: RelayWorker | undefined;
+  earlyLookups: EarlyLookups | undefined;
   settlementWorker: SettlementWorker;
   components: RelayerComponent[];
 };
@@ -170,12 +176,13 @@ export class TestOperator {
 
   /** Lets the relayer act on the last blocks of L1 and L2. */
   public async act(): Promise<void> {
-    const { tracker, pool, follower, worker, settlementWorker } = this.getRelayer();
+    const { tracker, pool, follower, worker, earlyLookups, settlementWorker } = this.getRelayer();
     const { number } = await this.network.l1.publicClient.getBlock();
     await retryFastUntil(() => (pool.getHeadNumber() ?? 0n) >= number, 'the pool to see the block');
     await tracker.sync();
     await follower.sync();
     await worker?.sync();
+    await earlyLookups?.sync();
     // The second pass does what the first one left for later on the same block.
     await settlementWorker.sync();
     await settlementWorker.sync();
@@ -211,7 +218,7 @@ export class TestOperator {
 
   private createRelayer(): RunningRelayer {
     const { l1, dateProvider, blockSource, chain, oxideChain, txs, connect } = this.network;
-    const { name, payee, accounts, settlement, isExecuting = true } = this.options;
+    const { name, payee, accounts, settlement, provingJobs, isExecuting = true } = this.options;
     const { deployment, contracts } = l1;
     const { vault, outbox } = contracts;
     const log = createLogger(`relayer:test:${name}`);
@@ -264,25 +271,29 @@ export class TestOperator {
       pollIntervalMs,
     });
     const workerConfig = resolveRelayWorkerConfig();
-    const createWorker = () =>
-      new RelayWorker({
+    const createWorker = () => {
+      const hasEarlyLookups = provingJobs !== undefined;
+      const lookups = createArgsLookups(
+        { l1Resolvers: true, appServers: true, oxide: DEFAULT_OXIDE_LOOKUP_CONFIG },
+        { tracker, chain: oxideChain, outbox, getL1State, hasEarlyLookups, connect, dateProvider, log },
+      );
+      const assembler = new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup });
+      const sender = new L1RelaySender({
+        pool,
+        tracker,
+        transport: createRelayTransport({ type: 'ordinary' }, client),
+        minProfitWei: 0n,
+        metrics: senderMetrics,
+        dateProvider,
+        log,
+      });
+      const worker = new RelayWorker({
         tracker,
         reservations,
-        assembler: new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup }),
-        lookups: createArgsLookups(
-          { l1Resolvers: true, appServers: true, oxide: DEFAULT_OXIDE_LOOKUP_CONFIG },
-          { tracker, chain: oxideChain, outbox, getL1State, connect, dateProvider, log },
-        ),
+        assembler,
+        lookups,
         simulator: new RelayCallSimulator(),
-        sender: new L1RelaySender({
-          pool,
-          tracker,
-          transport: createRelayTransport({ type: 'ordinary' }, client),
-          minProfitWei: 0n,
-          metrics: senderMetrics,
-          dateProvider,
-          log,
-        }),
+        sender,
         blockSource,
         getL1State,
         config: workerConfig,
@@ -290,7 +301,26 @@ export class TestOperator {
         log,
         pollIntervalMs,
       });
-    const worker: RelayWorker | undefined = isExecuting ? createWorker() : undefined;
+      const earlyLookups =
+        provingJobs &&
+        new EarlyLookups({
+          tracker,
+          provingJobs,
+          worker,
+          assembler,
+          witnessFinder: new ProjectedWitnessFinder(chain, new MessageWitnessFinder(chain)),
+          lookups,
+          sender,
+          getL1State,
+          dateProvider,
+          log,
+          pollIntervalMs,
+        });
+      return { worker, earlyLookups };
+    };
+    const execution = isExecuting ? createWorker() : undefined;
+    const worker: RelayWorker | undefined = execution?.worker;
+    const earlyLookups = execution?.earlyLookups;
 
     const settlementConfig: RelaySettlementConfig = {
       maxGasPrice: parseGwei('100'),
@@ -338,7 +368,7 @@ export class TestOperator {
       log,
       pollIntervalMs,
     });
-    const components = compactArray([tracker, pool, follower, worker, settlementWorker]);
-    return { tracker, pool, follower, worker, settlementWorker, components };
+    const components = compactArray([tracker, pool, follower, worker, earlyLookups, settlementWorker]);
+    return { tracker, pool, follower, worker, earlyLookups, settlementWorker, components };
   }
 }

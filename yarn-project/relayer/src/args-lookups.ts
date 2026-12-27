@@ -2,11 +2,13 @@ import { LruMap } from '@aztec-labs/foundation/collection';
 import { sha256 } from '@aztec-labs/foundation/crypto/sha256';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { DateProvider, execWithSignal } from '@aztec-labs/foundation/timer';
 import { type LookupInputs, RelayPayloadType } from '@aztec-labs/relay-lib';
 import { Buffer } from 'buffer';
 
-import type { ArgsHandler, ArgsHandlerLimits, ArgsLookup, FoundArgs } from './args-handler.js';
+import type { ArgsHandler, ArgsHandlerLimits, ArgsLookup, EarlyLookupTiming, FoundArgs } from './args-handler.js';
+import type { ExpectedProof } from './expected-proofs.js';
 import { HttpHandler } from './http-handler.js';
 import type { CanonicalL1State } from './l1-state.js';
 import { OutboundClient, type OutboundClientDeps } from './outbound-client.js';
@@ -21,33 +23,81 @@ const SHARED_LIMITS: ArgsHandlerLimits = { timeoutMs: 30_000, maxArgsAgeMs: 60_0
 /** Each result can have up to 256 KiB. */
 const MAX_RESULTS = 128;
 
+/** How many of those results can be of early lookups, if there are any. */
+const MAX_EARLY_RESULTS = 32;
+
 type RunningLookup = { controller: AbortController; limits: ArgsHandlerLimits };
+
+type RunningEarlyLookup = RunningLookup & {
+  inputsHash: string;
+  /** Whether a request that can be executed waits for it. If so, that one has the place of both. */
+  isNeeded: boolean;
+  /** Resolves when it ends, however it does. */
+  ended: Promise<void>;
+};
+
 type LookupOutcome = { inputsHash: string; found: FoundArgs; endsAt: number };
 
 /**
  * Runs the lookups of arguments, and remembers what they return for a while. The results are only for the inputs that
  * they were asked with: where the request and its messages are, their witnesses, and the payload. They are only in
  * memory, so a restart asks again, with the attempts that the request has left.
+ *
+ * Early lookups are for requests that still wait for a proof, with the inputs that they will have if it lands. Whoever
+ * executes a request only gets what they found by asking with the inputs that it has on L1, which have to be the same.
+ * They only use places that nobody else needs, and lose them as soon as somebody does.
  */
 export class ArgsLookups {
   private readonly running = new Map<string, RunningLookup>();
-  private readonly outcomes = new LruMap<string, LookupOutcome>(MAX_RESULTS);
+  private readonly outcomes: LruMap<string, LookupOutcome>;
+  private readonly earlyRunning = new Map<string, RunningEarlyLookup>();
+  private readonly earlyOutcomes = new LruMap<string, LookupOutcome>(MAX_EARLY_RESULTS);
 
-  /** @param handlers - By the type of the payloads that each one handles. */
+  /**
+   * @param handlers - By the type of the payloads that each one handles.
+   * @param opts.hasEarlyLookups - Whether to leave some places for the results of early lookups.
+   */
   constructor(
     private readonly handlers: Partial<Record<number, ArgsHandler>>,
     private readonly dateProvider = new DateProvider(),
-  ) {}
+    { hasEarlyLookups = false }: { hasEarlyLookups?: boolean } = {},
+  ) {
+    this.outcomes = new LruMap(MAX_RESULTS - (hasEarlyLookups ? MAX_EARLY_RESULTS : 0));
+  }
 
   public canHandle(payloadType: number): boolean {
     return this.handlers[payloadType] !== undefined;
   }
 
+  /** Returns when the early lookups for a type of payload can start, or undefined if it has none. */
+  public getEarlyTiming(payloadType: number): EarlyLookupTiming | undefined {
+    return this.handlers[payloadType]?.earlyTiming;
+  }
+
   /** Returns whether a lookup for a request has to wait until others end. */
   public isBusyFor(id: Fr, payloadType: number): boolean {
+    const key = id.toString();
+    const hasResult = this.getCurrent(this.outcomes, id) ?? this.getCurrent(this.earlyOutcomes, id);
+    return !hasResult && !this.earlyRunning.has(key) && this.isFull(this.getLimits(payloadType));
+  }
+
+  /** Returns whether a lookup for a request can start now, once its inputs are known. */
+  public canRun(id: Fr, inputs: LookupInputs): boolean {
+    const early = this.earlyRunning.get(id.toString());
+    return early?.inputsHash === hashInputs(inputs) || !this.isFull(this.getLimits(inputs.payload.payloadType), id);
+  }
+
+  /** Returns whether there is a place for an early lookup, which can use half of those that nobody else does. */
+  public canRunEarly(payloadType: number): boolean {
     const limits = this.getLimits(payloadType);
-    const running = [...this.running.values()].filter(lookup => lookup.limits === limits);
-    return running.length >= limits.maxRunning && !this.getCurrent(id);
+    const early = this.getEarlyRunning(limits).length;
+    return early < limits.maxRunning / 2 && early + this.countRunning(limits) < limits.maxRunning;
+  }
+
+  /** Returns whether an early lookup for a request found its arguments, or still can. */
+  public hasEarly(id: Fr, inputs?: LookupInputs): boolean {
+    const early = this.earlyRunning.get(id.toString()) ?? this.getCurrent(this.earlyOutcomes, id);
+    return early !== undefined && (!inputs || early.inputsHash === hashInputs(inputs));
   }
 
   /**
@@ -56,8 +106,16 @@ export class ArgsLookups {
    */
   public getArgs(id: Fr, inputs: LookupInputs, state: CanonicalL1State): Promise<RelayResult<Buffer | undefined>> {
     return toRelayResult(async () => {
-      const outcome = this.getCurrent(id);
-      if (!outcome || outcome.inputsHash !== hashInputs(inputs)) {
+      const key = id.toString();
+      const inputsHash = hashInputs(inputs);
+      const early = this.getCurrent(this.earlyOutcomes, id);
+      if (early?.inputsHash === inputsHash) {
+        // From now on it is like any other, so that early lookups of others do not take its place.
+        this.earlyOutcomes.delete(key);
+        this.outcomes.set(key, early);
+      }
+      const outcome = this.getCurrent(this.outcomes, id);
+      if (outcome?.inputsHash !== inputsHash) {
         return undefined;
       }
       const { args, isValidOn } = outcome.found;
@@ -67,23 +125,35 @@ export class ArgsLookups {
 
   /**
    * Looks up the arguments of a request, for {@link getArgs} to return them. If there is another lookup for the same
-   * request, which can only be for other inputs, stops it. Never throws.
+   * request, which can only be for other inputs, stops it. If there is an early one for the same inputs, waits for it,
+   * and only asks again if it fails. Never throws.
    */
-  public async run(lookup: ArgsLookup): Promise<RelayResult<void>> {
-    const { request, inputs } = lookup;
+  public async run(lookup: Omit<ArgsLookup, 'early'>): Promise<RelayResult<void>> {
+    const { request, inputs, state, signal } = lookup;
     const id = request.id.toString();
-    const startedAt = this.dateProvider.now();
     const controller = new AbortController();
     const limits = this.getLimits(inputs.payload.payloadType);
+    const inputsHash = hashInputs(inputs);
     this.running.get(id)?.controller.abort();
-    this.running.set(id, { controller, limits });
     this.outcomes.delete(id);
+    this.earlyOutcomes.delete(id);
+    const early = this.earlyRunning.get(id);
+    if (early?.inputsHash === inputsHash) {
+      early.isNeeded = true;
+    } else {
+      this.stopEarly(id);
+    }
+    this.running.set(id, { controller, limits });
+    this.makeRoom(limits);
     try {
       return await toRelayResult(async () => {
-        const found = await this.callHandler(lookup, controller.signal, limits.timeoutMs);
+        if (early?.isNeeded && (await this.waitForEarly(id, early, AbortSignal.any([signal, controller.signal])))) {
+          return;
+        }
+        const startedAt = this.dateProvider.now();
+        const found = await this.callHandler({ request, inputs, state, signal }, controller.signal, limits.timeoutMs);
         if (!controller.signal.aborted) {
-          const endsAt = startedAt + limits.maxArgsAgeMs;
-          this.outcomes.set(id, { inputsHash: hashInputs(inputs), found, endsAt });
+          this.outcomes.set(id, { inputsHash, found, endsAt: startedAt + limits.maxArgsAgeMs });
         }
       });
     } finally {
@@ -93,8 +163,98 @@ export class ArgsLookups {
     }
   }
 
-  private getCurrent(id: Fr): LookupOutcome | undefined {
-    const outcome = this.outcomes.get(id.toString());
+  /**
+   * Looks up the arguments that a request will need if a proof lands, in a place that {@link canRunEarly} says that there
+   * is. If there is another early lookup for the same request, stops it. Never throws.
+   * @param lookup - Its inputs have the witnesses for the root that the proof would write to the Outbox.
+   */
+  public async runEarly(lookup: Omit<ArgsLookup, 'early'>, proof: ExpectedProof): Promise<RelayResult<void>> {
+    const { request, inputs } = lookup;
+    const id = request.id.toString();
+    this.stopEarly(id);
+    this.earlyOutcomes.delete(id);
+    const { payloadType } = inputs.payload;
+    if (this.running.has(id) || !this.canRunEarly(payloadType)) {
+      return toRelayResult(() =>
+        Promise.reject(new RelayRejectedError('lookup-failed', 'after-error', 'Too many lookups', { isBusy: true })),
+      );
+    }
+    const controller = new AbortController();
+    const limits = this.getLimits(payloadType);
+    const { promise: ended, resolve: end } = promiseWithResolvers<void>();
+    const running: RunningEarlyLookup = {
+      controller,
+      limits,
+      inputsHash: hashInputs(inputs),
+      isNeeded: false,
+      ended,
+    };
+    this.earlyRunning.set(id, running);
+    const startedAt = this.dateProvider.now();
+    try {
+      return await toRelayResult(async () => {
+        const early = { proof, isNeeded: () => running.isNeeded };
+        const found = await this.callHandler({ ...lookup, early }, controller.signal, limits.timeoutMs);
+        if (!controller.signal.aborted) {
+          const endsAt = startedAt + limits.maxArgsAgeMs;
+          this.earlyOutcomes.set(id, { inputsHash: running.inputsHash, found, endsAt });
+        }
+      });
+    } finally {
+      if (this.earlyRunning.get(id) === running) {
+        this.earlyRunning.delete(id);
+      }
+      end();
+    }
+  }
+
+  /** Waits for an early lookup, and returns whether it found the arguments. */
+  private async waitForEarly(id: string, early: RunningEarlyLookup, signal: AbortSignal): Promise<boolean> {
+    try {
+      await execWithSignal(() => early.ended, signal);
+    } catch {
+      early.controller.abort();
+      throw new RelayRejectedError('lookup-failed', 'after-error', 'The request needs another lookup');
+    }
+    const outcome = this.earlyOutcomes.get(id);
+    if (outcome?.inputsHash !== early.inputsHash) {
+      return false;
+    }
+    this.earlyOutcomes.delete(id);
+    this.outcomes.set(id, outcome);
+    return true;
+  }
+
+  private stopEarly(id: string): void {
+    this.earlyRunning.get(id)?.controller.abort();
+    this.earlyRunning.delete(id);
+  }
+
+  /** Stops the last early lookups that nobody needs, until all the others have a place. */
+  private makeRoom(limits: ArgsHandlerLimits): void {
+    const early = this.getEarlyRunning(limits);
+    while (early.length > 0 && early.length + this.countRunning(limits) > limits.maxRunning) {
+      this.stopEarly(early.pop()![0]);
+    }
+  }
+
+  /** Returns whether the lookups that are not early take all the places, except for the one of a request. */
+  private isFull(limits: ArgsHandlerLimits, except?: Fr): boolean {
+    return this.countRunning(limits, except) >= limits.maxRunning;
+  }
+
+  private countRunning(limits: ArgsHandlerLimits, except?: Fr): number {
+    const key = except?.toString();
+    return [...this.running].filter(([id, lookup]) => lookup.limits === limits && id !== key).length;
+  }
+
+  /** Returns the early lookups that have a place of their own, by the ID of their request. */
+  private getEarlyRunning(limits: ArgsHandlerLimits): [string, RunningEarlyLookup][] {
+    return [...this.earlyRunning].filter(([, lookup]) => lookup.limits === limits && !lookup.isNeeded);
+  }
+
+  private getCurrent(outcomes: LruMap<string, LookupOutcome>, id: Fr): LookupOutcome | undefined {
+    const outcome = outcomes.get(id.toString());
     return outcome && this.dateProvider.now() < outcome.endsAt ? outcome : undefined;
   }
 
@@ -128,10 +288,11 @@ export class ArgsLookups {
 /**
  * Creates the handlers that the operator wants. They share a client for the servers that strangers choose, which does not
  * exist if none of them needs it.
+ * @param deps.hasEarlyLookups - Whether something runs early lookups.
  */
 export function createArgsLookups(
   { l1Resolvers, appServers, oxide }: RelayLookupConfig,
-  deps: OutboundClientDeps & Pick<OxideHandlerDeps, 'chain' | 'outbox' | 'getL1State'>,
+  deps: OutboundClientDeps & Pick<OxideHandlerDeps, 'chain' | 'outbox' | 'getL1State'> & { hasEarlyLookups?: boolean },
 ): ArgsLookups {
   const client = appServers || oxide ? new OutboundClient(deps) : undefined;
   const appClient = appServers ? client : undefined;
@@ -141,7 +302,7 @@ export function createArgsLookups(
     [RelayPayloadType.OXIDE_WITHDRAWAL]:
       client && oxide ? new OxideHandler({ ...deps, client, config: oxide }) : undefined,
   };
-  return new ArgsLookups(handlers, deps.dateProvider);
+  return new ArgsLookups(handlers, deps.dateProvider, deps);
 }
 
 function hashInputs(inputs: LookupInputs): string {

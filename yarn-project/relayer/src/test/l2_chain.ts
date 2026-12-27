@@ -105,6 +105,17 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
     this.provenBlock = this.txs.length;
   }
 
+  /** Puts the checkpoints of all the blocks on L1, without a proof. */
+  public async checkpoint(
+    rollupCheatCodes: RollupCheatCodes,
+    rollup: Pick<RollupContract, 'getEthPerFeeAsset'>,
+  ): Promise<void> {
+    const [firstSlot] = await getEpochSlots(EPOCH, rollupCheatCodes);
+    for (let i = this.provenBlock; i < this.txs.length; i++) {
+      await setPending(CheckpointNumber(i + 1), SlotNumber.add(firstSlot, i), rollupCheatCodes, rollup);
+    }
+  }
+
   /**
    * Proves all the blocks as the rollup does, with a prover. The epoch can still get more blocks and another proof.
    * @param rollup - Where to read the price of the fee asset, which each checkpoint has.
@@ -114,10 +125,7 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
     rollupCheatCodes: RollupCheatCodes,
     rollup: Pick<RollupContract, 'getEthPerFeeAsset'>,
   ): Promise<void> {
-    const [firstSlot] = await getEpochSlots(EPOCH, rollupCheatCodes);
-    for (let i = this.provenBlock; i < this.txs.length; i++) {
-      await setPending(CheckpointNumber(i + 1), SlotNumber.add(firstSlot, i), rollupCheatCodes, rollup);
-    }
+    await this.checkpoint(rollupCheatCodes, rollup);
     await this.prove(rollupCheatCodes);
     await rollupCheatCodes.setFirstProvenBy(CheckpointNumber(this.txs.length), prover);
     await rollupCheatCodes.markAsProven(CheckpointNumber(this.txs.length));

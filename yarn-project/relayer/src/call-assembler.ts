@@ -8,20 +8,25 @@ import {
   type RelayTerms,
   type RelayerInputs,
   assertOuterGasLimit,
+  assertPayloadHash,
   buildRelayCall,
   computeRequiredGasLimit,
   encodeExecuteCalldata,
   unpackRelayTerms,
+  validateDispatch,
 } from '@aztec-labs/relay-lib';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { Buffer } from 'buffer';
 import type { Hex } from 'viem';
 
+import { assertArgsFit } from './args-handler.js';
 import type { NodeDeployment } from './deployment.js';
+import type { ExpectedProof } from './expected-proofs.js';
 import type { CanonicalL1State, OutboxRoot } from './l1-state.js';
 import { type InclusionSource, buildLookupInputs } from './lookup-inputs.js';
 import { MessageLocator } from './message-locator.js';
 import { type MessageSource, MessageWitnessFinder, type RelayWitnesses } from './message-witnesses.js';
+import type { ProjectedWitnesses } from './projected-witnesses.js';
 import { RelayRejectedError, type RelayResult, toRelayResult } from './rejection.js';
 import type { IncludedRelayRequest, RelayCandidate } from './request.js';
 
@@ -116,6 +121,31 @@ export class RelayCallAssembler {
     });
   }
 
+  /**
+   * Collects what the server of a request will need if a proof lands, after the checks that do not depend on the proof.
+   * The witnesses only leave this in those inputs, so no call can have them. Never throws.
+   * @param project - Finds the witnesses for the root that the proof would write to the Outbox.
+   */
+  public prepareEarlyLookup(
+    candidate: RelayCandidate,
+    state: CanonicalL1State,
+    project: () => Promise<ProjectedWitnesses>,
+  ): Promise<RelayResult<{ inputs: LookupInputs; proof: ExpectedProof }>> {
+    return toRelayResult(async () => {
+      const { core } = candidate.request;
+      // What building the call checks later, without a call.
+      assertPayloadHash(core, candidate.payload);
+      validateDispatch(candidate.payload, unpackRelayTerms(core).maxArgsLen);
+      const { terms, executor } = await this.checkRequest(candidate, state);
+      const projected = await project();
+      const context = { terms, executor: EthAddress.fromString(executor), deployment: this.deployment };
+      const { requestTx, proof } = projected;
+      const inputs = await buildLookupInputs(candidate, context, requestTx, projected, this.blockSource);
+      assertArgsFit(Buffer.alloc(0), inputs);
+      return { inputs, proof };
+    });
+  }
+
   private async buildAssembledCall(
     { request, payload }: RelayCandidate,
     state: CanonicalL1State,
@@ -141,10 +171,17 @@ export class RelayCallAssembler {
     });
   }
 
-  private async checkAndFindWitnesses(
+  private async checkAndFindWitnesses(candidate: RelayCandidate, state: CanonicalL1State): Promise<CheckedRequest> {
+    const checked = await this.checkRequest(candidate, state);
+    // The witnesses go last, since they are by far the most work.
+    return { ...checked, found: await this.witnessFinder.find(candidate, state) };
+  }
+
+  /** Checks what does not depend on the messages of a request. */
+  private async checkRequest(
     { request, payload }: RelayCandidate,
     state: CanonicalL1State,
-  ): Promise<CheckedRequest> {
+  ): Promise<Omit<CheckedRequest, 'found'>> {
     const terms = unpackRelayTerms(request.core);
     if (state.nextBlock.timestamp > terms.deadline) {
       // A reorg can take the time back a little. The store closes the request once its deadline is final.
@@ -156,10 +193,7 @@ export class RelayCallAssembler {
     }
     const gasLimit = computeGasLimit(terms, payload);
     const executor = await getExecutor(request.id, terms, payload, state);
-
-    // The witnesses go last, since they are by far the most work.
-    const found = await this.witnessFinder.find({ request, payload }, state);
-    return { terms, gasLimit, executor, found };
+    return { terms, gasLimit, executor };
   }
 }
 

@@ -136,6 +136,13 @@ export class WorkQueue {
     });
   }
 
+  /** Returns the requests that wait for a proof, which L1 can still take after it. */
+  public getWaitingForProof({ nowMs, provenBlock }: Pick<L2View, 'nowMs' | 'provenBlock'>): WorkItem[] {
+    return [...this.items.values()].filter(
+      ({ wait, endsAt }) => wait?.until === 'proof' && wait.blockNumber > provenBlock && nowMs <= Number(endsAt) * 1000,
+    );
+  }
+
   /** Returns which of the ready requests to try on an L1 block, and drops those whose time has passed. */
   public getDue(ready: WorkItem[], view: L1View): WorkItem[] {
     ready.filter(({ endsAt }) => view.nextTimestamp > endsAt + EXPIRY_MARGIN_S).forEach(({ id }) => this.delete(id));

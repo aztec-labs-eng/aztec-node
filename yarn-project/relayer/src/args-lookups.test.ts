@@ -1,7 +1,9 @@
+import { CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { type PromiseWithResolvers, promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import { FixtureChain, readOxideFixtures } from '@aztec-labs/oxide-relay/test';
 import { type LookupInputs, type RelayDeployment, RelayPayloadType } from '@aztec-labs/relay-lib';
@@ -13,8 +15,10 @@ import { Buffer } from 'buffer';
 
 import type { ArgsHandlerLimits, ArgsLookup, FoundArgs } from './args-handler.js';
 import { ArgsLookups, createArgsLookups } from './args-lookups.js';
+import type { ExpectedProof } from './expected-proofs.js';
 import { CanonicalL1State } from './l1-state.js';
 import { DEFAULT_OXIDE_LOOKUP_CONFIG } from './oxide-config.js';
+import { RelayRejectedError } from './rejection.js';
 import { FakeL1 } from './test/fake_l1.js';
 import { makeExecutionPayload, makeIncludedRequest } from './test/requests.js';
 
@@ -155,6 +159,152 @@ describe('ArgsLookups', () => {
     lookUp = () => Promise.resolve({ args: Buffer.from([1]), isValidOn: () => Promise.reject(new Error('down')) });
     await lookups.run(lookup);
     expect(await getArgs(lookup.request.id, lookup.inputs)).toMatchObject({ code: 'unavailable' });
+  });
+
+  describe('with early lookups', () => {
+    const proof: ExpectedProof = {
+      key: 'proof',
+      epoch: EpochNumber(1),
+      fromCheckpoint: CheckpointNumber(1),
+      toCheckpoint: CheckpointNumber(2),
+      endArchiveRoot: Fr.random(),
+      isPublishing: true,
+    };
+    let answers: PromiseWithResolvers<FoundArgs>[];
+    let received: ArgsLookup[];
+
+    beforeEach(() => {
+      answers = [];
+      received = [];
+      lookups = new ArgsLookups({ [TYPE]: { lookUp: lookup => lookUp(lookup) } }, dateProvider, {
+        hasEarlyLookups: true,
+      });
+      lookUp = lookup => {
+        received.push(lookup);
+        answers.push(promiseWithResolvers<FoundArgs>());
+        return answers.at(-1)!.promise;
+      };
+    });
+
+    const found = (value: number): FoundArgs => ({ args: Buffer.from([value]) });
+
+    it('finds their arguments with the same inputs and no others, for as long as those of any other', async () => {
+      const lookup = makeLookup();
+      const { request, inputs } = lookup;
+      const early = lookups.runEarly(lookup, proof);
+      answers[0].resolve(found(1));
+      await expect(early).resolves.toMatchObject({ status: 'ok' });
+      expect(received[0].early?.proof).toBe(proof);
+      const moved = copyInputs(inputs);
+      moved.context.requestTx.blockHash = BlockHash.random();
+      expect(await getArgs(request.id, moved)).toBeUndefined();
+      dateProvider.advanceTimeMs(59_999);
+      expect(await getArgs(request.id, copyInputs(inputs))).toEqual(Buffer.from([1]));
+      expect(await getArgs(request.id, inputs)).toEqual(Buffer.from([1]));
+      dateProvider.advanceTimeMs(1);
+      expect(await getArgs(request.id, inputs)).toBeUndefined();
+    });
+
+    it('does not return arguments that are not valid on the state of the call, and asks again', async () => {
+      const lookup = makeLookup();
+      const early = lookups.runEarly(lookup, proof);
+      answers[0].resolve({ ...found(1), isValidOn: () => Promise.resolve(false) });
+      await early;
+      expect(await getArgs(lookup.request.id, lookup.inputs)).toBeUndefined();
+      const canonical = lookups.run(lookup);
+      answers[1].resolve(found(2));
+      await canonical;
+      expect(received[1].early).toBeUndefined();
+      expect(await getArgs(lookup.request.id, lookup.inputs)).toEqual(Buffer.from([2]));
+    });
+
+    it('waits for one with the same inputs instead of asking twice', async () => {
+      const lookup = makeLookup();
+      const early = lookups.runEarly(lookup, proof);
+      expect(received[0].early?.isNeeded()).toBe(false);
+      const canonical = lookups.run(lookup);
+      expect(received[0].early?.isNeeded()).toBe(true);
+      answers[0].resolve(found(1));
+      await Promise.all([early, canonical]);
+      expect(received).toHaveLength(1);
+      expect(await getArgs(lookup.request.id, lookup.inputs)).toEqual(Buffer.from([1]));
+    });
+
+    it('asks again if the one that it waited for fails, whatever the reason was', async () => {
+      const lookup = makeLookup();
+      const early = lookups.runEarly(lookup, proof);
+      const canonical = lookups.run(lookup);
+      answers[0].reject(new RelayRejectedError('lookup-failed', 'never', 'No'));
+      await expect(early).resolves.toMatchObject({ status: 'rejected' });
+      await retryFastUntil(() => received.length === 2, 'the other lookup');
+      answers[1].resolve(found(2));
+      await expect(canonical).resolves.toMatchObject({ status: 'ok' });
+      expect(await getArgs(lookup.request.id, lookup.inputs)).toEqual(Buffer.from([2]));
+    });
+
+    it('stops one with other inputs, and never uses its result', async () => {
+      const lookup = makeLookup();
+      const early = lookups.runEarly(lookup, proof);
+      const other = { ...lookup, inputs: makeInputs() };
+      const canonical = lookups.run(other);
+      expect(received[0].signal.aborted).toBe(true);
+      answers[0].resolve(found(1));
+      answers[1].resolve(found(2));
+      await Promise.all([early, canonical]);
+      expect(await getArgs(lookup.request.id, lookup.inputs)).toBeUndefined();
+      expect(await getArgs(lookup.request.id, other.inputs)).toEqual(Buffer.from([2]));
+    });
+
+    it('does not wait for one if the relayer stops', async () => {
+      const lookup = makeLookup();
+      void lookups.runEarly(lookup, proof);
+      const canonical = lookups.run(lookup);
+      stopping.abort();
+      await expect(canonical).resolves.toMatchObject({ status: 'rejected' });
+    });
+
+    it('only uses the places that the others leave, and gives them back when they are needed', async () => {
+      const early = times(16, () => lookups.runEarly(makeLookup(), proof));
+      expect(lookups.canRunEarly(TYPE)).toBe(false);
+      await expect(lookups.runEarly(makeLookup(), proof)).resolves.toMatchObject({ rejection: { isBusy: true } });
+
+      expect(lookups.isBusyFor(Fr.random(), TYPE)).toBe(false);
+      const others = times(32, () => {
+        const lookup = makeLookup();
+        expect(lookups.canRun(lookup.request.id, lookup.inputs)).toBe(true);
+        return lookups.run(lookup);
+      });
+      expect(received.filter(({ signal }) => !signal.aborted).map(({ early }) => early)).toEqual(
+        times(32, () => undefined),
+      );
+      const waiting = makeLookup();
+      expect(lookups.canRun(waiting.request.id, waiting.inputs)).toBe(false);
+      expect(lookups.isBusyFor(waiting.request.id, TYPE)).toBe(true);
+      answers.forEach(({ resolve }) => resolve(found(1)));
+      await Promise.all([...early, ...others]);
+      expect(lookups.canRunEarly(TYPE)).toBe(true);
+    });
+
+    it('does not stop one that a request waits for, which counts as one with it', async () => {
+      const lookup = makeLookup();
+      const all = [lookups.runEarly(lookup, proof), ...times(31, () => lookups.run(makeLookup()))];
+      expect(lookups.canRun(lookup.request.id, lookup.inputs)).toBe(true);
+      all.push(lookups.run(lookup));
+      expect(received[0].signal.aborted).toBe(false);
+      expect(lookups.isBusyFor(Fr.random(), TYPE)).toBe(true);
+      answers.forEach(({ resolve }) => resolve(found(1)));
+      await Promise.all(all);
+    });
+
+    it('does not lose the arguments of the others, however many there are', async () => {
+      const lookup = makeLookup();
+      lookUp = () => Promise.resolve(found(1));
+      await lookups.run(lookup);
+      for (let i = 0; i < 200; i++) {
+        await lookups.runEarly(makeLookup(), proof);
+      }
+      expect(await getArgs(lookup.request.id, lookup.inputs)).toEqual(Buffer.from([1]));
+    });
   });
 
   describe('with a slow handler', () => {

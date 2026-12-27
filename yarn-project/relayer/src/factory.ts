@@ -6,13 +6,14 @@ import {
   l1TxUtilsConfigMappings,
 } from '@aztec-labs/ethereum/l1-tx-utils';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
-import { getKeys, pick } from '@aztec-labs/foundation/collection';
+import { compactArray, getKeys, pick } from '@aztec-labs/foundation/collection';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import type { KeystoreManager } from '@aztec-labs/node-keystore';
 import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
 import { L1TxMetrics } from '@aztec-labs/node-lib/metrics';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
+import type { EpochProvingJobSource } from '@aztec-labs/stdlib/interfaces/server';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
@@ -23,6 +24,7 @@ import { RelayCallSimulator } from './call-simulator.js';
 import { CallTracer } from './call-tracer.js';
 import type { RelayerAccountSourceConfig, RelayerAccountsConfig } from './config.js';
 import { type NodeDeployment, verifyRelayVault } from './deployment.js';
+import { EarlyLookups } from './early-lookups.js';
 import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
 import { L1RelaySender } from './l1-relay-sender.js';
 import { CanonicalL1State } from './l1-state.js';
@@ -30,6 +32,7 @@ import { MessageWitnessFinder } from './message-witnesses.js';
 import { RelaySenderMetrics, SettlementMetrics } from './metrics.js';
 import { OxideChain, type OxideChainDeps, type RelayerWorldState } from './oxide-chain.js';
 import { PayeeScreener } from './payee-screener.js';
+import { ProjectedWitnessFinder } from './projected-witnesses.js';
 import { ProofRecorder } from './proof-recorder.js';
 import { RelayPublisherPool } from './publisher-pool.js';
 import { MempoolTransport, createRelayTransport } from './relay-transport.js';
@@ -64,6 +67,11 @@ export type RelayerDeps = {
   worldState: RelayerWorldState;
   /** The transaction pool of the node. */
   txSource: FullTxSource;
+  /**
+   * The jobs of the prover of the node, if it has one, to look up arguments while they run. Without it, requests are only
+   * prepared once their proof is on L1.
+   */
+  provingJobs?: EpochProvingJobSource;
   /** Resolves once the block source has the chain that was on L1 when the node started. */
   waitForInitialSync: () => Promise<void>;
   telemetry?: TelemetryClient;
@@ -92,6 +100,7 @@ export function createRelayer(
     messageSource,
     worldState,
     txSource,
+    provingJobs,
     waitForInitialSync,
     telemetry = getTelemetryClient(),
     dateProvider = new DateProvider(),
@@ -142,31 +151,37 @@ export function createRelayer(
   });
   const screening =
     settings.screening && createScreening(settings.screening, { dateProvider, log: log.createChild('screening') });
-  const createWorker = (senderConfig: RelaySenderConfig) =>
-    new RelayWorker({
+  const createWorker = (senderConfig: RelaySenderConfig) => {
+    const { appServers, oxide } = settings.lookups;
+    const earlySource = appServers || oxide ? provingJobs : undefined;
+    // Has the only client for the servers of apps, since its limits are for all the requests to them together.
+    const lookups = createArgsLookups(settings.lookups, {
+      tracker: requestTracker,
+      chain: new OxideChain({ blockSource, worldState, messageSource }),
+      outbox: node.outboxAddress,
+      getL1State,
+      hasEarlyLookups: earlySource !== undefined,
+      telemetry,
+      dateProvider,
+      log: log.createChild('outbound'),
+    });
+    const assembler = new RelayCallAssembler(blockSource, settings.payee, node);
+    const sender = new L1RelaySender({
+      pool: publisherPool,
+      tracker: requestTracker,
+      transport: createRelayTransport(senderConfig.route, l1Client),
+      minProfitWei: senderConfig.minProfitWei,
+      metrics: senderMetrics,
+      dateProvider,
+      log: log.createChild('sender'),
+    });
+    const worker = new RelayWorker({
       tracker: requestTracker,
       reservations,
-      assembler: new RelayCallAssembler(blockSource, settings.payee, node),
-      // Has the only client for the servers of apps, since its limits are for all the requests to them together.
-      lookups: createArgsLookups(settings.lookups, {
-        tracker: requestTracker,
-        chain: new OxideChain({ blockSource, worldState, messageSource }),
-        outbox: node.outboxAddress,
-        getL1State,
-        telemetry,
-        dateProvider,
-        log: log.createChild('outbound'),
-      }),
+      assembler,
+      lookups,
       simulator: new RelayCallSimulator(screening?.calls),
-      sender: new L1RelaySender({
-        pool: publisherPool,
-        tracker: requestTracker,
-        transport: createRelayTransport(senderConfig.route, l1Client),
-        minProfitWei: senderConfig.minProfitWei,
-        metrics: senderMetrics,
-        dateProvider,
-        log: log.createChild('sender'),
-      }),
+      sender,
       blockSource,
       getL1State,
       config: settings.worker,
@@ -174,7 +189,24 @@ export function createRelayer(
       dateProvider,
       log: log.createChild('worker'),
     });
-  const worker: RelayWorker | undefined = settings.sender && createWorker(settings.sender);
+    const earlyLookups =
+      earlySource &&
+      new EarlyLookups({
+        tracker: requestTracker,
+        provingJobs: earlySource,
+        worker,
+        assembler,
+        witnessFinder: new ProjectedWitnessFinder(blockSource, new MessageWitnessFinder(blockSource)),
+        lookups,
+        sender,
+        getL1State,
+        dateProvider,
+        log: log.createChild('early-lookups'),
+      });
+    return { worker, earlyLookups };
+  };
+  const execution = settings.sender && createWorker(settings.sender);
+  const worker: RelayWorker | undefined = execution?.worker;
 
   const { proverIds, recordProofs, maxGasPrice } = settings.settlement;
   const { executionAuthorityIds } = settings.worker;
@@ -221,7 +253,7 @@ export function createRelayer(
     requestTracker,
     publisherPool,
     follower,
-    ...(worker ? [worker] : []),
+    ...compactArray([execution?.worker, execution?.earlyLookups]),
     settlementWorker,
   ];
 
