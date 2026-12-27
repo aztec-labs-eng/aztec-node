@@ -585,7 +585,12 @@ describe('private attempts of proofs', () => {
       await expectOrdinaryOf(first.candidate);
       await mine();
       await expect(first.outcome).resolves.toEqual('published');
-      await expectOrdinaryOf(next.candidate);
+      // It is the only one left, so it can have an attempt of its own if the node has already seen how the first ended.
+      const [account] = node!.accounts;
+      const isNextSent = async () =>
+        builder.bundles.length > 1 || (await getPool(account.getSenderAddress())).length > 0;
+      await retryFastUntil(isNextSent, 'the other proof', 20);
+      node!.service.withdraw(next.candidate.id);
     });
 
     it('offers nothing while the exit is prepared, and sends the most urgent one', async () => {
