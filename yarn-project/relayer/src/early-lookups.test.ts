@@ -347,6 +347,44 @@ describe('EarlyLookups', () => {
     expect(received).toHaveLength(2);
   });
 
+  it('does what the server says, even if the proofs change before it answers', async () => {
+    const answers: PromiseWithResolvers<FoundArgs>[] = [];
+    respond = () => {
+      answers.push(promiseWithResolvers<FoundArgs>());
+      return answers.at(-1)!.promise;
+    };
+    addRequest();
+    const job = jobs.prove(1);
+    await act();
+    jobs.update(job, 'publishing-proof');
+    await act();
+    const details = { retryAfterMs: 60_000 };
+    answers[0].reject(new RelayRejectedError('lookup-failed', 'after-error', 'Later', details));
+    await setImmediate();
+    for (let i = 0; i < 4; i++) {
+      jobs.update(job, i % 2 ? 'publishing-proof' : 'awaiting-root');
+      await passBlock();
+      expect(received).toHaveLength(1);
+    }
+    await passBlock();
+    expect(received).toHaveLength(2);
+  });
+
+  it('does not ask again if the server says never, even if the proofs change before it answers', async () => {
+    const answer = promiseWithResolvers<FoundArgs>();
+    respond = () => answer.promise;
+    addRequest();
+    const job = jobs.prove(1);
+    await act();
+    jobs.update(job, 'publishing-proof');
+    await act();
+    answer.reject(new RelayRejectedError('lookup-failed', 'never', 'No'));
+    await setImmediate();
+    await passBlock();
+    await passBlock();
+    expect(received).toHaveLength(1);
+  });
+
   it('comes back soon if there were too many lookups, which are not counted', async () => {
     addRequest();
     const details = { retryAfterMs: 2000, isBusy: true };

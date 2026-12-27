@@ -265,7 +265,7 @@ describe('ArgsLookups', () => {
 
     it('only uses the places that the others leave, and gives them back when they are needed', async () => {
       const early = times(16, () => lookups.runEarly(makeLookup(), proof));
-      expect(lookups.canRunEarly(TYPE)).toBe(false);
+      expect(lookups.canRunEarly(Fr.random(), TYPE)).toBe(false);
       await expect(lookups.runEarly(makeLookup(), proof)).resolves.toMatchObject({ rejection: { isBusy: true } });
 
       expect(lookups.isBusyFor(Fr.random(), TYPE)).toBe(false);
@@ -282,7 +282,7 @@ describe('ArgsLookups', () => {
       expect(lookups.isBusyFor(waiting.request.id, TYPE)).toBe(true);
       answers.forEach(({ resolve }) => resolve(found(1)));
       await Promise.all([...early, ...others]);
-      expect(lookups.canRunEarly(TYPE)).toBe(true);
+      expect(lookups.canRunEarly(Fr.random(), TYPE)).toBe(true);
     });
 
     it('does not stop one that a request waits for, which counts as one with it', async () => {
@@ -294,6 +294,59 @@ describe('ArgsLookups', () => {
       expect(lookups.isBusyFor(Fr.random(), TYPE)).toBe(true);
       answers.forEach(({ resolve }) => resolve(found(1)));
       await Promise.all(all);
+    });
+
+    it('does not lose one that a request waits for when another proof needs other inputs', async () => {
+      const lookup = makeLookup();
+      const early = lookups.runEarly(lookup, proof);
+      const canonical = lookups.run(lookup);
+      const late = lookups.runEarly({ ...lookup, inputs: makeInputs() }, proof);
+      await expect(late).resolves.toMatchObject({ rejection: { isBusy: true } });
+      answers[0].resolve(found(1));
+      await Promise.all([early, canonical]);
+      expect(received).toHaveLength(1);
+      expect(await getArgs(lookup.request.id, lookup.inputs)).toEqual(Buffer.from([1]));
+    });
+
+    it('keeps what it found if there is no place to ask again', async () => {
+      const lookup = makeLookup();
+      const early = lookups.runEarly(lookup, proof);
+      answers[0].resolve(found(1));
+      await early;
+      const others = times(32, () => lookups.run(makeLookup()));
+      const late = lookups.runEarly({ ...lookup, inputs: makeInputs() }, proof);
+      await expect(late).resolves.toMatchObject({ rejection: { isBusy: true } });
+      expect(await getArgs(lookup.request.id, lookup.inputs)).toEqual(Buffer.from([1]));
+      answers.forEach(({ resolve }) => resolve(found(1)));
+      await Promise.all(others);
+    });
+
+    it('does not ask again if one ends right after somebody looked for its arguments', async () => {
+      const lookup = makeLookup();
+      const early = lookups.runEarly(lookup, proof);
+      const others = times(31, () => lookups.run(makeLookup()));
+      expect(await getArgs(lookup.request.id, lookup.inputs)).toBeUndefined();
+      answers[0].resolve(found(1));
+      await early;
+      others.push(lookups.run(makeLookup()));
+      expect(lookups.canRun(lookup.request.id, lookup.inputs)).toBe(true);
+      await expect(lookups.run(lookup)).resolves.toMatchObject({ status: 'ok' });
+      expect(received).toHaveLength(33);
+      expect(await getArgs(lookup.request.id, lookup.inputs)).toEqual(Buffer.from([1]));
+      answers.forEach(({ resolve }) => resolve(found(1)));
+      await Promise.all(others);
+    });
+
+    it('is not stopped if whoever waits for it asks again', async () => {
+      const lookup = makeLookup();
+      const early = lookups.runEarly(lookup, proof);
+      const first = lookups.run(lookup);
+      const second = lookups.run(lookup);
+      await expect(first).resolves.toMatchObject({ status: 'rejected' });
+      answers[0].resolve(found(1));
+      await expect(second).resolves.toMatchObject({ status: 'ok' });
+      await early;
+      expect(received).toHaveLength(1);
     });
 
     it('does not lose the arguments of the others, however many there are', async () => {

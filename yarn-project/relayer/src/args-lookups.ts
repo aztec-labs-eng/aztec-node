@@ -83,14 +83,16 @@ export class ArgsLookups {
 
   /** Returns whether a lookup for a request can start now, once its inputs are known. */
   public canRun(id: Fr, inputs: LookupInputs): boolean {
-    const early = this.earlyRunning.get(id.toString());
-    return early?.inputsHash === hashInputs(inputs) || !this.isFull(this.getLimits(inputs.payload.payloadType), id);
+    return this.hasEarly(id, inputs) || !this.isFull(this.getLimits(inputs.payload.payloadType), id);
   }
 
-  /** Returns whether there is a place for an early lookup, which can use half of those that nobody else does. */
-  public canRunEarly(payloadType: number): boolean {
+  /**
+   * Returns whether there is a place for an early lookup, which can use half of those that nobody else does. If its
+   * request has another one, it can use the place of that one.
+   */
+  public canRunEarly(id: Fr, payloadType: number): boolean {
     const limits = this.getLimits(payloadType);
-    const early = this.getEarlyRunning(limits).length;
+    const early = this.getEarlyRunning(limits).filter(([other]) => other !== id.toString()).length;
     return early < limits.maxRunning / 2 && early + this.countRunning(limits) < limits.maxRunning;
   }
 
@@ -136,7 +138,13 @@ export class ArgsLookups {
     const inputsHash = hashInputs(inputs);
     this.running.get(id)?.controller.abort();
     this.outcomes.delete(id);
+    // One that ended after the last call to getArgs, which takes those that it finds.
+    const ready = this.getCurrent(this.earlyOutcomes, request.id);
     this.earlyOutcomes.delete(id);
+    if (ready?.inputsHash === inputsHash) {
+      this.outcomes.set(id, ready);
+      return { status: 'ok', value: undefined };
+    }
     const early = this.earlyRunning.get(id);
     if (early?.inputsHash === inputsHash) {
       early.isNeeded = true;
@@ -147,7 +155,7 @@ export class ArgsLookups {
     this.makeRoom(limits);
     try {
       return await toRelayResult(async () => {
-        if (early?.isNeeded && (await this.waitForEarly(id, early, AbortSignal.any([signal, controller.signal])))) {
+        if (early?.isNeeded && (await this.waitForEarly(id, early, controller, signal))) {
           return;
         }
         const startedAt = this.dateProvider.now();
@@ -165,20 +173,20 @@ export class ArgsLookups {
 
   /**
    * Looks up the arguments that a request will need if a proof lands, in a place that {@link canRunEarly} says that there
-   * is. If there is another early lookup for the same request, stops it. Never throws.
+   * is. If there is another early lookup for the same request, stops it, unless somebody waits for it. Never throws.
    * @param lookup - Its inputs have the witnesses for the root that the proof would write to the Outbox.
    */
   public async runEarly(lookup: Omit<ArgsLookup, 'early'>, proof: ExpectedProof): Promise<RelayResult<void>> {
     const { request, inputs } = lookup;
     const id = request.id.toString();
-    this.stopEarly(id);
-    this.earlyOutcomes.delete(id);
     const { payloadType } = inputs.payload;
-    if (this.running.has(id) || !this.canRunEarly(payloadType)) {
+    if (this.running.has(id) || !this.canRunEarly(request.id, payloadType)) {
       return toRelayResult(() =>
         Promise.reject(new RelayRejectedError('lookup-failed', 'after-error', 'Too many lookups', { isBusy: true })),
       );
     }
+    this.stopEarly(id);
+    this.earlyOutcomes.delete(id);
     const controller = new AbortController();
     const limits = this.getLimits(payloadType);
     const { promise: ended, resolve: end } = promiseWithResolvers<void>();
@@ -209,11 +217,19 @@ export class ArgsLookups {
   }
 
   /** Waits for an early lookup, and returns whether it found the arguments. */
-  private async waitForEarly(id: string, early: RunningEarlyLookup, signal: AbortSignal): Promise<boolean> {
+  private async waitForEarly(
+    id: string,
+    early: RunningEarlyLookup,
+    controller: AbortController,
+    signal: AbortSignal,
+  ): Promise<boolean> {
     try {
-      await execWithSignal(() => early.ended, signal);
+      await execWithSignal(() => early.ended, AbortSignal.any([signal, controller.signal]));
     } catch {
-      early.controller.abort();
+      // The lookup that replaces this one may be waiting for it too.
+      if (!controller.signal.aborted) {
+        early.controller.abort();
+      }
       throw new RelayRejectedError('lookup-failed', 'after-error', 'The request needs another lookup');
     }
     const outcome = this.earlyOutcomes.get(id);

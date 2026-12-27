@@ -47,6 +47,10 @@ type EarlyRecord = {
   wasFound: boolean;
   /** Lookups that got to ask for the arguments. */
   lookups: number;
+  /** The last lookup that started, which is the one whose result counts. */
+  lastLookup?: Omit<ArgsLookup, 'early'>;
+  /** Until when the server does not want to be asked again, whatever the proofs do. */
+  waitUntil: number;
   lastTurn: number;
 };
 
@@ -167,7 +171,7 @@ export class EarlyLookups implements RelayerComponent {
       if (!record) {
         return true;
       }
-      if (record.isExcluded || record.lookups >= MAX_LOOKUPS_PER_REQUEST) {
+      if (record.isExcluded || record.lookups >= MAX_LOOKUPS_PER_REQUEST || record.waitUntil > now) {
         return false;
       }
       return record.view !== view || (record.wasFound ? !this.deps.lookups.hasEarly(item.id) : record.retryAt <= now);
@@ -194,17 +198,13 @@ export class EarlyLookups implements RelayerComponent {
   ): Promise<void> {
     const { inclusionKey } = item;
     const { lookups, tracker, assembler, witnessFinder } = this.deps;
-    const lastTurn = ++this.turn;
-    const record: EarlyRecord = {
-      inclusionKey,
-      isExcluded: false,
-      view,
-      // Until the proofs change, unless something below says otherwise.
-      retryAt: Infinity,
-      wasFound: false,
-      lookups: this.getRecord(item)?.lookups ?? 0,
-      lastTurn,
-    };
+    // Until the proofs change, unless something below says otherwise.
+    const look = { view, retryAt: Infinity, wasFound: false, lastTurn: ++this.turn };
+    // The same object for as long as it can, since a lookup that is running writes its result there.
+    const record: EarlyRecord = Object.assign(
+      this.getRecord(item) ?? { inclusionKey, isExcluded: false, lookups: 0, waitUntil: 0 },
+      look,
+    );
     this.records.set(item.id.toString(), record);
 
     const candidate = await tracker.requests.getExecutable(item.id);
@@ -224,7 +224,7 @@ export class EarlyLookups implements RelayerComponent {
     if (usable.length === 0) {
       return;
     }
-    if (!lookups.canRunEarly(payloadType)) {
+    if (!lookups.canRunEarly(item.id, payloadType)) {
       record.retryAt = this.dateProvider.now() + BUSY_RETRY_MS;
       return;
     }
@@ -269,24 +269,31 @@ export class EarlyLookups implements RelayerComponent {
   /** Never throws. */
   private async lookUp(record: EarlyRecord, lookup: Omit<ArgsLookup, 'early'>, proof: ExpectedProof): Promise<void> {
     record.lookups++;
+    record.lastLookup = lookup;
     const result = await this.deps.lookups.runEarly(lookup, proof);
-    if (result.status === 'ok') {
-      record.wasFound = true;
-      return;
-    }
-    if (result.rejection.isBusy) {
+    if (result.status === 'rejected' && result.rejection.isBusy) {
       record.lookups--;
     }
-    this.waitAfter(record, result.rejection);
+    if (record.lastLookup !== lookup) {
+      return;
+    }
+    record.lastLookup = undefined;
+    record.wasFound = result.status === 'ok';
+    if (result.status === 'rejected') {
+      this.waitAfter(record, result.rejection);
+    }
   }
 
   private waitAfter(record: EarlyRecord, { code, retry, message, retryAfterMs = 0, isBusy }: RelayRejection): void {
     this.log.verbose(`Cannot look up arguments in advance: ${message}`, { code, retry });
     const now = this.dateProvider.now();
+    record.waitUntil = now + retryAfterMs;
     if (isBusy) {
       record.retryAt = now + Math.max(retryAfterMs, BUSY_RETRY_MS);
     } else if (retry === 'new-state' || retry === 'after-error') {
       record.retryAt = now + Math.max(retryAfterMs, RETRY_MS);
+    } else {
+      record.retryAt = Infinity;
     }
   }
 }
