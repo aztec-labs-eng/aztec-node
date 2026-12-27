@@ -86,6 +86,10 @@ expect_relayer_indices "relayer that is off" "" \
 expect_relayer_indices "relayer of a disabled prover" "" PROVER_ENABLED=false \
   PROVER_RELAYER='{"enabled": true, "publisher_mnemonic_start_index": 9000, "publishers": 2}'
 expect_relayer_indices "relayer without key indices" error PROVER_RELAYER='{"enabled": true}'
+expect_relayer_indices "relayer without accounts" error \
+  PROVER_RELAYER='{"enabled": true, "publisher_mnemonic_start_index": 9000, "publishers": 0}'
+expect_relayer_indices "relayer with a fraction" error \
+  PROVER_RELAYER='{"enabled": true, "publisher_mnemonic_start_index": 9000.5, "publishers": 2}'
 expect_relayer_indices "relayer that is not JSON" error PROVER_RELAYER='{enabled = true}'
 
 expect_environment_indices fast-inbox "8000,8001"

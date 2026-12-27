@@ -322,8 +322,9 @@ fi
 # Add the relayer of the prover node, which cannot share accounts with anything else that uses the same mnemonic.
 calculate_prover_relayer_indices
 if [[ -n "${PROVER_RELAYER_INDICES}" ]]; then
+  FISHERMAN_INDICES=$(seq -s, "$FISHERMAN_MNEMONIC_START_INDEX" $((FISHERMAN_MNEMONIC_START_INDEX + FISHERMAN_REPLICAS - 1)))
   SHARED_INDICES=$(comm -12 <(tr ',' '\n' <<< "${PROVER_RELAYER_INDICES}" | sort) \
-    <(tr ',' '\n' <<< "${LABS_INFRA_INDICES},${VALIDATOR_INDICES},${PROVER_ID_MNEMONIC_INDEX}" | sort -u) | tr '\n' ' ')
+    <(tr ',' '\n' <<< "${LABS_INFRA_INDICES},${VALIDATOR_INDICES},${PROVER_ID_MNEMONIC_INDEX},${FISHERMAN_INDICES}" | sort -u) | tr '\n' ' ')
   if [[ -n "${SHARED_INDICES}" ]]; then
     die "PROVER_RELAYER uses mnemonic indices that other accounts use: ${SHARED_INDICES}. Change its publisher_mnemonic_start_index."
   fi

@@ -106,7 +106,7 @@ locals {
   prover_agent_replica_capacity = var.PROVER_ENABLED ? (var.PROVER_AGENT_KEDA_ENABLED ? var.PROVER_AGENT_KEDA_MAX_REPLICAS : tonumber(var.PROVER_REPLICAS)) : 0
 
   # Separate from the other values of the prover, so that they stay the same without a relayer: the pod has a hash of them.
-  prover_relayer_values = var.PROVER_RELAYER == null ? [] : [yamlencode({
+  prover_relayer_values = concat(var.PROVER_RELAYER == null ? [] : [yamlencode({
     node = {
       node = {
         relayer = {
@@ -126,12 +126,11 @@ locals {
           }
           env = var.PROVER_RELAYER.env
         }
-        envFrom = {
-          secrets = var.PROVER_RELAYER.secret_name == null ? [] : [{ name = var.PROVER_RELAYER.secret_name }]
-        }
       }
     }
-  })]
+    })], try(length(var.PROVER_RELAYER.secret_name), 0) == 0 ? [] : [yamlencode({
+    node = { node = { envFrom = { secrets = [{ name = var.PROVER_RELAYER.secret_name }] } } }
+  })])
 
   # Max node count: max of primary (VALIDATOR_REPLICAS) and HA pod counts
   # Determines how many attester keystores and publisher key ranges to generate

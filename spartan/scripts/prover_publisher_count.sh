@@ -32,8 +32,8 @@ calculate_prover_relayer_indices() {
   fi
   PROVER_RELAYER_INDICES=$(jq -er '
     if .enabled != true then ""
-    elif (.publisher_mnemonic_start_index | type) != "number" or (.publishers | type) != "number"
-    then error("set publisher_mnemonic_start_index and publishers in PROVER_RELAYER, as numbers")
+    elif ([.publisher_mnemonic_start_index, .publishers] | any(type != "number" or . < 0 or . != floor)) or .publishers < 1
+    then error("set publisher_mnemonic_start_index and publishers in PROVER_RELAYER, as whole numbers")
     else [range(.publisher_mnemonic_start_index; .publisher_mnemonic_start_index + .publishers)] | join(",")
     end' <<< "$PROVER_RELAYER") || {
     echo "PROVER_RELAYER has to be JSON with the key indices of the relayer" >&2
