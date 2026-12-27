@@ -14,7 +14,9 @@ import {
   RELAY_ERROR_REASONS,
   type RelayCore,
   type RelayErrorReason,
+  RelayFlag,
   type RelayTerms,
+  hasFlag,
   relayCoreFromFields,
   relayCoreToFields,
 } from '@aztec-labs/relay-lib';
@@ -82,6 +84,15 @@ export type IncludedRelayRequest = RelayRequest & { inclusion: RelayRequestInclu
 /** A request that can be executed, with its payload. */
 export type RelayCandidate = { request: IncludedRelayRequest; payload: ExecutionPayload };
 
+/** A request whose transaction is in the mempool, if no block changes what it does. */
+export type PendingRelayRequest = Pick<RelayRequest, 'id' | 'core' | 'messageHash' | 'txHash'> & {
+  anchorTimestamp: bigint;
+  inclusion?: undefined;
+};
+
+/** A request that could be executed before a block has it, with its payload. */
+export type PendingCandidate = { request: PendingRelayRequest; payload: ExecutionPayload };
+
 /** A transaction can be included in an L2 block up to this long after the block that it was built on. */
 const MAX_INCLUSION_DELAY_S = 24n * 3600n;
 
@@ -92,6 +103,11 @@ export function getLastInclusionTime({
 }: Pick<RelayTerms, 'deadline' | 'latencyDeadline'>): bigint {
   // The ledger compares the deadlines with the block that the transaction was built on.
   return maxBigint(deadline, latencyDeadline) + MAX_INCLUSION_DELAY_S;
+}
+
+/** Returns whether a request needs the proof of the block that includes it, whatever else it needs. */
+export function needsProofOfOwnBlock({ flags, messages }: ExecutionPayload): boolean {
+  return hasFlag(flags, RelayFlag.REQUIRE_PROVEN) || messages.some(({ txHash }) => txHash === undefined);
 }
 
 /** Returns whether the L2 chain has the request. */

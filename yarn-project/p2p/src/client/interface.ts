@@ -178,6 +178,9 @@ export type P2P = P2PClient & {
    */
   iterateEligiblePendingTxs(opts?: { includeProof?: boolean }): AsyncIterableIterator<Tx>;
 
+  /** Returns the hashes of the pending txs in the mempool. */
+  getPendingTxHashes(): Promise<TxHash[]>;
+
   /** Returns the number of pending txs in the mempool. */
   getPendingTxCount(): Promise<number>;
 

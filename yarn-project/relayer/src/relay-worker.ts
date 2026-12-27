@@ -6,7 +6,7 @@ import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { backoffGenerator } from '@aztec-labs/foundation/retry';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { DateProvider } from '@aztec-labs/foundation/timer';
-import { type ExecutionPayload, RelayFlag, type RelayTerms, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { RelayFlag, type RelayTerms, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockId, L2BlockSource, L2Tips } from '@aztec-labs/stdlib/block';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
@@ -22,7 +22,7 @@ import type { RelaySendResult, RelaySendSlot, RelaySender } from './relay-sender
 import type { RelayerComponent, RelayerComponentHealth } from './relayer-service.js';
 import type { ExecutionHistory, RequestReservation, RequestReservations } from './request-reservations.js';
 import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
-import { type IncludedRelayRequest, type RelayCandidate, isIncluded } from './request.js';
+import { type IncludedRelayRequest, type RelayCandidate, isIncluded, needsProofOfOwnBlock } from './request.js';
 import { type L2View, type WorkItem, WorkQueue, getInclusionKey } from './work-queue.js';
 import type { RelayWorkerConfig } from './worker-config.js';
 
@@ -752,9 +752,4 @@ export class RelayWorker implements RelayerComponent {
     const block = await this.deps.blockSource.getBlockData({ number: inclusion.blockNumber });
     return block?.blockHash.toString() === inclusion.blockHash;
   }
-}
-
-/** Returns whether a request needs the proof of the block that includes it, whatever else it needs. */
-function needsProofOfOwnBlock({ flags, messages }: ExecutionPayload): boolean {
-  return hasFlag(flags, RelayFlag.REQUIRE_PROVEN) || messages.some(({ txHash }) => txHash === undefined);
 }

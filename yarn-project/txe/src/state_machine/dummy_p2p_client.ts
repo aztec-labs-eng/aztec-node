@@ -110,6 +110,10 @@ export class DummyP2P implements P2P {
     throw new Error('DummyP2P does not implement "iterateEligiblePendingTxs"');
   }
 
+  public getPendingTxHashes(): Promise<TxHash[]> {
+    throw new Error('DummyP2P does not implement "getPendingTxHashes"');
+  }
+
   public getPendingTxCount(): Promise<number> {
     throw new Error('DummyP2P does not implement "getPendingTxCount"');
   }
