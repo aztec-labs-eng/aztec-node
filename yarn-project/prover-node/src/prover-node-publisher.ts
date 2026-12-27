@@ -67,6 +67,33 @@ export type DiscretionarySubmission = Pick<DiscretionaryProofRequest, 'approveCo
   isAbandoned(): boolean;
 };
 
+/** One proof to send to the rollup. */
+export type EpochProofSubmission = {
+  epochNumber: EpochNumber;
+  fromCheckpoint: CheckpointNumber;
+  toCheckpoint: CheckpointNumber;
+  publicInputs: RootRollupPublicInputs;
+  proof: Proof;
+  batchedBlobInputs: BatchedBlob;
+  attestations: ViemCommitteeAttestations;
+  headers: CheckpointHeader[];
+  /** Whether the range covers the whole epoch. Governs whether an already-overtaken proof is still worth sending. */
+  kind: 'full' | 'partial';
+  /** Wall-clock deadline (proof-submission window end) past which the L1 tx should stop retrying. */
+  deadline?: Date;
+  /** Set only for a proof that is not mandatory. If it does not approve a cost, this throws L1TxNotApprovedError. */
+  discretionary?: DiscretionarySubmission;
+};
+
+/** A transaction with a proof, ready to be signed. */
+export type PreparedEpochProof = {
+  to: Hex;
+  data: Hex;
+  gasLimit: bigint;
+  /** Whether it also records the proof in the relay vault. */
+  recordsProof: boolean;
+};
+
 /** Where one proof goes, with the gas limit to use if it was already estimated. */
 type SubmissionRoute = { to: Hex; gasLimit?: bigint };
 
@@ -125,58 +152,14 @@ export class ProverNodePublisher {
     return this.l1TxUtils.getSenderAddress();
   }
 
-  public async submitEpochProof(args: {
-    epochNumber: EpochNumber;
-    fromCheckpoint: CheckpointNumber;
-    toCheckpoint: CheckpointNumber;
-    publicInputs: RootRollupPublicInputs;
-    proof: Proof;
-    batchedBlobInputs: BatchedBlob;
-    attestations: ViemCommitteeAttestations;
-    headers: CheckpointHeader[];
-    /** Whether the range covers the whole epoch. Governs whether an already-overtaken proof is still worth sending. */
-    kind: 'full' | 'partial';
-    /** Wall-clock deadline (proof-submission window end) past which the L1 tx should stop retrying. */
-    deadline?: Date;
-    /** Set only for a proof that is not mandatory. If it does not approve a cost, this throws L1TxNotApprovedError. */
-    discretionary?: DiscretionarySubmission;
-  }): Promise<SubmitEpochProofResult> {
-    const { epochNumber, fromCheckpoint, toCheckpoint, publicInputs } = args;
+  public async submitEpochProof(args: EpochProofSubmission): Promise<SubmitEpochProofResult> {
+    const { epochNumber, fromCheckpoint, toCheckpoint } = args;
     const ctx = { epochNumber, fromCheckpoint, toCheckpoint };
 
     const timer = new Timer();
 
-    // The rollup reverts on a second submission from the same prover for the same epoch and length, so don't
-    // spend gas on one. Reachable when re-running an epoch we have already submitted a proof for, which is
-    // not a failure: our reward shares for it are already registered. The one exception is a full-epoch proof
-    // replacing a non-full registration, which is the only way to get the activity-score increase for the epoch.
-    const proverId = EthAddress.fromField(publicInputs.constants.proverId);
-    const length = toCheckpoint - fromCheckpoint + 1;
-    const [registered, registeredFullEpoch] = await Promise.all([
-      this.rollupContract.getHasSubmittedProof(epochNumber, length, proverId),
-      this.rollupContract.getHasSubmittedFullEpochProof(epochNumber, length, proverId),
-    ]);
-    if (registeredFullEpoch || (registered && args.kind === 'partial')) {
-      this.log.warn(`Skipping epoch proof submission as prover already submitted a proof for this epoch`, {
-        ...ctx,
-        proverId,
-        length,
-      });
+    if (await this.isAlreadySubmitted(args)) {
       return 'already-submitted';
-    }
-    if (registered) {
-      // L1 did not count the earlier proof as covering the whole epoch when it was submitted, e.g. it was sent
-      // while the epoch was still open: our own partial proof, or a third party proving under our prover id.
-      // If L1 does not count this proof as full either, the rollup rejects it and this returns 'failed' rather than
-      // 'already-submitted'. That is unlikely: a full session only starts once the epoch is complete, and proving a
-      // whole epoch takes long enough that the proof lands after the epoch has closed on L1. The remaining case is
-      // an under-attested checkpoint of the epoch still pending after our range when we resend. Gas estimation
-      // catches the revert before anything is sent.
-      this.log.warn(`Resubmitting full epoch proof to replace a non-full registration of the same length`, {
-        ...ctx,
-        proverId,
-        length,
-      });
     }
 
     // Validate epoch proof range and hashes are correct before submitting
@@ -208,27 +191,107 @@ export class ProverNodePublisher {
 
     // Tx was mined successfully
     if (txReceipt.status === 'success') {
-      const tx = await this.l1TxUtils.getTransactionStats(txReceipt.transactionHash);
-      const stats: L1PublishProofStats = {
-        gasPrice: txReceipt.effectiveGasPrice,
-        gasUsed: txReceipt.gasUsed,
-        transactionHash: txReceipt.transactionHash,
-        calldataGas: tx!.calldataGas,
-        calldataSize: tx!.calldataSize,
-        sender: tx!.sender,
-        blobDataGas: 0n,
-        blobGasUsed: 0n,
-        eventName: 'proof-published-to-l1',
-      };
-      this.log.info(`Published epoch proof to L1 rollup contract`, { ...stats, ...ctx });
-      this.metrics.recordSubmitProof(timer.ms(), stats);
-      this.warnIfNotRecorded(txReceipt, route, ctx);
+      await this.recordPublished(txReceipt, route.to, timer.ms(), ctx);
       return 'published';
     }
 
     this.metrics.recordFailedTx();
     this.log.error(`Rollup submitEpochProof tx reverted ${txReceipt.transactionHash}`, undefined, ctx);
     return 'failed';
+  }
+
+  /**
+   * Prepares the transaction that {@link submitEpochProof} would send now, for a private channel. The gas limit is
+   * estimated in the same way. Throws if the proof cannot be sent.
+   */
+  public async prepareEpochProof(args: EpochProofSubmission): Promise<PreparedEpochProof | 'already-submitted'> {
+    const { epochNumber, fromCheckpoint, toCheckpoint } = args;
+    if (await this.isAlreadySubmitted(args)) {
+      return 'already-submitted';
+    }
+    const data = this.encodeSubmitEpochProofCalldata(args, await this.validateEpochProofSubmission(args));
+    const { to, gasLimit } = await this.selectRoute(data, { epochNumber, fromCheckpoint, toCheckpoint });
+    return {
+      to,
+      data,
+      gasLimit: gasLimit ?? (await this.l1TxUtils.estimateGas(this.getSenderAddress().toString(), { to, data })),
+      recordsProof: to === this.relayProofForwarder,
+    };
+  }
+
+  /** Does what {@link submitEpochProof} does after its transaction is mined, for one that went through a private channel. */
+  public async finishPreparedEpochProof(
+    { to, gasLimit, recordsProof }: PreparedEpochProof,
+    receipt: TransactionReceipt,
+    durationMs: number,
+    ctx: object,
+  ): Promise<SubmitEpochProofResult> {
+    this.onGasLimit?.(gasLimit, recordsProof);
+    if (receipt.status === 'success') {
+      await this.recordPublished(receipt, to, durationMs, ctx);
+      return 'published';
+    }
+    this.metrics.recordFailedTx();
+    this.log.warn(`Rollup submitEpochProof tx from a private channel reverted ${receipt.transactionHash}`, ctx);
+    return 'failed';
+  }
+
+  private async recordPublished(receipt: TransactionReceipt, to: Hex, durationMs: number, ctx: object): Promise<void> {
+    const tx = await this.l1TxUtils.getTransactionStats(receipt.transactionHash);
+    const stats: L1PublishProofStats = {
+      gasPrice: receipt.effectiveGasPrice,
+      gasUsed: receipt.gasUsed,
+      transactionHash: receipt.transactionHash,
+      calldataGas: tx!.calldataGas,
+      calldataSize: tx!.calldataSize,
+      sender: tx!.sender,
+      blobDataGas: 0n,
+      blobGasUsed: 0n,
+      eventName: 'proof-published-to-l1',
+    };
+    this.log.info(`Published epoch proof to L1 rollup contract`, { ...stats, ...ctx });
+    this.metrics.recordSubmitProof(durationMs, stats);
+    this.warnIfNotRecorded(receipt, to, ctx);
+  }
+
+  /** Returns whether L1 already has a proof of this prover that makes this one useless. */
+  private async isAlreadySubmitted(args: EpochProofSubmission): Promise<boolean> {
+    const { epochNumber, fromCheckpoint, toCheckpoint, publicInputs } = args;
+    const ctx = { epochNumber, fromCheckpoint, toCheckpoint };
+
+    // The rollup reverts on a second submission from the same prover for the same epoch and length, so don't
+    // spend gas on one. Reachable when re-running an epoch we have already submitted a proof for, which is
+    // not a failure: our reward shares for it are already registered. The one exception is a full-epoch proof
+    // replacing a non-full registration, which is the only way to get the activity-score increase for the epoch.
+    const proverId = EthAddress.fromField(publicInputs.constants.proverId);
+    const length = toCheckpoint - fromCheckpoint + 1;
+    const [registered, registeredFullEpoch] = await Promise.all([
+      this.rollupContract.getHasSubmittedProof(epochNumber, length, proverId),
+      this.rollupContract.getHasSubmittedFullEpochProof(epochNumber, length, proverId),
+    ]);
+    if (registeredFullEpoch || (registered && args.kind === 'partial')) {
+      this.log.warn(`Skipping epoch proof submission as prover already submitted a proof for this epoch`, {
+        ...ctx,
+        proverId,
+        length,
+      });
+      return true;
+    }
+    if (registered) {
+      // L1 did not count the earlier proof as covering the whole epoch when it was submitted, e.g. it was sent
+      // while the epoch was still open: our own partial proof, or a third party proving under our prover id.
+      // If L1 does not count this proof as full either, the rollup rejects it and this returns 'failed' rather than
+      // 'already-submitted'. That is unlikely: a full session only starts once the epoch is complete, and proving a
+      // whole epoch takes long enough that the proof lands after the epoch has closed on L1. The remaining case is
+      // an under-attested checkpoint of the epoch still pending after our range when we resend. Gas estimation
+      // catches the revert before anything is sent.
+      this.log.warn(`Resubmitting full epoch proof to replace a non-full registration of the same length`, {
+        ...ctx,
+        proverId,
+        length,
+      });
+    }
+    return false;
   }
 
   private async validateEpochProofSubmission(args: {
@@ -411,7 +474,7 @@ export class ProverNodePublisher {
   }
 
   /** The proof counts even if the vault does not know about it, so there is nothing to send again. */
-  private warnIfNotRecorded(receipt: TransactionReceipt, { to }: SubmissionRoute, ctx: object) {
+  private warnIfNotRecorded(receipt: TransactionReceipt, to: Hex, ctx: object) {
     if (to !== this.relayProofForwarder) {
       return;
     }

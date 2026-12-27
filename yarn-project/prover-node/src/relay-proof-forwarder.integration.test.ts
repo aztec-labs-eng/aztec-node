@@ -1,36 +1,19 @@
 import { RollupAbi } from '@aztec-foundation/l1-artifacts';
 
-import {
-  BatchedBlobAccumulator,
-  Blob,
-  computeBlobsHashFromBlobs,
-  getBlobsPerL1Block,
-  getEthBlobEvaluationInputs,
-  getPrefixedEthBlobCommitments,
-} from '@aztec-labs/blob-lib';
-import { MAX_CHECKPOINTS_PER_EPOCH } from '@aztec-labs/constants';
 import { createExtendedL1Client } from '@aztec-labs/ethereum/client';
-import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
-import { RollupContract } from '@aztec-labs/ethereum/contracts';
-import { deployAztecL1Contracts } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
+import type { RollupContract } from '@aztec-labs/ethereum/contracts';
 import { type L1TxUtils, TxUtilsState, createL1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
 import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
-import { type Anvil, EthCheatCodes, startAnvil } from '@aztec-labs/ethereum/test';
+import type { EthCheatCodes } from '@aztec-labs/ethereum/test';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
-import { makeTuple } from '@aztec-labs/foundation/array';
-import { CheckpointNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
-import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { retryUntil } from '@aztec-labs/foundation/retry';
-import { TestDateProvider } from '@aztec-labs/foundation/timer';
+import type { TestDateProvider } from '@aztec-labs/foundation/timer';
 import { deployProofForwarder } from '@aztec-labs/relay-deployment';
 import { TEST_RELEASE, deployRelayForTests } from '@aztec-labs/relay-deployment/test';
 import { RELAY_PROOF_FORWARDER_ABI, RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
-import { CommitteeAttestationsAndSigners, Signature } from '@aztec-labs/stdlib/block';
-import { GasFees } from '@aztec-labs/stdlib/gas';
-import { Proof } from '@aztec-labs/stdlib/proofs';
-import { CheckpointHeader, EpochConstantData, FeeRecipient, RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 import { jest } from '@jest/globals';
 import { type MockProxy, mock } from 'jest-mock-extended';
 import { formatWithOptions } from 'util';
@@ -38,7 +21,6 @@ import {
   type Hex,
   type HttpTransport,
   createPublicClient,
-  encodeFunctionData,
   fallback,
   getAbiItem,
   http,
@@ -54,8 +36,8 @@ import { getProverNodeConfigFromEnv } from './config.js';
 import { SUBMIT_EPOCH_PROOF_GAS } from './gas_constants.js';
 import { ProverPublisherFactory } from './prover-publisher-factory.js';
 import { RelayProofForwarderChecker } from './relay-proof-forwarder.js';
+import { RollupWithCheckpoints } from './test/rollup_with_checkpoints.js';
 
-const DEPLOYER_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
 /** Code that uses all the gas it gets, and fails. */
 const BURN_GAS = '0xfe';
 /** Code that returns zero, as a verifier does with a wrong proof. */
@@ -66,11 +48,10 @@ const CHECKPOINTS = 3;
 
 jest.setTimeout(120_000);
 
-// Uses a real rollup on anvil, with checkpoints that have empty blobs, and a verifier that accepts any proof.
 describe('relay proof forwarder', () => {
   const logger = createLogger('prover-node:test:relay-proof-forwarder');
 
-  let anvil: Anvil;
+  let chain: RollupWithCheckpoints;
   let rpcUrl: string;
   let cheatCodes: EthCheatCodes;
   let dateProvider: TestDateProvider;
@@ -82,14 +63,6 @@ describe('relay proof forwarder', () => {
   let executor: EthAddress;
   let forwarder: EthAddress;
   let verifier: EthAddress;
-  let constants: EpochConstantData;
-
-  const headers: CheckpointHeader[] = [];
-  /** The root after each checkpoint, starting with the one of genesis. */
-  const archives: Fr[] = [];
-  const blobFields: Fr[][] = [];
-  const attestations = CommitteeAttestationsAndSigners.packAttestations([]);
-
   let snapshot: Hex;
   let startBlock: bigint;
   let prover: EthAddress;
@@ -97,85 +70,9 @@ describe('relay proof forwarder', () => {
   let l1TxUtils: L1TxUtils;
   let factory: ProverPublisherFactory | undefined;
 
-  const waitFor = async (hash: Hex) => {
-    const receipt = await client.waitForTransactionReceipt({ hash });
-    expect(receipt.status).toEqual('success');
-    return receipt;
-  };
-
-  const propose = async (slot: SlotNumber) => {
-    const timestamp = await rollup.getTimestampForSlot(slot);
-    await cheatCodes.warp(Number(timestamp), { silent: true });
-    const fields = [new Fr(headers.length + 1)];
-    const blobs = await getBlobsPerL1Block(fields);
-    const header = CheckpointHeader.empty({
-      lastArchiveRoot: archives.at(-1)!,
-      blobsHash: computeBlobsHashFromBlobs(blobs),
-      epochOutHash: Fr.random(),
-      slotNumber: slot,
-      timestamp,
-      coinbase: EthAddress.random(),
-      gasFees: new GasFees(0, await rollup.getManaMinFeeAt(timestamp, true)),
-    });
-    const archive = Fr.random();
-    const data = encodeFunctionData({
-      abi: RollupAbi,
-      functionName: 'propose',
-      args: [
-        {
-          archive: archive.toString(),
-          oracleInput: { feeAssetPriceModifier: 0n },
-          header: header.toViem(),
-          bucketHint: 0n,
-        },
-        attestations,
-        [],
-        Signature.empty().toViemSignature(),
-        getPrefixedEthBlobCommitments(blobs),
-      ],
-    });
-    const hash = await client.sendTransaction({
-      to: rollup.address,
-      data,
-      blobs: blobs.map(blob => blob.data),
-      kzg: Blob.getViemKzgInstance(),
-      maxFeePerBlobGas: parseGwei('10'),
-    });
-    await waitFor(hash);
-    headers.push(header);
-    archives.push(archive);
-    blobFields.push(fields);
-  };
-
-  /** Makes the arguments of a proof of the first checkpoints. */
-  const makeProof = async (length = CHECKPOINTS, proverId = prover) => {
-    const batchedBlobInputs = await BatchedBlobAccumulator.batch(blobFields.slice(0, length));
-    const proven = headers.slice(0, length);
-    const publicInputs = new RootRollupPublicInputs(
-      archives[0],
-      archives[length],
-      proven.at(-1)!.epochOutHash,
-      Fr.ZERO,
-      Fr.ZERO,
-      makeTuple(MAX_CHECKPOINTS_PER_EPOCH, i => proven[i]?.hash() ?? Fr.ZERO),
-      makeTuple(MAX_CHECKPOINTS_PER_EPOCH, i =>
-        proven[i] ? new FeeRecipient(proven[i].coinbase, proven[i].accumulatedFees) : FeeRecipient.empty(),
-      ),
-      EpochConstantData.from({ ...constants, proverId: proverId.toField() }),
-      batchedBlobInputs.toFinalBlobAccumulator(),
-    );
-    return {
-      epochNumber: EpochNumber(0),
-      fromCheckpoint: CheckpointNumber(1),
-      toCheckpoint: CheckpointNumber(length),
-      publicInputs,
-      proof: Proof.empty(),
-      batchedBlobInputs,
-      attestations,
-      headers: proven,
-      kind: 'partial' as const,
-    };
-  };
+  const waitFor = (hash: Hex) => chain.waitFor(hash);
+  const makeProof = (length = CHECKPOINTS) => chain.makeProof(length, prover);
+  const encodeProofOfOthers = (length: number) => chain.encodeProofOfOthers(length);
 
   /** Starts a factory as the node does. */
   const startFactory = async (options: {
@@ -199,34 +96,6 @@ describe('relay proof forwarder', () => {
   const submit = async ({ length = CHECKPOINTS, deadline }: { length?: number; deadline?: Date } = {}) => {
     const publisher = await factory!.create({ requireAffordableSubmission: true });
     return publisher.submitEpochProof({ ...(await makeProof(length)), deadline });
-  };
-
-  /** Returns the data to submit a proof of another prover, which nobody records. */
-  const encodeProofOfOthers = async (length: number) => {
-    const { publicInputs, batchedBlobInputs, headers } = await makeProof(length, EthAddress.random());
-    return encodeFunctionData({
-      abi: RollupAbi,
-      functionName: 'submitEpochRootProof',
-      args: [
-        {
-          start: 1n,
-          end: BigInt(length),
-          args: {
-            previousArchive: publicInputs.previousArchiveRoot.toString(),
-            endArchive: publicInputs.endArchiveRoot.toString(),
-            outHash: publicInputs.outHash.toString(),
-            previousInboxRollingHash: Fr.ZERO.toString(),
-            endInboxRollingHash: Fr.ZERO.toString(),
-            proverId: EthAddress.fromField(publicInputs.constants.proverId).toString(),
-          },
-          provenCheckpointFees: [],
-          headers: headers.map(header => header.toViem()),
-          attestations,
-          blobInputs: getEthBlobEvaluationInputs(batchedBlobInputs),
-          proof: '0x',
-        },
-      ],
-    });
   };
 
   /** Returns the transactions that the prover sent, in order. */
@@ -274,35 +143,9 @@ describe('relay proof forwarder', () => {
     retryUntil(async () => (await getPending()).length > 0, 'the transaction of the prover', 20, 0.05);
 
   beforeAll(async () => {
-    ({ anvil, rpcUrl } = await startAnvil({ port: 0 }));
-    dateProvider = new TestDateProvider();
-    cheatCodes = new EthCheatCodes([rpcUrl], dateProvider);
-    const vkTreeRoot = Fr.random();
-    const protocolContractsHash = Fr.random();
-    const genesisArchiveRoot = Fr.random();
-    const { l1ContractAddresses, rollupVersion } = await deployAztecL1Contracts(rpcUrl, DEPLOYER_KEY, foundry.id, {
-      ...DefaultL1ContractsConfig,
-      aztecTargetCommitteeSize: 0,
-      slasherEnabled: false,
-      vkTreeRoot,
-      protocolContractsHash,
-      genesisArchiveRoot,
-      realVerifier: false,
-    });
-    constants = new EpochConstantData(
-      new Fr(foundry.id),
-      new Fr(rollupVersion),
-      vkTreeRoot,
-      protocolContractsHash,
-      Fr.ZERO,
-    );
-    archives.push(genesisArchiveRoot);
-    rollupAddress = l1ContractAddresses.rollupAddress;
-    client = createExtendedL1Client([rpcUrl], DEPLOYER_KEY, foundry, 100);
-    rollup = new RollupContract(client, rollupAddress);
-    verifier = EthAddress.fromString(
-      await client.readContract({ address: rollup.address, abi: RollupAbi, functionName: 'getEpochProofVerifier' }),
-    );
+    chain = await RollupWithCheckpoints.start(CHECKPOINTS);
+    ({ rpcUrl, cheatCodes, dateProvider, client, rollup, rollupAddress } = chain);
+    verifier = await chain.getVerifier();
 
     const manifest = await deployProofForwarder(
       client,
@@ -312,15 +155,10 @@ describe('relay proof forwarder', () => {
     vault = manifest.vault;
     executor = manifest.executors[0].address;
     forwarder = manifest.proofForwarder!;
-
-    const slot = await rollup.getSlotNumber();
-    for (let i = 1; i <= CHECKPOINTS; i++) {
-      await propose(SlotNumber(slot + i));
-    }
   });
 
   afterAll(async () => {
-    await anvil?.stop();
+    await chain?.stop();
   });
 
   beforeEach(async () => {
