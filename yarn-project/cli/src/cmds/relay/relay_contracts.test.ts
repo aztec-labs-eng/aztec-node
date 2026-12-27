@@ -309,6 +309,22 @@ describe('relay-contracts commands', () => {
     expect(manifest.proofForwarder).toBeDefined();
   });
 
+  it('says what to do if a command was killed while it changed the manifest, and then goes on', async () => {
+    await prepare();
+    const before = await readFile(manifestPath, 'utf8');
+    const lockPath = `${manifestPath}.lock`;
+    await writeFile(lockPath, before.slice(0, 100));
+
+    const error = await deploy().catch(err => err);
+    expect(error.message).toContain(lockPath);
+    expect(error.message).toMatch(/delete that file, and run this again/);
+    expect(await readFile(manifestPath, 'utf8')).toEqual(before);
+
+    await rm(lockPath);
+    await deploy();
+    expect((await readManifest()).transaction).toBeDefined();
+  });
+
   it('does not use any key by default', async () => {
     await prepare();
     await expect(run('deploy', '--manifest', manifestPath)).rejects.toThrow(/either a private key or a mnemonic/);

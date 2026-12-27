@@ -8,14 +8,19 @@ import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import type { JsonRpcFetch } from '@aztec-labs/foundation/json-rpc/client';
 import type { LogFn } from '@aztec-labs/foundation/log';
 import { NoRetryError, makeBackoff, retry } from '@aztec-labs/foundation/retry';
+import { sleep } from '@aztec-labs/foundation/sleep';
+import { Timer } from '@aztec-labs/foundation/timer';
 import { type RelayCheck, hasPassed } from '@aztec-labs/relay-deployment';
 import { type RelayManifest, parseRelayManifest, serializeRelayManifest } from '@aztec-labs/relay-lib';
 import { type AztecNode, createAztecNodeClient } from '@aztec-labs/stdlib/interfaces/client';
-import { randomBytes } from 'crypto';
-import { open, readFile, rename } from 'fs/promises';
+import { type FileHandle, open, readFile, realpath, rename, rm } from 'fs/promises';
 import { type LocalAccount, mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
 const POLLING_INTERVAL_MS = 1000;
+
+/** How long to wait for another command to change a manifest, which only takes it some milliseconds. */
+const LOCK_TIMEOUT_MS = 5000;
+const LOCK_POLLING_INTERVAL_MS = 20;
 
 /** Where to get the key of an L1 account from. */
 export type SignerOptions = {
@@ -93,7 +98,7 @@ function getSigner({ privateKey, mnemonic, mnemonicIndex }: SignerOptions): Loca
 /** Creates the file of a manifest, and returns once it is on disk. Fails if there is one already. */
 export async function createManifestFile(path: string, manifest: RelayManifest): Promise<void> {
   try {
-    await writeNewFile(path, serializeRelayManifest(manifest));
+    await writeAndClose(await open(path, 'wx'), serializeRelayManifest(manifest));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
       throw new Error(
@@ -111,7 +116,8 @@ export async function readManifestFile(path: string): Promise<RelayManifest> {
 }
 
 /**
- * Adds what was deployed to the file of a manifest, keeping what another command added to it meanwhile.
+ * Adds what was deployed to the file of a manifest, keeping what other commands add to it at the same time. Only one of
+ * them changes it at once: it writes the new contents to a lock file, which then replaces the one of the manifest.
  * @param vault - The one that the manifest is for, to not change the file of another deployment.
  * @returns The manifest that the file has now.
  */
@@ -120,20 +126,49 @@ export async function updateManifestFile(
   vault: EthAddress,
   added: Partial<Pick<RelayManifest, 'transaction' | 'proofForwarder' | 'oxideAdapter'>>,
 ): Promise<RelayManifest> {
-  const current = await readManifestFile(path);
-  if (!current.vault.equals(vault)) {
-    throw new Error(`${path} now has the manifest of another deployment, so it was not updated.`);
+  // So that all the links to a file have the same lock.
+  const target = await realpath(path);
+  const lockPath = `${target}.lock`;
+  const lock = await openLock(lockPath, path);
+  try {
+    const current = await readManifestFile(target);
+    if (!current.vault.equals(vault)) {
+      throw new Error(`${path} now has the manifest of another deployment, so it was not updated.`);
+    }
+    const manifest = { ...current, ...compact(added) };
+    await writeAndClose(lock, serializeRelayManifest(manifest));
+    await rename(lockPath, target);
+    return manifest;
+  } catch (err) {
+    await lock.close();
+    await rm(lockPath, { force: true });
+    throw err;
   }
-  const manifest = { ...current, ...compact(added) };
-  // With a name of its own, so that what is left of a write that stopped does not get in the way.
-  const temporaryPath = `${path}.${randomBytes(8).toString('hex')}.tmp`;
-  await writeNewFile(temporaryPath, serializeRelayManifest(manifest));
-  await rename(temporaryPath, path);
-  return manifest;
 }
 
-async function writeNewFile(path: string, contents: string): Promise<void> {
-  const file = await open(path, 'wx');
+/** Creates a lock file, once there is none. It never takes the one of another command, which could still be running. */
+async function openLock(lockPath: string, manifestPath: string): Promise<FileHandle> {
+  const timer = new Timer();
+  while (true) {
+    try {
+      return await open(lockPath, 'wx');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw err;
+      }
+    }
+    if (timer.ms() > LOCK_TIMEOUT_MS) {
+      throw new Error(
+        `Could not save what is deployed to ${manifestPath}, since another command is changing it, or was killed while ` +
+          `it did: ${lockPath} exists. If no other command is running, delete that file, and run this again. It finds ` +
+          `what is deployed already.`,
+      );
+    }
+    await sleep(LOCK_POLLING_INTERVAL_MS);
+  }
+}
+
+async function writeAndClose(file: FileHandle, contents: string): Promise<void> {
   try {
     await file.writeFile(contents);
     await file.sync();
