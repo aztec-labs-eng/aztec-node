@@ -1,3 +1,4 @@
+import { getEndpointUrlProblem, getPrivateEndpointUrlProblem } from '@aztec-labs/ethereum/private-endpoint';
 import type { EnvVar, SecretValue } from '@aztec-labs/foundation/config';
 import { mainnet } from 'viem/chains';
 
@@ -44,14 +45,11 @@ export function resolveRelaySenderConfig(
  * @throws RelayerConfigError without the URL.
  */
 export function parseEndpointUrl(setting: EnvVar, url: SecretValue<string>): URL {
-  const parsed = URL.parse(url.getValue());
-  if (!parsed || !['http:', 'https:'].includes(parsed.protocol)) {
-    throw new RelayerConfigError(`${setting} is not an HTTP URL.`);
+  const problem = getEndpointUrlProblem(url.getValue());
+  if (problem) {
+    throw new RelayerConfigError(`${setting} ${problem}`);
   }
-  if (parsed.username || parsed.password) {
-    throw new RelayerConfigError(`${setting} cannot have a user or a password.`);
-  }
-  return parsed;
+  return new URL(url.getValue());
 }
 
 function resolveRoute({
@@ -84,13 +82,9 @@ function resolveRoute({
   if (!url) {
     throw new RelayerConfigError("RELAYER_EXECUTION_ROUTE is 'private', so set RELAYER_PRIVATE_RPC_URL.");
   }
-  const parsed = parseEndpointUrl('RELAYER_PRIVATE_RPC_URL', url);
-  if (isMainnet && parsed.protocol !== 'https:') {
-    throw new RelayerConfigError('RELAYER_PRIVATE_RPC_URL has to use https on mainnet.');
-  }
-  // An ordinary RPC may show transactions to everyone, and the setting is easy to fill in with the wrong URL.
-  if (l1RpcUrls.some(rpcUrl => URL.parse(rpcUrl)?.host === parsed.host)) {
-    throw new RelayerConfigError('RELAYER_PRIVATE_RPC_URL is on the same server as one of the ETHEREUM_HOSTS.');
+  const problem = getPrivateEndpointUrlProblem(url.getValue(), { l1ChainId, l1RpcUrls });
+  if (problem) {
+    throw new RelayerConfigError(`RELAYER_PRIVATE_RPC_URL ${problem}`);
   }
   return { type, url };
 }

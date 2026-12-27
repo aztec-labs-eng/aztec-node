@@ -10,3 +10,4 @@ export {
 } from './l1_bundle_journal.js';
 export * from './store.js';
 export * from './transport.js';
+export * from './transport_factory.js';
