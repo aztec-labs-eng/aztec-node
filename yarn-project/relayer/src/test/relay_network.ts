@@ -194,10 +194,13 @@ export class TestRelayNetwork {
   }
 
   /** Adds an operator with accounts of its own, whose relayer is running. */
-  public async addOperator(name: string, options: Partial<TestOperatorOptions> = {}): Promise<TestOperator> {
+  public async addOperator(
+    name: string,
+    { accountCount = ACCOUNTS_PER_OPERATOR, ...options }: Partial<TestOperatorOptions> & { accountCount?: number } = {},
+  ): Promise<TestOperator> {
     // The first account deployed the contracts.
     const firstAccount = 1 + this.operators.length * ACCOUNTS_PER_OPERATOR;
-    const accounts = times(ACCOUNTS_PER_OPERATOR, i => getKey(firstAccount + i));
+    const accounts = times(accountCount, i => getKey(firstAccount + i));
     const operator = await TestOperator.create(this, { name, payee: this.addParty(name), accounts, ...options });
     this.operators.push(operator);
     await operator.start();
