@@ -101,6 +101,18 @@ describe('private attempts of proofs', () => {
     return { outcome: node!.service.submit(candidate), candidate };
   };
 
+  /** Makes a proof that says to be of another epoch. The rollup only has one, and takes a proof of it per prover. */
+  const makeOfEpoch = async (epoch: number, overrides: Partial<PublishCandidate> = {}) => {
+    prover = EthAddress.random();
+    const id = `epoch-${epoch}`;
+    return await makeCandidate(CHECKPOINTS, { id, epoch: EpochNumber(epoch), kind: 'full', ...overrides });
+  };
+
+  const submitOfEpoch = async (epoch: number, overrides?: Partial<PublishCandidate>) => {
+    const candidate = await makeOfEpoch(epoch, overrides);
+    return { outcome: node!.service.submit(candidate), candidate };
+  };
+
   const waitForBundle = async (): Promise<ReceivedBundle> => {
     await retryFastUntil(() => builder.bundles.length > 0, 'a bundle', 30);
     return builder.bundles[0];
@@ -109,10 +121,10 @@ describe('private attempts of proofs', () => {
   const getPool = async (address: EthAddress) =>
     (await chain.cheatCodes.getTxPoolContents()).filter(({ from }) => EthAddress.fromString(from).equals(address));
 
-  /** Waits for the ordinary transaction, which is in the public pool. */
+  /** Waits for the ordinary transaction, which is in the public pool. Less than what the slots of an attempt last. */
   const waitForOrdinary = async (account = node!.accounts[0]) => {
     const address = account.getSenderAddress();
-    await retryFastUntil(async () => (await getPool(address)).length > 0, 'the ordinary transaction', 60);
+    await retryFastUntil(async () => (await getPool(address)).length > 0, 'the ordinary transaction', 20);
     const [transaction] = await getPool(address);
     return transaction;
   };
@@ -359,10 +371,11 @@ describe('private attempts of proofs', () => {
       await expect(getNonce(node!.accounts[0].getSenderAddress())).resolves.toEqual(1);
     });
 
-    it('replaces it without waiting for long if L1 has no blocks', async () => {
+    it('replaces it without waiting for other slots if the one of the target block has no block', async () => {
       const { outcome } = await submit();
       await waitForBundle();
-      chain.dateProvider.setTime(chain.dateProvider.now() + 6 * SLOT_SECONDS * 1000);
+      const targetMs = Number(planner.planned[0].bundle.targetTimestamp) * 1000;
+      chain.dateProvider.setTime(targetMs + SLOT_SECONDS * 1000);
       await expectReplacement();
       await mine();
       await expect(outcome).resolves.toEqual('published');
@@ -407,11 +420,10 @@ describe('private attempts of proofs', () => {
       await expect(getProven()).resolves.toEqual(CHECKPOINTS);
     });
 
-    it('sends a longer proof if there is one by then', async () => {
+    it('sends a longer proof as soon as there is one', async () => {
       const shorter = await submit(1);
       await waitForBundle();
       const longer = await submit(CHECKPOINTS);
-      await mine();
       await expect(shorter.outcome).resolves.toEqual('superseded');
       await expectReplacement();
       await mine();
@@ -471,22 +483,103 @@ describe('private attempts of proofs', () => {
 
   it('tries a proof of another epoch again if the private transaction took its nonce', async () => {
     await startNode();
-    const unwanted = await makeCandidate();
-    // The rollup of the test only has one epoch, and takes a proof of the same checkpoints from another prover.
-    prover = EthAddress.random();
-    const next = await makeCandidate(CHECKPOINTS, { id: 'next', epoch: EpochNumber(1), kind: 'full' });
-    const outcomes = [node!.service.submit(unwanted), node!.service.submit(next)];
+    const unwanted = await submit();
     const [proof] = (await waitForBundle()).txs;
-    node!.service.withdraw(unwanted.id);
-    await mine();
-    await expect(outcomes[0]).resolves.toEqual('withdrawn');
+    node!.service.withdraw(unwanted.candidate.id);
+    const next = await submitOfEpoch(1);
+    await expect(unwanted.outcome).resolves.toEqual('withdrawn');
     await waitForOrdinary();
     await chain.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
     await expect(builder.mine(proof)).resolves.toEqual(['success']);
     const again = await waitForOrdinary();
     expect(Number(again.nonce)).toEqual(1);
     await mine();
-    await expect(outcomes[1]).resolves.toEqual('published');
+    await expect(next.outcome).resolves.toEqual('published');
+  });
+
+  describe('when another mandatory proof can go', () => {
+    /** Checks that the ordinary transaction has the proof of a prover. */
+    const expectOrdinaryOf = async ({ publicInputs }: PublishCandidate) => {
+      const ordinary = await waitForOrdinary();
+      const proverId = EthAddress.fromField(publicInputs.constants.proverId);
+      expect(ordinary.input).toContain(proverId.toString().slice(2));
+      return ordinary;
+    };
+    const setTimeLeft = (ms: number) => (deadline = new Date(chain.dateProvider.now() + ms));
+
+    beforeEach(async () => {
+      builder.answer = () => undefined;
+      await startNode();
+    });
+
+    it('stops waiting for a builder that never answers, and sends first the one with less time', async () => {
+      const first = await submitOfEpoch(1);
+      await waitForBundle();
+      setTimeLeft(60_000);
+      const urgent = await submitOfEpoch(2);
+      const ordinary = await expectOrdinaryOf(urgent.candidate);
+      const [{ proof }] = planner.planned;
+      expect(Number(ordinary.nonce)).toEqual(0);
+      expect(BigInt(ordinary.maxFeePerGas!)).toBeGreaterThan(proof.maxFeePerGas);
+      expect(node!.attempts.getPending()).toHaveLength(1);
+      await mine();
+      await expect(urgent.outcome).resolves.toEqual('published');
+
+      await expectOrdinaryOf(first.candidate);
+      await mine();
+      await expect(first.outcome).resolves.toEqual('published');
+      expect(builder.bundles).toHaveLength(1);
+    });
+
+    it('goes back to the same proof, with the same nonce, if its window closes before', async () => {
+      const first = await submitOfEpoch(1);
+      await waitForBundle();
+      setTimeLeft(TEST_SUBMISSION_WINDOW_MS * 2);
+      const later = await submitOfEpoch(2);
+      await expectOrdinaryOf(first.candidate);
+      await expectReplacement();
+      await mine();
+      await expect(first.outcome).resolves.toEqual('published');
+      await expectOrdinaryOf(later.candidate);
+    });
+
+    it('stops waiting once the proof that the other one needs is on L1', async () => {
+      syncedCheckpoint = CheckpointNumber(0);
+      const first = await submitOfEpoch(1);
+      await waitForBundle();
+      const next = await submitOfEpoch(2, { startBlock: BlockNumber(4), endBlock: BlockNumber(6) });
+      await sleep(1000);
+      await expect(getPool(node!.accounts[0].getSenderAddress())).resolves.toEqual([]);
+
+      syncedCheckpoint = CheckpointNumber(CHECKPOINTS);
+      node!.service.onChainProven(BlockNumber(CHECKPOINTS));
+      await expectOrdinaryOf(first.candidate);
+      await mine();
+      await expect(first.outcome).resolves.toEqual('published');
+      await expectOrdinaryOf(next.candidate);
+    });
+
+    it('offers nothing while the exit is prepared, and sends the most urgent one', async () => {
+      planner.before = () => new Promise(() => {});
+      await submitOfEpoch(1);
+      await retryFastUntil(() => planner.planned.length > 0, 'the exit to be asked for');
+      setTimeLeft(TEST_SUBMISSION_WINDOW_MS / 2);
+      const urgent = await submitOfEpoch(2);
+      await expectOrdinaryOf(urgent.candidate);
+      expect(builder.requests).toEqual([]);
+    });
+
+    it('makes no attempt until only one is left', async () => {
+      const [first, second] = await Promise.all([makeOfEpoch(1), makeOfEpoch(2)]);
+      const outcome = node!.service.submit(first);
+      void node!.service.submit(second);
+      await expectOrdinaryOf(first);
+      expect(planner.planned).toEqual([]);
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      await waitForBundle();
+      expect(planner.planned.map(({ proof }) => proof.epoch)).toEqual([second.epoch]);
+    });
   });
 
   describe('after a restart', () => {

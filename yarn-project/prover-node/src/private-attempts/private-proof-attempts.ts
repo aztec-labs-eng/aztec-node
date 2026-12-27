@@ -4,6 +4,8 @@ import {
   type ExitPlanner,
   type IL1BundleStore,
   L1BundleJournal,
+  type PlannedBundle,
+  type PlannedProof,
   type PrivateBundleTransport,
   type RecordedL1Bundle,
   type SignedBundleTransaction,
@@ -18,7 +20,7 @@ import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { SerialQueue } from '@aztec-labs/foundation/queue';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { sleep } from '@aztec-labs/foundation/sleep';
-import { type DateProvider, Timer, executeTimeout } from '@aztec-labs/foundation/timer';
+import { type DateProvider, Timer, execWithSignal, executeTimeout } from '@aztec-labs/foundation/timer';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 import type { Block } from 'viem';
 
@@ -32,8 +34,11 @@ const PLANNING_TIMEOUT_MS = 4_000;
 /** Time that has to be left until the next L1 slot to try its block: the planner, the signature and the endpoint. */
 const MIN_LEAD_TIME_MS = PLANNING_TIMEOUT_MS + 2_000;
 
-/** How many L1 slots to wait for the target block at most, since some can be missed. */
-const MAX_WAIT_SLOTS = 5;
+/**
+ * How many L1 slots an attempt can last after it chooses its target: that one is never later than the second, and its
+ * block can take the whole slot to be seen. If the slot has no block, the ordinary transaction does not wait for another.
+ */
+const MAX_ATTEMPT_SLOTS = 3;
 
 /** Time that a mandatory proof always keeps for its ordinary transaction, with its replacements and retries. */
 export const MIN_ORDINARY_TIME_MS = 5 * 60_000;
@@ -61,8 +66,8 @@ export type PrivateProofRequest = {
   endBlock: BlockNumber;
   /** Over an account that nothing else uses until the attempt ends. */
   publisher: Pick<ProverNodePublisher, 'prepareEpochProof' | 'finishPreparedEpochProof' | 'l1TxUtils'>;
-  /** Whether nobody waits for the attempt any more. What was sent stays sent. */
-  isAbandoned: () => boolean;
+  /** Aborted when nobody waits for the attempt any more. What was sent stays sent. */
+  signal: AbortSignal;
 };
 
 export type PrivateProofAttemptsDeps = {
@@ -194,14 +199,15 @@ export class PrivateProofAttempts {
       return false;
     }
     const { ethereumSlotDuration, minWindowShare } = this.deps.config;
-    const attemptTimeMs = PLANNING_TIMEOUT_MS + (MAX_WAIT_SLOTS + 1) * ethereumSlotDuration * 1000;
+    const attemptTimeMs = PLANNING_TIMEOUT_MS + MAX_ATTEMPT_SLOTS * ethereumSlotDuration * 1000;
     const shareMs = discretionary ? 0 : minWindowShare * (await this.deps.getSubmissionWindowMs());
     return deadline.getTime() - this.deps.dateProvider.now() >= Math.max(shareMs, attemptTimeMs + MIN_ORDINARY_TIME_MS);
   }
 
   /**
-   * Offers a proof with an exit for the next L1 block, and waits until L1 shows what happened. Never throws. The account of
-   * the publisher stays tied to the proof afterwards, for as long as the transaction can be mined.
+   * Offers a proof with an exit for the next L1 block, and waits until L1 shows what happened, or until the signal of the
+   * request. Never throws. The account of the publisher stays tied to the proof afterwards, for as long as the transaction
+   * can be mined.
    */
   public async attempt(request: PrivateProofRequest): Promise<PrivateProofResult> {
     const { epochNumber: epoch, fromCheckpoint, toCheckpoint } = request.submission;
@@ -253,7 +259,7 @@ export class PrivateProofAttempts {
 
   private async tryAttempt(request: PrivateProofRequest, context: object): Promise<PrivateProofResult> {
     const { transport, client, rollup, l1ChainId } = this.deps;
-    const { submission, endBlock, publisher, isAbandoned } = request;
+    const { submission, endBlock, publisher, signal } = request;
     const { epochNumber: epoch, fromCheckpoint, toCheckpoint, deadline, discretionary, publicInputs } = submission;
     const { bundles, attemptStore } = this.journals!;
     const { l1TxUtils } = publisher;
@@ -296,7 +302,11 @@ export class PrivateProofAttempts {
         targetBlockNumber: target.blockNumber,
         targetTimestamp: BigInt(Math.floor(target.timeMs / 1000)),
       },
+      signal,
     );
+    if (signal.aborted) {
+      return { type: 'not-sent', reason: 'something else has to be sent first' };
+    }
     if (exits.length === 0) {
       return { type: 'not-sent', reason: 'there is no exit for it' };
     }
@@ -306,7 +316,7 @@ export class PrivateProofAttempts {
       { nonce, gasLimit, ...fees },
     );
     const { number } = await this.sync();
-    if (isAbandoned() || number >= target.blockNumber || this.deps.dateProvider.now() >= target.timeMs) {
+    if (signal.aborted || number >= target.blockNumber || this.deps.dateProvider.now() >= target.timeMs) {
       return { type: 'not-sent', reason: 'there was no time left before the target block' };
     }
     const attempt: PrivateProofAttempt = {
@@ -348,7 +358,7 @@ export class PrivateProofAttempts {
       return { type: 'missed', reason: 'not-recorded' };
     }
     this.tieAccounts();
-    const delivery = await transport.submit(recorded, { targetTimeMs: target.timeMs });
+    const delivery = await transport.submit(recorded, { targetTimeMs: target.timeMs, signal });
     this.log.info(`Offered the proof of epoch ${epoch} to ${transport.provider}: ${delivery.status}`, {
       ...context,
       ...delivery,
@@ -358,12 +368,12 @@ export class PrivateProofAttempts {
       targetBlockNumber: target.blockNumber,
     });
     if (delivery.status === 'refused') {
-      return { type: 'missed', reason: 'refused' };
+      return { type: 'missed', reason: signal.aborted ? 'abandoned' : 'refused' };
     }
 
-    const state = await this.waitForTarget(attempt, isAbandoned);
+    const state = await this.waitForTarget(attempt, target.timeMs, signal);
     if (state?.type !== 'mined') {
-      return { type: 'missed', reason: isAbandoned() ? 'abandoned' : 'not-included' };
+      return { type: 'missed', reason: signal.aborted ? 'abandoned' : 'not-included' };
     }
     try {
       const receipt = await client.getTransactionReceipt({ hash });
@@ -374,20 +384,24 @@ export class PrivateProofAttempts {
     return state.status === 'success' ? { type: 'published', attemptId: id } : { type: 'missed', reason: 'reverted' };
   }
 
-  /** Returns the exits of the planner, or none if it fails or takes too long. */
-  private async planExits(...args: FirstTwo<Parameters<ExitPlanner['planExits']>>): Promise<SignedBundleTransaction[]> {
+  /** Returns the exits of the planner, or none if it fails, takes too long, or nobody waits for it any more. */
+  private async planExits(
+    proof: PlannedProof,
+    bundle: PlannedBundle,
+    abandoned: AbortSignal,
+  ): Promise<SignedBundleTransaction[]> {
     const { planner } = this;
     if (!planner) {
       return [];
     }
     try {
-      return await executeTimeout(
-        signal => planner.planExits(...args, signal),
-        PLANNING_TIMEOUT_MS,
-        'planning the exits of a proof',
-      );
+      const plan = (timeout: AbortSignal) =>
+        execWithSignal(signal => planner.planExits(proof, bundle, signal), AbortSignal.any([abandoned, timeout]));
+      return await executeTimeout(plan, PLANNING_TIMEOUT_MS, 'planning the exits of a proof');
     } catch (err) {
-      this.log.warn(`There is no exit for a proof: ${describeErrorWithoutUrls(err)}`, { bundleId: args[1].id });
+      if (!abandoned.aborted) {
+        this.log.warn(`There is no exit for a proof: ${describeErrorWithoutUrls(err)}`, { bundleId: bundle.id });
+      }
       return [];
     }
   }
@@ -404,14 +418,15 @@ export class PrivateProofAttempts {
       : { blockNumber: number + 2n, timeMs: nextSlotMs + slotMs };
   }
 
-  /** Follows an attempt until its transaction is mined or its block passes, but not for much longer than that takes. */
+  /** Follows an attempt until its transaction is mined, or until the target block passes, or its slot without a block. */
   private async waitForTarget(
     { id, targetBlockNumber }: PrivateProofAttempt,
-    isAbandoned: () => boolean,
+    targetTimeMs: number,
+    signal: AbortSignal,
   ): Promise<BundledTransactionState | undefined> {
     const { config, dateProvider } = this.deps;
-    const endMs = dateProvider.now() + MAX_WAIT_SLOTS * config.ethereumSlotDuration * 1000;
-    while (!isAbandoned() && dateProvider.now() < endMs) {
+    const endMs = targetTimeMs + config.ethereumSlotDuration * 1000;
+    while (!signal.aborted && dateProvider.now() < endMs) {
       const head = await this.sync().catch(err => this.logSyncError(err));
       const state = this.getState(id);
       if (head && (state?.type !== 'pending' || head.number >= targetBlockNumber)) {
@@ -530,8 +545,6 @@ export class PrivateProofAttempts {
     return bundle?.transactions.find(({ role }) => role === 'proof')?.state;
   }
 }
-
-type FirstTwo<T extends unknown[]> = T extends [infer A, infer B, ...unknown[]] ? [A, B] : never;
 
 function toObligation({ epochNumber, toCheckpoint, publicInputs, discretionary }: EpochProofSubmission): string {
   const { endArchiveRoot } = publicInputs;

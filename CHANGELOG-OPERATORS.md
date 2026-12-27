@@ -62,7 +62,7 @@ A node that runs both a relayer and a prover can now try to put a proof and one 
 | `RELAYER_PROOF_BUNDLES_AUTH_KEY` | `--relayer.relayerProofBundlesAuthKey` | Private key that signs the requests to the endpoint. Use a new one, which no account of the node has. It needs no ETH. Required if they are enabled. |
 | `RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE` | `--relayer.relayerProofBundlesMinWindowShare` | Part of the proof submission window that has to be left to offer a proof that the node has to send, from 0 to 1. With less time, it is sent as usual at once. Defaults to `0.25`. |
 
-After a miss, the proof is sent a few L1 blocks later than without bundles, and with higher fees. A builder that keeps an execution and mines it before its proof makes the relayer pay for one transaction that reverts. The prover keeps its attempts in two new directories of `DATA_DIRECTORY`, `private-proof-attempts` and `l1-bundle-journal`. Keep them when you move or resync the node.
+After a miss, the proof is sent up to three L1 slots later than without bundles, and with higher fees. The prover stops waiting at once if there is another proof that it has to send. A builder that keeps an execution and mines it before its proof makes the relayer pay for one transaction that reverts. The prover keeps its attempts in two new directories of `DATA_DIRECTORY`, `private-proof-attempts` and `l1-bundle-journal`. Keep them when you move or resync the node.
 
 The metrics `aztec.prover_node.private_proof_attempt.count` and `aztec.relayer.exit_plan.count` say how it goes. In the `aztec-prover-stack` chart, the URL and the key have to be in a Kubernetes Secret.
 

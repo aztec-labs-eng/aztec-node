@@ -400,8 +400,12 @@ way at once.
   replace the private transaction. Then only one of them can be mined. A mandatory proof does not wait for the account of a
   discretionary one: it goes from another account, as when there are no attempts.
 - **The ordinary way comes first.** A mandatory proof only gets an attempt if there is time for the attempt to fail: a share
-  of the submission window, and never less than the time for the target block, some missed slots and the ordinary
-  transaction with its retries. Its account has to be idle, and able to pay for the replacement.
+  of the submission window, and never less than the three L1 slots that an attempt can last and the ordinary transaction
+  with its retries. Its account has to be idle, and able to pay for the replacement.
+- **No mandatory proof waits for the attempt of another.** There is no attempt while two can go. If another one can go
+  during an attempt, the service stops waiting at once, whether it is of another epoch or a longer one of the same. Then it
+  chooses again among all of them: the one whose window closes first goes first, once L1 has the proofs that it needs. What
+  the builder has can still be mined, so the rule of the account and nonce still applies.
 - **One attempt at a time.** While the node prepares one or waits for its block, any other proof goes the ordinary way.
 - **The exit does not pay for the proof.** The transaction with the proof is the one of the ordinary way: same target, data
   and gas limit. A discretionary proof has to be approved without counting the exit.
@@ -417,7 +421,7 @@ what the two say together with L1. Neither has the signed transactions, so nothi
 | Signed | The attempt | Its bundle is written | It was never sent. The proof goes the ordinary way, from any account |
 | Recorded | The attempt and the bundle | The bundle is offered to the endpoint once | It may have been sent, so it counts as unknown |
 | Refused | Both | The proof goes the ordinary way at once, with the same account and nonce | Same as unknown |
-| Accepted or unknown | Both | The node looks at L1 until the target block passes, for five slots at most | The next proof of the epoch goes the ordinary way, with the same account and nonce, without waiting |
+| Accepted or unknown | Both | The node looks at L1 until the target block passes, or its slot does without a block. It stops earlier if another mandatory proof can go | The next proof of the epoch goes the ordinary way, with the same account and nonce, without waiting |
 | Missed | Both, with the nonce free | The service looks at L1 and chooses the proof of the epoch again. It goes the ordinary way with the same account and nonce, unless L1 has a proof that makes it useless | Same, once the epoch has a proof again |
 | Mined | Both, with the block | The proof is `published`, with or without the exit | L1 has the proof. The node does not prove the epoch again if it is the full one |
 | Reverted | Both, with the block | The nonce was used, but nothing was proven. The proof goes the ordinary way from any account | Same, once the epoch has a proof again |
@@ -441,7 +445,7 @@ its nonces were used in final blocks.
 - **The account cannot pay** for the ordinary transaction any more, or is busy. The proof waits for it, but only while there
   is time. In the last five minutes it goes from any account. Then both transactions can be mined, and one of them reverts.
 - **There is only one publisher account.** It works for mandatory proofs, since the attempt and the ordinary transaction
-  use the same account one after the other. The proofs of other epochs wait for the attempt, as they do for any proof.
+  use the same account one after the other. If a proof of another epoch goes first, it takes the nonce of the attempt.
   Discretionary proofs need two accounts, with or without attempts.
 - **The store cannot be read when the node starts.** The node logs an error, makes no attempts, and sends all proofs the
   ordinary way. The same happens if attempts are turned off while one is pending. In both cases a private transaction

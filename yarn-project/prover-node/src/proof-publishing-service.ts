@@ -3,6 +3,7 @@ import type { ViemCommitteeAttestations } from '@aztec-labs/ethereum/contracts';
 import { L1TxNotApprovedError } from '@aztec-labs/ethereum/l1-tx-utils';
 import { NoAffordablePublisherError } from '@aztec-labs/ethereum/publisher-manager';
 import { BlockNumber, type CheckpointNumber, type EpochNumber } from '@aztec-labs/foundation/branded-types';
+import { compactArray, maxBy } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
@@ -138,11 +139,22 @@ type InFlightCandidate = {
   isWithdrawn?: boolean;
 };
 
+/** A mandatory candidate that waits for its private attempt. */
+type MandatoryAttempt = {
+  candidate: PublishCandidate;
+  /** Last block that L1 had proven, as far as the service was told. */
+  proven: BlockNumber;
+  /** Ends the wait. */
+  controller: AbortController;
+};
+
 /** A discretionary candidate that is being sent. */
 type DiscretionaryRun = {
   candidate: PublishCandidate;
   /** What to resolve the candidate with once its transaction is given up, if nobody wants it any more. */
   abandonedAs?: 'withdrawn' | 'superseded';
+  /** Aborted together with that, or when the service stops. */
+  controller: AbortController;
 };
 
 /**
@@ -154,6 +166,7 @@ type DiscretionaryRun = {
  * Construction-time invariants:
  * - Every publish runs against a freshly-created `ProverNodePublisher` from the factory.
  * - Only one mandatory publish is ever in flight (`SerialQueue` drain) — no defensive locks.
+ * - A mandatory candidate only waits for a private attempt while no other one can go.
  * - Discretionary candidates are sent one at a time next to the drain, never within it, so that mandatory ones do not
  *   wait for their approval nor for their transactions. They start only while no mandatory candidate is ready, and
  *   give up their account if a mandatory one does not get any other.
@@ -183,6 +196,8 @@ export class ProofPublishingService {
   protected readonly drainQueue = new SerialQueue();
   /** Tracks the candidate currently being published. Set while drain is awaiting the L1 publish. */
   private inFlight: InFlightCandidate | undefined;
+  /** The private attempt that the drain waits for. */
+  private mandatoryAttempt: MandatoryAttempt | undefined;
   /** Mandatory candidates that landed in a private attempt, by its ID, in case an L1 reorg takes them back. */
   private readonly landedPrivately = new Map<string, PublishCandidate>();
   /** Whether the drain is publishing, or getting an account for it. */
@@ -234,6 +249,7 @@ export class ProofPublishingService {
       deadline: candidate.deadline?.toISOString(),
       isDiscretionary: !!candidate.discretionary,
     });
+    this.endAttemptIfAnotherCanGo();
     this.scheduleDrain();
     return promise;
   }
@@ -255,6 +271,7 @@ export class ProofPublishingService {
         candidateId,
       });
       this.inFlight.isWithdrawn = true;
+      this.endAttemptIfAnotherCanGo();
       return;
     }
     for (const bucket of this.epochs.values()) {
@@ -272,8 +289,13 @@ export class ProofPublishingService {
    * The drain reads the proven block number from `l2BlockSource` itself rather than
    * relying on the value passed here — that way the eligibility check uses a value read
    * inside the serial drain, not one captured by a concurrent caller of `onChainProven`.
+   * The value is only used to end the wait of a private attempt, after which the drain reads it again.
    */
-  public onChainProven(_provenBlock: BlockNumber): void {
+  public onChainProven(provenBlock: BlockNumber): void {
+    if (this.mandatoryAttempt) {
+      this.mandatoryAttempt.proven = provenBlock;
+      this.endAttemptIfAnotherCanGo();
+    }
     this.scheduleDrain();
   }
 
@@ -286,6 +308,8 @@ export class ProofPublishingService {
     clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
     clearTimeout(this.discretionaryRetryTimer);
+    this.mandatoryAttempt?.controller.abort();
+    this.discretionaryRun?.controller.abort();
     await this.drainQueue.end();
     await this.discretionaryDone;
     // Anything still parked in a bucket never ran through drain — resolve it as withdrawn so
@@ -326,37 +350,8 @@ export class ProofPublishingService {
     if (this.stopped) {
       return;
     }
-    // Read the proven block number afresh inside the serial drain so the eligibility
-    // check is consistent with the publish that follows it on the same drain pass.
-    let proven = await this.readProvenBlockNumber();
-    await this.requeueTakenBack(proven);
-
-    // Process epochs in ascending order: the proven tip advances monotonically, so the lower
-    // epoch is the natural next eligible candidate.
-    const orderedEpochs = Array.from(this.epochs.keys()).sort((a, b) => Number(a) - Number(b));
-    this.isMandatoryHeldBack = false;
-    for (const epoch of orderedEpochs) {
-      const bucket = this.epochs.get(epoch)!;
-      let eligible = this.pickEpochWinner(bucket, proven);
-      if (!eligible) {
-        continue;
-      }
-      this.isPublishingMandatory = true;
-      try {
-        if (this.deps.privateAttempts && !this.deps.config.skipSubmitProof) {
-          await this.tryPrivately(this.deps.privateAttempts, eligible.winner, bucket);
-          // Other candidates may have arrived, and L1 may have another proof by now.
-          proven = await this.readProvenBlockNumber();
-          eligible = this.stopped ? undefined : this.pickEpochWinner(bucket, proven);
-        }
-        if (eligible) {
-          await this.publishWinner(epoch, eligible.winner, bucket);
-        }
-      } finally {
-        this.isPublishingMandatory = false;
-      }
-    }
-
+    await this.requeueTakenBack(await this.readProvenBlockNumber());
+    const proven = await this.publishMandatory();
     this.startDiscretionary(proven);
     this.cancelUnwantedAttempts(proven);
 
@@ -369,59 +364,111 @@ export class ProofPublishingService {
   }
 
   /**
-   * Picks the winning candidate for a given epoch. Partial candidates whose `endBlock` is
-   * already proven on-chain resolve `'superseded'`.
-   * Full candidates are never auto-superseded by the proven tip — multiple prover-nodes
-   * legitimately submit redundant full epoch proofs (one per prover-id) and L1 records each.
-   * Among the remaining candidates with their predecessor proven, the one with the highest
-   * `endBlock` wins; the others resolve `'superseded'`. Discretionary candidates do not take part.
+   * Publishes the mandatory candidates that can go, one after the other. Each time it chooses again among all of them,
+   * since others can arrive, and L1 can prove what they need, in the time that one takes. Returns the proven block number.
    */
-  private pickEpochWinner(bucket: EpochBucket, proven: BlockNumber): { winner: PublishCandidate } | undefined {
-    const now = this.deps.dateProvider.now();
-    // Resolve any candidate whose deadline has already passed.
-    for (const candidate of Array.from(bucket.candidates.values())) {
-      if (candidate.deadline && candidate.deadline.getTime() <= now && !this.isBeingSentAsDiscretionary(candidate)) {
-        this.resolveCandidate(bucket, candidate.id, 'expired');
+  private async publishMandatory(): Promise<BlockNumber> {
+    const heldBack = new Set<string>();
+    const offered = new Set<string>();
+    this.isMandatoryHeldBack = false;
+    for (;;) {
+      // Read again for each choice, so that it is consistent with the publish that follows it.
+      const proven = await this.readProvenBlockNumber();
+      const ready = this.stopped ? [] : this.getReadyWinners(proven).filter(({ id }) => !heldBack.has(id));
+      if (ready.length === 0) {
+        return proven;
+      }
+      const winner = ready[0];
+      const bucket = this.epochs.get(winner.epoch)!;
+      this.supersedeRivals(bucket, winner, proven);
+      const canWait = ready.length === 1 && heldBack.size === 0 && !offered.has(winner.id);
+      this.isPublishingMandatory = true;
+      try {
+        if (canWait && this.deps.privateAttempts && !this.deps.config.skipSubmitProof) {
+          offered.add(winner.id);
+          await this.tryPrivately(this.deps.privateAttempts, winner, bucket, proven);
+        } else {
+          await this.publishWinner(winner.epoch, winner, bucket);
+          if (bucket.candidates.has(winner.id)) {
+            heldBack.add(winner.id);
+          }
+        }
+      } finally {
+        this.isPublishingMandatory = false;
       }
     }
-    // Drop partial candidates the proven chain has already caught up to.
+  }
+
+  /**
+   * Returns the candidate that would go now for each epoch that has one, the most urgent one first. One that needs the
+   * proof of an earlier epoch is not among them until L1 has it. Also resolves the candidates that cannot go any more.
+   */
+  private getReadyWinners(proven: BlockNumber): PublishCandidate[] {
+    const winners = Array.from(this.epochs.values()).map(bucket => {
+      this.dropUseless(bucket, proven);
+      const ready = Array.from(bucket.candidates.values()).filter(candidate => this.canGo(candidate, proven));
+      return maxBy(ready, ({ endBlock }) => endBlock);
+    });
+    const getDeadlineMs = ({ deadline }: PublishCandidate) => deadline?.getTime() ?? Number.MAX_SAFE_INTEGER;
+    return compactArray(winners).sort((a, b) => getDeadlineMs(a) - getDeadlineMs(b) || a.epoch - b.epoch);
+  }
+
+  /** Returns whether a candidate is mandatory, L1 has what it needs, and there is still a use and time for it. */
+  private canGo(candidate: PublishCandidate, proven: BlockNumber): boolean {
+    return (
+      !candidate.discretionary &&
+      candidate.startBlock - 1 <= proven &&
+      !this.isExpired(candidate) &&
+      !isOvertaken(candidate, proven)
+    );
+  }
+
+  private isExpired({ deadline }: PublishCandidate): boolean {
+    return deadline !== undefined && deadline.getTime() <= this.deps.dateProvider.now();
+  }
+
+  /**
+   * Resolves the candidates of an epoch whose deadline has passed, and the partial ones that L1 has already proven.
+   * Full candidates are never auto-superseded by the proven tip — multiple prover-nodes
+   * legitimately submit redundant full epoch proofs (one per prover-id) and L1 records each.
+   */
+  private dropUseless(bucket: EpochBucket, proven: BlockNumber): void {
     for (const candidate of Array.from(bucket.candidates.values())) {
-      if (candidate.kind === 'partial' && candidate.endBlock <= proven) {
+      if (this.isExpired(candidate) && !this.isBeingSentAsDiscretionary(candidate)) {
+        this.resolveCandidate(bucket, candidate.id, 'expired');
+      } else if (isOvertaken(candidate, proven)) {
         this.supersede(bucket, candidate);
       }
     }
+  }
 
-    const remaining = Array.from(bucket.candidates.values()).filter(
-      c => !c.discretionary && c.startBlock - 1 <= proven,
-    );
-    if (remaining.length === 0) {
-      return undefined;
-    }
-    const winner = remaining.reduce((best, c) => (c.endBlock > best.endBlock ? c : best));
-    // Every other same-epoch candidate is superseded by the winner.
-    for (const candidate of remaining) {
-      if (candidate.id !== winner.id) {
+  /** Resolves the other mandatory candidates that could go for the epoch of the one that is about to. */
+  private supersedeRivals(bucket: EpochBucket, winner: PublishCandidate, proven: BlockNumber): void {
+    for (const candidate of Array.from(bucket.candidates.values())) {
+      if (candidate.id !== winner.id && this.canGo(candidate, proven)) {
         this.resolveCandidate(bucket, candidate.id, 'superseded');
       }
     }
-    return { winner };
   }
 
   // ---------------- private attempts ----------------
 
   /**
-   * Offers a mandatory candidate to the private endpoint, if it can have an attempt, and waits for the result. Resolves the
-   * candidate if L1 has it. The winner of the epoch has to be chosen again afterwards in any case. Never throws.
+   * Offers a mandatory candidate to the private endpoint, if it can have an attempt, and waits for the result, or until
+   * another one can go. Resolves the candidate if L1 has it. What goes next has to be chosen again anyway. Never throws.
    */
   private async tryPrivately(
     privateAttempts: PrivateAttemptsLike,
     winner: PublishCandidate,
     bucket: EpochBucket,
+    proven: BlockNumber,
   ): Promise<void> {
     const submission = this.toSubmission(winner);
     // Set before the first wait, so that whatever happens to the candidate from now on is seen at the end.
     const inFlight: InFlightCandidate = { id: winner.id };
     this.inFlight = inFlight;
+    const controller = new AbortController();
+    this.mandatoryAttempt = { candidate: winner, proven, controller };
     let lease: SparePublisherLike | undefined;
     try {
       if (!(await privateAttempts.canAttempt(submission))) {
@@ -434,18 +481,22 @@ export class ProofPublishingService {
         });
         return;
       }
+      if (controller.signal.aborted) {
+        return;
+      }
       const result = await privateAttempts.attempt({
         submission,
         endBlock: winner.endBlock,
         publisher: lease.publisher,
-        isAbandoned: () => this.stopped,
+        signal: controller.signal,
       });
       if (result.type === 'published' || result.type === 'already-submitted') {
         if (result.attemptId) {
           this.landedPrivately.set(result.attemptId, winner);
         }
         this.settleWinner(bucket, winner, result.type);
-      } else if (result.type === 'missed') {
+      }
+      if (result.type !== 'not-sent') {
         await this.supersedeProven(bucket, Array.from(bucket.candidates.values()));
       }
     } catch (err) {
@@ -453,9 +504,34 @@ export class ProofPublishingService {
     } finally {
       lease?.release();
       this.inFlight = undefined;
+      this.mandatoryAttempt = undefined;
       if (inFlight.isWithdrawn && bucket.candidates.has(winner.id)) {
         this.resolveCandidate(bucket, winner.id, 'withdrawn');
       }
+    }
+  }
+
+  /** Ends the wait of the drain for a private attempt if there is a candidate that would go before it, or right after. */
+  private endAttemptIfAnotherCanGo(): void {
+    if (!this.mandatoryAttempt) {
+      return;
+    }
+    const { candidate: waiting, proven, controller } = this.mandatoryAttempt;
+    const candidates = Array.from(this.epochs.values()).flatMap(bucket => Array.from(bucket.candidates.values()));
+    const other = candidates.find(
+      candidate =>
+        candidate.id !== waiting.id &&
+        this.canGo(candidate, proven) &&
+        (candidate.epoch !== waiting.epoch || candidate.endBlock > waiting.endBlock || this.inFlight?.isWithdrawn),
+    );
+    if (other && !controller.signal.aborted) {
+      this.log.info(`Not waiting for the private attempt of candidate ${waiting.id}, since another one can go`, {
+        candidateId: waiting.id,
+        epoch: waiting.epoch,
+        otherCandidateId: other.id,
+        otherEpoch: other.epoch,
+      });
+      controller.abort();
     }
   }
 
@@ -553,7 +629,7 @@ export class ProofPublishingService {
       .filter(c => c.discretionary && c.startBlock - 1 <= proven && this.getPendingAttempts(c.epoch).length === 0)
       .sort((a, b) => a.epoch - b.epoch || b.endBlock - a.endBlock);
     if (ready.length > 0) {
-      const run: DiscretionaryRun = { candidate: ready[0] };
+      const run: DiscretionaryRun = { candidate: ready[0], controller: new AbortController() };
       this.discretionaryRun = run;
       this.discretionaryDone = this.sendDiscretionary(run);
     }
@@ -633,12 +709,12 @@ export class ProofPublishingService {
     if (!(await privateAttempts?.canAttempt(submission))) {
       return undefined;
     }
-    const isAbandoned = () => this.stopped || run.abandonedAs !== undefined;
+    const { signal } = run.controller;
     const result = await privateAttempts!.attempt({
       submission,
       endBlock: run.candidate.endBlock,
       publisher,
-      isAbandoned,
+      signal,
     });
     if (result.type === 'published' || result.type === 'already-submitted') {
       return result.type;
@@ -648,7 +724,7 @@ export class ProofPublishingService {
       // Not the others, since a mandatory one can be on its way.
       await this.supersedeProven(bucket, [run.candidate]);
     }
-    if (isAbandoned()) {
+    if (signal.aborted) {
       throw new L1TxNotApprovedError(result.type === 'missed');
     }
     return undefined;
@@ -678,6 +754,7 @@ export class ProofPublishingService {
   private abandonDiscretionary(as: 'withdrawn' | 'superseded'): void {
     if (this.discretionaryRun) {
       this.discretionaryRun.abandonedAs ??= as;
+      this.discretionaryRun.controller.abort();
     }
   }
 
@@ -924,4 +1001,9 @@ export class ProofPublishingService {
     const proven = await this.deps.l2BlockSource.getBlockNumber({ tag: 'proven' });
     return BlockNumber(proven ?? 0);
   }
+}
+
+/** Returns whether a proof is of no use any more, since L1 has already proven all of its blocks. */
+function isOvertaken({ kind, endBlock }: PublishCandidate, proven: BlockNumber): boolean {
+  return kind === 'partial' && endBlock <= proven;
 }

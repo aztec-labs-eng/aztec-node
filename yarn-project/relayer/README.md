@@ -560,7 +560,7 @@ If there is no execution to add, or anything fails, the proof goes alone as usua
 
 What it can cost:
 
-- **Time**: after a miss, the proof is sent a few L1 blocks later than without bundles, and the executions that wait for it too.
+- **Time**: after a miss, the proof is sent up to three L1 slots later than without bundles, and the executions that wait for it too. No other proof that the node has to send waits for that.
 - **ETH**: a builder can keep a signed transaction and have it mined later. If that is the execution before its proof, it reverts and pays for its gas once. After a miss, the proof pays higher fees, since it has to replace the first transaction.
 - **An account of the relayer**, which can do nothing else until the bundle passes.
 
