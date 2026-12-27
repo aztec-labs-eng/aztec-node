@@ -641,9 +641,15 @@ Payments do not expire, so nothing is lost if gas is expensive for long. The rel
 | Step | What it does |
 |---|---|
 | `evaluateSettlements` | Simulates one transaction per request, one after another, on the last L1 block. The result says what it pays and to whom, that it is settled, or that the vault refuses |
-| `SettlementTracker` | Keeps those results. A request that the vault refuses stays out for 5 minutes, then 10, up to 6 hours, but not past its next deadline |
+| `SettlementTracker` | Keeps those results, and says when to look at each request again |
 | `buildSettlementBatch` | Puts together up to 50 requests that take at most 10,000,000 gas, sorted by payee. If the batch reverts, looks by halves for the requests that make it fail, and leaves them for later. Drops the requests that pay less than their share |
 | `VaultSender` | Chooses the account and the fees, simulates each call and then the exact transaction with its gas limit, and signs and sends one of those |
+
+| What happened | When it looks at the request again |
+|---|---|
+| Its L2 block is not proven, which is usual for executions that do not wait for the proof | On the first L1 block after the node sees the proof, however long that takes. Until then it costs nothing. If a reorg moves the request, it starts over |
+| L1 does not have the root that the node expects, such as when the node sees a proof before the relayer reads that L1 block | On the next L1 block. If that fails too, as below |
+| The vault refuses it, or the node cannot prove its message although the block is proven | After 5 minutes, then 10, up to 6 hours, but not past its next deadline |
 
 **The relayer does not repeat the rules of the vault**, such as when a latency tip has a winner. It asks the vault with a simulation. The rules only decide how long a request waits.
 

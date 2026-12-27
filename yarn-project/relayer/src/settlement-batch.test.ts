@@ -3,19 +3,11 @@ import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
-import {
-  type Hex,
-  type Log,
-  decodeFunctionData,
-  encodeAbiParameters,
-  getAbiItem,
-  padHex,
-  parseAbiParameters,
-  toEventSelector,
-} from 'viem';
+import { type Hex, type Log, decodeFunctionData } from 'viem';
 
 import { type ReadySettlement, buildSettlementBatch, getWorthwhile, selectBatch } from './settlement-batch.js';
 import { makeRelayCore } from './test/requests.js';
+import { makeSettledLog } from './test/vault_logs.js';
 
 const AZTEC = 10n ** 18n;
 const ITEM_GAS = 100_000n;
@@ -66,25 +58,8 @@ describe('settlement batches', () => {
     return call.args[0].map(({ paymentWitness }) => items[Number(paymentWitness.leafIndex)]);
   };
 
-  const makeLog = ({ id, income, payments }: ReadySettlement): Log => {
-    const event = getAbiItem({ abi: RELAY_VAULT_ABI, name: 'RequestSettled' });
-    const topics: Log['topics'] = [
-      toEventSelector(event),
-      id.toString(),
-      padHex('0x'),
-      padHex(payments[0].beneficiary.toString()),
-    ];
-    const types = parseAbiParameters('uint96, uint80, uint128');
-    const data = encodeAbiParameters(types, [income, 0n, 0n]);
-    const position = {
-      blockHash: null,
-      blockNumber: null,
-      logIndex: null,
-      transactionHash: null,
-      transactionIndex: null,
-    };
-    return { address: vault.toString(), topics, data, removed: false, ...position };
-  };
+  const makeLog = ({ id, income, payments }: ReadySettlement): Log =>
+    makeSettledLog(vault, id, payments[0].beneficiary, income);
 
   const simulate = (data: Hex) => {
     const batch = decode(data);

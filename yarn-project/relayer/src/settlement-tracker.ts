@@ -1,11 +1,12 @@
 import { minBigint } from '@aztec-labs/foundation/bigint';
-import type { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
-import { compactArray } from '@aztec-labs/foundation/collection';
+import type { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import { compactArray, partition } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import { RelayCodecError, type SettlementItem, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 
 import { aztecToWei } from './call-price.js';
 import type { CanonicalL1State } from './l1-state.js';
@@ -39,10 +40,14 @@ type TrackedRequest = {
   readonly id: Fr;
   /** Timestamp of its L2 block, or undefined if it was pruned. */
   readonly createdAt: bigint | undefined;
-  /** When to look at it again. */
+  /** When to look at it again, if it does not wait for a proof. */
   checkAtMs: number;
-  /** Times in a row that the vault did not settle it. */
+  /** The L2 block that has to be proven before looking at it again. */
+  awaitedBlock?: BlockNumber;
+  /** Failed tries in a row, each of which makes the next wait longer. */
   tries: number;
+  /** L1 block whose state may have been older than what the node knew. That is a failed try if a later one is too. */
+  oldStateBlock?: bigint;
   /** Whether a final L1 block says that it owes nothing more. The store can still need it for its transactions. */
   isClosed?: boolean;
   /** Set if it can be settled and pays something. */
@@ -65,6 +70,8 @@ export type SettlementTrackerDeps = {
   /** Says which requests have transactions of the relayer. */
   reservations: Pick<RequestReservations, 'getHistories'>;
   witnessFinder: Pick<MessageWitnessFinder, 'findPaymentWitness'>;
+  /** The L2 chain of the node. */
+  blockSource: Pick<L2BlockSource, 'getBlockNumber'>;
   /** Needs a request until it knows if it was paid. Unset if nothing limits what the relayer can lose. */
   exposure?: { isOpen(id: Fr): boolean };
   /** Needs to know the same requests. */
@@ -79,8 +86,9 @@ export type SettlementTrackerDeps = {
  * Knows which requests owe something to the operator, and what the vault would do with each. They are those that the
  * relayer marked before it executed them, and those with a latency tip that a prover of the operator won.
  *
- * It asks the vault instead of following its rules, and learns nothing from a read of L1 that fails. A request leaves the
- * store once, in a final L1 block, it is settled or has nothing for the operator any more.
+ * It asks the vault instead of following its rules, and learns nothing from a read of L1 that fails. A request whose L2
+ * block is not proven waits for the proof, however long that takes, and nothing looks at it until then. A request
+ * leaves the store once, in a final L1 block, it is settled or has nothing for the operator any more.
  */
 export class SettlementTracker {
   private readonly requests = new Map<string, TrackedRequest>();
@@ -148,8 +156,7 @@ export class SettlementTracker {
   ): Promise<boolean> {
     await this.readChanges(signal);
     await this.findEarnedTips(state, getFinalState);
-    const now = this.deps.dateProvider.now();
-    const due = [...this.requests.values()].filter(({ checkAtMs }) => checkAtMs <= now);
+    const due = await this.getDue(state);
     due.sort((a, b) => a.checkAtMs - b.checkAtMs);
     await this.check(due.slice(0, MAX_CHECKS_PER_PASS), state, getFinalState);
     return due.length > MAX_CHECKS_PER_PASS;
@@ -172,6 +179,18 @@ export class SettlementTracker {
     if (request) {
       this.retryLater(request);
     }
+  }
+
+  /** Returns the requests to look at now. Those that wait for a proof only cost one question to the node for all. */
+  private async getDue({ block }: CanonicalL1State): Promise<TrackedRequest[]> {
+    const now = this.deps.dateProvider.now();
+    const [waiting, others] = partition([...this.requests.values()], entry => entry.awaitedBlock !== undefined);
+    const due = others.filter(({ checkAtMs, oldStateBlock }) => checkAtMs <= now && oldStateBlock !== block.number);
+    if (waiting.length > 0) {
+      const provenBlock = (await this.deps.blockSource.getBlockNumber({ tag: 'proven' })) ?? 0;
+      due.push(...waiting.filter(({ awaitedBlock }) => awaitedBlock! <= provenBlock));
+    }
+    return due;
   }
 
   private async readChanges(signal: AbortSignal): Promise<void> {
@@ -337,20 +356,35 @@ export class SettlementTracker {
     return items.filter(isDone).map(({ id }) => id);
   }
 
-  /** Returns undefined if the message is not proven, or the node cannot prove it now. Throws if it is L1 that fails. */
+  /**
+   * Returns undefined if the message is not proven, or the node cannot prove it now, and says when to look at the
+   * request again. Throws if it is L1 that fails.
+   */
   private async findWitness(
     entry: TrackedRequest,
     request: Parameters<MessageWitnessFinder['findPaymentWitness']>[0],
     state: CanonicalL1State,
   ): Promise<SettlementItem['witness'] | undefined> {
+    entry.awaitedBlock = undefined;
     try {
-      return await this.deps.witnessFinder.findPaymentWitness(request, state);
+      const witness = await this.deps.witnessFinder.findPaymentWitness(request, state);
+      entry.oldStateBlock = undefined;
+      return witness;
     } catch (err) {
       if (!(err instanceof RelayRejectedError || err instanceof RelayCodecError)) {
         throw err;
       }
       this.deps.log.verbose(`Cannot settle relay request ${entry.id} now: ${err.message}`, { id: entry.id });
-      this.retryLater(entry, request);
+      const retry = err instanceof RelayRejectedError ? err.retry : 'never';
+      if (retry === 'when-proven') {
+        this.waitForProof(entry, request.inclusion.blockNumber);
+      } else if (retry === 'new-state' && state.block.number <= (entry.oldStateBlock ?? state.block.number)) {
+        entry.ready = undefined;
+        entry.oldStateBlock = state.block.number;
+        entry.checkAtMs = this.deps.dateProvider.now();
+      } else {
+        this.retryLater(entry, request);
+      }
       return undefined;
     }
   }
@@ -358,6 +392,15 @@ export class SettlementTracker {
   /** Whether no L2 block has a request and none can any more, so that the vault will never have its funds. */
   private async isGone({ core }: RelayRequest): Promise<boolean> {
     return getLastInclusionTime(unpackRelayTerms(core)) < (await this.deps.tracker.requests.getFinalTimestamp());
+  }
+
+  /** Leaves a request out until its L2 block is proven. If a reorg moves it to another, the store says so. */
+  private waitForProof(entry: TrackedRequest, blockNumber: BlockNumber): void {
+    entry.ready = undefined;
+    entry.awaitedBlock = blockNumber;
+    entry.checkAtMs = this.deps.dateProvider.now();
+    entry.tries = 0;
+    entry.oldStateBlock = undefined;
   }
 
   /** Waits longer after each try, but not past the next deadline of the request, since that can change the answer. */

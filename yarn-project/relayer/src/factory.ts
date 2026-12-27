@@ -311,6 +311,7 @@ export function createRelayer(
       tracker: requestTracker,
       reservations,
       witnessFinder: new MessageWitnessFinder(blockSource),
+      blockSource,
       exposure,
       recorder,
       vault,

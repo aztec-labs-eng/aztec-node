@@ -460,6 +460,7 @@ export class TestOperator {
         tracker,
         reservations,
         witnessFinder: new MessageWitnessFinder(chain),
+        blockSource: chain,
         exposure,
         recorder,
         vault,

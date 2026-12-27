@@ -253,6 +253,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       tracker,
       reservations: { getHistories: () => new Map([...reservations.getHistories(), ...histories]) },
       witnessFinder: new MessageWitnessFinder(chain),
+      blockSource: chain,
       recorder,
       vault,
       proverIds,
@@ -610,10 +611,12 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
 
     it('waits for the message to be proven', async () => {
       const request = await addExecuted();
-      await mine(3);
+      await passTime(DAY_S);
+      await passTime(DAY_S);
       expect(recorded.size).toEqual(0);
+      // However long it took, the settlement does not wait any more.
       await prove();
-      await passTime(10 * 60);
+      await mine(3);
       await expect(isSettled(request)).resolves.toBe(true);
     });
   });
