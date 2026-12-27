@@ -7,7 +7,12 @@ import {
   type ViemCommitteeAttestations,
   computeAttestationsHash,
 } from '@aztec-labs/ethereum/contracts';
-import { type L1TxUtils, computeSendCost } from '@aztec-labs/ethereum/l1-tx-utils';
+import {
+  L1TxNotApprovedError,
+  type L1TxSpendingControl,
+  type L1TxUtils,
+  computeSendCost,
+} from '@aztec-labs/ethereum/l1-tx-utils';
 import { describeErrorWithoutUrls, getNestedErrorData, tryDecodeRevertReason } from '@aztec-labs/ethereum/utils';
 import { CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { areArraysEqual } from '@aztec-labs/foundation/collection';
@@ -19,6 +24,7 @@ import { bufferToHex } from '@aztec-labs/foundation/string';
 import { Timer } from '@aztec-labs/foundation/timer';
 import { RELAY_PROOF_FORWARDER_ABI } from '@aztec-labs/relay-lib';
 import type { PublisherConfig, TxSenderConfig } from '@aztec-labs/sequencer-client';
+import type { DiscretionaryProofRequest } from '@aztec-labs/stdlib/interfaces/server';
 import type { Proof } from '@aztec-labs/stdlib/proofs';
 import type { CheckpointHeader, RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 import type { L1PublishProofStats } from '@aztec-labs/stdlib/stats';
@@ -55,6 +61,12 @@ export type L1SubmitEpochProofArgs = {
  */
 export type SubmitEpochProofResult = 'published' | 'already-submitted' | 'failed';
 
+/** Decides on the L1 costs of a proof that the prover does not have to send. */
+export type DiscretionarySubmission = Pick<DiscretionaryProofRequest, 'approveCost'> & {
+  /** Whether to cancel what was sent, since nobody wants the proof any more. */
+  isAbandoned(): boolean;
+};
+
 /** Where one proof goes, with the gas limit to use if it was already estimated. */
 type SubmissionRoute = { to: Hex; gasLimit?: bigint };
 
@@ -78,6 +90,8 @@ export class ProverNodePublisher {
 
   public readonly l1TxUtils: L1TxUtils;
 
+  private readonly onGasLimit: ((gasLimit: bigint, recordsProof: boolean) => void) | undefined;
+
   constructor(
     config: TxSenderConfig & PublisherConfig,
     deps: {
@@ -86,6 +100,8 @@ export class ProverNodePublisher {
       proofSubmissionTarget?: EthAddress;
       relayProofForwarder?: EthAddress;
       telemetry?: TelemetryClient;
+      /** Called with the gas limit of each proof sent, and whether it went through the relay proof forwarder. */
+      onGasLimit?: (gasLimit: bigint, recordsProof: boolean) => void;
     },
     bindings?: LoggerBindings,
   ) {
@@ -98,6 +114,7 @@ export class ProverNodePublisher {
     this.proofSubmissionTarget = deps.proofSubmissionTarget?.toString() ?? deps.rollupContract.address;
     this.relayProofForwarder = deps.relayProofForwarder?.toString();
     this.l1TxUtils = deps.l1TxUtils;
+    this.onGasLimit = deps.onGasLimit;
   }
 
   public getRollupContract() {
@@ -121,6 +138,8 @@ export class ProverNodePublisher {
     kind: 'full' | 'partial';
     /** Wall-clock deadline (proof-submission window end) past which the L1 tx should stop retrying. */
     deadline?: Date;
+    /** Set only for a proof that is not mandatory. If it does not approve a cost, this throws L1TxNotApprovedError. */
+    discretionary?: DiscretionarySubmission;
   }): Promise<SubmitEpochProofResult> {
     const { epochNumber, fromCheckpoint, toCheckpoint, publicInputs } = args;
     const ctx = { epochNumber, fromCheckpoint, toCheckpoint };
@@ -429,6 +448,7 @@ export class ProverNodePublisher {
       fromCheckpoint: CheckpointNumber;
       toCheckpoint: CheckpointNumber;
       deadline?: Date;
+      discretionary?: DiscretionarySubmission;
       publicInputs: RootRollupPublicInputs;
       proof: Proof;
       batchedBlobInputs: BatchedBlob;
@@ -452,10 +472,13 @@ export class ProverNodePublisher {
       args: txArgs,
     });
     try {
-      const { receipt, state } = await this.l1TxUtils.sendAndMonitorTransaction(
-        { to, data },
-        { ...(gasLimit !== undefined && { gasLimit }), txTimeoutAt: args.deadline },
-      );
+      const gasConfig = { ...(gasLimit !== undefined && { gasLimit }), txTimeoutAt: args.deadline };
+      const { receipt, state } = await (args.discretionary
+        ? this.l1TxUtils.sendAndMonitorTransaction({ to, data }, gasConfig, /*blobInputs*/ undefined, {
+            spendingControl: this.toSpendingControl(args.discretionary, to),
+          })
+        : this.l1TxUtils.sendAndMonitorTransaction({ to, data }, gasConfig));
+      this.onGasLimit?.(state.gasLimit, to === this.relayProofForwarder);
       if (receipt.status !== 'success') {
         const errorMsg = await this.l1TxUtils.tryGetErrorFromRevertedTx(
           data,
@@ -476,9 +499,20 @@ export class ProverNodePublisher {
       }
       return { receipt, gasLimit: state.gasLimit };
     } catch (err) {
+      if (err instanceof L1TxNotApprovedError) {
+        throw err;
+      }
       this.log.error(`Rollup submit epoch proof failed`, err);
       return undefined;
     }
+  }
+
+  private toSpendingControl({ approveCost, isAbandoned }: DiscretionarySubmission, to: Hex): L1TxSpendingControl {
+    return {
+      approve: ({ gasLimit, feesPerGas: { maxFeePerGas } }) =>
+        approveCost({ gasLimit, maxFeePerGas, recordsProof: to === this.relayProofForwarder }),
+      isAbandoned,
+    };
   }
 
   /**

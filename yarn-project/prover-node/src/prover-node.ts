@@ -11,12 +11,16 @@ import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import type { ChainConfig } from '@aztec-labs/stdlib/config';
 import type { ContractDataSource } from '@aztec-labs/stdlib/contract';
 import {
+  type DiscretionaryProofRefusal,
+  type DiscretionaryProofRequest,
+  type DiscretionaryProofSource,
   type EpochProverManager,
   type EpochProvingJob,
   type EpochProvingJobEvent,
   type EpochProvingJobSource,
   EpochProvingJobTerminalState,
   type ITxProvider,
+  type ProofSubmissionCost,
   type ProverNodeApi,
   type Service,
   type WorldStateSynchronizer,
@@ -71,7 +75,7 @@ const PUBLISHING_SERVICE_STOP_TIMEOUT_MS = 30_000;
  * - `FailureUploader` uploads the data of failed proving attempts.
  * - `EarlyBlockProver`, when enabled, starts proving blocks before their checkpoint lands.
  */
-export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Traceable {
+export class ProverNode implements ProverNodeApi, EpochProvingJobSource, DiscretionaryProofSource, Traceable {
   private log = createLogger('prover-node');
 
   protected readonly checkpointStore: CheckpointStore;
@@ -291,6 +295,24 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Traceab
       await this.checkpointFollower.syncProposedCheckpoint();
     }
     return await this.sessionManager.startProof(epochNumber, minCheckpoint);
+  }
+
+  /** Starts a proof that is only worth its cost while somebody pays for it. See {@link DiscretionaryProofSource}. */
+  public async requestDiscretionaryProof(
+    request: DiscretionaryProofRequest,
+  ): Promise<{ jobId: string; release: () => void } | { refusal: DiscretionaryProofRefusal }> {
+    if (!this.sessionManager || this.config.proverNodeDisableProofPublish) {
+      return { refusal: 'unavailable' };
+    }
+    return await this.sessionManager.requestDiscretionaryProof(request);
+  }
+
+  /** Returns what a discretionary proof would cost now, or undefined if the node cannot send one. */
+  public async estimateDiscretionaryProofCost(): Promise<ProofSubmissionCost | undefined> {
+    if (!this.sessionManager || this.config.proverNodeDisableProofPublish) {
+      return undefined;
+    }
+    return await this.publisherFactory.estimateSpareCost();
   }
 
   // ---------------- Service lifecycle ----------------

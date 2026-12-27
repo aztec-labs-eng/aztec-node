@@ -1,4 +1,4 @@
-import { type CheckpointNumber, CheckpointNumberSchema } from '@aztec-labs/foundation/branded-types';
+import { type CheckpointNumber, CheckpointNumberSchema, type EpochNumber } from '@aztec-labs/foundation/branded-types';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { createSafeJsonRpcClient, defaultFetch } from '@aztec-labs/foundation/json-rpc/client';
 import { z } from 'zod';
@@ -53,6 +53,11 @@ export type EpochProvingJob = {
   toCheckpoint?: CheckpointNumber;
   /** Root of the archive after the last checkpoint, which tells apart checkpoints with the same number. */
   endArchiveRoot?: Fr;
+  /**
+   * Whether the job is only worth its cost while somebody pays for it, so it can stop or send nothing at any time. All
+   * other jobs are mandatory, and nothing about these ones affects them.
+   */
+  isDiscretionary?: boolean;
 };
 
 /** Returns whether a job is over, with or without a proof. */
@@ -83,6 +88,57 @@ export interface EpochProvingJobSource {
   };
 }
 
+/** What one transaction with a proof can cost at most. */
+export type ProofSubmissionCost = {
+  readonly gasLimit: bigint;
+  readonly maxFeePerGas: bigint;
+  /** Whether the transaction also records the proof in the relay vault. */
+  readonly recordsProof: boolean;
+};
+
+/** A proof from the start of an epoch to one of its checkpoints, wanted only while it pays. */
+export type DiscretionaryProofRequest = {
+  readonly epochNumber: EpochNumber;
+  readonly toCheckpoint: CheckpointNumber;
+  /** Root of the archive after the last checkpoint. The proof is given up if an L1 reorg changes the checkpoint. */
+  readonly endArchiveRoot: Fr;
+  /**
+   * Called before each signature of a transaction with the proof: the first one, its replacements, and any other after
+   * it. Nothing is signed unless it returns true within a few seconds. If it does not, it is called again later, until
+   * the proof is sent or released.
+   */
+  readonly approveCost: (cost: ProofSubmissionCost) => Promise<boolean>;
+};
+
+/** Why a prover node does not start a discretionary proof. */
+export type DiscretionaryProofRefusal =
+  /** It is not running, does not send proofs, or has too much to do. */
+  | 'unavailable'
+  /** It does not have all the checkpoints, or cannot prove them. */
+  | 'checkpoints-not-ready'
+  /** Another job proves the same checkpoints, and maybe more. */
+  | 'covered'
+  /** It already has a discretionary proof of the epoch. */
+  | 'busy';
+
+/** Where to ask a prover node in the same process for proofs that it does not have to make. */
+export interface DiscretionaryProofSource {
+  /**
+   * Returns the ID of the new job, which stops once released. If it already sent the proof by then, it cancels the
+   * transaction. The jobs that the prover has to do go first, for proving and for sending.
+   */
+  requestDiscretionaryProof(
+    request: DiscretionaryProofRequest,
+  ): Promise<{ jobId: string; release: () => void } | { refusal: DiscretionaryProofRefusal }>;
+
+  /**
+   * Returns what sending a discretionary proof would cost now, from the last proof that the node sent, or from its
+   * default figure before the first one. Returns undefined if it could not send one now, which happens if no
+   * publisher account is left for the proofs that it has to send.
+   */
+  estimateDiscretionaryProofCost(): Promise<ProofSubmissionCost | undefined>;
+}
+
 /** JSON RPC admin interface to a prover node. */
 export interface ProverNodeApi {
   /** Returns the jobs that the node has: the ones that run, and some that are over. */
@@ -110,6 +166,7 @@ export const ProverNodeApiSchema: ApiSchemaFor<ProverNodeApi> = {
         fromCheckpoint: optional(CheckpointNumberSchema),
         toCheckpoint: optional(CheckpointNumberSchema),
         endArchiveRoot: optional(schemas.Fr),
+        isDiscretionary: optional(z.boolean()),
       }),
     ),
   }),

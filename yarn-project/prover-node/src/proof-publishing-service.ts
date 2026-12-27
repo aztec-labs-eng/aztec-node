@@ -1,18 +1,20 @@
 import type { BatchedBlob } from '@aztec-labs/blob-lib';
 import type { ViemCommitteeAttestations } from '@aztec-labs/ethereum/contracts';
+import { L1TxNotApprovedError } from '@aztec-labs/ethereum/l1-tx-utils';
 import { NoAffordablePublisherError } from '@aztec-labs/ethereum/publisher-manager';
 import { BlockNumber, type CheckpointNumber, type EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { SerialQueue } from '@aztec-labs/foundation/queue';
-import type { DateProvider } from '@aztec-labs/foundation/timer';
+import { type DateProvider, executeTimeout } from '@aztec-labs/foundation/timer';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
+import type { DiscretionaryProofRequest, ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 import type { Proof } from '@aztec-labs/stdlib/proofs';
 import type { CheckpointHeader, RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 
 import type { ProverNodeJobMetrics } from './metrics.js';
-import type { ProverNodePublisher } from './prover-node-publisher.js';
-import type { ProverPublisherFactory } from './prover-publisher-factory.js';
+import type { ProverNodePublisher, SubmitEpochProofResult } from './prover-node-publisher.js';
+import type { ProverPublisherFactory, SparePublisher } from './prover-publisher-factory.js';
 
 /** A single proof candidate offered to the publishing service by an `EpochSession`. */
 export type PublishCandidate = {
@@ -49,6 +51,11 @@ export type PublishCandidate = {
   attestations: ViemCommitteeAttestations;
   /** Committee-attested checkpoint headers for the range, supplying the L1-verified fee recipient/value. */
   headers: CheckpointHeader[];
+  /**
+   * Set only for a candidate that is not mandatory. It is sent only at a cost that this approves, from an account that
+   * mandatory candidates can do without. A mandatory candidate never waits for it, nor is superseded by it.
+   */
+  discretionary?: Pick<DiscretionaryProofRequest, 'approveCost'>;
 };
 
 /**
@@ -62,6 +69,7 @@ export type PublishOutcome = 'published' | 'already-submitted' | 'superseded' | 
 /** Subset of `ProverPublisherFactory` the service uses — single async `create()` call. */
 export type PublisherFactoryLike = {
   create(...args: Parameters<ProverPublisherFactory['create']>): Promise<PublisherLike>;
+  tryCreateSpare(): Promise<(Pick<SparePublisher, 'release'> & { publisher: PublisherLike }) | undefined>;
 };
 
 /** Subset of `ProverNodePublisher` the service drives — one publish per fresh publisher. */
@@ -99,6 +107,19 @@ const PUBLISHER_ACQUIRE_RETRY_DELAY_MS = 1_000;
 /** Backoff when no publisher can afford the submission: a balance only changes with a new L1 block or a top-up. */
 const PUBLISHER_UNAFFORDABLE_RETRY_DELAY_MS = 12_000;
 
+/** Wait before trying a discretionary candidate again, since costs and accounts only change with new L1 blocks. */
+const DISCRETIONARY_RETRY_DELAY_MS = 12_000;
+
+/** Most time to wait for the approval of a cost. A signature waits for it, and the cost is of this moment. */
+const APPROVAL_TIMEOUT_MS = 5_000;
+
+/** A discretionary candidate that is being sent. */
+type DiscretionaryRun = {
+  candidate: PublishCandidate;
+  /** What to resolve the candidate with once its transaction is given up, if nobody wants it any more. */
+  abandonedAs?: 'withdrawn' | 'superseded';
+};
+
 /**
  * Central owner of L1 proof submission. Sessions offer their proofs here as
  * `PublishCandidate`s; the service serialises one publish at a time, picks the
@@ -107,7 +128,10 @@ const PUBLISHER_UNAFFORDABLE_RETRY_DELAY_MS = 12_000;
  *
  * Construction-time invariants:
  * - Every publish runs against a freshly-created `ProverNodePublisher` from the factory.
- * - Only one publish is ever in flight (`SerialQueue` drain) — no defensive locks.
+ * - Only one mandatory publish is ever in flight (`SerialQueue` drain) — no defensive locks.
+ * - Discretionary candidates are sent one at a time next to the drain, never within it, so that mandatory ones do not
+ *   wait for their approval nor for their transactions. They start only while no mandatory candidate is ready, and
+ *   give up their account if a mandatory one does not get any other.
  * - Once an L1 publish starts, it runs to completion. `withdraw` is a queue-only
  *   operation: it removes a candidate that has not yet started publishing. An in-flight
  *   candidate is left alone and its outcome (`'published'` / `'failed'`) is reported as
@@ -134,6 +158,14 @@ export class ProofPublishingService {
   protected readonly drainQueue = new SerialQueue();
   /** Tracks the candidate currently being published. Set while drain is awaiting the L1 publish. */
   private inFlight: { id: string } | undefined;
+  /** Whether the drain is publishing, or getting an account for it. */
+  private isPublishingMandatory = false;
+  /** Whether a mandatory candidate that is ready did not get an account in the last drain. */
+  private isMandatoryHeldBack = false;
+  /** The discretionary candidate being sent, and the promise of its end. */
+  private discretionaryRun: DiscretionaryRun | undefined;
+  private discretionaryDone: Promise<void> = Promise.resolve();
+  private discretionaryRetryTimer: NodeJS.Timeout | undefined;
   private stopped = false;
   /** Candidates for which the lack of an affordable publisher has already been logged. */
   private readonly unaffordableCandidates = new Set<string>();
@@ -172,6 +204,7 @@ export class ProofPublishingService {
       startBlock: candidate.startBlock,
       endBlock: candidate.endBlock,
       deadline: candidate.deadline?.toISOString(),
+      isDiscretionary: !!candidate.discretionary,
     });
     this.scheduleDrain();
     return promise;
@@ -181,10 +214,14 @@ export class ProofPublishingService {
    * Pulls a queued candidate from the bucket and resolves its promise as `'withdrawn'`.
    * If the candidate is already being published, the publish runs to completion and the
    * outcome reports whatever L1 returned — callers that cancelled mid-publish must rely
-   * on their own terminal-state check to ignore the late outcome. No-op if the candidate
-   * is unknown.
+   * on their own terminal-state check to ignore the late outcome. A discretionary candidate
+   * that is being published has its transaction cancelled instead. No-op if the candidate is unknown.
    */
   public withdraw(candidateId: string): void {
+    if (this.discretionaryRun?.candidate.id === candidateId) {
+      this.abandonDiscretionary('withdrawn');
+      return;
+    }
     if (this.inFlight?.id === candidateId) {
       this.log.debug(`Withdraw for in-flight candidate ${candidateId} ignored; publish will run to completion`, {
         candidateId,
@@ -219,7 +256,9 @@ export class ProofPublishingService {
     this.stopped = true;
     clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
+    clearTimeout(this.discretionaryRetryTimer);
     await this.drainQueue.end();
+    await this.discretionaryDone;
     // Anything still parked in a bucket never ran through drain — resolve it as withdrawn so
     // callers awaiting `submit()` aren't left hanging.
     for (const bucket of Array.from(this.epochs.values())) {
@@ -265,14 +304,22 @@ export class ProofPublishingService {
     // Process epochs in ascending order: the proven tip advances monotonically, so the lower
     // epoch is the natural next eligible candidate.
     const orderedEpochs = Array.from(this.epochs.keys()).sort((a, b) => Number(a) - Number(b));
+    this.isMandatoryHeldBack = false;
     for (const epoch of orderedEpochs) {
       const bucket = this.epochs.get(epoch)!;
       const eligible = this.pickEpochWinner(bucket, proven);
       if (!eligible) {
         continue;
       }
-      await this.publishWinner(epoch, eligible.winner, bucket);
+      this.isPublishingMandatory = true;
+      try {
+        await this.publishWinner(epoch, eligible.winner, bucket);
+      } finally {
+        this.isPublishingMandatory = false;
+      }
     }
+
+    this.startDiscretionary(proven);
 
     // Drop empty buckets
     for (const [key, bucket] of Array.from(this.epochs.entries())) {
@@ -288,24 +335,26 @@ export class ProofPublishingService {
    * Full candidates are never auto-superseded by the proven tip — multiple prover-nodes
    * legitimately submit redundant full epoch proofs (one per prover-id) and L1 records each.
    * Among the remaining candidates with their predecessor proven, the one with the highest
-   * `endBlock` wins; the others resolve `'superseded'`.
+   * `endBlock` wins; the others resolve `'superseded'`. Discretionary candidates do not take part.
    */
   private pickEpochWinner(bucket: EpochBucket, proven: BlockNumber): { winner: PublishCandidate } | undefined {
     const now = this.deps.dateProvider.now();
     // Resolve any candidate whose deadline has already passed.
     for (const candidate of Array.from(bucket.candidates.values())) {
-      if (candidate.deadline && candidate.deadline.getTime() <= now) {
+      if (candidate.deadline && candidate.deadline.getTime() <= now && !this.isBeingSentAsDiscretionary(candidate)) {
         this.resolveCandidate(bucket, candidate.id, 'expired');
       }
     }
     // Drop partial candidates the proven chain has already caught up to.
     for (const candidate of Array.from(bucket.candidates.values())) {
       if (candidate.kind === 'partial' && candidate.endBlock <= proven) {
-        this.resolveCandidate(bucket, candidate.id, 'superseded');
+        this.supersede(bucket, candidate);
       }
     }
 
-    const remaining = Array.from(bucket.candidates.values()).filter(c => c.startBlock - 1 <= proven);
+    const remaining = Array.from(bucket.candidates.values()).filter(
+      c => !c.discretionary && c.startBlock - 1 <= proven,
+    );
     if (remaining.length === 0) {
       return undefined;
     }
@@ -317,6 +366,132 @@ export class ProofPublishingService {
       }
     }
     return { winner };
+  }
+
+  // ---------------- discretionary candidates ----------------
+
+  /** Starts sending a discretionary candidate, without waiting for it, unless there is something else to send. */
+  private startDiscretionary(proven: BlockNumber): void {
+    const isBusy = this.discretionaryRun || this.discretionaryRetryTimer || this.isMandatoryHeldBack;
+    if (isBusy || this.stopped || this.deps.config.skipSubmitProof) {
+      return;
+    }
+    const ready = Array.from(this.epochs.values())
+      .flatMap(bucket => Array.from(bucket.candidates.values()))
+      .filter(c => c.discretionary && c.startBlock - 1 <= proven)
+      .sort((a, b) => a.epoch - b.epoch || b.endBlock - a.endBlock);
+    if (ready.length > 0) {
+      const run: DiscretionaryRun = { candidate: ready[0] };
+      this.discretionaryRun = run;
+      this.discretionaryDone = this.sendDiscretionary(run);
+    }
+  }
+
+  /** Sends a discretionary candidate, and resolves it unless it has to be tried again. Never throws. */
+  private async sendDiscretionary(run: DiscretionaryRun): Promise<void> {
+    const { candidate } = run;
+    const outcome = await this.trySendDiscretionary(run);
+    this.discretionaryRun = undefined;
+    const final = outcome ?? run.abandonedAs;
+    const bucket = this.epochs.get(candidate.epoch);
+    if (bucket && final) {
+      this.resolveCandidate(bucket, candidate.id, final);
+    }
+    if (final || this.stopped) {
+      this.scheduleDrain();
+      return;
+    }
+    this.discretionaryRetryTimer = setTimeout(() => {
+      this.discretionaryRetryTimer = undefined;
+      this.scheduleDrain();
+    }, DISCRETIONARY_RETRY_DELAY_MS);
+  }
+
+  /** Returns undefined if the candidate was not sent, or its transaction was given up. */
+  private async trySendDiscretionary(run: DiscretionaryRun): Promise<SubmitEpochProofResult | undefined> {
+    const { candidate } = run;
+    const { approveCost } = candidate.discretionary!;
+    const context = { candidateId: candidate.id, epoch: candidate.epoch, toCheckpoint: candidate.toCheckpoint };
+    let spare: Awaited<ReturnType<PublisherFactoryLike['tryCreateSpare']>>;
+    try {
+      spare = await this.deps.publisherFactory.tryCreateSpare();
+      if (!spare) {
+        this.log.verbose(`No account is free for the discretionary proof ${candidate.id}`, context);
+        return undefined;
+      }
+      // A mandatory candidate that started meanwhile may have been given the same account.
+      if (this.isPublishingMandatory || run.abandonedAs) {
+        return undefined;
+      }
+      this.log.info(`Publishing discretionary candidate ${candidate.id}`, context);
+      return await spare.publisher.submitEpochProof({
+        ...this.toSubmission(candidate),
+        discretionary: {
+          approveCost: cost => this.isCostApproved(run, approveCost, cost),
+          isAbandoned: () => run.abandonedAs !== undefined,
+        },
+      });
+    } catch (err) {
+      if (err instanceof L1TxNotApprovedError) {
+        this.log.info(`Not paying for the discretionary proof ${candidate.id}`, { ...context, wasSent: err.wasSent });
+        return undefined;
+      }
+      this.log.error(`Error publishing discretionary candidate ${candidate.id}`, err, context);
+      return 'failed';
+    } finally {
+      spare?.release();
+    }
+  }
+
+  private async isCostApproved(
+    run: DiscretionaryRun,
+    approveCost: DiscretionaryProofRequest['approveCost'],
+    cost: ProofSubmissionCost,
+  ): Promise<boolean> {
+    const isWanted = () => !this.stopped && run.abandonedAs === undefined;
+    if (!isWanted()) {
+      return false;
+    }
+    try {
+      const isApproved = await executeTimeout(() => approveCost(cost), APPROVAL_TIMEOUT_MS, 'approval of a proof cost');
+      return isApproved === true && isWanted();
+    } catch (err) {
+      this.log.warn(`Not signing a discretionary proof, since the check of its cost failed`, {
+        candidateId: run.candidate.id,
+        err,
+      });
+      return false;
+    }
+  }
+
+  private abandonDiscretionary(as: 'withdrawn' | 'superseded'): void {
+    if (this.discretionaryRun) {
+      this.discretionaryRun.abandonedAs ??= as;
+    }
+  }
+
+  private isBeingSentAsDiscretionary(candidate: PublishCandidate): boolean {
+    return this.discretionaryRun?.candidate.id === candidate.id;
+  }
+
+  private supersede(bucket: EpochBucket, candidate: PublishCandidate): void {
+    if (this.isBeingSentAsDiscretionary(candidate)) {
+      this.abandonDiscretionary('superseded');
+    } else {
+      this.resolveCandidate(bucket, candidate.id, 'superseded');
+    }
+  }
+
+  /** Makes a mandatory candidate wait for an account, and frees the one of a discretionary candidate. */
+  private holdBackMandatory(retryDelayMs: number): void {
+    this.isMandatoryHeldBack = true;
+    if (this.discretionaryRun && !this.discretionaryRun.abandonedAs) {
+      this.log.warn(`Giving up a discretionary proof, since a mandatory one has no account to send it from`, {
+        candidateId: this.discretionaryRun.candidate.id,
+      });
+      this.abandonDiscretionary('withdrawn');
+    }
+    this.scheduleRetry(retryDelayMs);
   }
 
   private async publishWinner(epoch: EpochNumber, winner: PublishCandidate, bucket: EpochBucket): Promise<void> {
@@ -347,7 +522,7 @@ export class ProofPublishingService {
             },
           );
         }
-        this.scheduleRetry(PUBLISHER_UNAFFORDABLE_RETRY_DELAY_MS);
+        this.holdBackMandatory(PUBLISHER_UNAFFORDABLE_RETRY_DELAY_MS);
         return;
       }
       // Treat this as transient: the publisher pool may be temporarily exhausted
@@ -360,7 +535,7 @@ export class ProofPublishingService {
         retryDelayMs: PUBLISHER_ACQUIRE_RETRY_DELAY_MS,
         err,
       });
-      this.scheduleRetry(PUBLISHER_ACQUIRE_RETRY_DELAY_MS);
+      this.holdBackMandatory(PUBLISHER_ACQUIRE_RETRY_DELAY_MS);
       return;
     }
 
@@ -379,17 +554,39 @@ export class ProofPublishingService {
       toCheckpoint: winner.toCheckpoint,
     });
 
-    const outcome = await this.runPublish(winner, publisher);
+    const rival = this.discretionaryRun?.candidate;
+    const hasTwin = rival?.epoch === winner.epoch && rival.endBlock === winner.endBlock;
+    if (hasTwin) {
+      this.abandonDiscretionary('superseded');
+    }
+    let outcome = await this.runPublish(winner, publisher);
+    if (outcome === 'failed' && hasTwin) {
+      // The rollup rejects the second proof of the same checkpoints, so this one reverts if the other one landed right
+      // before. The publisher looks for that before it sends anything.
+      this.log.warn(`Trying candidate ${winner.id} again, since a discretionary proof of the same was pending`, {
+        candidateId: winner.id,
+        epoch: winner.epoch,
+      });
+      outcome = await this.runPublish(winner, publisher);
+    }
     this.inFlight = undefined;
     this.resolveCandidate(bucket, winner.id, outcome);
+    if (outcome === 'published' || outcome === 'already-submitted') {
+      // The archiver takes a moment to see the new proven tip.
+      for (const candidate of Array.from(bucket.candidates.values())) {
+        if (candidate.discretionary && candidate.endBlock <= winner.endBlock) {
+          this.supersede(bucket, candidate);
+        }
+      }
+    }
 
     if (bucket.candidates.size === 0) {
       this.epochs.delete(epoch);
     }
   }
 
-  private async runPublish(candidate: PublishCandidate, publisher: PublisherLike): Promise<PublishOutcome> {
-    const submitArgs = {
+  private toSubmission(candidate: PublishCandidate) {
+    return {
       epochNumber: candidate.epoch,
       kind: candidate.kind,
       fromCheckpoint: candidate.fromCheckpoint,
@@ -402,6 +599,10 @@ export class ProofPublishingService {
       // Stop the L1 tx retrying past the candidate's submission-window deadline.
       deadline: candidate.deadline,
     };
+  }
+
+  private async runPublish(candidate: PublishCandidate, publisher: PublisherLike): Promise<PublishOutcome> {
+    const submitArgs = this.toSubmission(candidate);
 
     if (this.deps.config.skipSubmitProof) {
       try {
@@ -467,7 +668,7 @@ export class ProofPublishingService {
    * armed in `scheduleExpiry`.
    */
   protected handleExpiry(candidateId: string): void {
-    if (this.inFlight?.id === candidateId) {
+    if (this.inFlight?.id === candidateId || this.discretionaryRun?.candidate.id === candidateId) {
       this.log.debug(`Expiry for in-flight candidate ${candidateId} ignored; publish will run to completion`, {
         candidateId,
       });

@@ -12,11 +12,12 @@ This document describes the internal architecture. Paths are relative to `yarn-p
 4. [States](#states)
 5. [When things do not go to plan](#when-things-do-not-go-to-plan)
 6. [The `startProof` and `getJobs` API](#the-startproof-and-getjobs-api)
-7. [Proving blocks before their checkpoint lands](#proving-blocks-before-their-checkpoint-lands)
-8. [Configuration](#configuration)
-9. [Logs, metrics and failure uploads](#logs-metrics-and-failure-uploads)
-10. [Design decisions](#design-decisions)
-11. [Known limitations](#known-limitations)
+7. [Discretionary proofs](#discretionary-proofs)
+8. [Proving blocks before their checkpoint lands](#proving-blocks-before-their-checkpoint-lands)
+9. [Configuration](#configuration)
+10. [Logs, metrics and failure uploads](#logs-metrics-and-failure-uploads)
+11. [Design decisions](#design-decisions)
+12. [Known limitations](#known-limitations)
 
 ## Background
 
@@ -83,7 +84,8 @@ These run concurrently, and each is serialised on its own:
 
 - The block stream delivers one event at a time to `CheckpointFollower`.
 - `SessionManager` runs every reconcile on one queue.
-- `ProofPublishingService` runs every drain on another queue, so at most one L1 submission is in flight.
+- `ProofPublishingService` runs every drain on another queue, so at most one L1 submission of a mandatory proof is in
+  flight. A [discretionary](#discretionary-proofs) one can be in flight next to it.
 - `EpochExpirySweep` and the session manager's tick each run on a timer that never overlaps itself.
 - `EarlyBlockProver`, when enabled, handles chain events on its own queue and proves the blocks of each slot in
   order.
@@ -156,7 +158,7 @@ A proof handed to the publishing service ends with one of these outcomes.
 | `published` | L1 accepted the proof | `completed` |
 | `already-submitted` | L1 already held this prover's proof of this length. For a full proof only a full-proof registration counts; a non-full one is replaced | `completed` |
 | `superseded` | A longer proof of the epoch was chosen, or the proven tip passed a partial proof | `superseded` |
-| `withdrawn` | The session was cancelled while the proof was queued | `cancelled` |
+| `withdrawn` | The session was cancelled while the proof was queued, or a discretionary proof was given up | `cancelled` |
 | `expired` | The window closed while the proof was queued | `timed-out` |
 | `failed` | A pre-check failed, the transaction reverted, or it was not mined in time | `failed` or `stopped` |
 
@@ -336,6 +338,43 @@ result and logs their errors, so that they cannot delay a proof or make it fail.
 `PROVER_NODE_DISABLE_FULL_EPOCH_PROVING` stops the node from opening full sessions on its own, so only `startProof`
 produces epoch proofs. Checkpoints are still registered, and their block-level proving still starts as they land.
 
+## Discretionary proofs
+
+The sessions above are **mandatory**: the node opens them for whole epochs, or an operator asks for them with
+`startProof`. Code in the same process, such as the relayer, can also ask for a proof that is only worth its cost while
+somebody pays for it, with `requestDiscretionaryProof`. It proves an epoch up to one checkpoint. The request has a check
+of the cost, and gets a `release` function to give the proof up. The interface is `DiscretionaryProofSource`, in `stdlib`.
+There is no RPC method for it, since a check over the network could not stop a transaction in time.
+
+The node calls the check right before it signs each transaction with the proof: the first one, each replacement with a
+higher fee, and each new one after running out of gas. The check gets the most that the transaction can cost. If it says
+no, fails, or takes more than 5 seconds, nothing is signed, and the node asks again 12 seconds later, until the proof is
+released or its epoch expires. If a transaction is pending and neither its replacement nor itself is approved any more,
+or the proof is released, the node cancels it with a transfer of 21,000 gas. After a restart, the node does not replace a
+transaction of a discretionary proof, and cancels it if it does not land soon.
+
+A discretionary proof never delays or replaces a mandatory one:
+
+- **Sessions.** Mandatory sessions never reuse a discretionary one, and it does not count for
+  `PROVER_NODE_MAX_PENDING_JOBS`. The node refuses a discretionary proof if it would leave no room for one more session.
+  Each epoch has at most one. If its checkpoints change, it ends instead of starting again.
+- **Same checkpoints.** If a mandatory session starts over the checkpoints of a discretionary one, the discretionary one
+  is cancelled, and the mandatory one gets the proving jobs that are done or running. So cancelling a discretionary
+  session never aborts proving jobs. The few that are left run when there is nothing else to do.
+- **Same checkpoints, already sent.** The rollup rejects the second proof of the same checkpoints from a prover. If the
+  transaction of a discretionary proof is pending when a mandatory one of the same checkpoints is ready, the node cancels
+  it and sends the mandatory one. If that fails, the node tries once more, and finds out if the other one had landed.
+- **Agents.** Its top-tree jobs go behind every other job in the broker, of any epoch. If a mandatory session needs one of
+  them, the job gets the priority of that session. An agent does not leave a job that it has started, so a mandatory job
+  can wait for as long as one top-tree job takes. The block-level jobs are the same ones that the whole epoch needs.
+- **Publishing.** The publishing service sends it next to its queue, and only when no mandatory proof is ready. It does
+  not count when the service chooses the longest proof of an epoch.
+- **Accounts.** It is only sent if another publisher account is idle and can pay for a mandatory proof. So the node needs
+  at least **two publisher accounts** to send discretionary proofs. If the other account stops working and a mandatory
+  proof has no account, the node cancels the transaction of the discretionary one.
+
+`getJobs` and `watchJobs` mark these jobs with `isDiscretionary`.
+
 ## Proving blocks before their checkpoint lands
 
 A partial proof is usually requested right after a checkpoint lands, and then waits for that checkpoint's block-level
@@ -490,6 +529,7 @@ node chooses the slot of each job so that it is the last slot of the earliest ep
 | Block-level job of a block proven before its checkpoint lands | The block's own slot |
 | Block-level job of a checkpoint registered after its epoch is complete | The last slot of the epoch |
 | Top-tree job | The highest slot that the block-level jobs of its proof's checkpoints carry |
+| Top-tree job of a discretionary proof | One that puts it behind every other job, of any epoch |
 | Inbox parity proof of a checkpoint without L1-to-L2 messages | None |
 
 - A partial epoch proof can end at any checkpoint of a running epoch. With the own slot, the blocks of later
@@ -512,7 +552,8 @@ node chooses the slot of each job so that it is the last slot of the earliest ep
 
 The broker keeps the slot with the job in its database, so a job has the same slot after a broker restart. A job
 requested again under another slot keeps the slot it has, unless it was cancelled in between: then it takes the
-slot of the request that brings it back.
+slot of the request that brings it back. A job of a discretionary proof takes the slot of the first mandatory proof
+that requests it.
 
 The slot of a checkpoint's jobs is fixed when the checkpoint is registered. If the archiver cannot say whether the
 epoch is complete, the checkpoint gets its own slot and a warning is logged. Its jobs then go ahead of the jobs of

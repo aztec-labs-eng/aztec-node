@@ -12,7 +12,11 @@ import { type DateProvider, Timer } from '@aztec-labs/foundation/timer';
 import type { EpochProverFactory } from '@aztec-labs/prover-client';
 import { TopTreeCancelledError } from '@aztec-labs/prover-client/orchestrator';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
-import { type EpochProvingJobState, EpochProvingJobTerminalState } from '@aztec-labs/stdlib/interfaces/server';
+import {
+  type DiscretionaryProofRequest,
+  type EpochProvingJobState,
+  EpochProvingJobTerminalState,
+} from '@aztec-labs/stdlib/interfaces/server';
 import { Attributes, type Traceable, type Tracer, trackSpan } from '@aztec-labs/telemetry-client';
 import * as crypto from 'node:crypto';
 
@@ -78,6 +82,8 @@ export type EpochSessionDeps = {
   config: EpochSessionOptions;
   bindings?: LoggerBindings;
   hooks?: EpochSessionHooks;
+  /** Set only for a session that is not mandatory. Its proof is sent only at a cost that this approves. */
+  discretionary?: Pick<DiscretionaryProofRequest, 'approveCost'>;
 };
 
 /**
@@ -196,6 +202,11 @@ export class EpochSession implements Traceable {
     return this.spec.kind;
   }
 
+  /** Whether the session only goes on while it pays. See {@link DiscretionaryProofRequest}. */
+  public isDiscretionary(): boolean {
+    return this.deps.discretionary !== undefined;
+  }
+
   public getCheckpoints(): readonly CheckpointProver[] {
     return this.checkpoints;
   }
@@ -293,7 +304,9 @@ export class EpochSession implements Traceable {
       this.topTreeJob = undefined;
       // On a clean shutdown we leave the in-flight broker jobs alone so a restart can reuse them;
       // other cancellations (reorg, supersede, deadline) abort them since their inputs are stale.
-      job.cancel(abortJobs);
+      // A mandatory session over the same checkpoints waits for the same broker jobs, so a discretionary one never
+      // aborts them.
+      job.cancel(abortJobs && !this.isDiscretionary());
       this.pendingTopTreeCleanups.push(job);
     }
     await this.teardownTopTreeIfNeeded();
@@ -320,6 +333,7 @@ export class EpochSession implements Traceable {
       metrics: this.deps.metrics,
       log: this.log,
       hooks: this.toTopTreeHooks(),
+      useSpareCapacity: this.isDiscretionary(),
     });
     this.topTreeJob = topTreeJob;
     const { fromCheckpoint, toCheckpoint, count } = topTreeJob.getRange();
@@ -406,6 +420,7 @@ export class EpochSession implements Traceable {
       batchedBlobInputs: proof.batchedBlobInputs,
       attestations,
       headers: this.checkpoints.map(c => c.checkpoint.header),
+      discretionary: this.deps.discretionary,
     });
 
     if (this.isTerminal()) {
@@ -455,7 +470,7 @@ export class EpochSession implements Traceable {
     if (this.topTreeJob) {
       const job = this.topTreeJob;
       this.topTreeJob = undefined;
-      job.cancel();
+      job.cancel(!this.isDiscretionary());
       this.pendingTopTreeCleanups.push(job);
     }
     if (this.pendingTopTreeCleanups.length > 0) {
