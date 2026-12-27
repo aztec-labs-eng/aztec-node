@@ -308,7 +308,8 @@ export class PartialProofs implements RelayerComponent {
     }
     await this.tips.update(this.stopping.signal);
     const state = await this.deps.getL1State();
-    const offer = await this.getOffer(wanted, submission, await state.getProvenCheckpoint(), state);
+    const proven = this.withPublished(await state.getProvenCheckpoint());
+    const offer = await this.getOffer(wanted, submission, proven, state);
     if (!offer || !this.isEnough(offer) || !isWanted()) {
       return false;
     }

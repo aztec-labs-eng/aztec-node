@@ -397,10 +397,22 @@ describe('PartialProofs', () => {
     addTip(5, ETH);
     await mine(3);
     expect(getWanted()).toEqual([5]);
-    // It signs nothing until L1 has the one before.
-    await expect(prover.requests[1].approveCost(prover.cost!)).resolves.toBe(false);
+    await expect(prover.requests[1].approveCost(prover.cost!)).resolves.toBe(true);
     l1.provers = [proverId, proverId, proverId];
     await expect(prover.requests[1].approveCost(prover.cost!)).resolves.toBe(true);
+  });
+
+  it('does not count again the tips of the last proof while L1 does not show it yet', async () => {
+    addTip(3, ETH);
+    await mine();
+    prover.end(prover.requests[0].jobId);
+    addTip(5, ETH / 20n);
+    await mine();
+    expect(getWanted()).toEqual([5]);
+    const { approveCost } = prover.requests[1];
+    await expect(approveCost(prover.cost!)).resolves.toBe(true);
+    // Only the tips of both proofs together would pay for this.
+    await expect(approveCost({ ...prover.cost!, maxFeePerGas: ETH / 10n / PROOF_GAS })).resolves.toBe(false);
   });
 
   it('forgets a proof that the prover does not need', async () => {
