@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Sizes the prover publisher key range. Sourced by deploy_network.sh and calculate_publisher_indices.sh so the
+# Sizes the key ranges of the prover node. Sourced by deploy_network.sh and calculate_publisher_indices.sh so the
 # deployment and the funding calculation cannot disagree about which keys exist.
 #
 # Publisher keys belong to prover *nodes*, not prover agents: an agent proves and hands its result back, while the
@@ -21,4 +21,22 @@ calculate_total_prover_publishers() {
     prover_node_replicas=$PROVER_NODE_REPLICAS_WHEN_ENABLED
   fi
   TOTAL_PROVER_PUBLISHERS=$((prover_node_replicas * ${PUBLISHERS_PER_PROVER:-1}))
+}
+
+# Sets PROVER_RELAYER_INDICES to the comma-separated key indices of the relayer in the prover node, from PROVER_RELAYER.
+# Empty if there is no such relayer. Its accounts are not those of the prover, and need ETH too.
+calculate_prover_relayer_indices() {
+  PROVER_RELAYER_INDICES=""
+  if [[ "${PROVER_ENABLED:-true}" != "true" || -z "${PROVER_RELAYER:-}" ]]; then
+    return
+  fi
+  PROVER_RELAYER_INDICES=$(jq -er '
+    if .enabled != true then ""
+    elif (.publisher_mnemonic_start_index | type) != "number" or (.publishers | type) != "number"
+    then error("set publisher_mnemonic_start_index and publishers in PROVER_RELAYER, as numbers")
+    else [range(.publisher_mnemonic_start_index; .publisher_mnemonic_start_index + .publishers)] | join(",")
+    end' <<< "$PROVER_RELAYER") || {
+    echo "PROVER_RELAYER has to be JSON with the key indices of the relayer" >&2
+    return 1
+  }
 }

@@ -2,7 +2,7 @@
 
 # Helper script to calculate all publisher key indices and bot account indices for a given environment
 # This is used to determine which keys need funding
-# Includes: validator publishers, prover publishers, and the transfers, swaps, cross-chain and inbox bots
+# Includes: validator publishers, prover publishers, the relayer of the prover node, and the transfers, swaps, cross-chain and inbox bots
 
 set -euo pipefail
 
@@ -53,6 +53,8 @@ if (( TOTAL_PROVER_PUBLISHERS > 0 )); then
   PROVER_PUBLISHER_INDICES=$(seq "$PROVER_PUBLISHER_MNEMONIC_START_INDEX" $((PROVER_PUBLISHER_MNEMONIC_START_INDEX + TOTAL_PROVER_PUBLISHERS - 1)) | tr '\n' ',' | sed 's/,$//')
 fi
 
+calculate_prover_relayer_indices
+
 # Calculate transfers bot indices
 BOT_TRANSFERS_REPLICAS=${BOT_TRANSFERS_REPLICAS:-0}
 BOT_TRANSFERS_MNEMONIC_START_INDEX=${BOT_TRANSFERS_MNEMONIC_START_INDEX:-7000}
@@ -100,6 +102,14 @@ if [ -n "$PROVER_PUBLISHER_INDICES" ]; then
     ALL_PUBLISHER_INDICES="${ALL_PUBLISHER_INDICES},${PROVER_PUBLISHER_INDICES}"
   else
     ALL_PUBLISHER_INDICES="$PROVER_PUBLISHER_INDICES"
+  fi
+fi
+
+if [ -n "$PROVER_RELAYER_INDICES" ]; then
+  if [ -n "$ALL_PUBLISHER_INDICES" ]; then
+    ALL_PUBLISHER_INDICES="${ALL_PUBLISHER_INDICES},${PROVER_RELAYER_INDICES}"
+  else
+    ALL_PUBLISHER_INDICES="$PROVER_RELAYER_INDICES"
   fi
 fi
 

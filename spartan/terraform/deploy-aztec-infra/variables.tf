@@ -1228,7 +1228,7 @@ variable "WAIT_FOR_PROVER_DEPLOY" {
 }
 
 variable "PROVER_OXIDE_SIDECAR" {
-  description = "Optional epoch-proof sidecar."
+  description = "Optional epoch-proof sidecar. Deprecated: PROVER_RELAYER replaces it once the network has a relay vault. See aztec-prover-stack/README.md."
   type = object({
     enabled                     = optional(bool, false)
     image                       = optional(string, "")
@@ -1243,7 +1243,28 @@ variable "PROVER_OXIDE_SIDECAR" {
   default = {}
 }
 
-
+variable "PROVER_RELAYER" {
+  description = "Optional relayer in the prover node, and its scheduler of partial proofs. Not at the same time as PROVER_OXIDE_SIDECAR. The chart checks the values. secret_name is a Kubernetes Secret with the variables that cannot be here, such as RELAYER_PRIVATE_RPC_URL. See aztec-prover-stack/README.md."
+  type = object({
+    enabled                        = optional(bool, false)
+    vault_address                  = optional(string)
+    payee_address                  = optional(string)
+    execution_route                = optional(string)
+    min_profit_wei                 = optional(string)
+    publisher_mnemonic_start_index = optional(number)
+    publishers                     = optional(number)
+    record_proofs                  = optional(bool)
+    proof_forwarder_address        = optional(string)
+    partial_proofs = optional(object({
+      enabled              = optional(bool)
+      min_profit_wei       = optional(string)
+      proving_time_seconds = optional(number)
+    }), {})
+    env         = optional(map(string), {})
+    secret_name = optional(string)
+  })
+  default = null
+}
 
 variable "PROVER_ID_MNEMONIC_INDEX" {
   description = "Mnemonic index for prover identity. Unset preserves the existing publisher-start index fallback."
