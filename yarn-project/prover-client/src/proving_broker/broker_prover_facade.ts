@@ -8,7 +8,7 @@ import { EpochNumber, type SlotNumber } from '@aztec-labs/foundation/branded-typ
 import { chunk, compactArray } from '@aztec-labs/foundation/collection';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import { type PromiseWithResolvers, RunningPromise, promiseWithResolvers } from '@aztec-labs/foundation/promise';
-import { makeBackoff, retry } from '@aztec-labs/foundation/retry';
+import { NoRetryError, retry } from '@aztec-labs/foundation/retry';
 import { truncate } from '@aztec-labs/foundation/string';
 import type { AvmCircuitInputs } from '@aztec-labs/stdlib/avm';
 import {
@@ -55,6 +55,10 @@ const SNAPSHOT_SYNC_INTERVAL_MS = 30_000;
 const MAX_CONCURRENT_JOB_SETTLED_REQUESTS = 10;
 const SNAPSHOT_SYNC_CHECK_MAX_REQUEST_SIZE = 1000;
 
+/** Waits between the first tries to raise the priority of a job, and between all the others. */
+const RAISE_BACKOFF_S = [1, 1, 2];
+const RAISE_INTERVAL_S = 5;
+
 type ProvingJob = {
   id: ProvingJobId;
   inputsUri?: ProofUri;
@@ -65,6 +69,8 @@ type ProvingJob = {
   prioritySlot?: SlotNumber;
   /** Whether the broker has it. */
   isAccepted?: boolean;
+  /** Signals of the requests that need it before there is spare capacity, if its first one did not. */
+  urgentSignals: (AbortSignal | undefined)[];
   /** Why its first request did not reach the broker, while another one that needs it sooner is still trying. */
   enqueueError?: unknown;
 };
@@ -130,6 +136,7 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
       abortFn,
       signal,
       prioritySlot,
+      urgentSignals: [],
     };
 
     this.jobs.set(id, job);
@@ -147,9 +154,13 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
     const { job: job, isEnqueued } = this.getOrCreateProvingJob(id, type, signal, prioritySlot);
     if (isEnqueued) {
       // The job keeps the slot of its first request, see `ProvingJob.prioritySlot` of the broker interface.
-      if (job.prioritySlot === SPARE_CAPACITY_SLOT && prioritySlot !== SPARE_CAPACITY_SLOT) {
-        job.prioritySlot = prioritySlot;
-        await this.prioritizeSpareCapacityJob(job, inputs, epochNumber);
+      if (prioritySlot !== SPARE_CAPACITY_SLOT) {
+        job.urgentSignals.push(signal);
+        if (job.prioritySlot === SPARE_CAPACITY_SLOT) {
+          job.prioritySlot = prioritySlot;
+          // The job can end in the meantime.
+          void this.prioritizeSpareCapacityJob(job, inputs, epochNumber);
+        }
       }
       return job.deferred.promise;
     }
@@ -218,30 +229,48 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
     return job.deferred.promise as Promise<ProvingJobResultsMap[T]>;
   }
 
-  /** Tells the broker that a job that was waiting for spare capacity is needed now. */
+  /**
+   * Tells the broker that a job that was waiting for spare capacity is needed now, and keeps trying for as long as a proof
+   * that cannot wait needs it. Otherwise that proof could wait for spare capacity until its deadline. Never throws.
+   */
   private async prioritizeSpareCapacityJob<T extends ProvingRequestType>(
     job: ProvingJob,
     inputs: ProvingJobInputsMap[T],
     epochNumber: EpochNumber,
   ): Promise<void> {
     const { id, type, prioritySlot } = job;
+    let inputsUri: ProofUri | undefined;
+    let tries = 0;
+    const raise = async () => {
+      // The broker never got the job if its first request failed, so nothing else can finish it.
+      const isLost = job.enqueueError !== undefined && tries >= RAISE_BACKOFF_S.length + 1;
+      if (this.jobs.get(id) !== job || isLost || !job.urgentSignals.some(signal => !signal?.aborted)) {
+        throw new NoRetryError(`Job ${id} does not need a higher priority any more`);
+      }
+      tries++;
+      inputsUri ??= await this.proofStore.saveProofInput(id, type, inputs);
+      return await this.broker.enqueueProvingJob({ id, type, inputsUri, epochNumber, prioritySlot });
+    };
     try {
-      const inputsUri = await this.proofStore.saveProofInput(id, type, inputs);
-      const raise = () => this.broker.enqueueProvingJob({ id, type, inputsUri, epochNumber, prioritySlot });
-      const { status } = await retry(raise, `raising the priority of job ${id}`, makeBackoff([1, 1, 2]), this.log);
+      const { status } = await retry(raise, `raising the priority of job ${id}`, makeRaiseBackoff(), this.log);
       job.isAccepted = true;
       if (status === 'fulfilled' || status === 'rejected') {
         this.jobsToRetrieve.add(id);
       }
     } catch (err) {
+      if (this.jobs.get(id) !== job) {
+        return;
+      }
       if (job.enqueueError !== undefined) {
         this.jobs.delete(id);
         job.deferred.reject(job.enqueueError);
         return;
       }
       job.prioritySlot = SPARE_CAPACITY_SLOT;
-      this.log.error(`Failed to raise the priority of job id=${id}, which waits for spare capacity`, err, {
+      job.urgentSignals = [];
+      this.log.verbose(`Job id=${id} waits for spare capacity again, since no other proof needs it`, {
         provingJobId: id,
+        err,
       });
     }
   }
@@ -723,5 +752,12 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
   ): ProvingJobId {
     const inputsHash = createHash('sha256').update(inputs.toBuffer()).digest('hex');
     return makeProvingJobId(epochNumber, type, inputsHash);
+  }
+}
+
+function* makeRaiseBackoff() {
+  yield* RAISE_BACKOFF_S;
+  while (true) {
+    yield RAISE_INTERVAL_S;
   }
 }

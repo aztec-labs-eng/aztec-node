@@ -1,7 +1,8 @@
 import { RECURSIVE_PROOF_LENGTH } from '@aztec-labs/constants';
 import { EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
-import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { type PromiseWithResolvers, promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { sleep } from '@aztec-labs/foundation/sleep';
 import { withTimeout } from '@aztec-labs/foundation/timer';
 import { ProvingError } from '@aztec-labs/stdlib/errors';
 import {
@@ -9,6 +10,7 @@ import {
   SPARE_CAPACITY_SLOT,
   makePublicInputsAndRecursiveProof,
 } from '@aztec-labs/stdlib/interfaces/server';
+import type { InboxParityPrivateInputs } from '@aztec-labs/stdlib/parity';
 import { makeRecursiveProof } from '@aztec-labs/stdlib/proofs';
 import { makeInboxParityPrivateInputs, makeParityPublicInputs } from '@aztec-labs/stdlib/testing';
 import { VerificationKeyData } from '@aztec-labs/stdlib/vks';
@@ -245,6 +247,73 @@ describe('BrokerCircuitProverFacade', () => {
     proof.resolve(await new MockProver().getInboxParityProof(inputs));
     await Promise.all(requests);
   }, 20_000);
+
+  describe('while the broker does not take the priority of a job that waits for spare capacity', () => {
+    const MANDATORY_SLOT = SlotNumber(6);
+    let isBroken: boolean;
+    let failures: number;
+    let sentSlots: (SlotNumber | undefined)[];
+    let proof: PromiseWithResolvers<InboxParityProof>;
+    let inputs: InboxParityPrivateInputs;
+    let results: Promise<InboxParityProof>[];
+
+    const request = (slot: SlotNumber, signal?: AbortSignal) => {
+      results.push(facade.getInboxParityProof(inputs, signal, EpochNumber(42), slot));
+    };
+
+    beforeEach(async () => {
+      inputs = makeInboxParityPrivateInputs();
+      [isBroken, failures, sentSlots, results] = [false, 0, [], []];
+      const enqueue = broker.enqueueProvingJob.bind(broker);
+      jest.spyOn(broker, 'enqueueProvingJob').mockImplementation(job => {
+        if (isBroken) {
+          failures++;
+          return Promise.reject(new Error('No broker'));
+        }
+        sentSlots.push(job.prioritySlot);
+        return enqueue(job);
+      });
+      proof = promiseWithResolvers<InboxParityProof>();
+      jest.spyOn(prover, 'getInboxParityProof').mockReturnValue(proof.promise);
+      request(SPARE_CAPACITY_SLOT);
+      await retryFastUntil(() => sentSlots.length === 1, 'the job reaches the broker');
+      isBroken = true;
+    });
+
+    afterEach(async () => {
+      proof.resolve(await new MockProver().getInboxParityProof(inputs));
+      await Promise.all(results);
+    });
+
+    it('keeps trying as long as a proof needs it', async () => {
+      request(MANDATORY_SLOT);
+      await retryFastUntil(() => failures === 5, 'some failures', 30);
+      isBroken = false;
+      await retryFastUntil(() => sentSlots.length === 2, 'the job is raised', 30);
+      expect(sentSlots).toEqual([SPARE_CAPACITY_SLOT, MANDATORY_SLOT]);
+    }, 70_000);
+
+    it('gives the result to the proof that needs it if there is spare capacity before', async () => {
+      request(MANDATORY_SLOT);
+      await retryFastUntil(() => failures === 1, 'a failure');
+      proof.resolve(await new MockProver().getInboxParityProof(inputs));
+      await expect(withTimeout(results[1], 5_000)).resolves.toBeDefined();
+    }, 20_000);
+
+    it('stops once nobody needs it, and starts again for the next one that does', async () => {
+      const controller = new AbortController();
+      request(MANDATORY_SLOT, controller.signal);
+      await retryFastUntil(() => failures === 1, 'a failure');
+      controller.abort();
+      await sleep(2_500);
+      expect(failures).toEqual(1);
+
+      isBroken = false;
+      request(MANDATORY_SLOT);
+      await retryFastUntil(() => sentSlots.length === 2, 'the job is raised');
+      expect(sentSlots).toEqual([SPARE_CAPACITY_SLOT, MANDATORY_SLOT]);
+    }, 20_000);
+  });
 
   it('forgets the jobs that waited for spare capacity until the broker dropped them', async () => {
     const inputs = makeInboxParityPrivateInputs();
