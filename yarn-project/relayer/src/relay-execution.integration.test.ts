@@ -1047,6 +1047,17 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         await expectFinished(request);
       });
 
+      it('rejects for good a request that pays for no gas, which can never run', async () => {
+        options.maxSettlementGasPrice = parseGwei('100');
+        await restart();
+        await addRequest({ maxTotalGasLimit: 0 });
+        await act();
+        await mine(3);
+        const { 'aztec.relayer.execution.rejected_count': rejected } = await metrics.collect();
+        expect(rejected).toMatchObject([{ value: 1, attributes: { [Attributes.ERROR_TYPE]: 'invalid-request' } }]);
+        expect(recorded.size).toEqual(0);
+      });
+
       describe('and a request that only pays a tip', () => {
         const BASE_FEE = parseGwei('20');
 

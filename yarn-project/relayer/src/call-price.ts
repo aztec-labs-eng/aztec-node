@@ -1,5 +1,5 @@
 import { minBigint } from '@aztec-labs/foundation/bigint';
-import { computeGasPayment } from '@aztec-labs/relay-lib';
+import { RelayCodecError, computeGasPayment } from '@aztec-labs/relay-lib';
 import { ETH_PER_FEE_ASSET_PRECISION } from '@aztec-labs/stdlib/gas';
 
 import type { RelayCall } from './call-assembler.js';
@@ -37,9 +37,16 @@ export type RelayPrice = Readonly<{
 /**
  * Prices a call that uses all the gas that its request pays for, without running it. If the price caps of the request
  * are too low for these fees, it already shows here. Does not check that the next block can include the transaction.
+ * @throws RelayCodecError if the request pays for less gas than any transaction uses, so it can never be executed.
  */
 export function estimateRelayPrice(payment: RelayPayment, fees: L1Fees): RelayPrice {
   const { terms, state } = payment;
+  if (terms.maxTotalGasLimit < MIN_TRANSACTION_GAS) {
+    throw new RelayCodecError(
+      'total_gas_limit_too_low',
+      `Total gas limit ${terms.maxTotalGasLimit} is below the ${MIN_TRANSACTION_GAS} gas of an empty transaction`,
+    );
+  }
   const gasPayment = computeGasPayment({
     ...terms,
     reimbursableGas: terms.maxTotalGasLimit,
