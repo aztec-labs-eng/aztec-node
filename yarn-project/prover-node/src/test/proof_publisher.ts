@@ -5,6 +5,7 @@ import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { FakeBundleBuilder } from '@aztec-labs/ethereum/test';
 import { BlockNumber, type CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { SecretValue } from '@aztec-labs/foundation/config';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Hex } from 'viem';
 import { generatePrivateKey } from 'viem/accounts';
 import { foundry } from 'viem/chains';
@@ -29,6 +30,8 @@ export type TestProofPublisherOptions = {
   keys: Hex[];
   /** Where its journals are. */
   dataDirectory: string;
+  /** The relay vault that the node is configured with. */
+  relayVault?: EthAddress;
   overrides?: Partial<PrivateProofAttemptsDeps>;
   /** What the node knows about L1, if it has not seen its last blocks. */
   getSyncedProvenCheckpoint?: () => Promise<CheckpointNumber>;
@@ -51,6 +54,7 @@ export class TestProofPublisher {
     makesAttempts = true,
     keys,
     dataDirectory,
+    relayVault,
     overrides,
     getSyncedProvenCheckpoint = () => chain.rollup.getProvenCheckpointNumber(),
   }: TestProofPublisherOptions): Promise<TestProofPublisher> {
@@ -65,6 +69,7 @@ export class TestProofPublisher {
     const factory = new ProverPublisherFactory(getProverNodeConfigFromEnv(), {
       rollupContract: rollup,
       publisherManager: new PublisherManager(accounts, { publisherAllowInvalidStates: true }),
+      relayVault,
     });
     await factory.start();
     const storeConfig = { dataDirectory, dataStoreMapSizeKb: 10_000 };

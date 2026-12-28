@@ -441,6 +441,9 @@ describe('prover-node-publisher', () => {
     });
   });
 
+  /** Says that a relay proof forwarder can always be used. */
+  const useForwarder = (forwarder: EthAddress) => ({ check: () => Promise.resolve({ forwarder }) });
+
   describe('proof submission target', () => {
     it('defaults the submit tx target to the rollup address', async () => {
       publisher = new ProverNodePublisher(config, { rollupContract: rollup, l1TxUtils: l1Utils });
@@ -472,7 +475,7 @@ describe('prover-node-publisher', () => {
       publisher = new ProverNodePublisher(config, {
         rollupContract: rollup,
         l1TxUtils: l1Utils,
-        relayProofForwarder: target,
+        relayProofForwarder: useForwarder(target),
       });
       l1Utils.getSenderAddress.mockReturnValue(EthAddress.random());
       l1Utils.getFeesPerGas.mockResolvedValue({ maxFeePerGas: 1n, maxPriorityFeePerGas: 1n });
@@ -494,6 +497,73 @@ describe('prover-node-publisher', () => {
       ]);
       const estimated = l1Utils.estimateGas.mock.calls.slice(0, 2).map(([, request]) => request);
       expect(estimated).toEqual(sent.map(([{ to, data }]) => ({ to, data })));
+    });
+  });
+
+  describe('after a transaction to the relay proof forwarder ran out of gas', () => {
+    const forwarder = EthAddress.random();
+    const balance = 10n ** 18n;
+
+    beforeEach(() => {
+      publisher = new ProverNodePublisher(config, {
+        rollupContract: rollup,
+        l1TxUtils: l1Utils,
+        relayProofForwarder: useForwarder(forwarder),
+      });
+      l1Utils.getSenderAddress.mockReturnValue(EthAddress.random());
+      l1Utils.getFeesPerGas.mockResolvedValue({ maxFeePerGas: 1n, maxPriorityFeePerGas: 1n });
+      l1Utils.getSenderBalance.mockResolvedValue(balance);
+      l1Utils.estimateGas.mockResolvedValueOnce(1_000_000n);
+      l1Utils.sendAndMonitorTransaction.mockImplementation(async ({ to }, gasConfig, _blobs, opts) => {
+        const gasLimit = gasConfig!.gasLimit!;
+        const cost = { gasLimit, feesPerGas: { maxFeePerGas: 1n, maxPriorityFeePerGas: 1n } };
+        if (opts?.spendingControl && !(await opts.spendingControl.approve(cost))) {
+          throw new L1TxNotApprovedError(false);
+        }
+        const status = to === forwarder.toString() ? 'reverted' : 'success';
+        const receipt = mock<TransactionReceipt>({ status, effectiveGasPrice: 1n, gasUsed: gasLimit });
+        return { state: mock<L1TxState>({ gasLimit }), receipt };
+      });
+      l1Utils.getTransactionStats.mockResolvedValue({
+        calldataGas: 1,
+        calldataSize: 1,
+        sender: EthAddress.random().toString(),
+        transactionHash: bufferToHex(randomBytes(32)),
+      });
+    });
+
+    /** Makes the second transaction possible only without the forwarder. */
+    const failures: [string, () => void][] = [
+      [
+        'the account can only pay for the proof',
+        () => {
+          l1Utils.getSenderBalance.mockResolvedValueOnce(balance).mockResolvedValue(1_600_000n);
+          l1Utils.estimateGas.mockResolvedValueOnce(1_500_000n).mockResolvedValue(900_000n);
+        },
+      ],
+      [
+        'its cost cannot be estimated',
+        () => l1Utils.estimateGas.mockRejectedValueOnce(new Error('No answer')).mockResolvedValue(900_000n),
+      ],
+    ];
+
+    it.each(failures)('sends the proof to the rollup if %s', async (_, fail) => {
+      fail();
+      await expect(publisher.submitEpochProof(setupPublishData(65, 32, 33, 64))).resolves.toEqual('published');
+      const sent = l1Utils.sendAndMonitorTransaction.mock.calls;
+      expect(sent.map(([{ to }, gasConfig]) => [to, gasConfig?.gasLimit])).toEqual([
+        [forwarder.toString(), 1_000_000n],
+        [rollupAddress, 900_000n],
+      ]);
+    });
+
+    it.each(failures)('says that a discretionary proof would not be recorded if %s', async (_, fail) => {
+      fail();
+      const args = { ...setupPublishData(65, 32, 33, 40), kind: 'partial' as const };
+      const approveCost = ({ recordsProof }: ProofSubmissionCost) => Promise.resolve(recordsProof);
+      await expect(
+        publisher.submitEpochProof({ ...args, discretionary: { approveCost, isAbandoned: () => false } }),
+      ).rejects.toThrow(L1TxNotApprovedError);
     });
   });
 
@@ -520,7 +590,7 @@ describe('prover-node-publisher', () => {
       publisher = new ProverNodePublisher(config, {
         rollupContract: rollup,
         l1TxUtils: l1Utils,
-        relayProofForwarder: recordsProof ? EthAddress.random() : undefined,
+        relayProofForwarder: recordsProof ? useForwarder(EthAddress.random()) : undefined,
       });
       l1Utils.getSenderAddress.mockReturnValue(EthAddress.random());
       l1Utils.getFeesPerGas.mockResolvedValue({ maxFeePerGas: 5n, maxPriorityFeePerGas: 1n });

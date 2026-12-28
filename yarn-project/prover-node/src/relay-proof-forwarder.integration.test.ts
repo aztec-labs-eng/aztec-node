@@ -8,7 +8,7 @@ import type { EthCheatCodes } from '@aztec-labs/ethereum/test';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { type Logger, createLogger } from '@aztec-labs/foundation/log';
+import type { Logger } from '@aztec-labs/foundation/log';
 import { retryUntil } from '@aztec-labs/foundation/retry';
 import type { TestDateProvider } from '@aztec-labs/foundation/timer';
 import { deployProofForwarder } from '@aztec-labs/relay-deployment';
@@ -49,8 +49,6 @@ const CHECKPOINTS = 3;
 jest.setTimeout(120_000);
 
 describe('relay proof forwarder', () => {
-  const logger = createLogger('prover-node:test:relay-proof-forwarder');
-
   let chain: RollupWithCheckpoints;
   let rpcUrl: string;
   let cheatCodes: EthCheatCodes;
@@ -73,6 +71,13 @@ describe('relay proof forwarder', () => {
   const waitFor = (hash: Hex) => chain.waitFor(hash);
   const makeProof = (length = CHECKPOINTS) => chain.makeProof(length, prover);
   const encodeProofOfOthers = (length: number) => chain.encodeProofOfOthers(length);
+
+  const createAccount = (key: Hex) =>
+    createL1TxUtils(
+      createExtendedL1Client([rpcUrl], key, foundry, 100),
+      { dateProvider },
+      { checkIntervalMs: 50, stallTimeMs: 100_000, cancelTxOnTimeout: false },
+    );
 
   /** Starts a factory as the node does. */
   const startFactory = async (options: {
@@ -136,6 +141,14 @@ describe('relay proof forwarder', () => {
       args: [0n, BigInt(checkpoint - 1)],
     });
 
+  /** Returns the code of the forwarder, with one of the addresses that it is for replaced. */
+  const getCodeFor = async (original: EthAddress, replacement: EthAddress) => {
+    const code = await cheatCodes.getBytecode(forwarder);
+    const changed = code.replaceAll(original.toString().slice(2), replacement.toString().slice(2));
+    expect(changed).not.toEqual(code);
+    return changed as Hex;
+  };
+
   const getPending = async () =>
     (await cheatCodes.getTxPoolContents()).filter(({ from }) => EthAddress.fromString(from).equals(sender));
 
@@ -170,15 +183,7 @@ describe('relay proof forwarder', () => {
     sender = EthAddress.fromString(account.address);
     await cheatCodes.setBalance(sender, parseEther('10'));
     dateProvider.setTime(Number((await client.getBlock()).timestamp) * 1000);
-    l1TxUtils = createL1TxUtils(
-      createExtendedL1Client([rpcUrl], key, foundry, 100),
-      { dateProvider },
-      {
-        checkIntervalMs: 50,
-        stallTimeMs: 100_000,
-        cancelTxOnTimeout: false,
-      },
-    );
+    l1TxUtils = createAccount(key);
   });
 
   afterEach(async () => {
@@ -239,14 +244,6 @@ describe('relay proof forwarder', () => {
       await expectRecorded();
     });
 
-    it('keeps the proof, and does not send it again, if the vault fails', async () => {
-      await cheatCodes.etch(vault, BURN_GAS);
-      await expect(submit()).resolves.toEqual('published');
-      await expectPublished(forwarder);
-      await expect(isMarkedNotRecorded()).resolves.toBe(true);
-      await expect(getPending()).resolves.toEqual([]);
-    });
-
     it('sends the proof to the rollup if the forwarder does not work', async () => {
       await cheatCodes.etch(forwarder, BURN_GAS);
       await expect(submit()).resolves.toEqual('published');
@@ -305,6 +302,122 @@ describe('relay proof forwarder', () => {
     });
   });
 
+  describe('of the vault, if nothing else is set', () => {
+    it('submits a proof and records it in one transaction', async () => {
+      await startFactory({ vault });
+      await expect(submit()).resolves.toEqual('published');
+      await expectPublished(forwarder);
+      await expectRecorded();
+    });
+
+    it.each<[string, () => Promise<Hex>]>([
+      ['it is not deployed', () => Promise.resolve('0x')],
+      ['it is for another rollup', () => getCodeFor(rollupAddress, EthAddress.random())],
+      ['it is for another vault', () => getCodeFor(vault, EthAddress.random())],
+    ])('sends the proof to the rollup if %s', async (_, getCode) => {
+      await cheatCodes.etch(forwarder, await getCode());
+      await startFactory({ vault });
+      await expect(submit()).resolves.toEqual('published');
+      await expectPublished(rollupAddress);
+    });
+
+    it('is used for the next proof once it is deployed', async () => {
+      const code = await cheatCodes.getBytecode(forwarder);
+      await cheatCodes.etch(forwarder, '0x');
+      await startFactory({ vault });
+      await cheatCodes.etch(forwarder, code);
+      await expect(submit()).resolves.toEqual('published');
+      await expectPublished(forwarder);
+      await expectRecorded();
+    });
+
+    it('is used for the next proof once it can be read', async () => {
+      const getCode = jest.spyOn(rollup.client, 'getCode').mockRejectedValue(new Error('No connection'));
+      try {
+        await startFactory({ vault });
+      } finally {
+        getCode.mockRestore();
+      }
+      await expect(submit()).resolves.toEqual('published');
+      await expectPublished(forwarder);
+      await expectRecorded();
+    });
+
+    it.each([
+      ['the one of the vault', () => ({ vault })],
+      ['one that is set', () => ({ vault, forwarder })],
+    ])('is not used if an L1 reorg takes it back after it was verified, for %s', async (_, getOptions) => {
+      await startFactory(getOptions());
+      await cheatCodes.etch(forwarder, '0x');
+      await expect(submit()).resolves.toEqual('published');
+      await expectPublished(rollupAddress);
+    });
+  });
+
+  describe('when the vault does not know about a proof', () => {
+    /** Checks that neither more L1 blocks nor a restart make the prover send anything else. */
+    const expectNothingElseSent = async () => {
+      const { epochNumber, ...proof } = await makeProof();
+      for (let i = 0; i < 3; i++) {
+        await cheatCodes.evmMine();
+        await factory!.stop();
+        await startFactory({ vault });
+        const publisher = await factory!.create();
+        await expect(publisher.submitEpochProof({ epochNumber, ...proof })).resolves.toEqual('already-submitted');
+      }
+      await expect(getSent()).resolves.toHaveLength(1);
+      await expect(getPending()).resolves.toEqual([]);
+      await expect(getObservation(1)).resolves.toEqual([0n, 0]);
+    };
+
+    it('keeps the proof and sends nothing else if the vault failed to record it', async () => {
+      const code = await cheatCodes.getBytecode(vault);
+      await startFactory({ vault });
+      await cheatCodes.etch(vault, BURN_GAS);
+      await expect(submit()).resolves.toEqual('published');
+      await expectPublished(forwarder);
+      await expect(isMarkedNotRecorded()).resolves.toBe(true);
+      await cheatCodes.etch(vault, code);
+      await expectNothingElseSent();
+    });
+
+    it('keeps the proof and sends nothing else if it went straight to the rollup', async () => {
+      await startFactory({ target: rollupAddress, vault });
+      await expect(submit()).resolves.toEqual('published');
+      await expectPublished(rollupAddress);
+      await expectNothingElseSent();
+    });
+  });
+
+  describe('for discretionary proofs', () => {
+    /** Starts the factory with two accounts that can pay for some gas each. */
+    const startWithTwo = async (gas: bigint, options: { vault?: EthAddress }) => {
+      const spare = createAccount(generatePrivateKey());
+      const { maxFeePerGas } = await l1TxUtils.getFeesPerGas();
+      for (const account of [spare, l1TxUtils]) {
+        await cheatCodes.setBalance(account.getSenderAddress(), gas * maxFeePerGas);
+      }
+      await startFactory({ ...options, others: [spare] });
+    };
+
+    it('says whether they would be recorded', async () => {
+      const spareGas = SUBMIT_EPOCH_PROOF_GAS * 2n;
+      await startWithTwo(spareGas, { vault });
+      await expect(factory!.estimateSpareCost()).resolves.toMatchObject({ recordsProof: true });
+      await factory!.stop();
+      await startWithTwo(spareGas, {});
+      await expect(factory!.estimateSpareCost()).resolves.toMatchObject({ recordsProof: false });
+    });
+
+    it('has no account for them if they can only be sent straight to the rollup', async () => {
+      await startWithTwo((SUBMIT_EPOCH_PROOF_GAS * 11n) / 10n, { vault });
+      await expect(factory!.estimateSpareCost()).resolves.toBeUndefined();
+      await expect(factory!.tryCreateSpare()).resolves.toBeUndefined();
+      await expect(submit()).resolves.toEqual('published');
+      await expect(rollup.getProvenCheckpointNumber()).resolves.toEqual(CheckpointNumber(CHECKPOINTS));
+    });
+  });
+
   it('does not record a proof with a busy account if an idle one can send it', async () => {
     const { maxFeePerGas } = await l1TxUtils.getFeesPerGas();
     await cheatCodes.setBalance(sender, (SUBMIT_EPOCH_PROOF_GAS + 100_000n) * maxFeePerGas);
@@ -346,7 +459,8 @@ describe('relay proof forwarder', () => {
     it('does not have the URL of an L1 node that the forwarder cannot be read from', async () => {
       const transports: HttpTransport[] = [http(urlWithKey, { retryCount: 0 })];
       const unreachable = createPublicClient({ chain: foundry, transport: fallback(transports) });
-      const checker = new RelayProofForwarderChecker(unreachable, forwarder, { rollup: rollupAddress }, log);
+      const expected = { address: forwarder, isConfigured: true, rollup: rollupAddress };
+      const checker = new RelayProofForwarderChecker(unreachable, expected, log);
       await checker.check();
       expect(getErrors()).toContain('it could not be read');
       expect(getAll()).not.toContain('SECRETKEY');
@@ -376,20 +490,32 @@ describe('relay proof forwarder', () => {
   });
 
   describe('with other configurations', () => {
-    /** Copies the forwarder to another address, with one of the addresses that it is for replaced. */
+    /** Puts a forwarder at another address, with one of the addresses that it is for replaced. */
     const makeForwarderFor = async (original: EthAddress, replacement: EthAddress) => {
       const copy = EthAddress.random();
-      const code = await cheatCodes.getBytecode(forwarder);
-      const changed = code.replaceAll(original.toString().slice(2), replacement.toString().slice(2));
-      expect(changed).not.toEqual(code);
-      await cheatCodes.etch(copy, changed as Hex);
+      await cheatCodes.etch(copy, await getCodeFor(original, replacement));
       return copy;
     };
 
-    it('sends the proof to the rollup if there is no forwarder', async () => {
-      await startFactory({ vault });
+    it('sends the proof to the rollup if there is no vault', async () => {
+      await startFactory({});
       await expect(submit()).resolves.toEqual('published');
       await expectPublished(rollupAddress);
+    });
+
+    it('sends the proof to the rollup if that is the submission target, also with a vault', async () => {
+      await startFactory({ target: rollupAddress, vault });
+      await expect(submit()).resolves.toEqual('published');
+      await expectPublished(rollupAddress);
+    });
+
+    it('uses the forwarder that is set instead of the one of the vault', async () => {
+      const copy = EthAddress.random();
+      await cheatCodes.etch(copy, await cheatCodes.getBytecode(forwarder));
+      await startFactory({ forwarder: copy, vault });
+      await expect(submit()).resolves.toEqual('published');
+      await expectPublished(copy);
+      await expectRecorded();
     });
 
     it('uses the forwarder if the node does not know the vault', async () => {
@@ -420,26 +546,6 @@ describe('relay proof forwarder', () => {
         getCode.mockRestore();
       }
       await expectPublished(rollupAddress);
-    });
-
-    it.each<[string, () => EthAddress]>([
-      ['an address without a contract', () => EthAddress.random()],
-      ['the executor of the same vault', () => executor],
-    ])('does not accept %s as a forwarder', async (_, getAddress) => {
-      const expected = { rollup: rollupAddress, vault };
-      const checker = new RelayProofForwarderChecker(rollup.client, getAddress(), expected, logger);
-      await checker.check();
-      expect(checker.getVerified()).toBeUndefined();
-    });
-
-    it('uses a forwarder that is deployed after the node starts', async () => {
-      const later = EthAddress.random();
-      const checker = new RelayProofForwarderChecker(rollup.client, later, { rollup: rollupAddress, vault }, logger);
-      await checker.check();
-      expect(checker.getVerified()).toBeUndefined();
-      await cheatCodes.etch(later, await cheatCodes.getBytecode(forwarder));
-      await checker.check();
-      expect(checker.getVerified()).toEqual(later);
     });
 
     it('sends the proof to the submission target if there is one, whatever it does', async () => {

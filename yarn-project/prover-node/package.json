@@ -69,6 +69,7 @@
     "@aztec-labs/noir-protocol-circuits-types": "workspace:^",
     "@aztec-labs/protocol-contracts": "workspace:^",
     "@aztec-labs/prover-client": "workspace:^",
+    "@aztec-labs/relay-deployment": "workspace:^",
     "@aztec-labs/relay-lib": "workspace:^",
     "@aztec-labs/sequencer-client": "workspace:^",
     "@aztec-labs/simulator": "workspace:^",
@@ -82,7 +83,6 @@
   },
   "devDependencies": {
     "@aztec-labs/l1-contracts.js": "workspace:^",
-    "@aztec-labs/relay-deployment": "workspace:^",
     "@jest/globals": "^30.0.0",
     "@types/jest": "^30.0.0",
     "@types/node": "^22.15.17",

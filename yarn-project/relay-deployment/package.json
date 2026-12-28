@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./dest/index.js",
+    "./forwarder-address": "./dest/forwarder-address.js",
     "./ledger": "./dest/ledger.js",
     "./test": "./dest/test/index.js"
   },

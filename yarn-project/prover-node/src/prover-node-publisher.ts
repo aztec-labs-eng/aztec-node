@@ -40,6 +40,7 @@ import {
 } from 'viem';
 
 import { type EstimatedSubmitProofStats, ProverNodePublisherMetrics } from './metrics.js';
+import type { RelayProofForwarderChecker } from './relay-proof-forwarder.js';
 
 /** Arguments to the submitEpochProof method of the rollup contract */
 export type L1SubmitEpochProofArgs = {
@@ -94,14 +95,20 @@ export type PreparedEpochProof = {
   recordsProof: boolean;
 };
 
-/** Where one proof goes, with the gas limit to use if it was already estimated. */
-type SubmissionRoute = { to: Hex; gasLimit?: bigint };
+/** Where one proof goes. */
+type SubmissionRoute = {
+  to: Hex;
+  /** Whether it goes through the relay proof forwarder, which also records it in the relay vault. */
+  recordsProof: boolean;
+  /** The gas limit to use, if it was already estimated. */
+  gasLimit?: bigint;
+};
 
 /** Maximum number of times one epoch proof is sent to L1, counting resends after it ran out of gas. */
 const MAX_SUBMIT_EPOCH_PROOF_ATTEMPTS = 3;
 
 /** Balance needed to use the relay proof forwarder, over its cost, since fees can rise before the transaction is sent. */
-const FORWARDER_FEE_MARGIN_PERCENTAGE = 125n;
+export const FORWARDER_FEE_MARGIN_PERCENTAGE = 125n;
 
 export class ProverNodePublisher {
   private metrics: ProverNodePublisherMetrics;
@@ -113,7 +120,7 @@ export class ProverNodePublisher {
   protected proofSubmissionTarget: Hex;
 
   /** Used instead of the target if the proof can go through it. */
-  private readonly relayProofForwarder: Hex | undefined;
+  private readonly relayProofForwarder: Pick<RelayProofForwarderChecker, 'check'> | undefined;
 
   public readonly l1TxUtils: L1TxUtils;
 
@@ -125,7 +132,8 @@ export class ProverNodePublisher {
       rollupContract: RollupContract;
       l1TxUtils: L1TxUtils;
       proofSubmissionTarget?: EthAddress;
-      relayProofForwarder?: EthAddress;
+      /** Says which contract also records the proof in the relay vault, if one can be used. */
+      relayProofForwarder?: Pick<RelayProofForwarderChecker, 'check'>;
       telemetry?: TelemetryClient;
       /** Called with the gas limit of each proof sent, and whether it went through the relay proof forwarder. */
       onGasLimit?: (gasLimit: bigint, recordsProof: boolean) => void;
@@ -139,7 +147,7 @@ export class ProverNodePublisher {
 
     this.rollupContract = deps.rollupContract;
     this.proofSubmissionTarget = deps.proofSubmissionTarget?.toString() ?? deps.rollupContract.address;
-    this.relayProofForwarder = deps.relayProofForwarder?.toString();
+    this.relayProofForwarder = deps.relayProofForwarder;
     this.l1TxUtils = deps.l1TxUtils;
     this.onGasLimit = deps.onGasLimit;
   }
@@ -165,22 +173,23 @@ export class ProverNodePublisher {
     // Validate epoch proof range and hashes are correct before submitting
     const provenPrefixLength = await this.validateEpochProofSubmission(args);
 
-    const route = await this.selectRoute(this.encodeSubmitEpochProofCalldata(args, provenPrefixLength), ctx);
+    let route = await this.selectRoute(this.encodeSubmitEpochProofCalldata(args, provenPrefixLength), ctx);
     let sent = await this.sendSubmitEpochProofTx(args, provenPrefixLength, route);
     for (let attempt = 1; sent?.receipt.status === 'reverted' && attempt < MAX_SUBMIT_EPOCH_PROOF_ATTEMPTS; attempt++) {
-      const gasLimit = await this.getOutOfGasRetryGasLimit(args, provenPrefixLength, route.to, sent.gasLimit);
-      if (gasLimit === undefined) {
+      const retryRoute = await this.selectOutOfGasRetryRoute(args, provenPrefixLength, route, sent.gasLimit, ctx);
+      if (!retryRoute) {
         break;
       }
+      route = retryRoute;
       this.metrics.recordFailedTx();
       this.log.warn(`Resending epoch proof with a fresh gas limit after it ran out of gas`, {
         ...ctx,
         revertedTxHash: sent.receipt.transactionHash,
         revertedGasLimit: sent.gasLimit,
-        gasLimit,
+        ...route,
         attempt: attempt + 1,
       });
-      sent = await this.sendSubmitEpochProofTx(args, provenPrefixLength, { ...route, gasLimit });
+      sent = await this.sendSubmitEpochProofTx(args, provenPrefixLength, route);
     }
 
     if (!sent) {
@@ -191,7 +200,7 @@ export class ProverNodePublisher {
 
     // Tx was mined successfully
     if (txReceipt.status === 'success') {
-      await this.recordPublished(txReceipt, route.to, timer.ms(), ctx);
+      await this.recordPublished(txReceipt, route, timer.ms(), ctx);
       return 'published';
     }
 
@@ -210,12 +219,12 @@ export class ProverNodePublisher {
       return 'already-submitted';
     }
     const data = this.encodeSubmitEpochProofCalldata(args, await this.validateEpochProofSubmission(args));
-    const { to, gasLimit } = await this.selectRoute(data, { epochNumber, fromCheckpoint, toCheckpoint });
+    const { to, gasLimit, recordsProof } = await this.selectRoute(data, { epochNumber, fromCheckpoint, toCheckpoint });
     return {
       to,
       data,
       gasLimit: gasLimit ?? (await this.l1TxUtils.estimateGas(this.getSenderAddress().toString(), { to, data })),
-      recordsProof: to === this.relayProofForwarder,
+      recordsProof,
     };
   }
 
@@ -228,7 +237,7 @@ export class ProverNodePublisher {
   ): Promise<SubmitEpochProofResult> {
     this.onGasLimit?.(gasLimit, recordsProof);
     if (receipt.status === 'success') {
-      await this.recordPublished(receipt, to, durationMs, ctx);
+      await this.recordPublished(receipt, { to, recordsProof }, durationMs, ctx);
       return 'published';
     }
     this.metrics.recordFailedTx();
@@ -236,7 +245,12 @@ export class ProverNodePublisher {
     return 'failed';
   }
 
-  private async recordPublished(receipt: TransactionReceipt, to: Hex, durationMs: number, ctx: object): Promise<void> {
+  private async recordPublished(
+    receipt: TransactionReceipt,
+    route: SubmissionRoute,
+    durationMs: number,
+    ctx: object,
+  ): Promise<void> {
     const tx = await this.l1TxUtils.getTransactionStats(receipt.transactionHash);
     const stats: L1PublishProofStats = {
       gasPrice: receipt.effectiveGasPrice,
@@ -249,9 +263,9 @@ export class ProverNodePublisher {
       blobGasUsed: 0n,
       eventName: 'proof-published-to-l1',
     };
-    this.log.info(`Published epoch proof to L1 rollup contract`, { ...stats, ...ctx });
+    this.log.info(`Published epoch proof to L1 rollup contract`, { ...stats, ...ctx, to: route.to });
     this.metrics.recordSubmitProof(durationMs, stats);
-    this.warnIfNotRecorded(receipt, to, ctx);
+    this.warnIfNotRecorded(receipt, route, ctx);
   }
 
   /** Returns whether L1 already has a proof of this prover that makes this one useless. */
@@ -444,17 +458,26 @@ export class ProverNodePublisher {
    * be known before sending anything, since a second transaction could land together with the first one.
    */
   private async selectRoute(data: Hex, ctx: object): Promise<SubmissionRoute> {
-    const direct = { to: this.proofSubmissionTarget };
-    const to = this.relayProofForwarder;
-    if (!to) {
+    const direct = { to: this.proofSubmissionTarget, recordsProof: false };
+    const check = await this.relayProofForwarder?.check();
+    if (!check) {
       return direct;
     }
+    if ('problem' in check) {
+      const { problem: reason } = check;
+      this.log.warn(`Not recording epoch proof in the relay vault, since the forwarder cannot be used`, {
+        ...ctx,
+        reason,
+      });
+      return direct;
+    }
+    const to = check.forwarder.toString();
     try {
       const gasLimit = await this.l1TxUtils.estimateGas(this.getSenderAddress().toString(), { to, data });
       const [fees, balance] = await Promise.all([this.l1TxUtils.getFeesPerGas(), this.l1TxUtils.getSenderBalance()]);
       const required = (computeSendCost(fees, { gasLimit, blobCount: 0 }) * FORWARDER_FEE_MARGIN_PERCENTAGE) / 100n;
       if (balance >= required) {
-        return { to, gasLimit };
+        return { to, recordsProof: true, gasLimit };
       }
       this.log.warn(`Not recording epoch proof in the relay vault, since the publisher needs more ETH for that`, {
         ...ctx,
@@ -474,8 +497,8 @@ export class ProverNodePublisher {
   }
 
   /** The proof counts even if the vault does not know about it, so there is nothing to send again. */
-  private warnIfNotRecorded(receipt: TransactionReceipt, to: Hex, ctx: object) {
-    if (to !== this.relayProofForwarder) {
+  private warnIfNotRecorded(receipt: TransactionReceipt, { to, recordsProof }: SubmissionRoute, ctx: object) {
+    if (!recordsProof) {
       return;
     }
     const logs = receipt.logs.filter(log => isAddressEqual(log.address, to));
@@ -519,7 +542,7 @@ export class ProverNodePublisher {
       headers: CheckpointHeader[];
     },
     provenPrefixLength: number,
-    { to, gasLimit }: SubmissionRoute,
+    { to, recordsProof, gasLimit }: SubmissionRoute,
   ): Promise<{ receipt: TransactionReceipt; gasLimit: bigint } | undefined> {
     const txArgs = [this.getSubmitEpochProofArgs(args, provenPrefixLength)] as const;
 
@@ -527,6 +550,8 @@ export class ProverNodePublisher {
       proofSize: args.proof.withoutPublicInputs().length,
       fromCheckpoint: args.fromCheckpoint,
       toCheckpoint: args.toCheckpoint,
+      to,
+      recordsProof,
       gasLimit,
     });
     const data = encodeFunctionData({
@@ -538,10 +563,10 @@ export class ProverNodePublisher {
       const gasConfig = { ...(gasLimit !== undefined && { gasLimit }), txTimeoutAt: args.deadline };
       const { receipt, state } = await (args.discretionary
         ? this.l1TxUtils.sendAndMonitorTransaction({ to, data }, gasConfig, /*blobInputs*/ undefined, {
-            spendingControl: this.toSpendingControl(args.discretionary, to),
+            spendingControl: this.toSpendingControl(args.discretionary, recordsProof),
           })
         : this.l1TxUtils.sendAndMonitorTransaction({ to, data }, gasConfig));
-      this.onGasLimit?.(state.gasLimit, to === this.relayProofForwarder);
+      this.onGasLimit?.(state.gasLimit, recordsProof);
       if (receipt.status !== 'success') {
         const errorMsg = await this.l1TxUtils.tryGetErrorFromRevertedTx(
           data,
@@ -570,49 +595,44 @@ export class ProverNodePublisher {
     }
   }
 
-  private toSpendingControl({ approveCost, isAbandoned }: DiscretionarySubmission, to: Hex): L1TxSpendingControl {
+  private toSpendingControl(
+    { approveCost, isAbandoned }: DiscretionarySubmission,
+    recordsProof: boolean,
+  ): L1TxSpendingControl {
     return {
-      approve: ({ gasLimit, feesPerGas: { maxFeePerGas } }) =>
-        approveCost({ gasLimit, maxFeePerGas, recordsProof: to === this.relayProofForwarder }),
+      approve: ({ gasLimit, feesPerGas: { maxFeePerGas } }) => approveCost({ gasLimit, maxFeePerGas, recordsProof }),
       isAbandoned,
     };
   }
 
   /**
-   * Returns the gas limit to resend a reverted proof tx with, or undefined if it should not be resent.
+   * Returns how to resend a reverted proof tx, or undefined if it should not be resent.
    *
    * L1 state changes between our estimate and inclusion can raise the proof's gas cost without invalidating it. A
    * receipt does not say why a tx reverted, so a proof is resent only if a fresh estimate at the latest state succeeds
    * and asks for more gas than the reverted tx had: a revert the rollup would repeat fails the estimate, and a revert
    * that was not out of gas gets no larger limit.
+   *
+   * If the relay proof forwarder cannot be used any more, e.g. since the account paid for the reverted tx, the proof goes
+   * straight to the rollup. That takes less gas, so then it is enough that the estimate succeeds.
    */
-  private async getOutOfGasRetryGasLimit(
-    args: {
-      fromCheckpoint: CheckpointNumber;
-      toCheckpoint: CheckpointNumber;
-      publicInputs: RootRollupPublicInputs;
-      proof: Proof;
-      batchedBlobInputs: BatchedBlob;
-      attestations: ViemCommitteeAttestations;
-      headers: CheckpointHeader[];
-    },
+  private async selectOutOfGasRetryRoute(
+    args: Omit<EpochProofSubmission, 'epochNumber' | 'kind'>,
     provenPrefixLength: number,
-    to: Hex,
+    reverted: SubmissionRoute,
     revertedGasLimit: bigint,
-  ): Promise<bigint | undefined> {
+    ctx: object,
+  ): Promise<SubmissionRoute | undefined> {
     const data = this.encodeSubmitEpochProofCalldata(args, provenPrefixLength);
     try {
-      const gasLimit = await this.l1TxUtils.estimateGas(this.l1TxUtils.getSenderAddress().toString(), {
-        to,
-        data,
-      });
-      return gasLimit > revertedGasLimit ? gasLimit : undefined;
+      const { gasLimit: _, ...revertedRoute } = reverted;
+      const route: SubmissionRoute = reverted.recordsProof ? await this.selectRoute(data, ctx) : revertedRoute;
+      const { to } = route;
+      const gasLimit =
+        route.gasLimit ?? (await this.l1TxUtils.estimateGas(this.getSenderAddress().toString(), { to, data }));
+      return to !== reverted.to || gasLimit > revertedGasLimit ? { ...route, gasLimit } : undefined;
     } catch (err) {
-      this.log.warn(`Not resending reverted epoch proof: gas estimation fails at the latest state`, {
-        fromCheckpoint: args.fromCheckpoint,
-        toCheckpoint: args.toCheckpoint,
-        err,
-      });
+      this.log.warn(`Not resending reverted epoch proof: gas estimation fails at the latest state`, { ...ctx, err });
       return undefined;
     }
   }

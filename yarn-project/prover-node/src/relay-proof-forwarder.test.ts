@@ -21,7 +21,8 @@ describe('RelayProofForwarderChecker', () => {
     jest.useFakeTimers();
     client = mock<ViemPublicClient>();
     client.readContract.mockResolvedValue(rollup.toString());
-    checker = new RelayProofForwarderChecker(client, forwarder, { rollup }, createLogger('prover-node:test:checker'));
+    const expected = { address: forwarder, isConfigured: true, rollup };
+    checker = new RelayProofForwarderChecker(client, expected, createLogger('prover-node:test:checker'));
   });
 
   afterEach(async () => {
@@ -29,16 +30,41 @@ describe('RelayProofForwarderChecker', () => {
     jest.useRealTimers();
   });
 
+  const waitTenMinutes = () => jest.advanceTimersByTimeAsync(10 * 60_000);
+
   it('goes on checking a forwarder until it can be used', async () => {
     client.getCode.mockResolvedValue(undefined);
     await checker.start();
-    await jest.advanceTimersByTimeAsync(10 * 60_000);
-    expect(checker.getVerified()).toBeUndefined();
-    expect(jest.getTimerCount()).toBeGreaterThan(0);
+    await waitTenMinutes();
+    expect(checker.wasVerified()).toBe(false);
 
     client.getCode.mockResolvedValue(code);
-    await jest.advanceTimersByTimeAsync(10 * 60_000);
-    expect(checker.getVerified()).toEqual(forwarder);
-    expect(jest.getTimerCount()).toBe(0);
+    await waitTenMinutes();
+    expect(checker.wasVerified()).toBe(true);
+
+    client.getCode.mockClear();
+    await waitTenMinutes();
+    expect(client.getCode).not.toHaveBeenCalled();
+  });
+
+  it('checks a forwarder again once it cannot be used any more', async () => {
+    client.getCode.mockResolvedValue(code);
+    await checker.start();
+    client.getCode.mockResolvedValue(undefined);
+    await expect(checker.check()).resolves.toHaveProperty('problem');
+    expect(checker.wasVerified()).toBe(false);
+
+    client.getCode.mockResolvedValue(code);
+    await waitTenMinutes();
+    expect(checker.wasVerified()).toBe(true);
+  });
+
+  it('does not use a forwarder that it cannot read now, but still expects to use it for the next proofs', async () => {
+    client.getCode.mockResolvedValue(code);
+    await checker.start();
+    client.getCode.mockRejectedValueOnce(new Error('No connection'));
+    await expect(checker.check()).resolves.toHaveProperty('problem');
+    expect(checker.wasVerified()).toBe(true);
+    await expect(checker.check()).resolves.toEqual({ forwarder });
   });
 });

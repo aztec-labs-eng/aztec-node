@@ -8,6 +8,9 @@ import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { createL1BundleStore } from '@aztec-labs/node-lib/factories';
+import { deployProofForwarder } from '@aztec-labs/relay-deployment';
+import { TEST_RELEASE, deployRelayForTests } from '@aztec-labs/relay-deployment/test';
+import { RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
 import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 import { jest } from '@jest/globals';
 import { mkdtemp, readdir, rm } from 'fs/promises';
@@ -70,6 +73,8 @@ describe('private attempts of proofs', () => {
   let syncedCheckpoint: CheckpointNumber | undefined;
   /** Runs once the archiver has read what L1 has proven, and before the node gets it. */
   let onSyncedRead: (() => void) | undefined;
+  /** The relay vault that the node is configured with, if any. */
+  let relayVault: EthAddress | undefined;
 
   const startNode = async (overrides?: Partial<PrivateProofAttemptsDeps>) => {
     const getSyncedProvenCheckpoint = async () => {
@@ -77,7 +82,7 @@ describe('private attempts of proofs', () => {
       onSyncedRead?.();
       return proven;
     };
-    const options = { chain, builder, planner, keys, dataDirectory, overrides, getSyncedProvenCheckpoint };
+    const options = { chain, builder, planner, keys, dataDirectory, relayVault, overrides, getSyncedProvenCheckpoint };
     return (node = await TestProofPublisher.start(options));
   };
 
@@ -190,6 +195,7 @@ describe('private attempts of proofs', () => {
     prover = EthAddress.random();
     syncedCheckpoint = undefined;
     onSyncedRead = undefined;
+    relayVault = undefined;
     keys = [generatePrivateKey()];
     await cheatCodes.setBalance(EthAddress.fromString(planner.account.address), parseEther('10'));
     dateProvider.setTime(Number((await client.getBlock()).timestamp) * 1000);
@@ -909,6 +915,111 @@ describe('private attempts of proofs', () => {
       chain.dateProvider.setTime(deadline.getTime() + 1000);
       await mine();
       await retryFastUntil(async () => (await readAttempts()).length === 0, 'the attempt to be deleted', 30);
+    });
+  });
+
+  describe('through the forwarder of the relay vault', () => {
+    let vault: EthAddress;
+    let forwarder: EthAddress;
+
+    beforeEach(async () => {
+      await chain.cheatCodes.setAutomine(true, { silent: true });
+      const manifest = await deployRelayForTests(chain.client, { rollup: chain.rollupAddress });
+      vault = manifest.vault;
+      forwarder = (await deployProofForwarder(chain.client, manifest, TEST_RELEASE)).proofForwarder!;
+      await chain.cheatCodes.setAutomine(false, { silent: true });
+      chain.dateProvider.setTime(Number((await client.getBlock()).timestamp) * 1000);
+      deadline = new Date(chain.dateProvider.now() + TEST_SUBMISSION_WINDOW_MS);
+      relayVault = vault;
+    });
+
+    /** Leaves the prover without a forwarder, as an L1 reorg does. */
+    const removeForwarder = () => chain.cheatCodes.etch(forwarder, '0x');
+
+    const isRecorded = async () => {
+      const [checkpoint] = await chain.client.readContract({
+        address: vault.toString(),
+        abi: RELAY_VAULT_ABI,
+        functionName: 'getProofObservation',
+        args: [0n, 0n],
+      });
+      return checkpoint === 1n;
+    };
+
+    it('records the proof in the transaction of the bundle', async () => {
+      await startNode();
+      const { outcome } = await submit();
+      await builder.mineHonestly(await waitForBundle());
+      await expect(outcome).resolves.toEqual('published');
+      expect(planner.planned[0].proof.to).toEqual(forwarder.toString());
+      await expect(isRecorded()).resolves.toBe(true);
+    });
+
+    it('replaces it with one straight to the rollup if the forwarder cannot be used after a miss', async () => {
+      await startNode();
+      const { outcome } = await submit();
+      await waitForBundle();
+      await removeForwarder();
+      await mine();
+      const { to } = await expectReplacement();
+      expect(EthAddress.fromString(to!)).toEqual(chain.rollupAddress);
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+    });
+
+    describe('for a discretionary proof', () => {
+      let costs: ProofSubmissionCost[];
+
+      beforeEach(async () => {
+        costs = [];
+        keys.push(generatePrivateKey());
+        await fund();
+        await startNode();
+      });
+
+      /** Submits a proof that is only wanted if it is recorded. */
+      const submitDiscretionary = () =>
+        submit(1, {
+          id: 'discretionary',
+          discretionary: { approveCost: cost => Promise.resolve(costs.push(cost) > 0 && cost.recordsProof) },
+        });
+
+      it('publishes it', async () => {
+        const { outcome } = await submitDiscretionary();
+        await builder.mineHonestly(await waitForBundle());
+        await expect(outcome).resolves.toEqual('published');
+        await expect(isRecorded()).resolves.toBe(true);
+      });
+
+      it('signs nothing if the forwarder cannot be used any more, and still publishes a mandatory one', async () => {
+        await removeForwarder();
+        await submitDiscretionary();
+        // The first is for the bundle, and the second for the ordinary transaction.
+        await retryFastUntil(() => costs.length >= 2, 'both costs to be checked');
+        expect(costs.map(({ recordsProof }) => recordsProof)).toEqual(costs.map(() => false));
+        expect(planner.planned).toEqual([]);
+        expect(builder.requests).toEqual([]);
+        await expectNothingSent();
+
+        prover = EthAddress.random();
+        const { outcome } = await submit();
+        await builder.mineHonestly(await waitForBundle());
+        await expect(outcome).resolves.toEqual('published');
+        expect(planner.planned[0].proof.to).toEqual(chain.rollup.address);
+        await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+      });
+
+      it('does not replace the private transaction with one that does not record it', async () => {
+        await submitDiscretionary();
+        const [transaction] = (await waitForBundle()).txs;
+        await removeForwarder();
+        await mine();
+        await retryFastUntil(() => costs.length >= 2, 'the cost of the ordinary transaction to be checked', 20);
+        expect(costs[1].recordsProof).toBe(false);
+        await expectNothingSent();
+        await expect(getStatus(transaction)).resolves.toBeUndefined();
+      });
     });
   });
 

@@ -4,12 +4,13 @@ import type { PublisherFilter, PublisherLease, PublisherManager } from '@aztec-l
 import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
+import { computeProofForwarderAddress } from '@aztec-labs/relay-deployment/forwarder-address';
 import type { ProverPublisherConfig, ProverTxSenderConfig } from '@aztec-labs/sequencer-client';
 import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 import type { TelemetryClient } from '@aztec-labs/telemetry-client';
 
 import { SUBMIT_EPOCH_PROOF_GAS, SUBMIT_EPOCH_PROOF_REQUIREMENT } from './gas_constants.js';
-import { ProverNodePublisher } from './prover-node-publisher.js';
+import { FORWARDER_FEE_MARGIN_PERCENTAGE, ProverNodePublisher } from './prover-node-publisher.js';
 import { RelayProofForwarderChecker } from './relay-proof-forwarder.js';
 
 /** Time to start sending a proof from an account after taking it. */
@@ -46,7 +47,10 @@ export class ProverPublisherFactory {
       rollupContract: RollupContract;
       publisherManager: PublisherManager<L1TxUtils>;
       proofSubmissionTarget?: EthAddress;
-      /** Contract that also records each proof in a relay vault. Not used if there is a submission target. */
+      /**
+       * Contract that also records each proof in a relay vault. Not used if there is a submission target. Defaults to the
+       * one that this release deploys for the relay vault.
+       */
       relayProofForwarder?: EthAddress;
       /** Relay vault that the node is configured with, if any. The forwarder has to be for the same one. */
       relayVault?: EthAddress;
@@ -56,18 +60,32 @@ export class ProverPublisherFactory {
   ) {
     const { rollupContract, proofSubmissionTarget, relayProofForwarder, relayVault } = deps;
     const log = (this.log = createLogger('prover-node:publisher-factory', bindings));
-    if (relayProofForwarder && proofSubmissionTarget) {
+    const forwarder = relayProofForwarder ?? (relayVault && computeProofForwarderAddress(relayVault));
+    const { address: rollup } = rollupContract;
+    if (proofSubmissionTarget && relayProofForwarder) {
       log.warn(
         `Proofs are not recorded in the relay vault, since they go to ${proofSubmissionTarget}. ` +
           `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS has priority over PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS.`,
       );
-    } else if (relayProofForwarder) {
+    } else if (proofSubmissionTarget) {
+      log.info(`Sending proofs to ${proofSubmissionTarget}, from PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS`, {
+        proofSubmissionTarget,
+        rollup,
+        relayVault,
+      });
+    } else if (forwarder) {
       this.forwarderChecker = new RelayProofForwarderChecker(
         rollupContract.client,
-        relayProofForwarder,
-        { rollup: EthAddress.fromString(rollupContract.address), vault: relayVault },
+        {
+          address: forwarder,
+          isConfigured: relayProofForwarder !== undefined,
+          rollup: EthAddress.fromString(rollup),
+          vault: relayVault,
+        },
         log,
       );
+    } else {
+      log.info(`Sending proofs to the rollup at ${rollup}`, { rollup });
     }
   }
 
@@ -182,13 +200,31 @@ export class ProverPublisherFactory {
       reserved &&
       (await this.findAccount(
         account => account !== reserved && !hasPrivateTransaction(account) && publisherManager.isLeasable(account),
+        this.getSpareRequirement(),
       ));
     if (!spare) {
       return undefined;
     }
     const { maxFeePerGas } = await spare.getFeesPerGas();
-    const recordsProof = this.forwarderChecker?.getVerified() !== undefined;
-    return { gasLimit: this.lastGasLimits.get(recordsProof) ?? SUBMIT_EPOCH_PROOF_GAS, maxFeePerGas, recordsProof };
+    const recordsProof = this.canRecordProofs();
+    return { gasLimit: this.getExpectedGasLimit(recordsProof), maxFeePerGas, recordsProof };
+  }
+
+  private canRecordProofs(): boolean {
+    return this.forwarderChecker?.wasVerified() ?? false;
+  }
+
+  private getExpectedGasLimit(recordsProof: boolean): bigint {
+    return this.lastGasLimits.get(recordsProof) ?? SUBMIT_EPOCH_PROOF_GAS;
+  }
+
+  /**
+   * Returns what an account needs to send a discretionary proof. That is enough to go through the forwarder if it can be
+   * used, since such a proof is only wanted if it is recorded.
+   */
+  private getSpareRequirement(): SendCostRequirement {
+    const gasLimit = (this.getExpectedGasLimit(true) * FORWARDER_FEE_MARGIN_PERCENTAGE) / 100n;
+    return this.canRecordProofs() ? { gasLimit, blobCount: 0 } : SUBMIT_EPOCH_PROOF_REQUIREMENT;
   }
 
   private async tryLeaseSpareAccount(): Promise<PublisherLease<L1TxUtils> | undefined> {
@@ -196,7 +232,7 @@ export class ProverPublisherFactory {
     return (
       reserved &&
       (await this.deps.publisherManager.tryAcquireLease({
-        requirement: SUBMIT_EPOCH_PROOF_REQUIREMENT,
+        requirement: this.getSpareRequirement(),
         expiresInMs: SPARE_PUBLISHER_LEASE_MS,
         filter: publisher => publisher !== reserved && !hasPrivateTransaction(publisher),
       }))
@@ -211,9 +247,9 @@ export class ProverPublisherFactory {
 
   private async findAccount(
     filter: PublisherFilter<L1TxUtils> = account => !hasPrivateTransaction(account),
+    requirement: SendCostRequirement = SUBMIT_EPOCH_PROOF_REQUIREMENT,
   ): Promise<L1TxUtils | undefined> {
     try {
-      const requirement = SUBMIT_EPOCH_PROOF_REQUIREMENT;
       return await this.deps.publisherManager.getAvailablePublisher(filter, { requirement });
     } catch (err) {
       this.log.debug(`No publisher is left for a discretionary proof`, { err });
@@ -229,7 +265,7 @@ export class ProverPublisherFactory {
         rollupContract: this.deps.rollupContract,
         l1TxUtils: l1Publisher,
         proofSubmissionTarget: this.deps.proofSubmissionTarget,
-        relayProofForwarder: this.forwarderChecker?.getVerified(),
+        relayProofForwarder: this.forwarderChecker,
         telemetry: this.deps.telemetry,
         onGasLimit: (gasLimit, recordsProof) => this.lastGasLimits.set(recordsProof, gasLimit),
       },

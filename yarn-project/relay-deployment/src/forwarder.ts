@@ -1,28 +1,14 @@
-import { getExpectedAddress } from '@aztec-labs/ethereum/deploy-l1-contract';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { RelayProofForwarderAbi, RelayProofForwarderBytecode } from '@aztec-labs/l1-contracts.js';
 import type { RelayManifest } from '@aztec-labs/relay-lib';
-import { zeroHash } from 'viem';
 
 import { findManifestMismatches } from './bindings.js';
 import { RELEASE_CODE, findCodeMismatch } from './code.js';
 import { DEFAULT_TIMEOUT_MS, type DeployRelayOptions, assertChain } from './deploy.js';
 import { RelayDeploymentError } from './errors.js';
+import { getForwarderDeployment } from './forwarder-address.js';
 import { deployThroughProxy } from './proxy.js';
 import { type RelayRelease, assertManifestOfRelease } from './release.js';
-
-/**
- * Returns the address of the forwarder that records proofs in a vault. It comes from the bytecode of the forwarder and
- * the vault, through the deterministic deployment proxy, so anyone can deploy it, and only once.
- */
-export function computeProofForwarderAddress(vault: EthAddress): EthAddress {
-  return EthAddress.fromString(getForwarderDeployment(vault).address);
-}
-
-function getForwarderDeployment(vault: EthAddress) {
-  return getExpectedAddress(RelayProofForwarderAbi, RelayProofForwarderBytecode, [vault.toString()], zeroHash);
-}
 
 /**
  * Deploys the contract with which provers record their proofs in the vault of a manifest, unless it is there already. Any
