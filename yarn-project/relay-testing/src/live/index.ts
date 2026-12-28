@@ -1,5 +1,6 @@
 export { depositForApp, getAppBalance, mintTestTokens, recoverCredits } from './actions.js';
 export { readBalances } from './balances.js';
+export { type OwedToRelayer, type RelayerCollector, collectAll, createRelayerCollector } from './collection.js';
 export { LiveTestError, type LiveTestErrorReason } from './errors.js';
 export { type RunFacts, readRunFacts } from './facts.js';
 export { type LiveFixtures, computeLiveFixtures } from './fixtures.js';
