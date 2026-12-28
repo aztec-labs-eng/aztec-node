@@ -24,6 +24,15 @@ interface IRelayProofForwarder {
    */
   function submitEpochRootProof(SubmitEpochRootProofArgs calldata _args) external;
 
+  /**
+   * @notice Does the same, but only if the proof moves the proven tip of the rollup by enough checkpoints
+   * @dev For a proof that is only worth its gas if it proves something new. Another prover can always prove the same
+   * first, and then this fails early, without verifying the proof.
+   * @param _args - The arguments for the rollup
+   * @param _minimumNew - How many of the checkpoints of the proof, at least one, must not be proven yet
+   */
+  function submitEpochRootProofGuarded(SubmitEpochRootProofArgs calldata _args, uint256 _minimumNew) external;
+
   // solhint-disable func-name-mixedcase
   /// @notice The rollup that verifies the proofs, which is the one of the vault
   function ROLLUP() external view returns (address);

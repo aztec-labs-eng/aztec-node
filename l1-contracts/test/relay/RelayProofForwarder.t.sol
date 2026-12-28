@@ -288,6 +288,153 @@ contract RelayProofForwarderTest is DeployedRollupFixture {
     assertEq(rollup.getProvenCheckpointNumber(), LAST);
   }
 
+  function test_TheGuardAcceptsAProofThatProvesEnough() external {
+    vm.expectCall(address(vault), abi.encodeWithSignature("recordProvenCheckpoint(uint8)", 32));
+    vm.expectEmit(address(rollup));
+    emit IRollupCore.L2ProofVerified(LAST, prover);
+    // The most that the proof can add.
+    forwardGuarded(makeProof(FIRST, LAST, prover), 32);
+    checkRecorded(LAST);
+  }
+
+  /// @dev Whatever the tip is by the time of the block, and whoever moved it
+  function test_TheGuardCountsOnlyWhatIsNotProvenYet() external {
+    SubmitEpochRootProofArgs memory args = makeProof(FIRST, FIRST + 4, prover);
+    uint256 snapshot = vm.snapshotState();
+    for (uint256 proven = 0; proven <= 6; proven++) {
+      if (proven > 0) {
+        rollup.submitEpochRootProof(makeProof(FIRST, FIRST + proven - 1, makeAddr("another prover")));
+      }
+      uint256 added = proven < 5 ? 5 - proven : 0;
+      for (uint256 minimum = 1; minimum <= 5; minimum++) {
+        uint256 moved = vm.snapshotState();
+        if (added >= minimum) {
+          forwardGuarded(args, minimum);
+          checkRecorded(FIRST + 4);
+        } else {
+          checkGuardRejects(
+            args,
+            minimum,
+            abi.encodeWithSelector(
+              RelayProofForwarder.RelayProofForwarder__TooFewNewCheckpoints.selector, added, minimum
+            )
+          );
+        }
+        vm.revertToState(moved);
+      }
+      vm.revertToState(snapshot);
+    }
+  }
+
+  /// @dev A prover that has to prove an epoch gets its share even if the epoch is proven already
+  function test_OnlyTheGuardRejectsAProofThatProvesNothingNew() external {
+    SubmitEpochRootProofArgs memory args = makeProof(FIRST, LAST, prover);
+    rollup.submitEpochRootProof(makeProof(FIRST, LAST, makeAddr("another prover")));
+    checkGuardRejects(
+      args, 1, abi.encodeWithSelector(RelayProofForwarder.RelayProofForwarder__TooFewNewCheckpoints.selector, 0, 1)
+    );
+    forward(args);
+    assertTrue(rollup.getHasSubmitted(Epoch.wrap(1), 32, prover));
+  }
+
+  function test_TheGuardRejectsMinimumsThatMakeNoSense() external {
+    SubmitEpochRootProofArgs memory args = makeProof(FIRST, LAST, prover);
+    uint256[3] memory minimums = [0, 33, type(uint256).max];
+    for (uint256 i = 0; i < minimums.length; i++) {
+      checkGuardRejects(
+        args,
+        minimums[i],
+        abi.encodeWithSelector(
+          RelayProofForwarder.RelayProofForwarder__InvalidMinimum.selector, minimums[i], FIRST, LAST
+        )
+      );
+    }
+  }
+
+  function test_TheGuardRejectsRangesThatCannotBeProvenNext() external {
+    SubmitEpochRootProofArgs memory args = makeProof(FIRST, LAST, prover);
+    args.start = 0;
+    checkGuardRejects(
+      args, 1, abi.encodeWithSelector(RelayProofForwarder.RelayProofForwarder__InvalidRange.selector, 0, LAST)
+    );
+    args.start = LAST + 1;
+    checkGuardRejects(
+      args, 1, abi.encodeWithSelector(RelayProofForwarder.RelayProofForwarder__InvalidRange.selector, LAST + 1, LAST)
+    );
+    args.start = FIRST + 1;
+    checkGuardRejects(
+      args,
+      1,
+      abi.encodeWithSelector(RelayProofForwarder.RelayProofForwarder__NotNextToProven.selector, FIRST + 1, FIRST - 1)
+    );
+    args.start = 0;
+    args.end = type(uint256).max;
+    checkGuardRejects(
+      args,
+      type(uint256).max,
+      abi.encodeWithSelector(RelayProofForwarder.RelayProofForwarder__InvalidRange.selector, 0, args.end)
+    );
+  }
+
+  /// @dev What the rollup gets, stores and answers is the same with both functions
+  function test_TheGuardChangesNothingForTheRollup() external {
+    SubmitEpochRootProofArgs memory args = makeProof(FIRST, LAST, prover);
+    uint256 snapshot = vm.snapshotState();
+    vm.startStateDiffRecording();
+    forward(args);
+    (bytes32 expected, uint256 writes) = hashWrites(vm.stopAndReturnStateDiff());
+    vm.revertToState(snapshot);
+
+    vm.expectCall(address(rollup), abi.encodeCall(IRollupCore.submitEpochRootProof, (args)));
+    vm.startStateDiffRecording();
+    forwardGuarded(args, 1);
+    (bytes32 actual, uint256 guardedWrites) = hashWrites(vm.stopAndReturnStateDiff());
+    assertEq(guardedWrites, writes);
+    assertEq(actual, expected);
+    vm.revertToState(snapshot);
+
+    vm.mockCallRevert(verifier, abi.encodeWithSelector(IVerifier.verify.selector), new bytes(5000));
+    checkGuardRejects(args, 1, new bytes(5000));
+  }
+
+  function test_TheGuardKeepsTheProofWhateverTheVaultDoes() external {
+    replaceVault(HostileVault.Mode.BurnGas);
+    vm.expectEmit(address(forwarder));
+    emit IRelayProofForwarder.ProofNotRecorded(FIRST, LAST);
+    forwardGuarded(makeProof(FIRST, LAST, prover), 32);
+    assertEq(rollup.getProvenCheckpointNumber(), LAST);
+  }
+
+  /// @dev There is no limit at which a guarded proof goes through and the vault gets less gas than it needs
+  function test_NoGasLimitProvesWithoutRecordingBehindTheGuard() external {
+    bytes memory data = encodeGuarded(makeProof(FIRST, LAST, prover), 32);
+    uint256 leastGas = findLeastGas(address(forwarder), data);
+    emit log_named_uint("least gas to submit with the guard", leastGas);
+    uint256 snapshot = vm.snapshotState();
+    for (uint256 gasLimit = leastGas; gasLimit < leastGas + 400_000; gasLimit += 7919) {
+      assertTrue(submit(address(forwarder), data, gasLimit));
+      checkRecorded(LAST);
+      vm.revertToState(snapshot);
+    }
+    for (uint256 gasLimit = 20_000; gasLimit < leastGas; gasLimit += 7919) {
+      assertFalse(submit(address(forwarder), data, gasLimit));
+      assertLt(rollup.getProvenCheckpointNumber(), LAST);
+    }
+  }
+
+  /// @dev A proof that is late costs little, since the guard is before the verification
+  function test_TheGuardFailsEarly() external {
+    bytes memory data = encodeGuarded(makeProof(FIRST, LAST, prover), 1);
+    rollup.submitEpochRootProof(makeProof(FIRST, LAST, makeAddr("another prover")));
+    vm.expectCall(address(rollup), abi.encodeWithSelector(IRollupCore.submitEpochRootProof.selector), 0);
+    cool();
+    uint256 gasUsed = gasleft();
+    (bool success,) = address(forwarder).call(data);
+    gasUsed -= gasleft();
+    assertFalse(success);
+    assertLt(gasUsed, 50_000);
+  }
+
   function test_TakesNoFundsOrOtherCalls() external {
     vm.deal(address(this), 1 ether);
     (bool success,) = address(forwarder).call{value: 1}("");
@@ -310,7 +457,13 @@ contract RelayProofForwarderTest is DeployedRollupFixture {
     vm.revertToState(snapshot);
     replaceVault(HostileVault.Mode.BurnGas);
     uint256 burned = measure(address(forwarder), args);
+    vm.revertToState(snapshot);
+    cool();
+    uint256 guarded = gasleft();
+    forwarder.submitEpochRootProofGuarded(args, 32);
+    guarded -= gasleft();
     emit log_named_uint("direct", direct);
+    emit log_named_uint("added by the guard", guarded - recorded);
     emit log_named_uint("added by the forwarder and the record", recorded - direct);
     emit log_named_uint("added if the vault burns its gas", burned - direct);
   }
@@ -323,6 +476,12 @@ contract RelayProofForwarderTest is DeployedRollupFixture {
     (success, reason) = address(forwarder).call(data);
     assertFalse(success);
     assertEq(reason, _reason, "error of the forwarder");
+  }
+
+  function checkGuardRejects(SubmitEpochRootProofArgs memory _args, uint256 _minimumNew, bytes memory _reason) private {
+    (bool success, bytes memory reason) = address(forwarder).call(encodeGuarded(_args, _minimumNew));
+    assertFalse(success);
+    assertEq(reason, _reason);
   }
 
   function checkNotRecorded(HostileVault.Mode _mode) private {
@@ -353,10 +512,26 @@ contract RelayProofForwarderTest is DeployedRollupFixture {
     forwarder.submitEpochRootProof(_args);
   }
 
+  function forwardGuarded(SubmitEpochRootProofArgs memory _args, uint256 _minimumNew) private {
+    vm.prank(publisher);
+    forwarder.submitEpochRootProofGuarded(_args, _minimumNew);
+  }
+
+  function encodeGuarded(SubmitEpochRootProofArgs memory _args, uint256 _minimumNew)
+    private
+    pure
+    returns (bytes memory)
+  {
+    return abi.encodeCall(IRelayProofForwarder.submitEpochRootProofGuarded, (_args, _minimumNew));
+  }
+
   function submit(address _to, SubmitEpochRootProofArgs memory _args, uint256 _gas) private returns (bool success) {
-    bytes memory data = abi.encodeCall(IRollupCore.submitEpochRootProof, (_args));
+    return submit(_to, abi.encodeCall(IRollupCore.submitEpochRootProof, (_args)), _gas);
+  }
+
+  function submit(address _to, bytes memory _data, uint256 _gas) private returns (bool success) {
     cool();
-    (success,) = _to.call{gas: _gas}(data);
+    (success,) = _to.call{gas: _gas}(_data);
   }
 
   function findAccessedAccounts() private returns (address[] memory accessed) {
@@ -389,12 +564,16 @@ contract RelayProofForwarderTest is DeployedRollupFixture {
 
   /// @dev Searches for the least gas with which a call succeeds, as nodes do to estimate it
   function findLeastGas(address _to, SubmitEpochRootProofArgs memory _args) private returns (uint256) {
+    return findLeastGas(_to, abi.encodeCall(IRollupCore.submitEpochRootProof, (_args)));
+  }
+
+  function findLeastGas(address _to, bytes memory _data) private returns (uint256) {
     uint256 snapshot = vm.snapshotState();
     uint256 low = 0;
     uint256 high = 16_000_000;
     while (high - low > 1) {
       uint256 middle = (low + high) / 2;
-      if (submit(_to, _args, middle)) {
+      if (submit(_to, _data, middle)) {
         high = middle;
       } else {
         low = middle;

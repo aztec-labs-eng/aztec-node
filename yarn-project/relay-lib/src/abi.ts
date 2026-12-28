@@ -58,9 +58,14 @@ export const RELAY_VAULT_ABI = parseAbi([
 
 /**
  * Interface of the L1 contract that submits a proof and records it in the vault. It also has `submitEpochRootProof`, which
- * is the same as the one of the rollup.
+ * is the same as the one of the rollup, and `submitEpochRootProofGuarded`, which is in `GUARDED_PROOF_ABI`.
  */
 export const RELAY_PROOF_FORWARDER_ABI = parseAbi([
+  'error RelayProofForwarder__NotEnoughGas(uint256 available, uint256 reserved)',
+  'error RelayProofForwarder__InvalidRange(uint256 start, uint256 end)',
+  'error RelayProofForwarder__InvalidMinimum(uint256 minimumNew, uint256 start, uint256 end)',
+  'error RelayProofForwarder__NotNextToProven(uint256 start, uint256 proven)',
+  'error RelayProofForwarder__TooFewNewCheckpoints(uint256 added, uint256 minimumNew)',
   'event ProofNotRecorded(uint256 indexed start, uint256 indexed end)',
   'function ROLLUP() external view returns (address)',
   'function VAULT() external view returns (address)',

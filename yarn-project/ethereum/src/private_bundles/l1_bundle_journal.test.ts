@@ -6,7 +6,13 @@ import { type Hex, concat, fromRlp, numberToHex, toRlp } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
-import { TEST_EXIT_DATA, TEST_PROOF_DATA, signBundleTransaction, signProposal } from '../test/bundle_transactions.js';
+import {
+  TEST_EXIT_DATA,
+  TEST_GUARDED_PROOF_DATA,
+  TEST_PROOF_DATA,
+  signBundleTransaction,
+  signProposal,
+} from '../test/bundle_transactions.js';
 import { FakeL1 } from '../test/fake_l1.js';
 import { type BundledTransaction, type L1Bundle, L1BundleSchema, isSettledBundle } from './bundle.js';
 import { L1BundleJournal, type L1BundleRejection, MAX_BUNDLE_EXITS, type NewL1Bundle } from './l1_bundle_journal.js';
@@ -139,6 +145,12 @@ describe('L1BundleJournal', () => {
         expect(journal.getBundles()).toEqual([]);
       },
     );
+
+    it('knows the proofs that only count if they prove enough', async () => {
+      const guarded = await signBundleTransaction(prover, { data: TEST_GUARDED_PROOF_DATA, nonce: 5 });
+      await expect(journal.record(makeBundle('a', { proof: guarded }))).resolves.toBeDefined();
+      await expectRejection(makeBundle('b', { proof: exit, exits: [guarded] }), 'proof-misplaced');
+    });
 
     it('rejects an epoch proof among what can be left out', async () => {
       const otherProof = await signBundleTransaction(other, { data: TEST_PROOF_DATA, nonce: 0 });

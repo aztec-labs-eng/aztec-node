@@ -1,5 +1,6 @@
 import { InboxAbi, OutboxAbi, RollupAbi } from '@aztec-foundation/l1-artifacts';
 
+import { GUARDED_PROOF_ABI } from '@aztec-labs/ethereum/contracts';
 import { type Anvil, startAnvil } from '@aztec-labs/ethereum/test';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -114,12 +115,21 @@ describe('L1 contracts', () => {
   it('have the ABI that the codec uses for the proof forwarder, and submit proofs as the rollup does', () => {
     const submit = RollupAbi.filter(item => item.type === 'function' && item.name === 'submitEpochRootProof');
     expect(submit).toHaveLength(1);
-    expect(normalizeAbi(RelayProofForwarderAbi)).toEqual(normalizeAbi([...RELAY_PROOF_FORWARDER_ABI, ...submit]));
+    expect(normalizeAbi(RelayProofForwarderAbi)).toEqual(
+      normalizeAbi([...RELAY_PROOF_FORWARDER_ABI, ...submit, ...GUARDED_PROOF_ABI]),
+    );
   });
 
-  it('have the errors that the codec knows for the executor', () => {
-    const describeErrors = (abi: Abi) => abi.filter(item => item.type === 'error').map(item => formatAbiItem(item));
-    expect(describeErrors(IRelayExecutorAbi)).toEqual(describeErrors(RELAY_EXECUTOR_ABI));
+  it.each<[string, Abi, Abi]>([
+    ['executor', IRelayExecutorAbi, RELAY_EXECUTOR_ABI],
+    ['proof forwarder', RelayProofForwarderAbi, RELAY_PROOF_FORWARDER_ABI],
+  ])('have the errors that the codec knows for the %s', (_name, actual, expected) => {
+    const describeErrors = (abi: Abi) =>
+      abi
+        .filter(item => item.type === 'error')
+        .map(item => formatAbiItem(item))
+        .sort();
+    expect(describeErrors(actual)).toEqual(describeErrors(expected));
   });
 
   it.each<[string, Abi, Abi]>([

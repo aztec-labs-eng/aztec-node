@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity >=0.8.27;
 
+import {IAztecRollup} from "@aztec-node/relay/interfaces/IAztecRollup.sol";
 import {IRelayProofForwarder} from "@aztec-node/relay/interfaces/IRelayProofForwarder.sol";
 import {IRelayVault} from "@aztec-node/relay/interfaces/IRelayVault.sol";
-import {SubmitEpochRootProofArgs} from "@aztec/core/interfaces/IRollup.sol";
+import {IRollupCore, SubmitEpochRootProofArgs} from "@aztec/core/interfaces/IRollup.sol";
 
 /**
  * @title RelayProofForwarder
@@ -28,6 +29,10 @@ contract RelayProofForwarder is IRelayProofForwarder {
   address public immutable override(IRelayProofForwarder) VAULT;
 
   error RelayProofForwarder__NotEnoughGas(uint256 available, uint256 reserved);
+  error RelayProofForwarder__InvalidRange(uint256 start, uint256 end);
+  error RelayProofForwarder__InvalidMinimum(uint256 minimumNew, uint256 start, uint256 end);
+  error RelayProofForwarder__NotNextToProven(uint256 start, uint256 proven);
+  error RelayProofForwarder__TooFewNewCheckpoints(uint256 added, uint256 minimumNew);
 
   /// @param _vault - The vault that records the proofs. The rollup is the one that it was deployed for.
   constructor(IRelayVault _vault) {
@@ -37,14 +42,29 @@ contract RelayProofForwarder is IRelayProofForwarder {
 
   /// @inheritdoc IRelayProofForwarder
   function submitEpochRootProof(SubmitEpochRootProofArgs calldata _args) external override(IRelayProofForwarder) {
-    // Copied before the gas is set aside, since memory for a proof is not free.
-    bytes memory data = msg.data;
+    forward(msg.data, _args.start, _args.end);
+  }
+
+  /// @inheritdoc IRelayProofForwarder
+  function submitEpochRootProofGuarded(SubmitEpochRootProofArgs calldata _args, uint256 _minimumNew)
+    external
+    override(IRelayProofForwarder)
+  {
+    assertCheckpointsProven(_args.start, _args.end, _minimumNew);
+    forward(abi.encodeCall(IRollupCore.submitEpochRootProof, (_args)), _args.start, _args.end);
+  }
+
+  /**
+   * @dev Submits a proof and records it
+   * @param _data - The call for the rollup. It is already in memory, since memory for a proof is not free
+   */
+  function forward(bytes memory _data, uint256 _start, uint256 _end) private {
     uint256 available = gasleft();
     require(available > RESERVED_GAS, RelayProofForwarder__NotEnoughGas(available, RESERVED_GAS));
     // The rollup is trusted not to return huge data.
     // solhint-disable avoid-low-level-calls
     // forge-lint: disable-next-line(return-bomb)
-    (bool accepted, bytes memory reason) = ROLLUP.call{gas: available - RESERVED_GAS}(data);
+    (bool accepted, bytes memory reason) = ROLLUP.call{gas: available - RESERVED_GAS}(_data);
     // solhint-enable avoid-low-level-calls
     if (!accepted) {
       assembly {
@@ -56,12 +76,12 @@ contract RelayProofForwarder is IRelayProofForwarder {
     uint8 count;
     unchecked {
       // forge-lint: disable-next-line(unsafe-typecast)
-      count = uint8(_args.end - _args.start + 1);
+      count = uint8(_end - _start + 1);
     }
     if (!record(count)) {
       // Only the rollup and the vault are called, and this event says nothing about their state.
       // forge-lint: disable-next-line(reentrancy-events)
-      emit ProofNotRecorded(_args.start, _args.end);
+      emit ProofNotRecorded(_start, _end);
     }
   }
 
@@ -72,5 +92,19 @@ contract RelayProofForwarder is IRelayProofForwarder {
     assembly {
       success := call(RECORDING_GAS, vault, 0, add(data, 32), mload(data), 0, 0)
     }
+  }
+
+  /// @dev Fails unless a proof of a range would move the proven tip by at least a minimum of checkpoints
+  function assertCheckpointsProven(uint256 _start, uint256 _end, uint256 _minimumNew) private view {
+    require(_start > 0 && _start <= _end, RelayProofForwarder__InvalidRange(_start, _end));
+    require(
+      _minimumNew > 0 && _minimumNew - 1 <= _end - _start,
+      RelayProofForwarder__InvalidMinimum(_minimumNew, _start, _end)
+    );
+    uint256 proven = IAztecRollup(ROLLUP).getProvenCheckpointNumber();
+    require(_start - 1 <= proven, RelayProofForwarder__NotNextToProven(_start, proven));
+    // A proof starts where its epoch does, so some of its checkpoints can be proven already.
+    uint256 added = _end > proven ? _end - proven : 0;
+    require(added >= _minimumNew, RelayProofForwarder__TooFewNewCheckpoints(added, _minimumNew));
   }
 }

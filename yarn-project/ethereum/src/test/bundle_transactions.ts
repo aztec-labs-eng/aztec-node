@@ -1,16 +1,15 @@
-import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
-
 import { Blob } from '@aztec-labs/blob-lib';
-import { type Hex, concat, getAbiItem, keccak256, toFunctionSelector } from 'viem';
+import { type Hex, concat, keccak256 } from 'viem';
 import type { PrivateKeyAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
 import { computeSignedTransactionHash, serializeSignedTransaction } from '../blob_tx.js';
+import { SUBMIT_PROOF_SELECTORS } from '../contracts/guarded_proof.js';
 
-const selector = toFunctionSelector(getAbiItem({ abi: RollupAbi, name: 'submitEpochRootProof' }));
-
-/** Calldata that starts as that of an epoch proof does. */
-export const TEST_PROOF_DATA: Hex = concat([selector, '0x0123']);
+/** Calldata that starts as that of an epoch proof does, without and with a minimum of new checkpoints. */
+export const [TEST_PROOF_DATA, TEST_GUARDED_PROOF_DATA] = SUBMIT_PROOF_SELECTORS.map(selector =>
+  concat([selector, '0x0123']),
+);
 export const TEST_EXIT_DATA: Hex = '0xabcdef01';
 
 /** Signs a transaction for a bundle. */

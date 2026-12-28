@@ -1,5 +1,3 @@
-import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
-
 import { maxBigint } from '@aztec-labs/foundation/bigint';
 import { compactArray, pick, unique } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -9,11 +7,9 @@ import { SerialQueue } from '@aztec-labs/foundation/queue';
 import {
   type Hex,
   type TransactionSerializedEIP1559,
-  getAbiItem,
   keccak256,
   parseTransaction,
   recoverTransactionAddress,
-  toFunctionSelector,
 } from 'viem';
 
 import {
@@ -22,6 +18,7 @@ import {
   parseSignedTransaction,
   recoverSignedTransactionAddress,
 } from '../blob_tx.js';
+import { SUBMIT_PROOF_SELECTORS } from '../contracts/guarded_proof.js';
 import { toL1AttemptOutcome } from '../l1_attempts/attempt.js';
 import { CanonicalL1View, type L1AttemptClient, type L1BlockRef } from '../l1_attempts/canonical_view.js';
 import {
@@ -33,8 +30,6 @@ import {
 } from './bundle.js';
 import { RecordedOffer } from './offer.js';
 import type { IL1BundleStore } from './store.js';
-
-const PROOF_SELECTOR = toFunctionSelector(getAbiItem({ abi: RollupAbi, name: 'submitEpochRootProof' }));
 
 /** Most exits that a bundle can have. */
 export const MAX_BUNDLE_EXITS = 8;
@@ -281,7 +276,7 @@ export class L1BundleJournal {
     }
     const { sender, data, nonce = 0, gas = 0n, value = 0n } = transaction;
     const { maxFeePerGas = 0n, maxPriorityFeePerGas = 0n } = transaction;
-    const isProof = data?.toLowerCase().startsWith(PROOF_SELECTOR) ?? false;
+    const isProof = SUBMIT_PROOF_SELECTORS.some(selector => data?.toLowerCase().startsWith(selector));
     if (isProof !== (role === 'proof')) {
       throw new L1BundleRejectedError(
         'proof-misplaced',
