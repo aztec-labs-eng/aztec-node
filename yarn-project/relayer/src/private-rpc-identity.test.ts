@@ -1,0 +1,228 @@
+import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
+import { PROTECT_ENDPOINT_ID } from '@aztec-labs/ethereum/private-bundles';
+import { FakePrivateEndpoint, type RefundDelegationBehavior, recoverEndpointSigner } from '@aztec-labs/ethereum/test';
+import { SecretValue } from '@aztec-labs/foundation/config';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { createLogger } from '@aztec-labs/foundation/log';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { DateProvider, Timer } from '@aztec-labs/foundation/timer';
+import type { EthPrivateKey } from '@aztec-labs/node-keystore/types';
+import { jest } from '@jest/globals';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { type Hex, keccak256 } from 'viem';
+import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
+
+import { IDENTITY_KEY_FILE, PrivateRpcIdentity } from './private-rpc-identity.js';
+import { PrivateRelayTransport } from './relay-transport.js';
+import type { PrivateRelayRoute } from './sender-config.js';
+
+describe('PrivateRpcIdentity', () => {
+  const payee = EthAddress.random();
+  const log = createLogger('relayer:test:private-rpc-identity');
+  const logged = (['error', 'warn', 'info', 'verbose', 'debug', 'trace'] as const).map(level => jest.spyOn(log, level));
+
+  let endpoint: FakePrivateEndpoint;
+  let directory: string;
+  let keyFile: string;
+  let route: PrivateRelayRoute;
+  let identity: PrivateRpcIdentity | undefined;
+
+  beforeEach(async () => {
+    logged.forEach(spy => spy.mockClear());
+    endpoint = await FakePrivateEndpoint.start();
+    directory = await mkdtemp(join(tmpdir(), 'relayer-identity-'));
+    keyFile = join(directory, 'data', IDENTITY_KEY_FILE);
+    route = { type: 'private', url: new SecretValue(endpoint.url), fast: true, refunds: { recipient: payee } };
+  });
+
+  afterEach(async () => {
+    await identity?.stop();
+    await endpoint.stop();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  /** Starts the identity as a node that restarts does. */
+  const start = async (overrides: Partial<PrivateRelayRoute> = {}, retryDelaysMs = { first: 10, longest: 20 }) => {
+    await identity?.stop();
+    const deps = { keyFile, dateProvider: new DateProvider(), log, retryDelaysMs };
+    identity = new PrivateRpcIdentity({ ...deps, route: { ...route, ...overrides } });
+    await identity.start();
+    return identity.getAccount().address;
+  };
+
+  /** Sends an execution to the endpoint, and returns who signed the request. */
+  const execute = async () => {
+    const serializedTransaction: Hex = `0x02${'ab'.repeat(300)}`;
+    const attempt = {
+      hash: keccak256(serializedTransaction),
+      route: { type: 'private', endpointIds: [PROTECT_ENDPOINT_ID] },
+      target: { blockNumber: 5n },
+    } as L1Attempt;
+    const lease = {
+      signPrivate: () => Promise.resolve({ attempt, serializedTransaction }),
+      signForMempool: () => Promise.reject(new Error('This is not for the mempool')),
+    };
+    const transport = new PrivateRelayTransport(route, () => identity!.getAccount());
+    const { deliver } = await transport.sign(lease, { ...attempt, to: '0x' } as Parameters<typeof transport.sign>[1]);
+    await expect(deliver(new AbortController().signal)).resolves.toEqual({ status: 'accepted' });
+    const { body, headers } = endpoint.requests.at(-1)!;
+    return recoverEndpointSigner(body, headers);
+  };
+
+  const getRecipient = (address: string) => endpoint.refundRecipients.get(address.toLowerCase());
+  const waitForDelegation = (address: string) =>
+    retryFastUntil(() => getRecipient(address), 'the delegation of the gas refunds');
+  const newKey = () => new SecretValue(generatePrivateKey() as EthPrivateKey);
+
+  describe('key', () => {
+    it('is created on the first start, for its owner only, and stays the same after a restart', async () => {
+      const address = await start();
+      expect((await stat(keyFile)).mode & 0o777).toEqual(0o600);
+      expect(privateKeyToAddress((await readFile(keyFile, 'utf-8')).trim() as Hex)).toEqual(address);
+      await expect(readdir(join(directory, 'data'))).resolves.toEqual([IDENTITY_KEY_FILE]);
+
+      await expect(start()).resolves.toEqual(address);
+      await expect(execute()).resolves.toEqual(address);
+      expect(identity!.getHealth()).toEqual({ isWorking: true, lastError: undefined });
+    });
+
+    it('is the one of the operator if there is one, which can change, and leaves the file as it is', async () => {
+      const created = await start();
+      for (const authKey of [newKey(), newKey()]) {
+        await expect(start({ authKey })).resolves.toEqual(privateKeyToAddress(authKey.getValue()));
+        await expect(execute()).resolves.toEqual(privateKeyToAddress(authKey.getValue()));
+      }
+      await expect(start()).resolves.toEqual(created);
+    });
+
+    it('is not saved if the operator has one', async () => {
+      await start({ authKey: newKey() });
+      await expect(stat(keyFile)).rejects.toThrow('ENOENT');
+    });
+
+    it('is a new one if the operator moves the file away', async () => {
+      const created = await start();
+      await rm(keyFile);
+      await expect(start()).resolves.not.toEqual(created);
+    });
+
+    it.each([
+      ['is empty', () => writeFile(keyFile, '')],
+      ['has something else', () => writeFile(keyFile, `${generatePrivateKey()}00`)],
+      ['cannot be read', () => mkdir(keyFile)],
+    ])('is not replaced if the file %s, and executions go on with a temporary one', async (_, breakFile) => {
+      await mkdir(join(directory, 'data'));
+      await breakFile();
+      const readContent = () => readFile(keyFile, 'utf-8').catch(err => err.code);
+      const content = await readContent();
+
+      const address = await start();
+      await expect(execute()).resolves.toEqual(address);
+      await expect(waitForDelegation(address)).resolves.toEqual(payee.toChecksumString());
+      expect(identity!.getHealth()).toMatchObject({
+        isWorking: true,
+        lastError: { message: expect.stringContaining(keyFile) },
+      });
+      await expect(readContent()).resolves.toEqual(content);
+      await expect(start()).resolves.not.toEqual(address);
+    });
+
+    it('does not have to be saved for executions to go on', async () => {
+      await writeFile(join(directory, 'data'), 'This is not a directory');
+      const address = await start();
+      await expect(execute()).resolves.toEqual(address);
+      expect(identity!.getHealth().lastError!.message).toContain(keyFile);
+    });
+  });
+
+  describe('gas refunds', () => {
+    it('go to the payee after one request, however many executions there are', async () => {
+      const address = await start();
+      await expect(waitForDelegation(address)).resolves.toEqual(payee.toChecksumString());
+      for (let i = 0; i < 3; i++) {
+        await execute();
+      }
+      expect(endpoint.delegationRequests).toEqual([{ from: address, to: payee.toChecksumString() }]);
+    });
+
+    it('go to the new payee if the operator changes it', async () => {
+      await waitForDelegation(await start());
+      const recipient = EthAddress.random();
+      const address = await start({ refunds: { recipient } });
+      await retryFastUntil(() => getRecipient(address) === recipient.toChecksumString(), 'the new payee');
+    });
+
+    it('of a key of the operator only go to the payee if the operator says so', async () => {
+      const authKey = newKey();
+      const address = await start({ authKey });
+      await execute();
+      expect(endpoint.delegationRequests).toEqual([]);
+
+      await start({ authKey, refunds: { recipient: payee, delegatesGas: true } });
+      await expect(waitForDelegation(address)).resolves.toEqual(payee.toChecksumString());
+    });
+
+    it.each<[string, () => Partial<PrivateRelayRoute>]>([
+      ['the operator says no', () => ({ refunds: { recipient: payee, delegatesGas: false } })],
+      ['the endpoint is not of Flashbots', () => ({ refunds: undefined })],
+    ])('stay as they are if %s', async (_, getOverrides) => {
+      await start(getOverrides());
+      await execute();
+      expect(endpoint.delegationRequests).toEqual([]);
+    });
+
+    it.each<RefundDelegationBehavior>(['confirms-another', 'lacks-method'])(
+      'are asked for again if the relay %s, while executions go on in private',
+      async behavior => {
+        endpoint.delegationBehavior = behavior;
+        const address = await start();
+        await retryFastUntil(() => endpoint.delegationRequests.length >= 3, 'more requests');
+        await expect(execute()).resolves.toEqual(address);
+        expect(identity!.getHealth()).toMatchObject({ isWorking: true, lastError: { message: expect.any(String) } });
+
+        endpoint.delegationBehavior = 'confirms';
+        await waitForDelegation(address);
+        await retryFastUntil(() => identity!.getHealth().lastError === undefined, 'no error');
+      },
+    );
+
+    it('do not delay the start, the executions or the stop if the relay does not answer', async () => {
+      endpoint.delegationBehavior = 'does-not-answer';
+      const address = await start();
+      await retryFastUntil(() => endpoint.delegationRequests.length > 0, 'a request');
+      await expect(execute()).resolves.toEqual(address);
+      const timer = new Timer();
+      await identity!.stop();
+      expect(timer.ms()).toBeLessThan(5000);
+    });
+
+    it('are not asked for again if the relayer starts its parts again', async () => {
+      const address = await start();
+      await waitForDelegation(address);
+      await identity!.stop();
+      await identity!.start();
+      await execute();
+      expect(identity!.getAccount().address).toEqual(address);
+      expect(endpoint.delegationRequests).toHaveLength(1);
+    });
+  });
+
+  it('never shows the keys or the URL', async () => {
+    const authKey = newKey();
+    endpoint.delegationBehavior = 'lacks-method';
+    await start({ authKey, refunds: { recipient: payee, delegatesGas: true } });
+    await retryFastUntil(() => identity!.getHealth().lastError, 'an error');
+    const shown = [JSON.stringify(identity!.getHealth())];
+    await start();
+    const created = (await readFile(keyFile, 'utf-8')).trim();
+    await writeFile(keyFile, `${created}00`);
+    await start();
+    shown.push(JSON.stringify(identity!.getHealth()), JSON.stringify(logged.map(spy => spy.mock.calls)));
+
+    for (const secret of [authKey.getValue().slice(2), created.slice(2), FakePrivateEndpoint.API_KEY]) {
+      expect(shown.join().toLowerCase()).not.toContain(secret);
+    }
+  });
+});

@@ -105,14 +105,15 @@ export function resolveRelayerSettings(
         })
       : undefined,
   };
-  const sender = resolveRelaySenderConfig(config);
+  const allAccounts = keyStoreManager!.getAllAddresses();
+  const sender = resolveRelaySenderConfig(config, { payee: accounts.payee, accounts: allAccounts });
   const maxInFlightWei = resolveMaxInFlightWei(config);
   const partialProofs = resolvePartialProofsConfig(config, tipApps, settlement.proverIds, {
     id: nodeProverId,
     isProving: config.enableProverNode ?? false,
   });
   const screening = resolveRelayScreeningConfig(config);
-  const proofBundles = resolveProofBundlesConfig(config, keyStoreManager!.getAllAddresses(), screening !== undefined);
+  const proofBundles = resolveProofBundlesConfig(config, allAccounts, screening !== undefined);
   return { ...accounts, worker, sender, maxInFlightWei, screening, lookups, settlement, partialProofs, proofBundles };
 }
 

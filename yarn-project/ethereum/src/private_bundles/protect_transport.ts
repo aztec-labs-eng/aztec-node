@@ -1,12 +1,13 @@
 import type { SecretValue } from '@aztec-labs/foundation/config';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { HttpPostError, postJson } from '@aztec-labs/foundation/http-post';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { type Hex, numberToHex } from 'viem';
-import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { type PrivateKeyAccount, generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { z } from 'zod';
 
-import { hashEndpointRequest, signEndpointRequest } from '../private_endpoint.js';
 import type { RecordedOffer } from './offer.js';
+import { createSignedRequest, tryParseJson } from './signed_request.js';
 import {
   type EndpointDelivery,
   type OfferDelivery,
@@ -27,19 +28,39 @@ const MAX_ANSWER_BYTES = 16 * 1024;
 const answerSchema = z.union([z.object({ error: z.object({ code: z.number() }) }), z.object({ result: z.string() })]);
 
 /**
+ * Part of the MEV refund to ask for, in percent, which are the shares that Flashbots documents for each mode. The rest goes
+ * to the block, so a larger share would make the transaction less likely to be mined.
+ */
+const MEV_REFUND_PERCENT = { standard: 90, fast: 50 };
+
+/** An endpoint with the API of Flashbots Protect, and what to ask of it. */
+export type ProtectEndpoint = {
+  url: SecretValue<string>;
+  /** Whether the endpoint can share the transactions with more builders and searchers. */
+  fast: boolean;
+  /**
+   * Returns the account that identifies the sender of the requests, which needs no funds. Without it, there is a new one for
+   * each transport, which nobody can use later.
+   */
+  getIdentity?: () => PrivateKeyAccount;
+  /** Gets the MEV refunds, in place of whoever signs the request. Only for Flashbots, since others may not take it. */
+  mevRefundRecipient?: EthAddress;
+};
+
+/**
  * Sends single transactions to a private endpoint with the API of Flashbots Protect. An ordinary RPC that was configured by
  * mistake does not have `eth_sendPrivateTransaction`, and would show to everyone what it gets by `eth_sendRawTransaction`.
  */
 export class ProtectTransport implements PrivateTransport {
-  /** Identifies the sender of the requests, as the endpoint demands. It holds no funds, and changes on each start. */
-  private readonly identity = privateKeyToAccount(generatePrivateKey());
+  private readonly getIdentity: () => PrivateKeyAccount;
 
-  /** @param endpoint.fast - Whether the endpoint can share the transactions with more builders and searchers. */
   constructor(
-    private readonly endpoint: { url: SecretValue<string>; fast: boolean },
+    private readonly endpoint: ProtectEndpoint,
     private readonly timeoutMs = REQUEST_TIMEOUT_MS,
     private readonly dateProvider = new DateProvider(),
-  ) {}
+  ) {
+    this.getIdentity = endpoint.getIdentity ?? useNewIdentity();
+  }
 
   public getEndpointsFor({ hasExits, hasProposal }: OfferShape): string[] {
     return hasExits || hasProposal ? [] : [PROTECT_ENDPOINT_ID];
@@ -72,15 +93,21 @@ export class ProtectTransport implements PrivateTransport {
   }
 
   private async send(tx: Hex, maxBlock: bigint, timeoutMs: number, signal?: AbortSignal): Promise<EndpointDelivery> {
+    const { url, fast, mevRefundRecipient } = this.endpoint;
+    const percent = fast ? MEV_REFUND_PERCENT.fast : MEV_REFUND_PERCENT.standard;
     const params = {
       tx,
       maxBlockNumber: numberToHex(maxBlock),
-      // The endpoint has defaults for both, and its default hints show parts of the call.
-      preferences: { fast: this.endpoint.fast, privacy: { hints: ['hash'] } },
+      preferences: {
+        // The endpoint has defaults for both, and its default hints show parts of the call.
+        fast,
+        privacy: { hints: ['hash'] },
+        ...(mevRefundRecipient && {
+          validity: { refund: [{ address: mevRefundRecipient.toChecksumString(), percent }] },
+        }),
+      },
     };
-    const body = { jsonrpc: '2.0', id: 1, method: 'eth_sendPrivateTransaction', params: [params] };
-    // `postJson` turns the body into the same text.
-    const headers = await signEndpointRequest(this.identity, hashEndpointRequest(JSON.stringify(body)));
+    const { body, headers } = await createSignedRequest(this.getIdentity(), 'eth_sendPrivateTransaction', [params]);
     const sentAtMs = this.dateProvider.now();
     const toDelivery = (status: EndpointDelivery['status'], reason?: string): EndpointDelivery => ({
       endpointId: PROTECT_ENDPOINT_ID,
@@ -91,7 +118,7 @@ export class ProtectTransport implements PrivateTransport {
     });
     try {
       const limits = { timeoutMs, maxBytes: MAX_ANSWER_BYTES, signal };
-      const { status, body: text } = await postJson(this.endpoint.url.getValue(), body, limits, headers);
+      const { status, body: text } = await postJson(url.getValue(), body, limits, headers);
       const answer = answerSchema.safeParse(tryParseJson(text));
       if (answer.success && 'error' in answer.data) {
         // Without its message, which could repeat the transaction or the URL in any form.
@@ -106,10 +133,7 @@ export class ProtectTransport implements PrivateTransport {
   }
 }
 
-function tryParseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
+function useNewIdentity(): () => PrivateKeyAccount {
+  const identity = privateKeyToAccount(generatePrivateKey());
+  return () => identity;
 }

@@ -6,10 +6,11 @@ import { redactFromError } from '@aztec-labs/ethereum/utils';
 import { execWithSignal, executeTimeout } from '@aztec-labs/foundation/timer';
 import { getErrorCause } from '@aztec-labs/foundation/types';
 import { type Hex, RpcRequestError, size } from 'viem';
+import type { PrivateKeyAccount } from 'viem/accounts';
 
 import { describeError } from './errors.js';
 import type { RelayPublisherLease, UnsentTransaction } from './publisher-lease.js';
-import type { RelayRoute } from './sender-config.js';
+import type { PrivateRelayRoute, RelayRoute } from './sender-config.js';
 
 /** Short enough for the relayer to stop in time, and for the transaction to reach the next block. */
 const DELIVERY_TIMEOUT_MS = 3000;
@@ -40,9 +41,16 @@ export interface RelayTransport {
   ): Promise<DeliverableTransaction>;
 }
 
-/** Creates the transport of a route. */
-export function createRelayTransport(route: RelayRoute, client: ViemPublicClient): RelayTransport {
-  return route.type === 'private' ? new PrivateRelayTransport(route) : new MempoolTransport(client);
+/**
+ * Creates the transport of a route.
+ * @param getIdentity - Returns the account that signs the requests to a private endpoint. Defaults to a new one.
+ */
+export function createRelayTransport(
+  route: RelayRoute,
+  client: ViemPublicClient,
+  getIdentity?: () => PrivateKeyAccount,
+): RelayTransport {
+  return route.type === 'private' ? new PrivateRelayTransport(route, getIdentity) : new MempoolTransport(client);
 }
 
 /** Sends through the L1 RPC of the node, where everyone can see the transactions. Cannot sign executions for mainnet. */
@@ -74,8 +82,15 @@ export class MempoolTransport implements RelayTransport {
 export class PrivateRelayTransport implements RelayTransport {
   private readonly transport: ProtectTransport;
 
-  constructor(endpoint: Omit<Extract<RelayRoute, { type: 'private' }>, 'type'>, timeoutMs?: number) {
-    this.transport = new ProtectTransport(endpoint, timeoutMs);
+  constructor(
+    { url, fast, refunds }: Pick<PrivateRelayRoute, 'url' | 'fast' | 'refunds'>,
+    getIdentity?: () => PrivateKeyAccount,
+    timeoutMs?: number,
+  ) {
+    this.transport = new ProtectTransport(
+      { url, fast, getIdentity, mevRefundRecipient: refunds?.recipient },
+      timeoutMs,
+    );
   }
 
   public async sign(

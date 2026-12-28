@@ -11,6 +11,7 @@ A bundle has the L1 transaction with the proof of an epoch and the exits that ne
 | `PrivateTransport` | Takes a recorded offer to private endpoints, for one block |
 | `BuildersTransport` | Offers the same bundle to several builders at the same time, with `eth_sendBundle` as [BuilderNet documents it](https://buildernet.org/docs/api) |
 | `ProtectTransport` | Sends one proof or one exit with `eth_sendPrivateTransaction` as [Flashbots Protect documents it](https://docs.flashbots.net/flashbots-auction/advanced/rpc-endpoint) |
+| `delegateGasRefunds` | Asks the relay of Flashbots to pay the gas refunds of the key that signs the requests to another address. Only the relayer uses it, for [its own key](../../../relayer/README.md#identity-and-refunds) |
 | `getL1BuildersFromEnv`, `createPrivateBundleTransport` | Read the settings of the builders, check them, and return their transport |
 
 A bundle can also have the blob transaction with the checkpoint proposal that its proof needs. **Nothing makes such bundles yet.** Someone else signed that transaction, so the node has no account, nonce or money in it, and the journal only keeps its hash, sender, nonce and blob hashes. It goes first, with its blobs, and a builder can leave it out if the block already has it.

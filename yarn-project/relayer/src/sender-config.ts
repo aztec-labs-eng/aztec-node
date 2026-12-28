@@ -1,16 +1,32 @@
-import { getFlashbotsRelayUrl } from '@aztec-labs/ethereum/private-bundles';
+import { getFlashbotsRelayUrl, isFlashbotsRelay } from '@aztec-labs/ethereum/private-bundles';
 import { getEndpointUrlProblem, getPrivateEndpointUrlProblem } from '@aztec-labs/ethereum/private-endpoint';
 import { type EnvVar, SecretValue } from '@aztec-labs/foundation/config';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import type { EthPrivateKey } from '@aztec-labs/node-keystore/types';
+import { privateKeyToAddress } from 'viem/accounts';
 import { mainnet } from 'viem/chains';
 
 import type { RelayerConfig, RelayerL1Config } from './config.js';
 import { RelayerConfigError } from './errors.js';
 
 /** Where the transactions that execute requests go, and nowhere else. */
-export type RelayRoute =
-  | { type: 'ordinary' }
-  /** With `fast`, the endpoint can share the transactions with more builders and searchers. */
-  | { type: 'private'; url: SecretValue<string>; fast: boolean };
+export type RelayRoute = { type: 'ordinary' } | PrivateRelayRoute;
+
+/** Sends the executions only to an endpoint with the API of Flashbots Protect. */
+export type PrivateRelayRoute = {
+  type: 'private';
+  url: SecretValue<string>;
+  /** Whether the endpoint can share the transactions with more builders and searchers. */
+  fast: boolean;
+  /** Signs the requests, if the operator has a key for it. */
+  authKey?: SecretValue<EthPrivateKey>;
+  /** Unset if the endpoint is not the relay of Flashbots, since others may not know what to do with it. */
+  refunds?: {
+    recipient: EthAddress;
+    /** Whether to delegate the gas refunds to the recipient, if the operator said so. */
+    delegatesGas?: boolean;
+  };
+};
 
 /** Says where the executions go, for the logs. Does not have the URL, which can hold credentials. */
 export function describeRelayRoute(route: RelayRoute | undefined): string {
@@ -32,9 +48,20 @@ export type RelaySenderConfig = {
 
 type RelayRouteConfig = Pick<
   RelayerConfig,
-  'relayerExecutionRoute' | 'relayerPrivateRpcUrl' | 'relayerPrivateRpcFast'
+  | 'relayerExecutionRoute'
+  | 'relayerPrivateRpcUrl'
+  | 'relayerPrivateRpcFast'
+  | 'relayerPrivateRpcAuthKey'
+  | 'relayerPrivateRpcDelegateRefunds'
 > &
   RelayerL1Config;
+
+/** What the settings of the sender depend on. */
+type RelaySenderAccounts = {
+  payee: EthAddress;
+  /** The L1 accounts of all the roles of the node. */
+  accounts: EthAddress[];
+};
 
 /**
  * Checks the settings of the sender.
@@ -43,9 +70,10 @@ type RelayRouteConfig = Pick<
  */
 export function resolveRelaySenderConfig(
   config: RelayRouteConfig & Pick<RelayerConfig, 'relayerMinProfitWei'>,
+  accounts: RelaySenderAccounts,
 ): RelaySenderConfig | undefined {
   const { relayerMinProfitWei: minProfitWei } = config;
-  const route = resolveRoute(config);
+  const route = resolveRoute(config, accounts);
   if (!route) {
     return undefined;
   }
@@ -73,14 +101,19 @@ export function parseEndpointUrl(setting: EnvVar, url: SecretValue<string>): URL
   return new URL(url.getValue());
 }
 
-function resolveRoute({
-  relayerExecutionRoute: type,
-  relayerPrivateRpcUrl: url,
-  relayerPrivateRpcFast: fast,
-  l1ChainId,
-  l1RpcUrls,
-  l1DebugRpcUrls,
-}: RelayRouteConfig): RelayRoute | undefined {
+function resolveRoute(
+  {
+    relayerExecutionRoute: type,
+    relayerPrivateRpcUrl: url,
+    relayerPrivateRpcFast: fast,
+    relayerPrivateRpcAuthKey: authKey,
+    relayerPrivateRpcDelegateRefunds: delegatesGas,
+    l1ChainId,
+    l1RpcUrls,
+    l1DebugRpcUrls,
+  }: RelayRouteConfig,
+  { payee, accounts }: RelaySenderAccounts,
+): RelayRoute | undefined {
   if (type === 'ordinary' && l1ChainId === mainnet.id) {
     throw new RelayerConfigError(
       "RELAYER_EXECUTION_ROUTE is 'ordinary', which is not available on mainnet, where others would copy the " +
@@ -88,9 +121,15 @@ function resolveRoute({
     );
   }
   if (type !== 'private') {
-    const unused = url ? 'RELAYER_PRIVATE_RPC_URL' : fast !== undefined ? 'RELAYER_PRIVATE_RPC_FAST' : undefined;
+    const settings: Partial<Record<EnvVar, unknown>> = {
+      RELAYER_PRIVATE_RPC_URL: url,
+      RELAYER_PRIVATE_RPC_FAST: fast,
+      RELAYER_PRIVATE_RPC_AUTH_KEY: authKey,
+      RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS: delegatesGas,
+    };
+    const unused = Object.entries(settings).find(([, value]) => value !== undefined);
     if (unused) {
-      throw new RelayerConfigError(`${unused} has no effect if RELAYER_EXECUTION_ROUTE is '${type}'.`);
+      throw new RelayerConfigError(`${unused[0]} has no effect if RELAYER_EXECUTION_ROUTE is '${type}'.`);
     }
     return type === 'none' ? undefined : { type };
   }
@@ -106,5 +145,25 @@ function resolveRoute({
   if (problem) {
     throw new RelayerConfigError(`RELAYER_PRIVATE_RPC_URL ${problem}`);
   }
-  return { type, url: new SecretValue(endpointUrl), fast: fast ?? true };
+  if (authKey) {
+    const identity = privateKeyToAddress(authKey.getValue());
+    if (accounts.some(account => account.toString() === identity.toLowerCase())) {
+      throw new RelayerConfigError(
+        `RELAYER_PRIVATE_RPC_AUTH_KEY is the key of ${identity}, which is an account of the node. Use a new key for it.`,
+      );
+    }
+  }
+  const isFlashbots = isFlashbotsRelay(endpointUrl);
+  if (delegatesGas && !isFlashbots) {
+    throw new RelayerConfigError(
+      'RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS has no effect if RELAYER_PRIVATE_RPC_URL is not the relay of Flashbots.',
+    );
+  }
+  return {
+    type,
+    url: new SecretValue(endpointUrl),
+    fast: fast ?? true,
+    authKey,
+    refunds: isFlashbots ? { recipient: payee, delegatesGas } : undefined,
+  };
 }

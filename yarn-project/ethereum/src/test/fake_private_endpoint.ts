@@ -2,7 +2,7 @@ import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { Buffer } from 'buffer';
 import { type IncomingHttpHeaders, type ServerResponse, createServer } from 'http';
 import type { AddressInfo } from 'net';
-import { type Hex, keccak256 } from 'viem';
+import { type Hex, isAddressEqual, keccak256, recoverMessageAddress, stringToHex } from 'viem';
 
 /** A request that the endpoint received. */
 export type PrivateRequest = {
@@ -29,6 +29,15 @@ export type PrivateEndpointBehavior =
   | 'fails'
   | 'redirects';
 
+/**
+ * What the endpoint does when it is asked to pay the gas refunds of an identity to another address:
+ * - `confirms`: does it, if the identity signed the request.
+ * - `confirms-another`: answers that they go to another address.
+ * - `lacks-method`: answers that it does not have the method.
+ * - `does-not-answer`: nothing.
+ */
+export type RefundDelegationBehavior = 'confirms' | 'confirms-another' | 'lacks-method' | 'does-not-answer';
+
 /** Private endpoint with the API of Flashbots Protect. */
 export class FakePrivateEndpoint {
   /** Is in the URL, as that of a provider would be. */
@@ -36,7 +45,13 @@ export class FakePrivateEndpoint {
 
   public behavior: PrivateEndpointBehavior = 'includes';
   public redirectUrl: string | undefined;
+  /** The requests with transactions. */
   public readonly requests: PrivateRequest[] = [];
+  public delegationBehavior: RefundDelegationBehavior = 'confirms';
+  /** The addresses in each request to delegate gas refunds. */
+  public readonly delegationRequests: { from: Hex; to: Hex }[] = [];
+  /** Who gets the gas refunds of each identity that delegated them, by its address in lowercase. */
+  public readonly refundRecipients = new Map<string, Hex>();
   private received = promiseWithResolvers<void>();
 
   private readonly server = createServer((req, res) => {
@@ -82,10 +97,14 @@ export class FakePrivateEndpoint {
 
   private async respond(body: string, headers: IncomingHttpHeaders, res: ServerResponse): Promise<void> {
     const { id, method, params } = JSON.parse(body);
-    this.requests.push({ method, params, body, headers });
-    const tx: Hex = params[0].tx;
     const answer = (content: object) =>
       res.setHeader('content-type', 'application/json').end(JSON.stringify({ jsonrpc: '2.0', id, ...content }));
+    if (method === 'flashbots_setFeeRefundRecipient') {
+      await this.delegate(params, body, headers, answer);
+      return;
+    }
+    this.requests.push({ method, params, body, headers });
+    const tx: Hex = params[0].tx;
 
     switch (this.behavior) {
       case 'includes':
@@ -119,4 +138,38 @@ export class FakePrivateEndpoint {
       }
     }
   }
+
+  private async delegate(
+    [from, to]: [Hex, Hex],
+    body: string,
+    headers: IncomingHttpHeaders,
+    answer: (content: object) => void,
+  ): Promise<void> {
+    this.delegationRequests.push({ from, to });
+    const refuse = (code: number) => answer({ error: { code, message: `no ${from} at ${this.url}` } });
+    switch (this.delegationBehavior) {
+      case 'confirms': {
+        if (!isAddressEqual(await recoverEndpointSigner(body, headers), from)) {
+          return refuse(-32600);
+        }
+        this.refundRecipients.set(from.toLowerCase(), to);
+        return answer({ result: { from: from.toLowerCase(), to: to.toLowerCase() } });
+      }
+      case 'confirms-another':
+        return answer({ result: { from, to: from } });
+      case 'lacks-method':
+        return refuse(-32601);
+      case 'does-not-answer':
+        return;
+      default: {
+        const _: never = this.delegationBehavior;
+      }
+    }
+  }
+}
+
+/** Returns the account that signed a request to a private endpoint. */
+export function recoverEndpointSigner(body: string, headers: IncomingHttpHeaders): Promise<Hex> {
+  const [, signature] = String(headers['x-flashbots-signature']).split(':');
+  return recoverMessageAddress({ message: keccak256(stringToHex(body)), signature: signature as Hex });
 }

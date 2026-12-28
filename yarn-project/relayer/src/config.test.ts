@@ -510,7 +510,14 @@ describe('relayer configuration', () => {
       process.env = env;
       try {
         return getConfigFromMappings(
-          pick(relayerConfigMappings, 'relayerExecutionRoute', 'relayerPrivateRpcUrl', 'relayerPrivateRpcFast'),
+          pick(
+            relayerConfigMappings,
+            'relayerExecutionRoute',
+            'relayerPrivateRpcUrl',
+            'relayerPrivateRpcFast',
+            'relayerPrivateRpcAuthKey',
+            'relayerPrivateRpcDelegateRefunds',
+          ),
         );
       } finally {
         process.env = originalEnv;
@@ -534,6 +541,26 @@ describe('relayer configuration', () => {
       const unset = { ...getConfigFromEnv({}), l1ChainId: chain.id, relayerMinProfitWei: 5n };
       const { route } = resolve(unset).sender!;
       expect(route).toMatchObject({ type: 'private', url: new SecretValue(relay), fast: true });
+    });
+
+    it('sends the refunds of Flashbots to the payee, and asks nothing about them of others', () => {
+      const flashbots = privateRoute('https://relay.flashbots.net/some-path');
+      expect(resolve(flashbots).sender!.route).toMatchObject({ refunds: { recipient: payee } });
+      expect(resolve(privateRoute(privateUrl)).sender!.route).toMatchObject({ refunds: undefined });
+    });
+
+    it('takes a key that is only for the private endpoint', () => {
+      const authKey = randomKey();
+      const { relayerPrivateRpcAuthKey } = getConfigFromEnv({ RELAYER_PRIVATE_RPC_AUTH_KEY: ` ${authKey.slice(2)}` });
+      const { route } = resolve({ ...privateRoute(privateUrl), relayerPrivateRpcAuthKey }).sender!;
+      expect(route).toMatchObject({ authKey: new SecretValue(authKey) });
+      expect(`${inspect(route)} ${JSON.stringify(route)}`).not.toContain(authKey.slice(2));
+    });
+
+    it('does not say a wrong key for the private endpoint', () => {
+      expect(() => getConfigFromEnv({ RELAYER_PRIVATE_RPC_AUTH_KEY: 'secret-key' })).toThrow(
+        /^(?!.*secret-key).*RELAYER_PRIVATE_RPC_AUTH_KEY is not a valid/,
+      );
     });
 
     it('does not execute because of a default', () => {
@@ -604,6 +631,26 @@ describe('relayer configuration', () => {
       ],
       ['an endpoint that is not used', { relayerPrivateRpcUrl: new SecretValue(privateUrl) }, /no effect/],
       ['the fast mode of an endpoint that is not used', { relayerPrivateRpcFast: true }, /RPC_FAST has no effect/],
+      [
+        'a key for an endpoint that is not used',
+        { relayerPrivateRpcAuthKey: new SecretValue(randomKey()) },
+        /AUTH_KEY has no effect/,
+      ],
+      [
+        'refunds of an endpoint that is not used',
+        { relayerPrivateRpcDelegateRefunds: false },
+        /DELEGATE_REFUNDS has no effect/,
+      ],
+      [
+        'refunds of an endpoint that is not of Flashbots',
+        { ...privateRoute(privateUrl), relayerPrivateRpcDelegateRefunds: true },
+        /DELEGATE_REFUNDS has no effect/,
+      ],
+      [
+        'the key of an account to sign the requests',
+        { ...privateRoute(privateUrl), relayerPrivateRpcAuthKey: new SecretValue(key) },
+        /RELAYER_PRIVATE_RPC_AUTH_KEY/,
+      ],
       ['turning off the fast mode of no endpoint', { relayerPrivateRpcFast: false }, /RPC_FAST has no effect/],
       ['an endpoint that is not a URL', privateRoute('secret-key'), /not an HTTP URL/],
       ['an endpoint with a password', privateRoute('https://user:secret-key@private.example'), /password/],

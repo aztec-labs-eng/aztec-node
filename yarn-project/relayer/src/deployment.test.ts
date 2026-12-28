@@ -1,7 +1,8 @@
 import { MockL2BlockSource } from '@aztec-labs/archiver/test';
 import { makeL1HttpTransport } from '@aztec-labs/ethereum/client';
+import { FakePrivateEndpoint } from '@aztec-labs/ethereum/test';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
-import { getDefaultConfig } from '@aztec-labs/foundation/config';
+import { SecretValue, getDefaultConfig } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
@@ -14,13 +15,15 @@ import { jest } from '@jest/globals';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { createPublicClient, padHex } from 'viem';
+import { type Hex, createPublicClient, padHex } from 'viem';
+import { privateKeyToAddress } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
 import { AllowedHosts } from './allowed-hosts.js';
 import { relayerConfigMappings } from './config.js';
 import { type NodeDeployment, verifyRelayVault } from './deployment.js';
 import { createRelayer } from './factory.js';
+import { IDENTITY_KEY_FILE } from './private-rpc-identity.js';
 import type { RelayerService } from './relayer-service.js';
 import type { RelayerSettings } from './settings.js';
 import { resolveRelaySettlementConfig } from './settlement-config.js';
@@ -135,6 +138,26 @@ describe('relayer deployment', () => {
   it('runs without executing requests', async () => {
     l1.setContract(vault, bindings);
     await waitForState(startRelayer({ sender: undefined }), 'running');
+  });
+
+  it('has a lasting identity for its private endpoint, whose gas refunds go to the payee', async () => {
+    l1.setContract(vault, bindings);
+    const endpoint = await FakePrivateEndpoint.start();
+    try {
+      const url = new SecretValue(endpoint.url);
+      const route = { type: 'private' as const, url, fast: true, refunds: { recipient: payee } };
+      for (let i = 0; i < 2; i++) {
+        await relayer?.stop();
+        await waitForState(startRelayer({ sender: { route, minProfitWei: 0n } }), 'running');
+        await retryFastUntil(() => endpoint.delegationRequests.length > i, 'the delegation of the gas refunds');
+      }
+      const key = (await readFile(join(dataDirectory, IDENTITY_KEY_FILE), 'utf-8')).trim();
+      const delegation = { from: privateKeyToAddress(key as Hex), to: payee.toChecksumString() };
+      expect(endpoint.delegationRequests).toEqual([delegation, delegation]);
+    } finally {
+      await relayer?.stop();
+      await endpoint.stop();
+    }
   });
 
   it('reports an L1 RPC that cannot simulate before there is any request, and recovers once it can', async () => {

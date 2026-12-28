@@ -60,6 +60,10 @@ export type RelayerConfig = {
   relayerPrivateRpcUrl?: SecretValue<string>;
   /** Whether the private endpoint can share the transactions with more builders and searchers. It can if it is not set. */
   relayerPrivateRpcFast?: boolean;
+  /** Key that signs the requests to the private endpoint. The relayer creates and keeps one if it is not set. */
+  relayerPrivateRpcAuthKey?: SecretValue<EthPrivateKey>;
+  /** Whether Flashbots should pay the gas refunds of that key to the payee. Defaults to only if the relayer created it. */
+  relayerPrivateRpcDelegateRefunds?: boolean;
   /** Least that the relayer has to earn with an execution, in wei. */
   relayerMinProfitWei?: bigint;
   /** When the relayer can execute a request. */
@@ -205,6 +209,21 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
       'Whether to ask the private endpoint for the fast mode of Flashbots Protect, which shares each transaction ' +
       'with all registered builders and with searchers in secure enclaves. True for the private route if it is not set.',
     // Not marked as a boolean, so that its flag takes a value and can turn it off.
+    parseEnv: booleanConfigHelper().parseEnv,
+  },
+  relayerPrivateRpcAuthKey: {
+    env: 'RELAYER_PRIVATE_RPC_AUTH_KEY',
+    description:
+      'Private key that signs the requests to the private endpoint, and identifies the relayer there. Use a new key ' +
+      'without funds, which no account of the node has. If it is not set, the relayer creates one and keeps it in ' +
+      'DATA_DIRECTORY.',
+    parseEnv: (val: string) => new SecretValue(parsePrivateKey('RELAYER_PRIVATE_RPC_AUTH_KEY', val)),
+  },
+  relayerPrivateRpcDelegateRefunds: {
+    env: 'RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS',
+    description:
+      'Whether to ask Flashbots to pay the gas refunds of the relayer to its payee, in place of whoever got them before. ' +
+      'If it is not set, only when RELAYER_PRIVATE_RPC_AUTH_KEY is not set either.',
     parseEnv: booleanConfigHelper().parseEnv,
   },
   relayerMinProfitWei: {
@@ -500,11 +519,17 @@ function parseExecutionAuthorityId(value: string, index: number): number {
 }
 
 function parsePrivateKey(env: EnvVar, value: string, index?: number): EthPrivateKey {
-  const { success, data } = ethPrivateKeySchema.safeParse(`0x${value.trim().replace(/^0x/, '')}`);
-  if (!success || !isOnCurve(data)) {
+  const key = tryParsePrivateKey(value);
+  if (!key) {
     throw new RelayerConfigError(`${describeSetting(env, index)} is not a valid private key.`);
   }
-  return data;
+  return key;
+}
+
+/** Returns undefined if the text is not the private key of an L1 account. */
+export function tryParsePrivateKey(value: string): EthPrivateKey | undefined {
+  const { success, data } = ethPrivateKeySchema.safeParse(`0x${value.trim().replace(/^0x/, '')}`);
+  return success && isOnCurve(data) ? data : undefined;
 }
 
 function isOnCurve(privateKey: EthPrivateKey): boolean {

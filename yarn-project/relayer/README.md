@@ -22,6 +22,8 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_EXECUTION_ROUTE` | `--relayer.relayerExecutionRoute` | | `private` by default, `ordinary` or `none`. Cannot be `ordinary` on mainnet. See [Routes](#routes) |
 | `RELAYER_PRIVATE_RPC_URL` | `--relayer.relayerPrivateRpcUrl` | | Endpoint of the `private` route, and rejected for the others. The relay of Flashbots by default on mainnet and Sepolia. Required on other L1 chains |
 | `RELAYER_PRIVATE_RPC_FAST` | `--relayer.relayerPrivateRpcFast` | | `true` by default for the `private` route: the fast mode of Flashbots Protect, which [shares the transactions with more](#fast-mode). Set it to `false` to turn that off. Rejected for the other routes |
+| `RELAYER_PRIVATE_RPC_AUTH_KEY` | `--relayer.relayerPrivateRpcAuthKey` | | Private key that [identifies the relayer](#identity-and-refunds) to that endpoint. The relayer creates and keeps one if it is not set. Rejected for the other routes |
+| `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS` | `--relayer.relayerPrivateRpcDelegateRefunds` | | Whether to ask Flashbots to pay the gas refunds of that key to the payee. If it is not set, only for a key that the relayer created. Rejected for the other routes |
 | `RELAYER_MIN_PROFIT_WEI` | `--relayer.relayerMinProfitWei` | | Required, except with the route `none`. Least that an execution has to earn after its gas and that of its settlement, in wei. See [What is worth it](#what-is-worth-it) |
 | `RELAYER_EXECUTION_TIMING` | `--relayer.relayerExecutionTiming` | | `l1-checkpoint` by default. `l2-block` and `mempool` execute earlier, and others can then make the relayer lose money. See [When a request is executed](#when-a-request-is-executed) |
 | `RELAYER_MAX_IN_FLIGHT_WEI` | `--relayer.relayerMaxInFlightWei` | | Required with the timings `l2-block` and `mempool`, and advisable with `l1-checkpoint`, which has no limit without it. Most that the relayer can have committed to executions at once, in wei. It is not a limit on what it can lose over time. See [What the relayer has in flight](#what-the-relayer-has-in-flight) |
@@ -548,8 +550,6 @@ The `L1RelaySender` chooses the account and the fees, decides if a call is worth
 
 The private endpoint gets each transaction with `eth_sendPrivateTransaction`, never with `eth_sendRawTransaction`. An ordinary RPC does not have the first method, so a wrong URL makes the request fail instead of showing the transaction to everyone. For the same reason, the URL cannot have the host and port of one of the `ETHEREUM_HOSTS` or `ETHEREUM_DEBUG_HOSTS`. On mainnet it has to use `https`. The request asks to include the transaction only in the next block, and to show nothing but its hash to searchers.
 
-Each request is signed with a key that the relayer creates when it starts, because Flashbots demands an identity. Flashbots pays gas fee refunds to that identity, so **those refunds are lost**.
-
 #### Fast mode
 
 Whoever sees the call before it is mined can copy it and earn the payment. `RELAYER_PRIVATE_RPC_FAST` changes who that is, as [Flashbots says](https://docs.flashbots.net/flashbots-protect/settings-guide#fast):
@@ -562,6 +562,29 @@ Whoever sees the call before it is mined can copy it and earn the payment. `RELA
 The fast mode reaches more blocks, since the transaction can be in the block of any of those builders. You then trust all of them not to copy the call or show it to others. Without it, a transaction only gets mined when Flashbots builds the block, so it can take more tries. **To turn it off, set `RELAYER_PRIVATE_RPC_FAST` to `false`.** An endpoint of someone else decides what this setting does, if anything.
 
 It also changes the MEV refunds. If a searcher earns something from a transaction, Flashbots gives back 50% of it in the fast mode and 90% without it, and the rest goes to the block.
+
+#### Identity and refunds
+
+Flashbots demands that each request is signed, and knows its sender by that key. It pays the gas refunds of the sender to it, and uses it for its statistics and to cancel transactions. The key is not that of the account that signs the transaction, and needs no funds. It is, in this order:
+
+1. `RELAYER_PRIVATE_RPC_AUTH_KEY`, if it is set. It cannot be the key of an account of the node.
+2. The one in the file `relayer-private-rpc-key` of `DATA_DIRECTORY`, which only its owner can read.
+3. A new one, which the relayer saves in that file. This only happens if there is no file.
+
+When the relayer starts, its log says the address of the key and where it comes from. **Back up the file, or keep the key in the variable.** To change it, set the variable, or move the file away for the relayer to create another one. The relayer never writes in a file that exists. If it cannot read it, or cannot save a new one, it logs an error, shows it in its status, and uses a temporary key until the node restarts, so that the executions go on.
+
+These refunds go to the payee, if Flashbots pays any:
+
+| Refund | How it goes to the payee |
+|---|---|
+| Gas, when a transaction could have been mined for less | The relayer asks once, when it starts, with [`flashbots_setFeeRefundRecipient`](https://docs.flashbots.net/flashbots-auction/advanced/rpc-endpoint#flashbots_setfeerefundrecipient). Flashbots does this for the key, not for each transaction |
+| MEV, when a searcher earns something from a transaction | Each request names the payee, for the share that Flashbots gives in that [mode](#fast-mode) |
+
+- **A key only has one recipient of gas refunds, wherever it is used, and the last request wins.** Flashbots has no way to look up who that is. So if you set `RELAYER_PRIVATE_RPC_AUTH_KEY`, the relayer warns and leaves it as it is. Set `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS` to `true` to send them to the payee instead. Relayers with different payees need different keys.
+- With `false`, the relayer never asks. The gas refunds then go to the key, or to whoever it delegated them to before. That does not change the MEV refunds.
+- If the request fails, or Flashbots confirms another recipient, the relayer warns, shows it in its status, and tries again after a minute, then after twice as long each time, up to an hour. Meanwhile the refunds go to the key. The executions, settlements and proofs do not wait for it, and nothing goes to another endpoint.
+- **Refunds are not income.** They depend on Flashbots, so no check of what an execution earns counts them, and no metric has them.
+- With an endpoint that is not `relay.flashbots.net` or `relay-sepolia.flashbots.net`, the relayer does none of this, and the endpoint decides what it does with refunds.
 
 ### What is worth it
 
@@ -975,7 +998,7 @@ While the relayer cannot read L1 or the store, all of them except `is_done` keep
 
 ### How to retire a relayer
 
-1. Set `RELAYER_EXECUTION_ROUTE` to `none` and restart the node, so that it does not execute more requests. Remove the settings that only matter for executions, which it rejects then: `RELAYER_PRIVATE_RPC_URL`, `RELAYER_PRIVATE_RPC_FAST`, `RELAYER_MAX_IN_FLIGHT_WEI` and `RELAYER_EXECUTION_TIMING`. If it collects the tips of a prover, stop that prover too.
+1. Set `RELAYER_EXECUTION_ROUTE` to `none` and restart the node, so that it does not execute more requests. Remove the settings that only matter for executions, which it rejects then: `RELAYER_PRIVATE_RPC_URL`, `RELAYER_PRIVATE_RPC_FAST`, `RELAYER_PRIVATE_RPC_AUTH_KEY`, `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS`, `RELAYER_MAX_IN_FLIGHT_WEI` and `RELAYER_EXECUTION_TIMING`. If it collects the tips of a prover, stop that prover too.
 2. Leave the relayer on, with its accounts and its data directory, until `aztec.relayer.settlement.is_done` has been 1 for an hour. A tip only counts once the proof that won it is final on L1, which takes about 15 minutes.
 3. To not wait for a week or for cheap gas, call `relayer_getPendingCollection` to see what is left and what it costs, and then [`relayer_collectPending`](#collecting-on-request). Call it again after what was `waiting` can be collected.
 

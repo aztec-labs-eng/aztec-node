@@ -1,9 +1,10 @@
 import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
 import { PROTECT_ENDPOINT_ID } from '@aztec-labs/ethereum/private-bundles';
-import { FakePrivateEndpoint, type PrivateEndpointBehavior } from '@aztec-labs/ethereum/test';
+import { FakePrivateEndpoint, type PrivateEndpointBehavior, recoverEndpointSigner } from '@aztec-labs/ethereum/test';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { type Hex, keccak256, numberToHex, recoverMessageAddress, stringToHex } from 'viem';
+import { type Hex, keccak256, numberToHex } from 'viem';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
 import { PrivateRelayTransport } from './relay-transport.js';
 
@@ -28,6 +29,7 @@ describe('PrivateRelayTransport', () => {
     state: { type: 'live' },
   };
   const { signal } = new AbortController();
+  const identity = privateKeyToAccount(generatePrivateKey());
 
   let endpoint: FakePrivateEndpoint;
   let transport: PrivateRelayTransport;
@@ -39,7 +41,8 @@ describe('PrivateRelayTransport', () => {
 
   afterEach(() => endpoint.stop());
 
-  const makeTransport = (fast = false) => new PrivateRelayTransport({ url: new SecretValue(endpoint.url), fast }, 300);
+  const makeTransport = (overrides: Partial<ConstructorParameters<typeof PrivateRelayTransport>[0]> = {}) =>
+    new PrivateRelayTransport({ url: new SecretValue(endpoint.url), fast: false, ...overrides }, () => identity, 300);
 
   /** Signs with an account whose journal has what it signs. */
   const sign = (bytes = serializedTransaction) => {
@@ -53,7 +56,7 @@ describe('PrivateRelayTransport', () => {
   const deliver = async (bytes?: Hex) => (await sign(bytes)).deliver(signal);
 
   it.each([false, true])('asks for one block and shows only the hash, with the fast mode set to %s', async fast => {
-    transport = makeTransport(fast);
+    transport = makeTransport({ fast });
     await expect(deliver()).resolves.toEqual({ status: 'accepted' });
     expect(endpoint.requests).toMatchObject([
       {
@@ -67,7 +70,26 @@ describe('PrivateRelayTransport', () => {
         ],
       },
     ]);
+    // Other endpoints may not take it.
+    expect(endpoint.requests[0].params[0].preferences).not.toHaveProperty('validity');
   });
+
+  it.each([
+    [false, 90],
+    [true, 50],
+  ])(
+    'asks Flashbots for its own share of the MEV refunds for the payee, with the fast mode set to %s',
+    async (fast, percent) => {
+      const payee = EthAddress.random();
+      transport = makeTransport({ fast, refunds: { recipient: payee } });
+      await expect(deliver()).resolves.toEqual({ status: 'accepted' });
+      expect(endpoint.requests[0].params[0].preferences).toEqual({
+        fast,
+        privacy: { hints: ['hash'] },
+        validity: { refund: [{ address: payee.toChecksumString(), percent }] },
+      });
+    },
+  );
 
   it('sends what it signed once, even if it is asked again', async () => {
     const signed = await sign();
@@ -76,18 +98,18 @@ describe('PrivateRelayTransport', () => {
     expect(endpoint.requests).toHaveLength(1);
   });
 
-  it('signs each request as the endpoint demands, always with the same account', async () => {
-    await deliver();
-    await deliver(`0x02${'cd'.repeat(300)}`);
-    const senders = await Promise.all(
-      endpoint.requests.map(async ({ body, headers }) => {
-        const [address, signature] = String(headers['x-flashbots-signature']).split(':') as [Hex, Hex];
-        const signer = await recoverMessageAddress({ message: keccak256(stringToHex(body)), signature });
-        expect(signer).toEqual(address);
-        return address;
-      }),
-    );
-    expect(senders[0]).toEqual(senders[1]);
+  it('signs the requests with its identity, whichever account sends the transaction', async () => {
+    const publishers = [1, 2].map(() => privateKeyToAccount(generatePrivateKey()));
+    for (const publisher of publishers) {
+      await deliver(
+        await publisher.signTransaction({ chainId: 1, type: 'eip1559', to: publisher.address, gas: 21_000n }),
+      );
+    }
+    expect(endpoint.requests).toHaveLength(2);
+    for (const { body, headers } of endpoint.requests) {
+      expect(String(headers['x-flashbots-signature'])).toMatch(new RegExp(`^${identity.address}:`));
+      await expect(recoverEndpointSigner(body, headers)).resolves.toEqual(identity.address);
+    }
   });
 
   it.each<[PrivateEndpointBehavior, string]>([

@@ -16,6 +16,7 @@ import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import type { DiscretionaryProofSource, EpochProvingJobSource } from '@aztec-labs/stdlib/interfaces/server';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
+import { join } from 'path';
 
 import { AccountClaims } from './account-claims.js';
 import { createArgsLookups } from './args-lookups.js';
@@ -45,6 +46,7 @@ import { OxideChain, type OxideChainDeps, type RelayerWorldState } from './oxide
 import { PartialProofs } from './partial-proofs.js';
 import { PayeeScreener } from './payee-screener.js';
 import { PendingRequests, type PendingTxSource, createWorthCheck } from './pending-requests.js';
+import { IDENTITY_KEY_FILE, PrivateRpcIdentity } from './private-rpc-identity.js';
 import { ProjectedWitnessFinder } from './projected-witnesses.js';
 import { ProofLatency } from './proof-latency.js';
 import { ProofPricer } from './proof-pricer.js';
@@ -206,6 +208,16 @@ export function createRelayer(
   });
   const screening =
     settings.screening && createScreening(settings.screening, { dateProvider, log: log.createChild('screening') });
+  const route = settings.sender?.route;
+  const identity =
+    route?.type === 'private'
+      ? new PrivateRpcIdentity({
+          route,
+          keyFile: join(config.dataDirectory!, IDENTITY_KEY_FILE),
+          dateProvider,
+          log: log.createChild('private-rpc-identity'),
+        })
+      : undefined;
   const createWorker = (senderConfig: RelaySenderConfig) => {
     const { appServers, oxide } = settings.lookups;
     const earlySource = appServers || oxide ? provingJobs : undefined;
@@ -242,7 +254,7 @@ export function createRelayer(
       spendLimit: inFlight,
       pending,
       checkpoints: timing === 'l1-checkpoint' ? blockSource : undefined,
-      transport: createRelayTransport(senderConfig.route, l1Client),
+      transport: createRelayTransport(senderConfig.route, l1Client, identity && (() => identity.getAccount())),
       minProfitWei: senderConfig.minProfitWei,
       maxSettlementGasPrice: settings.settlement.maxGasPrice,
       baseFees,
@@ -367,6 +379,7 @@ export function createRelayer(
   const components: RelayerComponent[] = [
     requestTracker,
     publisherPool,
+    ...compactArray([identity]),
     inFlight,
     follower,
     ...compactArray([execution?.pending, execution?.worker, execution?.earlyLookups, execution?.exitPlanner]),
@@ -386,7 +399,6 @@ export function createRelayer(
     resolveRelayerAccounts(config, reloaded);
   };
 
-  const route = settings.sender?.route;
   log.info(describeRelayRoute(route), {
     route: route?.type ?? 'none',
     fast: route?.type === 'private' ? route.fast : undefined,

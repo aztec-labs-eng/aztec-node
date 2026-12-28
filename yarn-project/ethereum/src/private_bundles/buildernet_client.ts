@@ -7,6 +7,7 @@ import { z } from 'zod';
 
 import { signEndpointRequest } from '../private_endpoint.js';
 import type { L1Builder } from './builder_settings.js';
+import { tryParseJson } from './signed_request.js';
 import type { EndpointDelivery } from './transport.js';
 
 const MAX_ANSWER_BYTES = 16 * 1024;
@@ -104,13 +105,5 @@ export class BuilderNetClient {
     return isRefusal
       ? { status: 'refused' as const, reason: `error ${code} (HTTP status ${status})` }
       : unknown(`error ${code}`);
-  }
-}
-
-function tryParseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
   }
 }
