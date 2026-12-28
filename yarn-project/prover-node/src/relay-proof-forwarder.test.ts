@@ -32,7 +32,7 @@ describe('RelayProofForwarderChecker', () => {
 
   const waitTenMinutes = () => jest.advanceTimersByTimeAsync(10 * 60_000);
 
-  it('goes on checking a forwarder until it can be used', async () => {
+  it('goes on checking a forwarder, whether it can be used or not', async () => {
     client.getCode.mockResolvedValue(undefined);
     await checker.start();
     await waitTenMinutes();
@@ -42,9 +42,17 @@ describe('RelayProofForwarderChecker', () => {
     await waitTenMinutes();
     expect(checker.wasVerified()).toBe(true);
 
-    client.getCode.mockClear();
+    client.getCode.mockResolvedValue(undefined);
     await waitTenMinutes();
-    expect(client.getCode).not.toHaveBeenCalled();
+    expect(checker.wasVerified()).toBe(false);
+  });
+
+  it('still expects to use a forwarder that it cannot read for a while', async () => {
+    client.getCode.mockResolvedValue(code);
+    await checker.start();
+    client.getCode.mockRejectedValue(new Error('No connection'));
+    await waitTenMinutes();
+    expect(checker.wasVerified()).toBe(true);
   });
 
   it('checks a forwarder again once it cannot be used any more', async () => {

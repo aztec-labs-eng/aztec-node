@@ -10,7 +10,7 @@ import { getAbiItem, getContract, toFunctionSelector } from 'viem';
 
 const SUBMIT_PROOF_SELECTOR = toFunctionSelector(getAbiItem({ abi: RollupAbi, name: 'submitEpochRootProof' })).slice(2);
 
-/** How long to wait before checking again a forwarder that cannot be used. */
+/** How often to check the forwarder in the background. */
 const CHECK_INTERVAL_MS = 60_000;
 
 /** The contract that records proofs in a relay vault, and what it has to be for. */
@@ -28,7 +28,8 @@ export type RelayProofForwarderCheck = { forwarder: EthAddress } | { problem: st
 
 /**
  * Checks that a relay proof forwarder is for the rollup and the vault of this node. The proofs go straight to the rollup
- * while it cannot be used, so it goes on checking until then.
+ * while it cannot be used. It goes on checking in the background, since the forwarder can be deployed later, and an L1
+ * reorg can take it back.
  */
 export class RelayProofForwarderChecker {
   private readonly checks: RunningPromise;
@@ -36,6 +37,8 @@ export class RelayProofForwarderChecker {
   private isVerified = false;
   /** The vault that the forwarder says that it is for. */
   private vault: string | undefined;
+  /** How many times it was read. */
+  private reads = 0;
   /** The last result that was logged, to not repeat it with each check. */
   private lastLogged: { problem: string | undefined } | undefined;
 
@@ -44,10 +47,10 @@ export class RelayProofForwarderChecker {
     private readonly forwarder: RelayProofForwarder,
     private readonly log: Logger,
   ) {
-    this.checks = new RunningPromise(() => this.checkUnlessVerified(), log, CHECK_INTERVAL_MS);
+    this.checks = new RunningPromise(() => this.checkInBackground(), log, CHECK_INTERVAL_MS);
   }
 
-  /** Checks the forwarder, and goes on doing so in the background while it cannot be used. Never throws. */
+  /** Checks the forwarder, and goes on doing so in the background. Never throws. */
   public async start(): Promise<void> {
     await this.check();
     this.checks.start();
@@ -67,21 +70,34 @@ export class RelayProofForwarderChecker {
    * transaction to an address without a contract succeeds without any effect. Never throws.
    */
   public async check(): Promise<RelayProofForwarderCheck> {
-    const { address } = this.forwarder;
-    let problem: string | undefined;
-    try {
-      problem = await this.findProblem();
-      this.isVerified = problem === undefined;
-    } catch (err) {
-      problem = `it could not be read: ${describeErrorWithoutUrls(err)}`;
-    }
+    const { problem } = await this.read();
     this.logChange(problem);
-    return problem === undefined ? { forwarder: address } : { problem };
+    return problem === undefined ? { forwarder: this.forwarder.address } : { problem };
   }
 
-  private async checkUnlessVerified(): Promise<void> {
-    if (!this.isVerified) {
-      await this.check();
+  private async checkInBackground(): Promise<void> {
+    const { problem, isNews } = await this.read();
+    if (isNews) {
+      this.logChange(problem);
+    }
+  }
+
+  /**
+   * Returns why the forwarder cannot be used, if so. That is not news if a later read started meanwhile, or if this one
+   * failed and the forwarder was verified before, since then it says nothing about the forwarder.
+   */
+  private async read(): Promise<{ problem: string | undefined; isNews: boolean }> {
+    const id = ++this.reads;
+    try {
+      const problem = await this.findProblem();
+      const isNews = id === this.reads;
+      if (isNews) {
+        this.isVerified = problem === undefined;
+      }
+      return { problem, isNews };
+    } catch (err) {
+      const problem = `it could not be read: ${describeErrorWithoutUrls(err)}`;
+      return { problem, isNews: id === this.reads && !this.isVerified };
     }
   }
 
