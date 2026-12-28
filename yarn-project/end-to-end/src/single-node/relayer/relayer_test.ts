@@ -121,6 +121,7 @@ export const RELAY_FEE_BPS = 1000n;
  */
 export class RelayerTest extends SingleNodeTestContext {
   public deployment!: RelayDeployment;
+  public manifest!: RelayManifest;
   public executor!: EthAddress;
   /** L1 side of the app. */
   public portal!: EthAddress;
@@ -140,7 +141,6 @@ export class RelayerTest extends SingleNodeTestContext {
 
   /** The first one is there after the setup. */
   private readonly operators: RelayerOperator[] = [];
-  private manifest!: RelayManifest;
   private appInstance!: ContractInstanceWithAddress;
   private depositReceipt!: TransactionReceipt;
   /** Timestamp of the first L2 block on which a request with the last deadline possible pays the protocol fee. */

@@ -139,6 +139,10 @@ function test_cmds {
         # Three backlog scenarios, each pausing production to fill the Inbox, run serially in one container.
         test_prefix="$prefix:TIMEOUT=25m"
         ;;
+      single-node/relayer/live_tests)
+        # Deploys about ten contracts on L2, one after the other, and then waits for proofs.
+        test_prefix="$prefix:TIMEOUT=25m"
+        ;;
       single-node/proving/long_proving_time)
         # The long-proving-time scenario waits out a multi-epoch prover delay.
         test_prefix="$prefix:TIMEOUT=15m"
