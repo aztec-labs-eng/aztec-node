@@ -695,14 +695,16 @@ It looks at each new L1 block, and starts to look for cheap gas when one of thes
 - What it is owed, settled or not, is worth `RELAYER_SETTLEMENT_AMOUNT_WEI`. That is the gas of its executions and its tips, without the fee of the protocol, as in `aztec.relayer.settlement.owed`.
 - The L2 block of one of its requests is older than `RELAYER_SETTLEMENT_MAX_AGE_S`.
 
-Then it sends a batch for the next L1 block if both of these are true, however old the requests are:
+Then it sends a batch if both of these are true for the next L1 block, however old the requests are:
 
 - **Its base fee is low**: at most the 10th percentile of those of the last 7,168 L1 blocks, which is about a day, or of all of them if the chain is shorter.
-- **The base fee and the priority fee together are at most `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`.** A transaction that replaces another one does not pay more than that either.
+- **The base fee and the priority fee together are at most `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`.**
 
-Payments do not expire, so nothing is lost if gas is expensive for long. The relayer logs a warning when it starts to wait for its highest price, and only an info message when it waits for a low base fee, which is usual. The ages come from what is on disk, so restarts do not reset them.
+The low base fee only matters when a transaction is sent. One that replaces another has higher fees, so if it stays in the mempool it can be mined later at a higher base fee, up to that same limit.
 
-**The L1 RPC needs `eth_feeHistory` for 1,024 blocks at a time, up to 7,168 blocks back.** The relayer reads it again about every 5 minutes. If the RPC does not have it or returns fewer blocks, the relayer does not settle or collect, logs why, and asks again after a minute. The executions go on.
+Payments do not expire, so nothing is lost if gas is expensive for long. The relayer logs an info message when it starts to wait for a low base fee, which is usual, and a warning if the base fee is low but gas still costs more than the limit. The ages come from what is on disk, so restarts do not reset them.
+
+**The L1 RPC needs `eth_feeHistory` for 1,024 blocks at a time, up to 7,168 blocks back.** The relayer reads it again about every 3 minutes. If the RPC does not have it or returns fewer blocks, the relayer does not settle or collect, logs why, and asks again after a minute. The executions go on.
 
 `settle` pays the payee at once, and leaves latency tips in the vault until someone calls `collect`. The worker calls it for each payee and prover of the operator, under the same conditions, also if someone else settled everything.
 
