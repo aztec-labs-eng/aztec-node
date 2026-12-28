@@ -45,6 +45,8 @@ describe('SettlementTracker', () => {
   let lookups: { l1: number; node: number };
   /** Requests in the last settlements of the vault. */
   let settledByOthers: Fr[];
+  /** First L1 blocks from which the settlements were read. */
+  let settledFrom: bigint[];
   let tracker: SettlementTracker;
 
   beforeEach(() => {
@@ -56,6 +58,7 @@ describe('SettlementTracker', () => {
     isL1StateOld = false;
     isVaultOpen = true;
     settledByOthers = [];
+    settledFrom = [];
     lookups = { l1: 0, node: 0 };
     chain = new TestL2Chain({ getRoots: () => Promise.resolve(roots) });
     const witnessFinder = new MessageWitnessFinder(chain);
@@ -67,6 +70,7 @@ describe('SettlementTracker', () => {
           },
           get: id => Promise.resolve(requests.get(id.toString())),
           getL2Tips: () => Promise.reject(new Error('Not needed without provers')),
+          getCommittedProofs: () => Promise.resolve([]),
           getFinalTimestamp: () => Promise.resolve(0n),
           setTipProver: () => Promise.resolve(),
           getIncompleteBlocks: () => Promise.resolve([]),
@@ -135,7 +139,10 @@ describe('SettlementTracker', () => {
       ethPerFeeAsset: 10n ** 12n,
       getOutboxRoot: (_: unknown, count: number) => Promise.resolve((!isL1StateOld && roots[count - 1]) || Fr.ZERO),
       isConsumed: (_: OutboxWitness) => Promise.resolve(false),
-      getSettledRequests: () => Promise.resolve(settledByOthers),
+      getSettledRequests: from => {
+        settledFrom.push(from);
+        return Promise.resolve(settledByOthers);
+      },
       simulateCalls,
     }) as Partial<CanonicalL1State> as CanonicalL1State;
 
@@ -212,6 +219,27 @@ describe('SettlementTracker', () => {
     expect(await mine()).toEqual([]);
     prove();
     expect(await mine()).toEqual([id.toString()]);
+  });
+
+  it('notices on the next L1 block that someone else settled a request', async () => {
+    const { id } = addExecuted();
+    prove();
+    expect(await mine()).toEqual([id.toString()]);
+    isVaultOpen = false;
+    settledByOthers = [id];
+    expect(await mine()).toEqual([]);
+  });
+
+  it('checks the requests again after a long time without L1, instead of reading the settlements of all of it', async () => {
+    const { id } = addExecuted();
+    prove();
+    expect(await mine()).toEqual([id.toString()]);
+    isVaultOpen = false;
+    settledFrom = [];
+    l1Block += 100_000n;
+    expect(await update()).toEqual([]);
+    // Many RPCs refuse to look for events in so many blocks.
+    expect(settledFrom.every(from => l1Block - from < 1_000n)).toBe(true);
   });
 
   it('settles on the next L1 block if the node saw the proof before the relayer did', async () => {

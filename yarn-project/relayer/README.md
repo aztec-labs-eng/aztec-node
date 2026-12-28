@@ -927,7 +927,7 @@ It answers at once with `accepted`, `already-running` or `nothing-to-collect`, a
 | `incomplete` | Something is left, and `blockers` says why. It gives up after 30 minutes without a transaction that works, after 5 that revert, or after 6 hours |
 | `interrupted` | The relayer stopped in the middle. It does not go on after a restart, but takes into account what it sent. Call it again |
 
-It ignores `RELAYER_SETTLEMENT_AMOUNT_WEI`, `RELAYER_SETTLEMENT_MAX_AGE_S`, `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` and the low base fee, so it does not need `eth_feeHistory` for a day of blocks. All the rest still applies: `L1_GAS_PRICE_MAX`, the simulation of each transaction, which has to pay the operator something, the screening, and the turns of the [accounts](#which-work-gets-an-account), where it counts as overdue. A batch does not wait for the one before to be final.
+It ignores `RELAYER_SETTLEMENT_AMOUNT_WEI`, `RELAYER_SETTLEMENT_MAX_AGE_S`, `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` and the low base fee, so it does not need `eth_feeHistory` for a day of blocks. All the rest still applies: `L1_GAS_PRICE_MAX`, the simulation of each transaction, which has to pay the operator something, the screening, and the turns of the [accounts](#which-work-gets-an-account), where it counts as overdue. A batch does not wait for the one before to be final, so after an L1 reorg one of them can revert and cost its gas.
 
 A request that is refused does not hold back the others. Once it ends, the relayer goes back to [its usual conditions](#when-it-settles). An L1 reorg can undo what it did, and then `collectible` has it again.
 

@@ -72,11 +72,19 @@ describe('settlement batches', () => {
     return Promise.resolve(isAccepted(ids) ? call : undefined);
   };
 
-  const build = async (selected = items) => {
+  const build = async (selected = items, hasToPayGas = true) => {
     const isOurs = (address: EthAddress) => address.equals(payee) || address.equals(otherPayee);
     const onRefused = ({ id }: ReadySettlement) => refused.push(id.toString());
     const canPay = (address: EthAddress) => !unpayable.some(other => other.equals(address));
-    const batch = await buildSettlementBatch(selected, { simulate, ethPerFeeAsset, vault, isOurs, canPay, onRefused });
+    const batch = await buildSettlementBatch(selected, {
+      simulate,
+      ethPerFeeAsset,
+      vault,
+      isOurs,
+      canPay,
+      hasToPayGas,
+      onRefused,
+    });
     return batch && { ...batch, ids: batch.items.map(({ id }) => id.toString()) };
   };
 
@@ -135,6 +143,13 @@ describe('settlement batches', () => {
   it('sends nothing if none pays for its share', async () => {
     times(3, () => addItem(ITEM_GAS - 1n));
     await expect(build()).resolves.toBeUndefined();
+  });
+
+  it('settles what does not pay for its share if it does not have to, but not what pays nothing', async () => {
+    const small = addItem(1n).id.toString();
+    const useless = addItem(0n).id.toString();
+    await expect(build(items, false)).resolves.toMatchObject({ ids: [small], income: 1n });
+    expect(refused).toEqual([useless]);
   });
 
   it('does not let requests that cost too much hold back those that pay', async () => {

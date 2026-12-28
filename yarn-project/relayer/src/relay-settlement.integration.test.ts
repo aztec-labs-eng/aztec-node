@@ -1565,6 +1565,85 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       await expect(collect()).resolves.toMatchObject({ state: 'finished' });
     });
 
+    it('settles again what an L1 reorg undoes while it runs', async () => {
+      const request = await addRequest('proof-only');
+      await prove();
+      await mine(5);
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
+      await act();
+      await mine();
+      await expect(isSettled(request)).resolves.toBe(true);
+      await l1.cheatCodes.reorg(1);
+      await l1.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
+      await mineOnly();
+      await expect(isSettled(request)).resolves.toBe(false);
+      await mine();
+      await expect(finishRun()).resolves.toMatchObject({ state: 'finished' });
+      await expect(isSettled(request)).resolves.toBe(true);
+      await expect(getTokens(l1, prover)).resolves.toEqual(1_000n * AZTEC);
+    });
+
+    it('goes on with the next batch as soon as a block has one that it had to send again', async () => {
+      await restart({ maxBatchItems: 1 });
+      const [first, second] = [await addRequest('proof-only'), await addRequest('proof-only')];
+      await prove();
+      await mine(5);
+      dropsTransactions = true;
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
+      await act();
+      await mine();
+      dropsTransactions = false;
+      await mine(4);
+      const isFirstMined = getCollection().run!.transactions.some(
+        ({ state, isFinal }) => state === 'included' && !isFinal,
+      );
+      expect(isFirstMined).toBe(true);
+      await expect(Promise.all([first, second].map(isSettled))).resolves.toEqual([true, true]);
+    });
+
+    it('starts although the operator asks in the middle of a pass', async () => {
+      await addRequest('proof-only');
+      await prove();
+      await mine(5);
+      let started: Promise<unknown> | undefined;
+      isFailing = ({ method }) => {
+        started ??= method === 'eth_getBalance' || method === 'eth_call' ? stack.worker.collectPending() : undefined;
+        return false;
+      };
+      await mine();
+      await expect(started).resolves.toEqual({ status: 'accepted' });
+      await stack.worker.sync();
+      expect(recorded.size).toEqual(1);
+    });
+
+    it('runs once however close the calls are', async () => {
+      await addRequest('proof-only');
+      await prove();
+      await mine(5);
+      jest.spyOn(stack.store, 'setCollectionRun').mockResolvedValue();
+      const calls: ReturnType<SettlementWorker['collectPending']>[] = [];
+      for (let i = 0; i < 20; i++) {
+        calls.push(stack.worker.collectPending());
+        await Promise.resolve();
+      }
+      const accepted = (await Promise.all(calls)).filter(({ status }) => status === 'accepted');
+      expect(accepted).toHaveLength(1);
+    });
+
+    it('remembers after a restart that it gave up while L1 was down', async () => {
+      await addRequest('proof-only');
+      await prove();
+      await mine(5);
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
+      isFailing = () => true;
+      await stack.worker.sync();
+      dateProvider.setTime(dateProvider.now() + HOUR_S * 1000);
+      await stack.worker.sync();
+      isFailing = () => false;
+      await restart();
+      expect(getCollection().run).toMatchObject({ state: 'incomplete', endedAt: expect.any(Number) });
+    });
+
     it('says again what is owed if an L1 reorg undoes a collection', async () => {
       const request = await addRequest('proof-only');
       await prove();
@@ -1668,6 +1747,52 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
         chain.provenBlock = chain.length;
         await mine();
         expect(getCollection()).toMatchObject({ completion: 'pending', isComplete: true });
+      });
+
+      it('never says that it is done while it finds again a tip that it dropped', async () => {
+        await restart({ maxRequests: 1 });
+        await addRequest('proof-only');
+        await addRequest('execution', { relayTip: 5_000n * AZTEC });
+        await prove();
+        for (let i = 0; i < 6; i++) {
+          await mineOnly();
+          await retryFastUntil(async () => {
+            await stack.worker.sync();
+            expect(getCollection().completion).not.toEqual('done');
+            return getCollection().l1Block?.number === (await l1.publicClient.getBlockNumber({ cacheTime: 0 }));
+          }, 'the worker to see the block');
+        }
+        expect(getCollection()).toMatchObject({ collectible: { settlements: { count: 1 } } });
+      });
+
+      it('does not say that it is done if a prover committed to blocks that the relayer does not have yet', async () => {
+        await addRequest('execution');
+        await mine();
+        expect(getCollection()).toMatchObject({ completion: 'done' });
+        await stack.store.commitToProof({
+          prover,
+          fromCheckpoint: CheckpointNumber(1),
+          toCheckpoint: CheckpointNumber(2),
+        });
+        await mine();
+        expect(getCollection()).toMatchObject({ completion: 'unknown', isComplete: false });
+      });
+
+      it('is not done from the moment in which there is something new', async () => {
+        await mine();
+        expect(getCollection()).toMatchObject({ completion: 'done' });
+        await addExecuted();
+        expect(getCollection().completion).not.toEqual('done');
+      });
+
+      it('says that an account cannot pay for the gas limit of a transaction', async () => {
+        await addRequest('proof-only');
+        await prove();
+        await mine(5);
+        const { baseFeePerGas } = await l1.publicClient.getBlock();
+        await l1.cheatCodes.setBalance(accounts[0], 100_000n * (baseFeePerGas! + parseGwei('2')));
+        await mine();
+        expect(getWaiting()).toMatchObject({ 'no-funds': { count: 1 } });
       });
 
       it('says that no account can pay for a transaction', async () => {

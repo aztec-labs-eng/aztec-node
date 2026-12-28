@@ -184,6 +184,7 @@ export class SettlementWorker implements RelayerComponent {
     }
     if (this.startingManual) {
       await this.startingManual;
+      return { status: 'already-running' };
     }
     if (this.manual?.isRunning) {
       return { status: 'already-running' };
@@ -191,20 +192,29 @@ export class SettlementWorker implements RelayerComponent {
     if (!this.hasWork()) {
       return { status: 'nothing-to-collect' };
     }
-    const manual = ManualCollection.start(this.deps.dateProvider.now(), this.deps.pool.attempts.getAttempts());
-    // Saved first, so that a restart can tell the operator that it was interrupted.
-    this.startingManual = this.deps.tracker.requests.setCollectionRun(manual.toSaved()).finally(() => {
+    this.startingManual = this.startManual().finally(() => {
       this.startingManual = undefined;
     });
     await this.startingManual;
+    return { status: 'accepted' };
+  }
+
+  private async startManual(): Promise<void> {
+    const { tracker, settlements, pool, dateProvider, log } = this.deps;
+    const manual = ManualCollection.start(dateProvider.now(), pool.attempts.getAttempts());
+    // Saved first, so that a restart can tell the operator that it was interrupted.
+    await tracker.requests.setCollectionRun(manual.toSaved());
+    if (!this.running) {
+      throw new Error('The relayer stopped');
+    }
     this.manual = manual;
-    this.deps.settlements.recheckAll();
+    settlements.recheckAll();
     if (this.l1) {
       this.l1.isDone = false;
     }
-    this.deps.log.info('Collecting all that the vault owes, also what is worth less than its gas');
-    void this.running?.trigger();
-    return { status: 'accepted' };
+    log.info('Collecting all that the vault owes, also what is worth less than its gas');
+    // Only fails if the relayer stops before, which interrupts the collection.
+    this.running.trigger().catch(() => {});
   }
 
   /** Has to be called after each change to the store of requests. */
@@ -235,11 +245,19 @@ export class SettlementWorker implements RelayerComponent {
 
   private getSummary(): CollectionSummary {
     const { summary, problems, facts } = this;
+    const { settlements, dateProvider } = this.deps;
     if (!this.running || !summary || !facts) {
       return makeUnknownCollection(problems.length > 0 ? problems : ['The relayer has not read L1 yet']);
     }
-    const isOld = this.deps.dateProvider.now() - facts.readAt > MAX_FACTS_AGE_MS;
-    const all = [...problems, ...summary.problems, ...(isOld ? ['The relayer has not read L1 for some minutes'] : [])];
+    const isOld = dateProvider.now() - facts.readAt > MAX_FACTS_AGE_MS;
+    // Something new makes no difference to what is already pending.
+    const isOutdated = summary.completion === 'done' && settlements.hasChanges;
+    const all = [
+      ...problems,
+      ...summary.problems,
+      ...(isOld ? ['The relayer has not read L1 for some minutes'] : []),
+      ...(isOutdated ? ['The relayer has more requests to check'] : []),
+    ];
     return all.length > 0 ? { ...summary, completion: 'unknown', isComplete: false, problems: all } : summary;
   }
 
@@ -258,6 +276,8 @@ export class SettlementWorker implements RelayerComponent {
   private async runPass(): Promise<void> {
     await this.runStep('follow the transactions to the vault', () => this.followAttempts());
     this.endManualIfOverdue();
+    // Does not need L1, which can be why it ended.
+    await this.runStep('save how a collection ended', () => this.saveManualEnd());
     const hasState = await this.runStep('read L1', () => this.updateState());
     const { l1 } = this;
     const { settlements, sender } = this.deps;
@@ -326,9 +346,14 @@ export class SettlementWorker implements RelayerComponent {
     if (manual && isChecked && hasBalances) {
       this.endManualIfDone(manual);
     }
-    await run('save how a collection ended', () => this.saveManualEnd());
+    await run('save how a collection ended', async () => {
+      await this.saveManualEnd();
+      return false;
+    });
     sender.endPass();
-    l1.isDone = !hasMore;
+    // The operator may have asked to collect in the middle of the pass.
+    const hasNewManual = this.manual?.isRunning && !this.manual.isReady;
+    l1.isDone = !hasMore && !hasNewManual;
   }
 
   private getErrors(steps: string[]): string[] {
@@ -394,13 +419,12 @@ export class SettlementWorker implements RelayerComponent {
     this.endManual(manual, owed.length === 0 && balances.length === 0 ? 'finished' : 'incomplete');
   }
 
-  private async saveManualEnd(): Promise<boolean> {
+  private async saveManualEnd(): Promise<void> {
     const { manual } = this;
     if (manual && !manual.isRunning && !manual.isEndSaved) {
       await this.deps.tracker.requests.setCollectionRun(manual.toSaved());
       manual.isEndSaved = true;
     }
-    return false;
   }
 
   private async runStep(name: string, step: () => Promise<void>): Promise<boolean> {
@@ -446,8 +470,9 @@ export class SettlementWorker implements RelayerComponent {
       if (attempt.state.type === 'mined' && !this.seenMined.has(attempt.hash)) {
         this.seenMined.add(attempt.hash);
         settlements.recheckReady();
-      } else if (attempt.state.type !== 'mined') {
-        this.seenMined.delete(attempt.hash);
+      } else if (attempt.state.type !== 'mined' && this.seenMined.delete(attempt.hash)) {
+        // An L1 reorg undid it, so what it settled is owed again.
+        settlements.recheckAll();
       }
     }
 

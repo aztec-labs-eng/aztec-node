@@ -149,8 +149,16 @@ export class VaultSender {
     }: { maxGasPrice: bigint; maxBaseFee: bigint; priority: VaultPriority; canFollowMined?: boolean },
   ): Promise<VaultSlot | 'busy' | 'expensive' | 'not-low'> {
     const { pool, claims } = this.deps;
-    const isDone = ({ state: outcome }: L1Attempt) =>
-      canFollowMined && outcome.type === 'mined' && outcome.blockNumber <= state.block.number;
+    const isMined = ({ state: outcome }: L1Attempt) =>
+      outcome.type === 'mined' && outcome.blockNumber <= state.block.number;
+    const mined = new Set(
+      pool.attempts
+        .getAttempts()
+        .filter(isMined)
+        .map(({ hash }) => hash),
+    );
+    const isDone = (attempt: L1Attempt) =>
+      canFollowMined && (isMined(attempt) || (attempt.state.type === 'displaced' && mined.has(attempt.state.winner)));
     const [done, pending] = partition(this.getPending(task), isDone);
     if (this.isInFlight(task, pending)) {
       this.forget(task);
@@ -259,7 +267,8 @@ export class VaultSender {
       return 'gas-price-limit';
     }
     const balances = await Promise.all(this.getUsableAccounts().map(account => state.getBalance(account.toString())));
-    return balances.some(balance => balance >= VAULT_GAS.collect.least * gasPrice) ? undefined : 'no-funds';
+    const least = computeVaultGasLimit(VAULT_GAS.collect.least) * gasPrice;
+    return balances.some(balance => balance >= least) ? undefined : 'no-funds';
   }
 
   private async trySend(

@@ -101,6 +101,7 @@ export type SettlementTrackerDeps = {
       | 'getAll'
       | 'get'
       | 'getL2Tips'
+      | 'getCommittedProofs'
       | 'getFinalTimestamp'
       | 'setTipProver'
       | 'getIncompleteBlocks'
@@ -242,7 +243,8 @@ export class SettlementTracker {
       // Only now, so that the other requests do not wait for them.
       throw failedBlocks[0];
     }
-    return due.length > MAX_CHECKS_PER_PASS;
+    // What it learned can change the store, such as when it finds again a tip that it had dropped.
+    return due.length > MAX_CHECKS_PER_PASS || this.changed.size > 0;
   }
 
   /**
@@ -289,20 +291,29 @@ export class SettlementTracker {
   }
 
   /**
-   * Whether the operator may have won latency tips in blocks that the store does not have yet, because the node or the
-   * relayer are behind L1.
+   * Whether the operator may win latency tips, or have won them, in blocks that the store does not have yet, because the
+   * node or the relayer are behind.
    */
   public async mayMissTips(state: CanonicalL1State): Promise<boolean> {
     if (this.provers.size === 0) {
       return false;
     }
     const { blockSource, tracker } = this.deps;
+    const { proposed } = await tracker.requests.getL2Tips();
+    const proofs = await tracker.requests.getCommittedProofs();
+    if (proofs.length > 0) {
+      const checkpoint = (await blockSource.getBlockData({ number: proposed.number }))?.checkpointNumber ?? 0;
+      const hasAll = proposed.number >= (await blockSource.getBlockNumber());
+      if (proofs.some(({ toCheckpoint }) => toCheckpoint > checkpoint || (toCheckpoint === checkpoint && !hasAll))) {
+        return true;
+      }
+    }
     const provenBlock = await blockSource.getBlockNumber({ tag: 'proven' });
     if (!provenBlock) {
       // Nothing is proven for the node, so all the proofs of L1 are new.
       return this.hasOwnProof(0, state);
     }
-    if ((await tracker.requests.getL2Tips()).proposed.number < provenBlock) {
+    if (proposed.number < provenBlock) {
       return true;
     }
     const data = await blockSource.getBlockData({ number: provenBlock });
@@ -345,19 +356,21 @@ export class SettlementTracker {
     }
   }
 
-  /** Checks again the requests that someone settled since the last time, so that what they paid is not counted twice. */
+  /** Takes out the requests that someone settled since the last time, so that what they paid is not counted twice. */
   private async recheckSettled(state: CanonicalL1State): Promise<void> {
     const { number } = state.block;
-    if (![...this.requests.values()].some(({ ready }) => ready)) {
-      this.settledUntil = number;
-      return;
-    }
     const oldest = number > REORG_BLOCKS ? number - REORG_BLOCKS : 0n;
-    const settled = await state.getSettledRequests(minBigint(this.settledUntil ?? number, oldest));
-    for (const id of settled) {
-      const request = this.requests.get(id.toString());
-      if (request?.ready) {
-        request.checkAtMs = 0;
+    if (this.settledUntil !== undefined && this.settledUntil < oldest) {
+      // Many RPCs do not look for events in that many blocks.
+      this.recheckReady();
+    } else if ([...this.requests.values()].some(({ ready }) => ready)) {
+      for (const id of await state.getSettledRequests(oldest)) {
+        const request = this.requests.get(id.toString());
+        if (request?.ready) {
+          request.ready = undefined;
+          request.waitsFor = 'not-checked';
+          request.checkAtMs = 0;
+        }
       }
     }
     this.settledUntil = number;
