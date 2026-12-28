@@ -238,8 +238,14 @@ expect_failure "limit of an earlier version" "RELAYER_MAX_EXPOSURE_WEI does not 
   scheduler <<< 'node: { node: { relayer: { env: { RELAYER_MAX_EXPOSURE_WEI: "1000" } } } }'
 expect_failure "secret in the values" "relayer.env.RELAYER_SCREENING_API_KEY can hold a secret" \
   scheduler <<< 'node: { node: { relayer: { env: { RELAYER_SCREENING_API_KEY: "abc" } } } }'
-expect_failure "key of the proof bundles in the values" "relayer.env.RELAYER_PROOF_BUNDLES_AUTH_KEY can hold a secret" \
-  scheduler <<< 'node: { node: { relayer: { env: { RELAYER_PROOF_BUNDLES_AUTH_KEY: "abc" } } } }'
+expect_failure "key for an L1 builder in the values" "L1_BUILDER_SOME_1_AUTH_KEY can hold a secret" \
+  <<< 'node: { node: { env: { L1_BUILDER_SOME_1_AUTH_KEY: "abc" } } }'
+expect_failure "URL of an L1 builder in the values of the network" "L1_BUILDER_SOME_1_URL can hold a secret" \
+  scheduler <<< 'global: { aztecEnv: { L1_BUILDER_SOME_1_URL: "http://builder.invalid" } }'
+expect_failure "URL of an L1 builder in the settings of the relayer" "L1_BUILDER_SOME_1_URL can hold a secret" \
+  scheduler <<< 'node: { node: { relayer: { env: { L1_BUILDER_SOME_1_URL: "http://builder.invalid" } } } }'
+expect_node "the other settings of an L1 builder in the values" '.env.L1_BUILDER_SOME_1_USES == "joint"' \
+  scheduler <<< 'node: { node: { env: { L1_BUILDER_SOME_1_USES: "joint" } } }'
 expect_failure "secret in the values, with the relayer off" "relayer.env.RELAYER_PRIVATE_RPC_URL can hold a secret" \
   scheduler <<< 'node: { node: { relayer: { enabled: false, partialProofs: { enabled: false }, env: { RELAYER_PRIVATE_RPC_URL: "http://private.invalid" } } } }'
 expect_failure "secret without a name" "Add the name of that Secret to node.envFrom.secrets" \

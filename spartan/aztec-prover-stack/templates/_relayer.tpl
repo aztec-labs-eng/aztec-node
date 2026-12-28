@@ -24,7 +24,11 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- if hasPrefix "RELAYER_" $key -}}{{- fail (printf "set %s through node.relayer, not through node.env or global.aztecEnv, which the chart does not check" $key) -}}{{- end -}}
 {{- end -}}
 
-{{- $secrets := list "RELAYER_PUBLISHER_PRIVATE_KEYS" "RELAYER_PRIVATE_RPC_URL" "RELAYER_SCREENING_URL" "RELAYER_SCREENING_API_KEY" "RELAYER_PROOF_BUNDLES_URL" "RELAYER_PROOF_BUNDLES_AUTH_KEY" -}}
+{{- range $key := keys (mergeOverwrite (dict) $env ($r.env | default dict)) | sortAlpha -}}
+{{- if regexMatch "^L1_BUILDER_.*_(URL|AUTH_KEY)$" $key -}}{{- fail (printf "%s can hold a secret. Put it in a Kubernetes Secret, and add the name of that Secret to node.envFrom.secrets" $key) -}}{{- end -}}
+{{- end -}}
+
+{{- $secrets := list "RELAYER_PUBLISHER_PRIVATE_KEYS" "RELAYER_PRIVATE_RPC_URL" "RELAYER_SCREENING_URL" "RELAYER_SCREENING_API_KEY" -}}
 {{- $managed := list "RELAYER_ENABLED" "RELAYER_VAULT_ADDRESS" "RELAYER_EXECUTION_ROUTE" "RELAYER_PARTIAL_PROOFS_ENABLED" "RELAYER_PAYEE_ADDRESS" "RELAYER_PUBLISHER_ADDRESSES" "RELAYER_MIN_PROFIT_WEI" "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI" "RELAYER_PARTIAL_PROOFS_PROVING_TIME_S" -}}
 {{- range $key := keys ($r.env | default dict) | sortAlpha -}}
 {{- if not (hasPrefix "RELAYER_" $key) -}}{{- fail (printf "relayer.env.%s is not a setting of the relayer. Set it in node.env" $key) -}}{{- end -}}
