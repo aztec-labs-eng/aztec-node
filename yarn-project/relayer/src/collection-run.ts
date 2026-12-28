@@ -1,5 +1,6 @@
 import { type L1Attempt, isIrreversibleAttempt } from '@aztec-labs/ethereum/l1-attempts';
 import { compactArray } from '@aztec-labs/foundation/collection';
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { CollectionRun } from '@aztec-labs/stdlib/interfaces/server';
 import type { Hex } from 'viem';
@@ -21,7 +22,7 @@ type RunTransaction = CollectionRun['transactions'][number];
 
 /**
  * A collection that the operator asked for: what it includes, what it sent, and when it ends. It only settles the requests
- * that could be settled when it started, so that new ones do not make it go on.
+ * that could be settled when it started and the tips that the store had no room for, so that new ones do not prolong it.
  */
 export class ManualCollection {
   public state: CollectionRun['state'];
@@ -74,6 +75,12 @@ export class ManualCollection {
   public setScope(ready: ReadySettlement[]): void {
     this.scope = new Set(ready.map(({ id }) => id.toString()));
     this.left = this.scope.size;
+  }
+
+  /** Adds requests that it found again because it runs. That is progress, even if others have settled them. */
+  public addToScope(ids: Fr[], now: number): void {
+    ids.forEach(id => this.scope?.add(id.toString()));
+    this.lastProgressMs = now;
   }
 
   public includes({ id }: Pick<ReadySettlement, 'id'>): boolean {

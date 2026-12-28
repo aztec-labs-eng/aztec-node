@@ -165,12 +165,23 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
     }
   }
 
-  /** Reads again a block with latency tips that the store had no room for, now that a prover of the operator won them. */
-  public async restoreTips({ blockNumber }: IncompleteBlock, prover: EthAddress): Promise<void> {
+  /**
+   * Reads again a block with latency tips that the store had no room for, now that a prover of the operator won them, and
+   * saves those that have room.
+   * @returns The requests that it saved, or undefined if the node does not have the block.
+   */
+  public async restoreTips(
+    { blockNumber }: Pick<IncompleteBlock, 'blockNumber'>,
+    prover: EthAddress,
+  ): Promise<Fr[] | undefined> {
     const { store, deployment } = this.getOpen();
     const block = await this.deps.blockSource.getBlock({ number: blockNumber });
     if (!block) {
-      throw new Error(`The node does not have L2 block ${blockNumber}, with latency tips that the operator won`);
+      this.log.warn(`The node does not have L2 block ${blockNumber}, with latency tips that the operator won`, {
+        blockNumber,
+        prover,
+      });
+      return undefined;
     }
     const won: CapturedRequest[] = [];
     for (const [txIndexInBlock, effects] of block.body.txEffects.entries()) {
@@ -179,8 +190,10 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
         won.push(toCapturedRequest(request, effects, txIndexInBlock, getPayloadWithoutTx(request)));
       }
     }
-    await store.completeBlock(block, won, prover);
-    this.log.info(`Found again ${won.length} latency tips of L2 block ${blockNumber}`, { blockNumber, prover });
+    const saved = await store.completeBlock(block, won, prover);
+    const context = { blockNumber, prover, total: won.length };
+    this.log.info(`Found again ${saved.length} latency tips of L2 block ${blockNumber}`, context);
+    return saved;
   }
 
   /** Only for the block stream. */

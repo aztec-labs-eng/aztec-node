@@ -165,18 +165,22 @@ describe('RelayRequestTracker', () => {
 
     const [incomplete] = await tracker.requests.getIncompleteBlocks();
     expect(incomplete).toEqual({ blockNumber: block.number, checkpoint: block.checkpointNumber });
-    await tracker.restoreTips(incomplete, prover);
-    await start({ limits, proverIds: [] });
-    await expect(tracker.requests.getIncompleteBlocks()).resolves.toMatchObject([{ blockNumber: 2 }]);
-    for (const [txIndexInBlock, { core }] of tips.entries()) {
+    // It has room for one at a time, and the highest goes first.
+    for (const txIndexInBlock of [1, 0]) {
+      const { core } = tips[txIndexInBlock];
+      await expect(tracker.restoreTips(incomplete, prover)).resolves.toEqual([getId(core)]);
+      await expect(tracker.requests.countDeferredBlocks()).resolves.toEqual({ available: txIndexInBlock, missing: 0 });
+      await start({ limits, proverIds: [] });
       await expect(getRequest(core)).resolves.toMatchObject({
         core,
         tipProver: prover,
         inclusion: { blockNumber: block.number, txIndexInBlock, messageIndexInTx: 0 },
       });
+      await expect(tracker.requests.getProvers()).resolves.toEqual([prover]);
+      await tracker.requests.forget([getId(core)]);
     }
+    await expect(tracker.requests.getIncompleteBlocks()).resolves.toMatchObject([{ blockNumber: 2 }]);
     await expect(getRequest(call.core)).resolves.toBeUndefined();
-    await expect(tracker.requests.getProvers()).resolves.toEqual([prover]);
   });
 
   it('only keeps the tips of proofs of a prover of the operator', async () => {

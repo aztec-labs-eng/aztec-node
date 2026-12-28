@@ -80,6 +80,8 @@ export type RelayRequest = {
    * checkpoint. Then nobody drops it. Says nothing about its execution, which others can still do.
    */
   tipProver?: EthAddress;
+  /** Whether the store had no room for its latency tip, and only remembers its L2 block. `tipProver` is unset then. */
+  isTipDeferred?: boolean;
   /** Whether all its deadlines are before the last final L2 block. */
   expired: boolean;
 };
@@ -170,13 +172,15 @@ export const StoredRelayRequestSchema: ZodFor<StoredRelayRequest> = z
     /** What earlier versions had instead, for executions and for tips. */
     retained: optional(z.boolean()),
     tipProver: optional(schemas.EthAddress),
+    isTipDeferred: optional(z.boolean()),
     expired: z.boolean(),
   })
   .transform(({ attempted, retained, ...request }) => ({ ...request, attempted: attempted ?? retained ?? false }));
 
 /** Converts a request to what is serialized under its ID. Its fields always have the same order. */
 export function toStoredRequest(request: RelayRequest) {
-  const { core, messageHash, txHash, inclusion, anchorTimestamp, payload, attempted, tipProver, expired } = request;
+  const { core, messageHash, txHash, inclusion, anchorTimestamp, payload, attempted, expired } = request;
+  const { tipProver, isTipDeferred } = request;
   return {
     core: relayCoreToFields(core),
     messageHash,
@@ -186,6 +190,7 @@ export function toStoredRequest(request: RelayRequest) {
     payload,
     attempted,
     tipProver,
+    isTipDeferred,
     expired,
   };
 }

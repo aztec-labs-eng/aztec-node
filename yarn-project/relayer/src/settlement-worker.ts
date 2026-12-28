@@ -202,6 +202,7 @@ export class SettlementWorker implements RelayerComponent {
   private async startManual(): Promise<void> {
     const { tracker, settlements, pool, dateProvider, log } = this.deps;
     const manual = ManualCollection.start(dateProvider.now(), pool.attempts.getAttempts());
+    await tracker.requests.retryMissingBlocks();
     // Saved first, so that a restart can tell the operator that it was interrupted.
     await tracker.requests.setCollectionRun(manual.toSaved());
     if (!this.running) {
@@ -237,6 +238,8 @@ export class SettlementWorker implements RelayerComponent {
       'transaction-pending',
       'gas-price-limit',
       'no-funds',
+      'deferred',
+      'block-missing',
     ];
     return (
       !isComplete || !collectible || collectible.amount > 0n || waiting.some(({ reason }) => canChange.includes(reason))
@@ -333,18 +336,32 @@ export class SettlementWorker implements RelayerComponent {
     if (manual && !manual.isReady && isChecked && !hasMoreToCheck) {
       manual.setScope(settlements.getReady());
     }
+    let hasRestored = false;
+    if (manual?.isReady) {
+      await run('read again the L2 blocks of latency tips', async () => {
+        const found = await settlements.restoreDeferred(signal);
+        if (found) {
+          manual.addToScope(found, this.deps.dateProvider.now());
+        }
+        return (hasRestored = found !== undefined);
+      });
+    }
     let hasMoreToSettle = false;
     const canSettle = await run(
       'settle requests',
       async () => (hasMoreToSettle = await this.settle(state, getFinalState)),
     );
     // The settlements of a collection add to the balances, so it waits for them, but not for those that fail.
-    if (!(manual && canSettle && (hasMoreToSettle || this.getManualCandidates(manual).length > 0))) {
+    const hasToWait = hasRestored || hasMoreToSettle || (manual && this.getManualCandidates(manual).length > 0);
+    if (!(manual && canSettle && hasToWait)) {
       await run('collect from the vault', () => this.collect(state));
     }
     this.updateSummary();
-    if (manual && isChecked && hasBalances) {
-      this.endManualIfDone(manual);
+    if (manual && isChecked && hasBalances && !hasMoreToCheck) {
+      await run('see if a collection ended', async () => {
+        await this.endManualIfDone(manual);
+        return false;
+      });
     }
     await run('save how a collection ended', async () => {
       await this.saveManualEnd();
@@ -388,12 +405,12 @@ export class SettlementWorker implements RelayerComponent {
   }
 
   /** Ends a collection that has nothing else to do. */
-  private endManualIfDone(manual: ManualCollection): void {
-    const { settlements, sender } = this.deps;
+  private async endManualIfDone(manual: ManualCollection): Promise<void> {
+    const { settlements, sender, tracker } = this.deps;
     const claims = settlements.getClaims().filter(claim => claim.id && manual.includes({ id: claim.id }));
     const owed = claims.filter(({ waitsFor, ready }) => ready || waitsFor !== 'not-final');
     manual.setLeft(owed.length);
-    for (const step of ['settle requests', 'collect from the vault']) {
+    for (const step of ['read again the L2 blocks of latency tips', 'settle requests', 'collect from the vault']) {
       const error = this.errors.get(step);
       if (error) {
         manual.blockers.add(error);
@@ -401,8 +418,12 @@ export class SettlementWorker implements RelayerComponent {
     }
     const balances = this.balances.filter(({ amount }) => amount > 0n);
     const tasks = [SETTLEMENT_TASK, ...this.beneficiaries.map(getCollectionTask)];
+    const { available, missing } = await tracker.requests.countDeferredBlocks();
     const isDone =
       manual.isReady &&
+      available === 0 &&
+      !settlements.hasChanges &&
+      !owed.some(({ ready, waitsFor }) => !ready && waitsFor === 'not-checked') &&
       this.getManualCandidates(manual).length === 0 &&
       balances.every(({ beneficiary }) => manual.isRefused(beneficiary)) &&
       !tasks.some(task => sender.isAwaitingBlock(task));
@@ -416,7 +437,10 @@ export class SettlementWorker implements RelayerComponent {
     if (balances.length > 0) {
       manual.blockers.add(`The vault still has a balance for ${balances.map(b => b.beneficiary).join(', ')}`);
     }
-    this.endManual(manual, owed.length === 0 && balances.length === 0 ? 'finished' : 'incomplete');
+    if (missing > 0) {
+      manual.blockers.add(`The node does not have ${missing} L2 blocks with latency tips`);
+    }
+    this.endManual(manual, owed.length + balances.length + missing === 0 ? 'finished' : 'incomplete');
   }
 
   private async saveManualEnd(): Promise<void> {
@@ -517,9 +541,10 @@ export class SettlementWorker implements RelayerComponent {
     getFinalState: () => Promise<CanonicalL1State>,
     hasMoreToCheck: boolean,
   ): Promise<CollectionFacts> {
-    const { settlements, dateProvider } = this.deps;
+    const { settlements, tracker, dateProvider } = this.deps;
     const claims = settlements.getClaims();
     const isOwed = this.balances.some(({ amount }) => amount > 0n);
+    const deferredBlocks = await tracker.requests.countDeferredBlocks();
     let finalBalances: VaultBalance[] | undefined;
     if (claims.length === 0 && !isOwed) {
       const finalState = await getFinalState();
@@ -533,7 +558,8 @@ export class SettlementWorker implements RelayerComponent {
       problems.push('The node or the relayer do not have all the L2 blocks that L1 has proofs of');
     }
     const obstacle = isOwed || claims.some(({ ready }) => ready) ? await getObstacle() : undefined;
-    return { state, readAt: dateProvider.now(), claims, balances: this.balances, finalBalances, problems, obstacle };
+    const readAt = dateProvider.now();
+    return { state, readAt, claims, balances: this.balances, finalBalances, deferredBlocks, problems, obstacle };
   }
 
   /** Decides again what can be collected, since the relayer may have sent something. */

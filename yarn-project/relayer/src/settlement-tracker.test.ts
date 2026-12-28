@@ -75,9 +75,12 @@ describe('SettlementTracker', () => {
           setTipProver: () => Promise.resolve(),
           getIncompleteBlocks: () => Promise.resolve([]),
           dismissBlock: () => Promise.resolve(),
+          hasRoomForTips: true,
+          setMissingBlock: () => Promise.resolve(),
+          getDeferredBlocks: () => Promise.resolve([]),
           forget: () => Promise.resolve(),
         },
-        restoreTips: () => Promise.resolve(),
+        restoreTips: () => Promise.resolve([]),
       },
       reservations: { getHistories: () => histories },
       witnessFinder: {

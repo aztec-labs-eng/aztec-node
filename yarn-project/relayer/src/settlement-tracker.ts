@@ -21,6 +21,8 @@ import { type ReadySettlement, sumIncome } from './settlement-batch.js';
 import { evaluateSettlements } from './settlement.js';
 import { VAULT_GAS } from './vault-costs.js';
 
+/** Deferred L2 blocks to read again in each pass of a collection on request. */
+const MAX_RESTORED_BLOCKS_PER_PASS = 5;
 /** Most requests to look at in a pass. The node reads a whole epoch to prove the message of a new one. */
 const MAX_CHECKS_PER_PASS = 50;
 
@@ -106,10 +108,13 @@ export type SettlementTrackerDeps = {
       | 'setTipProver'
       | 'getIncompleteBlocks'
       | 'dismissBlock'
+      | 'hasRoomForTips'
+      | 'setMissingBlock'
+      | 'getDeferredBlocks'
       | 'forget'
     >;
-    /** Saves again the latency tips of a block that the store dropped. */
-    restoreTips(block: IncompleteBlock, prover: EthAddress): Promise<void>;
+    /** Saves again the latency tips of a block that the store dropped. Returns undefined if the node does not have it. */
+    restoreTips(block: Pick<IncompleteBlock, 'blockNumber'>, prover: EthAddress): Promise<Fr[] | undefined>;
   };
   /** Says which requests have transactions of the relayer. */
   reservations: Pick<RequestReservations, 'getHistories'>;
@@ -416,13 +421,13 @@ export class SettlementTracker {
   }
 
   private track(request: RelayRequest): void {
-    const { id, core, attempted, tipProver } = request;
+    const { id, core, attempted, tipProver, isTipDeferred } = request;
     const key = id.toString();
     const { latencyTip: amount, latencyDeadline } = unpackRelayTerms(core);
     const createdAt = isIncluded(request) ? request.inclusion.blockTimestamp : undefined;
     if (attempted) {
       this.requests.set(key, { id, createdAt, checkAtMs: 0, tries: 0, waitsFor: 'not-checked' });
-    } else if (amount > 0n && isIncluded(request) && this.provers.size > 0) {
+    } else if (amount > 0n && isIncluded(request) && !isTipDeferred && this.provers.size > 0) {
       const { checkpointNumber: checkpoint, blockTimestamp } = request.inclusion;
       this.tips.set(key, { id, amount, checkpoint, createdAt: blockTimestamp, latencyDeadline, tipProver });
     }
@@ -471,7 +476,7 @@ export class SettlementTracker {
       }
       for (const block of blocks.filter(block => block.checkpoint === checkpoint)) {
         try {
-          await (winner ? tracker.restoreTips(block, winner) : tracker.requests.dismissBlock(block));
+          await (winner ? this.restore(block, winner) : tracker.requests.dismissBlock(block));
         } catch (err) {
           errors.push(err);
         }
@@ -479,6 +484,35 @@ export class SettlementTracker {
     }
     this.possibleTips = await this.findPossibleTips(undecided, tips, blocks, state);
     return errors;
+  }
+
+  /**
+   * Reads again some of the blocks of the latency tips that the store had no room for, while there is.
+   * @returns The requests that it found, or undefined if there is nothing to read or no room now.
+   */
+  public async restoreDeferred(signal: AbortSignal): Promise<Fr[] | undefined> {
+    const { requests } = this.deps.tracker;
+    const found: Fr[] = [];
+    let isAnyRead = false;
+    for (const block of await requests.getDeferredBlocks(MAX_RESTORED_BLOCKS_PER_PASS)) {
+      signal.throwIfAborted();
+      if (!requests.hasRoomForTips) {
+        break;
+      }
+      found.push(...(await this.restore(block, block.prover)));
+      isAnyRead = true;
+    }
+    return isAnyRead ? found : undefined;
+  }
+
+  /** Reads again a block of won tips. The store keeps those that have room, and defers the rest. */
+  private async restore(block: Pick<IncompleteBlock, 'blockNumber' | 'checkpoint'>, winner: EthAddress): Promise<Fr[]> {
+    const { tracker } = this.deps;
+    const found = await tracker.restoreTips(block, winner);
+    if (!found) {
+      await tracker.requests.setMissingBlock(block, winner);
+    }
+    return found ?? [];
   }
 
   /**
