@@ -183,9 +183,10 @@ export class ProverPublisherFactory {
   /**
    * Creates a publisher for a discretionary proof, over an account that is not needed for mandatory ones: another
    * account has to be idle, and able to pay for a proof. Returns undefined if there is none.
+   * @param account - The only account to use, whose private transaction the proof replaces.
    */
-  public async tryCreateSpare(): Promise<SparePublisher | undefined> {
-    const lease = await this.tryLeaseSpareAccount();
+  public async tryCreateSpare(account?: EthAddress): Promise<SparePublisher | undefined> {
+    const lease = await this.tryLeaseSpareAccount(account);
     return lease && this.startSpare(lease);
   }
 
@@ -233,14 +234,16 @@ export class ProverPublisherFactory {
     return this.canRecordProofs() ? { gasLimit, blobCount: 0 } : SUBMIT_EPOCH_PROOF_REQUIREMENT;
   }
 
-  private async tryLeaseSpareAccount(): Promise<PublisherLease<L1TxUtils> | undefined> {
+  private async tryLeaseSpareAccount(account: EthAddress | undefined): Promise<PublisherLease<L1TxUtils> | undefined> {
     const reserved = await this.findReservedAccount();
     return (
       reserved &&
       (await this.deps.publisherManager.tryAcquireLease({
         requirement: this.getSpareRequirement(),
         expiresInMs: SPARE_PUBLISHER_LEASE_MS,
-        filter: publisher => publisher !== reserved && !hasPrivateTransaction(publisher),
+        filter: publisher =>
+          publisher !== reserved &&
+          (account ? publisher.getSenderAddress().equals(account) : !hasPrivateTransaction(publisher)),
       }))
     );
   }

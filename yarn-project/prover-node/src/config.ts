@@ -46,6 +46,11 @@ const PROOF_ROUTES = ['ordinary', 'protect', 'builders'] as const;
 /** How a proof that goes without exits gets to L1. Says nothing about which contract it goes to. */
 export type ProofRoute = (typeof PROOF_ROUTES)[number];
 
+const DISCRETIONARY_FALLBACKS = ['hold', 'ordinary'] as const;
+
+/** What to do with a discretionary proof that had its private attempt and is not on L1. */
+export type DiscretionaryFallback = (typeof DISCRETIONARY_FALLBACKS)[number];
+
 export type SpecificProverNodeConfig = {
   proverNodeMaxPendingJobs: number;
   proverNodePollingIntervalMs: number;
@@ -65,6 +70,7 @@ export type SpecificProverNodeConfig = {
   /** Can hold credentials. */
   proverNodePrivateRpcUrl?: SecretValue<string>;
   proverNodePrivateRpcFast?: boolean;
+  proverNodeDiscretionaryFallback?: DiscretionaryFallback;
 };
 
 export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProverNodeConfig> = {
@@ -172,6 +178,16 @@ export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProver
       'Whether to ask PROVER_NODE_PRIVATE_RPC_URL for the fast mode of Flashbots Protect, which shares each proof with ' +
       'all registered builders and with searchers in secure enclaves.',
     ...booleanConfigHelper(false),
+  },
+  proverNodeDiscretionaryFallback: {
+    env: 'PROVER_NODE_DISCRETIONARY_FALLBACK',
+    description:
+      'What to do with a proof that the prover does not have to send if its private endpoints do not get it into a ' +
+      "block: 'hold' for never sending it any other way, or 'ordinary' for sending it through the L1 RPC of the node if " +
+      "it still pays. Defaults to 'hold'. Mandatory proofs are always sent. Only valid if some proofs go to private " +
+      'endpoints.',
+    // Without a default value, so that a node can refuse it if it has no effect.
+    parseEnv: enumConfigHelper([...DISCRETIONARY_FALLBACKS], 'hold').parseEnv,
   },
 };
 

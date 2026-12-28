@@ -34,6 +34,7 @@ import { type Hex, type TransactionSerializable, keccak256, parseEther } from 'v
 import { type PrivateKeyAccount, generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
+import type { DiscretionaryFallback } from '../config.js';
 import { SUBMIT_EPOCH_PROOF_GAS } from '../gas_constants.js';
 import type { PublishCandidate } from '../proof-publishing-service.js';
 import { TEST_SUBMISSION_WINDOW_MS, TestProofPublisher } from '../test/proof_publisher.js';
@@ -102,6 +103,7 @@ describe('private attempts of proofs', () => {
   let hasPlanner: boolean;
   /** Where the proofs without exits go. */
   let route: Partial<ProofRouteConfig>;
+  let discretionaryFallback: DiscretionaryFallback | undefined;
 
   const startNode = async (overrides?: Partial<PrivateProofAttemptsDeps>) => {
     const getSyncedProvenCheckpoint = async () => {
@@ -115,6 +117,7 @@ describe('private attempts of proofs', () => {
       builders,
       planner: hasPlanner ? planner : undefined,
       route,
+      discretionaryFallback,
       keys,
       dataDirectory,
       relayVault,
@@ -238,6 +241,7 @@ describe('private attempts of proofs', () => {
     builders = undefined;
     hasPlanner = true;
     route = {};
+    discretionaryFallback = undefined;
     keys = [generatePrivateKey()];
     await cheatCodes.setBalance(EthAddress.fromString(planner.account.address), parseEther('10'));
     dateProvider.setTime(Number((await client.getBlock()).timestamp) * 1000);
@@ -1463,15 +1467,169 @@ describe('private attempts of proofs', () => {
       await expect(getProven()).resolves.toEqual(2);
     });
 
-    it('replaces the private transaction after a miss, if the higher cost is approved', async () => {
-      const { outcome } = await submitDiscretionary();
-      await waitForBundle();
-      await mine();
-      const ordinary = await waitForOrdinary(getPlannedAccount());
-      expect(Number(ordinary.nonce)).toEqual(0);
-      expect(costs.at(-1)!.maxFeePerGas).toBeGreaterThan(costs[0].maxFeePerGas);
-      await mine();
-      await expect(outcome).resolves.toEqual('published');
+    describe('after a miss', () => {
+      /** Offers a proof that no block has. */
+      const miss = async (length?: number) => {
+        const submitted = await submitDiscretionary(length);
+        const bundle = await waitForBundle();
+        await mine();
+        await retryFastUntil(() => !Reflect.get(node!.attempts, 'isAttempting'), 'the end of the attempt');
+        return { ...submitted, transaction: bundle.txs[0] };
+      };
+
+      const setProvenByOthers = async (length: number) => {
+        const data = await chain.encodeProofOfOthers(length);
+        const fees = { maxPriorityFeePerGas: 10n ** 11n, maxFeePerGas: 10n ** 12n };
+        await chain.client.sendTransaction({ to: chain.rollup.address, data, gas: 3_000_000n, ...fees });
+        await mine();
+        node!.service.onChainProven(BlockNumber(length));
+      };
+
+      it('is not sent to the pool', async () => {
+        await miss();
+        costs = [];
+        await expectNothingSent();
+        // Longer than what the service waits to try one again.
+        await sleep(13_000);
+        await expectNothingSent();
+        expect(costs).toEqual([]);
+        expect(node!.attempts.getPending()).toHaveLength(1);
+        expect(builder.bundles).toHaveLength(1);
+      });
+
+      it('is not sent to the pool after a restart either, with or without private routes', async () => {
+        await miss();
+        await restartNode();
+        await submitDiscretionary();
+        await expectNothingSent();
+        await node!.stop();
+        node = await TestProofPublisher.start({
+          chain,
+          builder,
+          keys,
+          dataDirectory,
+          relayVault,
+          makesAttempts: false,
+        });
+        await submitDiscretionary();
+        await expectNothingSent();
+        expect(builder.bundles).toHaveLength(1);
+      });
+
+      it('is not sent to the pool once its nonce is used either', async () => {
+        await miss();
+        await getPlannedAccount().sendTransaction({ to: EthAddress.random().toString(), data: '0x' });
+        await mine();
+        await waitForNoPending();
+        await sleep(13_000);
+        await expectNothingSent();
+        await restartNode();
+        await submitDiscretionary();
+        await expectNothingSent();
+        expect(builder.bundles).toHaveLength(1);
+      });
+
+      it('can still be mined late', async () => {
+        const { outcome, transaction } = await miss();
+        await expect(builder.mine(transaction)).resolves.toEqual(['success']);
+        await waitForNoPending();
+        await expect(getProven()).resolves.toEqual(1);
+        await expect(outcome).resolves.toEqual('superseded');
+        await expectNothingSent();
+      });
+
+      it('ends once somebody else proves the same, and then its transaction only costs a check', async () => {
+        const { outcome, transaction } = await miss();
+        await setProvenByOthers(1);
+        await expect(outcome).resolves.toEqual('superseded');
+        await expect(builder.mine(transaction)).resolves.toEqual(['reverted']);
+        const { gasUsed } = await chain.client.getTransactionReceipt({ hash: keccak256(transaction) });
+        expect(gasUsed).toBeLessThan(150_000n);
+        await waitForNoPending();
+      });
+
+      it('ends with its window', async () => {
+        const submitted = await submit(1, {
+          id: 'discretionary',
+          deadline: new Date(chain.dateProvider.now() + 400_000),
+          discretionary: { approveCost: approveAll },
+        });
+        await waitForBundle();
+        await mine();
+        await expectNothingSent();
+        chain.dateProvider.setTime(chain.dateProvider.now() + 400_000);
+        node!.service.onChainProven(BlockNumber(0));
+        await expect(submitted.outcome).resolves.toEqual('expired');
+      });
+
+      it('leaves its account to the next mandatory proof, which replaces it', async () => {
+        planner.hasExit = true;
+        const { outcome } = await miss();
+        planner.hasExit = false;
+        const mandatory = await submit();
+        await expectReplacement();
+        await mine();
+        await expect(mandatory.outcome).resolves.toEqual('published');
+        await expect(outcome).resolves.toEqual('superseded');
+        await waitForNoPending();
+      });
+
+      it('is not sent to the pool either if there is no time for the attempt, on a private route', async () => {
+        route = { proverNodeProofRoute: 'builders' };
+        await restartNode();
+        await submit(1, {
+          id: 'discretionary',
+          deadline: new Date(chain.dateProvider.now() + 60_000),
+          discretionary: { approveCost: approveAll },
+        });
+        await expectNothingSent();
+        expect(builder.requests).toEqual([]);
+      });
+
+      describe('with the ordinary fallback', () => {
+        beforeEach(async () => {
+          discretionaryFallback = 'ordinary';
+          await restartNode();
+        });
+
+        it('replaces the private transaction, if the higher cost is approved', async () => {
+          const { outcome } = await miss();
+          const ordinary = await waitForOrdinary(getPlannedAccount());
+          expect(Number(ordinary.nonce)).toEqual(0);
+          expect(costs.at(-1)!.maxFeePerGas).toBeGreaterThan(costs[0].maxFeePerGas);
+          await mine();
+          await expect(outcome).resolves.toEqual('published');
+        });
+
+        it('replaces it later if the cost is only approved then, also after a restart', async () => {
+          await submitDiscretionary();
+          await waitForBundle();
+          isApproved = false;
+          await mine();
+          await expectNothingSent();
+          await restartNode();
+          await submitDiscretionary();
+          await expectNothingSent();
+          isApproved = true;
+          const ordinary = await waitForOrdinary(getPlannedAccount());
+          expect(Number(ordinary.nonce)).toEqual(0);
+          await mine();
+          await waitForNoPending();
+          await expect(getProven()).resolves.toEqual(1);
+          expect(builder.bundles).toHaveLength(1);
+        });
+
+        it('sends nothing if somebody else proves the same meanwhile', async () => {
+          const { promise, resolve } = promiseWithResolvers<void>();
+          planner.before = () => promise;
+          const { outcome } = await submitDiscretionary();
+          await retryFastUntil(() => planner.planned.length > 0, 'the exit to be asked for');
+          await setProvenByOthers(1);
+          resolve();
+          await expect(outcome).resolves.toEqual('superseded');
+          await expectNothingSent();
+        });
+      });
     });
 
     describe('that nobody wants any more', () => {

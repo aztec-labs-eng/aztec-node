@@ -206,6 +206,21 @@ export class PrivateProofAttempts {
     return state && (state.type === 'mined' && state.irreversible ? undefined : state.type !== 'mined');
   }
 
+  /** Whether the operator wants private attempts of the proofs without exits. */
+  public get offersAlone(): boolean {
+    return this.deps.offers?.alone !== undefined;
+  }
+
+  /**
+   * Returns whether a discretionary proof already had its attempt, in this run or in an earlier one, whatever became of it.
+   * Also if that is not known, since the journals cannot be read.
+   */
+  public mayHaveHadAttempt(
+    proof: Pick<EpochProofSubmission, 'epochNumber' | 'toCheckpoint' | 'publicInputs'>,
+  ): boolean {
+    return !this.journals || this.hasAttemptFor(toObligation(proof, true));
+  }
+
   /** Returns whether a proof can have an attempt, as far as what is known without reading L1. */
   public async canAttempt(submission: EpochProofSubmission): Promise<boolean> {
     const { epochNumber: epoch, deadline, discretionary } = submission;
@@ -214,9 +229,7 @@ export class PrivateProofAttempts {
     if (!offers || !hasTransport || !this.journals || !this.head || !deadline || this.isAttempting) {
       return false;
     }
-    const obligation = toObligation(submission);
-    const attempts = [...this.attempts.values()].filter(({ rollup }) => rollup.equals(this.deps.rollup));
-    if (attempts.some(attempt => attempt.obligation === obligation)) {
+    if (this.hasAttemptFor(toObligation(submission, discretionary !== undefined))) {
       return false;
     }
     if (this.getPending().some(attempt => attempt.epoch === epoch)) {
@@ -337,7 +350,7 @@ export class PrivateProofAttempts {
       id,
       l1ChainId,
       rollup,
-      obligation: toObligation(submission),
+      obligation: toObligation(submission, discretionary !== undefined),
       epoch,
       isDiscretionary: discretionary !== undefined,
       minimumNew,
@@ -577,6 +590,12 @@ export class PrivateProofAttempts {
     return attempt?.hash === expected.hash && attempt.targetBlockNumber === expected.targetBlockNumber;
   }
 
+  private hasAttemptFor(obligation: string): boolean {
+    return [...this.attempts.values()].some(
+      attempt => attempt.obligation === obligation && attempt.rollup.equals(this.deps.rollup),
+    );
+  }
+
   private getUnusedAttempts(): PrivateProofAttempt[] {
     return [...this.attempts.values()].filter(({ id }) => this.getState(id)?.type === 'pending');
   }
@@ -588,12 +607,14 @@ export class PrivateProofAttempts {
   }
 }
 
-function toObligation({ epochNumber, toCheckpoint, publicInputs, discretionary }: EpochProofSubmission): string {
-  const { endArchiveRoot } = publicInputs;
-  return getObligation({
-    epoch: epochNumber,
+function toObligation(
+  {
+    epochNumber,
     toCheckpoint,
-    endArchiveRoot,
-    isDiscretionary: discretionary !== undefined,
-  });
+    publicInputs,
+  }: Pick<EpochProofSubmission, 'epochNumber' | 'toCheckpoint' | 'publicInputs'>,
+  isDiscretionary: boolean,
+): string {
+  const { endArchiveRoot } = publicInputs;
+  return getObligation({ epoch: epochNumber, toCheckpoint, endArchiveRoot, isDiscretionary });
 }

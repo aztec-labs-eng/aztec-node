@@ -66,6 +66,7 @@ describe('settings of the private offers of proofs', () => {
     ['a URL without its route', { proverNodePrivateRpcUrl: url }, /_PRIVATE_RPC_URL has no effect/],
     ['a URL with the route of the builders', { ...builders, proverNodePrivateRpcUrl: url }, /_URL has no effect/],
     ['the fast mode without its route', { proverNodePrivateRpcFast: true }, /_FAST has no effect/],
+    ['a fallback without private offers', { proverNodeDiscretionaryFallback: 'hold' }, /_FALLBACK has no effect/],
     ['the L1 RPC', { ...protect, l1RpcUrls: ['https://private.example/other'] }, /ETHEREUM_HOSTS/],
     ['the debug RPC', { ...protect, l1DebugRpcUrls: ['https://private.example/x'] }, /ETHEREUM_DEBUG_HOSTS/],
     [

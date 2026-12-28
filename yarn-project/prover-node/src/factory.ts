@@ -158,6 +158,7 @@ export async function createProverNode(
     proverNodeProofRoute: config.proverNodeProofRoute,
     proverNodePrivateRpcUrl: config.proverNodePrivateRpcUrl,
     proverNodePrivateRpcFast: config.proverNodePrivateRpcFast,
+    proverNodeDiscretionaryFallback: config.proverNodeDiscretionaryFallback,
   } satisfies Record<keyof SpecificProverNodeConfig, unknown> & SpecificProverNodeConfig;
 
   const proverNodeConfig = {

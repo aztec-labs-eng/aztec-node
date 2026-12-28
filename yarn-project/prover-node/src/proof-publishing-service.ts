@@ -18,6 +18,7 @@ import type {
 import type { Proof } from '@aztec-labs/stdlib/proofs';
 import type { CheckpointHeader, RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 
+import type { DiscretionaryFallback } from './config.js';
 import type { ProverNodeJobMetrics } from './metrics.js';
 import type { PrivateProofAttempt } from './private-attempts/attempt.js';
 import { MIN_ORDINARY_TIME_MS, type PrivateProofAttempts } from './private-attempts/private-proof-attempts.js';
@@ -77,7 +78,9 @@ export type PublishOutcome = 'published' | 'already-submitted' | 'superseded' | 
 /** Subset of `ProverPublisherFactory` the service uses — single async `create()` call. */
 export type PublisherFactoryLike = {
   create(...args: Parameters<ProverPublisherFactory['create']>): Promise<PublisherLike>;
-  tryCreateSpare(): Promise<SparePublisherLike | undefined>;
+  tryCreateSpare(
+    ...args: Parameters<ProverPublisherFactory['tryCreateSpare']>
+  ): Promise<SparePublisherLike | undefined>;
   tryCreateForPrivateAttempt(): Promise<SparePublisherLike | undefined>;
 };
 
@@ -92,13 +95,15 @@ export type PublisherLike = Pick<
 /** Subset of `PrivateProofAttempts` the service uses. */
 export type PrivateAttemptsLike = Pick<
   PrivateProofAttempts,
-  'canAttempt' | 'attempt' | 'getPending' | 'wasTakenBack' | 'onChange'
+  'canAttempt' | 'attempt' | 'getPending' | 'mayHaveHadAttempt' | 'offersAlone' | 'wasTakenBack' | 'onChange'
 >;
 
 /** Config for the publishing service. */
 export type ProofPublishingServiceConfig = {
   /** When true, submitting a candidate runs `analyzeEpochProofSubmission` instead of publishing. */
   skipSubmitProof: boolean;
+  /** What to do with a discretionary proof after a private miss. Defaults to `hold`, which never sends it again. */
+  discretionaryFallback?: DiscretionaryFallback;
 };
 
 export type ProofPublishingServiceDeps = {
@@ -638,13 +643,32 @@ export class ProofPublishingService {
     }
     const ready = Array.from(this.epochs.values())
       .flatMap(bucket => Array.from(bucket.candidates.values()))
-      .filter(c => c.discretionary && c.startBlock - 1 <= proven && this.getPendingAttempts(c.epoch).length === 0)
+      .filter(c => c.discretionary && c.startBlock - 1 <= proven && !this.isHeld(c) && this.canUseSpare(c.epoch))
       .sort((a, b) => a.epoch - b.epoch || b.endBlock - a.endBlock);
     if (ready.length > 0) {
       const run: DiscretionaryRun = { candidate: ready[0], controller: new AbortController() };
       this.discretionaryRun = run;
       this.discretionaryDone = this.sendDiscretionary(run);
     }
+  }
+
+  /**
+   * Returns whether a discretionary candidate had its private attempt, and is not sent again. It waits until L1 has the
+   * proof, from that attempt or from somebody else, or until its deadline.
+   */
+  private isHeld(candidate: PublishCandidate): boolean {
+    const { privateAttempts } = this.deps;
+    const holds = this.deps.config.discretionaryFallback !== 'ordinary';
+    return holds && !!privateAttempts?.mayHaveHadAttempt(this.toSubmission(candidate));
+  }
+
+  /**
+   * Returns whether a discretionary candidate of an epoch can use an account. While a transaction of another attempt can
+   * still be mined, it can only replace that one, which also has to be discretionary.
+   */
+  private canUseSpare(epoch: EpochNumber): boolean {
+    const replaces = this.deps.config.discretionaryFallback === 'ordinary';
+    return this.getPendingAttempts(epoch).every(({ isDiscretionary }) => replaces && isDiscretionary);
   }
 
   /** Sends a discretionary candidate, and resolves it unless it has to be tried again. Never throws. */
@@ -674,7 +698,7 @@ export class ProofPublishingService {
     const context = { candidateId: candidate.id, epoch: candidate.epoch, toCheckpoint: candidate.toCheckpoint };
     let spare: Awaited<ReturnType<PublisherFactoryLike['tryCreateSpare']>>;
     try {
-      spare = await this.deps.publisherFactory.tryCreateSpare();
+      spare = await this.deps.publisherFactory.tryCreateSpare(this.getPendingAttempts(candidate.epoch).at(0)?.sender);
       if (!spare) {
         this.log.verbose(`No account is free for the discretionary proof ${candidate.id}`, context);
         return undefined;
@@ -691,10 +715,17 @@ export class ProofPublishingService {
           isAbandoned: () => run.abandonedAs !== undefined,
         },
       };
-      return (
-        (await this.tryDiscretionaryPrivately(run, submission, spare.publisher)) ??
-        (await spare.publisher.submitEpochProof(submission))
-      );
+      const result = await this.tryDiscretionaryPrivately(run, submission, spare.publisher);
+      if (result) {
+        return result;
+      }
+      const isOnlyPrivate =
+        this.deps.config.discretionaryFallback !== 'ordinary' && !!this.deps.privateAttempts?.offersAlone;
+      if (isOnlyPrivate || this.isHeld(candidate)) {
+        this.log.info(`Not sending the discretionary proof ${candidate.id} to the public pool`, context);
+        return undefined;
+      }
+      return await spare.publisher.submitEpochProof(submission);
     } catch (err) {
       if (err instanceof L1TxNotApprovedError) {
         this.log.info(`Not paying for the discretionary proof ${candidate.id}`, { ...context, wasSent: err.wasSent });
@@ -708,8 +739,8 @@ export class ProofPublishingService {
   }
 
   /**
-   * Offers a discretionary candidate to the private endpoint, if it can have an attempt. Returns undefined if it has to be
-   * sent the ordinary way, for which it keeps the same account.
+   * Offers a discretionary candidate to the private endpoint, if it can have an attempt. Returns undefined if L1 does not
+   * have it. If it can go the ordinary way then, it keeps the same account.
    * @throws L1TxNotApprovedError if nobody wants the proof any more.
    */
   private async tryDiscretionaryPrivately(

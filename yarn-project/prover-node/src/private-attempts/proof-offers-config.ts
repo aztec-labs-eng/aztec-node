@@ -14,7 +14,11 @@ import type { ProofOffers } from './private-proof-attempts.js';
 /** The settings that say how to offer the proofs of a node that go without exits. */
 export type ProofRouteConfig = Pick<
   SpecificProverNodeConfig,
-  'proverNodeProofRoute' | 'proverNodePrivateRpcUrl' | 'proverNodePrivateRpcFast' | 'proverNodeDisableProofPublish'
+  | 'proverNodeProofRoute'
+  | 'proverNodePrivateRpcUrl'
+  | 'proverNodePrivateRpcFast'
+  | 'proverNodeDiscretionaryFallback'
+  | 'proverNodeDisableProofPublish'
 > &
   L1BuildersConfig & {
     l1ChainId: number;
@@ -49,6 +53,12 @@ export function resolveProofOffers(config: ProofRouteConfig, deps: ProofOffersDe
   const { joint } = deps;
   const alone = resolveAloneTransport(config, deps);
   if (!alone && !joint) {
+    if (config.proverNodeDiscretionaryFallback) {
+      throw new ProofRouteConfigError(
+        "PROVER_NODE_DISCRETIONARY_FALLBACK has no effect if PROVER_NODE_PROOF_ROUTE is 'ordinary' and " +
+          'RELAYER_PROOF_BUNDLES_ENABLED is not set.',
+      );
+    }
     return undefined;
   }
   const minWindowShare = config.relayerProofBundlesMinWindowShare;

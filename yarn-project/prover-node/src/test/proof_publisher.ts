@@ -8,7 +8,7 @@ import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Hex } from 'viem';
 import { foundry } from 'viem/chains';
 
-import { getProverNodeConfigFromEnv } from '../config.js';
+import { type DiscretionaryFallback, getProverNodeConfigFromEnv } from '../config.js';
 import { createPrivateProofAttempts } from '../private-attempts/factory.js';
 import type { PrivateProofAttempts, PrivateProofAttemptsDeps } from '../private-attempts/private-proof-attempts.js';
 import { type ProofRouteConfig, resolveProofOffers } from '../private-attempts/proof-offers-config.js';
@@ -27,6 +27,8 @@ export type TestProofPublisherOptions = {
   planner?: ExitPlanner;
   /** Where the proofs without exits go. Defaults to the ordinary way. */
   route?: Partial<ProofRouteConfig>;
+  /** What to do with a discretionary proof after a private miss. */
+  discretionaryFallback?: DiscretionaryFallback;
   /** Whether the node makes private attempts. It still follows the earlier ones if not. Defaults to true. */
   makesAttempts?: boolean;
   /** Keys of the accounts of the prover. */
@@ -56,6 +58,7 @@ export class TestProofPublisher {
     builders = [builder.getSettings()],
     planner,
     route,
+    discretionaryFallback,
     makesAttempts = true,
     keys,
     dataDirectory,
@@ -111,7 +114,7 @@ export class TestProofPublisher {
         getBlockNumber: async () => BlockNumber.fromCheckpointNumber(await getSyncedProvenCheckpoint()),
       },
       dateProvider,
-      config: { skipSubmitProof: false },
+      config: { skipSubmitProof: false, discretionaryFallback },
       privateAttempts: attempts,
       getProvenCheckpoint: () => rollup.getProvenCheckpointNumber(),
     });
