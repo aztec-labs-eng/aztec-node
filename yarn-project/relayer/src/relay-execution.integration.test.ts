@@ -85,7 +85,6 @@ import { RequestReservations } from './request-reservations.js';
 import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } from './request-store.js';
 import { L1ResolverHandler } from './resolver-handler.js';
 import type { RelayScreeningConfig } from './screening-config.js';
-import { ANY_BASE_FEE } from './test/base_fees.js';
 import { burnGasCode } from './test/bytecode.js';
 import { FakeAppServer, createTestConnector } from './test/fake_app_server.js';
 import { FakePrivateEndpoint } from './test/fake_private_endpoint.js';
@@ -175,6 +174,8 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       minProfitWei: bigint;
       /** Settlements cost nothing unless a test sets it. */
       maxSettlementGasPrice?: bigint;
+      /** The base fee that settlements wait for. Not known unless a test sets it. */
+      lowBaseFee?: bigint;
       spendLimit?: RelaySpendLimit;
       maxGwei?: number;
       signTimeoutMs?: number;
@@ -335,7 +336,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         signTimeoutMs: options.signTimeoutMs,
         minProfitWei: options.minProfitWei,
         maxSettlementGasPrice: options.maxSettlementGasPrice ?? 0n,
-        baseFees: ANY_BASE_FEE,
+        baseFees: { peekLowBaseFee: () => options.lowBaseFee },
         spendLimit: options.spendLimit,
         metrics: senderMetrics,
         dateProvider,
@@ -1120,6 +1121,21 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
           await act();
           expect(recorded.size).toEqual(0);
           await setBaseFee(BASE_FEE / 4n);
+          await act();
+          expect(recorded.size).toEqual(1);
+          await expectFinished(request);
+        });
+
+        it('counts the settlement at the low base fee that it waits for, once it is known', async () => {
+          options.maxSettlementGasPrice = parseGwei('100');
+          await restart();
+          await setBaseFee(BASE_FEE);
+          const request = await addTipOnly(101n, 50_000n);
+          await act();
+          expect(recorded.size).toEqual(0);
+          options.lowBaseFee = parseGwei('1');
+          // The execution itself still pays the base fee of now.
+          await setBaseFee(BASE_FEE);
           await act();
           expect(recorded.size).toEqual(1);
           await expectFinished(request);
