@@ -19,7 +19,6 @@ export type ProofRouteConfig = Pick<
   | 'proverNodeProofRoute'
   | 'proverNodePrivateRpcUrl'
   | 'proverNodePrivateRpcFast'
-  | 'proverNodeDiscretionaryFallback'
   | 'proverNodeDispatchLeadMs'
   | 'proverNodeMaxExitPlanningMs'
   | 'proverNodeDisableProofPublish'
@@ -59,12 +58,6 @@ export function resolveProofOffers(config: ProofRouteConfig, deps: ProofOffersDe
   const alone = resolveAloneTransport(config, deps);
   const timing = resolveTiming(config, joint !== undefined);
   if (!alone && !joint) {
-    if (config.proverNodeDiscretionaryFallback) {
-      throw new ProofRouteConfigError(
-        "PROVER_NODE_DISCRETIONARY_FALLBACK has no effect if PROVER_NODE_PROOF_ROUTE is 'ordinary' and " +
-          'RELAYER_PROOF_BUNDLES_ENABLED is not set.',
-      );
-    }
     return undefined;
   }
   const minWindowShare = config.relayerProofBundlesMinWindowShare;

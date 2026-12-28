@@ -110,7 +110,8 @@ export class ProverPublisherFactory {
    * can be, since the new transaction replaces that one.
    * @param opts.requireAffordableSubmission - Only select a publisher that can afford submitting an epoch proof, and
    *   throw NoAffordablePublisherError if none can.
-   * @param opts.account - The only account to use. Throws if it is busy.
+   * @param opts.account - The only account to use. Throws if it is busy, which it is not any more once its last
+   *   transaction timed out and cannot be mined.
    * @param opts.preferredAccounts - Accounts with a transaction in a private channel that the new one should replace. Uses
    *   the first one that is free, even if its last transaction timed out, and can pay.
    * @returns A new ProverNodePublisher instance.
@@ -125,6 +126,10 @@ export class ProverPublisherFactory {
     const { account, preferredAccounts = [] } = opts ?? {};
     if (account) {
       const isAccount = (publisher: L1TxUtils) => publisher.getSenderAddress().equals(account);
+      const l1TxUtils = this.findAccountByAddress(account);
+      if (l1TxUtils && !(await l1TxUtils.canLastTransactionBeMined())) {
+        await l1TxUtils.settleTimedOutTransaction();
+      }
       return this.createWith(await publisherManager.getAvailablePublisher(isAccount, { requirement }));
     }
     for (const preferredAccount of preferredAccounts) {

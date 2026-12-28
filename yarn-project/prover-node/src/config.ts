@@ -46,7 +46,7 @@ const PROOF_ROUTES = ['ordinary', 'protect', 'builders'] as const;
 /** How a proof that goes without exits gets to L1. Says nothing about which contract it goes to. */
 export type ProofRoute = (typeof PROOF_ROUTES)[number];
 
-const DISCRETIONARY_FALLBACKS = ['hold', 'ordinary'] as const;
+export const DISCRETIONARY_FALLBACKS = ['hold', 'ordinary'] as const;
 
 /** What to do with a discretionary proof that had its private attempt and is not on L1. */
 export type DiscretionaryFallback = (typeof DISCRETIONARY_FALLBACKS)[number];
@@ -189,10 +189,9 @@ export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProver
     description:
       'What to do with a proof that the prover does not have to send if its private endpoints do not get it into a ' +
       "block: 'hold' for never sending it any other way, or 'ordinary' for sending it through the L1 RPC of the node if " +
-      "it still pays. Defaults to 'hold'. Mandatory proofs are always sent. Only valid if some proofs go to private " +
-      'endpoints.',
-    // Without a default value, so that a node can refuse it if it has no effect.
-    parseEnv: enumConfigHelper([...DISCRETIONARY_FALLBACKS], 'hold').parseEnv,
+      "it still pays. Defaults to 'hold'. Mandatory proofs are always sent. A change only affects the proofs that are " +
+      'offered after it.',
+    ...enumConfigHelper([...DISCRETIONARY_FALLBACKS], 'hold'),
   },
   proverNodeDispatchLeadMs: {
     env: 'PROVER_NODE_DISPATCH_LEAD_MS',

@@ -1,7 +1,10 @@
 import { BatchedBlob } from '@aztec-labs/blob-lib/types';
 import { NoAffordablePublisherError } from '@aztec-labs/ethereum/publisher-manager';
 import { BlockNumber, CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { sleep } from '@aztec-labs/foundation/sleep';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { CommitteeAttestationsAndSigners, type L2BlockSource } from '@aztec-labs/stdlib/block';
 import { Proof } from '@aztec-labs/stdlib/proofs';
@@ -9,7 +12,9 @@ import { RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 import { jest } from '@jest/globals';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
+import type { PrivateProofAttempt } from './private-attempts/attempt.js';
 import {
+  type PrivateAttemptsLike,
   ProofPublishingService,
   type ProofPublishingServiceDeps,
   type PublishCandidate,
@@ -42,12 +47,16 @@ describe('ProofPublishingService', () => {
     await service.stop();
   });
 
-  function startService(overrides?: Partial<ProofPublishingServiceDeps['config']>): void {
+  function startService(
+    overrides?: Partial<ProofPublishingServiceDeps['config']>,
+    deps?: Partial<ProofPublishingServiceDeps>,
+  ): void {
     service = new TestProofPublishingService({
       publisherFactory,
       l2BlockSource,
       dateProvider,
       config: { skipSubmitProof: false, ...overrides },
+      ...deps,
     });
   }
 
@@ -81,6 +90,27 @@ describe('ProofPublishingService', () => {
     p.submitEpochProof.mockResolvedValue('published');
     p.analyzeEpochProofSubmission.mockResolvedValue(undefined);
     return p;
+  }
+
+  /** An attempt of another epoch, whose transaction can still be mined. */
+  function makeAttempt(): PrivateProofAttempt {
+    return {
+      id: 'attempt',
+      l1ChainId: 1,
+      rollup: EthAddress.random(),
+      obligation: 'epoch:2',
+      epoch: EpochNumber(2),
+      isDiscretionary: false,
+      toCheckpoint: CheckpointNumber(2),
+      endBlock: BlockNumber(16),
+      sender: EthAddress.random(),
+      nonce: 0,
+      hash: '0x01',
+      maxFeePerGas: 1n,
+      maxPriorityFeePerGas: 1n,
+      targetBlockNumber: 1n,
+      deadlineMs: Number.MAX_SAFE_INTEGER,
+    };
   }
 
   /** Build a candidate with sensible defaults — caller overrides only what matters per test. */
@@ -353,6 +383,28 @@ describe('ProofPublishingService', () => {
 
     const outcome = await service.submit(makeCandidate());
     expect(outcome).toEqual('failed');
+  });
+
+  it('waits for a transaction that can still be mined, whichever submission it is from', async () => {
+    const privateAttempts = mock<PrivateAttemptsLike>();
+    privateAttempts.canAttempt.mockResolvedValue(false);
+    privateAttempts.getPending.mockReturnValue([makeAttempt()]);
+    const results: SubmitEpochProofResult[] = ['failed', 'unknown', 'published'];
+    let canBeMined = true;
+    publisherFactory.create.mockImplementation(() => {
+      const p = newPublisher();
+      p.submitEpochProof.mockImplementation(() => Promise.resolve(results.shift()!));
+      Object.assign(p, { l1TxUtils: { canLastTransactionBeMined: () => Promise.resolve(canBeMined) } });
+      return Promise.resolve(p);
+    });
+    startService({}, { privateAttempts });
+    const outcome = service.submit(makeCandidate());
+    await retryFastUntil(() => results.length === 1, 'the second submission');
+    // More than what it waits before it looks again.
+    await sleep(1500);
+    expect(results).toEqual(['published']);
+    canBeMined = false;
+    await expect(outcome).resolves.toEqual('published');
   });
 
   it('resolves as failed when submitEpochProof throws', async () => {

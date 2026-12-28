@@ -27,6 +27,7 @@ import { type DateProvider, Timer, execWithSignal, executeTimeout } from '@aztec
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { type Block, type Hex, type TransactionReceipt, size } from 'viem';
 
+import type { DiscretionaryFallback } from '../config.js';
 import { PrivateProofAttemptMetrics } from '../metrics.js';
 import {
   type EpochProofSubmission,
@@ -76,6 +77,8 @@ export type PrivateProofRequest = {
   submission: EpochProofSubmission;
   /** Last L2 block of the proof. */
   endBlock: BlockNumber;
+  /** What to do with a discretionary proof after a miss, which is saved with the attempt. */
+  fallback?: DiscretionaryFallback;
   /** Over an account that nothing else uses until the attempt ends. */
   publisher: Pick<ProverNodePublisher, 'prepareEpochProof' | 'finishPreparedEpochProof' | 'l1TxUtils'>;
   /** Aborted when nobody waits for the attempt any more. What was sent stays sent. */
@@ -222,13 +225,24 @@ export class PrivateProofAttempts {
   /**
    * Returns whether L1 lost the proof of an attempt that it had, or undefined once it cannot. A reorg can also move the
    * transaction to a block where it fails, or where it proves nothing. Throws if L1 cannot be read.
+   * @param isOnL1 - Reads whether L1 has the proof, since the L1 node can lack the receipt of the transaction, and another
+   *   transaction can have brought the proof.
    */
   public async wasProofLost(
     attemptId: string,
     proof: Pick<EpochProofSubmission, 'toCheckpoint' | 'publicInputs'>,
+    isOnL1: () => Promise<boolean>,
   ): Promise<boolean | undefined> {
     const state = this.getState(attemptId);
-    if (state?.type !== 'mined') {
+    if (!state) {
+      return undefined;
+    }
+    if (state.type !== 'mined') {
+      if (await isOnL1()) {
+        return false;
+      }
+      // The read can be of a newer block, and whoever sends the proof again needs an account that is tied to it.
+      await this.sync();
       return this.wasTakenBack(attemptId);
     }
     let seen = this.seenIn.get(attemptId);
@@ -241,29 +255,18 @@ export class PrivateProofAttempts {
       seen = { blockHash: receipt.blockHash, hasProof: hasProofEvent(this.deps.rollup, receipt, proof) };
       this.seenIn.set(attemptId, seen);
     }
-    return !seen.hasProof || this.wasTakenBack(attemptId);
+    return seen.hasProof ? this.wasTakenBack(attemptId) : !(await isOnL1());
   }
 
   /**
-   * Returns the ID of the attempt whose transaction is on L1 with a mandatory proof, if there is one, as far as what is
-   * known without reading L1.
+   * Returns the ID of the attempt that offered a mandatory proof, if there is one. L1 can have its transaction whatever is
+   * known of it, since the L1 node can lack its receipt for a while.
    */
-  public findMined(
+  public findOffered(
     proof: Pick<EpochProofSubmission, 'epochNumber' | 'toCheckpoint' | 'publicInputs'>,
   ): string | undefined {
-    const obligation = toObligation(proof, false);
-    const isMined = ({ id }: PrivateProofAttempt) => {
-      const state = this.getState(id);
-      const seen = this.seenIn.get(id);
-      return state?.type === 'mined' && (seen?.blockHash !== state.blockHash || seen.hasProof);
-    };
-    return [...this.attempts.values()].find(
-      attempt =>
-        attempt.obligation === obligation &&
-        attempt.toCheckpoint === proof.toCheckpoint &&
-        attempt.rollup.equals(this.deps.rollup) &&
-        isMined(attempt),
-    )?.id;
+    const attempt = this.findAttemptFor(toObligation(proof, false));
+    return attempt?.toCheckpoint === proof.toCheckpoint && this.getState(attempt.id) ? attempt.id : undefined;
   }
 
   /** Whether the operator wants private attempts of the proofs without exits. */
@@ -272,13 +275,17 @@ export class PrivateProofAttempts {
   }
 
   /**
-   * Returns whether a discretionary proof already had its attempt, in this run or in an earlier one, whatever became of it.
-   * Also if that is not known, since the journals cannot be read.
+   * Returns what to do with a discretionary proof that already had its attempt, in this run or in an earlier one, whatever
+   * became of it, or undefined if it had none. Never sends one again if that is not known, since the journals cannot be read.
    */
-  public mayHaveHadAttempt(
+  public getFallback(
     proof: Pick<EpochProofSubmission, 'epochNumber' | 'toCheckpoint' | 'publicInputs'>,
-  ): boolean {
-    return !this.journals || this.hasAttemptFor(toObligation(proof, true));
+  ): DiscretionaryFallback | undefined {
+    if (!this.journals) {
+      return 'hold';
+    }
+    const attempt = this.findAttemptFor(toObligation(proof, true));
+    return attempt && (attempt.fallback ?? 'hold');
   }
 
   /** Returns whether a proof can have an attempt, as far as what is known without reading L1. */
@@ -289,7 +296,7 @@ export class PrivateProofAttempts {
     if (!offers || !hasTransport || !this.journals || !this.head || !deadline || this.isAttempting) {
       return false;
     }
-    if (this.hasAttemptFor(toObligation(submission, discretionary !== undefined))) {
+    if (this.findAttemptFor(toObligation(submission, discretionary !== undefined))) {
       return false;
     }
     if (this.getPending().some(attempt => attempt.epoch === epoch)) {
@@ -361,7 +368,7 @@ export class PrivateProofAttempts {
     context: object,
   ): Promise<PrivateProofResult | undefined> {
     const { client, rollup, l1ChainId, dateProvider } = this.deps;
-    const { submission, endBlock, publisher, signal } = request;
+    const { submission, endBlock, publisher, signal, fallback } = request;
     const { epochNumber: epoch, fromCheckpoint, toCheckpoint, discretionary, publicInputs } = submission;
     const { bundles, attemptStore } = this.journals!;
     const { l1TxUtils } = publisher;
@@ -420,6 +427,12 @@ export class PrivateProofAttempts {
     try {
       if (discretionary) {
         await planning?.wait(Math.min(offers.maxExitPlanningMs, getTimeLeft() - offers.dispatchLeadMs));
+        if (planning && !(await isApprovedWithMinimum(discretionary, cost, minimumNew))) {
+          return { type: 'not-sent', reason: 'its cost was not approved after the wait for exits' };
+        }
+      }
+      if (signal.aborted) {
+        return undefined;
       }
       signed = await l1TxUtils.signWithoutSending({ to, data }, { nonce, gasLimit, ...fees });
       const head = await this.sync();
@@ -443,6 +456,7 @@ export class PrivateProofAttempts {
       obligation: toObligation(submission, discretionary !== undefined),
       epoch,
       isDiscretionary: discretionary !== undefined,
+      fallback: discretionary && fallback,
       minimumNew,
       toCheckpoint,
       endBlock,
@@ -698,8 +712,8 @@ export class PrivateProofAttempts {
     return attempt?.hash === expected.hash && attempt.targetBlockNumber === expected.targetBlockNumber;
   }
 
-  private hasAttemptFor(obligation: string): boolean {
-    return [...this.attempts.values()].some(
+  private findAttemptFor(obligation: string): PrivateProofAttempt | undefined {
+    return [...this.attempts.values()].find(
       attempt => attempt.obligation === obligation && attempt.rollup.equals(this.deps.rollup),
     );
   }

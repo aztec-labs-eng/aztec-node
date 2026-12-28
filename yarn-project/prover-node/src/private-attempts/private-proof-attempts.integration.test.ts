@@ -31,14 +31,25 @@ import { jest } from '@jest/globals';
 import { mkdtemp, readdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { type Hex, type TransactionSerializable, TimeoutError as ViemTimeoutError, keccak256, parseEther } from 'viem';
+import {
+  type Hex,
+  TransactionReceiptNotFoundError,
+  type TransactionSerializable,
+  TimeoutError as ViemTimeoutError,
+  keccak256,
+  parseEther,
+} from 'viem';
 import { type PrivateKeyAccount, generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
 import type { DiscretionaryFallback } from '../config.js';
 import { SUBMIT_EPOCH_PROOF_GAS } from '../gas_constants.js';
 import type { PublishCandidate } from '../proof-publishing-service.js';
-import { TEST_SUBMISSION_WINDOW_MS, TestProofPublisher } from '../test/proof_publisher.js';
+import {
+  TEST_SUBMISSION_WINDOW_MS,
+  TestProofPublisher,
+  type TestProofPublisherOptions,
+} from '../test/proof_publisher.js';
 import { RollupWithCheckpoints } from '../test/rollup_with_checkpoints.js';
 import type { IPrivateProofAttemptStore } from './attempt.js';
 import type { PrivateProofAttemptsDeps } from './private-proof-attempts.js';
@@ -106,7 +117,10 @@ describe('private attempts of proofs', () => {
   let route: Partial<ProofRouteConfig>;
   let discretionaryFallback: DiscretionaryFallback | undefined;
 
-  const startNode = async (overrides?: Partial<PrivateProofAttemptsDeps>) => {
+  const startNode = async (
+    overrides?: Partial<PrivateProofAttemptsDeps>,
+    moreOptions?: Partial<TestProofPublisherOptions>,
+  ) => {
     const getSyncedProvenCheckpoint = async () => {
       const proven = syncedCheckpoint ?? (await getProven());
       onSyncedRead?.();
@@ -124,13 +138,17 @@ describe('private attempts of proofs', () => {
       relayVault,
       overrides,
       getSyncedProvenCheckpoint,
+      ...moreOptions,
     };
     return (node = await TestProofPublisher.start(options));
   };
 
-  const restartNode = async (overrides?: Partial<PrivateProofAttemptsDeps>) => {
+  const restartNode = async (
+    overrides?: Partial<PrivateProofAttemptsDeps>,
+    options?: Partial<TestProofPublisherOptions>,
+  ) => {
     await node!.stop();
-    return await startNode(overrides);
+    return await startNode(overrides, options);
   };
 
   const makeCandidate = async (
@@ -881,6 +899,21 @@ describe('private attempts of proofs', () => {
       await expect(next.outcome).resolves.toEqual('published');
     });
 
+    it('sends its proof again once its transaction timed out and left the pool, if only idle accounts are used', async () => {
+      await restartNode({}, { allowsInvalidStates: false });
+      const { outcome } = await submit();
+      await waitForBundle();
+      getPlannedAccount().updateConfig({ txTimeoutMs: 24_000, stallTimeMs: 1_000_000, cancelTxOnTimeout: false });
+      await mine();
+      const { hash } = await expectReplacement();
+      await chain.cheatCodes.rpcCall('anvil_dropTransaction', [hash]);
+      await chain.cheatCodes.warp(Number((await client.getBlock()).timestamp) + 24, { silent: true });
+      const again = await waitForOrdinary(getPlannedAccount());
+      expect(Number(again.nonce)).toEqual(0);
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+    });
+
     describe('and the L1 RPC does not answer to the next proof', () => {
       /** Makes the RPC of every account fail in some way after it does something with a transaction. */
       const failSends = (handle: (send: () => Promise<Hex>) => Promise<unknown>) => {
@@ -1314,6 +1347,32 @@ describe('private attempts of proofs', () => {
       await retryFastUntil(async () => (await getProven()) === CHECKPOINTS, 'the proof to be on L1 again');
     });
 
+    it.each([
+      ['full', 'already-submitted'],
+      ['partial', 'superseded'],
+    ] as const)('sends a %s proof again if L1 did not show its receipt before', async (kind, expected) => {
+      await endEpoch();
+      let isMissing = true;
+      const getTransactionReceipt: ViemPublicClient['getTransactionReceipt'] = args =>
+        isMissing ? Promise.reject(new TransactionReceiptNotFoundError(args)) : client.getTransactionReceipt(args);
+      await startNode({ client: { ...client, getTransactionReceipt } });
+      const { outcome } = await submit(CHECKPOINTS, { kind });
+      await builder.mineHonestly(await waitForBundle());
+      await expect(outcome).resolves.toEqual(expected);
+      // While L1 has the proof, it is not sent again. The reorg cannot go back more, since anvil finalizes blocks soon.
+      await mine();
+      await sleep(1000);
+      await expect(getPool(node!.accounts[0].getSenderAddress())).resolves.toEqual([]);
+      await chain.cheatCodes.reorgWithReplacement(2);
+      await chain.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
+      isMissing = false;
+      await mine();
+      await expect(getProven()).resolves.toEqual(0);
+      await expectReplacement();
+      await mine();
+      await retryFastUntil(async () => (await getProven()) === CHECKPOINTS, 'the proof to be on L1 again');
+    });
+
     it('sends the proof again if its first transaction was found on L1 after a restart', async () => {
       await endEpoch();
       await startNode();
@@ -1442,9 +1501,11 @@ describe('private attempts of proofs', () => {
 
     describe('for a discretionary proof', () => {
       let signed: TransactionSerializable[];
+      let isApproved: boolean;
 
       beforeEach(async () => {
         signed = [];
+        isApproved = true;
         keys.push(generatePrivateKey());
         await fund();
         await startNode();
@@ -1462,7 +1523,7 @@ describe('private attempts of proofs', () => {
       const submitDiscretionary = () =>
         submit(1, {
           id: 'discretionary',
-          discretionary: { approveCost: approveAll },
+          discretionary: { approveCost: async cost => (isApproved ? await approveAll(cost) : undefined) },
         });
 
       it('publishes it', async () => {
@@ -1487,6 +1548,18 @@ describe('private attempts of proofs', () => {
         await expect(outcome).resolves.toEqual('published');
         expect(planner.planned[0].proof.to).toEqual(chain.rollup.address);
         await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+      });
+
+      it.each<[string, (id: string) => void]>([
+        ['its cost is not approved', () => (isApproved = false)],
+        ['nobody wants it', id => node!.service.withdraw(id)],
+      ])('signs nothing if %s any more once the exit is ready', async (_, change) => {
+        planner.before = () => change('discretionary');
+        await submitDiscretionary();
+        await retryFastUntil(() => planner.planned.length > 0, 'the exit to be asked for');
+        await expectNothingSent();
+        expect(builder.requests).toHaveLength(0);
+        expect(signed).toEqual([]);
       });
 
       it('does not replace the private transaction with one that does not record it', async () => {
@@ -1626,6 +1699,15 @@ describe('private attempts of proofs', () => {
         expect(builder.bundles).toHaveLength(1);
       });
 
+      it('is not sent after a restart with the ordinary fallback either', async () => {
+        await miss();
+        discretionaryFallback = 'ordinary';
+        await restartNode();
+        await submitDiscretionary();
+        await expectNothingSent();
+        expect(builder.bundles).toHaveLength(1);
+      });
+
       it('can still be mined late', async () => {
         const { outcome, transaction } = await miss();
         await expect(builder.mine(transaction)).resolves.toEqual(['success']);
@@ -1698,12 +1780,17 @@ describe('private attempts of proofs', () => {
           await expect(outcome).resolves.toEqual('published');
         });
 
-        it('replaces it later if the cost is only approved then, also after a restart', async () => {
+        /** Offers a proof that no block has, and does not approve the cost of the ordinary transaction. */
+        const missWithoutApproval = async () => {
           await submitDiscretionary();
           await waitForBundle();
           isApproved = false;
           await mine();
           await expectNothingSent();
+        };
+
+        it('replaces it later if the cost is only approved then, also after a restart', async () => {
+          await missWithoutApproval();
           await restartNode();
           await submitDiscretionary();
           await expectNothingSent();
@@ -1714,6 +1801,19 @@ describe('private attempts of proofs', () => {
           await waitForNoPending();
           await expect(getProven()).resolves.toEqual(1);
           expect(builder.bundles).toHaveLength(1);
+        });
+
+        it('is still replaced if the node makes no attempts nor has a fallback after a restart', async () => {
+          await missWithoutApproval();
+          discretionaryFallback = undefined;
+          await restartNode({}, { makesAttempts: false });
+          await submitDiscretionary();
+          isApproved = true;
+          const ordinary = await waitForOrdinary(getPlannedAccount());
+          expect(Number(ordinary.nonce)).toEqual(0);
+          await mine();
+          await waitForNoPending();
+          await expect(getProven()).resolves.toEqual(1);
         });
 
         it('sends nothing if somebody else proves the same meanwhile', async () => {

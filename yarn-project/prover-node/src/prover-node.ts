@@ -51,6 +51,7 @@ import type { EpochSessionHooks } from './job/epoch-session.js';
 import { ProverNodeJobMetrics, ProverNodeRewardsMetrics } from './metrics.js';
 import type { PrivateProofAttempts } from './private-attempts/private-proof-attempts.js';
 import { ProofPublishingService } from './proof-publishing-service.js';
+import { readRegistration } from './prover-node-publisher.js';
 import type { ProverPublisherFactory } from './prover-publisher-factory.js';
 import { SessionManager } from './session-manager.js';
 
@@ -351,6 +352,7 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Discret
       metrics: this.jobMetrics,
       privateAttempts: this.privateAttempts,
       getProvenCheckpoint: () => this.rollupContract.getProvenCheckpointNumber(),
+      isAlreadySubmitted: async submission => (await readRegistration(this.rollupContract, submission)).isUseless,
       bindings: this.log.getBindings(),
     });
     this.sessionManager = this.createSessionManager(this.publishingService);

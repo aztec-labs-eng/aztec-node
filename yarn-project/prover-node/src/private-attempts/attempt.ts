@@ -12,6 +12,8 @@ import { type ZodFor, optional, schemas } from '@aztec-labs/foundation/schemas';
 import type { Hex } from 'viem';
 import { z } from 'zod';
 
+import { DISCRETIONARY_FALLBACKS, type DiscretionaryFallback } from '../config.js';
+
 /**
  * The only time that the prover offers a proof to a private endpoint for one obligation. It is written before the bundle
  * is, so it also says that the obligation had its attempt. Has no signed bytes.
@@ -25,6 +27,8 @@ export type PrivateProofAttempt = {
   obligation: string;
   epoch: EpochNumber;
   isDiscretionary: boolean;
+  /** What to do with a discretionary proof after a miss, whatever the settings say later. Unset is as `hold`. */
+  fallback?: DiscretionaryFallback;
   /** Fewest checkpoints that a discretionary proof has to add. The transaction fails with fewer. */
   minimumNew?: number;
   toCheckpoint: CheckpointNumber;
@@ -47,6 +51,7 @@ export const PrivateProofAttemptSchema: ZodFor<PrivateProofAttempt> = z.object({
   obligation: z.string().min(1),
   epoch: EpochNumberSchema,
   isDiscretionary: z.boolean(),
+  fallback: optional(z.enum(DISCRETIONARY_FALLBACKS)),
   minimumNew: optional(z.number().int().positive()),
   toCheckpoint: CheckpointNumberSchema,
   endBlock: BlockNumberSchema,

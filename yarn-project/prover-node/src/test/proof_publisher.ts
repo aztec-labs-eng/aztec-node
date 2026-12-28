@@ -13,6 +13,7 @@ import { createPrivateProofAttempts } from '../private-attempts/factory.js';
 import type { PrivateProofAttempts, PrivateProofAttemptsDeps } from '../private-attempts/private-proof-attempts.js';
 import { type ProofRouteConfig, resolveProofOffers } from '../private-attempts/proof-offers-config.js';
 import { ProofPublishingService } from '../proof-publishing-service.js';
+import { readRegistration } from '../prover-node-publisher.js';
 import { ProverPublisherFactory } from '../prover-publisher-factory.js';
 import type { RollupWithCheckpoints } from './rollup_with_checkpoints.js';
 
@@ -31,6 +32,8 @@ export type TestProofPublisherOptions = {
   discretionaryFallback?: DiscretionaryFallback;
   /** Whether the node makes private attempts. It still follows the earlier ones if not. Defaults to true. */
   makesAttempts?: boolean;
+  /** Whether an account that is busy or whose transaction timed out can be used if there is no other. Defaults to true. */
+  allowsInvalidStates?: boolean;
   /** Keys of the accounts of the prover. */
   keys: Hex[];
   /** Where its journals are. */
@@ -60,6 +63,7 @@ export class TestProofPublisher {
     route,
     discretionaryFallback,
     makesAttempts = true,
+    allowsInvalidStates = true,
     keys,
     dataDirectory,
     relayVault,
@@ -76,7 +80,7 @@ export class TestProofPublisher {
     );
     const factory = new ProverPublisherFactory(getProverNodeConfigFromEnv(), {
       rollupContract: rollup,
-      publisherManager: new PublisherManager(accounts, { publisherAllowInvalidStates: true }),
+      publisherManager: new PublisherManager(accounts, { publisherAllowInvalidStates: allowsInvalidStates }),
       relayVault,
     });
     await factory.start();
@@ -117,6 +121,7 @@ export class TestProofPublisher {
       config: { skipSubmitProof: false, discretionaryFallback },
       privateAttempts: attempts,
       getProvenCheckpoint: () => rollup.getProvenCheckpointNumber(),
+      isAlreadySubmitted: async submission => (await readRegistration(rollup, submission)).isUseless,
     });
     return new TestProofPublisher(accounts, attempts, service, factory);
   }

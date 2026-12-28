@@ -377,20 +377,15 @@ export class ProverNodePublisher {
 
   /** Returns whether L1 already has a proof of this prover that makes this one useless. */
   private async isAlreadySubmitted(args: EpochProofSubmission): Promise<boolean> {
-    const { epochNumber, fromCheckpoint, toCheckpoint, publicInputs } = args;
+    const { epochNumber, fromCheckpoint, toCheckpoint } = args;
     const ctx = { epochNumber, fromCheckpoint, toCheckpoint };
 
     // The rollup reverts on a second submission from the same prover for the same epoch and length, so don't
     // spend gas on one. Reachable when re-running an epoch we have already submitted a proof for, which is
     // not a failure: our reward shares for it are already registered. The one exception is a full-epoch proof
     // replacing a non-full registration, which is the only way to get the activity-score increase for the epoch.
-    const proverId = EthAddress.fromField(publicInputs.constants.proverId);
-    const length = toCheckpoint - fromCheckpoint + 1;
-    const [registered, registeredFullEpoch] = await Promise.all([
-      this.rollupContract.getHasSubmittedProof(epochNumber, length, proverId),
-      this.rollupContract.getHasSubmittedFullEpochProof(epochNumber, length, proverId),
-    ]);
-    if (registeredFullEpoch || (registered && args.kind === 'partial')) {
+    const { registered, isUseless, proverId, length } = await readRegistration(this.rollupContract, args);
+    if (isUseless) {
       this.log.warn(`Skipping epoch proof submission as prover already submitted a proof for this epoch`, {
         ...ctx,
         proverId,
@@ -980,4 +975,24 @@ export function hasProofEvent(
       logs: logs.filter(({ address }) => isAddressEqual(address, rollup.toString())),
     }).length > 0
   );
+}
+
+/** Reads whether L1 has a proof of the prover for the same checkpoints, and whether that makes this one useless. */
+export async function readRegistration(
+  rollup: Pick<RollupContract, 'getHasSubmittedProof' | 'getHasSubmittedFullEpochProof'>,
+  {
+    epochNumber,
+    fromCheckpoint,
+    toCheckpoint,
+    publicInputs,
+    kind,
+  }: Pick<EpochProofSubmission, 'epochNumber' | 'fromCheckpoint' | 'toCheckpoint' | 'publicInputs' | 'kind'>,
+) {
+  const proverId = EthAddress.fromField(publicInputs.constants.proverId);
+  const length = toCheckpoint - fromCheckpoint + 1;
+  const [registered, registeredFullEpoch] = await Promise.all([
+    rollup.getHasSubmittedProof(epochNumber, length, proverId),
+    rollup.getHasSubmittedFullEpochProof(epochNumber, length, proverId),
+  ]);
+  return { registered, isUseless: registeredFullEpoch || (registered && kind === 'partial'), proverId, length };
 }
