@@ -8,8 +8,11 @@ import {
   LOCALHOST,
   l1ChainIdOption,
   makeNodeOption,
+  parseAztecAddress,
   parseBigint,
+  parseField,
   parseOptionalInteger,
+  parseTxHash,
   preferSignerFlags,
 } from '../../utils/commands.js';
 
@@ -156,7 +159,113 @@ export function injectCommands(program: Command, log: LogFn, debugLogger: Logger
       await verify({ ...options, isNew: options.new, registry: options.registryAddress, log });
     });
 
+  injectWithdrawalCommands(program, log);
   return program;
+}
+
+const WITHDRAWALS_HELP = `
+Only the app can withdraw its balance, with a transaction on L2. These commands finish on L1 what it withdrew, and never
+act for the app. The vault pays the whole amount to the recipient of the withdrawal, whoever sends the call. The account
+that sends it pays its gas in ETH, and gets nothing back.
+
+What to keep of a withdrawal, from before its L2 transaction is sent until it is finalized:
+  - the app, the salt, the amount and the recipient;
+  - the hash of the L2 transaction that was included;
+  - the deployment: the L1 chain, the rollup version, the ledger and the vault.
+A file with all of it is what serializeRelayWithdrawalRecord of @aztec-labs/relay-lib writes. All of it is public. The
+event of the ledger in the L2 transaction also has the app, the salt, the amount and the recipient, but only a node that
+still has the transaction can tell them, or prove the withdrawal. If a value is missing or wrong, the withdrawal cannot
+be finalized until it is found.
+
+Exit codes:
+  0  the withdrawal is finalized, ready to be, or still waits for its block or its proof
+  1  the command failed, such as for a wrong option, another deployment, or a transaction that failed
+  3  the L2 transaction does not have the withdrawal: it reverted, or some value is wrong
+  4  the status is not known: something is missing, an RPC failed, or the RPCs do not agree
+
+Waiting is not an error, so "prepare" and "finalize" also end with 0 if it is too early to send anything. To tell it from
+the others, read the "status" field of "status --json", which also has the call once it is ready.`;
+
+/** Adds the commands that finalize the withdrawals of apps. */
+function injectWithdrawalCommands(program: Command, log: LogFn): void {
+  const group = program
+    .command('relay-withdrawals')
+    .description('Finalizes on L1 what an app withdrew from its balance in the relay ledger.')
+    .addHelpText('after', WITHDRAWALS_HELP);
+
+  addWithdrawalOptions(group.command('status').description('Tells how a withdrawal is. Only reads.'))
+    .option('--json', 'Output the status in JSON format')
+    .action(async options => {
+      const { printWithdrawalStatus } = await import('./withdrawals.js');
+      await printWithdrawalStatus({ ...options, log });
+    });
+
+  addWithdrawalOptions(
+    group
+      .command('prepare')
+      .description(
+        'Prints the L1 call that finalizes a withdrawal, as JSON with its chainId, to, data and value, for any account ' +
+          'to sign. If there is nothing to send, prints how the withdrawal is instead. Only reads.',
+      ),
+  ).action(async options => {
+    const { prepareWithdrawal } = await import('./withdrawals.js');
+    await prepareWithdrawal({ ...options, log });
+  });
+
+  addSignerOptions(
+    addWithdrawalOptions(
+      group
+        .command('finalize')
+        .description(
+          'Simulates the L1 call that finalizes a withdrawal, and sends it once. Run it again after any failure: it ' +
+            'sends nothing if the withdrawal is finalized, by anyone.',
+        ),
+    ),
+    'any account with ETH, which pays the gas',
+  ).action(async options => {
+    const { finalizeWithdrawal } = await import('./withdrawals.js');
+    await finalizeWithdrawal({ ...options, log });
+  });
+}
+
+function addWithdrawalOptions(command: Command): Command {
+  const values = ['app', 'salt', 'amount', 'recipient', 'txHash'];
+  return command
+    .addOption(l1RpcUrlsOption)
+    .addOption(makeNodeOption(true))
+    .addOption(
+      new Option('--withdrawal <path>', 'File with what was kept of the withdrawal, instead of its values').conflicts(
+        values,
+      ),
+    )
+    .option('--app <address>', 'L2 contract that withdrew', parseAztecAddress)
+    .option('--salt <field>', 'Salt of the withdrawal, and not of a request to finalize it', parseField)
+    .option('--amount <integer>', 'Amount of the withdrawal, in base units', parseAmount)
+    .option('--recipient <address>', 'L1 account that the vault pays', parseL1Address)
+    .option('--tx-hash <hash>', 'L2 transaction that has the withdrawal', parseTxHash)
+    .addOption(
+      new Option(
+        '--manifest <path>',
+        'File with the manifest of the deployment that the withdrawal was made in, which has no default',
+      ).conflicts('vault'),
+    )
+    .addOption(
+      new Option('--vault <address>', 'Vault of that deployment, if this release knows it').argParser(parseL1Address),
+    )
+    .option(
+      '--from-block <number>',
+      'L1 block before the deployment of the vault, to look for the payment in its events if the node does not have the ' +
+        'transaction. By default, the one of the manifest',
+      parseBigint,
+    );
+}
+
+/** Rejects anything but digits, since an amount with a decimal point would be in other units. */
+function parseAmount(value: string): bigint {
+  if (!/^\d+$/.test(value)) {
+    throw new InvalidArgumentError('It is not a whole number of base units.');
+  }
+  return BigInt(value);
 }
 
 /** Without defaults, since a deployment should never use a test account by mistake. */
