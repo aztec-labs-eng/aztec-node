@@ -394,7 +394,11 @@ describe('ProofPublishingService', () => {
     publisherFactory.create.mockImplementation(() => {
       const p = newPublisher();
       p.submitEpochProof.mockImplementation(() => Promise.resolve(results.shift()!));
-      Object.assign(p, { l1TxUtils: { canLastTransactionBeMined: () => Promise.resolve(canBeMined) } });
+      const l1TxUtils = {
+        canLastTransactionBeMined: () => Promise.resolve(canBeMined),
+        settleTimedOutTransaction: () => Promise.resolve(),
+      };
+      Object.assign(p, { l1TxUtils });
       return Promise.resolve(p);
     });
     startService({}, { privateAttempts });

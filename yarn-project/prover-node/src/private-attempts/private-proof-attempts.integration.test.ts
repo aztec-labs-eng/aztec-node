@@ -914,6 +914,74 @@ describe('private attempts of proofs', () => {
       await expect(outcome).resolves.toEqual('published');
     });
 
+    const getPools = async () =>
+      (await Promise.all(node!.accounts.map(account => getPool(account.getSenderAddress())))).flat();
+
+    describe('and its transactions time out', () => {
+      const setTimeouts = () =>
+        node!.accounts.forEach(account =>
+          account.updateConfig({ txTimeoutMs: 24_000, stallTimeMs: 1_000_000, cancelTxOnTimeout: true }),
+        );
+      const isProof = ({ input }: { input: Hex }) => input !== '0x';
+
+      /** Waits for a proof in the pool of any account, and lets it time out without being mined. */
+      const timeOut = async () => {
+        await retryFastUntil(async () => (await getPools()).some(isProof), 'the proof', 30);
+        const gasLimit = await chain.cheatCodes.getBlockGasLimit();
+        // So that the proof does not fit in the next block.
+        await chain.cheatCodes.setBlockGasLimit(100_000n);
+        await chain.cheatCodes.warp(Number((await client.getBlock()).timestamp) + 24, { silent: true });
+        await chain.cheatCodes.setBlockGasLimit(gasLimit);
+      };
+
+      const mineCancellation = async () => {
+        const isCancelled = async () => {
+          const pool = await getPools();
+          return pool.length === 1 && !isProof(pool[0]);
+        };
+        await retryFastUntil(isCancelled, 'the cancellation', 20);
+        await mine();
+      };
+
+      it('sends it again each time, also once the private transaction cannot be mined any more', async () => {
+        const { outcome } = await submit();
+        await waitForBundle();
+        setTimeouts();
+        await mine();
+        for (let i = 0; i < 2; i++) {
+          await timeOut();
+          await mineCancellation();
+          await waitForNoPending();
+        }
+        await retryFastUntil(async () => (await getPools()).some(isProof), 'the proof again', 20);
+        await mine();
+        await expect(outcome).resolves.toEqual('published');
+      });
+
+      it('sends it again from the only account if L1 mines a cancellation without answering to it', async () => {
+        keys = keys.slice(0, 1);
+        await restartNode({}, { allowsInvalidStates: false });
+        const { outcome } = await submit();
+        await waitForBundle();
+        setTimeouts();
+        await mine();
+        await expectReplacement();
+        const l1Client = getPlannedAccount().client;
+        const send = l1Client.sendRawTransaction;
+        jest.spyOn(l1Client, 'sendRawTransaction').mockImplementationOnce(async args => {
+          await send(args);
+          await mine();
+          throw new ViemTimeoutError({ body: {}, url: 'http://l1-node' });
+        });
+        await timeOut();
+        await waitForNoPending();
+        const again = await waitForOrdinary(getPlannedAccount());
+        expect(Number(again.nonce)).toEqual(1);
+        await mine();
+        await expect(outcome).resolves.toEqual('published');
+      });
+    });
+
     describe('and the L1 RPC does not answer to the next proof', () => {
       /** Makes the RPC of every account fail in some way after it does something with a transaction. */
       const failSends = (handle: (send: () => Promise<Hex>) => Promise<unknown>) => {
@@ -925,9 +993,6 @@ describe('private attempts of proofs', () => {
           });
         }
       };
-
-      const getPools = async () =>
-        (await Promise.all(node!.accounts.map(account => getPool(account.getSenderAddress())))).flat();
 
       beforeEach(async () => {
         const { outcome, candidate } = await submitOfEpoch(1);
@@ -976,8 +1041,7 @@ describe('private attempts of proofs', () => {
         } else {
           await chain.cheatCodes.rpcCall('anvil_dropTransaction', [proof.hash]);
         }
-        const isAnotherProof = ({ input, hash }: { input: Hex; hash: Hex }) => input !== '0x' && hash !== proof.hash;
-        await retryFastUntil(async () => (await getPools()).some(isAnotherProof), 'the proof again', 20);
+        await retryFastUntil(async () => (await getPools()).some(({ input }) => input !== '0x'), 'the proof again', 20);
         await mine();
         await expect(next.outcome).resolves.toEqual('published');
         await expect(getProven()).resolves.toEqual(CHECKPOINTS);
@@ -1288,6 +1352,50 @@ describe('private attempts of proofs', () => {
       await retryFastUntil(async () => (await getProven()) === CHECKPOINTS, 'the proof to be on L1 again');
       await expect(builder.mine(proof)).resolves.toEqual([undefined]);
       expect(builder.bundles).toHaveLength(1);
+    });
+
+    /** Checks that each reorg that takes back the proof makes the node send it again. */
+    const expectSentAfterReorgs = async () => {
+      const [account] = node!.accounts;
+      for (let i = 0; i < 2; i++) {
+        await reorgProof();
+        await waitForOrdinary();
+        await mine();
+        await retryFastUntil(async () => (await getProven()) === CHECKPOINTS, 'the proof to be on L1 again');
+        await retryFastUntil(() => !account.isMonitoring, 'the end of the transaction');
+      }
+      await expectNothingSent();
+    };
+
+    it('sends the proof again after each one, also if the ordinary transaction had it', async () => {
+      await startNode();
+      await publish();
+      await expectSentAfterReorgs();
+    });
+
+    it('sends the proof again if the private attempt was of a shorter one', async () => {
+      await startNode();
+      const shorter = await submit(1);
+      await waitForBundle();
+      const { outcome } = await submit();
+      await expect(shorter.outcome).resolves.toEqual('superseded');
+      await expectReplacement();
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      await expectSentAfterReorgs();
+    });
+
+    it('sends the proof again if it took the nonce of a private one of another epoch', async () => {
+      await startNode();
+      const unwanted = await submit(1);
+      await waitForBundle();
+      node!.service.withdraw(unwanted.candidate.id);
+      const { outcome } = await submitOfEpoch(1, { kind: 'partial' });
+      await expect(unwanted.outcome).resolves.toEqual('withdrawn');
+      await expectReplacement();
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      await expectSentAfterReorgs();
     });
 
     it('sends a partial proof again even if the archiver sees the reorg later', async () => {

@@ -3,7 +3,7 @@ import { type L1TxUtils, createL1TxUtils } from '@aztec-labs/ethereum/l1-tx-util
 import { type ExitPlanner, type L1Builder, createPrivateBundleTransport } from '@aztec-labs/ethereum/private-bundles';
 import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { FakeBundleBuilder } from '@aztec-labs/ethereum/test';
-import { BlockNumber, type CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import { BlockNumber, type CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Hex } from 'viem';
 import { foundry } from 'viem/chains';
@@ -121,7 +121,11 @@ export class TestProofPublisher {
       config: { skipSubmitProof: false, discretionaryFallback },
       privateAttempts: attempts,
       getProvenCheckpoint: () => rollup.getProvenCheckpointNumber(),
-      isAlreadySubmitted: async submission => (await readRegistration(rollup, submission)).isUseless,
+      isAlreadySubmitted: async submission => {
+        // The rollup only has the first epoch, whatever the proof says.
+        const { registered } = await readRegistration(rollup, { ...submission, epochNumber: EpochNumber(0) });
+        return registered;
+      },
     });
     return new TestProofPublisher(accounts, attempts, service, factory);
   }

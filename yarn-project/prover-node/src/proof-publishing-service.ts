@@ -163,9 +163,10 @@ type MandatoryAttempt = {
   controller: AbortController;
 };
 
-/** A mandatory candidate that had a private attempt, and that L1 has a proof for. */
+/** A mandatory candidate that L1 has a proof for, after a private attempt that could have changed how it went. */
 type LandedCandidate = {
   candidate: PublishCandidate;
+  attemptId: string;
   /** Whether a reorg took the proof back, and it cannot be sent again yet. */
   isLost: boolean;
 };
@@ -222,9 +223,18 @@ export class ProofPublishingService {
   private mandatoryAttempt: MandatoryAttempt | undefined;
   /** How many times L1 proved more, to notice it during a read of the proven block. */
   private provenChanges = 0;
-  /** Mandatory candidates that are on L1 and had a private attempt, by its ID, in case an L1 reorg takes them back. */
-  private readonly landedPrivately = new Map<string, LandedCandidate>();
-  /** Publishers of mandatory candidates whose transactions timed out and can still be mined, by the ID of each one. */
+  /** Mandatory candidates that are on L1 after a private attempt, by their ID, in case L1 reorgs take them back. */
+  private readonly landed = new Map<string, LandedCandidate>();
+  /**
+   * Mandatory candidates that could fail only because of another transaction with the same proof or the same nonce, so
+   * that they can be tried again. Has the ID of the private attempt that it can be of, if any. What becomes of that
+   * transaction does not matter, since each new one of the candidate can fail too.
+   */
+  private readonly retriable = new Map<string, string | undefined>();
+  /**
+   * Publishers of mandatory candidates whose transactions timed out and can still be mined, by the ID of each one. They
+   * stay after the candidate is resolved, since the account may not be used until its transaction is settled.
+   */
   private readonly unsettled = new Map<string, PublisherLike>();
   /** Whether the drain is publishing, or getting an account for it. */
   private isPublishingMandatory = false;
@@ -398,6 +408,7 @@ export class ProofPublishingService {
     const heldBack = new Set<string>();
     const offered = new Set<string>();
     this.isMandatoryHeldBack = false;
+    await this.settleTimedOut();
     for (;;) {
       // Read again for each choice, so that it is consistent with the publish that follows it.
       const proven = await this.readLatestProvenBlockNumber();
@@ -406,7 +417,7 @@ export class ProofPublishingService {
         return proven;
       }
       const winner = ready[0];
-      if (await this.isUnsettled(winner)) {
+      if (this.unsettled.has(winner.id) && !this.isLastChance(winner)) {
         heldBack.add(winner.id);
         this.scheduleRetry(PUBLISHER_ACQUIRE_RETRY_DELAY_MS);
         continue;
@@ -527,9 +538,6 @@ export class ProofPublishingService {
         signal: controller.signal,
       });
       if (result.type === 'published' || result.type === 'already-submitted') {
-        if (result.attemptId) {
-          this.landedPrivately.set(result.attemptId, { candidate: winner, isLost: false });
-        }
         this.settleWinner(bucket, winner, result.type);
       }
       if (result.type !== 'not-sent') {
@@ -589,14 +597,19 @@ export class ProofPublishingService {
   }
 
   /**
-   * Remembers a mandatory candidate that L1 already has, if that can be because of a private attempt, whose receipt could
-   * not be read, or which was mined while the node was stopped.
+   * Remembers a mandatory candidate that L1 has, whoever sent it, if there was a private attempt that it can depend on.
+   * After a reorg, its account replaces the private transaction again, and so drops an ordinary one with that nonce.
    */
   private rememberLanded(candidate: PublishCandidate): void {
-    const attemptId = this.deps.privateAttempts?.findOffered(this.toSubmission(candidate));
+    const attemptId = this.findAttemptId(candidate);
     if (attemptId) {
-      this.landedPrivately.set(attemptId, { candidate, isLost: false });
+      this.landed.set(candidate.id, { candidate, attemptId, isLost: false });
     }
+  }
+
+  /** Returns the ID of the private attempt of a mandatory candidate, or of one whose nonce it could have used. */
+  private findAttemptId(candidate: PublishCandidate): string | undefined {
+    return this.retriable.get(candidate.id) ?? this.deps.privateAttempts?.findOffered(this.toSubmission(candidate));
   }
 
   private async wasProofLost(attemptId: string, candidate: PublishCandidate): Promise<boolean | undefined> {
@@ -630,8 +643,8 @@ export class ProofPublishingService {
 
   /** Puts back in the queue the mandatory candidates that an L1 reorg took back, since no L1 node may have them. */
   private async requeueTakenBack(proven: BlockNumber): Promise<void> {
-    for (const [attemptId, landed] of Array.from(this.landedPrivately)) {
-      const { candidate } = landed;
+    for (const landed of Array.from(this.landed.values())) {
+      const { candidate, attemptId } = landed;
       const wasTakenBack = this.isExpired(candidate) ? undefined : await this.wasProofLost(attemptId, candidate);
       landed.isLost = wasTakenBack === true;
       if (wasTakenBack === false) {
@@ -640,13 +653,14 @@ export class ProofPublishingService {
       if (wasTakenBack && !(await this.canQueueAgain(candidate, proven))) {
         continue;
       }
-      this.landedPrivately.delete(attemptId);
+      this.landed.delete(candidate.id);
       if (wasTakenBack) {
         this.log.warn(`An L1 reorg took back the proof of candidate ${candidate.id}, which will be sent again`, {
           candidateId: candidate.id,
           epoch: candidate.epoch,
         });
         void this.submit(candidate);
+        this.retriable.set(candidate.id, attemptId);
       }
     }
   }
@@ -683,12 +697,13 @@ export class ProofPublishingService {
    */
   private getAbandonedAttempts(proven: BlockNumber): PrivateProofAttempt[] {
     const { privateAttempts, dateProvider } = this.deps;
+    const landed = Array.from(this.landed.values());
     const isWanted = (attempt: PrivateProofAttempt) => {
       const candidates = Array.from(this.epochs.get(attempt.epoch)?.candidates.values() ?? []);
       return attempt.isDiscretionary
         ? this.discretionaryRun?.candidate.epoch === attempt.epoch
         : candidates.some(candidate => !candidate.discretionary) ||
-            this.landedPrivately.get(attempt.id)?.isLost ||
+            landed.some(({ attemptId, isLost }) => attemptId === attempt.id && isLost) ||
             (attempt.endBlock > proven && attempt.deadlineMs > dateProvider.now());
     };
     const abandoned = privateAttempts?.getPending().filter(attempt => !isWanted(attempt)) ?? [];
@@ -924,8 +939,11 @@ export class ProofPublishingService {
       this.abandonDiscretionary('superseded');
     }
     // Of any epoch, since the account may be the one of another attempt if there is no other.
-    const hasPrivate = this.deps.privateAttempts !== undefined && this.deps.privateAttempts.getPending().length > 0;
-    const canTryAgain = hasTwin || hasPrivate;
+    const attemptId = this.findAttemptId(winner) ?? this.deps.privateAttempts?.getPending().at(0)?.id;
+    if (hasTwin || attemptId) {
+      this.retriable.set(winner.id, attemptId);
+    }
+    const canTryAgain = this.retriable.has(winner.id);
     const isUnsettled = (result: SubmitEpochProofResult) =>
       canTryAgain && result === 'unknown' && !inFlight.isWithdrawn && !this.isLastChance(winner);
     let lastPublisher = publisher;
@@ -1028,24 +1046,21 @@ export class ProofPublishingService {
     }
   }
 
-  /** Returns whether a mandatory candidate waits for the end of a transaction that it already has. */
-  private async isUnsettled(candidate: PublishCandidate): Promise<boolean> {
-    const publisher = this.unsettled.get(candidate.id);
-    if (!publisher) {
-      return false;
+  /** Frees the accounts of the timed out transactions that cannot be mined any more. */
+  private async settleTimedOut(): Promise<void> {
+    for (const [candidateId, { l1TxUtils }] of Array.from(this.unsettled)) {
+      try {
+        if (!(await l1TxUtils.canLastTransactionBeMined())) {
+          await l1TxUtils.settleTimedOutTransaction();
+          this.unsettled.delete(candidateId);
+        }
+      } catch (err) {
+        this.log.warn(`Cannot tell if the transaction of candidate ${candidateId} can still be mined`, {
+          candidateId,
+          reason: describeErrorWithoutUrls(err),
+        });
+      }
     }
-    const canBeMined = await publisher.l1TxUtils.canLastTransactionBeMined().catch(err => {
-      this.log.warn(`Cannot tell if the transaction of candidate ${candidate.id} can still be mined`, {
-        candidateId: candidate.id,
-        reason: describeErrorWithoutUrls(err),
-      });
-      return true;
-    });
-    if (canBeMined && !this.isLastChance(candidate)) {
-      return true;
-    }
-    this.unsettled.delete(candidate.id);
-    return false;
   }
 
   /**
@@ -1080,11 +1095,12 @@ export class ProofPublishingService {
   }
 
   private settleWinner(bucket: EpochBucket, winner: PublishCandidate, outcome: PublishOutcome): void {
-    if (outcome === 'already-submitted') {
+    const isOnL1 = outcome === 'published' || outcome === 'already-submitted';
+    if (isOnL1) {
       this.rememberLanded(winner);
     }
     this.resolveCandidate(bucket, winner.id, outcome);
-    if (outcome === 'published' || outcome === 'already-submitted') {
+    if (isOnL1) {
       // The archiver takes a moment to see the new proven tip.
       for (const candidate of Array.from(bucket.candidates.values())) {
         if (candidate.discretionary && candidate.endBlock <= winner.endBlock) {
@@ -1150,7 +1166,7 @@ export class ProofPublishingService {
     bucket.candidates.delete(id);
     bucket.resolvers.delete(id);
     this.unaffordableCandidates.delete(id);
-    this.unsettled.delete(id);
+    this.retriable.delete(id);
     if (resolve) {
       this.log.info(`Candidate ${id} resolved as ${outcome}`, { candidateId: id, outcome });
       resolve(outcome);

@@ -63,7 +63,7 @@ const REPLACEMENT_FEE_MARGIN = 125n;
 /** What an attempt did. Anything but `published` leaves the proof to be sent the ordinary way. */
 export type PrivateProofResult =
   /** L1 has the proof, from this attempt or from before. */
-  | { type: 'published' | 'already-submitted'; attemptId?: string }
+  | { type: 'published' | 'already-submitted' }
   /** Nothing was signed. The obligation may still have its attempt. */
   | { type: 'not-sent'; reason: string }
   /** It was signed, and L1 does not have the proof, or it is not known. */
@@ -223,31 +223,36 @@ export class PrivateProofAttempts {
   }
 
   /**
-   * Returns whether L1 lost the proof of an attempt that it had, or undefined once it cannot. A reorg can also move the
+   * Returns whether L1 lost a proof that it had after an attempt, or undefined once it cannot. A reorg can also move the
    * transaction to a block where it fails, or where it proves nothing. Throws if L1 cannot be read.
+   * @param proof - The one of the attempt, or another one that could have used its nonce.
    * @param isOnL1 - Reads whether L1 has the proof, since the L1 node can lack the receipt of the transaction, and another
    *   transaction can have brought the proof.
    */
   public async wasProofLost(
     attemptId: string,
-    proof: Pick<EpochProofSubmission, 'toCheckpoint' | 'publicInputs'>,
+    proof: Pick<EpochProofSubmission, 'epochNumber' | 'toCheckpoint' | 'publicInputs'>,
     isOnL1: () => Promise<boolean>,
   ): Promise<boolean | undefined> {
     const state = this.getState(attemptId);
-    if (!state) {
+    const attempt = this.attempts.get(attemptId);
+    if (!state || !attempt) {
       return undefined;
     }
-    if (state.type !== 'mined') {
+    const isItsProof =
+      attempt.toCheckpoint === proof.toCheckpoint &&
+      attempt.obligation === toObligation(proof, attempt.isDiscretionary);
+    if (state.type !== 'mined' || !isItsProof) {
       if (await isOnL1()) {
         return false;
       }
       // The read can be of a newer block, and whoever sends the proof again needs an account that is tied to it.
       await this.sync();
-      return this.wasTakenBack(attemptId);
+      return isItsProof ? this.wasTakenBack(attemptId) : true;
     }
     let seen = this.seenIn.get(attemptId);
     if (seen?.blockHash !== state.blockHash) {
-      const { hash } = this.attempts.get(attemptId)!;
+      const { hash } = attempt;
       const receipt = await this.deps.client.getTransactionReceipt({ hash });
       if (receipt.blockHash !== state.blockHash) {
         throw new Error(`The receipt of private proof ${hash} is of another block`);
@@ -259,14 +264,14 @@ export class PrivateProofAttempts {
   }
 
   /**
-   * Returns the ID of the attempt that offered a mandatory proof, if there is one. L1 can have its transaction whatever is
-   * known of it, since the L1 node can lack its receipt for a while.
+   * Returns the ID of the attempt that offered a mandatory proof of the same epoch, if there is one, even if that proof
+   * was shorter. L1 can have its transaction whatever is known of it, since the L1 node can lack its receipt for a while.
    */
   public findOffered(
     proof: Pick<EpochProofSubmission, 'epochNumber' | 'toCheckpoint' | 'publicInputs'>,
   ): string | undefined {
     const attempt = this.findAttemptFor(toObligation(proof, false));
-    return attempt?.toCheckpoint === proof.toCheckpoint && this.getState(attempt.id) ? attempt.id : undefined;
+    return attempt && this.getState(attempt.id) ? attempt.id : undefined;
   }
 
   /** Whether the operator wants private attempts of the proofs without exits. */
@@ -532,7 +537,7 @@ export class PrivateProofAttempts {
     const outcome = await publisher.finishPreparedEpochProof(submission, prepared, receipt, timer.ms(), context);
     if (outcome === 'published') {
       this.seenIn.set(id, { blockHash: receipt.blockHash, hasProof: true });
-      return { type: 'published', attemptId: id };
+      return { type: 'published' };
     }
     return { type: 'missed', reason: outcome === 'without-proof' ? outcome : 'reverted' };
   }
