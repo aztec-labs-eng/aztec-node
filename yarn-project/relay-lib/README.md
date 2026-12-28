@@ -116,9 +116,78 @@ Then `credit_public` or `credit_private` in the ledger takes the app, the amount
 
 ### Requesting an exit again
 
-If nobody executes an exit, its messages are still there. `buildRetryRequest(record, { salt, anchorTimestamp }, terms)` makes a request for the same call with other terms, which references the messages by the transaction of the first one. The app needs a function that requests it without sending the messages again.
+If nobody executes an exit, its messages are still there. `buildRetryRequest(record, { salt, anchorTimestamp }, terms)` makes another request for the same call, which references the messages by the transaction of the first one. The app can offer a higher tip or a later deadline without another withdrawal. There is no need to wait for the first request to expire.
 
-There is no need to wait for the first request to expire. If both are open, the first execution consumes the messages, and the other one fails and does not get paid, so the exit is released once and the app gets the funds of the other request back after its deadline. That depends on the target: it has to consume the messages, as portals do with the Outbox. **It also depends on the contents of each message being unique.** A request commits to the hash of its messages and not to their transaction, so if the app sent two equal ones, each request can execute with one of them.
+**The withdrawal and the request have different salts.** Do not take one for the other:
+
+| Salt | What it tells apart | In a retry |
+|---|---|---|
+| Withdrawal salt, or nonce | The withdrawals of the app. It is part of the content of the message | Keep it |
+| Request salt | The relay requests of the app. It is part of the ID of the request, and the message does not depend on it | Use a fresh one |
+
+#### What the app has to do
+
+A retry is only safe if the contracts of the app follow these rules. **This package cannot check them.** `buildRetryRequest` only rejects a request without messages, and one with the same ID as the earlier request.
+
+1. **Each withdrawal sends a unique message.** Two withdrawals of the same amount to the same recipient need different contents too. Put the withdrawal salt in the content, and make the L2 contract reject a withdrawal that repeats it. [`RelayLedger.withdraw`](../../noir-projects/noir-contracts/contracts/relay/relay_ledger_contract/src/main.nr) is an example: it derives the ID of the withdrawal from the deployment, the app, the salt, the amount and the recipient, emits a nullifier for that ID, and sends the ID as the content of the message.
+2. **The target consumes the message exactly once, in the same call that releases the funds**, and reverts if it cannot. Portals do it with `consume` in the Outbox. The executor does not do it for them.
+3. **A retry does not withdraw again.** The app needs a function that only requests the relay, and references the message of the first transaction. It must not send the message or burn the tokens again. `request_relay_of_exit` in [`RelayAppTest`](../../noir-projects/noir-contracts/contracts/test/relay_app_test_contract/src/main.nr) is an example.
+
+Otherwise:
+
+- **With two equal messages, both requests can execute, each with one of them.** A request commits to the hashes of its messages. The transaction and the index of a reference only tell relayers where to look, and L1 does not check them. The Outbox tells messages apart by their position, so it lets the target consume each of the two. The app then pays for two executions, and the retry uses up the message of another withdrawal.
+- **If the target does not consume its message, both calls succeed**, and the funds can be released twice.
+- **If a retry withdraws again, the app pays for two withdrawals**, or the transaction fails if the contract rejects the repeated salt.
+
+#### Both requests stay open
+
+A new request does not cancel the first one. Relayers can execute either of them until its deadline, also the one with the lower tip. The first execution consumes the messages. The call of the other request then fails, and nobody gets paid for it.
+
+Each request takes its own reservation, so the balance of the app has to cover the new one while the first is still reserved. The request that was not executed can be settled after its own deadline, as any other, and its reservation goes back to the app. Only a latency tip that a proof earned does not. Keep a record of each request, since each one is settled on its own.
+
+#### Example
+
+An app withdraws 1,000 AZTEC from its balance in the ledger, and offers a relay tip of 10 AZTEC. Nobody executes the request, so the app offers 50 AZTEC for the same withdrawal:
+
+```typescript
+const AZTEC = 10n ** 18n;
+const gasTerms = { targetGas: 300_000, maxAztecPerGas, maxPriorityAztecPerGas };
+
+// The first transaction withdraws, with the withdrawal salt, and requests the relay, with the request salt.
+const withdrawal = { app, salt: Fr.random(), amount: 1_000n * AZTEC, recipient };
+const first = buildFinalizeWithdrawalRequest(
+  { deployment, app, salt: Fr.random(), anchorTimestamp },
+  withdrawal,
+  { ...gasTerms, relayTip: 10n * AZTEC, deadline },
+);
+const firstRecord = createRelayRequestRecord(deployment, first, firstTxHash);
+
+// The second transaction only requests the relay.
+const retry = buildRetryRequest(
+  firstRecord,
+  { salt: Fr.random(), anchorTimestamp: newAnchorTimestamp },
+  { ...gasTerms, relayTip: 50n * AZTEC, deadline: newDeadline },
+);
+const retryRecord = createRelayRequestRecord(deployment, retry, retryTxHash);
+```
+
+| | First request | Retry |
+|---|---|---|
+| Withdrawal salt, `withdrawal.salt` | Random | The same |
+| Message content, `computeWithdrawalId(withdrawal, deployment)` | From the withdrawal | The same |
+| Message hash, `payload.messages[0].hash` | From the content | The same |
+| Call, `payload.target` and `payload.fixedArgs` | `finalizeWithdrawal` in the vault | The same |
+| Payload hash, `core.payloadHash` | From the call and the message hash | The same |
+| Transaction of the message, `payload.messages[0].txHash` | None, since it is the one of the request | `firstTxHash` |
+| Request salt, `core.salt` | Random | **Another one** |
+| Relay tip, `terms.relayTip` | 10 AZTEC | **50 AZTEC** |
+| Deadline, `terms.deadline` | `deadline` | **`newDeadline`** |
+| Request ID, `id` | From the salt, the payload hash and the terms | **Another one** |
+| Reservation, `computeMaxCost(terms).total` | Gas payment + 10 AZTEC | **Gas payment + 50 AZTEC, besides the first one** |
+
+The terms of the first request are not copied, except for `maxArgsLen`. That includes its latency tip: the retry has none unless its terms do.
+
+The tests of [`buildRetryRequest`](src/retry.ts) are in [`record.test.ts`](src/record.test.ts). [`relay_round_trip.test.ts`](../txe/src/relay_round_trip.test.ts) executes both requests in either order on the L1 contracts, and settles them.
 
 ## Reading a request from L2
 

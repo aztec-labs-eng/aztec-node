@@ -6,18 +6,16 @@ import { RelayCodecError } from './errors.js';
 import { type RelayRequestRecord, getRecordId, getRecordPayload } from './record.js';
 
 /**
- * Builds another request for the call of an earlier one, such as an exit that nobody executed before its deadline. It
- * consumes the same messages, which are still in the transaction of the earlier request, so the app only needs a function
- * that requests a relay for them, and sends no message again.
+ * Builds another request for the call of an earlier one, such as to offer a higher tip for an exit that nobody
+ * executed. It references the messages of the earlier transaction, so the app must not send them or withdraw again. It
+ * does not cancel the earlier request: both can be open at once, each with its own reservation.
  *
- * Both requests can be open at once, and whichever executes first wins: the other call fails because its messages were
- * consumed, and its request is refunded after its deadline. This is only safe if the target consumes its messages, as
- * portals do. A request without any is rejected, since both calls would succeed.
- *
- * A relayer can use any message with the same hash, from any transaction. If the app sent the same message twice, both
- * requests can execute, each with one of them, so the contents of each message should be unique.
- * @param options - What tells the new request apart, and the time in seconds of the L2 block that its transaction is built
- * on.
+ * This is only safe if the contents of each message are unique, and if the target consumes its messages. Otherwise both
+ * requests can execute. This function cannot check that. It only rejects a request without messages, and one that
+ * repeats the ID of the earlier request. "Requesting an exit again", in the README of this package, has the rules and
+ * an example.
+ * @param options - A fresh salt for the new request, which is not the one of the withdrawal, and the time in seconds of
+ * the L2 block that its transaction is built on.
  * @param terms - The new terms. The limit of the arguments defaults to the one of the earlier request.
  */
 export function buildRetryRequest(

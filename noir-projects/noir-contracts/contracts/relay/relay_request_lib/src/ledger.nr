@@ -15,7 +15,9 @@ use std::assert_constant;
 ///
 /// ## Arguments
 /// * `ledger` - The ledger to call. Take it from trusted configuration.
-/// * `salt` - Tells apart the requests of this contract. The ledger rejects a repeated request.
+/// * `salt` - Tells apart the requests of this contract. The ledger rejects a repeated request. To request the call of
+/// the same withdrawal again, use a fresh one and keep the salt of the withdrawal. "Requesting an exit again", in the
+/// README of `@aztec-labs/relay-lib`, has the rules for that.
 pub fn request_relay<let ArgsLen: u32, let MessageCount: u32, let HandlerDataLen: u32>(
     context: &mut PrivateContext,
     ledger: AztecAddress,

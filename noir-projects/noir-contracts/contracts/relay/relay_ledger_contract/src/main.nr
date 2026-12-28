@@ -216,7 +216,9 @@ pub contract RelayLedger {
     /// account that cannot use it is lost.
     ///
     /// `salt` tells apart the withdrawals of the caller. This function rejects a withdrawal that repeats the salt, the
-    /// amount and the recipient of an earlier one.
+    /// amount and the recipient of an earlier one. So the message of each withdrawal is unique, and an app can request
+    /// the L1 call of the same withdrawal more than once, each time with a fresh salt for the request but without
+    /// withdrawing again. The README of `@aztec-labs/relay-lib` explains how, in "Requesting an exit again".
     #[external("public")]
     fn withdraw(amount: u128, recipient: EthAddress, salt: Field) {
         let app = self.context.maybe_msg_sender().expect(f"Withdrawals need a visible caller");
