@@ -9,6 +9,7 @@ import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { RelayFlag, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
+import { keccak256 } from 'viem';
 
 import type { ArgsLookups } from './args-lookups.js';
 import { type RelayCallAssembler, computeNetRelayTip } from './call-assembler.js';
@@ -266,6 +267,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       account,
       bundleId: bundle.id,
       targetBlockNumber: bundle.target.number,
+      hash: keccak256(exit.serializedTransaction),
     });
     return exit;
   }

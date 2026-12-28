@@ -160,6 +160,8 @@ export class EpochSession implements Traceable {
       uuid: this.uuid,
       ...spec,
       checkpointCount: this.checkpoints.length,
+      fromCheckpoint: this.checkpoints[0].checkpoint.number,
+      toCheckpoint: this.checkpoints.at(-1)!.checkpoint.number,
       checkpointIds: this.checkpoints.map(c => c.id),
     });
   }
