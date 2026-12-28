@@ -100,8 +100,11 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 
 {{- $relayerEnv := $r.env | default dict -}}
 {{- $timing := $relayerEnv.RELAYER_EXECUTION_TIMING | default "l1-checkpoint" -}}
-{{- if and (ne $timing "l1-checkpoint") (not $relayerEnv.RELAYER_MAX_EXPOSURE_WEI) -}}
-{{- fail (printf "RELAYER_EXECUTION_TIMING %s can lose what the executions cost. Set RELAYER_MAX_EXPOSURE_WEI in relayer.env to the most that you accept to lose, or remove RELAYER_EXECUTION_TIMING" $timing) -}}
+{{- range $removed := list "RELAYER_MAX_EXPOSURE_WEI" "RELAYER_EXPOSURE_REFILL_ID" -}}
+{{- if or (hasKey $relayerEnv $removed) (hasKey $env $removed) -}}{{- fail (printf "%s does not exist any more. Set RELAYER_MAX_IN_FLIGHT_WEI in relayer.env instead, which limits what is committed to executions at once" $removed) -}}{{- end -}}
+{{- end -}}
+{{- if and (ne $timing "l1-checkpoint") (not $relayerEnv.RELAYER_MAX_IN_FLIGHT_WEI) -}}
+{{- fail (printf "RELAYER_EXECUTION_TIMING %s can lose what the executions cost. Set RELAYER_MAX_IN_FLIGHT_WEI in relayer.env to the most that you accept to have committed at once, or remove RELAYER_EXECUTION_TIMING" $timing) -}}
 {{- end -}}
 
 {{- $amounts := dict -}}

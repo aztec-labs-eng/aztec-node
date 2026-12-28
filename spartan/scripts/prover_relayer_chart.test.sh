@@ -214,10 +214,12 @@ expect_failure "account of the prover ID" "include that of the prover ID, 7999" 
   scheduler <<< 'node: { node: { relayer: { publisherKeyIndexStart: 7998 } } }'
 expect_failure "private route without a secret" "Add the name of that Secret to node.envFrom.secrets" \
   scheduler <<< 'node: { node: { relayer: { executionRoute: private } } }'
-expect_failure "early executions without a limit" "Set RELAYER_MAX_EXPOSURE_WEI in relayer.env to the most that you accept to lose" \
+expect_failure "early executions without a limit" "Set RELAYER_MAX_IN_FLIGHT_WEI in relayer.env to the most that you accept to have committed at once" \
   scheduler <<< 'node: { node: { relayer: { env: { RELAYER_EXECUTION_TIMING: "l2-block" } } } }'
-expect_node "early executions with a limit" '.env.RELAYER_EXECUTION_TIMING == "l2-block" and .env.RELAYER_MAX_EXPOSURE_WEI == "1000"' \
-  scheduler <<< 'node: { node: { relayer: { env: { RELAYER_EXECUTION_TIMING: "l2-block", RELAYER_MAX_EXPOSURE_WEI: "1000" } } } }'
+expect_node "early executions with a limit" '.env.RELAYER_EXECUTION_TIMING == "l2-block" and .env.RELAYER_MAX_IN_FLIGHT_WEI == "1000"' \
+  scheduler <<< 'node: { node: { relayer: { env: { RELAYER_EXECUTION_TIMING: "l2-block", RELAYER_MAX_IN_FLIGHT_WEI: "1000" } } } }'
+expect_failure "limit of an earlier version" "RELAYER_MAX_EXPOSURE_WEI does not exist any more. Set RELAYER_MAX_IN_FLIGHT_WEI" \
+  scheduler <<< 'node: { node: { relayer: { env: { RELAYER_MAX_EXPOSURE_WEI: "1000" } } } }'
 expect_failure "secret in the values" "relayer.env.RELAYER_SCREENING_API_KEY can hold a secret" \
   scheduler <<< 'node: { node: { relayer: { env: { RELAYER_SCREENING_API_KEY: "abc" } } } }'
 expect_failure "key of the proof bundles in the values" "relayer.env.RELAYER_PROOF_BUNDLES_AUTH_KEY can hold a secret" \
