@@ -304,6 +304,27 @@ else
   not_ok "prover with the declared accounts starts"
 fi
 
+# The job that stops the agents, with a kubectl that only prints what it is asked.
+mkdir -p "$work/bin"
+printf '#!/usr/bin/env bash\necho "kubectl $*"\n' > "$work/bin/kubectl"
+chmod +x "$work/bin/kubectl"
+stop_agents() {
+  check "$work/sepolia" rehearsal --stop-time "$1" --output "$work/stop" > /dev/null
+  yq -o=json -I0 '.' < "$work/stop/relay-testing.yaml" |
+    jq -sr '.[] | select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec.containers[0].command[2]' > "$work/stop.sh"
+  PATH="$work/bin:$PATH" bash -eu "$work/stop.sh"
+}
+if stop_agents "$(date -u -d '-1 minute' +%FT%TZ)" | grep -qx "kubectl scale deployment operator-b-agent --namespace relayers-sepolia --replicas=0"; then
+  ok "the agents stop after the stop time"
+else
+  not_ok "the agents stop after the stop time"
+fi
+if stop_agents "$(date -u -d '+1 hour' +%FT%TZ)" | grep -q kubectl; then
+  not_ok "the agents go on until the stop time"
+else
+  ok "the agents go on until the stop time"
+fi
+
 if [ -s "$work/failures" ]; then
   echo "$(wc -l < "$work/failures") check(s) failed" >&2
   exit 1
