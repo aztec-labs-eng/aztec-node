@@ -14,7 +14,13 @@ import type { Hex } from 'viem';
 import { z } from 'zod';
 
 import type { RelayDeployment } from './commitments.js';
-import { OXIDE_WITHDRAWAL_ADAPTER_ADDRESS, computeRelayContractAddresses } from './deployment.js';
+import {
+  OXIDE_WITHDRAWAL_ADAPTER_ADDRESS,
+  RELAY_FACTORY_KINDS,
+  type RelayFactoryKind,
+  computeRelayContractAddresses,
+  computeRelayFactoryAddress,
+} from './deployment.js';
 import { RelayCodecError } from './errors.js';
 
 /** An executor that the vault pays for its executions. */
@@ -42,16 +48,17 @@ export type RelayManifest = {
   rollupVersion: number;
   /** The account or contract that can change the fees of the vault and add executors. */
   governance: EthAddress;
-  /** The account that deploys the L1 contracts. It has no rights over them. */
-  account: EthAddress;
-  /** The nonce of the transaction that deploys them. The addresses of all the contracts depend on it. */
-  nonce: number;
+  /** Which factory deploys the L1 contracts. The ones of the `development` one are not for real use. */
+  factoryKind: RelayFactoryKind;
+  /** Hash of the creation code of the factory, which identifies the code of all that it deploys. */
+  factoryCodeHash: Hex;
+  factory: EthAddress;
+  /** How many deployments the factory made before this one. The addresses of all the contracts depend on it. */
+  deploymentIndex: number;
   /** Last L1 block when the manifest was made. The contracts did not exist then. */
   preparedAtBlock: number;
   /** Undefined until it is included. Its block can change until it is final. */
   transaction?: RelayDeploymentTransaction;
-  /** The contract that creates the vault and its first executor. */
-  deployer: EthAddress;
   vault: EthAddress;
   /** By authority ID, in ascending order. The one with ID zero is deployed with the vault. */
   executors: RelayExecutorEntry[];
@@ -65,7 +72,7 @@ export type RelayManifest = {
   ledgerInstance: ContractInstancePreimage;
 };
 
-const MANIFEST_VERSION = 1;
+const MANIFEST_VERSION = 2;
 
 const uint = z.number().int().nonnegative();
 const address = schemas.EthAddress.refine(value => !value.isZero(), 'Address is zero');
@@ -77,11 +84,12 @@ const manifestSchema: ZodFor<RelayManifest & { version: number }> = z.strictObje
   rollup: address,
   rollupVersion: uint.max(0xffffffff),
   governance: address,
-  account: address,
-  nonce: uint,
+  factoryKind: z.enum(RELAY_FACTORY_KINDS),
+  factoryCodeHash: z.custom<Hex>(isHash),
+  factory: address,
+  deploymentIndex: uint.max(0xffffffff),
   preparedAtBlock: uint,
   transaction: optional(z.strictObject({ hash: z.custom<Hex>(isHash), blockNumber: uint })),
-  deployer: address,
   vault: address,
   executors: z.array(z.strictObject({ authorityId: uint.max(0xffff), address })),
   proofForwarder: optional(address),
@@ -97,7 +105,7 @@ export function serializeRelayManifest(manifest: RelayManifest): string {
 
 /**
  * Reads a manifest from JSON. Rejects one that is damaged, that this version does not know, or whose addresses do not
- * result from the account, the nonce and the instance of the ledger that it has. It does not check any chain.
+ * result from the factory, its deployments and the instance of the ledger that it has. It does not check any chain.
  */
 export async function parseRelayManifest(json: string): Promise<RelayManifest> {
   let value: unknown;
@@ -143,12 +151,15 @@ export function getLedgerInstance({ ledger, ledgerInstance }: RelayManifest): Co
 
 /** Checks that the values of a manifest agree with each other, except for the address of the ledger. */
 export function assertRelayManifest(manifest: RelayManifest): void {
-  const { account, nonce, executors, ledgerInstance, oxideAdapter, transaction, preparedAtBlock } = manifest;
-  const predicted = computeRelayContractAddresses(account, nonce);
-  for (const name of ['deployer', 'vault'] as const) {
-    if (!manifest[name].equals(predicted[name])) {
-      throw invalid(`the ${name} is ${manifest[name]}, but nonce ${nonce} of ${account} leads to ${predicted[name]}`);
-    }
+  const { factoryKind, factoryCodeHash, factory, deploymentIndex, vault } = manifest;
+  const { executors, ledgerInstance, oxideAdapter, transaction, preparedAtBlock } = manifest;
+  const expectedFactory = computeRelayFactoryAddress(factoryKind, factoryCodeHash);
+  if (!factory.equals(expectedFactory)) {
+    throw invalid(`the factory is ${factory}, but the ${factoryKind} one with its code is ${expectedFactory}`);
+  }
+  const predicted = computeRelayContractAddresses(factory, deploymentIndex);
+  if (!vault.equals(predicted.vault)) {
+    throw invalid(`the vault is ${vault}, but the one of deployment ${deploymentIndex} is ${predicted.vault}`);
   }
   if (executors[0]?.authorityId !== 0 || !executors[0].address.equals(predicted.executor)) {
     throw invalid(`its first executor has to be ${predicted.executor}, with authority ID 0`);
@@ -156,8 +167,8 @@ export function assertRelayManifest(manifest: RelayManifest): void {
   if (executors.some(({ authorityId }, index) => index > 0 && authorityId <= executors[index - 1].authorityId)) {
     throw invalid('its executors are not in ascending order of authority ID');
   }
-  if (!ledgerInstance.immutablesHash.equals(manifest.vault.toField())) {
-    throw invalid(`the instance of the ledger is not for the vault ${manifest.vault}`);
+  if (!ledgerInstance.immutablesHash.equals(vault.toField())) {
+    throw invalid(`the instance of the ledger is not for the vault ${vault}`);
   }
   if (!ledgerInstance.deployer.isZero()) {
     throw invalid('the instance of the ledger is not one that anyone can deploy');
@@ -179,6 +190,9 @@ export function assertRelayManifest(manifest: RelayManifest): void {
 }
 
 function parseSchema(value: unknown): z.infer<typeof manifestSchema> {
+  if (typeof value === 'object' && value !== null && 'version' in value && value.version === 1) {
+    throw invalid('it was made for a contract that no longer exists, RelayDeployer. Prepare another one');
+  }
   let fields: string[] = [];
   try {
     const { success, data, error } = manifestSchema.safeParse(value);

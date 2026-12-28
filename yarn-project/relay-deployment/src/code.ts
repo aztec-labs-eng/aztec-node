@@ -1,14 +1,15 @@
 import {
   OxideWithdrawalAdapterDeployedCode,
-  RelayDeployerDeployedCode,
   RelayExecutorDeployedCode,
+  RelayFactoryDeployedCode,
   RelayProofForwarderDeployedCode,
   RelayVaultDeployedCode,
 } from '@aztec-labs/l1-contracts.js';
 import { Buffer } from 'buffer';
 import type { Hex } from 'viem';
 
-type DeployedCode = {
+/** Code of a contract once it is deployed, with zeros in the place of its immutable values. */
+export type DeployedCode = {
   code: Hex;
   /** Where each immutable value goes. */
   immutableReferences: readonly (readonly { start: number; length: number }[])[];
@@ -16,7 +17,7 @@ type DeployedCode = {
 
 /** Code that this release deploys, by contract. */
 export const RELEASE_CODE = {
-  deployer: RelayDeployerDeployedCode,
+  factory: RelayFactoryDeployedCode,
   vault: RelayVaultDeployedCode,
   executor: RelayExecutorDeployedCode,
   forwarder: RelayProofForwarderDeployedCode,

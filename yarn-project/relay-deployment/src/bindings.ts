@@ -1,7 +1,7 @@
 import type { ViemClient } from '@aztec-labs/ethereum/types';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { IAztecRollupAbi } from '@aztec-labs/l1-contracts.js';
-import { RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
+import { RELAY_VAULT_ABI, type RelayManifest } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import {
   AbiDecodingDataSizeTooSmallError,
@@ -71,6 +71,25 @@ export function findBindingMismatches(vault: RollupBindings, rollup: RollupBindi
     { name: 'Outbox' as const, actual: vault.outbox, expected: rollup.outbox },
     { name: 'fee asset' as const, actual: vault.feeAsset, expected: rollup.feeAsset },
   ].filter(({ actual, expected }) => !isSameHex(actual, expected));
+}
+
+/**
+ * Compares what a vault was deployed for with a manifest. Anyone can deploy a vault at the address of a manifest, for
+ * something else, so a vault is only the one of the manifest if this returns nothing.
+ */
+export async function findManifestMismatches(
+  client: ViemClient,
+  { vault, rollup, rollupVersion, ledger, governance }: RelayManifest,
+): Promise<string[]> {
+  const actual = await readVaultBindings(client, vault);
+  return [
+    { name: 'rollup', actual: actual.rollup, expected: rollup.toString() },
+    { name: 'rollup version', actual: `${actual.version}`, expected: `${rollupVersion}` },
+    { name: 'ledger', actual: actual.ledger, expected: ledger.toString() },
+    { name: 'governance', actual: actual.governance, expected: governance.toString() },
+  ]
+    .filter(({ actual, expected }) => !isSameHex(actual, expected))
+    .map(({ name, actual, expected }) => `its ${name} is ${actual} and not ${expected}`);
 }
 
 /** Whether two values in hex are the same, no matter their case. */

@@ -10,16 +10,19 @@ import {
   verifyRelayDeployment,
 } from '@aztec-labs/relay-deployment';
 import { getRelayRelease } from '@aztec-labs/relay-deployment/ledger';
-import { serializeRelayManifest } from '@aztec-labs/relay-lib';
+import { type RelayFactoryKind, type RelayManifest, serializeRelayManifest } from '@aztec-labs/relay-lib';
 
 import {
   type SignerOptions,
   createManifestFile,
   createNodeClient,
+  getLedgerArtifactPath,
   getReadingClient,
+  getReleaseProtocol,
   getSigningClient,
   readManifestFile,
   reportChecks,
+  saveLedgerArtifact,
   updateManifestFile,
   withSafeErrors,
 } from './shared.js';
@@ -27,7 +30,7 @@ import {
 type PrepareOptions = {
   l1RpcUrls: string[];
   chainId: number;
-  account: EthAddress;
+  factoryKind: RelayFactoryKind;
   rollup: EthAddress;
   rollupVersion?: number;
   governance: EthAddress;
@@ -44,12 +47,19 @@ export function prepare({ l1RpcUrls, chainId, manifest: path, log, ...target }: 
     if (actualChainId !== chainId) {
       throw new RelayDeploymentError('wrong_manifest', `The RPC is for L1 chain ${actualChainId} and not ${chainId}.`);
     }
-    const manifest = await prepareRelayDeployment(client, target, await getRelayRelease());
+    const manifest = await prepareRelayDeployment(
+      client,
+      { ...target, protocol: getReleaseProtocol() },
+      await getRelayRelease(),
+    );
     await createManifestFile(path, manifest);
+    await saveLedgerArtifact(path, manifest);
     log(serializeRelayManifest(manifest));
     log(
-      `Saved to ${path}. Nothing is deployed yet. Check the rollup and the governance, since they can never be changed, ` +
-        `and keep a copy of the file. Then run \`aztec relay-contracts deploy\` with it.`,
+      `Saved to ${path}, with the compiled ledger in ${getLedgerArtifactPath(path)}. ${describeFactory(manifest)} Nothing ` +
+        `is deployed yet. Check the rollup and the governance, since they can never be changed, and keep a copy of both ` +
+        `files. Then run \`aztec relay-contracts deploy\` soon: anyone who deploys with the same factory before takes ` +
+        `the addresses, and then you have to prepare again.`,
     );
   });
 }
@@ -66,6 +76,8 @@ export function deploy({ l1RpcUrls, manifest: path, log, debugLogger, ...signer 
   return withSafeErrors(async () => {
     const manifest = await readManifestFile(path);
     const client = getSigningClient(l1RpcUrls, manifest.l1ChainId, signer);
+    log(describeFactory(manifest));
+    await saveLedgerArtifact(path, manifest);
     const deployed = await deployRelayContracts(client, manifest, await getRelayRelease(), { log: debugLogger });
     const { transaction, oxideAdapter } = deployed;
     log(serializeRelayManifest(await updateManifestFile(path, manifest.vault, { transaction, oxideAdapter })));
@@ -81,11 +93,18 @@ export function deployForwarder({ l1RpcUrls, manifest: path, log, debugLogger, .
   return withSafeErrors(async () => {
     const manifest = await readManifestFile(path);
     const client = getSigningClient(l1RpcUrls, manifest.l1ChainId, signer);
+    log(describeFactory(manifest));
     const release = await getRelayRelease();
     const { proofForwarder } = await deployProofForwarder(client, manifest, release, { log: debugLogger });
     await updateManifestFile(path, manifest.vault, { proofForwarder });
     log(`The proof forwarder is ${proofForwarder}. It is in ${path} too.`);
   });
+}
+
+/** Says which factory a manifest is for, so that nobody takes a deployment for tests for a real one. */
+function describeFactory({ factoryKind, factory, deploymentIndex }: RelayManifest): string {
+  const use = factoryKind === 'development' ? 'only for tests and experiments' : 'for real use';
+  return `It is deployment ${deploymentIndex} of the ${factoryKind.toUpperCase()} factory, ${factory}, ${use}.`;
 }
 
 type VerifyOptions = {
@@ -123,7 +142,12 @@ export function verify({ l1RpcUrls, nodeUrl, manifest: path, vault, fromBlock, l
       }
     }
     const node = nodeUrl ? createNodeClient(nodeUrl) : undefined;
-    const checks = await verifyRelayDeployment(client, manifest, release, { ...options, node, isManifestFromChain });
+    const checks = await verifyRelayDeployment(client, manifest, release, {
+      ...options,
+      node,
+      protocol: getReleaseProtocol(),
+      isManifestFromChain,
+    });
     reportChecks(checks, log, json);
   });
 }

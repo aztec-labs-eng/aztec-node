@@ -49,25 +49,25 @@ The sources of the protocol contracts, OpenZeppelin and forge-std come from the 
 
 ## Deploying the relay contracts
 
-`RelayDeployer` creates a `RelayVault` and its first `RelayExecutor` from its constructor. Neither can be upgraded, and the ledger on L2, the vault and the executor know each other for good. So the order matters, and `aztec relay-contracts` follows it:
+`RelayFactory` creates a `RelayVault` and its first `RelayExecutor`, for anyone and for any rollup. Neither can be upgraded, and the ledger on L2, the vault and the executor know each other for good. So the order matters, and `aztec relay-contracts` follows it:
 
-1. Choose an account for this only, without code (no EIP-7702 delegation) or pending transactions. The addresses depend on it and on its next nonce.
-2. **Prepare.** This computes all the addresses, and saves them in a manifest with everything that the ledger needs. It sends nothing.
+1. Choose [the factory](#the-factory): `production` for deployments that others will use, and `development` for anything else. Any L1 account with ETH can send the transactions, since the addresses do not depend on it.
+2. **Prepare.** This computes all the addresses, and saves them in a manifest with everything that the ledger needs. It also saves the compiled ledger next to it, in `relay.json.ledger.json`. It sends nothing.
 
    ```bash
-   aztec relay-contracts prepare --l1-rpc-urls <urls> --l1-chain-id <id> --account <address> \
+   aztec relay-contracts prepare --l1-rpc-urls <urls> --l1-chain-id <id> --factory <production|development> \
      --rollup <address> --rollup-version <version> --governance <address> --registry-address <address> \
      --manifest relay.json
    ```
 
-3. Check the rollup, the token and the governance of the manifest with the lists below, since a mistake in any of them needs a new deployment. **Keep a copy of the manifest**: without it, it is hard to deploy the ledger that the vault is for.
-4. **Deploy on L1.** The account sends one transaction by itself, without a recipient: a factory or a multisig leads to other addresses. Its key goes in `PRIVATE_KEY` or `MNEMONIC`, or in the options with the same names.
+3. Check the rollup, the token and the governance of the manifest with the lists below, since a mistake in any of them needs a new deployment. **Keep a copy of the manifest and of the compiled ledger**: without them, it is hard to deploy the ledger that the vault is for, or to use it.
+4. **Deploy on L1.** This sends one transaction to the factory, and another one before it if the chain does not have the factory yet. The key of the account goes in `PRIVATE_KEY` or `MNEMONIC`, or in the options with the same names.
 
    ```bash
    aztec relay-contracts deploy --l1-rpc-urls <urls> --manifest relay.json
    ```
 
-   If it stops, run it again with the same manifest: it never deploys twice. If the transaction fails, its nonce is used too, and the command says to prepare another manifest.
+   If it stops or fails, run it again with the same manifest, from any account: the factory deploys each vault only once, and a failed transaction does not change the addresses. The exception is when [somebody else took them](#if-somebody-else-takes-the-addresses).
 5. **Verify** once the transaction is final, and do the rest of the checklist by hand. The command says what is left.
 
    ```bash
@@ -88,9 +88,31 @@ Anyone can check a deployment, with its manifest or only with the address of its
 aztec relay-contracts verify --l1-rpc-urls <urls> --node-url <url> --registry-address <address> --vault <address> --from-block <block>
 ```
 
-The deployment takes about 5M gas before Amsterdam, and about 35M with its rules, nearly all of it for the size of the code. The command simulates it with the rules of the chain, so the RPC has to support `eth_simulateV1` with that gas.
-
 The address of the ledger depends on its class, and so on the exact bytecode that the compiler made. `deploy` and `deploy-ledger` refuse a manifest with another class than the one of the release, so do every step with the same release.
+
+| Transaction | Gas before Amsterdam | Gas with its rules | Calldata |
+|---|---|---|---|
+| Factory, once per chain | 0.44M | 3.0M | 1.9 KB |
+| Vault and executor | 4.9M | 34.4M | 26 KB |
+
+Nearly all of it is for the size of the code. Both fit in a transaction: the limit is 16.8M gas before Amsterdam, and its rules only apply that limit to execution, not to new code. The command simulates each transaction with the rules of the chain, so the RPC has to support `eth_simulateV1` with that gas.
+
+### The factory
+
+`RelayFactory` has no owner, funds or rights over what it deploys. It only accepts the creation code of the vault and the executor of its release, which each deployment sends as calldata, since both together do not fit in the code of a contract. It creates the executor and then the vault, or nothing at all if anything fails.
+
+- **Its address is the same on every chain.** It comes from its creation code and a salt, through the [deterministic deployment proxy](https://github.com/Arachnid/deterministic-deployment-proxy), so it does not matter who deploys it. `computeRelayFactoryAddress` of `@aztec-labs/relay-lib` returns it.
+- **The addresses of a pair come from the factory and from how many pairs it made before**, and not from the account or the arguments. That breaks the circle: the address of the ledger depends on the one of the vault, which has the address of the ledger. On two chains, the same number leads to the same addresses.
+- **There are two factories** with the same code, `production` with a salt of zero and `development` with a salt of one. So experiments do not move the addresses of real deployments. The manifest says which one it is for, `verify` shows it, and the table of known deployments rejects the ones of `development`.
+- **Any change to the vault or the executor needs a new factory.** `RelayFactory.sol` has the hashes of their creation code, and a forge test fails if they are out of date. Get the new ones with `cast keccak $(forge inspect <contract> bytecode)`. After changing them, or anything else in the factory, update `RELAY_FACTORY_CODE_HASH` in `relay-lib` the same way.
+
+### If somebody else takes the addresses
+
+Nothing reserves the predicted addresses. Anyone can deploy with the same factory first, by chance or on purpose, for another rollup, ledger or governance. **That vault is not yours, even if its address is the one of your manifest**, and neither the event of the factory nor a ledger on L2 at the expected address says otherwise. The commands compare the values of the vault with the manifest:
+
+- `deploy` fails, and says what is different. While that is not final, wait: the block can still be replaced, and then your transaction could work.
+- Once it is final, no transaction for that manifest can ever work, not even one that is still pending, since the factory never goes back. Only then prepare another manifest. It has other addresses for the vault, the executor **and the ledger**.
+- To make it harder to do on purpose, send the transaction through an RPC that does not publish it before it is included.
 
 ### Checklist
 
@@ -98,14 +120,14 @@ The address of the ledger depends on its class, and so on the exact bytecode tha
 
 **Code**
 
-- [ ] The transaction has no recipient, and the contract that it created is the predicted deployer.
-- [ ] The input of the transaction is the creation code of `RelayDeployer`, built from the release commit, followed by the intended arguments.
-- [ ] The code of the vault and of the executor is the `deployedBytecode` of that build, other than the immutable values.
-- [ ] `VAULT` and `EXECUTOR` of the deployer are the predicted addresses.
+- [ ] The factory is at the address that results from its creation code, built from the release commit, and from the salt of `production`. For tests, it can be the one of `development`.
+- [ ] The code of the factory, the vault and the executor is the `deployedBytecode` of that build, other than the immutable values.
+- [ ] The factory emitted `RelayDeployed` with the vault. The vault and the executor have the addresses that result from the factory and the number of the deployment.
 
 **Vault**
 
 - [ ] `ROLLUP` is the canonical rollup of the network, and `VERSION`, `INBOX`, `OUTBOX` and `AZTEC` are what that rollup returns.
+- [ ] That rollup has the `getVkTreeRoot` and `getProtocolContractsHash` of the release.
 - [ ] `LEDGER` is the computed address of the ledger.
 - [ ] *By hand:* `GOVERNANCE` is the intended account, exists on this chain, and can make calls. It can never be changed.
 - [ ] `DOMAIN` and `WITHDRAWAL_DOMAIN` are the values that `computeRelayDomain` and `computeWithdrawalDomain` of `relay-lib` return for this deployment.

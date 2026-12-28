@@ -13,7 +13,7 @@ Codec for version 1 of relay requests, by which an L2 contract pays for an L1 ca
 | `builders`, `withdrawal` | Requests and withdrawals from what an app wants, checked before the app pays for them |
 | `witness`, `target_args`, `executor` | The call to the L1 executor, and the arguments that the executor passes to the target |
 | `lookup_inputs`, `lookup_results` | What relayers send to the server or L1 contract that has some of the arguments, and how they read the answers |
-| `deployment` | The addresses of the L1 contracts, before they are deployed |
+| `deployment` | The addresses of the factories and of the L1 contracts, before they are deployed |
 | `manifest`, `deployments` | Where the contracts of a rollup are, all that is needed to register the ledger in a wallet, and the known deployments |
 | `gas`, `gas_coefficients` | The most gas that the executor spends around the target call, what it charges, and the limit of the transactions to it |
 | `quotes` | What a request can cost to its app, what it costs once it ends, and the gas to settle it |
@@ -42,7 +42,7 @@ const ledger = getLedgerInstance(manifest); // What a wallet registers, with the
 - The table is empty until the contracts are deployed on a network. `parseRelayManifest` reads the manifest of any other deployment from the JSON that the deployment tool writes, and checks that its addresses agree with each other, but not that the contracts exist.
 - Noir contracts have the same deployments as constants, in the module `deployments` of `relay_request_lib`.
 
-To add a deployment, append its manifest to the table in `src/deployments.ts`, with its transaction, and run the tests of this package with `AZTEC_GENERATE_TEST_DATA=1`. That updates the constants for Noir, and any other run fails if they are out of date.
+To add a deployment of the `production` factory, append its manifest to the table in `src/deployments.ts`, with its transaction, and run the tests of this package with `AZTEC_GENERATE_TEST_DATA=1`. That updates the constants for Noir, and any other run fails if they are out of date.
 
 ## Making a request
 

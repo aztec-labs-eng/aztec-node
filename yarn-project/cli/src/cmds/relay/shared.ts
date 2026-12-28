@@ -10,9 +10,13 @@ import type { LogFn } from '@aztec-labs/foundation/log';
 import { NoRetryError, makeBackoff, retry } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { Timer } from '@aztec-labs/foundation/timer';
-import { type RelayCheck, hasPassed } from '@aztec-labs/relay-deployment';
+import { getVKTreeRoot } from '@aztec-labs/noir-protocol-circuits-types/vk-tree';
+import { protocolContractsHash } from '@aztec-labs/protocol-contracts';
+import { type RelayCheck, RelayDeploymentError, type RollupProtocol, hasPassed } from '@aztec-labs/relay-deployment';
+import { parseLedgerArtifact, serializeLedgerArtifact } from '@aztec-labs/relay-deployment/ledger';
 import { type RelayManifest, parseRelayManifest, serializeRelayManifest } from '@aztec-labs/relay-lib';
 import { type AztecNode, createAztecNodeClient } from '@aztec-labs/stdlib/interfaces/client';
+import type { Buffer } from 'buffer';
 import { type FileHandle, open, readFile, realpath, rename, rm } from 'fs/promises';
 import { type LocalAccount, mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
@@ -95,6 +99,40 @@ function getSigner({ privateKey, mnemonic, mnemonicIndex }: SignerOptions): Loca
   }
 }
 
+/** Returns what a rollup has to have for the transactions of this release to work on it. */
+export function getReleaseProtocol(): RollupProtocol {
+  return { vkTreeRoot: getVKTreeRoot(), protocolContractsHash };
+}
+
+/** Returns the file with the compiled ledger of a manifest. */
+export function getLedgerArtifactPath(manifestPath: string): string {
+  return `${manifestPath}.ledger.json`;
+}
+
+/** Saves the compiled ledger next to its manifest, or checks the one that is there. */
+export async function saveLedgerArtifact(manifestPath: string, manifest: RelayManifest): Promise<void> {
+  const path = getLedgerArtifactPath(manifestPath);
+  const existing = await readFile(path).catch(err => {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return undefined;
+    }
+    throw err;
+  });
+  if (existing) {
+    await parseLedgerArtifact(existing, manifest).catch(err => {
+      const reason = err instanceof RelayDeploymentError ? err.message : 'It cannot be read.';
+      throw new Error(`${path} does not have the compiled ledger of the manifest. ${reason} Move it, and try again.`);
+    });
+    return;
+  }
+  const artifact = serializeLedgerArtifact();
+  await parseLedgerArtifact(artifact, manifest);
+  // So that a command that is killed while it writes does not leave half of it.
+  const temporaryPath = `${path}.${process.pid}.tmp`;
+  await writeAndClose(await open(temporaryPath, 'w'), artifact);
+  await rename(temporaryPath, path);
+}
+
 /** Creates the file of a manifest, and returns once it is on disk. Fails if there is one already. */
 export async function createManifestFile(path: string, manifest: RelayManifest): Promise<void> {
   try {
@@ -169,7 +207,7 @@ async function openLock(lockPath: string, manifestPath: string): Promise<FileHan
   }
 }
 
-async function writeAndClose(file: FileHandle, contents: string): Promise<void> {
+async function writeAndClose(file: FileHandle, contents: string | Buffer): Promise<void> {
   try {
     await file.writeFile(contents);
     await file.sync();

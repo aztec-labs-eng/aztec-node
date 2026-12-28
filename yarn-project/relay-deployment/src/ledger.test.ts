@@ -5,11 +5,15 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type RelayManifest, getLedgerInstance } from '@aztec-labs/relay-lib';
 import { makeRelayManifest } from '@aztec-labs/relay-lib/test';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { type NodeInfo, computeContractAddressFromInstance } from '@aztec-labs/stdlib/contract';
+import {
+  type NodeInfo,
+  computeContractAddressFromInstance,
+  getContractClassFromArtifact,
+} from '@aztec-labs/stdlib/contract';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/client';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
-import { deployRelayLedger, getRelayRelease } from './ledger.js';
+import { deployRelayLedger, getRelayRelease, parseLedgerArtifact, serializeLedgerArtifact } from './ledger.js';
 import { makeLedgerInstance } from './prepare.js';
 
 describe('relay ledger deployment', () => {
@@ -20,10 +24,10 @@ describe('relay ledger deployment', () => {
 
   beforeEach(async () => {
     const { release, ledgerClassId } = await getRelayRelease();
-    const { vault, account } = await makeRelayManifest();
+    const { vault, deploymentIndex } = await makeRelayManifest();
     const ledgerInstance = makeLedgerInstance(vault, ledgerClassId);
     const ledger = await computeContractAddressFromInstance(ledgerInstance);
-    manifest = await makeRelayManifest({ account, release, ledger, ledgerInstance });
+    manifest = await makeRelayManifest({ deploymentIndex, release, ledger, ledgerInstance });
     from = await AztecAddress.random();
 
     wallet = mock<Wallet>();
@@ -55,6 +59,16 @@ describe('relay ledger deployment', () => {
     // One call publishes the class, and the other one the instance.
     expect(payload.calls).toHaveLength(2);
     expect(payload.calls[1].args).toContainEqual(manifest.vault.toField());
+  });
+
+  it('can be kept with its manifest, and is rejected for the one of another class', async () => {
+    const saved = serializeLedgerArtifact();
+    const { id } = await getContractClassFromArtifact(await parseLedgerArtifact(saved, manifest));
+    expect(id).toEqual(manifest.ledgerInstance.originalContractClassId);
+    const ledgerInstance = makeLedgerInstance(manifest.vault, Fr.random());
+    await expect(parseLedgerArtifact(saved, { ...manifest, ledgerInstance })).rejects.toMatchObject({
+      reason: 'wrong_manifest',
+    });
   });
 
   it('does not send anything if the ledger is there', async () => {

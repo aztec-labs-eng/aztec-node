@@ -1,10 +1,12 @@
 import type { ViemClient } from '@aztec-labs/ethereum/types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { RelayDeployerAbi, RelayExecutorAbi, RelayProofForwarderAbi, RelayVaultAbi } from '@aztec-labs/l1-contracts.js';
+import { RelayExecutorAbi, RelayProofForwarderAbi, RelayVaultAbi } from '@aztec-labs/l1-contracts.js';
 import {
   OXIDE_WITHDRAWAL_ADAPTER_ADDRESS,
   type RelayManifest,
+  computeRelayContractAddresses,
   computeRelayDomain,
+  computeRelayFactoryAddress,
   computeWithdrawalDomain,
   toRelayDeployment,
 } from '@aztec-labs/relay-lib';
@@ -21,8 +23,8 @@ import {
   readVaultBindings,
 } from './bindings.js';
 import { RELEASE_CODE, findCodeMismatch } from './code.js';
-import { encodeRelayDeployment, findDeploymentTransaction } from './deploy.js';
-import { hasCode, readRegistry } from './network.js';
+import { findDeploymentTransaction } from './deploy.js';
+import { type RollupProtocol, findProtocolMismatches, hasCode, readRegistry } from './network.js';
 import { readInRanges } from './ranges.js';
 import type { RelayRelease } from './release.js';
 
@@ -32,13 +34,14 @@ export type RelayCheckName =
   | 'chain'
   | 'transaction'
   | 'finality'
-  | 'deployer code'
+  | 'factory code'
   | 'vault code'
   | 'executor code'
   | 'proof forwarder code'
   | 'Oxide adapter code'
-  | 'deployer'
+  | 'factory'
   | 'rollup'
+  | 'protocol'
   | 'registry'
   | 'ledger of the vault'
   | 'ledger instance'
@@ -71,6 +74,8 @@ export type VerifyRelayOptions = {
   isNew?: boolean;
   /** Registry of the network, to check that the rollup and the governance are its own. */
   registry?: EthAddress;
+  /** Protocol of the release, to check that the rollup has the same one. */
+  protocol?: RollupProtocol;
   /** Whether the values of the manifest were read from the same contracts, so that somebody has to compare them. */
   isManifestFromChain?: boolean;
   /** Node of the L2 network, to check the ledger there. */
@@ -125,11 +130,12 @@ class RelayVerifier {
     this.report('chain', [], `L1 chain ${chainId}`);
 
     const deployedAt = await this.checkTransaction();
-    await this.checkCode('deployer code', manifest.deployer, 'deployer');
+    this.checkFactory();
+    await this.checkCode('factory code', manifest.factory, 'factory');
     await this.checkCode('vault code', manifest.vault, 'vault');
     await this.checkCode('executor code', manifest.executors[0].address, 'executor');
-    await this.checkContract('deployer', () => this.checkDeployer());
     await this.checkContract('rollup', () => this.checkVaultBindings());
+    await this.checkProtocol();
     await this.checkRegistry();
     await this.checkLedger();
     await this.checkContract('domains', () => this.checkVaultDomains());
@@ -156,17 +162,15 @@ class RelayVerifier {
   /** Returns the block from which the vault can have events. */
   private async checkTransaction(): Promise<bigint> {
     const { client, manifest } = this;
-    const { account, nonce, deployer, preparedAtBlock } = manifest;
+    const { factory, vault, preparedAtBlock, transaction: recorded } = manifest;
     const found = await findDeploymentTransaction(client, manifest);
     if (!found) {
-      const problem = `there is no deployment of the vault by ${deployer} after L1 block ${preparedAtBlock}`;
+      const problem = `there is no deployment of ${vault} by the factory ${factory} after L1 block ${preparedAtBlock}`;
       this.report('transaction', [problem], '');
       return BigInt(preparedAtBlock) + 1n;
     }
 
     const { hash, blockNumber } = found;
-    const transaction = await client.getTransaction({ hash });
-    const recorded = manifest.transaction;
     this.report(
       'transaction',
       [
@@ -174,11 +178,6 @@ class RelayVerifier {
         recorded?.blockNumber !== undefined &&
           recorded.blockNumber !== blockNumber &&
           `it is in L1 block ${blockNumber}, and the manifest has ${recorded.blockNumber}`,
-        !!transaction.to && `it is a call to ${transaction.to}, instead of the creation of a contract`,
-        !isSameHex(transaction.from, account.toString()) && `it is from ${transaction.from} and not ${account}`,
-        transaction.nonce !== nonce && `its nonce is ${transaction.nonce} and not ${nonce}`,
-        !isSameHex(transaction.input, encodeRelayDeployment(manifest)) &&
-          'its input is not the creation code of this release with the values of the manifest',
       ],
       `${hash}, in L1 block ${blockNumber}`,
     );
@@ -207,13 +206,24 @@ class RelayVerifier {
     );
   }
 
-  private async checkDeployer() {
-    const { deployer, vault, executors } = this.manifest;
-    const { read } = getContract({ address: deployer.toString(), abi: RelayDeployerAbi, client: this.client });
+  /**
+   * The factory only creates the contracts of its release, one pair after the other. So with its address and its code, the
+   * ones of the vault and the executor say what created them, and only the values that they got are left to check.
+   */
+  private checkFactory() {
+    const { factoryKind, factory, deploymentIndex, vault, executors } = this.manifest;
+    const predicted = computeRelayContractAddresses(factory, deploymentIndex);
+    const isDevelopment = factoryKind === 'development';
     this.report(
-      'deployer',
-      [differs('VAULT', await read.VAULT(), vault), differs('EXECUTOR', await read.EXECUTOR(), executors[0].address)],
-      `it created the vault and the executor`,
+      'factory',
+      [
+        differs('factory', factory, computeRelayFactoryAddress(factoryKind)),
+        differs(`vault of deployment ${deploymentIndex}`, predicted.vault, vault),
+        differs(`executor of deployment ${deploymentIndex}`, predicted.executor, executors[0].address),
+      ],
+      `it is deployment ${deploymentIndex} of the ${factoryKind.toUpperCase()} factory, ${factory}` +
+        (isDevelopment ? `. Check that this is only for tests, and do not publish it as a deployment for others` : ''),
+      isDevelopment ? 'manual' : 'passed',
     );
   }
 
@@ -250,6 +260,17 @@ class RelayVerifier {
         : `the vault has the values of rollup ${rollup}, with version ${rollupVersion}`,
       isManifestFromChain && !this.options.registry ? 'manual' : 'passed',
     );
+  }
+
+  private async checkProtocol() {
+    const { rollup } = this.manifest;
+    const { protocol } = this.options;
+    if (!protocol) {
+      this.report('protocol', [], `check that rollup ${rollup} works with this release`, 'manual');
+      return;
+    }
+    const mismatches = await findProtocolMismatches(this.client, rollup, protocol);
+    this.report('protocol', mismatches, 'the rollup has the circuits and the protocol contracts of this release');
   }
 
   private async checkRegistry() {

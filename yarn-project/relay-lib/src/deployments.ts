@@ -6,12 +6,26 @@ import { type RelayManifest, readRelayManifest } from './manifest.js';
 
 /**
  * Manifests of the known deployments, as the deployment tool writes them. Each one needs the transaction that deployed
- * it. After adding one, run the tests of this package with `AZTEC_GENERATE_TEST_DATA=1` to update the table for Noir.
+ * it, and has to be from the production factory. After adding one, run the tests of this package with `AZTEC_GENERATE_TEST_DATA=1` to update the table for Noir.
  */
 const MANIFESTS: unknown[] = [];
 
 /** The known deployments of the relay contracts. */
-export const RELAY_DEPLOYMENTS: readonly RelayManifest[] = MANIFESTS.map(readRelayManifest);
+export const RELAY_DEPLOYMENTS: readonly RelayManifest[] = readKnownDeployments(MANIFESTS);
+
+/** Reads the manifests of deployments that apps can use, and rejects those that were only made for tests. */
+export function readKnownDeployments(manifests: unknown[]): RelayManifest[] {
+  return manifests.map(value => {
+    const manifest = readRelayManifest(value);
+    if (manifest.factoryKind !== 'production') {
+      throw new RelayCodecError(
+        'invalid_manifest',
+        `The deployment of ${manifest.vault} is from the ${manifest.factoryKind} factory, so apps should not find it`,
+      );
+    }
+    return manifest;
+  });
+}
 
 /** A rollup, as its node reports it. */
 export type RelayRollup = {

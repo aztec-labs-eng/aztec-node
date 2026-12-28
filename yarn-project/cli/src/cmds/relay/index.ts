@@ -1,5 +1,6 @@
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { LogFn, Logger } from '@aztec-labs/foundation/log';
+import type { RelayFactoryKind } from '@aztec-labs/relay-lib';
 import { type Command, InvalidArgumentError, Option } from 'commander';
 import { isAddress } from 'viem';
 
@@ -11,6 +12,9 @@ import {
   parseOptionalInteger,
   preferSignerFlags,
 } from '../../utils/commands.js';
+
+// Not imported, since that would load the library for every command.
+const FACTORY_KINDS: RelayFactoryKind[] = ['production', 'development'];
 
 const l1RpcUrlsOption = new Option('--l1-rpc-urls <string>', 'List of Ethereum host URLs (comma separated)')
   .env('ETHEREUM_HOSTS')
@@ -43,11 +47,14 @@ export function injectCommands(program: Command, log: LogFn, debugLogger: Logger
     )
     .addOption(l1RpcUrlsOption)
     .addOption(l1ChainIdOption)
-    .requiredOption(
-      '--account <address>',
-      'L1 account that will deploy the contracts. It cannot have code or pending transactions, and should not be used ' +
-        'for anything else until then',
-      parseL1Address,
+    .addOption(
+      new Option(
+        '--factory <name>',
+        'Factory that will deploy the contracts. Use the development one for tests and experiments, since each ' +
+          'deployment moves the addresses of the next one, and others may use what comes from the production one',
+      )
+        .choices(FACTORY_KINDS)
+        .makeOptionMandatory(true),
     )
     .requiredOption('--rollup <address>', 'Rollup that the contracts are for', parseL1Address)
     .option('--rollup-version <number>', 'Fails if the rollup has another version', value =>
@@ -61,18 +68,23 @@ export function injectCommands(program: Command, log: LogFn, debugLogger: Logger
     .addOption(registryOption)
     .requiredOption(
       '--manifest <path>',
-      'File to create with the manifest. Keep it: the ledger cannot be deployed without it',
+      'File to create with the manifest. Keep it: the ledger cannot be deployed without it. The compiled ledger is saved ' +
+        'next to it, with the suffix .ledger.json',
     )
     .action(async options => {
       const { prepare } = await import('./relay_contracts.js');
-      await prepare({ ...options, chainId: options.l1ChainId, registry: options.registryAddress, log });
+      const { l1ChainId: chainId, factory: factoryKind, registryAddress: registry } = options;
+      await prepare({ ...options, chainId, factoryKind, registry, log });
     });
 
   addSignerOptions(
     group
       .command('deploy')
-      .description('Deploys the L1 contracts of a manifest. Run it again after any failure to continue.'),
-    'the account of the manifest',
+      .description(
+        'Deploys the L1 contracts of a manifest, and their factory if the chain does not have it. Run it again after ' +
+          'any failure to continue.',
+      ),
+    'any account with ETH',
   )
     .addOption(l1RpcUrlsOption)
     .addOption(manifestOption)

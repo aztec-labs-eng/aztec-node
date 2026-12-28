@@ -17,7 +17,6 @@ contracts=(
   OxidePortalMock
   OxideTeeRegistryMock
   OxideWithdrawalAdapter
-  RelayDeployer
   RelayExecutor
   RelayFactory
   RelayPortalMock
@@ -31,7 +30,6 @@ contracts=(
 
 deployed_contracts=(
   OxideWithdrawalAdapter
-  RelayDeployer
   RelayExecutor
   RelayFactory
   RelayProofForwarder

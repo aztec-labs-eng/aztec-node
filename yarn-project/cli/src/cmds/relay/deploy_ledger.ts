@@ -10,7 +10,14 @@ import { deriveMasterMessageSigningSecretKey } from '@aztec-labs/stdlib/keys';
 import { EmbeddedWallet } from '@aztec-labs/wallets/embedded';
 
 import { getSponsoredFPC } from '../../utils/setup_contracts.js';
-import { createNodeClient, getReadingClient, readManifestFile, reportChecks, withSafeErrors } from './shared.js';
+import {
+  createNodeClient,
+  getReadingClient,
+  getReleaseProtocol,
+  readManifestFile,
+  reportChecks,
+  withSafeErrors,
+} from './shared.js';
 
 const INCLUSION_TIMEOUT_S = 15 * 60;
 
@@ -30,18 +37,19 @@ export function deployLedger(options: DeployLedgerOptions): Promise<void> {
   return withSafeErrors(async () => {
     const manifest = await readManifestFile(path);
     const release = await getRelayRelease();
+    const protocol = getReleaseProtocol();
     const client = await getReadingClient(l1RpcUrls, manifest.l1ChainId);
     const node = createNodeClient(nodeUrl);
     await assertNodeOfRollup(node, manifest);
 
     const verifyDeployed = async () =>
-      reportChecks(await verifyRelayDeployment(client, manifest, release, { registry, node }), log);
+      reportChecks(await verifyRelayDeployment(client, manifest, release, { registry, protocol, node }), log);
     if (await node.getContract(manifest.ledger)) {
       log(`The ledger ${manifest.ledger} is deployed already.`);
       return verifyDeployed();
     }
 
-    reportChecks(await verifyRelayDeployment(client, manifest, release, { registry, isNew: true }), log);
+    reportChecks(await verifyRelayDeployment(client, manifest, release, { registry, protocol, isNew: true }), log);
     if (!secretKey) {
       log('The ledger can be deployed. Pass the secret key of an L2 account to do it.');
       return;

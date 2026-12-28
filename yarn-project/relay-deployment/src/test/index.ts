@@ -11,8 +11,8 @@ import type { RelayRelease } from '../release.js';
 export const TEST_RELEASE: RelayRelease = { release: 'test', ledgerClassId: new Fr(0x1ed6e4) };
 
 /**
- * Deploys the relay contracts for a rollup as the deployment tool does. By default, the account of the client is also the
- * governance of the vault.
+ * Deploys the relay contracts for a rollup as the deployment tool does. By default, it uses the development factory, and
+ * the account of the client is the governance of the vault.
  * @param target - The rollup, and any other value to replace.
  * @param release - Needs the class of the ledger if the test uses it on L2.
  */
@@ -21,7 +21,8 @@ export async function deployRelayForTests(
   target: Pick<RelayDeploymentTarget, 'rollup'> & Partial<RelayDeploymentTarget>,
   release: RelayRelease = TEST_RELEASE,
 ): Promise<RelayManifest> {
-  const account = EthAddress.fromString(client.account.address);
-  const manifest = await prepareRelayDeployment(client, { account, governance: account, ...target }, release);
+  const governance = EthAddress.fromString(client.account.address);
+  const defaults = { factoryKind: 'development', governance } as const;
+  const manifest = await prepareRelayDeployment(client, { ...defaults, ...target }, release);
   return deployRelayContracts(client, manifest, release);
 }

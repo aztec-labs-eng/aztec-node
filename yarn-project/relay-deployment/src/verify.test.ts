@@ -14,6 +14,7 @@ import {
   RelayRollupMockAbi,
   RelayRollupMockBytecode,
   RelayVaultAbi,
+  RelayVaultBytecode,
 } from '@aztec-labs/l1-contracts.js';
 import { type RelayManifest, getLedgerInstance } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -23,7 +24,7 @@ import {
   computeContractAddressFromInstance,
 } from '@aztec-labs/stdlib/contract';
 import { Buffer } from 'buffer';
-import { type Hex, encodeDeployData, encodeFunctionData } from 'viem';
+import { type Hex, encodeDeployData, encodeFunctionData, getContractAddress } from 'viem';
 import { foundry } from 'viem/chains';
 
 import { RELEASE_CODE } from './code.js';
@@ -41,6 +42,7 @@ describe('relay deployment check', () => {
   let client: ExtendedViemWalletClient;
   let l1: L1ContractAddresses;
   let rollupVersion: number;
+  const protocol = { vkTreeRoot: Fr.random(), protocolContractsHash: Fr.random() };
   /** A deployment that is right, with its forwarder. */
   let manifest: RelayManifest;
   /** Another deployment for the same rollup, with another governance. */
@@ -93,8 +95,7 @@ describe('relay deployment check', () => {
     cheatCodes = new EthCheatCodes([started.rpcUrl], new DateProvider());
     const deployed = await deployAztecL1Contracts(started.rpcUrl, PRIVATE_KEY, foundry.id, {
       ...DefaultL1ContractsConfig,
-      vkTreeRoot: Fr.random(),
-      protocolContractsHash: Fr.random(),
+      ...protocol,
       genesisArchiveRoot: Fr.random(),
       realVerifier: false,
     });
@@ -125,14 +126,16 @@ describe('relay deployment check', () => {
     const checks = await verify();
     expect(hasPassed(checks)).toBe(true);
     expect(checks.filter(({ status }) => status === 'manual').map(({ name }) => name)).toEqual([
+      'factory',
       'governance',
+      'protocol',
       'registry',
       'ledger on L2',
       'AZTEC token',
       'permissions of the executor',
       'first deposit',
     ]);
-    expect(await findFailures(other, { registry, isNew: true })).toEqual([]);
+    expect(await findFailures(other, { registry, protocol, isNew: true })).toEqual([]);
   });
 
   it('says if the governance is not the one of the network', async () => {
@@ -146,8 +149,8 @@ describe('relay deployment check', () => {
 
   it('fails for another governance', async () => {
     const failures = await findFailures({ governance: other.governance });
-    expect(failures.map(({ name }) => name)).toEqual(['transaction', 'governance']);
-    expect(failures[1].detail).toMatch(/GOVERNANCE is .* and not/);
+    expect(failures.map(({ name }) => name)).toEqual(['governance']);
+    expect(failures[0].detail).toMatch(/GOVERNANCE is .* and not/);
   });
 
   it('fails for another rollup', async () => {
@@ -161,14 +164,13 @@ describe('relay deployment check', () => {
     const rollup = EthAddress.fromString(contractAddress!);
     const failures = await findFailures({ rollup }, { registry });
     expect(failures.map(({ name }) => name)).toEqual([
-      'transaction',
       'rollup',
       'registry',
       'executor values',
       'proof forwarder values',
     ]);
-    expect(failures[1].detail).toMatch(/the rollup of the vault is .*; the Inbox of the vault is/);
-    expect(failures[2].detail).toMatch(
+    expect(failures[0].detail).toMatch(/the rollup of the vault is .*; the Inbox of the vault is/);
+    expect(failures[1].detail).toMatch(
       new RegExp(`the rollup with version ${rollupVersion} is ${l1.rollupAddress}`, 'i'),
     );
   });
@@ -179,12 +181,24 @@ describe('relay deployment check', () => {
     expect(failures[0].detail).toMatch(/VERSION is/);
   });
 
+  it('fails for a rollup with the protocol of another release', async () => {
+    const change = { vkTreeRoot: Fr.random() };
+    expect(await findFailures({}, { protocol: { ...protocol, ...change } })).toEqual([
+      { name: 'protocol', status: 'failed', detail: expect.stringMatching(/tree of verification keys/) },
+    ]);
+  });
+
+  it('fails for the contracts of another deployment of the factory', async () => {
+    const failures = await findFailures({ deploymentIndex: other.deploymentIndex });
+    expect(failures.map(({ name }) => name)).toEqual(['factory']);
+    expect((await findFailures({ factoryKind: 'production' })).map(({ name }) => name)).toEqual(['factory']);
+  });
+
   it('fails for a ledger that the vault does not have', async () => {
     const ledgerInstance = { ...manifest.ledgerInstance, originalContractClassId: new Fr(1) };
     const ledger = await computeContractAddressFromInstance(ledgerInstance);
     const failures = await findFailures({ ledger, ledgerInstance });
     expect(failures.map(({ name }) => name)).toEqual([
-      'transaction',
       'ledger of the vault',
       'ledger class',
       'domains',
@@ -197,10 +211,11 @@ describe('relay deployment check', () => {
     expect(failures.map(({ name }) => name)).toEqual(['ledger instance']);
   });
 
-  it.each(['vault', 'executor', 'forwarder'] as const)(
+  it.each(['factory', 'vault', 'executor', 'forwarder'] as const)(
     'fails if the code of the %s is not the same',
     async contract => {
       const address = {
+        factory: manifest.factory,
         vault: manifest.vault,
         executor: manifest.executors[0].address,
         forwarder: manifest.proofForwarder!,
@@ -378,6 +393,31 @@ describe('relay deployment check', () => {
       await expect(readRelayDeployment(client, getVault(), TEST_RELEASE, fromBlock)).rejects.toMatchObject({
         reason: 'not_deployed',
         message: expect.stringMatching(message),
+      });
+    });
+
+    it('fails for a vault that no factory of the release deployed', async () => {
+      const rollup = manifest.rollup.toString();
+      const ledger = manifest.ledger.toString();
+      const nonce = await client.getTransactionCount({ address: client.account.address });
+      const vault = getContractAddress({ from: client.account.address, nonce: BigInt(nonce) + 1n });
+      const { contractAddress: executor } = await send({
+        data: encodeDeployData({
+          abi: RelayExecutorAbi,
+          bytecode: RelayExecutorBytecode,
+          args: [rollup, ledger, vault, 0],
+        }),
+      });
+      await send({
+        data: encodeDeployData({
+          abi: RelayVaultAbi,
+          bytecode: RelayVaultBytecode,
+          args: [rollup, ledger, manifest.governance.toString(), executor!],
+        }),
+      });
+      await expect(readRelayDeployment(client, EthAddress.fromString(vault), TEST_RELEASE, 1n)).rejects.toMatchObject({
+        reason: 'not_deployed',
+        message: expect.stringMatching(/No factory of this release/),
       });
     });
 

@@ -1,6 +1,7 @@
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
-import type { RelayManifest } from '@aztec-labs/relay-lib';
+import { RELAY_FACTORY_CODE_HASH, type RelayManifest } from '@aztec-labs/relay-lib';
 
+import { isSameHex } from './bindings.js';
 import { RelayDeploymentError } from './errors.js';
 
 /** The contracts that this software deploys, and with which it compares the ones of a deployment. */
@@ -17,6 +18,13 @@ export function assertManifestOfRelease(manifest: RelayManifest, { release, ledg
     throw new RelayDeploymentError(
       'wrong_manifest',
       `The manifest is for release ${manifest.release}, but this is release ${release}. Use the release of the manifest.`,
+    );
+  }
+  if (!isSameHex(manifest.factoryCodeHash, RELAY_FACTORY_CODE_HASH)) {
+    throw new RelayDeploymentError(
+      'wrong_manifest',
+      `The manifest is for a factory whose code has hash ${manifest.factoryCodeHash}, but the one of this software has ` +
+        `${RELAY_FACTORY_CODE_HASH}. Use the same build of the L1 contracts that made the manifest.`,
     );
   }
   const classId = manifest.ledgerInstance.originalContractClassId;

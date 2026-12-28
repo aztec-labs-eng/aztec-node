@@ -3,8 +3,11 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import {
   OXIDE_WITHDRAWAL_ADAPTER_ADDRESS,
+  RELAY_FACTORY_CODE_HASH,
+  type RelayFactoryKind,
   type RelayManifest,
   computeRelayContractAddresses,
+  computeRelayFactoryAddress,
   parseRelayManifest,
   serializeRelayManifest,
 } from '@aztec-labs/relay-lib';
@@ -15,13 +18,13 @@ import { PublicKeys } from '@aztec-labs/stdlib/keys';
 import { type RollupBindings, isWrongContractError, readRollupBindings } from './bindings.js';
 import { RELEASE_CODE, findCodeMismatch } from './code.js';
 import { RelayDeploymentError } from './errors.js';
-import { hasCode, readRegistry } from './network.js';
+import { type RollupProtocol, findProtocolMismatches, getDeploymentCount, readRegistry } from './network.js';
 import type { RelayRelease } from './release.js';
 
 /** What the relay contracts are deployed for. None of it can be changed later. */
 export type RelayDeploymentTarget = {
-  /** The account that will send the transaction. It should not be used for anything else until then. */
-  account: EthAddress;
+  /** The factory that will deploy them. Only use the `production` one for deployments that others will use. */
+  factoryKind: RelayFactoryKind;
   rollup: EthAddress;
   /** Fails if the rollup has another one. */
   rollupVersion?: number;
@@ -29,24 +32,28 @@ export type RelayDeploymentTarget = {
   governance: EthAddress;
   /** Fails if the rollup is not the canonical one of this registry. */
   registry?: EthAddress;
+  /** Fails if the rollup has another one. */
+  protocol?: RollupProtocol;
 };
 
 /**
  * Computes the addresses of all the relay contracts, and what is needed to deploy them. It only reads from L1. **Save
- * the manifest before deploying anything**: without it, nobody can deploy the ledger that the vault is for.
+ * the manifest before deploying anything**: without it, nobody can deploy the ledger that the vault is for. The addresses
+ * are the ones of the next deployment of the factory, and they are not reserved: anyone can take them first.
  */
 export async function prepareRelayDeployment(
   client: ViemClient,
   target: RelayDeploymentTarget,
   { release, ledgerClassId }: RelayRelease,
 ): Promise<RelayManifest> {
-  const { account, rollup, governance } = target;
+  const { factoryKind, rollup, governance } = target;
   const l1ChainId = await client.getChainId();
-  // The contracts cannot be in a block that is final before their transaction exists.
+  // The contracts cannot be in a block that is final already, since they are the next ones that the factory deploys.
   const { number: preparedAtBlock } = await client.getBlock({ blockTag: 'finalized', includeTransactions: false });
-  const nonce = await getUnusedNonce(client, account);
+  const factory = computeRelayFactoryAddress(factoryKind);
+  const deploymentIndex = await getDeploymentCount(client, factory);
   const rollupVersion = await checkRollup(client, target);
-  const { deployer, vault, executor } = computeRelayContractAddresses(account, nonce);
+  const { vault, executor } = computeRelayContractAddresses(factory, deploymentIndex);
   const ledgerInstance = makeLedgerInstance(vault, ledgerClassId);
   const oxideAdapter = await findOxideAdapter(client);
   const manifest: RelayManifest = {
@@ -55,10 +62,11 @@ export async function prepareRelayDeployment(
     rollup,
     rollupVersion,
     governance,
-    account,
-    nonce,
+    factoryKind,
+    factoryCodeHash: RELAY_FACTORY_CODE_HASH,
+    factory,
+    deploymentIndex,
     preparedAtBlock: Number(preparedAtBlock),
-    deployer,
     vault,
     executors: [{ authorityId: 0, address: executor }],
     ...(oxideAdapter && { oxideAdapter }),
@@ -91,38 +99,15 @@ export async function findOxideAdapter(client: ViemClient): Promise<EthAddress |
   return findCodeMismatch(code, RELEASE_CODE.oxideAdapter) === undefined ? OXIDE_WITHDRAWAL_ADAPTER_ADDRESS : undefined;
 }
 
-/** Returns the next nonce of an account that can deploy the contracts. */
-async function getUnusedNonce(client: ViemClient, account: EthAddress): Promise<number> {
-  const address = account.toString();
-  await assertPlainAccount(client, account);
-  const [included, pending] = [
-    await client.getTransactionCount({ address, blockTag: 'latest' }),
-    await client.getTransactionCount({ address, blockTag: 'pending' }),
-  ];
-  if (pending !== included) {
-    throw new RelayDeploymentError(
-      'unusable_account',
-      `Account ${account} has transactions that are not included yet, so its next nonce is not known. Use an account ` +
-        `for this only.`,
-    );
-  }
-  return included;
-}
-
-/** Fails if an account has code, since the code can use up nonces, and the addresses of the contracts depend on them. */
-export async function assertPlainAccount(client: ViemClient, account: EthAddress): Promise<void> {
-  if (await hasCode(client, account)) {
-    throw new RelayDeploymentError(
-      'unusable_account',
-      `Account ${account} has code, such as an EIP-7702 delegation. Use an account without code, for this only.`,
-    );
-  }
-}
-
 /** Checks that the rollup is the intended one, and returns its version. */
 export async function checkRollup(
   client: ViemClient,
-  { rollup, rollupVersion, registry }: Pick<RelayDeploymentTarget, 'rollup' | 'rollupVersion' | 'registry'>,
+  {
+    rollup,
+    rollupVersion,
+    registry,
+    protocol,
+  }: Pick<RelayDeploymentTarget, 'rollup' | 'rollupVersion' | 'registry' | 'protocol'>,
 ): Promise<number> {
   let bindings: RollupBindings;
   try {
@@ -145,6 +130,13 @@ export async function checkRollup(
         `The canonical rollup of registry ${registry} is ${canonicalRollup} and not ${rollup}.`,
       );
     }
+  }
+  const mismatches = protocol ? await findProtocolMismatches(client, rollup, protocol) : [];
+  if (mismatches.length > 0) {
+    throw new RelayDeploymentError(
+      'wrong_rollup',
+      `Rollup ${rollup} is not of this release: ${mismatches.join('; ')}.`,
+    );
   }
   return version;
 }

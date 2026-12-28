@@ -17,7 +17,7 @@ import {
 import { makeRelayManifest } from './test/manifests.js';
 
 type ManifestJson = Record<string, unknown> & {
-  nonce: number;
+  deploymentIndex: number;
   transaction: { blockNumber: number };
   executors: { authorityId: number; address: string }[];
   ledgerInstance: Record<string, unknown>;
@@ -71,9 +71,11 @@ describe('relay manifest', () => {
   const other = EthAddress.random().toString();
   it.each<[string, (json: ManifestJson) => void, RegExp]>([
     ['another vault', json => (json.vault = other), /the vault is/],
-    ['another deployer', json => (json.deployer = other), /the deployer is/],
-    ['another account', json => (json.account = other), /the deployer is/],
-    ['another nonce', json => json.nonce++, /the deployer is/],
+    ['another factory', json => (json.factory = other), /the factory is .* but the production one/],
+    ['another kind of factory', json => (json.factoryKind = 'development'), /but the development one/],
+    ['another code of the factory', json => (json.factoryCodeHash = Fr.ONE.toString()), /the factory is/],
+    ['an unknown factory', json => (json.factoryKind = 'other'), /wrong or unknown fields: factoryKind$/],
+    ['another deployment', json => json.deploymentIndex++, /the vault is/],
     ['another first executor', json => (json.executors[0].address = other), /its first executor/],
     ['no executors', json => (json.executors = []), /its first executor/],
     [
@@ -93,7 +95,8 @@ describe('relay manifest', () => {
     ],
     ['another Oxide adapter', json => (json.oxideAdapter = other), /adapter for Oxide/],
     ['contracts that existed before', json => (json.transaction.blockNumber = 100), /cannot be from block 100/],
-    ['another version of the format', json => (json.version = 2), /wrong or unknown fields: version$/],
+    ['another version of the format', json => (json.version = 3), /wrong or unknown fields: version$/],
+    ['a manifest of RelayDeployer', json => (json.version = 1), /RelayDeployer. Prepare another one$/],
     ['a missing value', json => delete json.governance, /wrong or unknown fields: governance$/],
     ['a zero address', json => (json.rollup = EthAddress.ZERO.toString()), /wrong or unknown fields: rollup$/],
     ['an unknown value', json => (json.valut = other), /wrong or unknown fields: valut$/],

@@ -2,9 +2,11 @@ import type { SendInteractionOptions, WaitOpts } from '@aztec-labs/aztec.js/cont
 import type { Wallet } from '@aztec-labs/aztec.js/wallet';
 import { RelayLedgerContract, RelayLedgerContractArtifact } from '@aztec-labs/noir-contracts.js/RelayLedger';
 import { type RelayManifest, assertLedgerAddress, assertRelayManifest, getLedgerInstance } from '@aztec-labs/relay-lib';
+import { type ContractArtifact, contractArtifactFromBuffer, contractArtifactToBuffer } from '@aztec-labs/stdlib/abi';
 import { getContractClassFromArtifact } from '@aztec-labs/stdlib/contract';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/client';
 import { getPackageVersion } from '@aztec-labs/stdlib/update-checker';
+import type { Buffer } from 'buffer';
 
 import { RelayDeploymentError } from './errors.js';
 import { type RelayRelease, assertManifestOfRelease } from './release.js';
@@ -13,6 +15,28 @@ import { type RelayRelease, assertManifestOfRelease } from './release.js';
 export async function getRelayRelease(): Promise<RelayRelease> {
   const { id } = await getContractClassFromArtifact(RelayLedgerContractArtifact);
   return { release: getPackageVersion(), ledgerClassId: id };
+}
+
+/**
+ * Serializes the compiled ledger of this software, to keep it with a manifest. Its class depends on the exact build, and
+ * a wallet needs the artifact of that same class to use the ledger.
+ */
+export function serializeLedgerArtifact(): Buffer {
+  return contractArtifactToBuffer(RelayLedgerContractArtifact);
+}
+
+/** Reads a compiled ledger, and fails if it is not the one of a manifest. */
+export async function parseLedgerArtifact(json: Buffer, { ledgerInstance }: RelayManifest): Promise<ContractArtifact> {
+  const artifact = contractArtifactFromBuffer(json);
+  const { id } = await getContractClassFromArtifact(artifact);
+  const expected = ledgerInstance.originalContractClassId;
+  if (!id.equals(expected)) {
+    throw new RelayDeploymentError(
+      'wrong_manifest',
+      `The compiled ledger has class ${id}, but the one of the manifest is ${expected}.`,
+    );
+  }
+  return artifact;
 }
 
 /**

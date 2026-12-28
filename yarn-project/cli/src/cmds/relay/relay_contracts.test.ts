@@ -8,6 +8,7 @@ import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { createLogger, getLogLevel, registerLoggingStream, setLogLevel } from '@aztec-labs/foundation/log';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import type { RelayCheck } from '@aztec-labs/relay-deployment';
+import { parseLedgerArtifact } from '@aztec-labs/relay-deployment/ledger';
 import { parseRelayManifest, serializeRelayManifest } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { Buffer } from 'buffer';
@@ -22,6 +23,7 @@ import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
 import { injectCommands } from './index.js';
+import { getLedgerArtifactPath, getReleaseProtocol } from './shared.js';
 
 const OWNER_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
 const RPC_KEY = 'key-of-the-rpc';
@@ -60,7 +62,7 @@ describe('relay-contracts commands', () => {
     run(
       'prepare',
       ...['--l1-chain-id', `${foundry.id}`],
-      ...['--account', account.toString()],
+      ...['--factory', 'development'],
       ...['--rollup', l1.rollupAddress.toString()],
       ...['--governance', l1.governanceAddress.toString()],
       ...['--registry-address', l1.registryAddress.toString()],
@@ -101,8 +103,7 @@ describe('relay-contracts commands', () => {
     cheatCodes = new EthCheatCodes([started.rpcUrl], new DateProvider());
     ({ l1ContractAddresses: l1, rollupVersion } = await deployAztecL1Contracts(started.rpcUrl, OWNER_KEY, foundry.id, {
       ...DefaultL1ContractsConfig,
-      vkTreeRoot: Fr.random(),
-      protocolContractsHash: Fr.random(),
+      ...getReleaseProtocol(),
       genesisArchiveRoot: Fr.random(),
       realVerifier: false,
     }));
@@ -186,6 +187,53 @@ describe('relay-contracts commands', () => {
     expect(fromVault.find(({ name }) => name === 'ledger instance')?.status).toEqual('passed');
   });
 
+  it('has to be told which factory to use, and says which one it is', async () => {
+    const args = ['--rollup', l1.rollupAddress.toString(), '--governance', l1.governanceAddress.toString()];
+    const options = [...args, '--l1-chain-id', `${foundry.id}`, '--manifest', manifestPath];
+    await expect(run('prepare', ...options)).rejects.toThrow(/--factory/);
+    await expect(run('prepare', '--factory', 'other', ...options)).rejects.toThrow(/production, development/);
+
+    await run('prepare', '--factory', 'production', ...options);
+    expect(output.at(-1)).toMatch(/PRODUCTION factory/);
+    expect((await readManifest()).factoryKind).toEqual('production');
+    await rm(manifestPath);
+    await prepare();
+    expect(output.at(-1)).toMatch(/DEVELOPMENT factory.*only for tests/);
+    output.length = 0;
+    await deploy();
+    expect(output[0]).toMatch(/DEVELOPMENT factory/);
+  });
+
+  it('keeps the compiled ledger next to the manifest, and does not deploy with another one', async () => {
+    await prepare();
+    const path = getLedgerArtifactPath(manifestPath);
+    const saved = await readFile(path);
+    expect((await parseLedgerArtifact(saved, await readManifest())).name).toEqual('RelayLedger');
+
+    await writeFile(path, saved.subarray(0, 100));
+    await expect(deploy()).rejects.toThrow(/does not have the compiled ledger of the manifest/);
+    await rm(path);
+    await deploy();
+    expect(await readFile(path)).toEqual(saved);
+  });
+
+  it('needs another manifest if somebody else takes its addresses', async () => {
+    await prepare();
+    const others = join(directory, 'others.json');
+    const text = await readFile(manifestPath, 'utf8');
+    await writeFile(others, text.replaceAll(l1.governanceAddress.toString(), EthAddress.random().toString()));
+    await run('deploy', '--private-key', OWNER_KEY, '--manifest', others);
+    await cheatCodes.mine(2);
+    await expect(deploy()).rejects.toThrow(/Prepare another manifest/);
+    await expect(deployLedger()).rejects.toThrow(/Failed checks: governance/);
+
+    const taken = await readManifest();
+    await rm(manifestPath);
+    await prepare();
+    await deploy();
+    expect((await readManifest()).vault).not.toEqual(taken.vault);
+  });
+
   it('does not replace a manifest', async () => {
     await prepare();
     const before = await readFile(manifestPath, 'utf8');
@@ -196,7 +244,7 @@ describe('relay-contracts commands', () => {
 
   it('goes on with the same deployment after a failure at any step', async () => {
     await prepare();
-    const { vault, nonce } = await readManifest();
+    const { vault } = await readManifest();
 
     // The RPC never answers what happened with the transaction, but it takes it.
     failing.set('eth_sendRawTransaction', 'after');
@@ -211,9 +259,9 @@ describe('relay-contracts commands', () => {
     expect(deployed.transaction).toBeDefined();
     await deploy();
     expect(await readManifest()).toEqual(deployed);
-    expect(BigInt(await cheatCodes.rpcCall('eth_getTransactionCount', [account.toString(), 'latest']))).toEqual(
-      BigInt(nonce + 1),
-    );
+    // The factory can already be there, from another test.
+    const sent = BigInt(await cheatCodes.rpcCall('eth_getTransactionCount', [account.toString(), 'latest']));
+    expect(sent).toBeLessThanOrEqual(2n);
   });
 
   it('does not print the URL of an RPC that fails', async () => {
@@ -341,6 +389,6 @@ describe('relay-contracts commands', () => {
   it('rejects an address with a wrong checksum', async () => {
     const mistyped = '0xF39Fd6e51aad88F6F4ce6aB8827279cffFb92266';
     const args = ['--rollup', mistyped, '--governance', mistyped, '--manifest', manifestPath];
-    await expect(run('prepare', '--account', mistyped, ...args)).rejects.toThrow(/checksum is wrong/);
+    await expect(run('prepare', '--factory', 'development', ...args)).rejects.toThrow(/checksum is wrong/);
   });
 });

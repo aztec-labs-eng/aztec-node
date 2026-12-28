@@ -1,6 +1,6 @@
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 
-import { RELAY_DEPLOYMENTS, getRelayDeployment, getRelayDeployments } from './deployments.js';
+import { RELAY_DEPLOYMENTS, getRelayDeployment, getRelayDeployments, readKnownDeployments } from './deployments.js';
 import { type RelayManifest, parseRelayManifest, serializeRelayManifest } from './manifest.js';
 import { makeRelayManifest } from './test/manifests.js';
 
@@ -69,6 +69,17 @@ describe('relay deployments', () => {
     const query = { l1ChainId: 1, rollup, rollupVersion: 6, release: '6.2.0', ...change };
     expect(() => getRelayDeployment(query, table)).toThrow(
       expect.objectContaining({ reason, message: expect.stringMatching(message) }),
+    );
+  });
+
+  it('does not let in a deployment of the development factory', async () => {
+    const toJson = (manifest: RelayManifest) => JSON.parse(serializeRelayManifest(manifest));
+    const development = await makeRelayManifest({ factoryKind: 'development' });
+    expect(readKnownDeployments([toJson(old), toJson(current)])).toEqual([old, current]);
+    expect(() => readKnownDeployments([toJson(old), toJson(development)])).toThrow(/from the development factory/);
+    // Not by changing what it says either.
+    expect(() => readKnownDeployments([{ ...toJson(development), factoryKind: 'production' }])).toThrow(
+      /the factory is .* but the production one/,
     );
   });
 
