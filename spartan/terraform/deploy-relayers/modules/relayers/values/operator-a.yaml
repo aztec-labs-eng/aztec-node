@@ -27,6 +27,21 @@ node:
 
 # The mnemonic is only here, and the node just gets the accounts of the relayer.
 initContainers: |
+  - name: check-payee
+    image: "{{ .Values.global.aztecImage.repository }}:{{ .Values.global.aztecImage.tag }}"
+    imagePullPolicy: {{ .Values.global.aztecImage.pullPolicy }}
+    command: ["/bin/bash", "-c", "bash /extra-scripts/check-payee.sh"]
+    env:
+      - name: MNEMONIC
+        valueFrom:
+          secretKeyRef:
+            name: operator-a-keys
+            key: MNEMONIC
+      - name: PAYEE_KEY_INDEX
+        value: "20"
+    volumeMounts:
+      - name: extra-scripts
+        mountPath: /extra-scripts
   - name: setup-relayer-keystore
     image: "{{ .Values.global.aztecImage.repository }}:{{ .Values.global.aztecImage.tag }}"
     imagePullPolicy: {{ .Values.global.aztecImage.pullPolicy }}

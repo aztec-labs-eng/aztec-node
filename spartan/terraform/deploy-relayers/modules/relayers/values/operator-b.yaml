@@ -1,5 +1,22 @@
 # Operator B: a prover node with a relayer, a broker and agents. Only proves part of an epoch, when a tip pays for it.
 node:
+  initContainers: |
+    - name: check-payee
+      image: "{{ .Values.global.aztecImage.repository }}:{{ .Values.global.aztecImage.tag }}"
+      imagePullPolicy: {{ .Values.global.aztecImage.pullPolicy }}
+      command: ["/bin/bash", "-c", "bash /extra-scripts/check-payee.sh"]
+      env:
+        - name: MNEMONIC
+          valueFrom:
+            secretKeyRef:
+              name: operator-b-keys
+              key: MNEMONIC
+        - name: PAYEE_KEY_INDEX
+          value: "20"
+      volumeMounts:
+        - name: extra-scripts
+          mountPath: /extra-scripts
+
   node:
     logLevel: verbose
     proverRealProofs: true
@@ -17,6 +34,8 @@ node:
       failureThreshold: 120
     env:
       OTEL_SERVICE_NAME: relayer-b
+      # The agents are only in their Deployment, which is what stops at the stop time.
+      PROVER_AGENT_COUNT: "0"
       KEY_INDEX_START: "0"
       PUBLISHER_KEY_INDEX_START: "1"
       PUBLISHERS_PER_PROVER: "2"

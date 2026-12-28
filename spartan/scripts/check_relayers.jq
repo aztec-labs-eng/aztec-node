@@ -35,6 +35,14 @@ def full_env:
     elif $var.valueFrom then { field: true }
     else { value: ($var.value // "") } end));
 
+# Whether the data directory is in the volume of the StatefulSet. Another mount inside of that one would win over it.
+def keeps_data:
+  . as $workload | main as $container | ($container | full_env.DATA_DIRECTORY.value // "") as $directory |
+  ($container.volumeMounts // [] | map(select((.mountPath | rtrimstr("/")) as $path | $directory == $path or ($directory | startswith($path + "/")))) |
+    max_by(.mountPath | rtrimstr("/") | length)) as $mount |
+  ($directory | test("^/") and (split("/") | index("..") == null)) and $mount.name == "data" and $mount.readOnly != true and
+  ($workload.spec.volumeClaimTemplates // [] | any(.metadata.name == "data"));
+
 find("StatefulSet"; "operator-a") as $nodeA |
 find("StatefulSet"; "operator-b-node") as $nodeB |
 find("StatefulSet"; "operator-b-broker") as $broker |
@@ -57,6 +65,9 @@ def check_relayer($name; $workload; $declaredAccounts; $keysSecret):
   need(($setup.RELAYER_PAYEE_ADDRESS.value // "" | ascii_downcase) == ($declaredAccounts.payee // "none" | ascii_downcase);
     "the payee of the relayer is not the declared one"),
   need($setup.MNEMONIC.secret == $keysSecret; "the keys of the relayer do not come from \($keysSecret)"),
+  need($workload | pod.initContainers // [] | any(.name == "check-payee" and .command[2] == "bash /extra-scripts/check-payee.sh" and
+      (full_env | .MNEMONIC.secret == $keysSecret and .PAYEE_KEY_INDEX.value == "20"));
+    "nothing checks that the payee is of its mnemonic"),
   need($setup.RELAYER_PUBLISHER_COUNT.value == ($declaredAccounts.relayerPublishers | length | tostring);
     "the number of publishers of the relayer is not that of the declared ones"),
   need(($declaredAccounts.relayerPublishers | length) >= 2; "the relayer needs two publishers, so that settlements do not wait for executions"),
@@ -110,9 +121,11 @@ def check_nodes:
     "\($name): runs something other than its role, or has options that win over its settings"),
   need(($container.envFrom // [] | map(.secretRef.name // empty)) | all(find("ExternalSecret"; .) != null);
     "\($name): takes its environment from a Secret that this deployment does not make"),
+  need(($container.envFrom // [] | map(.configMapRef.name // empty)) | all(find("ConfigMap"; .) != null);
+    "\($name): takes its environment from a ConfigMap that this deployment does not make"),
   (if $name == "operator-b-agent" then empty else
     need($env.ETHEREUM_HOSTS.secret == "l1" and $env.L1_CONSENSUS_HOST_URLS.secret == "l1"; "\($name): the L1 endpoints do not come from their Secret"),
-    need($workload.spec.volumeClaimTemplates // [] | any(.metadata.name == "data"); "\($name): has no volume, so it would lose its data when it restarts")
+    need($workload | keeps_data; "\($name): its data is not in its volume, so it would lose it when it restarts")
   end);
 
 def check_prover:
@@ -134,6 +147,7 @@ def check_prover:
   (["RELAYER_PROOF_BUNDLES_URL", "RELAYER_PROOF_BUNDLES_AUTH_KEY"][] |
     if $profile.bundles then need($env[.].secret == "proof-bundles"; "\(.) does not come from its Secret")
     else select($env[.]) | "\(.) is set, but the profile has no bundles" end),
+  need($env.PROVER_AGENT_COUNT.value == "0"; "PROVER_AGENT_COUNT must be 0, since nothing stops an agent inside of the prover node"),
   need($agent.spec.replicas == $proverInline[0].agent.replicaCount; "the number of agents is not the one that was asked for"),
   need($objects | all(.kind != "ScaledObject" and .kind != "HorizontalPodAutoscaler"); "the agents have an autoscaler, which would undo the stop");
 

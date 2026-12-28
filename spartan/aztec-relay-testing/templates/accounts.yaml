@@ -18,6 +18,8 @@ data:
   accounts.json: {{ $accounts | toJson | quote }}
   check-accounts.sh: |
     {{- $.Files.Get "files/check-accounts.sh" | nindent 4 }}
+  check-payee.sh: |
+    {{- $.Files.Get "files/check-payee.sh" | nindent 4 }}
 {{- end }}
 ---
 apiVersion: v1

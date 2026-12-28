@@ -63,6 +63,30 @@ namespace="${namespace:-relayers-$(basename "$environment")}"
 
 settings=$(jq -e --arg profile "$profile" '.[$profile]' "$module/modules/relayers/profiles.json") || die "There is no profile '$profile'"
 
+# Args: operator
+values_files() {
+  jq -r --arg operator "$1" --arg environment "$environment/values" --arg spartan "$spartan" '
+    .[$operator][] | if startswith("environment/") then $environment + ltrimstr("environment") else "\($spartan)/\(.)" end
+  ' <<< "$settings"
+}
+
+mapfile -t files_a < <(values_files operator-a)
+mapfile -t files_b < <(values_files operator-b)
+
+# Terraform keeps these files in its state as they are, with their comments, also if no chart uses a value. So look for
+# secrets before anything reads them, and never print what was found.
+leaks=""
+while read -r file; do
+  yq -o=json '.' < "$file" > "$work/input.json"
+  leaks+=$(jq -r --rawfile text "$file" --arg file "$(basename "$file")" -f "$spartan/scripts/find_secrets.jq" "$work/input.json")$'\n'
+done < <(printf '%s\n' "$environment"/values/*.yaml "${files_a[@]}" "${files_b[@]}" | sort -u)
+fail_with() {
+  echo "The relayers cannot be deployed with these values:" >&2
+  while read -r problem; do [ -z "$problem" ] || echo "- $problem" >&2; done <<< "$1"
+  exit 1
+}
+[ -z "${leaks//$'\n'/}" ] || fail_with "$leaks"
+
 # Args: release, chart, then files with values
 render() {
   local release=$1 chart=$2 file args=()
@@ -73,15 +97,6 @@ render() {
   yq -o=json -I0 '.' < "$work/$release.yaml" | jq -s 'map(select(. != null))' > "$work/$release.json"
 }
 
-# Args: operator
-values_files() {
-  jq -r --arg operator "$1" --arg environment "$environment/values" --arg spartan "$spartan" '
-    .[$operator][] | if startswith("environment/") then $environment + ltrimstr("environment") else "\($spartan)/\(.)" end
-  ' <<< "$settings"
-}
-
-mapfile -t files_a < <(values_files operator-a)
-mapfile -t files_b < <(values_files operator-b)
 render relay-testing aztec-relay-testing "$environment/values/relay-testing.yaml"
 render operator-a aztec-node "${files_a[@]}"
 render operator-b aztec-prover-stack "${files_b[@]}"
@@ -91,7 +106,7 @@ echo null > "$manifest"
 [ ! -f "$environment/relay-manifest.json" ] || manifest="$environment/relay-manifest.json"
 
 # The values of the first release have the declared accounts and the names of the secrets in GCP.
-cat "$environment/values/relay-testing.yaml" | yq -o=json '.' > "$work/declared.json"
+yq -o=json '.' < "$environment/values/relay-testing.yaml" > "$work/declared.json"
 for release in relay-testing operator-a operator-b; do yq -o=json '.' < "$work/$release.inline.yaml" > "$work/$release.inline.json"; done
 
 problems=$(jq -rn -f "$spartan/scripts/check_relayers.jq" \
@@ -104,11 +119,7 @@ problems=$(jq -rn -f "$spartan/scripts/check_relayers.jq" \
   --slurpfile a "$work/operator-a.json" \
   --slurpfile b "$work/operator-b.json")
 
-if [ -n "$problems" ]; then
-  echo "The relayers cannot be deployed with these values:" >&2
-  while read -r problem; do echo "- $problem" >&2; done <<< "$problems"
-  exit 1
-fi
+[ -z "$problems" ] || fail_with "$problems"
 
 if [ -n "$output" ]; then
   mkdir -p "$output"

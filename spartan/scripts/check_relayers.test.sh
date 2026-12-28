@@ -9,6 +9,7 @@ environments="$scripts/../terraform/deploy-relayers/environments"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+mkdir "$work/pending"
 touch "$work/failures"
 ok() { echo "ok   - $1"; }
 not_ok() {
@@ -19,8 +20,16 @@ not_ok() {
 # Runs a check in the background, a few at a time, since each one renders all the charts.
 in_background() {
   while (( $(jobs -rp | wc -l) >= 6 )); do wait -n || true; done
-  "$@" &
+  # What is left there at the end is a check that broke before it said anything.
+  local pending
+  pending=$(mktemp "$work/pending/XXXXXX")
+  echo "$2: did not finish" > "$pending"
+  { "$@"; rm "$pending"; } &
 }
+
+# The public mnemonic of the development tools, and another one from the examples of BIP-39.
+mnemonic_a="test test test test test test test test test test test junk"
+mnemonic_b="abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
 
 address() { printf '0x%040x' "$1"; }
 app() { printf '0x%064x' "$1"; }
@@ -176,6 +185,9 @@ for pair in sepolia:rehearsal mainnet:independent; do
   reject "proofs that are not sent" "PROVER_NODE_DISABLE_PROOF_PUBLISH" "$b" "$b_env.PROVER_NODE_DISABLE_PROOF_PUBLISH = \"true\""
   reject "other target of the proofs" "PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS" "$b" "$b_env.PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS = \"$(address 98)\""
   reject "other proof forwarder" "must go through the forwarder of the vault" "$b" "$b_relayer.proofForwarderAddress = \"$(address 98)\""
+  for value in '"1"' '""'; do
+    reject "agents inside of the prover node are $value" "PROVER_AGENT_COUNT must be 0" "$b" "$b_env.PROVER_AGENT_COUNT = $value"
+  done
   reject "autoscaler" "which would undo the stop" "$b" '.agent.autoscaling.keda = { "enabled": true, "maxReplicaCount": 4, "scalingBands": [{ "queueSize": 1, "replicas": 4 }], "prometheus": { "serverAddress": "http://prometheus.invalid" } }'
   reject "prover in A" "operator-a: must not have a prover" "$a" '.node.startCmd = ["--node", "--prover-node"]'
   reject "option that wins over the settings" "operator-a: runs something other than" "$a" '.node.startCmd = ["--node", "--relayer.relayerExecutionRoute", "ordinary"]'
@@ -198,11 +210,20 @@ for pair in sepolia:rehearsal mainnet:independent; do
   reject "other number of accounts" "the number of publishers of the relayer is not that" "$testing" ".accounts.a.relayerPublishers += [\"$(address 13)\"]"
   reject "same mnemonic" "two roles have the same secret in GCP" "$testing" '.secrets.operatorBMnemonic = .secrets.operatorAMnemonic'
   reject "node of A with the mnemonic" "operator-a: the node must not have the mnemonic" "$a" '.node.envFrom.secrets = [{ "name": "l1" }, { "name": "admin-api" }, { "name": "operator-a-keys" }]'
+  reject "payee of A that is not checked" "operator-a: nothing checks that the payee is of its mnemonic" "$a" '.initContainers = ""'
+  reject "payee of B that is not checked" "operator-b: nothing checks that the payee is of its mnemonic" "$b" '.node.initContainers = ""'
   reject "accounts that are not checked" "operator-a: the node does not check its accounts" "$a" '.node.preStartScript = ""'
-  reject "keys in a setting" "the accounts can only come from the keystore" "$a" "$a_env.RELAYER_PUBLISHER_PRIVATE_KEYS = \"$(app 77)\""
+  reject "accounts in a setting" "the accounts can only come from the keystore" "$a" "$a_env.RELAYER_PUBLISHER_ADDRESSES = \"$(address 11)\""
 
   # Secrets
-  reject "key in the values" "RELAYER_PUBLISHER_PRIVATE_KEYS has its value in the release" "$a" "$a_env.RELAYER_PUBLISHER_PRIVATE_KEYS = \"$(app 77)\""
+  # Terraform keeps the files as they are, so it does not matter if a chart uses the value.
+  reject "key in a setting" "operator-a.yaml has what could be a private key" "$a" "$a_env.RELAYER_PUBLISHER_PRIVATE_KEYS = \"$(app 77)\""
+  reject "key without 0x in a setting that nothing uses" "operator-b.yaml has what could be a private key" "$b" ".unused = [\"$(app 77 | cut -c3-)\"]"
+  reject "key in a comment" "network.yaml has what could be a private key" "$network" ". head_comment=\"$(app 77)\""
+  reject "mnemonic that nothing uses" "operator-a.yaml has what could be a mnemonic" "$a" ".node.secret.mnemonic = \"$mnemonic_a\""
+  reject "short mnemonic that nothing uses" "operator-a.yaml has a value in node.secret.mnemonic" "$a" '.node.secret.mnemonic = "junk"'
+  reject "mnemonic in several lines" "operator-b.yaml has what could be a mnemonic" "$b" ".node.unused = \"${mnemonic_a// /\\n}\""
+  reject "mnemonic in a comment" "relay-testing.yaml has what could be a mnemonic" "$testing" ". foot_comment=\"$mnemonic_b\""
   reject "L1 endpoint in the values" "ETHEREUM_HOSTS has its value in the release" "$network" '.global.l1ExecutionUrls = ["https://l1.invalid/key"]'
   reject "mnemonic instead of the name of its secret" "is not the name of a GCP secret" "$testing" '.secrets.operatorAMnemonic = "test test test junk"'
   reject "endpoint instead of the name of its secret" "is not the name of a GCP secret" "$testing" '.secrets.l1.executionUrls = "https://l1.invalid/key"'
@@ -211,7 +232,16 @@ for pair in sepolia:rehearsal mainnet:independent; do
   reject "admin API without a key" "the admin API needs its key" "$a" '.node.disableAdminApiKey = true'
 
   # Services
-  reject "node without a volume" "operator-a: has no volume" "$a" '.statefulSet.volumeClaimTemplates = []'
+  reject "node without a volume" "operator-a: its data is not in its volume" "$a" '.statefulSet.volumeClaimTemplates = []'
+  reject "node of A without persistence" "operator-a: its data is not in its volume" "$a" '.persistence.enabled = false'
+  reject "broker without persistence" "operator-b-broker: its data is not in its volume" "$b" '.broker.persistence.enabled = false'
+  for directory in /tmp/relay /database /data/../tmp; do
+    reject "data of A in $directory" "operator-a: its data is not in its volume" "$a" "$a_env.DATA_DIRECTORY = \"$directory\""
+    reject "data of B in $directory" "operator-b-node: its data is not in its volume" "$b" "$b_env.DATA_DIRECTORY = \"$directory\""
+    reject "data of the broker in $directory" "operator-b-broker: its data is not in its volume" "$b" ".broker.node.env.DATA_DIRECTORY = \"$directory\""
+  done
+  reject "ConfigMap that nothing makes, in A" "operator-a: takes its environment from a ConfigMap that this deployment does not make" "$a" '.node.envFrom.configMaps = [{ "name": "other" }]'
+  reject "ConfigMap that nothing makes, in B" "operator-b-node: takes its environment from a ConfigMap that this deployment does not make" "$b" '.node.node.envFrom.configMaps = [{ "name": "other" }]'
   reject "two nodes" "operator-a: there must be one node" "$a" '.replicaCount = 2'
   reject "something else in the release" "Job other is not something that this deployment has" "$a" '.extraObjects = [{ "apiVersion": "batch/v1", "kind": "Job", "metadata": { "name": "other" } }]'
   reject "ingress of a node" "only the HTTPS service can have an ingress" "$a" '.ingress.rpc = { "enabled": true, "hosts": ["node.example.com"] }'
@@ -242,6 +272,7 @@ expect_failure "mainnet profile with the values of Sepolia" sepolia independent 
 expect_failure "agents while retiring" mainnet retiring "there must be no agents while the relayers retire"
 expect_failure "limit while retiring" mainnet retiring "RELAYER_MAX_IN_FLIGHT_WEI is set, but" "$a" "$a_env.RELAYER_MAX_IN_FLIGHT_WEI = \"1000\"" -- --agents 0
 expect_failure "partial proofs while retiring" mainnet retiring "RELAYER_PARTIAL_PROOFS_ENABLED is not false" "$b" "$b_relayer.partialProofs.enabled = true" -- --agents 0
+expect_failure "mainnet: key in a file that the profile does not use" mainnet independent "operator-b-execution.yaml has what could be a private key" "$executing_b" ".unused = \"$(app 77)\""
 expect_failure "Sepolia profile with the values of mainnet" mainnet rehearsal "ordinary is not available on mainnet"
 expect_failure "Sepolia: private endpoint without the route" sepolia rehearsal "RELAYER_PRIVATE_RPC_FAST is set, but the route is not private" "$a" "$a_env.RELAYER_PRIVATE_RPC_FAST = \"true\""
 
@@ -259,10 +290,9 @@ else
   ok "wrong values from Terraform"
 fi
 
-# The whole command of each node, with the keystores that the charts make from the public mnemonic of the development
-# tools, and with a `node` that only prints its arguments.
-mnemonic="test test test test test test test test test test test junk"
-account() { cast wallet address --mnemonic "$mnemonic" --mnemonic-index "$1"; }
+# The whole command of each node after its init containers, with a `node` that only prints its arguments.
+account_a() { cast wallet address --mnemonic "$mnemonic_a" --mnemonic-index "$1"; }
+account_b() { cast wallet address --mnemonic "$mnemonic_b" --mnemonic-index "$1"; }
 mkdir -p "$work/bin"
 printf '#!/usr/bin/env bash\necho "started $*"\n' > "$work/bin/node"
 printf '#!/usr/bin/env bash\necho "kubectl $*"\n' > "$work/bin/kubectl"
@@ -278,14 +308,15 @@ write_config_map() {
 
 # Args: release, workload
 start_node() {
-  local root="$work/node-$2" pod
+  local root="$work/node-$2" pod mnemonic=$mnemonic_a
+  [ "$1" = operator-a ] || mnemonic=$mnemonic_b
   rm -rf "$root" && mkdir -p "$root/shared"
   write_config_map "$1" "$2-scripts" "$root/scripts"
   write_config_map relay-testing "$2-extra-scripts" "$root/extra-scripts"
   pod=$(yq -o=json -I0 '.' < "$work/rendered/$1.yaml" |
     jq -s --arg name "$2" '.[] | select(.kind == "StatefulSet" and .metadata.name == $name) | .spec.template.spec')
   sed -i "s|/shared|$root/shared|g" "$root"/scripts/* "$root"/extra-scripts/*.sh
-  local names='KEY_INDEX_START$|^PUBLISHERS_PER_PROVER$|^RELAYER_PUBLISHER_COUNT$|^RELAYER_PAYEE_ADDRESS$|^KEY_STORE_DIRECTORY$|^WEB3_SIGNER_URL$'
+  local names='KEY_INDEX_START$|^PAYEE_KEY_INDEX$|^PUBLISHERS_PER_PROVER$|^RELAYER_PUBLISHER_COUNT$|^RELAYER_PAYEE_ADDRESS$|^KEY_STORE_DIRECTORY$|^WEB3_SIGNER_URL$'
   # Args: jq path of the container
   run_container() {
     (
@@ -295,16 +326,17 @@ start_node() {
       bash -c "$(jq -r "$1 | .command[2]" <<< "$pod" | sed "s|/shared|$root/shared|g; s|/extra-scripts|$root/extra-scripts|g; s| /scripts| $root/scripts|g")"
     ) 2>&1
   }
-  run_container '.initContainers[] | select(.name == "setup-relayer-keystore")' > /dev/null && run_container '.containers[0]'
+  run_container '.initContainers[] | select(.name == "check-payee")' &&
+    run_container '.initContainers[] | select(.name == "setup-relayer-keystore")' > /dev/null && run_container '.containers[0]'
 }
 
-# Args: label, release, workload, whether it should start
+# Args: label, release, workload, and the message if it should not start
 expect_start() {
   local output
   output=$(start_node "$2" "$3") || true
-  if "$4"; then
+  if [ -z "${4:-}" ]; then
     if grep -q "^started .* start --" <<< "$output"; then ok "$1"; else not_ok "$1: $output"; fi
-  elif grep -q "not those of the declared accounts" <<< "$output" && ! grep -q "^started" <<< "$output"; then
+  elif grep -qF "$4" <<< "$output" && ! grep -q "^started" <<< "$output"; then
     ok "$1"
   else
     not_ok "$1: $output"
@@ -312,17 +344,37 @@ expect_start() {
 }
 
 wait
-edit "$work/sepolia/$testing" ".accounts.a.relayerPublishers = [\"$(account 11)\", \"$(account 10)\"] | .accounts.b.relayerPublishers = [\"$(account 13)\", \"$(account 12)\"] |
-  .accounts.b.proverId = \"$(account 0)\" | .accounts.b.proverPublishers = [\"$(account 1)\", \"$(account 2)\"]"
-edit "$work/sepolia/$b" "$b_relayer.publisherKeyIndexStart = 12"
-check "$work/sepolia" rehearsal --output "$work/rendered" > /dev/null || not_ok "environment with the accounts of a mnemonic"
-expect_start "A starts with the declared accounts" operator-a operator-a true
-expect_start "B starts with the declared accounts" operator-b operator-b-node true
+for pending in "$work"/pending/*; do [ ! -f "$pending" ] || not_ok "$(cat "$pending")"; done
+cp -r "$work/sepolia" "$work/nodes"
+# Args: payees of A and B
+set_payees() {
+  edit "$work/nodes/$a" "$a_env.RELAYER_PAYEE_ADDRESS = \"$1\""
+  edit "$work/nodes/$b" "$b_relayer.payeeAddress = \"$2\""
+  edit "$work/nodes/$testing" ".accounts.a.payee = \"$1\" | .accounts.b.payee = \"$2\""
+}
+render_nodes() { check "$work/nodes" rehearsal --output "$work/rendered" > /dev/null || not_ok "environment for the nodes"; }
 
-edit "$work/sepolia/$testing" ".accounts.a.relayerPublishers[0] = \"$(address 11)\" | .accounts.b.proverPublishers[0] = \"$(address 24)\""
-check "$work/sepolia" rehearsal --output "$work/rendered" > /dev/null || not_ok "environment with other accounts"
-expect_start "A does not start with other accounts" operator-a operator-a false
-expect_start "B does not start with other accounts" operator-b operator-b-node false
+set_payees "$(account_a 20)" "$(account_b 20)"
+edit "$work/nodes/$testing" ".accounts.a.relayerPublishers = [\"$(account_a 11)\", \"$(account_a 10)\"] | .accounts.b.relayerPublishers = [\"$(account_b 11)\", \"$(account_b 10)\"] |
+  .accounts.b.proverId = \"$(account_b 0)\" | .accounts.b.proverPublishers = [\"$(account_b 1)\", \"$(account_b 2)\"]"
+render_nodes
+expect_start "A starts with the declared accounts" operator-a operator-a
+expect_start "B starts with the declared accounts" operator-b operator-b-node
+
+set_payees "$(address 10)" "$(address 20)"
+render_nodes
+expect_start "A does not start with the payee of somebody else" operator-a operator-a "is not of the mnemonic of this operator"
+expect_start "B does not start with the payee of somebody else" operator-b operator-b-node "is not of the mnemonic of this operator"
+set_payees "$(account_a 20)" "$(account_b 20)"
+
+edit "$work/nodes/$testing" ".accounts.a.relayerPublishers[0] = \"$(address 11)\" | .accounts.b.proverPublishers[0] = \"$(address 24)\""
+render_nodes
+expect_start "A does not start with other accounts" operator-a operator-a "not those of the declared accounts"
+expect_start "B does not start with other accounts" operator-b operator-b-node "not those of the declared accounts"
+
+edit "$work/nodes/$testing" ".accounts.b.proverPublishers[0] = \"$(account_b 1)\" | .accounts.b.proverId = \"$(address 23)\""
+render_nodes
+expect_start "B does not start with the prover ID of somebody else" operator-b operator-b-node "not those of the declared accounts"
 
 # The job that stops the agents, with a `kubectl` that only prints its arguments.
 stop_agents() {
