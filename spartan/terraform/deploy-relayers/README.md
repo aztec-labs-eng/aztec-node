@@ -36,7 +36,7 @@ Private executions go through Flashbots Protect in its Fast mode. To compare wit
 | `PROFILE` | See above. On mainnet it has no default |
 | `AZTEC_DOCKER_IMAGE` | Image of everything, with an exact tag |
 | `STOP_TIME` | When the agents stop, in UTC, such as `2030-01-31T18:00:00Z`. Always required |
-| `AGENTS` | Number of prover agents, 0 by default. If there are any, `STOP_TIME` has to be in the next 72 hours on Sepolia, and 24 on mainnet |
+| `AGENTS` | Number of prover agents, 0 by default. If there are any, `STOP_TIME` has to be in the next 72 hours on Sepolia, and 24 on mainnet. A saved plan with agents is also rejected if that time has passed when it is applied |
 
 Everything else is in the files of the environment, so that a review sees it. That includes the names of the secrets in GCP Secret Manager. Their values are never in the files, the Terraform state or its outputs: External Secrets copies them to the cluster.
 
@@ -59,15 +59,17 @@ It checks these, among others, and `check_relayers.test.sh` has a mistake of eac
 - All the accounts and payees are declared, and different.
 - Settlements happen soon enough for the run to finish.
 - Nothing can start the agents again after the stop time, there is one HTTPS service, and nothing else is reachable from outside.
-- Nothing that could be a secret has its value in the release.
+- The nodes and the broker keep their data in their volumes.
+- The environment only comes from the ConfigMaps and Secrets of this deployment.
+- Nothing that could be a secret has its value in the release. No values file has what looks like a private key or a mnemonic either, not even in a comment or in a setting that nothing uses, since Terraform keeps the files in its state as they are. This is the first check, and it never prints what it found.
 
-What a Secret has inside is not known until the nodes start. So before that, each one derives the addresses of its keys, compares them with the declared ones, and does not start if they differ.
+What a Secret has inside is not known until the nodes start. So before that, each one derives the addresses of its keys, compares them with the declared ones, and does not start if they differ. **An init container also checks that the payee is account 20 of the mnemonic of its operator**, since nobody could get back what is paid to another address.
 
 ## The stop time
 
-The agents are most of the cost. A job in the cluster looks at the time every 5 minutes, and from `STOP_TIME` on it scales them to zero, each time. So it works if nobody is there, and also if somebody starts them again. It cannot change anything else. There is no autoscaler, since the proofs of blocks never stop and it would keep the agents on.
+The agents are most of the cost. A job in the cluster looks at the time every 5 minutes, and from `STOP_TIME` on it scales them to zero, each time. So it works if nobody is there, and also if somebody starts them again. It cannot change anything else. The prover node has no agents inside, which the job could not stop. There is no autoscaler, since the proofs of blocks never stop and it would keep the agents on.
 
-**The job depends on the cluster.** If its scheduler or the image of the job is not available, the agents go on, so look at the time that you planned to stop.
+**The job depends on the scheduler of the cluster.** If that, or the image of the job, is not available, the agents go on, and nothing else stops them. So a person has to look at the stop time.
 
 A proof that is running then is lost, with its tip, and nothing else is: the nodes, the broker and the relayers stay on, to settle and collect. Without agents, the prover node still adds the proofs of new blocks to the queue of the broker, so do not leave it like that for days.
 

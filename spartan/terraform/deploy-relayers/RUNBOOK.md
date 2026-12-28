@@ -9,7 +9,8 @@ This takes two relayers from nothing to a finished experiment, and back to nothi
 | Network | Sepolia or mainnet. One never covers the other |
 | Window | First and last time at which anything can run, in UTC. `STOP_TIME` is inside it |
 | Budget | The most ETH, AZTEC and compute that can be spent, and the most that can be [in flight](#1-prepare) |
-| People | Who runs it, and who can stop it |
+| People | Who runs it, who can stop it, and who looks at the cluster at `STOP_TIME` |
+| Keys | On mainnet, in which cluster and GCP project they can be. The module uses the shared `aztec-gke-public`, whose administrators can read them. If that is not accepted, change it before anything else |
 | Scope | The profiles and the scenarios |
 
 If something is not covered, or changes on the way, stop and ask again. Steps marked **READ** only read, but still use credentials.
@@ -30,22 +31,37 @@ kubectl config use-context gke_testnet-440309_us-west1-a_aztec-gke-public
 
 Nothing here is live, other than creating the secrets.
 
-1. **Choose the image.** It needs the relayer, the HTTPS service in `yarn-project/relay-testing`, and `aztec relay-test`. It also has to be of the release line of the target rollup.
+1. **Choose the image**, of the release line of the target rollup, and check that it has all that this document uses. **Without any of these, stop here**: the funds could go in and not come out.
+
+   ```bash
+   in_image() { docker run --rm --entrypoint bash $IMAGE -c "cd /usr/src/yarn-project && $1" > /dev/null && echo "ok: $2" || echo "MISSING: $2"; }
+   in_image 'test -f relay-testing/dest/server/start.js' 'HTTPS service'
+   in_image 'node aztec/dest/bin/index.js relay-test --help | grep "aztec relay-test"' 'aztec relay-test'
+   in_image 'grep -q RELAYER_MAX_IN_FLIGHT_WEI relayer/dest/config.js' 'limit of what is in flight'
+   in_image 'grep -q getPendingCollection stdlib/dest/interfaces/relayer.js' 'relayer_getPendingCollection'
+   in_image 'grep -q collectPending stdlib/dest/interfaces/relayer.js' 'relayer_collectPending'
+   ```
+
+   Without the command, `relay-test --help` prints the help of `aztec` and does not fail, so look for its own.
 2. **Choose the rollup.** Write down its address, its version, the registry and the governance, from a source other than the release. On Sepolia it is the v6 rollup, which may not be the canonical one of the registry.
 3. **Check the L1 RPC.** It needs `eth_simulateV1` and `eth_feeHistory`, with 7,168 blocks of history.
 4. **Create the accounts**, with two new mnemonics, one for each operator, and separate keys for the others. Never reuse them on the other network.
 
-   | Account | Mnemonic | Index | Funds |
-   |---|---|---|---|
-   | Relayer publishers of A | A | 10, 11 | ETH |
-   | Payee of A | A | 20 | None |
-   | Prover ID of B | B | 0 | None |
-   | Prover publishers of B | B | 1, 2 | ETH |
-   | Relayer publishers of B | B | 10, 11 | ETH |
-   | Payee of B | B | 20 | None |
-   | Deployer | Its own key | | ETH |
-   | Requester, on L1 and L2 | Its own key | | ETH, AZTEC, Fee Juice |
-   | Signer of the bundles, only on mainnet | Its own key | | None. It never holds funds |
+   | Account | Mnemonic | Index | Pays for | Receives | Funds, and when |
+   |---|---|---|---|---|---|
+   | Deployer | Its own key | | The relay contracts on L1 | Nothing | ETH, before [step 2](#2-deploy-the-contracts) |
+   | Requester on L1 | Its own key | | The bridge to L2, the test contracts and deposits, the withdrawals on L1 | Withdrawals, test tokens | ETH and AZTEC, before step 2 |
+   | Requester on L2 | Its own key | | Its own account, the claims of Fee Juice, the apps, the requests | Nothing | Fee Juice, from the requester on L1, in step 2 |
+   | Payer of the ledger, on L2 | Its own key | | The ledger | Nothing | Fee Juice, from the requester on L1, in step 2 |
+   | Relayer publishers of A | A | 10, 11 | Executions, settlements and collections of A. The last two also with route `none` | Nothing | ETH, after [step 5](#5-before-you-fund-the-operators) |
+   | Payee of A | A | 20 | Sending back what it holds | AZTEC of its executions | ETH, only [at the end](#7-drain-recover-the-funds-and-shut-down) |
+   | Prover publishers of B | B | 1, 2 | Proofs | Nothing | ETH, after step 5 |
+   | Relayer publishers of B | B | 10, 11 | As those of A, for B | Nothing | ETH, after step 5 |
+   | Payee of B | B | 20 | Sending back what it holds | AZTEC of its executions | ETH, only at the end |
+   | Prover ID of B | B | 0 | Sending back what it holds | **AZTEC of the tips for proofs**, and rewards of the rollup | ETH, only at the end |
+   | Signer of the bundles, only on mainnet | Its own key | | Nothing | Nothing | Never |
+
+   The payees and the prover ID have to be those indices. A node does not start with others, since what is paid to an address of nobody is lost.
 
    Print the address of an index with `cast wallet address --mnemonic-index <index> --mnemonic <file>`, on a machine that you trust.
 5. **LIVE: create the secrets** in GCP Secret Manager, with the names in `$DIR/values/relay-testing.yaml`. Those of the L1 endpoints and of the collector already exist.
@@ -62,7 +78,10 @@ Nothing here is live, other than creating the secrets.
 
    | | How to estimate it |
    |---|---|
-   | Contracts | Table of gas in `l1-contracts/README.md`, at a gas price with margin, plus the fixtures |
+   | Contracts, paid by the deployer | Table of gas in `l1-contracts/README.md`, at a gas price with margin |
+   | Test contracts, deposits, bridge and withdrawals, paid by the requester | Simulate them on Sepolia. For mainnet, what they took in the rehearsal |
+   | L2 transactions, in Fee Juice of the requester and of the payer of the ledger | The same |
+   | Return of the funds | An AZTEC transfer from each payee and from the prover ID, and an ETH transfer from each account. **Keep this ETH in the publishers until the end** |
    | Each execution, settlement and collection | "What it costs" in `yarn-project/relayer/README.md` |
    | Each proof on L1 | Gas of recent proofs of that rollup, plus 380,000 for the forwarder |
    | Tips and deposits | Number of requests times the tip. Most of it comes back to our own payees |
@@ -75,7 +94,20 @@ Nothing here is live, other than creating the secrets.
 
 `l1-contracts/README.md` explains each command. Use the `development` factory, always. Keep the keys in the environment, not in the command line.
 
-1. **READ:** compute the addresses. This sends nothing.
+1. **LIVE (network, budget): fund the deployer and the requester.** This is an approval of its own, with an amount for each one, and nothing for the operators yet. The deployer gets ETH. The requester gets ETH and AZTEC on L1. Write down the balances and the L1 block.
+2. **LIVE (network, budget): create the L2 account of the requester**, with Fee Juice from L1. `PRIVATE_KEY` is that of the requester here. The first Fee Juice pays for the account itself, so bridge enough for both.
+
+   ```bash
+   aztec-wallet create-account --register-only -a requester
+   aztec-wallet bridge-fee-juice <amount> accounts:requester --l1-rpc-urls <urls> --l1-chain-id <11155111|1>
+   aztec-wallet deploy-account requester --payment method=fee_juice,claim
+   aztec-wallet get-fee-juice-balance accounts:requester
+   ```
+
+   The first command prints the keys of the account. Keep them with those of the other accounts, and out of the evidence.
+
+   **The same key gives other addresses in other tools**, since the address depends on the type of the account. Before you bridge to an account, check that its address is the one that the tool prints. That goes for `aztec relay-test` too.
+3. **READ:** compute the addresses. This sends nothing.
 
    ```bash
    aztec relay-contracts prepare --l1-rpc-urls <urls> --l1-chain-id <11155111|1> --factory development \
@@ -83,17 +115,25 @@ Nothing here is live, other than creating the secrets.
    ```
 
    Check that `factoryKind` is `development`, and the rollup, its version and the governance against your notes. Keep a copy of `relay.json` and `relay.json.ledger.json`.
-2. **LIVE (network, budget): deploy** the vault, the proof forwarder and the ledger.
+4. **LIVE (network, budget): deploy** the vault, the proof forwarder and the ledger. `PRIVATE_KEY` is that of the deployer here.
 
    ```bash
    aztec relay-contracts deploy --l1-rpc-urls <urls> --manifest relay.json
    aztec relay-contracts deploy-forwarder --l1-rpc-urls <urls> --manifest relay.json
    aztec relay-contracts verify --new --l1-rpc-urls <urls> --registry-address <address> --manifest relay.json
-   aztec relay-contracts deploy-ledger --l1-rpc-urls <urls> --node-url <url> --registry-address <address> --manifest relay.json
+   SECRET_KEY=$LEDGER_KEY aztec relay-contracts deploy-ledger --l1-rpc-urls <urls> --node-url <url> --registry-address <address> --manifest relay.json
+   ```
+
+   The first time, the last command stops, says `Account <address> has no Fee Juice`, and sends nothing. That is the payer of the ledger. Bridge to that address, with `PRIVATE_KEY` of the requester again, let the requester claim it, and run the command again:
+
+   ```bash
+   aztec-wallet bridge-fee-juice <amount> <address> --l1-rpc-urls <urls> --l1-chain-id <11155111|1>
+   aztec-wallet send claim -ca contracts:FeeJuice -c <yarn-project>/protocol-contracts/artifacts/FeeJuice.json \
+     --args <address> <claimAmount> <claimSecret> <messageLeafIndex> -f accounts:requester
    ```
 
    **Wait until the L1 transactions are final before you verify.** Go through the checklist there, also what is marked as *by hand*. If the ledger or the vault are not what the manifest says, stop.
-3. **LIVE (network, budget): deploy the test apps** with `aztec relay-test setup`, which keeps a journal, so run it again with the same directory if it stops. It prints the address of each app.
+5. **LIVE (network, budget): deploy the test contracts and apps** with `aztec relay-test setup`. The requester pays on both chains. It keeps a journal, so run it again with the same directory if it stops. It prints the address of each app.
 
 ## 3. Fill in the environment
 
@@ -150,21 +190,25 @@ Read what it wrote to `/tmp/relayers`. The lists of apps, the route and the limi
    admin relayer_getStatus
    ```
 
-## 5. Before you fund them
+## 5. Before you fund the operators
 
-All of these, or nothing gets funds:
+All of these, or the publishers get no funds:
 
 - [ ] `relayer_getStatus` of both says `running`, with the vault and the ledger of the manifest, and the declared publishers and payee.
 - [ ] `aztec relay-contracts verify --l1-rpc-urls <urls> --node-url http://localhost:8080 --registry-address <address> --manifest relay.json` passes, with `kubectl -n $NS port-forward svc/operator-a 8080`.
 - [ ] The log of `operator-b-node` has `Sending proofs through the relay proof forwarder at`, with the address in the manifest. If it has `Cannot use the relay proof forwarder` instead, the tips would be lost.
+- [ ] `relayer_getPendingCollection` answers in both, with nothing pending. `relayer_collectPending` answers too, and has nothing to collect. The publishers have no ETH yet, so it cannot spend anything.
+- [ ] The init container `check-payee` of both nodes says `The payee is of the mnemonic of this operator`.
 - [ ] Both nodes are at the tip of the chain. A node that was not synced when a request was sent may never see its payload.
 - [ ] The CronJob ran at least once: `kubectl -n $NS logs job/<last job>` says until when the agents can run, and that is the approved time.
 - [ ] The volumes exist: `kubectl -n $NS get pvc` has one for each of `operator-a`, `operator-b-node` and `operator-b-broker`.
 - [ ] The dashboard of the relayers has data of both.
 
-**LIVE (network, budget): fund** the publishers, the deployer and the requester, up to the budget and no more. Write down the balances and the L1 block. They are the start of the accounts at the end.
+**LIVE (network, budget): fund** the two relayer publishers of each operator and the two prover publishers of B, with ETH, up to the budget and no more. An operator that does not execute also needs it, to settle and collect. Include what the payees and the prover ID need at the end, but do not send it to them now. Write down the balances and the L1 block. With those of step 2, they are the start of the accounts at the end.
 
 **LIVE (window, budget): start the agents**, with a plan and an apply as before with `-var AGENTS=<n>`. Only the agents may change. Start with 4, and look at how long the blocks of an epoch take to prove. If they fall behind, the partial proofs miss the deadline of their tips.
+
+**Somebody has to look at the cluster at `STOP_TIME`**, and see that `operator-b-agent` has no pods within 10 minutes. The job depends on the scheduler of the cluster, and there is no other limit. If the pods are still there, scale the Deployment to zero by hand, as in [stop at once](#stop-at-once-if).
 
 ## 6. Run the scenarios
 
@@ -205,7 +249,7 @@ Then the rest:
 | 12. Competition | One receipt and one payment, whoever wins |
 | 13. Restart of A, and then of B, with a request on the way | Executed once, and settled. `kubectl -n $NS rollout restart statefulset/<name>` is **LIVE** too |
 | 14. Expiry, refund and withdrawal | The app gets its credit back, and withdraws it |
-| 15. The stop time | Let the job stop the agents once, and do not do it by hand |
+| 15. The stop time | Let the job stop the agents once, with somebody looking, and do not do it by hand unless it fails |
 
 If another prover wins a tip, the payment to it is right. Write it down as that, and not as a failure or as a success of B.
 
@@ -215,7 +259,7 @@ In this order: `independent`, `combined`, `bundled`. Each one is a separate **LI
 
 1. Before the first one, repeat 1 to 4 of Sepolia, with the smallest amounts that work.
 2. Use the same app behavior, target gas, amounts and tips in the three, at similar hours, and the same number of requests. Use the split app with `independent`, and the combined app with the others.
-3. Change the profile only when nothing is in flight, with a plan and an apply. **That restarts both nodes**, so check them again as in [step 5](#5-before-you-fund-them).
+3. Change the profile only when nothing is in flight, with a plan and an apply. **That restarts both nodes**, so check them again as in [step 5](#5-before-you-fund-the-operators).
 4. In `bundled`, for each request write down the target block, the hashes of the proof and of the exit, their blocks and their order. The outcomes are: both in the target block in order, same block but builder not known, exit dropped, bundle missed, another prover won, and private fallback. **The same block does not prove that it was our bundle.**
 
 ### Stop at once if
@@ -235,11 +279,18 @@ Only the first two steps depend on the stop time. The rest has no hurry, and the
 1. **Stop sending requests.** Wait until each one is executed, expired or refunded.
 2. **Wait until no proof runs, and stop the agents.** `admin prover_getJobs`, on the admin port of B, has no job with `isDiscretionary` in a state other than `completed`, `superseded`, `failed`, `stopped`, `cancelled` or `timed-out`. Then **LIVE:** plan and apply with the same profile and `AGENTS=0`. If the stop time comes first, the job does it, and the tip of a proof that was running is lost.
 3. **Retire the relayers. LIVE:** plan and apply with `PROFILE=retiring`. It restarts both nodes, which execute and prove nothing more, and still settle and collect.
-4. **Collect, in each operator.** `admin relayer_getPendingCollection` says what can be collected now, what is waiting and why. **LIVE (budget):** `admin relayer_collectPending` collects all that it can. It ignores the limits of the automatic settlements, so it **can pay more gas than it collects**: look at the gas price first.
+4. **Collect, in each operator.** `admin relayer_getPendingCollection` says what can be collected now, what is waiting and why. **LIVE (budget):** `admin relayer_collectPending` collects all that it can, paid by the relayer publishers of that operator. It ignores the limits of the automatic settlements, so it **can pay more gas than it collects**: look at the gas price first.
 5. **Wait for the completion flag** of `relayer_getPendingCollection`. What waits for a proof or for a final L1 block needs time, and then another `relayer_collectPending`. **Unknown is not complete.** The flag only covers what that node has in its data, so a new volume can say that there is nothing left while there is.
-6. **Withdraw the balances of the apps. LIVE:** `aztec relay-test withdraw`, and wait until the withdrawals are on L1.
-7. **Do the accounts.** For each account, the balances now and at the start. The differences have to match the reports: ETH spent by each publisher, AZTEC of each payee, tips, refunds. Explain what does not match before you go on.
-8. **Return the funds. LIVE:** send what is left in the publishers, the payees, the deployer and the requester to the account that the approval names. The prover ID can have rewards of the rollup too.
+6. **Withdraw the balances of the apps. LIVE:** `aztec relay-test withdraw`, and wait until the withdrawals are on L1, which takes a proof of the network. The requester pays, in Fee Juice on L2 and in ETH on L1. Do not ask a relayer to finish them, since none executes any more.
+7. **Do the accounts.** For each account, the balances now and at the start. The differences have to match the reports: ETH spent by each publisher, AZTEC of each payee and of the prover ID, tips, refunds, Fee Juice. Explain what does not match before you go on.
+8. **Return the funds. LIVE**, to the account that the approval names, and in this order, since a token transfer needs ETH in the account that sends it:
+
+   1. If the prover ID has rewards in the rollup, claim them. Any account can pay for that, such as a prover publisher.
+   2. From a relayer publisher of each operator, send ETH for one token transfer and one ETH transfer to its payee. From a prover publisher of B, to the prover ID.
+   3. From both payees, the prover ID and the requester, send all the AZTEC.
+   4. From every account, the ETH that is left: the deployer, the requester, the six publishers, both payees and the prover ID.
+
+   The Fee Juice that is left on L2 cannot come back, so bridge little.
 9. **Stop the nodes. LIVE:** `kubectl -n $NS scale statefulset/operator-a statefulset/operator-b-node statefulset/operator-b-broker --replicas=0`. The volumes stay. To start them again, scale them to 1.
 10. **Keep the volumes for a month**, and then ask for approval to remove everything. The namespace has `prevent_destroy`, so it takes a change in the module, on purpose. Destroy the secrets last, once the accounts are empty.
 
