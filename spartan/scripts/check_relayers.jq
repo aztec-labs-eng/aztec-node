@@ -19,8 +19,6 @@ $manifest[0] as $manifest |
 $declared[0] as $declared |
 $declared.accounts as $accounts |
 
-{ sepolia: { chainId: "11155111", network: "testnet" }, mainnet: { chainId: "1", network: "mainnet" } }[$profile.environment] as $target |
-
 def find($kind; $name): first($objects[] | select(.kind == $kind and .metadata.name == $name)) // null;
 def pod: .spec.template.spec;
 def main: pod.containers[0];
@@ -43,6 +41,9 @@ find("StatefulSet"; "operator-b-broker") as $broker |
 find("Deployment"; "operator-b-agent") as $agent |
 find("Deployment"; "relay-testing-server") as $server |
 find("CronJob"; "relay-testing-stop-agents") as $stop |
+
+($nodeA | main | full_env | .NETWORK.value) as $network |
+({ testnet: { name: "sepolia", chainId: "11155111" }, mainnet: { name: "mainnet", chainId: "1" } }[$network // ""] // {}) as $target |
 
 # What both operators need.
 def check_relayer($name; $workload; $declaredAccounts; $keysSecret):
@@ -101,7 +102,7 @@ def check_nodes:
   ({ "operator-a": $nodeA, "operator-b-node": $nodeB, "operator-b-broker": $broker, "operator-b-agent": $agent } | to_entries[]) |
   .key as $name | .value as $workload | ($workload | main) as $container | ($container | full_env) as $env |
   need($env.L1_CHAIN_ID.value == $target.chainId; "\($name): L1_CHAIN_ID is not \($target.chainId)"),
-  need($env.NETWORK.value == $target.network; "\($name): the network is not \($target.network)"),
+  need($env.NETWORK.value == $network; "\($name): the network is not \($network)"),
   need($env.ROLLUP_VERSION.value | is_positive; "\($name): ROLLUP_VERSION must be the number of the rollup, and not canonical"),
   need($manifest == null or $env.ROLLUP_VERSION.value == ($manifest.rollupVersion | tostring); "\($name): ROLLUP_VERSION is not that of the relay manifest"),
   need($env.PROVER_REAL_PROOFS.value == "true"; "\($name): PROVER_REAL_PROOFS is not true"),
@@ -116,7 +117,9 @@ def check_nodes:
 def check_prover:
   ($nodeB | main | full_env) as $env |
   need($env.PROVER_NODE_DISABLE_FULL_EPOCH_PROVING.value == "true"; "PROVER_NODE_DISABLE_FULL_EPOCH_PROVING is not true, so it would prove whole epochs"),
-  need($env.RELAYER_PARTIAL_PROOFS_ENABLED.value == "true"; "RELAYER_PARTIAL_PROOFS_ENABLED is not true"),
+  need($env.RELAYER_PARTIAL_PROOFS_ENABLED.value == ($profile.retiring != true | tostring);
+    "RELAYER_PARTIAL_PROOFS_ENABLED is not \($profile.retiring != true), as the profile says"),
+  need($profile.retiring != true or $agent.spec.replicas == 0; "there must be no agents while the relayers retire"),
   need($env.RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI.value | is_integer; "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI must be set"),
   need(($env.PROVER_LATENCY_TIPS_ALLOWED_APPS.value // "" | split_list) | length > 0 and all(is_app) and (has_duplicates | not);
     "PROVER_LATENCY_TIPS_ALLOWED_APPS must be a list of L2 addresses, and not empty"),
@@ -154,7 +157,7 @@ def check_accounts:
   ($roles + [$manifest // {} | { role: "vault", address: .vault }, { role: "proof forwarder", address: .proofForwarder } | select(.address)]
     | map(select(.address | is_address)) | group_by(.address | ascii_downcase)[] | select(length > 1) |
     "\(map(.role) | join(" and ")) are the same account"),
-  (["deployer", "requester", if $profile.environment == "mainnet" then "bundleSigner" else empty end][] |
+  (["deployer", "requester", if $target.name == "mainnet" then "bundleSigner" else empty end][] |
     select($accounts.others[.] == null) | "the account of the \(.) must be declared"),
   ($declared.secrets | [.operatorAMnemonic, .operatorBMnemonic, .adminApiKey, .privateRpcUrl, .proofBundles.url, .proofBundles.authKey] | map(select(. != null and . != "")) |
     need(has_duplicates | not; "two roles have the same secret in GCP"));
@@ -169,10 +172,12 @@ def check_manifest:
 
 def check_route:
   ($profile.routes | to_entries | map(select(.value != "none"))) as $executors |
-  need($executors | length > 0; "nobody executes in this profile"),
-  if $profile.environment == "mainnet" then
+  need($target.name; "the network is not testnet or mainnet"),
+  need($target.name as $name | $profile.environments | index($name) != null; "this profile is not for \($network)"),
+  need($executors | length > 0 or $profile.retiring == true; "nobody executes in this profile"),
+  if $target.name == "mainnet" then
     need($executors | all(.value == "private"); "on mainnet, executions can only be private"),
-    need($executors | length == 1; "on mainnet, only one operator can execute at a time")
+    need($executors | length <= 1; "on mainnet, only one operator can execute at a time")
   else empty end;
 
 def check_server:

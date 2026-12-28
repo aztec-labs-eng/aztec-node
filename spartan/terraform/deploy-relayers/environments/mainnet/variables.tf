@@ -15,12 +15,12 @@ variable "GCP_REGION" {
 }
 
 variable "PROFILE" {
-  description = "Which operator executes, and how: independent, combined or bundled."
+  description = "Which operator executes, and how: independent, combined, bundled, or retiring to only collect what they are owed."
   type        = string
 
   validation {
-    condition     = contains(["independent", "combined", "bundled"], var.PROFILE)
-    error_message = "PROFILE must be one of independent, combined, bundled."
+    condition     = contains(["independent", "combined", "bundled", "retiring"], var.PROFILE)
+    error_message = "PROFILE must be one of independent, combined, bundled, retiring."
   }
 }
 

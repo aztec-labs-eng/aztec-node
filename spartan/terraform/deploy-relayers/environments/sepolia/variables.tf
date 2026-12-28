@@ -15,13 +15,13 @@ variable "GCP_REGION" {
 }
 
 variable "PROFILE" {
-  description = "Which operator executes, and how. Only rehearsal here."
+  description = "Which operator executes, and how: rehearsal, or retiring to only collect what they are owed."
   type        = string
   default     = "rehearsal"
 
   validation {
-    condition     = contains(["rehearsal"], var.PROFILE)
-    error_message = "PROFILE must be one of rehearsal."
+    condition     = contains(["rehearsal", "retiring"], var.PROFILE)
+    error_message = "PROFILE must be rehearsal or retiring."
   }
 }
 

@@ -67,10 +67,10 @@ check() {
   "$scripts/check_relayers.sh" --environment "$environment" --profile "$profile" --image "$image" --agents 4 --stop-time "$stop_time" "$@" 2>&1
 }
 
-# Args: label, environment, profile
+# Args: label, environment, profile, then more arguments for the script
 expect_success() {
   local output
-  if output=$(check "$work/$2" "$3"); then ok "$1"; else not_ok "$1: $output"; fi
+  if output=$(check "$work/$2" "${@:3}"); then ok "$1"; else not_ok "$1: $output"; fi
 }
 
 # Checks that a mistake is rejected, and for its own reason. Args: label, environment, profile, message, then pairs of file
@@ -100,6 +100,7 @@ fill_in mainnet
 
 expect_success "rehearsal on Sepolia" sepolia rehearsal
 for profile in independent combined bundled; do expect_success "$profile on mainnet" mainnet "$profile"; done
+for environment in sepolia mainnet; do expect_success "retiring on $environment" "$environment" retiring --agents 0; done
 
 # Nothing may pass before somebody fills in the environment.
 for pair in sepolia:rehearsal mainnet:independent mainnet:combined mainnet:bundled; do
@@ -142,7 +143,7 @@ for pair in sepolia:rehearsal mainnet:independent; do
 
   # Network and deployment
   reject "other L1 chain" "L1_CHAIN_ID is not" "$network" '.global.aztecEnv.L1_CHAIN_ID = "31337"'
-  reject "other network" "the network is not" "$network" '.global.aztecNetwork = "devnet"'
+  reject "other network" "the network is not testnet or mainnet" "$network" '.global.aztecNetwork = "devnet"'
   reject "canonical rollup" "ROLLUP_VERSION must be the number" "$network" '.global.aztecEnv.ROLLUP_VERSION = "canonical"'
   reject "other rollup" "ROLLUP_VERSION is not that of the relay manifest" "$network" '.global.aztecEnv.ROLLUP_VERSION = "5"'
   reject "production deployment" "is not of a development deployment" relay-manifest.json '.factoryKind = "production"'
@@ -166,7 +167,7 @@ for pair in sepolia:rehearsal mainnet:independent; do
 
   # Prover
   reject "whole epochs" "it would prove whole epochs" "$b" "$b_env.PROVER_NODE_DISABLE_FULL_EPOCH_PROVING = \"false\""
-  reject "no partial proofs" "RELAYER_PARTIAL_PROOFS_ENABLED is not true" "$b" "$b_relayer.partialProofs.enabled = false"
+  reject "no partial proofs" "RELAYER_PARTIAL_PROOFS_ENABLED is not true, as the profile says" "$b" "$b_relayer.partialProofs.enabled = false"
   for part in node broker agent; do
     reject "false proofs in the $part" "operator-b-$part: PROVER_REAL_PROOFS is not true" "$b" ".$part.node.proverRealProofs = false"
   done
@@ -236,6 +237,10 @@ expect_failure "mainnet: no private endpoint" mainnet independent "RELAYER_PRIVA
 expect_failure "mainnet: no endpoint for bundles" mainnet bundled "RELAYER_PROOF_BUNDLES_URL does not come from its Secret" "$b" '.node.node.envFrom.secrets = [{ "name": "l1" }, { "name": "admin-api" }, { "name": "operator-b-keys" }, { "name": "private-rpc" }]'
 expect_failure "mainnet: bundles in another profile" mainnet combined "RELAYER_PROOF_BUNDLES_ENABLED is not false" "$b" "$b_relayer.env.RELAYER_PROOF_BUNDLES_ENABLED = \"true\""
 expect_failure "mainnet: no declared signer of bundles" mainnet bundled "the account of the bundleSigner must be declared" "$testing" 'del(.accounts.others.bundleSigner)'
+expect_failure "mainnet profile with the values of Sepolia" sepolia independent "this profile is not for testnet"
+expect_failure "agents while retiring" mainnet retiring "there must be no agents while the relayers retire"
+expect_failure "limit while retiring" mainnet retiring "RELAYER_MAX_IN_FLIGHT_WEI is set, but" "$a" "$a_env.RELAYER_MAX_IN_FLIGHT_WEI = \"1000\"" -- --agents 0
+expect_failure "partial proofs while retiring" mainnet retiring "RELAYER_PARTIAL_PROOFS_ENABLED is not false" "$b" "$b_relayer.partialProofs.enabled = true" -- --agents 0
 expect_failure "Sepolia profile with the values of mainnet" mainnet rehearsal "ordinary is not available on mainnet"
 expect_failure "Sepolia: private endpoint without the route" sepolia rehearsal "RELAYER_PRIVATE_RPC_FAST is set, but the route is not private" "$a" "$a_env.RELAYER_PRIVATE_RPC_FAST = \"true\""
 
