@@ -28,4 +28,5 @@ export * from './state.js';
 export * from './target_args.js';
 export * from './url.js';
 export * from './withdrawal.js';
+export * from './withdrawal_record.js';
 export * from './witness.js';

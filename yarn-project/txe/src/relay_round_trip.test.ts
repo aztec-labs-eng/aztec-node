@@ -9,7 +9,7 @@ import { deployAztecL1Contracts } from '@aztec-labs/ethereum/deploy-aztec-l1-con
 import { type Anvil, EthCheatCodes, RollupCheatCodes, describeWithAnvil, startAnvil } from '@aztec-labs/ethereum/test';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { sumBigint } from '@aztec-labs/foundation/bigint';
-import { BlockNumber, CheckpointNumber, type EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
+import { BlockNumber, CheckpointNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { timesAsync } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -54,6 +54,7 @@ import {
   computeReservation,
   computeWithdrawalMessage,
   createRelayRequestRecord,
+  createRelayWithdrawalRecord,
   decodeRequestPayload,
   decodeResolverResult,
   encodeExecuteCalldata,
@@ -72,22 +73,34 @@ import {
   getRelayRequestState,
   getSettlementMessage,
   parseRelayRequestRecord,
+  parseRelayWithdrawalRecord,
   relayTermsToNoir,
   resolveMessageReferences,
   serializeRelayRequestRecord,
+  serializeRelayWithdrawalRecord,
   toOutboxWitness,
   toRelayDeployment,
   unpackRelayTerms,
 } from '@aztec-labs/relay-lib';
+import { type WithdrawalNode, getWithdrawalStatus } from '@aztec-labs/relay-lib/client';
 import { PublicProcessor } from '@aztec-labs/simulator/server';
 import { type ContractArtifact, FunctionSelector, encodeArguments, getAllFunctionAbis } from '@aztec-labs/stdlib/abi';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { getContractInstanceFromInstantiationParams } from '@aztec-labs/stdlib/contract';
+import { type BlockData, BlockHash } from '@aztec-labs/stdlib/block';
+import { type NodeInfo, getContractInstanceFromInstantiationParams } from '@aztec-labs/stdlib/contract';
 import { Gas, GasFees, GasSettings } from '@aztec-labs/stdlib/gas';
 import { computeL2ToL1MessageHash, computeVarArgsHash } from '@aztec-labs/stdlib/hash';
 import { computeEpochOutHash, computeL2ToL1MembershipWitnessFromMessagesInEpoch } from '@aztec-labs/stdlib/messaging';
-import type { Tx, TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
+import {
+  MinedTxReceipt,
+  type Tx,
+  type TxEffect,
+  TxExecutionResult,
+  type TxHash,
+  TxStatus,
+} from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
+import { mock } from 'jest-mock-extended';
 import {
   type Abi,
   type Hex,
@@ -328,6 +341,48 @@ describeWithAnvil('relay round trip', () => {
       epochNumber,
       numCheckpointsInEpoch: messages.length,
       ...computeL2ToL1MembershipWitnessFromMessagesInEpoch(messages, message, checkpointIndex, 0, 0, index),
+    });
+  };
+
+  /** Makes a node that only knows of a transaction, and of the epoch that proves it if there is one. */
+  const makeNodeOf = ({ txHash, blockNumber, effects }: L2Tx, epoch: ProvenEpoch | undefined): WithdrawalNode => {
+    const { l1ChainId, rollupVersion } = deployment;
+    const l1ContractAddresses = { rollupAddress: EthAddress.fromString(rollup.address) };
+    // Assigned after, since the mock replaces the methods of an address that it is created with.
+    const nodeInfo = Object.assign(mock<NodeInfo>(), { l1ChainId, rollupVersion, l1ContractAddresses });
+    const blockData = mock<BlockData>({ checkpointNumber: CheckpointNumber.fromBlockNumber(blockNumber) });
+    const receipt = MinedTxReceipt.from({
+      txHash,
+      status: epoch ? TxStatus.PROVEN : TxStatus.CHECKPOINTED,
+      executionResult: TxExecutionResult.SUCCESS,
+      transactionFee: 0n,
+      blockHash: BlockHash.random(),
+      blockNumber,
+      slotNumber: SlotNumber(1),
+      txIndexInBlock: 0,
+      epochNumber: epoch?.epochNumber ?? EpochNumber(0),
+      txEffect: effects,
+      debugLogs: undefined,
+    });
+    return mock<WithdrawalNode>({
+      getNodeInfo: () => Promise.resolve(nodeInfo),
+      getTxReceipt: () => Promise.resolve(receipt),
+      getBlockData: () => Promise.resolve(blockData),
+      getSyncedL1Timestamp: getL1Time,
+      getL2ToL1MembershipWitness: (_txHash: TxHash, message: Fr) =>
+        Promise.resolve(
+          epoch && {
+            epochNumber: epoch.epochNumber,
+            numCheckpointsInEpoch: epoch.messages.length,
+            ...computeL2ToL1MembershipWitnessFromMessagesInEpoch(
+              epoch.messages,
+              message,
+              blockNumber - epoch.firstCheckpoint,
+              0,
+              0,
+            ),
+          },
+        ),
     });
   };
 
@@ -829,6 +884,29 @@ describeWithAnvil('relay round trip', () => {
 
     await sendToL1(vault, await encodeFinalization(await proveEpoch(), tx));
     expect(await getTokens(recipient)).toEqual(deposited);
+    await expectBacked();
+  });
+
+  it('finalizes a withdrawal of the whole balance from its record', async () => {
+    const amount = await fundApp('public');
+    const withdrawal = { app, salt: Fr.random(), amount, recipient: EthAddress.random() };
+    await callLedgerInPublic(app, false, 'withdraw', [amount, withdrawal.recipient, withdrawal.salt]);
+    const tx = await getLastL2Tx();
+    const saved = serializeRelayWithdrawalRecord(createRelayWithdrawalRecord(deployment, withdrawal, tx.txHash));
+    expect(await getAppBalance()).toEqual(0n);
+
+    const readStatus = (epoch?: ProvenEpoch) =>
+      getWithdrawalStatus(parseRelayWithdrawalRecord(saved), { l1: client, node: makeNodeOf(tx, epoch) });
+    expect(await readStatus()).toMatchObject({ status: 'waiting', reason: 'not-proven' });
+
+    const epoch = await proveEpoch();
+    const ready = await readStatus(epoch);
+    if (ready.status !== 'ready') {
+      throw new Error(`The withdrawal is ${ready.status}`);
+    }
+    await sendToL1(ready.call.to, ready.call.data);
+    expect(await getTokens(withdrawal.recipient)).toEqual(amount);
+    expect(await readStatus(epoch)).toMatchObject({ status: 'finalized' });
     await expectBacked();
   });
 

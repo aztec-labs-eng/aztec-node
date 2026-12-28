@@ -1,6 +1,6 @@
 # Relay Lib
 
-Codec for version 1 of relay requests, by which an L2 contract pays for an L1 call or for a fast proof. It also computes the IDs of withdrawals from the relay ledger, and the gas that executions quote and charge. It is pure: it does not access the network or sign anything.
+Codec for version 1 of relay requests, by which an L2 contract pays for an L1 call or for a fast proof. It also computes the IDs of withdrawals from the relay ledger, and the gas that executions quote and charge. It is pure: it does not access the network or sign anything. `@aztec-labs/relay-lib/client`, a separate entry point, reads L1 and a node through the clients that it gets.
 
 | Module | What it covers |
 |---|---|
@@ -18,12 +18,14 @@ Codec for version 1 of relay requests, by which an L2 contract pays for an L1 ca
 | `gas`, `gas_coefficients` | The most gas that the executor spends around the target call, what it charges, and the limit of the transactions to it |
 | `quotes` | What a request can cost to its app, what it costs once it ends, and the gas to settle it |
 | `record`, `state`, `retry` | What to keep of a request, how each of its parts is, and another request for the same call |
+| `withdrawal_record` | What to keep of a withdrawal, and the call that finalizes it |
 | `settlement`, `credits` | The calls to the vault that settle requests and send credits, and the credits that it sent |
 | `abi` | Interfaces of the L1 executor, with its metadata, and of the vault, resolver and proof forwarder |
+| `client/withdrawal_status` | How a withdrawal is, from L1 and a node. Only in `@aztec-labs/relay-lib/client` |
 
 Every rejection is a `RelayCodecError` with a `reason` to branch on.
 
-It works in browsers. `browser.test.ts` bundles it for one, fails if anything imports a module of Node.js, and makes a request with only the globals of a page.
+It works in browsers. `browser.test.ts` bundles it for one, fails if anything imports a module of Node.js, and makes a request and reads a withdrawal with only the globals of a page.
 
 ## Finding the contracts
 
@@ -75,7 +77,7 @@ Contracts that build their own payload with the Noir library `relay_request_lib`
 - The builder cannot see the state of either chain. The app needs enough balance in the ledger, the target needs code, and it cannot be the executor.
 - **A transaction can be included when its request can no longer be executed.** The ledger only checks that the deadline is after the block that the transaction is built on. The app gets the reservation back, but whoever paid for the L2 transaction does not get its cost. Leave time for the inclusion, the proof of the epoch, and the execution.
 - Only the app can withdraw from its balance, so it needs a function that calls `withdraw` in the ledger. Without one, its funds can only pay for requests.
-- An app that leaves for good cannot pay for a request with what it withdraws. It can withdraw everything and call `finalizeWithdrawal` on L1, which anyone can do, with `encodeFinalizeWithdrawal`. That needs the withdrawal and the hash of its transaction, so keep both.
+- An app that leaves for good cannot pay for a request with what it withdraws. It can withdraw everything, and anyone can finish it on L1. That needs what it kept of the withdrawal: see "Recovering a withdrawal".
 
 ## What a request costs
 
@@ -188,6 +190,59 @@ const retryRecord = createRelayRequestRecord(deployment, retry, retryTxHash);
 The terms of the first request are not copied, except for `maxArgsLen`. That includes its latency tip: the retry has none unless its terms do.
 
 The tests of [`buildRetryRequest`](src/retry.ts) are in [`record.test.ts`](src/record.test.ts). [`relay_round_trip.test.ts`](../txe/src/relay_round_trip.test.ts) executes both requests in either order on the L1 contracts, and settles them.
+
+## Recovering a withdrawal
+
+An app can withdraw all its balance from the ledger, and then has nothing left to pay a relayer with. It does not need one: anyone can call `finalizeWithdrawal` on the vault, which pays the whole amount to the recipient of the withdrawal. **Whoever sends the call pays its gas in ETH.** Only the app can withdraw on L2, and nobody can change the recipient after that.
+
+Keep a record of the withdrawal from before its transaction is sent until it is finalized:
+
+```ts
+import { createRelayWithdrawalRecord, serializeRelayWithdrawalRecord } from '@aztec-labs/relay-lib';
+
+const withdrawal = { app, salt, amount, recipient };
+await save(serializeRelayWithdrawalRecord(createRelayWithdrawalRecord(deployment, withdrawal, txHash)));
+```
+
+| What to keep | Why |
+| --- | --- |
+| App, withdrawal salt, amount, recipient | The message on L1 is only a hash of them. The salt is the one of the withdrawal, not of a request for it |
+| Deployment: L1 chain, rollup version, ledger, vault | The hash has them too, and no other vault can pay the withdrawal. Nothing picks a deployment for you |
+| Hash of the L2 transaction | The node finds the message by it. If another transaction replaces this one, save the new hash |
+
+None of it is secret. With the record, read the status:
+
+```ts
+import { getWithdrawalStatus } from '@aztec-labs/relay-lib/client';
+
+const status = await getWithdrawalStatus(parseRelayWithdrawalRecord(text), { l1: publicClient, node });
+if (status.status === 'ready') {
+  await wallet.sendTransaction(status.call);
+}
+```
+
+| Status | Meaning |
+| --- | --- |
+| `waiting` | The transaction is in the mempool (`not-included`), or its block has no proof on L1 (`not-proven`) |
+| `ready` | `call` has the target, the calldata, the value and the chain ID to sign. Its witness leads to a root that the Outbox has |
+| `finalized` | The vault paid it, whoever sent the call |
+| `mismatch` | The transaction does not have the message: it `reverted`, or some value of the record is wrong (`wrong-data`) |
+| `unknown` | Nobody can tell from what the clients answered. `reason` says why. It may be paid already, unless `hasNoPayment` is true |
+
+- Everything from L1 is read at one block, `l1Block`. Read the status again right before signing, since somebody else can finalize the withdrawal at any time. The call then reverts, and only costs gas.
+- `describeWithdrawalStatus` explains a status to a user. Do not show `cause`: the errors of clients can have the URLs of the RPCs, with their keys.
+
+**If some of the data is missing.** The event `WithdrawalRequested` of the ledger, in the L2 transaction, has the app, the salt, the amount and the recipient, so its hash and the deployment are enough while a node has its effects. Without them, no node can make the witness, and the withdrawal cannot be finalized until one that has them is found. The vault emits `WithdrawalFinalized` with the ID of the withdrawal when it pays, so without the transaction it is still possible to tell if it was paid. `getWithdrawalStatus` looks for that event if it knows a block to start from: pass `fromBlock`, any L1 block before the vault was deployed.
+
+`aztec relay-withdrawals` does the same from the command line, with that file:
+
+```bash
+aztec relay-withdrawals status --l1-rpc-urls <urls> --node-url <url> --withdrawal withdrawal.json
+aztec relay-withdrawals prepare --l1-rpc-urls <urls> --node-url <url> --withdrawal withdrawal.json
+aztec relay-withdrawals finalize --l1-rpc-urls <urls> --node-url <url> --withdrawal withdrawal.json
+```
+
+`prepare` prints the call for another account to sign. `finalize` simulates it and sends it once, with the key in `PRIVATE_KEY` or `MNEMONIC`. It is safe to run again. Without the file, pass each value, and the deployment with `--manifest` or `--vault`. `aztec relay-withdrawals --help` lists the exit codes.
 
 ## Reading a request from L2
 

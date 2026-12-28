@@ -1,7 +1,6 @@
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
-import { jsonParseWithSchema, jsonStringify } from '@aztec-labs/foundation/json-rpc';
+import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { type ZodFor, optional, schemas } from '@aztec-labs/foundation/schemas';
-import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 import { z } from 'zod';
 
@@ -15,6 +14,7 @@ import { type RelayCore, relayCoreFromFields, relayCoreToFields } from './core.j
 import { RelayCodecError } from './errors.js';
 import type { ExecutionPayload } from './payload.js';
 import { decodeRequestPayload } from './payload_stream.js';
+import { parseRecordJson, relayDeploymentSchema } from './record_json.js';
 import type { SettlementItem } from './settlement.js';
 import { type OutboxWitness, assertWitness } from './witness.js';
 
@@ -41,12 +41,7 @@ const RECORD_VERSION = 1;
 
 const recordSchema: ZodFor<RelayRequestRecord & { version: number }> = z.object({
   version: z.literal(RECORD_VERSION),
-  deployment: z.object({
-    l1ChainId: z.number(),
-    rollupVersion: z.number(),
-    ledger: AztecAddress.schema,
-    vault: schemas.EthAddress,
-  }),
+  deployment: relayDeploymentSchema,
   core: z.array(schemas.Fr).transform(relayCoreFromFields),
   txHash: TxHash.schema,
   payloadFields: optional(z.array(schemas.Fr)),
@@ -84,20 +79,9 @@ export function serializeRelayRequestRecord({
 
 /** Reads a record from JSON, rejecting one that is damaged or that this version does not know. */
 export function parseRelayRequestRecord(json: string): RelayRequestRecord {
-  const { version: _version, ...record } = parseRecordJson(json);
+  const { version: _version, ...record } = parseRecordJson(json, recordSchema, 'a request', RECORD_VERSION);
   assertRecord(record);
   return record;
-}
-
-function parseRecordJson(json: string): z.infer<typeof recordSchema> {
-  try {
-    return jsonParseWithSchema(json, recordSchema);
-  } catch (err) {
-    if (err instanceof RelayCodecError) {
-      throw err;
-    }
-    throw new RelayCodecError('invalid_record', `Cannot read the record of a request: ${err}`);
-  }
 }
 
 /** Returns the ID of the request of a record. */
