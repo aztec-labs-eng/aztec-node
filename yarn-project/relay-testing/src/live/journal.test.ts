@@ -100,7 +100,8 @@ describe('journal of the live tests', () => {
     (await LiveJournal.create(directory.path, config)).close();
     const other = makeLiveConfig({ recipient: EthAddress.fromNumber(99) });
     await expect(LiveJournal.create(directory.path, other)).rejects.toThrow('the same values as before: recipient');
-    const journal = await LiveJournal.create(directory.path, config);
+    const { salt, ...rest } = config;
+    const journal = await LiveJournal.create(directory.path, { salt, ...rest });
     expect(journal.config).toEqual(config);
     journal.close();
   });

@@ -1,0 +1,213 @@
+import { Contract } from '@aztec-labs/aztec.js/contracts';
+import { getFeeJuiceBalance } from '@aztec-labs/aztec.js/utils';
+import { ContractInitializationStatus, type Wallet } from '@aztec-labs/aztec.js/wallet';
+import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import type { Logger } from '@aztec-labs/foundation/log';
+import { RelayLedgerContract, RelayLedgerContractArtifact } from '@aztec-labs/noir-contracts.js/RelayLedger';
+import { type RelayRelease, type RollupProtocol, verifyRelayDeployment } from '@aztec-labs/relay-deployment';
+import { assertNodeOfRollup, getRelayRelease } from '@aztec-labs/relay-deployment/ledger';
+import {
+  RELAY_DEPLOYMENTS,
+  type RelayDeployment,
+  type RelayManifest,
+  getLedgerInstance,
+  toRelayDeployment,
+} from '@aztec-labs/relay-lib';
+import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import type { AztecNode } from '@aztec-labs/stdlib/interfaces/client';
+
+import type { L2Fixture } from '../l2_fixtures.js';
+import { LiveTestError } from './errors.js';
+import { type LiveFixtures, computeLiveFixtures } from './fixtures.js';
+import { type LiveConfig, LiveJournal } from './journal.js';
+import { L1Sender, type SpendLimits } from './l1_sender.js';
+import { L2Sender } from './l2_sender.js';
+import type { PollOptions } from './poll.js';
+import type { LiveWallet } from './wallet.js';
+
+const MAINNET_CHAIN_ID = 1;
+
+/** What the first command chooses for a test deployment, besides its accounts. */
+export type LiveSetupParams = Pick<LiveConfig, 'recipient' | 'recovery' | 'serverHost' | 'unlistedHost' | 'salt'>;
+
+/** What a live test works with. Nothing here comes from the environment. */
+export type LiveSessionOptions = SpendLimits &
+  Partial<PollOptions> & {
+    /** Signs with the L1 account of the tests, which nothing else can use meanwhile. */
+    client: ExtendedViemWalletClient;
+    node: AztecNode;
+    manifest: RelayManifest;
+    /** Where the journal is. Only one process can use it at a time. */
+    directory: string;
+    /** Opens the wallet with the node that it gets, which is not the one above. */
+    openWallet: (node: AztecNode) => Promise<LiveWallet>;
+    /** The L2 account that the tests have to use, to notice a wallet that has another one. */
+    account: AztecAddress;
+    /** Creates the journal with these values if there is none. Without them, there has to be one. */
+    setup?: LiveSetupParams;
+    /** Whether it can be L1 mainnet. Then both limits are required. */
+    isMainnetAllowed?: boolean;
+    registry?: EthAddress;
+    protocol?: RollupProtocol;
+    /** Release that the contracts have to be of, by default the one of this software. */
+    release?: RelayRelease;
+    log: Logger;
+  };
+
+/** The part of a manifest that says what is deployed and where. */
+export type LiveManifest = Pick<
+  RelayManifest,
+  'l1ChainId' | 'rollup' | 'rollupVersion' | 'ledger' | 'vault' | 'executors'
+>;
+
+/** Everything that the actions of a live test use. */
+export type LiveSession = {
+  client: ExtendedViemWalletClient;
+  /** Only for reading. What sends is {@link l1} and {@link l2}. */
+  node: AztecNode;
+  wallet: Wallet;
+  manifest: LiveManifest;
+  deployment: RelayDeployment;
+  journal: LiveJournal;
+  l1: Pick<L1Sender, 'send' | 'getSpent'>;
+  l2: Pick<L2Sender, 'send' | 'recover'>;
+  fixtures: LiveFixtures;
+  ledger: Pick<RelayLedgerContract, 'methods'>;
+  /** For what is not a transaction of ours. */
+  polling: PollOptions;
+  log: Logger;
+  close: () => Promise<void>;
+};
+
+const DEFAULT_POLLING: PollOptions = { timeoutS: 30 * 60, pollingIntervalS: 5 };
+
+/**
+ * Opens the journal of a live test, once everything that identifies the network, the deployment and the accounts is
+ * right, and sends again what an earlier process left halfway. Sends nothing else.
+ */
+export async function openLiveSession(options: LiveSessionOptions): Promise<LiveSession> {
+  const { client, node, manifest, directory, openWallet, account, setup, log } = options;
+  await assertTestNetwork(options);
+
+  const polling = {
+    timeoutS: options.timeoutS ?? DEFAULT_POLLING.timeoutS,
+    pollingIntervalS: options.pollingIntervalS ?? DEFAULT_POLLING.pollingIntervalS,
+  };
+  const { l1ChainId, rollup, rollupVersion, ledger: ledgerAddress, vault } = manifest;
+  const identity = {
+    l1ChainId,
+    rollup,
+    rollupVersion,
+    ledger: ledgerAddress,
+    vault,
+    l1Account: EthAddress.fromString(client.account.address),
+    l2Account: account,
+  };
+  const journal = setup
+    ? await LiveJournal.create(directory, { ...identity, ...setup })
+    : await LiveJournal.open(directory);
+  const resources = new AsyncDisposableStack();
+  resources.defer(() => journal.close());
+  try {
+    assertSameIdentity(journal.config, identity);
+    const l2 = new L2Sender(node, journal, polling, log);
+    const { wallet, account: actual, stop } = await openWallet(l2.node);
+    resources.defer(stop);
+    await assertAccount(wallet, node, actual, account);
+
+    const l1 = new L1Sender(client, journal, { ...options, ...polling }, log);
+    const fixtures = await computeLiveFixtures(journal.config);
+    await wallet.registerContract(getLedgerInstance(manifest), RelayLedgerContractArtifact);
+    await registerFixtures(wallet, fixtures);
+    await l1.recover();
+    await l2.recover();
+    return {
+      client,
+      node,
+      wallet,
+      manifest,
+      deployment: toRelayDeployment(manifest),
+      journal,
+      l1,
+      l2,
+      fixtures,
+      ledger: RelayLedgerContract.at(ledgerAddress, wallet),
+      polling,
+      log,
+      close: () => resources.disposeAsync(),
+    };
+  } catch (err) {
+    await resources.disposeAsync();
+    throw err;
+  }
+}
+
+/** Returns a contract of the tests on L2, as the wallet of a session uses it. */
+export function getL2Contract({ wallet }: Pick<LiveSession, 'wallet'>, { instance, artifact }: L2Fixture): Contract {
+  return Contract.at(instance.address, artifact, wallet);
+}
+
+async function assertTestNetwork(options: LiveSessionOptions): Promise<void> {
+  const { client, node, manifest, isMainnetAllowed, maxEth, maxAztec, registry, protocol } = options;
+  const { factoryKind, vault, l1ChainId } = manifest;
+  if (factoryKind !== 'development' || RELAY_DEPLOYMENTS.some(known => known.vault.equals(vault))) {
+    throw new LiveTestError('refused', `The deployment of vault ${vault} is for real use, so tests cannot use it.`);
+  }
+  if (l1ChainId === MAINNET_CHAIN_ID) {
+    if (!isMainnetAllowed) {
+      throw new LiveTestError('refused', 'The deployment is on L1 mainnet. Say explicitly that this can use it.');
+    }
+    if (maxEth === undefined || maxAztec === undefined) {
+      throw new LiveTestError('refused', 'On L1 mainnet, set how much ETH and how much AZTEC this can spend.');
+    }
+  }
+  await assertNodeOfRollup(node, manifest);
+  // This also compares the chain ID of the RPC.
+  const release = options.release ?? (await getRelayRelease());
+  const checks = await verifyRelayDeployment(client, manifest, release, { registry, protocol, node });
+  const failed = checks.filter(({ status }) => status === 'failed');
+  if (failed.length > 0) {
+    const reasons = failed.map(({ name, detail }) => `${name}: ${detail}`).join('; ');
+    throw new LiveTestError('refused', `The deployment is not right, so tests cannot use it. ${reasons}`);
+  }
+}
+
+function assertSameIdentity(config: LiveConfig, identity: Omit<LiveConfig, keyof LiveSetupParams>): void {
+  for (const [name, value] of Object.entries(identity)) {
+    const saved = config[name as keyof typeof identity];
+    if (saved.toString() !== value.toString()) {
+      throw new LiveTestError('journal', `The journal is for another ${name}: ${saved}, and this has ${value}.`);
+    }
+  }
+}
+
+/** Fails if the tests could not use what they send to the account. */
+async function assertAccount(
+  wallet: Wallet,
+  node: AztecNode,
+  actual: AztecAddress,
+  expected: AztecAddress,
+): Promise<void> {
+  if (!actual.equals(expected)) {
+    throw new LiveTestError(
+      'refused',
+      `The key and the type of the L2 account give address ${actual}, and not ${expected}. Do not send anything to an ` +
+        `address before they are the same.`,
+    );
+  }
+  const { instance, initializationStatus } = await wallet.getContractMetadata(actual);
+  const needsDeployment = instance && !instance.initializationHash.isZero();
+  if (needsDeployment && initializationStatus !== ContractInitializationStatus.INITIALIZED) {
+    throw new LiveTestError('refused', `The L2 account ${actual} is not deployed. Deploy it first.`);
+  }
+  if ((await getFeeJuiceBalance(actual, node)) === 0n) {
+    throw new LiveTestError('refused', `The L2 account ${actual} has no Fee Juice. Bridge some to it first.`);
+  }
+}
+
+async function registerFixtures(wallet: Wallet, { l2, apps }: LiveFixtures): Promise<void> {
+  for (const { instance, artifact } of [l2.token, l2.bridge, ...Object.values(apps)]) {
+    await wallet.registerContract(instance, artifact);
+  }
+}

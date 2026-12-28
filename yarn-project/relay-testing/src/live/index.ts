@@ -1,4 +1,6 @@
+export { depositForApp, getAppBalance, mintTestTokens, recoverCredits } from './actions.js';
 export { LiveTestError, type LiveTestErrorReason } from './errors.js';
+export { type LiveFixtures, computeLiveFixtures } from './fixtures.js';
 export { type LiveConfig, LiveJournal, type LiveWithdrawal } from './journal.js';
 export { L1Sender, type L1SenderOptions, type SpendLimits } from './l1_sender.js';
 export { L2Sender } from './l2_sender.js';
@@ -14,3 +16,12 @@ export {
   type LiveScenario,
   liveOperatorsSchema,
 } from './run.js';
+export {
+  type LiveManifest,
+  type LiveSession,
+  type LiveSessionOptions,
+  type LiveSetupParams,
+  openLiveSession,
+} from './session.js';
+export { type LiveDeposits, assertReady, setUpLiveTest } from './setup.js';
+export { LIVE_ACCOUNT_TYPES, type LiveAccountType, type LiveWallet, openLiveWallet } from './wallet.js';

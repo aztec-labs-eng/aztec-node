@@ -166,11 +166,11 @@ export class LiveJournal {
       const state = await readState(directory);
       const empty = { version: JOURNAL_VERSION, config, operations: {}, runs: [], withdrawals: [] };
       const journal = new LiveJournal(directory, unlock, state ?? empty);
-      if (state && jsonStringify(state.config) !== jsonStringify(config)) {
-        const changed = Object.keys(config).filter(key => {
-          const name = key as keyof LiveConfig;
-          return jsonStringify(state.config[name]) !== jsonStringify(config[name]);
-        });
+      const changed = Object.keys(config).filter(key => {
+        const name = key as keyof LiveConfig;
+        return state && jsonStringify(state.config[name]) !== jsonStringify(config[name]);
+      });
+      if (changed.length > 0) {
         throw new LiveTestError(
           'journal',
           `The journal in ${directory} is for something else. Use another directory, or the same values as before: ` +
