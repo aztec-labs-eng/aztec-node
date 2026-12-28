@@ -5,6 +5,7 @@ Solidity contracts that belong to this repository. The ones of the protocol, suc
 | Path | What it holds |
 |---|---|
 | `src/relay` | The contracts that execute and settle relay requests, the one that deploys them, and the target of requests that withdraw from Oxide |
+| `src/relay/testing` | The targets and the resolver of the requests that test relayers on live networks. Not for production |
 | `src/mock` | Contracts that only tests deploy, in Solidity or TypeScript |
 | `test` | Forge tests |
 

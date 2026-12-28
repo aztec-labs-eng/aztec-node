@@ -25,6 +25,10 @@ contracts=(
   RelayResolverMock
   RelayRollupMock
   RelayTargetMock
+  RelayTestAnswers
+  RelayTestPortal
+  RelayTestResolver
+  RelayTestSweep
   RelayVault
 )
 
