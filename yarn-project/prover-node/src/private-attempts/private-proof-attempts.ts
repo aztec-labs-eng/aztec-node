@@ -305,6 +305,13 @@ export class PrivateProofAttempts {
       { nonce, gasLimit, ...fees },
     );
     const { number } = await this.sync();
+    const { hash: parentHash } = await client.getBlock({
+      blockNumber: target.parent.number,
+      includeTransactions: false,
+    });
+    if (parentHash !== target.parent.hash) {
+      return { type: 'not-sent', reason: 'a reorg replaced the L1 block that it was prepared for' };
+    }
     if (signal.aborted || number >= target.number || this.deps.dateProvider.now() >= targetTimeMs) {
       return { type: 'not-sent', reason: 'there was no time left before the target block' };
     }

@@ -415,7 +415,7 @@ the rules of bundles.
 `ProofPublishingService` decides which proof goes, when, and what happens after a miss. `PrivateProofAttempts` makes the
 attempt that the service asks for, and follows its transaction. The exit comes from an `ExitPlanner`, which only prepares
 and signs it. If there is no exit in a few seconds, or anything is missing, late or in doubt, the proof goes the ordinary
-way at once.
+way at once. That includes a reorg that has replaced the parent of the target block by the time the proof is signed.
 
 ### Rules
 

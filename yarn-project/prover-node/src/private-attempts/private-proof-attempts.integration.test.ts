@@ -361,9 +361,13 @@ describe('private attempts of proofs', () => {
       expect(node!.attempts.getPending()).toHaveLength(1);
       const { outcome } = await submit();
       await expectReplacement();
-      await builder.mine(bundle.txs[0]);
-      await expect(outcome).resolves.not.toEqual('failed');
+      // Or the ordinary one would keep the private one out of the pool of anvil.
+      await chain.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
+      await expect(builder.mine(bundle.txs[0])).resolves.toEqual(['success']);
+      await expect(outcome).resolves.toEqual('already-submitted');
+      await waitForNoPending();
       await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+      await expect(getNonce(node!.accounts[0].getSenderAddress())).resolves.toEqual(1);
       expect(others[0].bundles).toHaveLength(before);
     });
 
@@ -963,6 +967,54 @@ describe('private attempts of proofs', () => {
       await startWithoutOption();
       expect(node!.attempts.wasTakenBack(planner.planned[0].bundle.id)).toEqual(false);
       expect(node!.attempts.getPending()).toEqual([]);
+    });
+  });
+
+  describe('when L1 changes while the exit is prepared', () => {
+    /** Leaves so little time in the slot that the bundle is for the block after the next one. */
+    const skipNextBlock = async () => {
+      const { timestamp } = await client.getBlock();
+      chain.dateProvider.setTime(Number(timestamp) * 1000 + 8000);
+    };
+
+    beforeEach(async () => {
+      await mine();
+      await startNode();
+    });
+
+    it('offers nothing if a reorg replaced the block that the exit was prepared for', async () => {
+      planner.before = () => chain.cheatCodes.reorgWithReplacement(1);
+      const { outcome } = await submit();
+      await waitForOrdinary();
+      expect(builder.bundles).toEqual([]);
+      expect(node!.attempts.getPending()).toEqual([]);
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      expect(planner.planned).toHaveLength(1);
+    });
+
+    it('offers nothing after such a reorg either if there is a block more and the target is still ahead', async () => {
+      await skipNextBlock();
+      planner.before = async () => {
+        await chain.cheatCodes.reorgWithReplacement(1);
+        await mine();
+      };
+      const { outcome } = await submit();
+      await waitForOrdinary();
+      expect(builder.bundles).toEqual([]);
+      const [{ bundle }] = planner.planned;
+      expect(bundle.target.number).toEqual(bundle.target.parent.number + 2n);
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+    });
+
+    it('offers the bundle if there is only a block more and the target is still ahead', async () => {
+      await skipNextBlock();
+      planner.before = mine;
+      const { outcome } = await submit();
+      await builder.mineHonestly(await waitForBundle());
+      await expect(outcome).resolves.toEqual('published');
+      expect(builder.bundles).toHaveLength(1);
     });
   });
 
