@@ -19,6 +19,7 @@ import type { TLSSocket } from 'tls';
 import { runInThisContext } from 'vm';
 import { gzipSync } from 'zlib';
 
+import { AllowedHosts } from './allowed-hosts.js';
 import {
   DEFAULT_OUTBOUND_LIMITS,
   type LookupContext,
@@ -88,13 +89,14 @@ describe('OutboundClient', () => {
     return socket;
   };
 
-  const makeClient = (limits: Partial<OutboundLimits> = {}) =>
+  const makeClient = (limits: Partial<OutboundLimits> = {}, allowedHosts = AllowedHosts.ALL) =>
     (client = new OutboundClient({
       tracker: {
         get requests() {
           return requests;
         },
       },
+      allowedHosts,
       limits: { ...DEFAULT_OUTBOUND_LIMITS, ...limits },
       connect,
     }));
@@ -234,6 +236,87 @@ describe('OutboundClient', () => {
       } finally {
         await other.stop();
       }
+    });
+  });
+
+  describe('with a list of hosts', () => {
+    let resolved: string[];
+
+    const allow = (hosts: string[], limits?: Partial<OutboundLimits>) =>
+      makeClient(limits, AllowedHosts.fromSetting('RELAYER_ALLOWED_HTTP_HOSTS', hosts));
+
+    beforeEach(() => {
+      resolved = [];
+      resolve = hostname => {
+        resolved.push(hostname);
+        return [LOOPBACK];
+      };
+      allow(['app.one.test', 'Bücher.two.test.']);
+    });
+
+    it.each([
+      'https://app.one.test/',
+      'https://APP.One.test/',
+      'https://app.one.test./',
+      'https://app.one.test:443/',
+      'https://bücher.two.test/',
+      'https://xn--bcher-kva.two.test/',
+      'https://BÜCHER.TWO.TEST./',
+    ])('reaches %s', async allowed => {
+      expect((await send({ url: allowed })).status).toBe(200);
+      expect(resolved).toHaveLength(1);
+    });
+
+    it.each([
+      'https://one.test/',
+      'https://x.app.one.test/',
+      'https://xapp.one.test/',
+      'https://X.App.One.Test/',
+      'https://app.one.test.two.test/',
+      'https://app.one.testing/',
+      'https://app.one.tes/',
+      'https://app-one.test/',
+      'https://app.one.test../',
+      'https://.app.one.test/',
+      'https://app.one.test%2etwo.test/',
+      'https://other.two.test/app.one.test?host=app.one.test#app.one.test',
+      'https://bucher.two.test/',
+      'https://OTHER.two.test/',
+    ])('does not look for %s, nor uses an attempt', async other => {
+      allow(['app.one.test', 'bücher.two.test'], { maxAttempts: 1 });
+      expect(await fail({ url: other })).toMatchObject({ reason: 'host-not-allowed', retryAfterMs: undefined });
+      await expect(client.createFetch(context)(other)).rejects.toMatchObject({ reason: 'host-not-allowed' });
+      expect(resolved).toEqual([]);
+      expect(requestedPort).toBeUndefined();
+      expect(server.connectionCount).toBe(0);
+      await send();
+    });
+
+    it('does not let requests for others take a place, with or without a profile', async () => {
+      const limiter = new OutboundLimiter({ ...DEFAULT_OUTBOUND_LIMITS, maxConcurrent: 1 }, new DateProvider());
+      const profile = { limiter, timeoutMs: 5000, maxRequestBytes: 1000, reservedAttempts: 0 };
+      allow(['app.one.test'], { maxConcurrent: 1, destinationBurst: 1 });
+      const other = 'https://other.one.test/';
+      for (const lookup of [context, { ...context, profile }, { ...context, isExecutable: false }]) {
+        await Promise.all(
+          times(5, async () => expect((await fail({ url: other }, lookup)).reason).toBe('host-not-allowed')),
+        );
+      }
+      expect((await send({}, { ...context, profile })).status).toBe(200);
+    });
+
+    it('still has the other rules for the hosts in the list', async () => {
+      expect((await fail({ url: 'https://app.one.test:8443/' })).reason).toBe('invalid-url');
+      expect((await fail({ url: 'http://app.one.test/' })).reason).toBe('invalid-url');
+      server.respond = (_, res) => res.writeHead(302, { location: 'https://app.one.test/other' }).end();
+      expect((await fail()).reason).toBe('redirect');
+      network = { isAllowed: isPublicAddress };
+      expect((await fail()).reason).toBe('blocked-address');
+    });
+
+    it('does not show the host in the error', async () => {
+      const error = await fail({ url: 'https://secret.two.test/key' });
+      expect(`${error.stack} ${inspect(error)}`).not.toContain('secret');
     });
   });
 

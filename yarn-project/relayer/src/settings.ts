@@ -3,6 +3,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { KeystoreManager } from '@aztec-labs/node-keystore';
 
 import { AllowedApps } from './allowed-apps.js';
+import { AllowedHosts } from './allowed-hosts.js';
 import {
   type RelayerAccountSourceConfig,
   type RelayerAccountsConfig,
@@ -37,6 +38,8 @@ export type RelayLookupConfig = {
   l1Resolvers: boolean;
   /** Includes the gateways of L1 resolvers. */
   appServers: boolean;
+  /** Where the requests to servers that strangers choose can go. */
+  allowedHosts: AllowedHosts;
   /** Unset if the relayer does not finalize withdrawals from Oxide. */
   oxide?: OxideLookupConfig;
 };
@@ -95,6 +98,7 @@ export function resolveRelayerSettings(
   const lookups = {
     l1Resolvers: config.relayerL1ResolversEnabled,
     appServers: config.relayerAppServersEnabled,
+    allowedHosts: AllowedHosts.fromSetting('RELAYER_ALLOWED_HTTP_HOSTS', config.relayerAllowedHttpHosts),
     oxide: config.relayerOxideEnabled
       ? resolveOxideLookupConfig({
           attestationTimeoutMs: config.relayerOxideAttestationTimeoutMs,

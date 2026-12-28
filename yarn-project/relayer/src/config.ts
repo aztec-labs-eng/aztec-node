@@ -80,6 +80,8 @@ export type RelayerConfig = {
   relayerL1ResolversEnabled: boolean;
   /** Whether to send requests to the servers that have the arguments of some requests, which their apps choose. */
   relayerAppServersEnabled: boolean;
+  /** Names of the servers that those requests can go to, and the ones for Oxide. All of them if it is not set. */
+  relayerAllowedHttpHosts?: string[];
   /** Whether to finalize withdrawals from Oxide, with the enclaves at the URL that each request has. */
   relayerOxideEnabled: boolean;
   /** Time to get the keys of an enclave of Oxide, in milliseconds. */
@@ -285,6 +287,15 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
       'Whether to execute the requests whose arguments come from a server that their app chooses, or from a gateway that ' +
       'an L1 contract chooses. Those servers see the IP address of the node and which requests it is about to execute.',
     ...booleanConfigHelper(false),
+  },
+  relayerAllowedHttpHosts: {
+    env: 'RELAYER_ALLOWED_HTTP_HOSTS',
+    description:
+      'Exact DNS names of the servers that the relayer can send requests to when an app or an L1 contract chooses the ' +
+      'URL, including the enclaves of Oxide. Names under them are not included. Allows all of them if it is not set. An ' +
+      'empty list is an error. Does not turn on those requests, nor limits the servers of the operator.',
+    parseEnv: splitList,
+    parseEmptyEnv: true,
   },
   relayerOxideEnabled: {
     env: 'RELAYER_OXIDE_ENABLED',

@@ -30,6 +30,7 @@ import { protocolContractsHash } from '@aztec-labs/protocol-contracts';
 import { computeFeePayerBalanceLeafSlot } from '@aztec-labs/protocol-contracts/fee-juice';
 import type { ProverNode } from '@aztec-labs/prover-node';
 import {
+  AllowedHosts,
   RelayerConfigError,
   RelayerService,
   type RelayerWorldState,
@@ -1657,7 +1658,7 @@ describe('aztec node', () => {
               publishers: [],
               worker: resolveRelayWorkerConfig(),
               sender: { route: { type: 'ordinary' }, minProfitWei: 0n },
-              lookups: { l1Resolvers: true, appServers: false },
+              lookups: { l1Resolvers: true, appServers: false, allowedHosts: AllowedHosts.ALL },
               settlement: resolveRelaySettlementConfig(getDefaultConfig(relayerConfigMappings)),
             },
             { ...nodeConfig, l1ChainId: 1, rollupVersion: 1 },

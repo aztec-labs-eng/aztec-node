@@ -30,7 +30,7 @@ The [README of the relayer](../../yarn-project/relayer/README.md#settings) expla
 | `partialProofs.provingTimeSeconds` | `partial_proofs.proving_time_seconds` | Optional. Time that this prover takes for such a proof |
 | `proofForwarderAddress` | `proof_forwarder_address` | Optional. The `RelayProofForwarder` of the vault. Without it, proofs go straight to the rollup, and the relayer records them in another transaction |
 | `recordProofs` | `record_proofs` | Optional. Whether the relayer records proofs. Leave it unset unless you know that something else does |
-| `env` | `env` | Optional. Other `RELAYER_*` variables without secrets |
+| `env` | `env` | Optional. Other `RELAYER_*` variables without secrets. `PROVER_LATENCY_TIPS_ALLOWED_APPS` goes in `node.node.env` instead |
 
 Write the amounts in wei as strings. Put the variables that can hold a secret, such as `RELAYER_PRIVATE_RPC_URL` for the route `private`, in a Kubernetes Secret that exists before the deployment. Then add `- name: <Secret>` to `node.node.envFrom.secrets`, or set `secret_name` in `PROVER_RELAYER`. The chart cannot check what is in it.
 

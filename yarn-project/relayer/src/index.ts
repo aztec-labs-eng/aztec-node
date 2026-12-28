@@ -1,4 +1,5 @@
 export * from './allowed-apps.js';
+export * from './allowed-hosts.js';
 export * from './args-handler.js';
 export * from './args-lookups.js';
 export * from './call-assembler.js';

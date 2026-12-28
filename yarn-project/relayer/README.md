@@ -32,6 +32,7 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_ALLOWED_APPS` | `--relayer.relayerAllowedApps` | | Comma-separated addresses of the L2 apps whose requests the relayer executes. All of them if it is not set. See [Which apps](#which-apps) |
 | `RELAYER_L1_RESOLVERS_ENABLED` | `--relayer.relayerL1ResolversEnabled` | | Whether to execute the requests whose arguments come from an L1 contract. `true` by default. See [Arguments from elsewhere](#arguments-from-elsewhere) |
 | `RELAYER_APP_SERVERS_ENABLED` | `--relayer.relayerAppServersEnabled` | | Whether to send requests to the servers that apps choose, to get arguments. They see the IP address of the node. `false` by default |
+| `RELAYER_ALLOWED_HTTP_HOSTS` | `--relayer.relayerAllowedHttpHosts` | | Comma-separated DNS names of the servers of strangers that the relayer can send requests to, also for Oxide. All of them if it is not set. See [Which hosts](#which-hosts) |
 | `RELAYER_SETTLEMENT_MAX_AGE_S` | `--relayer.relayerSettlementMaxAgeS` | | How long the relayer can be owed something before it settles or collects it. A week by default. See [Getting paid](#getting-paid) |
 | `RELAYER_SETTLEMENT_AMOUNT_WEI` | `--relayer.relayerSettlementAmountWei` | | Settles or collects earlier once the tips that it is owed are worth this much, in wei. 0.1 ETH by default |
 | `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.relayerSettlementMaxGasPriceGwei` | | Most to pay per gas for that, however long it takes, and to record proofs. 10 by default |
@@ -207,7 +208,7 @@ Calls to resolvers only go to the L1 RPC of the node, which executes them withou
 
 **The inputs are the same for all handlers.** `RelayCallAssembler.prepareLookup` makes them from the blocks where the node has the request and each of its messages, once L1 has the roots that they need. [In a prover node](#lookups-before-the-proof), a lookup can also start earlier. Before it makes them, it does all the checks of a call that do not need the arguments, including that the longest ones fit. `relay-lib` encodes the inputs as JSON or for the contract.
 
-**All the calls of a lookup in L1 are pinned to one block**, by its hash. A resolver can ask for gateways four times. The relayer checks that each lookup is of that contract and for the data that it was called with before it sends anything. It tries the gateways in order, up to 8. A status of 4xx ends the lookup, and after another error comes the next one. Each call has a limit of 16 million gas, and up to 256 KiB of result.
+**All the calls of a lookup in L1 are pinned to one block**, by its hash. A resolver can ask for gateways four times. The relayer checks that each lookup is of that contract and for the data that it was called with before it sends anything. It tries the gateways in order, up to 8. A status of 4xx ends the lookup, and after another error comes the next one, also if the operator does not allow the host. Each call has a limit of 16 million gas, and up to 256 KiB of result.
 
 `ArgsLookups` runs the lookups in the background, up to 32 at once and 30 seconds each. They hold no account, no reservation and no turn to execute, so **a slow server delays only its own request**, until all 32 are busy. Then other requests that need a lookup wait, and the rest go on. A handler can have `limits` of its own, and then its lookups do not take the places of the others.
 
@@ -224,7 +225,7 @@ A lookup that fails never leads to a transaction. All failures have the code `lo
 | Failure | `retry` |
 |---|---|
 | Server: timeout, connection, busy, or status 408, 425, 429 or 5xx | `after-error`, and not before the server or the client say |
-| Server: any other status, a redirect, an address that is not allowed, or a response that is malformed or longer than the request accepts | `never` |
+| Server: any other status, a redirect, a host or an address that is not allowed, or a response that is malformed or longer than the request accepts | `never` |
 | Resolver: it reverts, or returns something malformed or longer than the request accepts, or its lookup is not valid | `new-state` |
 | Gateways: none gave a response, and one can later | `after-error` |
 | Gateways: none gave a response, and none can later | `new-state` |
@@ -295,6 +296,7 @@ Some requests need arguments from a server, and the app chooses its URL, directl
 | What | Rule |
 |---|---|
 | URL | HTTPS with a host name and the default port, without user or password. IP addresses are rejected in all their forms. `parseServerUrl` in `relay-lib` has the rule, so the builders for apps reject other URLs too. The client also rejects a URL over 16 KiB |
+| Host | One of `RELAYER_ALLOWED_HTTP_HOSTS`, if it is set. See [below](#which-hosts) |
 | Address | Every address that DNS gives for the name has to be a unicast one of the public Internet. They are checked as the socket takes them, so a name cannot change in between. IPv6 addresses that contain an IPv4 one, such as those of NAT64, are rejected, so **on a network that only has IPv6 and uses NAT64, servers without IPv6 cannot be reached** |
 | Redirects | Never followed |
 | Headers | A fixed `user-agent` and `accept-encoding`, and from the handler only `content-type` and `x-oxide-tee`. There are no cookies, credentials or proxies |
@@ -328,6 +330,15 @@ An attacker can still:
 - Make the relayer open connections to port 443 of any public address, including those of the operator. It only sends something after it verifies a certificate for the name in the URL.
 - Send useless TLS records for the 5 seconds of an attempt, since the limits of size count what is in them. They take bandwidth, and no memory.
 - Learn the IP address of the relayer, and which requests it is trying to execute.
+
+### Which hosts
+
+With `RELAYER_ALLOWED_HTTP_HOSTS`, the requests only go to the hosts in the list, whoever chose the URL: an app, an L1 contract with its gateways, or a withdrawal from Oxide. The client checks it before anything else happens for the request, so another host gets no DNS query, no connection, no place and no attempt. The list does not turn on `RELAYER_APP_SERVERS_ENABLED` or `RELAYER_OXIDE_ENABLED`, and all the rules above also hold for the hosts in it.
+
+- **Names are exact.** `example.com` does not allow `api.example.com`, and there are no wildcards. Upper case, a dot at the end and the two forms of an international name do not matter.
+- **An entry is only a name.** The node does not start with an empty list, nor with an IP address, a scheme, a port, a path or a name without a dot.
+- **A URL that points to another host is refused, not changed.** A request to a server that is not in the list is left until a restart, which tries it again if the list has the host by then. A resolver can name other gateways in a later block, so it is called again as after any [failure of its gateways](#arguments-from-elsewhere).
+- **It limits names, not who is behind them.** Whoever controls the DNS of a name in the list still decides where it leads, within the public Internet.
 
 ## Screening
 

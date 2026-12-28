@@ -17,6 +17,7 @@ import { join } from 'path';
 import { createPublicClient, padHex } from 'viem';
 import { foundry } from 'viem/chains';
 
+import { AllowedHosts } from './allowed-hosts.js';
 import { relayerConfigMappings } from './config.js';
 import { type NodeDeployment, verifyRelayVault } from './deployment.js';
 import { createRelayer } from './factory.js';
@@ -89,7 +90,7 @@ describe('relayer deployment', () => {
       publishers: [publisher],
       worker: resolveRelayWorkerConfig(),
       sender: { route: { type: 'ordinary' }, minProfitWei: 0n },
-      lookups: { l1Resolvers: true, appServers: true },
+      lookups: { l1Resolvers: true, appServers: true, allowedHosts: AllowedHosts.ALL },
       settlement: resolveRelaySettlementConfig(getDefaultConfig(relayerConfigMappings)),
       ...overrides,
     };

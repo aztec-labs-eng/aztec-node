@@ -6,6 +6,7 @@ import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-
 import { Buffer } from 'buffer';
 import { Client, type Dispatcher, type buildConnector } from 'undici';
 
+import type { AllowedHosts } from './allowed-hosts.js';
 import { OutboundMetrics } from './metrics.js';
 import { OutboundError, type OutboundResponse } from './outbound-error.js';
 import { OutboundLimiter, type OutboundRateLimits, type Preemption, SLOT_RETRY_MS } from './outbound-limiter.js';
@@ -88,6 +89,8 @@ export type OutboundRequest = {
 
 export type OutboundClientDeps = {
   tracker: { readonly requests: Pick<RelayRequestStore, 'recordLookupAttempt'> };
+  /** The hosts that the operator allows. The other rules for URLs and addresses also hold for them. */
+  allowedHosts: AllowedHosts;
   limits?: OutboundLimits;
   /** Opens the connections. Defaults to one that only reaches the public Internet. */
   connect?: OpenConnection;
@@ -190,6 +193,9 @@ export class OutboundClient {
     const url = parseServerUrl(request.url);
     if (!url || url.href.length > MAX_URL_LENGTH) {
       throw new OutboundError('invalid-url');
+    }
+    if (!deps.allowedHosts.has(url)) {
+      throw new OutboundError('host-not-allowed');
     }
     const body = Buffer.from(request.body ?? '');
     if (body.length > limits.maxRequestBytes) {

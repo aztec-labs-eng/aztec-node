@@ -32,6 +32,18 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `RELAYER_ALLOWED_HTTP_HOSTS` limits the servers of apps that a relayer sends requests to
+
+With `RELAYER_APP_SERVERS_ENABLED` or `RELAYER_OXIDE_ENABLED`, a relayer sends HTTPS requests to URLs that apps and L1 contracts choose. An operator can now list the hosts that those requests can go to. Another host does not even get a DNS query. Without the list, all the hosts on the public Internet are allowed, as before.
+
+| Environment variable | CLI flag | Value |
+|---|---|---|
+| `RELAYER_ALLOWED_HTTP_HOSTS` | `--relayer.relayerAllowedHttpHosts` | Comma-separated DNS names, such as `quotes.example.com,fleet.example.org`. Each one is exact: the names under it are not included, and there are no wildcards. Allows all of them if it is not set. |
+
+**An empty list is an error, and so is an IP address, a URL, a port or a wildcard.** A node with a relayer does not start with them, so unset the variable to allow all the hosts. The list does not turn on those requests, and it does not apply to the L1 RPC, the private endpoint or any other server of the operator. The metric `aztec.relayer.outbound.request_count` has a new `aztec.status`, `host-not-allowed`, for the requests that it stopped. The [README of the relayer](./yarn-project/relayer/README.md#which-hosts) has the details.
+
+**Migration**: none. Nothing changes unless it is set.
+
 ### `RELAYER_ALLOWED_APPS` and `PROVER_LATENCY_TIPS_ALLOWED_APPS` limit the L2 apps that a relayer works for
 
 An operator can now list the L2 apps whose relay requests the relayer executes, and the ones whose latency tips can pay for a proof of part of an epoch. Without the lists, all the apps are allowed, as before.

@@ -24,6 +24,7 @@ import {
   parseAbiParameters,
 } from 'viem';
 
+import { AllowedHosts } from './allowed-hosts.js';
 import type { ArgsHandler, ArgsLookup } from './args-handler.js';
 import { RelayCallAssembler } from './call-assembler.js';
 import { HttpHandler } from './http-handler.js';
@@ -51,6 +52,8 @@ describe('handlers of arguments', () => {
 
   let server: FakeAppServer;
   let attempts: number;
+  /** The hosts of the connections, in order. */
+  let reachedHosts: string[];
   let client: OutboundClient;
   let stopping: AbortController;
 
@@ -160,17 +163,25 @@ describe('handlers of arguments', () => {
     server.requests.length = 0;
     server.respond = respondWith('{"data":"0xabcd"}');
     attempts = 0;
+    reachedHosts = [];
     stopping = new AbortController();
-    client = new OutboundClient({
+    client = createClient();
+  });
+
+  const createClient = (allowedHosts = AllowedHosts.ALL) =>
+    new OutboundClient({
       tracker: {
         requests: {
           recordLookupAttempt: (_, limit) => Promise.resolve(attempts < limit ? ++attempts : undefined),
         },
       },
+      allowedHosts,
       limits: { ...DEFAULT_OUTBOUND_LIMITS, destinationBurst: 100 },
-      connect: createTestConnector(() => server),
+      connect: createTestConnector(hostname => {
+        reachedHosts.push(hostname);
+        return server;
+      }),
     });
-  });
 
   afterEach(async () => {
     await l1.cheatCodes.rpcCall('evm_revert', [snapshot]);
@@ -264,6 +275,52 @@ describe('handlers of arguments', () => {
       await l1.cheatCodes.evmMine();
       const result = await assembler.prepareLookup(candidate, await getState());
       expect(result).toMatchObject({ rejection: { code: 'invalid-request', reason: 'args_too_long' } });
+    });
+  });
+
+  describe('with a list of hosts', () => {
+    const allow = (...hosts: string[]) => {
+      client = createClient(AllowedHosts.fromSetting('RELAYER_ALLOWED_HTTP_HOSTS', hosts));
+    };
+
+    it('gives up on a server that is not in it, without an attempt', async () => {
+      allow('other.one.test');
+      expect(await getFailure(askServer('https://app.one.test/'))).toMatchObject({
+        code: 'lookup-failed',
+        retry: 'never',
+      });
+      expect([reachedHosts, attempts]).toEqual([[], 0]);
+      await expect(askServer('https://other.one.test/')).resolves.toEqual(Buffer.from('abcd', 'hex'));
+    });
+
+    it('skips the gateways that are not in it, and asks the next one', async () => {
+      allow('listed.two.test');
+      const others = [
+        'https://first.one.test/',
+        'https://x.listed.two.test/{sender}/{data}',
+        'https://LISTED.one.test/',
+      ];
+      await setGateways([...others, 'https://Listed.two.test/', 'https://last.one.test/']);
+      const [, responses] = decodeResponses(await askResolver());
+      expect(responses).toBe('0xabcd');
+      expect([reachedHosts, attempts]).toEqual([['listed.two.test'], 1]);
+    });
+
+    it('waits for other gateways if none is in it, since the contract can change them', async () => {
+      allow('listed.two.test');
+      await setGateways(['https://first.one.test/', 'https://second.one.test/']);
+      const { code, retry, message } = await getFailure(askResolver());
+      expect([code, retry]).toEqual(['lookup-failed', 'new-state']);
+      expect(message).not.toContain('one.test');
+      expect([reachedHosts, attempts]).toEqual([[], 0]);
+    });
+
+    it('waits for the gateway that is in it if that one can answer later', async () => {
+      allow('listed.two.test');
+      server.respond = respondWith('', 503);
+      await setGateways(['https://listed.two.test/', 'https://second.one.test/']);
+      expect(await getFailure(askResolver())).toMatchObject({ code: 'lookup-failed', retry: 'after-error' });
+      expect(reachedHosts).toEqual(['listed.two.test']);
     });
   });
 

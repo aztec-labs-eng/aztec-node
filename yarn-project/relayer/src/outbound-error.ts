@@ -1,5 +1,6 @@
 export const OUTBOUND_ERROR_REASONS = [
   'invalid-url',
+  'host-not-allowed',
   'request-too-large',
   'busy',
   'no-attempts-left',
@@ -14,8 +15,9 @@ export const OUTBOUND_ERROR_REASONS = [
 ] as const;
 
 /**
- * Why a request to a server of an app has no usable response. The first four do not use up an attempt:
+ * Why a request to a server of an app has no usable response. The first five do not use up an attempt:
  * - `invalid-url`: not a URL that relayers send requests to, or too long.
+ * - `host-not-allowed`: the operator does not allow requests to its host.
  * - `request-too-large`: the body to send is over the limit.
  * - `busy`: there are too many requests at the moment, in total or for this app or destination.
  * - `no-attempts-left`: the relay request used up its attempts, or is no longer in the store. An early lookup leaves some

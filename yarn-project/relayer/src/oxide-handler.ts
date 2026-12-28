@@ -98,6 +98,7 @@ const LOCAL_FAILURES: readonly OutboundErrorReason[] = [
   'preempted',
   'no-attempts-left',
   'invalid-url',
+  'host-not-allowed',
   'request-too-large',
 ];
 

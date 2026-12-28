@@ -18,6 +18,7 @@ import { Buffer } from 'buffer';
 import type { RequestListener } from 'http';
 import { type Hex, concat, numberToHex } from 'viem';
 
+import { AllowedHosts } from './allowed-hosts.js';
 import type { ArgsLookup, FoundArgs } from './args-handler.js';
 import { RelayCallAssembler } from './call-assembler.js';
 import { createExpectedProof } from './expected-proofs.js';
@@ -61,13 +62,14 @@ describe('withdrawals from Oxide', () => {
 
   const getState = () => CanonicalL1State.latest(l1.publicClient, l1.contracts, 12);
 
-  const createHandler = (overrides: Partial<OxideHandlerDeps> = {}) => {
+  const createHandler = (overrides: Partial<OxideHandlerDeps> = {}, allowedHosts = AllowedHosts.ALL) => {
     const client = new OutboundClient({
       tracker: {
         requests: {
           recordLookupAttempt: (_, limit) => Promise.resolve(attempts < limit ? ++attempts : undefined),
         },
       },
+      allowedHosts,
       limits: { ...DEFAULT_OUTBOUND_LIMITS, destinationBurst: 100 },
       connect: createTestConnector(hostname => (hostname === new URL(FLEET_URL).hostname ? server : otherServer)),
     });
@@ -227,6 +229,13 @@ describe('withdrawals from Oxide', () => {
     ])('if the portal is of another %s', async (_, overrides) => {
       const wrong = await TestOxideDeployment.deploy(l1, overrides);
       expect(await getFailure(addAndLookUp(wrong))).toMatchObject({ code: 'lookup-failed', retry: 'never' });
+    });
+
+    it('if the operator does not allow its host', async () => {
+      const connections = server.connectionCount;
+      handler = createHandler({}, AllowedHosts.fromSetting('RELAYER_ALLOWED_HTTP_HOSTS', ['fleet.two.test']));
+      expect(await getFailure(addAndLookUp())).toMatchObject({ code: 'lookup-failed', retry: 'never' });
+      expect([server.connectionCount, attempts]).toEqual([connections, 0]);
     });
 
     it('if there is no portal', async () => {

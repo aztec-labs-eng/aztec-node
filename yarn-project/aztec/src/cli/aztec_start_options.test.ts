@@ -82,22 +82,28 @@ describe('aztec_start_options commander integration', () => {
     expect(getChoice('--relayer.relayerRecordProofs', 'true')).toBe(true);
   });
 
-  it('tells an operator with an empty list of apps from one without a list', () => {
-    const getApps = (...args: string[]) => {
+  it('tells an operator with an empty list of apps or hosts from one without a list', () => {
+    const getLists = (...args: string[]) => {
       const cmd = buildCommandWith(['RELAYER']);
       cmd.parse(['node', 'cli', ...args]);
       const config = extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node');
-      return [config.relayerAllowedApps, config.proverLatencyTipsAllowedApps];
+      return [config.relayerAllowedApps, config.proverLatencyTipsAllowedApps, config.relayerAllowedHttpHosts];
     };
     const [app, other] = [5, 6].map(AztecAddress.fromNumberUnsafe);
-    expect(getApps()).toEqual([undefined, undefined]);
-    expect(getApps('--relayer.relayerAllowedApps', '')).toEqual([[], undefined]);
-    expect(getApps('--relayer.proverLatencyTipsAllowedApps', `${app},${other}`)).toEqual([undefined, [app, other]]);
+    expect(getLists()).toEqual([undefined, undefined, undefined]);
+    expect(getLists('--relayer.relayerAllowedApps', '')).toEqual([[], undefined, undefined]);
+    expect(getLists('--relayer.proverLatencyTipsAllowedApps', `${app},${other}`)).toEqual([
+      undefined,
+      [app, other],
+      undefined,
+    ]);
+    expect(getLists('--relayer.relayerAllowedHttpHosts', '')).toEqual([undefined, undefined, []]);
 
     process.env.RELAYER_ALLOWED_APPS = '';
     process.env.PROVER_LATENCY_TIPS_ALLOWED_APPS = ' , ';
-    expect(getApps()).toEqual([[], []]);
-    expect(getApps('--relayer.relayerAllowedApps', app.toString())).toEqual([[app], []]);
+    process.env.RELAYER_ALLOWED_HTTP_HOSTS = '';
+    expect(getLists()).toEqual([[], [], []]);
+    expect(getLists('--relayer.relayerAllowedApps', app.toString())).toEqual([[app], [], []]);
   });
 
   it('passes the relayer flags to the config of the node', () => {

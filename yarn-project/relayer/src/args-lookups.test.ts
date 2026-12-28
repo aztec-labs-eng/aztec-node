@@ -13,6 +13,7 @@ import { TxHash } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
 
+import { AllowedHosts } from './allowed-hosts.js';
 import type { ArgsHandlerLimits, ArgsLookup, FoundArgs } from './args-handler.js';
 import { ArgsLookups, createArgsLookups } from './args-lookups.js';
 import type { ExpectedProof } from './expected-proofs.js';
@@ -426,12 +427,15 @@ describe('ArgsLookups', () => {
     { l1Resolvers: false, appServers: true },
     { l1Resolvers: false, appServers: false, oxide },
   ])('only handles what the operator allows: %o', config => {
-    const lookups = createArgsLookups(config, {
-      tracker: { requests: { recordLookupAttempt: () => Promise.reject() } },
-      chain: new FixtureChain(readOxideFixtures().withdrawals[0]),
-      outbox: EthAddress.random(),
-      getL1State: () => Promise.resolve(state),
-    });
+    const lookups = createArgsLookups(
+      { ...config, allowedHosts: AllowedHosts.ALL },
+      {
+        tracker: { requests: { recordLookupAttempt: () => Promise.reject() } },
+        chain: new FixtureChain(readOxideFixtures().withdrawals[0]),
+        outbox: EthAddress.random(),
+        getL1State: () => Promise.resolve(state),
+      },
+    );
     expect(lookups.canHandle(RelayPayloadType.L1_RESOLVER)).toBe(config.l1Resolvers);
     expect(lookups.canHandle(RelayPayloadType.PLAIN_HTTP)).toBe(config.appServers);
     expect(lookups.canHandle(RelayPayloadType.OXIDE_WITHDRAWAL)).toBe(config.oxide !== undefined);

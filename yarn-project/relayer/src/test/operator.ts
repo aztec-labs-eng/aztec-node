@@ -27,6 +27,7 @@ import {
 
 import { AccountClaims } from '../account-claims.js';
 import { AllowedApps } from '../allowed-apps.js';
+import { AllowedHosts } from '../allowed-hosts.js';
 import { createArgsLookups } from '../args-lookups.js';
 import { RelayCallAssembler } from '../call-assembler.js';
 import { RelayCallSimulator } from '../call-simulator.js';
@@ -108,6 +109,8 @@ export type TestOperatorOptions = {
   allowedApps?: AllowedApps;
   /** What its sender allows, if not the same as the rest of it. */
   senderAllowedApps?: AllowedApps;
+  /** The servers of apps that it sends requests to. All of them by default. */
+  allowedHosts?: AllowedHosts;
   /** Whether it executes requests, which is the default. Otherwise it only settles and records proofs. */
   isExecuting?: boolean;
 };
@@ -194,6 +197,11 @@ export class TestOperator {
   /** Lets the relayer start with another list the next time. */
   public setAllowedApps(allowedApps: AllowedApps): void {
     this.options.allowedApps = allowedApps;
+  }
+
+  /** Lets the relayer start with another list the next time. */
+  public setAllowedHosts(allowedHosts: AllowedHosts): void {
+    this.options.allowedHosts = allowedHosts;
   }
 
   /** The transactions in the journal of the relayer, whose outcome is not final. */
@@ -381,8 +389,9 @@ export class TestOperator {
     const workerConfig = resolveRelayWorkerConfig({ timing, allowedApps });
     const createWorker = () => {
       const hasEarlyLookups = provingJobs !== undefined;
+      const { allowedHosts = AllowedHosts.ALL } = this.options;
       const lookups = createArgsLookups(
-        { l1Resolvers: true, appServers: true, oxide: DEFAULT_OXIDE_LOOKUP_CONFIG },
+        { l1Resolvers: true, appServers: true, allowedHosts, oxide: DEFAULT_OXIDE_LOOKUP_CONFIG },
         { tracker, chain: oxideChain, outbox, getL1State, hasEarlyLookups, connect, dateProvider, log },
       );
       const assembler = new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup });

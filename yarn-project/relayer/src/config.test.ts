@@ -94,6 +94,77 @@ describe('relayer configuration', () => {
     expect(resolveFromEnv({ ...config, relayerAppServersEnabled: true })!.lookups.appServers).toBe(true);
   });
 
+  describe('hosts of apps', () => {
+    const allow = (value: string | undefined) => {
+      const hosts = value === undefined ? undefined : relayerConfigMappings.relayerAllowedHttpHosts.parseEnv!(value);
+      const keys = { relayerPublisherPrivateKeys: [new SecretValue(randomKey())] };
+      const { allowedHosts } = resolveFromEnv(makeConfig({ ...keys, relayerAllowedHttpHosts: hosts }))!.lookups;
+      return (host: string) => allowedHosts.has(new URL(`https://${host}/`));
+    };
+
+    it('are all allowed without a list', () => {
+      expect(allow(undefined)('any.example')).toBe(true);
+    });
+
+    it.each([
+      ['Quotes.Example', 'quotes.example'],
+      ['quotes.example.', 'QUOTES.example'],
+      ['other.example , quotes.example ', 'quotes.example.'],
+      ['BÜCHER.example', 'xn--bcher-kva.example'],
+      ['xn--bcher-kva.example', 'bücher.example'],
+      ['my_app.example', 'my_app.example'],
+      [`${'a'.repeat(63)}.example`, `${'a'.repeat(63)}.example`],
+    ])('with "%s" include %s and nothing around it', (value, host) => {
+      const isAllowed = allow(value);
+      expect(isAllowed(host)).toBe(true);
+      expect(isAllowed(`x.${host}`)).toBe(false);
+      expect(isAllowed(`x${host}`)).toBe(false);
+      expect(isAllowed('example')).toBe(false);
+    });
+
+    it.each(['', ' ', ',', ' , '])('cannot be an empty list: "%s"', value => {
+      expect(() => allow(value)).toThrow(RelayerConfigError);
+      expect(() => allow(value)).toThrow('RELAYER_ALLOWED_HTTP_HOSTS');
+    });
+
+    it.each([
+      'https://quotes.example',
+      'quotes.example/path',
+      'quotes.example:443',
+      'quotes.example:8443',
+      'user@quotes.example',
+      '*.example',
+      '*',
+      '.quotes.example',
+      'quotes..example',
+      'quotes.example..',
+      'quotes.example?x',
+      'quotes%2eexample',
+      'quotes example',
+      '-quotes.example',
+      'localhost',
+      '203.0.113.7',
+      '0x7f.1',
+      '2130706433',
+      '::1',
+      '[::1]',
+      `${'a'.repeat(64)}.example`,
+      Array(130).fill('a').join('.'),
+      '',
+    ])('cannot have "%s", and the error says where but not what', entry => {
+      expect(() => allow(`ok.example,${entry}`)).toThrow('entry 2 of RELAYER_ALLOWED_HTTP_HOSTS');
+      if (entry.length > 1) {
+        expect(() => allow(`ok.example,${entry}`)).not.toThrow(entry);
+      }
+    });
+
+    it('do not turn on the requests to them', () => {
+      const keys = { relayerPublisherPrivateKeys: [new SecretValue(randomKey())] };
+      const { lookups } = resolveFromEnv(makeConfig({ ...keys, relayerAllowedHttpHosts: ['quotes.example'] }))!;
+      expect([lookups.appServers, lookups.oxide]).toEqual([false, undefined]);
+    });
+  });
+
   it('does not finalize withdrawals from Oxide unless the operator says so', () => {
     const config = makeConfig({ relayerPublisherPrivateKeys: [new SecretValue(randomKey())] });
     expect(resolveFromEnv(config)!.lookups.oxide).toBeUndefined();
