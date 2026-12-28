@@ -11,6 +11,7 @@ import {
   type EpochProvingJob,
   type EpochProvingJobSource,
   type EpochProvingJobState,
+  type ProofCostApproval,
   type ProofSubmissionCost,
   isEpochProvingJobOver,
 } from '@aztec-labs/stdlib/interfaces/server';
@@ -22,7 +23,13 @@ import type { CanonicalL1State } from './l1-state.js';
 import { LatencyTips, type LatencyTipsDeps } from './latency-tips.js';
 import type { PartialProofMetrics, PartialProofOutcome } from './metrics.js';
 import type { PartialProofsConfig } from './partial-proofs-config.js';
-import { type ProofOffer, type ProofPricer, type ProofPricingState, projectProvenTip } from './proof-pricer.js';
+import {
+  type ProofOffer,
+  type ProofPricer,
+  type ProofPrices,
+  type ProofPricingState,
+  projectProvenTip,
+} from './proof-pricer.js';
 import type { RelayerComponent } from './relayer-service.js';
 import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
 
@@ -293,7 +300,8 @@ export class PartialProofs implements RelayerComponent {
     }
     // Unknown while its own transaction uses the account.
     wanted.submission = (await this.deps.prover.estimateDiscretionaryProofCost()) ?? wanted.submission;
-    const offer = await this.getOffer(wanted, wanted.submission, this.withPublished(proven), state);
+    const prices = await this.getPrices(wanted, wanted.submission, this.withPublished(proven), state);
+    const offer = prices?.getOffer(wanted.toCheckpoint);
     if (this.wanted !== wanted) {
       return;
     }
@@ -312,35 +320,36 @@ export class PartialProofs implements RelayerComponent {
     }
   }
 
-  /** Says whether the prover can sign a transaction. It takes an error, or no answer in a few seconds, as a no. */
-  private async approve(wanted: WantedProof, submission: ProofSubmissionCost): Promise<boolean> {
+  /** Says on what terms the prover can sign a transaction. It takes an error, or no answer in a few seconds, as a no. */
+  private async approve(wanted: WantedProof, submission: ProofSubmissionCost): Promise<ProofCostApproval | undefined> {
     const isWanted = () => this.wanted === wanted && !this.stopping.signal.aborted;
     if (!isWanted()) {
-      return false;
+      return undefined;
     }
     await this.tips.update(this.stopping.signal);
     const state = await this.deps.getL1State();
     const proven = this.withPublished(await state.getProvenCheckpoint());
-    const offer = await this.getOffer(wanted, submission, proven, state);
-    if (!offer || !this.isEnough(offer) || !isWanted()) {
-      return false;
+    const prices = await this.getPrices(wanted, submission, proven, state);
+    const minimumNew = prices?.getMinimumNew(wanted.toCheckpoint, this.deps.config.minProfitWei);
+    if (!prices || minimumNew === undefined || !isWanted()) {
+      return undefined;
     }
     wanted.submission = submission;
-    wanted.offer = offer;
-    return true;
+    wanted.offer = prices.getOffer(wanted.toCheckpoint);
+    return { minimumNew };
   }
 
   private isEnough({ profit }: ProofOffer): boolean {
     return profit >= this.deps.config.minProfitWei;
   }
 
-  /** Returns what a proof pays on an L1 block, or undefined if its checkpoints are not in the chain any more. */
-  private async getOffer(
+  /** Returns what proofs pay on an L1 block, or undefined if the checkpoints of one are not in the chain any more. */
+  private async getPrices(
     wanted: WantedProof,
     submission: ProofSubmissionCost,
     proven: CheckpointNumber,
     state: PartialProofsL1State,
-  ): Promise<ProofOffer | undefined> {
+  ): Promise<ProofPrices | undefined> {
     const { pricer, blockSource, config } = this.deps;
     const { epoch, toCheckpoint, endArchiveRoot, startedAtMs } = wanted;
     const checkpoints = await blockSource.getCheckpointsData({ epoch });
@@ -360,8 +369,7 @@ export class PartialProofs implements RelayerComponent {
     // After an L1 reorg takes back the proof of the previous epoch, this one cannot land.
     const canLand = checkpoints[0].checkpointNumber <= provenTip + 1;
     const inRange = canLand ? open.filter(({ checkpoint }) => checkpoint <= toCheckpoint) : [];
-    const { getOffer } = await pricer.price(inRange, provenTip, submission, state);
-    return getOffer(toCheckpoint);
+    return await pricer.price(inRange, provenTip, submission, state);
   }
 
   /** Returns the last proven checkpoint once L1 shows the proofs that were sent. */

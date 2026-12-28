@@ -11,7 +11,7 @@ type DurableStore = Awaited<ReturnType<typeof createDurableStore>>;
 
 /** Keeps the private attempts of a prover node in a key-value store. */
 export class PrivateProofAttemptStore implements IPrivateProofAttemptStore {
-  public static readonly SCHEMA_VERSION = 1;
+  public static readonly SCHEMA_VERSION = 2;
 
   private readonly attempts: JsonRecords<PrivateProofAttempt>;
 

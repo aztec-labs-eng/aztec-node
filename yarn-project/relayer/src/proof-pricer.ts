@@ -42,6 +42,11 @@ export type ProofPrices = {
   offers: ProofOffer[];
   /** Returns what a proof up to any other checkpoint would pay. */
   getOffer: (toCheckpoint: CheckpointNumber) => ProofOffer;
+  /**
+   * Returns the fewest checkpoints that a proof has to add to the proven ones to earn a profit, whoever proves the others
+   * first and wins their tips. With any more it earns it too. Returns undefined if it does not even with all of them.
+   */
+  getMinimumNew: (toCheckpoint: CheckpointNumber, minProfit: bigint) => number | undefined;
 };
 
 /** The state of L1 that the price of a proof depends on. */
@@ -93,14 +98,22 @@ export class ProofPricer {
     const fixedCost =
       submission.gasLimit * submission.maxFeePerGas +
       VAULT_GAS.collect.most * computeSettlementGasPrice(market, baseFees, maxGasPrice);
-    const getOffer = (toCheckpoint: CheckpointNumber): ProofOffer => {
-      const won = collectible.filter(({ checkpoint }) => checkpoint <= toCheckpoint);
+    const getOfferFrom = (fromCheckpoint: number, toCheckpoint: CheckpointNumber): ProofOffer => {
+      const won = collectible.filter(({ checkpoint }) => checkpoint >= fromCheckpoint && checkpoint <= toCheckpoint);
       const income = aztecToWei(sumBigint(won.map(({ netAmount }) => netAmount)), state.ethPerFeeAsset);
       const cost = fixedCost + sumBigint(won.map(({ settlementCost }) => settlementCost));
       return Object.freeze({ toCheckpoint, income, cost, profit: income - cost, tips: won });
     };
+    const getOffer = (toCheckpoint: CheckpointNumber) => getOfferFrom(provenTip + 1, toCheckpoint);
     const ends = unique(collectible.map(({ checkpoint }) => checkpoint)).sort((a, b) => a - b);
-    return { offers: ends.map(getOffer), getOffer };
+    const getMinimumNew = (toCheckpoint: CheckpointNumber, minProfit: bigint) => {
+      // Each tip is worth more than its settlement, so the profit only grows with more checkpoints.
+      const start = ends.findLast(
+        checkpoint => checkpoint <= toCheckpoint && getOfferFrom(checkpoint, toCheckpoint).profit >= minProfit,
+      );
+      return start === undefined ? undefined : toCheckpoint - start + 1;
+    };
+    return { offers: ends.map(getOffer), getOffer, getMinimumNew };
   }
 
   /** Returns the tips that are worth more than their settlement and that the vault has the AZTEC for. */

@@ -147,6 +147,47 @@ describe('ProofPricer', () => {
     expect((await price(tips)).offers).toEqual([]);
   });
 
+  describe('says how many checkpoints a proof has to add', () => {
+    const cost = { ...submission, maxFeePerGas: 0n };
+    /** The tips are worth 1, 2 and 4 ETH in checkpoints 3, 5 and 6, with next to no costs. */
+    const tips: [number, bigint][] = [
+      [3, TIP],
+      [5, 2n * TIP],
+      [6, 4n * TIP],
+    ];
+    const getMinimumNew = async (toCheckpoint: number, minProfit: bigint, provenTip = 2) =>
+      (await price(tips, { provenTip, cost })).getMinimumNew(CheckpointNumber(toCheckpoint), minProfit);
+
+    it.each([
+      { minProfit: 3n * NET_TIP, minimumNew: 1 },
+      { minProfit: 5n * NET_TIP, minimumNew: 2 },
+      { minProfit: 6n * NET_TIP, minimumNew: 4 },
+      { minProfit: 7n * NET_TIP, minimumNew: undefined },
+    ])('$minimumNew for a profit of $minProfit', async ({ minProfit, minimumNew }) => {
+      await expect(getMinimumNew(6, minProfit)).resolves.toEqual(minimumNew);
+    });
+
+    it('up to the last tip that pays, if the proof goes further', async () => {
+      await expect(getMinimumNew(8, 3n * NET_TIP)).resolves.toEqual(3);
+      await expect(getMinimumNew(8, 5n * NET_TIP)).resolves.toEqual(4);
+    });
+
+    it('without the tips that others win, or that the proof does not reach', async () => {
+      await expect(getMinimumNew(6, 5n * NET_TIP, 4)).resolves.toEqual(2);
+      await expect(getMinimumNew(6, 5n * NET_TIP, 5)).resolves.toBeUndefined();
+      await expect(getMinimumNew(5, 3n * NET_TIP)).resolves.toBeUndefined();
+      await expect(getMinimumNew(5, 2n * NET_TIP)).resolves.toEqual(3);
+    });
+
+    it('with what the proof costs now', async () => {
+      const expensive = { ...submission, maxFeePerGas: 500n * GWEI };
+      const { getMinimumNew } = await price(tips, { cost: expensive });
+      expect(getMinimumNew(CheckpointNumber(6), 3n * NET_TIP)).toEqual(2);
+      expect(getMinimumNew(CheckpointNumber(6), 5n * NET_TIP)).toEqual(4);
+      expect(getMinimumNew(CheckpointNumber(6), 6n * NET_TIP)).toBeUndefined();
+    });
+  });
+
   it('counts the highest tips if there are too many', async () => {
     const small = times(1000, (): [number, bigint] => [3, TIP]);
     const { offers } = await price([...small, [4, 100n * TIP]]);

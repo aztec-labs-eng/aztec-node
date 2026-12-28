@@ -76,10 +76,10 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
     expect(proverNode.requests[0].toCheckpoint).toBe(2);
 
     proverNode.update(proverNode.requests[0].jobId, 'publishing-proof');
-    await expect(approve()).resolves.toBe(true);
-    await expect(approve({ gasLimit: 10n ** 12n })).resolves.toBe(false);
+    await expect(approve()).resolves.toBeDefined();
+    await expect(approve({ gasLimit: 10n ** 12n })).resolves.toBeUndefined();
     // The forwarder may not work any more by the time that the prover signs.
-    await expect(approve({ recordsProof: false })).resolves.toBe(false);
+    await expect(approve({ recordsProof: false })).resolves.toBeUndefined();
     await network.proveWithForwarder(prover);
     proverNode.end(proverNode.requests[0].jobId);
     for (const request of requests) {
@@ -100,9 +100,9 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
     await network.act();
     expect(proverNode.requests.map(({ toCheckpoint }) => toCheckpoint)).toEqual([2, 3]);
     proverNode.update(proverNode.requests[1].jobId, 'publishing-proof');
-    await expect(approve()).resolves.toBe(true);
+    await expect(approve()).resolves.toBeDefined();
     await network.prove(network.addParty('other prover'));
-    await expect(approve()).resolves.toBe(false);
+    await expect(approve()).resolves.toBeUndefined();
     expect(proverNode.requests[1].isReleased).toBe(false);
     await network.act();
     expect(proverNode.requests[1].isReleased).toBe(true);

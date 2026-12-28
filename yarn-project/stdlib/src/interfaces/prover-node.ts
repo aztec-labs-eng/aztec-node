@@ -97,6 +97,15 @@ export type ProofSubmissionCost = {
   readonly recordsProof: boolean;
 };
 
+/** On what terms a transaction with a discretionary proof can be signed. */
+export type ProofCostApproval = {
+  /**
+   * How many checkpoints, at least one, the proof has to add to the proven ones for it to pay. Others can prove some of
+   * them first, so the transaction has to fail if it is mined when the proof adds fewer.
+   */
+  readonly minimumNew: number;
+};
+
 /** A proof from the start of an epoch to one of its checkpoints, wanted only while it pays. */
 export type DiscretionaryProofRequest = {
   readonly epochNumber: EpochNumber;
@@ -105,10 +114,10 @@ export type DiscretionaryProofRequest = {
   readonly endArchiveRoot: Fr;
   /**
    * Called before each signature of a transaction with the proof: the first one, its replacements, and any other after
-   * it. Nothing is signed unless it returns true within a few seconds. If it does not, it is called again later, until
-   * the proof is sent or released.
+   * it. Nothing is signed unless it returns an approval within a few seconds, whose minimum the transaction has. If it does
+   * not, it is called again later, until the proof is sent or released.
    */
-  readonly approveCost: (cost: ProofSubmissionCost) => Promise<boolean>;
+  readonly approveCost: (cost: ProofSubmissionCost) => Promise<ProofCostApproval | undefined>;
 };
 
 /** Why a prover node does not start a discretionary proof. */

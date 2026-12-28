@@ -1,16 +1,15 @@
-import { RollupAbi } from '@aztec-foundation/l1-artifacts';
-
+import { SUBMIT_PROOF_SELECTORS } from '@aztec-labs/ethereum/contracts';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { jest } from '@jest/globals';
 import { type MockProxy, mock } from 'jest-mock-extended';
-import { type Hex, getAbiItem, toFunctionSelector } from 'viem';
+import { concat } from 'viem';
 
 import { RelayProofForwarderChecker } from './relay-proof-forwarder.js';
 
 describe('RelayProofForwarderChecker', () => {
-  const code = toFunctionSelector(getAbiItem({ abi: RollupAbi, name: 'submitEpochRootProof' })) as Hex;
+  const code = concat(SUBMIT_PROOF_SELECTORS);
   const forwarder = EthAddress.random();
   const rollup = EthAddress.random();
 
@@ -31,6 +30,11 @@ describe('RelayProofForwarderChecker', () => {
   });
 
   const waitTenMinutes = () => jest.advanceTimersByTimeAsync(10 * 60_000);
+
+  it.each(SUBMIT_PROOF_SELECTORS)('does not use one that only has the function %s', async selector => {
+    client.getCode.mockResolvedValue(selector);
+    await expect(checker.check()).resolves.toHaveProperty('problem');
+  });
 
   it('goes on checking a forwarder, whether it can be used or not', async () => {
     client.getCode.mockResolvedValue(undefined);

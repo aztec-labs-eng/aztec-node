@@ -336,7 +336,7 @@ describe('PartialProofs', () => {
     it('when it stops', async () => {
       await partialProofs.stop();
       expect(getWanted()).toEqual([]);
-      await expect(prover.requests[0].approveCost(prover.cost!)).resolves.toBe(false);
+      await expect(prover.requests[0].approveCost(prover.cost!)).resolves.toBeUndefined();
     });
   });
 
@@ -353,34 +353,45 @@ describe('PartialProofs', () => {
     it('a transaction only while its highest cost leaves the minimum profit', async () => {
       const others = (VAULT_GAS.collect.most + 2n * VAULT_GAS.settle.marginal) * GWEI;
       const highest = (ETH - MIN_PROFIT - others) / PROOF_GAS;
-      await expect(approve(highest)).resolves.toBe(true);
-      await expect(approve(highest + 1n)).resolves.toBe(false);
+      await expect(approve(highest)).resolves.toBeDefined();
+      await expect(approve(highest + 1n)).resolves.toBeUndefined();
+    });
+
+    it('a minimum of new checkpoints that pays for the transaction whoever proves the others', async () => {
+      addTip(1, ETH);
+      const others = (VAULT_GAS.collect.most + 2n * VAULT_GAS.settle.marginal) * GWEI;
+      const highest = (ETH - MIN_PROFIT - others) / PROOF_GAS;
+      await expect(approve(highest)).resolves.toEqual({ minimumNew: 1 });
+      await expect(approve(highest + 1n)).resolves.toEqual({ minimumNew: 3 });
+      l1.provers = [other];
+      await expect(approve(highest)).resolves.toEqual({ minimumNew: 1 });
+      await expect(approve(highest + 1n)).resolves.toBeUndefined();
     });
 
     it('nothing if the vault would not know about the proof', async () => {
-      await expect(approve(GWEI, false)).resolves.toBe(false);
+      await expect(approve(GWEI, false)).resolves.toBeUndefined();
     });
 
     it('with what is on L1 at that moment', async () => {
       l1.provers = [other, other, other];
-      await expect(approve()).resolves.toBe(false);
+      await expect(approve()).resolves.toBeUndefined();
       // An L1 reorg takes that proof back.
       l1.provers = [];
-      await expect(approve()).resolves.toBe(true);
+      await expect(approve()).resolves.toBeDefined();
     });
 
     it('nothing if a proof that the prover makes anyway is about to win the tips', async () => {
       const job = prover.prove(8, { kind: 'full' });
-      await expect(approve()).resolves.toBe(true);
+      await expect(approve()).resolves.toBeDefined();
       prover.update(job, 'publishing-proof');
-      await expect(approve()).resolves.toBe(false);
+      await expect(approve()).resolves.toBeUndefined();
     });
 
     it('nothing after it was given up', async () => {
       store.forEach(({ id }) => removeTip(id));
       await mine();
       addTip(3, ETH);
-      await expect(approve()).resolves.toBe(false);
+      await expect(approve()).resolves.toBeUndefined();
     });
   });
 
@@ -405,9 +416,9 @@ describe('PartialProofs', () => {
       addTip(3, 100n * ETH);
       await mine();
       expect(getWanted()).toEqual([3]);
-      await expect(approve()).resolves.toBe(true);
+      await expect(approve()).resolves.toBeDefined();
       removeTip(tip);
-      await expect(approve()).resolves.toBe(false);
+      await expect(approve()).resolves.toBeUndefined();
       await mine();
       expect(getWanted()).toEqual([]);
       expect(await getEnded()).toEqual({ tips: 1 });
@@ -418,8 +429,8 @@ describe('PartialProofs', () => {
       addTip(3, 100n * ETH);
       await mine();
       const highest = (ETH - MIN_PROFIT - (VAULT_GAS.collect.most + VAULT_GAS.settle.marginal) * GWEI) / PROOF_GAS;
-      await expect(approve(highest)).resolves.toBe(true);
-      await expect(approve(highest + 1n)).resolves.toBe(false);
+      await expect(approve(highest)).resolves.toBeDefined();
+      await expect(approve(highest + 1n)).resolves.toBeUndefined();
     });
   });
 
@@ -456,7 +467,7 @@ describe('PartialProofs', () => {
     await mine();
     const [{ jobId, approveCost }] = prover.requests;
     prover.update(jobId, 'publishing-proof');
-    await expect(approveCost(prover.cost!)).resolves.toBe(true);
+    await expect(approveCost(prover.cost!)).resolves.toBeDefined();
     prover.end(jobId);
     await mine();
     expect(await getEnded()).toEqual({ published: 1 });
@@ -482,9 +493,9 @@ describe('PartialProofs', () => {
     addTip(5, ETH);
     await mine(3);
     expect(getWanted()).toEqual([5]);
-    await expect(prover.requests[1].approveCost(prover.cost!)).resolves.toBe(true);
+    await expect(prover.requests[1].approveCost(prover.cost!)).resolves.toBeDefined();
     l1.provers = [proverId, proverId, proverId];
-    await expect(prover.requests[1].approveCost(prover.cost!)).resolves.toBe(true);
+    await expect(prover.requests[1].approveCost(prover.cost!)).resolves.toBeDefined();
   });
 
   it('does not count again the tips of the last proof while L1 does not show it yet', async () => {
@@ -495,9 +506,9 @@ describe('PartialProofs', () => {
     await mine();
     expect(getWanted()).toEqual([5]);
     const { approveCost } = prover.requests[1];
-    await expect(approveCost(prover.cost!)).resolves.toBe(true);
+    await expect(approveCost(prover.cost!)).resolves.toBeDefined();
     // Only the tips of both proofs together would pay for this.
-    await expect(approveCost({ ...prover.cost!, maxFeePerGas: ETH / 10n / PROOF_GAS })).resolves.toBe(false);
+    await expect(approveCost({ ...prover.cost!, maxFeePerGas: ETH / 10n / PROOF_GAS })).resolves.toBeUndefined();
   });
 
   it('forgets a proof that the prover does not need', async () => {

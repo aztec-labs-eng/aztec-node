@@ -13,7 +13,9 @@ import { CommitteeAttestationsAndSigners, type L2BlockSource } from '@aztec-labs
 import { Checkpoint, L1PublishedData, PublishedCheckpoint } from '@aztec-labs/stdlib/checkpoint';
 import { EmptyL1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import {
+  type DiscretionaryProofRequest,
   type EpochProvingJobState,
+  type ProofCostApproval,
   type ProofSubmissionCost,
   SPARE_CAPACITY_SLOT,
 } from '@aztec-labs/stdlib/interfaces/server';
@@ -61,7 +63,7 @@ describe('Discretionary proofs', () => {
       const asked: ProofSubmissionCost[] = [];
       const job = await node.request(EPOCH, 2, cost => {
         asked.push(cost);
-        return Promise.resolve(true);
+        return Promise.resolve({ minimumNew: 1 });
       });
 
       await node.waitForState(job.jobId, 'completed');
@@ -93,7 +95,7 @@ describe('Discretionary proofs', () => {
     beforeEach(() => node.start({ accounts: 2 }));
 
     it.each([
-      { how: 'says no', approve: () => Promise.resolve(false) },
+      { how: 'says no', approve: () => Promise.resolve(undefined) },
       { how: 'fails', approve: () => Promise.reject(new Error('No prices')) },
     ])('sends nothing if the check $how, and keeps the proof in case that changes', async ({ approve }) => {
       await node.addCheckpoints(1, 2);
@@ -110,11 +112,11 @@ describe('Discretionary proofs', () => {
 
     it('sends nothing if the check takes too long', async () => {
       await node.addCheckpoints(1, 2);
-      const answer = promiseWithResolvers<boolean>();
+      const answer = promiseWithResolvers<ProofCostApproval>();
       const check = jest.fn(() => answer.promise);
       await node.request(EPOCH, 2, check);
       await retryFastUntil(() => node.l1.refusals === 1, 'the check to time out');
-      answer.resolve(true);
+      answer.resolve({ minimumNew: 1 });
       await node.settle();
       expect(node.l1.sent).toEqual([]);
     }, 20_000);
@@ -144,12 +146,12 @@ describe('Discretionary proofs', () => {
 
     it('signs nothing after it starts to stop', async () => {
       await node.addCheckpoints(1, 2);
-      const answer = promiseWithResolvers<boolean>();
+      const answer = promiseWithResolvers<ProofCostApproval>();
       const check = jest.fn(() => answer.promise);
       await node.request(EPOCH, 2, check);
       await retryFastUntil(() => check.mock.calls.length === 1, 'the check');
       const stopping = node.publishing.stop();
-      answer.resolve(true);
+      answer.resolve({ minimumNew: 1 });
       await stopping;
       expect(node.l1.sent).toEqual([]);
     });
@@ -175,8 +177,8 @@ describe('Discretionary proofs', () => {
     });
 
     it.each([
-      { how: 'refused', approve: () => Promise.resolve(false) },
-      { how: 'waiting for its check', approve: () => new Promise<boolean>(() => {}) },
+      { how: 'refused', approve: () => Promise.resolve(undefined) },
+      { how: 'waiting for its check', approve: () => new Promise<undefined>(() => {}) },
     ])('does not hold it back while it is $how', async ({ approve }) => {
       await node.start({ accounts: 2 });
       await node.addCheckpoints(1, 3);
@@ -291,7 +293,7 @@ describe('Discretionary proofs', () => {
     it.each(['a proof that an operator asks for', 'the proof of the epoch'])('gives way to %s', async what => {
       node.holdProofs = true;
       await node.addCheckpoints(1, 4);
-      const discretionary = await node.request(EPOCH, 4, () => Promise.resolve(false));
+      const discretionary = await node.request(EPOCH, 4, () => Promise.resolve(undefined));
       await retryFastUntil(() => node.trees.length === 1, 'the discretionary proof to start');
       const mandatory = what.includes('operator')
         ? await node.sessions.startProof(EPOCH)
@@ -327,7 +329,7 @@ describe('Discretionary proofs', () => {
 
     it('does not keep an operator from asking for it once its cost was refused', async () => {
       await node.addCheckpoints(1, 3);
-      const check = jest.fn(() => Promise.resolve(false));
+      const check = jest.fn(() => Promise.resolve(undefined));
       const discretionary = await node.request(EPOCH, 3, check);
       await retryFastUntil(() => check.mock.calls.length === 1, 'the check');
 
@@ -597,7 +599,11 @@ class TestNode {
     return this.sessions.getFullSession(epoch)!.getId();
   }
 
-  public makeRequest(epochNumber: EpochNumber, toCheckpoint: number, approveCost = () => Promise.resolve(true)) {
+  public makeRequest(
+    epochNumber: EpochNumber,
+    toCheckpoint: number,
+    approveCost: DiscretionaryProofRequest['approveCost'] = () => Promise.resolve({ minimumNew: 1 }),
+  ) {
     const endArchiveRoot = this.checkpoints.get(toCheckpoint)!.archive.root;
     return { epochNumber, toCheckpoint: CheckpointNumber(toCheckpoint), endArchiveRoot, approveCost };
   }
@@ -605,7 +611,7 @@ class TestNode {
   public async request(
     epoch: EpochNumber,
     toCheckpoint: number,
-    approveCost?: (cost: ProofSubmissionCost) => Promise<boolean>,
+    approveCost?: DiscretionaryProofRequest['approveCost'],
   ): Promise<{ jobId: string; release: () => void }> {
     const request = this.makeRequest(epoch, toCheckpoint);
     const result = await this.sessions.requestDiscretionaryProof({ ...request, ...(approveCost && { approveCost }) });

@@ -85,6 +85,10 @@ describe('private attempts of proofs', () => {
   let onSyncedRead: (() => void) | undefined;
   /** The relay vault that the node is configured with, if any. */
   let relayVault: EthAddress | undefined;
+  /** The costs that a node asked to approve for discretionary proofs. */
+  let costs: ProofSubmissionCost[];
+  const approveAll = (cost: ProofSubmissionCost) =>
+    Promise.resolve(costs.push(cost) > 0 ? { minimumNew: 1 } : undefined);
   /** Settings of the builders, if it is not only one with everything. */
   let builders: L1Builder[] | undefined;
 
@@ -218,6 +222,7 @@ describe('private attempts of proofs', () => {
     syncedCheckpoint = undefined;
     onSyncedRead = undefined;
     relayVault = undefined;
+    costs = [];
     builders = undefined;
     keys = [generatePrivateKey()];
     await cheatCodes.setBalance(EthAddress.fromString(planner.account.address), parseEther('10'));
@@ -241,6 +246,18 @@ describe('private attempts of proofs', () => {
       const address = EthAddress.fromString(privateKeyToAccount(key).address);
       await chain.cheatCodes.setBalance(address, parseEther('10'));
     }
+  };
+
+  /** Deploys the contracts that record proofs, which the nodes that start after it use. */
+  const deployForwarder = async (): Promise<EthAddress> => {
+    await chain.cheatCodes.setAutomine(true, { silent: true });
+    const manifest = await deployRelayForTests(chain.client, { rollup: chain.rollupAddress });
+    const { proofForwarder } = await deployProofForwarder(chain.client, manifest, TEST_RELEASE);
+    await chain.cheatCodes.setAutomine(false, { silent: true });
+    chain.dateProvider.setTime(Number((await client.getBlock()).timestamp) * 1000);
+    deadline = new Date(chain.dateProvider.now() + TEST_SUBMISSION_WINDOW_MS);
+    relayVault = manifest.vault;
+    return proofForwarder!;
   };
 
   describe('when the block has the proof', () => {
@@ -1121,18 +1138,10 @@ describe('private attempts of proofs', () => {
   });
 
   describe('through the forwarder of the relay vault', () => {
-    let vault: EthAddress;
     let forwarder: EthAddress;
 
     beforeEach(async () => {
-      await chain.cheatCodes.setAutomine(true, { silent: true });
-      const manifest = await deployRelayForTests(chain.client, { rollup: chain.rollupAddress });
-      vault = manifest.vault;
-      forwarder = (await deployProofForwarder(chain.client, manifest, TEST_RELEASE)).proofForwarder!;
-      await chain.cheatCodes.setAutomine(false, { silent: true });
-      chain.dateProvider.setTime(Number((await client.getBlock()).timestamp) * 1000);
-      deadline = new Date(chain.dateProvider.now() + TEST_SUBMISSION_WINDOW_MS);
-      relayVault = vault;
+      forwarder = await deployForwarder();
     });
 
     /** Leaves the prover without a forwarder, as an L1 reorg does. */
@@ -1140,7 +1149,7 @@ describe('private attempts of proofs', () => {
 
     const isRecorded = async () => {
       const [checkpoint] = await chain.client.readContract({
-        address: vault.toString(),
+        address: relayVault!.toString(),
         abi: RELAY_VAULT_ABI,
         functionName: 'getProofObservation',
         args: [0n, 0n],
@@ -1185,11 +1194,9 @@ describe('private attempts of proofs', () => {
     });
 
     describe('for a discretionary proof', () => {
-      let costs: ProofSubmissionCost[];
       let signed: TransactionSerializable[];
 
       beforeEach(async () => {
-        costs = [];
         signed = [];
         keys.push(generatePrivateKey());
         await fund();
@@ -1205,11 +1212,10 @@ describe('private attempts of proofs', () => {
 
       const getSignedTargets = () => signed.map(({ to }) => EthAddress.fromString(to!));
 
-      /** Submits a proof that is only wanted if it is recorded. */
       const submitDiscretionary = () =>
         submit(1, {
           id: 'discretionary',
-          discretionary: { approveCost: cost => Promise.resolve(costs.push(cost) > 0 && cost.recordsProof) },
+          discretionary: { approveCost: approveAll },
         });
 
       it('publishes it', async () => {
@@ -1222,12 +1228,10 @@ describe('private attempts of proofs', () => {
       it('signs nothing if the forwarder cannot be used any more, and still publishes a mandatory one', async () => {
         await removeForwarder();
         await submitDiscretionary();
-        // The first is for the bundle, and the second for the ordinary transaction.
-        await retryFastUntil(() => costs.length >= 2, 'both costs to be checked');
-        expect(costs.map(({ recordsProof }) => recordsProof)).toEqual(costs.map(() => false));
+        await expectNothingSent();
+        expect(costs).toEqual([]);
         expect(planner.planned).toEqual([]);
         expect(builder.requests).toEqual([]);
-        await expectNothingSent();
         expect(signed).toEqual([]);
 
         prover = EthAddress.random();
@@ -1243,8 +1247,6 @@ describe('private attempts of proofs', () => {
         const [transaction] = (await waitForBundle()).txs;
         await removeForwarder();
         await mine();
-        await retryFastUntil(() => costs.length >= 2, 'the cost of the ordinary transaction to be checked', 20);
-        expect(costs[1].recordsProof).toBe(false);
         await expectNothingSent();
         await expect(getStatus(transaction)).resolves.toBeUndefined();
         expect(getSignedTargets()).toEqual([forwarder]);
@@ -1263,21 +1265,24 @@ describe('private attempts of proofs', () => {
   });
 
   describe('of discretionary proofs', () => {
-    let costs: ProofSubmissionCost[];
     let isApproved: boolean;
+    let minimumNew: number;
 
     beforeEach(async () => {
-      costs = [];
       isApproved = true;
+      minimumNew = 1;
+      await deployForwarder();
       keys.push(generatePrivateKey());
       await fund();
       await startNode();
     });
 
-    const submitDiscretionary = () =>
-      submit(1, {
+    const submitDiscretionary = (length = 1) =>
+      submit(length, {
         id: 'discretionary',
-        discretionary: { approveCost: cost => Promise.resolve(costs.push(cost) > 0 && isApproved) },
+        discretionary: {
+          approveCost: async cost => ((await approveAll(cost)) && isApproved ? { minimumNew } : undefined),
+        },
       });
 
     it('publishes one with an exit, once its own cost is approved', async () => {
@@ -1285,7 +1290,7 @@ describe('private attempts of proofs', () => {
       await builder.mineHonestly(await waitForBundle());
       await expect(outcome).resolves.toEqual('published');
       const [{ proof }] = planner.planned;
-      expect(costs).toEqual([{ gasLimit: proof.gasLimit, maxFeePerGas: proof.maxFeePerGas, recordsProof: false }]);
+      expect(costs.at(-1)).toEqual({ gasLimit: proof.gasLimit, maxFeePerGas: proof.maxFeePerGas, recordsProof: true });
     });
 
     it('signs nothing if its cost is not approved', async () => {
@@ -1295,6 +1300,21 @@ describe('private attempts of proofs', () => {
       await mine();
       expect(planner.planned).toEqual([]);
       expect(builder.requests).toEqual([]);
+    });
+
+    it('offers one that fails if it adds less than what was approved, and keeps that minimum on disk', async () => {
+      minimumNew = 2;
+      const { outcome } = await submitDiscretionary(CHECKPOINTS);
+      const [transaction] = (await waitForBundle()).txs;
+      await restartNode();
+      expect(node!.attempts.getPending()).toMatchObject([{ minimumNew: 2, isDiscretionary: true }]);
+      await expect(outcome).resolves.toBeDefined();
+      const others = await chain.encodeProofOfOthers(2);
+      const fees = { maxPriorityFeePerGas: 10n ** 11n, maxFeePerGas: 10n ** 12n };
+      await chain.client.sendTransaction({ to: chain.rollup.address, data: others, gas: 3_000_000n, ...fees });
+      await mine();
+      await expect(builder.mine(transaction)).resolves.toEqual(['reverted']);
+      await expect(getProven()).resolves.toEqual(2);
     });
 
     it('replaces the private transaction after a miss, if the higher cost is approved', async () => {
@@ -1312,7 +1332,7 @@ describe('private attempts of proofs', () => {
       const submitAnother = () =>
         submitOfEpoch(1, {
           id: 'another discretionary',
-          discretionary: { approveCost: cost => Promise.resolve(costs.push(cost) > 0) },
+          discretionary: { approveCost: approveAll },
         });
 
       const setBaseFee = async (baseFee: bigint) => {
@@ -1339,7 +1359,9 @@ describe('private attempts of proofs', () => {
       it('uses the nonce for the next mandatory proof, and then the account for discretionary ones', async () => {
         planner.hasExit = false;
         const discretionary = await submitAnother();
-        const mandatory = await submitOfEpoch(2);
+        // Leaves something new for the discretionary one.
+        prover = EthAddress.random();
+        const mandatory = await submit(1, { id: 'mandatory', epoch: EpochNumber(2) });
         await expectReplacement();
         await mine();
         await expect(mandatory.outcome).resolves.toEqual('published');

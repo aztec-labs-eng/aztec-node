@@ -1,8 +1,8 @@
 import { RollupAbi } from '@aztec-foundation/l1-artifacts';
 
 import { createExtendedL1Client } from '@aztec-labs/ethereum/client';
-import type { RollupContract } from '@aztec-labs/ethereum/contracts';
-import { type L1TxUtils, TxUtilsState, createL1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
+import { type RollupContract, SUBMIT_PROOF_SELECTORS } from '@aztec-labs/ethereum/contracts';
+import { L1TxNotApprovedError, type L1TxUtils, TxUtilsState, createL1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
 import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { EthCheatCodes } from '@aztec-labs/ethereum/test';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
@@ -14,6 +14,7 @@ import type { TestDateProvider } from '@aztec-labs/foundation/timer';
 import { deployProofForwarder } from '@aztec-labs/relay-deployment';
 import { TEST_RELEASE, deployRelayForTests } from '@aztec-labs/relay-deployment/test';
 import { RELAY_PROOF_FORWARDER_ABI, RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
+import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 import { jest } from '@jest/globals';
 import { type MockProxy, mock } from 'jest-mock-extended';
 import { formatWithOptions } from 'util';
@@ -373,6 +374,76 @@ describe('relay proof forwarder', () => {
     });
   });
 
+  describe('with a proof that only pays if it proves enough', () => {
+    let costs: ProofSubmissionCost[];
+    let getMinimumNew: (cost: ProofSubmissionCost) => number;
+
+    beforeEach(async () => {
+      costs = [];
+      getMinimumNew = () => 2;
+      await startFactory({ vault });
+      await cheatCodes.setAutomine(false, { silent: true });
+    });
+
+    const submitDiscretionary = async (length = 3) => {
+      const publisher = await factory!.create();
+      const discretionary = {
+        approveCost: (cost: ProofSubmissionCost) => {
+          costs.push(cost);
+          return Promise.resolve({ minimumNew: getMinimumNew(cost) });
+        },
+        isAbandoned: () => false,
+      };
+      return publisher.submitEpochProof({ ...(await makeProof(length)), kind: 'partial', discretionary });
+    };
+
+    /** Puts the proof of another prover before the pending transactions. */
+    const proveFirst = async (length: number) => {
+      const data = await encodeProofOfOthers(length);
+      const fees = { maxPriorityFeePerGas: parseGwei('50'), maxFeePerGas: parseGwei('100') };
+      await client.sendTransaction({ to: rollup.address, data, gas: 3_000_000n, ...fees });
+    };
+
+    it('publishes it if another proof leaves exactly the minimum', async () => {
+      const result = submitDiscretionary();
+      await waitForPending();
+      await proveFirst(1);
+      await cheatCodes.evmMine();
+      await expect(result).resolves.toEqual('published');
+      await expect(getTarget()).resolves.toEqual(forwarder);
+      await expect(getObservation(3)).resolves.not.toEqual([0n, 0]);
+    });
+
+    it('fails, and is not sent again, if another proof leaves one checkpoint less', async () => {
+      const getError = jest.spyOn(l1TxUtils, 'tryGetErrorFromRevertedTx');
+      const result = submitDiscretionary();
+      await waitForPending();
+      await proveFirst(2);
+      await cheatCodes.evmMine();
+      await expect(result).resolves.toEqual('failed');
+      await expect(getError.mock.results[0].value).resolves.toContain('TooFewNewCheckpoints');
+      await expect(getTarget()).resolves.toEqual(forwarder);
+      await expect(getPending()).resolves.toEqual([]);
+      // Without the verification, which is what costs the most.
+      expect((await getReceipt()).gasUsed).toBeLessThan(costs[0].gasLimit / 2n);
+    });
+
+    it('sends nothing if others proved too much before', async () => {
+      await proveFirst(2);
+      await cheatCodes.evmMine();
+      await expect(submitDiscretionary()).rejects.toThrow(L1TxNotApprovedError);
+      await expect(getSent()).resolves.toEqual([]);
+      await expect(getPending()).resolves.toEqual([]);
+    });
+
+    it('sends nothing if the forwarder has no such function', async () => {
+      const code = await cheatCodes.getBytecode(forwarder);
+      await cheatCodes.etch(forwarder, code.replaceAll(SUBMIT_PROOF_SELECTORS[1].slice(2), '00000000') as Hex);
+      await expect(submitDiscretionary()).rejects.toThrow(L1TxNotApprovedError);
+      await expect(getPending()).resolves.toEqual([]);
+    });
+  });
+
   describe('if an L1 reorg takes it back once a proof is on its way', () => {
     const removeOnceSent = async () => {
       await waitForPending();
@@ -398,7 +469,7 @@ describe('relay proof forwarder', () => {
 
     it('does not send a discretionary proof again', async () => {
       const publisher = await factory!.create();
-      const discretionary = { approveCost: () => Promise.resolve(true), isAbandoned: () => false };
+      const discretionary = { approveCost: () => Promise.resolve({ minimumNew: 1 }), isAbandoned: () => false };
       const result = publisher.submitEpochProof({ ...(await makeProof()), discretionary });
       await removeOnceSent();
       await expect(result).resolves.toEqual('failed');
@@ -527,7 +598,7 @@ describe('relay proof forwarder', () => {
       const publisher = await makePublisher();
       jest.spyOn(l1TxUtils, 'estimateGas').mockImplementation((...args) => unreachable.estimateGas(...args));
       await expect(publisher.analyzeEpochProofSubmission(await makeProof())).rejects.toThrow('Estimate Gas Arguments');
-      expect(getErrors()).toContain('Not using the relay proof forwarder');
+      expect(getErrors()).toContain('estimating its gas through the forwarder');
       expect(getAll()).not.toContain('SECRETKEY');
       expect(getAll()).not.toContain(toFunctionSelector(getAbiItem({ abi: RollupAbi, name: 'submitEpochRootProof' })));
     });

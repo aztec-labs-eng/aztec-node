@@ -3,6 +3,7 @@ import { ErrorsAbi, RollupAbi } from '@aztec-foundation/l1-artifacts';
 import { BatchedBlob, getEthBlobEvaluationInputs } from '@aztec-labs/blob-lib';
 import { MAX_CHECKPOINTS_PER_EPOCH } from '@aztec-labs/constants';
 import {
+  GUARDED_PROOF_ABI,
   type RollupContract,
   type ViemCommitteeAttestations,
   computeAttestationsHash,
@@ -24,13 +25,18 @@ import { bufferToHex } from '@aztec-labs/foundation/string';
 import { Timer, executeTimeout } from '@aztec-labs/foundation/timer';
 import { RELAY_PROOF_FORWARDER_ABI } from '@aztec-labs/relay-lib';
 import type { PublisherConfig, TxSenderConfig } from '@aztec-labs/sequencer-client';
-import type { DiscretionaryProofRequest, ProofClaimRecorder } from '@aztec-labs/stdlib/interfaces/server';
+import type {
+  DiscretionaryProofRequest,
+  ProofClaimRecorder,
+  ProofSubmissionCost,
+} from '@aztec-labs/stdlib/interfaces/server';
 import type { Proof } from '@aztec-labs/stdlib/proofs';
 import type { CheckpointHeader, RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 import {
   type Hex,
   type TransactionReceipt,
+  decodeFunctionData,
   encodeFunctionData,
   formatEther,
   formatGwei,
@@ -93,6 +99,9 @@ export type EpochProofSubmission = {
   discretionary?: DiscretionarySubmission;
 };
 
+/** What a transaction with a proof is made of. */
+type SubmissionInputs = Omit<EpochProofSubmission, 'epochNumber' | 'kind'>;
+
 /** A transaction with a proof, ready to be signed. */
 export type PreparedEpochProof = {
   to: Hex;
@@ -100,16 +109,27 @@ export type PreparedEpochProof = {
   gasLimit: bigint;
   /** Whether it also records the proof in the relay vault. */
   recordsProof: boolean;
+  /** Fails if the proof adds fewer checkpoints than this. Set for discretionary proofs, and only for them. */
+  minimumNew?: number;
 };
 
-/** Where one proof goes. */
-type SubmissionRoute = {
-  to: Hex;
-  /** Whether it goes through the relay proof forwarder, which also records it in the relay vault. */
-  recordsProof: boolean;
-  /** The gas limit to use, if it was already estimated. */
+/** Where one proof goes, and how. */
+type SubmissionRoute = Omit<PreparedEpochProof, 'gasLimit'> & {
+  /** Set if it was already estimated. */
   gasLimit?: bigint;
 };
+
+/** Why a proof cannot go through the relay proof forwarder. */
+type ForwarderProblem = {
+  problem: string;
+  /** Whether a forwarder that works did not take the proof. */
+  isUnexpected?: boolean;
+};
+
+type SubmitProofArgs = ReturnType<ProverNodePublisher['getSubmitEpochProofArgs']>;
+
+/** The functions that submit a proof, and all the errors that they can fail with. */
+const SUBMIT_PROOF_ABI = [...RollupAbi, ...GUARDED_PROOF_ABI, ...RELAY_PROOF_FORWARDER_ABI];
 
 /** Maximum number of times one epoch proof is sent to L1, counting resends after it ran out of gas. */
 const MAX_SUBMIT_EPOCH_PROOF_ATTEMPTS = 3;
@@ -119,6 +139,19 @@ const RECORD_CLAIMS_TIMEOUT_MS = 5000;
 
 /** Balance needed to use the relay proof forwarder, over its cost, since fees can rise before the transaction is sent. */
 export const FORWARDER_FEE_MARGIN_PERCENTAGE = 125n;
+
+/**
+ * Returns whether a transaction with a discretionary proof can be signed at a cost. It has to be asked for each
+ * signature, since the minimum that makes the proof pay can be higher by then than the one in the transaction.
+ */
+export async function isApprovedWithMinimum(
+  { approveCost }: DiscretionarySubmission,
+  cost: ProofSubmissionCost,
+  minimumNew: number | undefined,
+): Promise<boolean> {
+  const approval = await approveCost(cost);
+  return approval !== undefined && minimumNew !== undefined && approval.minimumNew <= minimumNew;
+}
 
 export class ProverNodePublisher {
   private metrics: ProverNodePublisherMetrics;
@@ -188,7 +221,7 @@ export class ProverNodePublisher {
     // Validate epoch proof range and hashes are correct before submitting
     const provenPrefixLength = await this.prepareToPublish(args);
 
-    const route = await this.selectRoute(this.encodeSubmitEpochProofCalldata(args, provenPrefixLength), ctx);
+    const route = await this.selectRoute(args, provenPrefixLength, ctx);
     const outcome = await this.sendAndFinishEpochProof(args, provenPrefixLength, route, timer);
     if (outcome !== 'without-proof') {
       return outcome;
@@ -200,8 +233,9 @@ export class ProverNodePublisher {
     if (await this.isAlreadySubmitted(args)) {
       return 'already-submitted';
     }
-    const direct = { to: this.rollupContract.address, recordsProof: false };
     const newPrefixLength = await this.prepareToPublish(args);
+    const data = encodeSubmission(this.getSubmitEpochProofArgs(args, newPrefixLength));
+    const direct = { to: this.rollupContract.address, data, recordsProof: false };
     const directOutcome = await this.sendAndFinishEpochProof(args, newPrefixLength, direct, timer);
     return directOutcome === 'without-proof' ? 'failed' : directOutcome;
   }
@@ -216,7 +250,7 @@ export class ProverNodePublisher {
     const { epochNumber, fromCheckpoint, toCheckpoint } = args;
     const ctx = { epochNumber, fromCheckpoint, toCheckpoint };
     let route = initialRoute;
-    let sent = await this.sendSubmitEpochProofTx(args, provenPrefixLength, route);
+    let sent = await this.sendSubmitEpochProofTx(args, route);
     for (let attempt = 1; sent?.receipt.status === 'reverted' && attempt < MAX_SUBMIT_EPOCH_PROOF_ATTEMPTS; attempt++) {
       const retryRoute = await this.selectOutOfGasRetryRoute(args, provenPrefixLength, route, sent.gasLimit, ctx);
       if (!retryRoute) {
@@ -228,10 +262,10 @@ export class ProverNodePublisher {
         ...ctx,
         revertedTxHash: sent.receipt.transactionHash,
         revertedGasLimit: sent.gasLimit,
-        ...route,
+        ...pick(route, 'to', 'recordsProof', 'gasLimit', 'minimumNew'),
         attempt: attempt + 1,
       });
-      sent = await this.sendSubmitEpochProofTx(args, provenPrefixLength, route);
+      sent = await this.sendSubmitEpochProofTx(args, route);
     }
 
     if (!sent) {
@@ -250,19 +284,18 @@ export class ProverNodePublisher {
   /**
    * Prepares the transaction that {@link submitEpochProof} would send now, for a private channel. The gas limit is
    * estimated in the same way. Throws if the proof cannot be sent.
+   * @throws L1TxNotApprovedError if it is a discretionary one that does not pay now, or that cannot have its minimum.
    */
   public async prepareEpochProof(args: EpochProofSubmission): Promise<PreparedEpochProof | 'already-submitted'> {
     const { epochNumber, fromCheckpoint, toCheckpoint } = args;
     if (await this.isAlreadySubmitted(args)) {
       return 'already-submitted';
     }
-    const data = this.encodeSubmitEpochProofCalldata(args, await this.prepareToPublish(args));
-    const { to, gasLimit, recordsProof } = await this.selectRoute(data, { epochNumber, fromCheckpoint, toCheckpoint });
+    const provenPrefixLength = await this.prepareToPublish(args);
+    const route = await this.selectRoute(args, provenPrefixLength, { epochNumber, fromCheckpoint, toCheckpoint });
     return {
-      to,
-      data,
-      gasLimit: gasLimit ?? (await this.l1TxUtils.estimateGas(this.getSenderAddress().toString(), { to, data })),
-      recordsProof,
+      ...route,
+      gasLimit: route.gasLimit ?? (await this.l1TxUtils.estimateGas(this.getSenderAddress().toString(), route)),
     };
   }
 
@@ -272,14 +305,14 @@ export class ProverNodePublisher {
    */
   public async finishPreparedEpochProof(
     args: EpochProofSubmission,
-    { to, gasLimit, recordsProof }: PreparedEpochProof,
+    prepared: PreparedEpochProof,
     receipt: TransactionReceipt,
     durationMs: number,
     ctx: object,
   ): Promise<MinedProofOutcome> {
-    this.onGasLimit?.(gasLimit, recordsProof);
+    this.onGasLimit?.(prepared.gasLimit, prepared.recordsProof);
     if (receipt.status === 'success') {
-      return await this.finishSuccessfulTx(args, receipt, { to, recordsProof }, durationMs, ctx);
+      return await this.finishSuccessfulTx(args, receipt, prepared, durationMs, ctx);
     }
     this.metrics.recordFailedTx();
     this.log.warn(`Rollup submitEpochProof tx from a private channel reverted ${receipt.transactionHash}`, ctx);
@@ -533,12 +566,11 @@ export class ProverNodePublisher {
 
     const provenPrefixLength = await this.validateEpochProofSubmission(args);
 
-    const data = this.encodeSubmitEpochProofCalldata(args, provenPrefixLength);
     const senderAddress = this.l1TxUtils.getSenderAddress();
 
-    const route = await this.selectRoute(data, { epochNumber, fromCheckpoint, toCheckpoint });
+    const route = await this.selectRoute(args, provenPrefixLength, { epochNumber, fromCheckpoint, toCheckpoint });
     const [gasLimit, feesPerGas, latestBlock] = await Promise.all([
-      route.gasLimit ?? this.l1TxUtils.estimateGas(senderAddress.toString(), { to: route.to, data }),
+      route.gasLimit ?? this.l1TxUtils.estimateGas(senderAddress.toString(), route),
       this.l1TxUtils.getFeesPerGas(),
       this.l1TxUtils.client.getBlock({ blockTag: 'latest' }),
     ]);
@@ -570,22 +602,73 @@ export class ProverNodePublisher {
   }
 
   /**
-   * Chooses the relay proof forwarder only if the proof can go through it, and this account can pay for that. This has to
-   * be known before sending anything, since a second transaction could land together with the first one.
+   * Chooses where a proof goes, and encodes it. This has to be known before sending anything, since a second transaction
+   * could land together with the first one.
    */
-  private async selectRoute(data: Hex, ctx: object): Promise<SubmissionRoute> {
-    const direct = { to: this.proofSubmissionTarget, recordsProof: false };
-    const check = await this.relayProofForwarder?.check();
-    if (!check) {
+  private async selectRoute(args: SubmissionInputs, provenPrefixLength: number, ctx: object): Promise<SubmissionRoute> {
+    const submitArgs = this.getSubmitEpochProofArgs(args, provenPrefixLength);
+    if (args.discretionary) {
+      const added = args.toCheckpoint - args.fromCheckpoint + 1 - provenPrefixLength;
+      return await this.selectGuardedRoute(submitArgs, args.discretionary, added, ctx);
+    }
+    const data = encodeSubmission(submitArgs);
+    const direct = { to: this.proofSubmissionTarget, data, recordsProof: false };
+    if (!this.relayProofForwarder) {
       return direct;
     }
-    if ('problem' in check) {
-      const { problem: reason } = check;
-      this.log.warn(`Not recording epoch proof in the relay vault, since the forwarder cannot be used`, {
-        ...ctx,
-        reason,
-      });
+    const route = await this.findForwarderRoute(data);
+    if ('problem' in route) {
+      const message = `Sending an epoch proof without recording it in the relay vault, since ${route.problem}`;
+      if (route.isUnexpected) {
+        this.log.error(message, undefined, { ...ctx });
+      } else {
+        this.log.warn(message, ctx);
+      }
       return direct;
+    }
+    return route;
+  }
+
+  /**
+   * Prepares a proof that only pays if it adds enough checkpoints. It never goes out in a transaction that would do
+   * without them, so if the forwarder cannot be used it is not sent.
+   * @param added - How many checkpoints it would add now.
+   */
+  private async selectGuardedRoute(
+    submitArgs: SubmitProofArgs,
+    { approveCost }: DiscretionarySubmission,
+    added: number,
+    ctx: object,
+  ): Promise<SubmissionRoute> {
+    const refuse = (reason: string) => {
+      this.log.info(`Not sending a discretionary epoch proof, since ${reason}`, ctx);
+      return new L1TxNotApprovedError(false);
+    };
+    if (added < 1) {
+      throw refuse('its checkpoints are already proven');
+    }
+    // With the highest minimum that works now. Any lower one takes the same gas, and works too.
+    const route = await this.findForwarderRoute(encodeSubmission(submitArgs, added));
+    if ('problem' in route) {
+      throw refuse(route.problem);
+    }
+    const { maxFeePerGas } = await this.l1TxUtils.getInitialFeesPerGas();
+    const approval = await approveCost({ gasLimit: route.gasLimit, maxFeePerGas, recordsProof: true });
+    if (!approval) {
+      throw refuse('its cost was not approved');
+    }
+    const { minimumNew } = approval;
+    if (!(minimumNew >= 1 && minimumNew <= added)) {
+      throw refuse(`it adds ${added} checkpoints and has to add ${minimumNew}`);
+    }
+    return { ...route, data: encodeSubmission(submitArgs, minimumNew), minimumNew };
+  }
+
+  /** Returns how to send a proof through the relay proof forwarder, or why it cannot go through it from this account. */
+  private async findForwarderRoute(data: Hex): Promise<PreparedEpochProof | ForwarderProblem> {
+    const check = await this.relayProofForwarder?.check();
+    if (!check || 'problem' in check) {
+      return { problem: `the forwarder cannot be used: ${check?.problem ?? 'there is none'}` };
     }
     const to = check.forwarder.toString();
     try {
@@ -595,23 +678,18 @@ export class ProverNodePublisher {
         this.l1TxUtils.getSenderBalance(),
       ]);
       const required = (computeSendCost(fees, { gasLimit, blobCount: 0 }) * FORWARDER_FEE_MARGIN_PERCENTAGE) / 100n;
-      if (balance >= required) {
-        return { to, recordsProof: true, gasLimit };
-      }
-      this.log.warn(`Not recording epoch proof in the relay vault, since the publisher needs more ETH for that`, {
-        ...ctx,
-        publisher: this.getSenderAddress(),
-        balance: formatEther(balance),
-        required: formatEther(required),
-      });
-      return direct;
+      return balance >= required
+        ? { to, data, recordsProof: true, gasLimit }
+        : {
+            problem:
+              `publisher ${this.getSenderAddress()} has ${formatEther(balance)} ETH and needs ` +
+              `${formatEther(required)} ETH for that`,
+          };
     } catch (err) {
-      this.log.error(`Not using the relay proof forwarder for this epoch proof, since estimating its cost failed`, {
-        ...ctx,
-        forwarder: to,
-        reason: tryDecodeRevertReason(getNestedErrorData(err), ErrorsAbi) ?? describeErrorWithoutUrls(err),
-      });
-      return direct;
+      const reason =
+        tryDecodeRevertReason(getNestedErrorData(err), [...ErrorsAbi, ...RELAY_PROOF_FORWARDER_ABI]) ??
+        describeErrorWithoutUrls(err);
+      return { problem: `estimating its gas through the forwarder at ${to} failed: ${reason}`, isUnexpected: true };
     }
   }
 
@@ -629,42 +707,10 @@ export class ProverNodePublisher {
     }
   }
 
-  private encodeSubmitEpochProofCalldata(
-    args: {
-      fromCheckpoint: CheckpointNumber;
-      toCheckpoint: CheckpointNumber;
-      publicInputs: RootRollupPublicInputs;
-      proof: Proof;
-      batchedBlobInputs: BatchedBlob;
-      attestations: ViemCommitteeAttestations;
-      headers: CheckpointHeader[];
-    },
-    provenPrefixLength: number,
-  ): Hex {
-    return encodeFunctionData({
-      abi: RollupAbi,
-      functionName: 'submitEpochRootProof',
-      args: [this.getSubmitEpochProofArgs(args, provenPrefixLength)],
-    });
-  }
-
   private async sendSubmitEpochProofTx(
-    args: {
-      fromCheckpoint: CheckpointNumber;
-      toCheckpoint: CheckpointNumber;
-      deadline?: Date;
-      discretionary?: DiscretionarySubmission;
-      publicInputs: RootRollupPublicInputs;
-      proof: Proof;
-      batchedBlobInputs: BatchedBlob;
-      attestations: ViemCommitteeAttestations;
-      headers: CheckpointHeader[];
-    },
-    provenPrefixLength: number,
-    { to, recordsProof, gasLimit }: SubmissionRoute,
+    args: SubmissionInputs,
+    { to, data, recordsProof, gasLimit, minimumNew }: SubmissionRoute,
   ): Promise<{ receipt: TransactionReceipt; gasLimit: bigint } | undefined> {
-    const txArgs = [this.getSubmitEpochProofArgs(args, provenPrefixLength)] as const;
-
     this.log.info(`Submitting epoch proof to L1 rollup contract`, {
       proofSize: args.proof.withoutPublicInputs().length,
       fromCheckpoint: args.fromCheckpoint,
@@ -672,29 +718,20 @@ export class ProverNodePublisher {
       to,
       recordsProof,
       gasLimit,
-    });
-    const data = encodeFunctionData({
-      abi: RollupAbi,
-      functionName: 'submitEpochRootProof',
-      args: txArgs,
+      minimumNew,
     });
     try {
       const gasConfig = { ...(gasLimit !== undefined && { gasLimit }), txTimeoutAt: args.deadline };
       const { receipt, state } = await (args.discretionary
         ? this.l1TxUtils.sendAndMonitorTransaction({ to, data }, gasConfig, /*blobInputs*/ undefined, {
-            spendingControl: this.toSpendingControl(args.discretionary, recordsProof),
+            spendingControl: this.toSpendingControl(args.discretionary, { recordsProof, minimumNew }),
           })
         : this.l1TxUtils.sendAndMonitorTransaction({ to, data }, gasConfig));
       this.onGasLimit?.(state.gasLimit, recordsProof);
       if (receipt.status !== 'success') {
         const errorMsg = await this.l1TxUtils.tryGetErrorFromRevertedTx(
           data,
-          {
-            args: [...txArgs],
-            functionName: 'submitEpochRootProof',
-            abi: RollupAbi,
-            address: to,
-          },
+          { ...decodeCall(data), abi: SUBMIT_PROOF_ABI, address: to },
           /*blobInputs*/ undefined,
           /*stateOverride*/ [],
         );
@@ -715,12 +752,13 @@ export class ProverNodePublisher {
   }
 
   private toSpendingControl(
-    { approveCost, isAbandoned }: DiscretionarySubmission,
-    recordsProof: boolean,
+    discretionary: DiscretionarySubmission,
+    { recordsProof, minimumNew }: Pick<SubmissionRoute, 'recordsProof' | 'minimumNew'>,
   ): L1TxSpendingControl {
     return {
-      approve: ({ gasLimit, feesPerGas: { maxFeePerGas } }) => approveCost({ gasLimit, maxFeePerGas, recordsProof }),
-      isAbandoned,
+      approve: ({ gasLimit, feesPerGas: { maxFeePerGas } }) =>
+        isApprovedWithMinimum(discretionary, { gasLimit, maxFeePerGas, recordsProof }, minimumNew),
+      isAbandoned: () => discretionary.isAbandoned(),
     };
   }
 
@@ -733,23 +771,23 @@ export class ProverNodePublisher {
    * that was not out of gas gets no larger limit.
    *
    * If the relay proof forwarder cannot be used any more, e.g. since the account paid for the reverted tx, the proof goes
-   * straight to the rollup. That takes less gas, so then it is enough that the estimate succeeds.
+   * straight to the rollup. That takes less gas, so then it is enough that the estimate succeeds. A discretionary proof
+   * never does, and needs a new approval.
    */
   private async selectOutOfGasRetryRoute(
-    args: Omit<EpochProofSubmission, 'epochNumber' | 'kind'>,
+    args: SubmissionInputs,
     provenPrefixLength: number,
     reverted: SubmissionRoute,
     revertedGasLimit: bigint,
     ctx: object,
   ): Promise<SubmissionRoute | undefined> {
-    const data = this.encodeSubmitEpochProofCalldata(args, provenPrefixLength);
     try {
       const { gasLimit: _, ...revertedRoute } = reverted;
-      const route: SubmissionRoute = reverted.recordsProof ? await this.selectRoute(data, ctx) : revertedRoute;
-      const { to } = route;
-      const gasLimit =
-        route.gasLimit ?? (await this.l1TxUtils.estimateGas(this.getSenderAddress().toString(), { to, data }));
-      return to !== reverted.to || gasLimit > revertedGasLimit ? { ...route, gasLimit } : undefined;
+      const route: SubmissionRoute = reverted.recordsProof
+        ? await this.selectRoute(args, provenPrefixLength, ctx)
+        : revertedRoute;
+      const gasLimit = route.gasLimit ?? (await this.l1TxUtils.estimateGas(this.getSenderAddress().toString(), route));
+      return route.to !== reverted.to || gasLimit > revertedGasLimit ? { ...route, gasLimit } : undefined;
     } catch (err) {
       this.log.warn(`Not resending reverted epoch proof: gas estimation fails at the latest state`, { ...ctx, err });
       return undefined;
@@ -809,6 +847,22 @@ export class ProverNodePublisher {
       proof: proofHex,
     };
   }
+}
+
+/** Encodes the submission of a proof, which fails if it adds fewer checkpoints than the minimum, if there is one. */
+function encodeSubmission(args: SubmitProofArgs, minimumNew?: number): Hex {
+  return minimumNew === undefined
+    ? encodeFunctionData({ abi: RollupAbi, functionName: 'submitEpochRootProof', args: [args] })
+    : encodeFunctionData({
+        abi: GUARDED_PROOF_ABI,
+        functionName: 'submitEpochRootProofGuarded',
+        args: [args, BigInt(minimumNew)],
+      });
+}
+
+function decodeCall(data: Hex): { functionName: string; args: readonly unknown[] } {
+  const { functionName, args = [] } = decodeFunctionData({ abi: SUBMIT_PROOF_ABI, data });
+  return { functionName, args };
 }
 
 /**

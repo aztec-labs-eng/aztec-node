@@ -8,7 +8,7 @@ import {
   EpochNumberSchema,
 } from '@aztec-labs/foundation/branded-types';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { type ZodFor, schemas } from '@aztec-labs/foundation/schemas';
+import { type ZodFor, optional, schemas } from '@aztec-labs/foundation/schemas';
 import type { Hex } from 'viem';
 import { z } from 'zod';
 
@@ -25,6 +25,8 @@ export type PrivateProofAttempt = {
   obligation: string;
   epoch: EpochNumber;
   isDiscretionary: boolean;
+  /** Fewest checkpoints that a discretionary proof has to add. The transaction fails with fewer. */
+  minimumNew?: number;
   toCheckpoint: CheckpointNumber;
   /** Last L2 block of the proof. */
   endBlock: BlockNumber;
@@ -45,6 +47,7 @@ export const PrivateProofAttemptSchema: ZodFor<PrivateProofAttempt> = z.object({
   obligation: z.string().min(1),
   epoch: EpochNumberSchema,
   isDiscretionary: z.boolean(),
+  minimumNew: optional(z.number().int().positive()),
   toCheckpoint: CheckpointNumberSchema,
   endBlock: BlockNumberSchema,
   sender: schemas.EthAddress,

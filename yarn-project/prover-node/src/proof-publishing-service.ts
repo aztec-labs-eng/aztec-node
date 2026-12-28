@@ -10,7 +10,11 @@ import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { SerialQueue } from '@aztec-labs/foundation/queue';
 import { type DateProvider, executeTimeout } from '@aztec-labs/foundation/timer';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
-import type { DiscretionaryProofRequest, ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
+import type {
+  DiscretionaryProofRequest,
+  ProofCostApproval,
+  ProofSubmissionCost,
+} from '@aztec-labs/stdlib/interfaces/server';
 import type { Proof } from '@aztec-labs/stdlib/proofs';
 import type { CheckpointHeader, RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 
@@ -683,7 +687,7 @@ export class ProofPublishingService {
       const submission: EpochProofSubmission = {
         ...this.toSubmission(candidate),
         discretionary: {
-          approveCost: cost => this.isCostApproved(run, approveCost, cost),
+          approveCost: cost => this.approve(run, approveCost, cost),
           isAbandoned: () => run.abandonedAs !== undefined,
         },
       };
@@ -741,24 +745,24 @@ export class ProofPublishingService {
     return undefined;
   }
 
-  private async isCostApproved(
+  private async approve(
     run: DiscretionaryRun,
     approveCost: DiscretionaryProofRequest['approveCost'],
     cost: ProofSubmissionCost,
-  ): Promise<boolean> {
+  ): Promise<ProofCostApproval | undefined> {
     const isWanted = () => !this.stopped && run.abandonedAs === undefined;
     if (!isWanted()) {
-      return false;
+      return undefined;
     }
     try {
-      const isApproved = await executeTimeout(() => approveCost(cost), APPROVAL_TIMEOUT_MS, 'approval of a proof cost');
-      return isApproved === true && isWanted();
+      const approval = await executeTimeout(() => approveCost(cost), APPROVAL_TIMEOUT_MS, 'approval of a proof cost');
+      return isWanted() ? approval : undefined;
     } catch (err) {
       this.log.warn(`Not signing a discretionary proof, since the check of its cost failed`, {
         candidateId: run.candidate.id,
         err,
       });
-      return false;
+      return undefined;
     }
   }
 

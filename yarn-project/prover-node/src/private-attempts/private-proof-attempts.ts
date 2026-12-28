@@ -27,7 +27,11 @@ import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-
 import { type Block, type TransactionReceipt, size } from 'viem';
 
 import { PrivateProofAttemptMetrics } from '../metrics.js';
-import type { EpochProofSubmission, ProverNodePublisher } from '../prover-node-publisher.js';
+import {
+  type EpochProofSubmission,
+  type ProverNodePublisher,
+  isApprovedWithMinimum,
+} from '../prover-node-publisher.js';
 import { type IPrivateProofAttemptStore, type PrivateProofAttempt, getObligation } from './attempt.js';
 
 /** Time for the planner to prepare an exit. The proof waits for it. */
@@ -260,7 +264,7 @@ export class PrivateProofAttempts {
     if (prepared === 'already-submitted') {
       return { type: prepared };
     }
-    const { to, data, gasLimit, recordsProof } = prepared;
+    const { to, data, gasLimit, recordsProof, minimumNew } = prepared;
     const nonce = await l1TxUtils.getIdleNonce();
     if (nonce === undefined) {
       return { type: 'not-sent', reason: 'the account has a pending transaction' };
@@ -273,7 +277,8 @@ export class PrivateProofAttempts {
       return { type: 'not-sent', reason: 'the account cannot pay for the ordinary transaction too' };
     }
     const { maxFeePerGas, maxPriorityFeePerGas } = feesPerGas;
-    if (discretionary && !(await discretionary.approveCost({ gasLimit, maxFeePerGas, recordsProof }))) {
+    const cost = { gasLimit, maxFeePerGas, recordsProof };
+    if (discretionary && !(await isApprovedWithMinimum(discretionary, cost, minimumNew))) {
       return { type: 'not-sent', reason: 'its cost was not approved' };
     }
 
@@ -322,6 +327,7 @@ export class PrivateProofAttempts {
       obligation: toObligation(submission),
       epoch,
       isDiscretionary: discretionary !== undefined,
+      minimumNew,
       toCheckpoint,
       endBlock,
       sender,

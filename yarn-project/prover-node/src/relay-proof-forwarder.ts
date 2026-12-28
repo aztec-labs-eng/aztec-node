@@ -1,14 +1,11 @@
-import { RollupAbi } from '@aztec-foundation/l1-artifacts';
-
+import { SUBMIT_PROOF_SELECTORS } from '@aztec-labs/ethereum/contracts';
 import type { ViemClient } from '@aztec-labs/ethereum/types';
 import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { RELAY_PROOF_FORWARDER_ABI } from '@aztec-labs/relay-lib';
-import { getAbiItem, getContract, toFunctionSelector } from 'viem';
-
-const SUBMIT_PROOF_SELECTOR = toFunctionSelector(getAbiItem({ abi: RollupAbi, name: 'submitEpochRootProof' })).slice(2);
+import { getContract } from 'viem';
 
 /** How often to check the forwarder in the background. */
 const CHECK_INTERVAL_MS = 60_000;
@@ -142,8 +139,8 @@ export class RelayProofForwarderChecker {
       return 'there is no contract';
     }
     // The executors of the vault also say which rollup and vault they are for.
-    if (!code.includes(SUBMIT_PROOF_SELECTOR)) {
-      return 'the contract does not submit proofs';
+    if (!SUBMIT_PROOF_SELECTORS.every(selector => code.includes(selector.slice(2)))) {
+      return 'the contract does not submit proofs, with and without a minimum of new checkpoints';
     }
     const { read } = getContract({ address, abi: RELAY_PROOF_FORWARDER_ABI, client: this.client });
     const [rollup, vault] = await Promise.all([read.ROLLUP(), read.VAULT()]);
