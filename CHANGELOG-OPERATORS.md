@@ -93,7 +93,7 @@ A prover node can now offer each proof once to private endpoints before it sends
 | `PROVER_NODE_PROOF_ROUTE` | `--proverNode.proverNodeProofRoute` | `ordinary`, `protect` for `PROVER_NODE_PRIVATE_RPC_URL`, or `builders` for the [L1 builders](#relayer_proof_bundles_enabled-offers-each-proof-to-l1-builders-with-a-relay-request-that-waits-for-it-experimental) with the `proof` use. Defaults to `ordinary`. The others need `DATA_DIRECTORY`, and a prover that publishes its proofs. |
 | `PROVER_NODE_PRIVATE_RPC_URL` | `--proverNode.proverNodePrivateRpcUrl` | URL with the API of Flashbots Protect. Required with `protect`, and refused without it. Can hold credentials. |
 | `PROVER_NODE_PRIVATE_RPC_FAST` | `--proverNode.proverNodePrivateRpcFast` | Whether to ask it for the fast mode, which shares each proof with all registered builders and with searchers in secure enclaves. Defaults to `false`. |
-| `PROVER_NODE_DISCRETIONARY_FALLBACK` | `--proverNode.proverNodeDiscretionaryFallback` | What to do after a miss with a proof that only latency tips pay for: `hold` to never send it again, or `ordinary` to send it through the L1 RPC if it still pays. Defaults to `hold`. Also for the bundles of `RELAYER_PROOF_BUNDLES_ENABLED`. |
+| `PROVER_NODE_DISCRETIONARY_FALLBACK` | `--proverNode.proverNodeDiscretionaryFallback` | What to do after a miss with a proof that only latency tips pay for: `hold` to never send it again, or `ordinary` to send it through the L1 RPC if it still pays. Defaults to `hold`. Also for the bundles of `RELAYER_PROOF_BUNDLES_ENABLED`. Saved with each attempt, so a change only affects later ones. |
 
 **The proofs that the node has to send are always sent.** After a miss, they go through the L1 RPC up to three L1 slots later than without a private route, with higher fees. **With `hold`, a proof that only latency tips pay for never goes to the public pool**, so it is lost if the endpoints do not include it.
 
@@ -103,7 +103,7 @@ Each attempt is recorded in `DATA_DIRECTORY`, and there is only one, also after 
 
 ### `RELAYER_PROOF_BUNDLES_ENABLED` offers each proof to L1 builders with a relay request that waits for it (experimental)
 
-A node that runs both a relayer and a prover can now try to put a proof and one execution that needs it in the same L1 block, instead of one block apart. It offers both transactions once to one or more builders, as a private bundle, to all of them at the same time. If they do not land, the prover sends the proof as usual, with the same account and nonce, and the relayer executes the request afterwards. A proof that the node has to send does not wait for an execution: it only takes one that is ready. It is off by default, and then the prover and the relayer work as before. **It was never tried with a real builder.**
+A node that runs both a relayer and a prover can now try to put a proof and one execution that needs it in the same L1 block, instead of one block apart. It offers both transactions once to one or more builders, as a private bundle, to all of them at the same time. If they do not land, the prover sends the proof as usual, with the same account and nonce, and the relayer executes the request afterwards. A proof that the node has to send does not wait for an execution: it only takes one that is ready, so it seldom has one. It is off by default, and then the prover and the relayer work as before. **It was never tried with a real builder.**
 
 | Environment variable | CLI flag | Value |
 |---|---|---|

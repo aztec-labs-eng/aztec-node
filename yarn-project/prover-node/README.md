@@ -423,7 +423,8 @@ proof once, for one L1 block, to endpoints that do not show it to everybody. The
 | `builders` | The builders with the `proof` use first |
 
 The route does not change the contract that the proof goes to. A route other than `ordinary` needs `DATA_DIRECTORY`. The node
-does not start with a setting that would have no effect, such as a URL without its route.
+does not start with a setting that would have no effect, such as a URL without its route. Only
+`PROVER_NODE_DISCRETIONARY_FALLBACK` can stay when the private attempts are turned off.
 
 `ProofPublishingService` decides which proof goes, when, and what happens after a miss. `PrivateProofAttempts` makes the
 attempt that the service asks for, and follows its transaction. The exit comes from an `ExitPlanner`, which only prepares
@@ -441,8 +442,9 @@ chooses with `PROVER_NODE_DISCRETIONARY_FALLBACK`:
   and asks for the approval again before it signs. The transaction fails if the proof does not add the checkpoints that pay
   for it.
 
-Both hold after a restart, and if the route changes meanwhile. A node whose route is `ordinary` again makes no new attempts,
-but still follows the earlier ones. If it cannot read its journals, it counts every discretionary proof as one that had its
+The choice is saved with each attempt. So it holds for that proof after a restart, also if the route or the setting changes,
+and a change only affects later attempts. A node whose route is `ordinary` again makes no new attempts, but still follows the
+earlier ones. If it cannot read its journals, it counts every discretionary proof as one that had its
 attempt.
 
 ### Timing
@@ -452,9 +454,12 @@ exists. If less than 750 ms are left before that block, or if L1 moves on while 
 the new block. It does so for one L1 slot at most, and only as long as it has recorded nothing.
 
 - **No planner, no wait.** A proof is signed and sent as soon as it can be.
-- **A mandatory proof never waits for an exit.** It only takes one that is ready by the time the proof is signed.
+- **A mandatory proof never waits for an exit.** It only takes one that is ready by the time the proof is signed. So it
+  seldom carries one: the planner starts once the proof is ready, and has little more than the time of a signature and a read
+  of L1 to choose, simulate and sign the exit.
 - **A discretionary proof waits for an exit** for `PROVER_NODE_MAX_EXIT_PLANNING_MS`, or until
   `PROVER_NODE_DISPATCH_LEAD_MS` before the block, whichever comes first. The time left is computed again after each step.
+  After the wait, its cost has to be approved again before anything is signed.
 
 ### Rules
 
@@ -492,7 +497,7 @@ what the two say together with L1. Neither has the signed transactions, so nothi
 | Mined | Both, with the block | The proof is `published`, with or without the exit. If its receipt cannot be read, the service looks for the proof on L1 | L1 has the proof. The node does not prove the epoch again if it is the full one |
 | Held | Both, with the nonce free | Only for a discretionary proof with `hold`. Nothing is sent. See [After a miss](#after-a-miss) | Same |
 | Reverted | Both, with the block | The nonce was used, but nothing was proven. The proof goes the ordinary way from any account | Same, once the epoch has a proof again |
-| Replaced | Both, with the block | Another transaction used the nonce, so the private one cannot be mined. This is how a miss ends | Nothing is left to do |
+| Replaced | Both, with the block | Another transaction used the nonce, so the private one cannot be mined. This is how a miss ends. It also looks like this while the L1 RPC lacks the receipt of the private one. If L1 has the proof, the service keeps the candidate until its window closes, and sends it again if a reorg takes the proof back | Nothing is left to do |
 | Moved by a reorg | Both, with the new block | The node reads the event of the rollup again. If the transaction proves nothing in its new block, a mandatory proof goes back to the queue | Same, once the epoch has a proof again |
 | Taken back by a reorg | Both, with the nonce free again | A mandatory proof goes back to the queue once the archiver sees the reorg too, and goes the ordinary way with the same account and nonce | Same as after a proof that L1 lost: the node proves the epoch again if it still can |
 | Abandoned | Both, with the nonce free | Nobody wants the proof any more, but it can still be mined. The next mandatory proof, of any epoch, uses the nonce with fees that replace it | Same, with the first mandatory proof after the start |
@@ -516,10 +521,10 @@ its nonces were used in final blocks.
   private one, the ordinary one fails, and the service tries once more, which finds the proof on L1 and sends nothing.
 - **A partial proof lands** in the attempt. The full proof of the epoch goes the ordinary way later, since the epoch had
   its attempt.
-- **The L1 RPC does not answer to the ordinary transaction**, which may be in the pool or not. The node follows it as if it
-  were, and replaces it with the same nonce if it does not land. If it times out, the proof is sent again once the first
-  transaction is mined, cancelled or out of the pool, so that two do not land. In the last five minutes it is sent again at
-  once.
+- **An L1 RPC does not answer to the ordinary transaction**, which may be in the pool or not. The node follows it as if it
+  were, also if another RPC or a later try rejects it, and replaces it with the same nonce if it does not land. If it times
+  out, the proof is sent again once the first transaction is mined, cancelled or out of the pool, so that two do not land. In
+  the last five minutes it is sent again at once.
 - **The account cannot pay** for the ordinary transaction any more, or is busy. The proof waits for it, but only while there
   is time. In the last five minutes it goes from any account. Then both transactions can be mined, and one of them reverts.
 - **There is only one publisher account.** It works for mandatory proofs, since the attempt and the ordinary transaction
