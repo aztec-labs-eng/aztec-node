@@ -21,7 +21,7 @@ export type L1AttemptRoute =
  */
 export type L1AttemptTarget = {
   blockNumber: bigint;
-  /** Hash of the block before the target. Unset if that block did not exist when the attempt was signed. */
+  /** Hash of the block before the target. Unset if that block did not exist when the target was chosen. */
   parentHash?: Hex;
 };
 

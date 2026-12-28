@@ -261,6 +261,38 @@ export class L1AttemptJournal {
     });
   }
 
+  /**
+   * Moves the target of a private attempt to the block after the last reconciled one, if it is later, so that its account
+   * does not wait for a transaction that nobody else has. Only for one that was certainly never sent: not if a request with
+   * it began, however that ended. Does nothing if the attempt is not live, or if it was signed for a bundle.
+   *
+   * The rest is as after any miss. The work stays tied to the account and the nonce, and if the transaction lands anyway,
+   * the journal knows it.
+   * @returns Whether the target changed.
+   */
+  public shortenTarget(hash: Hex): Promise<boolean> {
+    return this.queue.put(async () => {
+      const attempt = this.attempts.get(hash);
+      const { lastBlock } = this;
+      if (
+        !lastBlock ||
+        attempt?.state.type !== 'live' ||
+        attempt.route.type !== 'private' ||
+        attempt.bundleIds?.length ||
+        attempt.target.blockNumber <= lastBlock.number + 1n
+      ) {
+        return false;
+      }
+      const shortened: L1Attempt = {
+        ...attempt,
+        target: { blockNumber: lastBlock.number + 1n, parentHash: lastBlock.hash },
+      };
+      await this.commit([shortened]);
+      this.log.verbose(`Shortened the target of L1 attempt ${hash}, which was not sent`, toLogContext(shortened));
+      return true;
+    });
+  }
+
   /** Deletes attempts whose outcome is irreversible, once their owner no longer needs them. */
   public forget(hashes: Hex[]): Promise<void> {
     return this.queue.put(async () => {

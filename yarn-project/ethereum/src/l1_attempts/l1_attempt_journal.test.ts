@@ -515,6 +515,85 @@ describe('L1AttemptJournal', () => {
     });
   });
 
+  describe('targets of transactions that were not sent', () => {
+    /** Records an attempt that has three blocks to land. */
+    const recordWindow = (overrides: Partial<NewL1Attempt> = {}, ...workKeys: string[]) =>
+      record({ target: { blockNumber: l1.head.number + 3n }, ...overrides }, ...workKeys);
+
+    const getTarget = ({ hash }: L1Attempt) => journal.getAttempts().find(attempt => attempt.hash === hash)?.target;
+
+    it('frees the account after the next block, also after a restart, and keeps the nonce and the work', async () => {
+      const first = await recordWindow({}, 'r1');
+      const spend = journal.getUnresolvedSpend();
+      await expect(journal.shortenTarget(first.hash)).resolves.toBe(true);
+      expect(getTarget(first)).toEqual({ blockNumber: l1.head.number + 1n, parentHash: l1.head.hash });
+      expectFenced(x, 'live-attempt');
+
+      l1.mine();
+      await restart();
+      expect(getState(first)).toMatchObject({ type: 'missed' });
+      expectAvailable(x, 5);
+      expect(journal.getUnresolvedSpend()).toBe(spend);
+      expect(journal.getWorkHold(DEPLOYMENT, 'r1')).toMatchObject({ sender: x, nonce: 5 });
+      await expectRejection(record({ sender: y }, 'r1'), 'work-held');
+      await expect(record({}, 'r1')).resolves.toMatchObject({ nonce: 5 });
+    });
+
+    it('recognizes the transaction if it lands anyway, once another one has the same nonce', async () => {
+      const first = await recordWindow({}, 'r1');
+      await journal.shortenTarget(first.hash);
+      await mineAndReconcile();
+      const second = await record({}, 'r1');
+
+      await mineAndReconcile({ ...first, status: 'success', cost: 70n });
+
+      expect(getState(first)).toMatchObject({ type: 'mined', cost: 70n });
+      expect(getState(second)).toMatchObject({ type: 'displaced', winner: first.hash });
+      expectAvailable(x, 6);
+    });
+
+    it('goes from the last block that it was reconciled with, and never to a later target', async () => {
+      const first = await recordWindow();
+      await mineAndReconcile();
+      await journal.shortenTarget(first.hash);
+      expect(getTarget(first)).toEqual({ blockNumber: l1.head.number + 1n, parentHash: l1.head.hash });
+      await expect(journal.shortenTarget(first.hash)).resolves.toBe(false);
+
+      const next = await record({ sender: y });
+      await expect(journal.shortenTarget(next.hash)).resolves.toBe(false);
+      expect(getTarget(next)).toEqual(next.target);
+    });
+
+    it.each<[string, Partial<NewL1Attempt>]>([
+      ['is public', { route: { type: 'ordinary', kind: 'initial' } }],
+      ['is in a bundle', { bundleId: 'b1' }],
+    ])('does not change an attempt that %s', async (_, overrides) => {
+      const attempt = await recordWindow(overrides);
+      await expect(journal.shortenTarget(attempt.hash)).resolves.toBe(false);
+      expect(getTarget(attempt)).toEqual(attempt.target);
+    });
+
+    it('does not change an attempt that has an outcome, nor one that it does not know', async () => {
+      const missed = await record({ sender: y });
+      const mined = await recordWindow();
+      await mineAndReconcile({ ...mined, status: 'success', cost: 1n });
+      for (const { hash, target } of [mined, missed]) {
+        await expect(journal.shortenTarget(hash)).resolves.toBe(false);
+        expect(journal.getAttempts().find(attempt => attempt.hash === hash)?.target).toEqual(target);
+      }
+      await expect(journal.shortenTarget(numberToHex(1, { size: 32 }))).resolves.toBe(false);
+    });
+
+    it('keeps the target if the new one cannot be written', async () => {
+      const attempt = await recordWindow();
+      jest.spyOn(store, 'saveAttempts').mockRejectedValueOnce(new Error('disk full'));
+      await expect(journal.shortenTarget(attempt.hash)).rejects.toThrow('disk full');
+      expect(getTarget(attempt)).toEqual(attempt.target);
+      await mineAndReconcile();
+      expectFenced(x, 'live-attempt');
+    });
+  });
+
   describe('work', () => {
     it('does not move displaced work to another account or nonce before finality', async () => {
       const first = await record({}, 'r1');
