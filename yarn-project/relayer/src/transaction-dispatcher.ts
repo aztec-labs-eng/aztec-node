@@ -69,7 +69,7 @@ export class TransactionDispatcher {
       this.log.info(`Not sending L1 transaction ${hash}, since there was a new L1 block while it was signed`, context);
       return undefined;
     }
-    const delivery = await this.transport.deliver(signed, signal);
+    const delivery = await signed.deliver(signal);
     if (delivery.status !== 'accepted') {
       this.log.warn(`The endpoint did not accept L1 transaction ${hash}, which can be mined anyway`, {
         ...context,
@@ -91,11 +91,7 @@ export class TransactionDispatcher {
     return this.sign(tx, () => lease.signPrivate(tx), signal);
   }
 
-  private sign(
-    { work }: Pick<UnsentTransaction, 'work'>,
-    sign: () => Promise<SignedTransaction>,
-    signal: AbortSignal,
-  ): Promise<SignedTransaction> {
+  private sign<T>({ work }: Pick<UnsentTransaction, 'work'>, sign: () => Promise<T>, signal: AbortSignal): Promise<T> {
     const run = async () => {
       const keys = work.map(({ key }) => key);
       keys.forEach(key => this.signing.add(key));

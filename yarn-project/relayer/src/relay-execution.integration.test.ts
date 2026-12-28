@@ -440,7 +440,6 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         await signerGate;
         return transport.sign(lease, tx);
       },
-      deliver: (signed, signal) => transport.deliver(signed, signal),
     });
 
     /** @param hashes - Messages of the transaction of the request, all of which it needs. */

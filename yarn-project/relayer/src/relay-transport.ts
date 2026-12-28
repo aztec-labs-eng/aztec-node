@@ -1,4 +1,5 @@
 import { isAlreadyKnownTxError } from '@aztec-labs/ethereum/client';
+import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
 import { type OfferDelivery, ProtectTransport, toExitOffer } from '@aztec-labs/ethereum/private-bundles';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { redactFromError } from '@aztec-labs/ethereum/utils';
@@ -7,7 +8,7 @@ import { getErrorCause } from '@aztec-labs/foundation/types';
 import { type Hex, RpcRequestError, size } from 'viem';
 
 import { describeError } from './errors.js';
-import type { RelayPublisherLease, SignedTransaction, UnsentTransaction } from './publisher-lease.js';
+import type { RelayPublisherLease, UnsentTransaction } from './publisher-lease.js';
 import type { RelayRoute } from './sender-config.js';
 
 /** Short enough for the relayer to stop in time, and for the transaction to reach the next block. */
@@ -23,16 +24,20 @@ const LONG_HEX = /(0x)?[0-9a-f]{65,}/gi;
  */
 export type Delivery = Pick<OfferDelivery, 'status' | 'reason'>;
 
-/**
- * Signs the transactions for a route, and takes them there. Both are here so that what is signed for a private endpoint
- * cannot be given to anyone else.
- */
-export interface RelayTransport {
-  /** Signs a transaction and records it in the journal. */
-  sign(lease: RelayPublisherLease, tx: UnsentTransaction): Promise<SignedTransaction>;
+/** A transaction that is in the journal, and can only go to the endpoint that it was signed for. */
+export type DeliverableTransaction = {
+  attempt: L1Attempt;
+  /** Offers it to the endpoint, and waits a limited time for the answer. Call it once. Never throws. */
+  deliver: (signal: AbortSignal) => Promise<Delivery>;
+};
 
-  /** Offers a signed transaction to the endpoint once, and waits a limited time for the answer. Never throws. */
-  deliver(tx: SignedTransaction, signal: AbortSignal): Promise<Delivery>;
+/** Signs the transactions for a route, and takes them there. */
+export interface RelayTransport {
+  /** Signs a transaction and records it in the journal, without sending it. */
+  sign(
+    lease: Pick<RelayPublisherLease, 'signPrivate' | 'signForMempool'>,
+    tx: UnsentTransaction,
+  ): Promise<DeliverableTransaction>;
 }
 
 /** Creates the transport of a route. */
@@ -44,11 +49,15 @@ export function createRelayTransport(route: RelayRoute, client: ViemPublicClient
 export class MempoolTransport implements RelayTransport {
   constructor(private readonly client: ViemPublicClient) {}
 
-  public sign(lease: RelayPublisherLease, tx: UnsentTransaction): Promise<SignedTransaction> {
-    return lease.signForMempool(tx);
+  public async sign(
+    lease: Pick<RelayPublisherLease, 'signForMempool'>,
+    tx: UnsentTransaction,
+  ): Promise<DeliverableTransaction> {
+    const { attempt, serializedTransaction } = await lease.signForMempool(tx);
+    return { attempt, deliver: signal => this.deliver(serializedTransaction, signal) };
   }
 
-  public deliver({ serializedTransaction }: SignedTransaction, signal: AbortSignal): Promise<Delivery> {
+  private deliver(serializedTransaction: Hex, signal: AbortSignal): Promise<Delivery> {
     return toDelivery(serializedTransaction, signal, async () => {
       try {
         await this.client.sendRawTransaction({ serializedTransaction });
@@ -69,15 +78,19 @@ export class PrivateRelayTransport implements RelayTransport {
     this.transport = new ProtectTransport(endpoint, timeoutMs);
   }
 
-  public sign(lease: RelayPublisherLease, tx: UnsentTransaction): Promise<SignedTransaction> {
+  public async sign(
+    lease: Pick<RelayPublisherLease, 'signPrivate'>,
+    tx: UnsentTransaction,
+  ): Promise<DeliverableTransaction> {
     const endpointIds = this.transport.getEndpointsFor({ type: 'exit', dataBytes: size(tx.data ?? '0x') });
-    return lease.signPrivate({ ...tx, endpointIds });
-  }
-
-  public async deliver({ attempt, serializedTransaction }: SignedTransaction, signal: AbortSignal): Promise<Delivery> {
+    const { attempt, serializedTransaction } = await lease.signPrivate({ ...tx, endpointIds });
+    // Only one, since it gives the signed transaction once.
     const offer = toExitOffer(attempt, serializedTransaction);
-    const { status, reason } = await this.transport.submit(offer, { signal });
-    return { status, reason };
+    const deliver = async (signal: AbortSignal) => {
+      const { status, reason } = await this.transport.submit(offer, { signal });
+      return { status, reason };
+    };
+    return { attempt, deliver };
   }
 }
 
