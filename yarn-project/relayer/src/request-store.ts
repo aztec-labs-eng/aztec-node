@@ -192,6 +192,8 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   private readonly indexes: RequestIndex[];
 
   private lastTotals = EMPTY_TOTALS;
+  /** Proofs that are saved, but whose requests are not all marked yet. */
+  private readonly unmarkedProofs = new Set<string>();
 
   constructor(
     private readonly store: AztecAsyncKVStore,
@@ -452,15 +454,18 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
    */
   public async commitToProof(proof: CommittedProof, { needsRoom = false } = {}): Promise<void> {
     const key = getProofKey(proof);
-    if (await this.proofs.hasAsync(key)) {
-      return;
+    if (!(await this.proofs.hasAsync(key))) {
+      if (needsRoom && this.isFull) {
+        throw new Error('The store of relay requests is full of requests to settle');
+      }
+      this.unmarkedProofs.add(key);
+      // Saved on its own, since it is quick and enough to find the requests after a restart.
+      await this.proofs.set(key, [proof.fromCheckpoint, proof.toCheckpoint, proof.prover.toString()]);
     }
-    if (needsRoom && this.isFull) {
-      throw new Error('The store of relay requests is full of requests to settle');
+    if (this.unmarkedProofs.has(key)) {
+      await this.protectTips(proof);
+      this.unmarkedProofs.delete(key);
     }
-    // Saved on its own, since it is quick and enough to find the requests after a restart.
-    await this.proofs.set(key, [proof.fromCheckpoint, proof.toCheckpoint, proof.prover.toString()]);
-    await this.protectTips(proof);
   }
 
   /** Saves who won the latency tips of some requests in a final block: a prover of the operator, or nobody of it. */
@@ -831,7 +836,8 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     return (await this.totals.getAsync()) ?? EMPTY_TOTALS;
   }
 
-  private async getCommittedProofs(): Promise<CommittedProof[]> {
+  /** Returns the proofs that provers of the operator may have published, until all their checkpoints are final. */
+  public async getCommittedProofs(): Promise<CommittedProof[]> {
     return (await toArray(this.proofs.valuesAsync())).map(([from, to, prover]) => ({
       prover: EthAddress.fromString(prover),
       fromCheckpoint: CheckpointNumber(from),

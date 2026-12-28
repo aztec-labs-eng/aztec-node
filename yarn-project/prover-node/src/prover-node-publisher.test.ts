@@ -655,6 +655,13 @@ describe('prover-node-publisher', () => {
       expect(events).toEqual(['recorded', 'left the node']);
     });
 
+    it('saves nothing of a proof that is not valid', async () => {
+      const data = setup();
+      rollup.getEpochProofPublicInputs.mockResolvedValue([]);
+      await expect(publisher.submitEpochProof(data)).rejects.toThrow();
+      expect(events).toEqual([]);
+    });
+
     it.each([
       ['fails', () => Promise.reject(new Error('disk full'))],
       ['does not end', () => new Promise<void>(() => {})],

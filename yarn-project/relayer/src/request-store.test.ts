@@ -640,6 +640,15 @@ describe('RelayRequestStore', () => {
       await expect(getIds('all')).resolves.toEqual([request.id]);
     });
 
+    it('keeps the tips of a proof if it is tried again after that failed', async () => {
+      const request = makeProofOnly();
+      await addBlock(1, [request]);
+      failWrite('_requests');
+      await expect(store.commitToProof(proofOf(1))).rejects.toThrow('disk full');
+      await store.commitToProof(proofOf(1));
+      await expect(getTipProver(request)).resolves.toEqual(prover);
+    });
+
     it('remembers the blocks of the tips that it drops, until someone says who won them', async () => {
       await store.addProver(prover);
       const [won, others] = [makeProofOnly(), makeProofOnly()];

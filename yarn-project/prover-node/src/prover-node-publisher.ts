@@ -394,12 +394,13 @@ export class ProverNodePublisher {
   }
 
   /**
-   * Validates a proof that is going to be published, after saving what it can earn. Every way to publish one has to get
+   * Validates a proof that is going to be published, and saves what it can earn. Every way to publish one has to get
    * from here what its calldata needs.
    * @throws L1TxNotApprovedError if the proof is discretionary and what it can earn is not saved.
    */
   private async prepareToPublish(args: EpochProofSubmission): Promise<number> {
     const { epochNumber, fromCheckpoint, toCheckpoint, publicInputs, discretionary } = args;
+    const provenPrefixLength = await this.validateEpochProofSubmission(args);
     const isDiscretionary = discretionary !== undefined;
     const save = async () => {
       const recorder = this.getClaimRecorder();
@@ -420,7 +421,7 @@ export class ProverNodePublisher {
         context,
       );
     }
-    return this.validateEpochProofSubmission(args);
+    return provenPrefixLength;
   }
 
   private async validateEpochProofSubmission(args: {
