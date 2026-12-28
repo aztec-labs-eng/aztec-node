@@ -100,17 +100,19 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- end -}}
 {{- if eq (lower $r.payeeAddress) (lower $r.vaultAddress) -}}{{- fail "relayer.payeeAddress is the vault, which cannot be paid. Set another address" -}}{{- end -}}
 {{- $routes := list "private" "ordinary" "none" -}}
-{{- if not (has $r.executionRoute $routes) -}}{{- fail (printf "relayer.executionRoute is required, and has to be one of %s" (join ", " $routes)) -}}{{- end -}}
-{{- $chainId := .Values.global.customAztecNetwork.l1ChainId | default $env.L1_CHAIN_ID | toString -}}
-{{- if and (eq $r.executionRoute "ordinary") (or (eq $chainId "1") (eq .Values.global.aztecNetwork "mainnet")) -}}
+{{- $route := $r.executionRoute | default "private" -}}
+{{- if not (has $route $routes) -}}{{- fail (printf "relayer.executionRoute has to be one of %s. It is private if it is not set" (join ", " $routes)) -}}{{- end -}}
+{{- $chainId := .Values.global.customAztecNetwork.l1ChainId | default $env.L1_CHAIN_ID | default 0 -}}
+{{- if and (eq $route "ordinary") (or (eq (int $chainId) 1) (eq .Values.global.aztecNetwork "mainnet")) -}}
 {{- fail "relayer.executionRoute ordinary is not available on mainnet, where others would copy the transactions. Set it to private, or to none to only collect" -}}
 {{- end -}}
 {{- $hasSecret := false -}}
 {{- range .Values.node.envFrom.secrets -}}
 {{- if .name -}}{{- $hasSecret = true -}}{{- end -}}
 {{- end -}}
-{{- if and (eq $r.executionRoute "private") (not $hasSecret) -}}
-{{- fail "relayer.executionRoute private requires RELAYER_PRIVATE_RPC_URL from a Kubernetes Secret. Add the name of that Secret to node.envFrom.secrets" -}}
+{{- /* The node has an endpoint for mainnet and Sepolia. If the chart does not know the chain, the node checks this. */ -}}
+{{- if and (eq $route "private") (not $hasSecret) (not (has (int $chainId) (list 0 1 11155111))) -}}
+{{- fail "relayer.executionRoute private requires RELAYER_PRIVATE_RPC_URL from a Kubernetes Secret on this L1 chain. Add the name of that Secret to node.envFrom.secrets, or set another route" -}}
 {{- end -}}
 
 {{- $relayerEnv := $r.env | default dict -}}
@@ -123,7 +125,7 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- end -}}
 
 {{- $amounts := dict -}}
-{{- if or (ne $r.executionRoute "none") (not (kindIs "invalid" $r.minProfitWei)) -}}{{- $_ := set $amounts "minProfitWei" $r.minProfitWei -}}{{- end -}}
+{{- if or (ne $route "none") (not (kindIs "invalid" $r.minProfitWei)) -}}{{- $_ := set $amounts "minProfitWei" $r.minProfitWei -}}{{- end -}}
 {{- if or $scheduler (not (kindIs "invalid" $partialProofs.minProfitWei)) -}}{{- $_ := set $amounts "partialProofs.minProfitWei" $partialProofs.minProfitWei -}}{{- end -}}
 {{- if not (kindIs "invalid" $partialProofs.provingTimeSeconds) -}}{{- $_ := set $amounts "partialProofs.provingTimeSeconds" $partialProofs.provingTimeSeconds -}}{{- end -}}
 {{- $_ := set $amounts "publisherKeyIndexStart" $r.publisherKeyIndexStart -}}
@@ -171,8 +173,8 @@ the vault and its proof forwarder, since the prover also records its proofs ther
 {{- if $r.vaultAddress -}}{{- $_ := set $env "RELAYER_VAULT_ADDRESS" $r.vaultAddress -}}{{- end -}}
 {{- if $r.proofForwarderAddress -}}{{- $_ := set $env "PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS" $r.proofForwarderAddress -}}{{- end -}}
 {{- if $r.enabled -}}
-{{- $_ := mergeOverwrite $env (dict "RELAYER_ENABLED" "true" "RELAYER_EXECUTION_ROUTE" $r.executionRoute "RELAYER_PARTIAL_PROOFS_ENABLED" $r.partialProofs.enabled) -}}
-{{- $optional := dict "RELAYER_MIN_PROFIT_WEI" $r.minProfitWei "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI" $r.partialProofs.minProfitWei "RELAYER_PARTIAL_PROOFS_PROVING_TIME_S" $r.partialProofs.provingTimeSeconds -}}
+{{- $_ := mergeOverwrite $env (dict "RELAYER_ENABLED" "true" "RELAYER_PARTIAL_PROOFS_ENABLED" $r.partialProofs.enabled) -}}
+{{- $optional := dict "RELAYER_EXECUTION_ROUTE" $r.executionRoute "RELAYER_MIN_PROFIT_WEI" $r.minProfitWei "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI" $r.partialProofs.minProfitWei "RELAYER_PARTIAL_PROOFS_PROVING_TIME_S" $r.partialProofs.provingTimeSeconds -}}
 {{- range $key, $value := $optional -}}
 {{- if not (kindIs "invalid" $value) -}}{{- $_ := set $env $key $value -}}{{- end -}}
 {{- end -}}

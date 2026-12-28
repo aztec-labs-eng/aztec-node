@@ -222,8 +222,16 @@ expect_failure "accounts of the prover" "include some of the publishers of the p
   scheduler <<< 'node: { node: { relayer: { publisherKeyIndexStart: 8001 } } }'
 expect_failure "account of the prover ID" "include that of the prover ID, 7999" \
   scheduler <<< 'node: { node: { relayer: { publisherKeyIndexStart: 7998 } } }'
-expect_failure "private route without a secret" "Add the name of that Secret to node.envFrom.secrets" \
-  scheduler <<< 'node: { node: { relayer: { executionRoute: private } } }'
+expect_failure "private route without a secret, on a chain without a default endpoint" "Add the name of that Secret to node.envFrom.secrets" \
+  scheduler <<< '{ global: { customAztecNetwork: { l1ChainId: 31337 } }, node: { node: { relayer: { executionRoute: private } } } }'
+expect_node "private route without a secret on Sepolia" '.env.RELAYER_EXECUTION_ROUTE == "private"' \
+  scheduler <<< '{ global: { customAztecNetwork: { l1ChainId: 11155111 } }, node: { node: { relayer: { executionRoute: private } } } }'
+expect_node "no route on mainnet, so that the node uses its default" '.env.RELAYER_ENABLED == "true" and (.env | has("RELAYER_EXECUTION_ROUTE") | not)' \
+  scheduler <<< '{ global: { customAztecNetwork: { l1ChainId: 1 } }, node: { node: { relayer: { executionRoute: null } } } }'
+expect_failure "no route and no minimum profit" "relayer.minProfitWei requires an explicit nonnegative integer" \
+  scheduler <<< 'node: { node: { relayer: { executionRoute: null, minProfitWei: null } } }'
+expect_failure "route that does not exist" "relayer.executionRoute has to be one of private, ordinary, none" \
+  scheduler <<< 'node: { node: { relayer: { executionRoute: public } } }'
 expect_failure "no mnemonic" "relayer requires a mnemonic, to derive its L1 accounts" \
   scheduler <<< 'node: { node: { secret: { mnemonic: null } } }'
 expect_failure "mnemonic in the values and in a Secret" "Remove one of them" \
@@ -253,7 +261,7 @@ expect_node "the other settings of an L1 builder in the values" '.env.L1_BUILDER
 expect_failure "secret in the values, with the relayer off" "relayer.env.RELAYER_PRIVATE_RPC_URL can hold a secret" \
   scheduler <<< 'node: { node: { relayer: { enabled: false, partialProofs: { enabled: false }, env: { RELAYER_PRIVATE_RPC_URL: "http://private.invalid" } } } }'
 expect_failure "secret without a name" "Add the name of that Secret to node.envFrom.secrets" \
-  scheduler <<< 'node: { node: { envFrom: { secrets: [{ name: "" }] }, relayer: { executionRoute: private } } }'
+  scheduler <<< '{ global: { customAztecNetwork: { l1ChainId: 31337 } }, node: { node: { envFrom: { secrets: [{ name: "" }] }, relayer: { executionRoute: private } } } }'
 expect_failure "ordinary route on mainnet, by its chain" "relayer.executionRoute ordinary is not available on mainnet" \
   scheduler <<< 'global: { customAztecNetwork: { l1ChainId: 1 } }'
 expect_failure "ordinary route on mainnet, by its name" "relayer.executionRoute ordinary is not available on mainnet" \

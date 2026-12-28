@@ -62,12 +62,14 @@ describe('options of the prover node that the prover chart renders', () => {
     },
   );
 
-  it('needs the endpoint from the Secret for the private route', async () => {
+  it('takes the endpoint of the private route from the Secret, or its default on the L1 chains that have one', async () => {
     const url = 'https://private.invalid/';
     const { settings } = await readAsNode('schedulerWithPrivateRoute', { RELAYER_PRIVATE_RPC_URL: url });
     expect(settings!.sender).toMatchObject({ route: { type: 'private' } });
     expect(settings!.partialProofs).toBeDefined();
     await expect(readAsNode('schedulerWithPrivateRoute')).rejects.toThrow('RELAYER_PRIVATE_RPC_URL');
+    const onSepolia = await readAsNode('schedulerWithPrivateRoute', { L1_CHAIN_ID: '11155111' });
+    expect(onSepolia.settings!.sender).toMatchObject({ route: { type: 'private', fast: true } });
   });
 
   it('leaves the partial proofs to the sidecar if its scheduler is off', async () => {

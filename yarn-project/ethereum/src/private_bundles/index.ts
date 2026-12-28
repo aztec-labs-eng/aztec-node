@@ -1,6 +1,7 @@
 export * from './builder_settings.js';
 export * from './bundle.js';
 export * from './exit_planner.js';
+export * from './flashbots.js';
 export {
   L1BundleJournal,
   L1BundleRejectedError,

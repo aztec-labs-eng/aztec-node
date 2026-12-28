@@ -57,7 +57,7 @@ import { getRelayRequestLimits, openRelayRequestDatabase } from './request-store
 import { type FullTxSource, RelayRequestTracker } from './request-tracker.js';
 import type { RelayScreeningConfig } from './screening-config.js';
 import { ScreeningService } from './screening-service.js';
-import type { RelaySenderConfig } from './sender-config.js';
+import { type RelaySenderConfig, describeRelayRoute } from './sender-config.js';
 import { type RelayerSettings, resolveRelayerAccounts } from './settings.js';
 import { SettlementTracker } from './settlement-tracker.js';
 import { SettlementWorker } from './settlement-worker.js';
@@ -385,6 +385,12 @@ export function createRelayer(
   const checkKeyStore = (reloaded: KeystoreManager) => {
     resolveRelayerAccounts(config, reloaded);
   };
+
+  const route = settings.sender?.route;
+  log.info(describeRelayRoute(route), {
+    route: route?.type ?? 'none',
+    fast: route?.type === 'private' ? route.fast : undefined,
+  });
 
   return new RelayerService({
     settings,

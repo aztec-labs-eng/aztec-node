@@ -55,11 +55,11 @@ export type RelayerConfig = {
   /** L1 accounts that send the transactions of the relayer and sign with the node's Web3Signer. */
   relayerPublisherAddresses?: EthAddress[];
   /** How the relayer sends the transactions that execute requests. */
-  relayerExecutionRoute?: RelayRouteType;
-  /** URL of the private endpoint. Can hold credentials. */
+  relayerExecutionRoute: RelayRouteType;
+  /** URL of the private endpoint. Can hold credentials. Defaults to the relay of Flashbots, on the L1 chains that it has. */
   relayerPrivateRpcUrl?: SecretValue<string>;
-  /** Whether the private endpoint can share the transactions with more builders and searchers. */
-  relayerPrivateRpcFast: boolean;
+  /** Whether the private endpoint can share the transactions with more builders and searchers. It can if it is not set. */
+  relayerPrivateRpcFast?: boolean;
   /** Least that the relayer has to earn with an execution, in wei. */
   relayerMinProfitWei?: bigint;
   /** When the relayer can execute a request. */
@@ -189,20 +189,23 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     description:
       "How to send the transactions that execute requests: 'private' for only to RELAYER_PRIVATE_RPC_URL, 'ordinary' for " +
       "through the L1 RPC of the node, which is not available on mainnet, or 'none' to only settle requests and collect " +
-      'what the relayer is owed. Required to run a relayer.',
-    parseEnv: enumConfigHelper([...RELAY_ROUTE_TYPES], 'private').parseEnv,
+      'what the relayer is owed.',
+    ...enumConfigHelper<RelayRouteType>([...RELAY_ROUTE_TYPES], 'private'),
   },
   relayerPrivateRpcUrl: {
     env: 'RELAYER_PRIVATE_RPC_URL',
-    description: 'URL of a private endpoint with eth_sendPrivateTransaction. Required for the private route.',
+    description:
+      'URL of a private endpoint with eth_sendPrivateTransaction, for the private route. Defaults to the relay of ' +
+      'Flashbots on mainnet and Sepolia, and is required on other L1 chains.',
     ...secretStringConfigHelper(),
   },
   relayerPrivateRpcFast: {
     env: 'RELAYER_PRIVATE_RPC_FAST',
     description:
       'Whether to ask the private endpoint for the fast mode of Flashbots Protect, which shares each transaction ' +
-      'with all registered builders and with searchers in secure enclaves.',
-    ...booleanConfigHelper(false),
+      'with all registered builders and with searchers in secure enclaves. True for the private route if it is not set.',
+    // Not marked as a boolean, so that its flag takes a value and can turn it off.
+    parseEnv: booleanConfigHelper().parseEnv,
   },
   relayerMinProfitWei: {
     env: 'RELAYER_MIN_PROFIT_WEI',

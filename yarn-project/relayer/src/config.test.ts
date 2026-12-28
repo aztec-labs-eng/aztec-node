@@ -1,4 +1,5 @@
 import type { L1Builder, L1BuilderUse } from '@aztec-labs/ethereum/private-bundles';
+import { pick } from '@aztec-labs/foundation/collection';
 import { SecretValue, getConfigFromMappings, getDefaultConfig } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { inspect } from '@aztec-labs/foundation/inspect';
@@ -15,7 +16,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import type { Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
-import { mainnet, sepolia } from 'viem/chains';
+import { foundry, mainnet, sepolia } from 'viem/chains';
 
 import {
   type RelayerAccountSourceConfig,
@@ -503,6 +504,18 @@ describe('relayer configuration', () => {
     const privateUrl = 'https://private.example/secret-key';
     const resolve = (overrides: Partial<NodeConfig>) =>
       resolveFromEnv(makeConfig({ relayerPublisherPrivateKeys: [new SecretValue(key)], ...overrides }))!;
+    /** What the node reads for the route if the operator only sets these variables. */
+    const getConfigFromEnv = (env: Record<string, string>) => {
+      const originalEnv = process.env;
+      process.env = env;
+      try {
+        return getConfigFromMappings(
+          pick(relayerConfigMappings, 'relayerExecutionRoute', 'relayerPrivateRpcUrl', 'relayerPrivateRpcFast'),
+        );
+      } finally {
+        process.env = originalEnv;
+      }
+    };
     const privateRoute = (url: string): Partial<NodeConfig> => ({
       relayerExecutionRoute: 'private',
       relayerPrivateRpcUrl: new SecretValue(url),
@@ -510,14 +523,31 @@ describe('relayer configuration', () => {
 
     it('sends only to the private endpoint on mainnet', () => {
       const { sender } = resolve({ l1ChainId: mainnet.id, relayerMinProfitWei: 5n, ...privateRoute(privateUrl) });
-      const route = { type: 'private', url: new SecretValue(privateUrl), fast: false };
-      expect(sender).toEqual({ route, minProfitWei: 5n });
+      expect(sender).toMatchObject({ route: { type: 'private', url: new SecretValue(privateUrl) }, minProfitWei: 5n });
       expect(`${inspect(sender)} ${JSON.stringify(sender!.route)}`).not.toContain('secret-key');
     });
 
-    it('only shares more with others if the operator says so', () => {
-      const { sender } = resolve({ relayerPrivateRpcFast: true, ...privateRoute(privateUrl) });
-      expect(sender!.route).toMatchObject({ type: 'private', fast: true });
+    it.each([
+      [mainnet, 'https://relay.flashbots.net'],
+      [sepolia, 'https://relay-sepolia.flashbots.net'],
+    ])('goes only to Flashbots, in its fast mode, if the operator only sets the profit on $name', (chain, relay) => {
+      const unset = { ...getConfigFromEnv({}), l1ChainId: chain.id, relayerMinProfitWei: 5n };
+      const { route } = resolve(unset).sender!;
+      expect(route).toMatchObject({ type: 'private', url: new SecretValue(relay), fast: true });
+    });
+
+    it('does not execute because of a default', () => {
+      expect(() => resolve({ ...getConfigFromEnv({}), relayerMinProfitWei: undefined })).toThrow(/MIN_PROFIT_WEI/);
+    });
+
+    it.each([
+      ['true', true],
+      ['false', false],
+      ['0', false],
+      ['', true],
+    ])('shares the transactions with more, unless the operator turns that off: "%s"', (value, fast) => {
+      const { route } = resolve(getConfigFromEnv({ RELAYER_PRIVATE_RPC_FAST: value })).sender!;
+      expect(route).toMatchObject({ type: 'private', fast });
     });
 
     it('sends as the operator says on other networks', () => {
@@ -561,17 +591,20 @@ describe('relayer configuration', () => {
     });
 
     it.each<[string, Partial<NodeConfig>, RegExp]>([
-      ['no route', { relayerExecutionRoute: undefined }, /RELAYER_EXECUTION_ROUTE/],
-      ['no route on mainnet', { l1ChainId: mainnet.id, relayerExecutionRoute: undefined }, /RELAYER_PRIVATE_RPC_URL/],
       ['the ordinary route on mainnet', { l1ChainId: mainnet.id }, /not available on mainnet/],
       [
         'the ordinary route on mainnet with a private endpoint',
         { l1ChainId: mainnet.id, relayerPrivateRpcUrl: new SecretValue(privateUrl) },
         /not available on mainnet/,
       ],
-      ['a private route without an endpoint', { relayerExecutionRoute: 'private' }, /RELAYER_PRIVATE_RPC_URL/],
+      [
+        'a private route without an endpoint on another chain',
+        { relayerExecutionRoute: 'private', l1ChainId: foundry.id },
+        /RELAYER_PRIVATE_RPC_URL/,
+      ],
       ['an endpoint that is not used', { relayerPrivateRpcUrl: new SecretValue(privateUrl) }, /no effect/],
       ['the fast mode of an endpoint that is not used', { relayerPrivateRpcFast: true }, /RPC_FAST has no effect/],
+      ['turning off the fast mode of no endpoint', { relayerPrivateRpcFast: false }, /RPC_FAST has no effect/],
       ['an endpoint that is not a URL', privateRoute('secret-key'), /not an HTTP URL/],
       ['an endpoint with a password', privateRoute('https://user:secret-key@private.example'), /password/],
       ['an insecure endpoint on mainnet', { l1ChainId: mainnet.id, ...privateRoute('http://a/secret-key') }, /https/],

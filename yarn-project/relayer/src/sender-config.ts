@@ -1,5 +1,6 @@
+import { getFlashbotsRelayUrl } from '@aztec-labs/ethereum/private-bundles';
 import { getEndpointUrlProblem, getPrivateEndpointUrlProblem } from '@aztec-labs/ethereum/private-endpoint';
-import type { EnvVar, SecretValue } from '@aztec-labs/foundation/config';
+import { type EnvVar, SecretValue } from '@aztec-labs/foundation/config';
 import { mainnet } from 'viem/chains';
 
 import type { RelayerConfig, RelayerL1Config } from './config.js';
@@ -10,6 +11,17 @@ export type RelayRoute =
   | { type: 'ordinary' }
   /** With `fast`, the endpoint can share the transactions with more builders and searchers. */
   | { type: 'private'; url: SecretValue<string>; fast: boolean };
+
+/** Says where the executions go, for the logs. Does not have the URL, which can hold credentials. */
+export function describeRelayRoute(route: RelayRoute | undefined): string {
+  if (!route) {
+    return 'The relayer does not execute requests, and only collects what it is owed';
+  }
+  if (route.type === 'ordinary') {
+    return 'The relayer sends executions through the L1 RPC of the node, where everyone can see them';
+  }
+  return `The relayer sends executions only to a private endpoint, ${route.fast ? 'in' : 'without'} the fast mode`;
+}
 
 /** How the relayer sends executions, and which ones are worth it. */
 export type RelaySenderConfig = {
@@ -39,7 +51,8 @@ export function resolveRelaySenderConfig(
   }
   if (minProfitWei === undefined) {
     throw new RelayerConfigError(
-      'set RELAYER_MIN_PROFIT_WEI to the least that an execution has to earn. With 0, it only has to cover its costs.',
+      'set RELAYER_MIN_PROFIT_WEI to the least that an execution has to earn. With 0, it only has to cover its costs. To ' +
+        "only collect what the relayer is owed, set RELAYER_EXECUTION_ROUTE to 'none' instead.",
     );
   }
   if (minProfitWei < 0n) {
@@ -68,34 +81,30 @@ function resolveRoute({
   l1RpcUrls,
   l1DebugRpcUrls,
 }: RelayRouteConfig): RelayRoute | undefined {
-  const isMainnet = l1ChainId === mainnet.id;
-  if (type === undefined) {
-    throw new RelayerConfigError(
-      isMainnet
-        ? "set RELAYER_EXECUTION_ROUTE to 'private', and RELAYER_PRIVATE_RPC_URL to a private endpoint."
-        : "set RELAYER_EXECUTION_ROUTE to 'private' or 'ordinary', or to 'none' to only collect what the relayer is owed.",
-    );
-  }
-  if (type === 'ordinary' && isMainnet) {
+  if (type === 'ordinary' && l1ChainId === mainnet.id) {
     throw new RelayerConfigError(
       "RELAYER_EXECUTION_ROUTE is 'ordinary', which is not available on mainnet, where others would copy the " +
-        "transactions. Set it to 'private', and RELAYER_PRIVATE_RPC_URL to a private endpoint.",
+        "transactions. Remove it to use the 'private' route.",
     );
   }
   if (type !== 'private') {
-    const unused = url ? 'RELAYER_PRIVATE_RPC_URL' : fast ? 'RELAYER_PRIVATE_RPC_FAST' : undefined;
+    const unused = url ? 'RELAYER_PRIVATE_RPC_URL' : fast !== undefined ? 'RELAYER_PRIVATE_RPC_FAST' : undefined;
     if (unused) {
       throw new RelayerConfigError(`${unused} has no effect if RELAYER_EXECUTION_ROUTE is '${type}'.`);
     }
     return type === 'none' ? undefined : { type };
   }
 
-  if (!url) {
-    throw new RelayerConfigError("RELAYER_EXECUTION_ROUTE is 'private', so set RELAYER_PRIVATE_RPC_URL.");
+  const endpointUrl = url?.getValue() || getFlashbotsRelayUrl(l1ChainId);
+  if (!endpointUrl) {
+    throw new RelayerConfigError(
+      "RELAYER_EXECUTION_ROUTE is 'private', and there is no default endpoint for this L1 chain. Set " +
+        "RELAYER_PRIVATE_RPC_URL, or set the route to 'ordinary', or to 'none' to only collect what the relayer is owed.",
+    );
   }
-  const problem = getPrivateEndpointUrlProblem(url.getValue(), { l1ChainId, l1RpcUrls, l1DebugRpcUrls });
+  const problem = getPrivateEndpointUrlProblem(endpointUrl, { l1ChainId, l1RpcUrls, l1DebugRpcUrls });
   if (problem) {
     throw new RelayerConfigError(`RELAYER_PRIVATE_RPC_URL ${problem}`);
   }
-  return { type, url, fast };
+  return { type, url: new SecretValue(endpointUrl), fast: fast ?? true };
 }

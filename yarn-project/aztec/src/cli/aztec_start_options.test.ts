@@ -116,6 +116,17 @@ describe('aztec_start_options commander integration', () => {
     });
   });
 
+  it('lets a flag of the relayer turn off the fast mode, which is on if nothing says otherwise', () => {
+    const getFast = (...flags: string[]) => {
+      const cmd = buildCommandWith(['RELAYER']);
+      cmd.parse(['node', 'cli', ...flags]);
+      return extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node').relayerPrivateRpcFast;
+    };
+    expect(getFast()).toBeUndefined();
+    expect(getFast('--relayer.relayerPrivateRpcFast', 'false')).toBe(false);
+    expect(getFast('--relayer.relayerPrivateRpcFast', 'true')).toBe(true);
+  });
+
   it('parses array values for comma-separated flags', () => {
     const cmd = buildCommandWith(['ETHEREUM']);
     cmd.parse(['node', 'cli', '--l1-rpc-urls', 'http://a, http://b']);

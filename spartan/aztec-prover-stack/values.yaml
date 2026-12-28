@@ -45,7 +45,7 @@ node:
     #   enabled: true
     #   vaultAddress: ""
     #   payeeAddress: ""
-    #   executionRoute: "" # private, ordinary or none
+    #   executionRoute: "" # Optional. private by default, ordinary or none
     #   minProfitWei: ""
     #   publisherKeyIndexStart: 0
     #   publisherCount: 2

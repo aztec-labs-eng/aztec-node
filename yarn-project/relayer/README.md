@@ -19,9 +19,9 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_PAYEE_ADDRESS` | `--relayer.relayerPayeeAddress` | `relayer.payee` | Required. L1 address that receives what the relayer earns |
 | `RELAYER_PUBLISHER_PRIVATE_KEYS` | `--relayer.relayerPublisherPrivateKeys` | `relayer.publisher` | Comma-separated |
 | `RELAYER_PUBLISHER_ADDRESSES` | `--relayer.relayerPublisherAddresses` | `relayer.publisher` | Comma-separated. Sign with `WEB3_SIGNER_URL` |
-| `RELAYER_EXECUTION_ROUTE` | `--relayer.relayerExecutionRoute` | | Required. `private`, `ordinary` or `none`. Cannot be `ordinary` on mainnet. See [Routes](#routes) |
-| `RELAYER_PRIVATE_RPC_URL` | `--relayer.relayerPrivateRpcUrl` | | Required for the `private` route, and rejected for the others |
-| `RELAYER_PRIVATE_RPC_FAST` | `--relayer.relayerPrivateRpcFast` | | `true` for the fast mode of Flashbots Protect, which [shares the transactions with more](#fast-mode). `false` by default, and rejected for the other routes |
+| `RELAYER_EXECUTION_ROUTE` | `--relayer.relayerExecutionRoute` | | `private` by default, `ordinary` or `none`. Cannot be `ordinary` on mainnet. See [Routes](#routes) |
+| `RELAYER_PRIVATE_RPC_URL` | `--relayer.relayerPrivateRpcUrl` | | Endpoint of the `private` route, and rejected for the others. The relay of Flashbots by default on mainnet and Sepolia. Required on other L1 chains |
+| `RELAYER_PRIVATE_RPC_FAST` | `--relayer.relayerPrivateRpcFast` | | `true` by default for the `private` route: the fast mode of Flashbots Protect, which [shares the transactions with more](#fast-mode). Set it to `false` to turn that off. Rejected for the other routes |
 | `RELAYER_MIN_PROFIT_WEI` | `--relayer.relayerMinProfitWei` | | Required, except with the route `none`. Least that an execution has to earn after its gas and that of its settlement, in wei. See [What is worth it](#what-is-worth-it) |
 | `RELAYER_EXECUTION_TIMING` | `--relayer.relayerExecutionTiming` | | `l1-checkpoint` by default. `l2-block` and `mempool` execute earlier, and others can then make the relayer lose money. See [When a request is executed](#when-a-request-is-executed) |
 | `RELAYER_MAX_IN_FLIGHT_WEI` | `--relayer.relayerMaxInFlightWei` | | Required with the timings `l2-block` and `mempool`, and advisable with `l1-checkpoint`, which has no limit without it. Most that the relayer can have committed to executions at once, in wei. It is not a limit on what it can lose over time. See [What the relayer has in flight](#what-the-relayer-has-in-flight) |
@@ -540,9 +540,11 @@ The `L1RelaySender` chooses the account and the fees, decides if a call is worth
 
 | `RELAYER_EXECUTION_ROUTE` | Where the transactions go |
 |---|---|
-| `private` | Only to `RELAYER_PRIVATE_RPC_URL`, which has to have the API of [Flashbots Protect](https://docs.flashbots.net/flashbots-protect/overview) |
+| `private`, the default | Only to `RELAYER_PRIVATE_RPC_URL`, which has to have the API of [Flashbots Protect](https://docs.flashbots.net/flashbots-protect/overview) |
 | `ordinary` | To the L1 RPC of the node, where everyone can see them. Not available on mainnet, since anyone can copy the call, be first and earn the payment |
 | `none` | The relayer does not execute requests. It still settles and collects what it is owed, for which it needs its accounts |
+
+**If you set neither the route nor the endpoint, executions go to Flashbots Protect in its [fast mode](#fast-mode).** The endpoint is then the [relay of Flashbots](https://docs.flashbots.net/flashbots-auction/advanced/rpc-endpoint): `https://relay.flashbots.net` on mainnet, and `https://relay-sepolia.flashbots.net` on Sepolia. Other L1 chains have no default, so the node does not start there without an endpoint or another route. Nothing is executed just because of a default: without `RELAYER_MIN_PROFIT_WEI`, the node does not start either. When the node starts, its log says the route and whether it is fast.
 
 The private endpoint gets each transaction with `eth_sendPrivateTransaction`, never with `eth_sendRawTransaction`. An ordinary RPC does not have the first method, so a wrong URL makes the request fail instead of showing the transaction to everyone. For the same reason, the URL cannot have the host and port of one of the `ETHEREUM_HOSTS` or `ETHEREUM_DEBUG_HOSTS`. On mainnet it has to use `https`. The request asks to include the transaction only in the next block, and to show nothing but its hash to searchers.
 
@@ -554,10 +556,12 @@ Whoever sees the call before it is mined can copy it and earn the payment. `RELA
 
 | `RELAYER_PRIVATE_RPC_FAST` | Who sees the call | Who sees only its hash |
 |---|---|---|
-| `false`, the default | Flashbots and its block builder | Searchers |
-| `true` | Flashbots, **all the builders that it has registered**, and searchers that run in secure enclaves (TEEs). These searchers see everything but the signature, also of the transactions that failed | The other searchers |
+| `true`, the default | Flashbots, **all the builders that it has registered**, and searchers that run in secure enclaves (TEEs). These searchers see everything but the signature, also of the transactions that failed | The other searchers |
+| `false` | Flashbots and its block builder | Searchers |
 
-The fast mode reaches more blocks, since the transaction can be in the block of any of those builders. You then trust all of them not to copy the call or show it to others. Without it, a transaction only gets mined when Flashbots builds the block, so it can take more tries. An endpoint of someone else decides what this setting does, if anything.
+The fast mode reaches more blocks, since the transaction can be in the block of any of those builders. You then trust all of them not to copy the call or show it to others. Without it, a transaction only gets mined when Flashbots builds the block, so it can take more tries. **To turn it off, set `RELAYER_PRIVATE_RPC_FAST` to `false`.** An endpoint of someone else decides what this setting does, if anything.
+
+It also changes the MEV refunds. If a searcher earns something from a transaction, Flashbots gives back 50% of it in the fast mode and 90% without it, and the rest goes to the block.
 
 ### What is worth it
 
