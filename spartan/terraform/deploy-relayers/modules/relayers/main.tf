@@ -155,6 +155,12 @@ resource "helm_release" "operator_b" {
       )
       error_message = "With agents, STOP_TIME must be in the future, and at most ${var.MAX_HOURS} hours from now."
     }
+
+    # The time of the plan stays in a saved plan. This one is only known when it is applied, which can be much later.
+    precondition {
+      condition     = var.AGENTS == 0 || timecmp(var.STOP_TIME, timestamp()) > 0
+      error_message = "STOP_TIME has passed since the plan was made, so the agents cannot start. Make another plan."
+    }
   }
 
   depends_on = [helm_release.relay_testing]
