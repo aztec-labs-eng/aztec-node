@@ -17,10 +17,10 @@ A bundle can also have the blob transaction with the checkpoint proposal that it
 
 ## Rules
 
-- **An exit never goes to a public RPC**, whatever the endpoints answer. The transports only know the private endpoints, do not follow redirects, and never retry. The proof can go to a public RPC.
+- **An exit never goes to a public RPC**, whatever the endpoints answer. The transports only know the private endpoints, do not follow redirects, and do not retry. The proof can go to a public RPC.
 - **The proof is required, and an exit can only be left out.** The exits go in `droppingTxHashes`: the builder may leave them out but not let them revert, so the account of one that fails pays nothing ([what builders promise](#what-builders-promise)). An exit alone is required too. No transaction goes in `revertingTxHashes`, where one that fails would be mined and paid for.
 - **A bundle always has a target block.** Builders can take one without it, or with 0, as valid for any block, so the transports do not send it.
-- **Only what a journal has can be sent, and once.** The journal has the target block, its parent and the IDs of all the endpoints before the first request. After a restart nothing is sent again, even if the settings have other endpoints.
+- **Only what a journal has can be sent, and once.** The journal has the target block, its parent and the IDs of all the endpoints before the first request. After a restart nothing is sent again, even if the settings have other endpoints. The one exception is below the transports: if an endpoint answers with HTTP 421, the HTTP client can repeat the same request to the same endpoint.
 - **All the endpoints get the same bytes**: the same transactions, target block and `droppingTxHashes`. One that cannot have the bundle does not get another one.
 - **Nothing is signed that no endpoint can have.** `getEndpointsFor` says before that which ones can, by their uses, what they support, and the size.
 
@@ -93,7 +93,7 @@ The node does not start if:
 
 These need other settings of the node, so they are only checked if something uses the builders:
 
-- On mainnet, a URL has to use `https`. It cannot be on the same server as one of the `ETHEREUM_HOSTS`.
+- On mainnet, a URL has to use `https`. It cannot be on the same server as one of the `ETHEREUM_HOSTS` or `ETHEREUM_DEBUG_HOSTS`.
 - The key that signs the requests cannot be the one of an account that sends transactions.
 
 ### What builders promise

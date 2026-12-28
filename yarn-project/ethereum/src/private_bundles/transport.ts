@@ -45,7 +45,8 @@ export type OfferShape = {
 
 /**
  * Takes an offer to private endpoints, for one block. It does not choose, sign or price transactions, and neither retries
- * nor sends anything elsewhere. What to do after a miss is up to its caller, with two limits:
+ * nor sends anything elsewhere. Only the HTTP client can repeat a request, the same one to the same endpoint, if that
+ * answers with HTTP 421. What to do after a miss is up to the caller, with two limits:
  * - The exits must never go to a public RPC. The proof can.
  * - Any transaction of the offer can still be mined until its nonce is used, so another one for the same proof or exit has
  *   to use the same account and nonce.

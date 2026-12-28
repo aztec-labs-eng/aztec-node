@@ -29,8 +29,8 @@ const errorSchema = z.object({ code: z.number().int() });
 export type BundleRequestBody = { jsonrpc: '2.0'; id: number; method: 'eth_sendBundle'; params: [object] };
 
 /**
- * Sends requests with `eth_sendBundle` to one endpoint, as BuilderNet documents it, and says what it answered. Each request
- * is sent once.
+ * Sends requests with `eth_sendBundle` to one endpoint, as BuilderNet documents it, and says what it answered. It does not
+ * retry, but the HTTP client can repeat a request to the same endpoint after HTTP 421.
  */
 export class BuilderNetClient {
   public readonly id: string;
