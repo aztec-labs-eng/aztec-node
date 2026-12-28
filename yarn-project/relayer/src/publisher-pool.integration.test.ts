@@ -188,7 +188,7 @@ describeWithAnvil('RelayPublisherPool', () => {
       maxFeePerGas: 10n ** 11n,
       maxPriorityFeePerGas: 1n,
       target: { blockNumber: BigInt(await cheatCodes.blockNumber()) + 1n },
-      provider: 'test',
+      endpointIds: ['TEST'],
       ...overrides,
     });
 

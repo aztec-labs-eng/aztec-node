@@ -84,20 +84,29 @@ The metrics `aztec.relayer.in_flight.*` say how much is committed, and `aztec.re
 3. Keep the data directory. What is still open there goes on counting, and what was lost stops counting once its request is proven or can no longer be included.
 4. Replace the metrics `aztec.relayer.exposure.amount` and `aztec.relayer.exposure.outcome_count` in dashboards and alerts with `aztec.relayer.in_flight.*`. Nothing replaces the status `lost`. `aztec.relayer.execution.outcome_count` and `aztec.relayer.execution.cost` have the reverts and what they cost.
 
-### `RELAYER_PROOF_BUNDLES_ENABLED` offers each proof to a builder with a relay request that waits for it (experimental)
+### `RELAYER_PROOF_BUNDLES_ENABLED` offers each proof to L1 builders with a relay request that waits for it (experimental)
 
-A node that runs both a relayer and a prover can now try to put a proof and one execution that needs it in the same L1 block, instead of one block apart. It offers both transactions once to an endpoint of BuilderNet, as a private bundle. If they do not land, the prover sends the proof as usual, with the same account and nonce, and the relayer executes the request afterwards. It is off by default, and then the prover and the relayer work as before. **It was never tried with a real builder.**
+A node that runs both a relayer and a prover can now try to put a proof and one execution that needs it in the same L1 block, instead of one block apart. It offers both transactions once to one or more builders, as a private bundle, to all of them at the same time. If they do not land, the prover sends the proof as usual, with the same account and nonce, and the relayer executes the request afterwards. It is off by default, and then the prover and the relayer work as before. **It was never tried with a real builder.**
 
 | Environment variable | CLI flag | Value |
 |---|---|---|
-| `RELAYER_PROOF_BUNDLES_ENABLED` | `--relayer.relayerProofBundlesEnabled` | Whether to offer these bundles. Defaults to `false`. Needs `ENABLE_PROVER_NODE` in the same node, a prover that publishes its proofs, and an execution route other than `none`. Does not work with `RELAYER_SCREENING_METHOD=trace`. |
-| `RELAYER_PROOF_BUNDLES_URL` | `--relayer.relayerProofBundlesUrl` | URL of the endpoint, which has to support `eth_sendBundle` with `droppingTxHashes`. The relay of Flashbots does not. Required if they are enabled. |
-| `RELAYER_PROOF_BUNDLES_AUTH_KEY` | `--relayer.relayerProofBundlesAuthKey` | Private key that signs the requests to the endpoint. Use a new one, which no account of the node has. It needs no ETH. Required if they are enabled. |
+| `RELAYER_PROOF_BUNDLES_ENABLED` | `--relayer.relayerProofBundlesEnabled` | Whether to offer these bundles. Defaults to `false`. Needs `ENABLE_PROVER_NODE` in the same node, a prover that publishes its proofs, an execution route other than `none`, and a builder with the `joint` use. Does not work with `RELAYER_SCREENING_METHOD=trace`. |
 | `RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE` | `--relayer.relayerProofBundlesMinWindowShare` | Part of the proof submission window that has to be left to offer a proof that the node has to send, from 0 to 1. With less time, it is sent as usual at once. Defaults to `0.25`. |
+
+These environment variables have the builders. They have no CLI flags, since their names have the IDs that you choose. The node does not start if one is missing or misspelled, or if two builders are on the same server. The list alone sends nothing.
+
+| Environment variable | Value |
+|---|---|
+| `L1_BUILDER_IDS` | Comma-separated IDs that you choose for the builders, such as `BUILDERNET`. In capital letters, digits and underscores. They are the only thing about a builder in the logs |
+| `L1_BUILDER_<ID>_URL` | Required. URL of its endpoint, which has to support `eth_sendBundle` as BuilderNet documents it. Can hold credentials |
+| `L1_BUILDER_<ID>_AUTH_KEY` | Required. A new private key, which no account of the node has. It only signs the requests to the builder, and needs no ETH |
+| `L1_BUILDER_<ID>_USES` | Required. What the builder can get, separated by commas: `joint` for proofs with exits, `proof` for a proof alone, `exit` for an exit alone, `proposal` for the checkpoint proposal that a proof needs. **Only `joint` has an effect for now** |
+| `L1_BUILDER_<ID>_DROPPING_TX_HASHES` | Whether the builder supports `droppingTxHashes`, to leave out an exit that fails. `false` by default. `joint` and `proposal` need it. The relay of Flashbots does not support it |
+| `L1_BUILDER_<ID>_BLOBS` | Whether the builder takes blob transactions with their blobs. `false` by default. `proposal` needs it |
 
 After a miss, the proof is sent up to three L1 slots later than without bundles, and with higher fees. The prover stops waiting at once if there is another proof that it has to send. A builder that keeps an execution and mines it before its proof makes the relayer pay for one transaction that reverts. The prover keeps its attempts in two new directories of `DATA_DIRECTORY`, `private-proof-attempts` and `l1-bundle-journal`. Keep them when you move or resync the node, and also if you turn the bundles off: the prover still reads them, so that its next proofs replace what a builder could have. After a bundle that misses and whose proof nobody needs any more, one account of the prover sends no optional proofs until the next proof that the node has to send.
 
-The metrics `aztec.prover_node.private_proof_attempt.count` and `aztec.relayer.exit_plan.count` say how it goes. In the `aztec-prover-stack` chart, the URL and the key have to be in a Kubernetes Secret.
+The metrics `aztec.prover_node.private_proof_attempt.count` and `aztec.relayer.exit_plan.count` say how it goes. In the `aztec-prover-stack` chart, the URLs and the keys of the builders have to be in a Kubernetes Secret.
 
 **Migration**: none. Nothing changes unless `RELAYER_PROOF_BUNDLES_ENABLED` is set.
 

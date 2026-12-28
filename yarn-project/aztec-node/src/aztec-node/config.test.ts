@@ -13,8 +13,28 @@ import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 import {
   aztecNodeConfigMappings,
   createKeyStoreForValidator,
+  getConfigEnvVars,
   resolveNodeWorldStateHistoryRetention,
 } from './config.js';
+
+describe('getConfigEnvVars', () => {
+  const originalEnv = process.env;
+
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it('has the L1 builders of the operator', () => {
+    process.env = {
+      ...originalEnv,
+      L1_BUILDER_IDS: 'SOME',
+      L1_BUILDER_SOME_URL: 'https://builder.example',
+      L1_BUILDER_SOME_AUTH_KEY: generatePrivateKey(),
+      L1_BUILDER_SOME_USES: 'proof',
+    };
+    expect(getConfigEnvVars().l1Builders).toMatchObject([{ id: 'SOME', uses: ['proof'] }]);
+  });
+});
 
 describe('resolveNodeWorldStateHistoryRetention', () => {
   // Proof submission window of (2 + 1) * 32 = 96 checkpoints, as in the bench-10tps environment.

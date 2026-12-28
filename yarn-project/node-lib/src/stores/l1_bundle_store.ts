@@ -5,7 +5,7 @@ import { JsonRecords } from './json_records.js';
 
 /** Keeps the bundles of an L1BundleJournal in a key-value store. */
 export class L1BundleStore implements IL1BundleStore {
-  public static readonly SCHEMA_VERSION = 1;
+  public static readonly SCHEMA_VERSION = 2;
 
   private readonly bundles: JsonRecords<L1Bundle>;
 

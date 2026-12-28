@@ -1,6 +1,7 @@
 import type { L1Bundle } from '@aztec-labs/ethereum/private-bundles';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { mkdtemp, readFile, readdir, rm } from 'fs/promises';
+import { DATABASE_VERSION_FILE_NAME } from '@aztec-labs/stdlib/database-version/manager';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { type Hex, numberToHex } from 'viem';
@@ -22,8 +23,10 @@ const makeBundle = (id: string): L1Bundle => {
   return {
     id,
     l1ChainId: 31337,
-    provider: 'test',
+    endpointIds: ['A', 'B'],
     targetBlockNumber: 10n,
+    parent: { number: 9n, hash: makeHash(9) },
+    proposal: { hash: makeHash(5), sender: EthAddress.random(), nonce: 3, blobVersionedHashes: [makeHash(6)] },
     transactions: [
       { ...fields, role: 'proof', hash: makeHash(1), sender: EthAddress.random() },
       { ...fields, role: 'exit', hash: makeHash(2), sender: EthAddress.random() },
@@ -86,6 +89,21 @@ describe('L1BundleStore', () => {
     const invalid = { ...makeBundle('b'), transactions: [{ ...proof, hash }] };
     await expect(store!.saveBundles([makeBundle('c'), invalid])).rejects.toThrow();
     await expect(store!.loadBundles()).resolves.toEqual([bundle]);
+  });
+
+  it('does not open or reset a store with an earlier schema version', async () => {
+    const bundle = makeBundle('a');
+    await (await open()).saveBundles([bundle]);
+    await store!.close();
+    store = undefined;
+    const [storeDirectory] = await readdir(dataDirectory);
+    const versionFile = join(dataDirectory, storeDirectory, DATABASE_VERSION_FILE_NAME);
+    const version = await readFile(versionFile);
+    await writeFile(versionFile, JSON.stringify({ schemaVersion: 1, rollupAddress: EthAddress.ZERO.toString() }));
+    await expect(open()).rejects.toThrow();
+
+    await writeFile(versionFile, version);
+    await expect((await open()).loadBundles()).resolves.toEqual([bundle]);
   });
 
   it('needs a data directory', async () => {

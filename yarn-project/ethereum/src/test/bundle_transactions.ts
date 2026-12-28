@@ -1,8 +1,11 @@
 import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
 
+import { Blob } from '@aztec-labs/blob-lib';
 import { type Hex, concat, getAbiItem, keccak256, toFunctionSelector } from 'viem';
 import type { PrivateKeyAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
+
+import { computeSignedTransactionHash, serializeSignedTransaction } from '../blob_tx.js';
 
 const selector = toFunctionSelector(getAbiItem({ abi: RollupAbi, name: 'submitEpochRootProof' }));
 
@@ -25,4 +28,29 @@ export async function signBundleTransaction(
     ...overrides,
   } as Parameters<PrivateKeyAccount['signTransaction']>[0]);
   return { hash: keccak256(serializedTransaction), serializedTransaction };
+}
+
+/** Signs a blob transaction as a proposer would, with its blobs, or without them as a mined block has it. */
+export async function signProposal(
+  account: PrivateKeyAccount,
+  { withBlobs = true, nonce = 0, blob = new Uint8Array(131072).fill(1) } = {},
+): Promise<{ hash: Hex; serializedTransaction: Hex }> {
+  const kzg = Blob.getViemKzgInstance();
+  const transaction = {
+    type: 'eip4844' as const,
+    chainId: foundry.id,
+    nonce,
+    to: '0x00000000000000000000000000000000000000aa' as const,
+    gas: 200_000n,
+    maxFeePerGas: 10n ** 11n,
+    maxPriorityFeePerGas: 1n,
+    maxFeePerBlobGas: 10n,
+    blobs: [blob],
+    kzg,
+    ...(withBlobs ? {} : { sidecars: false as const }),
+  };
+  const serializedTransaction = await account.signTransaction(transaction, {
+    serializer: serializeSignedTransaction,
+  });
+  return { hash: computeSignedTransactionHash(serializedTransaction), serializedTransaction };
 }

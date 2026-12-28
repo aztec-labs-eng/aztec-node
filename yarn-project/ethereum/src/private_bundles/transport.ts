@@ -1,33 +1,87 @@
 import type { Hex } from 'viem';
 
-import type { RecordedL1Bundle } from './l1_bundle_journal.js';
+import type { RecordedOffer } from './offer.js';
 
 /**
- * What an endpoint did with a bundle. **None of these says whether anything will be mined**, which only L1 can:
- * - `accepted`: it said that it got the bundle. It may still drop it, or never look at it.
- * - `refused`: it surely did not take the bundle, or never got it. The proof can go another way at once.
- * - `unknown`: anything else, such as no answer in time. The bundle may be on its way.
+ * What an endpoint did with an offer. **None of these says whether anything will be mined**, which only L1 can:
+ * - `accepted`: it said that it got the offer. It may still drop it, or never look at it.
+ * - `refused`: it said that it did not take the offer, which it has seen.
+ * - `unknown`: anything else, such as no answer in time. The offer may be on its way.
+ * - `skipped`: nothing was sent to it.
  */
-export type BundleDelivery =
-  | { status: 'accepted'; bundleHash: Hex }
-  | { status: 'refused'; reason: string }
-  | { status: 'unknown'; reason: string };
+export type EndpointDelivery = {
+  endpointId: string;
+  status: 'accepted' | 'refused' | 'unknown' | 'skipped';
+  reason?: string;
+  /** Hash that the endpoint gave to the bundle. */
+  bundleHash?: Hex;
+  /** When the request started, from which the endpoint may have the offer. Unset if nothing was sent. */
+  sentAtMs?: number;
+  /** When it answered, or when the wait for its answer ended. */
+  answeredAtMs?: number;
+};
 
 /**
- * Takes a bundle to a private endpoint, for one block. It does not choose, sign or price transactions, and neither retries
+ * What became of an offer, over all of its endpoints:
+ * - `accepted`: some endpoint accepted it.
+ * - `refused`: no endpoint took it, or nothing was sent. The proof can go another way at once.
+ * - `unknown`: none accepted it yet, and some may have it.
+ */
+export type OfferDelivery = {
+  status: 'accepted' | 'refused' | 'unknown';
+  reason?: string;
+  /** What was known of each endpoint by then. Those that had not answered yet are `unknown`. */
+  endpoints: EndpointDelivery[];
+};
+
+/** What an offer has, as far as it matters to choose its endpoints. */
+export type OfferShape = {
+  type: 'proof' | 'exit';
+  hasExits?: boolean;
+  hasProposal?: boolean;
+  /** Length of its calldata, as far as it is known. */
+  dataBytes: number;
+};
+
+/**
+ * Takes an offer to private endpoints, for one block. It does not choose, sign or price transactions, and neither retries
  * nor sends anything elsewhere. What to do after a miss is up to its caller, with two limits:
  * - The exits must never go to a public RPC. The proof can.
- * - Any transaction of the bundle can still be mined until its nonce is used, so another one for the same proof or exit
- *   has to use the same account and nonce.
+ * - Any transaction of the offer can still be mined until its nonce is used, so another one for the same proof or exit has
+ *   to use the same account and nonce.
  */
-export interface PrivateBundleTransport {
-  /** Name of the endpoint for logs and the journal. Not its URL, which can hold credentials. */
-  readonly provider: string;
+export interface PrivateTransport {
+  /** Returns the IDs of the endpoints that can take an offer. Ask before signing it, since not every offer has one. */
+  getEndpointsFor(shape: OfferShape): string[];
 
   /**
-   * Offers a bundle to the endpoint once, and waits for the answer until shortly before the target block. Never throws.
-   * Sends nothing if the bundle was already offered, which is `unknown` whatever the first answer was.
-   * @param targetTimeMs - Earliest time that the target block can have.
+   * Sends an offer once to all of its endpoints at the same time. Resolves once one of them accepts it, or once there is
+   * nothing left to wait for, always shortly before the target block. Never throws. Sends nothing if it was already
+   * offered, which is `unknown` whatever the first outcome was.
+   * @param opts.targetTimeMs - Earliest time that the target block can have.
    */
-  submit(bundle: RecordedL1Bundle, opts: { targetTimeMs: number; signal?: AbortSignal }): Promise<BundleDelivery>;
+  submit(offer: RecordedOffer, opts: { targetTimeMs: number; signal?: AbortSignal }): Promise<OfferDelivery>;
+}
+
+/** Returns the outcome of an offer that was not sent. */
+export function notSent(problem: string, endpoints: EndpointDelivery[] = []): OfferDelivery {
+  return { status: 'refused', reason: `not sent, since ${problem}`, endpoints };
+}
+
+/** Returns the outcome of an offer that something else sent before. */
+export function alreadyOffered(): OfferDelivery {
+  return { status: 'unknown', reason: 'not sent, since it was already offered once', endpoints: [] };
+}
+
+/** Returns what the outcomes of the endpoints mean for the offer. */
+export function toOfferDelivery(endpoints: EndpointDelivery[]): OfferDelivery {
+  if (endpoints.some(({ status }) => status === 'accepted')) {
+    return { status: 'accepted', endpoints };
+  }
+  const status = endpoints.some(({ status }) => status === 'unknown') ? 'unknown' : 'refused';
+  return {
+    status,
+    reason: endpoints.map(({ endpointId, reason }) => `${endpointId}: ${reason}`).join('; '),
+    endpoints,
+  };
 }

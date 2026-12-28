@@ -1,13 +1,14 @@
 import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
+import { PROTECT_ENDPOINT_ID } from '@aztec-labs/ethereum/private-bundles';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Hex, keccak256, numberToHex, recoverMessageAddress, stringToHex } from 'viem';
 
 import type { SignedTransaction } from './publisher-lease.js';
-import { PrivateTransport } from './relay-transport.js';
+import { PrivateRelayTransport } from './relay-transport.js';
 import { FakePrivateEndpoint, type PrivateEndpointBehavior } from './test/fake_private_endpoint.js';
 
-describe('PrivateTransport', () => {
+describe('PrivateRelayTransport', () => {
   const serializedTransaction: Hex = `0x02${'ab'.repeat(300)}`;
   const attempt: L1Attempt = {
     hash: keccak256(serializedTransaction),
@@ -16,7 +17,7 @@ describe('PrivateTransport', () => {
     l1ChainId: 1,
     nonce: 0,
     deployment: { rollupVersion: 1, ledger: '0x01', vault: EthAddress.random() },
-    route: { type: 'private', provider: 'test' },
+    route: { type: 'private', endpointIds: [PROTECT_ENDPOINT_ID] },
     target: { blockNumber: 1234n },
     role: 'execution',
     work: [],
@@ -34,7 +35,7 @@ describe('PrivateTransport', () => {
   const { signal } = new AbortController();
 
   let endpoint: FakePrivateEndpoint;
-  let transport: PrivateTransport;
+  let transport: PrivateRelayTransport;
 
   beforeEach(async () => {
     endpoint = await FakePrivateEndpoint.start();
@@ -43,7 +44,7 @@ describe('PrivateTransport', () => {
 
   afterEach(() => endpoint.stop());
 
-  const makeTransport = (fast = false) => new PrivateTransport({ url: new SecretValue(endpoint.url), fast }, 300);
+  const makeTransport = (fast = false) => new PrivateRelayTransport({ url: new SecretValue(endpoint.url), fast }, 300);
 
   it.each([false, true])('asks for one block and shows only the hash, with the fast mode set to %s', async fast => {
     transport = makeTransport(fast);
@@ -101,7 +102,7 @@ describe('PrivateTransport', () => {
   });
 
   it('does not send anything once the relayer is stopping', async () => {
-    await expect(transport.deliver(signed, AbortSignal.abort())).resolves.toMatchObject({ status: 'unknown' });
+    await expect(transport.deliver(signed, AbortSignal.abort())).resolves.toMatchObject({ status: 'refused' });
     expect(endpoint.requests).toEqual([]);
   });
 

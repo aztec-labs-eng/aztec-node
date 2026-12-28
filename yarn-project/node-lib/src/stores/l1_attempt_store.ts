@@ -6,7 +6,7 @@ import { JsonRecords } from './json_records.js';
 
 /** Keeps the attempts of an L1AttemptJournal in a key-value store. */
 export class L1AttemptStore implements IL1AttemptStore {
-  public static readonly SCHEMA_VERSION = 1;
+  public static readonly SCHEMA_VERSION = 2;
 
   private readonly attempts: JsonRecords<L1Attempt>;
 

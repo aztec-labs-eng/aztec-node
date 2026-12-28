@@ -61,7 +61,7 @@ describe('L1AttemptJournal', () => {
     return {
       hash: numberToHex(0xabc000 + ++hashCount, { size: 32 }),
       deployment: DEPLOYMENT,
-      route: { type: 'private', provider: 'test' },
+      route: { type: 'private', endpointIds: ['TEST'] },
       target: { blockNumber: l1.head.number + 1n, parentHash: l1.head.hash },
       role: 'execute',
       work: workKeys.map(key => ({ key })),

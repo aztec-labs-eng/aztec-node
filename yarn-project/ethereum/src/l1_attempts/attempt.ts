@@ -10,10 +10,10 @@ export type L1AttemptDeployment = {
   vault: EthAddress;
 };
 
-/** How an attempt is sent. The provider is a name for logs, and never a URL, since those can hold credentials. */
+/** How an attempt is sent. A private one has the IDs of all the endpoints that may get it, and never their URLs. */
 export type L1AttemptRoute =
   | { type: 'ordinary'; kind: 'initial' | 'speed-up' | 'cancellation' }
-  | { type: 'private'; provider: string };
+  | { type: 'private'; endpointIds: string[] };
 
 /**
  * Last block in which an attempt is meant to land. If it does not, its nonce can be used for another attempt. The
@@ -120,7 +120,7 @@ export const L1AttemptSchema: ZodFor<L1Attempt> = z.object({
   deployment: z.object({ rollupVersion: z.number().int(), ledger: z.string(), vault: schemas.EthAddress }),
   route: z.discriminatedUnion('type', [
     z.object({ type: z.literal('ordinary'), kind: z.enum(['initial', 'speed-up', 'cancellation']) }),
-    z.object({ type: z.literal('private'), provider: z.string() }),
+    z.object({ type: z.literal('private'), endpointIds: z.array(z.string().min(1)).min(1) }),
   ]),
   target: z.object({ blockNumber: schemas.BigInt, parentHash: optional(L1HashSchema) }),
   bundleIds: optional(z.array(z.string())),

@@ -1,13 +1,11 @@
 import { createExtendedL1Client, getPublicClient } from '@aztec-labs/ethereum/client';
 import { type L1TxUtils, createL1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
-import { type ExitPlanner, createPrivateBundleTransport } from '@aztec-labs/ethereum/private-bundles';
+import { type ExitPlanner, type L1Builder, createPrivateBundleTransport } from '@aztec-labs/ethereum/private-bundles';
 import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { FakeBundleBuilder } from '@aztec-labs/ethereum/test';
 import { BlockNumber, type CheckpointNumber } from '@aztec-labs/foundation/branded-types';
-import { SecretValue } from '@aztec-labs/foundation/config';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Hex } from 'viem';
-import { generatePrivateKey } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
 import { getProverNodeConfigFromEnv } from '../config.js';
@@ -22,6 +20,8 @@ export const TEST_SUBMISSION_WINDOW_MS = 3_600_000;
 export type TestProofPublisherOptions = {
   chain: RollupWithCheckpoints;
   builder: FakeBundleBuilder;
+  /** Settings of all the builders. Defaults to only the one above, for everything. */
+  builders?: L1Builder[];
   /** Without it, there are no private attempts. */
   planner?: ExitPlanner;
   /** Whether the node makes private attempts. It still follows the earlier ones if not. Defaults to true. */
@@ -50,6 +50,7 @@ export class TestProofPublisher {
   public static async start({
     chain,
     builder,
+    builders = [builder.getSettings()],
     planner,
     makesAttempts = true,
     keys,
@@ -74,8 +75,7 @@ export class TestProofPublisher {
     await factory.start();
     const storeConfig = { dataDirectory, dataStoreMapSizeKb: 10_000 };
     const transport = createPrivateBundleTransport({
-      url: new SecretValue(builder.url),
-      authKey: new SecretValue(generatePrivateKey()),
+      builders,
       accounts: factory.getAccounts(),
       l1ChainId: foundry.id,
       l1RpcUrls: [rpcUrl],

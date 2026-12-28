@@ -1,13 +1,18 @@
-import { keccak256, stringToHex } from 'viem';
+import { type Hex, keccak256, stringToBytes } from 'viem';
 import type { PrivateKeyAccount } from 'viem/accounts';
 import { mainnet } from 'viem/chains';
 
+/** Returns what the sender of a request to a private endpoint signs. Slow for a large body, so get it once per body. */
+export function hashEndpointRequest(body: string): Hex {
+  return keccak256(stringToBytes(body));
+}
+
 /**
  * Returns the header that identifies the sender of a request to a private endpoint, as Flashbots defines it. It only holds
- * for that exact body.
+ * for the body of that hash.
  */
-export async function signEndpointRequest(identity: PrivateKeyAccount, body: string): Promise<Record<string, string>> {
-  const signature = await identity.signMessage({ message: keccak256(stringToHex(body)) });
+export async function signEndpointRequest(identity: PrivateKeyAccount, bodyHash: Hex): Promise<Record<string, string>> {
+  const signature = await identity.signMessage({ message: bodyHash });
   return { 'x-flashbots-signature': `${identity.address}:${signature}` };
 }
 
@@ -43,7 +48,7 @@ export function getPrivateEndpointUrlProblem(
 }
 
 /** Returns the host and port of a URL. A host name is the same with a dot at the end. */
-function getServer(url: string): string | undefined {
+export function getServer(url: string): string | undefined {
   const parsed = URL.parse(url);
   return parsed ? `${parsed.hostname.replace(/\.$/, '')}:${parsed.port}` : undefined;
 }

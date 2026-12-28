@@ -18,7 +18,7 @@ const makeAttempt = (hash: number, overrides: Partial<L1Attempt> = {}): L1Attemp
   generation: 1,
   l1ChainId: 31337,
   deployment: { rollupVersion: 7, ledger: '0x1234', vault: EthAddress.random() },
-  route: { type: 'private', provider: 'test' },
+  route: { type: 'private', endpointIds: ['TEST'] },
   target: { blockNumber: 10n, parentHash: makeHash(1) },
   role: 'execute',
   work: [{ key: 'r1', sourceRef: 'source', retired: false }],
@@ -125,19 +125,20 @@ describe('L1AttemptStore', () => {
   });
 
   it.each([
-    ['another schema version', JSON.stringify({ schemaVersion: 2, rollupAddress: EthAddress.ZERO.toString() })],
+    ['an earlier schema version', JSON.stringify({ schemaVersion: 1, rollupAddress: EthAddress.ZERO.toString() })],
     ['an unreadable version', 'not a version'],
   ])('does not open or reset a store with %s', async (_name, content) => {
     const attempt = makeAttempt(1);
     await (await open()).saveAttempts([attempt]);
     const versionFile = await getVersionFile();
+    const version = await readFile(versionFile);
     await store!.close();
     store = undefined;
     await writeFile(versionFile, content);
     await expect(open()).rejects.toThrow();
 
     // With the version fixed, everything is still there.
-    await writeFile(versionFile, JSON.stringify({ schemaVersion: 1, rollupAddress: EthAddress.ZERO.toString() }));
+    await writeFile(versionFile, version);
     await expect((await open()).loadAttempts()).resolves.toEqual([attempt]);
   });
 

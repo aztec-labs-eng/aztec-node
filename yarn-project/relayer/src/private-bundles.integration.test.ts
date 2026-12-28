@@ -1,10 +1,10 @@
 import { getPublicClient } from '@aztec-labs/ethereum/client';
 import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
 import {
-  type BundleDelivery,
   L1BundleJournal,
-  type PrivateBundleTransport,
-  type RecordedL1Bundle,
+  type OfferDelivery,
+  type PrivateTransport,
+  type RecordedOffer,
   createPrivateBundleTransport,
 } from '@aztec-labs/ethereum/private-bundles';
 import {
@@ -20,7 +20,6 @@ import {
   startRecordingRpcServer,
 } from '@aztec-labs/ethereum/test';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
-import { SecretValue } from '@aztec-labs/foundation/config';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -34,7 +33,7 @@ import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { type Hex, bytesToHex, concat, keccak256, numberToHex, slice } from 'viem';
-import { generatePrivateKey, mnemonicToAccount } from 'viem/accounts';
+import { mnemonicToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
 import { RelayPublisherPool } from './publisher-pool.js';
@@ -84,7 +83,7 @@ describeWithAnvil('private bundles of a proof and an exit', () => {
   let pool: RelayPublisherPool;
   let bundles: L1BundleJournal;
   let closeBundles: () => Promise<void>;
-  let transport: PrivateBundleTransport;
+  let transport: PrivateTransport;
   /** What the prover node would have in its own journal, on disk. */
   let proofJournal: Set<string>;
   let exits: Signed[];
@@ -149,8 +148,7 @@ describeWithAnvil('private bundles of a proof and an exit', () => {
     };
     await reconcile();
     transport = createPrivateBundleTransport({
-      url: new SecretValue(builder.url),
-      authKey: new SecretValue(generatePrivateKey()),
+      builders: [builder.getSettings()],
       accounts: [relayer, EthAddress.fromString(prover.address)],
       l1ChainId: foundry.id,
       l1RpcUrls: [rpc.url],
@@ -197,7 +195,7 @@ describeWithAnvil('private bundles of a proof and an exit', () => {
       role: 'execution',
       work: [{ key: workKey }],
       target: { blockNumber: targetBlockNumber },
-      provider: 'buildernet',
+      endpointIds: ['TEST'],
       bundleId,
     });
     const signed = { hash: attempt.hash, serializedTransaction };
@@ -213,15 +211,16 @@ describeWithAnvil('private bundles of a proof and an exit', () => {
     proofJournal.add(proof.hash);
     const recorded = await bundles.record({
       id,
-      provider: transport.provider,
+      endpointIds: ['TEST'],
       targetBlockNumber,
+      parent: { number: targetBlockNumber - 1n, hash: numberToHex(1, { size: 32 }) },
       proof: { ...proof, isRecorded: ({ hash }) => proofJournal.has(hash) },
       exits: [{ ...exit, isRecorded: expected => pool.attempts.hasBundledAttempt(expected) }],
     });
     return { proof, exit, recorded };
   };
 
-  const submit = (recorded: RecordedL1Bundle): Promise<BundleDelivery> =>
+  const submit = (recorded: RecordedOffer): Promise<OfferDelivery> =>
     transport.submit(recorded, { targetTimeMs: Date.now() + 12_000 });
 
   /** Records and sends a bundle, and lets its target block pass without it. */
@@ -316,8 +315,9 @@ describeWithAnvil('private bundles of a proof and an exit', () => {
     const isRecorded = () => true;
     const second = await bundles.record({
       id: 'second',
-      provider: transport.provider,
+      endpointIds: ['TEST'],
       targetBlockNumber,
+      parent: { number: targetBlockNumber - 1n, hash: numberToHex(1, { size: 32 }) },
       proof: { ...next, isRecorded },
       exits: [{ ...early, isRecorded }],
     });

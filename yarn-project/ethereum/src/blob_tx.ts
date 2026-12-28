@@ -7,6 +7,7 @@ import {
   type TransactionSerialized,
   blobsToCommitments,
   bytesToHex,
+  commitmentToVersionedHash,
   concatHex,
   fromRlp,
   getTransactionType,
@@ -104,6 +105,25 @@ export function recoverSignedTransactionAddress(serializedTransaction: Hex): Pro
   return recoverTransactionAddress({
     serializedTransaction: stripEip7594BlobWrapper(serializedTransaction) as TransactionSerialized,
   });
+}
+
+/**
+ * Returns the hashes of the blobs that a signed serialized tx carries, from the commitments in its network wrapper, in
+ * either form. Undefined if it has no wrapper. Does not check the blobs against the commitments.
+ */
+export function getWrappedBlobHashes(serializedTransaction: Hex): Hex[] | undefined {
+  if (!serializedTransaction.startsWith('0x03')) {
+    return undefined;
+  }
+  const decoded = fromRlp(`0x${serializedTransaction.slice(4)}`, 'hex');
+  if (!Array.isArray(decoded) || !Array.isArray(decoded[0]) || ![4, 5].includes(decoded.length)) {
+    return undefined;
+  }
+  const [blobs, commitments] = decoded.slice(-3);
+  if (!Array.isArray(blobs) || !Array.isArray(commitments) || blobs.length !== commitments.length) {
+    return undefined;
+  }
+  return commitments.map(commitment => commitmentToVersionedHash({ commitment: commitment as Hex, to: 'hex' }));
 }
 
 function stripEip7594BlobWrapper(serializedTransaction: Hex): Hex {

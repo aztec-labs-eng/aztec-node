@@ -1,8 +1,11 @@
+import { SecretValue } from '@aztec-labs/foundation/config';
 import { Buffer } from 'buffer';
 import { type IncomingHttpHeaders, createServer } from 'http';
 import type { AddressInfo } from 'net';
 import { type Hex, keccak256 } from 'viem';
+import { generatePrivateKey } from 'viem/accounts';
 
+import type { L1Builder } from '../private_bundles/builder_settings.js';
 import type { ViemPublicClient } from '../types.js';
 import type { EthCheatCodes } from './eth_cheat_codes.js';
 
@@ -66,6 +69,19 @@ export class FakeBundleBuilder {
 
   public get url(): string {
     return `http://127.0.0.1:${(this.server.address() as AddressInfo).port}/${FakeBundleBuilder.API_KEY}`;
+  }
+
+  /** Settings of a node that lets it have everything, with a new key for the requests. */
+  public getSettings(overrides: Partial<L1Builder> = {}): L1Builder {
+    return {
+      id: 'TEST',
+      url: new SecretValue(this.url),
+      authKey: new SecretValue(generatePrivateKey()),
+      uses: ['proof', 'exit', 'joint', 'proposal'],
+      droppingTxHashes: true,
+      blobs: true,
+      ...overrides,
+    };
   }
 
   /** The bundles that it received, whatever it answered. */

@@ -54,7 +54,7 @@ describe('RequestReservations', () => {
     generation: 1,
     l1ChainId: deployment.l1ChainId,
     deployment: { ...deployment, ledger: deployment.ledger.toString() },
-    route: { type: 'private', provider: 'test' },
+    route: { type: 'private', endpointIds: ['TEST'] },
     role: 'execution',
     work: [{ key: getExecutionWorkKey(id), retired }],
     payee: sender,

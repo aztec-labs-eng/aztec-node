@@ -1,7 +1,7 @@
 import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
 
 import { maxBigint } from '@aztec-labs/foundation/bigint';
-import { unique } from '@aztec-labs/foundation/collection';
+import { compactArray, pick, unique } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
@@ -16,12 +16,28 @@ import {
   toFunctionSelector,
 } from 'viem';
 
+import {
+  computeSignedTransactionHash,
+  getWrappedBlobHashes,
+  parseSignedTransaction,
+  recoverSignedTransactionAddress,
+} from '../blob_tx.js';
 import { toL1AttemptOutcome } from '../l1_attempts/attempt.js';
 import { CanonicalL1View, type L1AttemptClient, type L1BlockRef } from '../l1_attempts/canonical_view.js';
-import { type BundledTransaction, type BundledTransactionState, type L1Bundle, isSettledBundle } from './bundle.js';
+import {
+  type BundledProposal,
+  type BundledTransaction,
+  type BundledTransactionState,
+  type L1Bundle,
+  isSettledBundle,
+} from './bundle.js';
+import { RecordedOffer } from './offer.js';
 import type { IL1BundleStore } from './store.js';
 
 const PROOF_SELECTOR = toFunctionSelector(getAbiItem({ abi: RollupAbi, name: 'submitEpochRootProof' }));
+
+/** Most exits that a bundle can have. */
+export const MAX_BUNDLE_EXITS = 8;
 
 /** A signed transaction to put in a bundle. */
 export type SignedBundleTransaction = {
@@ -34,15 +50,20 @@ export type SignedBundleTransaction = {
 };
 
 /** A bundle to record. Its transactions are already signed and recorded by their accounts. */
-export type NewL1Bundle = Pick<L1Bundle, 'id' | 'provider' | 'targetBlockNumber'> & {
+export type NewL1Bundle = Pick<L1Bundle, 'id' | 'endpointIds' | 'targetBlockNumber' | 'parent'> & {
+  /** Signed bytes of the blob transaction that goes first, with its blobs, exactly as its sender made it public. */
+  proposal?: Hex;
   proof: SignedBundleTransaction;
-  /** What the endpoint can leave out if it fails after the proof. Can be empty. */
+  /** What an endpoint can leave out if it fails after the proof. Can be empty. */
   exits: SignedBundleTransaction[];
 };
 
 /** Why the journal did not accept a bundle, which then cannot be sent. */
 export type L1BundleRejection =
   | 'invalid-transaction'
+  | 'invalid-proposal'
+  | 'no-endpoints'
+  | 'too-many-exits'
   | 'proof-misplaced'
   | 'shared-account'
   | 'not-reconciled'
@@ -60,36 +81,6 @@ export class L1BundleRejectedError extends Error {
   ) {
     super(`Cannot send L1 bundle: ${message}`);
     this.name = 'L1BundleRejectedError';
-  }
-}
-
-/**
- * A bundle that is on disk with all its transactions, and the only thing that a transport accepts. It has the signed
- * bytes, which are never stored, so a bundle cannot be sent after a restart.
- */
-export class RecordedL1Bundle {
-  #signedTransactions: Hex[] | undefined;
-
-  constructor(
-    public readonly bundle: L1Bundle,
-    signedTransactions: Hex[],
-  ) {
-    this.#signedTransactions = signedTransactions;
-  }
-
-  /** Whether something took the signed transactions, so an endpoint may have them. */
-  public get wasOffered(): boolean {
-    return this.#signedTransactions === undefined;
-  }
-
-  /** Returns the signed transactions in order, only once, since a bundle is offered to one endpoint one time. */
-  public takeSignedTransactions(): Hex[] {
-    const signedTransactions = this.#signedTransactions;
-    if (!signedTransactions) {
-      throw new Error(`L1 bundle ${this.bundle.id} was already offered`);
-    }
-    this.#signedTransactions = undefined;
-    return signedTransactions;
   }
 }
 
@@ -160,14 +151,15 @@ export class L1BundleJournal {
    * Records a bundle, and resolves once it is safe to send it.
    * @throws L1BundleRejectedError if it must not be sent.
    */
-  public record(bundle: NewL1Bundle): Promise<RecordedL1Bundle> {
+  public record(bundle: NewL1Bundle): Promise<RecordedOffer> {
     return this.queue.put(async () => {
-      const { id, provider, targetBlockNumber, proof, exits } = bundle;
+      const { id, endpointIds, targetBlockNumber, parent, proof, exits } = bundle;
       const signed = [proof, ...exits];
+      const proposal = bundle.proposal && (await this.decodeProposal(bundle.proposal));
       const transactions = await Promise.all(
         signed.map(({ serializedTransaction }, i) => this.decode(serializedTransaction, i === 0 ? 'proof' : 'exit')),
       );
-      this.checkNewBundle(bundle, transactions);
+      this.checkNewBundle(bundle, transactions, proposal);
 
       const recorded = await Promise.all(
         signed.map(({ isRecorded }, i) => isRecorded({ hash: transactions[i].hash, bundleId: id, targetBlockNumber })),
@@ -180,12 +172,22 @@ export class L1BundleJournal {
         );
       }
 
-      const newBundle = { id, l1ChainId: this.l1ChainId, provider, targetBlockNumber, transactions };
+      const l1ChainId = this.l1ChainId;
+      const newBundle = { id, l1ChainId, endpointIds, targetBlockNumber, parent, proposal, transactions };
       await this.commit([newBundle]);
       this.log.verbose(`Recorded L1 bundle ${id}`, toLogContext(newBundle));
-      return new RecordedL1Bundle(
-        newBundle,
-        signed.map(({ serializedTransaction }) => serializedTransaction),
+      return new RecordedOffer(
+        {
+          type: 'proof',
+          id,
+          endpointIds,
+          targetBlockNumber,
+          transactions: [
+            ...(proposal ? [{ role: 'proposal' as const, ...pick(proposal, 'hash', 'sender') }] : []),
+            ...transactions.map(tx => pick(tx, 'role', 'hash', 'sender')),
+          ],
+        },
+        compactArray([bundle.proposal, ...signed.map(({ serializedTransaction }) => serializedTransaction)]),
       );
     });
   }
@@ -301,9 +303,33 @@ export class L1BundleJournal {
     };
   }
 
-  private checkNewBundle({ id, targetBlockNumber }: NewL1Bundle, transactions: BundledTransaction[]): void {
+  /** Reads the proposal from its signed bytes. Its blobs have to come with it, or no block could have it. */
+  private async decodeProposal(serializedTransaction: Hex): Promise<BundledProposal> {
+    const proposal = await tryDecodeProposal(serializedTransaction, this.l1ChainId);
+    if (!proposal) {
+      // Without the cause, since the errors of viem have the signed bytes.
+      throw new L1BundleRejectedError(
+        'invalid-proposal',
+        `its proposal is not a signed blob transaction with its blobs for chain ${this.l1ChainId}`,
+      );
+    }
+    return proposal;
+  }
+
+  private checkNewBundle(
+    { id, endpointIds, targetBlockNumber, exits }: NewL1Bundle,
+    transactions: BundledTransaction[],
+    proposal: BundledProposal | undefined,
+  ): void {
+    if (endpointIds.length === 0) {
+      throw new L1BundleRejectedError('no-endpoints', 'it is for no endpoint');
+    }
+    if (exits.length > MAX_BUNDLE_EXITS) {
+      throw new L1BundleRejectedError('too-many-exits', `it has more than ${MAX_BUNDLE_EXITS} exits`);
+    }
     const senders = transactions.map(({ sender }) => sender.toString());
-    if (unique(senders).length !== senders.length) {
+    const allSenders = compactArray([proposal?.sender.toString(), ...senders]);
+    if (unique(allSenders).length !== allSenders.length) {
       // Leaving out one of them would leave a gap before the nonce of the next.
       throw new L1BundleRejectedError('shared-account', 'two of its transactions are from the same account');
     }
@@ -364,11 +390,34 @@ async function tryDecode(serializedTransaction: Hex) {
   }
 }
 
-function toLogContext({ id, provider, targetBlockNumber, transactions }: L1Bundle) {
+async function tryDecodeProposal(serializedTransaction: Hex, l1ChainId: number): Promise<BundledProposal | undefined> {
+  try {
+    const { type, chainId, nonce = 0, blobVersionedHashes } = parseSignedTransaction(serializedTransaction);
+    const wrapped = getWrappedBlobHashes(serializedTransaction);
+    if (type !== 'eip4844' || chainId !== l1ChainId || !blobVersionedHashes?.length) {
+      return undefined;
+    }
+    if (wrapped?.join() !== blobVersionedHashes.join()) {
+      return undefined;
+    }
+    const sender = EthAddress.fromString(await recoverSignedTransactionAddress(serializedTransaction));
+    return {
+      hash: computeSignedTransactionHash(serializedTransaction),
+      sender,
+      nonce,
+      blobVersionedHashes: [...blobVersionedHashes],
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function toLogContext({ id, endpointIds, targetBlockNumber, proposal, transactions }: L1Bundle) {
   return {
     bundleId: id,
-    provider,
+    endpointIds,
     targetBlockNumber,
+    proposal: proposal?.hash,
     transactions: transactions.map(({ role, hash, sender, nonce, state }) => ({ role, hash, sender, nonce, ...state })),
   };
 }

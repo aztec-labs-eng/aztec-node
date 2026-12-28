@@ -138,7 +138,7 @@ export class FakeSender implements RelaySender {
     await this.journal.record({
       hash,
       deployment: { ...this.deployment, ledger: this.deployment.ledger.toString() },
-      route: { type: 'private', provider: 'fake' },
+      route: { type: 'private', endpointIds: ['TEST'] },
       target,
       role: 'execution',
       work: [{ key: getExecutionWorkKey(id) }],

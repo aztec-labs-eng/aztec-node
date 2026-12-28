@@ -23,10 +23,10 @@ export type UnsentTransaction = RelayPurpose & {
   nonce?: number;
 };
 
-/** A transaction to send through a private endpoint, which is asked to include it no later than the target. */
+/** A transaction to send through private endpoints, which are asked to include it no later than the target. */
 export type PrivateTransaction = UnsentTransaction & {
-  /** Name of the endpoint for logs. Not its URL, which can hold credentials. */
-  provider: string;
+  /** IDs of all the endpoints that will get it. Not their URLs, which can hold credentials. */
+  endpointIds: string[];
   /** ID of the bundle that it will be offered in, if any. */
   bundleId?: string;
 };
@@ -60,11 +60,11 @@ export class RelayPublisherLease implements Disposable {
 
   /**
    * Signs a transaction and records it, without sending it. Whoever gets the signed bytes can send them at any time, so
-   * give them only to the endpoint, and keep them out of logs, storage and errors: `redactFromError` removes them from
+   * give them only to those endpoints, and keep them out of logs, storage and errors: `redactFromError` removes them from
    * the errors of viem. The account is not used again before the target passes.
    */
-  public signPrivate({ provider, bundleId, ...tx }: PrivateTransaction): Promise<SignedTransaction> {
-    return this.sign(tx, { type: 'private', provider }, bundleId);
+  public signPrivate({ endpointIds, bundleId, ...tx }: PrivateTransaction): Promise<SignedTransaction> {
+    return this.sign(tx, { type: 'private', endpointIds }, bundleId);
   }
 
   /**

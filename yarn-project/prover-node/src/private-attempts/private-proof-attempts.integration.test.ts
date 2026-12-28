@@ -1,6 +1,12 @@
 import { getPublicClient } from '@aztec-labs/ethereum/client';
 import type { SigningCallback } from '@aztec-labs/ethereum/l1-tx-utils';
-import type { ExitPlanner, IL1BundleStore, PlannedBundle, PlannedProof } from '@aztec-labs/ethereum/private-bundles';
+import type {
+  ExitPlanner,
+  IL1BundleStore,
+  L1Builder,
+  PlannedBundle,
+  PlannedProof,
+} from '@aztec-labs/ethereum/private-bundles';
 import { FakeBundleBuilder, type ReceivedBundle, signBundleTransaction } from '@aztec-labs/ethereum/test';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { BlockNumber, CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
@@ -8,6 +14,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
+import { Timer } from '@aztec-labs/foundation/timer';
 import { createL1BundleStore } from '@aztec-labs/node-lib/factories';
 import { deployProofForwarder } from '@aztec-labs/relay-deployment';
 import { TEST_RELEASE, deployRelayForTests } from '@aztec-labs/relay-deployment/test';
@@ -78,6 +85,8 @@ describe('private attempts of proofs', () => {
   let onSyncedRead: (() => void) | undefined;
   /** The relay vault that the node is configured with, if any. */
   let relayVault: EthAddress | undefined;
+  /** Settings of the builders, if it is not only one with everything. */
+  let builders: L1Builder[] | undefined;
 
   const startNode = async (overrides?: Partial<PrivateProofAttemptsDeps>) => {
     const getSyncedProvenCheckpoint = async () => {
@@ -85,7 +94,17 @@ describe('private attempts of proofs', () => {
       onSyncedRead?.();
       return proven;
     };
-    const options = { chain, builder, planner, keys, dataDirectory, relayVault, overrides, getSyncedProvenCheckpoint };
+    const options = {
+      chain,
+      builder,
+      builders,
+      planner,
+      keys,
+      dataDirectory,
+      relayVault,
+      overrides,
+      getSyncedProvenCheckpoint,
+    };
     return (node = await TestProofPublisher.start(options));
   };
 
@@ -199,6 +218,7 @@ describe('private attempts of proofs', () => {
     syncedCheckpoint = undefined;
     onSyncedRead = undefined;
     relayVault = undefined;
+    builders = undefined;
     keys = [generatePrivateKey()];
     await cheatCodes.setBalance(EthAddress.fromString(planner.account.address), parseEther('10'));
     dateProvider.setTime(Number((await client.getBlock()).timestamp) * 1000);
@@ -293,6 +313,70 @@ describe('private attempts of proofs', () => {
     await expect(getProven()).resolves.toEqual(CHECKPOINTS);
     await expect(getNonce(node!.accounts[0].getSenderAddress())).resolves.toEqual(1);
     await expect(getPool(node!.accounts[0].getSenderAddress())).resolves.toEqual([]);
+  });
+
+  describe('with several builders', () => {
+    let others: FakeBundleBuilder[];
+
+    beforeEach(async () => {
+      others = [await FakeBundleBuilder.start(), await FakeBundleBuilder.start()];
+      const [b, c] = others;
+      builders = [builder.getSettings({ id: 'A' }), b.getSettings({ id: 'B' }), c.getSettings({ id: 'C' })];
+    });
+
+    afterEach(() => Promise.all(others.map(other => other.stop())));
+
+    it('publishes the proof from any of them, though the others refuse it or do not answer', async () => {
+      const [refusing, silent] = others;
+      refusing.answer = ({ id }) => ({ status: 400, body: { jsonrpc: '2.0', id, error: { code: -32602 } } });
+      silent.answer = () => undefined;
+      await startNode();
+      const { outcome } = await submit();
+      const bundle = await waitForBundle();
+      await builder.mineHonestly(bundle);
+      await expect(outcome).resolves.toEqual('published');
+      expect([...refusing.bundles, ...silent.bundles]).toEqual([bundle, bundle]);
+      expect(planner.planned).toMatchObject([{ bundle: { endpointIds: ['A', 'B', 'C'] } }]);
+    });
+
+    it('notices the block with the proof without waiting for the answers', async () => {
+      [builder, ...others].forEach(each => (each.answer = () => undefined));
+      await startNode();
+      const { outcome } = await submit();
+      const bundle = await waitForBundle();
+      const timer = new Timer();
+      await builder.mineHonestly(bundle);
+      await expect(outcome).resolves.toEqual('published');
+      // The requests last 3 seconds.
+      expect(timer.ms()).toBeLessThan(2500);
+    });
+
+    it('follows the proof after a restart with other builders, and offers it to none', async () => {
+      await startNode();
+      await submit();
+      const bundle = await waitForBundle();
+      builders = [others[0].getSettings({ id: 'D' })];
+      const before = others[0].bundles.length;
+      await restartNode();
+      expect(node!.attempts.getPending()).toHaveLength(1);
+      const { outcome } = await submit();
+      await expectReplacement();
+      await builder.mine(bundle.txs[0]);
+      await expect(outcome).resolves.not.toEqual('failed');
+      await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+      expect(others[0].bundles).toHaveLength(before);
+    });
+
+    it('sends the proof the ordinary way, and prepares no exits, if none can have both', async () => {
+      builders = [builder.getSettings({ uses: ['proof', 'exit'] })];
+      await startNode();
+      const { outcome } = await submit();
+      await waitForOrdinary();
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      expect(planner.planned).toEqual([]);
+      expect(builder.requests).toEqual([]);
+    });
   });
 
   describe('when there is no attempt', () => {

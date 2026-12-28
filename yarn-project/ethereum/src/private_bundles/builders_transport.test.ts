@@ -1,30 +1,32 @@
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { inspect } from '@aztec-labs/foundation/inspect';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { ManualDateProvider, elapsed } from '@aztec-labs/foundation/timer';
 import { type Hex, keccak256, numberToHex, recoverMessageAddress, stringToHex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
-import { TEST_EXIT_DATA, TEST_PROOF_DATA, signBundleTransaction } from '../test/bundle_transactions.js';
+import { TEST_EXIT_DATA, TEST_PROOF_DATA, signBundleTransaction, signProposal } from '../test/bundle_transactions.js';
 import { type BuilderAnswer, type BundleRequest, FakeBundleBuilder } from '../test/fake_bundle_builder.js';
-import { BuilderNetTransport } from './buildernet_transport.js';
-import type { BundledTransaction } from './bundle.js';
-import { RecordedL1Bundle } from './l1_bundle_journal.js';
+import type { L1Builder } from './builder_settings.js';
+import { BuildersTransport } from './builders_transport.js';
+import { type PrivateOffer, RecordedOffer } from './offer.js';
+import type { OfferShape } from './transport.js';
 
 const NOW_MS = 1_700_000_000_000;
 
-describe('BuilderNetTransport', () => {
+describe('BuildersTransport', () => {
   const authKey = generatePrivateKey();
   const accountKeys = [1, 2, 3].map(() => generatePrivateKey());
   const accounts = accountKeys.map(key => privateKeyToAccount(key));
 
   let builder: FakeBundleBuilder;
-  let transport: BuilderNetTransport;
+  let transport: BuildersTransport;
   let signed: { hash: Hex; serializedTransaction: Hex }[];
 
   beforeEach(async () => {
     builder = await FakeBundleBuilder.start();
-    transport = makeTransport(builder.url);
+    transport = makeTransport(builder.getSettings({ authKey: new SecretValue(authKey) }));
     signed = await Promise.all(
       accounts.map((account, i) =>
         signBundleTransaction(account, { data: i === 0 ? TEST_PROOF_DATA : TEST_EXIT_DATA, nonce: i }),
@@ -34,34 +36,22 @@ describe('BuilderNetTransport', () => {
 
   afterEach(() => builder.stop());
 
-  const makeTransport = (url: string) =>
-    new BuilderNetTransport({
-      url: new SecretValue(url),
-      authKey: new SecretValue(authKey),
-      dateProvider: new ManualDateProvider(NOW_MS),
-    });
+  const makeTransport = (...builders: L1Builder[]) => new BuildersTransport(builders, new ManualDateProvider(NOW_MS));
 
   /** @param extraBytes - Makes the last transaction longer. */
-  const makeBundle = (extraBytes = 0, targetBlockNumber = 0x1361bd3n) =>
-    new RecordedL1Bundle(
+  const makeOffer = (overrides: Partial<PrivateOffer> = {}, extraBytes = 0) =>
+    new RecordedOffer(
       {
+        type: 'proof',
         id: 'bundle',
-        l1ChainId: 1,
-        provider: 'test',
-        targetBlockNumber,
-        transactions: signed.map(
-          ({ hash }, i): BundledTransaction => ({
-            role: i === 0 ? 'proof' : 'exit',
-            hash,
-            sender: EthAddress.fromString(accounts[i].address),
-            nonce: i,
-            gasLimit: 1n,
-            maxFeePerGas: 1n,
-            maxPriorityFeePerGas: 1n,
-            maxSpend: 1n,
-            state: { type: 'pending' },
-          }),
-        ),
+        endpointIds: ['TEST'],
+        targetBlockNumber: 0x1361bd3n,
+        transactions: signed.map(({ hash }, i) => ({
+          role: i === 0 ? 'proof' : 'exit',
+          hash,
+          sender: EthAddress.fromString(accounts[i].address),
+        })),
+        ...overrides,
       },
       signed.map(
         ({ serializedTransaction }, i): Hex =>
@@ -70,12 +60,17 @@ describe('BuilderNetTransport', () => {
     );
 
   const submit = (timeLeftMs = 12_000, signal?: AbortSignal) =>
-    transport.submit(makeBundle(), { targetTimeMs: NOW_MS + timeLeftMs, signal });
+    transport.submit(makeOffer(), { targetTimeMs: NOW_MS + timeLeftMs, signal });
 
   it('asks for one block, with the exits as the only ones that can be dropped and none that can revert', async () => {
     const [proof, ...exits] = signed;
     const delivery = await submit();
-    expect(delivery).toEqual({ status: 'accepted', bundleHash: keccak256(stringToHex(builder.requests[0].body)) });
+    const bundleHash = keccak256(stringToHex(builder.requests[0].body));
+    const times = { sentAtMs: NOW_MS, answeredAtMs: NOW_MS };
+    expect(delivery).toEqual({
+      status: 'accepted',
+      endpoints: [{ endpointId: 'TEST', status: 'accepted', bundleHash, ...times }],
+    });
     expect(JSON.parse(builder.requests[0].body)).toEqual({
       jsonrpc: '2.0',
       id: expect.any(Number),
@@ -176,39 +171,31 @@ describe('BuilderNetTransport', () => {
     await expect(submit(NaN)).resolves.toMatchObject({ status: 'refused' });
     await expect(submit(-1)).resolves.toMatchObject({ status: 'refused' });
     await expect(submit(12_000, AbortSignal.abort())).resolves.toMatchObject({ status: 'refused' });
-    await expect(transport.submit(makeBundle(600_000), { targetTimeMs: NOW_MS + 12_000 })).resolves.toMatchObject({
+    await expect(transport.submit(makeOffer({}, 600_000), { targetTimeMs: NOW_MS + 12_000 })).resolves.toMatchObject({
       status: 'refused',
     });
     expect(builder.requests).toEqual([]);
   });
 
   it('does not send a bundle without a target block, which could be valid for any block', async () => {
-    const missing = makeBundle();
-    Reflect.deleteProperty(missing.bundle, 'targetBlockNumber');
-    for (const bundle of [makeBundle(0, 0n), makeBundle(0, -1n), missing]) {
-      await expect(transport.submit(bundle, { targetTimeMs: NOW_MS + 12_000 })).resolves.toEqual({
+    const missing = makeOffer();
+    Reflect.deleteProperty(missing.offer, 'targetBlockNumber');
+    for (const bundle of [makeOffer({ targetBlockNumber: 0n }), makeOffer({ targetBlockNumber: -1n }), missing]) {
+      await expect(transport.submit(bundle, { targetTimeMs: NOW_MS + 12_000 })).resolves.toMatchObject({
         status: 'refused',
-        reason: 'not sent, since it has no target block',
       });
     }
     expect(builder.requests).toEqual([]);
   });
 
   it('does not send a bundle if the key that signs requests is of one of its accounts, or signing takes too long', async () => {
-    const own = new BuilderNetTransport({
-      url: new SecretValue(builder.url),
-      authKey: new SecretValue(accountKeys[1]),
-    });
-    const late = { targetTimeMs: Date.now() + 12_000 };
-    await expect(own.submit(makeBundle(), late)).resolves.toMatchObject({ status: 'refused' });
+    const own = makeTransport(builder.getSettings({ authKey: new SecretValue(accountKeys[1]) }));
+    const late = { targetTimeMs: NOW_MS + 12_000 };
+    await expect(own.submit(makeOffer(), late)).resolves.toMatchObject({ status: 'refused' });
 
     const dateProvider = new ManualDateProvider(NOW_MS);
-    const slow = new BuilderNetTransport({
-      url: new SecretValue(builder.url),
-      authKey: new SecretValue(authKey),
-      dateProvider,
-    });
-    const submitting = slow.submit(makeBundle(), { targetTimeMs: NOW_MS + 12_000 });
+    const slow = new BuildersTransport([builder.getSettings()], dateProvider);
+    const submitting = slow.submit(makeOffer(), late);
     dateProvider.setTime(NOW_MS + 11_900);
     await expect(submitting).resolves.toMatchObject({ status: 'refused' });
     expect(builder.requests).toEqual([]);
@@ -216,7 +203,7 @@ describe('BuilderNetTransport', () => {
 
   it('offers a bundle only once, and never says that a second offer was refused', async () => {
     builder.answer = () => undefined;
-    const bundle = makeBundle();
+    const bundle = makeOffer();
     const first = transport.submit(bundle, { targetTimeMs: NOW_MS + 1000 });
     const during = transport.submit(bundle, { targetTimeMs: NOW_MS + 1000 });
     await expect(Promise.all([first, during])).resolves.toMatchObject([{ status: 'unknown' }, { status: 'unknown' }]);
@@ -229,11 +216,144 @@ describe('BuilderNetTransport', () => {
     expect(builder.requests).toHaveLength(1);
   });
 
-  it('has one request at a time', async () => {
-    const [first, second] = await Promise.all([submit(), submit()]);
-    expect([first.status, second.status]).toEqual(['accepted', 'refused']);
-    expect(builder.requests).toHaveLength(1);
-    await expect(submit()).resolves.toMatchObject({ status: 'accepted' });
+  describe('with several builders', () => {
+    let others: FakeBundleBuilder[];
+
+    beforeEach(async () => {
+      others = [await FakeBundleBuilder.start(), await FakeBundleBuilder.start()];
+      const [b, c] = others;
+      transport = makeTransport(
+        builder.getSettings({ id: 'A' }),
+        b.getSettings({ id: 'B' }),
+        c.getSettings({ id: 'C' }),
+      );
+    });
+
+    afterEach(() => Promise.all(others.map(other => other.stop())));
+
+    const offerToAll = (offer = makeOffer({ endpointIds: ['A', 'B', 'C'] }), timeLeftMs = 1000) =>
+      transport.submit(offer, { targetTimeMs: NOW_MS + timeLeftMs });
+    const refuse = ({ id }: BundleRequest) => ({ status: 400, body: { jsonrpc: '2.0', id, error: { code: -32602 } } });
+
+    it('gives the same bytes to all, each signed with the key for that builder', async () => {
+      await offerToAll();
+      await retryFastUntil(() => [builder, ...others].every(({ requests }) => requests.length === 1), 'all requests');
+      const bodies = [builder, ...others].map(({ requests }) => requests[0].body);
+      expect(new Set(bodies).size).toEqual(1);
+      const signatures = [builder, ...others].map(({ requests }) => requests[0].headers['x-flashbots-signature']);
+      expect(new Set(signatures).size).toEqual(3);
+    });
+
+    it('only asks the endpoints that the journal has', async () => {
+      const delivery = await offerToAll(makeOffer({ endpointIds: ['B', 'GONE'] }));
+      expect(delivery).toMatchObject({ status: 'accepted', endpoints: [{ endpointId: 'B' }, { status: 'skipped' }] });
+      expect(builder.requests).toEqual([]);
+      expect(others[1].requests).toEqual([]);
+    });
+
+    it('starts all the requests at once, and does not wait for the rest after one accepts', async () => {
+      builder.answer = () => undefined;
+      others[0].answer = async request => {
+        // Never happens if the requests go one after another.
+        await retryFastUntil(() => builder.requests.length + others[1].requests.length === 2, 'the other requests');
+        return { body: { jsonrpc: '2.0', id: request.id, result: { bundleHash } } };
+      };
+      others[1].answer = refuse;
+      const [ms, delivery] = await elapsed(() => offerToAll(undefined, 12_000));
+      // The requests last 3 seconds.
+      expect(ms).toBeLessThan(2500);
+      expect(delivery).toMatchObject({
+        status: 'accepted',
+        endpoints: [{ status: 'unknown' }, { status: 'accepted' }, { status: 'refused' }],
+      });
+    });
+
+    it('is unknown if none accepts and one may have it, and refused only if none has it', async () => {
+      builder.answer = refuse;
+      others[0].answer = refuse;
+      others[1].answer = () => undefined;
+      await expect(offerToAll()).resolves.toMatchObject({
+        status: 'unknown',
+        endpoints: [{ status: 'refused' }, { status: 'refused' }, { status: 'unknown' }],
+      });
+      others[1].answer = refuse;
+      await expect(offerToAll()).resolves.toMatchObject({ status: 'refused' });
+      const requests = [builder, ...others].map(({ requests }) => requests.length);
+      expect(requests).toEqual([2, 2, 2]);
+    });
+
+    it('sends nothing to anyone if nobody can have it, and can still be offered', async () => {
+      transport = makeTransport(builder.getSettings({ id: 'A', uses: ['proof'] }));
+      const offer = makeOffer({ endpointIds: ['A', 'B'] });
+      await expect(offerToAll(offer)).resolves.toMatchObject({
+        status: 'refused',
+        endpoints: [{ status: 'skipped' }, { status: 'skipped' }],
+      });
+      expect(offer.wasOffered).toBe(false);
+      expect(builder.requests).toEqual([]);
+    });
+
+    it('takes offers at the same time', async () => {
+      builder.answer = () => undefined;
+      const slow = offerToAll(makeOffer({ endpointIds: ['A'] }));
+      await expect(offerToAll(makeOffer({ endpointIds: ['B'] }))).resolves.toMatchObject({ status: 'accepted' });
+      await expect(slow).resolves.toMatchObject({ status: 'unknown' });
+    });
+  });
+
+  it('lets a builder drop the proposal and the exits, and never the proof or an exit alone', async () => {
+    const proposal = await signProposal(privateKeyToAccount(generatePrivateKey()));
+    const [proof, ...exits] = signed;
+    const { transactions } = makeOffer().offer;
+    const joint = new RecordedOffer(
+      {
+        ...makeOffer().offer,
+        transactions: [{ role: 'proposal', hash: proposal.hash, sender: EthAddress.random() }, ...transactions],
+      },
+      [proposal, proof, ...exits].map(({ serializedTransaction }) => serializedTransaction),
+    );
+    const exit = new RecordedOffer({ ...makeOffer().offer, type: 'exit', transactions: [transactions[1]] }, [
+      exits[0].serializedTransaction,
+    ]);
+    const proofAlone = new RecordedOffer({ ...makeOffer().offer, transactions: [transactions[0]] }, [
+      proof.serializedTransaction,
+    ]);
+    for (const offer of [joint, exit, proofAlone]) {
+      await expect(transport.submit(offer, { targetTimeMs: NOW_MS + 12_000 })).resolves.toMatchObject({
+        status: 'accepted',
+      });
+    }
+    const [first, ...alone] = builder.bundles;
+    // The hash that L1 gives to a blob transaction does not cover its blobs, which the bytes have.
+    expect(first.droppingTxHashes).toEqual([proposal, ...exits].map(({ hash }) => hash));
+    expect(first.txs[0]).toEqual(proposal.serializedTransaction);
+    alone.forEach(bundle => expect(bundle).not.toHaveProperty('droppingTxHashes'));
+    builder.bundles.forEach(bundle => expect(bundle).not.toHaveProperty('revertingTxHashes'));
+  });
+
+  describe('choosing the endpoints', () => {
+    const proof: OfferShape = { type: 'proof', dataBytes: 100 };
+
+    it.each<[string, Partial<OfferShape>, string[]]>([
+      ['a proof', {}, ['PROOF', 'ALL', 'NO_BLOBS']],
+      ['an exit', { type: 'exit' }, ['EXIT', 'ALL', 'NO_BLOBS']],
+      ['a proof with exits', { hasExits: true }, ['JOINT', 'ALL', 'NO_BLOBS']],
+      ['a proposal with a proof', { hasProposal: true }, ['ALL']],
+      ['a proposal with a proof and exits', { hasProposal: true, hasExits: true }, ['ALL']],
+      ['a proof that is too large', { dataBytes: 520_000 }, []],
+      ['a proof of that size with blobs', { dataBytes: 520_000, hasProposal: true }, ['ALL']],
+    ])('gives %s only to those that can have it', (_name, shape, expected) => {
+      const make = (id: string, overrides: Partial<L1Builder> = {}) => builder.getSettings({ id, ...overrides });
+      transport = makeTransport(
+        make('PROOF', { uses: ['proof'], droppingTxHashes: false }),
+        make('EXIT', { uses: ['exit'], droppingTxHashes: false }),
+        make('JOINT', { uses: ['joint'] }),
+        make('ALL'),
+        make('CANNOT_DROP', { uses: ['joint', 'proposal'], droppingTxHashes: false }),
+        make('NO_BLOBS', { blobs: false }),
+      );
+      expect(transport.getEndpointsFor({ ...proof, ...shape })).toEqual(expected);
+    });
   });
 
   it('does not reveal the bundle, the URL or its credentials if the endpoint repeats them', async () => {

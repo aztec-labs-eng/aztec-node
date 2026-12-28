@@ -408,8 +408,8 @@ A discretionary proof never delays or replaces a mandatory one:
 **Experimental and off by default. It was never tried with a real builder.** `RELAYER_PROOF_BUNDLES_ENABLED` turns it on, and
 needs a relayer in the same node. The [README of the relayer](../relayer/README.md#exits-in-the-block-of-the-proof) has its
 settings. Some L1 transactions, such as the exits of a
-relayer, only work after a proof. A private attempt offers the transaction with the proof and one exit to a builder as a
-bundle, for one L1 block, so that the exit does not wait for the next one. The README of `ethereum/src/private_bundles` has
+relayer, only work after a proof. A private attempt offers the transaction with the proof and one exit as a bundle to every
+[builder](../ethereum/src/private_bundles/README.md#builders) that can have both, for one L1 block, so that the exit does not wait for the next one. The README of `ethereum/src/private_bundles` has
 the rules of bundles.
 
 `ProofPublishingService` decides which proof goes, when, and what happens after a miss. `PrivateProofAttempts` makes the

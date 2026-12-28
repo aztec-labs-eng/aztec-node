@@ -1,14 +1,15 @@
+import { timesAsync } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { inspect } from '@aztec-labs/foundation/inspect';
 import { jsonParseWithSchema, jsonStringify } from '@aztec-labs/foundation/json-rpc';
-import { type Hex, numberToHex } from 'viem';
+import { type Hex, concat, fromRlp, numberToHex, toRlp } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
-import { TEST_EXIT_DATA, TEST_PROOF_DATA, signBundleTransaction } from '../test/bundle_transactions.js';
+import { TEST_EXIT_DATA, TEST_PROOF_DATA, signBundleTransaction, signProposal } from '../test/bundle_transactions.js';
 import { FakeL1 } from '../test/fake_l1.js';
-import { type BundledTransaction, type L1Bundle, L1BundleSchema } from './bundle.js';
-import { L1BundleJournal, type L1BundleRejection, type NewL1Bundle } from './l1_bundle_journal.js';
+import { type BundledTransaction, type L1Bundle, L1BundleSchema, isSettledBundle } from './bundle.js';
+import { L1BundleJournal, type L1BundleRejection, MAX_BUNDLE_EXITS, type NewL1Bundle } from './l1_bundle_journal.js';
 import type { IL1BundleStore } from './store.js';
 
 type Signed = { hash: Hex; serializedTransaction: Hex };
@@ -65,7 +66,8 @@ describe('L1BundleJournal', () => {
   const makeBundle = (id: string, { proof: required = proof, exits = [exit] } = {}): NewL1Bundle => {
     const targetBlockNumber = l1.head.number + 1n;
     [required, ...exits].forEach(tx => recordInAccount(tx, id, targetBlockNumber));
-    return { id, provider: 'test', targetBlockNumber, proof: toEntry(required), exits: exits.map(toEntry) };
+    const target = { endpointIds: ['A', 'B'], targetBlockNumber, parent: l1.head };
+    return { id, ...target, proof: toEntry(required), exits: exits.map(toEntry) };
   };
 
   const mine = async (...transactions: { tx: Signed; status?: 'success' | 'reverted' }[]) => {
@@ -101,7 +103,8 @@ describe('L1BundleJournal', () => {
     it('has both transactions on disk before it gives out the signed bytes, and gives them only once', async () => {
       const recorded = await journal.record(makeBundle('a'));
       const [stored] = await store.loadBundles();
-      expect(stored).toEqual(recorded.bundle);
+      expect(stored).toEqual(journal.getBundles()[0]);
+      expect(stored).toMatchObject({ endpointIds: ['A', 'B'], targetBlockNumber: 2n, parent: l1.head });
       expect(stored.transactions).toMatchObject([
         { role: 'proof', hash: proof.hash, sender: proverAddress, nonce: 5, maxSpend: 200_000n * 10n ** 11n },
         { role: 'exit', hash: exit.hash, sender: relayerAddress, nonce: 8 },
@@ -113,7 +116,7 @@ describe('L1BundleJournal', () => {
 
     it('does not show or store the signed bytes', async () => {
       const recorded = await journal.record(makeBundle('a'));
-      const shown = [inspect(recorded), JSON.stringify(recorded.bundle, (_, v) => String(v)), store.raw].join();
+      const shown = [inspect(recorded), jsonStringify(recorded.offer), store.raw].join();
       [proof, exit].forEach(({ serializedTransaction }) =>
         expect(shown).not.toContain(serializedTransaction.slice(2, 100)),
       );
@@ -174,8 +177,68 @@ describe('L1BundleJournal', () => {
     });
 
     it('accepts a proof without exits', async () => {
-      const { bundle } = await journal.record(makeBundle('a', { exits: [] }));
-      expect(bundle.transactions).toHaveLength(1);
+      const { offer } = await journal.record(makeBundle('a', { exits: [] }));
+      expect(offer.transactions).toHaveLength(1);
+    });
+
+    it('rejects a bundle for no endpoint', async () => {
+      await expectRejection({ ...makeBundle('a'), endpointIds: [] }, 'no-endpoints');
+    });
+
+    it('accepts as many exits as a bundle can have, and no more', async () => {
+      const exits = await timesAsync(MAX_BUNDLE_EXITS + 1, () =>
+        signBundleTransaction(privateKeyToAccount(generatePrivateKey()), { data: TEST_EXIT_DATA, nonce: 0 }),
+      );
+      await expectRejection(makeBundle('a', { exits }), 'too-many-exits');
+      const { offer } = await journal.record(makeBundle('a', { exits: exits.slice(1) }));
+      expect(offer.transactions.map(({ hash }) => hash)).toEqual([proof, ...exits.slice(1)].map(({ hash }) => hash));
+    });
+  });
+
+  describe('with a proposal of someone else', () => {
+    const proposer = privateKeyToAccount(generatePrivateKey());
+
+    it('offers it first with its blobs, and only keeps what identifies it', async () => {
+      const proposal = await signProposal(proposer, { nonce: 4 });
+      const bundle = { ...makeBundle('a'), proposal: proposal.serializedTransaction };
+      const recorded = await journal.record(bundle);
+      const sender = EthAddress.fromString(proposer.address);
+      expect(recorded.offer.transactions[0]).toEqual({ role: 'proposal', hash: proposal.hash, sender });
+      expect(recorded.takeSignedTransactions()).toEqual(
+        [proposal, proof, exit].map(({ serializedTransaction }) => serializedTransaction),
+      );
+      await restart();
+      const [stored] = journal.getBundles();
+      expect(stored.proposal).toMatchObject({ hash: proposal.hash, sender, nonce: 4 });
+      expect(stored.transactions.map(({ role }) => role)).toEqual(['proof', 'exit']);
+      expect(store.raw).not.toContain('01'.repeat(100));
+    });
+
+    it('settles without it, and never waits for the nonce of its sender', async () => {
+      const { serializedTransaction } = await signProposal(proposer);
+      await journal.record({ ...makeBundle('a'), proposal: serializedTransaction });
+      await mine({ tx: proof }, { tx: exit });
+      l1.finalize();
+      l1.mine();
+      await reconcile();
+      expect(journal.getBundles().every(isSettledBundle)).toBe(true);
+      await journal.forget(['a']);
+      expect(journal.getBundles()).toEqual([]);
+    });
+
+    it('rejects one that could not be mined as it is, or is not of someone else', async () => {
+      const [good, noBlobs, own] = await Promise.all([
+        signProposal(proposer),
+        signProposal(proposer, { withBlobs: false }),
+        signProposal(prover, { nonce: 6 }),
+      ]);
+      const other = await signProposal(proposer, { blob: new Uint8Array(131072).fill(2) });
+      const cut = good.serializedTransaction.slice(0, -10) as Hex;
+      const swapped = replaceWrapper(good.serializedTransaction, other.serializedTransaction);
+      for (const proposal of [noBlobs.serializedTransaction, cut, swapped, exit.serializedTransaction]) {
+        await expectRejection({ ...makeBundle('a'), proposal }, 'invalid-proposal');
+      }
+      await expectRejection({ ...makeBundle('a'), proposal: own.serializedTransaction }, 'shared-account');
     });
   });
 
@@ -363,13 +426,21 @@ describe('L1BundleJournal', () => {
     const bundle: L1Bundle = {
       id: 'a',
       l1ChainId: 1,
-      provider: 'test',
+      endpointIds: ['A'],
       targetBlockNumber: 1n,
+      parent: { number: 0n, hash: numberToHex(2, { size: 32 }) },
       transactions: [transaction],
     };
     expect(jsonParseWithSchema(jsonStringify(bundle), L1BundleSchema)).toEqual(bundle);
   });
 });
+
+/** Returns a blob transaction with the blobs of another one. */
+function replaceWrapper(transaction: Hex, other: Hex): Hex {
+  const [payload] = fromRlp(`0x${transaction.slice(4)}`, 'hex') as Hex[];
+  const [, ...wrapper] = fromRlp(`0x${other.slice(4)}`, 'hex') as Hex[];
+  return concat(['0x03', toRlp([payload, ...wrapper])]);
+}
 
 /** Keeps the bundles serialized, as a store on disk does. */
 class MemoryStore implements IL1BundleStore {

@@ -40,9 +40,7 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | `--relayer.relayerPartialProofsMinProfitWei` | | Required with it. Least that such a proof has to earn after its L1 costs, in wei |
 | `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S` | `--relayer.relayerPartialProofsProvingTimeS` | | Time that the prover takes for such a proof, in seconds. 30 minutes by default |
 | `PROVER_LATENCY_TIPS_ALLOWED_APPS` | `--relayer.proverLatencyTipsAllowedApps` | | Comma-separated addresses of the L2 apps whose latency tips can pay for such a proof. The ones in `RELAYER_ALLOWED_APPS` by default, or all of them if neither is set. See [What it counts](#what-it-counts) |
-| `RELAYER_PROOF_BUNDLES_ENABLED` | `--relayer.relayerProofBundlesEnabled` | | **Experimental.** Whether the prover of the node first offers each proof to a builder together with a request that waits for it. `false` by default. See [Exits in the block of the proof](#exits-in-the-block-of-the-proof) |
-| `RELAYER_PROOF_BUNDLES_URL` | `--relayer.relayerProofBundlesUrl` | | Required with it. URL of a BuilderNet endpoint |
-| `RELAYER_PROOF_BUNDLES_AUTH_KEY` | `--relayer.relayerProofBundlesAuthKey` | | Required with it. A new private key, which only signs the requests to that endpoint |
+| `RELAYER_PROOF_BUNDLES_ENABLED` | `--relayer.relayerProofBundlesEnabled` | | **Experimental.** Whether the prover of the node first offers each proof to L1 builders together with a request that waits for it. `false` by default. Needs [builders](../ethereum/src/private_bundles/README.md#builders). See [Exits in the block of the proof](#exits-in-the-block-of-the-proof) |
 | `RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE` | `--relayer.relayerProofBundlesMinWindowShare` | | Part of the time that L1 takes proofs of an epoch that has to be left to offer a proof that the node has to send, from 0 to 1. `0.25` by default |
 | `RELAYER_SCREENING_LIST_FILE` | `--relayer.relayerScreeningListFile` | | File with the L1 addresses that no executed call can have, and that no settlement can pay. Not set by default. See [Screening](#screening) |
 | `RELAYER_SCREENING_URL` | `--relayer.relayerScreeningUrl` | | URL of a service that has to clear every address of a call, and every [payee of another relayer](#screening-of-settlements). Not set by default |
@@ -596,11 +594,11 @@ The `ExecutionFollower` reports the outcome of each transaction once it is in a 
 
 ### Exits in the block of the proof
 
-**Experimental: it was never tried with a real builder.** A request that needs a proof is usually executed one L1 block after it. With `RELAYER_PROOF_BUNDLES_ENABLED`, the prover of the node offers the transaction with its proof and one execution to a builder as a bundle, so that both can be in the same block. It is off by default, and needs:
+**Experimental: it was never tried with a real builder.** A request that needs a proof is usually executed one L1 block after it. With `RELAYER_PROOF_BUNDLES_ENABLED`, the prover of the node offers the transaction with its proof and one execution to one or more builders as a bundle, so that both can be in the same block. It is off by default, and needs:
 
 - **A prover node in the same node** that publishes its proofs, and a route other than `none`.
-- **An endpoint of BuilderNet**, which has to support `droppingTxHashes`. The relay of Flashbots does not, and is rejected.
-- A new key to sign the requests to it. It cannot be the one of an account of the node, needs no ETH, and gets the refunds of BuilderNet, so keep it.
+- **One or more [builders](../ethereum/src/private_bundles/README.md#builders)** with the `joint` use. They have to support `droppingTxHashes`. All of them get the same bundle at the same time.
+- A new key to sign the requests to each builder. It cannot be the one of an account of the node, needs no ETH, and gets the refunds of BuilderNet, so keep it.
 - The screening method `simulateV1`, if there is screening. A trace cannot show what a call does after a proof that is not on L1.
 
 The prover decides which proof goes, when, and what happens after a miss. `RelayExitPlanner` only gives it a signed execution, within a few seconds. It takes the request with the highest tip among those that wait for that proof, and checks it as any other: what it pays, the screening, and a simulation right after the proof, on the last L1 block, with the number and the earliest time of the block of the bundle. The profit has to be at least `RELAYER_MIN_PROFIT_WEI` at the highest fee that the transaction can pay. Arguments from a server have to be there already, from a [lookup before the proof](#lookups-before-the-proof).

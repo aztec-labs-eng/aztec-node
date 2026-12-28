@@ -1,5 +1,5 @@
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { type ZodFor, schemas } from '@aztec-labs/foundation/schemas';
+import { type ZodFor, optional, schemas } from '@aztec-labs/foundation/schemas';
 import type { Hex } from 'viem';
 import { z } from 'zod';
 
@@ -35,15 +35,25 @@ export type BundledTransaction = {
   state: BundledTransactionState;
 };
 
+/**
+ * The blob transaction with the checkpoint proposal that a proof needs, which someone else signed and made public. The
+ * node has no account, nonce or money in it, so nothing waits for it.
+ */
+export type BundledProposal = { hash: Hex; sender: EthAddress; nonce: number; blobVersionedHashes: Hex[] };
+
 /** A proof and the exits that need it, signed by different accounts to be mined together in one block. */
 export type L1Bundle = {
   id: string;
   l1ChainId: number;
-  /** Name of the endpoint for logs. Not its URL, which can hold credentials. */
-  provider: string;
-  /** Only block that the endpoint is asked to include it in. */
+  /** IDs of all the endpoints that may have it. Not their URLs, which can hold credentials. */
+  endpointIds: string[];
+  /** Only block that the endpoints are asked to include it in. */
   targetBlockNumber: bigint;
-  /** In the order in which they have to be mined, so the proof is first. */
+  /** Last block when the bundle was made. There can be others between it and the target. */
+  parent: { number: bigint; hash: Hex };
+  /** What goes before the proof, if L1 may not have it yet. */
+  proposal?: BundledProposal;
+  /** Those of the node, in the order in which they have to be mined, so the proof is first. */
   transactions: BundledTransaction[];
 };
 
@@ -55,8 +65,17 @@ export function isSettledBundle({ transactions }: L1Bundle): boolean {
 export const L1BundleSchema: ZodFor<L1Bundle> = z.object({
   id: z.string().min(1),
   l1ChainId: z.number().int(),
-  provider: z.string(),
+  endpointIds: z.array(z.string().min(1)).min(1),
   targetBlockNumber: schemas.BigInt,
+  parent: z.object({ number: schemas.BigInt, hash: L1HashSchema }),
+  proposal: optional(
+    z.object({
+      hash: L1HashSchema,
+      sender: schemas.EthAddress,
+      nonce: z.number().int().nonnegative(),
+      blobVersionedHashes: z.array(L1HashSchema).min(1),
+    }),
+  ),
   transactions: z.array(
     z.object({
       role: z.enum(['proof', 'exit']),

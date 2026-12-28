@@ -1,12 +1,10 @@
 import { isAlreadyKnownTxError } from '@aztec-labs/ethereum/client';
-import { signEndpointRequest } from '@aztec-labs/ethereum/private-endpoint';
+import { type OfferDelivery, ProtectTransport, toExitOffer } from '@aztec-labs/ethereum/private-bundles';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { redactFromError } from '@aztec-labs/ethereum/utils';
 import { execWithSignal, executeTimeout } from '@aztec-labs/foundation/timer';
 import { getErrorCause } from '@aztec-labs/foundation/types';
-import { type Hex, RpcRequestError, numberToHex } from 'viem';
-import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { z } from 'zod';
+import { type Hex, RpcRequestError, size } from 'viem';
 
 import { describeError } from './errors.js';
 import type { RelayPublisherLease, SignedTransaction, UnsentTransaction } from './publisher-lease.js';
@@ -15,8 +13,6 @@ import type { RelayRoute } from './sender-config.js';
 /** Short enough for the relayer to stop in time, and for the transaction to reach the next block. */
 const DELIVERY_TIMEOUT_MS = 3000;
 const MAX_REASON_LENGTH = 200;
-/** Shorter parts of a URL are words like `v2` or `fast`. */
-const MIN_CREDENTIAL_LENGTH = 6;
 
 /** Longer than a hash, so it could be part of a signed transaction. */
 const LONG_HEX = /(0x)?[0-9a-f]{65,}/gi;
@@ -25,12 +21,7 @@ const LONG_HEX = /(0x)?[0-9a-f]{65,}/gi;
  * What the endpoint said about a transaction. Only for logs and metrics, since **none of these says whether it will be
  * mined**.
  */
-export type Delivery =
-  | { status: 'accepted' }
-  /** The endpoint answered with an error. */
-  | { status: 'refused'; reason: string }
-  /** There was no answer, or not a valid one. */
-  | { status: 'unknown'; reason: string };
+export type Delivery = Pick<OfferDelivery, 'status' | 'reason'>;
 
 /**
  * Signs the transactions for a route, and takes them there. Both are here so that what is signed for a private endpoint
@@ -46,7 +37,7 @@ export interface RelayTransport {
 
 /** Creates the transport of a route. */
 export function createRelayTransport(route: RelayRoute, client: ViemPublicClient): RelayTransport {
-  return route.type === 'private' ? new PrivateTransport(route) : new MempoolTransport(client);
+  return route.type === 'private' ? new PrivateRelayTransport(route) : new MempoolTransport(client);
 }
 
 /** Sends through the L1 RPC of the node, where everyone can see the transactions. Cannot sign executions for mainnet. */
@@ -70,82 +61,23 @@ export class MempoolTransport implements RelayTransport {
   }
 }
 
-const privateAnswerSchema = z.union([
-  z.object({ error: z.object({ code: z.number(), message: z.string() }) }),
-  z.object({ result: z.string() }),
-]);
+/** Sends each execution alone to a private endpoint with the API of Flashbots Protect. */
+export class PrivateRelayTransport implements RelayTransport {
+  private readonly transport: ProtectTransport;
 
-/** The endpoint answered with a JSON-RPC error. */
-class PrivateEndpointError extends Error {
-  constructor(code: number, message: string) {
-    super(`Error ${code}: ${message}`);
-    this.name = 'PrivateEndpointError';
+  constructor(endpoint: Omit<Extract<RelayRoute, { type: 'private' }>, 'type'>, timeoutMs?: number) {
+    this.transport = new ProtectTransport(endpoint, timeoutMs);
   }
-}
-
-/**
- * Sends to a private endpoint with the API of Flashbots Protect. Uses `eth_sendPrivateTransaction`, since an ordinary RPC
- * that was configured by mistake does not have it, and would show to everyone what it gets by `eth_sendRawTransaction`.
- */
-export class PrivateTransport implements RelayTransport {
-  /** Identifies the sender of the requests, as the endpoint demands. It holds no funds, and changes on each start. */
-  private readonly identity = privateKeyToAccount(generatePrivateKey());
-
-  constructor(
-    private readonly endpoint: Omit<Extract<RelayRoute, { type: 'private' }>, 'type'>,
-    private readonly timeoutMs = DELIVERY_TIMEOUT_MS,
-  ) {}
 
   public sign(lease: RelayPublisherLease, tx: UnsentTransaction): Promise<SignedTransaction> {
-    return lease.signPrivate({ ...tx, provider: 'private-rpc' });
+    const endpointIds = this.transport.getEndpointsFor({ type: 'exit', dataBytes: size(tx.data ?? '0x') });
+    return lease.signPrivate({ ...tx, endpointIds });
   }
 
-  public deliver({ attempt, serializedTransaction }: SignedTransaction, signal: AbortSignal): Promise<Delivery> {
-    const params = {
-      tx: serializedTransaction,
-      maxBlockNumber: numberToHex(attempt.target.blockNumber),
-      // The endpoint has defaults for both, and its default hints show parts of the call.
-      preferences: { fast: this.endpoint.fast, privacy: { hints: ['hash'] } },
-    };
-    return toDelivery(
-      serializedTransaction,
-      signal,
-      signal => this.request('eth_sendPrivateTransaction', [params], signal),
-      this.timeoutMs,
-    );
-  }
-
-  private async request(method: string, params: unknown[], signal: AbortSignal): Promise<void> {
-    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params });
-    const response = await fetch(this.endpoint.url.getValue(), {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        ...(await signEndpointRequest(this.identity, body)),
-      },
-      body,
-      // Following a redirect would give the transaction to another server.
-      redirect: 'error',
-      signal,
-    });
-    const answer = privateAnswerSchema.safeParse(await response.json().catch(() => undefined));
-    if (answer.success && 'error' in answer.data) {
-      const { code, message } = answer.data.error;
-      throw new PrivateEndpointError(code, this.redactUrl(message));
-    }
-    if (!response.ok || !answer.success) {
-      throw new Error(`The endpoint did not give a valid answer (HTTP status ${response.status})`);
-    }
-  }
-
-  /** Leaves out an answer that repeats any part of the URL, since each can be a credential. */
-  private redactUrl(message: string): string {
-    const { hostname, pathname, search } = new URL(this.endpoint.url.getValue());
-    const parts = [hostname, ...pathname.split('/'), ...search.slice(1).split(/[&=]/)];
-    const hasPart = parts.some(
-      part => part.length >= MIN_CREDENTIAL_LENGTH && message.toLowerCase().includes(part.toLowerCase()),
-    );
-    return hasPart ? '[redacted]' : message;
+  public async deliver({ attempt, serializedTransaction }: SignedTransaction, signal: AbortSignal): Promise<Delivery> {
+    const offer = toExitOffer(attempt, serializedTransaction);
+    const { status, reason } = await this.transport.submit(offer, { signal });
+    return { status, reason };
   }
 }
 
@@ -169,7 +101,6 @@ async function toDelivery(
   } catch (err) {
     redactFromError(err, serializedTransaction);
     const reason = describeError(err).replace(LONG_HEX, '[redacted]').slice(0, MAX_REASON_LENGTH);
-    const isAnswer = err instanceof PrivateEndpointError || getErrorCause(err, RpcRequestError) !== undefined;
-    return { status: isAnswer ? 'refused' : 'unknown', reason };
+    return { status: getErrorCause(err, RpcRequestError) ? 'refused' : 'unknown', reason };
   }
 }

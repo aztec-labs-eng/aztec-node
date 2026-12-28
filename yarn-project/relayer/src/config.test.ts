@@ -1,3 +1,4 @@
+import type { L1Builder, L1BuilderUse } from '@aztec-labs/ethereum/private-bundles';
 import { SecretValue, getConfigFromMappings, getDefaultConfig } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { inspect } from '@aztec-labs/foundation/inspect';
@@ -12,6 +13,7 @@ import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import type { Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 import { mainnet, sepolia } from 'viem/chains';
 
@@ -422,18 +424,24 @@ describe('relayer configuration', () => {
 
   describe('bundles with a proof and an exit', () => {
     const [publisher, proverKey, authKey] = [randomKey(), randomKey(), randomKey()];
-    const url = 'https://builder.example/secret-path';
+    const makeBuilder = (overrides: { url?: string; authKey?: Hex; uses?: L1BuilderUse[] } = {}): L1Builder => ({
+      id: 'A',
+      url: new SecretValue(overrides.url ?? 'https://builder.example/secret-path'),
+      authKey: new SecretValue(overrides.authKey ?? authKey),
+      uses: overrides.uses ?? ['joint'],
+      droppingTxHashes: true,
+      blobs: false,
+    });
     const enabled: Partial<NodeConfig> = {
       enableProverNode: true,
       relayerProofBundlesEnabled: true,
-      relayerProofBundlesUrl: new SecretValue(url),
-      relayerProofBundlesAuthKey: new SecretValue(authKey),
+      l1Builders: [makeBuilder()],
     };
     const insecureOnMainnet: Partial<NodeConfig> = {
       l1ChainId: mainnet.id,
       relayerExecutionRoute: 'private',
       relayerPrivateRpcUrl: new SecretValue('https://private.example'),
-      relayerProofBundlesUrl: new SecretValue('http://builder.example/secret-path'),
+      l1Builders: [makeBuilder({ url: 'http://builder.example/secret-path' })],
     };
     const validator = { attester: randomKey(), feeRecipient: AztecAddress.fromNumberUnsafe(1) };
     const resolve = (overrides: Partial<NodeConfig>) =>
@@ -444,37 +452,35 @@ describe('relayer configuration', () => {
       )!;
 
     it('are off unless the operator says so', () => {
-      expect(resolve({ enableProverNode: true }).proofBundles).toBeUndefined();
+      expect(resolve({ ...enabled, relayerProofBundlesEnabled: false }).proofBundles).toBeUndefined();
     });
 
-    it('go to the endpoint of the operator', () => {
+    it('go to the builders that can have them', () => {
       const { transport, minWindowShare } = resolve({
         ...enabled,
+        l1Builders: [
+          makeBuilder(),
+          { ...makeBuilder({ url: 'https://other.example', uses: ['proof', 'exit'] }), id: 'B' },
+        ],
         relayerProofBundlesMinWindowShare: 0.5,
       }).proofBundles!;
       expect(minWindowShare).toEqual(0.5);
-      expect(transport.provider).not.toContain('secret-path');
+      expect(transport.getEndpointsFor({ type: 'proof', hasExits: true, dataBytes: 1 })).toEqual(['A']);
     });
 
     it.each<[string, Partial<NodeConfig>, RegExp]>([
       ['a node that does not prove', { enableProverNode: false }, /prover node/],
       ['a prover that does not publish', { proverNodeDisableProofPublish: true }, /prover node/],
       ['a relayer that does not execute', { relayerExecutionRoute: 'none' }, /RELAYER_EXECUTION_ROUTE/],
-      ['no endpoint', { relayerProofBundlesUrl: undefined }, /RELAYER_PROOF_BUNDLES_URL/],
-      ['no key', { relayerProofBundlesAuthKey: undefined }, /RELAYER_PROOF_BUNDLES_AUTH_KEY/],
+      ['no builders', { l1Builders: undefined }, /L1_BUILDER_IDS/],
+      ['no builder for them', { l1Builders: [makeBuilder({ uses: ['proof', 'exit'] })] }, /joint/],
       ['more than the whole window', { relayerProofBundlesMinWindowShare: 1.1 }, /MIN_WINDOW_SHARE/],
       ['a share that is not a number', { relayerProofBundlesMinWindowShare: NaN }, /MIN_WINDOW_SHARE/],
       ['an insecure endpoint on mainnet', insecureOnMainnet, /https/],
-      [
-        'the relay of Flashbots',
-        { relayerProofBundlesUrl: new SecretValue('https://relay.flashbots.net') },
-        /Flashbots/,
-      ],
-      ['the L1 RPC', { relayerProofBundlesUrl: new SecretValue('http://l1-node:8545/secret-path') }, /URL/],
-      ['the key of the relayer', { relayerProofBundlesAuthKey: new SecretValue(publisher) }, /new key/],
-      ['the key of the prover', { relayerProofBundlesAuthKey: new SecretValue(proverKey) }, /new key/],
-      ['the key of a validator', { relayerProofBundlesAuthKey: new SecretValue(validator.attester) }, /new key/],
-      ['an endpoint without them', { relayerProofBundlesEnabled: false }, /no effect/],
+      ['the L1 RPC', { l1Builders: [makeBuilder({ url: 'http://l1-node:8545/secret-path' })] }, /L1_BUILDER_A_URL/],
+      ['the key of the relayer', { l1Builders: [makeBuilder({ authKey: publisher })] }, /L1_BUILDER_A_AUTH_KEY/],
+      ['the key of the prover', { l1Builders: [makeBuilder({ authKey: proverKey })] }, /L1_BUILDER_A_AUTH_KEY/],
+      ['the key of a validator', { l1Builders: [makeBuilder({ authKey: validator.attester })] }, /_AUTH_KEY/],
       [
         'screening with traces',
         { relayerScreeningUrl: new SecretValue('https://screening.example'), relayerScreeningMethod: 'trace' },

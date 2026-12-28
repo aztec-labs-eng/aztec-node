@@ -5,61 +5,46 @@ import type { Hex } from 'viem';
 import { privateKeyToAddress } from 'viem/accounts';
 
 import { getPrivateEndpointUrlProblem } from '../private_endpoint.js';
-import { BuilderNetTransport } from './buildernet_transport.js';
-import type { PrivateBundleTransport } from './transport.js';
-
-/** The relay of Flashbots takes `eth_sendBundle`, but its documentation does not have `droppingTxHashes`. */
-const FLASHBOTS_DOMAIN = 'flashbots.net';
-
-/** The settings of the endpoint for bundles are not safe to start with. The message never has the URL or the key. */
-export class PrivateBundleConfigError extends Error {
-  constructor(problem: string) {
-    super(`Cannot send private bundles: ${problem}`);
-    this.name = 'PrivateBundleConfigError';
-  }
-}
+import { type L1Builder, PrivateBundleConfigError } from './builder_settings.js';
+import { BuildersTransport } from './builders_transport.js';
+import type { PrivateTransport } from './transport.js';
 
 /**
- * Checks the settings of an endpoint for bundles and returns its transport. Experimental: no real builder has been tried.
- * @param settings.authKey - Signs the requests and nothing else. The endpoint may pay refunds to its address.
+ * Checks the settings of the builders against those of the node, and returns the transport for all of them. Experimental:
+ * no real builder has been tried.
  * @param settings.accounts - Every account that this process can send transactions from.
  * @throws PrivateBundleConfigError with what to fix.
  */
 export function createPrivateBundleTransport(settings: {
-  url: SecretValue<string>;
-  authKey: SecretValue<Hex>;
+  builders: L1Builder[];
   accounts: EthAddress[];
   l1ChainId: number;
   l1RpcUrls: string[];
   dateProvider?: DateProvider;
-}): PrivateBundleTransport {
-  const { url, authKey, accounts, dateProvider } = settings;
-  const urlProblem = getPrivateEndpointUrlProblem(url.getValue(), settings);
-  if (urlProblem) {
-    throw new PrivateBundleConfigError(`the URL of the endpoint ${urlProblem}`);
+}): PrivateTransport {
+  const { builders, accounts, dateProvider } = settings;
+  for (const { id, url } of builders) {
+    const problem = getPrivateEndpointUrlProblem(url.getValue(), settings);
+    if (problem) {
+      throw new PrivateBundleConfigError(`L1_BUILDER_${id}_URL ${problem}`);
+    }
   }
-  // A host name can end in a dot.
-  const hostname = new URL(url.getValue()).hostname.replace(/\.$/, '');
-  if (hostname === FLASHBOTS_DOMAIN || hostname.endsWith(`.${FLASHBOTS_DOMAIN}`)) {
-    throw new PrivateBundleConfigError(
-      'the relay of Flashbots cannot leave an exit that fails out of a bundle. Use an endpoint of BuilderNet.',
-    );
+  for (const { id, authKey } of builders) {
+    const authAddress = getAddressOfKey(id, authKey);
+    if (accounts.some(account => account.toString() === authAddress)) {
+      throw new PrivateBundleConfigError(
+        `L1_BUILDER_${id}_AUTH_KEY is the key of ${authAddress}, which sends transactions. Use a new key for it.`,
+      );
+    }
   }
-
-  const authAddress = getAddressOfKey(authKey);
-  if (accounts.some(account => account.toString() === authAddress)) {
-    throw new PrivateBundleConfigError(
-      `the key that signs the requests is the one of ${authAddress}, which sends transactions. Use a new key for it.`,
-    );
-  }
-  return new BuilderNetTransport({ url, authKey, dateProvider });
+  return new BuildersTransport(builders, dateProvider);
 }
 
-function getAddressOfKey(key: SecretValue<Hex>): string {
+function getAddressOfKey(id: string, key: SecretValue<Hex>): string {
   try {
     return privateKeyToAddress(key.getValue()).toLowerCase();
   } catch {
     // Without the error, which could have the key.
-    throw new PrivateBundleConfigError('the key that signs the requests is not a valid private key.');
+    throw new PrivateBundleConfigError(`L1_BUILDER_${id}_AUTH_KEY is not a valid private key.`);
   }
 }

@@ -1,3 +1,4 @@
+import type { L1BuildersConfig } from '@aztec-labs/ethereum/private-bundles';
 import {
   type ConfigMappingsType,
   type EnvVar,
@@ -102,12 +103,8 @@ export type RelayerConfig = {
   relayerPartialProofsProvingTimeS: number;
   /** L2 apps whose latency tips can pay for such a proof. Defaults to the ones whose requests the relayer executes. */
   proverLatencyTipsAllowedApps?: AztecAddress[];
-  /** Whether to offer the proofs of the node to a builder in bundles with an exit. */
+  /** Whether to offer the proofs of the node to the L1 builders in bundles with an exit. */
   relayerProofBundlesEnabled: boolean;
-  /** URL of the builder. Can hold credentials. */
-  relayerProofBundlesUrl?: SecretValue<string>;
-  /** Key that signs the requests to the builder, which no account of the node has. */
-  relayerProofBundlesAuthKey?: SecretValue<EthPrivateKey>;
   /** Part of the submission window that has to be left to offer the proof of a whole epoch. */
   relayerProofBundlesMinWindowShare: number;
   /** File with the addresses that cannot take part in the calls that the relayer executes, nor be paid by it. */
@@ -142,7 +139,7 @@ export type RelayerAccountsConfig = Pick<
 export type RelayerAccountSourceConfig = { keyStoreDirectory?: string; web3SignerUrl?: string };
 
 /** Settings of the node that say which L1 chain it uses, and how it reaches it. */
-export type RelayerL1Config = { l1ChainId: number; l1RpcUrls: string[]; l1DebugRpcUrls?: string[] };
+export type RelayerL1Config = L1BuildersConfig & { l1ChainId: number; l1RpcUrls: string[]; l1DebugRpcUrls?: string[] };
 
 /** Settings of the node that say if it proves, with which ID, and if it publishes the proofs. */
 export type RelayerProverConfig = {
@@ -363,24 +360,10 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   relayerProofBundlesEnabled: {
     env: 'RELAYER_PROOF_BUNDLES_ENABLED',
     description:
-      'Experimental. Whether the prover of this node first offers each proof to a builder in a private bundle with a relay ' +
+      'Experimental. Whether the prover of this node first offers each proof to L1 builders in a private bundle with a relay ' +
       'request that waits for it, so that both land in the same L1 block. If they do not, the proof is sent as usual. ' +
-      'Needs a prover node in the same node.',
+      'Needs a prover node in the same node, and an endpoint in L1_BUILDER_IDS with the joint use.',
     ...booleanConfigHelper(false),
-  },
-  relayerProofBundlesUrl: {
-    env: 'RELAYER_PROOF_BUNDLES_URL',
-    description:
-      'URL of a BuilderNet endpoint with eth_sendBundle. Required with RELAYER_PROOF_BUNDLES_ENABLED. The relay of ' +
-      'Flashbots does not work.',
-    ...secretStringConfigHelper(),
-  },
-  relayerProofBundlesAuthKey: {
-    env: 'RELAYER_PROOF_BUNDLES_AUTH_KEY',
-    description:
-      'Private key that signs the requests to RELAYER_PROOF_BUNDLES_URL, and nothing else. It has to be a new one, that no ' +
-      'account of the node uses. Required with RELAYER_PROOF_BUNDLES_ENABLED.',
-    parseEnv: (val: string) => new SecretValue(parsePrivateKey('RELAYER_PROOF_BUNDLES_AUTH_KEY', val)),
   },
   relayerProofBundlesMinWindowShare: {
     env: 'RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE',

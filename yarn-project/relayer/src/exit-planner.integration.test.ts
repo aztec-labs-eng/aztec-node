@@ -61,7 +61,7 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
     const { number, hash, timestamp } = await network.l1.publicClient.getBlock();
     return {
       id: `bundle-${++bundleCount}`,
-      provider: 'test',
+      endpointIds: ['TEST'],
       target: {
         number: number + BigInt(blocksAhead),
         timestamp: timestamp + BigInt(blocksAhead * SLOT_S),

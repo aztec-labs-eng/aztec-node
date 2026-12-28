@@ -229,7 +229,7 @@ export class L1RelaySender implements RelaySender {
   private async signForBundle(
     lease: RelayPublisherLease,
     prepared: PreparedBundledCall,
-    { id: bundleId, provider }: PlannedBundle,
+    { id: bundleId, endpointIds }: PlannedBundle,
     signal: AbortSignal,
   ): Promise<SignedBundleTransaction> {
     const { tracker, pool, claims } = this.deps;
@@ -241,7 +241,7 @@ export class L1RelaySender implements RelaySender {
     const work = [{ key: getExecutionWorkKey(call.request.id) }];
     const { serializedTransaction } = await this.dispatcher.signForBundle(
       lease,
-      { ...tx, nonce, role: 'execution', work, provider, bundleId },
+      { ...tx, nonce, role: 'execution', work, endpointIds, bundleId },
       signal,
     );
     claims.recordExecution();

@@ -232,7 +232,11 @@ export class TestOperator {
     const { number, hash, timestamp } = await l1.publicClient.getBlock();
     const target = { number: number + 1n, timestamp: timestamp + BigInt(SLOT_S), parent: { number, hash } };
     const proof = chain.makeProofTransaction(l1.contracts);
-    return this.exitPlanner.planExits(proof, { id: 'bundle', provider: 'test', target }, new AbortController().signal);
+    return this.exitPlanner.planExits(
+      proof,
+      { id: 'bundle', endpointIds: ['TEST'], target },
+      new AbortController().signal,
+    );
   }
 
   /** Starts the relayer with what it has on disk, and lets it read the L2 chain. */

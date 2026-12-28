@@ -72,7 +72,7 @@ describeWithAnvil('L1AttemptJournal on anvil', () => {
     const attempt = await journal.record({
       hash: keccak256(serializedTransaction),
       deployment: { rollupVersion: 1, ledger: '0x01', vault: EthAddress.random() },
-      route: { type: 'private', provider: 'test' },
+      route: { type: 'private', endpointIds: ['TEST'] },
       target: { blockNumber: parent.number + 1n, parentHash: parent.hash },
       role: 'execute',
       work: [{ key: `transfer-${value}` }],

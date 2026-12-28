@@ -32,8 +32,8 @@ export type BundleTarget = {
 /** The bundle that a proof is about to go in. */
 export type PlannedBundle = {
   id: string;
-  /** Name of the endpoint. */
-  provider: string;
+  /** The endpoints that will get it. */
+  endpointIds: string[];
   target: BundleTarget;
 };
 

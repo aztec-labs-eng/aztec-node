@@ -7,8 +7,8 @@ import {
   L1BundleJournal,
   type PlannedBundle,
   type PlannedProof,
-  type PrivateBundleTransport,
-  type RecordedL1Bundle,
+  type PrivateTransport,
+  type RecordedOffer,
   type SignedBundleTransaction,
   isSettledBundle,
 } from '@aztec-labs/ethereum/private-bundles';
@@ -24,7 +24,7 @@ import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { type DateProvider, Timer, execWithSignal, executeTimeout } from '@aztec-labs/foundation/timer';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
-import type { Block, TransactionReceipt } from 'viem';
+import { type Block, type TransactionReceipt, size } from 'viem';
 
 import { PrivateProofAttemptMetrics } from '../metrics.js';
 import type { EpochProofSubmission, ProverNodePublisher } from '../prover-node-publisher.js';
@@ -81,7 +81,7 @@ export type PrivateProofRequest = {
 
 /** Where to offer proofs, and when. */
 export type ProofOffers = {
-  transport: PrivateBundleTransport;
+  transport: PrivateTransport;
   /** Part of the submission window that has to be left for a mandatory proof to have an attempt, from 0 to 1. */
   minWindowShare: number;
 };
@@ -115,7 +115,7 @@ type Journals = {
 };
 
 /**
- * Offers proofs to a private endpoint in bundles with an exit, at most once per obligation, and follows their
+ * Offers proofs to private endpoints in bundles with an exit, at most once per obligation, and follows their
  * transactions until the nonces are used for good. The publishing service decides when, and what to do after a miss.
  *
  * While the nonce of an attempt is free, its account replaces the private transaction with whatever it sends next. This
@@ -124,7 +124,7 @@ type Journals = {
 export class PrivateProofAttempts {
   private readonly log: Logger;
   private readonly attempts = new Map<string, PrivateProofAttempt>();
-  /** Two at once could offer two proofs of the same epoch, and the transport only takes one bundle at a time. */
+  /** Two at once could offer two proofs of the same epoch. */
   private isAttempting = false;
   /** Keeps the reads of L1 from interleaving. */
   private readonly queue = new SerialQueue();
@@ -277,6 +277,11 @@ export class PrivateProofAttempts {
       return { type: 'not-sent', reason: 'its cost was not approved' };
     }
 
+    // Before anyone signs, so that nothing is signed that no endpoint can have.
+    const endpointIds = transport.getEndpointsFor({ type: 'proof', hasExits: true, dataBytes: size(data) });
+    if (endpointIds.length === 0) {
+      return { type: 'not-sent', reason: 'no endpoint can take it' };
+    }
     const target = this.chooseTarget(await this.sync());
     const targetTimeMs = Number(target.timestamp) * 1000;
     const id = crypto.randomUUID();
@@ -285,7 +290,7 @@ export class PrivateProofAttempts {
     const endArchiveRoot = publicInputs.endArchiveRoot;
     const exits = await this.planExits(
       { epoch, fromCheckpoint, toCheckpoint, endArchiveRoot, sender, to, data, gasLimit, ...fees },
-      { id, provider: transport.provider, target },
+      { id, endpointIds, target },
       signal,
     );
     if (signal.aborted) {
@@ -322,12 +327,13 @@ export class PrivateProofAttempts {
     await attemptStore.save(attempt);
     this.attempts.set(id, attempt);
 
-    let recorded: RecordedL1Bundle;
+    let recorded: RecordedOffer;
     try {
       recorded = await bundles.record({
         id,
-        provider: transport.provider,
+        endpointIds,
         targetBlockNumber: target.number,
+        parent: target.parent,
         proof: { serializedTransaction, isRecorded: expected => this.isRecorded(expected) },
         exits,
       });
@@ -342,22 +348,27 @@ export class PrivateProofAttempts {
       return { type: 'missed', reason: 'not-recorded' };
     }
     this.tieAccounts();
-    const delivery = await transport.submit(recorded, { targetTimeMs, signal });
-    this.log.info(`Offered the proof of epoch ${epoch} to ${transport.provider}: ${delivery.status}`, {
-      ...context,
-      ...delivery,
-      id,
-      hash,
-      nonce,
-      targetBlockNumber: target.number,
-    });
-    if (delivery.status === 'refused') {
-      return { type: 'missed', reason: signal.aborted ? 'abandoned' : 'refused' };
-    }
-
-    const state = await this.waitForTarget(attempt, targetTimeMs, signal);
+    // An endpoint that does not answer must not hide that its block has the proof, or that it was mined without it.
+    const refused = new AbortController();
+    const offer = async () => {
+      const delivery = await transport.submit(recorded, { targetTimeMs, signal });
+      this.log.info(`Offered the proof of epoch ${epoch} to ${endpointIds.join(', ')}: ${delivery.status}`, {
+        ...context,
+        ...delivery,
+        id,
+        hash,
+        nonce,
+        targetBlockNumber: target.number,
+      });
+      if (delivery.status === 'refused') {
+        refused.abort();
+      }
+    };
+    void offer();
+    const state = await this.waitForTarget(attempt, targetTimeMs, AbortSignal.any([signal, refused.signal]));
     if (state?.type !== 'mined') {
-      return { type: 'missed', reason: signal.aborted ? 'abandoned' : 'not-included' };
+      const reason = signal.aborted ? 'abandoned' : refused.signal.aborted ? 'refused' : 'not-included';
+      return { type: 'missed', reason };
     }
     let receipt: TransactionReceipt;
     try {
