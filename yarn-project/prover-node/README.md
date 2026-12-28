@@ -176,7 +176,7 @@ proofs go:
 
 | Setting | Proofs go to |
 | --- | --- |
-| `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` | That contract, without any check. They are not recorded. It can be the rollup |
+| `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` | That contract, without any check before it. They are not recorded. It can be the rollup |
 | `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` | That forwarder, once it passes the checks below |
 | `RELAYER_VAULT_ADDRESS` | The forwarder that this release deploys for that vault, once it passes the checks below |
 | None | The rollup |
@@ -187,18 +187,25 @@ The address of the forwarder only depends on its bytecode and on the vault, so t
 The proof comes first, so nothing about recording can stop it:
 
 - When it starts and before each proof, the node checks that the contract exists and submits proofs, that its rollup is
-  the one of the node, and that its vault is `RELAYER_VAULT_ADDRESS`. If a check fails, it logs why, and checks again
-  every minute. Until the forwarder passes, proofs go straight to the rollup, so one that is deployed later is used
-  without a restart. If `RELAYER_VAULT_ADDRESS` is not set, the node only logs which vault the forwarder is for, so
-  compare it with the one that you expect.
+  the one of the node, and that its vault is `RELAYER_VAULT_ADDRESS`. If a check fails, it logs why. It also checks
+  every minute, so that the scheduler of partial proofs knows whether they would be recorded. Until the forwarder
+  passes, proofs go straight to the rollup, so one that is deployed later is used without a restart. If
+  `RELAYER_VAULT_ADDRESS` is not set, the node only logs which vault the forwarder is for, so compare it with the one
+  that you expect.
 - The node estimates the transaction through the forwarder before it sends anything. If that fails, it logs an error
-  and sends the proof to the rollup. It never does so after sending the first transaction, since both could land.
+  and sends the proof to the rollup. It never does so while the first transaction can be mined, since both could land.
 - The gas limit is higher by about 455,000 with the default `L1_GAS_LIMIT_BUFFER_PERCENTAGE`, since the forwarder sets gas
   aside for the vault. The account needs ETH for it, although most of it is not spent. The node chooses the account as it
-  does without a forwarder, and sends the proof to the rollup if that account does not have 25% more than the cost.
-- A transaction that ran out of gas is the only one after which the node chooses again, since it is mined by then.
+  does without a forwarder, and sends the proof to the rollup if that account does not have 25% more than the cost. That
+  is with the higher fees of a replacement, if the account has a private transaction to replace.
+- After a transaction that ran out of gas, the node chooses again, since that one is mined.
 - If the vault does not record a proof that the rollup accepted, the node logs a warning, and sends nothing else: neither
   the proof again nor a transaction to record it. The tips of that proof may be lost.
+
+A proof is only published if the receipt has the `L2ProofVerified` event of the rollup for it, wherever it was sent. A
+transaction can succeed without that, for example if an L1 reorg takes back the forwarder right after the check, or if
+`PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` is wrong. The node then logs an error, and sends a mandatory proof straight
+to the rollup, unless somebody registered it meanwhile. A discretionary proof fails.
 
 [Discretionary proofs](#discretionary-proofs) that latency tips pay for are only sent if their transaction records them.
 All other proofs are sent in any case.
