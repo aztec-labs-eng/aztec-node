@@ -20,6 +20,7 @@ export function createPrivateBundleTransport(settings: {
   accounts: EthAddress[];
   l1ChainId: number;
   l1RpcUrls: string[];
+  l1DebugRpcUrls?: string[];
   dateProvider?: DateProvider;
 }): PrivateTransport {
   const { builders, accounts, dateProvider } = settings;

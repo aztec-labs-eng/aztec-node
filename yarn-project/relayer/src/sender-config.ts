@@ -66,6 +66,7 @@ function resolveRoute({
   relayerPrivateRpcFast: fast,
   l1ChainId,
   l1RpcUrls,
+  l1DebugRpcUrls,
 }: RelayRouteConfig): RelayRoute | undefined {
   const isMainnet = l1ChainId === mainnet.id;
   if (type === undefined) {
@@ -92,7 +93,7 @@ function resolveRoute({
   if (!url) {
     throw new RelayerConfigError("RELAYER_EXECUTION_ROUTE is 'private', so set RELAYER_PRIVATE_RPC_URL.");
   }
-  const problem = getPrivateEndpointUrlProblem(url.getValue(), { l1ChainId, l1RpcUrls });
+  const problem = getPrivateEndpointUrlProblem(url.getValue(), { l1ChainId, l1RpcUrls, l1DebugRpcUrls });
   if (problem) {
     throw new RelayerConfigError(`RELAYER_PRIVATE_RPC_URL ${problem}`);
   }

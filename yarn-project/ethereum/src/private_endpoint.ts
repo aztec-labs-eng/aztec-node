@@ -31,7 +31,7 @@ export function getEndpointUrlProblem(url: string): string | undefined {
 /** Same as {@link getEndpointUrlProblem}, for an endpoint that gets signed transactions that nobody else may see. */
 export function getPrivateEndpointUrlProblem(
   url: string,
-  { l1ChainId, l1RpcUrls }: { l1ChainId: number; l1RpcUrls: string[] },
+  { l1ChainId, l1RpcUrls, l1DebugRpcUrls = [] }: { l1ChainId: number; l1RpcUrls: string[]; l1DebugRpcUrls?: string[] },
 ): string | undefined {
   const problem = getEndpointUrlProblem(url);
   if (problem) {
@@ -42,9 +42,11 @@ export function getPrivateEndpointUrlProblem(
     return 'has to use https on mainnet.';
   }
   // An ordinary RPC may show transactions to everyone, and the setting is easy to fill in with the wrong URL.
-  return l1RpcUrls.some(rpcUrl => getServer(rpcUrl) === getServer(url))
-    ? 'is on the same server as one of the ETHEREUM_HOSTS.'
-    : undefined;
+  const isOnServerOf = (rpcUrls: string[]) => rpcUrls.some(rpcUrl => getServer(rpcUrl) === getServer(url));
+  if (isOnServerOf(l1RpcUrls)) {
+    return 'is on the same server as one of the ETHEREUM_HOSTS.';
+  }
+  return isOnServerOf(l1DebugRpcUrls) ? 'is on the same server as one of the ETHEREUM_DEBUG_HOSTS.' : undefined;
 }
 
 /** Returns the host and port of a URL. A host name is the same with a dot at the end. */

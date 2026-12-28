@@ -16,6 +16,7 @@ describe('createPrivateBundleTransport', () => {
     accounts: [EthAddress.random(), EthAddress.random()],
     l1ChainId: mainnet.id as number,
     l1RpcUrls: ['https://rpc.example/v2/key'],
+    l1DebugRpcUrls: ['https://debug.example/v2/key'],
   };
 
   const makeBuilder = (id: string, url: string, key: string): L1Builder => ({
@@ -47,6 +48,7 @@ describe('createPrivateBundleTransport', () => {
     ['a URL without encryption on mainnet', { url: `http://builder.example/${API_KEY}` }],
     ['the server of the public RPC', { url: `https://rpc.example/${API_KEY}` }],
     ['the server of the public RPC in another form', { url: `https://RPC.example.:443/${API_KEY}` }],
+    ['the server of the debug RPC', { url: `https://debug.example/${API_KEY}` }],
     ['a key that is not valid', { authKey: `${authKey}00` }],
     ['the key of an account', { accounts: [EthAddress.random(), EthAddress.fromString(privateKeyToAddress(authKey))] }],
   ])('rejects %s, without showing secrets', (_name, overrides) => {

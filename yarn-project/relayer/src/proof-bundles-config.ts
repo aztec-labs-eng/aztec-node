@@ -3,6 +3,7 @@ import {
   type PrivateTransport,
   createPrivateBundleTransport,
 } from '@aztec-labs/ethereum/private-bundles';
+import { pick } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 
 import type { RelayerConfig, RelayerL1Config, RelayerProverConfig } from './config.js';
@@ -35,7 +36,7 @@ export function resolveProofBundlesConfig(
   accounts: EthAddress[],
   isScreening: boolean,
 ): ProofBundlesConfig | undefined {
-  const { relayerProofBundlesMinWindowShare: minWindowShare, l1Builders = [], l1ChainId, l1RpcUrls } = config;
+  const { relayerProofBundlesMinWindowShare: minWindowShare, l1Builders = [] } = config;
   if (!config.relayerProofBundlesEnabled) {
     return undefined;
   }
@@ -64,7 +65,11 @@ export function resolveProofBundlesConfig(
     throw new RelayerConfigError('RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE has to be from 0 to 1.');
   }
   try {
-    const transport = createPrivateBundleTransport({ builders: l1Builders, accounts, l1ChainId, l1RpcUrls });
+    const transport = createPrivateBundleTransport({
+      ...pick(config, 'l1ChainId', 'l1RpcUrls', 'l1DebugRpcUrls'),
+      builders: l1Builders,
+      accounts,
+    });
     return { transport, minWindowShare };
   } catch (err) {
     if (err instanceof PrivateBundleConfigError) {

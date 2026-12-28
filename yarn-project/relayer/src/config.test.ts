@@ -478,6 +478,14 @@ describe('relayer configuration', () => {
       ['a share that is not a number', { relayerProofBundlesMinWindowShare: NaN }, /MIN_WINDOW_SHARE/],
       ['an insecure endpoint on mainnet', insecureOnMainnet, /https/],
       ['the L1 RPC', { l1Builders: [makeBuilder({ url: 'http://l1-node:8545/secret-path' })] }, /L1_BUILDER_A_URL/],
+      [
+        'the debug RPC',
+        {
+          l1DebugRpcUrls: ['http://debug-node:8545/key'],
+          l1Builders: [makeBuilder({ url: 'http://debug-node:8545/secret-path' })],
+        },
+        /L1_BUILDER_A_URL/,
+      ],
       ['the key of the relayer', { l1Builders: [makeBuilder({ authKey: publisher })] }, /L1_BUILDER_A_AUTH_KEY/],
       ['the key of the prover', { l1Builders: [makeBuilder({ authKey: proverKey })] }, /L1_BUILDER_A_AUTH_KEY/],
       ['the key of a validator', { l1Builders: [makeBuilder({ authKey: validator.attester })] }, /_AUTH_KEY/],
@@ -572,6 +580,11 @@ describe('relayer configuration', () => {
       ['an endpoint with a password', privateRoute('https://user:secret-key@private.example'), /password/],
       ['an insecure endpoint on mainnet', { l1ChainId: mainnet.id, ...privateRoute('http://a/secret-key') }, /https/],
       ['the L1 RPC as the private endpoint', privateRoute('http://l1-node:8545/secret-key'), /ETHEREUM_HOSTS/],
+      [
+        'the debug RPC as the private endpoint',
+        { l1DebugRpcUrls: ['http://debug-node:8545/key'], ...privateRoute('http://debug-node:8545/secret-key') },
+        /ETHEREUM_DEBUG_HOSTS/,
+      ],
       ['no minimum profit', { relayerMinProfitWei: undefined }, /RELAYER_MIN_PROFIT_WEI/],
       ['a negative minimum profit', { relayerMinProfitWei: -1n }, /RELAYER_MIN_PROFIT_WEI/],
       ['the mempool without a limit', { relayerExecutionTiming: 'mempool' }, /RELAYER_MAX_IN_FLIGHT_WEI/],

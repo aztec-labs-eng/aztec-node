@@ -544,7 +544,7 @@ The `L1RelaySender` chooses the account and the fees, decides if a call is worth
 | `ordinary` | To the L1 RPC of the node, where everyone can see them. Not available on mainnet, since anyone can copy the call, be first and earn the payment |
 | `none` | The relayer does not execute requests. It still settles and collects what it is owed, for which it needs its accounts |
 
-The private endpoint gets each transaction with `eth_sendPrivateTransaction`, never with `eth_sendRawTransaction`. An ordinary RPC does not have the first method, so a wrong URL makes the request fail instead of showing the transaction to everyone. For the same reason, the URL cannot have the host and port of one of the `ETHEREUM_HOSTS`. On mainnet it has to use `https`. The request asks to include the transaction only in the next block, and to show nothing but its hash to searchers.
+The private endpoint gets each transaction with `eth_sendPrivateTransaction`, never with `eth_sendRawTransaction`. An ordinary RPC does not have the first method, so a wrong URL makes the request fail instead of showing the transaction to everyone. For the same reason, the URL cannot have the host and port of one of the `ETHEREUM_HOSTS` or `ETHEREUM_DEBUG_HOSTS`. On mainnet it has to use `https`. The request asks to include the transaction only in the next block, and to show nothing but its hash to searchers.
 
 Each request is signed with a key that the relayer creates when it starts, because Flashbots demands an identity. Flashbots pays gas fee refunds to that identity, so **those refunds are lost**.
 
