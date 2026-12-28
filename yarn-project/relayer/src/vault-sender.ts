@@ -130,8 +130,8 @@ export class VaultSender {
    * for it from then on, also if none is free yet.
    * @param opts.maxGasPrice - Most to pay per gas with the priority fee, in wei. Also limits a replacement.
    * @param opts.maxBaseFee - Highest base fee of the next L1 block with which to send it, in wei.
-   * @returns `busy` if the work has to wait for an account or for its last transaction, `expensive` if it has to wait for
-   *   a gas price of at most `maxGasPrice`, and `not-low` if it only has to wait for a base fee of at most `maxBaseFee`.
+   * @returns `busy` if the work has to wait for an account or for its last transaction, `not-low` if it has to wait for a
+   *   base fee of at most `maxBaseFee`, and `expensive` if the base fee is that low, but the gas price is above the limit.
    */
   public async openSlot(
     task: VaultTask,
@@ -150,10 +150,10 @@ export class VaultSender {
     const market = await pool.getFeeMarket();
     const limit = minBigint(market.maxFeePerGas, maxGasPrice);
     const { baseFee } = state.nextBlock;
-    const isExpensive = baseFee + market.fees.maxPriorityFeePerGas > limit;
-    if (isExpensive || baseFee > maxBaseFee) {
+    const isLow = baseFee <= maxBaseFee;
+    if (!isLow || baseFee + market.fees.maxPriorityFeePerGas > limit) {
       claims.delete(task);
-      return isExpensive ? 'expensive' : 'not-low';
+      return isLow ? 'expensive' : 'not-low';
     }
     const getFees = (account: EthAddress) =>
       computeRelayFees({ ...market, maxFeePerGas: limit }, baseFee, this.getReplaced(account, state));

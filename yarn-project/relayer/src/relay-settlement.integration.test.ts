@@ -836,6 +836,26 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       });
     });
 
+    it('only warns about the limit if a higher one would let it settle', async () => {
+      const warnings: string[] = [];
+      const warn = jest.spyOn(log, 'warn').mockImplementation(message => void warnings.push(message));
+      try {
+        const start = await prepare('settle', false);
+        lowBaseFee = 0n;
+        await start({ maxGasPrice: 1n });
+        await mineWithPrice('3');
+        await act();
+        expect(warnings).toEqual([]);
+        lowBaseFee = parseGwei('1000');
+        await mineWithPrice('3');
+        await act();
+        expect(warnings).toEqual([expect.stringContaining('RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI')]);
+        expect(recorded.size).toEqual(0);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
     it('does not pay more than the limit to replace a settlement', async () => {
       const start = await prepare('settle', false);
       lowBaseFee = 0n;
