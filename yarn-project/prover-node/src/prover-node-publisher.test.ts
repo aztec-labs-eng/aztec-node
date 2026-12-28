@@ -517,7 +517,7 @@ describe('prover-node-publisher', () => {
         relayProofForwarder: useForwarder(target),
       });
       l1Utils.getSenderAddress.mockReturnValue(EthAddress.random());
-      l1Utils.getFeesPerGas.mockResolvedValue({ maxFeePerGas: 1n, maxPriorityFeePerGas: 1n });
+      l1Utils.getInitialFeesPerGas.mockResolvedValue({ maxFeePerGas: 1n, maxPriorityFeePerGas: 1n });
       l1Utils.getSenderBalance.mockResolvedValue(10n ** 18n);
       l1Utils.estimateGas.mockResolvedValueOnce(1_000_000n).mockResolvedValueOnce(1_500_000n);
       l1Utils.sendAndMonitorTransaction.mockImplementation((_request, gasConfig) =>
@@ -551,7 +551,7 @@ describe('prover-node-publisher', () => {
         relayProofForwarder: useForwarder(forwarder),
       });
       l1Utils.getSenderAddress.mockReturnValue(EthAddress.random());
-      l1Utils.getFeesPerGas.mockResolvedValue({ maxFeePerGas: 1n, maxPriorityFeePerGas: 1n });
+      l1Utils.getInitialFeesPerGas.mockResolvedValue({ maxFeePerGas: 1n, maxPriorityFeePerGas: 1n });
       l1Utils.getSenderBalance.mockResolvedValue(balance);
       l1Utils.estimateGas.mockResolvedValueOnce(1_000_000n);
       l1Utils.sendAndMonitorTransaction.mockImplementation(async ({ to }, gasConfig, _blobs, opts) => {
@@ -635,7 +635,7 @@ describe('prover-node-publisher', () => {
         relayProofForwarder: recordsProof ? useForwarder(EthAddress.random()) : undefined,
       });
       l1Utils.getSenderAddress.mockReturnValue(EthAddress.random());
-      l1Utils.getFeesPerGas.mockResolvedValue({ maxFeePerGas: 5n, maxPriorityFeePerGas: 1n });
+      l1Utils.getInitialFeesPerGas.mockResolvedValue({ maxFeePerGas: 5n, maxPriorityFeePerGas: 1n });
       l1Utils.getSenderBalance.mockResolvedValue(10n ** 18n);
       estimates.forEach(gasLimit => l1Utils.estimateGas.mockResolvedValueOnce(gasLimit));
       l1Utils.sendAndMonitorTransaction.mockImplementation(runOutOfGas);

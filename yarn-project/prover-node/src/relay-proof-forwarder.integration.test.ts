@@ -300,6 +300,25 @@ describe('relay proof forwarder', () => {
       await expect(submit()).resolves.toEqual('published');
       await expectPublished(rollupAddress);
     });
+
+    it('sends the proof to the rollup if recording needs more than the account has to replace a private transaction', async () => {
+      const { maxFeePerGas, maxPriorityFeePerGas } = await l1TxUtils.getFeesPerGas();
+      const feesPerGas = { maxFeePerGas: maxFeePerGas * 4n, maxPriorityFeePerGas: maxPriorityFeePerGas * 4n };
+      const replacement = await l1TxUtils.getFeesPerGas({}, false, 1, feesPerGas);
+      l1TxUtils.setPrivateTransaction({ nonce: 0, feesPerGas });
+      const balance = ((SUBMIT_EPOCH_PROOF_GAS * 13n) / 10n) * replacement.maxFeePerGas;
+      await cheatCodes.setBalance(sender, balance);
+      const forwardedGas = SUBMIT_EPOCH_PROOF_GAS * 2n;
+      const estimateGas = l1TxUtils.estimateGas.bind(l1TxUtils);
+      jest
+        .spyOn(l1TxUtils, 'estimateGas')
+        .mockImplementation(async (...args) =>
+          args[1].to === forwarder.toString() ? forwardedGas : await estimateGas(...args),
+        );
+      expect(balance).toBeGreaterThan(forwardedGas * maxFeePerGas * 2n);
+      await expect(submit()).resolves.toEqual('published');
+      await expectPublished(rollupAddress);
+    });
   });
 
   describe('of the vault, if nothing else is set', () => {

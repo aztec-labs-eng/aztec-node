@@ -206,6 +206,12 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     return this.privateTransaction;
   }
 
+  /** Returns the fees that a new transaction without blobs starts with, which replace the private one if there is one. */
+  public async getInitialFeesPerGas(): Promise<FeesPerGas> {
+    const replaced = await this.findPrivateTransactionToReplace(this.getSenderAddress().toString());
+    return await this.getInitialFees({}, false, replaced);
+  }
+
   /** Returns the next nonce if nothing that this account sent is on its way, or undefined if something is. */
   public async getIdleNonce(): Promise<number | undefined> {
     const address = this.getSenderAddress().toString();

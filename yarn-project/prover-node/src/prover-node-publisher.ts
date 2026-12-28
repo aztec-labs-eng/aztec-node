@@ -551,7 +551,10 @@ export class ProverNodePublisher {
     const to = check.forwarder.toString();
     try {
       const gasLimit = await this.l1TxUtils.estimateGas(this.getSenderAddress().toString(), { to, data });
-      const [fees, balance] = await Promise.all([this.l1TxUtils.getFeesPerGas(), this.l1TxUtils.getSenderBalance()]);
+      const [fees, balance] = await Promise.all([
+        this.l1TxUtils.getInitialFeesPerGas(),
+        this.l1TxUtils.getSenderBalance(),
+      ]);
       const required = (computeSendCost(fees, { gasLimit, blobCount: 0 }) * FORWARDER_FEE_MARGIN_PERCENTAGE) / 100n;
       if (balance >= required) {
         return { to, recordsProof: true, gasLimit };

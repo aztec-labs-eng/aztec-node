@@ -1,3 +1,4 @@
+import { pick } from '@aztec-labs/foundation/collection';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { type Hex, parseTransaction } from 'viem';
@@ -91,6 +92,18 @@ describeWithAnvil('L1TxUtils with a transaction in a private channel', () => {
     await cheatCodes.rpcCall('anvil_dropAllTransactions', []);
     await utils.sendTransaction(request);
     expect(getSent().at(-1)!.nonce ?? 0).toBe(signed.nonce);
+  });
+
+  it('says which fees the next transaction starts with', async () => {
+    await signPrivately();
+    const replacement = await utils.getInitialFeesPerGas();
+    await utils.sendTransaction(request);
+    expect(getSent()[0]).toMatchObject(pick(replacement, 'maxFeePerGas', 'maxPriorityFeePerGas'));
+
+    const next = await utils.getInitialFeesPerGas();
+    expect(next.maxFeePerGas).toBeLessThan(replacement.maxFeePerGas);
+    await utils.sendTransaction(request);
+    expect(getSent()[1]).toMatchObject(pick(next, 'maxFeePerGas', 'maxPriorityFeePerGas'));
   });
 
   it('sends another transaction after the one that is replacing it', async () => {
