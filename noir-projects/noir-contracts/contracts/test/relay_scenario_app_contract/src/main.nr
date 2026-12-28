@@ -14,7 +14,8 @@ pub global SCENARIO_LEN: u32 = 32;
 /// tokens is fixed too: by the L1 contracts that it calls, and by `recovery` for what it withdraws from the ledger.
 ///
 /// Each instance is for one scenario, so that a relayer can choose by the address of the app what it executes. What an
-/// instance does not use can be zero. All the functions that make requests return the ID of the request.
+/// instance does not use is zero, and it does not make the requests that need it. All the functions that make requests
+/// return the ID of the request.
 #[aztec]
 pub contract RelayScenarioApp {
     use super::{SCENARIO_LEN, URL_PREFIX_LEN};
@@ -49,7 +50,9 @@ pub contract RelayScenarioApp {
         pub ledger: AztecAddress,
         /// The vault of the ledger.
         pub vault: EthAddress,
-        /// The L1 contract that the requests call.
+        /// The L1 contract that the requests for a sweep call.
+        pub sweep: EthAddress,
+        /// The L1 contract that the other requests call.
         pub target: EthAddress,
         /// The L1 contract that resolves arguments.
         pub resolver: EthAddress,
@@ -72,7 +75,7 @@ pub contract RelayScenarioApp {
         assert(!config.operator.is_zero(), "The operator cannot be zero");
         assert(!config.ledger.is_zero(), "The ledger cannot be zero");
         // Public functions do not check the range of addresses in their arguments.
-        for address in [config.vault, config.target, config.resolver, config.recovery] {
+        for address in [config.vault, config.sweep, config.target, config.resolver, config.recovery] {
             address.validate();
         }
         assert(!config.vault.is_zero(), "The vault cannot be zero");
@@ -86,9 +89,10 @@ pub contract RelayScenarioApp {
     #[external("private")]
     fn request_sweep(terms: RelayTerms, salt: Field, run_id: Field, minimum: u128) -> Field {
         let config = self.internal.authorize_request(terms.deadline);
+        assert(!config.sweep.is_zero(), "This instance has no sweep");
         let payload = RelayPayload {
             payload_type: VANILLA_PAYLOAD_TYPE,
-            target: config.target,
+            target: config.sweep,
             // sweep(bytes32,uint256)
             selector: 0xb7535bc8,
             flags: 0,

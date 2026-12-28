@@ -15,7 +15,7 @@ import {
   RelayTestSweepBytecode,
 } from '@aztec-labs/l1-contracts.js';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { type Hex, encodeDeployData, getCreate2Address, keccak256 } from 'viem';
+import { type Hex, encodeDeployData, getCreate2Address, keccak256, padHex } from 'viem';
 
 import { getServerUrl } from './scenarios.js';
 
@@ -28,12 +28,14 @@ export type L1FixtureParams = {
   rollup: EthAddress;
   /** Host name of the server of the tests, which is also the gateway of the resolver. */
   serverHost: string;
+  /** Up to 32 bytes. */
   salt: Hex;
 };
 
 /** A contract that anyone can deploy at its address, with the deterministic deployment proxy. */
 export type L1Fixture = {
   address: EthAddress;
+  /** With all its 32 bytes, as the proxy takes it. */
   salt: Hex;
   /** Creation code, with the arguments of the constructor. */
   initCode: Hex;
@@ -53,7 +55,8 @@ export type L1Fixtures = {
 };
 
 /** Computes the L1 contracts of a test deployment. It sends nothing. */
-export function computeL1Fixtures({ operator, recipient, rollup, serverHost, salt }: L1FixtureParams): L1Fixtures {
+export function computeL1Fixtures({ operator, recipient, rollup, serverHost, ...params }: L1FixtureParams): L1Fixtures {
+  const salt = padHex(params.salt, { size: 32 });
   const toFixture = (initCode: Hex): L1Fixture => {
     const address = getCreate2Address({ from: DEPLOYER_ADDRESS, salt, bytecodeHash: keccak256(initCode) });
     return { address: EthAddress.fromString(address), salt, initCode };

@@ -1,4 +1,5 @@
-import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { poseidon2Hash } from '@aztec-labs/foundation/crypto/poseidon';
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { TokenContractArtifact } from '@aztec-labs/noir-contracts.js/Token';
 import { RelayScenarioAppContractArtifact } from '@aztec-labs/noir-test-contracts.js/RelayScenarioApp';
@@ -13,12 +14,6 @@ import {
 
 import type { L1Fixtures } from './l1_fixtures.js';
 import { getServerUrlPrefix } from './scenarios.js';
-
-/**
- * Secret of the messages of the deposits to the bridge. It is public, since only the operator can claim them, and only
- * for itself. The deposits on L1 take its hash.
- */
-export const DEPOSIT_SECRET = Fr.ZERO;
 
 /** What the L2 contracts of a test deployment are for. Their addresses depend on all of it. */
 export type L2FixtureParams = {
@@ -49,12 +44,15 @@ export type L2TokenFixtures = { token: L2Fixture; bridge: L2Fixture };
  * Computes the token on L2 and its bridge. The operator is the first admin of the token, and before any deposit it has
  * to give that up: `set_minter` for the bridge, `set_minter` to take it from itself, and `set_admin` with the bridge,
  * which has no function that uses it. The portal then gets the address of the bridge.
+ *
+ * That is for good, so each portal has a token of its own, even with the same salt.
  */
 export async function computeL2TokenFixtures(
   { operator, salt }: Pick<L2FixtureParams, 'operator' | 'salt'>,
   { portal }: Pick<L1Fixtures, 'portal'>,
 ): Promise<L2TokenFixtures> {
-  const token = await makeFixture(TokenContractArtifact, salt, [operator, 'Relay Test', 'RT', 18]);
+  const tokenSalt = await poseidon2Hash([salt, portal.address.toField()]);
+  const token = await makeFixture(TokenContractArtifact, tokenSalt, [operator, 'Relay Test', 'RT', 18]);
   const config = { operator, token: token.instance.address, portal: portal.address };
   return { token, bridge: await makeFixture(RelayTestBridgeContractArtifact, salt, [config]) };
 }
@@ -69,18 +67,17 @@ export function computeScenarioApp(
   { sweep, answers, resolver, portal }: Pick<L1Fixtures, 'sweep' | 'answers' | 'resolver' | 'portal'>,
   { bridge }: Pick<L2TokenFixtures, 'bridge'>,
 ): Promise<L2Fixture> {
-  const targets = {
-    sweep: sweep.address,
+  const targets: Partial<Record<ScenarioAppKind, EthAddress>> = {
     server: answers.address,
     resolver: answers.address,
     exit: portal.address,
-    'ledger-only': EthAddress.ZERO,
-  } satisfies Record<ScenarioAppKind, EthAddress>;
+  };
   const config = {
     operator,
     ledger: deployment.ledger,
     vault: deployment.vault,
-    target: targets[kind],
+    sweep: kind === 'sweep' ? sweep.address : EthAddress.ZERO,
+    target: targets[kind] ?? EthAddress.ZERO,
     resolver: kind === 'resolver' ? resolver.address : EthAddress.ZERO,
     bridge: kind === 'exit' ? bridge.instance.address : AztecAddress.ZERO,
     recovery,

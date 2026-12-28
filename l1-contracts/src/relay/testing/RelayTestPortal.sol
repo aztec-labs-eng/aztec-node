@@ -23,6 +23,9 @@ import {SafeERC20} from "@oz/token/ERC20/utils/SafeERC20.sol";
 contract RelayTestPortal {
   using SafeERC20 for IERC20;
 
+  /// @dev The protocol's hash of the secret [0], which is not zero. The bridge consumes all deposits with that secret.
+  bytes32 private constant DEPOSIT_SECRET_HASH = 0x1f8eff65d91ed781c2e7a28a2ff99b7f7506b7293121b5ffcf3cd339c84d2250;
+
   /// @notice The token that the portal keeps
   IERC20 public immutable TOKEN;
   /// @notice The only account that exits pay
@@ -83,14 +86,13 @@ contract RelayTestPortal {
   /**
    * @notice Takes tokens from the caller, and sends the message with which the bridge mints them to its operator
    * @param _amount - How many tokens
-   * @param _secretHash - Hash of the secret that the bridge consumes the message with
    */
-  function deposit(uint256 _amount, bytes32 _secretHash) external {
+  function deposit(uint256 _amount) external {
     DataStructures.L2Actor memory bridge = getBridge();
     require(_amount > 0 && _amount <= type(uint128).max, RelayTestPortal__InvalidAmount(_amount));
     TOKEN.safeTransferFrom(msg.sender, address(this), _amount);
     (bytes32 messageHash, uint256 messageIndex) =
-      INBOX.sendL2Message(bridge, computeDepositContent(_amount), _secretHash);
+      INBOX.sendL2Message(bridge, computeDepositContent(_amount), DEPOSIT_SECRET_HASH);
     // The token and the Inbox are fixed, and neither calls back.
     // forge-lint: disable-next-line(reentrancy-events)
     emit Deposited(_amount, messageHash, messageIndex);

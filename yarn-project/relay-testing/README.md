@@ -26,7 +26,7 @@ All the addresses are known before the first transaction, and anyone can deploy 
 - Only the operator can make an app request, exit or withdraw. The app withdraws from the ledger only to its `recovery` account.
 - The sweeps and the portal only pay the recipient that they were deployed with, whoever calls them. **Anyone can call them before the relayer does**. The tokens get to the same place, but the request then expires and its funds go back to the app.
 - Only the operator can deposit for a sweep, because the ID of a run is public on L2 before its deposit, and a run works once.
-- Only the operator can claim deposits on L2, so the secret of their messages is public: `DEPOSIT_SECRET`.
+- Only the operator can claim deposits on L2, so the secret of their messages is public, and the portal always uses the same one.
 - An exit needs the authorization of the operator for the bridge to burn the tokens, with the salt of the request as its nonce.
 
 ## The server

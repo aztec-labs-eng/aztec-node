@@ -23,7 +23,8 @@ contract RelayTestContractsTest is VaultFixture {
   bytes32 private constant EXIT = bytes32(uint256(5));
   bytes32 private constant QUESTION = bytes32(uint256(7));
   bytes32 private constant SCENARIO = "ok?00000000000000000000000000000";
-  bytes32 private constant SECRET_HASH = bytes32(uint256(9));
+  /// @dev The one that the bridge consumes deposits with. Its tests have the same value.
+  bytes32 private constant SECRET_HASH = 0x1f8eff65d91ed781c2e7a28a2ff99b7f7506b7293121b5ffcf3cd339c84d2250;
   uint256 private constant AMOUNT = 1000;
   /// @dev Of the exit above with that amount
   bytes32 private constant EXIT_CONTENT = 0x001a9bcaec971b7254244e5a18102bce56b7842b5cfc0193db93bd3da6c01e96;
@@ -119,7 +120,7 @@ contract RelayTestContractsTest is VaultFixture {
   function test_Portal_DoesNothingBeforeItHasABridge() external {
     vm.expectRevert(RelayTestPortal.RelayTestPortal__NotInitialized.selector);
     vm.prank(operator);
-    portal.deposit(AMOUNT, SECRET_HASH);
+    portal.deposit(AMOUNT);
 
     token.mint(address(portal), AMOUNT);
     // With an exit of the bridge that the zero address would be.
@@ -140,7 +141,7 @@ contract RelayTestContractsTest is VaultFixture {
     vm.expectEmit(true, false, false, false, address(inbox));
     emit IInbox.MessageSent(Hash.sha256ToField(message), 0, 0, message);
     vm.prank(operator);
-    portal.deposit(AMOUNT, SECRET_HASH);
+    portal.deposit(AMOUNT);
     assertEq(token.balanceOf(address(portal)), AMOUNT);
     assertEq(token.balanceOf(operator), 99 * AMOUNT);
 
@@ -148,7 +149,7 @@ contract RelayTestContractsTest is VaultFixture {
     for (uint256 i = 0; i < invalid.length; i++) {
       vm.expectRevert(abi.encodeWithSelector(RelayTestPortal.RelayTestPortal__InvalidAmount.selector, invalid[i]));
       vm.prank(operator);
-      portal.deposit(invalid[i], SECRET_HASH);
+      portal.deposit(invalid[i]);
     }
   }
 
@@ -160,7 +161,7 @@ contract RelayTestContractsTest is VaultFixture {
   function test_Portal_ReleasesAnExitOnceForARelayRequest() external {
     initializePortal();
     vm.prank(operator);
-    portal.deposit(3 * AMOUNT, SECRET_HASH);
+    portal.deposit(3 * AMOUNT);
     OutboxWitness[] memory witnesses = proveExit(BRIDGE, EXIT, AMOUNT);
     RelayCall memory first = buildExit(EXIT, AMOUNT, witnesses);
     RelayCall memory second = buildExit(EXIT, AMOUNT, witnesses);

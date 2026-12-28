@@ -40,6 +40,7 @@ export function buildSweepRequest(
   { sweep, runId, minimum }: { sweep: EthAddress; runId: Fr; minimum: bigint },
   terms: TestTerms,
 ): BuiltRelayRequest {
+  assertAmount(minimum, 0n);
   const calldata = encodeFunctionData({
     abi: RelayTestSweepAbi,
     functionName: 'sweep',
@@ -79,6 +80,7 @@ export function buildExitRequest(
   { portal, bridge, amount }: ExitParams,
   terms: TestTerms,
 ): BuiltRelayRequest {
+  assertAmount(amount, 1n);
   const { salt, deployment } = context;
   const calldata = encodeFunctionData({
     abi: RelayTestPortalAbi,
@@ -103,6 +105,13 @@ export function computeExitMessage(
     rollupVersion: new Fr(rollupVersion),
     chainId: new Fr(l1ChainId),
   });
+}
+
+/** Rejects what does not fit in the arguments of the app on L2, or what the bridge does not take. */
+function assertAmount(amount: bigint, lowest: bigint): void {
+  if (amount < lowest || amount >= 1n << 128n) {
+    throw new Error(`Amount ${amount} is out of range`);
+  }
 }
 
 function encodeAnswerCall({ answers, question, scenario }: QuestionParams): { target: EthAddress; calldata: Hex } {

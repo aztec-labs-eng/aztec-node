@@ -32,9 +32,14 @@ describe('L2 contracts of a test deployment', () => {
 
   it('gives each app only what it needs', async () => {
     const { bridge } = await computeL2TokenFixtures(params, l1);
-    const none = { target: EthAddress.ZERO, resolver: EthAddress.ZERO, bridge: AztecAddress.ZERO };
+    const none = {
+      sweep: EthAddress.ZERO,
+      target: EthAddress.ZERO,
+      resolver: EthAddress.ZERO,
+      bridge: AztecAddress.ZERO,
+    };
     const cases = [
-      ['sweep', { ...none, target: l1.sweep.address }],
+      ['sweep', { ...none, sweep: l1.sweep.address }],
       ['server', { ...none, target: l1.answers.address }],
       ['resolver', { ...none, target: l1.answers.address, resolver: l1.resolver.address }],
       ['exit', { ...none, target: l1.portal.address, bridge: bridge.instance.address }],
@@ -57,9 +62,13 @@ describe('L2 contracts of a test deployment', () => {
     for (const change of changes) {
       expect((await compute('sweep', change)).instance.address).not.toEqual(instance.address);
     }
-    const { bridge } = await computeL2TokenFixtures(params, l1);
+  });
+
+  it('has a token of its own for each portal, since the bridge of another one keeps its token', async () => {
+    const { token, bridge } = await computeL2TokenFixtures(params, l1);
     const portal = { ...l1.portal, address: EthAddress.fromNumber(9) };
     const other = await computeL2TokenFixtures(params, { portal });
+    expect(other.token.instance.address).not.toEqual(token.instance.address);
     expect(other.bridge.instance.address).not.toEqual(bridge.instance.address);
   });
 });

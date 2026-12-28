@@ -52,20 +52,20 @@ describe('L1 contracts of a test deployment', () => {
       recipient: EthAddress.fromNumber(0xb0b),
       rollup: EthAddress.fromString(contractAddress!),
       serverHost: 'relay.test',
-      salt: padHex('0x01', { size: 32 }),
+      salt: '0x01',
     };
     fixtures = computeL1Fixtures(params);
+    // As somebody who sees the first transaction and sends the rest.
+    for (const { salt, initCode } of Object.values(fixtures)) {
+      await wait(await stranger.sendTransaction({ to: DEPLOYER_ADDRESS, data: concatHex([salt, initCode]) }));
+    }
   });
 
   afterAll(() => anvil?.stop());
 
   it('are at their addresses whoever deploys them, and only work for their operator', async () => {
-    expect(await findL1FixtureProblems(operator, fixtures, BRIDGE)).toHaveLength(5);
-
-    // As somebody who sees the first transaction and sends the rest.
-    for (const { salt, initCode } of Object.values(fixtures)) {
-      await wait(await stranger.sendTransaction({ to: DEPLOYER_ADDRESS, data: concatHex([salt, initCode]) }));
-    }
+    const missing = computeL1Fixtures({ ...params, salt: '0x02' });
+    expect(await findL1FixtureProblems(operator, missing, BRIDGE)).toHaveLength(5);
     expect(await findL1FixtureProblems(operator, fixtures, BRIDGE)).toEqual([
       expect.stringContaining('The bridge of the portal is 0x00'),
     ]);

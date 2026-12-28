@@ -96,6 +96,15 @@ unconstrained fn the_content_of_an_exit_matches_the_one_of_the_portal() {
     assert_eq(exit_content(EXIT_ID, AMOUNT), 0x001a9bcaec971b7254244e5a18102bce56b7842b5cfc0193db93bd3da6c01e96);
 }
 
+/// The portal has the same value as a constant.
+#[test]
+unconstrained fn the_secret_of_deposits_has_the_hash_that_the_portal_sends() {
+    assert_eq(
+        compute_secret_hash([DEPOSIT_SECRET]),
+        0x1f8eff65d91ed781c2e7a28a2ff99b7f7506b7293121b5ffcf3cd339c84d2250,
+    );
+}
+
 #[test]
 unconstrained fn a_deposit_is_minted_to_the_operator() {
     let setup = setup();

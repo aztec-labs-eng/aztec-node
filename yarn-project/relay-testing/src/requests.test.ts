@@ -70,4 +70,17 @@ describe('requests of the test app', () => {
     expect(payload?.fixedArgs).toEqual(Buffer.concat([new Fr(5), new Fr(1000), new Fr(96)].map(f => f.toBuffer())));
     expect(actual).toMatchObject({ latencyTip: 40n, latencyDeadline: terms.deadline });
   });
+
+  it('does not build what the app or the bridge reject', () => {
+    const buildSweep = (minimum: bigint) =>
+      buildSweepRequest(context, { sweep: TARGET, runId: new Fr(7), minimum }, terms);
+    const buildExit = (amount: bigint) =>
+      buildExitRequest(context, { portal: TARGET, bridge: AztecAddress.fromBigIntUnsafe(9n), amount }, terms);
+    buildSweep(0n);
+    buildExit(2n ** 128n - 1n);
+    expect(() => buildSweep(2n ** 128n)).toThrow('out of range');
+    expect(() => buildSweep(-1n)).toThrow('out of range');
+    expect(() => buildExit(2n ** 128n)).toThrow('out of range');
+    expect(() => buildExit(0n)).toThrow('out of range');
+  });
 });

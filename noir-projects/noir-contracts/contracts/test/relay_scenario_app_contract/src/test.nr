@@ -83,6 +83,7 @@ unconstrained fn setup() -> Setup {
         operator,
         ledger,
         vault: EthAddress::from_field(VAULT),
+        sweep: EthAddress::from_field(TARGET),
         target: EthAddress::from_field(TARGET),
         resolver: EthAddress::from_field(RESOLVER),
         bridge,
@@ -260,6 +261,56 @@ unconstrained fn withdraws_and_requests_the_call_that_pays() {
     assert_eq(nullifiers[1], compute_siloed_nullifier(ledger, request_id));
     assert_eq(nullifiers[2], compute_siloed_nullifier(ledger, withdrawal.id(setup.deployment)));
     assert_eq(setup.balance(), BALANCE - RESERVATION - 500);
+}
+
+/// Deploys an instance that can only request proofs and withdraw.
+unconstrained fn setup_without_targets() -> Setup {
+    let mut setup = setup();
+    let config = RelayScenarioApp::Config {
+        operator: setup.operator,
+        ledger: setup.deployment.ledger,
+        vault: setup.deployment.vault,
+        sweep: EthAddress::zero(),
+        target: EthAddress::zero(),
+        resolver: EthAddress::zero(),
+        bridge: AztecAddress::zero(),
+        recovery: EthAddress::from_field(RECOVERY),
+    };
+    let no_url: str<URL_PREFIX_LEN> = [0; URL_PREFIX_LEN].as_str_unchecked();
+    setup.app = setup.env.deploy("RelayScenarioApp").with_public_initializer(
+        setup.operator,
+        RelayScenarioApp::interface().constructor(config, no_url),
+    );
+    setup
+}
+
+#[test(should_fail_with = "This instance has no sweep")]
+unconstrained fn an_instance_without_a_sweep_does_not_request_one() {
+    let setup = setup_without_targets();
+    let _ = setup.env.call_private(
+        setup.operator,
+        RelayScenarioApp::at(setup.app).request_sweep(setup.terms, SALT, 7, 1000),
+    );
+}
+
+#[test(should_fail_with = "This instance has no server")]
+unconstrained fn an_instance_without_a_server_does_not_ask_one() {
+    let setup = setup_without_targets();
+    let call = RelayScenarioApp::at(setup.app).request_answer_from_server(setup.terms, SALT, QUESTION, SCENARIO);
+    let _ = setup.env.call_private(setup.operator, call);
+}
+
+#[test(should_fail_with = "This instance has no resolver")]
+unconstrained fn an_instance_without_a_resolver_does_not_ask_one() {
+    let setup = setup_without_targets();
+    let call = RelayScenarioApp::at(setup.app).request_answer_from_resolver(setup.terms, SALT, QUESTION, SCENARIO);
+    let _ = setup.env.call_private(setup.operator, call);
+}
+
+#[test(should_fail_with = "This instance has no bridge")]
+unconstrained fn an_instance_without_a_bridge_does_not_exit() {
+    let setup = setup_without_targets();
+    let _ = setup.env.call_private(setup.operator, RelayScenarioApp::at(setup.app).exit(setup.terms, SALT, 300));
 }
 
 #[test(should_fail_with = "Only the operator can use this app")]
