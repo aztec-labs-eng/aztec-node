@@ -1,0 +1,30 @@
+{{- $a := .Values.accounts.a -}}
+{{- $b := .Values.accounts.b -}}
+{{- $declared := dict
+  "operator-a" (dict "relayer" (dict "payee" $a.payee "publishers" $a.relayerPublishers))
+  "operator-b-node" (dict
+    "relayer" (dict "payee" $b.payee "publishers" $b.relayerPublishers)
+    "prover" (dict "id" $b.proverId "publishers" $b.proverPublishers)) -}}
+{{- range $node, $accounts := $declared }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  # The aztec-node chart mounts the ConfigMap with this name in /extra-scripts
+  name: {{ $node }}-extra-scripts
+  labels:
+    {{- include "relayTesting.labels" $ | nindent 4 }}
+data:
+  accounts.json: {{ $accounts | toJson | quote }}
+  check-accounts.sh: |
+    {{- $.Files.Get "files/check-accounts.sh" | nindent 4 }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-accounts
+  labels:
+    {{- include "relayTesting.labels" . | nindent 4 }}
+data:
+  accounts.json: {{ .Values.accounts | toJson | quote }}
