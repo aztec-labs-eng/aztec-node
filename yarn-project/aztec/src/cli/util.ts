@@ -143,7 +143,14 @@ export function formatHelpLine(
 }
 
 const getDefaultOrEnvValue = (opt: AztecStartOption) =>
-  getValueFromEnvWithFallback(opt.env, opt.parseVal, opt.defaultValue, opt.fallback, opt.deprecatedFallback);
+  getValueFromEnvWithFallback(
+    opt.env,
+    opt.parseVal,
+    opt.defaultValue,
+    opt.fallback,
+    opt.deprecatedFallback,
+    opt.parseEmptyEnv,
+  );
 
 // Function to add options dynamically
 export const addOptions = (cmd: Command, options: AztecStartOption[]) => {

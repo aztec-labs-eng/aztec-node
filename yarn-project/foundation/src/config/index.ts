@@ -15,6 +15,8 @@ export interface ConfigMapping<T> {
   env?: EnvVar;
   /** Parse an env-var string into `T`. Throws on invalid input. */
   parseEnv?: (val: string) => T;
+  /** Whether `parseEnv` also gets an env var that is set to an empty string, which otherwise counts as not set. */
+  parseEmptyEnv?: boolean;
   defaultValue?: T;
   printDefault?: (val: any) => string;
   description: string;
@@ -49,6 +51,7 @@ export type ConfigMappingsType<T> = {
  * @param parseFunc - Optional function to parse the environment variable value
  * @param defaultValue - Optional default value to use if no environment variable is set
  * @param deprecatedFallback - Deprecated aliases, with optional value migrations
+ * @param parseEmptyEnv - Whether an empty primary environment variable is parsed, instead of counting as not set
  * @returns The parsed value from environment variables or the default value
  */
 export function getValueFromEnvWithFallback<T>(
@@ -57,12 +60,16 @@ export function getValueFromEnvWithFallback<T>(
   defaultValue: T | undefined,
   fallback?: EnvVar[],
   deprecatedFallback?: ConfigMapping<T>['deprecatedFallback'],
+  parseEmptyEnv = false,
 ): T | undefined {
   let value: string | undefined;
 
   // Try primary env var
   if (env) {
     value = getEnv()[env];
+  }
+  if (value === '' && parseEmptyEnv && parseFunc) {
+    return parseFunc(value);
   }
 
   // If primary not found, try fallbacks
@@ -103,9 +110,16 @@ export function getConfigFromMappings<T>(configMappings: ConfigMappingsType<T>):
   const config: Partial<T> = {};
 
   for (const key in configMappings) {
-    const { env, parseEnv, defaultValue, fallback, deprecatedFallback } = configMappings[key];
+    const { env, parseEnv, parseEmptyEnv, defaultValue, fallback, deprecatedFallback } = configMappings[key];
     try {
-      config[key] = getValueFromEnvWithFallback(env, parseEnv, defaultValue, fallback, deprecatedFallback);
+      config[key] = getValueFromEnvWithFallback(
+        env,
+        parseEnv,
+        defaultValue,
+        fallback,
+        deprecatedFallback,
+        parseEmptyEnv,
+      );
     } catch (e: any) {
       throw new Error(`Failed to parse config '${key}' (env: ${env ?? 'none'}): ${e.message}`);
     }

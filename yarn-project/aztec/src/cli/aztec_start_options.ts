@@ -36,13 +36,14 @@ export interface AztecStartOption {
   fallback?: EnvVar[];
   deprecatedFallback?: ConfigMapping<unknown>['deprecatedFallback'];
   parseVal?: (val: string) => any;
+  parseEmptyEnv?: boolean;
 }
 
 export const getOptions = (namespace: string, configMappings: Record<string, ConfigMapping<unknown>>) => {
   const options: AztecStartOption[] = [];
   for (const [
     key,
-    { env, defaultValue: def, parseEnv, description, printDefault, fallback, deprecatedFallback },
+    { env, defaultValue: def, parseEnv, parseEmptyEnv, description, printDefault, fallback, deprecatedFallback },
   ] of Object.entries(configMappings)) {
     if (universalOptions.includes(key)) {
       continue;
@@ -57,6 +58,7 @@ export const getOptions = (namespace: string, configMappings: Record<string, Con
       fallback,
       deprecatedFallback,
       parseVal: parseEnv,
+      parseEmptyEnv,
     });
   }
   return options;
