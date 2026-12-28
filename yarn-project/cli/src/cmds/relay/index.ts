@@ -20,23 +20,24 @@ import {
 // Not imported, since that would load the library for every command.
 const FACTORY_KINDS: RelayFactoryKind[] = ['production', 'development'];
 
-const l1RpcUrlsOption = new Option('--l1-rpc-urls <string>', 'List of Ethereum host URLs (comma separated)')
+export const l1RpcUrlsOption = new Option('--l1-rpc-urls <string>', 'List of Ethereum host URLs (comma separated)')
   .env('ETHEREUM_HOSTS')
   // Not the value of the environment, which the help would print, and which often has a key.
   .default([`http://${LOCALHOST}:8545`])
   .makeOptionMandatory(true)
   .argParser((arg: string) => arg.split(',').map(url => url.trim()));
 
-const registryOption = new Option(
+export const registryOption = new Option(
   '-r, --registry-address <address>',
   'Registry of the network, to check that the rollup is its own',
 )
   .env('REGISTRY_CONTRACT_ADDRESS')
   .argParser(parseL1Address);
 
-const manifestOption = new Option('--manifest <path>', 'File with the manifest of the deployment').makeOptionMandatory(
-  true,
-);
+export const manifestOption = new Option(
+  '--manifest <path>',
+  'File with the manifest of the deployment',
+).makeOptionMandatory(true);
 
 export function injectCommands(program: Command, log: LogFn, debugLogger: Logger) {
   const group = program
@@ -279,7 +280,7 @@ function parseWholeTxHash(value: string): TxHash {
 }
 
 /** Without defaults, since a deployment should never use a test account by mistake. */
-function addSignerOptions(command: Command, account: string): Command {
+export function addSignerOptions(command: Command, account: string): Command {
   return command
     .addOption(new Option('-pk, --private-key <string>', `Private key of ${account}`).env('PRIVATE_KEY'))
     .addOption(new Option('-m, --mnemonic <string>', `Mnemonic of ${account}`).env('MNEMONIC'))
@@ -293,7 +294,7 @@ function addSignerOptions(command: Command, account: string): Command {
 }
 
 /** Rejects a mistyped address if it has a checksum, which is the only way to notice. */
-function parseL1Address(value: string): EthAddress {
+export function parseL1Address(value: string): EthAddress {
   if (!isAddress(value)) {
     throw new InvalidArgumentError('It is not an L1 address, or its checksum is wrong.');
   }

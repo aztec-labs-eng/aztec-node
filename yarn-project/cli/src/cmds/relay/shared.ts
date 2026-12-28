@@ -58,10 +58,12 @@ export async function getReadingClient(rpcUrls: string[], chainId?: number): Pro
 
 /** Returns a client of an L2 node. The default one logs its URL, which can have a key, whenever a request fails. */
 export function createNodeClient(url: string): AztecNode {
-  const fetchFromNode: JsonRpcFetch = (_url, body, extraHeaders) =>
-    retry(() => post(url, body, extraHeaders), 'Request to the L2 node', makeBackoff([1, 2, 3]), undefined, true);
   return createAztecNodeClient(url, { fetch: fetchFromNode });
 }
+
+/** Requests something from an Aztec node, without its URL in any error or log. */
+export const fetchFromNode: JsonRpcFetch = (url, body, extraHeaders) =>
+  retry(() => post(url, body, extraHeaders), 'Request to the L2 node', makeBackoff([1, 2, 3]), undefined, true);
 
 async function post(url: string, body: unknown, extraHeaders?: Record<string, string>) {
   let response: Response;

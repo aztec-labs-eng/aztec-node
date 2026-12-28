@@ -1288,6 +1288,7 @@ __metadata:
     "@aztec-labs/pxe": "workspace:^"
     "@aztec-labs/relay-deployment": "workspace:^"
     "@aztec-labs/relay-lib": "workspace:^"
+    "@aztec-labs/relay-testing": "workspace:^"
     "@aztec-labs/standard-contracts": "workspace:^"
     "@aztec-labs/stdlib": "workspace:^"
     "@aztec-labs/wallets": "workspace:^"
