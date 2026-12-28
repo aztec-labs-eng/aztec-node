@@ -6,6 +6,7 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { createLogger, getLogLevel, registerLoggingStream, setLogLevel } from '@aztec-labs/foundation/log';
+import { retryUntil } from '@aztec-labs/foundation/retry';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import type { RelayCheck } from '@aztec-labs/relay-deployment';
 import { parseLedgerArtifact } from '@aztec-labs/relay-deployment/ledger';
@@ -355,6 +356,29 @@ describe('relay-contracts commands', () => {
     const manifest = await readManifest();
     expect(manifest.transaction).toEqual(transaction);
     expect(manifest.proofForwarder).toBeDefined();
+  });
+
+  it('does not change a file that got the manifest of another deployment while it waited', async () => {
+    // So that the factory is there, and the only transaction that the command sends later is the deployment.
+    const first = join(directory, 'first.json');
+    await prepare(first);
+    await run('deploy', '--private-key', OWNER_KEY, '--manifest', first);
+    await prepare();
+    const text = await readFile(manifestPath, 'utf8');
+    const others = text.replaceAll(l1.governanceAddress.toString(), EthAddress.random().toString());
+    const getPendingNonce = async () =>
+      Number(await cheatCodes.rpcCall('eth_getTransactionCount', [account.toString(), 'pending']));
+    await cheatCodes.setAutomine(false);
+    try {
+      const deployment = expect(deploy()).rejects.toThrow(/another deployment/);
+      await retryUntil(async () => (await getPendingNonce()) === 1, 'deployment sent', 10, 0.05);
+      await writeFile(manifestPath, others);
+      await cheatCodes.mine();
+      await deployment;
+    } finally {
+      await cheatCodes.setAutomine(true);
+    }
+    expect(await readFile(manifestPath, 'utf8')).toEqual(others);
   });
 
   it('says what to do if a command was killed while it changed the manifest, and then goes on', async () => {

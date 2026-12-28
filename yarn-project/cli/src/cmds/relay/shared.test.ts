@@ -37,9 +37,9 @@ describe('manifest file', () => {
     for (let round = 0; round < 10; round++) {
       const { transaction, proofForwarder, oxideAdapter } = makeChanges();
       await Promise.all([
-        updateManifestFile(path, manifest.vault, { transaction }),
-        updateManifestFile(link, manifest.vault, { proofForwarder }),
-        updateManifestFile(path, manifest.vault, { oxideAdapter }),
+        updateManifestFile(path, manifest, { transaction }),
+        updateManifestFile(link, manifest, { proofForwarder }),
+        updateManifestFile(path, manifest, { oxideAdapter }),
       ]);
       expect(await readManifestFile(path)).toEqual({ ...manifest, transaction, proofForwarder, oxideAdapter });
     }
@@ -48,8 +48,26 @@ describe('manifest file', () => {
 
   it('can be updated after an update that failed', async () => {
     const { transaction } = makeChanges();
-    await expect(updateManifestFile(path, EthAddress.random(), { transaction })).rejects.toThrow(/another deployment/);
+    const other = { ...manifest, vault: EthAddress.random() };
+    await expect(updateManifestFile(path, other, { transaction })).rejects.toThrow(/another deployment/);
     expect(await readManifestFile(path)).toEqual(manifest);
-    expect(await updateManifestFile(path, manifest.vault, { transaction })).toEqual({ ...manifest, transaction });
+    expect(await updateManifestFile(path, manifest, { transaction })).toEqual({ ...manifest, transaction });
+  });
+
+  it('does not add to a file that now has another deployment with the same addresses on L1', async () => {
+    const { transaction } = makeChanges();
+    const changes = { governance: EthAddress.random(), l1ChainId: manifest.l1ChainId + 1, preparedAtBlock: 1 };
+    for (const change of Object.entries(changes)) {
+      const other = { ...manifest, ...Object.fromEntries([change]) };
+      await expect(updateManifestFile(path, other, { transaction })).rejects.toThrow(/another deployment/);
+    }
+    expect(await readManifestFile(path)).toEqual(manifest);
+  });
+
+  it('can add to a file what another command added before', async () => {
+    const changes = makeChanges();
+    await updateManifestFile(path, manifest, changes);
+    const { transaction } = makeChanges();
+    expect(await updateManifestFile(path, manifest, { transaction })).toEqual({ ...manifest, ...changes, transaction });
   });
 });

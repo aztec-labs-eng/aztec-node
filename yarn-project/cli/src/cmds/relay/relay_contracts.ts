@@ -80,7 +80,7 @@ export function deploy({ l1RpcUrls, manifest: path, log, debugLogger, ...signer 
     await saveLedgerArtifact(path, manifest);
     const deployed = await deployRelayContracts(client, manifest, await getRelayRelease(), { log: debugLogger });
     const { transaction, oxideAdapter } = deployed;
-    log(serializeRelayManifest(await updateManifestFile(path, manifest.vault, { transaction, oxideAdapter })));
+    log(serializeRelayManifest(await updateManifestFile(path, manifest, { transaction, oxideAdapter })));
     log(
       `The L1 contracts are deployed, and ${path} has their transaction. Once it is final, run \`aztec relay-contracts ` +
         `verify --new\`, and do what it lists. Do not send any funds before the ledger is deployed too.`,
@@ -96,7 +96,7 @@ export function deployForwarder({ l1RpcUrls, manifest: path, log, debugLogger, .
     log(describeFactory(manifest));
     const release = await getRelayRelease();
     const { proofForwarder } = await deployProofForwarder(client, manifest, release, { log: debugLogger });
-    await updateManifestFile(path, manifest.vault, { proofForwarder });
+    await updateManifestFile(path, manifest, { proofForwarder });
     log(`The proof forwarder is ${proofForwarder}. It is in ${path} too.`);
   });
 }

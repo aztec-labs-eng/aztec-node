@@ -3,7 +3,6 @@ import { createExtendedL1Client, getPublicClient } from '@aztec-labs/ethereum/cl
 import type { ExtendedViemWalletClient, ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
 import { compact } from '@aztec-labs/foundation/collection';
-import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import type { JsonRpcFetch } from '@aztec-labs/foundation/json-rpc/client';
 import type { LogFn } from '@aztec-labs/foundation/log';
@@ -153,16 +152,29 @@ export async function readManifestFile(path: string): Promise<RelayManifest> {
   return parseRelayManifest(await readFile(path, 'utf8'));
 }
 
+/** What commands add to a manifest after it is prepared. */
+type AddedFields = Pick<RelayManifest, 'transaction' | 'proofForwarder' | 'oxideAdapter'>;
+
+/** Serializes the part of a manifest that no command changes, to tell whether two are of the same deployment. */
+function serializePreparedFields(manifest: RelayManifest): string {
+  const added: Record<keyof AddedFields, undefined> = {
+    transaction: undefined,
+    proofForwarder: undefined,
+    oxideAdapter: undefined,
+  };
+  return serializeRelayManifest({ ...manifest, ...added });
+}
+
 /**
  * Adds what was deployed to the file of a manifest, keeping what other commands add to it at the same time. Only one of
  * them changes it at once: it writes the new contents to a lock file, which then replaces the one of the manifest.
- * @param vault - The one that the manifest is for, to not change the file of another deployment.
+ * @param manifest - The one that the command read from the file before, to not change the one of another deployment.
  * @returns The manifest that the file has now.
  */
 export async function updateManifestFile(
   path: string,
-  vault: EthAddress,
-  added: Partial<Pick<RelayManifest, 'transaction' | 'proofForwarder' | 'oxideAdapter'>>,
+  manifest: RelayManifest,
+  added: Partial<AddedFields>,
 ): Promise<RelayManifest> {
   // So that all the symbolic links to a file have the same lock.
   const target = await realpath(path);
@@ -170,13 +182,13 @@ export async function updateManifestFile(
   const lock = await openLock(lockPath, path);
   try {
     const current = await readManifestFile(target);
-    if (!current.vault.equals(vault)) {
+    if (serializePreparedFields(current) !== serializePreparedFields(manifest)) {
       throw new Error(`${path} now has the manifest of another deployment, so it was not updated.`);
     }
-    const manifest = { ...current, ...compact(added) };
-    await writeAndClose(lock, serializeRelayManifest(manifest));
+    const updated = { ...current, ...compact(added) };
+    await writeAndClose(lock, serializeRelayManifest(updated));
     await rename(lockPath, target);
-    return manifest;
+    return updated;
   } catch (err) {
     // If this fails too, the first error is the one to report, and the next command names the file that is left.
     await lock.close().catch(() => {});
