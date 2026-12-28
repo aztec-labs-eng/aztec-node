@@ -60,6 +60,7 @@
     "@aztec-labs/pxe": "workspace:^",
     "@aztec-labs/relay-deployment": "workspace:^",
     "@aztec-labs/relay-lib": "workspace:^",
+    "@aztec-labs/relay-testing": "workspace:^",
     "@aztec-labs/sequencer-client": "workspace:^",
     "@aztec-labs/simulator": "workspace:^",
     "@aztec-labs/slasher": "workspace:^",

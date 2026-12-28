@@ -149,6 +149,16 @@ function slack_notify_scenario_pass {
   fi
 }
 
+# Runs one test of the relayers. It needs no access to the cluster, since it takes the endpoints and the keys of its
+# accounts from the shell, and its output goes to the terminal, since it can ask a person for something.
+function run_relayer_test {
+  local env_file="$1"
+  local test_file="$2"
+  source_network_env "$env_file"
+  echo_header "Running $test_file"
+  "$root/yarn-project/end-to-end/scripts/run_test.sh" simple "src/spartan/$test_file"
+}
+
 function network_tests_1 {
   run_network_tests "$1" "smoke.test.ts" "${NETWORK_TESTS_1[@]}"
   slack_notify_scenario_pass "set-1"
@@ -507,7 +517,11 @@ case "$cmd" in
     ./scripts/wait_for_l2_block.sh "$NAMESPACE"
     ;;
   "single_test")
-    run_network_tests "$1" "$2"
+    if [[ "$2" == relayer/* ]]; then
+      run_relayer_test "$1" "$2"
+    else
+      run_network_tests "$1" "$2"
+    fi
     ;;
 
   network_tests|network_tests_1|network_tests_2|network_bench|proving_bench|block_capacity_bench|bench_inclusion_point)
