@@ -9,6 +9,7 @@ import {
   type RelayDeployment,
   type RelayRequestContext,
   type RelayTerms,
+  buildFinalizeWithdrawalRequest,
   buildHttpRequest,
   buildResolverRequest,
   buildVanillaRequest,
@@ -23,6 +24,8 @@ import { type ServerScenario, encodeServerScenario, getServerUrlPrefix } from '.
 const SWEEP_GAS = 350_000;
 const EXIT_GAS = 400_000;
 const ANSWER_GAS = 50_000;
+// The call to the vault consumes a message and sends tokens, as an exit does.
+const WITHDRAWAL_GAS = EXIT_GAS;
 
 /** Length of the arguments of a call with an answer: the three words of its head, and the length and the answer. */
 const ANSWER_ARGS_LENGTH = 5 * 32;
@@ -89,6 +92,17 @@ export function buildExitRequest(
   });
   const messages = [{ hash: computeExitMessage({ portal, bridge, amount }, salt, deployment) }];
   return buildVanillaRequest(context, { target: portal, calldata, messages }, { ...terms, targetGas: EXIT_GAS });
+}
+
+/** Builds what `withdraw_and_request_relay` requests. The withdrawal has the salt of its request. */
+export function buildWithdrawalRequest(
+  context: RelayRequestContext,
+  { recovery, amount }: { recovery: EthAddress; amount: bigint },
+  terms: TestTerms,
+): BuiltRelayRequest {
+  const { app, salt } = context;
+  const withdrawal = { app, salt, amount, recipient: recovery };
+  return buildFinalizeWithdrawalRequest(context, withdrawal, { ...terms, targetGas: WITHDRAWAL_GAS });
 }
 
 /** Computes the hash of the message with which the bridge tells the portal about an exit. */
