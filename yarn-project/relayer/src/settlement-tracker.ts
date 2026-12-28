@@ -489,7 +489,7 @@ export class SettlementTracker {
   /**
    * Reads again some of the blocks of the latency tips that the store had no room for, while there is.
    * @returns Whether it read any, and the requests to settle: those that it found and, if there are blocks left without
-   * room, all that can be settled, since they take it.
+   * room, all the tips that can be settled, since they take it.
    */
   public async restoreDeferred(signal: AbortSignal): Promise<{ isAnyRead: boolean; toSettle: Fr[] }> {
     const { requests } = this.deps.tracker;
@@ -498,7 +498,7 @@ export class SettlementTracker {
     for (const block of await requests.getDeferredBlocks(MAX_RESTORED_BLOCKS_PER_PASS)) {
       signal.throwIfAborted();
       if (!requests.hasRoomForTips) {
-        toSettle.push(...this.getReady().map(({ id }) => id));
+        toSettle.push(...this.getTracked().flatMap(({ tip, ready }) => (tip !== undefined && ready ? [ready.id] : [])));
         break;
       }
       toSettle.push(...(await this.restore(block, block.prover)));

@@ -816,6 +816,13 @@ describe('RelayRequestStore', () => {
         await expect(store.getSize()).resolves.toMatchObject({ requests: 0 });
       });
 
+      it('does not say that a block is missing after a reorg puts another one in its place', async () => {
+        await addTwoBlocks();
+        await store.setMissingBlock({ blockNumber: BlockNumber(2), checkpoint: CheckpointNumber(1) }, prover);
+        await expect(getIncomplete()).resolves.toEqual([1, 2]);
+        await expect(store.countDeferredBlocks()).resolves.toEqual({ available: 0, missing: 0 });
+      });
+
       it('does not take the tips of another block with the same number', async () => {
         const { tips } = await addTwoBlocks();
         await expect(store.completeBlock(await makeBlock(1), tips, prover)).rejects.toThrow('reorg');

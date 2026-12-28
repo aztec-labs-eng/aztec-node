@@ -585,7 +585,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     prover: EthAddress,
   ): Promise<void> {
     await this.store.transactionAsync(async () => {
-      if ((await this.getBlockCheckpoint(blockNumber)) === undefined) {
+      if ((await this.getBlockCheckpoint(blockNumber)) !== checkpoint) {
         return;
       }
       const next = (await this.getDeferred(blockNumber))?.value[2];
