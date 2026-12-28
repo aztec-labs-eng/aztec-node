@@ -220,7 +220,7 @@ function makeL1Fallback(transports: HttpTransport[]): FallbackTransport<HttpTran
     // By their parameters, which viem passes on as they are, since one transport can have many requests at once.
     const unanswered = new WeakSet<WeakKey>();
     transport.value?.onResponse(({ method, params, error }) => {
-      if (method === 'eth_sendRawTransaction' && Array.isArray(params) && isTransientL1RpcError(error)) {
+      if (method === 'eth_sendRawTransaction' && Array.isArray(params) && isUnansweredL1SendError(error)) {
         unanswered.add(params);
       }
     });
@@ -229,7 +229,7 @@ function makeL1Fallback(transports: HttpTransport[]): FallbackTransport<HttpTran
         return await transport.request(args, options);
       } catch (err) {
         const wasUnanswered = Array.isArray(args.params) && unanswered.has(args.params);
-        throw wasUnanswered && !isTransientL1RpcError(err) ? new UnansweredL1SendError(err) : err;
+        throw wasUnanswered && !isUnansweredL1SendError(err) ? new UnansweredL1SendError(err) : err;
       }
     };
     return { ...transport, request };
@@ -281,9 +281,17 @@ export function isTransientL1RpcError(err: unknown): boolean {
   return status === undefined || status === 408 || status === 429 || status >= 500;
 }
 
+/**
+ * Returns whether the send of a transaction failed without telling if the node has it. Besides the transient errors, a
+ * node can take the transaction and answer null.
+ */
+export function isUnansweredL1SendError(err: unknown): boolean {
+  return isTransientL1RpcError(err) || getErrorCause(err, L1RpcNullResultError) !== undefined;
+}
+
 /** Returns whether L1 can have a transaction although its send failed, since a node did not answer to it. */
 export function mayHaveReachedL1(err: unknown): boolean {
-  return isTransientL1RpcError(err) || getErrorCause(err, UnansweredL1SendError) !== undefined;
+  return isUnansweredL1SendError(err) || getErrorCause(err, UnansweredL1SendError) !== undefined;
 }
 
 /**

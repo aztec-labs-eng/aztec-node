@@ -25,7 +25,7 @@ import {
 } from 'viem';
 
 import { computeSignedTransactionHash, serializeSignedTransaction } from '../blob_tx.js';
-import { UnansweredL1SendError, isAlreadyKnownTxError, isTransientL1RpcError, mayHaveReachedL1 } from '../client.js';
+import { UnansweredL1SendError, isAlreadyKnownTxError, isUnansweredL1SendError, mayHaveReachedL1 } from '../client.js';
 import type { ViemClient } from '../types.js';
 import { formatViemError, redactFromError } from '../utils.js';
 import { type L1TxUtilsConfig, l1TxUtilsConfigMappings } from './config.js';
@@ -440,9 +440,9 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
 
   /**
    * Sends a raw tx, and sends it again a few times if a failure leaves no definitive answer from the node, such as a
-   * timeout or a rate limit. viem does not retry sends, and sending the same signed tx again is safe: a node that got
-   * the first attempt answers "already known". Throws {@link UnansweredL1SendError} if the last attempt was rejected and
-   * an earlier one got no answer.
+   * timeout, a rate limit or a null. viem does not retry sends, and sending the same signed tx again is safe: a node that
+   * got the first attempt answers "already known". Throws {@link UnansweredL1SendError} if the last attempt was rejected
+   * and an earlier one got no answer.
    */
   private async sendRawTransaction(serializedTransaction: Hex, txHash: Hex): Promise<Hex> {
     let wasUnanswered = false;
@@ -455,7 +455,7 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
             if (this.guard) {
               redactFromError(err, serializedTransaction);
             }
-            if (isTransientL1RpcError(err)) {
+            if (isUnansweredL1SendError(err)) {
               wasUnanswered = true;
               throw err;
             }

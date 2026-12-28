@@ -371,6 +371,36 @@ describeAcrossL1Forks('L1TxUtils', () => {
         30_000,
       );
 
+      it.each([
+        ['another node rejects', false],
+        ['the same node rejects when it gets it again', true],
+      ])(
+        'follows a tx that a node got and answered null to, and that %s, if asked to',
+        async (_, isSameNode) => {
+          const reject = () => {
+            throw new RpcErrorAnswer(-32000, 'replacement transaction underpriced');
+          };
+          let isFirst = true;
+          const nullAnswering = await startProxy(async forward => {
+            if (!isFirst) {
+              return reject();
+            }
+            isFirst = false;
+            await forward();
+            return null;
+          });
+          const urls = [nullAnswering.url, ...(isSameNode ? [] : [(await startProxy(reject)).url])];
+          const utils = makeProxiedL1TxUtils(urls);
+
+          const { receipt, state } = await utils.sendAndMonitorTransaction(request, undefined, undefined, {
+            followUnansweredSend: true,
+          });
+
+          expect(receipt).toMatchObject({ status: 'success', transactionHash: state.txHashes[0] });
+        },
+        30_000,
+      );
+
       it('does not follow a tx that every node rejects', async () => {
         const reject = () => {
           throw new RpcErrorAnswer(-32000, 'replacement transaction underpriced');
