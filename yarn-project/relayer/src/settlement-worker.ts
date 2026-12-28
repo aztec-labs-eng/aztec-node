@@ -1,6 +1,6 @@
 import { type L1Attempt, isIrreversibleAttempt } from '@aztec-labs/ethereum/l1-attempts';
 import { sumBigint } from '@aztec-labs/foundation/bigint';
-import { compactArray } from '@aztec-labs/foundation/collection';
+import { compactArray, uniqueBy } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
@@ -49,7 +49,6 @@ export type SettlementWorkerDeps = {
   getL1State: () => Promise<CanonicalL1State>;
   getFinalL1State: () => Promise<CanonicalL1State>;
   vault: EthAddress;
-  payee: EthAddress;
   config: RelaySettlementConfig;
   metrics: Pick<SettlementMetrics, 'recordOutcome'>;
   dateProvider: DateProvider;
@@ -90,7 +89,7 @@ export class SettlementWorker implements RelayerComponent {
   constructor(private readonly deps: SettlementWorkerDeps) {}
 
   public async start(deployment: RelayDeployment): Promise<void> {
-    const { tracker, settlements, sender, payeeScreener, payee, config, log, pollIntervalMs } = this.deps;
+    const { tracker, settlements, sender, payeeScreener, log, pollIntervalMs } = this.deps;
     this.stopping = new AbortController();
     this.l1 = undefined;
     this.balances = [];
@@ -98,10 +97,10 @@ export class SettlementWorker implements RelayerComponent {
     this.nextBatchBlock = 0n;
     this.seenMined.clear();
     this.errors.clear();
-    await tracker.requests.addPayee(payee);
     const payees = await tracker.requests.getPayees();
-    this.beneficiaries = [...payees, ...config.proverIds.filter(id => !payees.some(other => other.equals(id)))];
-    settlements.start(payees);
+    const provers = await tracker.requests.getProvers();
+    this.beneficiaries = uniqueBy([...payees, ...provers], String);
+    settlements.start(payees, provers);
     payeeScreener?.start();
     sender.start(deployment);
     this.running = new RunningPromise(() => this.runPass(), log, pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS);
@@ -259,8 +258,8 @@ export class SettlementWorker implements RelayerComponent {
     getFinalState: () => Promise<CanonicalL1State>,
   ): Promise<OwedSummary> {
     const { settlements } = this.deps;
-    const ready = settlements.getReady();
-    const open = settlements.getOpen();
+    const ready = settlements.getReady(state);
+    const open = settlements.getOpen(state);
     const amount = this.getOwedWei(ready, state);
     let isDone = open.count === 0 && amount === 0n;
     if (isDone) {
@@ -318,7 +317,7 @@ export class SettlementWorker implements RelayerComponent {
     const { settlements, sender, baseFees, payeeScreener, vault, config, log } = this.deps;
     const isTimeFor = (ready: ReadySettlement[]) => this.isTimeToSettle(ready, state);
     // Those that are held back must not make it time to settle the others.
-    const getPossible = () => settlements.getReady().filter(item => this.getPayeeStatus(item) !== 'held-back');
+    const getPossible = () => settlements.getReady(state).filter(item => this.getPayeeStatus(item) !== 'held-back');
     if (state.block.number < this.nextBatchBlock || !isTimeFor(getPossible())) {
       return false;
     }

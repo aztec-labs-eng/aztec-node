@@ -8,6 +8,7 @@ import {
   IndexWithinCheckpointSchema,
 } from '@aztec-labs/foundation/branded-types';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type ZodFor, optional, schemas } from '@aztec-labs/foundation/schemas';
 import {
   type ExecutionPayload,
@@ -72,8 +73,13 @@ export type RelayRequest = {
   /** Time of the L2 block that the transaction was built on, in seconds. Unknown until the full transaction is seen. */
   anchorTimestamp?: bigint;
   payload: PayloadState;
-  /** Whether the relayer has to settle it, so that it cannot be dropped. */
-  retained: boolean;
+  /** Whether the relayer may have signed an execution of it. Then nobody drops it, nor its payload. */
+  attempted: boolean;
+  /**
+   * The prover of the operator that won its latency tip, or that may have, since it committed to a proof of its
+   * checkpoint. Then nobody drops it. Says nothing about its execution, which others can still do.
+   */
+  tipProver?: EthAddress;
   /** Whether all its deadlines are before the last final L2 block. */
   expired: boolean;
 };
@@ -114,8 +120,13 @@ export function needsProofOfOwnBlock({ flags, messages }: ExecutionPayload): boo
 }
 
 /** Whether the relayer executes a request, or did, as far as its mark in the store says. */
-export function isExecutedByRelayer({ core, retained }: Pick<RelayRequest, 'core' | 'retained'>): boolean {
-  return retained && !core.payloadHash.isZero();
+export function isExecutedByRelayer({ core, attempted }: Pick<RelayRequest, 'core' | 'attempted'>): boolean {
+  return attempted && !core.payloadHash.isZero();
+}
+
+/** Whether a request may owe something to the operator, so that it cannot be dropped. */
+export function isProtected({ attempted, tipProver }: Pick<RelayRequest, 'attempted' | 'tipProver'>): boolean {
+  return attempted || tipProver !== undefined;
 }
 
 /** Returns whether the L2 chain has the request. */
@@ -147,20 +158,25 @@ const inclusionSchema: ZodFor<RelayRequestInclusion> = z.object({
 });
 
 /** Reads a request, except for its ID, from what {@link toStoredRequest} returns. */
-export const StoredRelayRequestSchema: ZodFor<StoredRelayRequest> = z.object({
-  core: z.array(schemas.Fr).transform(relayCoreFromFields),
-  messageHash: schemas.Fr,
-  txHash: TxHash.schema,
-  inclusion: optional(inclusionSchema),
-  anchorTimestamp: optional(schemas.BigInt),
-  payload: payloadStateSchema,
-  retained: z.boolean(),
-  expired: z.boolean(),
-});
+export const StoredRelayRequestSchema: ZodFor<StoredRelayRequest> = z
+  .object({
+    core: z.array(schemas.Fr).transform(relayCoreFromFields),
+    messageHash: schemas.Fr,
+    txHash: TxHash.schema,
+    inclusion: optional(inclusionSchema),
+    anchorTimestamp: optional(schemas.BigInt),
+    payload: payloadStateSchema,
+    attempted: optional(z.boolean()),
+    /** What earlier versions had instead, for executions and for tips. */
+    retained: optional(z.boolean()),
+    tipProver: optional(schemas.EthAddress),
+    expired: z.boolean(),
+  })
+  .transform(({ attempted, retained, ...request }) => ({ ...request, attempted: attempted ?? retained ?? false }));
 
 /** Converts a request to what is serialized under its ID. Its fields always have the same order. */
 export function toStoredRequest(request: RelayRequest) {
-  const { core, messageHash, txHash, inclusion, anchorTimestamp, payload, retained, expired } = request;
+  const { core, messageHash, txHash, inclusion, anchorTimestamp, payload, attempted, tipProver, expired } = request;
   return {
     core: relayCoreToFields(core),
     messageHash,
@@ -168,7 +184,8 @@ export function toStoredRequest(request: RelayRequest) {
     inclusion,
     anchorTimestamp,
     payload,
-    retained,
+    attempted,
+    tipProver,
     expired,
   };
 }

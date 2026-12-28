@@ -5,7 +5,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { toArray } from '@aztec-labs/foundation/iterable';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import type { AztecAsyncKVStore, AztecAsyncMap } from '@aztec-labs/kv-store';
-import type { RelayDeployment, RelayTerms } from '@aztec-labs/relay-lib';
+import { type RelayDeployment, type RelayTerms, computeRelayDomain } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { BlockHash, GENESIS_CHECKPOINT_HEADER_HASH, L2Block, type L2BlockId } from '@aztec-labs/stdlib/block';
 import { TxHash } from '@aztec-labs/stdlib/tx';
@@ -24,7 +24,7 @@ import {
   getRelayRequestLimits,
   openRelayRequestDatabase,
 } from './request-store.js';
-import { isIncluded } from './request.js';
+import { isIncluded, isProtected } from './request.js';
 import { makeCapturedRequest, makeExecutionPayload, makeRelayCore } from './test/requests.js';
 
 describe('RelayRequestStore', () => {
@@ -156,7 +156,15 @@ describe('RelayRequestStore', () => {
     };
     const { id, core, messageHash, txHash } = executable;
     const request = await store.get(id);
-    expect(request).toMatchObject({ id, core, messageHash, txHash, inclusion, anchorTimestamp: 900n, retained: false });
+    expect(request).toMatchObject({
+      id,
+      core,
+      messageHash,
+      txHash,
+      inclusion,
+      anchorTimestamp: 900n,
+      attempted: false,
+    });
     await expect(store.getExecutable(id)).resolves.toEqual({ request, payload });
 
     for (const other of others) {
@@ -435,7 +443,10 @@ describe('RelayRequestStore', () => {
   it('keeps a retained request until it is forgotten', async () => {
     const request = makeRequest();
     await addBlock(1, [request]);
-    await expect(store.retain(request.id)).resolves.toMatchObject({ payload: { status: 'available' }, retained: true });
+    await expect(store.retain(request.id)).resolves.toMatchObject({
+      payload: { status: 'available' },
+      attempted: true,
+    });
     await store.closeExecution([request.id]);
     await pruneTo(0);
     await open();
@@ -443,11 +454,11 @@ describe('RelayRequestStore', () => {
     await expect(store.get(request.id)).resolves.toMatchObject({
       core: request.core,
       payload: { status: 'unavailable', reason: 'closed' },
-      retained: true,
+      attempted: true,
     });
     await expectPruned(request.id);
     await addBlock(1, [request]);
-    await expect(store.get(request.id)).resolves.toMatchObject({ inclusion: { blockNumber: 1 }, retained: true });
+    await expect(store.get(request.id)).resolves.toMatchObject({ inclusion: { blockNumber: 1 }, attempted: true });
 
     await store.forget([request.id]);
     await expect(store.get(request.id)).resolves.toBeUndefined();
@@ -467,7 +478,7 @@ describe('RelayRequestStore', () => {
       const request = { ...makeRequest({ payload }), anchorTimestamp: 900n };
       await addBlock(1);
       const retained = await store.retainPending(toPending(request));
-      expect(retained).toMatchObject({ id: request.id, retained: true, payload: { status: 'available' } });
+      expect(retained).toMatchObject({ id: request.id, attempted: true, payload: { status: 'available' } });
       await expectPruned(request.id);
       await expect(store.getExecutable(request.id)).resolves.toBeUndefined();
 
@@ -477,7 +488,7 @@ describe('RelayRequestStore', () => {
       await addBlock(2, [{ ...request, payload: awaiting }]);
       await expect(store.getExecutable(request.id)).resolves.toMatchObject({
         payload,
-        request: { retained: true, inclusion: { blockNumber: 2 } },
+        request: { attempted: true, inclusion: { blockNumber: 2 } },
       });
     });
 
@@ -507,6 +518,181 @@ describe('RelayRequestStore', () => {
     await pruneTo(0);
     await store.release(request.id);
     await expect(store.get(request.id)).resolves.toBeUndefined();
+  });
+
+  describe('with latency tips that the operator can win', () => {
+    const prover = EthAddress.random();
+    const limits = { maxRequests: 1, maxPayloadBytes: 1_000_000 };
+    const proofOf = (from: number, to = from) => ({
+      prover,
+      fromCheckpoint: CheckpointNumber(from),
+      toCheckpoint: CheckpointNumber(to),
+    });
+
+    const getTipProver = async ({ id }: { id: Fr }) => (await store.get(id))!.tipProver;
+
+    /** Fills a store with room for one request with others that lock more in tips, and past their deadlines. */
+    const pushOut = async () => {
+      makeStore({ limits });
+      await store.load();
+      await finalize(0, 6000n);
+      const number = (await getProposedNumber()) + 1;
+      await addBlock(number, [makeProofOnly({ latencyTip: 1000n, latencyDeadline: 9000n })]);
+    };
+
+    it('keeps those of the checkpoints of a committed proof, above its limits and across restarts', async () => {
+      const requests = times(4, () => makeProofOnly());
+      for (const [i, request] of requests.entries()) {
+        await addBlock(i + 1, [request, makeRequest({ terms: { latencyTip: 0n } })]);
+      }
+      await store.commitToProof(proofOf(2, 3));
+      await pushOut();
+      await expect(getIds('all')).resolves.toEqual([requests[1].id, requests[2].id]);
+      await expect(store.get(requests[1].id)).resolves.toMatchObject({ tipProver: prover, attempted: false });
+      expect(store.isFull).toBe(true);
+    });
+
+    it('keeps those of blocks that arrive after the proof, also if a reorg replaces them', async () => {
+      const [lost, moved] = [makeProofOnly(), makeProofOnly()];
+      await store.commitToProof(proofOf(1, 2));
+      makeStore();
+      await store.load();
+      await addBlock(1, [lost, moved]);
+      await expect(store.get(moved.id)).resolves.toMatchObject({ tipProver: prover });
+      await pruneTo(0);
+      await expect(store.get(lost.id)).resolves.toBeUndefined();
+      await addBlock(1);
+      await addBlock(2, [{ ...moved, txHash: TxHash.random() }]);
+      await pushOut();
+      await expect(getIds('all')).resolves.toEqual([moved.id]);
+    });
+
+    it('does not keep one that a reorg moves out of the proof', async () => {
+      const request = makeProofOnly();
+      await addBlock(1, [request]);
+      await store.commitToProof(proofOf(1));
+      await pruneTo(0);
+      await addBlock(1);
+      await addBlock(2, [request]);
+      await expect(getTipProver(request)).resolves.toBeUndefined();
+    });
+
+    it('keeps the tip after its execution is over, and an execution after the tip is lost', async () => {
+      const [both, other] = times(2, () => makeRequest({ terms: { latencyTip: 5n, latencyDeadline: 5000n } }));
+      await addBlock(1, [both, other]);
+      await store.commitToProof(proofOf(1));
+      await Promise.all([both, other].map(({ id }) => store.retain(id)));
+      await store.closeExecution([both.id]);
+      await store.release(both.id);
+      await store.setTipProver([other.id], undefined);
+      await pushOut();
+      await expect(store.get(both.id)).resolves.toMatchObject({ tipProver: prover, attempted: false });
+      await expect(store.get(other.id)).resolves.toMatchObject({ attempted: true });
+    });
+
+    it('drops the payload of a request that it only keeps for its tip', async () => {
+      const request = makeRequest({ terms: { latencyTip: 5n, latencyDeadline: 5000n } });
+      await addBlock(1, [request]);
+      await store.commitToProof(proofOf(1));
+      makeStore({ limits: { maxRequests: 1, maxPayloadBytes: 1 } });
+      await addBlock(2);
+      await expect(store.get(request.id)).resolves.toMatchObject({ payload: { reason: 'dropped' }, tipProver: prover });
+      await expect(store.getSize()).resolves.toMatchObject({ requests: 1, payloadBytes: 0 });
+    });
+
+    it('can execute a request that it already keeps for its tip, and no others, while it is full', async () => {
+      const [won, other] = [makeRequest({ terms: { latencyTip: 5n, latencyDeadline: 5000n } }), makeRequest()];
+      await addBlock(1, [won, other]);
+      await store.commitToProof(proofOf(1));
+      makeStore({ limits });
+      await store.load();
+      expect(store.isFull).toBe(true);
+      for (const [{ id }, hasRoom] of [
+        [other, false],
+        [won, true],
+      ] as const) {
+        expect(store.hasRoomToExecute((await store.get(id))!)).toBe(hasRoom);
+        expect((await store.retain(id, { needsRoom: true }))?.attempted ?? false).toBe(hasRoom);
+      }
+    });
+
+    it('only accepts a discretionary proof with room for its tips, and any that it has already', async () => {
+      const requests = times(2, () => makeProofOnly());
+      await addBlock(1, [requests[0]]);
+      await addBlock(2, [requests[1]]);
+      makeStore({ limits });
+      await store.commitToProof(proofOf(1), { needsRoom: true });
+      await expect(store.commitToProof(proofOf(2), { needsRoom: true })).rejects.toThrow('full');
+      await expect(store.commitToProof(proofOf(1), { needsRoom: true })).resolves.toBeUndefined();
+      await store.forget([requests[0].id]);
+      await expect(store.commitToProof(proofOf(2), { needsRoom: true })).resolves.toBeUndefined();
+    });
+
+    it('says so if it cannot save a proof, and goes on with one that was interrupted', async () => {
+      const request = makeProofOnly();
+      await addBlock(1, [request]);
+      failWrite('_committed_proofs');
+      await expect(store.commitToProof(proofOf(1))).rejects.toThrow('disk full');
+      failWrite('_requests');
+      await expect(store.commitToProof(proofOf(1))).rejects.toThrow('disk full');
+      await expect(getTipProver(request)).resolves.toBeUndefined();
+      await pushOut();
+      await expect(getIds('all')).resolves.toEqual([request.id]);
+    });
+
+    it('remembers the blocks of the tips that it drops, until someone says who won them', async () => {
+      await store.addProver(prover);
+      const [won, others] = [makeProofOnly(), makeProofOnly()];
+      const block = await addBlock(1, [won]);
+      await addBlock(2, [others, makeRequest()]);
+      await pushOut();
+      const incomplete = [1, 2].map(number => ({
+        blockNumber: BlockNumber(number),
+        checkpoint: CheckpointNumber(number),
+      }));
+      makeStore({ limits });
+      await expect(store.getIncompleteBlocks()).resolves.toEqual(incomplete);
+
+      failWrite('_requests');
+      await expect(store.completeBlock(block, [won], prover)).rejects.toThrow('disk full');
+      await expect(store.getIncompleteBlocks()).resolves.toEqual(incomplete);
+
+      makeStore({ limits });
+      await store.completeBlock(block, [won], prover);
+      await store.dismissBlock(incomplete[1]);
+      // The last block has the one that it drops to make room.
+      await expect(store.getIncompleteBlocks()).resolves.toMatchObject([{ blockNumber: 3 }]);
+      await expect(store.get(won.id)).resolves.toMatchObject({
+        core: won.core,
+        inclusion: { blockNumber: 1, blockHash: (await block.hash()).toString() },
+        tipProver: prover,
+        payload: { status: 'none' },
+      });
+    });
+
+    it('does not look for the tips of pruned blocks', async () => {
+      await store.addProver(prover);
+      await addBlock(1, [makeProofOnly({ latencyTip: 1n })]);
+      await addBlock(2, [makeProofOnly({ latencyTip: 2n })]);
+      makeStore({ limits: { maxRequests: 0, maxPayloadBytes: 0 } });
+      await addBlock(3);
+      await pruneTo(1);
+      await expect(store.getIncompleteBlocks()).resolves.toMatchObject([{ blockNumber: 1 }]);
+    });
+  });
+
+  it('keeps what an earlier version did not drop', async () => {
+    const request = makeRequest();
+    await addBlock(1, [request, makeRequest()]);
+    await store.retain(request.id);
+    const saved = database.openMap<string, string>(`${computeRelayDomain(deployment)}_requests`);
+    for (const [id, value] of await toArray(saved.entriesAsync())) {
+      await saved.set(id, value.replace('"attempted"', '"retained"'));
+    }
+    makeStore({ limits: { maxRequests: 1, maxPayloadBytes: 1_000_000 } });
+    await addBlock(2, [makeRequest({ terms: { relayTip: 10_000n } })]);
+    await expect(getIds('executable')).resolves.toEqual([request.id]);
+    await expect(store.get(request.id)).resolves.toMatchObject({ attempted: true });
   });
 
   describe('attempts to look up arguments', () => {
@@ -652,7 +838,7 @@ describe('RelayRequestStore', () => {
       await addBlock(1, requests);
       const [first, second, third, won] = requests.map(({ id }) => id);
       makeStore({ limits });
-      await expect(store.retain(first, { needsRoom: true })).resolves.toMatchObject({ retained: true });
+      await expect(store.retain(first, { needsRoom: true })).resolves.toMatchObject({ attempted: true });
       if (kind === 'requests') {
         expect(store.isFull).toBe(false);
         await store.retain(second, { needsRoom: true });
@@ -664,15 +850,15 @@ describe('RelayRequestStore', () => {
       await expect(store.get(pending.id)).resolves.toBeUndefined();
 
       // What it has already and what it earned otherwise are not new executions.
-      await expect(store.retain(first, { needsRoom: true })).resolves.toMatchObject({ retained: true });
-      await expect(store.retain(won)).resolves.toMatchObject({ retained: true });
+      await expect(store.retain(first, { needsRoom: true })).resolves.toMatchObject({ attempted: true });
+      await expect(store.retain(won)).resolves.toMatchObject({ attempted: true });
 
       makeStore({ limits });
       await store.load();
       expect(store.isFull).toBe(true);
       await store.forget([first, second, won]);
       expect(store.isFull).toBe(false);
-      await expect(store.retain(third, { needsRoom: true })).resolves.toMatchObject({ retained: true });
+      await expect(store.retain(third, { needsRoom: true })).resolves.toMatchObject({ attempted: true });
     });
 
     it('keeps working when more arrives than fits in its database', async () => {
@@ -713,7 +899,11 @@ describe('RelayRequestStore', () => {
         const requests = times(next(5), () =>
           makeRequest({
             payload: makeExecutionPayload(next(2000)),
-            terms: { relayTip: BigInt(next(100)), deadline: BigInt(1000 + tip + next(30)) },
+            terms: {
+              relayTip: BigInt(next(100)),
+              deadline: BigInt(1000 + tip + next(30)),
+              latencyTip: BigInt(next(2)),
+            },
           }),
         ).map(request => (next(3) === 0 ? { ...request, payload: awaiting } : request));
         known.push(...requests);
@@ -727,6 +917,13 @@ describe('RelayRequestStore', () => {
         await finalize(finalized, BigInt(1000 + finalized));
       } else if (action === 7) {
         await store.addPayload(some.id, { ...some, payload: makeRequest().payload });
+        const from = Number(tip) + next(3);
+        const prover = EthAddress.fromNumber(1 + next(2));
+        await store.commitToProof({
+          prover,
+          fromCheckpoint: CheckpointNumber(from),
+          toCheckpoint: CheckpointNumber(from + next(2)),
+        });
       } else if (action === 8) {
         await (next(2) ? store.retain(some.id) : store.release(some.id));
       } else {
@@ -746,8 +943,10 @@ describe('RelayRequestStore', () => {
           getSorted(included.filter(({ payload }) => payload.status === 'available')),
         ]);
         const payloadBytes = sum(requests.map(({ payload }) => (payload.status === 'available' ? payload.size : 0)));
-        await expect(store.getSize()).resolves.toMatchObject({ requests: requests.length, payloadBytes });
-        expect(requests.filter(({ retained }) => !retained).length).toBeLessThanOrEqual(limits.maxRequests);
+        const retainedRequests = requests.filter(isProtected).length;
+        const size = { requests: requests.length, payloadBytes, retainedRequests };
+        await expect(store.getSize()).resolves.toMatchObject(size);
+        expect(requests.length - retainedRequests).toBeLessThanOrEqual(limits.maxRequests);
       }
     }
     expect(known.length).toBeGreaterThan(100);
@@ -779,7 +978,7 @@ describe('RelayRequestStore', () => {
     const all = await toArray(store.getAll());
     // A prune also keeps what still has a payload.
     expect(new Set(all.map(({ id }) => id.toString()))).toEqual(new Set(requests.map(({ id }) => id.toString())));
-    expect(all.filter(({ retained, inclusion }) => retained && !inclusion)).toHaveLength(pruned.length);
+    expect(all.filter(({ attempted, inclusion }) => attempted && !inclusion)).toHaveLength(pruned.length);
   });
 
   it('remembers who it pays and since when, for each deployment', async () => {

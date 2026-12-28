@@ -1,5 +1,5 @@
 import { MockL2BlockSource } from '@aztec-labs/archiver/test';
-import { BlockNumber } from '@aztec-labs/foundation/branded-types';
+import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { times, timesAsync } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -55,6 +55,8 @@ describe('RelayRequestTracker', () => {
       txSource,
       openDatabase: () => openRelayRequestDatabase({ dataDirectory, dataStoreMapSizeKb: 100_000 }),
       limits: { maxRequests: 10_000, maxPayloadBytes: 50_000_000 },
+      payee: EthAddress.fromNumber(1),
+      proverIds: [],
       onChange: change => changes.push(change),
       dateProvider,
       // The tests say when to look at the chain.
@@ -149,6 +151,44 @@ describe('RelayRequestTracker', () => {
       anchorTimestamp: 900n,
       inclusion: { txIndexInBlock: 1, messageIndexInTx: 1 },
     });
+  });
+
+  it('finds again the latency tips that it had no room for, and keeps them after a restart', async () => {
+    const prover = EthAddress.random();
+    const tips = [1n, 2n].map(latencyTip => ({ core: makeRelayCore(undefined, { latencyTip }) }));
+    const call = makeCall();
+    const block = await addBlock(await makeTx([tips[0], call]), await makeTx([tips[1]]));
+    await addBlock(await makeTx([{ core: makeRelayCore(undefined, { latencyTip: 1000n }) }]));
+    const limits = { maxRequests: 1, maxPayloadBytes: 1_000_000 };
+    await start({ limits, proverIds: [prover] });
+    await expect(getRequest(tips[0].core)).resolves.toBeUndefined();
+
+    const [incomplete] = await tracker.requests.getIncompleteBlocks();
+    expect(incomplete).toEqual({ blockNumber: block.number, checkpoint: block.checkpointNumber });
+    await tracker.restoreTips(incomplete, prover);
+    await start({ limits, proverIds: [] });
+    await expect(tracker.requests.getIncompleteBlocks()).resolves.toMatchObject([{ blockNumber: 2 }]);
+    for (const [txIndexInBlock, { core }] of tips.entries()) {
+      await expect(getRequest(core)).resolves.toMatchObject({
+        core,
+        tipProver: prover,
+        inclusion: { blockNumber: block.number, txIndexInBlock, messageIndexInTx: 0 },
+      });
+    }
+    await expect(getRequest(call.core)).resolves.toBeUndefined();
+    await expect(tracker.requests.getProvers()).resolves.toEqual([prover]);
+  });
+
+  it('only keeps the tips of proofs of a prover of the operator', async () => {
+    const [prover, stranger] = [EthAddress.random(), EthAddress.random()];
+    const tip = { core: makeRelayCore(undefined) };
+    await addBlock(await makeTx([tip]));
+    await start({ proverIds: [prover] });
+    const proof = { fromCheckpoint: CheckpointNumber(1), toCheckpoint: CheckpointNumber(1), isDiscretionary: false };
+    await tracker.recordProof({ ...proof, proverId: stranger });
+    expect((await getRequest(tip.core))!.tipProver).toBeUndefined();
+    await tracker.recordProof({ ...proof, proverId: prover });
+    await expect(getRequest(tip.core)).resolves.toMatchObject({ tipProver: prover });
   });
 
   describe('with a debit call that', () => {

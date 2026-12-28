@@ -55,7 +55,12 @@ import { SettlementMetrics } from './metrics.js';
 import { RelayPublisherPool } from './publisher-pool.js';
 import { MempoolTransport } from './relay-transport.js';
 import { type ExecutionHistory, RequestReservations } from './request-reservations.js';
-import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } from './request-store.js';
+import {
+  type CapturedRequest,
+  type IncompleteBlock,
+  RelayRequestStore,
+  openRelayRequestDatabase,
+} from './request-store.js';
 import type { RelayScreeningConfig } from './screening-config.js';
 import type { RelaySettlementConfig } from './settlement-config.js';
 import { SettlementTracker } from './settlement-tracker.js';
@@ -109,11 +114,14 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
   let options: RelaySettlementConfig & {
     accounts: number;
     payee: EthAddress;
+    maxRequests: number;
     screening?: RelayScreeningConfig;
     /** Any base fee is low by default. If it is not set, the worker asks L1 for the history. */
     baseFees?: SettlementWorkerDeps['baseFees'];
   };
   let stack: Stack;
+  /** The L2 blocks with their requests, as the node has them. */
+  let blocks: { block: L2Block; request: CapturedRequest }[];
 
   /** All that was signed, even if it was not sent. */
   let recorded: Map<Hex, L1Attempt>;
@@ -161,7 +169,9 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       minAmountWei: 0n,
       proverIds: [prover],
       baseFees: ANY_BASE_FEE,
+      maxRequests: 100,
     };
+    blocks = [];
     recorded = new Map();
     histories = new Map();
     isExecutionWaiting = false;
@@ -224,10 +234,20 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     const store = new RelayRequestStore(database, {
       deployment,
       initialBlockHash: genesisHash,
-      limits: { maxRequests: 100, maxPayloadBytes: 1_000_000 },
+      limits: { maxRequests: options.maxRequests, maxPayloadBytes: 1_000_000 },
       onChange: changes => worker.onRequestsChanged(changes),
     });
-    const tracker = { requests: store };
+    const { proverIds } = options;
+    await store.addPayee(options.payee);
+    await Promise.all(proverIds.map(id => store.addProver(id)));
+    await store.load();
+    const tracker = {
+      requests: store,
+      restoreTips: async ({ blockNumber }: IncompleteBlock, by: EthAddress) => {
+        const { block, request } = blocks[blockNumber - 1];
+        await store.completeBlock(block, [request], by);
+      },
+    };
     const pool = new RelayPublisherPool({
       client,
       signers: keyStore.createRelayerSigners()!.signers,
@@ -248,7 +268,6 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       executions: { isWaitingForAccount: () => isExecutionWaiting, getHeldAccounts: () => heldAccounts },
       log,
     });
-    const { proverIds } = options;
     const settlements = new SettlementTracker({
       tracker,
       reservations: { getHistories: () => new Map([...reservations.getHistories(), ...histories]) },
@@ -256,7 +275,6 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       blockSource: chain,
       inFlight: { has: () => false },
       vault,
-      proverIds,
       dateProvider,
       log,
     });
@@ -270,7 +288,6 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       getL1State: () => CanonicalL1State.latest(client, contracts, SLOT_S),
       getFinalL1State: () => CanonicalL1State.finalized(client, contracts, SLOT_S),
       vault,
-      payee: options.payee,
       config: options,
       metrics: new SettlementMetrics(metrics, () => worker.getOwed()),
       dateProvider,
@@ -337,6 +354,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     const block = await L2Block.random(BlockNumber(chain.length + 1), { txsPerBlock: 0, timestamp: now });
     chain.addTx([request.messageHash], request.txHash, await block.hash());
     await stack.store.addBlock(block, [request]);
+    blocks.push({ block, request });
     return { ...request, execution };
   };
 
@@ -950,7 +968,174 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       const request = await addRequest('proof-only');
       await prove();
       await mine(5);
-      await expect(stack.store.get(request.id)).resolves.toMatchObject({ retained: true });
+      await expect(stack.store.get(request.id)).resolves.toMatchObject({ tipProver: prover });
+    });
+  });
+
+  describe('with a store that is full', () => {
+    const EXPENSIVE = parseGwei('1000');
+
+    /** Adds blocks with an L1 base fee at which no tip is worth settling. */
+    const mineExpensive = async (count: number) => {
+      for (let i = 0; i < count; i++) {
+        await l1.cheatCodes.setNextBlockBaseFeePerGas(EXPENSIVE);
+        await mine();
+      }
+    };
+
+    /** Makes the last L2 block final, so that the deadlines before the last L1 block are over. */
+    const finalizeL2 = async () => {
+      const { proposed } = await stack.store.getL2Tips();
+      const block = { number: proposed.number, hash: proposed.hash! };
+      const checkpoint = { number: CheckpointNumber.fromBlockNumber(block.number), hash: block.hash };
+      await stack.store.finalize({ type: 'chain-finalized', block, checkpoint }, BigInt(await getL1Time()));
+    };
+
+    /** Proves all the blocks with a transaction that also records it in the vault, as the prover does. */
+    const proveAndRecord = async (by = prover) => {
+      const forwarder = await deployRecordingForwarder(l1);
+      await prove(by);
+      const { proven } = await rollup.getTips();
+      await sendFromOthers(forwarder.toString(), encodeProofSubmission(proven));
+    };
+
+    it('settles and collects a won tip whose deadline passed while it waited for cheap gas', async () => {
+      await restart({ maxRequests: 1 });
+      const request = await addRequest('proof-only');
+      await proveAndRecord();
+      await mineExpensive(1);
+      await l1.cheatCodes.warp((await getL1Time()) + DAY_S, { silent: true, resetBlockInterval: true });
+      await mineExpensive(5);
+      await finalizeL2();
+      for (let i = 0; i < 3; i++) {
+        await addRequest('proof-only', { latencyTip: 2_000n * AZTEC });
+      }
+      await mineExpensive(1);
+      await restart();
+
+      await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('1'));
+      await mine(5);
+      await expect(isSettled(request)).resolves.toBe(true);
+      await expect(getTokens(l1, prover)).resolves.toEqual(1_000n * AZTEC);
+    });
+
+    /** Saves that a prover of the operator is about to publish a proof of all the blocks. */
+    const commit = () =>
+      stack.store.commitToProof({
+        prover,
+        fromCheckpoint: CheckpointNumber(1),
+        toCheckpoint: CheckpointNumber(chain.length),
+      });
+
+    /** Adds requests that lock more in tips than any other, in blocks that the proofs so far do not include. */
+    const addOthers = async () => {
+      for (let i = 0; i < 3; i++) {
+        await addRequest('proof-only', { latencyTip: 2_000n * AZTEC });
+      }
+    };
+
+    it('settles and collects a tip whose deadline passed before its proof was final', async () => {
+      await restart({ maxRequests: 1 });
+      const request = await addRequest('proof-only');
+      await commit();
+      await proveAndRecord();
+      await l1.cheatCodes.warp((await getL1Time()) + DAY_S, { silent: true, resetBlockInterval: true });
+      await finalizeL2();
+      await addOthers();
+      await restart();
+      expect(stack.store.isFull).toBe(true);
+
+      await mine(8);
+      await expect(getTokens(l1, prover)).resolves.toEqual(1_000n * AZTEC);
+      await mine(6);
+      await passTime(60);
+      await expect(isStored(request)).resolves.toBe(false);
+      expect(stack.store.isFull).toBe(false);
+    });
+
+    it('settles more tips than it has room for, also those that it dropped before it knew who won them', async () => {
+      await restart({ maxRequests: 1 });
+      const dropped = await addRequest('proof-only', { latencyTip: 900n * AZTEC });
+      const kept = [await addRequest('proof-only'), await addRequest('proof-only')];
+      await expect(isStored(dropped)).resolves.toBe(false);
+      await commit();
+      await prove();
+      await addOthers();
+      await restart();
+      await mine(10);
+      for (const request of [dropped, ...kept]) {
+        await expect(isSettled(request)).resolves.toBe(true);
+      }
+      // The store drops one of the last two before the proof.
+      await expect(getTokens(l1, prover)).resolves.toEqual(2_900n * AZTEC);
+    });
+
+    it('collects what a prover won that the operator does not have any more', async () => {
+      await restart({ maxRequests: 1 });
+      const request = await addRequest('proof-only');
+      await commit();
+      await prove();
+      await addOthers();
+      await restart({ proverIds: [EthAddress.random()], payee: EthAddress.random() });
+      await mine(8);
+      await expect(isSettled(request)).resolves.toBe(true);
+      await expect(getTokens(l1, prover)).resolves.toEqual(1_000n * AZTEC);
+    });
+
+    it('lets go of the tips of a proof that came after another one, and has room again', async () => {
+      await restart({ maxRequests: 1 });
+      const request = await addRequest('proof-only');
+      await commit();
+      await prove(EthAddress.random());
+      await act();
+      expect(stack.store.isFull).toBe(true);
+      await mine(5);
+      expect(stack.store.isFull).toBe(false);
+      expect((await stack.store.get(request.id))?.tipProver).toBeUndefined();
+    });
+
+    it('collects a tip that someone else settled, once', async () => {
+      await restart({ maxRequests: 1, minAmountWei: 10n ** 30n });
+      const request = await addRequest('proof-only');
+      await commit();
+      await prove();
+      await addOthers();
+      await mine(4);
+      await settleFromOthers(request);
+      await restart({ minAmountWei: 0n });
+      await mine(6);
+      expect(countItems()).toEqual(['collect']);
+      await expect(getTokens(l1, prover)).resolves.toEqual(1_000n * AZTEC);
+      await passTime(60);
+      await passTime(60);
+      await expect(isStored(request)).resolves.toBe(false);
+    });
+
+    it('settles a tip after the execution of the same request turns out not to be of the relayer', async () => {
+      await restart({ maxRequests: 1 });
+      const request = await addRequest('execution', { latencyTip: 1_000n * AZTEC });
+      await stack.store.retain(request.id);
+      await commit();
+      await stack.store.closeExecution([request.id]);
+      await stack.store.release(request.id);
+      await execute(request, EthAddress.random());
+      await prove();
+      await addOthers();
+      await mine(10);
+      await expect(isSettled(request)).resolves.toBe(true);
+      await expect(getTokens(l1, prover)).resolves.toEqual(1_000n * AZTEC);
+    });
+
+    it('does not take a tip for won until that is saved, and tries again', async () => {
+      const request = await addRequest('proof-only');
+      await prove();
+      const setTipProver = jest.spyOn(stack.store, 'setTipProver').mockRejectedValue(new Error('disk full'));
+      await mine(5);
+      expect(stack.worker.getHealth()).toMatchObject({ isWorking: false });
+      await expect(isSettled(request)).resolves.toBe(false);
+      setTipProver.mockRestore();
+      await mine(5);
+      await expect(isSettled(request)).resolves.toBe(true);
     });
   });
 

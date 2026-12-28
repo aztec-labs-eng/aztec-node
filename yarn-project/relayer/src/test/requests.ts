@@ -116,7 +116,7 @@ export function makeIncludedRequest(
       messageIndexInTx: 0,
     },
     payload: { status: 'available', size: 1 },
-    retained: false,
+    attempted: false,
     expired: false,
   };
 }

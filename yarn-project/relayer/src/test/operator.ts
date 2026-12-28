@@ -343,6 +343,8 @@ export class TestOperator {
         getTxByHashFromPool: txHash => Promise.resolve(txs.get(txHash.toString())),
         hasTxsInPool: txHashes => Promise.resolve(txHashes.map(txHash => txs.has(txHash.toString()))),
       },
+      payee,
+      proverIds: settlementConfig.proverIds,
       openDatabase: () => openRelayRequestDatabase(storeConfig),
       limits: this.options.requestLimits ?? getRelayRequestLimits(storeConfig),
       onChange: changes => {
@@ -489,7 +491,7 @@ export class TestOperator {
     const earlyLookups = execution?.earlyLookups;
     const exitPlanner = execution?.exitPlanner;
 
-    const { proverIds, maxGasPrice } = settlementConfig;
+    const { maxGasPrice } = settlementConfig;
     const { executionAuthorityIds } = workerConfig;
     const vaultSender = new VaultSender({
       pool,
@@ -509,7 +511,6 @@ export class TestOperator {
         blockSource: chain,
         inFlight,
         vault,
-        proverIds,
         dateProvider,
         log,
       }),
@@ -519,7 +520,6 @@ export class TestOperator {
       getL1State,
       getFinalL1State,
       vault,
-      payee,
       config: settlementConfig,
       metrics: new SettlementMetrics(telemetry, () => settlementWorker.getOwed()),
       dateProvider,

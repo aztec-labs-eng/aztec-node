@@ -6,7 +6,7 @@ import { InterruptibleSleep } from '@aztec-labs/foundation/sleep';
 import { DateProvider, Timer, execWithSignal, withTimeout } from '@aztec-labs/foundation/timer';
 import type { KeystoreManager } from '@aztec-labs/node-keystore';
 import type { RelayDeployment } from '@aztec-labs/relay-lib';
-import type { RelayerApi, RelayerState, RelayerStatus } from '@aztec-labs/stdlib/interfaces/server';
+import type { ProofClaimRecorder, RelayerApi, RelayerState, RelayerStatus } from '@aztec-labs/stdlib/interfaces/server';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
 import { RelayVaultMismatchError } from './deployment.js';
@@ -49,6 +49,8 @@ export type RelayerServiceDeps = {
   verifyDeployment: () => Promise<RelayDeployment>;
   /** Started in order after the deployment is verified, and stopped in reverse. */
   components: RelayerComponent[];
+  /** One of the components, for the prover of the node. */
+  claimRecorder: ProofClaimRecorder;
   /** One of the components, if the prover of the node can use it. */
   exitPlanner?: ExitPlanner;
   telemetry?: TelemetryClient;
@@ -65,6 +67,8 @@ export type RelayerServiceDeps = {
  * away, errors only show up in the status and in the logs, and `stop` does not wait for longer than its timeout.
  */
 export class RelayerService implements RelayerApi {
+  /** Keeps the latency tips that the prover of the node can win. Throws while the relayer does not run. */
+  public readonly claimRecorder: ProofClaimRecorder;
   /** Prepares exits for the prover of the node, if the operator wants that. Has none while the relayer does not run. */
   public readonly exitPlanner: ExitPlanner | undefined;
   private readonly settings: RelayerAccounts;
@@ -91,6 +95,7 @@ export class RelayerService implements RelayerApi {
   constructor(deps: RelayerServiceDeps) {
     this.settings = deps.settings;
     this.components = deps.components;
+    this.claimRecorder = deps.claimRecorder;
     this.exitPlanner = deps.exitPlanner;
     this.checkKeyStore = deps.checkKeyStore;
     this.verifyDeployment = deps.verifyDeployment;

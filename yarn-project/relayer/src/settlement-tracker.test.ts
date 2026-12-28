@@ -64,9 +64,12 @@ describe('SettlementTracker', () => {
           },
           get: id => Promise.resolve(requests.get(id.toString())),
           getFinalTimestamp: () => Promise.resolve(0n),
-          retain: id => Promise.resolve(requests.get(id.toString())),
+          setTipProver: () => Promise.resolve(),
+          getIncompleteBlocks: () => Promise.resolve([]),
+          dismissBlock: () => Promise.resolve(),
           forget: () => Promise.resolve(),
         },
+        restoreTips: () => Promise.resolve(),
       },
       reservations: { getHistories: () => histories },
       witnessFinder: {
@@ -78,11 +81,10 @@ describe('SettlementTracker', () => {
       blockSource: chain,
       inFlight: { has: () => false },
       vault,
-      proverIds: [],
       dateProvider,
       log: createLogger('relayer:test:settlement-tracker'),
     });
-    tracker.start([payee]);
+    tracker.start([payee], []);
   });
 
   /** Adds an L2 block with a request that the relayer executed. */

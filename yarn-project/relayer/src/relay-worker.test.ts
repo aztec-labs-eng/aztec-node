@@ -256,7 +256,7 @@ describe('RelayWorker', () => {
   const randomMessage = () => sha256ToField([Fr.random()]);
 
   const getSends = ({ id }: { id: Fr }) => sender.calls.filter(call => call.id === id.toString());
-  const isRetained = async ({ id }: { id: Fr }) => (await store.get(id))?.retained;
+  const isRetained = async ({ id }: { id: Fr }) => (await store.get(id))?.attempted;
   const getSimulations = (payload: ExecutionPayload) =>
     l1.simulatedTargets.filter(target => target === payload.target.toString()).length;
 
@@ -276,7 +276,7 @@ describe('RelayWorker', () => {
       // It is still there to settle it, but nobody can execute it any more.
       await expect(store.get(request.id)).resolves.toMatchObject({
         payload: { status: 'unavailable', reason: 'closed' },
-        retained: true,
+        attempted: true,
       });
     });
 
@@ -363,7 +363,7 @@ describe('RelayWorker', () => {
       await mine();
       await expect(store.get(request.id)).resolves.toMatchObject({ payload: { status: 'available' } });
       await mine(FINALITY_BLOCKS * 3);
-      await expect(store.get(request.id)).resolves.toMatchObject({ payload: { reason: 'closed' }, retained: false });
+      await expect(store.get(request.id)).resolves.toMatchObject({ payload: { reason: 'closed' }, attempted: false });
       expect(sender.calls).toEqual([]);
     });
 
@@ -992,7 +992,7 @@ describe('RelayWorker', () => {
       await mine(FINALITY_BLOCKS * 3);
       expect(getSends(request)).toEqual([]);
       expectExecutedOnce(request);
-      await expect(store.get(request.id)).resolves.toMatchObject({ payload: { reason: 'closed' }, retained: true });
+      await expect(store.get(request.id)).resolves.toMatchObject({ payload: { reason: 'closed' }, attempted: true });
     });
 
     it('tries again with the same account if the transaction did not land', async () => {

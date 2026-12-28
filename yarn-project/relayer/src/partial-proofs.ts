@@ -24,7 +24,7 @@ import type { PartialProofMetrics, PartialProofOutcome } from './metrics.js';
 import type { PartialProofsConfig } from './partial-proofs-config.js';
 import { type ProofOffer, type ProofPricer, type ProofPricingState, projectProvenTip } from './proof-pricer.js';
 import type { RelayerComponent } from './relayer-service.js';
-import type { RelayRequestChanges } from './request-store.js';
+import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
 
 /** Short enough to see each L1 block. */
 const DEFAULT_POLL_INTERVAL_MS = 4000;
@@ -71,7 +71,7 @@ type WantedProof = {
 
 export type PartialProofsDeps = {
   /** Has the store of requests that is open at each moment. */
-  tracker: LatencyTipsDeps['tracker'];
+  tracker: { readonly requests: LatencyTipsDeps['tracker']['requests'] & Pick<RelayRequestStore, 'isFull'> };
   executionAuthorityIds: number[];
   /** The jobs of the prover in the same process, and where to ask it for more. */
   provingJobs: EpochProvingJobSource;
@@ -209,7 +209,8 @@ export class PartialProofs implements RelayerComponent {
   private async startBest(proven: CheckpointNumber, state: PartialProofsL1State): Promise<void> {
     const { prover, pricer, blockSource, metrics, config } = this.deps;
     const now = this.dateProvider.now();
-    if (now < this.waitUntilMs) {
+    // Without room to keep the tips that it wins, a proof can wait.
+    if (now < this.waitUntilMs || this.deps.tracker.requests.isFull) {
       return;
     }
     // What the node proves anyway needs no other proof, nor does what it just sent, even if this L1 node is behind.

@@ -478,8 +478,8 @@ export class RelayWorker implements RelayerComponent {
   }
 
   /** Whether the store can keep a request until it is settled, which it has to do before the request is executed. */
-  private hasRoomFor({ id, isRetained }: WorkItem, histories: Map<string, ExecutionHistory>): boolean {
-    return isRetained || histories.has(id.toString()) || !this.deps.tracker.requests.isFull;
+  private hasRoomFor(item: WorkItem, histories: Map<string, ExecutionHistory>): boolean {
+    return histories.has(item.id.toString()) || this.deps.tracker.requests.hasRoomToExecute(item);
   }
 
   /** Returns the state of the last L1 block, which is the same object until there is another one. */
@@ -572,7 +572,7 @@ export class RelayWorker implements RelayerComponent {
       queue.waitForL1Block(item, state.block.number, { isUnlucky: true });
       return undefined;
     }
-    if (!(await this.checkBeforeAssembly(item, candidate, request.retained, history, state))) {
+    if (!(await this.checkBeforeAssembly(item, candidate, request.attempted, history, state))) {
       return undefined;
     }
     const assembled = needsLookup
@@ -603,7 +603,7 @@ export class RelayWorker implements RelayerComponent {
       queue.stop(item);
       return undefined;
     }
-    if (!(await this.checkBeforeAssembly(item, candidate, stored?.retained ?? false, history, state))) {
+    if (!(await this.checkBeforeAssembly(item, candidate, stored?.attempted ?? false, history, state))) {
       return undefined;
     }
     return this.reserveSlot(item, await assembler.assemble(candidate, state), state, history);
@@ -613,11 +613,11 @@ export class RelayWorker implements RelayerComponent {
   private async checkBeforeAssembly(
     item: WorkItem,
     { request, payload }: AnyRelayCandidate,
-    isRetained: boolean,
+    isAttempted: boolean,
     history: ExecutionHistory | undefined,
     state: CanonicalL1State,
   ): Promise<boolean> {
-    if (isRetained || history) {
+    if (isAttempted || history) {
       this.work.done++;
       if (!(await this.canRetry(item, request, history, state))) {
         return false;

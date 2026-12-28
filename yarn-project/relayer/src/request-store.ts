@@ -1,4 +1,4 @@
-import { BlockNumber } from '@aztec-labs/foundation/branded-types';
+import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { chunk, compactArray, times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -34,6 +34,7 @@ import {
   type RelayRequestInclusion,
   StoredRelayRequestSchema,
   isIncluded,
+  isProtected,
   toStoredRequest,
 } from './request.js';
 
@@ -44,8 +45,8 @@ const REQUEST_STORE_SCHEMA_VERSION = 1;
 const BATCH_SIZE = 200;
 
 /**
- * What the store can hold. Requests that the relayer has to settle count, but are never dropped. If they fill one of
- * the limits by themselves, no other can be retained to execute it.
+ * What the store can hold. Requests that may owe something to the operator count, but are never dropped. If they fill
+ * one of the limits by themselves, there is no room for other optional work, such as new executions.
  */
 export type RelayRequestLimits = {
   maxRequests: number;
@@ -96,12 +97,19 @@ type RequestIndex = {
 type Totals = {
   requests: number;
   payloadBytes: number;
-  /** Those of them that are retained. */
+  /** Requests that cannot be dropped. */
   retainedRequests: number;
+  /** Payloads that cannot be dropped, which are only those of attempted executions. */
   retainedPayloadBytes: number;
 };
 
 const EMPTY_TOTALS: Totals = { requests: 0, payloadBytes: 0, retainedRequests: 0, retainedPayloadBytes: 0 };
+
+/** A proof that a prover of the operator committed to, which can win the latency tips of its checkpoints. */
+export type CommittedProof = { prover: EthAddress; fromCheckpoint: CheckpointNumber; toCheckpoint: CheckpointNumber };
+
+/** An L2 block with latency tips that the store had no room for. It has to be read again if the operator won them. */
+export type IncompleteBlock = { blockNumber: BlockNumber; checkpoint: CheckpointNumber };
 
 /** Whether each request that changed was in the store before the change, and whether it is there after it. */
 type ChangedIds = Map<string, { before: boolean; after: boolean }>;
@@ -140,13 +148,15 @@ export function getRelayRequestLimits({
  * change that fails, or that a crash interrupts, leaves both as they were.
  *
  * A request is here while it is in the L2 chain, and after its block is pruned only if it has its payload or the relayer
- * has to settle it. Then:
- * - `forget` removes it, once it is settled for good. Nothing else removes a request that is retained.
+ * may have executed it. Then:
+ * - `forget` removes it, once it is settled for good. Nothing else removes a request that was attempted, or with a tip
+ *   that the operator may have won.
  * - Its payload goes earlier, when nobody can execute it any more.
  * - If the store is full, it drops first what is past all its deadlines or no longer in the chain. Then go the requests
  *   with the lowest tips that can still be earned, and the payloads with the lowest relay tip for their size. An attacker
  *   can only push a request out by filling the store with others that lock more in tips.
- * - If what it cannot drop is enough to fill it, `isFull` says so, and nothing else can be retained to execute it.
+ * - If it drops one with a latency tip, it remembers its block, to find it again if the operator won the tip.
+ * - If what it cannot drop is enough to fill it, `isFull` says so, and there is no room for other optional work.
  */
 export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   private readonly limits: RelayRequestLimits;
@@ -160,7 +170,10 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   private readonly totals: AztecAsyncSingleton<Totals>;
   private readonly finalTimestamp: AztecAsyncSingleton<string>; // of the last final L2 block, in seconds
   private readonly payees: AztecAsyncMap<string, boolean>; // key: address
+  private readonly provers: AztecAsyncMap<string, boolean>; // key: address
   private readonly collectibleSince: AztecAsyncMap<string, string>; // key: address, value: time in seconds
+  private readonly proofs: AztecAsyncMap<string, [from: number, to: number, prover: string]>; // key: all of them
+  private readonly incompleteBlocks: AztecAsyncMap<number, number>; // key: L2 block, value: checkpoint
 
   private readonly byBlock: Record<RelayRequestFilter, RequestIndex>;
   private readonly byDeadline: RequestIndex;
@@ -192,7 +205,10 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     this.totals = store.openSingleton(`${domain}_totals`);
     this.finalTimestamp = store.openSingleton(`${domain}_final_timestamp`);
     this.payees = store.openMap(`${domain}_payees`);
+    this.provers = store.openMap(`${domain}_provers`);
     this.collectibleSince = store.openMap(`${domain}_collectible_since`);
+    this.proofs = store.openMap(`${domain}_committed_proofs`);
+    this.incompleteBlocks = store.openMap(`${domain}_incomplete_blocks`);
     this.byBlock = {
       all: openIndex('by_block', request => request.inclusion?.blockNumber),
       'awaiting-payload': openIndex('awaiting_payload', ({ payload, inclusion }) =>
@@ -211,11 +227,20 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   /** Has to be called before anything else, for `isFull` to know what is there. */
   public async load(): Promise<void> {
     this.lastTotals = await this.getTotals();
+    // Something could have interrupted the last ones.
+    for (const proof of await this.getCommittedProofs()) {
+      await this.protectTips(proof);
+    }
   }
 
-  /** Whether the requests that the relayer has to settle leave no room to execute others, as of the last change. */
+  /** Whether the requests that cannot be dropped leave no room for other optional work, as of the last change. */
   public get isFull(): boolean {
     return this.getRetainedRatio(this.lastTotals) >= 1;
+  }
+
+  /** Whether the store can keep a request that is executed, as of the last change. */
+  public hasRoomToExecute(request: Pick<RelayRequest, 'attempted' | 'tipProver'>): boolean {
+    return this.hasRoomFor(request, this.lastTotals);
   }
 
   /** Closes the database. A change in progress is not saved. */
@@ -238,16 +263,9 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     const blockHash = (await block.hash()).toString();
     await this.commit(async changes => {
       const finalTimestamp = await this.getFinalTimestamp();
+      const proofs = await this.getCommittedProofs();
       for (const { txIndexInBlock, messageIndexInTx, payload, ...request } of captured) {
-        const inclusion: RelayRequestInclusion = {
-          blockNumber: block.number,
-          blockHash,
-          blockTimestamp: block.timestamp,
-          checkpointNumber: block.checkpointNumber,
-          indexWithinCheckpoint: block.indexWithinCheckpoint,
-          txIndexInBlock,
-          messageIndexInTx,
-        };
+        const inclusion = { ...getBlockPosition(block, blockHash), txIndexInBlock, messageIndexInTx };
         await this.update(
           request.id.toString(),
           current => {
@@ -259,10 +277,11 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
                   ...request,
                   inclusion,
                   payload: current && isClosed(current) ? current.payload : getPayloadState(payload),
-                  retained: current?.retained ?? false,
+                  attempted: current?.attempted ?? false,
                   expired: false,
                 };
-            return applyDeadlines(next, finalTimestamp);
+            const tipProver = current?.tipProver ?? findTipProver(next, proofs);
+            return applyDeadlines({ ...next, tipProver }, finalTimestamp);
           },
           changes,
           payload,
@@ -310,12 +329,17 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
           const range = { start: [event.block.number + 1] as [number], reverse: true, limit: 1 };
           const [last] = await toArray(this.byBlock.all.map.valuesAsync(range));
           if (!last) {
+            for (const key of await toArray(this.incompleteBlocks.keysAsync({ start: event.block.number + 1 }))) {
+              await this.incompleteBlocks.delete(key);
+            }
             await this.tips.handleBlockStreamEvent(event);
             return true;
           }
           const blockNumber = Number(last[0]);
           for (const id of await this.getIds(this.byBlock.all, { start: [blockNumber] })) {
-            await this.update(id, current => current && { ...current, inclusion: undefined }, changes);
+            // The proof does not include it any more. If another block that it includes has it, that says so again.
+            const outOfChain = { inclusion: undefined, tipProver: undefined };
+            await this.update(id, current => current && { ...current, ...outOfChain }, changes);
           }
           const previous = BlockNumber(blockNumber - 1);
           const hash = previous > event.block.number ? await this.tips.getL2BlockHash(previous) : undefined;
@@ -350,6 +374,12 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
       payload: { status: 'unavailable', reason: 'not-seen' },
     }));
     await this.updateUpTo(this.byDeadline, Number(timestamp), current => applyDeadlines(current, timestamp));
+    // The blocks that these proofs include are saved, and cannot change.
+    for (const proof of await this.getCommittedProofs()) {
+      if (proof.toCheckpoint <= event.checkpoint.number) {
+        await this.proofs.delete(getProofKey(proof));
+      }
+    }
     await this.tips.handleBlockStreamEvent(event);
   }
 
@@ -357,13 +387,13 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
 
   /**
    * Keeps a request until it is forgotten, even if the store is full or its block is pruned. Call it before execution.
-   * @param opts.needsRoom - Does nothing if the store is full of requests like this and it is not one of them yet.
+   * @param opts.needsRoom - Does nothing if what the store cannot drop leaves no room for it.
    * @returns The request as it is now, or undefined if it is no longer here or there is no room. Do not execute it if it
    * is not included any more, or if its payload is not available.
    */
   public retain(id: Fr, { needsRoom = false } = {}): Promise<RelayRequest | undefined> {
     return this.commit(async changes =>
-      needsRoom && !(await this.canRetain(id)) ? undefined : await this.setRetained(id, true, changes),
+      needsRoom && !(await this.canRetain(id)) ? undefined : await this.setAttempted(id, true, changes),
     );
   }
 
@@ -385,7 +415,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
           if (current && (current.inclusion || isClosed(current))) {
             return current;
           }
-          const next = { ...request, payload: getPayloadState(payload), retained: true, expired: false };
+          const next = { ...request, payload: getPayloadState(payload), attempted: true, expired: false };
           return applyDeadlines(next, finalTimestamp);
         },
         changes,
@@ -396,17 +426,75 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     });
   }
 
-  /** Undoes `retain`, once it is certain that the relayer did not execute the request. */
+  /** Undoes `retain`, once it is certain that the relayer did not execute the request. A tip that it has stays. */
   public async release(id: Fr): Promise<void> {
     await this.commit(async changes => {
-      await this.setRetained(id, false, changes);
+      await this.setAttempted(id, false, changes);
       await this.enforceLimits(changes);
     });
   }
 
   /**
+   * Saves that a prover of the operator is about to publish a proof, and keeps the requests whose latency tips it can win,
+   * also those of blocks that arrive later. Has to be called before anything of the proof leaves the node.
+   * @param opts.needsRoom - Throws if what the store cannot drop leaves no room for more, unless it has the proof already.
+   */
+  public async commitToProof(proof: CommittedProof, { needsRoom = false } = {}): Promise<void> {
+    const key = getProofKey(proof);
+    if (await this.proofs.hasAsync(key)) {
+      return;
+    }
+    if (needsRoom && this.isFull) {
+      throw new Error('The store of relay requests is full of requests to settle');
+    }
+    // Saved on its own, since it is quick and enough to find the requests after a restart.
+    await this.proofs.set(key, [proof.fromCheckpoint, proof.toCheckpoint, proof.prover.toString()]);
+    await this.protectTips(proof);
+  }
+
+  /** Saves who won the latency tips of some requests in a final block: a prover of the operator, or nobody of it. */
+  public async setTipProver(ids: Fr[], tipProver: EthAddress | undefined): Promise<void> {
+    await this.updateMany(ids, current => ({ ...current, tipProver }));
+  }
+
+  /** Returns the blocks with latency tips that the store dropped, and nobody knows yet who won. */
+  public async getIncompleteBlocks(): Promise<IncompleteBlock[]> {
+    const entries = await toArray(this.incompleteBlocks.entriesAsync());
+    return entries.map(([number, checkpoint]) => ({
+      blockNumber: BlockNumber(number),
+      checkpoint: CheckpointNumber(checkpoint),
+    }));
+  }
+
+  /** Saves the requests of an incomplete block that a prover of the operator won, and stops looking for them. */
+  public async completeBlock(block: L2Block, won: CapturedRequest[], tipProver: EthAddress): Promise<void> {
+    const blockHash = (await block.hash()).toString();
+    await this.commit(async changes => {
+      const finalTimestamp = await this.getFinalTimestamp();
+      for (const { txIndexInBlock, messageIndexInTx, payload: captured, ...request } of won) {
+        const inclusion = { ...getBlockPosition(block, blockHash), txIndexInBlock, messageIndexInTx };
+        const payload: PayloadState =
+          captured.status === 'none' ? captured : { status: 'unavailable', reason: 'dropped' };
+        const found = { ...request, inclusion, payload, attempted: false, expired: false };
+        await this.update(
+          request.id.toString(),
+          current => applyDeadlines({ ...(current ?? found), tipProver }, finalTimestamp),
+          changes,
+        );
+      }
+      await this.incompleteBlocks.delete(block.number);
+      await this.enforceLimits(changes);
+    });
+  }
+
+  /** Stops looking for the latency tips of an incomplete block, since the operator won none. */
+  public async dismissBlock({ blockNumber }: IncompleteBlock): Promise<void> {
+    await this.incompleteBlocks.delete(blockNumber);
+  }
+
+  /**
    * Counts one more try to get arguments for a request from a server. Call it before the try, so that a crash cannot give
-   * more of them. Only removing the request resets the count.
+   * more of them. Only removing the request, or closing its execution, resets the count.
    * @returns The number of tries with this one, or undefined if there were as many as the limit or the request is gone.
    */
   public recordLookupAttempt(id: Fr, limit: number): Promise<number | undefined> {
@@ -519,6 +607,16 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     return (await toArray(this.payees.keysAsync())).map(EthAddress.fromString);
   }
 
+  /** Remembers a prover of the operator, whose tips are still owed to it if the operator changes its provers. */
+  public async addProver(prover: EthAddress): Promise<void> {
+    await this.provers.set(prover.toString(), true);
+  }
+
+  /** Returns all the provers that the operator has had. */
+  public async getProvers(): Promise<EthAddress[]> {
+    return (await toArray(this.provers.keysAsync())).map(EthAddress.fromString);
+  }
+
   /** Returns since when the vault has something for an address, in seconds, if that was saved. */
   public async getCollectibleSince(beneficiary: EthAddress): Promise<bigint | undefined> {
     const since = await this.collectibleSince.getAsync(beneficiary.toString());
@@ -566,7 +664,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     if (changed === current) {
       return current;
     }
-    const isNeeded = changed && (changed.inclusion || changed.retained || changed.payload.status === 'available');
+    const isNeeded = changed && (changed.inclusion || changed.attempted || changed.payload.status === 'available');
     const next = isNeeded ? changed : undefined;
     const isSame = next ? current && serializeRequest(current) === serializeRequest(next) : !current;
     if (isSame) {
@@ -577,6 +675,8 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
       await this.requests.set(id, serializeRequest(next));
     } else {
       await this.requests.delete(id);
+    }
+    if (!next || isClosed(next)) {
       await this.lookupAttempts.delete(id);
     }
 
@@ -603,11 +703,12 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     await this.totals.set({
       requests: totals.requests + (next ? 1 : 0) - (current ? 1 : 0),
       payloadBytes: totals.payloadBytes + getPayloadSize(next) - getPayloadSize(current),
-      retainedRequests: totals.retainedRequests + (next?.retained ? 1 : 0) - (current?.retained ? 1 : 0),
+      retainedRequests:
+        totals.retainedRequests + (next && isProtected(next) ? 1 : 0) - (current && isProtected(current) ? 1 : 0),
       retainedPayloadBytes:
         totals.retainedPayloadBytes +
-        (next?.retained ? getPayloadSize(next) : 0) -
-        (current?.retained ? getPayloadSize(current) : 0),
+        (next?.attempted ? getPayloadSize(next) : 0) -
+        (current?.attempted ? getPayloadSize(current) : 0),
     });
 
     changes.set(id, { before: changes.get(id)?.before ?? current !== undefined, after: next !== undefined });
@@ -642,10 +743,10 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     } while (count === BATCH_SIZE);
   }
 
-  private setRetained(id: Fr, retained: boolean, changes: ChangedIds): Promise<RelayRequest | undefined> {
+  private setAttempted(id: Fr, attempted: boolean, changes: ChangedIds): Promise<RelayRequest | undefined> {
     return this.update(
       id.toString(),
-      current => (!current || current.retained === retained ? current : { ...current, retained }),
+      current => (!current || current.attempted === attempted ? current : { ...current, attempted }),
       changes,
     );
   }
@@ -657,7 +758,12 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     // Requests go first, so that one that does not stay does not push out the payload of another.
     const excess = (await this.getTotals()).requests - maxRequests;
     const ids = excess > 0 ? await this.getIds(this.byValue, { limit: excess }) : [];
+    const hasProvers = ids.length > 0 && (await this.provers.sizeAsync()) > 0;
     for (const id of ids) {
+      const { core, inclusion } = (await this.read(id))!;
+      if (hasProvers && inclusion && unpackRelayTerms(core).latencyTip > 0n) {
+        await this.incompleteBlocks.set(inclusion.blockNumber, inclusion.checkpointNumber);
+      }
       await this.update(id, () => undefined, changes);
     }
 
@@ -701,16 +807,84 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     return (await this.totals.getAsync()) ?? EMPTY_TOTALS;
   }
 
-  /** Whether a request is retained already or there is room for it. */
-  private async canRetain(id: Fr): Promise<boolean> {
-    return this.getRetainedRatio(await this.getTotals()) < 1 || ((await this.get(id))?.retained ?? false);
+  private async getCommittedProofs(): Promise<CommittedProof[]> {
+    return (await toArray(this.proofs.valuesAsync())).map(([from, to, prover]) => ({
+      prover: EthAddress.fromString(prover),
+      fromCheckpoint: CheckpointNumber(from),
+      toCheckpoint: CheckpointNumber(to),
+    }));
   }
 
-  /** Returns how much of the limit that is closest the retained requests take. From 1 on, there is no room for more. */
+  /** Keeps the requests whose latency tips a proof can win, from the last block to the first one that it includes. */
+  private async protectTips(proof: CommittedProof): Promise<void> {
+    let end: IndexKey | undefined;
+    let isDone = false;
+    while (!isDone) {
+      isDone = await this.commit(async changes => {
+        const range = { end, reverse: true, limit: BATCH_SIZE };
+        const keys = await toArray(this.byBlock.all.map.valuesAsync(range));
+        for (const [, id] of keys) {
+          const current = await this.read(id);
+          if (current?.inclusion && current.inclusion.checkpointNumber < proof.fromCheckpoint) {
+            return true;
+          }
+          const tipProver = current && (current.tipProver ?? findTipProver(current, [proof]));
+          if (tipProver && tipProver !== current.tipProver) {
+            await this.update(id, () => ({ ...current, tipProver }), changes);
+          }
+        }
+        end = keys.at(-1);
+        return keys.length < BATCH_SIZE;
+      });
+    }
+  }
+
+  private async canRetain(id: Fr): Promise<boolean> {
+    return this.hasRoomFor((await this.get(id)) ?? { attempted: false }, await this.getTotals());
+  }
+
+  /** Whether a request can be retained. One with a tip takes no more room than it already does, except for its payload. */
+  private hasRoomFor(request: Pick<RelayRequest, 'attempted' | 'tipProver'>, totals: Totals): boolean {
+    const { maxPayloadBytes } = this.limits;
+    return (
+      request.attempted ||
+      this.getRetainedRatio(totals) < 1 ||
+      (request.tipProver !== undefined && totals.retainedPayloadBytes < maxPayloadBytes)
+    );
+  }
+
+  /** Returns how much of the limit that is closest is taken by what cannot be dropped. From 1 on, there is no room. */
   private getRetainedRatio({ retainedRequests, retainedPayloadBytes }: Totals): number {
     const { maxRequests, maxPayloadBytes } = this.limits;
     return Math.max(retainedRequests / maxRequests, retainedPayloadBytes / maxPayloadBytes);
   }
+}
+
+function getBlockPosition(block: L2Block, blockHash: string) {
+  return {
+    blockNumber: block.number,
+    blockHash,
+    blockTimestamp: block.timestamp,
+    checkpointNumber: block.checkpointNumber,
+    indexWithinCheckpoint: block.indexWithinCheckpoint,
+  };
+}
+
+function getProofKey({ prover, fromCheckpoint, toCheckpoint }: CommittedProof): string {
+  return `${fromCheckpoint}:${toCheckpoint}:${prover}`;
+}
+
+/** Returns the prover that can win the latency tip of a request with one of some proofs. */
+function findTipProver(
+  { core, inclusion }: Pick<RelayRequest, 'core' | 'inclusion'>,
+  proofs: CommittedProof[],
+): EthAddress | undefined {
+  if (!inclusion || unpackRelayTerms(core).latencyTip === 0n) {
+    return undefined;
+  }
+  const { checkpointNumber } = inclusion;
+  return proofs.find(proof => proof.fromCheckpoint <= checkpointNumber && checkpointNumber <= proof.toCheckpoint)
+    ?.prover;
 }
 
 function parseRequest(id: string, value: string | undefined): RelayRequest | undefined {
@@ -789,8 +963,9 @@ function getNextDeadline({ core, payload, expired }: RelayRequest): number | und
 }
 
 /** Orders the requests that can be dropped. The first ones go first. */
-function getRequestRank({ core, payload, inclusion, retained, expired }: RelayRequest): string | undefined {
-  if (retained) {
+function getRequestRank(request: RelayRequest): string | undefined {
+  const { core, payload, inclusion, expired } = request;
+  if (isProtected(request)) {
     return undefined;
   }
   const { relayTip, latencyTip } = unpackRelayTerms(core);
@@ -799,8 +974,8 @@ function getRequestRank({ core, payload, inclusion, retained, expired }: RelayRe
 }
 
 /** Orders the payloads that can be dropped. The first ones go first. */
-function getPayloadRank({ core, payload, inclusion, retained }: RelayRequest): string | undefined {
-  if (payload.status !== 'available' || retained) {
+function getPayloadRank({ core, payload, inclusion, attempted }: RelayRequest): string | undefined {
+  if (payload.status !== 'available' || attempted) {
     return undefined;
   }
   const tipPerByte = (unpackRelayTerms(core).relayTip << 32n) / BigInt(Math.max(payload.size, 1));

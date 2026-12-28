@@ -275,8 +275,8 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
     const expectNothing = async (exits: Promise<SignedBundleTransaction[]>) => {
       await expect(exits).resolves.toEqual([]);
       expect(operator.getAttempts()).toEqual([]);
-      for await (const { retained } of operator.requests.getRequests('executable')) {
-        expect(retained).toBe(false);
+      for await (const { attempted } of operator.requests.getRequests('executable')) {
+        expect(attempted).toBe(false);
       }
     };
 

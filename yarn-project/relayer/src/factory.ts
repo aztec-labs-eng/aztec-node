@@ -148,6 +148,8 @@ export function createRelayer(
     txSource,
     openDatabase: () => openRelayRequestDatabase(config, log.getBindings()),
     limits: getRelayRequestLimits(config),
+    payee: settings.payee,
+    proverIds: settings.settlement.proverIds,
     onChange: changes => {
       worker?.onRequestsChanged(changes);
       settlementWorker.onRequestsChanged(changes);
@@ -301,7 +303,7 @@ export function createRelayer(
   const execution = settings.sender && createWorker(settings.sender);
   const worker: RelayWorker | undefined = execution?.worker;
 
-  const { proverIds, maxGasPrice } = settings.settlement;
+  const { maxGasPrice } = settings.settlement;
   const { executionAuthorityIds } = settings.worker;
   const { vault } = settings;
   const vaultSender = new VaultSender({
@@ -322,7 +324,6 @@ export function createRelayer(
       blockSource,
       inFlight,
       vault,
-      proverIds,
       dateProvider,
       log: log.createChild('settlement-tracker'),
     }),
@@ -333,7 +334,6 @@ export function createRelayer(
     getL1State,
     getFinalL1State,
     vault,
-    payee: settings.payee,
     config: settings.settlement,
     metrics: new SettlementMetrics(telemetry, () => settlementWorker.getOwed()),
     dateProvider,
@@ -391,6 +391,7 @@ export function createRelayer(
     checkKeyStore,
     verifyDeployment,
     components,
+    claimRecorder: requestTracker,
     exitPlanner: execution?.exitPlanner,
     telemetry,
     dateProvider,

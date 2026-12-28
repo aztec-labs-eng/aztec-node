@@ -2,10 +2,11 @@ import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { unique } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { AbortError } from '@aztec-labs/foundation/error';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
-import type { RelayDeployment } from '@aztec-labs/relay-lib';
+import { type IssuedRelayRequest, type RelayDeployment, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import {
   BlockHash,
   EventDrivenL2BlockStream,
@@ -16,7 +17,8 @@ import {
   type L2BlockStreamEventHandler,
   type L2BlockStreamLocalDataProvider,
 } from '@aztec-labs/stdlib/block';
-import type { Tx, TxHash } from '@aztec-labs/stdlib/tx';
+import type { ProofClaimRecorder } from '@aztec-labs/stdlib/interfaces/server';
+import type { Tx, TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
 import { describeError } from './errors.js';
@@ -26,6 +28,7 @@ import { findRequests, getPayloadWithoutTx, readPayload } from './request-captur
 import {
   type CapturedPayload,
   type CapturedRequest,
+  type IncompleteBlock,
   type RelayRequestChanges,
   type RelayRequestLimits,
   RelayRequestStore,
@@ -56,6 +59,9 @@ export type RelayRequestTrackerDeps = {
   txSource: FullTxSource;
   openDatabase: () => Promise<AztecAsyncKVStore>;
   limits: RelayRequestLimits;
+  /** Who gets what the relayer and the prover of the operator earn. Remembered, since it can change before they do. */
+  payee: EthAddress;
+  proverIds: EthAddress[];
   /** Called after each change to the requests is saved. */
   onChange?: (changes: RelayRequestChanges) => void;
   telemetry?: TelemetryClient;
@@ -82,7 +88,7 @@ type OpenTracker = { store: RelayRequestStore; stream: EventDrivenL2BlockStream;
  * is left out, and one with a bad payload is saved without it. If it cannot save a block, it stays at the one before,
  * reports the error in its health, and tries again later. The rest of the node does not wait for it.
  */
-export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEventHandler {
+export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEventHandler, ProofClaimRecorder {
   public readonly name = 'request-tracker';
 
   private readonly dateProvider: DateProvider;
@@ -147,13 +153,44 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
     await this.getOpen().stream.sync();
   }
 
+  /** Keeps the latency tips that a proof can win, if it is of a prover of the operator. */
+  public async recordProof({
+    proverId: prover,
+    fromCheckpoint,
+    toCheckpoint,
+    isDiscretionary,
+  }: Parameters<ProofClaimRecorder['recordProof']>[0]): Promise<void> {
+    if (this.deps.proverIds.some(id => id.equals(prover))) {
+      await this.requests.commitToProof({ prover, fromCheckpoint, toCheckpoint }, { needsRoom: isDiscretionary });
+    }
+  }
+
+  /** Reads again a block with latency tips that the store had no room for, now that a prover of the operator won them. */
+  public async restoreTips({ blockNumber }: IncompleteBlock, prover: EthAddress): Promise<void> {
+    const { store, deployment } = this.getOpen();
+    const block = await this.deps.blockSource.getBlock({ number: blockNumber });
+    if (!block) {
+      throw new Error(`The node does not have L2 block ${blockNumber}, with latency tips that the operator won`);
+    }
+    const won: CapturedRequest[] = [];
+    for (const [txIndexInBlock, effects] of block.body.txEffects.entries()) {
+      const { requests } = await findRequests(effects, deployment, this.log);
+      for (const request of requests.filter(({ core }) => unpackRelayTerms(core).latencyTip > 0n)) {
+        won.push(toCapturedRequest(request, effects, txIndexInBlock, getPayloadWithoutTx(request)));
+      }
+    }
+    await store.completeBlock(block, won, prover);
+    this.log.info(`Found again ${won.length} latency tips of L2 block ${blockNumber}`, { blockNumber, prover });
+  }
+
   /** Only for the block stream. */
   public async handleBlockStreamEvent(event: L2BlockStreamEvent): Promise<void> {
     await this.attempt(() => this.handleEvent(event));
   }
 
   private async openTracker(deployment: RelayDeployment): Promise<void> {
-    const { blockSource, openDatabase, limits, onChange, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS } = this.deps;
+    const { blockSource, openDatabase, limits, payee, proverIds, onChange } = this.deps;
+    const { pollIntervalMs = DEFAULT_POLL_INTERVAL_MS } = this.deps;
     const store = new RelayRequestStore(await openDatabase(), {
       deployment,
       initialBlockHash: blockSource.getGenesisBlockHash(),
@@ -165,6 +202,11 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
       log: this.log.createChild('store'),
     });
     this.resources.defer(() => store.close());
+    // Before anything is signed for them.
+    await store.addPayee(payee);
+    for (const proverId of proverIds) {
+      await store.addProver(proverId);
+    }
     await store.load();
     this.checkRoom(store);
 
@@ -332,19 +374,9 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
       const { txHash } = effects;
       const tx = payloadBytesLeft > 0 ? await this.getTx(txHash) : undefined;
       for (const request of found.requests) {
-        const { id, core, messageHash, messageIndex } = request;
         const payload = tx ? readPayload(request, tx, effects, deployment, this.log) : getPayloadWithoutTx(request);
         payloadBytesLeft -= getPayloadBytes(payload);
-        captured.push({
-          id,
-          core,
-          messageHash,
-          txHash,
-          txIndexInBlock,
-          messageIndexInTx: messageIndex,
-          anchorTimestamp: tx && getAnchorTimestamp(tx),
-          payload,
-        });
+        captured.push(toCapturedRequest(request, effects, txIndexInBlock, payload, tx));
       }
     }
 
@@ -492,6 +524,17 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
       this.metrics.recordWithoutPayload(payload.detail ?? payload.reason);
     }
   }
+}
+
+function toCapturedRequest(
+  { id, core, messageHash, messageIndex }: IssuedRelayRequest,
+  { txHash }: Pick<TxEffect, 'txHash'>,
+  txIndexInBlock: number,
+  payload: CapturedPayload,
+  tx?: Tx,
+): CapturedRequest {
+  const anchorTimestamp = tx && getAnchorTimestamp(tx);
+  return { id, core, messageHash, txHash, txIndexInBlock, messageIndexInTx: messageIndex, anchorTimestamp, payload };
 }
 
 function getAnchorTimestamp(tx: Tx): bigint {

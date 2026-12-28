@@ -52,6 +52,7 @@ describe('RelayerService', () => {
       checkKeyStore: () => {},
       verifyDeployment: () => Promise.resolve(deployment),
       components: [],
+      claimRecorder: { recordProof: () => Promise.resolve() },
       dateProvider,
       retryBackoff: noBackoff(),
       stopTimeoutMs: 200,

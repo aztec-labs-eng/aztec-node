@@ -1,6 +1,7 @@
 import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { partition } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { TxHash } from '@aztec-labs/stdlib/tx';
 
@@ -34,8 +35,9 @@ export type WorkItem = {
   /** The transaction with the request, if no block has it. */
   readonly pendingTx?: TxHash;
   readonly relayTip: bigint;
-  /** Whether the store keeps it already, so that executing it takes no more room. */
-  isRetained: boolean;
+  /** What makes the store keep it already, so that executing it takes less room. */
+  attempted: boolean;
+  tipProver?: EthAddress;
   /** Last time at which it can be executed, in seconds. */
   readonly endsAt: bigint;
   wait?: Wait;
@@ -92,10 +94,10 @@ export class WorkQueue {
   public put(request: IncludedRelayRequest | PendingRelayRequest, tries = 0): void {
     const key = request.id.toString();
     const inclusionKey = getInclusionKey(request);
-    const isRetained = 'retained' in request && request.retained;
+    const { attempted, tipProver } = 'attempted' in request ? request : { attempted: false };
     const current = this.items.get(key);
     if (current?.inclusionKey === inclusionKey) {
-      current.isRetained = isRetained;
+      Object.assign(current, { attempted, tipProver });
       return;
     }
     const { relayTip, deadline } = unpackRelayTerms(request.core);
@@ -107,7 +109,8 @@ export class WorkQueue {
       inclusionKey,
       ...(inclusion ? { blockNumber: inclusion.blockNumber } : { pendingTx: txHash }),
       relayTip,
-      isRetained,
+      attempted,
+      tipProver,
       endsAt: deadline < windowEnd ? deadline : windowEnd,
       tries,
       errors: 0,

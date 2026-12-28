@@ -48,6 +48,8 @@ describe('PartialProofs', () => {
   let partialProofs: PartialProofs;
   let restart: (allowedApps: AllowedApps) => Promise<void>;
   let firstOfNextEpoch: number;
+  /** Whether the store has no room for more tips. */
+  let isStoreFull: boolean;
   let l1: { block: bigint; gasPrice: bigint; provers: EthAddress[]; isDown: boolean };
 
   beforeEach(async () => {
@@ -58,6 +60,7 @@ describe('PartialProofs', () => {
     times(8, () => chain.addTx([]));
     prover = new TestProverJobs(chain);
     metrics = new InMemoryMetrics();
+    isStoreFull = false;
     l1 = { block: 100n, gasPrice: GWEI, provers: [], isDown: false };
     setGasPrice(GWEI);
     const requests = {
@@ -65,6 +68,9 @@ describe('PartialProofs', () => {
         yield* await Promise.resolve([...store.values()]);
       },
       get: (id: Fr) => Promise.resolve(store.get(id.toString())),
+      get isFull() {
+        return isStoreFull;
+      },
     };
     const create = (allowedApps: AllowedApps) =>
       new PartialProofs({
@@ -233,6 +239,16 @@ describe('PartialProofs', () => {
       prover.cost = cost;
       await mine();
       expect(getAsked()).toEqual([3]);
+    });
+
+    it('nothing while the store has no room to keep the tips', async () => {
+      isStoreFull = true;
+      addTip(1, ETH);
+      await mine();
+      expect(getAsked()).toEqual([]);
+      isStoreFull = false;
+      await mine();
+      expect(getAsked()).toEqual([1]);
     });
 
     it('nothing while the prover sends proofs straight to the rollup', async () => {

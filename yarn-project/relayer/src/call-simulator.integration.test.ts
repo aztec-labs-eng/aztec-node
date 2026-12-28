@@ -393,7 +393,7 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
     it('is only signed for the block of the bundle, and while L1 has no other block', async () => {
       const candidate = await addExit();
       const prepared = getValue(await simulateAfter(candidate));
-      current = { ...candidate.request, retained: false };
+      current = { ...candidate.request, attempted: false };
       expect(getRejection(await prepared.getTransactionToSign(sender, requests))).toMatchObject({
         code: 'stale',
       });
@@ -740,7 +740,7 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
         { ...request, inclusion: undefined },
         { ...request, inclusion: { ...request.inclusion, blockHash: Fr.random().toString() } },
         { ...request, payload: { status: 'unavailable', reason: 'closed' } },
-        { ...request, retained: false },
+        { ...request, attempted: false },
       ];
       for (const change of changes) {
         current = change;

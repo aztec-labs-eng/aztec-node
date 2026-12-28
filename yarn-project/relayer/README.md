@@ -129,13 +129,13 @@ If the tracker cannot save a block, it stays at the one before and tries again e
 | `aztec.relayer.request.without_payload_count` | Those that this node cannot execute, with the reason in `aztec.error_type`. `not_seen` means that the node never had the full transaction |
 | `aztec.relayer.request.rejected_count` | Events of the ledger that are not a request, with the reason in `aztec.error_type`. Expected to be 0 |
 | `aztec.relayer.request.store_count`, `aztec.relayer.request.store_payload_size` | Requests and bytes of payloads in the store |
-| `aztec.relayer.request.store_retained_ratio` | Share of the limits of the store that requests to settle take, from 0. From 1 on, the relayer executes [nothing new](#a-store-full-of-requests-to-settle) |
+| `aztec.relayer.request.store_retained_ratio` | Share of the limits of the store that requests to settle take, from 0. From 1 on, the relayer takes [no new optional work](#a-store-full-of-requests-to-settle) |
 
 The `RelayRequestStore` keeps the requests in the `relayer-requests` directory, together with the last block that it took them from. **Do not delete that directory**, or the relayer forgets the requests of the blocks that are already final. It has two parts for each request:
 
 | Part | Used to | Kept |
 |---|---|---|
-| The five words of the request, its payment message and where the chain has it | Settle it | Until it is settled. Without its payload, a request whose block is pruned is removed, and comes back if another block includes it |
+| The five words of the request, its payment message, where the chain has it, and [why it may be owed](#what-may-be-owed) | Settle it | Until it is settled. Without its payload, a request whose block is pruned is removed, and comes back if another block includes it |
 | Its payload, which only the full transaction has | Execute it | Until its deadline passes in a final L2 block, also if its block is pruned |
 
 A payload can be missing, for example because the node never got the transaction. The request then says why, and can still be settled. A payload is only valid with the transaction that it came from, since it can refer to other messages of that transaction.
@@ -143,16 +143,32 @@ A payload can be missing, for example because the node never got the transaction
 Whoever uses the requests reports what the store cannot know:
 
 - **`retain`** before executing a request. It returns the request as it is at that moment, to check that it can still be executed, or nothing if the store [has no room](#a-store-full-of-requests-to-settle) for it. From then on, nothing but `forget` removes it. `release` undoes it.
+- **`commitToProof`** before a proof leaves the node, with its checkpoints. The prover node does it for every proof, through `ProofClaimRecorder`. `setTipProver` says later who won the tips.
 - **`closeExecution`** when nobody can execute a request any more, such as when someone else already did.
 - **`forget`** once a request is settled in a final L1 block.
 
-Anyone can send many requests with large payloads for the fee of an L2 transaction, so the store has limits: 1 GiB of payloads and 100,000 requests, or less with a low `DATA_STORE_MAP_SIZE_KB`. When it is full, it first drops requests that are past all their deadlines or whose block was pruned, and then the ones with the lowest tips that can still be earned. If the payloads still do not fit, it drops the ones with the lowest relay tip for their size and keeps their requests. It never drops what is retained.
+Anyone can send many requests with large payloads for the fee of an L2 transaction, so the store has limits: 1 GiB of payloads and 100,000 requests, or less with a low `DATA_STORE_MAP_SIZE_KB`. When it is full, it first drops requests that are past all their deadlines or whose block was pruned, and then the ones with the lowest tips that can still be earned. If the payloads still do not fit, it drops the ones with the lowest relay tip for their size and keeps their requests. It never drops what may be owed to the operator.
+
+#### What may be owed
+
+Two marks keep a request in the store above any limit. They are apart, so that nothing that ends one of them ends the other:
+
+| Mark | Says that | Set | Taken away |
+|---|---|---|---|
+| `attempted` | The relayer may have signed an execution. It also keeps the payload | Before the signature | If nothing was signed |
+| `tipProver` | A prover of the operator won the [latency tip](#latency-tips), or committed to a proof that can win it. It does not keep the payload, nor stop an execution | Before the proof leaves the node, also in blocks that arrive later. For other proofs, once a final L1 block says who was first | Once a final L1 block says that another prover was first, or if the L2 block is pruned. If the request comes back within the checkpoints of the proof, so does the mark |
+
+Neither depends on deadlines, on the price of gas, on [what is in flight](#what-the-relayer-has-in-flight) or on a restart. A request with a mark is only [forgotten](#when-it-forgets-a-request) once a final L1 block says that nothing is owed for it.
+
+If the store drops a request with a latency tip that has no mark yet, it saves the number of its L2 block. If a prover of the operator turns out to be the first one, the relayer reads that block again from the node and saves its tips.
+
+**A proof that the node has to send never waits for the store.** If the mark cannot be saved in 5 seconds, the prover logs an error and sends the proof, and the relayer finds the tips once the proof is final. A proof that is only [worth its cost](#proofs-of-part-of-an-epoch) is not sent without it.
 
 #### A store full of requests to settle
 
-**When what is retained reaches one of the limits by itself, the relayer executes nothing new**, neither from blocks nor from the mempool, until some of it is settled in a final L1 block. Otherwise the store would grow without a limit, since it cannot drop those requests without losing what they pay. The rest goes on: executions that missed their block are tried again, and the relayer settles and collects as usual.
+**When what may be owed reaches one of the limits by itself, the relayer executes nothing new**, neither from blocks nor from the mempool, and asks for no [proof of part of an epoch](#proofs-of-part-of-an-epoch), until some of it is settled in a final L1 block. A request that is there for its tip can still be executed. Otherwise the store would grow without a limit, since it cannot drop those requests without losing what they pay. The rest goes on without an operator: executions that missed their block are tried again, and the relayer settles and collects as usual.
 
-The state of the relayer is `retrying` meanwhile, `lastError` says why, and there is a warning in the log. `aztec.relayer.request.store_retained_ratio` says how close it is. That can only happen with many executions whose epochs are not proven, or if settlements have waited for long, such as for a lower gas price. The new requests that arrive meanwhile may be dropped, as in any store that is full.
+The state of the relayer is `retrying` meanwhile, `lastError` says why, and there is a warning in the log. `aztec.relayer.request.store_retained_ratio` says how close it is. That can happen with many executions whose epochs are not proven, if settlements have waited for long, such as for a lower gas price, or with many latency tips that are worth less than their settlement. The new requests that arrive meanwhile may be dropped, as in any store that is full.
 
 Each change is saved whole or not at all. If the disk is full or the store fails, it stays at the last block that it saved, and can go on from there. If it cannot be opened, the relayer does not run.
 
@@ -432,7 +448,7 @@ A request must not be executed twice, and must not be lost. The first of these r
 |---|---|---|
 | Receipt of the executor on L1 | Nobody can execute it again, whoever did. In a final block, the worker closes the request | An L1 reorg undoes it |
 | Transactions with the key `execute:<id>` in the journal of [L1 accounts](#l1-accounts) | The account and nonce that signed. Nothing else is signed while one can land in its target block, or while a reorg can undo its outcome. After a miss, only that account can try again | Another transaction uses the nonce in a final block |
-| Mark of `retain` in the store | This relayer, which may be about to sign | The request is settled. If nothing was signed, the worker takes the mark away, except as described below |
+| Mark `attempted` in the store, from `retain` | This relayer, which may be about to sign | The request is settled. If nothing was signed, the worker takes the mark away, except as described below |
 | Reservation in `RequestReservations` | One part of the relayer, which is preparing the call | It ends the reservation, or the process stops |
 
 The mark is saved before anything is signed, and the journal before any signed byte leaves the process. So this is what a crash or an error leaves behind:
@@ -692,8 +708,8 @@ A transaction that failed for good while the node was down is not in the outcome
 
 An execution leaves a receipt on L1, and the vault pays for it once someone settles the request. Anyone can do that at any time after the request is proven, and the payment always goes to the same addresses. The `SettlementWorker` does it for the requests that owe something to the operator:
 
-- Requests that the relayer may have executed, which are those with a mark of `retain`. The receipt says if the payee is one of the operator, including payees that it set earlier in this data directory.
-- Requests with a [latency tip](#latency-tips) that a prover of the operator won.
+- Requests that the relayer may have executed, which are those with the [mark](#what-may-be-owed) `attempted`. The receipt says if the payee is one of the operator, including payees that it set earlier in this data directory.
+- Requests with a [latency tip](#latency-tips) that a prover of the operator won, including provers that it set earlier in this data directory.
 
 It does not settle requests that only give money back to others. **It does not know about executions that paid the operator from another relayer**, nor from before the `relayer-requests` directory was lost.
 
@@ -797,7 +813,7 @@ A request can have a tip for the prover that first proves its block. The vault g
 
 A tip can be lost when a proof goes straight to the rollup, or when the vault fails to record it. It is still paid if someone else records the proof or settles a request of the epoch in time, but do not count on that: the next epoch can be proven a few minutes later, and the relayer settles after a week.
 
-If you change the ID of your prover, list the old one too in `RELAYER_PROVER_IDS` until its tips are collected.
+The relayer remembers all the provers and payees that it had with this data directory, and goes on collecting for them if you change them. List an old prover in `RELAYER_PROVER_IDS` only while it still sends proofs, or with a new data directory.
 
 ### Proofs of part of an epoch
 

@@ -638,7 +638,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       const paid = cost.find(({ attributes }) => attributes[Attributes.STATUS] === 'included')!.value;
       expect(paid).toBeGreaterThan(0);
       expect(income[0].value).toBeGreaterThan(paid as number);
-      await expect(stack.store.get(request.id)).resolves.toMatchObject({ retained: true });
+      await expect(stack.store.get(request.id)).resolves.toMatchObject({ attempted: true });
     });
 
     it.each<Behavior>(['drops', 'refuses', 'fails'])(
@@ -1392,7 +1392,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         expect(getSent()).toEqual([]);
         expect(recorded.size).toBe(0);
         for (const request of requests) {
-          await expect(stack.store.get(request.id)).resolves.toMatchObject({ retained: false });
+          await expect(stack.store.get(request.id)).resolves.toMatchObject({ attempted: false });
         }
         expect(stack.worker.getHealth()).toEqual({ isWorking: true });
       });

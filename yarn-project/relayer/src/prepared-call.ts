@@ -116,7 +116,7 @@ async function getCurrentTransaction(
     current.txHash.equals(request.txHash) &&
     current.inclusion?.blockHash === request.inclusion?.blockHash &&
     current.payload.status === 'available' &&
-    current.retained;
+    current.attempted;
   if (!isSameRequest) {
     throw stale('The L2 chain or the store no longer has the request as it was simulated, or it is not retained');
   }

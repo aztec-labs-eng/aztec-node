@@ -1525,6 +1525,7 @@ describe('aztec node', () => {
           { name: 'working', start: () => Promise.resolve(), stop: recordStop('relayer') },
           { name: 'hanging', start: () => Promise.resolve(), stop: () => new Promise(() => {}) },
         ],
+        claimRecorder: { recordProof: () => Promise.resolve() },
         stopTimeoutMs: 100,
       });
       relayer.start();

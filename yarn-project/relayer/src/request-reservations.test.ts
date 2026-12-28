@@ -28,11 +28,11 @@ describe('RequestReservations', () => {
   beforeEach(() => {
     const { core, messageHash, txHash, ...captured } = makeCapturedRequest(deployment);
     id = captured.id;
-    request = { id, core, messageHash, txHash, payload: { status: 'awaiting' }, retained: false, expired: false };
+    request = { id, core, messageHash, txHash, payload: { status: 'awaiting' }, attempted: false, expired: false };
     attempts = [];
     isJournalOpen = true;
-    const setRetained = (retained: boolean) => {
-      request = { ...request, retained };
+    const setRetained = (attempted: boolean) => {
+      request = { ...request, attempted };
       return Promise.resolve(request);
     };
     const requests = {
@@ -79,15 +79,15 @@ describe('RequestReservations', () => {
 
   it('takes the mark away at the end if nothing was signed', async () => {
     const reservation = reservations.tryReserve(id)!;
-    await expect(reservation.mark()).resolves.toMatchObject({ id, retained: true });
+    await expect(reservation.mark()).resolves.toMatchObject({ id, attempted: true });
     await reservation.end();
-    expect(request.retained).toBe(false);
+    expect(request.attempted).toBe(false);
   });
 
   it('keeps the mark of an earlier attempt if it did not get to mark the request itself', async () => {
-    request = { ...request, retained: true };
+    request = { ...request, attempted: true };
     await reservations.tryReserve(id)!.end();
-    expect(request.retained).toBe(true);
+    expect(request.attempted).toBe(true);
   });
 
   it('keeps the mark and frees the request if it cannot know what was signed', async () => {
@@ -95,7 +95,7 @@ describe('RequestReservations', () => {
     await reservation.mark();
     isJournalOpen = false;
     await expect(reservation.end()).rejects.toThrow('closed');
-    expect(request.retained).toBe(true);
+    expect(request.attempted).toBe(true);
     expect(reservations.isReserved(id)).toBe(false);
   });
 
@@ -113,6 +113,6 @@ describe('RequestReservations', () => {
     const reservation = reservations.tryReserve(id)!;
     await expect(reservation.mark().then(marked => marked === undefined)).resolves.toBe(isPending);
     await reservation.end();
-    expect(request.retained).toBe(true);
+    expect(request.attempted).toBe(true);
   });
 });
