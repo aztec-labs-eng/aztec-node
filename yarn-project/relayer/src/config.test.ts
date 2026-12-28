@@ -372,37 +372,6 @@ describe('relayer configuration', () => {
       expect(resolve(overrides, keyStore).proverIds.map(String)).toEqual(expected.map(String));
     });
 
-    const proving = { enableProverNode: true };
-    it.each<[string, Partial<NodeConfig>, Partial<KeyStore>, boolean]>([
-      ['if the node proves', proving, { prover: publisher }, true],
-      ['if the node proves with an ID', proving, { prover: { id, publisher } }, true],
-      [
-        'if the operator lists the prover of the node',
-        { ...proving, relayerProverIds: [otherId, id] },
-        { prover: { id, publisher } },
-        true,
-      ],
-      [
-        'if the operator lists only other provers',
-        { ...proving, relayerProverIds: [otherId] },
-        { prover: { id, publisher } },
-        false,
-      ],
-      ['if the operator wants no tips', { ...proving, relayerProverIds: [] }, { prover: publisher }, false],
-      ['if the node only relays', {}, {}, false],
-      ['if the node only relays, for a prover elsewhere', { relayerProverIds: [id] }, {}, false],
-      ['if the keystore has a prover that the node does not run', {}, { prover: publisher }, false],
-      ['if the operator says no', { ...proving, relayerRecordProofs: false }, { prover: publisher }, false],
-      [
-        'if the operator says yes for a prover elsewhere',
-        { relayerRecordProofs: true, relayerProverIds: [id] },
-        {},
-        true,
-      ],
-    ])('decides whether to pay to record proofs %s', (_, overrides, keyStore, expected) => {
-      expect(resolve(overrides, keyStore).recordProofs).toBe(expected);
-    });
-
     it('takes prices in gwei', () => {
       expect(resolve({ relayerSettlementMaxGasPriceGwei: 0.25 }).maxGasPrice).toEqual(250_000_000n);
     });
@@ -412,8 +381,6 @@ describe('relayer configuration', () => {
       ['a negative age', { relayerSettlementMaxAgeS: -1 }, /MAX_AGE_S/],
       ['a negative amount', { relayerSettlementAmountWei: -1n }, /AMOUNT_WEI/],
       ['the zero address as a prover', { relayerProverIds: [EthAddress.ZERO] }, /RELAYER_PROVER_IDS/],
-      ['proofs to record without a prover', { relayerRecordProofs: true }, /RELAYER_PROVER_IDS/],
-      ['proofs to record for nobody', { relayerRecordProofs: true, relayerProverIds: [] }, /RELAYER_PROVER_IDS/],
     ])('rejects %s', (_, overrides, message) => {
       expect(() => resolve(overrides)).toThrow(RelayerConfigError);
       expect(() => resolve(overrides)).toThrow(message);

@@ -9,7 +9,7 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- $sidecar := .Values.node.oxideSidecar.enabled -}}
 {{- $env := mergeOverwrite (dict) .Values.global.aztecEnv .Values.node.env -}}
 
-{{- $known := list "enabled" "vaultAddress" "payeeAddress" "executionRoute" "minProfitWei" "publisherKeyIndexStart" "publisherCount" "recordProofs" "proofForwarderAddress" "partialProofs" "env" -}}
+{{- $known := list "enabled" "vaultAddress" "payeeAddress" "executionRoute" "minProfitWei" "publisherKeyIndexStart" "publisherCount" "proofForwarderAddress" "partialProofs" "env" -}}
 {{- range $key := keys $r | sortAlpha -}}
 {{- if not (has $key $known) -}}{{- fail (printf "relayer.%s is not a setting. Use one of %s, or relayer.env for other RELAYER_* variables" $key (join ", " $known)) -}}{{- end -}}
 {{- end -}}
@@ -17,7 +17,7 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- range $key := keys $partialProofs | sortAlpha -}}
 {{- if not (has $key $knownPartial) -}}{{- fail (printf "relayer.partialProofs.%s is not a setting. Use one of %s" $key (join ", " $knownPartial)) -}}{{- end -}}
 {{- end -}}
-{{- range $name, $value := dict "enabled" $r.enabled "recordProofs" $r.recordProofs "partialProofs.enabled" $scheduler -}}
+{{- range $name, $value := dict "enabled" $r.enabled "partialProofs.enabled" $scheduler -}}
 {{- if not (or (kindIs "invalid" $value) (kindIs "bool" $value)) -}}{{- fail (printf "relayer.%s must be true or false, without quotes" $name) -}}{{- end -}}
 {{- end -}}
 {{- range $key := keys $env | sortAlpha -}}
@@ -25,7 +25,7 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- end -}}
 
 {{- $secrets := list "RELAYER_PUBLISHER_PRIVATE_KEYS" "RELAYER_PRIVATE_RPC_URL" "RELAYER_SCREENING_URL" "RELAYER_SCREENING_API_KEY" "RELAYER_PROOF_BUNDLES_URL" "RELAYER_PROOF_BUNDLES_AUTH_KEY" -}}
-{{- $managed := list "RELAYER_ENABLED" "RELAYER_VAULT_ADDRESS" "RELAYER_EXECUTION_ROUTE" "RELAYER_PARTIAL_PROOFS_ENABLED" "RELAYER_PAYEE_ADDRESS" "RELAYER_PUBLISHER_ADDRESSES" "RELAYER_MIN_PROFIT_WEI" "RELAYER_RECORD_PROOFS" "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI" "RELAYER_PARTIAL_PROOFS_PROVING_TIME_S" -}}
+{{- $managed := list "RELAYER_ENABLED" "RELAYER_VAULT_ADDRESS" "RELAYER_EXECUTION_ROUTE" "RELAYER_PARTIAL_PROOFS_ENABLED" "RELAYER_PAYEE_ADDRESS" "RELAYER_PUBLISHER_ADDRESSES" "RELAYER_MIN_PROFIT_WEI" "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI" "RELAYER_PARTIAL_PROOFS_PROVING_TIME_S" -}}
 {{- range $key := keys ($r.env | default dict) | sortAlpha -}}
 {{- if not (hasPrefix "RELAYER_" $key) -}}{{- fail (printf "relayer.env.%s is not a setting of the relayer. Set it in node.env" $key) -}}{{- end -}}
 {{- if has $key $secrets -}}{{- fail (printf "relayer.env.%s can hold a secret. Put it in a Kubernetes Secret, and add the name of that Secret to node.envFrom.secrets" $key) -}}{{- end -}}
@@ -42,7 +42,7 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- fail "oxideSidecar sends the proofs to its own contract, so a proof forwarder would have no effect. Set oxideSidecar.enabled to false, or remove the forwarder" -}}
 {{- end -}}
 {{- if and (or $scheduler $r.proofForwarderAddress) $env.PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS -}}
-{{- fail "PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS cannot be set with relayer.partialProofs.enabled or relayer.proofForwarderAddress. Remove it from node.env and global.aztecEnv. Proofs then go to the rollup, or to relayer.proofForwarderAddress if it is set" -}}
+{{- fail "PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS cannot be set with relayer.partialProofs.enabled or relayer.proofForwarderAddress. Remove it from node.env and global.aztecEnv. Proofs then go through relayer.proofForwarderAddress, or the proof forwarder of the vault if that is not set" -}}
 {{- end -}}
 
 {{- if $r.enabled -}}
@@ -130,9 +130,6 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- if lt $proverPublishers 2 -}}
 {{- fail "relayer.partialProofs.enabled needs two publisher accounts or more for the prover, since one stays free for the proofs of whole epochs. Set PUBLISHERS_PER_PROVER to 2 or more in node.env, and fund them" -}}
 {{- end -}}
-{{- if and (eq (toString $r.recordProofs) "false") (not $r.proofForwarderAddress) -}}
-{{- fail "relayer.partialProofs.enabled needs something that records the proofs in the vault, or their tips are lost. Set relayer.proofForwarderAddress, or remove relayer.recordProofs" -}}
-{{- end -}}
 {{- if has (lower (toString $env.PROVER_NODE_DISABLE_PROOF_PUBLISH)) (list "1" "true") -}}
 {{- fail "relayer.partialProofs.enabled needs a prover node that publishes its proofs. Set PROVER_NODE_DISABLE_PROOF_PUBLISH to false" -}}
 {{- end -}}
@@ -147,7 +144,7 @@ Environment of the relayer, for the ConfigMap of the prover node. Empty if it is
 {{- $r := .relayer | default dict -}}
 {{- if $r.enabled -}}
 {{- $env := dict "RELAYER_ENABLED" "true" "RELAYER_VAULT_ADDRESS" $r.vaultAddress "RELAYER_EXECUTION_ROUTE" $r.executionRoute "RELAYER_PARTIAL_PROOFS_ENABLED" $r.partialProofs.enabled -}}
-{{- $optional := dict "RELAYER_MIN_PROFIT_WEI" $r.minProfitWei "RELAYER_RECORD_PROOFS" $r.recordProofs "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI" $r.partialProofs.minProfitWei "RELAYER_PARTIAL_PROOFS_PROVING_TIME_S" $r.partialProofs.provingTimeSeconds -}}
+{{- $optional := dict "RELAYER_MIN_PROFIT_WEI" $r.minProfitWei "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI" $r.partialProofs.minProfitWei "RELAYER_PARTIAL_PROOFS_PROVING_TIME_S" $r.partialProofs.provingTimeSeconds -}}
 {{- range $key, $value := $optional -}}
 {{- if not (kindIs "invalid" $value) -}}{{- $_ := set $env $key $value -}}{{- end -}}
 {{- end -}}

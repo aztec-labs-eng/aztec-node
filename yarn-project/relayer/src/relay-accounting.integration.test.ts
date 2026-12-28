@@ -1,6 +1,5 @@
 import { describeWithAnvil } from '@aztec-labs/ethereum/test';
 import { sumBigint } from '@aztec-labs/foundation/bigint';
-import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { hexToBuffer } from '@aztec-labs/foundation/string';
@@ -16,7 +15,6 @@ import {
 import { jest } from '@jest/globals';
 
 import type { TestOperator } from './test/operator.js';
-import { deployRecordingForwarder, encodeProofSubmission } from './test/proof_forwarder.js';
 import { TestNetworkL1, type TestRelayNetwork, type TestRequest, splitTip } from './test/relay_network.js';
 
 const AZTEC = 10n ** 18n;
@@ -62,58 +60,48 @@ describeWithAnvil('who gets what relay requests reserve', () => {
   };
 
   describe('when one operator relays and another one proves', () => {
-    it.each(['recordProvenCheckpoint', 'the proof forwarder'])(
-      'pays each one its tips once, for a partial proof recorded with %s',
-      async recorder => {
-        const isForwarded = recorder !== 'recordProvenCheckpoint';
-        const forwarder = isForwarded ? await deployRecordingForwarder(network.l1) : undefined;
-        // They wait until nobody can record the proof any more.
-        const settlement = { maxAgeS: DAY_S, minAmountWei: 10n ** 30n };
-        const relayer = await network.addOperator('relayer', { settlement });
-        const proverNode = await network.addOperator('node of the prover', {
-          isExecuting: false,
-          settlement: { ...settlement, proverIds: [prover], recordProofs: true },
-        });
+    it('pays each one its tips once, for a partial proof that the proof forwarder recorded', async () => {
+      // They wait until nobody can record the proof any more.
+      const settlement = { maxAgeS: DAY_S, minAmountWei: 10n ** 30n };
+      const relayer = await network.addOperator('relayer', { settlement });
+      const proverNode = await network.addOperator('node of the prover', {
+        isExecuting: false,
+        settlement: { ...settlement, proverIds: [prover] },
+      });
 
-        const relayed = await network.addRequest('execution', { latencyTip });
-        const proofOnly = await network.addRequest('proof-only', { latencyTip });
-        await network.act();
-        await network.mine(6);
-        const [execution] = await network.getExecutions(relayed);
-        expect(execution.payee.equals(relayer.payee)).toBe(true);
+      const relayed = await network.addRequest('execution', { latencyTip });
+      const proofOnly = await network.addRequest('proof-only', { latencyTip });
+      await network.act();
+      await network.mine(6);
+      const [execution] = await network.getExecutions(relayed);
+      expect(execution.payee.equals(relayer.payee)).toBe(true);
 
-        await network.proveInNextBlock(prover);
-        if (forwarder) {
-          const data = encodeProofSubmission(CheckpointNumber(network.chain.length));
-          await expect(network.sendFromOthers(forwarder, data)).resolves.toBe(true);
-        }
-        await network.mine(3);
-        // The epoch goes on, and the proof of someone else covers all of it.
-        const ofLaterProof = await network.addRequest('proof-only', { latencyTip });
-        const other = network.addParty('other prover');
-        await network.prove(other);
-        await expect(network.settle(ofLaterProof)).resolves.toBe(true);
-        await network.proveLaterEpoch();
+      await network.proveWithForwarder(prover);
+      await network.mine(3);
+      // The epoch goes on, and the proof of someone else covers all of it.
+      const ofLaterProof = await network.addRequest('proof-only', { latencyTip });
+      const other = network.addParty('other prover');
+      await network.prove(other);
+      await expect(network.settle(ofLaterProof)).resolves.toBe(true);
+      await network.proveLaterEpoch();
 
-        await network.passTime(DAY_S);
-        await mineUntilSettled(relayed, proofOnly);
-        await network.mine(20);
-        const { fee, payment, credit } = await network.getShares(relayed);
-        await expect(network.getBalances()).resolves.toEqual({
-          earned: {
-            relayer: payment,
-            prover: 2n * netLatencyTip,
-            'other prover': netLatencyTip,
-            protocol: fee + 3n * latencyFee,
-          },
-          credits: { app: credit - latencyTip },
-          reserved: 0n,
-        });
-        await expect(network.getClaimable(prover)).resolves.toEqual(0n);
-        const records = (await proverNode.getActions()).filter(action => action === 'recordProvenCheckpoint');
-        expect(records).toHaveLength(isForwarded ? 0 : 1);
-      },
-    );
+      await network.passTime(DAY_S);
+      await mineUntilSettled(relayed, proofOnly);
+      await network.mine(20);
+      const { fee, payment, credit } = await network.getShares(relayed);
+      await expect(network.getBalances()).resolves.toEqual({
+        earned: {
+          relayer: payment,
+          prover: 2n * netLatencyTip,
+          'other prover': netLatencyTip,
+          protocol: fee + 3n * latencyFee,
+        },
+        credits: { app: credit - latencyTip },
+        reserved: 0n,
+      });
+      await expect(network.getClaimable(prover)).resolves.toEqual(0n);
+      expect(new Set(await proverNode.getActions())).toEqual(new Set(['settle', 'collect']));
+    });
   });
 
   describe('when an operator disappears', () => {
@@ -157,13 +145,13 @@ describeWithAnvil('who gets what relay requests reserve', () => {
       alice = await network.addOperator('alice');
       const request = await network.addRequest('execution', { latencyTip });
       await alice.stop();
-      await network.prove(prover);
+      await network.proveWithForwarder(prover);
       network.finalize();
 
-      bob = await network.addOperator('bob', { settlement: { proverIds: [prover], recordProofs: true } });
+      bob = await network.addOperator('bob', { settlement: { proverIds: [prover] } });
       await network.mine(20);
       await expect(bob.requests.get(request.id)).resolves.toMatchObject({ payload: { status: 'unavailable' } });
-      await expect(bob.getActions()).resolves.toEqual(['recordProvenCheckpoint']);
+      await expect(bob.getActions()).resolves.toEqual([]);
       await expect(network.getBalances()).resolves.toEqual({
         earned: {},
         credits: {},
@@ -173,7 +161,7 @@ describeWithAnvil('who gets what relay requests reserve', () => {
       await network.passTime(DAY_S);
       await mineUntilSettled(request);
       await network.mine(20);
-      await expect(bob.getActions()).resolves.toEqual(['recordProvenCheckpoint', 'settle', 'collect']);
+      await expect(bob.getActions()).resolves.toEqual(['settle', 'collect']);
       await expect(network.getBalances()).resolves.toEqual({
         earned: { prover: netLatencyTip, protocol: latencyFee },
         credits: { app: getReservation(request) - latencyTip },
@@ -209,7 +197,7 @@ describeWithAnvil('who gets what relay requests reserve', () => {
   });
 
   it('gives back what nobody earned before its deadline, and nothing else', async () => {
-    const alice = await network.addOperator('alice', { settlement: { proverIds: [prover], recordProofs: true } });
+    const alice = await network.addOperator('alice', { settlement: { proverIds: [prover] } });
     const executed = await network.addRequest('execution', { latencyTip, latencyDeadline: inHours(1) });
     await network.act();
     await network.mine();
@@ -229,14 +217,13 @@ describeWithAnvil('who gets what relay requests reserve', () => {
 
     await network.passTime(2 * HOUR_S);
     alice.dropsTransactions = false;
-    await network.prove(prover);
+    await network.proveWithForwarder(prover);
     // The calls worked before the deadline, and now nobody can send them.
     for (const { data } of lost) {
       await expect(network.sendFromOthers(executor, data)).resolves.toBe(false);
     }
     await network.mine(2);
     const actions = (await alice.getActions()).slice(1 + lost.length);
-    expect(actions).toContain('recordProvenCheckpoint');
     expect(actions).not.toContain('execute');
 
     await mineUntilSettled(executed, provenInTime);

@@ -20,7 +20,7 @@ export function getExecutedRequestId(key: string): string | undefined {
 /** What the relayer sends to the vault. */
 export type VaultAction = (typeof VAULT_ACTIONS)[number];
 
-export const VAULT_ACTIONS = ['settle', 'collect', 'record-proof'] as const;
+export const VAULT_ACTIONS = ['settle', 'collect'] as const;
 
 /** Something to do in the vault, with one transaction at a time so that no two do the same. */
 export type VaultTask = VaultAction | `${VaultAction}:${string}`;
@@ -30,11 +30,6 @@ export const SETTLEMENT_TASK: VaultTask = 'settle';
 
 export function getCollectionTask(beneficiary: EthAddress): VaultTask {
   return `collect:${beneficiary}`;
-}
-
-/** @param checkpoint - The last proven checkpoint, so that a new proof does not wait for the transaction of another. */
-export function getProofRecordTask(checkpoint: number): VaultTask {
-  return `record-proof:${checkpoint}`;
 }
 
 /**

@@ -115,7 +115,6 @@ export class LatencyTips {
   private getTip(request: RelayRequest): LatencyTip | undefined {
     const { core } = request;
     const { latencyTip: amount, latencyDeadline: deadline, executionAuthorityId } = unpackRelayTerms(core);
-    // The relayer only records proofs for requests of the executors that the operator uses.
     const isPayable =
       core.payloadHash.isZero() ||
       (executionAuthorityId === DEFAULT_EXECUTION_AUTHORITY_ID &&

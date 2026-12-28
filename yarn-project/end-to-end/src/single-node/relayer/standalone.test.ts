@@ -50,18 +50,23 @@ describe('single-node/relayer/standalone', () => {
     await t.warpToEpochStart(epochNumber! + 2, { leadSlots: 0 });
     const relayerNode = await t.startStandaloneRelayer({
       relayerProverIds: [proverId],
-      relayerRecordProofs: true,
       relayerSettlementAmountWei: 0n,
     });
     await waitForBlockNumber(relayerNode, blockNumber!, { timeout: 120 });
     expect(await relayerNode.getTxByHash(txHash)).toBeUndefined();
     expect(await t.context.aztecNode.getTxByHash(txHash)).toBeDefined();
 
-    // The relayer tells the vault about the proof in time. The vault only settles once nobody can execute the request.
+    // The prover tells the vault about its proof in time, since it knows the vault. The vault only settles once nobody can execute the request.
     // This prover starts with several epochs at once, and its broker rejects the jobs of those that are too old.
-    await t.createProverNode({ proverId, proverBrokerMaxEpochsToKeepResultsFor: 10 });
+    await t.createProverNode({
+      proverId,
+      relayerVaultAddress: t.deployment.vault,
+      proverBrokerMaxEpochsToKeepResultsFor: 10,
+    });
     const { checkpointNumber } = (await relayerNode.getBlockData(blockNumber!))!;
-    const { args: observation } = await t.waitForProofObservation(checkpointNumber);
+    const { args: observation, transactionHash } = await t.waitForProofObservation(checkpointNumber);
+    const { to } = await t.l1Client.getTransaction({ hash: transactionHash });
+    expect(to).toEqual(t.proofForwarder.toString());
     expect(BigInt(observation.observedAt)).toBeLessThanOrEqual(deadline);
     expect(await t.getSettlements(request)).toEqual([]);
     await t.context.cheatCodes.eth.warp(Number(deadline) + 1, { resetBlockInterval: true });

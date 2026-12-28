@@ -170,8 +170,8 @@ expect_failure "scheduler without the relayer" "relayer.partialProofs.enabled ne
   scheduler <<< 'node: { node: { relayer: { enabled: false } } }'
 expect_failure "scheduler that does not say if it is on" "relayer.partialProofs.enabled is required with the relayer" \
   scheduler <<< 'node: { node: { relayer: { partialProofs: { enabled: null } } } }'
-expect_failure "scheduler that nothing records" "Set relayer.proofForwarderAddress, or remove relayer.recordProofs" \
-  scheduler <<< 'node: { node: { relayer: { recordProofs: false } } }'
+expect_failure "setting to record proofs that was removed" "relayer.recordProofs is not a setting" \
+  scheduler <<< 'node: { node: { relayer: { recordProofs: true } } }'
 expect_failure "scheduler with one prover publisher" "Set PUBLISHERS_PER_PROVER to 2 or more" \
   scheduler <<< 'node: { node: { env: { PUBLISHERS_PER_PROVER: "1" }, relayer: { publisherCount: 1 } } }'
 expect_failure "scheduler that does not publish" "Set PROVER_NODE_DISABLE_PROOF_PUBLISH to false" \
@@ -225,7 +225,7 @@ inputs() {
   inputs sidecar sidecar <<< '{}'
   inputs relayerWithSidecar scheduler sidecar <<< 'node: { node: { relayer: { executionRoute: none, minProfitWei: null, partialProofs: { enabled: false, minProfitWei: null } } } }'
   inputs scheduler scheduler <<< '{}'
-  inputs schedulerWithForwarder scheduler <<< 'node: { node: { relayer: { recordProofs: false, proofForwarderAddress: "0x3333333333333333333333333333333333333333", partialProofs: { provingTimeSeconds: 900 }, env: { RELAYER_OXIDE_ENABLED: true } } } }'
+  inputs schedulerWithForwarder scheduler <<< 'node: { node: { relayer: { proofForwarderAddress: "0x3333333333333333333333333333333333333333", partialProofs: { provingTimeSeconds: 900 }, env: { RELAYER_OXIDE_ENABLED: true } } } }'
   inputs schedulerWithPrivateRoute scheduler <<< 'node: { node: { envFrom: { secrets: [{ name: relayer }] }, relayer: { executionRoute: private } } }'
   inputs schedulerWithWeb3Signer scheduler <<< 'node: { node: { env: { WEB3_SIGNER_URL: "http://signer.invalid:9000" } } }'
 } | jq -S -s 'add' > "$work/fixture.json"

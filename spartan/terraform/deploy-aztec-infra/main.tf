@@ -117,7 +117,6 @@ locals {
           minProfitWei           = var.PROVER_RELAYER.min_profit_wei
           publisherKeyIndexStart = var.PROVER_RELAYER.publisher_mnemonic_start_index
           publisherCount         = var.PROVER_RELAYER.publishers
-          recordProofs           = var.PROVER_RELAYER.record_proofs
           proofForwarderAddress  = var.PROVER_RELAYER.proof_forwarder_address
           partialProofs = {
             enabled            = var.PROVER_RELAYER.partial_proofs.enabled

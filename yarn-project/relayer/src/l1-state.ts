@@ -231,19 +231,6 @@ export class CanonicalL1State {
     );
   }
 
-  /**
-   * Returns the last proven checkpoint, and how many checkpoints of its epoch have a root in the Outbox. Reads the block by
-   * its number, so a simulation has to confirm what they are used for.
-   */
-  public async getProvenTip(): Promise<{ checkpoint: CheckpointNumber; rootCount: number }> {
-    const rollup = new RollupContract(this.client, this.contracts.rollup.toString());
-    const options = { blockNumber: this.block.number };
-    const checkpoint = await rollup.getProvenCheckpointNumber(options);
-    const epoch = await rollup.getEpochNumberForCheckpoint(checkpoint);
-    const roots = await new OutboxContract(this.client, this.contracts.outbox).getRoots(epoch, options);
-    return { checkpoint, rootCount: roots.findLastIndex(root => !root.isZero()) + 1 };
-  }
-
   /** Returns the last proven checkpoint. */
   public getProvenCheckpoint(): Promise<CheckpointNumber> {
     const rollup = new RollupContract(this.client, this.contracts.rollup.toString());

@@ -67,21 +67,6 @@ describe('aztec_start_options commander integration', () => {
     expect(isEnabled('--relayer-enabled', 'false')).toBe(false);
   });
 
-  it('tells an operator who does not want to record proofs from one who did not choose', () => {
-    const getChoice = (...args: string[]) => {
-      const cmd = buildCommandWith(['RELAYER']);
-      cmd.parse(['node', 'cli', ...args]);
-      return extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node').relayerRecordProofs;
-    };
-    expect(getChoice()).toBeUndefined();
-    expect(getChoice('--relayer.relayerRecordProofs', 'true')).toBe(true);
-    expect(getChoice('--relayer.relayerRecordProofs', 'false')).toBe(false);
-
-    process.env.RELAYER_RECORD_PROOFS = 'false';
-    expect(getChoice()).toBe(false);
-    expect(getChoice('--relayer.relayerRecordProofs', 'true')).toBe(true);
-  });
-
   it('tells an operator with an empty list of apps or hosts from one without a list', () => {
     const getLists = (...args: string[]) => {
       const cmd = buildCommandWith(['RELAYER']);

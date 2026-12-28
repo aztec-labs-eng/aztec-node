@@ -88,7 +88,7 @@ export type RelayerConfig = {
   relayerOxideAttestationTimeoutMs: number;
   /** Time for an enclave of Oxide to sign the finalization of a withdrawal, in milliseconds. */
   relayerOxideFinalizationTimeoutMs: number;
-  /** Most to pay per gas to settle requests, collect and record proofs, in gwei. */
+  /** Most to pay per gas to settle requests and to collect, in gwei. */
   relayerSettlementMaxGasPriceGwei: number;
   /** How long the vault can owe something before the relayer settles or collects it, in seconds. */
   relayerSettlementMaxAgeS: number;
@@ -96,11 +96,6 @@ export type RelayerConfig = {
   relayerSettlementAmountWei: bigint;
   /** IDs of the provers whose latency tips the relayer settles and collects. Defaults to the prover of the node. */
   relayerProverIds?: EthAddress[];
-  /**
-   * Whether to record proofs in the vault when that earns a latency tip. If it is not set, only a node that proves for one
-   * of those provers does.
-   */
-  relayerRecordProofs?: boolean;
   /** Whether to ask the prover of the node to prove part of an epoch when latency tips pay for it. */
   relayerPartialProofsEnabled: boolean;
   /** Least that the operator has to earn with such a proof, in wei. */
@@ -318,7 +313,7 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   },
   relayerSettlementMaxGasPriceGwei: {
     env: 'RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI',
-    description: 'Most to pay per gas to settle requests, collect what the relayer is owed and record proofs, in gwei.',
+    description: 'Most to pay per gas to settle requests and to collect what the relayer is owed, in gwei.',
     ...floatConfigHelper(DEFAULT_RELAY_SETTLEMENT_CONFIG.maxGasPriceGwei),
   },
   relayerSettlementMaxAgeS: {
@@ -339,14 +334,6 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
       'IDs of the provers whose latency tips the relayer settles and collects. Defaults to the prover of the node, if it ' +
       'has one.',
     parseEnv: (val: string) => val.split(',').map((address, i) => parseAddress('RELAYER_PROVER_IDS', address, i)),
-  },
-  relayerRecordProofs: {
-    env: 'RELAYER_RECORD_PROOFS',
-    description:
-      'Whether to pay the gas to record proofs in the vault, when latency tips of RELAYER_PROVER_IDS that are worth more ' +
-      'depend on it. Defaults to true if the node also runs a prover node and its prover is one of them, and to false if not.',
-    parseEnv: booleanConfigHelper().parseEnv,
-    isBoolean: true,
   },
   relayerPartialProofsEnabled: {
     env: 'RELAYER_PARTIAL_PROOFS_ENABLED',

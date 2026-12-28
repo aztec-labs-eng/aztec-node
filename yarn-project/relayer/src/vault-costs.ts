@@ -16,8 +16,6 @@ export const VAULT_GAS = {
   settle: { least: 40_000n, marginal: 200_000n },
   /** To collect a balance, up to one for an address that has no AZTEC. */
   collect: { least: 30_000n, most: 250_000n },
-  /** To record a proof in a transaction of its own, even if it has to count the checkpoints of the epoch. */
-  record: { least: 40_000n, most: 350_000n },
 } as const;
 
 /**

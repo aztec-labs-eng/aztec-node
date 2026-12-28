@@ -11,7 +11,6 @@ import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import { aztecToWei } from './call-price.js';
 import type { CanonicalL1State } from './l1-state.js';
 import type { MessageWitnessFinder } from './message-witnesses.js';
-import type { ProofRecorder } from './proof-recorder.js';
 import { RelayRejectedError } from './rejection.js';
 import type { RequestReservations } from './request-reservations.js';
 import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
@@ -72,8 +71,6 @@ export type SettlementTrackerDeps = {
   blockSource: Pick<L2BlockSource, 'getBlockNumber'>;
   /** Needs a request until it knows if it was paid. Unset if nothing limits what the relayer can lose. */
   exposure?: { isOpen(id: Fr): boolean };
-  /** Needs to know the same requests. */
-  recorder?: Pick<ProofRecorder, 'reset' | 'track'>;
   vault: EthAddress;
   proverIds: EthAddress[];
   dateProvider: DateProvider;
@@ -104,7 +101,6 @@ export class SettlementTracker {
     this.tips.clear();
     this.changed.clear();
     this.isLoaded = false;
-    this.deps.recorder?.reset();
     this.beneficiaries = new Set([...payees, ...this.deps.proverIds].map(String));
   }
 
@@ -210,8 +206,6 @@ export class SettlementTracker {
         this.tips.delete(key);
         if (request) {
           this.track(request);
-        } else {
-          this.deps.recorder?.track(id, undefined);
         }
       } catch (err) {
         this.changed.set(key, id);
@@ -224,7 +218,6 @@ export class SettlementTracker {
     const { id, core, retained } = request;
     const key = id.toString();
     const { latencyTip: amount } = unpackRelayTerms(core);
-    this.deps.recorder?.track(id, request);
     const createdAt = isIncluded(request) ? request.inclusion.blockTimestamp : undefined;
     if (retained) {
       this.requests.set(key, { id, createdAt, checkAtMs: 0, tries: 0 });

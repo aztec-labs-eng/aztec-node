@@ -50,7 +50,6 @@ import { createScreening } from './factory.js';
 import { CanonicalL1State } from './l1-state.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
 import { SettlementMetrics } from './metrics.js';
-import { ProofRecorder } from './proof-recorder.js';
 import { RelayPublisherPool } from './publisher-pool.js';
 import { MempoolTransport } from './relay-transport.js';
 import { type ExecutionHistory, RequestReservations } from './request-reservations.js';
@@ -64,7 +63,6 @@ import { TestL2Chain } from './test/l2_chain.js';
 import { deployRecordingForwarder, encodeProofSubmission } from './test/proof_forwarder.js';
 import { type RelayL1, getTokens, setVaultFunds, startRelayL1 } from './test/relay_l1.js';
 import { makeCapturedRequest, makeExecutionPayload, makeRelayCore } from './test/requests.js';
-import { VAULT_GAS } from './vault-costs.js';
 import { VaultSender } from './vault-sender.js';
 import { getVaultAction } from './work-keys.js';
 
@@ -108,7 +106,6 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
   let options: RelaySettlementConfig & {
     accounts: number;
     payee: EthAddress;
-    executionAuthorityIds: number[];
     screening?: RelayScreeningConfig;
     exposure?: SettlementWorkerDeps['exposure'];
   };
@@ -155,12 +152,10 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     options = {
       accounts: 1,
       payee,
-      executionAuthorityIds: [0],
       maxGasPrice: parseGwei('100'),
       maxAgeS: WEEK_S,
       minAmountWei: 0n,
       proverIds: [prover],
-      recordProofs: false,
     };
     recorded = new Map();
     histories = new Map();
@@ -248,16 +243,12 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       executions: { isWaitingForAccount: () => isExecutionWaiting, getHeldAccounts: () => heldAccounts },
       log,
     });
-    const { proverIds, maxGasPrice, executionAuthorityIds } = options;
-    const recorder = options.recordProofs
-      ? new ProofRecorder({ sender, vault, proverIds, maxGasPrice, executionAuthorityIds, dateProvider })
-      : undefined;
+    const { proverIds } = options;
     const settlements = new SettlementTracker({
       tracker,
       reservations: { getHistories: () => new Map([...reservations.getHistories(), ...histories]) },
       witnessFinder: new MessageWitnessFinder(chain),
       blockSource: chain,
-      recorder,
       vault,
       proverIds,
       dateProvider,
@@ -266,7 +257,6 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     const worker: SettlementWorker = new SettlementWorker({
       tracker,
       settlements,
-      recorder,
       sender,
       payeeScreener: options.screening && createScreening(options.screening, { dateProvider, log }).payees,
       pool,
@@ -1455,157 +1445,104 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     await expect(getTokens(l1, payee)).resolves.toBeGreaterThan(0n);
   });
 
-  describe('with proofs to record', () => {
-    beforeEach(() => restart({ recordProofs: true, minAmountWei: 10n ** 30n }));
+  describe('of the tips of proofs that others record', () => {
+    // Nothing is due for a while, so that a settlement does not tell the vault about the proof.
+    beforeEach(() => restart({ minAmountWei: 10n ** 30n }));
 
-    const countRecordSimulations = () => {
-      const selector = toFunctionSelector('recordProvenCheckpoint(uint8)');
-      const simulations = rpc.requests.filter(({ method }) => method === 'eth_simulateV1');
-      return simulations.filter(({ params }) => JSON.stringify(params).includes(selector)).length;
-    };
-
-    it('records a proof that earns a tip, once', async () => {
-      const request = await addRequest('proof-only');
+    it('sends nothing for a proof that the vault does not know, however much it pays', async () => {
+      const request = await addRequest('proof-only', { latencyTip: 100_000n * AZTEC });
       await prove();
       await mine(6);
-      expect(countItems()).toEqual(['recordProvenCheckpoint']);
-      await chain.proveLaterEpoch(l1.rollupCheatCodes, rollup);
-      await passTime(WEEK_S);
-      await mine(3);
-      await expect(isSettled(request)).resolves.toBe(true);
-      await expect(getTokens(l1, prover)).resolves.toEqual(1_000n * AZTEC);
-    });
-
-    it.each<[string, EthAddress, Partial<RelayTerms>]>([
-      ['of another prover', EthAddress.random(), {}],
-      ['that pay less than the cost', prover, { latencyTip: 1000n }],
-      ['whose deadline has passed', prover, { latencyDeadline: 1n }],
-    ])('does not record a proof for tips %s', async (_, by, terms) => {
-      await addRequest('proof-only', terms);
-      await prove(by);
-      await mine(4);
+      await restart();
+      await mine(6);
+      await proveLater();
+      await mine(6);
       expect(recorded.size).toEqual(0);
+      await expect(isSettled(request)).resolves.toBe(false);
     });
 
-    it('only records a proof for tips that also pay for their settlement, unless an execution does', async () => {
-      const { ethPerFeeAsset, nextBlock } = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
-      const { fees } = await stack.pool.getFeeMarket();
-      const toAztec = (gas: bigint) =>
-        (gas * (nextBlock.baseFee + fees.maxPriorityFeePerGas) * 10n ** 12n) / ethPerFeeAsset;
-      // More than what a record takes, and less than that and a settlement.
-      const latencyTip = toAztec(VAULT_GAS.settle.marginal);
-      await addRequest('proof-only', { latencyTip });
-      await prove();
-      await mine(4);
-      expect(recorded.size).toEqual(0);
-
-      await addExecuted({ latencyTip });
-      await prove();
-      await mine(4);
-      expect(countItems()).toEqual(['recordProvenCheckpoint']);
-    });
-
-    it('replaces a transaction that no block has with the one for a later proof', async () => {
-      await restart({ accounts: 2 });
-      await retryFastUntil(() => stack.pool.getFreeAccounts().length === 2, 'the accounts');
-      dropsTransactions = true;
-      for (let i = 0; i < 2; i++) {
-        await addRequest('proof-only');
-        await prove();
-        await act();
-      }
-      const [first, second] = [...recorded.values()];
-      expect(second.work).not.toEqual(first.work);
-      expect(second.nonce).toEqual(first.nonce);
-      expect(second.sender.toString()).toEqual(first.sender.toString());
-    });
-
-    it('records a later proof with another account if the first one has no ETH left', async () => {
-      await restart({ accounts: 2 });
-      await retryFastUntil(() => stack.pool.getFreeAccounts().length === 2, 'the accounts');
-      dropsTransactions = true;
-      await addRequest('proof-only');
-      await prove();
-      await act();
-      const [{ sender }] = [...recorded.values()];
-      await l1.cheatCodes.setBalance(sender, 1n);
-      dropsTransactions = false;
-      await addRequest('proof-only');
-      await prove();
-      await act();
-      expect(getSent().map(({ call }) => call.functionName)).toEqual([
-        'recordProvenCheckpoint',
-        'recordProvenCheckpoint',
-      ]);
-      expect([...recorded.values()].at(-1)!.sender.equals(sender)).toBe(false);
-    });
-
-    it('does not record a proof that someone else recorded, nor look at it on every block', async () => {
-      await addRequest('proof-only');
-      await prove();
-      await sendFromOthers(l1.contracts.vault.toString(), RECORD_PROOF);
-      await mine(2);
-      const count = countRecordSimulations();
-      await mine(4);
-      expect(countRecordSimulations()).toEqual(count);
-      expect(recorded.size).toEqual(0);
-    });
-
-    it('does not pay to record a proof that the proof forwarder recorded', async () => {
+    it('settles and collects a tip long after the proof forwarder recorded the proof', async () => {
       const forwarder = await deployRecordingForwarder(l1);
       const request = await addRequest('proof-only');
       await prove();
       const { proven } = await rollup.getTips();
       await sendFromOthers(forwarder.toString(), encodeProofSubmission(proven));
+      await proveLater();
       await mine(4);
       expect(recorded.size).toEqual(0);
       await passTime(WEEK_S);
       await mine(3);
       await expect(isSettled(request)).resolves.toBe(true);
       await expect(getTokens(l1, prover)).resolves.toEqual(1_000n * AZTEC);
+      expect(countItems()).toEqual([1, 'collect']);
     });
+  });
 
-    it('waits for cheap gas, and records the proof if it is still in time', async () => {
-      await restart({ maxGasPrice: parseGwei('5') });
+  describe('with a transaction of an earlier version that records a proof', () => {
+    /** Leaves in the journal a transaction that an earlier version signed, and returns it. */
+    const signRecord = async () => {
+      await retryFastUntil(() => stack.pool.getFreeAccounts().length > 0, 'the account');
+      const block = await l1.publicClient.getBlock();
+      const maxFeePerGas = parseGwei('50');
+      using lease = await stack.pool.tryAcquireLease({
+        requirement: { gasLimit: 700_000n, blobCount: 0 },
+        expiresInMs: 60_000,
+      });
+      const { attempt, serializedTransaction } = await lease!.signForMempool({
+        to: l1.contracts.vault.toString(),
+        data: RECORD_PROOF,
+        gasLimit: 700_000n,
+        maxFeePerGas,
+        maxPriorityFeePerGas: parseGwei('1'),
+        target: { blockNumber: block.number + 1n, parentHash: block.hash },
+        role: 'vault',
+        work: [{ key: `record-proof:${chain.length}@${accounts[0]}` }],
+      });
+      return { ...attempt, serializedTransaction };
+    };
+
+    beforeEach(async () => {
+      await restart({ minAmountWei: 10n ** 30n });
       await addRequest('proof-only');
       await prove();
-      await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('6'));
-      await mine();
-      expect(recorded.size).toEqual(0);
-      await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('1'));
+    });
+
+    it('does not send it again, and settles with its nonce if no block has it', async () => {
+      const { nonce, maxFeePerGas, hash } = await signRecord();
+      await restart();
+      await mine(6);
+      expect(getSent()).toEqual([]);
+      expect(stack.pool.attempts.getAttempts()).toMatchObject([{ hash, state: { type: 'missed' } }]);
+
+      await restart({ minAmountWei: 0n });
       await mine(2);
-      expect(countItems()).toEqual(['recordProvenCheckpoint']);
-      expect(getSent()[0].maxFeePerGas).toBeLessThanOrEqual(parseGwei('5'));
+      expect(countItems()).toEqual([1, 'collect']);
+      const [settlement] = getSent();
+      expect(settlement.nonce).toEqual(nonce);
+      expect(settlement.maxFeePerGas! * 10n).toBeGreaterThanOrEqual(maxFeePerGas * 11n);
+      await passTime(60);
+      await passTime(60);
+      expect(countItems()).toEqual([1, 'collect']);
+      expect(stack.pool.attempts.getAttempts()).toEqual([]);
+      recorded.delete(hash);
     });
 
-    it('tries again on the next L1 block after a simulation that failed', async () => {
-      await addRequest('proof-only');
-      await prove();
-      failsWithFinalGas = () => true;
-      await mine(3);
-      expect(recorded.size).toEqual(0);
-      failsWithFinalGas = undefined;
+    it('goes on with the next nonce if a block has it', async () => {
+      const { nonce, hash, serializedTransaction } = await signRecord();
+      await stack.stop();
+      await l1.publicClient.sendRawTransaction({ serializedTransaction });
+      await mineOnly();
+      await expect(l1.publicClient.getTransactionReceipt({ hash })).resolves.toMatchObject({ status: 'success' });
+      stack = await start();
+      await mine(4);
+      expect(getSent()).toEqual([]);
+      expect(stack.pool.attempts.getAttempts()).toEqual([]);
+
+      await restart({ minAmountWei: 0n });
       await mine(2);
-      expect(countItems()).toEqual(['recordProvenCheckpoint']);
-    });
-
-    it.each<[string, number[], number]>([
-      ['records a proof for a request whose executor the operator uses', [0, 2], 1],
-      ['does not record a proof for a request whose executor the operator does not use', [0], 0],
-    ])('%s', async (_, executionAuthorityIds, count) => {
-      await restart({ executionAuthorityIds });
-      await addRequest('execution', { latencyTip: 1_000n * AZTEC, executionAuthorityId: 2 });
-      await prove();
-      await mine(3);
-      expect(recorded.size).toEqual(count);
-    });
-
-    it('records a proof for a request without an execution, whatever executors the operator uses', async () => {
-      await restart({ executionAuthorityIds: [2] });
-      await addRequest('proof-only');
-      await prove();
-      await mine(3);
-      expect(recorded.size).toEqual(1);
+      expect(countItems()).toEqual([1, 'collect']);
+      expect(getSent()[0].nonce).toEqual(nonce + 1);
+      recorded.delete(hash);
     });
   });
 });

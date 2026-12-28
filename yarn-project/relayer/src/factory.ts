@@ -47,7 +47,6 @@ import { PendingRequests, type PendingTxSource, createWorthCheck } from './pendi
 import { ProjectedWitnessFinder } from './projected-witnesses.js';
 import { ProofLatency } from './proof-latency.js';
 import { ProofPricer } from './proof-pricer.js';
-import { ProofRecorder } from './proof-recorder.js';
 import { RelayPublisherPool } from './publisher-pool.js';
 import { MempoolTransport, createRelayTransport } from './relay-transport.js';
 import { RelayWorker } from './relay-worker.js';
@@ -299,7 +298,7 @@ export function createRelayer(
   const execution = settings.sender && createWorker(settings.sender);
   const worker: RelayWorker | undefined = execution?.worker;
 
-  const { proverIds, recordProofs, maxGasPrice } = settings.settlement;
+  const { proverIds, maxGasPrice } = settings.settlement;
   const { executionAuthorityIds } = settings.worker;
   const { vault } = settings;
   const vaultSender = new VaultSender({
@@ -311,9 +310,6 @@ export function createRelayer(
     executions: worker,
     log: log.createChild('vault-sender'),
   });
-  const recorder = recordProofs
-    ? new ProofRecorder({ sender: vaultSender, vault, proverIds, maxGasPrice, executionAuthorityIds, dateProvider })
-    : undefined;
   const settlementWorker: SettlementWorker = new SettlementWorker({
     tracker: requestTracker,
     settlements: new SettlementTracker({
@@ -322,13 +318,11 @@ export function createRelayer(
       witnessFinder: new MessageWitnessFinder(blockSource),
       blockSource,
       exposure,
-      recorder,
       vault,
       proverIds,
       dateProvider,
       log: log.createChild('settlement-tracker'),
     }),
-    recorder,
     sender: vaultSender,
     payeeScreener: screening?.payees,
     pool: publisherPool,

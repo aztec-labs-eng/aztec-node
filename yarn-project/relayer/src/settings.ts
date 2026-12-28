@@ -94,7 +94,7 @@ export function resolveRelayerSettings(
     allowedApps,
   });
   const nodeProverId = getNodeProverId(config.proverId, keyStoreManager);
-  const settlement = resolveRelaySettlementConfig(config, nodeProverId, config.enableProverNode);
+  const settlement = resolveRelaySettlementConfig(config, nodeProverId);
   const lookups = {
     l1Resolvers: config.relayerL1ResolversEnabled,
     appServers: config.relayerAppServersEnabled,

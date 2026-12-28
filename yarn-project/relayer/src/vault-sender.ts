@@ -13,7 +13,7 @@ import { computeRelayFees, getReplaceableAttempts } from './relay-fees.js';
 import type { RelayTransport } from './relay-transport.js';
 import { TransactionDispatcher } from './transaction-dispatcher.js';
 import { computeVaultGasLimit } from './vault-costs.js';
-import { type VaultTask, getVaultAction, getVaultTask, getVaultWorkKey } from './work-keys.js';
+import { type VaultTask, getVaultTask, getVaultWorkKey } from './work-keys.js';
 
 /** Longest wait before a transaction that was not mined is replaced, in L1 blocks. */
 const MAX_BLOCKS_BETWEEN_TRIES = 16n;
@@ -27,9 +27,8 @@ const MAX_BLOCKS_BEFORE_OVERDUE = 25n;
  * When a task gets an account:
  * - `normal`: when no execution can use it.
  * - `overdue`: the same, but not after more than some executions in a row.
- * - `urgent`: before any new execution.
  */
-export type VaultPriority = 'normal' | 'overdue' | 'urgent';
+export type VaultPriority = 'normal' | 'overdue';
 
 /** A transaction from the account of a slot and with its fees, and what it did in a simulation of the next L1 block. */
 export type SimulatedVaultCall = { tx: RelayTransaction; /** In wei. */ cost: bigint; logs: Log[] };
@@ -279,7 +278,6 @@ export class VaultSender {
     waiting.isAsking = true;
     this.waiting.set(task, waiting);
     return (
-      priority === 'urgent' ||
       executionCount - waiting.executionsBefore >= MAX_EXECUTIONS_BEFORE_OVERDUE ||
       blockNumber - waiting.startBlock >= MAX_BLOCKS_BEFORE_OVERDUE
     );
@@ -364,14 +362,8 @@ export class VaultSender {
       return isFree(holder) ? { account: holder } : { claimed: { account: holder } };
     }
 
-    const isOtherRecord = ({ work }: L1Attempt) => work.some(({ key }) => getVaultAction(key) === 'record-proof');
-    // To record a proof does the same as to record an earlier one, so it should replace that transaction.
-    const replacing =
-      getVaultAction(task) === 'record-proof'
-        ? free.filter(account => !isTooPoor(account) && this.getReplaced(account, state).some(isOtherRecord))
-        : [];
     const unused = free.filter(account => this.getReplaced(account, state).length === 0);
-    const candidates = (holders.length > 0 ? [free] : [replacing, unused, free]).find(list => list.length > 0) ?? [];
+    const candidates = (holders.length > 0 ? [free] : [unused, free]).find(list => list.length > 0) ?? [];
     const account = candidates.reduce<EthAddress | undefined>(
       (best, account) => (best && getBalance(best) >= getBalance(account) ? best : account),
       undefined,

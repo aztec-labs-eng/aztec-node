@@ -54,7 +54,6 @@ import { PendingRequests, type PendingTxSource, createWorthCheck } from '../pend
 import { ProjectedWitnessFinder } from '../projected-witnesses.js';
 import { ProofLatency } from '../proof-latency.js';
 import { ProofPricer } from '../proof-pricer.js';
-import { ProofRecorder } from '../proof-recorder.js';
 import type { OpenConnection } from '../public-connection.js';
 import { RelayPublisherPool } from '../publisher-pool.js';
 import { MempoolTransport, createRelayTransport } from '../relay-transport.js';
@@ -112,7 +111,7 @@ export type TestOperatorOptions = {
   senderAllowedApps?: AllowedApps;
   /** The servers of apps that it sends requests to. All of them by default. */
   allowedHosts?: AllowedHosts;
-  /** Whether it executes requests, which is the default. Otherwise it only settles and records proofs. */
+  /** Whether it executes requests, which is the default. Otherwise it only settles and collects. */
   isExecuting?: boolean;
 };
 
@@ -310,7 +309,6 @@ export class TestOperator {
       maxAgeS: 0,
       minAmountWei: 0n,
       proverIds: [],
-      recordProofs: false,
       ...settlement,
     };
     const { pendingTxSource } = this.network;
@@ -488,7 +486,7 @@ export class TestOperator {
     const earlyLookups = execution?.earlyLookups;
     const exitPlanner = execution?.exitPlanner;
 
-    const { proverIds, recordProofs, maxGasPrice } = settlementConfig;
+    const { proverIds, maxGasPrice } = settlementConfig;
     const { executionAuthorityIds } = workerConfig;
     const vaultSender = new VaultSender({
       pool,
@@ -499,9 +497,6 @@ export class TestOperator {
       executions: worker,
       log,
     });
-    const recorder = recordProofs
-      ? new ProofRecorder({ sender: vaultSender, vault, proverIds, maxGasPrice, executionAuthorityIds, dateProvider })
-      : undefined;
     const settlementWorker: SettlementWorker = new SettlementWorker({
       tracker,
       settlements: new SettlementTracker({
@@ -510,13 +505,11 @@ export class TestOperator {
         witnessFinder: new MessageWitnessFinder(chain),
         blockSource: chain,
         exposure,
-        recorder,
         vault,
         proverIds,
         dateProvider,
         log,
       }),
-      recorder,
       sender: vaultSender,
       pool,
       exposure,

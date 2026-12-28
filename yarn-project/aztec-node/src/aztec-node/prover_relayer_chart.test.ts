@@ -77,13 +77,13 @@ describe('options of the prover node that the prover chart renders', () => {
     expect(config.proofSubmissionTargetAddress).toBeDefined();
   });
 
-  it('records the proofs through the forwarder, or else in the relayer', async () => {
-    const withForwarder = await readAsNode('schedulerWithForwarder');
-    expect(withForwarder.config.relayProofForwarderAddress).toBeInstanceOf(EthAddress);
-    expect(withForwarder.settings!.settlement.recordProofs).toBe(false);
+  it('gives the prover the vault whose forwarder it uses, or the forwarder that the operator chose', async () => {
+    const { config } = await readAsNode('scheduler');
+    expect(config.relayerVaultAddress).toBeInstanceOf(EthAddress);
+    expect(config.relayProofForwarderAddress).toBeUndefined();
 
-    const withoutForwarder = await readAsNode('scheduler');
-    expect(withoutForwarder.config.relayProofForwarderAddress).toBeUndefined();
-    expect(withoutForwarder.settings!.settlement.recordProofs).toBe(true);
+    const withForwarder = await readAsNode('schedulerWithForwarder');
+    const forwarder = rendered.schedulerWithForwarder.env.PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS;
+    expect(withForwarder.config.relayProofForwarderAddress!.toString()).toEqual(forwarder);
   });
 });

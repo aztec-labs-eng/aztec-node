@@ -54,7 +54,6 @@ node:
     #     minProfitWei: ""
     #     provingTimeSeconds: 1800 # Optional
     #   proofForwarderAddress: "" # Optional
-    #   recordProofs: true # Optional
     #   env: {} # Optional
 
     # Deprecated. The scheduler of the relayer above replaces it. Only one of them can be on.

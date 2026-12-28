@@ -43,7 +43,7 @@ describeWithAnvil('the accounts of a relayer that always has requests to execute
     const start = async (settlement: { maxAgeS: number }) => {
       operator = await network.addOperator('operator', {
         accountCount,
-        settlement: { minAmountWei: 10n ** 30n, proverIds: [prover], recordProofs: true, ...settlement },
+        settlement: { minAmountWei: 10n ** 30n, ...settlement },
       });
     };
 
@@ -54,28 +54,6 @@ describeWithAnvil('the accounts of a relayer that always has requests to execute
         await network.addBlock(some);
       }
     };
-
-    it('records a proof before new executions', async () => {
-      await start({ maxAgeS: 7 * DAY_S });
-      await network.addRequest('proof-only', { latencyTip: 1000n * AZTEC });
-      await network.prove(prover);
-      await addDemand(6);
-      await network.act();
-      // The first executions may already have the accounts.
-      await network.mine(2);
-      await expect(countActions(operator, 'recordProvenCheckpoint')).resolves.toEqual(1);
-      const executed = await countActions(operator, 'execute');
-      await network.mine(2);
-      await expect(countActions(operator, 'recordProvenCheckpoint')).resolves.toEqual(1);
-      await expect(countActions(operator, 'execute')).resolves.toBeGreaterThan(executed);
-
-      await network.mine(1);
-      await network.proveLaterEpoch();
-      await network.passTime(8 * DAY_S);
-      await network.mineUntil(async () => (await network.getClaimable(prover)) === 0n, 'the collection');
-      const { earned } = await network.getBalances();
-      expect(earned.prover).toBeGreaterThan(0n);
-    });
 
     it('only lets some executions go before a settlement that is overdue', async () => {
       await start({ maxAgeS: DAY_S });
@@ -122,7 +100,7 @@ describeWithAnvil('the accounts of a relayer that always has requests to execute
       operator = await network.addOperator('operator', {
         accountCount: 1,
         exposure: { maxExposureWei: LIMIT },
-        settlement: { minAmountWei: 10n ** 30n, proverIds: [prover], recordProofs: true, ...settlement },
+        settlement: { minAmountWei: 10n ** 30n, ...settlement },
       });
     };
 
@@ -147,22 +125,6 @@ describeWithAnvil('the accounts of a relayer that always has requests to execute
       expect(executions.map(({ nonce }) => nonce)).toEqual([first.nonce, first.nonce + 1]);
       await expect(network.getExecutions(held)).resolves.toHaveLength(1);
     };
-
-    it('records a proof with it, and executes the request later, once', async () => {
-      await start({ maxAgeS: 7 * DAY_S });
-      await network.addRequest('proof-only', { latencyTip: 100_000n * AZTEC });
-      await holdAccount();
-      const { open } = operator.getExposure()!;
-      await network.prove(prover);
-      await mineExpensive(3);
-      await expect(countActions(operator, 'recordProvenCheckpoint')).resolves.toEqual(1);
-      await expect(countActions(operator, 'execute')).resolves.toEqual(1);
-      // The signature is valid until the nonce is used for good.
-      expect(operator.getExposure()).toEqual({ open, lost: 0n, free: LIMIT - open });
-      await network.mineUntil(() => operator.getExposure()!.open === 0n, 'the end of the reservation', 120);
-      expect(operator.getExposure()).toEqual({ open: 0n, lost: 0n, free: LIMIT });
-      await expectExecutedLater('recordProvenCheckpoint');
-    });
 
     /** Leaves the payment of an execution ready to be settled. */
     const addProven = async () => {
@@ -201,39 +163,49 @@ describeWithAnvil('the accounts of a relayer that always has requests to execute
     });
 
     it('pays enough to replace its transaction in the mempool, even if gas is cheaper now', async () => {
-      await start({ maxAgeS: 7 * DAY_S });
-      await network.addRequest('proof-only', { latencyTip: 100_000n * AZTEC });
+      await start({ maxAgeS: DAY_S });
+      await addProven();
+      await network.passTime(DAY_S - 120);
       await network.l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('8'));
       await network.mineOnly();
       await holdAccount();
       // Its call reverts from now on.
       await network.l1.cheatCodes.rpcCall('anvil_setCode', [held.payload!.target.toString(), '0x5f5ffd']);
-      await network.prove(prover);
       await network.l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('1'));
-      await network.mine(3);
-      const [execution, record] = await operator.getSent();
-      expect(record).toMatchObject({ action: 'recordProvenCheckpoint', nonce: execution.nonce });
-      expect(record.maxFeePerGas * 10n).toBeGreaterThanOrEqual(execution.maxFeePerGas * 11n);
+      await network.mine(40);
+      const [execution, settlement] = (await operator.getSent()).slice(before);
+      expect(settlement).toMatchObject({ action: 'settle', nonce: execution.nonce });
+      expect(settlement.maxFeePerGas * 10n).toBeGreaterThanOrEqual(execution.maxFeePerGas * 11n);
     });
   });
 
-  it('does not take the nonce of an execution that missed its block to record a proof', async () => {
+  it('does not take the nonce of an execution that missed its block for a settlement that goes first', async () => {
     const operator = await network.addOperator('operator', {
       accountCount: 1,
-      settlement: { minAmountWei: 10n ** 30n, maxAgeS: 7 * DAY_S, proverIds: [prover], recordProofs: true },
+      settlement: { minAmountWei: 10n ** 30n, maxAgeS: DAY_S },
     });
-    operator.dropsTransactions = true;
-    const missed = await network.addRequest('execution');
+    const old = await network.addRequest('execution');
     await network.act();
-    await network.addRequest('proof-only', { latencyTip: 1000n * AZTEC });
+    await network.mine(2);
     await network.prove(prover);
-    await network.addBlock(times(3, () => network.makeRequest('execution')));
-    await network.mine(2);
-    await expect(countActions(operator, 'recordProvenCheckpoint')).resolves.toEqual(0);
-
-    operator.dropsTransactions = false;
-    await network.mineUntil(() => network.isExecuted(missed), 'the execution');
-    await network.mine(2);
-    await expect(countActions(operator, 'recordProvenCheckpoint')).resolves.toEqual(1);
+    await network.passTime(DAY_S - 120);
+    for (let i = 0; i < 5; i++) {
+      await network.addBlock(times(5, () => network.makeRequest('execution')));
+    }
+    // Every transaction misses a block before it is mined, also the last execution that goes before the settlement.
+    let blocks = 0;
+    const mine = async () => {
+      operator.dropsTransactions = blocks++ % 2 === 0;
+      await network.mine();
+      return network.isSettled(old);
+    };
+    while (!(await mine())) {
+      expect(blocks).toBeLessThan(80);
+    }
+    const sent = await operator.getSent();
+    const isRepeated = ({ nonce }: { nonce: number }, i: number) => sent.slice(0, i).some(tx => tx.nonce === nonce);
+    const repeated = sent.filter(isRepeated).map(({ action }) => action);
+    expect(repeated.length).toBeGreaterThan(5);
+    expect(new Set(repeated)).toEqual(new Set(['execute']));
   });
 });

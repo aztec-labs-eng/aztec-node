@@ -14,7 +14,6 @@ import type { ExposureTracker } from './exposure-tracker.js';
 import type { CanonicalL1State } from './l1-state.js';
 import type { OwedSummary, SettlementMetrics, VaultTransactionOutcome } from './metrics.js';
 import type { PayeeScreener, PayeeStatus } from './payee-screener.js';
-import type { ProofRecorder } from './proof-recorder.js';
 import type { RelayPublisherPool } from './publisher-pool.js';
 import type { RelayerComponent, RelayerComponentHealth } from './relayer-service.js';
 import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
@@ -31,7 +30,7 @@ import type { SettlementTracker } from './settlement-tracker.js';
 import { getPayments } from './settlement.js';
 import { VAULT_GAS } from './vault-costs.js';
 import type { VaultSender } from './vault-sender.js';
-import { SETTLEMENT_TASK, getCollectionTask, getVaultAction } from './work-keys.js';
+import { SETTLEMENT_TASK, getCollectionTask, getVaultAction, isExecutionWorkKey } from './work-keys.js';
 
 /** Short enough to find a new L1 block with time to send a transaction for the next one. */
 const DEFAULT_POLL_INTERVAL_MS = 4000;
@@ -42,8 +41,6 @@ export type SettlementWorkerDeps = {
   /** Has the store of requests that is open at each moment. */
   tracker: { readonly requests: RelayRequestStore };
   settlements: SettlementTracker;
-  /** Unset if the operator does not want to pay for that. */
-  recorder?: ProofRecorder;
   sender: VaultSender;
   /** Says who else can be paid. Unset if the operator does not screen anything. */
   payeeScreener?: PayeeScreener;
@@ -143,7 +140,7 @@ export class SettlementWorker implements RelayerComponent {
     await this.runStep('follow the transactions to the vault', () => this.followAttempts());
     const hasState = await this.runStep('read L1', () => this.updateState());
     const { l1 } = this;
-    const { settlements, recorder, sender } = this.deps;
+    const { settlements, sender } = this.deps;
     if (!hasState) {
       this.owed = undefined;
     }
@@ -174,9 +171,6 @@ export class SettlementWorker implements RelayerComponent {
       }));
     if (!isKnown) {
       this.owed = undefined;
-    }
-    if (recorder) {
-      await run('record proofs', () => recorder.run(state, signal));
     }
     await run('settle requests', () => this.settle(state, getFinalState));
     await run('collect from the vault', () => this.collect(state));
@@ -217,12 +211,10 @@ export class SettlementWorker implements RelayerComponent {
   /** Reports the transactions to the vault with a final outcome, which nobody needs any more. */
   private async followAttempts(): Promise<void> {
     const { pool, exposure, settlements, metrics, log } = this.deps;
-    const attempts = pool.attempts.getAttempts().flatMap(attempt => {
-      const action = attempt.work.map(({ key }) => getVaultAction(key)).find(action => action !== undefined);
-      return action ? [{ attempt, action }] : [];
-    });
+    // Includes those of earlier versions for actions that do not exist any more, which nothing else would forget.
+    const attempts = pool.attempts.getAttempts().filter(({ work }) => !work.some(({ key }) => isExecutionWorkKey(key)));
 
-    for (const { attempt } of attempts) {
+    for (const attempt of attempts) {
       if (attempt.state.type === 'mined' && !this.seenMined.has(attempt.hash)) {
         this.seenMined.add(attempt.hash);
         settlements.recheckReady();
@@ -231,17 +223,17 @@ export class SettlementWorker implements RelayerComponent {
       }
     }
 
-    const final = attempts.filter(({ attempt }) => isIrreversibleAttempt(attempt));
-    await exposure?.recordOutcomes(
-      undefined,
-      final.map(({ attempt }) => attempt),
-    );
-    await pool.attempts.forget(final.map(({ attempt }) => attempt.hash));
-    for (const { attempt, action } of final) {
+    const final = attempts.filter(isIrreversibleAttempt);
+    await exposure?.recordOutcomes(undefined, final);
+    await pool.attempts.forget(final.map(({ hash }) => hash));
+    for (const attempt of final) {
       const { hash } = attempt;
+      const action = compactArray(attempt.work.map(({ key }) => getVaultAction(key))).at(0);
       const outcome = getOutcome(attempt);
       const cost = attempt.state.type === 'mined' ? attempt.state.cost : 0n;
-      metrics.recordOutcome(action, outcome, cost);
+      if (action) {
+        metrics.recordOutcome(action, outcome, cost);
+      }
       this.seenMined.delete(hash);
       const message = `L1 transaction ${hash} to the vault is final`;
       if (outcome === 'reverted') {

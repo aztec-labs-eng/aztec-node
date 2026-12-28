@@ -38,7 +38,6 @@ export * from './projected-witnesses.js';
 export * from './proof-bundles-config.js';
 export * from './proof-latency.js';
 export * from './proof-pricer.js';
-export * from './proof-recorder.js';
 export * from './publisher-lease.js';
 export * from './publisher-pool.js';
 export * from './rejection.js';

@@ -1253,7 +1253,6 @@ variable "PROVER_RELAYER" {
     min_profit_wei                 = optional(string)
     publisher_mnemonic_start_index = optional(string)
     publishers                     = optional(string)
-    record_proofs                  = optional(bool)
     proof_forwarder_address        = optional(string)
     partial_proofs = optional(object({
       enabled              = optional(bool)

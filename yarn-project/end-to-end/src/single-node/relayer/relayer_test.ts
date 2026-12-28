@@ -39,6 +39,7 @@ import { ethPrivateKeySchema } from '@aztec-labs/node-keystore/schemas';
 import type { RelayLedgerContract } from '@aztec-labs/noir-contracts.js/RelayLedger';
 import { RelayAppTestContract } from '@aztec-labs/noir-test-contracts.js/RelayAppTest';
 import { registerPhantomGossipPeer } from '@aztec-labs/p2p/test-helpers';
+import { deployProofForwarder } from '@aztec-labs/relay-deployment';
 import { deployRelayLedger, getRelayRelease } from '@aztec-labs/relay-deployment/ledger';
 import { deployRelayForTests } from '@aztec-labs/relay-deployment/test';
 import {
@@ -463,6 +464,11 @@ export class RelayerTest extends SingleNodeTestContext {
     });
   }
 
+  /** The contract that submits the proofs of provers and records them in the vault. */
+  public get proofForwarder(): EthAddress {
+    return this.manifest.proofForwarder!;
+  }
+
   /** Waits until the vault learns that a checkpoint is proven, and returns the event. */
   public waitForProofObservation(checkpoint: CheckpointNumber) {
     return retryUntil(
@@ -566,7 +572,10 @@ export class RelayerTest extends SingleNodeTestContext {
   ): Promise<void> {
     const { rollupAddress, outboxAddress, feeJuiceAddress, feeAssetHandlerAddress } = l1ContractAddresses;
     const owner = l1Client.account.address;
-    this.manifest = await deployRelayForTests(l1Client, { rollup: rollupAddress }, await getRelayRelease());
+    const release = await getRelayRelease();
+    const manifest = await deployRelayForTests(l1Client, { rollup: rollupAddress }, release);
+    // Provers that know the vault find it by themselves.
+    this.manifest = await deployProofForwarder(l1Client, manifest, release);
     this.deployment = toRelayDeployment(this.manifest);
     this.executor = this.manifest.executors[0].address;
     const { vault } = this.deployment;
