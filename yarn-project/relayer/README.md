@@ -55,7 +55,9 @@ If `KEY_STORE_DIRECTORY` is set, the accounts and the payee come from the keysto
 
 The relayer needs `DATA_DIRECTORY`, since it records its L1 transactions and the requests there. See [L1 accounts](#l1-accounts) and [Requests](#requests).
 
-The publishers have to be dedicated: the relayer never borrows an account from another role, and the node does not start if a validator, the prover, the slasher or the funding account of its keystore uses one of them. This includes the attesters of validators that have their own publishers.
+**Configure and fund at least two dedicated relayer publisher accounts for continuous operation.** This lets one account execute requests while another settles or collects payments. With a single account, those transactions [compete for the same nonce](#which-work-gets-an-account).
+
+The relayer never borrows an account from another role. The node does not start if a validator, the prover, the slasher or the funding account of its keystore uses a relayer publisher. This includes the attesters of validators that have their own publishers.
 
 ## Which vault
 

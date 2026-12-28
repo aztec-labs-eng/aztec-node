@@ -408,6 +408,8 @@ export class VaultSender {
       return isFree(holder) ? { account: holder } : { claimed: { account: holder } };
     }
 
+    // Switching senders lets settlement or collection proceed while the original transaction can still land.
+    // The vault pays each claim once, but we accept that both transactions can cost gas.
     const unused = free.filter(account => this.getReplaced(account, state).length === 0);
     const candidates = (holders.length > 0 ? [free] : [unused, free]).find(list => list.length > 0) ?? [];
     const account = candidates.reduce<EthAddress | undefined>(
